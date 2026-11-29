@@ -1029,20 +1029,22 @@ impl AgentAccounts {
         login_id: &str,
         code: &str,
     ) -> Option<Result<(), EngineError>> {
+        let code = code.trim();
         let (stdin, state) = match lock(&self.inner.flows).get(login_id) {
             Some(LoginFlow::Task {
                 harness: HarnessId::Antigravity,
                 state,
                 ..
-            }) => (lock(state).stdin.take(), state.clone()),
+            }) => {
+                if code.is_empty() {
+                    return Some(Err(EngineError::Other(
+                        "That code looks empty — paste the whole code.".into(),
+                    )));
+                }
+                (lock(state).stdin.take(), state.clone())
+            }
             _ => return None,
         };
-        let code = code.trim();
-        if code.is_empty() {
-            return Some(Err(EngineError::Other(
-                "That code looks empty — paste the whole code.".into(),
-            )));
-        }
         let Some(mut pipe) = stdin else {
             return Some(Err(EngineError::Other(
                 "This Antigravity sign-in has no paste-code prompt — open the URL from PollAgentLogin if you can reach this host, or update agy so `agy acp --login` is available.".into(),
