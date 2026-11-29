@@ -419,6 +419,7 @@ pub const App = struct {
     gpa: Allocator,
     io: std.Io,
     engine: engine_mod.Engine,
+    workers: @import("app_workers.zig").Workers = .{},
     window: ?*nanoui.Window = null,
     performance: @import("performance.zig").State = .{},
     spaces: workspace.Spaces,
@@ -626,7 +627,17 @@ pub const App = struct {
         try a.engine.start();
     }
 
+    /// Stop producers and release undelivered payloads while App, its I/O,
+    /// and the native dispatcher still exist. Also used by headless owners.
+    pub fn stopWorkers(a: *App) void {
+        if (a.workers.stopped) return;
+        a.dictation.stopRunning();
+        a.workers.stop(a.io);
+        if (comptime @import("builtin").os.tag == .windows) @import("view_updates.zig").cleanupWindowsUpdate(a);
+    }
+
     pub fn deinit(a: *App) void {
+        a.stopWorkers();
         a.performance.deinit();
         a.markdown_cache.deinit();
         a.visuals.deinit(a.gpa);
@@ -883,6 +894,7 @@ pub const App = struct {
 
     /// Streams to open again, now that it's time; the seconds until the next.
     pub fn tick(a: *App, now: f64) ?f32 {
+        a.workers.drain();
         a.now = now;
         // A scene's answers, a frame after their calls.
         if (a.engine.pump()) a.redraw();

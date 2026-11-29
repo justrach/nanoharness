@@ -5,6 +5,8 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const nanoui = @import("nanoui");
+const Message = @import("app_workers.zig").Message;
+const worker_process = @import("worker_process.zig");
 const App = @import("app.zig").App;
 const view_updates = @import("view_updates.zig");
 
@@ -123,9 +125,17 @@ fn check(a: *App, manual: bool, force_install: bool) bool {
         return false;
     };
     const dismissed = a.settings.text("graffNoticeDismissed");
+    const terminal = a.gpa.create(UiUpdate) catch {
+        a.gpa.destroy(job);
+        a.updates.graff_schedule.complete(a.nowMs(), false);
+        return false;
+    };
+    terminal.* = .{ .app = a, .done = true };
     job.* = .{
         .app = a,
+        .terminal = terminal,
         .home = a.gpa.dupe(u8, home) catch {
+            terminal.deinit();
             a.gpa.destroy(job);
             a.updates.graff_schedule.complete(a.nowMs(), false);
             return false;
@@ -135,17 +145,18 @@ fn check(a: *App, manual: bool, force_install: bool) bool {
         .manual = force_install,
         .prior_failures = prior_failures,
     };
-    const t = std.Thread.spawn(.{}, workerMain, .{job}) catch {
+    a.workers.start(a.io, workerMain, .{job}) catch {
+        terminal.deinit();
         job.deinit(a.gpa);
         a.updates.graff_schedule.complete(a.nowMs(), false);
         return false;
     };
-    t.detach();
     return true;
 }
 
 const Job = struct {
     app: *App,
+    terminal: *UiUpdate,
     home: []u8,
     dismissed: ?[]u8,
     auto_update: bool,
@@ -162,12 +173,13 @@ const Job = struct {
 const UiUpdate = struct {
     app: *App,
     done: bool,
-    ok: bool,
-    publish: bool,
+    ok: bool = false,
+    publish: bool = false,
     kind: view_updates.GraffKind = .none,
     from: ?[]u8 = null,
     to: ?[]u8 = null,
     version_out: ?[]u8 = null,
+    message: Message = .{ .finish = applyOnMain },
 
     fn deinit(self: *UiUpdate) void {
         const gpa = self.app.gpa;
@@ -178,9 +190,10 @@ const UiUpdate = struct {
     }
 };
 
-fn applyOnMain(ctx: ?*anyopaque) callconv(.c) void {
-    const msg: *UiUpdate = @ptrCast(@alignCast(ctx.?));
+fn applyOnMain(message: *Message, apply: bool) void {
+    const msg: *UiUpdate = @fieldParentPtr("message", message);
     defer msg.deinit();
+    if (!apply) return;
     const a = msg.app;
     if (msg.publish) {
         if (msg.kind == .none) {
@@ -197,7 +210,7 @@ fn applyOnMain(ctx: ?*anyopaque) callconv(.c) void {
 }
 
 fn postUi(
-    a: *App,
+    job: *Job,
     done: bool,
     ok: bool,
     publish: bool,
@@ -206,7 +219,8 @@ fn postUi(
     to: ?[]const u8,
     version_out: ?[]const u8,
 ) void {
-    const msg = a.gpa.create(UiUpdate) catch return;
+    const a = job.app;
+    const msg = if (done) job.terminal else a.gpa.create(UiUpdate) catch return;
     msg.* = .{
         .app = a,
         .done = done,
@@ -217,9 +231,23 @@ fn postUi(
         .to = if (to) |t| (a.gpa.dupe(u8, t) catch null) else null,
         .version_out = if (version_out) |v| (a.gpa.dupe(u8, v) catch null) else null,
     };
-    if (!nanoui.App.onMain(msg, applyOnMain)) {
-        msg.deinit();
-    }
+    a.workers.post(&msg.message);
+}
+
+test "worker lifecycle applies ordered graff results on the main thread" {
+    const t = std.testing;
+    var a: App = .init(t.allocator, t.io, 1);
+    defer a.deinit();
+    a.updates.graff_schedule.in_flight = true;
+    const terminal = try t.allocator.create(UiUpdate);
+    var job: Job = .{ .app = &a, .terminal = terminal, .home = &.{}, .dismissed = null, .auto_update = true, .manual = false, .prior_failures = 0 };
+    postUi(&job, false, true, true, .updating, "1.2.3", "1.2.4", null);
+    postUi(&job, true, true, true, .updated, "1.2.3", "1.2.4", null);
+    try t.expectEqual(view_updates.GraffKind.none, a.updates.graff_kind);
+    try t.expect(a.updates.graff_schedule.in_flight);
+    a.workers.drain();
+    try t.expectEqual(view_updates.GraffKind.updated, a.updates.graff_kind);
+    try t.expect(!a.updates.graff_schedule.in_flight);
 }
 
 fn off(v: ?[]const u8) bool {
@@ -232,7 +260,7 @@ fn workerMain(job: *Job) void {
     defer job.deinit(a.gpa);
 
     const managed = std.fmt.allocPrint(a.gpa, "{s}/.harness/bin/graff", .{job.home}) catch {
-        postUi(a, true, false, false, .none, null, null, null);
+        postUi(job, true, false, false, .none, null, null, null);
         return;
     };
     defer a.gpa.free(managed);
@@ -250,22 +278,22 @@ fn workerMain(job: *Job) void {
         const is_newer = if (current) |cur| newer(t, cur) else true;
         if (is_newer) {
             if (!job.auto_update) {
-                postUi(a, true, true, true, .available, current, bare_tag, null);
+                postUi(job, true, true, true, .available, current, bare_tag, null);
                 return;
             }
-            postUi(a, false, true, true, .updating, current, bare_tag, null);
+            postUi(job, false, true, true, .updating, current, bare_tag, null);
             if (downloadAndSwap(a.gpa, a.io, job.home, managed, t)) {
                 const new_out = versionOutput(a.gpa, a.io, managed);
                 defer if (new_out) |b| a.gpa.free(b);
                 std.log.info("harness-nano: graff {s} -> {s}", .{ current orelse "none", t });
-                postUi(a, true, true, true, .updated, current, bare_tag, new_out);
+                postUi(job, true, true, true, .updated, current, bare_tag, new_out);
                 return;
             }
             // Retry transient auto-update failures quietly before surfacing a
             // manual Update card so brief glitches do not drop auto-update UX.
             const next_kind = failureNoticeKind(job.auto_update, job.manual, job.prior_failures);
             postUi(
-                a,
+                job,
                 true,
                 false,
                 true,
@@ -284,11 +312,11 @@ fn workerMain(job: *Job) void {
     if (current) |cur| {
         const should_show = if (job.dismissed) |d| newer(cur, d) else false;
         if (should_show) {
-            postUi(a, true, tag != null, true, .updated, job.dismissed, cur, out_bytes);
+            postUi(job, true, tag != null, true, .updated, job.dismissed, cur, out_bytes);
             return;
         }
     }
-    postUi(a, true, tag != null, false, .none, null, null, null);
+    postUi(job, true, tag != null, false, .none, null, null, null);
 }
 
 pub fn macosAssetName(arch: std.Target.Cpu.Arch) ?[]const u8 {
@@ -371,7 +399,7 @@ pub fn extractAndSwapArchive(
         std.log.warn("harness-nano: graff update stage mkdir failed ({s}): {t}", .{ stage_dir, err });
         return false;
     };
-    defer std.Io.Dir.cwd().deleteTree(io, stage_dir) catch {};
+    defer removeStage(io, stage_dir);
 
     var child = std.process.spawn(io, .{
         .argv = &.{ "/usr/bin/tar", "-xzf", tar_path, "-C", stage_dir },
@@ -382,7 +410,8 @@ pub fn extractAndSwapArchive(
         std.log.warn("harness-nano: graff update tar spawn failed: {t}", .{err});
         return false;
     };
-    const term = child.wait(io) catch |err| {
+    defer worker_process.kill(io, &child);
+    const term = worker_process.wait(io, &child) catch |err| {
         std.log.warn("harness-nano: graff update tar wait failed: {t}", .{err});
         return false;
     };
@@ -407,7 +436,8 @@ pub fn extractAndSwapArchive(
         std.log.warn("harness-nano: graff update chmod spawn failed: {t}", .{err});
         return false;
     };
-    const chmod_term = chmod_child.wait(io) catch |err| {
+    defer worker_process.kill(io, &chmod_child);
+    const chmod_term = worker_process.wait(io, &chmod_child) catch |err| {
         std.log.warn("harness-nano: graff update chmod wait failed: {t}", .{err});
         return false;
     };
@@ -436,6 +466,18 @@ pub fn extractAndSwapArchive(
     return true;
 }
 
+fn removeStage(io: std.Io, path: []const u8) void {
+    const protection = io.swapCancelProtection(.blocked);
+    defer _ = io.swapCancelProtection(protection);
+    std.Io.Dir.cwd().deleteTree(io, path) catch {};
+}
+
+fn removeDownload(io: std.Io, path: []const u8) void {
+    const protection = io.swapCancelProtection(.blocked);
+    defer _ = io.swapCancelProtection(protection);
+    std.Io.Dir.cwd().deleteFile(io, path) catch {};
+}
+
 fn downloadAndSwap(gpa: std.mem.Allocator, io: std.Io, home: []const u8, managed: []const u8, tag: []const u8) bool {
     const asset = macosAssetName(builtin.cpu.arch) orelse return false;
     const bin_dir = std.fmt.allocPrint(gpa, "{s}/.harness/bin", .{home}) catch return false;
@@ -449,11 +491,11 @@ fn downloadAndSwap(gpa: std.mem.Allocator, io: std.Io, home: []const u8, managed
 
     const tar = std.fmt.allocPrint(gpa, "{s}/.graff-update.tar.gz", .{bin_dir}) catch return false;
     defer gpa.free(tar);
-    defer std.Io.Dir.cwd().deleteFile(io, tar) catch {};
+    defer removeDownload(io, tar);
 
     const sums_path = std.fmt.allocPrint(gpa, "{s}/.graff-update.SHA256SUMS", .{bin_dir}) catch return false;
     defer gpa.free(sums_path);
-    defer std.Io.Dir.cwd().deleteFile(io, sums_path) catch {};
+    defer removeDownload(io, sums_path);
 
     if (!curlDownload(io, url, tar)) {
         std.log.warn("harness-nano: graff {s} download failed", .{tag});
@@ -500,7 +542,8 @@ fn findGraff(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) ?[]u8 {
     }) catch return null;
     file.close(io);
     file_open = false;
-    const term = child.wait(io) catch return null;
+    defer worker_process.kill(io, &child);
+    const term = worker_process.wait(io, &child) catch return null;
     if (term != .exited or term.exited != 0) return null;
     const out_bytes = std.Io.Dir.cwd().readFileAlloc(io, list, gpa, .limited(4096)) catch return null;
     defer gpa.free(out_bytes);
@@ -532,16 +575,16 @@ fn curlDownload(io: std.Io, url: []const u8, dest_path: []const u8) bool {
         .stdout = .ignore,
         .stderr = .ignore,
     }) catch return false;
-    const term = child.wait(io) catch return false;
+    defer worker_process.kill(io, &child);
+    const term = worker_process.wait(io, &child) catch return false;
     return term == .exited and term.exited == 0;
 }
 
 fn runCapture(gpa: std.mem.Allocator, io: std.Io, argv: []const []const u8, max_bytes: usize) ?[]u8 {
-    const res = std.process.run(gpa, io, .{
-        .argv = argv,
-        .stdout_limit = .limited(max_bytes),
-        .stderr_limit = .limited(4096),
-    }) catch return null;
+    const res = worker_process.capture(gpa, io, argv, max_bytes, 4096) catch |err| {
+        if (err == error.Canceled) io.recancel();
+        return null;
+    };
     defer gpa.free(res.stderr);
     if (res.term != .exited or res.term.exited != 0) {
         gpa.free(res.stdout);
