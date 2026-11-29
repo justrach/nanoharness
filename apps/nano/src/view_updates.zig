@@ -202,8 +202,8 @@ pub fn isOlderEngine(app_ver: []const u8, engine_ver: ?[]const u8) bool {
 
 /// Pure decision rule proved in `Nano/FrameSchedule.lean`
 /// (`decideEngineVersionAction`): when a live desktop session connects to an
-/// older background `harness headless` process after an update, kill and
-/// replace the old engine session once instead of showing a warning banner.
+/// older background engine after an update, request one guarded restart.
+/// Keep the version notice until a current engine actually connects.
 pub fn decideEngineVersionAction(
     app_ver: []const u8,
     engine_ver: ?[]const u8,

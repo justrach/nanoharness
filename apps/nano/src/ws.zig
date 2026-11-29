@@ -190,6 +190,16 @@ pub fn writeFrame(w: *Io.Writer, op: Opcode, payload: []const u8, mask: [4]u8) I
     }
 }
 
+/// Validate the untrusted length before narrowing it, allocating, or consuming the payload.
+fn payloadSize(op: Opcode, fin: bool, used: usize, len: u64) Error!usize {
+    switch (op) {
+        .text, .binary, .cont => if (used > message_cap or len > message_cap - used) return error.MessageTooLong,
+        .ping, .pong, .close => if (!fin or len > 125) return error.BadFrame,
+        else => return error.BadFrame,
+    }
+    return @intCast(len);
+}
+
 /// Reads frames from `r` until a message ends; `on_ping(ctx, payload)`
 /// answers pings. Separate from `Client` so tests feed it bytes.
 pub fn readMessageFrom(
@@ -206,30 +216,32 @@ pub fn readMessageFrom(
         const fin = (h[0] & 0x80) != 0;
         const op: Opcode = @fromBackingInt(@intCast(@as(u4, @truncate(h[0] & 0x0f))));
         const masked = (h[1] & 0x80) != 0;
-        var len: u64 = h[1] & 0x7f;
-        if (len == 126) {
-            len = std.mem.readInt(u16, try r.takeArray(2), .big);
-        } else if (len == 127) {
-            len = std.mem.readInt(u64, try r.takeArray(8), .big);
-        }
+        const short = h[1] & 0x7f;
+        const len: u64 = switch (op) {
+            .text, .binary, .cont => switch (short) {
+                126 => std.mem.readInt(u16, try r.takeArray(2), .big),
+                127 => std.mem.readInt(u64, try r.takeArray(8), .big),
+                else => short,
+            },
+            else => short, // Control frames cannot have an extended length.
+        };
+        const size = try payloadSize(op, fin, out.items.len, len);
         var mask: [4]u8 = .{ 0, 0, 0, 0 };
         if (masked) mask = (try r.takeArray(4)).*;
         switch (op) {
             .ping => {
-                if (len > 125) return error.BadFrame;
-                const p = try r.take(@intCast(len));
+                const p = try r.take(size);
                 if (masked) unmask(p, mask);
                 on_ping(ctx, p);
             },
-            .pong => try r.discardAll(@intCast(len)),
+            .pong => try r.discardAll(size),
             .close => {
-                try r.discardAll(@intCast(len));
+                try r.discardAll(size);
                 return error.PeerClosed;
             },
             .text, .binary, .cont => {
-                if (out.items.len + len > message_cap) return error.MessageTooLong;
                 const start = out.items.len;
-                try out.resize(gpa, start + @as(usize, @intCast(len)));
+                try out.resize(gpa, start + size);
                 try r.readSliceAll(out.items[start..]);
                 if (masked) unmask(out.items[start..], mask);
                 if (msg_op == null and op != .cont) msg_op = op;
@@ -247,6 +259,18 @@ fn unmask(buf: []u8, mask: [4]u8) void {
 const testing = std.testing;
 
 fn noPing(_: void, _: []const u8) void {}
+
+test "frame lengths respect remaining message space and the separate control limit" {
+    try testing.expectEqual(@as(usize, 1), try payloadSize(.cont, true, message_cap - 1, 1));
+    try testing.expectEqual(@as(usize, 0), try payloadSize(.cont, true, message_cap, 0));
+    try testing.expectError(error.MessageTooLong, payloadSize(.binary, true, message_cap - 1, 2));
+    try testing.expectError(error.MessageTooLong, payloadSize(.cont, true, 1, std.math.maxInt(u64)));
+    for ([_]Opcode{ .ping, .pong, .close }) |op| {
+        try testing.expectEqual(@as(usize, 125), try payloadSize(op, true, message_cap, 125));
+        try testing.expectError(error.BadFrame, payloadSize(op, true, 0, 126));
+        try testing.expectError(error.BadFrame, payloadSize(op, false, 0, 1));
+    }
+}
 
 test "a masked frame reads back as its text" {
     var buf: [256]u8 = undefined;

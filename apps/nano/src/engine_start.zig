@@ -3,8 +3,8 @@
 //! `HARNESS_IPC_PORT` and `HARNESS_DATA_DIR`), its output in Harness's logs
 //! folder (`harness-nano-engine.log`).
 //!
-//! No engine is ever stopped from here, the one started here included: it
-//! is the machine's engine from then on. Harness.app and every other chat
+//! Quitting the UI never stops the engine it started: it is the machine's
+//! engine from then on. Harness.app and every other chat
 //! attach to whatever engine answers on the port, so stopping this one at
 //! quit stopped all of their runs too, and Harness.app restarted. It runs
 //! in its own process group, so a signal meant for this app's group
@@ -15,6 +15,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const nanoui = @import("nanoui");
 const App = @import("app.zig").App;
+const engine_cli = @import("engine_cli.zig");
 const Allocator = std.mem.Allocator;
 const Map = std.process.Environ.Map;
 
@@ -41,9 +42,11 @@ pub const State = struct {
     failed: u8 = 0,
     ticking: bool = false,
     /// Single-shot guard (`decideEngineVersionAction` in `view_updates.zig`):
-    /// true once this app session has killed an older background engine so it
+    /// true once this app session has requested an older engine restart so it
     /// never loops if the fallback binary on disk is also older.
     replaced_once: bool = false,
+    /// PID precondition of the one outstanding update-stop RPC.
+    update_stop_pid: ?u32 = null,
     /// What the composer says while it waits.
     message: [256]u8 = undefined,
     message_len: usize = 0,
@@ -155,91 +158,56 @@ fn resolveDataDir(a: *const App) ?[]const u8 {
     return null;
 }
 
-/// Pure parser for `{data_dir}/engine.lock` (`crates/engine/src/instance_lock.rs`),
-/// rejecting non-numeric contents, init/system PIDs (`<= 1`), and `self_pid`.
-pub fn parseLockPid(raw: []const u8, self_pid: i64) ?i64 {
-    const trimmed = std.mem.trim(u8, raw, " \t\r\n");
-    if (trimmed.len == 0) return null;
-    const pid = std.fmt.parseInt(i64, trimmed, 10) catch return null;
+/// Lock contents are a hint for the connected engine to check against its own
+/// identity, never authority to signal an OS process. A free lock has no owner.
+fn updatePid(holder: engine_cli.Holder, self_pid: i64) ?u32 {
+    const pid = switch (holder) {
+        .none => return null,
+        .pid => |p| p,
+    };
     if (pid <= 1 or pid == self_pid) return null;
-    return pid;
-}
-
-/// Kills the background `harness headless` process recorded in
-/// `{data_dir}/engine.lock` (or `engine.lock.pid` on Windows) so a newly
-/// updated app can immediately start its bundled engine in place.
-pub fn killLockedEngine(a: *App) bool {
-    if (a.offscreen or a.engine.scene != null) return false;
-    const dir = resolveDataDir(a) orelse return false;
-    const lock_file = if (comptime builtin.os.tag == .windows) "engine.lock.pid" else "engine.lock";
-    const lock_path = std.fs.path.join(a.gpa, &.{ dir, lock_file }) catch return false;
-    defer a.gpa.free(lock_path);
-    const raw = std.Io.Dir.cwd().readFileAlloc(a.io, lock_path, a.gpa, .limited(64)) catch return false;
-    defer a.gpa.free(raw);
-
-    if (comptime builtin.os.tag == .windows) {
-        const w = struct {
-            extern "kernel32" fn GetCurrentProcessId() callconv(.winapi) u32;
-            extern "kernel32" fn OpenProcess(dwDesiredAccess: u32, bInheritHandle: i32, dwProcessId: u32) callconv(.winapi) ?*anyopaque;
-            extern "kernel32" fn TerminateProcess(hProcess: *anyopaque, uExitCode: u32) callconv(.winapi) i32;
-            extern "kernel32" fn WaitForSingleObject(hHandle: *anyopaque, dwMilliseconds: u32) callconv(.winapi) u32;
-            extern "kernel32" fn CloseHandle(hObject: *anyopaque) callconv(.winapi) i32;
-        };
-        const self_pid: i64 = @intCast(w.GetCurrentProcessId());
-        const pid_i64 = parseLockPid(raw, self_pid) orelse return false;
-        const pid: u32 = @intCast(pid_i64);
-        // PROCESS_TERMINATE (0x0001) | SYNCHRONIZE (0x00100000)
-        const handle = w.OpenProcess(0x00100001, 0, pid) orelse return false;
-        defer _ = w.CloseHandle(handle);
-        _ = w.TerminateProcess(handle, 0);
-        _ = w.WaitForSingleObject(handle, 400);
-        return true;
-    } else {
-        const self_pid: i64 = @intCast(std.c.getpid());
-        const pid_i64 = parseLockPid(raw, self_pid) orelse return false;
-        const pid: std.c.pid_t = @intCast(pid_i64);
-        if (std.c.kill(pid, std.c.SIG.TERM) != 0) return false;
-        var step: usize = 0;
-        while (step < 15) : (step += 1) {
-            if (std.c.kill(pid, @fromBackingInt(@intCast(0))) != 0) return true;
-            std.Io.sleep(a.io, .fromMilliseconds(20), .awake) catch break;
-        }
-        _ = std.c.kill(pid, std.c.SIG.KILL);
-        std.Io.sleep(a.io, .fromMilliseconds(60), .awake) catch {};
-        return true;
+    if (comptime builtin.os.tag != .windows) {
+        if (pid > std.math.maxInt(std.c.pid_t)) return null;
     }
+    return std.math.cast(u32, pid);
 }
 
-/// Stops the running background engine before restarting into an app update.
-pub fn stopForUpdate(a: *App) void {
-    if (builtin.is_test or a.offscreen or a.engine.scene != null) return;
-    _ = a.engine.call("StopEngine", .{}, .of(App, a, App.onNotice));
-    _ = killLockedEngine(a);
-}
-
-/// Kills an older background `harness headless` process discovered on
-/// `EngineInfo` and immediately boots the current app's engine in its place.
-pub fn replaceOlderEngine(a: *App) void {
+fn requestUpdateStop(a: *App) void {
     const s = &a.engine_start;
-    s.replaced_once = true;
-    a.view.sidebar_notice_len = 0;
-    _ = a.engine.call("StopEngine", .{}, .of(App, a, App.onNotice));
-    const killed = killLockedEngine(a);
-    s.pid = null;
-    s.answered = false;
+    if (s.update_stop_pid != null or !a.engine.up()) return;
+    const dir = resolveDataDir(a) orelse return;
+    const pid = updatePid(engine_cli.lockHolder(a.gpa, a.io, dir), engine_cli.currentPid()) orelse return;
+    // Only the engine reached over local IPC can agree to stop, and only if
+    // idle. An older engine that does not implement this request stays up.
+    s.update_stop_pid = pid;
+    if (a.engine.call("StopEngineForUpdate", .{ .pid = pid }, .of(App, a, onUpdateStop)) == null) s.update_stop_pid = null;
+}
+
+fn onUpdateStop(a: *App, _: u64, reply: @import("rpc.zig").Reply) void {
+    const s = &a.engine_start;
+    const expected = s.update_stop_pid orelse return;
+    s.update_stop_pid = null;
+    if (reply != .ok or reply.ok != .object) return;
+    const pid = reply.ok.object.get("pid") orelse return;
+    if (pid != .integer or pid.integer != expected) return;
+    // An acknowledgment isn't an exit. Wait for the actual socket loss and
+    // let tick/reap observe any child we own before starting another engine.
     s.failed = 0;
     s.last_start = std.math.minInt(i64) / 2;
-    if (killed) {
-        a.engine.disconnectForRestart();
-        a.engine.state = .disconnected;
-        if (a.engine.events.state) |f| {
-            f(a.engine.events.ctx, .disconnected);
-        } else {
-            disconnected(a);
-        }
-    } else {
-        a.engine.reconnect_fast.store(true, .release);
-    }
+    a.engine.reconnect_fast.store(true, .release);
+}
+
+/// Best-effort: relaunching the UI never requires forcibly stopping a process.
+pub fn stopForUpdate(a: *App) void {
+    if (a.offscreen or a.engine.scene != null) return;
+    requestUpdateStop(a);
+}
+
+/// Try once. The existing connection remains usable if the engine declines.
+pub fn replaceOlderEngine(a: *App) void {
+    if (a.engine_start.replaced_once) return;
+    a.engine_start.replaced_once = true;
+    stopForUpdate(a);
 }
 
 fn enabled(a: *const App) bool {
@@ -427,13 +395,55 @@ test "Windows portable Nano finds its sibling and PATH harness executables" {
     try testing.expectEqualStrings(path_second, got[4]);
 }
 
-test "parseLockPid extracts valid engine lock pid and rejects invalid or self pids" {
-    try testing.expectEqual(@as(?i64, 68856), parseLockPid("68856\n", 71378));
-    try testing.expectEqual(@as(?i64, 4242), parseLockPid("  4242 ", 71378));
-    try testing.expectEqual(@as(?i64, null), parseLockPid("71378\n", 71378));
-    try testing.expectEqual(@as(?i64, null), parseLockPid("1\n", 71378));
-    try testing.expectEqual(@as(?i64, null), parseLockPid("0\n", 71378));
-    try testing.expectEqual(@as(?i64, null), parseLockPid("-5\n", 71378));
-    try testing.expectEqual(@as(?i64, null), parseLockPid("", 71378));
-    try testing.expectEqual(@as(?i64, null), parseLockPid("unknown", 71378));
+test "engine update ignores a stale stamp and only a matching engine reply arms reconnect" {
+    const gpa = testing.allocator;
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try std.fmt.allocPrint(gpa, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    defer gpa.free(dir);
+    var env = Map.init(gpa);
+    defer env.deinit();
+    try env.put("HARNESS_DATA_DIR", dir);
+    var a: App = .init(gpa, io, 1);
+    defer a.deinit();
+    a.env = &env;
+    a.engine.state = .connected;
+    // No socket or child process. Stand in for the engine with local replies.
+    a.engine.scene = try std.json.parseFromSlice(std.json.Value, gpa,
+        \\{"StopEngineForUpdate":{"$seq":[{"$err":"The local engine is busy"},{"$err":"unknown method"},{"pid":17},{"pid":2000000000}]}}
+    , .{});
+    const stamp = if (builtin.os.tag == .windows) engine_cli.windows_pid_name else engine_cli.lock_name;
+    try tmp.dir.writeFile(io, .{ .sub_path = stamp, .data = "2000000000\n" });
+    requestUpdateStop(&a);
+    try testing.expectEqual(@as(usize, 0), a.engine.sent.items.len);
+
+    const lock = try tmp.dir.createFile(io, engine_cli.lock_name, .{ .read = true, .truncate = false, .lock = .exclusive, .lock_nonblocking = true });
+    defer lock.close(io);
+    for (0..4) |i| {
+        requestUpdateStop(&a);
+        requestUpdateStop(&a); // A second request cannot race the first.
+        try testing.expectEqual(i + 1, a.engine.sent.items.len);
+        var req = try std.json.parseFromSlice(std.json.Value, gpa, a.engine.sent.items[i], .{});
+        defer req.deinit();
+        try testing.expectEqualStrings("StopEngineForUpdate", req.value.object.get("method").?.string);
+        try testing.expectEqual(@as(i64, 2_000_000_000), req.value.object.get("params").?.object.get("pid").?.integer);
+        try testing.expect(a.engine.pump());
+        try testing.expect(a.engine_start.update_stop_pid == null);
+        try testing.expectEqual(i == 3, a.engine.reconnect_fast.load(.acquire));
+        try testing.expectEqual(.connected, a.engine.state);
+        try testing.expect(a.engine_start.pid == null);
+        try testing.expectEqual(i + 1, a.engine.sent.items.len);
+    }
+}
+
+test "engine update accepts only a representable non-self owner of a held lock" {
+    try testing.expectEqual(@as(?u32, 73), updatePid(.{ .pid = 73 }, 99));
+    try testing.expectEqual(@as(?u32, null), updatePid(.none, 99));
+    for ([_]i64{ -1, 0, 1, 99, @as(i64, std.math.maxInt(u32)) + 1 }) |n| {
+        try testing.expectEqual(@as(?u32, null), updatePid(.{ .pid = n }, 99));
+    }
+    if (comptime builtin.os.tag != .windows) {
+        try testing.expectEqual(@as(?u32, null), updatePid(.{ .pid = @as(i64, std.math.maxInt(std.c.pid_t)) + 1 }, 99));
+    }
 }
