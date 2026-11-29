@@ -1,18 +1,12 @@
 name: lean-proofs
 
 on:
+  # A required check must report for every PR into main, including changes
+  # outside the proof directories. Keep the path optimization for pushes.
   pull_request:
-    paths:
-      - "apps/nano/lean-proofs/**"
-      - "apps/nano/src/telemetry_policy_vectors.csv"
-      - "apps/nano/src/ux_proof_vectors.csv"
-      - "apps/nano/src/performance_policy.zig"
-      - "apps/nano/src/ux_rules.zig"
-      - "apps/nano/src/motion_rules.zig"
-      - "apps/nano/src/tests_performance.zig"
-      - "apps/nano/src/tests_ux_proofs.zig"
-      - "scripts/check-nano-*.py"
-      - ".github/workflows/lean-proofs.yml"
+    branches: [main]
+  merge_group:
+    types: [checks_requested]
   push:
     branches: [main]
     paths:
