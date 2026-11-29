@@ -14,6 +14,7 @@ pub fn draw(c: *ui.Context, a: *App, k: theme.Colors, b: *Browser) void {
     if (c.shortcut(.{ .key = '-', .cmd = true })) b.applyZoom(.out);
     if (c.shortcut(.{ .key = '=', .cmd = true }) or c.shortcut(.{ .key = '+', .cmd = true, .shift = true })) b.applyZoom(.in);
     if (c.shortcut(.{ .key = '0', .cmd = true })) b.applyZoom(.reset);
+    if (comptime builtin.os.tag == .macos) if (b.starter) return drawArtboard(c, a, k, b);
     {
         const bar = ui.div(c).row().wFull().h(38).px(8).gap(4).itemsCenter().border(k.border).borderW(1);
         defer bar.end();
@@ -59,6 +60,8 @@ pub fn draw(c: *ui.Context, a: *App, k: theme.Colors, b: *Browser) void {
             if (kit.iconButton(c, k, .@"arrow-up-right", .{ .size = 24, .icon = 13, .tip = .{ .text = "Open in browser" } })) _ = @import("app_browser.zig").open_external_url(b.url);
         }
     }
+    // Generated HTML retains its original address, copy and reload controls.
+    if (comptime builtin.os.tag == .macos) if (b.isArtboard()) return drawArtboard(c, a, k, b);
     if (!b.usesEmbeddedWebView()) {
         drawBrowseViewport(c, a, k, b);
         return;
@@ -100,6 +103,47 @@ pub fn draw(c: *ui.Context, a: *App, k: theme.Colors, b: *Browser) void {
     } else if (a.window == null) {
         // ui.Tester renders native chrome without launching a browser process.
         ui.text(c, "Integrated browser", .{ .size = 12, .color = k.faint });
+    }
+}
+
+fn artboardButton(c: *ui.Context, k: theme.Colors, id: []const u8, label: []const u8, selected: bool) bool {
+    ui.key(c, id);
+    var button = ui.div(c).row().h(32).px(8).itemsCenter().rounded(6).control();
+    button = if (selected) button.bg(k.accent.alpha(0.14)).border(k.accent.alpha(0.35)).borderW(1) else button.bg(k.ink(0.05)).hover(k.hover);
+    defer button.end();
+    ui.text(c, label, .{ .size = 11, .weight = if (selected) .medium else .regular, .color = if (selected) k.accent else k.text });
+    return @import("control_behavior.zig").activate(c, button, k, label, true, selected);
+}
+
+fn drawArtboard(c: *ui.Context, a: *App, k: theme.Colors, b: *Browser) void {
+    {
+        const bar = ui.div(c).row().wFull().h(38).px(8).gap(4).itemsCenter().border(k.border).borderW(1);
+        defer bar.end();
+        if (b.starter and artboardButton(c, k, "artboard-back-canvas", "Back to canvas", false)) {
+            @import("app_panels.zig").openDesignCanvas(a);
+        }
+        if (!b.starter) ui.text(c, "Viewport", .{ .size = 11, .color = k.muted });
+        ui.spacer(c);
+        inline for (.{ .{ "artboard-fit", "Fit pane", @as(?u16, null) }, .{ "artboard-390", "390 px", @as(?u16, 390) }, .{ "artboard-768", "768 px", @as(?u16, 768) } }) |preset| {
+            if (artboardButton(c, k, preset[0], preset[1], b.artboard_width == preset[2])) {
+                b.artboard_width = preset[2];
+                a.redraw();
+            }
+        }
+    }
+    if (b.notice.text().len > 0) {
+        const notice = ui.div(c).column().wFull().px(12).py(8);
+        defer notice.end();
+        ui.text(c, b.notice.text(), .{ .size = 12, .wrap = true, .color = k.danger });
+    }
+    const area = ui.div(c).column().wFull().grow().h(0).itemsCenter().bg(k.panel);
+    defer area.end();
+    var body = ui.div(c).column().wFull().grow().h(0).center().gap(8);
+    if (b.artboard_width) |width| body = body.maxW(@floatFromInt(width));
+    defer body.end();
+    b.body_node = c.node(body.index).id;
+    if (a.window == null or a.offscreen) {
+        ui.text(c, "Live artboard preview is unavailable offscreen.", .{ .size = 12, .color = k.muted });
     }
 }
 

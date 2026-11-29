@@ -69,6 +69,10 @@ pub const Browser = struct {
     artifact_id: ?[]u8 = null,
     frame_url: ?[]u8 = null,
     native: ?*Native = null,
+    starter: bool = false,
+    draft_owner: ?Source = null,
+    /// A ceiling in logical points, not a magnification or device identity.
+    artboard_width: ?u16 = null,
     zoom: f64 = 1.0,
     body_node: u64 = 0,
     editing: bool = false,
@@ -95,11 +99,19 @@ pub const Browser = struct {
         gpa.destroy(b);
     }
 
+    pub fn isArtboard(b: *const Browser) bool {
+        return b.starter or (if (b.saved_view) |v| v.kind == .html else false);
+    }
+
     pub fn usesEmbeddedWebView(b: *const Browser) bool {
-        return b.artifact_id != null or @import("ux_rules.zig").BrowseConnect.routeUrl(b.url) == .local_saved_view;
+        return b.starter or b.artifact_id != null or @import("ux_rules.zig").BrowseConnect.routeUrl(b.url) == .local_saved_view;
     }
 
     pub fn belongsTo(b: *const Browser, parent: ?[]const u8) bool {
+        if (b.draft_owner) |original| {
+            const now = draftSource(b.app) orelse return false;
+            return parent == null and std.meta.eql(now, original);
+        }
         const p = parent orelse return false;
         if (std.mem.eql(u8, b.parent, p)) return true;
         if (b.app.selected) |sel| if (std.mem.eql(u8, sel, p)) {
@@ -111,7 +123,7 @@ pub const Browser = struct {
     }
 
     pub fn navigate(b: *Browser, input: []const u8) void {
-        if (b.saved_view != null or b.artifact_id != null or source(b.app, b.parent) == null) return;
+        if (b.starter or b.saved_view != null or b.artifact_id != null or source(b.app, b.parent) == null) return;
         const url = web.normalize(b.app.gpa, input) catch |err| {
             b.notice.set(web.message(err));
             b.app.redraw();
@@ -137,16 +149,17 @@ pub const Browser = struct {
 
     pub fn ensureNative(b: *Browser) void {
         if (comptime builtin.os.tag != .macos) return;
-        if (b.native != null or b.url.len == 0 or b.app.window == null) return;
+        if (b.native != null or (b.url.len == 0 and !b.starter) or b.app.window == null) return;
         if (!b.usesEmbeddedWebView()) return;
         const home = if (b.app.env) |env| env.get("HOME") orelse "" else "";
-        const n = Native.createWithOptions(b.app.gpa, b.app.io, home, .{ .ctx = b, .changed = nativeChanged }, b.artifact_id != null) catch {
+        const events = @import("browser_native.zig").Events{ .ctx = b, .changed = nativeChanged };
+        const n = (if (b.starter) Native.createStarter(b.app.gpa, b.app.io, events) else Native.createWithOptions(b.app.gpa, b.app.io, home, events, b.artifact_id != null)) catch {
             b.notice.set("The integrated browser could not start.");
             return;
         };
         b.native = n;
         if (b.zoom != 1.0) n.setZoom(b.zoom);
-        n.navigate(b.frame_url orelse b.url);
+        if (b.starter) n.loadStarter() else n.navigate(b.frame_url orelse b.url);
     }
 
     pub fn applyZoom(b: *Browser, dir: enum { in, out, reset }) void {
@@ -171,15 +184,15 @@ pub const Browser = struct {
         const b: *Browser = @ptrCast(@alignCast(ctx));
         const n = b.native orelse return;
         const title = n.title();
-        if (title.len > 0 and b.artifact_id == null) b.title.set(title);
+        if (title.len > 0 and b.artifact_id == null and !b.starter) b.title.set(title);
         const url = n.url();
-        if (b.saved_view == null and b.artifact_id == null and url.len > 0 and web.allowedNavigation(url) and !std.mem.eql(u8, b.url, url)) {
+        if (!b.starter and b.saved_view == null and b.artifact_id == null and url.len > 0 and web.allowedNavigation(url) and !std.mem.eql(u8, b.url, url)) {
             if (b.app.gpa.dupe(u8, url)) |owned| {
                 b.app.gpa.free(b.url);
                 b.url = owned;
             } else |_| {}
         }
-        if (!b.editing and b.artifact_id == null and url.len > 0) b.address.set(url);
+        if (!b.editing and !b.starter and b.artifact_id == null and url.len > 0) b.address.set(url);
         if (n.error_len > 0) b.notice.set(n.error_text[0..n.error_len]) else b.notice.clear();
         b.app.redraw();
     }
@@ -242,6 +255,29 @@ pub fn openLink(a: *App, parent: []const u8, url: []const u8) void {
         return;
     }
     openInternalLink(a, parent, url);
+}
+
+// A built-in specimen is also available before the first chat. This does
+// not grant a draft access to project files or another chat's saved pages.
+fn draftSource(a: *const App) ?Source {
+    if (a.selected != null or a.view.settings_open or a.view.write_open or a.bots.page != .none) return null;
+    if (a.tabs.active >= a.tabs.identities.items.len) return .{ .tab = 0 };
+    const id = a.tabs.identities.items[a.tabs.active];
+    return .{ .tab = id.workspace, .pane = id.pane };
+}
+
+pub fn openDesignStarter(a: *App) void {
+    if (comptime builtin.os.tag != .macos) return;
+    const owner = (if (a.selected) |parent| source(a, parent) else draftSource(a)) orelse return;
+    const b = Browser.create(a, a.selected orelse "") catch return;
+    b.starter = true;
+    b.pending_source = owner;
+    if (a.selected == null) b.draft_owner = owner;
+    b.focus_address = false;
+    b.title.set("Live artboards");
+    if (a.panels.pending_browser) |old| old.destroy();
+    a.panels.pending_browser = b;
+    a.redraw();
 }
 
 pub fn openBlank(a: *App) void {
@@ -321,7 +357,7 @@ pub fn settleFrame(a: *App) void {
         var i: usize = 0;
         while (i < a.panels.tabs.items.len) {
             const tab = a.panels.tabs.items[i];
-            if (tab.browser) |old| if (a.findChat(old.parent) == null) {
+            if (tab.browser) |old| if (old.draft_owner == null and a.findChat(old.parent) == null) {
                 const before = a.panels.tabs.items.len;
                 @import("app_panels.zig").closeTab(a, i);
                 if (a.panels.tabs.items.len < before) continue;
@@ -332,13 +368,13 @@ pub fn settleFrame(a: *App) void {
     const b = a.panels.pending_browser orelse return;
     a.panels.pending_browser = null;
     const original = b.pending_source orelse return b.destroy();
-    const owner = source(a, b.parent) orelse return b.destroy();
+    const owner = (if (b.draft_owner != null) draftSource(a) else source(a, b.parent)) orelse return b.destroy();
     if (owner.tab != original.tab or owner.pane != original.pane or
         (original.project != null and original.project != owner.project)) return b.destroy();
     // A peer link is delivered before deferred pointer promotion. Promote
     // through the ordinary path so canvas text/model/device choices park too.
     const selected = if (a.selected) |id| std.mem.eql(u8, id, b.parent) else false;
-    if (!selected) {
+    if (!selected and b.draft_owner == null) {
         const pane_index = owner.pane_index orelse return b.destroy();
         a.focusPane(pane_index);
         if (a.selected == null or !std.mem.eql(u8, a.selected.?, b.parent)) return b.destroy();
@@ -361,6 +397,15 @@ pub fn settleFrame(a: *App) void {
         return;
     }
     const p = &a.panels;
+    if (b.starter) for (p.tabs.items, 0..) |tab, i| {
+        const existing = tab.browser orelse continue;
+        if (!existing.starter or !std.mem.eql(u8, b.parent, existing.parent) or !std.meta.eql(existing.draft_owner, b.draft_owner)) continue;
+        b.destroy();
+        @import("app_panels.zig").showTab(a, i);
+        p.host_open = true;
+        a.view.strip.focused = .host;
+        return;
+    };
     p.tabs.append(p.gpa, .{ .kind = .browser, .browser = b, .shown = p.bumpShown() }) catch return b.destroy();
     p.active = p.tabs.items.len - 1;
     p.host_open = true;

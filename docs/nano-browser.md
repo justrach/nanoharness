@@ -36,6 +36,16 @@ handles. WebKit is allocated only when a nonempty Browser tab is actually
 shown; the normal native app's startup does not create browser processes.
 Browser navigation is event driven, not polled.
 
+## Live design artboards (macOS)
+
+Open **Design Canvas** (`⌘⌥D`) and choose **Open live artboards**. The bundled Field Atlas starter works even in an empty draft, with no server, account, or browse.app installation. Select **Index** or **Detail** to interact with the two screens. **Fit pane** follows the current window; **390 px** and **768 px** cap the actual WebKit viewport rather than stretching a screenshot. Narrower panes still fit. **Back to canvas** leaves the page intact for the next visit.
+
+The same width controls are available on your own local generated HTML: open the generated-page chip in its conversation. This does not grant file access to arbitrary HTML, sign the starter into websites, or replace the paired browser that handles public sites. WebKit is created on demand. The bundled specimen uses a nonpersistent data store, has no IPC bridge and makes no network requests.
+
+**Standalone on this Mac:** `python3 scripts/package-design-preview.py` builds the checkout-local `target/design-preview/Harness Design Preview.app`. Double-click it to go straight to the artboards, without starting the engine or touching your installed Harness. The original, responsive HTML can also be opened directly at `apps/nano/src/design_artboards.html`. For offscreen WebKit renders run `swift scripts/render-design-artboard.swift`; PNGs are saved in `target/design-preview/`. The native bundle can also export its own toolbar and mounted page together using `--nanoui-snapshot=PATH`; see `docs/test-plans/live-design-artboards.md`.
+
+**Reference:** Cydonia `f0d43303dcce5a8b69d2b996c8ded5012e015e83`, `crates/prompts/resources/design.md` and `crates/gui/src/view/design/{mod,preview,toolbar}.rs`. We adapted its shared viewport and interactive artboard review, not its source, workspace file loader, or authenticated browser automation.
+
 ## Preview consumers
 
 graff stops a background server that is still listening only when

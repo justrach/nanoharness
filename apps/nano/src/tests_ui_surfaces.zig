@@ -215,6 +215,64 @@ test "closing a subagent cancels its pending feed before retiring the rendered r
     try testing.expectEqual(@as(usize, 0), h.a.panels.retired.items.len);
 }
 
+test "design artboard opens locally, resizes a real browser viewport and returns to the same canvas" {
+    if (@import("builtin").os.tag != .macos) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    h.a.composer.set("A draft that must stay put");
+    @import("app_panels.zig").openDesignCanvas(&h.a);
+    h.t.settle(0.2);
+    try testing.expect(h.t.hasText("Open live artboards"));
+    try h.t.clickText("Open live artboards");
+    h.t.settle(0.2);
+    const b = h.a.panels.activeTab().?.browser.?;
+    try testing.expect(b.usesEmbeddedWebView());
+    try testing.expect(b.native == null); // The headless UI doesn't launch WebKit.
+    try testing.expect(h.t.hasText("Fit pane"));
+    const wide = h.t.ctx.rects.get(b.body_node).?.w;
+    try testing.expect(wide > 390);
+    try h.t.clickText("390 px");
+    h.t.settle(0.2);
+    try testing.expectApproxEqAbs(@as(f32, 390), h.t.ctx.rects.get(b.body_node).?.w, 1);
+    try h.t.clickText("768 px");
+    h.t.settle(0.2);
+    try testing.expectApproxEqAbs(@min(wide, 768), h.t.ctx.rects.get(b.body_node).?.w, 1);
+    try h.t.clickText("Fit pane");
+    h.t.settle(0.2);
+    try testing.expectApproxEqAbs(wide, h.t.ctx.rects.get(b.body_node).?.w, 1);
+    try h.t.clickText("Back to canvas");
+    h.t.settle(0.1);
+    try testing.expect(h.t.hasText("Open live artboards"));
+    try h.t.clickText("Open live artboards");
+    h.t.settle(0.1);
+    try testing.expectEqual(@as(usize, 2), h.a.panels.tabs.items.len);
+    try testing.expect(h.a.panels.activeTab().?.browser.? == b);
+    try testing.expectEqualStrings("A draft that must stay put", h.a.composer.text());
+    try testing.expectEqualStrings("synthetic-parent", h.a.selected.?);
+}
+
+test "design artboard works in a fresh draft and does not migrate to a different draft" {
+    if (@import("builtin").os.tag != .macos) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    h.a.newTab();
+    try testing.expect(h.a.selected == null);
+    @import("app_panels.zig").openDesignCanvas(&h.a);
+    h.t.settle(0.2);
+    try h.t.clickText("Open live artboards");
+    h.t.settle(0.2);
+    const b = h.a.panels.activeTab().?.browser.?;
+    try testing.expect(b.starter);
+    try testing.expect(h.a.browse_conn == null);
+    try testing.expect(b.native == null);
+    h.a.newTab();
+    try testing.expect(!b.belongsTo(h.a.selected));
+    h.t.settle(0.1);
+    try testing.expect(!h.t.hasText("Back to canvas"));
+}
+
 test "the native side-surface picker offers Browser and accepts localhost addresses" {
     var h: Harness = undefined;
     try h.init();
@@ -229,6 +287,7 @@ test "the native side-surface picker offers Browser and accepts localhost addres
     h.t.key(.enter);
     h.t.settle(0.1);
     try testing.expect(h.t.hasText("http://localhost:31997/"));
+    try testing.expect(!h.t.hasText("Fit pane"));
     try testing.expectEqualStrings("synthetic-parent", h.a.selected.?);
 }
 
@@ -290,6 +349,13 @@ test "generated-page chips open only their local host's validated page and lock 
     try testing.expectEqual(@as(usize, 1), h.a.panels.tabs.items.len);
     const b = h.a.panels.tabs.items[0].browser.?;
     try testing.expectEqualStrings("graff-view://html/0123456789abcdef0123456789abcdef", b.url);
+    if (comptime @import("builtin").os.tag == .macos) {
+        try testing.expect(h.t.hasText("Fit pane"));
+        try h.t.clickText("390 px");
+        h.t.settle(0.1);
+        try testing.expectEqual(@as(?u16, 390), b.artboard_width);
+        try testing.expect(!h.t.hasText("Back to canvas"));
+    }
     b.navigate("https://example.com/");
     try testing.expectEqualStrings("graff-view://html/0123456789abcdef0123456789abcdef", b.url);
     // ui.Tester never starts WebKit, even after opening a Browser tab.

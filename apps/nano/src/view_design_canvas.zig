@@ -18,6 +18,17 @@ pub fn draw(c: *ui.Context, a: *App, k: theme.Colors) void {
     defer root.end();
 
     toolbar(c, a, k, s, audit);
+    if (comptime @import("builtin").os.tag == .macos) {
+        const header = ui.div(c).row().wFull().px(10).py(5).gap(10).itemsCenter().bg(k.shell);
+        defer header.end();
+        ui.key(c, "design-open-live-artboards");
+        const button = ui.div(c).row().h(32).px(10).itemsCenter().rounded(6).bg(k.ink(0.06)).hover(k.hover).control();
+        defer button.end();
+        ui.text(c, "Open live artboards", .{ .size = 11, .weight = .medium, .color = k.text });
+        if (@import("control_behavior.zig").activate(c, button, k, "Open live artboards", true, false)) {
+            @import("app_browser.zig").openDesignStarter(a);
+        }
+    }
     _ = c.leaf(.{ .width = .fill, .height = .{ .px = 1 }, .background = k.border }, .none, null);
 
     const body = ui.div(c).row().wFull().grow().h(0).clip();

@@ -1,0 +1,21 @@
+{
+  "width": 1400,
+  "height": 900,
+  "scale": 1,
+  "dark": false,
+  "surface": "opaque",
+  "openDesignCanvas": true,
+  "steps": [
+    {"expect": "Open live artboards"},
+    {"snap": "design-canvas"},
+    {"click": "Open live artboards"},
+    {"expect": "Back to canvas"},
+    {"expect": "Fit pane"},
+    {"click": "390 px"},
+    {"snap": "artboard-chrome"},
+    {"click": "768 px"},
+    {"click": "Fit pane"},
+    {"click": "Back to canvas"},
+    {"expect": "Open live artboards"}
+  ]
+}

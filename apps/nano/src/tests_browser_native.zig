@@ -16,6 +16,33 @@ fn prepareAppKit() void {
     _ = nanoui.objc.msg(nanoui.objc.Object, nanoui.objc.class("NSApplication"), "sharedApplication", .{});
 }
 
+test "design artboard loads offline in Nano's actual isolated WebKit instance" {
+    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    const objc = nanoui.objc;
+    const pool = objc.Pool.push();
+    defer pool.pop();
+    prepareAppKit();
+    var probe: Probe = .{};
+    const native = try @import("browser_native.zig").Native.createStarter(testing.allocator, testing.io, .{ .ctx = &probe, .changed = Probe.changed });
+    defer native.destroy();
+    const parent = objc.msg(objc.Object, objc.alloc("NSView"), "initWithFrame:", .{objc.CGRect{ .size = .{ .width = 900, .height = 600 } }});
+    defer objc.release(parent);
+    native.mount(parent, .{ .x = 0, .y = 0, .w = 390, .h = 600 });
+    native.loadStarter();
+    nanoui.runFor(1);
+    try testing.expectEqualStrings("Field Atlas — artboard review", native.title());
+    try testing.expectEqualStrings("about:blank", native.url());
+    try testing.expect(!native.allowsBackForwardGestures());
+    const config = objc.msg(objc.Object, native.view, "configuration", .{});
+    try testing.expect(!objc.msg(objc.BOOL, objc.msg(objc.Object, config, "websiteDataStore", .{}), "isPersistent", .{}));
+    native.navigate("https://example.invalid/");
+    native.mount(parent, .{ .x = 0, .y = 0, .w = 768, .h = 600 });
+    const frame = objc.msg(objc.CGRect, native.view, "frame", .{});
+    try testing.expectEqual(@as(f64, 768), frame.size.width);
+    try testing.expectEqualStrings("Field Atlas — artboard review", native.title());
+    try testing.expectEqualStrings("about:blank", native.url());
+}
+
 test "the native Browser renders a generated page without injecting an app bridge" {
     if (builtin.os.tag != .macos) return error.SkipZigTest;
     const objc = nanoui.objc;

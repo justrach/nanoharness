@@ -906,7 +906,7 @@ pub const App = struct {
         if (a.window != null and !a.offscreen) if (a.browse_conn) |bc| {
             const ux_bc = @import("ux_rules.zig").BrowseConnect;
             const browser_vis = a.panels.host_open and if (a.panels.activeTab()) |tb|
-                (tb.kind == .browser and if (tb.browser) |br| ux_bc.routeUrl(br.url) == .external_browse and br.belongsTo(a.selected) else false) or
+                (tb.kind == .browser and if (tb.browser) |br| !br.usesEmbeddedWebView() and br.belongsTo(a.selected) else false) or
                     (tb.kind == .design_canvas and a.view.design.source == .browse_snapshot)
             else
                 false;

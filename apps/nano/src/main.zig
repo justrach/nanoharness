@@ -15,17 +15,50 @@ const Lifecycle = @import("window_lifecycle.zig").Lifecycle;
 pub const std_options: std.Options = .{ .log_level = .warn, .enable_segfault_handler = true };
 
 pub fn main(init: std.process.Init) !void {
+    // The standalone artboard review uses the same native pane but no account,
+    // engine, settings file, updater, telemetry, or CLI installation.
+    const preview_only = preview: {
+        if (comptime @import("builtin").os.tag != .macos) break :preview false;
+        const args = try init.minimal.args.toSlice(init.arena.allocator());
+        // Finder launches the specially named executable without command-line flags.
+        if (args.len > 0 and std.mem.eql(u8, std.fs.path.basename(args[0]), "harness-design-preview")) break :preview true;
+        for (args) |arg| if (std.mem.eql(u8, arg, "--design-preview")) break :preview true;
+        break :preview false;
+    };
     if (comptime @import("builtin").os.tag == .macos) {
-        @import("mac_bundle.zig").seed(init.gpa, init.io, init.environ_map);
+        if (!preview_only) @import("mac_bundle.zig").seed(init.gpa, init.io, init.environ_map);
     }
     theme.registerFonts();
     var a: App = .init(init.gpa, init.io, Engine.portFrom(init.environ_map));
     defer a.deinit();
     var lifecycle: Lifecycle = .{ .state = &a, .navigation = &a.external_navigation };
-    const app = try nanoui.App.create(init, lifecycle.options());
+    var options = lifecycle.options();
+    if (preview_only) {
+        options.name = "Harness Design Preview";
+        options.quit_on_last_window_closed = true;
+        options.on_open_urls = null;
+        lifecycle.navigation = null;
+    }
+    const app = try nanoui.App.create(init, options);
     defer app.destroy();
     lifecycle.native = app;
     defer lifecycle.detach();
+    if (preview_only) {
+        a.view.setup_checked = true;
+        @import("app_browser.zig").openDesignStarter(&a);
+        @import("app_browser.zig").settleFrame(&a);
+        a.view.strip.expanded = .host;
+        try lifecycle.open();
+        try app.run();
+        if (comptime @import("builtin").os.tag == .macos) if (app.flags.snapshot) |path| {
+            if (a.panels.activeTab()) |tab| if (tab.browser) |b| if (b.starter) {
+                const win = a.window orelse return error.NoNativeWindow;
+                const size = win.nativeView() orelse return error.NoNativeWindow;
+                try @import("design_snapshot.zig").includeStarter(b.native orelse return error.ArtboardNotMounted, path, size.width, size.height);
+            };
+        };
+        return;
+    }
     const harness_override = init.environ_map.get("HARNESS_NANO_HARNESS");
     a.new_harness = try init.gpa.dupe(u8, harness_override orelse "graff");
     a.settings = .open(init.gpa, init.io, init.environ_map);

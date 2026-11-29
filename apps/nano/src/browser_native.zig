@@ -21,6 +21,7 @@ pub const Native = struct {
     events: Events,
     saved_view: ?saved.View = null,
     ephemeral: bool = false,
+    starter: bool = false,
     loading: bool = false,
     visible: bool = false,
     attached: bool = false,
@@ -82,6 +83,21 @@ pub const Native = struct {
         return self;
     }
 
+    /// This browser has no file base, URL scheme handler, persistent data or app bridge.
+    pub fn createStarter(gpa: std.mem.Allocator, io: std.Io, events: Events) !*Native {
+        const n = try createWithOptions(gpa, io, "", events, true);
+        n.starter = true;
+        objc.msg(void, n.view, "setAllowsBackForwardNavigationGestures:", .{objc.NO});
+        return n;
+    }
+
+    pub fn loadStarter(s: *Native) void {
+        if (!s.starter) return;
+        const pool = objc.Pool.push();
+        defer pool.pop();
+        _ = objc.msg(?objc.Object, s.view, "loadHTMLString:baseURL:", .{ objc.nsString(@embedFile("design_artboards.html")), @as(?objc.Object, null) });
+    }
+
     pub fn destroy(s: *Native) void {
         // WebKit may still deliver a cancellation after removeFromSuperview.
         objc.setZig(s.delegate, null);
@@ -96,6 +112,7 @@ pub const Native = struct {
     }
 
     pub fn navigate(s: *Native, address: []const u8) void {
+        if (s.starter) return;
         const generated = saved.fromUrl(address);
         const sandboxed = s.ephemeral and @import("artifact_url.zig").isSandboxFrameUrl(address);
         if (s.ephemeral and !sandboxed) return;
@@ -157,6 +174,7 @@ pub const Native = struct {
     }
 
     pub fn reload(s: *Native) void {
+        if (s.starter) return s.loadStarter();
         _ = objc.msg(?objc.Object, s.view, "reload", .{});
     }
 
@@ -193,7 +211,9 @@ fn decide(delegate: objc.Object, _: objc.SEL, _: objc.Object, action: objc.Objec
     const address = objc.fromNSString(objc.msg(?objc.Object, url, "absoluteString", .{}));
     const frame = objc.msg(?objc.Object, action, "targetFrame", .{});
     const main = if (frame) |f| objc.msg(objc.BOOL, f, "isMainFrame", .{}) else true;
-    const allowed = if (s.ephemeral)
+    const allowed = if (s.starter)
+        frame != null and main and std.mem.eql(u8, address, "about:blank")
+    else if (s.ephemeral)
         (if (main) @import("artifact_url.zig").isSandboxFrameUrl(address) else std.mem.startsWith(u8, address, "https://") or std.mem.eql(u8, address, "about:blank"))
     else if (s.saved_view) |view|
         saved.allowedNavigation(view, address, main)
