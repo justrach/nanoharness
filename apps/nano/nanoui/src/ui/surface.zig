@@ -547,14 +547,20 @@ pub const Surface = struct {
     }
 
     pub fn occlusionChanged(self: *Surface) void {
+        self.setOcclusionVisible(objc.msg(objc.BOOL, self.window.nswindow, "isVisible", .{}) and (objc.msg(objc.NSUInteger, self.window.nswindow, "occlusionState", .{}) & 2 != 0));
+    }
+
+    pub fn setOcclusionVisible(self: *Surface, visible_now: bool) void {
         const was = self.is_visible;
-        self.is_visible = objc.msg(objc.BOOL, self.window.nswindow, "isVisible", .{}) and (objc.msg(objc.NSUInteger, self.window.nswindow, "occlusionState", .{}) & 2 != 0);
+        self.is_visible = visible_now;
         if (was and !self.is_visible) {
             self.pending = true;
             self.released = true;
             self.renderer.resize(.{ .w = 1, .h = 1 }, self.scale);
             self.text.images.trimDecoded();
-            _ = self.ctx.arena.reset(.{ .retain_with_limit = 64 * 1024 });
+            // AppKit can still read the published frame while hidden. Defer the
+            // trim to Context.begin, when it is safe to recycle that tree's text.
+            self.ctx.trim_frame_arena = true;
         } else if (!was and self.is_visible) {
             if (self.released) {
                 self.released = false;
