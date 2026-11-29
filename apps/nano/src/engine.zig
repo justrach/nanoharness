@@ -179,13 +179,6 @@ pub const Engine = struct {
         if (e.state == .connected) if (e.client) |c| c.sendText(frame) catch {};
     }
 
-    /// Wakes the reader thread to reconnect immediately after replacing an
-    /// older engine process.
-    pub fn disconnectForRestart(e: *Engine) void {
-        e.reconnect_fast.store(true, .release);
-        if (e.live.load(.acquire)) |c| c.shutdown();
-    }
-
     fn run(e: *Engine) void {
         var buf: std.ArrayList(u8) = .empty;
         defer buf.deinit(e.gpa);

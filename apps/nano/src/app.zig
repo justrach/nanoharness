@@ -1907,22 +1907,20 @@ pub const App = struct {
             const updates = @import("view_updates.zig");
             const live_session = !a.offscreen and a.engine.scene == null and
                 (if (a.env) |env| env.get("HARNESS_NANO_NO_ENGINE_START") == null else false);
-            switch (updates.decideEngineVersionAction(
+            const action = updates.decideEngineVersionAction(
                 @import("build_info").version,
                 ver_val.string,
                 live_session,
                 a.engine_start.replaced_once,
-            )) {
+            );
+            switch (action) {
                 .up_to_date => a.view.sidebar_notice_len = 0,
-                .replace_old_session => {
-                    @import("engine_start.zig").replaceOlderEngine(a);
-                    return;
-                },
-                .notify_only => {
+                .replace_old_session, .notify_only => {
                     var notice_buf: [280]u8 = undefined;
                     if (updates.olderEngineNotice(&notice_buf, @import("build_info").version, ver_val.string)) |msg| {
                         a.setSidebarNotice(msg, null);
                     }
+                    if (action == .replace_old_session) @import("engine_start.zig").replaceOlderEngine(a);
                 },
             }
         };
