@@ -5761,6 +5761,77 @@ mod pick_model_value_tests {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
+    #[test]
+    fn graff_bundle_fallback_survives_failed_managed_seed() {
+        use std::os::unix::fs::PermissionsExt;
+
+        const CHILD: &str = "HARNESS_TEST_MAC_BUNDLE_FALLBACK_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+            let bundle = home.parent().unwrap().join("Fixture.app");
+            let bundled = bundle.join("Contents/Resources/bin/graff");
+            let managed = home.join(".harness/bin/graff");
+            assert_eq!(crate::graff_bundle::bundled(), Some(bundled.clone()));
+            // A regular file at .harness makes creation fail without relying
+            // on the effective user's permissions or a timing race.
+            assert!(crate::graff_bundle::seed_managed().is_err());
+            assert_eq!(
+                std::fs::read(home.join(".harness")).unwrap(),
+                b"synthetic blocker"
+            );
+            let candidates = graff_install_paths();
+            assert!(!candidates.contains(&managed));
+            assert!(candidates.contains(&bundled));
+            let resolved = crate::executable::find_on_paths_matching_with(
+                "graff",
+                candidates,
+                &|_| None,
+                None,
+                crate::executable::Platform::Unix,
+                |_| true,
+            );
+            assert_eq!(resolved, Some(bundled));
+            return;
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let home = root.join("home");
+        let macos = root.join("Fixture.app/Contents/MacOS");
+        let bin = root.join("Fixture.app/Contents/Resources/bin");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&macos).unwrap();
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(home.join(".harness"), b"synthetic blocker").unwrap();
+        let graff = bin.join("graff");
+        std::fs::write(&graff, b"#!/bin/sh\nprintf 'graff 0.0.0.1\\n'\n").unwrap();
+        std::fs::set_permissions(&graff, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let engine = macos.join("harness-engine");
+        let current = std::env::current_exe().unwrap();
+        if std::fs::hard_link(&current, &engine).is_err() {
+            std::fs::copy(&current, &engine).unwrap();
+        }
+        let output = std::process::Command::new(engine)
+            .env_clear()
+            .env("HOME", &home)
+            .env("PATH", "/nonexistent")
+            .env(CHILD, "1")
+            .args([
+                "--exact",
+                "acp::tests::graff_bundle_fallback_survives_failed_managed_seed",
+                "--nocapture",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "fixture child failed: {}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
     #[test]
     fn a_resumed_graff_session_resumes_from_the_save_it_reported() {
         let moved: Result<Value, HarnessError> = Ok(json!({
