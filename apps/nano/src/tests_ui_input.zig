@@ -572,6 +572,163 @@ test "a paste beyond the inline limit is kept losslessly as a text attachment" {
     for (h.t.text.images.decoded.values()) |d| try testing.expect(d != null);
 }
 
+fn pastedTextTile(h: *const Harness) !ui.Rect {
+    const composer = h.a.view.composer_anchor orelse return error.NoComposer;
+    for (h.t.ctx.nodes.items) |node| {
+        const r = node.rect;
+        if (r.w == 56 and r.h == 56 and composer.contains(.{ .x = r.x + 28, .y = r.y + 28 })) return r;
+    }
+    return error.NoAttachmentTile;
+}
+
+test "pasted-text preview opens on click, scrolls, copies a selection, and closes without sending" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    const first = "Synthetic first line";
+    const second = "Synthetic second line";
+    const line = "A synthetic filler line that makes the text large enough to be staged as an attachment.\n";
+    var lines: [line.len * 240]u8 = undefined;
+    for (0..240) |i| @memcpy(lines[i * line.len ..][0..line.len], line);
+    const bytes = try std.fmt.allocPrint(testing.allocator, "{s}\r\n\r\n{s}\n{s}Synthetic last line", .{ first, second, &lines });
+    defer testing.allocator.free(bytes);
+    const rendered = try std.fmt.allocPrint(testing.allocator, "{s}\n\n{s}\n{s}Synthetic last line", .{ first, second, &lines });
+    defer testing.allocator.free(rendered);
+    var clipboard: ClipboardFixture = .{ .text = bytes };
+    h.a.attachments.source = .{ .ctx = &clipboard, .read = ClipboardFixture.read };
+    h.a.engine.scene = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\{"UploadChunk":{},"UploadCommit":{"path":"/synthetic/uploads/pasted-text.txt"},"QueueCommand":{}}
+    , .{});
+    h.a.engine.state = .connected;
+    h.t.textOps(&.{.{ .insert = "Keep this draft" }});
+    try testing.expect(h.t.shortcut(.{ .key = 'v', .cmd = true }));
+    h.t.settle(0.3);
+    for (0..20) |_| if (!h.a.engine.pump()) break;
+    h.t.settle(0.3);
+    try testing.expect(@import("app_attachments.zig").ready(&h.a));
+    const tile = try pastedTextTile(&h);
+    try testing.expect(!h.t.hasText("Close preview"));
+    h.t.click(tile.x + 28, tile.y + 28);
+    h.t.settle(0.3);
+    h.snap("pasted-text-click");
+    try testing.expect(h.t.hasText("Close preview"));
+    try testing.expect(h.t.hasText(rendered));
+
+    const r = h.t.findText(rendered) orelse return error.NoPreviewText;
+    // Drag across the first line, then use the platform's Copy shortcut.
+    h.t.drag(r.x + 0.1, r.y + 8, r.x + 165, r.y + 8);
+    _ = h.t.shortcut(.{ .key = 'c', .cmd = true });
+    try testing.expectEqualStrings(first, h.t.clipboard.items);
+    try testing.expect(h.t.shortcut(.{ .key = ui.Shortcut.enter, .cmd = true }));
+    try testing.expect(h.t.hasText("Close preview"));
+    h.t.scroll(r.x + 20, r.y + 60, -240);
+    h.t.settle(0.3);
+    const scrolled = h.t.findText(rendered) orelse return error.NoScrolledPreviewText;
+    try testing.expect(scrolled.y < r.y);
+    try h.t.clickText("Close preview");
+    try testing.expect(!h.t.hasText("Close preview"));
+    try testing.expect(!h.t.hasText(rendered));
+    try testing.expectEqualStrings("Keep this draft", h.a.composer.text());
+    try testing.expectEqualSlices(u8, bytes, h.a.attachments.items.items[0].bytes);
+    try testing.expectEqual(@as(usize, 0), h.a.pending_sends.items.len);
+
+    for ([_]struct { dark: bool, fullscreen: bool, snap: []const u8 }{
+        .{ .dark = true, .fullscreen = false, .snap = "pasted-text-dark" },
+        .{ .dark = false, .fullscreen = true, .snap = "pasted-text-light-fullscreen" },
+        .{ .dark = true, .fullscreen = true, .snap = "pasted-text-dark-fullscreen" },
+    }) |variant| {
+        appearance.setMode(&h.a, if (variant.dark) .dark else .light);
+        h.a.applyFullScreenState(variant.fullscreen);
+        h.t.settle(0.3);
+        const next_tile = try pastedTextTile(&h);
+        h.t.click(next_tile.x + 28, next_tile.y + 28);
+        h.t.settle(0.3);
+        try testing.expect(h.t.hasText("Close preview"));
+        const reopened = h.t.findText(rendered) orelse return error.NoReopenedPreviewText;
+        try testing.expectApproxEqAbs(r.y, reopened.y, 1);
+        h.snap(variant.snap);
+        try testing.expect(h.t.shortcut(.{ .key = ui.Shortcut.escape }));
+        try testing.expect(!h.t.hasText("Close preview"));
+    }
+    try testing.expectEqualStrings("Keep this draft", h.a.composer.text());
+}
+
+test "pasted-text preview keeps retry and remove separate and closes on chat change" {
+    const attachments = @import("app_attachments.zig");
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    h.a.engine.scene = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\{"UploadChunk":{"$seq":[{"$err":"Synthetic upload failed"},{}]},"UploadCommit":{"path":"/synthetic/uploads/pasted-text.txt"}}
+    , .{});
+    h.a.engine.state = .connected;
+    const bytes: [20 * 1024]u8 = @splat('r');
+    var clipboard: ClipboardFixture = .{ .text = &bytes };
+    h.a.attachments.source = .{ .ctx = &clipboard, .read = ClipboardFixture.read };
+    try testing.expect(h.t.shortcut(.{ .key = 'v', .cmd = true }));
+    h.t.settle(0.3);
+    const item = h.a.attachments.items.items[0];
+    try testing.expect(item.status == .failed);
+    var tile = try pastedTextTile(&h);
+    h.t.click(tile.x + 28, tile.y + 28);
+    h.t.settle(0.2);
+    try testing.expect(h.t.hasText("Close preview"));
+    try testing.expect(item.status == .failed);
+    h.a.openChat("synthetic-other", null);
+    h.t.settle(0.2);
+    try testing.expect(!h.t.hasText("Close preview"));
+    try testing.expect(!h.t.hasText(&bytes));
+    try testing.expectEqual(@as(usize, 0), attachments.count(&h.a));
+    h.a.openChat("input", null);
+    h.t.settle(0.2);
+    try testing.expect(!h.t.hasText("Close preview"));
+    try testing.expectEqual(@as(usize, 1), attachments.count(&h.a));
+    tile = try pastedTextTile(&h);
+    h.t.click(tile.x + 46, tile.y + 46);
+    h.t.settle(0.3);
+    try testing.expect(item.status == .ready);
+    try testing.expect(!h.t.hasText("Close preview"));
+    tile = try pastedTextTile(&h);
+    h.t.click(tile.x + 46, tile.y + 10);
+    h.t.settle(0.2);
+    try testing.expectEqual(@as(usize, 0), attachments.count(&h.a));
+    try testing.expect(!h.t.hasText("Close preview"));
+}
+
+test "pasted-text preview does not read a restored attachment ref or preview by filename" {
+    const attachments = @import("app_attachments.zig");
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    try attachments.stage(&h.a, "pasted-text.txt", "Synthetic ordinary attachment");
+    h.t.frame();
+    h.t.frame();
+    h.t.settle(0.2);
+    var tile = try pastedTextTile(&h);
+    h.t.click(tile.x + 28, tile.y + 28);
+    try testing.expect(!h.t.hasText("Close preview"));
+    attachments.clear(&h.a);
+    const ref = "/synthetic/uploads/pasted-text.txt";
+    try attachments.restore(&h.a, "Synthetic queue edit", &.{ref});
+    h.a.engine.scene = try std.json.parseFromSlice(std.json.Value, testing.allocator, "{}", .{});
+    h.a.engine.state = .connected;
+    h.t.frame();
+    h.t.frame();
+    h.t.settle(0.2);
+    tile = try pastedTextTile(&h);
+    h.t.click(tile.x + 28, tile.y + 28);
+    h.t.settle(0.2);
+    try testing.expect(!h.t.hasText("Close preview"));
+    try testing.expectEqualStrings("Synthetic queue edit", h.a.composer.text());
+    const restored = h.a.attachments.items.items[0];
+    try testing.expectEqualStrings(ref, restored.path.?);
+    try testing.expectEqual(@as(usize, 0), restored.bytes.len);
+    for (h.a.engine.sent.items) |frame| {
+        try testing.expect(std.mem.indexOf(u8, frame, "ReadAttachmentChunk") == null);
+        try testing.expect(std.mem.indexOf(u8, frame, "ReadWorkspaceFile") == null);
+    }
+}
+
 test "image Paste stages one removable preview and enables image-only send after upload" {
     var h: Harness = undefined;
     try h.init();

@@ -6,6 +6,7 @@ const ui = nanoui.ui;
 const rpc = @import("rpc.zig");
 const App = @import("app.zig").App;
 const Allocator = std.mem.Allocator;
+const pasted_text_view = @import("view_pasted_text.zig");
 
 pub const max_bytes = 24 * 1024 * 1024;
 /// Preserve the established paste-to-file policy independently of the
@@ -36,6 +37,7 @@ pub const State = struct {
     items: std.ArrayList(*Item) = .empty,
     source: ?Source = null,
     images: @import("app_attachment_images.zig").Cache = .{},
+    pasted_preview: pasted_text_view.State = .{},
 
     pub fn deinit(s: *State, gpa: Allocator) void {
         for (s.items.items) |item| item.destroy();
@@ -53,6 +55,7 @@ pub const Item = struct {
     draft_pane: ?u64 = null,
     name: []u8,
     bytes: []u8,
+    pasted_text: bool = false,
     target: ?[]u8,
     id: [36]u8,
     path: ?[]u8 = null,
@@ -208,6 +211,10 @@ pub fn ready(a: *const App) bool {
 }
 
 pub fn stage(a: *App, name: []const u8, bytes: []const u8) !void {
+    return stageItem(a, name, bytes, false);
+}
+
+fn stageItem(a: *App, name: []const u8, bytes: []const u8, pasted_text: bool) !void {
     if (bytes.len == 0) return error.EmptyAttachment;
     if (bytes.len > max_bytes) return error.AttachmentTooLarge;
     const item = try a.gpa.create(Item);
@@ -220,7 +227,7 @@ pub fn stage(a: *App, name: []const u8, bytes: []const u8) !void {
     errdefer a.gpa.free(data);
     const target = if (host(a)) |h| try a.gpa.dupe(u8, h) else null;
     errdefer if (target) |h| a.gpa.free(h);
-    item.* = .{ .app = a, .owner = key, .draft_pane = draftPane(a), .name = label, .bytes = data, .target = target, .id = undefined };
+    item.* = .{ .app = a, .owner = key, .draft_pane = draftPane(a), .name = label, .bytes = data, .pasted_text = pasted_text, .target = target, .id = undefined };
     _ = @import("ids.zig").uuid(a.io, &item.id);
     try a.attachments.items.append(a.gpa, item);
     item.start();
@@ -296,7 +303,7 @@ pub fn paste(c: *ui.Context, a: *App) void {
             var can_inline = text.len <= max_inline_paste_bytes -| a.composer.text().len;
             if (can_inline) can_inline = @import("text_buffer.zig").reserveInline(&a.composer, text.len);
             if (!can_inline) {
-                stage(a, "pasted-text.txt", text) catch {
+                stageItem(a, "pasted-text.txt", text, true) catch {
                     a.setNotice("Couldn't attach the pasted text.");
                 };
                 return;
@@ -403,6 +410,7 @@ pub fn reap(a: *App) void {
     while (i < a.attachments.items.items.len) {
         const item = a.attachments.items.items[i];
         if (item.removed) {
+            if (a.attachments.pasted_preview.item == item) a.attachments.pasted_preview = .{};
             _ = a.attachments.items.orderedRemove(i);
             item.destroy();
         } else {
