@@ -1,0 +1,46 @@
+name: Notarize Design Preview beta 1
+on:
+  push:
+    tags: ['design-preview-0.2.245-beta.1']
+permissions: {}
+concurrency: design-preview-notary-beta-1
+
+jobs:
+  notarize:
+    if: github.repository == 'justrach/nanoharness' && github.event.created && !github.event.deleted
+    runs-on: macos-15
+    timeout-minutes: 55
+    # GitHub requires push access to see drafts. The token is used only for
+    # these two reads; no checkout, third-party action or release mutation.
+    permissions:
+      contents: write
+    steps:
+      - name: Fetch the exact signed archive from the unpublished draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag='design-preview-0.2.245-beta.1'
+          test "$(gh release view "$tag" -R "$GITHUB_REPOSITORY" --json isDraft,isPrerelease --jq '.isDraft and .isPrerelease')" = true
+          cd "$RUNNER_TEMP"
+          gh release download "$tag" -R "$GITHUB_REPOSITORY" --pattern 'design-preview-notary-input.zip'
+          printf '%s  %s\n' 'ec4deb70b001623ca26c10422871c6967f520f36d1cbe82d407c5625666ef65c' 'design-preview-notary-input.zip' | shasum -a 256 -c -
+      - name: Submit only that archive to Apple and require acceptance
+        env:
+          AC_API_KEY_P8: ${{ secrets.AC_API_KEY_P8 }}
+          AC_API_KEY_ID: ${{ secrets.AC_API_KEY_ID }}
+          AC_API_ISSUER_ID: ${{ secrets.AC_API_ISSUER_ID }}
+        run: |
+          set -euo pipefail
+          umask 077
+          : "${AC_API_KEY_P8:?Missing notarization credential}" "${AC_API_KEY_ID:?Missing key ID}" "${AC_API_ISSUER_ID:?Missing issuer}"
+          dir="$(mktemp -d "$RUNNER_TEMP/design-notary.XXXXXXXX")"
+          trap 'rm -rf "$dir"' EXIT
+          printf '%s\n' "$AC_API_KEY_P8" > "$dir/key.p8"
+          unset AC_API_KEY_P8
+          if ! xcrun notarytool submit "$RUNNER_TEMP/design-preview-notary-input.zip" --key "$dir/key.p8" --key-id "$AC_API_KEY_ID" --issuer "$AC_API_ISSUER_ID" --wait --timeout 45m --output-format json > "$dir/result.json" 2> "$dir/error"; then
+            echo 'Apple notarization request did not complete; release remains a draft.' >&2
+            exit 1
+          fi
+          jq -e '.status == "Accepted"' "$dir/result.json" >/dev/null || { echo 'Apple did not accept the archive; release remains a draft.' >&2; exit 1; }
+          echo 'Apple accepted the signed Design Preview archive.'
