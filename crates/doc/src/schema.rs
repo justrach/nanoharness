@@ -240,16 +240,7 @@ fn to_doc_part(part: &MessagePart) -> Result<DocPartJson, DocError> {
             diff_ref: diff_ref.clone(),
             diff_stats: diff_stats.as_ref().map(serde_json::to_value).transpose()?,
             subagent_ref: subagent_ref.clone(),
-            subagent_status: subagent_status.map(|s| {
-                match s {
-                    SubagentStatus::Running => "running",
-                    SubagentStatus::Done => "done",
-                    SubagentStatus::Failed => "failed",
-                    SubagentStatus::Cancelled => "cancelled",
-                    SubagentStatus::Disconnected => "disconnected",
-                }
-                .to_owned()
-            }),
+            subagent_status: subagent_status.map(|s| s.as_str().to_owned()),
             subagent_tail: subagent_tail.clone(),
             view: view.as_ref().map(serde_json::to_value).transpose()?,
             ..Default::default()

@@ -2579,12 +2579,9 @@ fn subagent_entry_status(status: DoneStatus) -> MessageStatus {
 /// per-delta chip rewrites grew the parent doc for the whole run).
 fn subagent_chip_update(event: &AgentEvent) -> Option<&'static str> {
     match event {
-        AgentEvent::Done { status, .. } => Some(match status {
-            DoneStatus::Errored => "failed",
-            DoneStatus::Cancelled => "cancelled",
-            DoneStatus::Disconnected => "disconnected",
-            _ => "done",
-        }),
+        AgentEvent::Done { status, .. } => {
+            Some(harness_doc::SubagentStatus::from(*status).as_str())
+        }
         _ => Some("running"),
     }
 }
@@ -4926,6 +4923,24 @@ async fn drive_run(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn subagent_terminal_chip_status_matches_child_outcome() {
+        use super::{AgentEvent, DoneStatus, subagent_chip_update};
+
+        for (status, expected) in [
+            (DoneStatus::Completed, "done"),
+            (DoneStatus::Interrupted, "cancelled"),
+        ] {
+            let event = AgentEvent::Done {
+                status,
+                result: None,
+                error: None,
+                session_id: None,
+            };
+            assert_eq!(subagent_chip_update(&event), Some(expected), "{status:?}");
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn same_dir_matches_a_symlink_to_its_real_path_only() {
