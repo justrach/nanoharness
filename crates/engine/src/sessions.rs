@@ -2594,6 +2594,18 @@ fn subagent_chip_update(event: &AgentEvent) -> Option<&'static str> {
     }
 }
 
+/// Unlike legacy spawn chips, a Preview handoff describes message delivery;
+/// only the linked child's own terminal event can settle its lifecycle.
+fn preview_child_status(status: DoneStatus) -> (harness_doc::SubagentStatus, &'static str) {
+    use harness_doc::SubagentStatus;
+    match status {
+        DoneStatus::Completed => (SubagentStatus::Done, "done"),
+        DoneStatus::Errored => (SubagentStatus::Failed, "failed"),
+        DoneStatus::Cancelled | DoneStatus::Interrupted => (SubagentStatus::Cancelled, "cancelled"),
+        DoneStatus::Disconnected => (SubagentStatus::Disconnected, "disconnected"),
+    }
+}
+
 /// Apply the render-parts privacy policy: strip heavy/sensitive tool inputs before doc
 /// entry without cloning unchanged text/reasoning parts. Full inputs live only in the
 /// local run journal.
@@ -4049,11 +4061,26 @@ async fn drive_run(
                     if (first_content || done)
                         && let Some((doc_id, status)) = preview_child_docs.get_mut(parent_tool_use_id)
                     {
-                        if done {
-                            *status = harness_doc::SubagentStatus::Done;
-                        }
-                        for (row_id, _) in preview_rows.iter().filter(|(_, key)| key == parent_tool_use_id) {
-                            let _ = doc_ref.update_agent_communication_link(row_id, parent_tool_use_id, doc_id, if done { "done" } else { "running" });
+                        let wire_status = if let AgentEvent::Done {
+                            status: outcome, ..
+                        } = sub_event.as_ref()
+                        {
+                            let (typed, wire) = preview_child_status(*outcome);
+                            *status = typed;
+                            wire
+                        } else {
+                            "running"
+                        };
+                        for (row_id, _) in preview_rows
+                            .iter()
+                            .filter(|(_, key)| key == parent_tool_use_id)
+                        {
+                            let _ = doc_ref.update_agent_communication_link(
+                                row_id,
+                                parent_tool_use_id,
+                                doc_id,
+                                wire_status,
+                            );
                         }
                         for part in &mut folded {
                             if let MessagePart::Tool { call: harness_proto::ToolCall::AgentCommunication { child_key, .. }, subagent_ref, subagent_status, .. } = part

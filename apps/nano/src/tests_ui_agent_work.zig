@@ -326,6 +326,32 @@ test "ACP Preview communication links open only the associated local child" {
     for (frames) |frame| try testing.expect(std.mem.indexOf(u8, frame, "\"method\":\"WatchDocMessages\"") != null);
 }
 
+test "ACP Preview child pane displays linked terminal outcomes" {
+    const fixture =
+        \\{"reset":[{"id":"assistant","role":"assistant","status":"complete","parts":[
+        \\{"id":"handoff","kind":"tool","resolved":true,"call":{"kind":"agentCommunication","outgoing":true,"childKey":"acp2-child:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"subagentRef":"chat-syn--sub--fd5d8f38f7cd3ace","subagentStatus":"__status__"}]}]}
+    ;
+    const api = @import("app_subagents.zig");
+    for ([_][2][]const u8{ .{ "failed", "Failed" }, .{ "cancelled", "Stopped" }, .{ "disconnected", "Ended" } }) |item| {
+        const body = try std.mem.replaceOwned(u8, testing.allocator, fixture, "__status__", item[0]);
+        defer testing.allocator.free(body);
+        var h: Harness = undefined;
+        try h.init(body, null);
+        defer h.deinit();
+        h.a.composer.set("Synthetic parent draft");
+        const part = &h.a.transcript.entries.items[0].parts.items[0];
+        api.open(&h.a, "chat-syn", part);
+        api.settleFrame(&h.a);
+        try testing.expect(h.a.panels.activeTab().?.agent.?.read_only);
+        h.t.settle(2);
+        snap(&h, if (std.mem.eql(u8, item[0], "failed")) "preview-child-failed" else "preview-child-terminal");
+        try testing.expect(h.t.hasText(item[1]));
+        try testing.expect(!h.t.hasText("Done"));
+        @import("app_panels.zig").closeTab(&h.a, h.a.panels.active);
+        try testing.expectEqualStrings("Synthetic parent draft", h.a.composer.text());
+    }
+}
+
 test "ACP Preview read-only child pane keeps the running worker and parent composer separate" {
     var h: Harness = undefined;
     try h.init(live_fixture, live_progress);

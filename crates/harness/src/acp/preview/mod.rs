@@ -2,6 +2,7 @@
 //! Discovery and the v1 run loop intentionally remain separate.
 
 pub(super) mod cancel;
+mod child;
 mod display;
 mod interaction;
 mod reducer;
@@ -487,6 +488,7 @@ async fn run_inner(
     let mut foreground = Foreground::default();
     let mut retry_outcome = None;
     let mut display = display::Display::default();
+    let mut children = child::Children::default();
     if session.request.resume.is_some() {
         display.communications(&projection, &id, true);
     }
@@ -624,16 +626,10 @@ async fn run_inner(
                         let _ = send(&event_tx, event).await;
                     }
                     if owner != id {
-                        if projection.session(owner).and_then(|child| child.parent.as_deref()) == Some(&id) {
-                            let event = match update["sessionUpdate"].as_str() {
-                                Some("agent_message_chunk") if update["content"]["type"] == "text" => update["content"]["text"].as_str().map(|text| AgentEvent::TextDelta { text: text.into() }),
-                                Some("agent_message") => update["content"].as_array().map(|blocks| AgentEvent::TextDelta { text: blocks.iter().filter(|block| block["type"] == "text").filter_map(|block| block["text"].as_str()).collect() }),
-                                Some("state_update") if update["state"] == "idle" => Some(AgentEvent::Done { status: DoneStatus::Completed, result: None, error: None, session_id: None }),
-                                _ => None,
-                            };
-                            if let Some(event) = event && !matches!(&event, AgentEvent::TextDelta { text } if text.is_empty()) {
-                                let _ = send(&event_tx, AgentEvent::Subagent { parent_tool_use_id: display::child_key(&id, owner), event: Box::new(event) }).await;
-                            }
+                        if projection.session(owner).and_then(|child| child.parent.as_deref()) == Some(&id)
+                            && let Some(event) = children.update(owner, update)
+                        {
+                            let _ = send(&event_tx, AgentEvent::Subagent { parent_tool_use_id: display::child_key(&id, owner), event: Box::new(event) }).await;
                         }
                         continue;
                     }

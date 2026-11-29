@@ -76,6 +76,8 @@ for line in sys.stdin:
                    content={'type': 'text', 'text': 'Do not republish history'})
             if mode.startswith('communication-'):
                 communication()
+            if mode == 'child-terminal-matrix':
+                update('child', 'state_update', state='idle', stopReason='end_turn')
             update(session_id, 'replay_complete')
             if mode != 'missing-child-barrier':
                 update('child', 'replay_complete')
@@ -146,6 +148,23 @@ for line in sys.stdin:
                 update(session_id, 'subagent_update', sessionId='child', title='Synthetic child')
                 communication()
                 update('child', 'agent_message', messageId='child-reply', content=[{'type': 'text', 'text': 'Synthetic child reply'}])
+            if mode == 'child-terminal-matrix':
+                outcomes = {'child': 'error', 'stopped': 'cancelled', 'finished': 'end_turn',
+                            'unreported': None, 'unrecognized': 'future_reason', 'refused': 'refusal',
+                            'token-limit': 'max_tokens', 'turn-limit': 'max_turn_requests'}
+                for child, reason in outcomes.items():
+                    update(session_id, 'subagent_update', sessionId=child, title='Synthetic child')
+                    update(child, 'state_update', state='idle')
+                    update(child, 'state_update', state='running')
+                    update(child, 'agent_message', messageId='child-reply',
+                           content=[{'type': 'text', 'text': child}])
+                    fields = {} if reason is None else {'stopReason': reason}
+                    if reason == 'error':
+                        fields['error'] = {'code': -32603, 'message': 'Synthetic\n\u202efailure ' + 'é' * 512}
+                    update(child, 'state_update', state='idle', **fields)
+                    update(child, 'state_update', state='idle', **fields)
+                update(session_id, 'subagent_update', sessionId='not-started', title='Not started')
+                update('not-started', 'state_update', state='idle')
             if mode == 'recovery':
                 update(session_id, 'state_update', state='running', _meta={'graff/networkRecovery': {'phase': 'waiting', 'cause': 'stream_dropped', 'attempt': 2, 'retryInMs': 1200}})
                 update(session_id, 'state_update', state='running')

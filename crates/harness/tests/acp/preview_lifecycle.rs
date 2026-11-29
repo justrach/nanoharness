@@ -158,6 +158,65 @@ async fn preview_reports_only_live_owned_network_recovery() {
 }
 
 #[tokio::test]
+async fn preview_child_terminal_outcome_is_not_parent_success() {
+    for resume in [None, Some("synthetic-session".into())] {
+        let (_root, harness, mut req) = fixture("child-terminal-matrix", true);
+        req.resume = resume;
+        let events = run_to_end(&harness, req, controls().0).await;
+        assert_eq!(dones(&events), [(DoneStatus::Completed, None)]);
+        let mut texts = std::collections::HashMap::new();
+        let mut children = std::collections::HashMap::new();
+        for event in &events {
+            let AgentEvent::Subagent {
+                parent_tool_use_id,
+                event,
+            } = event
+            else {
+                continue;
+            };
+            match event.as_ref() {
+                AgentEvent::TextDelta { text } => {
+                    assert_ne!(text, "Do not republish history");
+                    texts.insert(parent_tool_use_id, text.as_str());
+                }
+                AgentEvent::Done { status, error, .. } => {
+                    let child = texts
+                        .get(parent_tool_use_id)
+                        .expect("initial idle must not finish a child");
+                    assert!(
+                        children
+                            .insert(*child, (*status, error.as_deref()))
+                            .is_none(),
+                        "duplicate terminal for {child}"
+                    );
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(children.len(), 8);
+        assert_eq!(children["finished"], (DoneStatus::Completed, None));
+        assert_eq!(children["stopped"], (DoneStatus::Cancelled, None));
+        assert_eq!(children["child"].0, DoneStatus::Errored);
+        let reason = children["child"].1.unwrap();
+        assert!(reason.starts_with("Synthetic failure "));
+        assert!(reason.len() <= 512 && !reason.contains(['\n', '\u{202e}']));
+        assert_eq!(children["refused"].0, DoneStatus::Errored);
+        assert_eq!(children["unreported"].0, DoneStatus::Disconnected);
+        assert_eq!(children["unrecognized"].0, DoneStatus::Disconnected);
+        for child in ["token-limit", "turn-limit"] {
+            assert_eq!(
+                children[child],
+                (
+                    DoneStatus::Errored,
+                    Some("The subagent reached a limit before reporting completion.")
+                ),
+                "{child}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn preview_session_message_parent_to_child() {
     check_session_message("outgoing").await;
 }
