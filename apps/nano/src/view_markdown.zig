@@ -87,7 +87,8 @@ pub fn withLinksVeil(
     streaming: bool,
 ) void {
     const old_cache = active_cache;
-    active_cache = &a.markdown_cache;
+    // Prefixes (including code fences) belong to this frame, not the settled cache.
+    active_cache = if (streaming) null else &a.markdown_cache;
     defer active_cache = old_cache;
     const old_owner = link_owner;
     const old_veil = active_veil;
@@ -103,10 +104,11 @@ pub fn withLinksVeil(
     }
     link_owner = if (parent) |p| .{ .app = a, .parent = p } else null;
     active_veil = row_veil;
-    active_streaming = streaming;
+    active_streaming = streaming and !a.offscreen;
     veil_now_ms = c.time * 1000.0;
     current_elem_ix = 0;
-    markdown(c, colors, src, &a.view.copy_feedback);
+    const frame_src = if (streaming) c.alloc().dupe(u8, src) catch return else src;
+    markdown(c, colors, frame_src, &a.view.copy_feedback);
 }
 
 /// Native provider prose, without transcript or navigation capabilities.
@@ -710,8 +712,8 @@ test "remote markdown scopes inherited transcript state and restores it exactly"
     defer tester.deinit();
     tester.settle(3);
     try testing.expect(f.restored);
-    try testing.expect(f.cache.arena == null);
-    try testing.expect(f.app.markdown_cache.arena != null);
+    try testing.expect(f.cache.entries.items.len == 0);
+    try testing.expect(f.app.markdown_cache.entries.items.len != 0);
     try testing.expect(f.veil.seeding);
     try testing.expectEqual(@as(usize, 0), f.veil.elems.count());
     try testing.expect(tester.hasText("*Provider tail"));
@@ -821,4 +823,56 @@ test "streaming veil deterministic block and cell ids prevent replaying finished
     try testing.expect(veilElemId(0, 0, 0, 0) != veilElemId(1, 0, 0, 0));
     try testing.expect(veilElemId(1, 2, 0, 0) != veilElemId(1, 3, 1, 0));
     try testing.expect(veilElemId(1, 3, 1, 0) != veilElemId(1, 3, 1, 1));
+}
+
+test "render cache keeps a growing transcript and its code in frame storage until settled" {
+    const testing = std.testing;
+    const Transcript = @import("transcript.zig");
+    const Fixture = struct {
+        app: @import("app.zig").App,
+        serial: usize = 0,
+        status: Transcript.EntryStatus = .streaming,
+
+        fn view(f: *@This(), c: *ui.Context) void {
+            f.app.markdown_cache.beginFrame();
+            var buf: [512]u8 = undefined;
+            const prefix = "Synthetic prefix";
+            @memcpy(buf[0..prefix.len], prefix);
+            @memset(buf[prefix.len..][0..f.serial], 'x');
+            const tail = std.fmt.bufPrint(buf[prefix.len + f.serial ..], "\n\n```zig\nconst step = {d};\n```", .{f.serial}) catch unreachable;
+            const source = buf[0 .. prefix.len + f.serial + tail.len];
+            // Give the transcript path caller-owned bytes; no borrowed source
+            // may survive into layout after these bytes are overwritten.
+            const entry: Transcript.Entry = .{ .id = @constCast("reply"), .role = .assistant, .status = f.status };
+            var part: Transcript.Part = .{ .id = @constCast("part"), .kind = .text };
+            part.text.items = source;
+            @import("view_transcript.zig").streamMarkdown(c, &f.app, theme.fallback(true), &entry, &part, null);
+            @memset(source, '?');
+        }
+    };
+    theme.registerFonts();
+    var f: Fixture = .{ .app = .init(testing.allocator, testing.io, 1) };
+    defer f.app.deinit();
+    f.app.offscreen = true;
+    var tester: ui.Tester = undefined;
+    try tester.init(testing.allocator, .init(&f, Fixture.view), .{ .width = 620, .height = 500 });
+    defer tester.deinit();
+    for (1..97) |i| {
+        f.serial = i;
+        // Exercise both transcript modes in this offscreen Tester: native
+        // balancing/veil enabled, then the deterministic scene path.
+        f.app.offscreen = i > 48;
+        tester.frame();
+        try testing.expectEqual(@as(usize, 0), f.app.markdown_cache.entries.items.len);
+        if (i == 48) try testing.expect(tester.hasText("const step = 48;"));
+    }
+    try testing.expect(tester.containsText("Synthetic prefix"));
+    try testing.expect(tester.hasText("const step = 96;"));
+    f.status = .complete;
+    tester.frame();
+    try testing.expectEqual(@as(usize, 2), f.app.markdown_cache.entries.items.len);
+    try testing.expect(tester.containsText("Synthetic prefix"));
+    try testing.expect(tester.hasText("const step = 96;"));
+    tester.frame();
+    try testing.expectEqual(@as(usize, 2), f.app.markdown_cache.entries.items.len);
 }

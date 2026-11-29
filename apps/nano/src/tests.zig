@@ -32,6 +32,7 @@ test {
     _ = @import("tests_agent_login_lifecycle.zig");
     _ = @import("tests_github_links.zig");
     _ = @import("tests_remote_markdown.zig");
+    _ = @import("markdown_cache.zig");
     _ = @import("github_image_url.zig");
     _ = @import("github_image_transport.zig");
     _ = @import("github_images.zig");
@@ -39,6 +40,7 @@ test {
     _ = @import("tests_scroll_bounce.zig");
     _ = @import("tests_sidebar_performance.zig");
     _ = @import("sidebar_groups.zig");
+    _ = @import("view_sidebar.zig");
     _ = @import("tests_link_actions.zig");
     _ = @import("tests_file_references.zig");
     _ = @import("tests_artifact_markdown.zig");

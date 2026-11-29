@@ -11,6 +11,8 @@ const tip = @import("view_tooltip.zig");
 const rules = @import("rules.zig");
 const workspace = @import("workspace.zig");
 const App = @import("app.zig").App;
+const settings = @import("settings.zig");
+const GroupIndex = @import("sidebar_groups.zig").Index;
 
 const builtin = @import("builtin");
 
@@ -523,21 +525,18 @@ const RowLookup = struct {
 
     fn init(gpa: std.mem.Allocator, a: *const App) RowLookup {
         var out: RowLookup = .{};
-        if (a.spaces.items.len > 4) {
+        if (a.spaces.items.len > 4) if (out.spaces.ensureTotalCapacity(gpa, @intCast(a.spaces.items.len))) |_| {
             out.use_spaces = true;
-            out.spaces.ensureTotalCapacity(gpa, @intCast(a.spaces.items.len)) catch {};
-            for (a.spaces.items) |sp| out.spaces.put(gpa, sp.id, sp) catch {};
-        }
-        if (a.sessions.items.len > 4) {
+            for (a.spaces.items) |sp| out.spaces.putAssumeCapacity(sp.id, sp);
+        } else |_| {};
+        if (a.sessions.items.len > 4) if (out.sessions.ensureTotalCapacity(gpa, @intCast(a.sessions.items.len))) |_| {
             out.use_sessions = true;
-            out.sessions.ensureTotalCapacity(gpa, @intCast(a.sessions.items.len)) catch {};
-            for (a.sessions.items) |s| out.sessions.put(gpa, s.chat_id, s) catch {};
-        }
-        if (a.chats.items.len > 4 and a.settings.pins.items.len > 0) {
+            for (a.sessions.items) |s| out.sessions.putAssumeCapacity(s.chat_id, s);
+        } else |_| {};
+        if (a.chats.items.len > 4 and a.settings.pins.items.len > 0) if (out.chats.ensureTotalCapacity(gpa, @intCast(a.chats.items.len))) |_| {
             out.use_chats = true;
-            out.chats.ensureTotalCapacity(gpa, @intCast(a.chats.items.len)) catch {};
-            for (a.chats.items, 0..) |ch, i| out.chats.put(gpa, ch.id, i) catch {};
-        }
+            for (a.chats.items, 0..) |ch, i| out.chats.putAssumeCapacity(ch.id, i);
+        } else |_| {};
         return out;
     }
 
@@ -552,12 +551,10 @@ const RowLookup = struct {
         return workspace.sessionOf(a.sessions.items, id);
     }
 
-    fn findChat(l: *const RowLookup, a: *const App, id: []const u8) ?workspace.Chat {
-        if (l.use_chats) {
-            const ix = l.chats.get(id) orelse return null;
-            return if (ix < a.chats.items.len) a.chats.items[ix] else null;
-        }
-        return a.findChat(id);
+    fn chatIndex(l: *const RowLookup, a: *const App, id: []const u8) ?usize {
+        if (l.use_chats) return l.chats.get(id);
+        for (a.chats.items, 0..) |ch, i| if (std.mem.eql(u8, ch.id, id)) return i;
+        return null;
     }
 
     fn markOf(l: *const RowLookup, a: *const App, ch: workspace.Chat, now: i64) workspace.Mark {
@@ -588,18 +585,19 @@ pub fn listed(a: *const App, chat: workspace.Chat) bool {
 }
 
 /// The pins this list shows, in pin order: listed and not archived.
-pub fn visiblePins(a: *const App, gpa: std.mem.Allocator) []const []const u8 {
-    const lk = RowLookup.init(gpa, a);
-    return visiblePinsWith(a, gpa, &lk);
+pub fn visiblePins(a: *App, gpa: std.mem.Allocator) []const []const u8 {
+    return if (a.sidebar_cache.get(a, gpa, Grouping.of(a))) |prep| prep.pins else &.{};
 }
 
-fn visiblePinsWith(a: *const App, gpa: std.mem.Allocator, lk: *const RowLookup) []const []const u8 {
+fn visiblePinsWith(a: *const App, gpa: std.mem.Allocator, lk: *const RowLookup, now: i64) ![]const []const u8 {
     var out: std.ArrayList([]const u8) = .empty;
     if (a.settings.pins.items.len == 0) return out.items;
     const filter_space: ?[]const u8 = if (a.view.filter) |f| (if (lk.findSpace(a, f) != null) f else null) else null;
     const last_activity = a.settings.lastActivity();
-    const now = a.nowMs();
-    for (a.settings.pins.items) |id| if (lk.findChat(a, id)) |ch| if (!ch.archived and listedWith(a, ch, lk, filter_space) and last_activity.matches(ch.timeMs(), now)) out.append(gpa, id) catch {};
+    for (a.settings.pins.items) |id| if (lk.chatIndex(a, id)) |i| {
+        const ch = a.chats.items[i];
+        if (!ch.archived and listedWith(a, ch, lk, filter_space) and last_activity.matches(ch.timeMs(), now)) try out.append(gpa, ch.id);
+    };
     return out.items;
 }
 
@@ -657,8 +655,9 @@ fn prepareItems(
     grouped: bool,
     by: Grouping,
     lk: *const RowLookup,
-) []const ChatItem {
-    const out = gpa.alloc(ChatItem, a.chats.items.len) catch return &.{};
+    next_change: *i64,
+) ![]const ChatItem {
+    const out = try gpa.alloc(ChatItem, a.chats.items.len);
     const filter_space: ?[]const u8 = if (a.view.filter) |f| (if (lk.findSpace(a, f) != null) f else null) else null;
     const last_activity = a.settings.lastActivity();
     const l = Look.of(a);
@@ -666,8 +665,8 @@ fn prepareItems(
     const zen = a.settings.uiMode() == .zen;
     var pin_set: std.StringHashMapUnmanaged(void) = .empty;
     if (pins.len > 4) {
-        pin_set.ensureTotalCapacity(gpa, @intCast(pins.len)) catch {};
-        for (pins) |pid| pin_set.put(gpa, pid, {}) catch {};
+        try pin_set.ensureTotalCapacity(gpa, @intCast(pins.len));
+        for (pins) |pid| pin_set.putAssumeCapacity(pid, {});
     }
     for (a.chats.items, 0..) |ch, idx| {
         // A subagent's chat, or a bot's standing chat (its row is in the
@@ -686,9 +685,17 @@ fn prepareItems(
         };
         const row_h = if (zen) @as(f32, 30) else contextHeight(l.label, l.branch and ch.branch != null, show_updated, l.harness or l.icon);
         const is_pinned = !ch.archived and (if (pins.len > 4) pin_set.contains(ch.id) else pinned(pins, ch.id) != null);
+        const sess = if (!ch.archived and (grouped or last_activity != .all)) lk.sessionOf(a, ch.id) else null;
+        const mark = workspace.markOf(ch, sess, by.now);
+        if (!ch.archived) {
+            if (last_activity.windowMs()) |ms| if (ch.timeMs() > 0) {
+                deadline(next_change, by.now, (ch.timeMs() +| ms) +| 1);
+            };
+            if (!is_pinned and (mark == .awaiting_input or (mark == .working and last_activity != .all))) {
+                deadline(next_change, by.now, (sess.?.updated_ms +| workspace.stale_ms) +| 1);
+            }
+        }
         if (!ch.archived and !is_pinned and last_activity != .all) {
-            const sess = lk.sessionOf(a, ch.id);
-            const mark = workspace.markOf(ch, sess, by.now);
             if (mark != .working and mark != .awaiting_input and !last_activity.matches(ch.timeMs(), by.now)) {
                 out[idx] = .{};
                 continue;
@@ -696,13 +703,11 @@ fn prepareItems(
         }
         var gkey: []const u8 = "";
         if (grouped and !ch.archived and !is_pinned) {
-            const sess = lk.sessionOf(a, ch.id);
-            const mark = workspace.markOf(ch, sess, by.now);
             gkey = if (mark == .awaiting_input or mark == .errored)
                 "needs"
             else switch (by.org) {
                 .by_status => workspace.statusGroup(mark, ch.timeMs(), by.now, by.offset).key(),
-                .by_project => ch.space_id orelse (std.fmt.allocPrint(gpa, "home:{s}", .{ch.device_id orelse ""}) catch ""),
+                .by_project => ch.space_id orelse (try std.fmt.allocPrint(gpa, "home:{s}", .{ch.device_id orelse ""})),
                 else => ch.device_id orelse "",
             };
         }
@@ -710,6 +715,190 @@ fn prepareItems(
     }
     return out;
 }
+
+fn deadline(next: *i64, now: i64, at: i64) void {
+    if (at > now) next.* = @min(next.*, at);
+}
+
+const Stamp = struct {
+    ptr: usize,
+    len: usize,
+    revision: u64,
+
+    fn of(items: anytype, revision: u64) Stamp {
+        return .{ .ptr = @intFromPtr(items.ptr), .len = items.len, .revision = revision };
+    }
+};
+
+const Inputs = struct {
+    chats: Stamp,
+    spaces: Stamp,
+    sessions: Stamp,
+    bots: Stamp,
+    pins: Stamp,
+    org: settings.Organization,
+    activity: settings.LastActivity,
+    look: Look,
+    zen: bool,
+    show_updated: bool,
+    offset: i64,
+    day: i64,
+    positive_clock: bool,
+
+    fn of(a: *const App, by: Grouping) Inputs {
+        return .{
+            .chats = .of(a.chats.items, a.chats.revision),
+            .spaces = .of(a.spaces.items, a.spaces.revision),
+            .sessions = .of(a.sessions.items, a.sessions.revision),
+            .bots = .of(a.bots.list.items, a.bots.list.revision),
+            // Settings replaces the list in its doc arena; it never edits pins in place.
+            .pins = .of(a.settings.pins.items, 0),
+            .org = by.org,
+            .activity = a.settings.lastActivity(),
+            .look = Look.of(a),
+            .zen = a.settings.uiMode() == .zen,
+            .show_updated = a.settings.get(.sidebar_show_updated),
+            .offset = by.offset,
+            .day = if (by.org == .by_status) @divFloor(by.now + by.offset * std.time.ms_per_s, std.time.ms_per_day) else 0,
+            .positive_clock = by.now > 0,
+        };
+    }
+};
+
+const time_minute = std.time.ms_per_min;
+const TimeLabel = struct {
+    minute: i64 = std.math.minInt(i64),
+    age_minute: i64 = -1,
+    len: usize = 0,
+    buf: [16]u8 = undefined,
+
+    fn get(label: *TimeLabel, now: i64, then: i64) []const u8 {
+        const minute = @divFloor(now, time_minute);
+        // A row timestamp needn't align with the wall-clock minute.
+        const age_minute = @divFloor(@max(now - then, 0), time_minute);
+        if (label.minute != minute or label.age_minute != age_minute) {
+            label.len = rules.relativeTime(&label.buf, now, then).len;
+            label.minute = minute;
+            label.age_minute = age_minute;
+        }
+        return label.buf[0..label.len];
+    }
+};
+
+const Prepared = struct {
+    inputs: Inputs,
+    filter: ?[]const u8,
+    local_device: ?[]const u8,
+    sampled: i64,
+    next_change: i64,
+    lookup: RowLookup,
+    pins: []const []const u8,
+    items: []const ChatItem,
+    groups: ?GroupIndex,
+    collapse_keys: []const []const u8,
+    times: []TimeLabel,
+    active: usize,
+    regular_height: f32,
+    archived_heights: []const f32,
+    pin_height: f32,
+
+    fn build(gpa: std.mem.Allocator, a: *const App, by: Grouping, inputs: Inputs) !*Prepared {
+        const lk = RowLookup.init(gpa, a);
+        const filter = if (a.view.filter) |v| try gpa.dupe(u8, v) else null;
+        const device = if (a.device_id) |v| try gpa.dupe(u8, v) else null;
+        var next_change: i64 = std.math.maxInt(i64);
+        const pins = try visiblePinsWith(a, gpa, &lk, by.now);
+        const grouped = by.org != .in_one_list;
+        const items = try prepareItems(gpa, a, pins, grouped, by, &lk, &next_change);
+        var index = if (grouped) try GroupIndex.build(gpa, a.chats.items, items) else null;
+        const collapse_keys = if (index) |*ix| keys: {
+            ix.order(by.org, a.device_id);
+            const keys = try gpa.alloc([]const u8, ix.groups.items.len);
+            for (keys, ix.groups.items) |*key, group| key.* = try std.fmt.allocPrint(gpa, "{s}:{s}", .{ by.prefix(), group.key });
+            break :keys keys;
+        } else &.{};
+        const times = try gpa.alloc(TimeLabel, items.len);
+        @memset(times, .{});
+        var active: usize = 0;
+        var regular_height: f32 = 0;
+        var archived_heights: std.ArrayList(f32) = .empty;
+        try archived_heights.append(gpa, 0);
+        for (a.chats.items, items) |ch, item| {
+            if (!item.listed) continue;
+            if (ch.archived) {
+                try archived_heights.append(gpa, archived_heights.items[archived_heights.items.len - 1] + item.row_h + 2);
+            } else if (!item.pinned) {
+                active += 1;
+                regular_height += item.row_h + 2;
+            }
+        }
+        var pin_height: f32 = 0;
+        for (pins) |id| if (lk.chatIndex(a, id)) |i| {
+            pin_height += items[i].row_h + 2;
+        };
+        const prep = try gpa.create(Prepared);
+        prep.* = .{
+            .inputs = inputs,
+            .filter = filter,
+            .local_device = device,
+            .sampled = by.now,
+            .next_change = next_change,
+            .lookup = lk,
+            .pins = pins,
+            .items = items,
+            .groups = index,
+            .collapse_keys = collapse_keys,
+            .times = times,
+            .active = active,
+            .regular_height = regular_height,
+            .archived_heights = archived_heights.items,
+            .pin_height = pin_height,
+        };
+        return prep;
+    }
+
+    fn rowTime(p: *Prepared, frame: std.mem.Allocator, i: usize, now: i64, then: i64) []const u8 {
+        // Layout/paint borrows this frame's copy, even if navigation or a
+        // later build updates the cached label before the node is painted.
+        return frame.dupe(u8, p.times[i].get(now, then)) catch "";
+    }
+};
+
+fn sameId(x: ?[]const u8, y: ?[]const u8) bool {
+    return if (x) |id| std.mem.eql(u8, id, y orelse return false) else y == null;
+}
+
+pub const Cache = struct {
+    arena: ?std.heap.ArenaAllocator = null,
+    prepared: ?*Prepared = null,
+
+    pub fn deinit(self: *Cache) void {
+        if (self.arena) |*arena| arena.deinit();
+        self.* = .{};
+    }
+
+    fn get(self: *Cache, a: *App, frame: std.mem.Allocator, by: Grouping) ?*Prepared {
+        const inputs = Inputs.of(a, by);
+        if (self.prepared) |p| {
+            if (std.meta.eql(p.inputs, inputs) and by.now >= p.sampled and by.now < p.next_change and
+                sameId(p.filter, a.view.filter) and sameId(p.local_device, a.device_id)) return p;
+        }
+        var arena: std.heap.ArenaAllocator = .init(a.gpa);
+        if (Prepared.build(arena.allocator(), a, by, inputs)) |p| {
+            // Earlier nodes (or pin navigation) can still borrow this snapshot.
+            if (self.arena == null or retired: {
+                a.retired_arenas.append(a.gpa, self.arena.?) catch break :retired false;
+                break :retired true;
+            }) {
+                self.arena = arena;
+                self.prepared = p;
+                return p;
+            }
+        } else |_| {}
+        arena.deinit();
+        return Prepared.build(frame, a, by, inputs) catch null;
+    }
+};
 
 const ListStats = struct {
     total_height: f32,
@@ -719,87 +908,52 @@ const ListStats = struct {
     archived_full_h: f32,
 };
 
-// Single-pass accumulation for viewport bounds, disclosure reveal heights,
-// and Zen footer archived count without rescanning `a.chats.items`.
-fn measureList(
-    c: *ui.Context,
-    a: *const App,
-    pins: []const []const u8,
-    items: []const ChatItem,
-    grouped: bool,
-    by: Grouping,
-    lk: *const RowLookup,
-) ListStats {
+// Disclosure choices are live; membership and full extents are cached.
+fn measureList(c: *ui.Context, a: *const App, p: *const Prepared) ListStats {
     var height: f32 = 4;
-    if (pins.len > 0) {
+    const grouped = p.groups != null;
+    if (p.pins.len > 0) {
         height += 30;
-        if (a.view.pinned_open) {
-            height += 6;
-            for (pins) |id| if (lk.findChat(a, id)) |ch| {
-                height += rowHeight(a, ch) + 2;
-            };
-        }
+        if (a.view.pinned_open) height += 6 + p.pin_height;
         if (!grouped) height += 12;
     }
-    var active: usize = 0;
-    var archived: usize = 0;
-    var regular_full_h: f32 = 0;
-    var archived_full_h: f32 = 0;
-    var keys: std.StringHashMapUnmanaged(bool) = .empty;
-    for (a.chats.items, items) |ch, it| if (it.listed) {
-        if (ch.archived) {
-            if (archived < a.view.archived_limit) archived_full_h += it.row_h + 2;
-            archived += 1;
-        } else if (!it.pinned) {
-            active += 1;
-            regular_full_h += it.row_h + 2;
-            if (grouped) {
-                const key = it.group_key;
-                const entry = keys.getOrPut(c.alloc(), key) catch continue;
-                if (!entry.found_existing) {
-                    const open = a.view.groupOpen(c.print("{s}:{s}", .{ by.prefix(), key }), true);
-                    entry.value_ptr.* = open;
-                    height += if (open) @as(f32, 46) else 44;
-                }
-                if (entry.value_ptr.*) height += it.row_h + 2;
-            } else if (a.view.sessions_open) height += it.row_h + 2;
+    if (p.groups) |index| {
+        for (index.groups.items, p.collapse_keys) |g, collapse| {
+            const open = a.view.groupOpen(collapse, true);
+            height += if (open) 46 + g.height else 44;
         }
-    };
+    } else if (a.view.sessions_open) height += p.regular_height;
+    const archived = p.archived_heights.len - 1;
+    const archived_full_h = p.archived_heights[@min(archived, a.view.archived_limit)];
     const show_more_h: f32 = if (archived > a.view.archived_limit) (if (a.settings.get(.sidebar_compact)) @as(f32, 29) else 36) + 2 else 0;
-    if (regular_full_h >= 2) regular_full_h -= 2;
-    var archive_panel_h = archived_full_h;
-    if (archive_panel_h >= 2) archive_panel_h -= 2;
-    archive_panel_h += show_more_h;
-    if (active == 0 and pins.len == 0) {
+    if (p.active == 0 and p.pins.len == 0) {
         height += 8 + c.text.lineHeight(.{ .size = 12 });
-    } else if (!grouped and active > 0) height += 30 + (if (a.view.sessions_open) @as(f32, 2) else 0);
+    } else if (!grouped and p.active > 0) height += 30 + (if (a.view.sessions_open) @as(f32, 2) else 0);
     const zen = a.settings.uiMode() == .zen;
     const arch_open = if (zen) a.view.zen_archived_open else a.view.archived_open;
-    const inline_archived = !zen or arch_open;
-    if (inline_archived and archived > 0 and a.settings.get(.sidebar_show_archived)) {
+    if ((!zen or arch_open) and archived > 0 and a.settings.get(.sidebar_show_archived)) {
         height += 6 + 30;
-        if (arch_open) {
-            height += 2 + archived_full_h + show_more_h;
-        }
+        if (arch_open) height += 2 + archived_full_h + show_more_h;
     }
     return .{
         .total_height = height + 6,
-        .active = active,
+        .active = p.active,
         .archived = archived,
-        .regular_full_h = regular_full_h,
-        .archived_full_h = archive_panel_h,
+        .regular_full_h = @max(0, p.regular_height - 2),
+        .archived_full_h = @max(0, archived_full_h - 2) + show_more_h,
     };
 }
 
 /// Equal-work indexed Zen preparation pass for sidebar performance benchmarks.
 pub fn zenIndexPass(a: *const App, gpa: std.mem.Allocator) struct { listed: usize, archived: usize, active_marks: usize } {
     const lk = RowLookup.init(gpa, a);
-    const pins = visiblePinsWith(a, gpa, &lk);
-    const items = prepareItems(gpa, a, pins, false, .{ .org = .in_one_list, .now = a.nowMs() }, &lk);
+    const now = a.nowMs();
+    const pins = visiblePinsWith(a, gpa, &lk, now) catch return .{ .listed = 0, .archived = 0, .active_marks = 0 };
+    var next_change: i64 = std.math.maxInt(i64);
+    const items = prepareItems(gpa, a, pins, false, .{ .org = .in_one_list, .now = now }, &lk, &next_change) catch return .{ .listed = 0, .archived = 0, .active_marks = 0 };
     var listed_n: usize = 0;
     var archived_n: usize = 0;
     var marks_n: usize = 0;
-    const now = a.nowMs();
     for (a.chats.items, items) |ch, it| if (it.listed) {
         listed_n += 1;
         if (ch.archived) {
@@ -825,13 +979,12 @@ fn lists(c: *ui.Context, a: *App, k: theme.Colors) usize {
     const moving = drag.moving(a);
     window.eager = moving != null;
     const target = drag.sidebarTarget(a);
-    const gpa = c.alloc();
-    const lk = RowLookup.init(gpa, a);
-    const pins = visiblePinsWith(a, gpa, &lk);
     const by = Grouping.of(a);
-    const grouped = by.org != .in_one_list;
-    const items = prepareItems(gpa, a, pins, grouped, by, &lk);
-    const stats = measureList(c, a, pins, items, grouped, by, &lk);
+    const prep = a.sidebar_cache.get(a, c.alloc(), by) orelse return 0;
+    const pins = prep.pins;
+    const grouped = prep.groups != null;
+    const items = prep.items;
+    const stats = measureList(c, a, prep);
     a.view.cached_archived_count = stats.archived;
     if (!window.eager) {
         const bounded = @min(offset, @max(0, stats.total_height - c.size.h));
@@ -850,11 +1003,7 @@ fn lists(c: *ui.Context, a: *App, k: theme.Colors) usize {
         window.y += 30;
         if (pin_disc.visible(a.view.pinned_open)) {
             window.y += 2;
-            var pin_full_h: f32 = 6;
-            for (pins) |pid| if (lk.findChat(a, pid)) |pch| {
-                pin_full_h += rowHeight(a, pch) + 2;
-            };
-            if (pins.len > 0 and pin_full_h >= 2) pin_full_h -= 2;
+            const pin_full_h: f32 = (if (pins.len > 0) @as(f32, 4) else 6) + prep.pin_height;
             const animating = pin_disc.animating and moving == null;
             const clip_box = if (animating)
                 ui.div(c).column().wFull().h(pin_full_h * pin_disc.reveal).clip().opacity(@import("motion_rules.zig").disclosureOpacity(pin_disc.reveal))
@@ -871,7 +1020,8 @@ fn lists(c: *ui.Context, a: *App, k: theme.Colors) usize {
                 .regular => null,
             } else null;
             for (pins, 0..) |id, ix| {
-                const ch = lk.findChat(a, id) orelse continue;
+                const i = prep.lookup.chatIndex(a, id) orelse continue;
+                const ch = a.chats.items[i];
                 // Rows give way: toward the held row's place among them, or
                 // apart for one coming from Sessions.
                 var dy: f32 = 0;
@@ -884,7 +1034,7 @@ fn lists(c: *ui.Context, a: *App, k: theme.Colors) usize {
                     if (ix >= g) dy = row_slot;
                 }
                 const held = source_pin != null and source_pin.? == ix;
-                if (rows.include(c, &window, rowHeight(a, ch))) slotRow(c, a, k, ch, dy, held, &lk);
+                if (rows.include(c, &window, items[i].row_h)) slotRow(c, a, k, ch, dy, held, prep, i, by.now);
             }
             rows.flush(c);
             window.y += 4;
@@ -910,7 +1060,7 @@ fn lists(c: *ui.Context, a: *App, k: theme.Colors) usize {
             defer empty.end();
             ui.text(c, "No sessions yet", .{ .size = 12, .line_height = empty_line, .color = k.faint });
             window.y += 8 + empty_line;
-        } else groups(c, a, k, items, by, moving, &window, &lk);
+        } else groups(c, a, k, prep, by, moving, &window);
     } else regular: {
         // GPUI has no Sessions disclosure when the regular list is empty.
         // A drag still needs that section as its drop target.
@@ -948,11 +1098,11 @@ fn lists(c: *ui.Context, a: *App, k: theme.Colors) usize {
         window.y += 2;
         var rows: Rows = .{};
         const unpinning = source_pin != null and target != null and target.? == .regular;
-        for (a.chats.items, items) |ch, it| if (it.listed and !ch.archived and !it.pinned) {
+        for (a.chats.items, items, 0..) |ch, it, i| if (it.listed and !ch.archived and !it.pinned) {
             const held = moving != null and std.mem.eql(u8, moving.?, ch.id);
             // Dragged to the pins, a session's row leaves the list.
             if (held and target != null and target.? == .pinned) continue;
-            if (rows.include(c, &window, it.row_h)) slotRow(c, a, k, ch, 0, held, &lk);
+            if (rows.include(c, &window, it.row_h)) slotRow(c, a, k, ch, 0, held, prep, i, by.now);
         };
         rows.flush(c);
         // An empty body still has its outer gap.
@@ -995,9 +1145,9 @@ fn lists(c: *ui.Context, a: *App, k: theme.Colors) usize {
         window.y += 2;
         var rows: Rows = .{};
         var shown: usize = 0;
-        for (a.chats.items, items) |ch, it| if (it.listed and ch.archived) {
+        for (a.chats.items, items, 0..) |ch, it, i| if (it.listed and ch.archived) {
             if (shown == a.view.archived_limit) break;
-            if (rows.include(c, &window, it.row_h)) sessionRowWith(c, a, k, ch, &lk);
+            if (rows.include(c, &window, it.row_h)) sessionRowWith(c, a, k, ch, prep, i, by.now);
             shown += 1;
         };
         rows.flush(c);
@@ -1018,19 +1168,16 @@ fn lists(c: *ui.Context, a: *App, k: theme.Colors) usize {
 /// By status, by project or by device (`sidebar_organization`): a
 /// disclosure for each, in the order their newest sessions come; this
 /// device's first, and "Needs you" above "Today" above "Earlier".
-fn groups(c: *ui.Context, a: *App, k: theme.Colors, items: []const ChatItem, by: Grouping, moving: ?[]const u8, window: *Window, lk: *const RowLookup) void {
+fn groups(c: *ui.Context, a: *App, k: theme.Colors, prep: *Prepared, by: Grouping, moving: ?[]const u8, window: *Window) void {
     const by_project = by.org == .by_project;
-    const gpa = c.alloc();
-    var index = @import("sidebar_groups.zig").Index.build(gpa, a.chats.items, items) catch return;
-    index.order(by.org, a.device_id);
+    const index = prep.groups.?;
     a.view.sessions_header = null;
     a.view.session_rows = null;
     var omitted: Rows = .{};
-    for (index.groups.items) |group| {
+    for (index.groups.items, prep.collapse_keys) |group, collapse| {
         const key = group.key;
         const count = group.count;
         const height = group.height;
-        const collapse = c.print("{s}:{s}", .{ by.prefix(), key });
         var open = a.view.groupOpen(collapse, true);
         const extent: f32 = 14 + 28 + (if (open) 4 + @max(0, height - 2) else @as(f32, 0));
         const start = window.y;
@@ -1044,7 +1191,7 @@ fn groups(c: *ui.Context, a: *App, k: theme.Colors, items: []const ChatItem, by:
         else if (by.org == .by_status)
             workspace.StatusGroup.fromKey(key).?.label()
         else if (by_project)
-            (if (std.mem.startsWith(u8, key, "home:")) "~" else if (lk.findSpace(a, key)) |sp| sp.name else "?")
+            (if (std.mem.startsWith(u8, key, "home:")) "~" else if (prep.lookup.findSpace(a, key)) |sp| sp.name else "?")
         else
             a.deviceName(key);
         {
@@ -1092,7 +1239,7 @@ fn groups(c: *ui.Context, a: *App, k: theme.Colors, items: []const ChatItem, by:
         while (member) |i| : (member = index.next[i]) {
             const ch = a.chats.items[i];
             const held = moving != null and std.mem.eql(u8, moving.?, ch.id);
-            if (rows.include(c, &inside, items[i].row_h)) slotRow(c, a, k, ch, 0, held, lk);
+            if (rows.include(c, &inside, prep.items[i].row_h)) slotRow(c, a, k, ch, 0, held, prep, i, by.now);
         }
         rows.flush(c);
     }
@@ -1105,27 +1252,17 @@ fn groups(c: *ui.Context, a: *App, k: theme.Colors, items: []const ChatItem, by:
 pub fn visibleSessionIds(c: *ui.Context, a: *App) []const []const u8 {
     const gpa = c.alloc();
     var out: std.ArrayList([]const u8) = .empty;
-    const lk = RowLookup.init(gpa, a);
-    const pins = visiblePinsWith(a, gpa, &lk);
     const by = Grouping.of(a);
-    const grouped = by.org != .in_one_list;
-    const items = prepareItems(gpa, a, pins, grouped, by, &lk);
-    if (pins.len > 0 and a.view.pinned_open) {
-        for (pins) |id| {
-            if (lk.findChat(a, id) != null) out.append(gpa, id) catch {};
-        }
-    }
-    if (grouped) {
-        var index = @import("sidebar_groups.zig").Index.build(gpa, a.chats.items, items) catch return out.items;
-        index.order(by.org, a.device_id);
-        for (index.groups.items) |group| {
-            const collapse = c.print("{s}:{s}", .{ by.prefix(), group.key });
+    const prep = a.sidebar_cache.get(a, gpa, by) orelse return &.{};
+    if (a.view.pinned_open) out.appendSlice(gpa, prep.pins) catch {};
+    if (prep.groups) |index| {
+        for (index.groups.items, prep.collapse_keys) |group, collapse| {
             if (!a.view.groupOpen(collapse, true)) continue;
             var member: ?usize = group.first;
             while (member) |i| : (member = index.next[i]) out.append(gpa, a.chats.items[i].id) catch {};
         }
     } else if (a.view.sessions_open) {
-        for (a.chats.items, items) |ch, it| if (it.listed and !ch.archived and !it.pinned) {
+        for (a.chats.items, prep.items) |ch, it| if (it.listed and !ch.archived and !it.pinned) {
             out.append(gpa, ch.id) catch {};
         };
     }
@@ -1139,7 +1276,7 @@ const Grouping = struct {
     now: i64 = 0,
     offset: i64 = 0,
 
-    fn of(a: *App) Grouping {
+    fn of(a: *const App) Grouping {
         const profile = a.settings.hierarchyProfile();
         const org = if (profile.flat_session_list) .in_one_list else a.settings.organization();
         const now = a.nowMs();
@@ -1158,26 +1295,14 @@ const Grouping = struct {
     }
 };
 
-/// A session's group: its status section, its project (or its device's
-/// home), or its device.
-fn groupKey(c: *ui.Context, a: *App, ch: workspace.Chat, by: Grouping) []const u8 {
-    const mark = workspace.markOf(ch, workspace.sessionOf(a.sessions.items, ch.id), by.now);
-    if (mark == .awaiting_input or mark == .errored) return "needs";
-    return switch (by.org) {
-        .by_status => workspace.statusGroup(workspace.markOf(ch, workspace.sessionOf(a.sessions.items, ch.id), by.now), ch.timeMs(), by.now, by.offset).key(),
-        .by_project => ch.space_id orelse c.print("home:{s}", .{ch.device_id orelse ""}),
-        else => ch.device_id orelse "",
-    };
-}
-
 /// A row, moved `dy` while rows give way; the held one keeps its place
 /// empty, drawn instead under the pointer.
-fn slotRow(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, dy: f32, held: bool, lk: ?*const RowLookup) void {
+fn slotRow(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, dy: f32, held: bool, prep: *Prepared, i: usize, now: i64) void {
     ui.key(c, c.print("slot-{s}", .{ch.id}));
     var w = ui.div(c).column().wFull().offset(0, dy);
     if (held) w = w.opacity(0);
     defer w.end();
-    sessionRowWith(c, a, k, ch, lk);
+    sessionRowWith(c, a, k, ch, prep, i, now);
 }
 
 fn rectOf(c: *ui.Context, d: ui.Div) ?ui.Rect {
@@ -1344,37 +1469,37 @@ fn folderLabelWith(c: *ui.Context, a: *const App, ch: workspace.Chat, space: ?wo
 /// The expanded row's lines: "project @ device" with the status or time,
 /// the marks and title, then the branch.
 fn expandedLines(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, l: Look, lit: bool, hovered: bool) void {
-    expandedLinesWith(c, a, k, ch, l, lit, hovered, rowMark(a, ch), a.findSpace(ch.space_id));
+    expandedLinesWith(c, a, k, ch, l, lit, hovered, rowMark(a, ch), a.findSpace(ch.space_id), null);
 }
 
-fn expandedLinesWith(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, l: Look, lit: bool, hovered: bool, mark_state: workspace.Mark, space: ?workspace.Space) void {
+fn expandedLinesWith(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, l: Look, lit: bool, hovered: bool, mark_state: workspace.Mark, space: ?workspace.Space, time: ?[]const u8) void {
     const inner = widthOf(a) - 16 - 16;
     const subline = k.subline;
     var archive = false;
     if (l.label) {
         const line = ui.div(c).row().wFull().gap(8).itemsCenter();
         defer line.end();
-        const corner_w = cornerWidthWith(c, a, ch, hovered, mark_state);
+        const corner_w = cornerWidthWith(c, a, ch, hovered, mark_state, time);
         {
             const t = ui.div(c).row().grow().w(0).clip();
             defer t.end();
             kit.fadeText(c, folderLabelWith(c, a, ch, space), .{ .size = 11, .line_height = 14, .color = subline }, inner - 8 - corner_w);
         }
-        archive = cornerWith(c, a, k, ch, hovered, k.subline, mark_state);
+        archive = cornerWith(c, a, k, ch, hovered, k.subline, mark_state, time);
     }
     {
         const line = ui.div(c).row().wFull().gap(8).itemsCenter();
         defer line.end();
         marksWith(c, a, k, ch, l, lit, space);
         const marks_w = (if (l.harness) @as(f32, 21) else 0) + (if (l.icon) @as(f32, 21) else 0);
-        const corner_w = if (l.label) 0 else cornerWidthWith(c, a, ch, hovered, mark_state) + 8;
+        const corner_w = if (l.label) 0 else cornerWidthWith(c, a, ch, hovered, mark_state, time) + 8;
         const tc = if (lit) k.text else if (ch.archived) k.text.alpha(0.55) else k.text.alpha(0.8);
         {
             const t = ui.div(c).row().grow().w(0).clip();
             defer t.end();
             kit.fadeText(c, chatLabel(ch), kit.style(c, 13, 17, .{ .color = tc }), inner - marks_w - corner_w);
         }
-        if (!l.label) archive = cornerWith(c, a, k, ch, hovered, k.subline, mark_state);
+        if (!l.label) archive = cornerWith(c, a, k, ch, hovered, k.subline, mark_state, time);
     }
     if (l.branch) if (ch.branch) |b| {
         const line = ui.div(c).row().wFull().gap(4).itemsCenter();
@@ -1386,15 +1511,15 @@ fn expandedLinesWith(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Cha
 }
 
 fn cornerWidth(c: *ui.Context, a: *const App, ch: workspace.Chat, hovered: bool) f32 {
-    return cornerWidthWith(c, a, ch, hovered, rowMark(a, ch));
+    return cornerWidthWith(c, a, ch, hovered, rowMark(a, ch), null);
 }
 
-fn cornerWidthWith(c: *ui.Context, a: *const App, ch: workspace.Chat, hovered: bool, mark_state: workspace.Mark) f32 {
+fn cornerWidthWith(c: *ui.Context, a: *const App, ch: workspace.Chat, hovered: bool, mark_state: workspace.Mark, time: ?[]const u8) f32 {
     const st: ui.TextStyle = .{ .size = 10, .weight = theme.ui_medium_weight };
     if (hovered) return 4 + 11 + 4 + c.text.width(if (ch.archived) "Unarchive" else "Archive", st);
     const word = statusWord(mark_state);
     if (word) |w| return 6 + 4 + c.text.width(w, st);
-    return c.text.width(rules.relativeTime(c.alloc().alloc(u8, 16) catch &.{}, a.nowMs(), ch.timeMs()), st);
+    return c.text.width(time orelse rules.relativeTime(c.alloc().alloc(u8, 16) catch &.{}, a.nowMs(), ch.timeMs()), st);
 }
 
 /// A transcript-owned question remains visible after the live session's
@@ -1423,10 +1548,10 @@ fn corner(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, hovered:
 /// `corner` with the time in `subline`: a search result's is the muted
 /// text itself, the sidebar's half of it.
 fn cornerIn(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, hovered: bool, subline: ui.Color) bool {
-    return cornerWith(c, a, k, ch, hovered, subline, rowMark(a, ch));
+    return cornerWith(c, a, k, ch, hovered, subline, rowMark(a, ch), null);
 }
 
-fn cornerWith(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, hovered: bool, subline: ui.Color, mark: workspace.Mark) bool {
+fn cornerWith(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, hovered: bool, subline: ui.Color, mark: workspace.Mark, time: ?[]const u8) bool {
     const box = ui.div(c).row().h(14).itemsCenter();
     defer box.end();
     if (hovered) {
@@ -1453,7 +1578,7 @@ fn cornerWith(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, hove
         ui.text(c, word, .{ .size = 10, .weight = theme.ui_medium_weight, .color = color });
         return false;
     }
-    ui.text(c, rules.relativeTime(c.alloc().alloc(u8, 16) catch &.{}, a.nowMs(), ch.timeMs()), .{ .size = 10, .weight = theme.ui_medium_weight, .color = subline });
+    ui.text(c, time orelse rules.relativeTime(c.alloc().alloc(u8, 16) catch &.{}, a.nowMs(), ch.timeMs()), .{ .size = 10, .weight = theme.ui_medium_weight, .color = subline });
     return false;
 }
 
@@ -1609,7 +1734,7 @@ fn notice(c: *ui.Context, a: *App, k: theme.Colors) void {
     }
 }
 
-fn sessionRowWith(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, lk: ?*const RowLookup) void {
+fn sessionRowWith(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, prep: *Prepared, i: usize, now: i64) void {
     ui.key(c, c.print("row-{s}", .{ch.id}));
     const zen = a.settings.uiMode() == .zen;
     const selected = a.selected != null and std.mem.eql(u8, a.selected.?, ch.id);
@@ -1620,9 +1745,9 @@ fn sessionRowWith(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, 
     if (zen or l.compact) r = r.justifyCenter();
     // Hovered as GPUI's row is (its `hover_listener`): by the pointer's
     // moves, so its menu opening under a still pointer leaves it hovered.
-    const now = a.nowMs();
-    const mark_state = if (lk) |lkp| lkp.markOf(a, ch, now) else rowMark(a, ch);
-    const sp = if (lk) |lkp| lkp.findSpace(a, ch.space_id) else a.findSpace(ch.space_id);
+    const mark_state = prep.lookup.markOf(a, ch, now);
+    const sp = prep.lookup.findSpace(a, ch.space_id);
+    const time = if (zen or l.compact or mark_state == .idle) prep.rowTime(c.alloc(), i, now, ch.timeMs()) else "";
     const waiting = mark_state == .awaiting_input;
     if (waiting) r = r.border(k.accent.alpha(0.5)).borderW(1).bg(k.accent.alpha(0.08));
     const lh = kit.listenerHover(&a.view.hovers, if (selected) r.bg(k.selected) else r, if (selected) k.selected else if (waiting) k.accent.alpha(0.13) else k.hover);
@@ -1649,7 +1774,6 @@ fn sessionRowWith(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, 
             }
         }
         zenMonogramWith(c, k, ch, sp, 16);
-        const time = rules.relativeTime(c.alloc().alloc(u8, 16) catch &.{}, now, ch.timeMs());
         const time_w = if (hovered) @as(f32, 40) else c.text.width(time, .{ .size = 11 }) + 4;
         const far = remote(a, ch);
         const title_w = @max(24, cardInnerW(a) - 8 - 16 - 16 - 14 - 16 - 12 - time_w - (if (!hovered and far) @as(f32, 18) else 0));
@@ -1679,14 +1803,13 @@ fn sessionRowWith(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, 
             ui.text(c, time, .{ .size = 11, .color = k.subline });
         }
     } else if (!l.compact) {
-        expandedLinesWith(c, a, k, ch, l, selected or hovered, hovered, mark_state, sp);
+        expandedLinesWith(c, a, k, ch, l, selected or hovered, hovered, mark_state, sp, time);
     } else {
         const line = ui.div(c).row().wFull().h(18).gap(4).itemsCenter();
         defer line.end();
         statusSlot(c, k, mark_state);
         marksWith(c, a, k, ch, l, selected or hovered, sp);
         // In the frame's memory: the text is drawn after this returns.
-        const time = rules.relativeTime(c.alloc().alloc(u8, 16) catch &.{}, now, ch.timeMs());
         const time_w = if (hovered) 18 else c.text.width(time, .{ .size = 11 });
         const far = remote(a, ch);
         const title_w = widthOf(a) - 16 - 16 - l.marksW() - 4 - 6 - time_w - (if (hovered or far) @as(f32, 22) else 0);
@@ -2111,4 +2234,147 @@ fn footer(c: *ui.Context, a: *App, k: theme.Colors) void {
         if (history.clicked()) @import("view_palette.zig").toggle(a, .chat_history);
     }
     // No second "+" here: the title row's "New session" is the same action.
+}
+
+test "render cache reuses sidebar preparation across 120 Hz frames for 1024 synthetic sessions" {
+    const testing = std.testing;
+    var a: App = .init(testing.allocator, testing.io, 1);
+    defer a.deinit();
+    var frame: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer frame.deinit();
+    const tmp = frame.allocator();
+    const chats = try a.chats.arena.allocator().alloc(workspace.Chat, 1024);
+    const sessions = try a.sessions.arena.allocator().alloc(workspace.Session, chats.len);
+    const spaces = try a.spaces.arena.allocator().alloc(workspace.Space, 128);
+    for (spaces, 0..) |*space, n| {
+        const id = try std.fmt.allocPrint(a.spaces.arena.allocator(), "project-{d}", .{n});
+        space.* = .{ .id = id, .name = id, .path = "/synthetic" };
+    }
+    const now = 2 * std.time.ms_per_day + 2000;
+    for (chats, sessions, 0..) |*chat, *session, n| {
+        const id = try std.fmt.allocPrint(a.chats.arena.allocator(), "chat-{d}", .{n});
+        chat.* = .{ .id = id, .space_id = spaces[n % spaces.len].id, .title = null, .archived = n % 4 == 0, .preview = null, .harness = null, .model = null, .cwd = null, .created_ms = now - 1234 };
+        session.* = .{ .chat_id = id, .status = .idle };
+    }
+    a.chats.items = chats;
+    a.spaces.items = spaces;
+    a.sessions.items = sessions;
+    a.settings.setPins(&.{ "chat-1", "chat-2" });
+    const by: Grouping = .{ .org = .by_project, .now = now };
+    const first = a.sidebar_cache.get(&a, tmp, by) orelse return error.MissingSnapshot;
+    try testing.expectEqual(@as(usize, 256), first.archived_heights.len - 1);
+    try testing.expectEqual(@as(usize, 766), first.active);
+    try testing.expectEqual(@as(usize, 96), first.groups.?.groups.items.len);
+    try testing.expectEqualStrings("chat-1", first.pins[0]);
+    try testing.expectEqual(@as(?usize, 1), first.lookup.chatIndex(&a, "chat-1"));
+    const cap = a.sidebar_cache.arena.?.queryCapacity();
+    const warm_start = std.Io.Clock.awake.now(testing.io).toNanoseconds();
+    for (0..64) |n| {
+        const tick: Grouping = .{ .org = by.org, .now = now + @as(i64, @intCast(n * 8)) };
+        const warm = a.sidebar_cache.get(&a, tmp, tick) orelse return error.MissingSnapshot;
+        try testing.expect(warm == first);
+        std.mem.doNotOptimizeAway(warm.groups.?.groups.items.len);
+    }
+    const warm_ns = std.Io.Clock.awake.now(testing.io).toNanoseconds() - warm_start;
+    const cold_start = std.Io.Clock.awake.now(testing.io).toNanoseconds();
+    for (0..64) |n| {
+        var cold_arena: std.heap.ArenaAllocator = .init(testing.allocator);
+        defer cold_arena.deinit();
+        const tick: Grouping = .{ .org = by.org, .now = now + @as(i64, @intCast(n * 8)) };
+        const cold = try Prepared.build(cold_arena.allocator(), &a, tick, Inputs.of(&a, tick));
+        try testing.expectEqual(first.groups.?.groups.items.len, cold.groups.?.groups.items.len);
+        std.mem.doNotOptimizeAway(cold.groups.?.groups.items.len);
+    }
+    const cold_ns = std.Io.Clock.awake.now(testing.io).toNanoseconds() - cold_start;
+    std.debug.print("\nSynthetic sidebar preparation, 64 frames: cached={d}us, rebuilt={d}us\n", .{ @divTrunc(warm_ns, 1000), @divTrunc(cold_ns, 1000) });
+    try testing.expect(warm_ns * 5 < cold_ns);
+    try testing.expectEqual(cap, a.sidebar_cache.arena.?.queryCapacity());
+    try testing.expectEqual(@as(usize, 0), a.retired_arenas.items.len);
+}
+
+test "render cache refreshes sidebar membership, ordering, settings and exact clock transitions" {
+    const testing = std.testing;
+    var a: App = .init(testing.allocator, testing.io, 1);
+    defer a.deinit();
+    var frame: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer frame.deinit();
+    const tmp = frame.allocator();
+    const day = std.time.ms_per_day;
+    var by: Grouping = .{ .org = .by_status, .now = 2 * day + 10_001 };
+    const chat: workspace.Chat = .{ .id = "a", .title = null, .space_id = "p", .device_id = "remote", .archived = false, .preview = null, .harness = null, .model = null, .cwd = null, .created_ms = 2 * day + 1 };
+    var chats = [_]workspace.Chat{ chat, chat };
+    chats[1].id = "b";
+    chats[1].device_id = "local";
+    chats[1].created_ms -= day - 10_000;
+    var spaces = [_]workspace.Space{.{ .id = "p", .name = "Synthetic", .path = "/synthetic" }};
+    var sessions = [_]workspace.Session{.{ .chat_id = "a", .status = .awaiting_input, .updated_ms = by.now - workspace.stale_ms }};
+    a.chats.items = &chats;
+    a.spaces.items = &spaces;
+    a.sessions.items = &sessions;
+    a.settings.setText("sidebarLastActivity", "1d");
+    a.settings.setPins(&.{"b"});
+    const first = a.sidebar_cache.get(&a, tmp, by) orelse return error.MissingSnapshot;
+    try testing.expectEqualStrings("needs", first.groups.?.groups.items[0].key);
+    try testing.expectEqualStrings("b", first.pins[0]);
+    try testing.expectEqual(by.now + 1, first.next_change);
+    const earlier_node = first.rowTime(tmp, 0, by.now, chats[0].timeMs());
+    try testing.expectEqualStrings("now", earlier_node);
+    try testing.expectEqualStrings("now", first.rowTime(tmp, 0, 2 * day + time_minute, chats[0].timeMs()));
+    try testing.expectEqualStrings("1m", first.rowTime(tmp, 0, 2 * day + time_minute + 1, chats[0].timeMs()));
+    try testing.expectEqualStrings("now", earlier_node);
+    by.now += 1;
+    const expired = a.sidebar_cache.get(&a, tmp, by) orelse return error.MissingSnapshot;
+    try testing.expect(expired != first); // within the very same wall-clock minute
+    try testing.expectEqualStrings("today", expired.groups.?.groups.items[0].key);
+    try testing.expectEqual(@as(usize, 0), expired.pins.len);
+    try testing.expect(!expired.items[1].listed);
+    try testing.expectEqualStrings("needs", first.groups.?.groups.items[0].key);
+    try testing.expectEqualStrings("b", first.pins[0]);
+    a.reap();
+    try testing.expectEqual(@as(usize, 0), a.retired_arenas.items.len);
+
+    a.settings.setText("sidebarLastActivity", "all");
+    a.settings.setPins(&.{});
+    by.org = .by_device;
+    const devices = a.sidebar_cache.get(&a, tmp, by) orelse return error.MissingSnapshot;
+    try testing.expectEqualStrings("remote", devices.groups.?.groups.items[0].key);
+    a.device_id = try a.gpa.dupe(u8, "local");
+    const local = a.sidebar_cache.get(&a, tmp, by) orelse return error.MissingSnapshot;
+    try testing.expectEqualStrings("local", local.groups.?.groups.items[0].key);
+    a.settings.setPins(&.{"b"});
+    const pinned_view = a.sidebar_cache.get(&a, tmp, by) orelse return error.MissingSnapshot;
+    try testing.expectEqualStrings("b", pinned_view.pins[0]);
+    try testing.expectEqualStrings("remote", pinned_view.groups.?.groups.items[0].key);
+    a.settings.setPins(&.{});
+    const bot_doc = try std.json.parseFromSliceLeaky(std.json.Value, tmp, "[{\"name\":\"Synthetic\",\"chat\":\"b\"}]", .{});
+    try a.bots.list.replace(bot_doc);
+    const bots = a.sidebar_cache.get(&a, tmp, by) orelse return error.MissingSnapshot;
+    try testing.expectEqual(@as(usize, 1), bots.active);
+    try testing.expect(!bots.items[1].listed);
+    const session_doc = try std.json.parseFromSliceLeaky(std.json.Value, tmp, "[{\"chatId\":\"a\",\"status\":\"errored\"}]", .{});
+    chats[0].last_message_ms = by.now;
+    try a.sessions.replace(session_doc);
+    const failure = a.sidebar_cache.get(&a, tmp, by) orelse return error.MissingSnapshot;
+    try testing.expectEqualStrings("needs", failure.groups.?.groups.items[0].key);
+    a.markSeen("a");
+    const seen = a.sidebar_cache.get(&a, tmp, by) orelse return error.MissingSnapshot;
+    try testing.expectEqualStrings("remote", seen.groups.?.groups.items[0].key);
+    a.resort();
+    const sorted = a.sidebar_cache.get(&a, tmp, by) orelse return error.MissingSnapshot;
+    try testing.expect(sorted != seen);
+    a.view.setFilter(a.gpa, "p");
+    const filtered = a.sidebar_cache.get(&a, tmp, by) orelse return error.MissingSnapshot;
+    try testing.expect(filtered != sorted);
+    by.org = .by_status;
+    by.now = 3 * day - 1;
+    const today = a.sidebar_cache.get(&a, tmp, by) orelse return error.MissingSnapshot;
+    try testing.expectEqualStrings("today", today.groups.?.groups.items[0].key);
+    by.now += 1;
+    const midnight = a.sidebar_cache.get(&a, tmp, by) orelse return error.MissingSnapshot;
+    try testing.expectEqualStrings("earlier", midnight.groups.?.groups.items[0].key);
+    const empty_spaces = try std.json.parseFromSliceLeaky(std.json.Value, tmp, "[]", .{});
+    try a.spaces.replace(empty_spaces);
+    const gone = a.sidebar_cache.get(&a, tmp, by) orelse return error.MissingSnapshot;
+    try testing.expectEqual(@as(usize, 0), gone.active);
+    try testing.expectEqual(@as(usize, 0), gone.groups.?.groups.items.len);
 }

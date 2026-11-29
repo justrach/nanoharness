@@ -111,6 +111,8 @@ pub fn List(comptime T: type, comptime parse: fn (Allocator, json.ObjectMap) ?T)
         arena: std.heap.ArenaAllocator,
         retired: std.ArrayList(std.heap.ArenaAllocator) = .empty,
         items: []T = &.{},
+        /// Changes to snapshot contents or ordering used by derived views.
+        revision: u64 = 0,
         /// Session notification state must outlive whole-list arena replacement,
         /// and die with this App rather than leak into other windows/accounts.
         notification_baselines: if (T == Session) alerts.Observer else void = if (T == Session) .{} else {},
@@ -153,6 +155,7 @@ pub fn List(comptime T: type, comptime parse: fn (Allocator, json.ObjectMap) ?T)
             l.retireArena(l.arena);
             l.arena = next;
             l.items = out.items;
+            l.revision +%= 1;
         }
     };
 }

@@ -440,6 +440,7 @@ pub const App = struct {
     space: ?[]u8 = null,
     transcript: Transcript,
     markdown_cache: @import("markdown_cache.zig").Cache = .{},
+    sidebar_cache: @import("view_sidebar.zig").Cache = .{},
     visuals: @import("app_visuals.zig").Cache = .{},
     /// UI-only feedback until the engine echoes a locally submitted message.
     pending_sends: std.ArrayList(*@import("app_send_feedback.zig").Pending) = .empty,
@@ -640,6 +641,7 @@ pub const App = struct {
         a.stopWorkers();
         a.performance.deinit();
         a.markdown_cache.deinit();
+        a.sidebar_cache.deinit();
         a.visuals.deinit(a.gpa);
         @import("text_buffer.zig").deinit(&a.composer);
         @import("app_surface.zig").deinit(a);
@@ -984,6 +986,7 @@ pub const App = struct {
     /// The sessions in the sidebar's order (Settings' `sidebarSort`).
     pub fn resort(a: *App) void {
         workspace.sortChatsBy(a.chats.items, a.settings.sort() == .created);
+        a.chats.revision +%= 1;
     }
 
     /// The sidebar's project filter, kept in the settings as the GPUI app
@@ -2173,6 +2176,7 @@ pub const App = struct {
         for (a.chats.items) |*ch| if (std.mem.eql(u8, ch.id, id)) {
             if (!workspace.unseen(ch.*)) return;
             ch.last_seen_ms = a.nowMs();
+            a.chats.revision +%= 1;
             a.request(requests.markChatSeen(id), .of(App, a, onNotice));
             return;
         };
