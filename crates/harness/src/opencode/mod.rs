@@ -61,7 +61,6 @@ use async_trait::async_trait;
 use futures::StreamExt;
 use futures::stream::BoxStream;
 use serde_json::{Value, json};
-use tokio::io::AsyncBufReadExt;
 use tokio::sync::mpsc;
 
 use harness_proto::{
@@ -69,8 +68,11 @@ use harness_proto::{
     RunRequest, SlashCommand, SteeringMode, TodoItem, ToolCall, UserInputAnswer, UserInputQuestion,
 };
 
-use crate::process::{Child, Command, Stdio};
-use crate::{Harness, HarnessError, RunControls, shutdown_child};
+use crate::process::{
+    Command, Stdio,
+    owned::{self, Child},
+};
+use crate::{Harness, HarnessError, RunControls};
 
 /// opencode loads plugins and MCP config before the server answers; cold
 /// plugin-heavy starts can take minutes. Shared by chat startup and model
@@ -485,6 +487,14 @@ struct Server {
     version: tokio::sync::OnceCell<ServerVersion>,
 }
 
+impl Drop for Server {
+    fn drop(&mut self) {
+        // Only spawned servers own a child; a configured external endpoint
+        // must remain untouched. Child's Drop also covers startup failures.
+        drop(self.child.take());
+    }
+}
+
 /// The attached server's wire generation: the 1.x "v1" global namespace
 /// (`/global/*`, `/session/*`, prompt_async) and the 2.x `/api/*` surface
 /// (session-scoped model, prompt with delivery, interrupt).
@@ -619,7 +629,7 @@ impl Server {
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
-        let mut child = cmd.spawn().map_err(|e| {
+        let mut child = owned::spawn(&mut cmd).map_err(|e| {
             if e.kind() == std::io::ErrorKind::NotFound {
                 HarnessError::NotInstalled(crate::executable::binary_hint(exe))
             } else {
@@ -628,14 +638,7 @@ impl Server {
         })?;
         let stderr_tail = crate::StderrTail::default();
         if let Some(stderr) = child.stderr.take() {
-            let tail = stderr_tail.clone();
-            tokio::spawn(async move {
-                let mut lines = tokio::io::BufReader::new(stderr).lines();
-                while let Ok(Some(line)) = lines.next_line().await {
-                    tracing::debug!(target: "harness_adapters::opencode", "stderr: {line}");
-                    tail.push(&line);
-                }
-            });
+            tokio::spawn(crate::stdio::drain_stderr(stderr, stderr_tail.clone()));
         }
 
         use base64::Engine as _;
@@ -661,18 +664,21 @@ impl Server {
             if let Some(child) = server.child.as_mut()
                 && let Ok(Some(status)) = child.try_wait()
             {
+                server.stderr_tail.wait_closed().await;
                 return Err(HarnessError::Protocol(crate::crash_message(
                     "opencode serve",
                     Some(status),
                     &server.stderr_tail,
                 )));
             }
-            let detected = match Protocol::detect(&server).await {
-                Ok(detected) => detected,
-                Err(error) => {
+            let detected = match tokio::time::timeout_at(deadline, Protocol::detect(&server)).await
+            {
+                Ok(Ok(detected)) => detected,
+                Ok(Err(error)) => {
                     server.shutdown(Duration::from_secs(1)).await;
                     return Err(error);
                 }
+                Err(_) => None,
             };
             if let Some(protocol) = detected {
                 tracing::debug!(
@@ -684,14 +690,21 @@ impl Server {
             }
             if tokio::time::Instant::now() >= deadline {
                 server.shutdown(Duration::from_secs(1)).await;
-                return Err(HarnessError::Protocol(format!(
+                server.stderr_tail.wait_closed().await;
+                let message = format!(
                     "opencode serve did not become healthy within {}s (raise {} if this \
                      machine's plugin load is genuinely slow)",
                     startup.as_secs(),
                     STARTUP_TIMEOUT_ENV,
-                )));
+                );
+                return Err(HarnessError::Protocol(
+                    match server.stderr_tail.snapshot() {
+                        Some(tail) => format!("{message}: {}", crate::redact_secrets(&tail)),
+                        None => message,
+                    },
+                ));
             }
-            tokio::time::sleep(HEALTH_POLL).await;
+            tokio::time::sleep_until(deadline.min(tokio::time::Instant::now() + HEALTH_POLL)).await;
         }
         Ok(server)
     }
@@ -820,7 +833,7 @@ impl Server {
 
     async fn shutdown(&mut self, kill_grace: Duration) {
         if let Some(child) = self.child.as_mut() {
-            shutdown_child(child, kill_grace).await;
+            child.shutdown(kill_grace).await;
         }
     }
 
@@ -1527,16 +1540,25 @@ async fn run_session(session: Session) {
         Ok::<(String, ProviderCatalog), HarnessError>((session_id, providers))
     };
     let (session_id, providers) = tokio::select! {
-        res = setup => match res {
+        biased;
+        _ = event_tx.closed() => {
+            server.shutdown(kill_grace).await;
+            return;
+        },
+        res = crate::adapter_setup("OpenCode", crate::ADAPTER_SETUP_TIMEOUT, setup) => match res {
             Ok(v) => v,
             Err(e) => {
+                let owned = server.child.is_some();
+                server.shutdown(kill_grace).await;
+                if owned {
+                    server.stderr_tail.wait_closed().await;
+                }
                 let _ = send(&event_tx, AgentEvent::Done {
                     status: DoneStatus::Errored,
                     result: None,
-                    error: Some(e.to_string()),
+                    error: Some(crate::setup_diagnostic(e, &server.stderr_tail)),
                     session_id: None,
                 }).await;
-                server.shutdown(kill_grace).await;
                 return;
             }
         },
@@ -1598,13 +1620,18 @@ async fn run_session(session: Session) {
     }
 
     // Advertise slash commands (composer popup); a warm cache skips the call.
-    let commands = match known_commands {
-        Some(commands) => commands,
-        None => server
-            .commands_wire(dir)
-            .await
-            .map(|v| commands_from_wire(&v))
-            .unwrap_or_default(),
+    let commands = tokio::select! {
+        _ = event_tx.closed() => {
+            server.shutdown(kill_grace).await;
+            return;
+        },
+        commands = async {
+            match known_commands {
+                Some(commands) => commands,
+                None => server.commands_wire(dir).await
+                    .map(|v| commands_from_wire(&v)).unwrap_or_default(),
+            }
+        } => commands,
     };
     if !commands.is_empty()
         && !send(
@@ -1621,7 +1648,9 @@ async fn run_session(session: Session) {
 
     // ---- SSE bus ----------------------------------------------------------
     let (bus_tx, mut bus_rx) = mpsc::channel::<BusMsg>(256);
-    let bus_handle = tokio::spawn(bus_task(
+    let mut tasks = tokio::task::JoinSet::new();
+    tasks.spawn(bus_task(
+        server.client.clone(),
         server.base.clone(),
         server.auth.clone(),
         server.protocol().await,
@@ -1633,16 +1662,22 @@ async fn run_session(session: Session) {
     // prompting, or a fast-failing turn's whole lifecycle can slip into the
     // gap (observed live: busy → error → idle inside ~200ms). Bounded — the
     // stall watchdog still guards a bus that never comes up.
-    let connect_wait = tokio::time::timeout(Duration::from_secs(15), async {
-        loop {
-            match bus_rx.recv().await {
-                Some(BusMsg::Connected) | None => return,
-                // Nothing else can arrive before Connected; drop defensively.
-                Some(_) => {}
+    let connect_wait = tokio::select! {
+        _ = event_tx.closed() => {
+            tasks.shutdown().await;
+            server.shutdown(kill_grace).await;
+            return;
+        },
+        result = tokio::time::timeout(Duration::from_secs(15), async {
+            loop {
+                match bus_rx.recv().await {
+                    Some(BusMsg::Connected) | None => return,
+                    // Nothing else can arrive before Connected; drop defensively.
+                    Some(_) => {}
+                }
             }
-        }
-    })
-    .await;
+        }) => result,
+    };
     if connect_wait.is_err() {
         tracing::debug!(
             target: "harness_adapters::opencode",
@@ -1662,6 +1697,7 @@ async fn run_session(session: Session) {
         initial_native_command_selected,
         turn_generation,
         &command_failure_tx,
+        &mut tasks,
         TurnSpec {
             model: model.as_ref(),
             variant: variant.as_deref(),
@@ -1687,7 +1723,7 @@ async fn run_session(session: Session) {
             },
         )
         .await;
-        bus_handle.abort();
+        tasks.shutdown().await;
         server.shutdown(kill_grace).await;
         return;
     }
@@ -1756,6 +1792,7 @@ async fn run_session(session: Session) {
                     native_command_selected,
                     turn_generation,
                     &command_failure_tx,
+                &mut tasks,
                     TurnSpec {
                         model: model.as_ref(),
                         variant: variant.as_deref(),
@@ -1821,6 +1858,7 @@ async fn run_session(session: Session) {
         tokio::select! {
             biased;
 
+            _ = tasks.join_next(), if !tasks.is_empty() => {},
             _ = interrupt.cancelled(), if !interrupt_requested => {
                 interrupt_requested = true;
                 if turn.active {
@@ -1921,6 +1959,7 @@ async fn run_session(session: Session) {
                                 native_command_selected,
                                 turn_generation,
                                 &command_failure_tx,
+                &mut tasks,
                                 TurnSpec {
                                     model: model.as_ref(),
                                     variant: variant.as_deref(),
@@ -2080,6 +2119,7 @@ async fn run_session(session: Session) {
                             turn: &mut turn,
                             pending_usage: &mut pending_usage,
                             context_windows: &context_windows,
+                            tasks: &mut tasks,
                         }).await;
                         match outcome {
                             BusOutcome::Continue => {}
@@ -2100,7 +2140,7 @@ async fn run_session(session: Session) {
         // Consumer went away (stream dropped): nothing to report to.
         tracing::debug!(target: "harness_adapters::opencode", "run loop ended without settling");
     }
-    bus_handle.abort();
+    tasks.shutdown().await;
     server.shutdown(kill_grace).await;
 }
 
@@ -2336,6 +2376,7 @@ async fn post_prompt(
     native_command_selected: bool,
     turn_generation: u64,
     command_failure_tx: &mpsc::UnboundedSender<NativeCommandFailure>,
+    tasks: &mut tokio::task::JoinSet<()>,
     spec: TurnSpec<'_>,
 ) -> Result<(), HarnessError> {
     let TurnSpec {
@@ -2369,13 +2410,14 @@ async fn post_prompt(
         let dir_owned = dir.map(str::to_owned);
         let path_owned = path.clone();
         let protocol = server.protocol.clone();
+        let client = server.client.clone();
         let command_failure_tx = command_failure_tx.clone();
-        tokio::spawn(async move {
+        tasks.spawn(async move {
             let server = Server {
                 child: None,
                 base: server_base,
                 auth,
-                client: http_client(),
+                client,
                 stderr_tail: crate::StderrTail::default(),
                 protocol,
                 version: tokio::sync::OnceCell::new(),
@@ -2433,7 +2475,7 @@ async fn post_prompt(
     let dir = dir.map(str::to_owned);
     // The bus owns turn completion. A stalled HTTP acknowledgement must not
     // prevent cancellation or event consumption; post_json bounds the request.
-    tokio::spawn(async move {
+    tasks.spawn(async move {
         if let Err(error) = server.post_json(&path, dir.as_deref(), &body).await {
             let _ = bus_tx.send(BusMsg::CommandFailed(error.to_string())).await;
         }
@@ -2504,6 +2546,7 @@ struct BusCtx<'a> {
     turn: &'a mut TurnState,
     pending_usage: &'a mut Option<AgentEvent>,
     context_windows: &'a HashMap<String, u64>,
+    tasks: &'a mut tokio::task::JoinSet<()>,
 }
 
 /// Wrap an event as subagent-attributed traffic.
@@ -2556,6 +2599,7 @@ async fn handle_bus_event(ctx: BusCtx<'_>) -> BusOutcome {
         turn,
         pending_usage,
         context_windows,
+        tasks,
     } = ctx;
     // Envelope styles: /global/event wraps ({payload: {...}}); a bare
     // /event feed (tests) delivers the payload directly.
@@ -2890,6 +2934,7 @@ async fn handle_bus_event(ctx: BusCtx<'_>) -> BusOutcome {
             let auth = server.auth.clone();
             let dir_owned = dir.map(str::to_owned);
             let protocol_cell = server.protocol.clone();
+            let client = server.client.clone();
             let reply_key = if protocol == Protocol::V2
                 && server
                     .version
@@ -2912,12 +2957,12 @@ async fn handle_bus_event(ctx: BusCtx<'_>) -> BusOutcome {
                 multi_select: false,
                 requires_human_ui: true,
             };
-            tokio::spawn(async move {
+            tasks.spawn(async move {
                 let server = Server {
                     child: None,
                     base,
                     auth,
-                    client: http_client(),
+                    client,
                     stderr_tail: crate::StderrTail::default(),
                     protocol: protocol_cell,
                     version: tokio::sync::OnceCell::new(),
@@ -2993,12 +3038,13 @@ async fn handle_bus_event(ctx: BusCtx<'_>) -> BusOutcome {
             let dir_owned = dir.map(str::to_owned);
             let request_id = id.to_owned();
             let protocol_cell = server.protocol.clone();
-            tokio::spawn(async move {
+            let client = server.client.clone();
+            tasks.spawn(async move {
                 let server = Server {
                     child: None,
                     base,
                     auth,
-                    client: http_client(),
+                    client,
                     stderr_tail: crate::StderrTail::default(),
                     protocol: protocol_cell,
                     version: tokio::sync::OnceCell::new(),
@@ -4042,12 +4088,12 @@ fn v2_tool_part(data: &Value, id: &str, name: &str, state: &Value) -> Value {
 /// budget the loop learns via [`BusMsg::Disconnected`] and errors the run —
 /// missed frames mean the transcript can no longer be trusted.
 async fn bus_task(
+    client: reqwest::Client,
     base: String,
     auth: Option<String>,
     protocol: Protocol,
     tx: mpsc::Sender<BusMsg>,
 ) {
-    let client = http_client();
     let url = match protocol {
         Protocol::V1 => format!("{base}/global/event"),
         Protocol::V2 => format!("{base}/api/event"),
@@ -4066,8 +4112,7 @@ async fn bus_task(
         match req.send().await {
             Ok(resp) if resp.status().is_success() => {
                 failures = 0;
-                stream_bus(&tx, resp, protocol).await;
-                if tx.is_closed() {
+                if !stream_bus(&tx, resp, protocol).await || tx.is_closed() {
                     return;
                 }
             }
@@ -4084,27 +4129,67 @@ async fn bus_task(
     }
 }
 
-async fn stream_bus(tx: &mpsc::Sender<BusMsg>, resp: reqwest::Response, protocol: Protocol) {
+/// Accumulate no more than one SSE frame, scanning each byte once. A blank
+/// LF or CRLF line ends the frame, including when split between HTTP chunks.
+struct SseFrames {
+    frame: Vec<u8>,
+    line_start: usize,
+    limit: usize,
+}
+
+impl SseFrames {
+    fn push(&mut self, fragment: &[u8]) -> Result<Option<Vec<u8>>, ()> {
+        if fragment.len() > self.limit.saturating_sub(self.frame.len()) {
+            return Err(());
+        }
+        self.frame.extend_from_slice(fragment);
+        if fragment.last() == Some(&b'\n') {
+            let blank = matches!(&self.frame[self.line_start..], b"\n" | b"\r\n");
+            if blank {
+                self.line_start = 0;
+                return Ok(Some(std::mem::take(&mut self.frame)));
+            }
+            self.line_start = self.frame.len();
+        }
+        Ok(None)
+    }
+}
+
+// False is terminal: a frame was rejected and replay cannot recover it.
+async fn stream_bus(
+    tx: &mpsc::Sender<BusMsg>,
+    resp: reqwest::Response,
+    protocol: Protocol,
+) -> bool {
     let mut stream = resp.bytes_stream();
-    let mut buf: Vec<u8> = Vec::new();
+    let mut frames = SseFrames {
+        frame: Vec::new(),
+        line_start: 0,
+        limit: 32 * 1024 * 1024,
+    };
     let mut announced = false;
     // 2.x names a tool only when its input starts streaming; the later
     // called/success frames carry the call id alone.
     let mut v2_tool_names: HashMap<V2ToolKey, String> = HashMap::new();
     while let Some(chunk) = stream.next().await {
         let Ok(bytes) = chunk else {
-            return;
+            return true;
         };
         if !announced {
             announced = true;
             if tx.send(BusMsg::Connected).await.is_err() {
-                return;
+                return false;
             }
         }
-        buf.extend_from_slice(&bytes);
-        // SSE frames are blank-line separated; each data line is one event.
-        while let Some(pos) = buf.windows(2).position(|w| w == b"\n\n") {
-            let frame: Vec<u8> = buf.drain(..pos + 2).collect();
+        for fragment in bytes.split_inclusive(|&b| b == b'\n') {
+            let frame = match frames.push(fragment) {
+                Ok(Some(frame)) => frame,
+                Ok(None) => continue,
+                Err(()) => {
+                    let _ = tx.send(BusMsg::Disconnected).await;
+                    return false;
+                }
+            };
             let Ok(frame) = std::str::from_utf8(&frame) else {
                 continue;
             };
@@ -4122,19 +4207,20 @@ async fn stream_bus(tx: &mpsc::Sender<BusMsg>, resp: reqwest::Response, protocol
                     let payloads = normalize_v2_frame(event, &mut v2_tool_names);
                     if v2_tool_names.len() > MAX_PENDING_V2_TOOLS {
                         let _ = tx.send(BusMsg::Disconnected).await;
-                        return;
+                        return false;
                     }
                     for payload in payloads {
                         if tx.send(BusMsg::Event(payload)).await.is_err() {
-                            return;
+                            return false;
                         }
                     }
                 } else if tx.send(BusMsg::Event(event)).await.is_err() {
-                    return;
+                    return false;
                 }
             }
         }
     }
+    true
 }
 
 #[cfg(test)]
@@ -4143,6 +4229,68 @@ mod tests;
 #[cfg(test)]
 mod context_tests {
     use super::*;
+    #[test]
+    fn sse_frames_accept_both_delimiters_split_at_every_byte() {
+        let wire = b":comment\r\ndata: {\"v\":1}\r\n\r\ndata: {\"v\":2}\n\n";
+        let mut parser = SseFrames {
+            frame: Vec::new(),
+            line_start: 0,
+            limit: 64,
+        };
+        let frames = wire
+            .iter()
+            .filter_map(|b| parser.push(std::slice::from_ref(b)).unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            frames,
+            vec![
+                b":comment\r\ndata: {\"v\":1}\r\n\r\n".to_vec(),
+                b"data: {\"v\":2}\n\n".to_vec()
+            ]
+        );
+    }
+
+    #[test]
+    fn sse_rejects_oversize_before_accumulating_a_fragment() {
+        let mut parser = SseFrames {
+            frame: Vec::new(),
+            line_start: 0,
+            limit: 8,
+        };
+        assert_eq!(parser.push(b"data:"), Ok(None));
+        assert!(parser.push(b"vvvv").is_err());
+        assert_eq!(parser.frame, b"data:");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn server_drop_closes_an_owned_descendants_pipe() {
+        use tokio::io::AsyncReadExt;
+        let mut command = Command::new("/bin/sh");
+        command
+            .args(["-c", "/bin/sleep 10 & printf x; wait"])
+            .stdout(Stdio::piped());
+        let mut child = owned::spawn(&mut command).unwrap();
+        let mut pipe = child.stdout.take().unwrap();
+        let mut server = Server::attached("http://127.0.0.1:1".into());
+        server.child = Some(child);
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(2), pipe.read_u8())
+                .await
+                .unwrap()
+                .unwrap(),
+            b'x'
+        );
+        drop(server);
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(2), pipe.read(&mut [0]))
+                .await
+                .unwrap()
+                .unwrap(),
+            0
+        );
+    }
+
     #[test]
     fn context_includes_cache_and_uses_reported_model_limit() {
         let windows = HashMap::from([("provider/model".into(), 200000)]);

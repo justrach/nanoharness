@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::AsyncWriteExt;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::HarnessError;
@@ -245,13 +245,13 @@ fn response_failure(error: &Value) -> HarnessError {
 /// forwarded in order. Non-JSON noise is skipped; on EOF all pending requests
 /// fail (their senders drop) and one final [`Incoming::Eof`] is delivered.
 async fn read_loop(
-    stdout: ChildStdout,
+    stdout: impl tokio::io::AsyncRead + Unpin,
     pending: Pending,
     tx: mpsc::Sender<Incoming>,
     closed: Arc<AtomicBool>,
     observer: Option<StdoutObserver>,
 ) {
-    let mut lines = BufReader::new(stdout).lines();
+    let mut lines = crate::stdio::Frames::new(stdout);
     // A read error ends the loop like EOF: either way the child's stdout is
     // unusable, pending requests must fail, and the session loop must know.
     while let Ok(Some(line)) = lines.next_line().await {
@@ -306,7 +306,7 @@ async fn read_loop(
                         .unwrap_or(Value::Null),
                 };
                 if tx.send(incoming).await.is_err() {
-                    return;
+                    break;
                 }
             }
             // Notification.
@@ -319,7 +319,7 @@ async fn read_loop(
                         .unwrap_or(Value::Null),
                 };
                 if tx.send(incoming).await.is_err() {
-                    return;
+                    break;
                 }
             }
             (None, None) => {}
@@ -368,8 +368,7 @@ mod tests {
             "provider authentication failed: sign in again or check the API key",
             "unauthorized",
         ] {
-            let failure =
-                response_failure(&json!({"code":-32603,"message":message,"data":data}));
+            let failure = response_failure(&json!({"code":-32603,"message":message,"data":data}));
             let HarnessError::KeyRejected { provider, .. } = &failure else {
                 panic!("{message}: {failure:?}");
             };
@@ -388,7 +387,9 @@ mod tests {
         );
         // The untyped generic text stays a protocol error (read as signed out).
         assert!(matches!(
-            response_failure(&json!({"code":-32603,"message":"provider authentication failed: sign in again or check the API key"})),
+            response_failure(
+                &json!({"code":-32603,"message":"provider authentication failed: sign in again or check the API key"})
+            ),
             HarnessError::Protocol(_)
         ));
     }
