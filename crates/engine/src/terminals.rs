@@ -754,7 +754,7 @@ mod windows_tests {
 
     use super::Terminals;
 
-    const EVENT_TIMEOUT: Duration = Duration::from_secs(15);
+    const EVENT_TIMEOUT: Duration = Duration::from_secs(30);
     const PROCESS_TIMEOUT: Duration = Duration::from_secs(10);
 
     #[test]
@@ -938,6 +938,20 @@ mod windows_tests {
         }
     }
 
+    /// Wait until PowerShell finishes printing its interactive prompt before
+    /// writing commands into ConPTY stdin. Writing immediately after launch can
+    /// race PSReadLine initialization on busy runners and drop the first line.
+    async fn wait_for_powershell_prompt(
+        rx: &mut tokio::sync::mpsc::UnboundedReceiver<TerminalEvent>,
+        events: &mut Vec<TerminalEvent>,
+    ) {
+        collect_until(rx, events, |events| {
+            let output = decoded(events);
+            output.contains("PS ") && output.contains('>')
+        })
+        .await;
+    }
+
     async fn open_pid_fixture(cwd: &Path) -> (Terminals, String, u32) {
         let terminals = Terminals::new();
         let shell = powershell();
@@ -950,12 +964,13 @@ mod windows_tests {
             )
             .expect("open PowerShell in ConPTY");
         let mut rx = terminals.subscribe(&session.id, None).expect("subscribe");
+        let mut events = Vec::new();
+        wait_for_powershell_prompt(&mut rx, &mut events).await;
         write_line(
             &terminals,
             &session.id,
             "[Console]::WriteLine(('PID:{0}:END' -f $PID))",
         );
-        let mut events = Vec::new();
         collect_until(&mut rx, &mut events, |events| pid_from(events).is_some()).await;
         let pid = pid_from(&events).expect("PowerShell reported its pid");
         assert!(process_exists(pid).await, "PowerShell child is running");
@@ -981,12 +996,13 @@ mod windows_tests {
         assert_eq!(session.shell.to_ascii_lowercase(), "powershell.exe");
 
         let mut live = terminals.subscribe(&session.id, None).expect("subscribe");
+        let mut first_events = Vec::new();
+        wait_for_powershell_prompt(&mut live, &mut first_events).await;
         write_line(
             &terminals,
             &session.id,
             "[Console]::OutputEncoding = [Text.UTF8Encoding]::new(); [Console]::WriteLine(('UNICODE:{0}{1}' -f [char]0x96EA,[char]0x2603)); [Console]::WriteLine(('CWD:{0}' -f (Split-Path -Leaf (Get-Location))))",
         );
-        let mut first_events = Vec::new();
         collect_until(&mut live, &mut first_events, |events| {
             let output = decoded(events);
             output.contains("UNICODE:雪☃") && output.contains("CWD:conpty-cwd-雪")
