@@ -67,7 +67,6 @@ use futures::StreamExt;
 use futures::future::BoxFuture;
 use futures::stream::BoxStream;
 use serde_json::{Value, json};
-use tokio::io::AsyncBufReadExt;
 use tokio::sync::mpsc;
 
 use harness_proto::{
@@ -1424,17 +1423,17 @@ impl AcpHarness {
         if let Some(stderr) = child.stderr.take() {
             let on_progress = on_progress.clone();
             let announced = announced.clone();
-            tokio::spawn(async move {
-                let mut lines = tokio::io::BufReader::new(stderr).lines();
-                while let Ok(Some(line)) = lines.next_line().await {
-                    tracing::debug!(target: "harness_adapters::acp", "sign-in stderr: {line}");
-                    if let Some(url) = sign_in_url(&line)
+            tokio::spawn(crate::stdio::drain_stderr_observing(
+                stderr,
+                crate::StderrTail::default(),
+                move |line| {
+                    if let Some(url) = sign_in_url(line)
                         && !announced.swap(true, std::sync::atomic::Ordering::AcqRel)
                     {
                         on_progress(SignInProgress::OpenBrowser(url));
                     }
-                }
-            });
+                },
+            ));
         }
         let (client, mut incoming) = match (child.stdin.take(), child.stdout.take()) {
             (Some(stdin), Some(stdout)) => RpcClient::with_stdout_observer(
@@ -1818,15 +1817,7 @@ impl AcpHarness {
         let mut child = Child::new(child);
         let stderr_tail = crate::StderrTail::default();
         if let Some(stderr) = child.stderr.take() {
-            let tail = stderr_tail.clone();
-            tokio::spawn(async move {
-                let mut lines = tokio::io::BufReader::new(stderr).lines();
-                while let Ok(Some(line)) = lines.next_line().await {
-                    tracing::debug!(target: "harness_adapters::acp", "stderr: {line}");
-                    tail.push(&line);
-                }
-                tail.close();
-            });
+            tokio::spawn(crate::stdio::drain_stderr(stderr, stderr_tail.clone()));
         }
         Ok((scratch, child, stderr_tail))
     }

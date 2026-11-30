@@ -5,10 +5,13 @@ const App = @import("app.zig").App;
 const rpc = @import("rpc.zig");
 const attachments = @import("app_attachments.zig");
 const refs = @import("attachment_refs.zig");
+const Message = @import("app_workers.zig").Message;
+const max_shrinks = 4;
 
 pub const Cache = struct {
     items: std.ArrayList(*Image) = .empty,
     generation: u64 = 0,
+    shrinking: usize = 0,
     /// The open inspector pins already loaded bytes; no second host read.
     preview: ?*Image = null,
     preview_chat: ?[]u8 = null,
@@ -39,6 +42,7 @@ pub const Image = struct {
     encoded: std.ArrayList(u8) = .empty,
     status: enum { loading, ready, failed } = .loading,
     shrinking: bool = false,
+    shrink_attempted: bool = false,
     request: ?u64 = null,
     offset: u64 = 0,
     chunks: usize = 0,
@@ -60,13 +64,19 @@ pub const Image = struct {
     /// ImageIO on the UI thread is the beachball. A 112-point JPEG is
     /// made here, off that thread, and the tile draws only that.
     fn shrink(image: *Image) void {
-        if (image.shrinking or image.bytes.items.len <= 256 * 1024) return;
-        image.shrinking = true;
-        const t = std.Thread.spawn(.{}, shrinkWork, .{image}) catch {
-            image.shrinking = false;
+        if (comptime builtin.os.tag != .macos) return;
+        const a = image.app;
+        const cache = &a.attachments.images;
+        if (image.shrink_attempted or cache.shrinking >= max_shrinks or image.bytes.items.len <= 256 * 1024) return;
+        image.shrink_attempted = true;
+        const job = a.gpa.create(Shrink) catch return;
+        job.* = .{ .image = image, .bytes = image.bytes.items };
+        a.workers.start(a.io, Shrink.work, .{ job, &a.workers, a.gpa, a.io }) catch {
+            a.gpa.destroy(job);
             return;
         };
-        t.detach();
+        image.shrinking = true;
+        cache.shrinking += 1;
     }
 
     fn fail(image: *Image) void {
@@ -136,7 +146,11 @@ fn shrinkImageBytes(gpa: std.mem.Allocator, io: std.Io, bytes: []const u8, scrat
     const cwd = std.Io.Dir.cwd();
     const dir_perms: std.Io.Dir.Permissions = if (comptime builtin.os.tag == .windows) .default_dir else .fromMode(0o700);
     cwd.createDir(io, dir_path, dir_perms) catch return null;
-    defer cwd.deleteTree(io, dir_path) catch {};
+    defer {
+        const protection = io.swapCancelProtection(.blocked);
+        defer _ = io.swapCancelProtection(protection);
+        cwd.deleteTree(io, dir_path) catch {};
+    }
 
     const path = std.fmt.allocPrint(gpa, "{s}/in.png", .{dir_path}) catch return null;
     defer gpa.free(path);
@@ -157,25 +171,40 @@ fn shrinkImageBytes(gpa: std.mem.Allocator, io: std.Io, bytes: []const u8, scrat
         .stdout = .ignore,
         .stderr = .ignore,
     }) catch return null;
-    const term = child.wait(io) catch return null;
+    const worker_process = @import("worker_process.zig");
+    defer worker_process.kill(io, &child);
+    const term = worker_process.wait(io, &child) catch return null;
     if (term != .exited or term.exited != 0) return null;
     return cwd.readFileAlloc(io, out, gpa, .limited(256 * 1024)) catch null;
 }
 
-fn shrinkWork(image: *Image) void {
-    const jpeg = shrinkImageBytes(image.app.gpa, image.app.io, image.bytes.items, "/tmp");
-    shrinkDone(image, jpeg);
-}
+const Shrink = struct {
+    image: *Image, // main-thread delivery only
+    bytes: []const u8, // immutable; the cache pin outlives the worker
+    jpeg: ?[]u8 = null,
+    message: Message = .{ .finish = finish },
 
-fn shrinkDone(image: *Image, jpeg: ?[]u8) void {
-    image.shrinking = false;
-    if (jpeg) |bytes| {
-        image.preview.clearRetainingCapacity();
-        image.preview.appendSlice(image.app.gpa, bytes) catch {};
-        image.app.gpa.free(bytes);
+    fn work(job: *Shrink, workers: *@import("app_workers.zig").Workers, gpa: std.mem.Allocator, io: std.Io) void {
+        job.jpeg = shrinkImageBytes(gpa, io, job.bytes, "/tmp");
+        workers.post(&job.message);
     }
-    image.app.redraw();
-}
+
+    fn finish(message: *Message, apply: bool) void {
+        const job: *Shrink = @fieldParentPtr("message", message);
+        const image = job.image;
+        const a = image.app;
+        defer a.gpa.destroy(job);
+        image.shrinking = false;
+        a.attachments.images.shrinking -= 1;
+        if (job.jpeg) |bytes| {
+            if (apply) {
+                image.preview.deinit(a.gpa);
+                image.preview = .fromOwnedSlice(bytes);
+            } else a.gpa.free(bytes);
+        }
+        if (apply) a.redraw();
+    }
+};
 
 pub fn tileBytes(image: *Image) []const u8 {
     if (image.preview.items.len > 0) return image.preview.items;
@@ -195,6 +224,9 @@ pub fn getDevice(a: *App, device: []const u8, path: []const u8) ?*Image {
     const cache = &a.attachments.images;
     for (cache.items.items) |image| if (std.mem.eql(u8, image.device, device) and std.mem.eql(u8, image.path, path)) {
         image.used = cache.generation;
+        // A visible tile skipped at the concurrency cap can start after a
+        // completion frees a slot and requests another frame.
+        if (image.status == .ready) image.shrink();
         return image;
     };
     if (!a.engine.up()) return null;
@@ -224,13 +256,15 @@ pub fn reap(a: *App) void {
     const cache = &a.attachments.images;
     cache.generation += 1;
     var bytes: usize = 0;
-    for (cache.items.items) |image| bytes += image.bytes.items.len + image.encoded.items.len;
+    for (cache.items.items) |image| bytes += image.bytes.items.len + image.encoded.items.len + image.preview.items.len;
     var i: usize = 0;
     while (i < cache.items.items.len) {
         const image = cache.items.items[i];
-        if ((bytes > 2 * attachments.max_bytes or cache.items.items.len > 64) and image.used + 1 < cache.generation and cache.preview != image) {
+        if ((bytes > 2 * attachments.max_bytes or cache.items.items.len > 64) and
+            image.used + 1 < cache.generation and cache.preview != image and !image.shrinking)
+        {
             if (image.request) |id| a.engine.cancel(id);
-            bytes -= image.bytes.items.len + image.encoded.items.len;
+            bytes -= image.bytes.items.len + image.encoded.items.len + image.preview.items.len;
             _ = cache.items.orderedRemove(i);
             image.destroy();
         } else i += 1;
@@ -252,16 +286,57 @@ test "nano image parity read budget uses existing byte and chunk caps" {
     try t.expect(!withinReadBudget(std.math.maxInt(usize), 1, 0));
 }
 
+test "worker lifecycle keeps in-flight attachment thumbnails through eviction pressure" {
+    const t = std.testing;
+    var a: App = .init(t.allocator, t.io, 1);
+    defer a.deinit();
+    const cache = &a.attachments.images;
+    try cache.items.ensureTotalCapacity(t.allocator, 65);
+    for (0..65) |i| {
+        const image = try t.allocator.create(Image);
+        image.* = .{ .app = &a, .device = &.{}, .path = &.{}, .status = .ready, .shrinking = i == 0 };
+        cache.items.appendAssumeCapacity(image);
+    }
+    cache.shrinking = 1;
+    // No saved pointer is used after reap. On main the buggy eviction drops
+    // this entry; on the fixed path the cache still owns it.
+    reap(&a);
+    reap(&a);
+    try t.expectEqual(@as(usize, 64), cache.items.items.len);
+    const image = cache.items.items[0];
+    try t.expect(image.shrinking);
+    const jpeg = try t.allocator.dupe(u8, "synthetic thumbnail");
+    const job = t.allocator.create(Shrink) catch |err| {
+        t.allocator.free(jpeg);
+        return err;
+    };
+    job.* = .{ .image = image, .bytes = image.bytes.items, .jpeg = jpeg };
+    a.workers.post(&job.message);
+    try t.expect(image.shrinking);
+    try t.expectEqualStrings("", image.preview.items);
+    a.workers.drain();
+    try t.expect(!image.shrinking);
+    try t.expectEqualStrings("synthetic thumbnail", tileBytes(image));
+    try t.expectEqual(@as(usize, 0), cache.shrinking);
+
+    // At the next pressure boundary this now-unpinned image is removable.
+    const extra = try t.allocator.create(Image);
+    extra.* = .{ .app = &a, .device = &.{}, .path = &.{}, .used = cache.generation };
+    cache.items.appendAssumeCapacity(extra);
+    reap(&a);
+    try t.expectEqual(@as(usize, 64), cache.items.items.len);
+    try t.expectEqualStrings("", cache.items.items[0].preview.items);
+}
+
 test "shrinkImageBytes removes temporary scratch files on success and failure" {
     if (builtin.os.tag != .macos) return error.SkipZigTest;
     const t = std.testing;
     const io = t.io;
     const gpa = t.allocator;
-    const parent = "/tmp/harness-nano-thumb-cleanup-test";
-    const cwd = std.Io.Dir.cwd();
-    cwd.deleteTree(io, parent) catch {};
-    defer cwd.deleteTree(io, parent) catch {};
-    try cwd.createDirPath(io, parent);
+    var tmp = t.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var parent_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const parent = parent_buf[0..try tmp.dir.realPath(io, &parent_buf)];
 
     // Invalid bytes fail sips; scratch dir must still be cleaned up.
     try t.expect(shrinkImageBytes(gpa, io, "not-a-png", parent) == null);
@@ -278,8 +353,6 @@ test "shrinkImageBytes removes temporary scratch files on success and failure" {
     defer gpa.free(jpeg);
     try t.expect(std.mem.startsWith(u8, jpeg, "\xff\xd8\xff"));
 
-    var dir = try cwd.openDir(io, parent, .{ .iterate = true });
-    defer dir.close(io);
-    var it = dir.iterate();
+    var it = tmp.dir.iterate();
     try t.expect((try it.next(io)) == null);
 }

@@ -243,9 +243,9 @@ pub mod claude;
 pub mod codedb_bundle;
 pub mod codex;
 pub mod cursor;
-pub mod graff_bundle;
-mod graff_beta;
 pub(crate) mod executable;
+mod graff_beta;
+pub mod graff_bundle;
 pub mod install;
 pub mod interrupt_reason;
 pub(crate) mod jsonrpc;
@@ -260,6 +260,7 @@ pub(crate) use run_environment::apply_run_environment;
 mod scratch;
 pub mod shell_env;
 pub(crate) mod skills;
+mod stdio;
 #[cfg(windows)]
 pub mod windows_process;
 
@@ -536,7 +537,26 @@ pub(crate) fn crash_message(
     }
 }
 
-pub use acp::{AcpHarness, NativeFlintEnv};
+/// Bound setup as a whole rather than multiplying a timeout by its RPC count.
+const ADAPTER_SETUP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+async fn adapter_setup<T>(
+    name: &str,
+    timeout: std::time::Duration,
+    setup: impl std::future::Future<Output = Result<T, HarnessError>>,
+) -> Result<T, HarnessError> {
+    tokio::time::timeout(timeout, setup)
+        .await
+        .map_err(|_| HarnessError::Protocol(format!("{name} setup timed out after {timeout:?}")))?
+}
+
+fn setup_diagnostic(error: HarnessError, tail: &StderrTail) -> String {
+    match tail.snapshot() {
+        Some(stderr) => format!("{error}: {}", redact_secrets(&stderr)),
+        None => error.to_string(),
+    }
+}
+
 pub use acp::exo_bridge::serve as serve_exo_acp;
 pub use acp::graff_bot::bot_command as graff_bot_command;
 pub use acp::graff_client::set_device_name as set_graff_device_name;
@@ -547,6 +567,7 @@ pub use acp::graff_mcp::mcp_command as graff_mcp_command;
 pub use acp::graff_worktree::{
     GraffWorktreeAction, GraffWorktreeOutcome, GraffWorktreeResult, run_graff_worktree_action,
 };
+pub use acp::{AcpHarness, NativeFlintEnv};
 pub use claude::ClaudeHarness;
 pub use codex::CodexHarness;
 pub use codex::dictation::{Dictation, DictationControls, DictationEvent, DictationRuntime};

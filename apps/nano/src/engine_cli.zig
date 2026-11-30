@@ -289,7 +289,7 @@ pub fn printErr(c: Context, comptime fmt: []const u8, args: anytype) !void {
     try ew.interface.flush();
 }
 
-fn currentPid() i64 {
+pub fn currentPid() i64 {
     if (comptime builtin.os.tag == .windows) {
         const w = struct {
             extern "kernel32" fn GetCurrentProcessId() callconv(.winapi) u32;

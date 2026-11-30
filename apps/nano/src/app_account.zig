@@ -13,6 +13,7 @@ const rpc = @import("rpc.zig");
 const requests = @import("requests.zig");
 const image_url = @import("github_image_url.zig");
 const image_transport = @import("github_image_transport.zig");
+const Message = @import("app_workers.zig").Message;
 const App = @import("app.zig").App;
 const Allocator = std.mem.Allocator;
 
@@ -68,11 +69,8 @@ pub const Account = struct {
     /// stop asking (`POLL_EVERY`, `POLL_FOR`).
     poll_at: ?f64 = null,
     poll_until: f64 = 0,
-    avatar_lock: std.atomic.Value(bool) = .init(false),
     avatar_bytes: ?[]u8 = null,
     avatar_url_loaded: ?[]u8 = null,
-    avatar_pending_bytes: ?[]u8 = null,
-    avatar_pending_url: ?[]u8 = null,
     avatar_fetching: bool = false,
 
     pub fn deinit(acc: *Account, gpa: Allocator) void {
@@ -80,8 +78,6 @@ pub const Account = struct {
         if (acc.codegraff.who) |w| gpa.free(w);
         if (acc.avatar_bytes) |b| gpa.free(b);
         if (acc.avatar_url_loaded) |u| gpa.free(u);
-        if (acc.avatar_pending_bytes) |b| gpa.free(b);
-        if (acc.avatar_pending_url) |u| gpa.free(u);
     }
 };
 
@@ -634,28 +630,11 @@ test "readUser decodes optional cardTraits object" {
     try testing.expectEqual(@as(u32, 2), ct.seal);
 }
 
-fn lockAvatar(acc: *Account) void {
-    while (acc.avatar_lock.cmpxchgWeak(false, true, .acquire, .monotonic) != null) {
-        std.atomic.spinLoopHint();
-    }
-}
-
-fn unlockAvatar(acc: *Account) void {
-    acc.avatar_lock.store(false, .release);
-}
-
 fn clearAvatar(acc: *Account, gpa: Allocator) void {
     if (acc.avatar_bytes) |b| gpa.free(b);
     acc.avatar_bytes = null;
     if (acc.avatar_url_loaded) |u| gpa.free(u);
     acc.avatar_url_loaded = null;
-    lockAvatar(acc);
-    if (acc.avatar_pending_bytes) |b| gpa.free(b);
-    acc.avatar_pending_bytes = null;
-    if (acc.avatar_pending_url) |u| gpa.free(u);
-    acc.avatar_pending_url = null;
-    acc.avatar_fetching = false;
-    unlockAvatar(acc);
 }
 
 const max_avatar_bytes: usize = 2 * 1024 * 1024;
@@ -701,84 +680,75 @@ pub fn validAvatarUrl(url: []const u8) bool {
 fn maybeFetchAvatar(a: *App) void {
     const user = a.account.user orelse return clearAvatar(&a.account, a.gpa);
     const url = user.avatar_url orelse return clearAvatar(&a.account, a.gpa);
-    if (!validAvatarUrl(url)) return;
+    if (!validAvatarUrl(url)) return clearAvatar(&a.account, a.gpa);
     if (a.account.avatar_url_loaded) |loaded| {
         if (std.mem.eql(u8, loaded, url)) return;
     }
     clearAvatar(&a.account, a.gpa);
-    if (a.offscreen or builtin.is_test) return;
-    lockAvatar(&a.account);
-    if (a.account.avatar_fetching) {
-        unlockAvatar(&a.account);
+    if (a.offscreen or builtin.is_test or a.account.avatar_fetching) return;
+    const job = a.gpa.create(Avatar) catch return;
+    job.* = .{ .app = a, .url = a.gpa.dupe(u8, url) catch {
+        a.gpa.destroy(job);
         return;
-    }
+    } };
+    a.workers.start(a.io, Avatar.work, .{job}) catch {
+        Avatar.finish(&job.message, false);
+        return;
+    };
     a.account.avatar_fetching = true;
-    unlockAvatar(&a.account);
-    const dup = a.gpa.dupe(u8, url) catch {
-        lockAvatar(&a.account);
-        a.account.avatar_fetching = false;
-        unlockAvatar(&a.account);
-        return;
-    };
-    const t = std.Thread.spawn(.{}, avatarWorker, .{ a, dup }) catch {
-        a.gpa.free(dup);
-        lockAvatar(&a.account);
-        a.account.avatar_fetching = false;
-        unlockAvatar(&a.account);
-        return;
-    };
-    t.detach();
 }
 
-fn avatarWorker(a: *App, url: []u8) void {
-    defer a.gpa.free(url);
-    const body = image_transport.fetchWithPolicy(a.gpa, a.io, url, validAvatarUrl) catch {
-        lockAvatar(&a.account);
-        a.account.avatar_fetching = false;
-        unlockAvatar(&a.account);
-        return;
-    };
-    if (body.len == 0 or body.len > max_avatar_bytes or !image_url.raster(body)) {
-        a.gpa.free(body);
-        lockAvatar(&a.account);
-        a.account.avatar_fetching = false;
-        unlockAvatar(&a.account);
-        return;
-    }
-    const done_url = a.gpa.dupe(u8, url) catch {
-        a.gpa.free(body);
-        lockAvatar(&a.account);
-        a.account.avatar_fetching = false;
-        unlockAvatar(&a.account);
-        return;
-    };
-    lockAvatar(&a.account);
-    if (a.account.avatar_pending_bytes) |old| a.gpa.free(old);
-    if (a.account.avatar_pending_url) |old| a.gpa.free(old);
-    a.account.avatar_pending_bytes = body;
-    a.account.avatar_pending_url = done_url;
-    a.account.avatar_fetching = false;
-    unlockAvatar(&a.account);
-    _ = nanoui.App.onMain(a, avatarDelivered);
-}
+const Avatar = struct {
+    app: *App,
+    url: []u8,
+    bytes: ?[]u8 = null,
+    message: Message = .{ .finish = finish },
 
-fn avatarDelivered(ctx: ?*anyopaque) callconv(.c) void {
-    const a: *App = @ptrCast(@alignCast(ctx orelse return));
-    lockAvatar(&a.account);
-    const bytes = a.account.avatar_pending_bytes;
-    const url = a.account.avatar_pending_url;
-    a.account.avatar_pending_bytes = null;
-    a.account.avatar_pending_url = null;
-    unlockAvatar(&a.account);
-    if (bytes) |b| {
-        if (a.account.avatar_bytes) |old| a.gpa.free(old);
-        a.account.avatar_bytes = b;
+    fn work(job: *Avatar) void {
+        const a = job.app;
+        if (image_transport.fetchWithPolicy(a.gpa, a.io, job.url, validAvatarUrl)) |body| {
+            if (body.len <= max_avatar_bytes and image_url.raster(body)) job.bytes = body else a.gpa.free(body);
+        } else |_| {}
+        a.workers.post(&job.message);
     }
-    if (url) |u| {
-        if (a.account.avatar_url_loaded) |old| a.gpa.free(old);
-        a.account.avatar_url_loaded = u;
+
+    fn finish(message: *Message, apply: bool) void {
+        const job: *Avatar = @fieldParentPtr("message", message);
+        const a = job.app;
+        defer a.gpa.destroy(job);
+        if (apply) {
+            a.account.avatar_fetching = false;
+            const current = if (a.account.user) |u| u.avatar_url else null;
+            if (current != null and std.mem.eql(u8, current.?, job.url)) {
+                if (job.bytes) |body| {
+                    clearAvatar(&a.account, a.gpa);
+                    a.account.avatar_url_loaded = job.url;
+                    a.account.avatar_bytes = body;
+                    a.redraw();
+                    return;
+                }
+            } else {
+                // Identity changed while fetching; ask for the current one.
+                maybeFetchAvatar(a);
+            }
+        }
+        if (job.bytes) |body| a.gpa.free(body);
+        a.gpa.free(job.url);
     }
-    a.redraw();
+};
+
+test "worker lifecycle rejects an avatar delivered after sign-out" {
+    const t = std.testing;
+    var a: App = .init(t.allocator, t.io, 1);
+    defer a.deinit();
+    const job = try t.allocator.create(Avatar);
+    job.* = .{ .app = &a, .url = try t.allocator.dupe(u8, "https://example.com/old-avatar.png"), .bytes = try t.allocator.dupe(u8, "synthetic old avatar") };
+    a.account.avatar_fetching = true;
+    a.workers.post(&job.message);
+    a.workers.drain();
+    try t.expect(!a.account.avatar_fetching);
+    try t.expect(a.account.avatar_bytes == null);
+    try t.expect(a.account.avatar_url_loaded == null);
 }
 
 test "avatar URL policy rejects loopback, private/local hosts, credentials, ports, and unsafe redirects" {

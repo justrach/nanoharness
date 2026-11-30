@@ -41,6 +41,11 @@ fn resolveRedirect(gpa: std.mem.Allocator, base: []const u8, location: []const u
 /// Returns bytes owned by `gpa`. Both `gpa` and `io` must support concurrent
 /// background use. Consent and raster sniffing belong to the caller.
 pub fn fetch(gpa: std.mem.Allocator, io: std.Io, url: []const u8) ![]u8 {
+    // Detached GitHub entries do not borrow the caller's I/O on macOS.
+    if (builtin.os.tag == .macos) {
+        if (!image_url.allowed(url)) return error.DisallowedImageUrl;
+        return Mac.fetch(gpa, null, url, image_url.allowed);
+    }
     return fetchWithPolicy(gpa, io, url, image_url.allowed);
 }
 
@@ -48,7 +53,7 @@ pub fn fetch(gpa: std.mem.Allocator, io: std.Io, url: []const u8) ![]u8 {
 /// and on every redirect hop.
 pub fn fetchWithPolicy(gpa: std.mem.Allocator, io: std.Io, url: []const u8, allowed: UrlPolicy) ![]u8 {
     if (!allowed(url)) return error.DisallowedImageUrl;
-    if (builtin.os.tag == .macos) return Mac.fetch(gpa, url, allowed);
+    if (builtin.os.tag == .macos) return Mac.fetch(gpa, io, url, allowed);
     if (builtin.os.tag == .linux or builtin.os.tag == .windows)
         return portableFetch(gpa, io, url, allowed);
     return error.UnsupportedPlatform;
@@ -353,7 +358,7 @@ const Mac = if (builtin.os.tag != .macos) struct {} else struct {
 
     extern "c" fn dispatch_time(when: u64, delta: i64) u64;
 
-    fn fetch(gpa: std.mem.Allocator, url_text: []const u8, allowed: UrlPolicy) ![]u8 {
+    fn fetch(gpa: std.mem.Allocator, cancel_io: ?std.Io, url_text: []const u8, allowed: UrlPolicy) ![]u8 {
         const pool = objc.Pool.push();
         defer pool.pop();
         const s = try std.heap.page_allocator.create(State);
@@ -380,9 +385,20 @@ const Mac = if (builtin.os.tag != .macos) struct {} else struct {
         const request = freshRequest(url);
         const task = objc.msg(objc.Object, session, "dataTaskWithRequest:", .{request});
         objc.msg(void, task, "resume", .{});
-        // This single wait bounds the entire task, including every redirect.
-        if (objc.dispatch_semaphore_wait(s.sem, dispatch_time(0, timeout_seconds * std.time.ns_per_s)) != 0)
+        // One deadline covers the complete redirect chain. The App-owned
+        // avatar path checks cancellation between short waits on shutdown.
+        if (cancel_io) |io| {
+            const deadline = std.Io.Clock.awake.now(io).toMilliseconds() + timeout_seconds * 1000;
+            while (true) {
+                try io.checkCancel();
+                const remaining = deadline - std.Io.Clock.awake.now(io).toMilliseconds();
+                if (remaining <= 0) return error.ImageFetchTimeout;
+                const wait_ns = @min(remaining, 50) * std.time.ns_per_ms;
+                if (objc.dispatch_semaphore_wait(s.sem, dispatch_time(0, wait_ns)) == 0) break;
+            }
+        } else if (objc.dispatch_semaphore_wait(s.sem, dispatch_time(0, timeout_seconds * std.time.ns_per_s)) != 0) {
             return error.ImageFetchTimeout;
+        }
         if (s.failure) |err| return err;
         // The published body is immutable after finish. Copy to the caller's
         // allocator; late callbacks retain only page-allocated delegate state.

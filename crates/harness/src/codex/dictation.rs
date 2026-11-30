@@ -24,7 +24,7 @@ use tokio::sync::mpsc;
 use super::voice_host::{VoiceHost, VoiceHostError, helper_for};
 use crate::CancellationToken;
 use crate::jsonrpc::{Incoming, RpcClient};
-use crate::process::{Command, Stdio};
+use crate::process::{Command, Stdio, owned};
 
 /// Told to both the realtime model and its backing thread.
 pub const DICTATION_INSTRUCTIONS: &str = "You are a dictation service inside a text editor. \
@@ -262,11 +262,9 @@ async fn run(
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .kill_on_drop(true);
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| format!("Codex could not start: {e}"))?;
+    let mut child = owned::spawn(&mut cmd).map_err(|e| format!("Codex could not start: {e}"))?;
     let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
-        crate::shutdown_child(&mut child, Duration::from_secs(1)).await;
+        child.shutdown(Duration::from_secs(1)).await;
         return Err("Codex could not start.".into());
     };
     let (client, mut incoming) = RpcClient::new(stdin, stdout);
@@ -282,7 +280,7 @@ async fn run(
     )
     .await;
     host_stop.cancel();
-    crate::shutdown_child(&mut child, Duration::from_secs(1)).await;
+    child.shutdown(Duration::from_secs(1)).await;
     result
 }
 

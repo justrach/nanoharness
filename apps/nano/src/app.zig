@@ -419,6 +419,7 @@ pub const App = struct {
     gpa: Allocator,
     io: std.Io,
     engine: engine_mod.Engine,
+    workers: @import("app_workers.zig").Workers = .{},
     window: ?*nanoui.Window = null,
     performance: @import("performance.zig").State = .{},
     spaces: workspace.Spaces,
@@ -439,6 +440,7 @@ pub const App = struct {
     space: ?[]u8 = null,
     transcript: Transcript,
     markdown_cache: @import("markdown_cache.zig").Cache = .{},
+    sidebar_cache: @import("view_sidebar.zig").Cache = .{},
     visuals: @import("app_visuals.zig").Cache = .{},
     /// UI-only feedback until the engine echoes a locally submitted message.
     pending_sends: std.ArrayList(*@import("app_send_feedback.zig").Pending) = .empty,
@@ -626,9 +628,20 @@ pub const App = struct {
         try a.engine.start();
     }
 
+    /// Stop producers and release undelivered payloads while App, its I/O,
+    /// and the native dispatcher still exist. Also used by headless owners.
+    pub fn stopWorkers(a: *App) void {
+        if (a.workers.stopped) return;
+        a.dictation.stopRunning();
+        a.workers.stop(a.io);
+        if (comptime @import("builtin").os.tag == .windows) @import("view_updates.zig").cleanupWindowsUpdate(a);
+    }
+
     pub fn deinit(a: *App) void {
+        a.stopWorkers();
         a.performance.deinit();
         a.markdown_cache.deinit();
+        a.sidebar_cache.deinit();
         a.visuals.deinit(a.gpa);
         @import("text_buffer.zig").deinit(&a.composer);
         @import("app_surface.zig").deinit(a);
@@ -883,6 +896,7 @@ pub const App = struct {
 
     /// Streams to open again, now that it's time; the seconds until the next.
     pub fn tick(a: *App, now: f64) ?f32 {
+        a.workers.drain();
         a.now = now;
         // A scene's answers, a frame after their calls.
         if (a.engine.pump()) a.redraw();
@@ -972,6 +986,7 @@ pub const App = struct {
     /// The sessions in the sidebar's order (Settings' `sidebarSort`).
     pub fn resort(a: *App) void {
         workspace.sortChatsBy(a.chats.items, a.settings.sort() == .created);
+        a.chats.revision +%= 1;
     }
 
     /// The sidebar's project filter, kept in the settings as the GPUI app
@@ -1895,22 +1910,20 @@ pub const App = struct {
             const updates = @import("view_updates.zig");
             const live_session = !a.offscreen and a.engine.scene == null and
                 (if (a.env) |env| env.get("HARNESS_NANO_NO_ENGINE_START") == null else false);
-            switch (updates.decideEngineVersionAction(
+            const action = updates.decideEngineVersionAction(
                 @import("build_info").version,
                 ver_val.string,
                 live_session,
                 a.engine_start.replaced_once,
-            )) {
+            );
+            switch (action) {
                 .up_to_date => a.view.sidebar_notice_len = 0,
-                .replace_old_session => {
-                    @import("engine_start.zig").replaceOlderEngine(a);
-                    return;
-                },
-                .notify_only => {
+                .replace_old_session, .notify_only => {
                     var notice_buf: [280]u8 = undefined;
                     if (updates.olderEngineNotice(&notice_buf, @import("build_info").version, ver_val.string)) |msg| {
                         a.setSidebarNotice(msg, null);
                     }
+                    if (action == .replace_old_session) @import("engine_start.zig").replaceOlderEngine(a);
                 },
             }
         };
@@ -2163,6 +2176,7 @@ pub const App = struct {
         for (a.chats.items) |*ch| if (std.mem.eql(u8, ch.id, id)) {
             if (!workspace.unseen(ch.*)) return;
             ch.last_seen_ms = a.nowMs();
+            a.chats.revision +%= 1;
             a.request(requests.markChatSeen(id), .of(App, a, onNotice));
             return;
         };

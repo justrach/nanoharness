@@ -580,10 +580,17 @@ async fn handle_host_frame(
     };
     let conn = conns
         .entry(from.clone())
-        .or_insert_with(|| make_virtual_conn(service.clone(), from, out_tx.clone()));
+        .or_insert_with_key(|id| make_virtual_conn(service.clone(), id.clone(), out_tx.clone()));
     let text = String::from_utf8_lossy(&payload).into_owned();
-    if conn.in_tx.send(text).await.is_err() {
-        tracing::warn!("device-room: virtual conn dispatch loop gone");
+    if conn.in_tx.try_send(text).is_err() {
+        // This reader serves every peer. Never wait here for one client's dispatcher.
+        // Closing its link also fails its pending RPCs instead of silently losing one.
+        tracing::warn!("device-room: dropping unavailable virtual RPC connection");
+        conns.remove(&from);
+        let reply = DeviceFrameHeader::new(RPC_KIND, RELAY_KIND).with_to(from);
+        if let Ok(frame) = encode_device_frame(&reply, br#"{"error":"peer_unavailable"}"#) {
+            let _ = out_tx.send(frame).await;
+        }
     }
 }
 
@@ -1152,6 +1159,95 @@ mod tests {
     }
 
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn a_full_virtual_queue_does_not_delay_a_healthy_peer_or_liveness() {
+        struct Echo;
+        #[async_trait]
+        impl RpcService for Echo {
+            async fn handle(
+                &self,
+                _: &str,
+                params: serde_json::Value,
+            ) -> Result<crate::RpcReply, RpcError> {
+                Ok(crate::RpcReply::Value(params))
+            }
+        }
+        fn incoming(from: &str, kind: &str, payload: &[u8]) -> Vec<u8> {
+            let mut h = DeviceFrameHeader::new(kind, kind);
+            h.from = Some(from.into());
+            encode_device_frame(&h, payload).unwrap()
+        }
+        let service: Arc<dyn RpcService> = Arc::new(Echo);
+        let on_nudge: NudgeHandler = Arc::new(|id| id == "chat");
+        let (out, mut replies) = mpsc::channel(8);
+        let (full, _held) = mpsc::channel(1);
+        full.try_send(String::new()).unwrap();
+        let mut conns = HashMap::from([("slow".into(), VirtualConn { in_tx: full })]);
+        let request = br#"{"id":1,"method":"Echo","params":"ready"}"#;
+        tokio::time::timeout(Duration::from_secs(1), async {
+            // Start the healthy dispatcher first; evicting the other peer must preserve it.
+            handle_host_frame(
+                &incoming("ok", RPC_KIND, request),
+                &mut conns,
+                &service,
+                &out,
+                &on_nudge,
+            )
+            .await;
+            handle_host_frame(
+                &incoming("slow", RPC_KIND, request),
+                &mut conns,
+                &service,
+                &out,
+                &on_nudge,
+            )
+            .await;
+            assert!(!conns.contains_key("slow") && conns.contains_key("ok"));
+            handle_host_frame(
+                &incoming("ok", ECHO_KIND, b"alive"),
+                &mut conns,
+                &service,
+                &out,
+                &on_nudge,
+            )
+            .await;
+            let nudge = encode_device_frame(
+                &DeviceFrameHeader::new("chat", NUDGE_KIND),
+                br#"{"chatId":"chat","token":"tick"}"#,
+            )
+            .unwrap();
+            handle_host_frame(&nudge, &mut conns, &service, &out, &on_nudge).await;
+            let mut kinds = Vec::new();
+            for _ in 0..4 {
+                let (h, p) = decode_device_frame(&replies.recv().await.unwrap()).unwrap();
+                match h.k.as_str() {
+                    RELAY_KIND => {
+                        assert_eq!(h.to.as_deref(), Some("slow"));
+                        assert_eq!(relay_error_code(&p).as_deref(), Some("peer_unavailable"));
+                    }
+                    RPC_KIND => {
+                        assert_eq!(h.to.as_deref(), Some("ok"));
+                        let v: serde_json::Value = serde_json::from_slice(&p).unwrap();
+                        assert_eq!(v["ok"], "ready");
+                    }
+                    ECHO_KIND => {
+                        assert_eq!(h.to.as_deref(), Some("ok"));
+                        assert_eq!(p, b"alive");
+                    }
+                    "nudgeAck" => assert_eq!(h.s, "chat"),
+                    other => panic!("unexpected reply: {other}"),
+                }
+                kinds.push(h.k);
+            }
+            kinds.sort();
+            let mut expected = [RELAY_KIND, RPC_KIND, ECHO_KIND, "nudgeAck"];
+            expected.sort();
+            assert_eq!(kinds, expected);
+        })
+        .await
+        .expect("peer dispatch stalled the shared reader");
+    }
 
     fn header(s: &str, k: &str) -> DeviceFrameHeader {
         DeviceFrameHeader::new(s, k)

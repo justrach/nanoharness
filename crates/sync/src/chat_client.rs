@@ -22,25 +22,14 @@ use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 
 use crate::chat_frames::{self as wire, frame_type};
+use crate::reconnect::{self, BACKOFF_BASE, Backoff, STABLE_RESET, retry_jitter};
 use crate::types::{StaticUrl, SyncError, UrlProvider};
 
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 const HELLO_DEADLINE: Duration = Duration::from_secs(15);
 /// Backfill after hello must complete (rowsDone) within this deadline —
 /// post-strip rooms are KB-scale, so this is generous even at 1.2 Mbps.
 const BACKFILL_DEADLINE: Duration = Duration::from_secs(120);
 const PROBE_DEADLINE: Duration = Duration::from_secs(10);
-const BACKOFF_BASE: Duration = Duration::from_millis(250);
-/// Worst-case dark window after the network returns (event wakes usually
-/// beat this; the cap only matters when every event path missed).
-const BACKOFF_CAP: Duration = Duration::from_secs(16);
-/// A joined session must survive this long before a disconnect resets the
-/// backoff to base (see registry.rs STABLE_RESET — same connect-and-die
-/// hot-loop rationale).
-const STABLE_RESET: Duration = Duration::from_secs(30);
-/// Safety re-check cadence while parked on "OS says offline" — a stuck or
-/// wrong path monitor degrades to slow polling, never to silence.
-const OFFLINE_PARK_RECHECK: Duration = Duration::from_secs(30);
 /// Quiet-room probe cadence default (matches the registry's fleet math).
 const PROBE_QUIET_DEFAULT: Duration = Duration::from_secs(900);
 /// A checkpoint fetch that hasn't finished by now is treated as a dead link
@@ -48,6 +37,46 @@ const PROBE_QUIET_DEFAULT: Duration = Duration::from_secs(900);
 /// picks up where the bytes stopped). Sized for MAX_CHECKPOINT_BYTES over
 /// the 1.2 Mbps links this design exists for.
 const CHECKPOINT_FETCH_DEADLINE: Duration = Duration::from_secs(300);
+const CHECKPOINT_BUFFER_FRAMES: usize = 256;
+const CHECKPOINT_BUFFER_BYTES: usize = 4 * 1024 * 1024;
+
+/// Retain raw frames so the byte budget covers headers as well as payloads,
+/// without holding arbitrarily expanded decoded JSON headers during fetch.
+struct CheckpointFrames<const COUNT: usize, const BYTES: usize> {
+    frames: Option<Vec<Vec<u8>>>,
+    remaining_bytes: usize,
+    first_done: bool,
+}
+
+impl<const COUNT: usize, const BYTES: usize> CheckpointFrames<COUNT, BYTES> {
+    fn new() -> Self {
+        Self {
+            frames: Some(Vec::new()),
+            remaining_bytes: BYTES,
+            first_done: false,
+        }
+    }
+
+    fn push(&mut self, raw: Vec<u8>) -> Option<()> {
+        if !self.first_done && raw.first() == Some(&frame_type::ROWS_DONE) {
+            let frame = wire::decode(&raw)?;
+            serde_json::from_value::<wire::RowsDoneHeader>(frame.header).ok()?;
+            self.first_done = true;
+        }
+        if let Some(frames) = &mut self.frames {
+            // Binary channel frames own their allocations. Budget capacity,
+            // not just length, to bound retained memory even for spare bytes.
+            if frames.len() == COUNT || raw.capacity() > self.remaining_bytes {
+                self.frames = None;
+                tracing::debug!("chat2: checkpoint buffer full; will request fresh rows");
+            } else {
+                self.remaining_bytes -= raw.capacity();
+                frames.push(raw);
+            }
+        }
+        Some(())
+    }
+}
 /// Re-push cadence after a `quota` rejection that carries no `retryAfterMs`
 /// (server window is 60 s; pending batches must not wait for the next
 /// enqueue/probe to retry).
@@ -524,11 +553,6 @@ pub fn quota_refusal(retry_after_header: Option<&str>, body: &[u8]) -> SyncError
     }
 }
 
-fn retry_jitter(max: Duration) -> Duration {
-    let random = u64::from_le_bytes(uuid::Uuid::new_v4().as_bytes()[..8].try_into().unwrap());
-    Duration::from_millis(random % (max.as_millis() as u64 + 1))
-}
-
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -963,18 +987,10 @@ enum SessionEnd {
     Stop,
 }
 
-/// How a backoff wait ended.
-enum Waited {
-    Elapsed,
-    /// System wake or a sibling dial succeeded: redial NOW on fresh backoff.
-    Woke,
-    Shutdown,
-}
-
 impl Actor {
     async fn run(mut self, ready: oneshot::Sender<Result<(), SyncError>>) {
         let mut ready = Some(ready);
-        let mut backoff = BACKOFF_BASE;
+        let mut backoff = Backoff::new();
         // Pull-first bootstrap (see registry.rs run): with an HTTPS
         // transport, construction resolves immediately and an HTTP pull
         // converges the doc in ~1 RTT while the socket spends its 4+.
@@ -984,11 +1000,6 @@ impl Actor {
             }
             self.spawn_offline_sync();
         }
-        // Suspend/resume and sibling-dial successes are EVENTS that end a
-        // backoff wait immediately (see room.rs) — without them a recovered
-        // network still waited out the full accumulated delay.
-        let mut wake = crate::wake::subscribe();
-        let mut online = crate::wake::subscribe_online();
         loop {
             if *self.shutdown.borrow() {
                 return;
@@ -998,9 +1009,8 @@ impl Actor {
                 .dial_seq
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
                 + 1;
-            let dial = tokio::select! {
-                result = tokio::time::timeout(CONNECT_TIMEOUT, self.connector.connect()) => result,
-                _ = self.shutdown.changed() => return,
+            let Some(dial) = reconnect::dial(&self.shutdown, self.connector.connect()).await else {
+                return;
             };
             let pipe = match dial {
                 Ok(Ok(pipe)) => pipe,
@@ -1011,10 +1021,8 @@ impl Actor {
                     }
                     tracing::warn!(error = %err, attempt, "chat2 dial failed; backing off");
                     self.spawn_offline_sync();
-                    match self.wait_backoff(&mut wake, &mut online, backoff).await {
-                        Waited::Shutdown => return,
-                        Waited::Woke => backoff = BACKOFF_BASE,
-                        Waited::Elapsed => backoff = (backoff * 2).min(BACKOFF_CAP),
+                    if !backoff.wait(&self.shutdown, |_| {}).await {
+                        return;
                     }
                     continue;
                 }
@@ -1025,10 +1033,8 @@ impl Actor {
                     }
                     tracing::warn!(attempt, "chat2 dial timed out; backing off");
                     self.spawn_offline_sync();
-                    match self.wait_backoff(&mut wake, &mut online, backoff).await {
-                        Waited::Shutdown => return,
-                        Waited::Woke => backoff = BACKOFF_BASE,
-                        Waited::Elapsed => backoff = (backoff * 2).min(BACKOFF_CAP),
+                    if !backoff.wait(&self.shutdown, |_| {}).await {
+                        return;
                     }
                     continue;
                 }
@@ -1038,12 +1044,10 @@ impl Actor {
             // Cover the whole session, including backpressured sends, HELLO
             // and row backfill. A peer need not close or reach a deadline for
             // shutdown to complete. The clone avoids borrowing self twice.
-            let mut shutdown = self.shutdown.clone();
-            let end = tokio::select! {
-                biased;
-                _ = shutdown.wait_for(|stop| *stop) => SessionEnd::Stop,
-                end = self.run_session(pipe, &mut ready) => end,
-            };
+            let shutdown = self.shutdown.clone();
+            let end = reconnect::until_shutdown(&shutdown, self.run_session(pipe, &mut ready))
+                .await
+                .unwrap_or(SessionEnd::Stop);
             match end {
                 SessionEnd::Stop => return,
                 SessionEnd::Reconnect => {
@@ -1068,47 +1072,12 @@ impl Actor {
                         return;
                     }
                     if joined && session_started.elapsed() >= STABLE_RESET {
-                        backoff = BACKOFF_BASE;
+                        backoff.reset();
                     }
                     self.spawn_offline_sync();
-                    match self.wait_backoff(&mut wake, &mut online, backoff).await {
-                        Waited::Shutdown => return,
-                        Waited::Woke => backoff = BACKOFF_BASE,
-                        Waited::Elapsed => backoff = (backoff * 2).min(BACKOFF_CAP),
+                    if !backoff.wait(&self.shutdown, |_| {}).await {
+                        return;
                     }
-                }
-            }
-        }
-    }
-
-    /// Sleep out one backoff, cut short by system wake, a sibling dial
-    /// success, or shutdown. While the OS reports no network path, the wait
-    /// parks on the event buses (with a coarse safety timer) instead of
-    /// burning dial attempts that cannot succeed.
-    async fn wait_backoff(
-        &mut self,
-        wake: &mut tokio::sync::broadcast::Receiver<()>,
-        online: &mut tokio::sync::broadcast::Receiver<()>,
-        wait: Duration,
-    ) -> Waited {
-        // Drain stale events: only wakes/successes DURING this wait count,
-        // or our own last dial would cut every wait to zero.
-        while wake.try_recv().is_ok() {}
-        while online.try_recv().is_ok() {}
-        let wait = if crate::wake::path_is_offline() {
-            wait.max(OFFLINE_PARK_RECHECK)
-        } else {
-            wait
-        };
-        tokio::select! {
-            _ = tokio::time::sleep(wait + retry_jitter(wait / 4)) => Waited::Elapsed,
-            _ = wake.recv() => { tokio::time::sleep(retry_jitter(BACKOFF_BASE)).await; Waited::Woke },
-            _ = online.recv() => { tokio::time::sleep(retry_jitter(BACKOFF_BASE)).await; Waited::Woke },
-            _ = self.shutdown.changed() => {
-                if *self.shutdown.borrow() {
-                    Waited::Shutdown
-                } else {
-                    Waited::Elapsed
                 }
             }
         }
@@ -1184,6 +1153,7 @@ impl Actor {
                 "chat2: server lost state (headSeq < cursor) — treating as \
                  fresh; host should re-seed via checkpoint"
             );
+            lock(&self.shared).cursor = 0;
             let _ = self.events.send(ChatEvent::ServerReset);
         }
         apply_cursor_amnesty(
@@ -1213,11 +1183,15 @@ impl Actor {
             CatchUpPlan::RowsOnly { after } => after,
             CatchUpPlan::CheckpointThenRows { after } => after,
         };
-        // The plan's `after` IS the cursor now — down (server reset / amnesty
-        // already applied) or UP (a contained checkpoint covers the skipped
-        // span). Without the raise, the backfill's first row (`after + 1`)
-        // reads as a contiguity gap against a stale lower cursor.
-        lock(&self.shared).cursor = after;
+        {
+            let mut shared = lock(&self.shared);
+            // A contained checkpoint covers the skipped span. Otherwise
+            // rewind for replay as needed, but never raise before import.
+            shared.cursor = match plan {
+                CatchUpPlan::RowsOnly { .. } => after,
+                CatchUpPlan::CheckpointThenRows { .. } => shared.cursor.min(after),
+            };
+        }
         // Rows request goes out BEFORE any checkpoint fetch: the row backfill
         // streams over the socket while the checkpoint downloads over HTTP in
         // parallel, instead of serializing download → request → backfill. On
@@ -1250,7 +1224,8 @@ impl Actor {
         if !self.push_pending(&mut pipe).await {
             return SessionEnd::Reconnect;
         }
-        let mut buffered: Vec<wire::WireFrame> = Vec::new();
+        let mut buffered =
+            CheckpointFrames::<CHECKPOINT_BUFFER_FRAMES, CHECKPOINT_BUFFER_BYTES>::new();
         if let CatchUpPlan::CheckpointThenRows { .. } = plan {
             tracing::info!(
                 checkpoint_seq = state.checkpoint_seq,
@@ -1261,8 +1236,8 @@ impl Actor {
             // TCP, stalled link) must neither pin the actor forever nor
             // block `shutdown()`. The fetch is Range-resumable, so the
             // redial retries from wherever the bytes stopped. The socket is
-            // drained (into the buffer) for the whole fetch so backpressure
-            // can't stall the server's row stream.
+            // drained for the whole fetch so backpressure can't stall the
+            // server. If the buffer fills, discard rather than retain.
             let fetch = self.fetcher.fetch();
             tokio::pin!(fetch);
             let deadline = tokio::time::sleep(CHECKPOINT_FETCH_DEADLINE);
@@ -1280,16 +1255,11 @@ impl Actor {
                         tracing::warn!("chat2: checkpoint fetch timed out; redialing");
                         return SessionEnd::Reconnect;
                     }
-                    _ = self.shutdown.changed() => return SessionEnd::Stop,
-                    inbound = pipe.rx.recv() => match inbound {
-                        Some(raw) => match wire::decode(&raw) {
-                            Some(frame) => buffered.push(frame),
-                            None => {
-                                tracing::warn!("chat2: unparseable frame during checkpoint fetch");
-                                return SessionEnd::Reconnect;
-                            }
-                        },
-                        None => return SessionEnd::Reconnect,
+                    inbound = pipe.rx.recv() => {
+                        let Some(raw) = inbound else { return SessionEnd::Reconnect };
+                        if buffered.push(raw).is_none() {
+                            return SessionEnd::Reconnect;
+                        }
                     }
                 }
             };
@@ -1314,7 +1284,46 @@ impl Actor {
         // finishes the backfill — one pass, same ROWS_DONE terminator either
         // way.
         let mut head_seq: Option<u64> = None;
-        for frame in buffered.drain(..) {
+        let replacing_backfill = buffered.frames.is_none();
+        if replacing_backfill {
+            // ROWS_DONE has no request ID. Finish discarding the original
+            // response before sending the replacement, or its terminator
+            // could certify catch-up while rows from the new read are missing.
+            if !buffered.first_done {
+                let drained = tokio::time::timeout(BACKFILL_DEADLINE, async {
+                    while let Some(raw) = pipe.rx.recv().await {
+                        buffered.push(raw)?;
+                        if buffered.first_done {
+                            return Some(());
+                        }
+                    }
+                    None
+                })
+                .await;
+                if !matches!(drained, Ok(Some(()))) {
+                    return SessionEnd::Reconnect;
+                }
+            }
+            // ACKs may have been discarded too. Pending batches are durable;
+            // release their in-flight slots so they can be retried (batchId
+            // dedupe) after the replacement read.
+            lock(&self.shared).in_flight.clear();
+            let request = wire::encode(
+                frame_type::ROWS_REQ,
+                &wire::RowsReqHeader {
+                    after: state.checkpoint_seq,
+                    exclude_own: false,
+                },
+                &[],
+            );
+            if pipe.tx.send(request).await.is_err() {
+                return SessionEnd::Reconnect;
+            }
+        }
+        for raw in buffered.frames.into_iter().flatten() {
+            let Some(frame) = wire::decode(&raw) else {
+                return SessionEnd::Reconnect;
+            };
             if head_seq.is_none() && frame.kind == frame_type::ROWS_DONE {
                 let Ok(done) = serde_json::from_value::<wire::RowsDoneHeader>(frame.header) else {
                     return SessionEnd::Reconnect;
@@ -1357,6 +1366,15 @@ impl Actor {
                 seq
             }
         };
+        if replacing_backfill {
+            let shared = lock(&self.shared);
+            if shared.cursor < head_seq || shared.needs_checkpoint {
+                // A newer checkpoint may have compacted the missing rows
+                // while we were fetching. A fresh state can repair that;
+                // this ROWS_DONE cannot certify a gap as caught up.
+                return SessionEnd::Reconnect;
+            }
+        }
         self.resumed = true;
         if let Some(ready) = ready.take() {
             let _ = ready.send(Ok(()));
@@ -1519,11 +1537,6 @@ impl Actor {
                 _ = tokio::time::sleep_until(deadline_at) => {
                     tracing::warn!("chat2: probe unanswered past deadline; redialing");
                     return SessionEnd::Reconnect;
-                }
-                _ = self.shutdown.changed() => {
-                    if *self.shutdown.borrow() {
-                        return SessionEnd::Stop;
-                    }
                 }
             }
         }
