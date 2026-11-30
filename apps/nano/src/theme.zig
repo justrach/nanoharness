@@ -1,7 +1,8 @@
 //! Harness's desktop palettes from crates/theme's exported registry.
 //! Surface treatment is resolved separately; the sidebar shares the shell,
 //! while rounded conversation panels use the background writing plane.
-//! System type on macOS (Geist elsewhere), Geist Mono for code.
+//! Nanosans interface type by default (Geist and System selectable in
+//! Settings -> Appearance); Geist Mono for code.
 const nanoui = @import("nanoui");
 const Color = nanoui.ui.Color;
 
@@ -299,17 +300,16 @@ pub fn ui(dark: bool) nanoui.ui.Theme {
     t.track = k.raised;
     t.danger = k.danger;
     t.success = k.success;
-    // UiFontFamily::default_for_platform: native system type on macOS.
-    t.font = if (@import("builtin").os.tag == .macos) null else "Geist";
+    t.font = "Nanosans";
     t.mono_font = "Geist Mono";
     return t;
 }
 
 var fonts_registered = false;
 
-/// Geist and Geist Mono from the GPUI app's own files, before any window:
+/// Bundled Nanosans, Geist, and Geist Mono registered before any window:
 /// most Macs don't have them installed, and a missing family falls back
-/// to the system's font, wider and lighter.
+/// to the system's font.
 pub fn registerFonts() void {
     if (fonts_registered) return;
     fonts_registered = true;

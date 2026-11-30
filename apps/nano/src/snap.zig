@@ -145,6 +145,9 @@ pub fn main(init: std.process.Init) !void {
             t.click(p[0], p[1]);
         } else if (point(o, "hover")) |p| {
             t.moveTo(p[0], p[1]);
+        } else if (o.get("scroll")) |v| {
+            const p = floats(v, 3) orelse return fail(n, "scroll takes [x, y, dy]", .{});
+            t.scroll(p[0], p[1], p[2]);
         } else if (o.get("drag")) |v| {
             const p = floats(v, 4) orelse return fail(n, "drag takes [x1, y1, x2, y2]", .{});
             t.drag(p[0], p[1], p[2], p[3]);
@@ -385,6 +388,9 @@ fn copyFixed(dst: []u8, len_slot: *usize, src: []const u8) void {
 fn applySceneExtras(a: *App, arena: std.mem.Allocator, scene: json.ObjectMap) !void {
     if (str(scene, "uiMode")) |m| {
         if (std.mem.eql(u8, m, "zen")) a.settings.applyUiMode(.zen) else if (std.mem.eql(u8, m, "developer")) a.settings.applyUiMode(.developer) else if (std.mem.eql(u8, m, "design")) a.settings.applyUiMode(.design);
+    }
+    if (str(scene, "uiFontFamily")) |f| {
+        a.settings.setUiFontFamily(@import("settings.zig").UiFontFamily.fromKey(f));
     }
     if (scene.get("harnesses")) |v| try a.harnesses.replace(v);
     if (scene.get("models")) |v| {

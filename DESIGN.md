@@ -35,7 +35,7 @@ Both Codegraff variants recommend frost, so a new install starts frosted on macO
 
 ## Type, rhythm, and shape
 
-- The interface face is the system font on macOS and Geist elsewhere; Geist Mono is the face for code and terminal surfaces (`apps/nano/src/theme.zig`). Font families are fixed; Settings → Appearance changes the interface text size.
+- The interface face defaults to **Nanosans** (`apps/nano/assets/fonts/Nanosans-*.ttf`, Geist with softened corners); **Nanosans**, **Geist**, and **System** are selectable under Settings → Appearance alongside the interface text size (`apps/nano/src/theme.zig`, `apps/nano/src/view_settings_appearance.zig`). **Geist Mono** is the face for code and terminal surfaces.
 - Settings pages use a centered column no wider than **768 px**, with **24 px** side padding, **32 px** top padding, and **64 px** bottom padding. Titles are **16 px semibold**, subtitles **13 px muted**, and compact row titles/descriptions **13/12 px** (`header`, `subtitle` and `words` in `view_settings.zig`).
 - The base spacing steps are **4, 8, 12, and 16 px**. Closely paired labels and descriptions can use a 1 px optical gap.
 - Message bubbles use a **16 px** radius, panels and settings cards **12 px**, and small controls **6 px**. Borders are hairlines; they organize the page without turning every item into a box.

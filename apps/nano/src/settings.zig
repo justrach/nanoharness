@@ -209,6 +209,36 @@ pub const sidebar_default: f32 = sidebar_min;
 pub const right_pane_min: f32 = 360;
 pub const right_pane_default: f32 = 520;
 
+/// Interface font family preference (`uiFontFamily`).
+pub const UiFontFamily = enum {
+    nanosans,
+    geist,
+    system,
+
+    pub fn fromKey(raw: ?[]const u8) UiFontFamily {
+        const key = std.mem.trim(u8, raw orelse return .nanosans, " \t\r\n");
+        if (std.ascii.eqlIgnoreCase(key, "geist")) return .geist;
+        if (std.ascii.eqlIgnoreCase(key, "system")) return .system;
+        return .nanosans;
+    }
+
+    pub fn label(f: UiFontFamily) []const u8 {
+        return switch (f) {
+            .nanosans => "Nanosans",
+            .geist => "Geist",
+            .system => "System",
+        };
+    }
+
+    pub fn family(f: UiFontFamily) ?[]const u8 {
+        return switch (f) {
+            .nanosans => "Nanosans",
+            .geist => "Geist",
+            .system => null,
+        };
+    }
+};
+
 /// Interface text sizes (`UiFontSize::ALL` in `typography.rs`, 16px baseline).
 pub const ui_font_sizes = [_]f32{ 12, 13, 14, 15, 16, 18, 20 };
 pub const ui_font_size_default: f32 = 16;
@@ -955,6 +985,14 @@ pub const Store = struct {
 
     pub fn setUiFontSize(s: *Store, size: f32) void {
         s.setNumber("uiFontSize", normalizeUiFontSize(size));
+    }
+
+    pub fn uiFontFamily(s: *const Store) UiFontFamily {
+        return UiFontFamily.fromKey(s.text("uiFontFamily"));
+    }
+
+    pub fn setUiFontFamily(s: *Store, f: UiFontFamily) void {
+        s.setText("uiFontFamily", @tagName(f));
     }
 
     /// The desktop window's last saved size, or the desktop's same first-run

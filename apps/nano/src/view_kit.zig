@@ -360,7 +360,7 @@ pub fn kbdHint(c: *ui.Context, k: theme.Colors, label: []const u8) void {
     ui.text(c, c.alloc().dupe(u8, label) catch return, .{ .size = 10, .line_height = 16, .mono = true, .color = k.muted });
 }
 
-/// `s` with its key glyphs (⌘, ⇧, ↵, ↑…), which Geist hasn't, in the
+/// `s` with its key glyphs (⌘, ⇧, ↵, ↑…), which Nanosans and Geist lack, in the
 /// system's font, as GPUI falls back to it; the rest in `st`.
 pub fn glyphText(c: *ui.Context, s: []const u8, st: ui.TextStyle) void {
     if (!comptime @hasField(ui.TextStyle, "system_font")) return ui.text(c, s, st);

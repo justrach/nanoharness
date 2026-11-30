@@ -77,6 +77,7 @@ pub fn view(a: *App, c: *ui.Context) void {
     const fs = a.view.full_screen;
     const dark = a.dark orelse nanoui.isDark();
     c.theme = theme.ui(dark);
+    @import("view_settings_appearance.zig").applyUiFont(c, a);
     // The accent Settings › Appearance chose, in place of the theme's.
     const base = @import("view_settings_appearance.zig").withAccent(theme.colors(dark), a);
     const surfaces = @import("surface_palette.zig");
