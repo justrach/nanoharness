@@ -151,6 +151,18 @@ pub fn watchDoc(chat_id: []const u8, opening_tail: bool) Request(struct { chatId
     return .{ .method = "WatchDocMessages", .params = .{ .chatId = chat_id, .openingTail = opening_tail } };
 }
 
+pub fn watchSelectedDoc(chat_id: []const u8, opening: bool, complete: bool) @TypeOf(watchDoc(chat_id, opening)) {
+    return watchDoc(chat_id, opening and !complete);
+}
+
+test "selected transcript reconnect requests only a usable opening tail" {
+    const expect = @import("std").testing.expect;
+    try expect(!watchSelectedDoc("mock", true, true).params.openingTail);
+    try expect(watchSelectedDoc("mock", true, false).params.openingTail);
+    try expect(!watchSelectedDoc("mock", false, false).params.openingTail);
+    try expect(!watchSelectedDoc("mock", false, true).params.openingTail);
+}
+
 pub fn fetchToolBlob(blob_ref: []const u8) Request(struct { blobRef: []const u8 }) {
     return .{ .method = "FetchToolBlob", .params = .{ .blobRef = blob_ref } };
 }

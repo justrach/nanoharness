@@ -1992,7 +1992,9 @@ pub const App = struct {
 
     fn watchDoc(a: *App, opening: bool) void {
         const chat = a.selected orelse return;
-        a.w_doc = .{ .id = a.send_(requests.watchDoc(chat, opening), .of(App, a, onDoc)) };
+        // A complete transcript ignores a pending opening tail. Request the
+        // authoritative reset directly, without claiming any cached rows.
+        a.w_doc = .{ .id = a.send_(requests.watchSelectedDoc(chat, opening, a.transcript.complete), .of(App, a, onDoc)) };
     }
 
     /// Opens `chat_id`, or (null) a new chat in `space_id`.
