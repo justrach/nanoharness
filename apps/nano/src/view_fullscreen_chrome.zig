@@ -200,37 +200,22 @@ pub fn stepLeftPeek(c: *ui.Context, a: *App) void {
     }
     const side_w = a.settings.sidebarWidth();
     const target_w: f32 = if (a.view.fs_left_peek or docking) side_w else 0;
-    if (c.reduced_motion) {
+    if (c.reduced_motion or c.reduce_motion) {
         a.view.fs_left_peek_w = target_w;
         a.view.fs_left_peek_tween = null;
         return;
     }
-    var tween = a.view.fs_left_peek_tween;
-    if (tween == null and @abs(a.view.fs_left_peek_w - target_w) > 0.01) {
-        const start_time = if (a.window != null and !a.offscreen) c.time - (1.0 / 120.0) else c.time;
-        tween = .{ .from = a.view.fs_left_peek_w, .to = target_w, .started = start_time };
+    if (@import("app.zig").SidebarTween.step(
+        &a.view.fs_left_peek_tween,
+        &a.view.fs_left_peek_w,
+        target_w,
+        c.time,
+        a.window != null and !a.offscreen,
+        c.motion_scheme.spatial(.default),
+    )) {
+        c.frame_in = null;
+        c.animationFrame();
     }
-    if (tween) |*tw| {
-        if (tw.started == null) tw.started = c.time;
-        if (tw.to != target_w) {
-            const prev_raw: f32 = @floatCast(std.math.clamp((c.time - (tw.started orelse c.time)) / 0.18, 0, 1));
-            const prev_eased = ui.motion.Easing.css_ease_out.sample(prev_raw)[0];
-            tw.from = tw.from + (tw.to - tw.from) * prev_eased;
-            tw.to = target_w;
-            tw.started = c.time;
-        }
-        const raw: f32 = @floatCast(std.math.clamp((c.time - (tw.started orelse c.time)) / 0.18, 0, 1));
-        if (raw >= 1) {
-            a.view.fs_left_peek_w = target_w;
-            tween = null;
-        } else {
-            const eased = ui.motion.Easing.css_ease_out.sample(raw)[0];
-            a.view.fs_left_peek_w = tw.from + (tw.to - tw.from) * eased;
-            c.frame_in = null;
-            c.animationFrame();
-        }
-    }
-    a.view.fs_left_peek_tween = tween;
 }
 
 /// Whether the peek is what shows the sidebar. It is drawn once: by the
@@ -259,12 +244,15 @@ pub fn drawLeftPeek(c: *ui.Context, a: *App, k: theme.Colors) void {
     );
     defer panel.end();
     {
-        const content = ui.div(c).absolute().offset(a.view.fs_left_peek_w - side_w, 0).w(side_w).hFull();
+        const content = ui.div(c).absolute()
+            .offset(@min(@as(f32, 0), a.view.fs_left_peek_w - side_w), 0)
+            .w(@max(side_w, a.view.fs_left_peek_w))
+            .hFull();
         defer content.end();
         sidebar.sidebar(c, a, k);
     }
     ui.div(c).absolute().offset(@max(0, a.view.fs_left_peek_w - 1), 0).size(1, c.size.h)
-        .bg(ui.Color.white.alpha(0.10 * (1 - a.view.sidebar_width / a.view.fs_left_peek_w))).end();
+        .bg(ui.Color.white.alpha(0.10 * std.math.clamp(1 - a.view.sidebar_width / @max(@as(f32, 1), a.view.fs_left_peek_w), 0, 1))).end();
 }
 
 pub fn drawTopPeek(c: *ui.Context, a: *App, strip_layout: strip.rendering.Layout, pane_widths: *const [tabs.max_panes]?f32) void {

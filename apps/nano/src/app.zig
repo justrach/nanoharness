@@ -23,12 +23,88 @@ const account = @import("app_account.zig");
 const change_requests = @import("app_change_requests.zig");
 pub const uuid = @import("ids.zig").uuid;
 
-/// The sidebar seam's own tween. Keeping its start/end here means a resize
-/// or a reversed Cmd+B cannot restart it from a stale motion-store sample.
+/// The sidebar seam's own analytical spring. Keeping its start, target, and
+/// velocity here means a resize or a reversed Cmd+B cannot restart it from a
+/// stale motion-store sample, while preserving C1 position and velocity
+/// continuity across mid-flight reversals.
 pub const SidebarTween = struct {
     from: f32,
     to: f32,
+    velocity: f32 = 0,
     started: ?f64 = null,
+
+    pub const Sample = struct {
+        pos: f32,
+        vel: f32,
+    };
+
+    pub fn sample(tw: SidebarTween, spring: nanoui.ui.motion.Spring, now: f64) Sample {
+        const dt = @max(0.0, now - (tw.started orelse now));
+        if (dt == 0) return .{ .pos = tw.from, .vel = tw.velocity };
+        const m = spring.matrix(dt);
+        const x0: f64 = @as(f64, tw.from) - @as(f64, tw.to);
+        const v0: f64 = @as(f64, tw.velocity);
+        return .{
+            .pos = @floatCast(@as(f64, tw.to) + m[0] * x0 + m[1] * v0),
+            .vel = @floatCast(m[2] * x0 + m[3] * v0),
+        };
+    }
+
+    /// Advances a sidebar width slot on `spring`. Returns `true` while moving.
+    pub fn step(
+        slot: *?SidebarTween,
+        current_width: *f32,
+        target_width: f32,
+        now: f64,
+        pre_frame: bool,
+        spring: nanoui.ui.motion.Spring,
+    ) bool {
+        if (slot.* == null and @abs(current_width.* - target_width) > 0.01) {
+            const start_time = if (pre_frame) now - (1.0 / 120.0) else now;
+            slot.* = .{
+                .from = current_width.*,
+                .to = target_width,
+                .velocity = 0,
+                .started = start_time,
+            };
+        }
+        if (slot.*) |*tw| {
+            if (tw.started == null) tw.started = now;
+            if (tw.to != target_width) {
+                const prev = tw.sample(spring, now);
+                const clamped_pos = @max(@as(f32, 0), prev.pos);
+                tw.* = .{
+                    .from = clamped_pos,
+                    .to = target_width,
+                    .velocity = prev.vel,
+                    .started = now,
+                };
+            }
+            const dt = @max(0.0, now - tw.started.?);
+            if (dt == 0) {
+                current_width.* = @max(@as(f32, 0), tw.from);
+                return true;
+            }
+            const cur = tw.sample(spring, now);
+            // Left window edge (x = 0) is a hard physical wall: closing past 0
+            // settles cleanly at 0 instead of going negative or rebounding back out.
+            if (tw.to <= 0 and cur.pos <= 0) {
+                current_width.* = 0;
+                slot.* = null;
+                return false;
+            }
+            const eps: f64 = 0.5;
+            const disp: f64 = @as(f64, cur.pos) - @as(f64, tw.to);
+            if (spring.settled(disp, @as(f64, cur.vel), eps)) {
+                current_width.* = tw.to;
+                slot.* = null;
+                return false;
+            }
+            current_width.* = @max(@as(f32, 0), cur.pos);
+            return true;
+        }
+        return false;
+    }
 };
 
 /// A split's insertion tween. The old pane widths are captured before the
