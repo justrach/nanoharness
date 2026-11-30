@@ -467,3 +467,218 @@ test "motion physics upgraded entrances keep opacity clamped and settle" {
     t.advance(1.2);
     try testing.expect(!t.ctx.animating);
 }
+
+test "motion physics handles whitespace, oversized, CJK, and RTL keys safely" {
+    try testing.expectEqual(settings.MotionScheme.expressive, settings.MotionScheme.fromKey(" expressive "));
+    try testing.expectEqual(settings.MotionScheme.crisp, settings.MotionScheme.fromKey("\tCrisp\n"));
+    try testing.expectEqual(settings.MotionScheme.standard, settings.MotionScheme.fromKey("   "));
+    var big: [10240]u8 = undefined;
+    @memset(&big, 'x');
+    try testing.expectEqual(settings.MotionScheme.standard, settings.MotionScheme.fromKey(&big));
+    try testing.expectEqual(settings.MotionScheme.standard, settings.MotionScheme.fromKey("日本語"));
+    try testing.expectEqual(settings.MotionScheme.standard, settings.MotionScheme.fromKey("العربية"));
+
+    var h: UiHarness = undefined;
+    try h.init(1200, 780, false);
+    defer h.deinit();
+
+    h.a.settings.apply("{\"motionScheme\":\"日本語\"}");
+    h.a.settings.apply("{\"motionScheme\":\"العربية\"}");
+    h.t.settle(0.2);
+    h.scrollToMotion();
+
+    try testing.expectEqual(settings.MotionScheme.standard, h.a.settings.motionScheme());
+    try testing.expect(!h.t.containsText("日本語"));
+    try testing.expect(!h.t.containsText("العربية"));
+    try testing.expect(h.t.hasText("Motion physics"));
+}
+
+test "motion physics ignores repeated clicks on already selected chip" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const rel = try std.fmt.allocPrint(testing.allocator, ".zig-cache/tmp/{s}/ui-settings.json", .{tmp.sub_path});
+    defer testing.allocator.free(rel);
+
+    var h: UiHarness = undefined;
+    try h.init(1200, 780, false);
+    defer h.deinit();
+    h.a.settings.path = rel;
+    defer h.a.settings.path = null;
+
+    h.scrollToMotion();
+    const m_heading = h.t.findText("Motion") orelse return error.MissingMotionHeading;
+    const max_y = if (h.t.findText("Interface font")) |ir| ir.y else h.t.size.h;
+    try testing.expectError(error.FileNotFound, std.Io.Dir.cwd().access(testing.io, rel, .{}));
+
+    const std_btn = try motionButtonInRange(&h.t.ctx, "Standard", m_heading.y, max_y);
+    h.t.click(std_btn.rect.x + std_btn.rect.w / 2, std_btn.rect.y + std_btn.rect.h / 2);
+    h.t.settle(0.2);
+    try testing.expectError(error.FileNotFound, std.Io.Dir.cwd().access(testing.io, rel, .{}));
+
+    const exp_btn = try motionButtonInRange(&h.t.ctx, "Expressive", m_heading.y, max_y);
+    h.t.click(exp_btn.rect.x + exp_btn.rect.w / 2, exp_btn.rect.y + exp_btn.rect.h / 2);
+    h.t.settle(0.2);
+    try testing.expectEqual(settings.MotionScheme.expressive, h.a.settings.motionScheme());
+    try std.Io.Dir.cwd().access(testing.io, rel, .{});
+
+    try tmp.dir.deleteFile(testing.io, "ui-settings.json");
+    const exp_again = try motionButtonInRange(&h.t.ctx, "Expressive", m_heading.y, max_y);
+    h.t.click(exp_again.rect.x + exp_again.rect.w / 2, exp_again.rect.y + exp_again.rect.h / 2);
+    h.t.settle(0.2);
+    try testing.expectError(error.FileNotFound, std.Io.Dir.cwd().access(testing.io, rel, .{}));
+}
+
+fn assertOrderedRowBounds(buttons: []const ui.Rect, max_w: f32, max_h: f32) !void {
+    for (buttons, 0..) |b, i| {
+        try testing.expect(b.h >= 32);
+        try testing.expect(b.x >= 0 and b.x + b.w <= max_w);
+        try testing.expect(b.y >= 0 and b.y + b.h <= max_h);
+        if (i + 1 < buttons.len) {
+            try testing.expect(b.x + b.w <= buttons[i + 1].x);
+        }
+    }
+}
+
+fn assertMotionCardBounds(c: *ui.Context, max_w: f32, max_h: f32) !void {
+    var m_y: ?f32 = null;
+    var if_y: ?f32 = null;
+    for (c.nodes.items) |n| switch (n.content) {
+        .text => |tx| {
+            if (m_y == null and std.mem.eql(u8, tx.str, "Motion")) m_y = n.rect.y;
+            if (if_y == null and std.mem.eql(u8, tx.str, "Interface font")) if_y = n.rect.y;
+        },
+        else => {},
+    };
+    const min_y = m_y orelse return error.MissingMotionHeading;
+    const max_y = if_y orelse max_h;
+
+    const sys_btn = try motionButtonInRange(c, "System", min_y, max_y);
+    const on_btn = try motionButtonInRange(c, "On", min_y, max_y);
+    const off_btn = try motionButtonInRange(c, "Off", min_y, max_y);
+    try assertOrderedRowBounds(&.{ sys_btn.rect, on_btn.rect, off_btn.rect }, max_w, max_h);
+
+    const std_btn = try motionButtonInRange(c, "Standard", min_y, max_y);
+    const exp_btn = try motionButtonInRange(c, "Expressive", min_y, max_y);
+    const crisp_btn = try motionButtonInRange(c, "Crisp", min_y, max_y);
+    try assertOrderedRowBounds(&.{ std_btn.rect, exp_btn.rect, crisp_btn.rect }, max_w, max_h);
+
+    const prev_btn = try motionButtonInRange(c, "Preview motion", min_y, max_y);
+    try assertOrderedRowBounds(&.{prev_btn.rect}, max_w, max_h);
+}
+
+test "motion physics controls fit without overlap in narrow and fullscreen windows" {
+    var h: UiHarness = undefined;
+    try h.init(760, 480, false);
+    defer h.deinit();
+    h.scrollToMotion();
+    try assertMotionCardBounds(&h.t.ctx, 760, 480);
+
+    var h2: UiHarness = undefined;
+    try h2.init(1200, 780, false);
+    defer h2.deinit();
+    _ = h2.t.shortcut(.{ .key = 'f', .cmd = true, .ctrl = true });
+    h2.t.settle(0.2);
+    h2.scrollToMotion();
+    try assertMotionCardBounds(&h2.t.ctx, 1200, 780);
+}
+
+test "motion physics handles mid-flight preview reversal, Reduce Motion snap, and view transitions" {
+    var h: UiHarness = undefined;
+    try h.init(1200, 780, false);
+    defer h.deinit();
+    h.scrollToMotion();
+
+    const m_heading = h.t.findText("Motion") orelse return error.MissingMotionHeading;
+    const max_y = if (h.t.findText("Interface font")) |ir| ir.y else h.t.size.h;
+
+    const exp_btn = try motionButtonInRange(&h.t.ctx, "Expressive", m_heading.y, max_y);
+    h.t.click(exp_btn.rect.x + exp_btn.rect.w / 2, exp_btn.rect.y + exp_btn.rect.h / 2);
+    h.t.frame();
+    try testing.expect(h.t.ctx.animating);
+
+    // Mid-flight Reduce Motion On snaps all motion_store springs immediately on the next frame.
+    const on_btn = try motionButtonInRange(&h.t.ctx, "On", m_heading.y, max_y);
+    h.t.click(on_btn.rect.x + on_btn.rect.w / 2, on_btn.rect.y + on_btn.rect.h / 2);
+    h.t.frame();
+    try testing.expect(h.t.ctx.reduced_motion);
+    try testing.expect(h.t.containsText("Animations snap straight to rest"));
+    {
+        var it = h.t.ctx.motion_store.map.iterator();
+        while (it.next()) |e| {
+            for (e.value_ptr.ch) |ch| try testing.expect(!ch.moving);
+        }
+    }
+    h.t.settle(0.3);
+    try testing.expect(!h.t.ctx.animating);
+
+    const off_btn = try motionButtonInRange(&h.t.ctx, "Off", m_heading.y, max_y);
+    h.t.click(off_btn.rect.x + off_btn.rect.w / 2, off_btn.rect.y + off_btn.rect.h / 2);
+    h.t.settle(0.2);
+    try testing.expect(!h.t.ctx.reduced_motion);
+
+    settings_view.close(&h.a);
+    h.t.settle(0.2);
+    // Resetting Context.motion_scheme before the next frame tests view_settings_appearance.applyReduceMotion syncing from settings.
+    h.t.ctx.motion_scheme = .standard;
+    h.t.frame();
+    try testing.expectEqual(ui.motion.Scheme.expressive, h.t.ctx.motion_scheme);
+
+    settings_view.open(&h.a);
+    h.a.settings.setSection(.account);
+    h.t.settle(0.2);
+    try testing.expectEqual(ui.motion.Scheme.expressive, h.t.ctx.motion_scheme);
+
+    h.a.settings.setSection(.appearance);
+    h.t.settle(0.2);
+    try testing.expectEqual(settings.MotionScheme.expressive, h.a.settings.motionScheme());
+    try testing.expectEqual(ui.motion.Scheme.expressive, h.t.ctx.motion_scheme);
+}
+
+test "motion physics toggleSwitchTrack drives thumb spatially and color with damped effects" {
+    var s: ControlsScene = .{};
+    var t: ui.Tester = undefined;
+    try t.init(testing.allocator, .init(&s, ControlsScene.view), .{ .width = 300, .height = 200 });
+    defer t.deinit();
+    t.ctx.motion_scheme = .expressive;
+
+    s.on = true;
+    t.frame();
+
+    var effects_peak: f64 = 0;
+    var spatial_peak: f64 = 0;
+    var saw_effects_channel = false;
+    var saw_spatial_channel = false;
+
+    var step: usize = 0;
+    while (step < 40) : (step += 1) {
+        t.advance(0.01);
+        var it = t.ctx.motion_store.map.iterator();
+        while (it.next()) |e| {
+            const ch = e.value_ptr.ch[0];
+            if (ch.transition == .spring) {
+                const sp = ch.transition.spring;
+                const zeta = sp.dampingRatio();
+                if (zeta >= 0.99 and sp.stiffness >= 3799) {
+                    saw_effects_channel = true;
+                    if (ch.value > effects_peak) effects_peak = ch.value;
+                } else if (zeta < 0.7 and sp.stiffness <= 801) {
+                    saw_spatial_channel = true;
+                    if (ch.value > spatial_peak) spatial_peak = ch.value;
+                }
+            }
+        }
+    }
+    try testing.expect(saw_effects_channel);
+    try testing.expect(saw_spatial_channel);
+    try testing.expect(effects_peak <= 1.0001);
+    try testing.expect(spatial_peak > 1.03);
+
+    // Rapid mid-flight reversal keeps thumb cleanly within the 32x18 track.
+    s.on = false;
+    t.advance(0.05);
+    s.on = true;
+    t.advance(0.05);
+    s.on = false;
+    t.advance(1.5);
+    try testing.expect(!t.ctx.animating);
+}
