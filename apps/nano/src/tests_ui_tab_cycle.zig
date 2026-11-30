@@ -147,7 +147,7 @@ test "fullscreen left-edge bezel handle opens aligned ⌘B sidebar when clicked"
     h.t.click(5, 390);
     h.t.settle(1);
     try testing.expect(h.a.view.sidebar_open);
-    try testing.expectEqual(@as(usize, 2), countCardRects(&h, chrome.fs_top_inset, 780 - chrome.fs_top_inset - chrome.zen_gutter, ui.Color.white.alpha(0.095)));
+    try testing.expectEqual(@as(usize, 1), countCardRects(&h, chrome.fs_top_inset, 780 - chrome.fs_top_inset - chrome.zen_gutter, ui.Color.white.alpha(0.095)));
 }
 
 test "fullscreen left-edge hover dwell reveals slide-over sidebar without reflowing canvas, docks on toggle, and hides after leave grace" {

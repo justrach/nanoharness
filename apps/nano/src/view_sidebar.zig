@@ -27,7 +27,7 @@ pub fn widthOf(a: *const App) f32 {
     return a.settings.sidebarWidth();
 }
 pub fn cardInnerW(a: *const App) f32 {
-    return widthOf(a) - @import("panel_chrome.zig").zen_gutter * 1.5;
+    return widthOf(a) - (if (a.view.full_screen) @as(f32, 4) else @import("panel_chrome.zig").zen_gutter * 1.5);
 }
 pub const titlebar_h: f32 = 38;
 
@@ -36,41 +36,50 @@ pub fn sidebar(c: *ui.Context, a: *App, k: theme.Colors) void {
     const fs = a.view.full_screen;
     const chrome = @import("panel_chrome.zig");
     const panel_chrome = @import("view_panel_chrome.zig");
+    const sk = if (fs) @import("view_fullscreen_chrome.zig").sidebarColors(a, k) else k;
     const side = ui.div(c).column().wFull().hFull();
     defer side.end();
-    sidebarTitlebar(c, a, k);
+    sidebarTitlebar(c, a, sk);
     if (!fs) ui.div(c).h(chrome.top_pad).end();
-    const wrap = ui.div(c).column().wFull().grow().h(0).pl(chrome.zen_gutter).pr(chrome.zen_gutter / 2.0).pb(chrome.zen_gutter);
+    // In fullscreen, drop the floating sidebar card so rows melt flush into
+    // the pure #000000 bezel (`pl(2) + px(8) == 10`, matching `sidebarTitlebar`).
+    const wrap = if (fs)
+        ui.div(c).column().wFull().grow().h(0).pl(2).pr(2).pb(chrome.zen_gutter)
+    else
+        ui.div(c).column().wFull().grow().h(0).pl(chrome.zen_gutter).pr(chrome.zen_gutter / 2.0).pb(chrome.zen_gutter);
     defer wrap.end();
     ui.key(c, "zen-sidebar-card");
-    const card = panel_chrome.zenSidebarOn(c, k, fs).wFull().grow().h(0).pt(6).clip();
+    const card = if (fs)
+        ui.div(c).column().wFull().grow().h(0).pt(2).clip()
+    else
+        panel_chrome.zenSidebarOn(c, k, false).wFull().grow().h(0).pt(6).clip();
     defer card.end();
     if (zen) {
-        zenNavRows(c, a, k);
-        filterRow(c, a, k);
+        zenNavRows(c, a, sk);
+        filterRow(c, a, sk);
         const search = @import("view_sidebar_search.zig");
-        search.controls(c, a, k);
+        search.controls(c, a, sk);
         var archived_count = a.view.cached_archived_count;
-        if (!search.results(c, a, k)) {
-            openWorkspaces(c, a, k);
-            archived_count = lists(c, a, k);
+        if (!search.results(c, a, sk)) {
+            openWorkspaces(c, a, sk);
+            archived_count = lists(c, a, sk);
         }
-        @import("view_bots.zig").group(c, a, k);
-        zenFooter(c, a, k, archived_count);
+        @import("view_bots.zig").group(c, a, sk);
+        zenFooter(c, a, sk, archived_count, k.dark);
         return;
     }
     const search = @import("view_sidebar_search.zig");
-    filterRow(c, a, k);
+    filterRow(c, a, sk);
     // The session search's field, and its results in the lists' place
     // while it filters (view_sidebar_search.zig).
-    search.controls(c, a, k);
-    if (!search.results(c, a, k)) {
-        openWorkspaces(c, a, k);
-        _ = lists(c, a, k);
+    search.controls(c, a, sk);
+    if (!search.results(c, a, sk)) {
+        openWorkspaces(c, a, sk);
+        _ = lists(c, a, sk);
     }
     // Contacts, not chats in a folder: shown on every project filter.
-    @import("view_bots.zig").group(c, a, k);
-    footer(c, a, k);
+    @import("view_bots.zig").group(c, a, sk);
+    footer(c, a, sk, k.dark);
 }
 
 pub fn navHistoryControls(c: *ui.Context, a: *App, k: theme.Colors) void {
@@ -104,7 +113,7 @@ fn sidebarTitlebar(c: *ui.Context, a: *App, k: theme.Colors) void {
     const fs = a.view.full_screen;
     const menus = @import("view_sidebar_menus.zig");
     const side_w = widthOf(a);
-    const bar_k = if (fs) theme.colors(true) else k;
+    const bar_k = if (fs) @import("view_fullscreen_chrome.zig").sidebarColors(a, k) else k;
     const layout = if (zen) @import("motion_rules.zig").zenSidebarTitlebarLayout(side_w) else @import("motion_rules.zig").sidebarTitlebarLayout(side_w);
     const group_gap: f32 = if (side_w >= 240) 8 else 4;
     const right_margin: f32 = if (zen) 10 else if (side_w >= 240) 8 else 4;
@@ -1937,7 +1946,7 @@ fn firstLine(s: []const u8) []const u8 {
     return s[0 .. std.mem.indexOfScalar(u8, s, '\n') orelse s.len];
 }
 
-fn zenFooter(c: *ui.Context, a: *App, k: theme.Colors, archived_count: usize) void {
+fn zenFooter(c: *ui.Context, a: *App, k: theme.Colors, archived_count: usize, app_dark: bool) void {
     notice(c, a, k);
     if (a.offscreen or a.window != null)
         @import("view_sandbox_strip.zig").computers(c, a, k)
@@ -2075,7 +2084,7 @@ fn zenFooter(c: *ui.Context, a: *App, k: theme.Colors, archived_count: usize) vo
             a.redraw();
         }
     }
-    sidebarThemeButton(c, a, k);
+    sidebarThemeButton(c, a, k, app_dark);
     {
         const mode = a.settings.uiMode();
         const dev = mode == .developer;
@@ -2130,10 +2139,10 @@ fn zenFooter(c: *ui.Context, a: *App, k: theme.Colors, archived_count: usize) vo
     }
 }
 
-fn sidebarThemeButton(c: *ui.Context, a: *App, k: theme.Colors) void {
+fn sidebarThemeButton(c: *ui.Context, a: *App, k: theme.Colors, app_dark: bool) void {
     const appearance = @import("view_settings_appearance.zig");
     const sys = appearance.isSystemDefault(a);
-    const glyph: icons.Name = if (sys) .monitor else if (k.dark) .moon else .sun;
+    const glyph: icons.Name = if (sys) .monitor else if (app_dark) .moon else .sun;
     ui.key(c, "sidebar-theme-button");
     const btn = tip.on(
         ui.div(c).row().size(24, 24).center().rounded(6).hover(k.hover).control(),
@@ -2173,7 +2182,7 @@ fn renderFallbackAvatar(c: *ui.Context, k: theme.Colors, label: []const u8, has_
     }
 }
 
-fn footer(c: *ui.Context, a: *App, k: theme.Colors) void {
+fn footer(c: *ui.Context, a: *App, k: theme.Colors, app_dark: bool) void {
     notice(c, a, k);
     if (a.offscreen or a.window != null)
         @import("view_sandbox_strip.zig").computers(c, a, k)
@@ -2212,7 +2221,7 @@ fn footer(c: *ui.Context, a: *App, k: theme.Colors) void {
             false;
         if (!drew_avatar) renderFallbackAvatar(c, k, display, has_identity);
     }
-    sidebarThemeButton(c, a, k);
+    sidebarThemeButton(c, a, k, app_dark);
     {
         const searching = a.view.search.open;
         ui.key(c, "sidebar-search-trigger");
