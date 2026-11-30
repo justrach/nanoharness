@@ -133,7 +133,7 @@ pub fn overlay(c: *ui.Context, a: *App, k: theme.Colors) void {
     ui.key(c, c.print("new-project-dialog-{d}", .{s.generation}));
     const reveal = ui.motion.frame(c, .{
         .initial = .{ .opacity = 0, .scale = 0.97, .y = 7 },
-        .transition = .{ .tween = .{ .duration = 0.18, .ease = ui.motion.Easing.css_ease_out } },
+        .transition = .{ .tween = .{ .duration = 0.18, .ease = ui.motion.catalog.ease_out_quint } },
     });
     const card_w = @min(460, @max(0, c.size.w - 32));
     const card = kit.shadowLg(ui.div(c).w(card_w).maxH(@max(0, c.size.h - 32)).p(22).column().rounded(16).bg(k.overlay).border(k.border).borderW(1).scrollY()).motion(reveal);

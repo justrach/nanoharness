@@ -284,6 +284,13 @@ pub const View = struct {
     custom_theme_prompt: nanoui.ui.TextBuffer = .{},
     custom_theme_error: std.ArrayList(u8) = .empty,
     custom_theme_list_dirty: bool = false,
+    /// Shared keyboard navigation cursors for `view_menus` & `view_chat_menu`.
+    header_menu_cursor: usize = 0,
+    header_menu_rows: usize = 0,
+    header_menu_activate: bool = false,
+    chat_menu_cursor: usize = 0,
+    chat_menu_rows: usize = 0,
+    chat_menu_activate: bool = false,
 
     pub fn deinit(v: *View, gpa: Allocator) void {
         @import("text_buffer.zig").deinit(&v.settings_search);
@@ -570,6 +577,8 @@ pub const App = struct {
     /// What the window shows that isn't the engine's: the sidebar, its
     /// project filter and search, open sections and tool groups.
     view: View = .{},
+    /// Optimistic archive/rename/delete rollback & Undo toast state.
+    optimistic: @import("app_optimistic.zig").State = .{},
     /// The newest Harness release, asked of GitHub over HTTP/2.
     release: @import("release.zig").Check,
     /// Desktop update pills & Codegraff engine update notice (`view_updates.zig`).
@@ -692,6 +701,7 @@ pub const App = struct {
         a.extensions.deinit(a.gpa);
         a.bots.deinit(a.gpa);
         a.view.deinit(a.gpa);
+        a.optimistic.deinit(a.gpa);
         question.deinit(a);
         queue_mod.deinit(a);
         a.panels.deinit();
@@ -761,7 +771,7 @@ pub const App = struct {
     pub fn setArchived(a: *App, id: []const u8, archived: bool) void {
         // Explicit archival is not an undoable side effect of closing a tab.
         if (archived) a.tabs.clearAutoArchived(id);
-        agent.setArchived(a, id, archived);
+        @import("app_optimistic.zig").archiveChat(a, id, archived, archived);
     }
     pub const nowMs = agent.nowMs;
     pub const pendingInput = question.pendingInput;
@@ -1850,6 +1860,7 @@ pub const App = struct {
         switch (r) {
             .item => |v| {
                 a.chats.replace(v) catch return;
+                @import("app_optimistic.zig").reconcileChats(a);
                 a.chats_synced = true;
                 a.resort();
                 a.restoreTabs();
@@ -2296,6 +2307,8 @@ pub const App = struct {
         var reasoning: ?[]const u8 = null;
         var orchestrator: ?[]const u8 = null;
         var service_tier: ?[]const u8 = null;
+        var acp_v2_preview: ?bool = null;
+        var sandbox: []const u8 = "workspace-write";
         var cwd: []const u8 = "~";
         var worktree: ?requests.WorktreeSpec = null;
         const agent_mod = @import("app_agent.zig");
@@ -2306,6 +2319,8 @@ pub const App = struct {
                 reasoning = agent_mod.sendReasoning(a, harness orelse "graff", model, c.reasoning);
                 orchestrator = c.orchestrator;
                 service_tier = agent_mod.sendServiceTier(a, harness orelse "graff", model, c.service_tier);
+                acp_v2_preview = if (c.acp_v2_preview) true else null;
+                sandbox = c.sandbox orelse sandbox;
                 if (c.cwd) |d| cwd = d;
             }
             break :blk id;
@@ -2350,8 +2365,9 @@ pub const App = struct {
             .harness = harness,
             .model = model,
             .reasoning = reasoning,
-            .modelOptions = .{ .orchestrator = orchestrator, .serviceTier = service_tier },
+            .modelOptions = .{ .orchestrator = orchestrator, .serviceTier = service_tier, .harnessAcpV2Preview = acp_v2_preview },
             .cwd = cwd,
+            .sandbox = sandbox,
             .worktree = worktree,
         }), .of(feedback.Pending, pending, feedback.Pending.onReply));
         // Sent: the prompt is no one's draft any more.

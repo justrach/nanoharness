@@ -208,7 +208,7 @@ pub fn page(c: *ui.Context, a: *App, k: theme.Colors) void {
         const enter = ui.motion.frame(c, .{
             .initial = .{ .opacity = 0 },
             .target = .{ .opacity = 1 },
-            .transition = .{ .tween = .{ .duration = 0.14, .ease = ui.motion.Easing.css_ease_out } },
+            .transition = .{ .tween = .{ .duration = 0.14, .ease = ui.motion.catalog.ease_out_quint } },
         });
         const col = ui.div(c).column().wFull().maxW(768).px(24).pt(32).pb(64).motion(enter);
         defer col.end();
@@ -350,19 +350,16 @@ fn switchRow(c: *ui.Context, a: *App, k: theme.Colors, comptime flag: settings.F
     }
 }
 
-/// A row whose switch is the bare `toggle_switch` at its edge, with no
-/// 40-point target around it (Settings › Files').
+/// A row whose switch uses the same 40-point accessible toggle target as
+/// `switchRow` (Settings › Files').
 fn bareSwitchRow(c: *ui.Context, a: *App, k: theme.Colors, comptime flag: settings.Flag, icon: icons.Name, title: []const u8, meta: []const u8, first: bool) void {
     ui.key(c, @tagName(flag));
-    const r = row(c, k, first, false);
+    const r = row(c, k, first, false).control();
+    _ = kit.focusRing(c, r, k.accent, 2);
     defer r.end();
     tile(c, k, icon);
-    words(c, k, title, meta, 32);
-    const on = a.settings.get(flag);
-    const track = ui.div(c).row().w(32).h(18).roundedFull().bg(if (on) k.text else k.ink(0.15)).pl(if (on) 16 else 2).itemsCenter();
-    defer track.end();
-    _ = c.leaf(.{ .width = .{ .px = 14 }, .height = .{ .px = 14 }, .radius = 7, .background = if (on) k.on_solid else k.ink(0.7) }, .none, null);
-    if (track.clicked()) {
+    words(c, k, title, meta, 40);
+    if (toggle(c, k, a.settings.get(flag), true) or r.clicked()) {
         a.settings.toggle(flag);
         a.redraw();
     }

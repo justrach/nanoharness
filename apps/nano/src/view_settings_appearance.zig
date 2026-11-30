@@ -85,6 +85,7 @@ pub fn page(c: *ui.Context, a: *App, k: theme.Colors) void {
         const cd = card(c, k);
         defer cd.end();
         {
+            ui.key(c, "settings-appearance-compact-mode");
             const r = set.row(c, k, false, false);
             defer r.end();
             set.tile(c, k, .@"eye-closed");
@@ -92,6 +93,7 @@ pub fn page(c: *ui.Context, a: *App, k: theme.Colors) void {
             if (switch_(c, k, a.settings.get(.transcript_compact_mode), 0)) a.settings.toggle(.transcript_compact_mode);
         }
         {
+            ui.key(c, "settings-appearance-before-after");
             const r = set.row(c, k, true, false).control();
             defer r.end();
             _ = kit.focusRing(c, r, k.accent, 2);
@@ -209,6 +211,7 @@ fn workspaceModeCard(c: *ui.Context, a: *App, k: theme.Colors) void {
         .{ .part = .multi_axis_filters, .icon = .tuning, .title = "Project & activity filters", .desc = "Show workspace, status, and sort filter menus above the session list." },
     };
     for (items) |it| {
+        ui.key(c, @tagName(it.part));
         const r = set.row(c, k, true, false);
         defer r.end();
         set.tile(c, k, it.icon);

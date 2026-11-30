@@ -343,7 +343,17 @@ test "desktop parity sidebar starts with project filter and exposes only current
     try testing.expect(h.t.hasText("3d"));
     try testing.expect(h.t.hasText("7d"));
     try testing.expect(h.t.hasText("30d"));
-    try h.t.clickText("7d");
+    const sub_7d = blk: {
+        var found: ?ui.Rect = null;
+        for (h.t.ctx.nodes.items) |node| switch (node.content) {
+            .text => |tx| if (std.mem.eql(u8, tx.str, "7d")) {
+                found = node.rect;
+            },
+            else => {},
+        };
+        break :blk found orelse return error.MissingSubmenu7d;
+    };
+    h.t.click(sub_7d.x + sub_7d.w / 2, sub_7d.y + sub_7d.h / 2);
     h.t.settle(0.3);
     try testing.expectEqual(settings.LastActivity.d7, h.a.settings.lastActivity());
     // Completed (unseen ✓) and pinned sessions older than 7d must be filtered out.

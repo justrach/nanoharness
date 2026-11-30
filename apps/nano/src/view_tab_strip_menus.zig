@@ -19,6 +19,7 @@ pub fn draw(c: *ui.Context, a: *App, k: theme.Colors) void {
     defer a.view.strip.activate = false;
     const target = a.view.strip.target;
     if (menu == .folder) return folderMenu(c, a, k, anchor);
+    var cursor_node: ?u32 = null;
     const width: f32 = @import("strip_folder_search.zig").menu_width;
     const x = rules.snapToWindow(anchor.x, width, c.size.w, 8);
     const est_h: f32 = if (menu == .device)
@@ -51,7 +52,7 @@ pub fn draw(c: *ui.Context, a: *App, k: theme.Colors) void {
         const local = a.device_id orelse "local";
         {
             const selected = if (id) |have| std.mem.eql(u8, have, local) else true;
-            if (row(c, a, k, .monitor, @import("strip_device.zig").localLabel(), selected)) strip.queueDevice(a, target, local);
+            if (row(c, a, k, .monitor, @import("strip_device.zig").localLabel(), selected, &cursor_node)) strip.queueDevice(a, target, local);
         }
         for (a.devices.items) |dev| {
             if (std.mem.eql(u8, local, dev.id)) continue;
@@ -59,7 +60,7 @@ pub fn draw(c: *ui.Context, a: *App, k: theme.Colors) void {
             // This is a real execution target, even with no folders. Its ID
             // is parked with this draft and sent in CreateChat, never swapped
             // into the app's own machine identity or inferred from a folder.
-            if (row(c, a, k, .monitor, strip.deviceLabel(a, dev.id), selected)) strip.queueDevice(a, target, dev.id);
+            if (row(c, a, k, .monitor, strip.deviceLabel(a, dev.id), selected, &cursor_node)) strip.queueDevice(a, target, dev.id);
         }
         return;
     }
@@ -70,7 +71,7 @@ pub fn draw(c: *ui.Context, a: *App, k: theme.Colors) void {
             for (0..spec.n) |ix| {
                 const chat = render.singleItemChat(a, spec, ix);
                 const title = if (chat) |id| (if (a.findChat(id)) |ch| @import("view_sidebar.zig").chatLabel(ch) else "Conversation") else "New tab";
-                if (row(c, a, k, .@"chat-round-line", title, ix == spec.selected)) switch (spec.itemAt(ix)) {
+                if (row(c, a, k, .@"chat-round-line", title, ix == spec.selected, &cursor_node)) switch (spec.itemAt(ix)) {
                     .global => |ws| strip.queue(a, .{ .global_tab = ws }),
                     .panel => |pt| strip.queue(a, .{ .panel_tab = .{ .pane = pt.pane, .tab = pt.tab } }),
                 };
@@ -79,11 +80,11 @@ pub fn draw(c: *ui.Context, a: *App, k: theme.Colors) void {
             for (0..a.tabs.items.items.len) |ix| {
                 const chat = render.workspaceChatId(a, ix);
                 const title = if (chat) |id| (if (a.findChat(id)) |ch| @import("view_sidebar.zig").chatLabel(ch) else "Conversation") else "New tab";
-                if (row(c, a, k, .@"chat-round-line", title, ix == a.tabs.active)) strip.queue(a, .{ .global_tab = ix });
+                if (row(c, a, k, .@"chat-round-line", title, ix == a.tabs.active, &cursor_node)) strip.queue(a, .{ .global_tab = ix });
             }
         }
         separator(c, k);
-        if (row(c, a, k, .plus, "New tab", false)) strip.queue(a, .{ .new = strip.active(a) });
+        if (row(c, a, k, .plus, "New tab", false, &cursor_node)) strip.queue(a, .{ .new = strip.active(a) });
         return;
     }
     switch (target) {
@@ -138,14 +139,14 @@ pub fn draw(c: *ui.Context, a: *App, k: theme.Colors) void {
                     for (group.items.items, 0..) |tab, ix| {
                         const id = if (ix == group.active) strip.chatId(a, pane) else tab.chat;
                         const title = if (id) |chat| (if (a.findChat(chat)) |ch| @import("view_sidebar.zig").chatLabel(ch) else "Conversation") else "New tab";
-                        if (row(c, a, k, .@"chat-round-line", title, ix == group.active)) strip.queue(a, .{ .panel_tab = .{ .pane = pane, .tab = ix } });
+                        if (row(c, a, k, .@"chat-round-line", title, ix == group.active, &cursor_node)) strip.queue(a, .{ .panel_tab = .{ .pane = pane, .tab = ix } });
                     }
                     separator(c, k);
                 }
             } else if (a.tabs.items.items.len > 1) {
                 for (a.tabs.items.items, 0..) |id, ix| {
                     const title = if (id) |chat| (if (a.findChat(chat)) |ch| @import("view_sidebar.zig").chatLabel(ch) else "Conversation") else "New tab";
-                    if (row(c, a, k, .@"chat-round-line", title, ix == a.tabs.active)) strip.queue(a, .{ .global_tab = ix });
+                    if (row(c, a, k, .@"chat-round-line", title, ix == a.tabs.active, &cursor_node)) strip.queue(a, .{ .global_tab = ix });
                 }
                 separator(c, k);
             }
@@ -159,23 +160,23 @@ pub fn draw(c: *ui.Context, a: *App, k: theme.Colors) void {
                     .design_canvas => .@"palette-search",
                     else => .document,
                 };
-                if (row(c, a, k, g_icon, strip.hostTitle(a, tab), ix == a.panels.active)) strip.queue(a, .{ .host_tab = ix });
+                if (row(c, a, k, g_icon, strip.hostTitle(a, tab), ix == a.panels.active, &cursor_node)) strip.queue(a, .{ .host_tab = ix });
             }
             if (a.panels.active < a.panels.tabs.items.len) {
-                if (row(c, a, k, .close, "Close tab", false)) strip.queue(a, .{ .close_host_tab = a.panels.active });
+                if (row(c, a, k, .close, "Close tab", false, &cursor_node)) strip.queue(a, .{ .close_host_tab = a.panels.active });
             }
             if (a.panels.tabs.items.len > 0) separator(c, k);
         },
         .files => {},
     }
-    if (row(c, a, k, .plus, "New tab", false)) strip.queue(a, .{ .new = target });
+    if (row(c, a, k, .plus, "New tab", false, &cursor_node)) strip.queue(a, .{ .new = target });
     if (target == .chat) {
-        if (row(c, a, k, .@"alt-arrow-right", "Split right", false)) strip.queue(a, .{ .split_right = target });
-        if (row(c, a, k, .@"alt-arrow-down", "Split down", false)) strip.queue(a, .{ .split_down = target });
+        if (row(c, a, k, .@"alt-arrow-right", "Split right", false, &cursor_node)) strip.queue(a, .{ .split_right = target });
+        if (row(c, a, k, .@"alt-arrow-down", "Split down", false, &cursor_node)) strip.queue(a, .{ .split_down = target });
         if (a.tabs.layout()) |s| {
             const vertical = s.axis == .vertical;
-            if (target.chat > 0) if (row(c, a, k, if (vertical) .@"alt-arrow-up" else .@"alt-arrow-left", if (vertical) "Move pane up" else "Move pane left", false)) strip.queue(a, .{ .move_left = target });
-            if (target.chat + 1 < s.panes.items.len) if (row(c, a, k, if (vertical) .@"alt-arrow-down" else .@"alt-arrow-right", if (vertical) "Move pane down" else "Move pane right", false)) strip.queue(a, .{ .move_right = target });
+            if (target.chat > 0) if (row(c, a, k, if (vertical) .@"alt-arrow-up" else .@"alt-arrow-left", if (vertical) "Move pane up" else "Move pane left", false, &cursor_node)) strip.queue(a, .{ .move_left = target });
+            if (target.chat + 1 < s.panes.items.len) if (row(c, a, k, if (vertical) .@"alt-arrow-down" else .@"alt-arrow-right", if (vertical) "Move pane down" else "Move pane right", false, &cursor_node)) strip.queue(a, .{ .move_right = target });
         }
     }
     if (strip.count(a) > 1) {
@@ -183,13 +184,13 @@ pub fn draw(c: *ui.Context, a: *App, k: theme.Colors) void {
         // A chat column is a pane (Settings' "Zoom the pane"); the side and
         // files panels keep "panel".
         const pane = target == .chat;
-        if (row(c, a, k, .@"split-columns", if (a.view.strip.expanded != null) "Restore panes" else if (pane) "Zoom pane" else "Zoom panel", false)) strip.queue(a, .{ .zoom = target });
-        if (row(c, a, k, .close, if (pane) "Close pane" else "Close panel", false)) strip.queue(a, .{ .close = target });
+        if (row(c, a, k, .@"split-columns", if (a.view.strip.expanded != null) "Restore panes" else if (pane) "Zoom pane" else "Zoom panel", false, &cursor_node)) strip.queue(a, .{ .zoom = target });
+        if (row(c, a, k, .close, if (pane) "Close pane" else "Close panel", false, &cursor_node)) strip.queue(a, .{ .close = target });
     }
 }
 
-fn row(c: *ui.Context, a: *App, k: theme.Colors, glyph: icons.Name, label: []const u8, selected: bool) bool {
-    return rowImpl(c, a, k, glyph, label, selected, null);
+fn row(c: *ui.Context, a: *App, k: theme.Colors, glyph: icons.Name, label: []const u8, selected: bool, cursor_node: *?u32) bool {
+    return rowImpl(c, a, k, glyph, label, selected, cursor_node);
 }
 
 fn folderRow(c: *ui.Context, a: *App, k: theme.Colors, glyph: icons.Name, label: []const u8, selected: bool, cursor_node: *?u32) bool {

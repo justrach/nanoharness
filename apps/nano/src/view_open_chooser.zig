@@ -68,7 +68,7 @@ pub fn overlay(c: *ui.Context, a: *App, k: theme.Colors) void {
     ui.key(c, c.print("open-destination-card-{d}", .{s.generation}));
     const reveal = ui.motion.frame(c, .{
         .initial = .{ .opacity = 0, .scale = 0.97, .y = 7 },
-        .transition = .{ .tween = .{ .duration = 0.18, .ease = ui.motion.Easing.css_ease_out } },
+        .transition = .{ .tween = .{ .duration = 0.18, .ease = ui.motion.catalog.ease_out_quint } },
     });
     const card = kit.shadowLg(ui.div(c).w(@min(480, @max(0, c.size.w - 32))).maxH(@max(0, c.size.h - 32)).p(20).column().gap(12).rounded(16).bg(k.overlay).border(k.border).borderW(1)).motion(reveal);
     defer card.end();

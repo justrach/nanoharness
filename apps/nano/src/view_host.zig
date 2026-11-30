@@ -55,7 +55,21 @@ fn subagentSurface(c: *ui.Context, a: *App, k: theme.Colors, s: *@import("app_su
     const parent_transcript = if (selected_parent) &a.transcript else if (a.peer(s.parent)) |peer| &peer.transcript else &s.transcript;
     for (parent_transcript.entries.items) |*e| {
         for (e.parts.items) |*p| {
-            if (!p.agent or !std.mem.eql(u8, p.subagent_ref, s.doc)) continue;
+            if (!std.mem.eql(u8, p.subagent_ref, s.doc)) continue;
+            if (s.read_only) {
+                if (!p.agent_communication) continue;
+                // The handoff's own ToolResult says only that the message
+                // was delivered. Never use it as the child's outcome.
+                sub_state = switch (p.subagent_status orelse .unknown) {
+                    .running => if (s.transcript.complete) .ended else .running,
+                    .done => .completed,
+                    .failed => .failed,
+                    .cancelled => .cancelled,
+                    .disconnected, .unknown => .ended,
+                };
+                continue;
+            }
+            if (!p.agent) continue;
             const live = @import("app_progress.zig").forChat(a, s.parent).find(p.id);
             sub_state = aw.resolveAgentState(
                 if (live) |l| l.state else null,
@@ -134,6 +148,7 @@ fn subagentSurface(c: *ui.Context, a: *App, k: theme.Colors, s: *@import("app_su
         14,
     );
 
+    if (s.read_only) return;
     // 3. Mid-task Steer subagent bar (routes through parent session, never FocusChat/Run on s.doc).
     _ = c.leaf(.{ .width = .fill, .height = .{ .px = 1 }, .background = k.border }, .none, null);
     {
@@ -171,7 +186,7 @@ fn subagentSurface(c: *ui.Context, a: *App, k: theme.Colors, s: *@import("app_su
 }
 
 pub fn submitSubagentSteer(a: *App, s: *const @import("app_subagents.zig").Agent, text: []const u8) void {
-    if (!s.belongsTo(a.selected) or a.engine.state != .connected) return;
+    if (s.read_only or !s.belongsTo(a.selected) or a.engine.state != .connected) return;
     const selected_parent = if (a.selected) |id| std.mem.eql(u8, id, s.parent) else false;
     const q = @import("app_queue.zig");
     const prompt = std.fmt.allocPrint(a.gpa, "For subagent \"{s}\": {s}", .{ s.title, text }) catch return;
