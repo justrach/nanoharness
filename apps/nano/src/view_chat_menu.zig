@@ -56,6 +56,11 @@ fn close(a: *App) void {
     a.view.chat_menu_activate = false;
 }
 
+fn copyRowIndex(a: *const App) usize {
+    const ch = a.findChat(a.view.chat_menu.id.items) orelse return 3;
+    return if (std.mem.eql(u8, ch.harness orelse "", "graff")) 4 else 3;
+}
+
 pub fn keys(c: *ui.Context, a: *App) bool {
     const m = &a.view.chat_menu;
     if (!m.open) return false;
@@ -78,7 +83,7 @@ pub fn keys(c: *ui.Context, a: *App) bool {
             a.redraw();
             return true;
         }
-        if (m.page == .root and a.view.chat_menu_cursor == 3 and c.shortcut(.{ .key = S.right })) {
+        if (m.page == .root and a.view.chat_menu_cursor == copyRowIndex(a) and c.shortcut(.{ .key = S.right })) {
             m.page = .copy;
             a.view.chat_menu_cursor = 0;
             a.redraw();
@@ -86,7 +91,7 @@ pub fn keys(c: *ui.Context, a: *App) bool {
         }
         if (m.page == .copy and c.shortcut(.{ .key = S.left })) {
             m.page = .root;
-            a.view.chat_menu_cursor = 3;
+            a.view.chat_menu_cursor = copyRowIndex(a);
             a.redraw();
             return true;
         }
@@ -194,6 +199,13 @@ fn menu(c: *ui.Context, a: *App, k: theme.Colors) void {
                 close(a);
                 return a.setArchived(ch.id, true);
             }
+            if (std.mem.eql(u8, ch.harness orelse "", "graff")) {
+                const label = if (ch.acp_v2_preview) "Use ACP v1" else "Try ACP v2 Preview";
+                if (row(c, a, k, &cursor_node, .pen, label, k.muted, k.text.alpha(0.9), false)) {
+                    close(a);
+                    return @import("app_agent.zig").toggleChatAcpPreview(a, ch);
+                }
+            }
             if (row(c, a, k, &cursor_node, .copy, "Copy", k.muted, k.text.alpha(0.9), true)) {
                 m.page = .copy;
                 a.view.chat_menu_cursor = 0;
@@ -209,7 +221,7 @@ fn menu(c: *ui.Context, a: *App, k: theme.Colors) void {
         .copy => {
             if (row(c, a, k, &cursor_node, .@"alt-arrow-left", "Back", k.muted, k.text.alpha(0.9), false)) {
                 m.page = .root;
-                a.view.chat_menu_cursor = 3;
+                a.view.chat_menu_cursor = copyRowIndex(a);
                 a.view.chat_menu_activate = false;
                 return;
             }
