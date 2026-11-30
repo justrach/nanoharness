@@ -369,19 +369,19 @@ impl HarnessUpdateCoordinator {
             .ok()
             .and_then(|text| serde_json::from_str(&text).ok())
             .unwrap_or_default();
-        let order: Vec<_> = registry
-            .descriptors()
+        // Engine assembly precedes local IPC. In particular, don't wait for
+        // a CLI's login-shell PATH probe just to build the initial update rows.
+        let agents: Vec<_> = registry
+            .eligibility_in_order()
             .into_iter()
-            .filter(|d| d.id != HarnessId::Mock)
-            .map(|d| d.id)
+            .filter(|(id, _)| *id != HarnessId::Mock)
             .collect();
-        let enabled = registry.enabled_set();
-        let statuses: HashMap<_, _> = order
-            .iter()
-            .copied()
-            .map(|harness| {
+        let order: Vec<_> = agents.iter().map(|(id, _)| *id).collect();
+        let statuses: HashMap<_, _> = agents
+            .into_iter()
+            .map(|(harness, eligible)| {
                 let policy = prefs.policies.get(&harness).copied().unwrap_or_default();
-                let phase = if enabled.contains(&harness) && policy != HarnessUpdatePolicy::Off {
+                let phase = if eligible && policy != HarnessUpdatePolicy::Off {
                     HarnessUpdatePhase::Checking
                 } else {
                     HarnessUpdatePhase::Dormant
@@ -534,8 +534,22 @@ impl HarnessUpdateCoordinator {
     }
 
     pub async fn check_all(&self) {
+        if self.inner.shutdown.is_cancelled() {
+            return;
+        }
+        let registry = self.inner.registry.clone();
+        let enabled = tokio::select! {
+            biased;
+            _ = self.inner.shutdown.cancelled() => return,
+            result = tokio::task::spawn_blocking(move || registry.enabled_set()) => match result {
+                Ok(enabled) => enabled,
+                Err(error) => {
+                    tracing::warn!(%error, "could not check enabled agents for updates");
+                    return;
+                }
+            },
+        };
         let order = lock(&self.inner.order).clone();
-        let enabled = self.inner.registry.enabled_set();
         for harness in order {
             if self.inner.shutdown.is_cancelled() {
                 return;
@@ -1459,6 +1473,89 @@ mod tests {
                 other => panic!("expected a native update command, got {other:?}"),
             }
         }
+    }
+
+    #[tokio::test]
+    async fn coordinator_boot_does_not_probe_installed_agents() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("harness-prefs.json"),
+            r#"{"disabled":["codex"],"optedIn":["grok"]}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("harness-update-prefs.json"),
+            r#"{"policies":{"claude-code":"off"}}"#,
+        )
+        .unwrap();
+        let registry = Arc::new(HarnessRegistry::new());
+        registry.load_prefs(dir.path());
+        let probes = Arc::new(Mutex::new(Vec::new()));
+        for id in [
+            HarnessId::Grok,
+            HarnessId::Codex,
+            HarnessId::ClaudeCode,
+            HarnessId::Graff,
+            HarnessId::Mock,
+        ] {
+            let probes = probes.clone();
+            registry.register_lazy(
+                crate::registry::HarnessDescriptor {
+                    id,
+                    name: "Synthetic agent".into(),
+                    supports_steering: false,
+                    steering_mode: harness_proto::SteeringMode::TurnBoundary,
+                    reasoning_levels: vec![],
+                    installed: false,
+                    can_install: false,
+                    enabled: None,
+                },
+                Box::new(move || {
+                    lock(&probes).push(std::thread::current().id());
+                    id != HarnessId::Grok
+                }),
+                Box::new(|| panic!("the update checker must not resolve an adapter")),
+            );
+        }
+        let boot_thread = std::thread::current().id();
+        let resolved = Arc::new(Mutex::new(Vec::new()));
+        let resolver_calls = resolved.clone();
+        let coord = HarnessUpdateCoordinator::with_resolver(
+            dir.path(),
+            registry,
+            Arc::new(move |id| {
+                lock(&resolver_calls).push(id);
+                None // No real executables or network calls.
+            }),
+        );
+        let initial = coord.snapshot();
+        assert_eq!(lock(&probes).len(), 0, "boot ran installation probes");
+        assert!(lock(&resolved).is_empty());
+        assert_eq!(
+            initial
+                .iter()
+                .map(|s| (s.harness, s.phase))
+                .collect::<Vec<_>>(),
+            [
+                (HarnessId::Grok, HarnessUpdatePhase::Checking),
+                (HarnessId::Codex, HarnessUpdatePhase::Dormant),
+                (HarnessId::ClaudeCode, HarnessUpdatePhase::Dormant),
+                (HarnessId::Graff, HarnessUpdatePhase::Checking),
+            ]
+        );
+        assert!(initial.iter().all(|s| s.installed_version.is_none()));
+
+        coord.check_all().await;
+        let probes = lock(&probes);
+        assert!(!probes.is_empty());
+        assert!(probes.iter().all(|thread| *thread != boot_thread));
+        assert_eq!(*lock(&resolved), vec![HarnessId::Graff]);
+        assert!(
+            coord
+                .snapshot()
+                .iter()
+                .all(|s| s.phase == HarnessUpdatePhase::Dormant)
+        );
     }
 
     #[test]
