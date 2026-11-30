@@ -112,19 +112,19 @@ fi
 echo "bundled $("$APP/Contents/Resources/bin/codedb" --version | head -1)"
 # flint (justrach/nanoattention) ships inside Apple Silicon macOS bundles only
 # (Contents/Resources/bin/flint) for managed Native Flint local inference.
-# FLINT_BINARY overrides; otherwise the latest nanoattention release, checked
-# against its checksums.sha256.
+# v0.3.2 targets macOS 15; later builds may raise that minimum. Pin the
+# archive as well as the tag. FLINT_BINARY is a local development override.
 if [[ "$ARCH" == "arm64" ]]; then
   if [[ -n "${FLINT_BINARY:-}" ]]; then
     [[ -x "$FLINT_BINARY" ]] || { echo "FLINT_BINARY is not executable" >&2; exit 1; }
     install -m 755 "$FLINT_BINARY" "$APP/Contents/Resources/bin/flint"
   else
     FLINT_ASSET="flint-aarch64-macos.tar.gz"
-    FLINT_URL="${FLINT_RELEASES_URL:-https://github.com/justrach/nanoattention/releases/latest/download}"
+    FLINT_URL="${FLINT_RELEASES_URL:-https://github.com/justrach/nanoattention/releases/download/v0.3.2}"
+    FLINT_SHA256="ae5108ee9cb4e6efcf414b2bdab597594b78076413e6b6a77a97bf77b9f25119"
     FLINT_TMP="$(mktemp -d)"
     curl -fsSL "$FLINT_URL/$FLINT_ASSET" -o "$FLINT_TMP/$FLINT_ASSET"
-    curl -fsSL "$FLINT_URL/checksums.sha256" -o "$FLINT_TMP/checksums.sha256"
-    (cd "$FLINT_TMP" && grep " $FLINT_ASSET\$" checksums.sha256 | shasum -a 256 -c -)
+    (cd "$FLINT_TMP" && printf '%s  %s\n' "$FLINT_SHA256" "$FLINT_ASSET" | shasum -a 256 -c -)
     tar -xzf "$FLINT_TMP/$FLINT_ASSET" -C "$FLINT_TMP"
     FLINT_SRC="$FLINT_TMP/flint-aarch64-macos/flint"
     [[ -f "$FLINT_SRC" ]] || FLINT_SRC="$FLINT_TMP/flint"
