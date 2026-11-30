@@ -199,10 +199,9 @@ pub fn view(a: *App, c: *ui.Context) void {
     {
         const root = ui.div(c).row().sizeFull().bg(if (fs) ui.Color.black else k.shell);
         defer root.end();
-        // One retained seam tween, independent of the sidebar's mount state.
-        // CSS ease-out (cubic-bezier(0, 0, 0.58, 1)) over 200ms, as GPUI's
-        // RESIZE. A resize does not restart it, and a reversed Cmd+B takes
-        // over at the seam's current position.
+        // One retained analytical spring, independent of the sidebar's mount
+        // state, following `c.motion_scheme.spatial(.default)`. A resize does
+        // not restart it, and a reversed Cmd+B keeps position and velocity.
         const side_width = a.settings.sidebarWidth();
         const target_width: f32 = if (a.view.sidebar_open or a.view.settings_open) side_width else 0;
         if (!a.view.sidebar_ready) {
@@ -212,36 +211,21 @@ pub fn view(a: *App, c: *ui.Context) void {
         } else if (a.view.settings_open) {
             a.view.sidebar_width = side_width;
             a.view.sidebar_tween = null;
-        } else if (c.reduced_motion) {
+        } else if (c.reduced_motion or c.reduce_motion) {
             a.view.sidebar_width = target_width;
             a.view.sidebar_tween = null;
         } else {
-            var tween = a.view.sidebar_tween;
-            if (tween == null and @abs(a.view.sidebar_width - target_width) > 0.01) {
-                const start_time = if (a.window != null and !a.offscreen) c.time - (1.0 / 120.0) else c.time;
-                tween = .{ .from = a.view.sidebar_width, .to = target_width, .started = start_time };
+            if (@import("app.zig").SidebarTween.step(
+                &a.view.sidebar_tween,
+                &a.view.sidebar_width,
+                target_width,
+                c.time,
+                a.window != null and !a.offscreen,
+                c.motion_scheme.spatial(.default),
+            )) {
+                c.frame_in = null;
+                c.animationFrame();
             }
-            if (tween) |*tw| {
-                if (tw.started == null) tw.started = c.time;
-                if (tw.to != target_width) {
-                    const previous_raw: f32 = @floatCast(std.math.clamp((c.time - (tw.started orelse c.time)) / 0.2, 0, 1));
-                    const previous_eased = ui.motion.Easing.css_ease_out.sample(previous_raw)[0];
-                    tw.from = tw.from + (tw.to - tw.from) * previous_eased;
-                    tw.to = target_width;
-                    tw.started = c.time;
-                }
-                const raw: f32 = @floatCast(std.math.clamp((c.time - (tw.started orelse c.time)) / 0.2, 0, 1));
-                if (raw >= 1) {
-                    a.view.sidebar_width = target_width;
-                    tween = null;
-                } else {
-                    const eased = ui.motion.Easing.css_ease_out.sample(raw)[0];
-                    a.view.sidebar_width = tw.from + (tw.to - tw.from) * eased;
-                    c.frame_in = null;
-                    c.animationFrame();
-                }
-            }
-            a.view.sidebar_tween = tween;
         }
         @import("view_fullscreen_chrome.zig").stepLeftPeek(c, a);
         @import("view_drag.zig").update(c, a);
@@ -250,9 +234,13 @@ pub fn view(a: *App, c: *ui.Context) void {
             const slot = ui.div(c).w(a.view.sidebar_width).hFull().clip();
             defer slot.end();
             if (a.view.sidebar_width > 0 and !@import("view_fullscreen_chrome.zig").leftPeekCovers(a)) {
-                // Shrink only the viewport: rows retain their layout and slide
-                // left beneath its clip, rather than squeezing their contents.
-                const content = ui.div(c).absolute().offset(a.view.sidebar_width - side_width, 0).w(side_width).hFull();
+                // Shrink only the viewport on close; anchor at x = 0 and expand
+                // smoothly during underdamped Expressive overshoot so the Zen
+                // gutter stays flush without detaching from the left edge.
+                const content = ui.div(c).absolute()
+                    .offset(@min(@as(f32, 0), a.view.sidebar_width - side_width), 0)
+                    .w(@max(side_width, a.view.sidebar_width))
+                    .hFull();
                 defer content.end();
                 if (a.view.settings_open) settings_view.nav(c, a, k) else sidebar.sidebar(c, a, k);
             }

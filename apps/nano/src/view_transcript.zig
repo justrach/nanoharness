@@ -38,7 +38,7 @@ pub var slide_chat_width: ?f32 = null;
 /// The column of a pane `w` wide, now `raw`, while the sidebar slides: the
 /// one it has at the slide's narrower end. Panes side by side share what
 /// the gaps between them leave.
-fn slideColumn(a: *const App, w: f32, raw: f32) ?f32 {
+fn slideColumn(a: *const App, w: f32) ?f32 {
     if (a.view.split_reveal != null) return null;
     const narrow = slide_chat_width orelse return null;
     const gaps = if (a.tabs.layout()) |s|
@@ -48,7 +48,10 @@ fn slideColumn(a: *const App, w: f32, raw: f32) ?f32 {
     const total = a.view.chrome.chat_width - gaps;
     if (total <= 1) return null;
     const pane = (w + a.view.seam_inset) * @max(0, narrow - gaps) / total - a.view.seam_inset;
-    return @import("motion_rules.zig").slideColumnWidth(raw, columnWidth(@max(0, pane)));
+    // Allow minor underdamped spring overshoot past the settled sidebar width
+    // to borrow from decorative outer margin without triggering a second
+    // line-wrap, while still clamping inside the 12pt minimum gutter (24pt total).
+    return @import("motion_rules.zig").slideColumnWidth(@max(0, w - 24), columnWidth(@max(0, pane)));
 }
 
 /// The column's width in a main area `w` wide, with its gutters.
@@ -199,7 +202,7 @@ fn rows(c: *ui.Context, a: *App, k: theme.Colors, t: *const tr.Transcript, w: f3
         if (tab.agent) |s| if (&s.transcript == t) break s;
     } else null;
     // A child's tab is in the host panel, which doesn't share the slide.
-    const sliding = if (subagent == null) slideColumn(a, w, raw_col) else null;
+    const sliding = if (subagent == null) slideColumn(a, w) else null;
     const col = sliding orelse @import("motion_rules.zig").tweenColumnWidth(tweening, raw_col, column_w);
     // The last row clears the status strip over the composer and the fade
     // band above it (`bottom_clearance + TRANSCRIPT_FADE_BAND + 8`); the

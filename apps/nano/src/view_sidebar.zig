@@ -36,7 +36,7 @@ pub fn sidebar(c: *ui.Context, a: *App, k: theme.Colors) void {
     const fs = a.view.full_screen;
     const chrome = @import("panel_chrome.zig");
     const panel_chrome = @import("view_panel_chrome.zig");
-    const side = ui.div(c).column().w(widthOf(a)).hFull();
+    const side = ui.div(c).column().wFull().hFull();
     defer side.end();
     sidebarTitlebar(c, a, k);
     if (!fs) ui.div(c).h(chrome.top_pad).end();
