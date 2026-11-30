@@ -42,13 +42,16 @@ const UiHarness = struct {
     }
 
     fn scrollToFonts(h: *UiHarness) void {
-        // Scroll the main Settings pane down until Interface font sits on screen.
+        // Scroll the main Settings pane down until Interface font and its option chips sit on screen.
         var step: usize = 0;
-        while (step < 16) : (step += 1) {
+        while (step < 24) : (step += 1) {
             if (h.t.findText("Interface font")) |r| {
-                if (r.y >= 60 and r.y + 90 <= h.t.size.h) return;
+                const sys = fontButton(&h.t.ctx, "System", r.y - 24) catch null;
+                if (sys) |s| {
+                    if (r.y >= 60 and s.rect.y + s.rect.h <= h.t.size.h) return;
+                }
             }
-            h.t.scroll(h.t.size.w * 0.65, h.t.size.h * 0.5, -280);
+            h.t.scroll(h.t.size.w * 0.65, h.t.size.h * 0.5, -240);
             h.t.settle(0.1);
         }
     }
@@ -248,4 +251,156 @@ test "interface font chips activate with keyboard Enter and Space" {
     _ = h.t.shortcut(.{ .key = ' ' });
     h.t.settle(0.2);
     try testing.expectEqual(settings.UiFontFamily.nanosans, h.a.settings.uiFontFamily());
+}
+
+test "interface font handles whitespace, oversized, CJK, and RTL keys safely" {
+    try testing.expectEqual(settings.UiFontFamily.geist, settings.UiFontFamily.fromKey(" geist "));
+    try testing.expectEqual(settings.UiFontFamily.system, settings.UiFontFamily.fromKey("\tSystem\n"));
+    try testing.expectEqual(settings.UiFontFamily.nanosans, settings.UiFontFamily.fromKey("   "));
+    var big: [10240]u8 = undefined;
+    @memset(&big, 'x');
+    try testing.expectEqual(settings.UiFontFamily.nanosans, settings.UiFontFamily.fromKey(&big));
+    try testing.expectEqual(settings.UiFontFamily.nanosans, settings.UiFontFamily.fromKey("日本語"));
+    try testing.expectEqual(settings.UiFontFamily.nanosans, settings.UiFontFamily.fromKey("العربية"));
+
+    var h: UiHarness = undefined;
+    try h.init(1200, 780, false);
+    defer h.deinit();
+
+    h.a.settings.apply("{\"uiFontFamily\":\"日本語\"}");
+    h.a.settings.apply("{\"uiFontFamily\":\"العربية\"}");
+    h.t.settle(0.2);
+    h.scrollToFonts();
+
+    try testing.expectEqual(settings.UiFontFamily.nanosans, h.a.settings.uiFontFamily());
+    try testing.expect(!h.t.containsText("日本語"));
+    try testing.expect(!h.t.containsText("العربية"));
+    try testing.expect(h.t.hasText("Interface font"));
+}
+
+test "interface font ignores repeated clicks on already selected chip" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const rel = try std.fmt.allocPrint(testing.allocator, ".zig-cache/tmp/{s}/ui-settings.json", .{tmp.sub_path});
+    defer testing.allocator.free(rel);
+
+    var h: UiHarness = undefined;
+    try h.init(1200, 780, false);
+    defer h.deinit();
+    h.a.settings.path = rel;
+    defer h.a.settings.path = null;
+
+    h.scrollToFonts();
+    const header = h.t.findText("Interface font") orelse return error.MissingInterfaceFontHeading;
+    try testing.expectError(error.FileNotFound, std.Io.Dir.cwd().access(testing.io, rel, .{}));
+
+    const drops_before = h.t.text.cache_drops;
+    const nano_btn = try fontButton(&h.t.ctx, "Nanosans", header.y - 24);
+    h.t.click(nano_btn.rect.x + nano_btn.rect.w / 2, nano_btn.rect.y + nano_btn.rect.h / 2);
+    h.t.settle(0.2);
+    try testing.expectError(error.FileNotFound, std.Io.Dir.cwd().access(testing.io, rel, .{}));
+    try testing.expectEqual(drops_before, h.t.text.cache_drops);
+
+    const geist_btn = try fontButton(&h.t.ctx, "Geist", header.y - 24);
+    h.t.click(geist_btn.rect.x + geist_btn.rect.w / 2, geist_btn.rect.y + geist_btn.rect.h / 2);
+    h.t.settle(0.2);
+    try testing.expectEqual(settings.UiFontFamily.geist, h.a.settings.uiFontFamily());
+    try std.Io.Dir.cwd().access(testing.io, rel, .{});
+
+    try tmp.dir.deleteFile(testing.io, "ui-settings.json");
+    const geist_again = try fontButton(&h.t.ctx, "Geist", header.y - 24);
+    h.t.click(geist_again.rect.x + geist_again.rect.w / 2, geist_again.rect.y + geist_again.rect.h / 2);
+    h.t.settle(0.2);
+    try testing.expectError(error.FileNotFound, std.Io.Dir.cwd().access(testing.io, rel, .{}));
+}
+
+fn assertFontRowBounds(c: *ui.Context, max_w: f32, max_h: f32) !void {
+    const header = c.rects;
+    _ = header;
+    var heading_y: ?f32 = null;
+    for (c.nodes.items) |n| switch (n.content) {
+        .text => |tx| if (std.mem.eql(u8, tx.str, "Interface font")) {
+            heading_y = n.rect.y;
+            break;
+        },
+        else => {},
+    };
+    const hy = heading_y orelse return error.MissingInterfaceFontHeading;
+    const nano = try fontButton(c, "Nanosans", hy - 24);
+    const geist = try fontButton(c, "Geist", hy - 24);
+    const sys = try fontButton(c, "System", hy - 24);
+
+    try testing.expect(nano.rect.h >= 32);
+    try testing.expect(geist.rect.h >= 32);
+    try testing.expect(sys.rect.h >= 32);
+    try testing.expect(nano.rect.x >= 0);
+    try testing.expect(nano.rect.x + nano.rect.w <= geist.rect.x);
+    try testing.expect(geist.rect.x + geist.rect.w <= sys.rect.x);
+    try testing.expect(sys.rect.x + sys.rect.w <= max_w);
+    try testing.expect(sys.rect.y + sys.rect.h <= max_h);
+}
+
+test "interface font controls fit without overlap in narrow and fullscreen windows" {
+    var h: UiHarness = undefined;
+    try h.init(760, 480, false);
+    defer h.deinit();
+    h.scrollToFonts();
+    try assertFontRowBounds(&h.t.ctx, 760, 480);
+
+    var h2: UiHarness = undefined;
+    try h2.init(1200, 780, false);
+    defer h2.deinit();
+    _ = h2.t.shortcut(.{ .key = 'f', .cmd = true, .ctrl = true });
+    h2.t.settle(0.2);
+    h2.scrollToFonts();
+    try assertFontRowBounds(&h2.t.ctx, 1200, 780);
+}
+
+test "interface font choice stays active after closing settings and switching views" {
+    var h: UiHarness = undefined;
+    try h.init(1200, 780, false);
+    defer h.deinit();
+    h.scrollToFonts();
+
+    const header = h.t.findText("Interface font") orelse return error.MissingInterfaceFontHeading;
+    const geist_btn = try fontButton(&h.t.ctx, "Geist", header.y - 24);
+    h.t.click(geist_btn.rect.x + geist_btn.rect.w / 2, geist_btn.rect.y + geist_btn.rect.h / 2);
+    h.t.settle(0.2);
+    try testing.expectEqual(settings.UiFontFamily.geist, h.a.settings.uiFontFamily());
+
+    settings_view.close(&h.a);
+    h.t.settle(0.2);
+    try testing.expect(h.t.findText("Interface font") == null);
+    try testing.expectEqualStrings("Geist", h.t.ctx.theme.font orelse "");
+    try testing.expectEqualStrings("Geist", h.t.text.family orelse "");
+
+    settings_view.open(&h.a);
+    h.a.settings.setSection(.account);
+    h.t.settle(0.2);
+    try testing.expectEqualStrings("Geist", h.t.ctx.theme.font orelse "");
+    try testing.expectEqualStrings("Geist", h.t.text.family orelse "");
+
+    h.a.settings.setSection(.appearance);
+    h.t.settle(0.2);
+    try testing.expectEqual(settings.UiFontFamily.geist, h.a.settings.uiFontFamily());
+    try testing.expectEqualStrings("Geist", h.t.ctx.theme.font orelse "");
+    try testing.expectEqualStrings("Geist", h.t.text.family orelse "");
+}
+
+test "interface font setFontFamilies updates TextSystem synchronously in same frame" {
+    var h: UiHarness = undefined;
+    try h.init(1200, 780, false);
+    defer h.deinit();
+
+    h.t.ctx.setFontFamilies("Geist", "Geist Mono");
+    try testing.expectEqualStrings("Geist", h.t.text.family orelse "");
+    try testing.expectEqualStrings("Geist Mono", h.t.text.mono_family orelse "");
+    try testing.expectEqualStrings("Geist", h.t.ctx.theme.font orelse "");
+    try testing.expect(!h.t.ctx.retain.scroll_scene_ok);
+
+    h.t.frame();
+    h.t.ctx.setFontFamilies(null, "Geist Mono");
+    try testing.expect(h.t.text.family == null);
+    try testing.expect(h.t.ctx.theme.font == null);
+    try testing.expect(!h.t.ctx.retain.scroll_scene_ok);
 }
