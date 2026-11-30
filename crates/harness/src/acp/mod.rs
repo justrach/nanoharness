@@ -1792,6 +1792,18 @@ impl AcpHarness {
         extra_args: &[String],
         origin: Option<&crate::RunOrigin>,
     ) -> Result<(Option<ScratchDir>, Child, crate::StderrTail), HarnessError> {
+        self.spawn_agent_for_protocol(cwd, block_on_install, extra_args, origin, false)
+            .await
+    }
+
+    async fn spawn_agent_for_protocol(
+        &self,
+        cwd: Option<&str>,
+        block_on_install: bool,
+        extra_args: &[String],
+        origin: Option<&crate::RunOrigin>,
+        preview: bool,
+    ) -> Result<(Option<ScratchDir>, Child, crate::StderrTail), HarnessError> {
         let (exe, args) = self.resolve_program(block_on_install).await?;
         let mut cmd = Command::new(&exe);
         crate::apply_run_environment(&mut cmd, origin);
@@ -1800,6 +1812,14 @@ impl AcpHarness {
         child::configure(&mut cmd);
         crate::compose_child_path(&mut cmd, &exe);
         self.configure_adapter_environment(&mut cmd, &exe);
+        if self.spec.id == HarnessId::Graff {
+            // The protocol choice belongs to this chat, not the engine's environment.
+            if preview {
+                cmd.env("GRAFF_ACP_V2", "1");
+            } else {
+                cmd.env_remove("GRAFF_ACP_V2");
+            }
+        }
         if let Some(cwd) = cwd.filter(|c| !c.is_empty()) {
             cmd.current_dir(cwd);
         }
@@ -2525,12 +2545,14 @@ impl Harness for AcpHarness {
             launch_args.extend(["-w".to_owned(), name.clone()]);
         }
         let launch_cwd = request.cwd.clone();
+        let preview_enabled = !self.supports_steering_for(&request);
         let (scratch, mut child, stderr_tail) = self
-            .spawn_agent(
+            .spawn_agent_for_protocol(
                 Some(&launch_cwd),
                 true,
                 &launch_args,
                 controls.origin.as_ref(),
+                preview_enabled,
             )
             .await?;
         if let Some(name) = &graff_worktree {
@@ -2541,7 +2563,6 @@ impl Harness for AcpHarness {
         let mut scratch = scratch;
         let mut stderr_tail = stderr_tail;
         let mut preview_init = None;
-        let preview_enabled = !self.supports_steering_for(&request);
         if self.spec.id == HarnessId::Graff {
             request.model_options.remove(preview::PROTOCOL_OPTION);
         }

@@ -625,6 +625,16 @@ async fn run_inner(
                     for event in display.update(&projection, owner, update) {
                         let _ = send(&event_tx, event).await;
                     }
+                    // The foreground may have finished while workers remain
+                    // active. Publish each newly completed communication as
+                    // its endpoint updates arrive, or when an announcement
+                    // authorizes an earlier parent/child message. Avoid
+                    // rescanning for unrelated progress or streamed text.
+                    if *foreground_reported && matches!(update["sessionUpdate"].as_str(), Some("session_message" | "session_message_chunk" | "subagent_update")) {
+                        for event in display.communications(&projection, &id, false) {
+                            let _ = send(&event_tx, event).await;
+                        }
+                    }
                     if owner != id {
                         if projection.session(owner).and_then(|child| child.parent.as_deref()) == Some(&id)
                             && let Some(event) = children.update(owner, update)
@@ -667,4 +677,186 @@ fn uncertain_delivery() -> Outcome {
         DoneStatus::Disconnected,
         Some("ACP Preview delivery is uncertain; the message was not retried".into()),
     )
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::{os::unix::fs::PermissionsExt, time::Duration};
+
+    use futures::StreamExt;
+    use harness_proto::{AgentEvent, DoneStatus, RunRequest, SandboxLevel, ToolCall};
+    use tokio::sync::{mpsc, oneshot};
+
+    use crate::{CancellationToken, Harness, RunControls, acp::AcpHarness};
+
+    // The child waits for the harness to actually report Done before sending a
+    // sibling pair, and waits for the pair's ToolResult before settling the
+    // background tasks. This tests the live runner, not just the projection.
+    const BACKGROUND_AGENT: &str = r###"#!/usr/bin/env python3
+import json, pathlib, sys, time
+root = pathlib.Path('.')
+def write(v):
+    print(json.dumps({'jsonrpc':'2.0', **v}), flush=True)
+def update(owner, tag, **fields):
+    write({'method':'session/update', 'params':{'sessionId':owner, 'update':{'sessionUpdate':tag, **fields}}})
+def announce():
+    update('root', 'subagent_update', sessionId='source', title='Source worker')
+    update('root', 'subagent_update', sessionId='consumer', title='Consumer worker')
+def pair(out_id, in_id, text):
+    content = [{'type':'text', 'text':text}]
+    update('consumer', 'session_message', messageId=in_id, senderSessionId='source', recipientSessionId='consumer', senderMessageId=out_id, content=content)
+    update('source', 'session_message', messageId=out_id, senderSessionId='source', recipientSessionId='consumer', recipientMessageId=in_id, content=content)
+def wait(name):
+    for _ in range(400):
+        if (root / name).exists():
+            return
+        time.sleep(0.02)
+    raise RuntimeError('test handshake timed out: ' + name)
+for line in sys.stdin:
+    req = json.loads(line)
+    method = req.get('method')
+    if method == 'initialize':
+        write({'id':req['id'], 'result':{'protocolVersion':2, 'info':{'name':'fixture','version':'1'}}})
+    elif method == 'session/new':
+        write({'id':req['id'], 'result':{'sessionId':'root'}})
+    elif method == 'session/resume':
+        announce()
+        pair('old-out', 'old-in', 'replayed sentinel')
+        for owner in ['root', 'source', 'consumer']:
+            update(owner, 'replay_complete')
+        update('root', 'state_update', state='idle')
+        write({'id':req['id'], 'result':{'sessionId':'root'}})
+    elif method == 'session/prompt':
+        write({'id':req['id'], 'result':{'messageId':'prompt'}})
+        announce()
+        bg = [{'type':'subagent', 'sessionId':'source'}, {'type':'subagent', 'sessionId':'consumer'}]
+        update('root', 'user_message', messageId='prompt', content=[{'type':'text','text':'hello'}])
+        update('root', 'state_update', state='running', background=bg)
+        update('root', 'state_update', state='idle', stopReason='end_turn', background=bg)
+        wait('foreground-done')
+        pair('old-out', 'old-in', 'replayed sentinel') if (root / 'replay').exists() else None
+        pair('live-out', 'live-in', 'live delivery')
+        pair('live-out', 'live-in', 'live delivery')
+        update('root', 'session_message', messageId='parent-out', senderSessionId='root', recipientSessionId='late', content=[{'type':'text', 'text':'parent delivery'}])
+        update('root', 'subagent_update', sessionId='late', title='Late child')
+        wait('delivery-seen')
+        update('root', 'state_update', state='idle', background=[])
+"###;
+
+    #[tokio::test]
+    async fn sibling_handoff_flushes_after_foreground_idle_before_background_settles() {
+        for replay in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let executable = root.path().join("agent.py");
+            std::fs::write(&executable, BACKGROUND_AGENT).unwrap();
+            std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+            if replay {
+                std::fs::write(root.path().join("replay"), "").unwrap();
+            }
+            let harness = AcpHarness::grok()
+                .with_executable(executable)
+                .with_preview_stdio(true);
+            let request = RunRequest {
+                turn_origin: Default::default(),
+                prompt: "hello".into(),
+                harness: None,
+                model: None,
+                reasoning: None,
+                model_options: Default::default(),
+                cwd: root.path().to_str().unwrap().into(),
+                sandbox: SandboxLevel::WorkspaceWrite,
+                auto_approve: true,
+                attachments: Vec::new(),
+                worktree: None,
+                resume: replay.then(|| "root".into()),
+            };
+            let (_steering, steering) = mpsc::channel(1);
+            let controls = RunControls {
+                request_input: Box::new(|_| oneshot::channel().1),
+                steering,
+                interrupt: CancellationToken::new(),
+                mcp_servers: vec![],
+                origin: None,
+            };
+            let mut stream = harness.run(request, controls).await.unwrap();
+            tokio::time::timeout(Duration::from_secs(12), async {
+                let mut foreground_done = false;
+                let mut row_id = None;
+                let mut parent_row_id = None;
+                let mut results = 0;
+                let mut parent_results = 0;
+                let mut stopped = 0;
+                while let Some(event) = stream.next().await {
+                    let event = event.unwrap();
+                    match event {
+                        AgentEvent::Done { status, error, .. } => {
+                            assert!(!foreground_done);
+                            assert_eq!(
+                                status,
+                                DoneStatus::Completed,
+                                "replay={replay}, error={error:?}"
+                            );
+                            foreground_done = true;
+                            std::fs::write(root.path().join("foreground-done"), "").unwrap();
+                        }
+                        AgentEvent::ToolCall {
+                            id,
+                            call: ToolCall::Unknown { name, input: None },
+                        } if name.starts_with("Worker communication:") => {
+                            assert!(foreground_done && row_id.is_none());
+                            assert!(name.contains("Source worker → Consumer worker"));
+                            row_id = Some(id);
+                        }
+                        AgentEvent::ToolCall {
+                            id,
+                            call:
+                                ToolCall::AgentCommunication {
+                                    child_key,
+                                    outgoing,
+                                },
+                        } => {
+                            assert!(foreground_done && parent_row_id.is_none() && outgoing);
+                            assert_eq!(child_key, super::display::child_key("root", "late"));
+                            parent_row_id = Some(id);
+                        }
+                        AgentEvent::ToolResult {
+                            id,
+                            output: Some(text),
+                            ..
+                        } if Some(&id) == row_id.as_ref() => {
+                            assert_eq!(text, "live delivery");
+                            assert_eq!(results, 0);
+                            results += 1;
+                        }
+                        AgentEvent::ToolResult {
+                            id,
+                            output: Some(text),
+                            ..
+                        } if Some(&id) == parent_row_id.as_ref() => {
+                            assert_eq!(text, "parent delivery");
+                            assert_eq!(parent_results, 0);
+                            parent_results += 1;
+                        }
+                        AgentEvent::BackgroundTask { running: false, .. } => {
+                            assert_eq!(
+                                (results, parent_results),
+                                (1, 1),
+                                "deliveries must arrive while background work is active"
+                            );
+                            stopped += 1;
+                        }
+                        _ => {}
+                    }
+                    if results == 1 && parent_results == 1 {
+                        std::fs::write(root.path().join("delivery-seen"), "").unwrap();
+                    }
+                }
+                assert!(foreground_done && row_id.is_some() && parent_row_id.is_some());
+                assert_eq!((results, parent_results), (1, 1));
+                assert_eq!(stopped, 2);
+            })
+            .await
+            .expect("fixture must finish without waiting for background settlement to publish");
+        }
+    }
 }

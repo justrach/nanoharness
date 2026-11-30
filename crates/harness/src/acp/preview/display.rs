@@ -11,6 +11,7 @@ pub(super) struct Display {
     settled: HashSet<String>,
     background: HashMap<String, HashSet<String>>,
     communications: HashSet<String>,
+    sibling_endpoints: HashSet<String>,
 }
 
 fn scoped(owner: &str, kind: &str, id: &str) -> String {
@@ -30,6 +31,42 @@ fn safe_text(text: &str) -> String {
         .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
         .take(8192)
         .collect()
+}
+
+// Use hashed identities for these unlinked rows: neither local message IDs nor
+// session IDs need to be persisted in the document as part of a tool-call ID.
+fn sibling_hash(parts: &[&str]) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    hash.update(b"harness/acp-preview/sibling/v1");
+    for part in parts {
+        hash.update((part.len() as u64).to_be_bytes());
+        hash.update(part.as_bytes());
+    }
+    format!("{:x}", hash.finalize())
+}
+
+fn directional_control(c: char) -> bool {
+    matches!(c, '\u{061c}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}' | '\u{2066}'..='\u{206f}' | '\u{feff}')
+}
+
+fn worker_title(title: Option<&str>) -> String {
+    let title: String = title
+        .unwrap_or_default()
+        .chars()
+        .filter(|c| {
+            !c.is_control()
+                && !directional_control(*c)
+                && !matches!(c, '\u{2028}' | '\u{2029}' | '\u{2190}'..='\u{21ff}')
+        })
+        .take(80)
+        .collect();
+    let title = title.trim();
+    if title.is_empty() {
+        "Worker".into()
+    } else {
+        title.into()
+    }
 }
 
 impl Display {
@@ -64,6 +101,57 @@ impl Display {
                 call: ToolCall::AgentCommunication {
                     child_key: child_key(root, child),
                     outgoing,
+                },
+            });
+            events.push(AgentEvent::ToolResult {
+                id,
+                is_error: false,
+                output: Some(text),
+                diff: None,
+            });
+        }
+        for row in reducer.sibling_communications(root) {
+            let sender = sibling_hash(&["endpoint", root, row.sender, row.sender_id]);
+            let recipient = sibling_hash(&["endpoint", root, row.recipient, row.recipient_id]);
+            if replay || row.history {
+                self.sibling_endpoints.insert(sender);
+                self.sibling_endpoints.insert(recipient);
+                continue;
+            }
+            if self.sibling_endpoints.contains(&sender)
+                || self.sibling_endpoints.contains(&recipient)
+            {
+                continue;
+            }
+            let text: String = row
+                .content
+                .iter()
+                .filter(|block| block["type"] == "text")
+                .filter_map(|block| block["text"].as_str())
+                .flat_map(str::chars)
+                .filter(|c| {
+                    (!c.is_control() || matches!(c, '\n' | '\t')) && !directional_control(*c)
+                })
+                .take(8192)
+                .collect();
+            if text.trim().is_empty() {
+                continue;
+            }
+            self.sibling_endpoints.insert(sender.clone());
+            self.sibling_endpoints.insert(recipient.clone());
+            let id = format!(
+                "acp2-sibling:{}",
+                sibling_hash(&["row", &sender, &recipient])
+            );
+            events.push(AgentEvent::ToolCall {
+                id: id.clone(),
+                call: ToolCall::Unknown {
+                    name: format!(
+                        "Worker communication: {} → {}",
+                        worker_title(row.sender_title),
+                        worker_title(row.recipient_title)
+                    ),
+                    input: None,
                 },
             });
             events.push(AgentEvent::ToolResult {

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Synthetic ACP stdio agent. All state lives in the test's scratch cwd."""
 import json
+import os
 import pathlib
 import sys
 
@@ -15,6 +16,11 @@ def write(value):
 def record(*fields):
     with open('traffic', 'a') as out:
         print(*fields, file=out)
+
+# Emulate Graff's startup gate without mutating the test process environment.
+# A fresh marker for each process also exposes a downgrade respawn.
+if mode.startswith('env-'):
+    record('child-env', os.environ.get('GRAFF_ACP_V2', '<unset>'))
 
 def update(session, tag, **fields):
     write({'method': 'session/update', 'params': {'sessionId': session,
@@ -60,7 +66,8 @@ for line in sys.stdin:
         if version == 2:
             assert params['info']['name'] == 'harness'
             assert 'clientCapabilities' not in params
-        if mode == 'fallback' or version == 1:
+        gate_closed = mode == 'env-graff' and os.environ.get('GRAFF_ACP_V2') != '1'
+        if mode in ('fallback', 'env-legacy') or gate_closed or version == 1:
             if version == 1:
                 assert 'clientCapabilities' in params
             result = {'protocolVersion': 1}
@@ -104,7 +111,7 @@ for line in sys.stdin:
         result = {'configOptions': []}
     elif method == 'session/prompt':
         key = params.get('idempotencyKey', 'v1')
-        record(method, key)
+        record(method, ('v1' if version == 1 else 'v2') if mode.startswith('env-') else key)
         assert params['sessionId'] == session_id
         if version == 1:
             assert key == 'v1'
