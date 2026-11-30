@@ -98,13 +98,14 @@ const SplitScene = struct {
 };
 
 test "motion physics springFrame splits spatial and effects channels per frame" {
-    var s: SplitScene = .{ .y = 0, .opacity = 1, .speed = .fast };
+    var s: SplitScene = .{ .y = 100, .opacity = 0, .speed = .fast };
     var t: ui.Tester = undefined;
     try t.init(testing.allocator, .init(&s, SplitScene.view), .{ .width = 240, .height = 240 });
     defer t.deinit();
 
     t.ctx.motion_scheme = .expressive;
     s.y = 0;
+    s.opacity = 1;
     t.frame();
     var min_y: f32 = 100;
     var step: usize = 0;
@@ -124,9 +125,12 @@ test "motion physics springFrame splits spatial and effects channels per frame" 
     t.advance(0.04);
     const mid_y = s.last.y;
     try testing.expect(mid_y > 0 and mid_y < 80);
+    t.dt = 0;
+    t.time = t.ctx.time;
     s.y = 10;
     t.frame();
     try testing.expectApproxEqAbs(mid_y, s.last.y, 1e-4);
+    t.dt = 1.0 / 60.0;
 
     t.ctx.reduced_motion = true;
     t.frame();

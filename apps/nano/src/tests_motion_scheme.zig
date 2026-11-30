@@ -159,13 +159,14 @@ const SplitScene = struct {
 };
 
 test "motion physics springFrame splits spatial and effects channels per frame" {
-    var s: SplitScene = .{ .y = 0, .opacity = 1 };
+    var s: SplitScene = .{ .y = 100, .opacity = 0 };
     var t: ui.Tester = undefined;
     try t.init(testing.allocator, .init(&s, SplitScene.view), .{ .width = 240, .height = 240 });
     defer t.deinit();
 
     t.ctx.motion_scheme = .expressive;
     s.y = 0;
+    s.opacity = 1;
     t.frame();
     var min_y: f32 = 100;
     var step: usize = 0;

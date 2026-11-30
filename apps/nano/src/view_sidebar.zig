@@ -241,10 +241,9 @@ pub fn openWorkspaces(c: *ui.Context, a: *App, k: theme.Colors) void {
         const multi_tabs = sess.tabs.len > 1;
         {
             ui.key(c, c.print("workspace-session-{d}", .{idx}));
-            const row_mot = ui.motion.frame(c, .{
-                .initial = .{ .opacity = 0 },
-                .target = .{ .opacity = 1 },
-                .transition = .{ .tween = .{ .duration = 0.14, .ease = ui.motion.catalog.ease_out_quint } },
+            const row_mot = ui.motion.springFrame(c, .fast, .{
+                .initial = .{ .opacity = 0, .y = 3 },
+                .target = .{ .opacity = 1, .y = 0 },
             });
             var row = ui.div(c).row().wFull().h(32).px(8).gap(7).itemsCenter().rounded(7).control().motion(row_mot);
             if (sess.active and !multi_tabs) {
@@ -291,10 +290,9 @@ pub fn openWorkspaces(c: *ui.Context, a: *App, k: theme.Colors) void {
             for (sess.tabs, 0..) |t, t_ix| {
                 const tab_title = if (t.chat_id) |cid| (if (a.findChat(cid)) |chat| chatLabel(chat) else "New tab") else "New tab";
                 ui.key(c, c.print("workspace-session-{d}-tab-{d}", .{ idx, t_ix }));
-                const tab_mot = ui.motion.frame(c, .{
-                    .initial = .{ .opacity = 0 },
-                    .target = .{ .opacity = 1 },
-                    .transition = .{ .tween = .{ .duration = 0.12, .ease = ui.motion.catalog.ease_out_quint } },
+                const tab_mot = ui.motion.springFrame(c, .fast, .{
+                    .initial = .{ .opacity = 0, .y = 3 },
+                    .target = .{ .opacity = 1, .y = 0 },
                     .delay = ui.motion.stagger(t_ix, 0.02),
                 });
                 const trow_wrap = ui.div(c).row().wFull().h(28).itemsCenter().motion(tab_mot);

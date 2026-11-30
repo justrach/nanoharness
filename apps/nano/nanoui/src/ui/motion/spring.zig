@@ -40,14 +40,18 @@ pub const Spring = struct {
     pub const bouncy: Spring = .{ .stiffness = 300, .damping = 14 };
 
     pub fn fromRatio(damping_ratio: f32, stiffness: f32) Spring {
-        _ = damping_ratio;
-        _ = stiffness;
-        return .{ .stiffness = 1, .damping = 2, .mass = 1 };
+        const k = @max(@as(f64, stiffness), 1.0);
+        const zeta = @max(@as(f64, damping_ratio), 0.05);
+        return .{
+            .stiffness = @floatCast(k),
+            .damping = @floatCast(2.0 * zeta * @sqrt(k)),
+            .mass = 1,
+        };
     }
 
     pub fn dampingRatio(s: Spring) f32 {
-        _ = s;
-        return 0;
+        const denom = 2.0 * @sqrt(@max(@as(f64, s.stiffness) * @as(f64, s.mass), 1e-6));
+        return @floatCast(@as(f64, s.damping) / denom);
     }
 
     /// How displacement x0 and velocity v0 at time 0 become x and v at

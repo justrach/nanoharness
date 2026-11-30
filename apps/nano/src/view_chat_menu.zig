@@ -366,7 +366,12 @@ pub fn scrim(c: *ui.Context, k: theme.Colors) ui.Div {
 /// The dialog card (`dialog_card`): 360 wide, 20 in (and its border),
 /// rounded 16.
 pub fn dialog(c: *ui.Context, k: theme.Colors) ui.Div {
-    var d = ui.div(c).w(360).p(21).column().rounded(16)
+    ui.key(c, "dialog-card");
+    const reveal = ui.motion.springFrame(c, .default, .{
+        .initial = .{ .opacity = 0, .scale = 0.97, .y = 6 },
+        .target = .{ .opacity = 1, .scale = 1, .y = 0 },
+    });
+    var d = ui.div(c).w(360).p(21).column().rounded(16).motion(reveal)
         .bg(if (k.frosted) .transparent else k.composer)
         .border(if (k.dark) ui.Color{ .r = 1, .g = 1, .b = 1, .a = 0.10 } else ui.Color{ .a = 0.135 }).borderW(1);
     if (!k.frosted) d = kit.shadowLg(d);

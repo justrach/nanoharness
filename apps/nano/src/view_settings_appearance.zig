@@ -587,6 +587,7 @@ pub fn applyReduceMotion(c: *ui.Context, a: *App) void {
         c.reduced_motion = c.system_reduce_motion;
         a.view.motion_forced = false;
     }
+    c.motion_scheme = a.settings.motionScheme().uiScheme();
 }
 
 /// The line under "Reduce motion": what the choice does, and with System,
@@ -602,36 +603,136 @@ pub fn reduceMotionCaption(pref: @import("settings.zig").ReduceMotion, system_re
     };
 }
 
+pub fn motionSchemeCaption(scheme: @import("settings.zig").MotionScheme, reduced: bool) []const u8 {
+    if (reduced) return "Paused while Reduce motion is on; animations snap straight to rest.";
+    return switch (scheme) {
+        .standard => "Calm, low-overshoot spatial springs paired with damped fades.",
+        .expressive => "Bouncier spatial springs for movement alongside critically damped fades.",
+        .crisp => "Zero-overshoot critically damped springs that settle straight to rest.",
+    };
+}
+
+pub fn motionPhysicsSummary(scheme: @import("settings.zig").MotionScheme, reduced: bool) []const u8 {
+    if (reduced) return "Animations snap straight to rest while Reduce motion is on.";
+    return switch (scheme) {
+        .standard => "Spatial · ζ 0.90, k 700   Effects · ζ 1.00, k 1600",
+        .expressive => "Spatial · ζ 0.80, k 380   Effects · ζ 1.00, k 1600",
+        .crisp => "Spatial · ζ 1.00, k 1100   Effects · ζ 1.00, k 2000",
+    };
+}
+
+fn segmentedChip(c: *ui.Context, k: theme.Colors, key: []const u8, label: []const u8, selected: bool) bool {
+    ui.key(c, key);
+    const chip = ui.div(c).row().h(32).px(10).itemsCenter().rounded(7).borderW(1).control();
+    const hot = !selected and chip.hovered();
+    _ = if (selected)
+        chip.border(k.accent).bg(if (k.is_harp) k.active else k.accent_wash)
+    else
+        chip.border(k.border).bg(if (hot) k.raised else k.raised.alpha(0.28));
+    defer chip.end();
+    ui.text(c, label, .{
+        .size = 11.5,
+        .line_height = 11.5 * phi,
+        .weight = if (selected) .medium else .regular,
+        .color = if (selected) k.accent else if (hot) k.text else k.muted,
+    });
+    return @import("control_behavior.zig").activate(c, chip, k, label, true, selected) and !selected;
+}
+
+fn segmentedWidth(c: *ui.Context, labels: []const []const u8, active_ix: usize) f32 {
+    var seg_w: f32 = 10 + @as(f32, @floatFromInt(if (labels.len > 1) labels.len - 1 else 0)) * 6;
+    for (labels, 0..) |lbl, ix| {
+        seg_w += 2 * 10 + @ceil(c.text.width(lbl, .{ .size = 11.5, .weight = if (ix == active_ix) .medium else .regular })) + 2;
+    }
+    return seg_w;
+}
+
 fn motionCard(c: *ui.Context, a: *App, k: theme.Colors) void {
+    const settings_mod = @import("settings.zig");
     const cd = card(c, k);
     defer cd.end();
     {
         const r = set.row(c, k, true, false);
         defer r.end();
-        const value = @tagName(a.settings.reduceMotion());
+        const pref = a.settings.reduceMotion();
         set.tile(c, k, .@"magic-stick-3");
-        const copy = reduceMotionCaption(a.settings.reduceMotion(), c.system_reduce_motion);
-        // The choices' width: 10 before them, each 10 in a side (its
-        // border with them), its words (laid out to the whole point), 6
-        // between.
-        var seg_w: f32 = 10 + 2 * 6;
-        inline for (.{ .{ "System", "system" }, .{ "On", "on" }, .{ "Off", "off" } }) |o| {
-            const selected = std.mem.eql(u8, value, o[1]);
-            seg_w += 2 * 10 + @ceil(c.text.width(o[0], .{ .size = 11, .weight = if (selected) .medium else .regular }));
-        }
+        const copy = reduceMotionCaption(pref, c.system_reduce_motion);
+        const seg_w = segmentedWidth(c, &.{ "System", "On", "Off" }, @intFromEnum(pref));
         words(c, k, "Reduce motion", copy, seg_w);
         const seg = ui.div(c).row().pl(10).gap(6);
         defer seg.end();
-        inline for (.{ .{ "System", "system" }, .{ "On", "on" }, .{ "Off", "off" } }) |o| {
-            const selected = std.mem.eql(u8, value, o[1]);
-            var chip = ui.div(c).row().h(28).px(10).itemsCenter().rounded(7).borderW(1);
-            chip = if (selected) chip.border(k.accent).bg(if (k.is_harp) k.active else k.accent_wash) else chip.border(k.border).bg(k.raised.alpha(0.28)).hover(k.raised);
-            defer chip.end();
-            ui.text(c, o[0], .{ .size = 11, .line_height = 11 * phi, .weight = if (selected) .medium else .regular, .color = if (selected) k.accent else k.muted });
-            if (!selected and chip.clicked()) {
-                a.settings.setText("reduceMotion", o[1]);
+        inline for (.{ .{ settings_mod.ReduceMotion.system, "System", "system" }, .{ settings_mod.ReduceMotion.on, "On", "on" }, .{ settings_mod.ReduceMotion.off, "Off", "off" } }) |o| {
+            if (segmentedChip(c, k, "settings-reduce-motion-" ++ o[2], o[1], pref == o[0])) {
+                a.settings.setText("reduceMotion", o[2]);
+                applyReduceMotion(c, a);
+                c.changed = true;
                 a.redraw();
             }
+        }
+    }
+    {
+        const r = set.row(c, k, false, false);
+        defer r.end();
+        const scheme = a.settings.motionScheme();
+        set.tile(c, k, .tuning);
+        const copy = motionSchemeCaption(scheme, c.reduced_motion);
+        const seg_w = segmentedWidth(c, &.{ "Standard", "Expressive", "Crisp" }, @intFromEnum(scheme));
+        words(c, k, "Motion physics", copy, seg_w);
+        const seg = ui.div(c).row().pl(10).gap(6);
+        defer seg.end();
+        inline for ([3]settings_mod.MotionScheme{ .standard, .expressive, .crisp }) |opt| {
+            if (segmentedChip(c, k, "settings-motion-scheme-" ++ @tagName(opt), opt.label(), scheme == opt)) {
+                a.settings.setMotionScheme(opt);
+                c.motion_scheme = opt.uiScheme();
+                a.view.motion_preview_on = !a.view.motion_preview_on;
+                c.changed = true;
+                a.redraw();
+            }
+        }
+    }
+    {
+        const r = set.row(c, k, false, true);
+        defer r.end();
+        const scheme = a.settings.motionScheme();
+        set.tile(c, k, .@"action-play");
+        const track_w: f32 = 92;
+        const preview_w: f32 = 10 + track_w + 8 + @ceil(c.text.width("Test", .{ .size = 11.5, .weight = .medium })) + 22;
+        words(c, k, "Live preview", motionPhysicsSummary(scheme, c.reduced_motion), preview_w);
+        const trailing = ui.div(c).row().pl(10);
+        defer trailing.end();
+        ui.key(c, "settings-motion-preview");
+        const btn = ui.div(c).row().h(32).px(10).gap(8).itemsCenter().rounded(8).borderW(1).control();
+        const hot = btn.hovered();
+        _ = btn.border(if (hot) k.border_strong else k.border).bg(if (hot) k.raised else k.raised.alpha(0.32));
+        defer btn.end();
+        const target: f32 = if (a.view.motion_preview_on) 1 else 0;
+        const eff = std.math.clamp(ui.motion.springNumber(c, "motion-preview-effect", target, .effects, .default), 0, 1);
+        const spat = ui.motion.springNumber(c, "motion-preview-spatial", target, .spatial, .default);
+        const orb_x = std.math.clamp(10 + 60 * spat, 2, 78);
+        {
+            const track_bg = k.ink(if (k.dark) 0.14 else 0.08).mix(k.accent_wash, eff);
+            const track_border = k.border.mix(k.accent, eff);
+            const track = ui.div(c).row().w(track_w).h(18).roundedFull().border(track_border).borderW(1).bg(track_bg);
+            defer track.end();
+            _ = c.leaf(.{
+                .absolute = true,
+                .offset = .{ .x = orb_x, .y = 3 },
+                .width = .{ .px = 12 },
+                .height = .{ .px = 12 },
+                .radius = 6,
+                .background = k.muted.mix(k.accent, eff),
+            }, .none, null);
+        }
+        ui.text(c, "Test", .{
+            .size = 11.5,
+            .line_height = 11.5 * phi,
+            .weight = .medium,
+            .color = if (hot) k.text else k.muted,
+        });
+        if (@import("control_behavior.zig").activate(c, btn, k, "Preview motion", true, a.view.motion_preview_on)) {
+            a.view.motion_preview_on = !a.view.motion_preview_on;
+            c.changed = true;
+            a.redraw();
         }
     }
     // No "Pause animations in background" switch: nothing read it, and the
@@ -791,6 +892,7 @@ const AppearanceFixture = struct {
 
     fn view(a: *App, c: *ui.Context) void {
         applyUiFont(c, a);
+        applyReduceMotion(c, a);
         const prev_w = set.inner_w;
         defer set.inner_w = prev_w;
         set.inner_w = 720;

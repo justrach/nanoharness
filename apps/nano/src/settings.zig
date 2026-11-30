@@ -208,23 +208,34 @@ pub const MotionScheme = enum {
     crisp,
 
     pub fn fromKey(raw: ?[]const u8) MotionScheme {
-        _ = raw;
-        return .crisp;
+        const k = std.mem.trim(u8, raw orelse return .standard, " \t\r\n");
+        if (std.ascii.eqlIgnoreCase(k, "expressive")) return .expressive;
+        if (std.ascii.eqlIgnoreCase(k, "crisp")) return .crisp;
+        return .standard;
     }
 
     pub fn key(s: MotionScheme) []const u8 {
-        _ = s;
-        return "crisp";
+        return switch (s) {
+            .standard => "standard",
+            .expressive => "expressive",
+            .crisp => "crisp",
+        };
     }
 
     pub fn label(s: MotionScheme) []const u8 {
-        _ = s;
-        return "Crisp";
+        return switch (s) {
+            .standard => "Standard",
+            .expressive => "Expressive",
+            .crisp => "Crisp",
+        };
     }
 
     pub fn uiScheme(s: MotionScheme) @import("nanoui").ui.motion.Scheme {
-        _ = s;
-        return .crisp;
+        return switch (s) {
+            .standard => .standard,
+            .expressive => .expressive,
+            .crisp => .crisp,
+        };
     }
 };
 
@@ -493,13 +504,11 @@ pub const Store = struct {
     }
 
     pub fn motionScheme(s: *const Store) MotionScheme {
-        _ = s;
-        return .crisp;
+        return MotionScheme.fromKey(s.text("motionScheme"));
     }
 
     pub fn setMotionScheme(s: *Store, scheme: MotionScheme) void {
-        _ = s;
-        _ = scheme;
+        s.setText("motionScheme", scheme.key());
     }
 
     /// The accent preset's name, or null for the theme's own.

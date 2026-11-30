@@ -19,10 +19,44 @@ pub const Scheme = enum {
     crisp,
 
     pub fn token(s: Scheme, role: Role, speed: Speed) Token {
-        _ = s;
-        _ = role;
-        _ = speed;
-        return .{ .damping_ratio = 0, .stiffness = 0 };
+        return switch (s) {
+            .standard => switch (role) {
+                .spatial => switch (speed) {
+                    .fast => .{ .damping_ratio = 0.9, .stiffness = 1400 },
+                    .default => .{ .damping_ratio = 0.9, .stiffness = 700 },
+                    .slow => .{ .damping_ratio = 0.9, .stiffness = 300 },
+                },
+                .effects => switch (speed) {
+                    .fast => .{ .damping_ratio = 1.0, .stiffness = 3800 },
+                    .default => .{ .damping_ratio = 1.0, .stiffness = 1600 },
+                    .slow => .{ .damping_ratio = 1.0, .stiffness = 800 },
+                },
+            },
+            .expressive => switch (role) {
+                .spatial => switch (speed) {
+                    .fast => .{ .damping_ratio = 0.6, .stiffness = 800 },
+                    .default => .{ .damping_ratio = 0.8, .stiffness = 380 },
+                    .slow => .{ .damping_ratio = 0.8, .stiffness = 200 },
+                },
+                .effects => switch (speed) {
+                    .fast => .{ .damping_ratio = 1.0, .stiffness = 3800 },
+                    .default => .{ .damping_ratio = 1.0, .stiffness = 1600 },
+                    .slow => .{ .damping_ratio = 1.0, .stiffness = 800 },
+                },
+            },
+            .crisp => switch (role) {
+                .spatial => switch (speed) {
+                    .fast => .{ .damping_ratio = 1.0, .stiffness = 2200 },
+                    .default => .{ .damping_ratio = 1.0, .stiffness = 1100 },
+                    .slow => .{ .damping_ratio = 1.0, .stiffness = 500 },
+                },
+                .effects => switch (speed) {
+                    .fast => .{ .damping_ratio = 1.0, .stiffness = 4400 },
+                    .default => .{ .damping_ratio = 1.0, .stiffness = 2000 },
+                    .slow => .{ .damping_ratio = 1.0, .stiffness = 1000 },
+                },
+            },
+        };
     }
 
     pub fn spring(s: Scheme, role: Role, speed: Speed) Spring {
@@ -37,9 +71,8 @@ pub const Scheme = enum {
         return s.spring(.effects, speed);
     }
 
-    /// Opacity (`3`) and RGBA background channels (`7..10`) never overshoot.
+    /// Opacity (`3`) and RGBA background channels (`7..10`) are effects that never overshoot.
     pub fn isEffectChannel(index: usize) bool {
-        _ = index;
-        return false;
+        return index == 3 or (index >= 7 and index <= 10);
     }
 };

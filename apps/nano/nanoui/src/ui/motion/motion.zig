@@ -227,29 +227,28 @@ pub fn number(c: *Context, key: []const u8, value: f32, tr: Transition) f32 {
 }
 
 pub fn spatialTransition(c: *const Context, speed: Speed) Transition {
-    _ = c;
-    _ = speed;
-    return .instant;
+    if (c.reduced_motion or c.reduce_motion) return .instant;
+    return .{ .spring = c.motion_scheme.spatial(speed) };
 }
 
 pub fn effectsTransition(c: *const Context, speed: Speed) Transition {
-    _ = c;
-    _ = speed;
-    return .instant;
+    if (c.reduced_motion or c.reduce_motion) return .instant;
+    return .{ .spring = c.motion_scheme.effects(speed) };
 }
 
 pub fn springFrame(c: *Context, speed: Speed, m: Motion) Frame {
-    _ = c;
-    _ = speed;
-    return still(m.target);
+    var resolved = m;
+    resolved.transition = spatialTransition(c, speed);
+    resolved.effects_transition = effectsTransition(c, speed);
+    return frame(c, resolved);
 }
 
 pub fn springNumber(c: *Context, key: []const u8, value: f32, role: Role, speed: Speed) f32 {
-    _ = c;
-    _ = key;
-    _ = role;
-    _ = speed;
-    return value;
+    const tr = switch (role) {
+        .spatial => spatialTransition(c, speed),
+        .effects => effectsTransition(c, speed),
+    };
+    return number(c, key, value, tr);
 }
 
 /// The delay of item `i` of a list whose items follow each other by `each`
@@ -313,7 +312,9 @@ fn step(c: *Context, s: *State, id: u64, m: Motion, initial: ?Target, leaving: b
             goal = goal.overlay(p);
         };
     }
-    const tr: Transition = if (c.reduced_motion or c.reduce_motion) .instant else m.transition;
+    const reduced = c.reduced_motion or c.reduce_motion;
+    const spatial_tr: Transition = if (reduced) .instant else m.transition;
+    const effects_tr: Transition = if (reduced) .instant else (m.effects_transition orelse m.transition);
     var f: Frame = .{ .gestures = m.hover != null or m.press != null, .layout = if (m.layout) id else 0 };
     if (m.layout) s.layout_transition = m.transition;
     for (0..store.channels) |i| {
@@ -332,7 +333,8 @@ fn step(c: *Context, s: *State, id: u64, m: Motion, initial: ?Target, leaving: b
             ch.* = .at(entry orelse rest(i) orelse target);
             s.has |= bit;
         }
-        ch.retarget(target, tr, if (c.reduced_motion or c.reduce_motion) 0 else m.delay, c.time);
+        const ch_tr = if (Scheme.isEffectChannel(i)) effects_tr else spatial_tr;
+        ch.retarget(target, ch_tr, if (reduced) 0 else m.delay, c.time);
         ch.sample(c.time);
         setChannel(&f, i, @floatCast(ch.value));
         if (ch.moving) f.animating = true;

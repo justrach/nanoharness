@@ -491,13 +491,16 @@ pub fn popover(c: *ui.Context, a: *App, k: theme.Colors) void {
     // It no longer owns focus or accepts picks during that short exit.
     var motion = if (open) ui.motion.Frame{} else ui.motion.menuOut(c, ui.motion.catalog.menu_out.progress(@floatCast((c.time - p.closing_since.?) / ui.motion.catalog.menu_out.total())));
     if (open) {
-        if (p.opened_at == null) p.opened_at = c.time;
-        const total = ui.motion.catalog.menu_in.total();
-        const raw: f32 = @floatCast(std.math.clamp((c.time - (p.opened_at orelse c.time)) / total, 0, 1));
-        const entered = ui.motion.Easing.css_ease_out.sample(raw)[0];
-        motion.opacity *= 0.3 + 0.7 * entered;
-        motion.y -= 2 * (1 - entered);
-        if (raw < 1) c.animationFrame();
+        if (p.opened_at == null) {
+            p.opened_at = c.time;
+            _ = c.motion_store.map.remove(c.peekId("model-picker-enter"));
+        }
+        ui.key(c, "model-picker-enter");
+        motion = ui.motion.springFrame(c, .fast, .{
+            .initial = .{ .opacity = 0.3, .y = -3, .scale = 0.985 },
+            .target = .{ .opacity = 1, .y = 0, .scale = 1 },
+        });
+        c.next_key = null;
     } else {
         p.opened_at = null;
     }
