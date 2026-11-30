@@ -21,6 +21,11 @@ const ch_mod = @import("channel.zig");
 pub const Channel = ch_mod.Channel;
 pub const Transition = ch_mod.Transition;
 pub const Spring = @import("spring.zig").Spring;
+pub const scheme = @import("scheme.zig");
+pub const Scheme = scheme.Scheme;
+pub const Speed = scheme.Speed;
+pub const Role = scheme.Role;
+pub const Token = scheme.Token;
 pub const Easing = @import("easing.zig").Easing;
 pub const State = store.State;
 pub const Keyframes = @import("keyframes.zig").Keyframes;
@@ -128,6 +133,8 @@ pub const Motion = struct {
     hover: ?Target = null,
     press: ?Target = null,
     transition: Transition = .default,
+    /// Optional non-overshooting transition for opacity and background channels.
+    effects_transition: ?Transition = null,
     /// Seconds before it moves (`stagger` for a list's).
     delay: f32 = 0,
     /// When the layout moves the box, it glides there (by `transition`).
@@ -217,6 +224,32 @@ pub fn number(c: *Context, key: []const u8, value: f32, tr: Transition) f32 {
     ch.sample(c.time);
     if (ch.moving) c.animationFrame();
     return @floatCast(ch.value);
+}
+
+pub fn spatialTransition(c: *const Context, speed: Speed) Transition {
+    _ = c;
+    _ = speed;
+    return .instant;
+}
+
+pub fn effectsTransition(c: *const Context, speed: Speed) Transition {
+    _ = c;
+    _ = speed;
+    return .instant;
+}
+
+pub fn springFrame(c: *Context, speed: Speed, m: Motion) Frame {
+    _ = c;
+    _ = speed;
+    return still(m.target);
+}
+
+pub fn springNumber(c: *Context, key: []const u8, value: f32, role: Role, speed: Speed) f32 {
+    _ = c;
+    _ = key;
+    _ = role;
+    _ = speed;
+    return value;
 }
 
 /// The delay of item `i` of a list whose items follow each other by `each`

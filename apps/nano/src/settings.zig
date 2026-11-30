@@ -201,6 +201,33 @@ pub const ReduceMotion = enum {
     }
 };
 
+/// Settings › Appearance's "Motion physics", as saved in `motionScheme`.
+pub const MotionScheme = enum {
+    standard,
+    expressive,
+    crisp,
+
+    pub fn fromKey(raw: ?[]const u8) MotionScheme {
+        _ = raw;
+        return .crisp;
+    }
+
+    pub fn key(s: MotionScheme) []const u8 {
+        _ = s;
+        return "crisp";
+    }
+
+    pub fn label(s: MotionScheme) []const u8 {
+        _ = s;
+        return "Crisp";
+    }
+
+    pub fn uiScheme(s: MotionScheme) @import("nanoui").ui.motion.Scheme {
+        _ = s;
+        return .crisp;
+    }
+};
+
 pub const sidebar_min: f32 = 224;
 pub const sidebar_max: f32 = 400;
 pub const sidebar_default: f32 = sidebar_min;
@@ -463,6 +490,16 @@ pub const Store = struct {
 
     pub fn reduceMotion(s: *const Store) ReduceMotion {
         return ReduceMotion.fromKey(s.text("reduceMotion"));
+    }
+
+    pub fn motionScheme(s: *const Store) MotionScheme {
+        _ = s;
+        return .crisp;
+    }
+
+    pub fn setMotionScheme(s: *Store, scheme: MotionScheme) void {
+        _ = s;
+        _ = scheme;
     }
 
     /// The accent preset's name, or null for the theme's own.

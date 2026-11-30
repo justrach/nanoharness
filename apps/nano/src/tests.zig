@@ -84,6 +84,7 @@ test {
     _ = @import("view_settings_shortcuts.zig");
     _ = @import("view_settings_appearance.zig");
     _ = @import("tests_ui_font.zig");
+    _ = @import("tests_motion_scheme.zig");
     _ = @import("view_drag.zig");
     _ = @import("view_settings_mcp.zig");
     _ = @import("extension_panel.zig");

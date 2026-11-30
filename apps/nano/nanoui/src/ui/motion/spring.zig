@@ -39,6 +39,17 @@ pub const Spring = struct {
     pub const snappy: Spring = .{ .stiffness = 400, .damping = 34 };
     pub const bouncy: Spring = .{ .stiffness = 300, .damping = 14 };
 
+    pub fn fromRatio(damping_ratio: f32, stiffness: f32) Spring {
+        _ = damping_ratio;
+        _ = stiffness;
+        return .{ .stiffness = 1, .damping = 2, .mass = 1 };
+    }
+
+    pub fn dampingRatio(s: Spring) f32 {
+        _ = s;
+        return 0;
+    }
+
     /// How displacement x0 and velocity v0 at time 0 become x and v at
     /// `seconds`: x = m[0] x0 + m[1] v0, v = m[2] x0 + m[3] v0, the exact
     /// solution of m x'' + c x' + k x = 0.

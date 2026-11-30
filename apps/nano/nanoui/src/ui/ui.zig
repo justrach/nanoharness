@@ -293,6 +293,7 @@ test {
     _ = @import("tests_motion.zig");
     _ = @import("motion/tests_catalog.zig");
     _ = @import("motion/tests_reduced_motion.zig");
+    _ = @import("motion/tests_scheme.zig");
     _ = @import("tests_context_parity.zig");
     _ = @import("tests_tooltip_parity.zig");
     _ = @import("tests_text_parity.zig");
