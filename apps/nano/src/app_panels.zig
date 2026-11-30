@@ -86,6 +86,9 @@ pub const Panels = struct {
     base_ref: []const u8 = "main",
     /// Folded files in the diff, by path.
     folded: std.StringHashMapUnmanaged(void) = .empty,
+    /// Reviewed file signatures (Wyhash of path + hunks), keyed by owned path.
+    reviewed: std.StringHashMapUnmanaged(u64) = .empty,
+    selected_diff_file: usize = 0,
     diff: ?Diff = null,
     diff_loading: bool = false,
     diff_error: ?[]u8 = null,
@@ -129,6 +132,8 @@ pub const Panels = struct {
         p.tabs.deinit(p.gpa);
         p.retired.deinit(p.gpa);
         p.folded.deinit(p.gpa);
+        clearReviewed(p);
+        p.reviewed.deinit(p.gpa);
         if (p.diff) |*d| d.arena.deinit();
         if (p.diff_error) |e| p.gpa.free(e);
         p.listings.deinit(p.gpa);
@@ -151,6 +156,13 @@ pub const Panels = struct {
         if (t.browser) |b| if (!b.belongsTo(p.chat)) return null;
         if (t.editor) |e| if (!e.belongsTo(p.chat)) return null;
         return t;
+    }
+
+    pub fn clearReviewed(p: *Panels) void {
+        var it = p.reviewed.keyIterator();
+        while (it.next()) |key| p.gpa.free(key.*);
+        p.reviewed.clearRetainingCapacity();
+        p.selected_diff_file = 0;
     }
 };
 
@@ -200,6 +212,7 @@ pub fn chatChanged(a: *App) void {
     p.expanded.clearRetainingCapacity();
     p.git.clearRetainingCapacity();
     p.folded.clearRetainingCapacity();
+    p.clearReviewed();
     p.selected = null;
     a.retireArena(p.arena);
     p.arena = .init(p.gpa);
@@ -476,6 +489,95 @@ pub fn toggleFold(a: *App, path: []const u8) void {
     if (p.folded.remove(path)) return a.redraw();
     const key = p.arena.allocator().dupe(u8, path) catch return;
     p.folded.put(p.gpa, key, {}) catch {};
+    a.redraw();
+}
+
+/// Content hash of a diff file's metadata and hunks; re-edits auto-clear review state.
+pub fn fileSignature(f: diff.File) u64 {
+    var h = std.hash.Wyhash.init(0);
+    h.update(f.path);
+    h.update(std.mem.asBytes(&f.additions));
+    h.update(std.mem.asBytes(&f.deletions));
+    h.update(&.{ @intFromBool(f.added), @intFromBool(f.deleted), @intFromBool(f.binary) });
+    for (f.hunks) |hk| {
+        h.update(hk.header);
+        for (hk.lines) |ln| {
+            h.update(&.{@intFromEnum(ln.kind)});
+            h.update(ln.text);
+        }
+    }
+    return h.final();
+}
+
+pub fn isReviewed(p: *const Panels, f: diff.File) bool {
+    const sig = p.reviewed.get(f.path) orelse return false;
+    return sig == fileSignature(f);
+}
+
+pub fn toggleReviewed(a: *App, f: diff.File) void {
+    const p = &a.panels;
+    const sig = fileSignature(f);
+    if (p.reviewed.getEntry(f.path)) |entry| {
+        if (entry.value_ptr.* == sig) {
+            const owned_key = entry.key_ptr.*;
+            _ = p.reviewed.remove(f.path);
+            p.gpa.free(owned_key);
+            a.redraw();
+            return;
+        }
+        entry.value_ptr.* = sig;
+        a.redraw();
+        return;
+    }
+    const owned = p.gpa.dupe(u8, f.path) catch return;
+    p.reviewed.put(p.gpa, owned, sig) catch p.gpa.free(owned);
+    a.redraw();
+}
+
+pub fn reviewedCount(p: *const Panels, diff_files: []const diff.File) usize {
+    var count: usize = 0;
+    for (diff_files) |f| if (isReviewed(p, f)) {
+        count += 1;
+    };
+    return count;
+}
+
+pub fn nextUnreviewedFile(p: *const Panels, diff_files: []const diff.File) ?usize {
+    if (diff_files.len == 0) return null;
+    const start = (p.selected_diff_file + 1) % diff_files.len;
+    var off: usize = 0;
+    while (off < diff_files.len) : (off += 1) {
+        const idx = (start + off) % diff_files.len;
+        if (!isReviewed(p, diff_files[idx])) return idx;
+    }
+    return null;
+}
+
+pub fn stepDiffFile(a: *App, delta: i32) void {
+    const d = a.panels.diff orelse return;
+    if (d.files.len == 0) return;
+    const len_i: isize = @intCast(d.files.len);
+    const cur_i: isize = @intCast(@min(a.panels.selected_diff_file, d.files.len - 1));
+    const next = @mod(cur_i + delta, len_i);
+    a.panels.selected_diff_file = @intCast(next);
+    a.redraw();
+}
+
+pub fn commentOnDiffFile(a: *App, f: diff.File) void {
+    var buf: [512]u8 = undefined;
+    const prefix = std.fmt.bufPrint(&buf, "Regarding `{s}`: ", .{f.path}) catch return;
+    const cur = a.composer.text();
+    if (cur.len == 0) {
+        a.composer.set(prefix);
+    } else if (std.mem.indexOf(u8, cur, prefix) == null) {
+        var joined: std.ArrayList(u8) = .empty;
+        defer joined.deinit(a.gpa);
+        joined.appendSlice(a.gpa, cur) catch return;
+        if (cur[cur.len - 1] != '\n') joined.append(a.gpa, '\n') catch return;
+        joined.appendSlice(a.gpa, prefix) catch return;
+        a.composer.set(joined.items);
+    }
+    a.view.focus_composer = true;
     a.redraw();
 }
 

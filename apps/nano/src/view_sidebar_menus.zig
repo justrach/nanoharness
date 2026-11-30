@@ -13,6 +13,7 @@ const rules = @import("rules.zig");
 const settings = @import("settings.zig");
 const workspace = @import("workspace.zig");
 const sidebar = @import("view_sidebar.zig");
+const mg = @import("menu_geometry.zig");
 const App = @import("app.zig").App;
 const S = ui.Shortcut;
 
@@ -31,6 +32,11 @@ pub const State = struct {
     group: ?usize = null,
     open: ?usize = null,
     sub_active: ?usize = null,
+    /// Open submenu rect & diagonal pointer-corridor anchor for safe triangle hold.
+    sub_rect: ?ui.Rect = null,
+    sub_side: mg.Side = .right,
+    tri_anchor: ?ui.Point = null,
+    tri_hold_since: f64 = 0,
     /// The project menu's height as last drawn.
     h: ?f32 = null,
     /// A project's own menu (right-clicked in the list): whose, and where.
@@ -68,6 +74,9 @@ pub fn openView(a: *App) void {
     v.menus.group = null;
     v.menus.open = null;
     v.menus.sub_active = null;
+    v.menus.sub_rect = null;
+    v.menus.tri_anchor = null;
+    v.menus.tri_hold_since = 0;
 }
 
 pub fn close(a: *App) void {
@@ -78,6 +87,9 @@ pub fn close(a: *App) void {
     a.view.filter_menu = false;
     a.view.more_menu = false;
     a.view.menus.open = null;
+    a.view.menus.sub_rect = null;
+    a.view.menus.tri_anchor = null;
+    a.view.menus.tri_hold_since = 0;
 }
 
 pub fn anyOpen(a: *const App) bool {
@@ -102,6 +114,9 @@ pub fn keys(c: *ui.Context, a: *App) void {
             if (m.open != null) {
                 m.open = null;
                 m.sub_active = null;
+                m.sub_rect = null;
+                m.tri_anchor = null;
+                m.tri_hold_since = 0;
             } else close(a);
             return;
         }
@@ -112,18 +127,28 @@ pub fn keys(c: *ui.Context, a: *App) void {
             if (c.shortcut(.{ .key = S.left })) {
                 m.open = null;
                 m.sub_active = null;
+                m.sub_rect = null;
+                m.tri_anchor = null;
+                m.tri_hold_since = 0;
             }
             if (c.shortcut(.{ .key = S.enter })) if (m.sub_active) |i| choose(a, groups[g].rows[i]);
             return;
         }
-        const fields = displayRows(a.settings.get(.sidebar_compact));
-        const count = viewItemCount(a.settings.get(.sidebar_compact));
+        const zen = a.settings.uiMode() == .zen;
+        const compact = a.settings.get(.sidebar_compact);
+        const fields = displayRowsFor(zen, compact);
+        const count = viewItemCountFor(zen, compact);
         if (c.shortcut(.{ .key = S.down })) m.group = rules.menuStep(m.group, count, 1);
         if (c.shortcut(.{ .key = S.up })) m.group = rules.menuStep(m.group, count, -1);
         if (m.group) |g| {
             if (g >= groups.len) {
                 if (c.shortcut(.{ .key = S.enter }) or c.shortcut(.{ .key = ' ' })) {
-                    if (g == groups.len) a.settings.toggle(.sidebar_compact) else if (g - groups.len - 1 < fields.len) choose(a, fields[g - groups.len - 1]);
+                    if (zen) {
+                        const ix = g - groups.len;
+                        if (ix < fields.len) choose(a, fields[ix]);
+                    } else {
+                        if (g == groups.len) a.settings.toggle(.sidebar_compact) else if (g - groups.len - 1 < fields.len) choose(a, fields[g - groups.len - 1]);
+                    }
                 }
             } else if (c.shortcut(.{ .key = S.right }) or c.shortcut(.{ .key = S.enter })) {
                 m.open = g;
@@ -511,8 +536,18 @@ pub fn displayRows(compact: bool) []const Choice {
     return if (compact) display_rows[display_rows.len - 1 ..] else &display_rows;
 }
 
+/// Zen mode keeps a minimal single-line layout where Compact & tech badges
+/// would be no-ops, exposing only the Archived section toggle.
+pub fn displayRowsFor(zen: bool, compact: bool) []const Choice {
+    return if (zen) display_rows[display_rows.len - 1 ..] else displayRows(compact);
+}
+
 pub fn viewItemCount(compact: bool) usize {
     return groups.len + 1 + displayRows(compact).len;
+}
+
+pub fn viewItemCountFor(zen: bool, compact: bool) usize {
+    return if (zen) groups.len + displayRowsFor(true, compact).len else viewItemCount(compact);
 }
 
 pub fn activityCounts(gpa: std.mem.Allocator, a: *const App) [5]usize {
@@ -648,7 +683,9 @@ fn view(c: *ui.Context, a: *App, k: theme.Colors, r: ui.Rect) void {
     // triggers open upward. Always clamped to the window bounds.
     const raw_x = if (r.y < 80) @max(8, r.x + r.w - w) else r.x + r.w - 1 + 6;
     const x = rules.snapToWindow(raw_x, w, c.size.w, 8);
-    const est_h: f32 = if (a.settings.get(.sidebar_compact)) 430 else 580;
+    const zen = a.settings.uiMode() == .zen;
+    const compact = a.settings.get(.sidebar_compact);
+    const est_h: f32 = if (zen) 380 else if (compact) 430 else 580;
     const raw_y = if (r.y < 80) r.y + r.h + 6 else r.y - 280;
     const y = rules.snapToWindow(raw_y, est_h, c.size.h, 8);
     ui.key(c, "sidebar-view-menu");
@@ -749,21 +786,45 @@ fn view(c: *ui.Context, a: *App, k: theme.Colors, r: ui.Rect) void {
     }
     separator(c, k, w);
     sectionHeading(c, k, "Sessions");
+    const holding = if (m.open != null and m.sub_rect != null and m.tri_anchor != null) blk: {
+        const h = mg.shouldHoldSubmenu(c.input.mouse, m.tri_anchor.?, m.sub_rect.?, m.sub_side, c.time, m.tri_hold_since, mg.default_grace_s);
+        if (h and !mg.pointInRect(c.input.mouse, m.sub_rect.?, mg.default_margin)) {
+            const rem = @max(0.01, (m.tri_hold_since + mg.default_grace_s) - c.time);
+            c.frameIn(@floatCast(rem));
+        }
+        break :blk h;
+    } else false;
     for (groups, 0..) |g, gi| {
         ui.key(c, c.print("sidebar-view-group-{d}", .{gi}));
         const open = m.open == gi;
         var row = ui.div(c).row().wFull().h(30).px(8).gap(8).itemsCenter().rounded(7);
-        row = if (open or m.group == gi) row.bg(k.selected) else row.hover(k.selected);
+        row = if (open or m.group == gi) row.bg(k.selected) else if (!holding) row.hover(k.selected) else row;
         defer row.end();
+        if (row.hovered() and m.open == gi) {
+            m.tri_anchor = c.input.mouse;
+            m.tri_hold_since = c.time;
+        }
         // Coming onto a group opens its menu; a click on the group toggles it.
-        if (row.hovered() and m.group != gi) {
+        if (row.hovered() and m.group != gi and !holding) {
             m.group = gi;
             m.open = gi;
             m.sub_active = null;
+            m.sub_rect = null;
+            m.tri_anchor = c.input.mouse;
+            m.tri_hold_since = c.time;
         }
         if (row.clicked()) {
             m.group = gi;
             m.open = if (m.open == gi) null else gi;
+            if (m.open == null) {
+                m.sub_rect = null;
+                m.tri_anchor = null;
+                m.tri_hold_since = 0;
+            } else {
+                m.sub_rect = null;
+                m.tri_anchor = c.input.mouse;
+                m.tri_hold_since = c.time;
+            }
         }
         icons.icon(c, groupIcon(gi), 14, k.muted, 0);
         label(c, k, g.label, row.hovered() or open);
@@ -780,38 +841,47 @@ fn view(c: *ui.Context, a: *App, k: theme.Colors, r: ui.Rect) void {
     }
     separator(c, k, w);
     sectionHeading(c, k, "Rows");
-    {
+    if (!zen) {
         ui.key(c, "sidebar-view-compact");
         var row = ui.div(c).row().wFull().h(29).px(8).gap(8).itemsCenter().rounded(7);
-        row = if (m.group == groups.len) row.bg(k.selected) else row.hover(k.selected);
+        row = if (m.group == groups.len) row.bg(k.selected) else if (!holding) row.hover(k.selected) else row;
         defer row.end();
-        if (row.hovered() and (m.open == null or c.input.mouse.x <= x + w - 28)) {
+        if (row.hovered() and !holding and (m.open == null or c.input.mouse.x <= x + w - 28)) {
             m.group = groups.len;
             m.open = null;
+            m.sub_rect = null;
+            m.tri_anchor = null;
         }
         if (row.clicked()) {
             m.group = groups.len;
             m.open = null;
+            m.sub_rect = null;
+            m.tri_anchor = null;
             a.settings.toggle(.sidebar_compact);
         }
         icons.icon(c, .@"fold-vertical", 14, k.muted, 0);
         label(c, k, "Compact", row.hovered());
-        toggle(c, k, a.settings.get(.sidebar_compact));
+        toggle(c, k, compact);
     }
-    for (displayRows(a.settings.get(.sidebar_compact)), 0..) |ch, ix| {
-        const index = groups.len + 1 + ix;
+    const row_base: usize = if (zen) groups.len else groups.len + 1;
+    for (displayRowsFor(zen, compact), 0..) |ch, ix| {
+        const index = row_base + ix;
         ui.key(c, c.print("sidebar-display-{s}", .{@tagName(ch)}));
         const on = chosen(a, ch);
         var row = ui.div(c).row().wFull().h(29).px(8).gap(8).itemsCenter().rounded(7);
-        row = if (m.group == index) row.bg(k.selected) else row.hover(k.selected);
+        row = if (m.group == index) row.bg(k.selected) else if (!holding) row.hover(k.selected) else row;
         defer row.end();
-        if (row.hovered() and (m.open == null or c.input.mouse.x <= x + w - 28)) {
+        if (row.hovered() and !holding and (m.open == null or c.input.mouse.x <= x + w - 28)) {
             m.group = index;
             m.open = null;
+            m.sub_rect = null;
+            m.tri_anchor = null;
         }
         if (row.clicked()) {
             m.group = index;
             m.open = null;
+            m.sub_rect = null;
+            m.tri_anchor = null;
             choose(a, ch);
         }
         icons.icon(c, ch.icon(), 14, k.muted, 0);
@@ -851,6 +921,8 @@ fn submenu(c: *ui.Context, a: *App, k: theme.Colors, g: Group, row: ui.Rect) voi
     const card = held(kit.shadowLg(ui.div(c).fixed().offset(x, y).w(w).layer(6).column().p(inset + 1).gap(2)
         .bg(k.composer).border(k.border).borderW(1).rounded(12)));
     defer card.end();
+    m.sub_side = if (left) .left else .right;
+    m.sub_rect = if (c.rects.get(c.node(card.index).id)) |sr| sr else .{ .x = x, .y = y, .w = w, .h = est };
     if (!is_activity) {
         // `menu_heading`: small capitals, spaced.
         const hd = ui.div(c).row().wFull().px(8).pt(6).pb(4);
@@ -866,7 +938,7 @@ fn submenu(c: *ui.Context, a: *App, k: theme.Colors, g: Group, row: ui.Rect) voi
         if (!is_activity) icons.icon(c, ch.icon(), 15, k.muted, 0);
         label(c, k, ch.label(), it.hovered() or on);
         if (ch.activity() != null) {
-            ui.text(c, c.print("{d}", .{counts[i]}), .{ .size = 12, .line_height = 12 * phi, .color = k.muted.alpha(0.75) });
+            ui.text(c, c.print("{d}", .{counts[i]}), .{ .size = 12, .line_height = 12 * phi, .tabular = true, .color = k.muted.alpha(0.75) });
         }
         const slot = ui.div(c).row().w(14);
         defer slot.end();
@@ -893,5 +965,5 @@ fn separator(c: *ui.Context, k: theme.Colors, w: f32) void {
 
 /// `toggle_switch`, without its own hit box: the row takes the click.
 fn toggle(c: *ui.Context, k: theme.Colors, on: bool) void {
-    _ = kit.toggleSwitch(c, k, on);
+    _ = kit.toggleSwitchTrack(c, k, on);
 }

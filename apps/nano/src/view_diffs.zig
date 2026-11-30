@@ -42,28 +42,71 @@ pub fn diffs(c: *ui.Context, a: *App, k: theme.Colors) void {
         ui.scroll(c, .{ .grow = 1, .width = .fill });
         const scroll_id = c.node(@intCast(scroll_at)).id;
         const scroll_y = c.scroll.get(scroll_id) orelse 0;
+        const view_h: f32 = if (c.rects.get(scroll_id)) |sr| (if (sr.h > 0) sr.h else c.size.h) else c.size.h;
+        const win_top = scroll_y - 300;
+        const win_bot = scroll_y + view_h + 300;
         var sticky_file: ?*const diff.File = null;
+        var sticky_ix: usize = 0;
         var block_top: f32 = 0;
+        var offscreen_h: f32 = 0;
         for (d.files, 0..) |*f, i| {
             const sep_h: f32 = if (i > 0) 1 else 0;
             const folded = a.panels.folded.contains(f.path);
             const est_h = fileBlockHeight(f, folded, panel_w, c);
-            if (!folded and scroll_y > block_top + sep_h + 2 and scroll_y < block_top + sep_h + est_h - 38) {
+            const block_bot = block_top + sep_h + est_h;
+            if (!folded and scroll_y > block_top + sep_h + 2 and scroll_y < block_bot - 38) {
                 sticky_file = f;
+                sticky_ix = i;
             }
-            block_top += sep_h + est_h;
+            const in_view = block_bot >= win_top and block_top <= win_bot;
+            block_top = block_bot;
+            if (!in_view) {
+                offscreen_h += sep_h + est_h;
+                continue;
+            }
+            if (offscreen_h > 0) {
+                _ = c.leaf(.{ .width = .fill, .height = .{ .px = offscreen_h } }, .none, null);
+                offscreen_h = 0;
+            }
             ui.key(c, c.print("df-{s}", .{f.path}));
-            fileBlock(c, a, k, f, i == 0, panel_w);
+            fileBlock(c, a, k, f, i, i == 0, panel_w);
+        }
+        if (offscreen_h > 0) {
+            _ = c.leaf(.{ .width = .fill, .height = .{ .px = offscreen_h } }, .none, null);
         }
         ui.end(c);
         if (sticky_file) |sf| {
             ui.key(c, "diffs-sticky-header");
             const pin = ui.div(c).absolute().offset(0, 0).wFull().layer(1).column();
             defer pin.end();
-            fileHeader(c, a, k, sf, false, panel_w, true);
+            fileHeader(c, a, k, sf, sticky_ix, false, panel_w, true);
         }
     }
     if (p.scope == .workingTree and !d.truncated) reviewFooter(c, a, k);
+}
+
+pub fn keys(c: *ui.Context, a: *App) bool {
+    if (c.focus != 0) return false;
+    const p = &a.panels;
+    if (!p.host_open) return false;
+    const tab = p.activeTab() orelse return false;
+    if (tab.kind != .diffs) return false;
+    const d = p.diff orelse return false;
+    if (d.files.len == 0) return false;
+    if (c.shortcut(.{ .key = ']' })) {
+        panels.stepDiffFile(a, 1);
+        return true;
+    }
+    if (c.shortcut(.{ .key = '[' })) {
+        panels.stepDiffFile(a, -1);
+        return true;
+    }
+    if (c.shortcut(.{ .key = 'r' })) {
+        const ix = @min(p.selected_diff_file, d.files.len - 1);
+        panels.toggleReviewed(a, d.files[ix]);
+        return true;
+    }
+    return false;
 }
 
 /// GPUI's footer under a working-tree diff (`render_review_footer`): the
@@ -151,9 +194,29 @@ fn summary(c: *ui.Context, a: *App, k: theme.Colors, d: panels.Diff) void {
         .branch => c.print("{d} Changed file{s} vs {s}", .{ n, s, p.base_ref }),
         .turn => c.print("{d} Changed file{s} this turn", .{ n, s }),
     }, .{ .size = 12, .color = k.muted });
-    ui.text(c, c.print("+{d}", .{d.additions}), .{ .size = 11, .mono = true, .color = k.diff_add });
-    ui.text(c, c.print("−{d}", .{d.deletions}), .{ .size = 11, .mono = true, .color = k.diff_del });
+    ui.text(c, c.print("+{d}", .{d.additions}), .{ .size = 11, .mono = true, .tabular = true, .color = k.diff_add });
+    ui.text(c, c.print("−{d}", .{d.deletions}), .{ .size = 11, .mono = true, .tabular = true, .color = k.diff_del });
+    if (n > 0) {
+        const rev = panels.reviewedCount(p, d.files);
+        const all_rev = rev == n;
+        ui.text(c, c.print("{d}/{d} reviewed", .{ rev, n }), .{
+            .size = 11,
+            .tabular = true,
+            .color = if (all_rev) k.success else k.muted,
+        });
+    }
     ui.spacer(c);
+    if (n > 0) if (panels.nextUnreviewedFile(p, d.files)) |next_ix| {
+        ui.key(c, "diff-next-unreviewed");
+        const next_btn = ui.div(c).row().px(8).py(3).rounded(6).bg(k.ink(if (k.dark) 0.08 else 0.05)).hover(k.selected).control();
+        defer next_btn.end();
+        ui.text(c, "Next unreviewed", .{ .size = 11, .weight = .medium, .color = k.text.alpha(0.9) });
+        if (next_btn.clicked()) {
+            p.selected_diff_file = next_ix;
+            _ = p.folded.remove(d.files[next_ix].path);
+            a.redraw();
+        }
+    };
     if (d.truncated) {
         const chip = ui.div(c).row().px(6).py(2).rounded(4).bg(k.warning.alpha(0.08));
         defer chip.end();
@@ -161,22 +224,61 @@ fn summary(c: *ui.Context, a: *App, k: theme.Colors, d: panels.Diff) void {
     }
 }
 
-fn fileHeader(c: *ui.Context, a: *App, k: theme.Colors, f: *const diff.File, folded: bool, panel_w: f32, sticky: bool) void {
-    const surface = if (sticky) k.composer else k.ink(0.025);
+fn fileHeader(c: *ui.Context, a: *App, k: theme.Colors, f: *const diff.File, file_ix: usize, folded: bool, panel_w: f32, sticky: bool) void {
+    const p = &a.panels;
+    const file_count = if (p.diff) |d| d.files.len else 0;
+    const is_selected = !sticky and file_count > 0 and file_ix == @min(p.selected_diff_file, file_count - 1);
+    const surface = if (sticky) k.composer else if (is_selected) k.selected else k.ink(0.025);
     const wrap = ui.div(c).column().wFull();
     defer wrap.end();
     {
         var h = ui.div(c).row().wFull().h(38).px(12).gap(8).itemsCenter().bg(surface).hover(k.ink(0.05)).control();
         if (sticky) h = h.rounded(6);
         defer h.end();
-        if (h.clicked()) panels.toggleFold(a, f.path);
+        if (is_selected) {
+            _ = c.leaf(.{ .width = .{ .px = 2 }, .height = .{ .px = 20 }, .radius = 1, .background = k.accent }, .none, null);
+        }
         icons.icon(c, if (folded) .@"alt-arrow-right" else .@"alt-arrow-down", 13, k.muted.alpha(0.7), 0);
         file_icons.icon(c, f.path, false, k.dark, 14);
-        kit.fadeText(c, f.path, .{ .size = 12, .mono = true, .color = k.text.alpha(0.85) }, @max(60, panel_w - 180));
+        kit.fadeText(c, f.path, .{ .size = 12, .mono = true, .color = k.text.alpha(0.85) }, @max(60, panel_w - 300));
         if (f.binary) ui.text(c, "BIN", .{ .size = 10, .color = k.faint });
         ui.spacer(c);
-        ui.text(c, c.print("+{d}", .{f.additions}), .{ .size = 11, .mono = true, .color = k.diff_add });
-        ui.text(c, c.print("−{d}", .{f.deletions}), .{ .size = 11, .mono = true, .color = k.diff_del });
+        var pill_clicked = false;
+        {
+            ui.key(c, "diff-comment-file");
+            const cm = ui.div(c).row().px(6).py(2).rounded(5).bg(k.ink(if (k.dark) 0.07 else 0.045)).hover(k.selected).control();
+            defer cm.end();
+            ui.text(c, "Comment", .{ .size = 10.5, .color = k.muted });
+            if (cm.clicked()) {
+                pill_clicked = true;
+                p.selected_diff_file = file_ix;
+                panels.commentOnDiffFile(a, f.*);
+            }
+        }
+        {
+            const reviewed = panels.isReviewed(p, f.*);
+            ui.key(c, "diff-reviewed-file");
+            const rv = ui.div(c).row().px(7).py(2).rounded(5)
+                .bg(if (reviewed) k.success.alpha(0.18) else k.ink(if (k.dark) 0.07 else 0.045))
+                .hover(k.selected).control();
+            defer rv.end();
+            ui.text(c, if (reviewed) "✓ Reviewed" else "Reviewed", .{
+                .size = 10.5,
+                .weight = if (reviewed) .medium else .regular,
+                .color = if (reviewed) k.success else k.muted,
+            });
+            if (rv.clicked()) {
+                pill_clicked = true;
+                p.selected_diff_file = file_ix;
+                panels.toggleReviewed(a, f.*);
+            }
+        }
+        ui.text(c, c.print("+{d}", .{f.additions}), .{ .size = 11, .mono = true, .tabular = true, .color = k.diff_add });
+        ui.text(c, c.print("−{d}", .{f.deletions}), .{ .size = 11, .mono = true, .tabular = true, .color = k.diff_del });
+        if (!pill_clicked and h.clicked()) {
+            p.selected_diff_file = file_ix;
+            panels.toggleFold(a, f.path);
+        }
     }
     if (sticky) _ = c.leaf(.{ .width = .fill, .height = .{ .px = 1 }, .background = k.border }, .none, null);
 }
@@ -212,10 +314,10 @@ fn fileBlockHeight(f: *const diff.File, folded: bool, panel_w: f32, c: *ui.Conte
     return h;
 }
 
-fn fileBlock(c: *ui.Context, a: *App, k: theme.Colors, f: *const diff.File, first: bool, panel_w: f32) void {
+fn fileBlock(c: *ui.Context, a: *App, k: theme.Colors, f: *const diff.File, file_ix: usize, first: bool, panel_w: f32) void {
     const folded = a.panels.folded.contains(f.path);
     if (!first) _ = c.leaf(.{ .width = .fill, .height = .{ .px = 1 }, .background = k.wash(0.04) }, .none, null);
-    fileHeader(c, a, k, f, folded, panel_w, false);
+    fileHeader(c, a, k, f, file_ix, folded, panel_w, false);
     if (folded) return;
     if (f.added) notice(c, k, "New file");
     if (f.deleted) notice(c, k, "Deleted file");
@@ -342,9 +444,9 @@ pub fn overlays(c: *ui.Context, a: *App, k: theme.Colors) void {
         defer foot.end();
         const q = @import("view_question.zig");
         if (q.button(c, k, "Cancel", false, true)) p.discard_confirm = false;
-        var danger = ui.div(c).row().px(12).py(6).rounded(8).bg(k.danger);
+        var danger = ui.div(c).row().px(12).py(6).rounded(8).bg(k.danger).hover(k.danger.mix(k.text, 0.14)).control();
         defer danger.end();
         if (danger.clicked()) panels.discard(a);
-        ui.text(c, "Discard changes", .{ .size = 13, .weight = .medium, .color = .{ .r = 1, .g = 1, .b = 1 } });
+        ui.text(c, "Discard changes", .{ .size = 13, .weight = .medium, .color = k.onColor(k.danger) });
     }
 }

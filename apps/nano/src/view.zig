@@ -775,6 +775,8 @@ fn keys(c: *ui.Context, a: *App) void {
         @import("view_tab_cycle.zig").hide(a);
         return;
     }
+    if (chat_menu.keys(c, a)) return;
+    if (@import("view_menus.zig").keys(c, a)) return;
     // A dialog has the keys; else an open header menu takes Escape, the
     // arrows and Return.
     const header_menus = @import("view_sidebar_menus.zig");
@@ -870,6 +872,7 @@ fn keys(c: *ui.Context, a: *App) void {
     } else if (!a.view.palette.open) {
         // The session search, while it holds the keys.
         @import("view_sidebar_search.zig").keys(c, a);
+        if (@import("view_diffs.zig").keys(c, a)) return;
     }
     if (boundShortcut(c, a, "toggleSidebar")) {
         @import("frame_profile.zig").note(a, "cmd-b");

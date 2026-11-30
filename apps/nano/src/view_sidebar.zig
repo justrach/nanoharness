@@ -244,7 +244,7 @@ pub fn openWorkspaces(c: *ui.Context, a: *App, k: theme.Colors) void {
             const row_mot = ui.motion.frame(c, .{
                 .initial = .{ .opacity = 0 },
                 .target = .{ .opacity = 1 },
-                .transition = .{ .tween = .{ .duration = 0.14, .ease = ui.motion.Easing.css_ease_out } },
+                .transition = .{ .tween = .{ .duration = 0.14, .ease = ui.motion.catalog.ease_out_quint } },
             });
             var row = ui.div(c).row().wFull().h(32).px(8).gap(7).itemsCenter().rounded(7).control().motion(row_mot);
             if (sess.active and !multi_tabs) {
@@ -279,7 +279,7 @@ pub fn openWorkspaces(c: *ui.Context, a: *App, k: theme.Colors) void {
                 spacer.end();
                 const pill = ui.div(c).row().h(18).minW(18).px(5).center().rounded(9).bg(k.ink(if (k.dark) 0.12 else 0.07));
                 defer pill.end();
-                ui.text(c, c.print("{d}", .{sess.tabs.len}), .{ .size = 10.5, .weight = theme.ui_medium_weight, .color = k.muted });
+                ui.text(c, c.print("{d}", .{sess.tabs.len}), .{ .size = 10.5, .weight = theme.ui_medium_weight, .tabular = true, .color = k.muted });
             }
             if (!closed and row.clicked()) {
                 if (sess.ws != a.tabs.active) a.showTab(sess.ws);
@@ -294,7 +294,7 @@ pub fn openWorkspaces(c: *ui.Context, a: *App, k: theme.Colors) void {
                 const tab_mot = ui.motion.frame(c, .{
                     .initial = .{ .opacity = 0 },
                     .target = .{ .opacity = 1 },
-                    .transition = .{ .tween = .{ .duration = 0.12, .ease = ui.motion.Easing.css_ease_out } },
+                    .transition = .{ .tween = .{ .duration = 0.12, .ease = ui.motion.catalog.ease_out_quint } },
                     .delay = ui.motion.stagger(t_ix, 0.02),
                 });
                 const trow_wrap = ui.div(c).row().wFull().h(28).itemsCenter().motion(tab_mot);
@@ -498,9 +498,9 @@ fn filterRow(c: *ui.Context, a: *App, k: theme.Colors) void {
     ui.text(c, "Window", .{ .size = 10, .color = k.muted.alpha(0.75) });
     ui.spacer(c);
     inline for (.{
-        .{ LastAct.d1, "24h" },
-        .{ LastAct.d7, "Wk" },
-        .{ LastAct.all, "Any" },
+        .{ LastAct.d1, "1d" },
+        .{ LastAct.d7, "7d" },
+        .{ LastAct.all, "All" },
     }) |opt| {
         const selected = act == opt[0];
         ui.key(c, opt[1]);
@@ -1348,7 +1348,7 @@ fn sectionAt(c: *ui.Context, k: theme.Colors, label: []const u8, count: usize, o
     const h = ui.div(c).row().wFull().h(28).px(8).gap(8).itemsCenter().rounded(8).hover(k.hover.alpha(0.35));
     if (h.clicked()) open.* = !open.*;
     const color = if (k.is_harp) k.muted else k.muted.alpha(0.55);
-    ui.text(c, if (open.*) label else c.print("{s} ({d})", .{ label, count }), .{ .size = 11.5, .weight = theme.ui_medium_weight, .color = color });
+    ui.text(c, if (open.*) label else c.print("{s} ({d})", .{ label, count }), .{ .size = 11.5, .weight = theme.ui_medium_weight, .tabular = true, .color = color });
     ui.spacer(c);
     icons.icon(c, if (open.*) .@"alt-arrow-down" else .@"alt-arrow-right", 12, color, 0);
     h.end();
@@ -1362,7 +1362,7 @@ fn section(c: *ui.Context, k: theme.Colors, label: []const u8, count: usize, ope
     defer h.end();
     if (h.clicked()) open.* = !open.*;
     const color = if (k.is_harp) k.muted else k.muted.alpha(0.55);
-    ui.text(c, if (open.*) label else c.print("{s} ({d})", .{ label, count }), .{ .size = 11.5, .weight = theme.ui_medium_weight, .color = color });
+    ui.text(c, if (open.*) label else c.print("{s} ({d})", .{ label, count }), .{ .size = 11.5, .weight = theme.ui_medium_weight, .tabular = true, .color = color });
     ui.spacer(c);
     icons.icon(c, if (open.*) .@"alt-arrow-down" else .@"alt-arrow-right", 12, color, 0);
     return open.*;
@@ -1707,9 +1707,34 @@ fn compactSearchRow(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat
     return .{ .clicked = r.clicked(), .pressed = it.pressed and c.input.pressed };
 }
 
-/// The inline note (`sidebar-notice`): danger-edged, a click dismisses it;
-/// a timed one goes on its own.
+/// Non-blocking Undo toast (`sidebar-undo-toast`) and inline danger note (`sidebar-notice`).
 fn notice(c: *ui.Context, a: *App, k: theme.Colors) void {
+    const optimistic = @import("app_optimistic.zig");
+    if (a.optimistic.undo) |u| {
+        if (c.time >= u.expires_at) {
+            a.optimistic.clearUndo(a.gpa);
+        } else {
+            c.frameIn(@floatCast(u.expires_at - c.time));
+            ui.key(c, "sidebar-undo-toast");
+            const wrap = ui.div(c).column().wFull().px(8).pb(6);
+            defer wrap.end();
+            const card = ui.div(c).row().wFull().px(10).py(6).gap(8).itemsCenter().rounded(8)
+                .bg(k.composer).border(k.border).borderW(1);
+            defer card.end();
+            {
+                const tbox = ui.div(c).row().grow().w(0).clip();
+                defer tbox.end();
+                ui.text(c, u.label[0..u.label_len], .{ .size = 11.5, .color = k.text.alpha(0.9) });
+            }
+            ui.key(c, "sidebar-undo-btn");
+            const btn = ui.div(c).row().px(8).py(3).rounded(6).bg(k.ink(if (k.dark) 0.10 else 0.07)).hover(k.selected);
+            defer btn.end();
+            ui.text(c, "Undo", .{ .size = 11.5, .weight = theme.ui_medium_weight, .color = k.accent });
+            if (@import("control_behavior.zig").activate(c, btn.control(), k, "Undo", true, false)) {
+                optimistic.undoArchive(a);
+            }
+        }
+    }
     const v = &a.view;
     if (v.sidebar_notice_len == 0) return;
     if (v.sidebar_notice_until) |t| {
@@ -1800,7 +1825,7 @@ fn sessionRowWith(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, 
             }
             const tm = ui.div(c).row().pl(4);
             defer tm.end();
-            ui.text(c, time, .{ .size = 11, .color = k.subline });
+            ui.text(c, time, .{ .size = 11, .tabular = true, .color = k.subline });
         }
     } else if (!l.compact) {
         expandedLinesWith(c, a, k, ch, l, selected or hovered, hovered, mark_state, sp, time);
@@ -1840,7 +1865,7 @@ fn sessionRowWith(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, 
                 if (m.clicked()) menu = true;
                 icons.icon(c, .@"more-horizontal", 13, k.muted, 0);
             } else {
-                ui.text(c, time, .{ .size = 11, .color = k.subline });
+                ui.text(c, time, .{ .size = 11, .tabular = true, .color = k.subline });
             }
         }
     }
@@ -2167,7 +2192,7 @@ fn footer(c: *ui.Context, a: *App, k: theme.Colors) void {
         const has_identity = signed_in or a.account.codegraff.signed_in;
         const display = m.name orelse m.line;
         ui.key(c, "user-menu");
-        var b = ui.div(c).row().size(24, 24).center().rounded(7);
+        var b = ui.div(c).row().size(32, 32).center().rounded(8).control();
         b = if (a.view.account_menu) b.bg(k.hover) else b.hover(k.hover);
         b = tip.on(b, k, .{ .text = c.print("Account menu: {s}", .{display}) });
         defer b.end();

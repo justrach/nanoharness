@@ -107,6 +107,14 @@ pub const Colors = struct {
         if (contrast(on, k.accent) >= 4.5) return on;
         return if (contrast(black, k.accent) >= contrast(white, k.accent)) black else white;
     }
+
+    /// Best readable foreground (`0xfbfbfb` when >= 4.5:1, else `black` or
+    /// `white`) over any opaque fill `bg`.
+    pub fn onColor(_: Colors, bg: Color) Color {
+        const on: Color = .{ .r = 0.985, .g = 0.985, .b = 0.985 };
+        if (contrast(on, bg) >= 4.5) return on;
+        return if (contrast(black, bg) >= contrast(white, bg)) black else white;
+    }
 };
 
 fn channel(v: f32) f32 {
@@ -285,8 +293,9 @@ pub fn ui(dark: bool) nanoui.ui.Theme {
     t.muted = k.muted;
     t.border = k.border;
     t.accent = k.accent;
-    t.accent_hover = k.accent.mix(if (dark) white else black, 0.14);
-    t.accent_text = black;
+    const adj = @import("model_color.zig").adjustLightnessOklch(k.accent.r, k.accent.g, k.accent.b, if (dark) 0.06 else -0.06);
+    t.accent_hover = .{ .r = adj.r, .g = adj.g, .b = adj.b, .a = k.accent.a };
+    t.accent_text = k.onAccent();
     t.track = k.raised;
     t.danger = k.danger;
     t.success = k.success;

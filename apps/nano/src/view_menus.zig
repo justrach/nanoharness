@@ -12,6 +12,48 @@ const account = @import("app_account.zig");
 const kit = @import("view_kit.zig");
 const App = @import("app.zig").App;
 
+pub fn anyOpen(a: *const App) bool {
+    const v = &a.view;
+    return v.account_menu or v.checkout_menu or v.ref_menu or v.star_menu;
+}
+
+pub fn keys(c: *ui.Context, a: *App) bool {
+    if (!anyOpen(a)) return false;
+    const S = ui.Shortcut;
+    const v = &a.view;
+    if (c.shortcut(.{ .key = S.escape }) or c.input.key == .escape) {
+        v.account_menu = false;
+        v.space_menu = false;
+        v.checkout_menu = false;
+        v.ref_menu = false;
+        v.star_menu = false;
+        v.header_menu_cursor = 0;
+        v.header_menu_activate = false;
+        c.input.key = null;
+        a.redraw();
+        return true;
+    }
+    const count = v.header_menu_rows;
+    if (count > 0) {
+        if (c.shortcut(.{ .key = S.down })) {
+            v.header_menu_cursor = rules.menuStep(v.header_menu_cursor, count, 1) orelse 0;
+            a.redraw();
+            return true;
+        }
+        if (c.shortcut(.{ .key = S.up })) {
+            v.header_menu_cursor = rules.menuStep(v.header_menu_cursor, count, -1) orelse 0;
+            a.redraw();
+            return true;
+        }
+        if (c.shortcut(.{ .key = S.enter }) or c.shortcut(.{ .key = ' ' })) {
+            v.header_menu_activate = true;
+            a.redraw();
+            return true;
+        }
+    }
+    return false;
+}
+
 pub fn menus(c: *ui.Context, a: *App, k: theme.Colors) void {
     const strip = @import("view_tab_strip.zig");
     const v = &a.view;
@@ -23,7 +65,20 @@ pub fn menus(c: *ui.Context, a: *App, k: theme.Colors) void {
         v.strip.footer_folder = true;
     };
     strip.menus(c, a, k);
-    if (!v.account_menu and !v.space_menu and !v.checkout_menu and !v.ref_menu and !v.star_menu) return;
+    if (!v.account_menu and !v.space_menu and !v.checkout_menu and !v.ref_menu and !v.star_menu) {
+        v.header_menu_rows = 0;
+        v.header_menu_cursor = 0;
+        v.header_menu_activate = false;
+        return;
+    }
+    v.header_menu_rows = 0;
+    var cursor_node: ?u32 = null;
+    defer {
+        v.header_menu_activate = false;
+        if (v.header_menu_rows > 0 and v.header_menu_cursor >= v.header_menu_rows) {
+            v.header_menu_cursor = 0;
+        }
+    }
     {
         // Behind the menu: a click anywhere else closes it.
         const back = ui.div(c).fixed().offset(0, 0).size(c.size.w, c.size.h).layer(4);
@@ -34,6 +89,7 @@ pub fn menus(c: *ui.Context, a: *App, k: theme.Colors) void {
             v.checkout_menu = false;
             v.ref_menu = false;
             v.star_menu = false;
+            v.header_menu_cursor = 0;
             return;
         }
     }
@@ -42,7 +98,7 @@ pub fn menus(c: *ui.Context, a: *App, k: theme.Colors) void {
     // upward when the trigger is docked near the bottom of the window.
     if (v.checkout_menu) if (v.checkout_anchor) |r| {
         const w: f32 = 224;
-        const h: f32 = 2 * 32 + 10;
+        const h: f32 = 2 * 32 + 12;
         const x = rules.snapToWindow(r.x, w, c.size.w, 8);
         const y = upwardOrBelow(r, h, c.size.h);
         ui.key(c, "checkout-popover");
@@ -50,33 +106,33 @@ pub fn menus(c: *ui.Context, a: *App, k: theme.Colors) void {
         defer m.end();
         const newchat = @import("view_newchat.zig");
         inline for (.{ .{ true, icons.Name.folder }, .{ false, icons.Name.@"folder-with-files" } }) |opt| {
-            if (item(c, k, opt[1], newchat.checkoutLabel(opt[0]), a.new_checkout_local == opt[0])) {
+            if (item(c, a, k, opt[1], newchat.checkoutLabel(opt[0]), a.new_checkout_local == opt[0], &cursor_node)) {
                 a.new_checkout_local = opt[0];
                 v.checkout_menu = false;
             }
         }
     };
     if (v.ref_menu) if (v.ref_anchor) |r| {
-        refMenu(c, a, k, r);
+        refMenu(c, a, k, r, &cursor_node);
     };
-    if (v.account_menu) if (v.account_anchor) |r| accountMenu(c, a, k, r);
-    if (v.star_menu) starBannerMenu(c, a, k);
+    if (v.account_menu) if (v.account_anchor) |r| accountMenu(c, a, k, r, &cursor_node);
+    if (v.star_menu) starBannerMenu(c, a, k, &cursor_node);
 }
 
-fn starBannerMenu(c: *ui.Context, a: *App, k: theme.Colors) void {
+fn starBannerMenu(c: *ui.Context, a: *App, k: theme.Colors, cursor_node: *?u32) void {
     const sidebar = @import("view_sidebar.zig");
     const mw: f32 = 184;
-    const mh: f32 = 68;
+    const mh: f32 = 72;
     const x = rules.snapToWindow(a.view.star_menu_pos.x, mw, c.size.w, 8);
     const y = rules.snapToWindow(a.view.star_menu_pos.y, mh, c.size.h, 8);
     ui.key(c, "star-banner-menu");
     const m = panel(c, k, x, y, mw);
     defer m.end();
-    if (item(c, k, .@"arrow-up-right", "Open in browser", false)) {
+    if (item(c, a, k, .@"arrow-up-right", "Open in browser", false, cursor_node)) {
         a.openExternalUrl(sidebar.star_github_url);
         a.view.star_menu = false;
     }
-    if (item(c, k, .copy, "Copy link", false)) {
+    if (item(c, a, k, .copy, "Copy link", false, cursor_node)) {
         c.clipboard.write(c.clipboard.ctx, sidebar.star_github_url);
         a.view.star_menu = false;
     }
@@ -131,7 +187,7 @@ fn onRefs(a: *App, _: u64, reply: @import("rpc.zig").Reply) void {
     a.redraw();
 }
 
-fn refMenu(c: *ui.Context, a: *App, k: theme.Colors, r: ui.Rect) void {
+fn refMenu(c: *ui.Context, a: *App, k: theme.Colors, r: ui.Rect, cursor_node: *?u32) void {
     const v = &a.view;
     const w: f32 = 240;
     const row_h: f32 = 32;
@@ -157,11 +213,13 @@ fn refMenu(c: *ui.Context, a: *App, k: theme.Colors, r: ui.Rect) void {
     const first = @min(total, @as(usize, @intFromFloat(@floor(@max(0, offset - row_h) / row_h))));
     const visible_count = @as(usize, @intFromFloat(@ceil(list_h / row_h))) + 3;
     const last = @min(total, first + visible_count);
+    const base_row = v.header_menu_rows;
+    v.header_menu_rows += total;
     if (first > 0) _ = c.leaf(.{ .width = .fill, .height = .{ .px = @as(f32, @floatFromInt(first)) * row_h } }, .none, null);
     for (first..last) |idx| {
         if (idx == 0) {
             ui.key(c, "branch-opt-default");
-            if (item(c, k, .@"git-branch", "Default branch", a.new_ref == null)) {
+            if (itemAt(c, a, k, .@"git-branch", "Default branch", a.new_ref == null, base_row + idx, cursor_node)) {
                 if (a.new_ref) |old| a.gpa.free(old);
                 a.new_ref = null;
                 v.ref_menu = false;
@@ -171,7 +229,7 @@ fn refMenu(c: *ui.Context, a: *App, k: theme.Colors, r: ui.Rect) void {
             const branch = v.refs.items[idx - 1];
             ui.key(c, c.print("branch-opt-{d}", .{idx - 1}));
             const selected = if (a.new_ref) |cur| std.mem.eql(u8, cur, branch) else false;
-            if (item(c, k, .@"git-branch", branch, selected)) {
+            if (itemAt(c, a, k, .@"git-branch", branch, selected, base_row + idx, cursor_node)) {
                 const copy = a.gpa.dupe(u8, branch) catch return;
                 if (a.new_ref) |old| a.gpa.free(old);
                 a.new_ref = copy;
@@ -186,7 +244,7 @@ fn refMenu(c: *ui.Context, a: *App, k: theme.Colors, r: ui.Rect) void {
 /// The account badge's menu (`render_user_menu`): who this is, the
 /// Codegraff sign-in, the workspace's sync action, then Settings. It opens
 /// right of the badge, kept 8 points inside the window (`anchored_menu_right`).
-fn accountMenu(c: *ui.Context, a: *App, k: theme.Colors, r: ui.Rect) void {
+fn accountMenu(c: *ui.Context, a: *App, k: theme.Colors, r: ui.Rect, cursor_node: *?u32) void {
     const acc = &a.account;
     const m = account.menu(acc.scope, acc.user, acc.codegraff);
     const w = @import("view_sidebar.zig").width - 2 * 8;
@@ -205,18 +263,18 @@ fn accountMenu(c: *ui.Context, a: *App, k: theme.Colors, r: ui.Rect) void {
         kit.ellipsisText(c, m.identity, .{ .size = 11, .line_height = 11 * phi, .color = k.muted }, w - 2 * card_inset - 16 - 2);
     }
     switch (m.codegraff) {
-        .account => |who| if (menuRow(c, k, .global, k.accent, c.print("Codegraff · {s}", .{who}), 1)) {
+        .account => |who| if (menuRow(c, a, k, cursor_node, .global, k.accent, c.print("Codegraff · {s}", .{who}), 1)) {
             a.settings.setSection(.agents);
             @import("view_settings.zig").open(a);
         },
-        .pending => if (menuRow(c, k, .global, k.muted, "Waiting for browser… (click to reopen)", 0.7)) account.signIn(a),
-        .sign_in => if (menuRow(c, k, .global, k.muted, "Sign in with Codegraff", 1)) account.signIn(a),
+        .pending => if (menuRow(c, a, k, cursor_node, .global, k.muted, "Waiting for browser… (click to reopen)", 0.7)) account.signIn(a),
+        .sign_in => if (menuRow(c, a, k, cursor_node, .global, k.muted, "Sign in with Codegraff", 1)) account.signIn(a),
     }
     separator(c, a, w);
     if (m.action) |act| {
         const clicked = switch (act) {
-            .enable_sync => menuRow(c, k, .global, k.muted, "Enable sync", 1),
-            .sign_out => menuRow(c, k, .@"logout-2", k.muted, "Sign out", 1),
+            .enable_sync => menuRow(c, a, k, cursor_node, .global, k.muted, "Enable sync", 1),
+            .sign_out => menuRow(c, a, k, cursor_node, .@"logout-2", k.muted, "Sign out", 1),
         };
         if (clicked) {
             switch (act) {
@@ -226,7 +284,7 @@ fn accountMenu(c: *ui.Context, a: *App, k: theme.Colors, r: ui.Rect) void {
         }
         separator(c, a, w);
     }
-    if (menuRow(c, k, .@"settings-minimalistic", k.muted, "Settings", 1)) @import("view_settings.zig").open(a);
+    if (menuRow(c, a, k, cursor_node, .@"settings-minimalistic", k.muted, "Settings", 1)) @import("view_settings.zig").open(a);
 }
 
 /// GPUI's line height, as a multiple of the text's size.
@@ -236,18 +294,30 @@ const phi: f32 = 1.618;
 const card_inset: f32 = 4;
 
 /// A menu row (`popover::menu_row`): a 16-point icon, 10 points, the label
-/// at 13 points; the selected-card wash under the pointer.
-fn menuRow(c: *ui.Context, k: theme.Colors, icon: icons.Name, tint: ui.Color, label: []const u8, opacity: f32) bool {
-    var row = ui.div(c).row().wFull().px(8).py(5).gap(10).itemsCenter().rounded(12 - 1 - card_inset).hover(k.selected);
+/// at 13 points; a single active cursor wash follows pointer hover or keys.
+fn menuRow(c: *ui.Context, a: *App, k: theme.Colors, cursor_node: *?u32, icon: icons.Name, tint: ui.Color, label: []const u8, opacity: f32) bool {
+    const v = &a.view;
+    const idx = v.header_menu_rows;
+    v.header_menu_rows += 1;
+    var row = ui.div(c).row().wFull().px(8).py(5).gap(10).itemsCenter().rounded(12 - 1 - card_inset);
     if (opacity < 1) row = row.opacity(opacity);
+    if (row.hovered() and v.header_menu_cursor != idx) {
+        if (cursor_node.*) |previous| c.node(previous).style.background = null;
+        v.header_menu_cursor = idx;
+        c.changed = true;
+    }
+    const lit = v.header_menu_cursor == idx;
+    if (lit) {
+        row = row.bg(k.selected);
+        cursor_node.* = row.index;
+    }
     defer row.end();
-    const hot = row.hovered();
-    const activated = @import("control_behavior.zig").activate(c, row.control(), k, label, true, false);
+    const activated = @import("control_behavior.zig").activate(c, row.control(), k, label, true, lit);
     icons.icon(c, icon, 16, tint, 0);
     const t = ui.div(c).row().grow().w(0).clip();
     defer t.end();
-    ui.text(c, label, .{ .size = 13, .line_height = 13 * phi, .color = if (hot) k.text else k.text.alpha(0.9) });
-    return activated;
+    ui.text(c, label, .{ .size = 13, .line_height = 13 * phi, .color = if (lit or row.hovered()) k.text else k.text.alpha(0.9) });
+    return activated or (v.header_menu_activate and lit);
 }
 
 /// A hairline from border to border, through the card's inset
@@ -261,20 +331,36 @@ fn separator(c: *ui.Context, a: *App, w: f32) void {
 }
 
 fn panel(c: *ui.Context, k: theme.Colors, x: f32, y: f32, w: f32) ui.Div {
-    return @import("view_sidebar_menus.zig").held(kit.shadowLg(ui.div(c).fixed().offset(x, y).w(w).layer(5).column().p(4).gap(1)
-        .bg(k.composer).border(k.border).borderW(1).rounded(10)));
+    return @import("view_sidebar_menus.zig").held(kit.shadowLg(ui.div(c).fixed().offset(x, y).w(w).layer(5).column().p(card_inset + 1).gap(2)
+        .bg(k.composer).border(k.border).borderW(1).rounded(12)));
 }
 
-fn item(c: *ui.Context, k: theme.Colors, icon: icons.Name, label: []const u8, on: bool) bool {
-    var r = ui.div(c).row().wFull().h(30).px(8).gap(8).itemsCenter().rounded(7).hover(k.hover);
-    if (on) r = r.bg(k.selected);
+fn item(c: *ui.Context, a: *App, k: theme.Colors, icon: icons.Name, label: []const u8, on: bool, cursor_node: *?u32) bool {
+    const idx = a.view.header_menu_rows;
+    a.view.header_menu_rows += 1;
+    return itemAt(c, a, k, icon, label, on, idx, cursor_node);
+}
+
+fn itemAt(c: *ui.Context, a: *App, k: theme.Colors, icon: icons.Name, label: []const u8, on: bool, idx: usize, cursor_node: *?u32) bool {
+    const v = &a.view;
+    var r = ui.div(c).row().wFull().h(30).px(8).gap(8).itemsCenter().rounded(7);
+    if (r.hovered() and v.header_menu_cursor != idx) {
+        if (cursor_node.*) |previous| c.node(previous).style.background = null;
+        v.header_menu_cursor = idx;
+        c.changed = true;
+    }
+    const lit = v.header_menu_cursor == idx;
+    if (lit) {
+        r = r.bg(k.selected);
+        cursor_node.* = r.index;
+    }
     defer r.end();
-    const clicked = @import("control_behavior.zig").activate(c, r.control(), k, label, true, on);
+    const activated = @import("control_behavior.zig").activate(c, r.control(), k, label, true, lit);
     icons.icon(c, icon, 15, k.muted, 0);
     ui.text(c, label, .{ .size = 13, .color = k.text });
     ui.spacer(c);
     if (on) icons.icon(c, .check, 12, k.accent, 0);
-    return clicked;
+    return activated or (v.header_menu_activate and lit);
 }
 
 fn divider(c: *ui.Context, k: theme.Colors) void {

@@ -8,6 +8,25 @@ const ui = nanoui.ui;
 const icons = @import("icons.zig");
 const theme = @import("theme.zig");
 
+pub const type_title: f32 = 15;
+pub const type_body: f32 = 13;
+pub const type_caption: f32 = 11;
+
+pub fn capNudge(size: f32) f32 {
+    return @round(size * 0.05);
+}
+
+pub fn tabular(st: ui.TextStyle) ui.TextStyle {
+    var out = st;
+    out.tabular = true;
+    return out;
+}
+
+/// Minimum interactive hit target (>= 32×32 pt per WCAG/HIG control craft).
+pub fn hitBox(c: *ui.Context, min_w: f32, min_h: f32) ui.Div {
+    return ui.div(c).row().minW(@max(@as(f32, 32), min_w)).h(@max(@as(f32, 32), min_h)).center().control();
+}
+
 /// Exact point line heights, including the desktop's half-point metrics.
 /// A leading ratio is rounded up by nanoui and accumulates vertical drift.
 pub fn style(c: *ui.Context, size: f32, line: f32, base: ui.TextStyle) ui.TextStyle {
@@ -138,21 +157,33 @@ pub fn activityText(c: *ui.Context, k: theme.Colors, text: []const u8, st: ui.Te
 }
 
 pub fn toggleSwitch(c: *ui.Context, k: theme.Colors, on: bool) bool {
-    return toggleSwitchTrack(c, k, on).clicked();
+    const box = ui.div(c).row().minW(32).h(32).center().rounded(8).hover(k.hover);
+    defer box.end();
+    _ = toggleSwitchTrack(c, k, on);
+    return @import("control_behavior.zig").activate(c, box.control(), k, "Toggle switch", true, on);
 }
 
-/// Paint the switch without taking clicks from a larger hit target.
+/// Paint the animated switch track without taking clicks from a larger hit target.
 pub fn toggleSwitchTrack(c: *ui.Context, k: theme.Colors, on: bool) ui.Div {
+    const target: f32 = if (on) 1 else 0;
+    const tr: ui.motion.Transition = if (c.reduced_motion)
+        .instant
+    else
+        .{ .tween = .{ .duration = 0.16, .ease = ui.motion.catalog.ease_out_quint } };
+    const t = std.math.clamp(ui.motion.number(c, "toggle-thumb", target, tr), 0, 1);
+    const off_bg = k.ink(if (k.dark) 0.18 else 0.13);
+    const off_edge = k.ink(0.10);
     const track = ui.div(c).row().w(32).h(18).roundedFull()
-        .bg(if (on) k.solid else k.ink(if (k.dark) 0.18 else 0.13))
-        .border(if (on) k.solid else k.ink(0.10)).borderW(1)
-        .pl(if (on) 15 else 1).itemsCenter();
+        .bg(off_bg.mix(k.solid, t))
+        .border(off_edge.mix(k.solid, t)).borderW(1)
+        .pl(1 + 14 * t).itemsCenter();
     defer track.end();
+    const thumb_off = if (k.dark) ui.Color.white.alpha(0.88) else ui.Color.white;
     _ = c.leaf(.{
         .width = .{ .px = 14 },
         .height = .{ .px = 14 },
         .radius = 7,
-        .background = if (on) k.on_solid else (if (k.dark) ui.Color.white.alpha(0.88) else ui.Color.white),
+        .background = thumb_off.mix(k.on_solid, t),
     }, .none, null);
     return track;
 }

@@ -86,7 +86,7 @@ pub fn suggestions(c: *ui.Context, a: *App, k: theme.Colors, w: f32) void {
     const enter = ui.motion.frame(c, .{
         .initial = .{ .opacity = 0 },
         .target = .{ .opacity = 1 },
-        .transition = .{ .tween = .{ .duration = 0.16, .ease = ui.motion.Easing.css_ease_out } },
+        .transition = .{ .tween = .{ .duration = 0.16, .ease = ui.motion.catalog.ease_out_quint } },
     });
     const box = ui.div(c).column().w(w).itemsCenter().gap(suggestion_gap).motion(enter);
     defer box.end();
@@ -409,7 +409,7 @@ fn starterChips(c: *ui.Context, a: *App, k: theme.Colors, w: f32) void {
             const chip_enter = ui.motion.frame(c, .{
                 .initial = .{ .opacity = 0 },
                 .target = .{ .opacity = 1 },
-                .transition = .{ .tween = .{ .duration = 0.14, .ease = ui.motion.Easing.css_ease_out } },
+                .transition = .{ .tween = .{ .duration = 0.14, .ease = ui.motion.catalog.ease_out_quint } },
                 .delay = ui.motion.stagger(start + chip_ix, 0.025),
             });
             const b = ui.div(c).row().h(chip_h).w(cw).px(11).gap(6).itemsCenter().rounded(14).bg(k.ink(if (k.dark) 0.04 else 0.022)).border(k.border).borderW(1).hover(k.hover).motion(chip_enter);
