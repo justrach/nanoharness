@@ -205,10 +205,9 @@ pub fn page(c: *ui.Context, a: *App, k: theme.Colors) void {
         defer ui.end(c);
         // `page_column`: 768 wide at most, centred, 24 either side, 32 above.
         ui.key(c, c.print("settings-page-{s}", .{@tagName(a.settings.section)}));
-        const enter = ui.motion.frame(c, .{
-            .initial = .{ .opacity = 0 },
-            .target = .{ .opacity = 1 },
-            .transition = .{ .tween = .{ .duration = 0.14, .ease = ui.motion.catalog.ease_out_quint } },
+        const enter = ui.motion.springFrame(c, .fast, .{
+            .initial = .{ .opacity = 0, .y = 4 },
+            .target = .{ .opacity = 1, .y = 0 },
         });
         const col = ui.div(c).column().wFull().maxW(768).px(24).pt(32).pb(64).motion(enter);
         defer col.end();

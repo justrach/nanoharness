@@ -98,10 +98,9 @@ pub fn button(c: *ui.Context, a: *App, k: theme.Colors) void {
 pub fn page(c: *ui.Context, a: *App, k: theme.Colors, w: f32) void {
     if (c.shortcut(.{ .key = ui.Shortcut.escape }) or c.shortcut(toggle)) return close(a);
     ui.key(c, "write-page");
-    const enter = ui.motion.frame(c, .{
+    const enter = ui.motion.springFrame(c, .default, .{
         .initial = .{ .opacity = 0, .scale = 0.992 },
         .target = .{ .opacity = 1, .scale = 1 },
-        .transition = .{ .tween = .{ .duration = 0.14, .ease = .ease_out } },
     });
     const root = ui.div(c).column().wFull().grow().h(0).motion(enter);
     defer root.end();

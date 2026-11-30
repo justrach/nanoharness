@@ -159,6 +159,8 @@ pub const View = struct {
     /// Settings › Appearance forced reduced motion on or off last frame
     /// (view_settings_appearance.zig `applyReduceMotion`).
     motion_forced: bool = false,
+    /// Settings › Appearance Live preview toggle state.
+    motion_preview_on: bool = false,
     /// A session row being dragged toward a split target (view_drag.zig).
     drag: @import("view_drag.zig").Drag = .{},
     /// A session row's menu and the dialogs it leads to.

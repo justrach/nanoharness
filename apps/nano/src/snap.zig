@@ -392,6 +392,9 @@ fn applySceneExtras(a: *App, arena: std.mem.Allocator, scene: json.ObjectMap) !v
     if (str(scene, "uiFontFamily")) |f| {
         a.settings.setUiFontFamily(@import("settings.zig").UiFontFamily.fromKey(f));
     }
+    if (str(scene, "motionScheme")) |ms| {
+        a.settings.setMotionScheme(@import("settings.zig").MotionScheme.fromKey(ms));
+    }
     if (scene.get("harnesses")) |v| try a.harnesses.replace(v);
     if (scene.get("models")) |v| {
         a.gpa.free(a.models_for);

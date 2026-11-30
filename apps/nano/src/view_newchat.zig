@@ -83,10 +83,9 @@ const phi: f32 = 1.618;
 
 pub fn suggestions(c: *ui.Context, a: *App, k: theme.Colors, w: f32) void {
     ui.key(c, "new-conversation-suggestions");
-    const enter = ui.motion.frame(c, .{
-        .initial = .{ .opacity = 0 },
-        .target = .{ .opacity = 1 },
-        .transition = .{ .tween = .{ .duration = 0.16, .ease = ui.motion.catalog.ease_out_quint } },
+    const enter = ui.motion.springFrame(c, .default, .{
+        .initial = .{ .opacity = 0, .y = 6 },
+        .target = .{ .opacity = 1, .y = 0 },
     });
     const box = ui.div(c).column().w(w).itemsCenter().gap(suggestion_gap).motion(enter);
     defer box.end();
@@ -406,11 +405,10 @@ fn starterChips(c: *ui.Context, a: *App, k: theme.Colors, w: f32) void {
         defer row.end();
         for (shown[start..end], widths[start..end], 0..) |s, cw, chip_ix| {
             ui.key(c, s.title);
-            const chip_enter = ui.motion.frame(c, .{
-                .initial = .{ .opacity = 0 },
-                .target = .{ .opacity = 1 },
-                .transition = .{ .tween = .{ .duration = 0.14, .ease = ui.motion.catalog.ease_out_quint } },
-                .delay = ui.motion.stagger(start + chip_ix, 0.025),
+            const chip_enter = ui.motion.springFrame(c, .fast, .{
+                .initial = .{ .opacity = 0, .y = 5, .scale = 0.98 },
+                .target = .{ .opacity = 1, .y = 0, .scale = 1 },
+                .delay = ui.motion.stagger(start + chip_ix, 0.022),
             });
             const b = ui.div(c).row().h(chip_h).w(cw).px(11).gap(6).itemsCenter().rounded(14).bg(k.ink(if (k.dark) 0.04 else 0.022)).border(k.border).borderW(1).hover(k.hover).motion(chip_enter);
             defer b.end();

@@ -284,6 +284,8 @@ pub const Context = struct {
     /// frame (and before that frame's scrolling), with the system's value
     /// kept in `system_reduce_motion`.
     reduce_motion_override: ?bool = null,
+    /// Active Spatial vs. Effects motion physics scheme (`Standard`, `Expressive`, `Crisp`).
+    motion_scheme: @import("motion/scheme.zig").Scheme = .standard,
     /// Horizontal offsets of `scroll_x` boxes, by id.
     scroll_x: std.AutoHashMapUnmanaged(u64, f32) = .empty,
     truncates: std.AutoHashMapUnmanaged(u64, text.Cut) = .empty,
