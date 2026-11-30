@@ -39,6 +39,29 @@ fn lastCall(a: *const App, method: []const u8) !?u64 {
     return found;
 }
 
+test "deep lifecycle reconnect asks for an opening tail only for incomplete history" {
+    for ([_]bool{ false, true }) |complete| {
+        var a: App = .init(testing.allocator, testing.io, 1);
+        defer a.deinit();
+        a.offscreen = true;
+        try scene(&a, "{}");
+        a.selected = try a.gpa.dupe(u8, "fixture-chat");
+        try transcript(&a, if (complete) "{\"reset\":[]}" else "{\"reset\":[],\"historyPending\":true}");
+        a.engine.state = .connected;
+        App.stateChanged(&a, .connected);
+        const id = (try lastCall(&a, "WatchDocMessages")) orelse return error.MissingTranscriptWatch;
+        for (a.engine.sent.items) |frame| {
+            const p = try std.json.parseFromSlice(std.json.Value, testing.allocator, frame, .{});
+            defer p.deinit();
+            if (p.value.object.get("id").?.integer != id) continue;
+            const params = p.value.object.get("params").?.object;
+            try testing.expectEqualStrings("fixture-chat", params.get("chatId").?.string);
+            try testing.expectEqual(!complete, params.get("openingTail").?.bool);
+            try testing.expect(params.get("known") == null);
+        }
+    }
+}
+
 test "deep lifecycle an explicit empty boot canvas defeats late saved restoration" {
     var a: App = .init(testing.allocator, testing.io, 1);
     defer a.deinit();
