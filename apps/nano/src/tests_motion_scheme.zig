@@ -51,16 +51,22 @@ const UiHarness = struct {
 
     fn scrollToMotion(h: *UiHarness) void {
         var step: usize = 0;
-        while (step < 24) : (step += 1) {
+        while (step < 80) : (step += 1) {
             if (h.t.findText("Motion")) |mr| {
-                const next_y = if (h.t.findText("Interface font")) |ir| ir.y else h.t.size.h;
+                const next_y = if (h.t.findText("Interface font")) |ir| ir.y else std.math.inf(f32);
+                const sys = motionButtonInRange(&h.t.ctx, "System", mr.y, next_y) catch null;
                 const preview = motionButtonInRange(&h.t.ctx, "Preview motion", mr.y, next_y) catch null;
-                if (preview) |p| {
-                    if (mr.y >= 60 and p.rect.y + p.rect.h <= h.t.size.h) return;
-                }
+                if (sys) |s| if (preview) |p| {
+                    if (s.rect.y >= 16 and p.rect.y + p.rect.h <= h.t.size.h) return;
+                    if (s.rect.y < 16) {
+                        h.t.scroll(h.t.size.w * 0.65, h.t.size.h * 0.5, 48);
+                        h.t.settle(0.08);
+                        continue;
+                    }
+                };
             }
-            h.t.scroll(h.t.size.w * 0.65, h.t.size.h * 0.5, -240);
-            h.t.settle(0.1);
+            h.t.scroll(h.t.size.w * 0.65, h.t.size.h * 0.5, -64);
+            h.t.settle(0.08);
         }
     }
 };
