@@ -17,14 +17,25 @@ pub const cold_retry_attempts: usize = 40;
 pub const fast_retry_ms: u32 = 200;
 pub const steady_retry_ms: u32 = 2000;
 
-/// Returns how long the engine socket thread waits before the next dial
-/// attempt: 50ms during the initial 2s cold-start window, 200ms after
-/// replacing an older engine process, and 2000ms steady-state thereafter.
-pub fn retryDelayMs(ever_connected: bool, cold_attempts: usize, fast_restart: bool) u32 {
-    if (fast_restart) return fast_retry_ms;
-    if (!ever_connected and cold_attempts < cold_retry_attempts) return cold_retry_ms;
-    return steady_retry_ms;
-}
+/// Give a cold or intentionally restarted engine a bounded burst of retries.
+/// A successful connection ends the burst; ordinary disconnects back off.
+const Retry = struct {
+    fast_attempts_left: usize = cold_retry_attempts,
+
+    fn connected(r: *Retry) void {
+        r.fast_attempts_left = 0;
+    }
+
+    fn delayMs(r: *Retry, restarting: bool) u32 {
+        if (restarting) {
+            r.fast_attempts_left = cold_retry_attempts;
+            return fast_retry_ms; // Give the retiring engine time to exit first.
+        }
+        if (r.fast_attempts_left == 0) return steady_retry_ms;
+        r.fast_attempts_left -= 1;
+        return cold_retry_ms;
+    }
+};
 
 pub const State = enum { connecting, connected, disconnected };
 
@@ -189,19 +200,17 @@ pub const Engine = struct {
     fn run(e: *Engine) void {
         var buf: std.ArrayList(u8) = .empty;
         defer buf.deinit(e.gpa);
-        var ever_connected = false;
-        var cold_attempts: usize = 0;
+        var retry: Retry = .{};
         while (!e.stopping.load(.acquire)) {
             const tok = ws.resolveIpcToken(e.gpa, e.io, e.explicit_token, e.data_dir, e.port, false);
             defer if (tok) |t| e.gpa.free(t);
             const c = ws.Client.connectWithBearer(e.gpa, e.io, e.port, "/", tok) catch {
-                const delay_ms = retryDelayMs(ever_connected, cold_attempts, e.reconnect_fast.swap(false, .acq_rel));
-                if (!ever_connected) cold_attempts +|= 1;
+                const delay_ms = retry.delayMs(e.reconnect_fast.swap(false, .acq_rel));
                 e.post(.{ .state = .disconnected });
                 e.pauseMs(delay_ms);
                 continue;
             };
-            ever_connected = true;
+            retry.connected();
             e.live.store(c, .release);
             e.post(.{ .state = .connected, .client = c });
             while (true) {
@@ -212,7 +221,7 @@ pub const Engine = struct {
             if (e.stopping.load(.acquire)) return;
             e.live.store(null, .release);
             e.post(.{ .state = .disconnected, .client = c });
-            e.pauseMs(retryDelayMs(ever_connected, cold_attempts, e.reconnect_fast.swap(false, .acq_rel)));
+            e.pauseMs(retry.delayMs(e.reconnect_fast.swap(false, .acq_rel)));
         }
     }
 
@@ -392,13 +401,248 @@ test "engine cold startup connects promptly after the listener is ready" {
     try testing.expect(elapsed_ms < 1_000);
 }
 
-test "engine retryDelayMs uses fast cold-start window then steady backoff" {
+test "engine delivers signed-in AuthStatus promptly after a rejected restart reconnect" {
     const testing = std.testing;
-    try testing.expectEqual(cold_retry_ms, retryDelayMs(false, 0, false));
-    try testing.expectEqual(cold_retry_ms, retryDelayMs(false, cold_retry_attempts - 1, false));
-    try testing.expectEqual(steady_retry_ms, retryDelayMs(false, cold_retry_attempts, false));
-    try testing.expectEqual(steady_retry_ms, retryDelayMs(true, 0, false));
-    try testing.expectEqual(steady_retry_ms, retryDelayMs(true, 10, false));
-    try testing.expectEqual(fast_retry_ms, retryDelayMs(false, 0, true));
-    try testing.expectEqual(fast_retry_ms, retryDelayMs(true, 0, true));
+    const Io = std.Io;
+    const net = Io.net;
+    const gpa = testing.allocator;
+    const io = testing.io;
+    const watchdog_ms = 6_000;
+
+    const Fixture = struct {
+        const Self = @This();
+        const Task = struct {
+            ctx: ?*anyopaque,
+            run: *const fn (?*anyopaque) callconv(.c) void,
+        };
+        var active: *Self = undefined;
+
+        engine: *Engine,
+        server: net.Server,
+        token_path: []const u8,
+        restarted: Io.Event = .unset,
+        release: Io.Event = .unset,
+        b_ready_ms: std.atomic.Value(i64) = .init(-1),
+        peer_failed: std.atomic.Value(bool) = .init(false),
+        peer_error: anyerror = error.UnexpectedPeerExit,
+        lock: Io.Mutex = .init,
+        queue: std.ArrayList(Task) = .empty,
+        connections: usize = 0,
+        auth_id: ?u64 = null,
+        signed_in_ms: ?i64 = null,
+
+        fn post(ctx: ?*anyopaque, run: *const fn (?*anyopaque) callconv(.c) void) bool {
+            const self = active;
+            self.lock.lockUncancelable(io);
+            defer self.lock.unlock(io);
+            self.queue.append(gpa, .{ .ctx = ctx, .run = run }) catch @panic("could not queue engine test delivery");
+            return true;
+        }
+
+        fn drain(self: *Self) void {
+            while (true) {
+                self.lock.lockUncancelable(io);
+                const task = if (self.queue.items.len != 0) self.queue.orderedRemove(0) else null;
+                self.lock.unlock(io);
+                if (task) |t| t.run(t.ctx) else break;
+            }
+        }
+
+        fn onState(ctx: ?*anyopaque, state: State) void {
+            const self: *Self = @ptrCast(@alignCast(ctx.?));
+            if (state != .connected) return;
+            self.connections += 1;
+            if (self.connections == 2) {
+                // The replacement won't answer other startup calls.
+                _ = self.engine.call("EngineReady", rpc.empty, rpc.Handler.of(Self, self, ignoreReply));
+                self.auth_id = self.engine.call("AuthStatus", rpc.empty, rpc.Handler.of(Self, self, onAuth));
+            }
+        }
+
+        fn ignoreReply(_: *Self, _: u64, _: rpc.Reply) void {}
+
+        fn onAuth(self: *Self, id: u64, reply: rpc.Reply) void {
+            if (self.auth_id != id or self.signed_in_ms != null or reply != .item or reply.item != .object) return;
+            const state = reply.item.object.get("state") orelse return;
+            const user = reply.item.object.get("user") orelse return;
+            if (state != .string or !std.mem.eql(u8, state.string, "signedIn") or user != .object) return;
+            const user_id = user.object.get("id") orelse return;
+            if (user_id != .string or !std.mem.eql(u8, user_id.string, "synthetic")) return;
+            self.signed_in_ms = Io.Clock.awake.now(io).toMilliseconds();
+        }
+
+        fn requireBearer(r: *Io.Reader, expected: []const u8) !void {
+            var found = false;
+            while (true) {
+                const line = try r.takeDelimiterInclusive('\n');
+                if (std.mem.eql(u8, line, "\r\n")) break;
+                const prefix = "Authorization: Bearer ";
+                if (std.mem.startsWith(u8, line, prefix)) {
+                    const bearer = std.mem.trimEnd(u8, line[prefix.len..], "\r\n");
+                    if (found or !std.mem.eql(u8, bearer, expected)) return error.UnexpectedBearer;
+                    found = true;
+                }
+            }
+            if (!found) return error.MissingBearer;
+        }
+
+        fn upgrade(w: *Io.Writer) !void {
+            try w.writeAll("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: synthetic\r\n\r\n");
+            try w.flush();
+        }
+
+        fn ignorePing(_: void, _: []const u8) void {}
+
+        fn answerAuth(r: *Io.Reader, w: *Io.Writer) !void {
+            var message: std.ArrayList(u8) = .empty;
+            defer message.deinit(gpa);
+            while (true) {
+                if (try ws.readMessageFrom(gpa, r, &message, {}, ignorePing) != .text) continue;
+                const request = try std.json.parseFromSlice(std.json.Value, gpa, message.items, .{});
+                defer request.deinit();
+                if (request.value != .object) return error.InvalidRequest;
+                const method = request.value.object.get("method") orelse continue;
+                if (method != .string or !std.mem.eql(u8, method.string, "AuthStatus")) continue;
+                const id = request.value.object.get("id") orelse return error.InvalidRequest;
+                if (id != .integer) return error.InvalidRequest;
+                var buf: [128]u8 = undefined;
+                const reply = try std.fmt.bufPrint(&buf, "{{\"id\":{d},\"item\":{{\"state\":\"signedIn\",\"user\":{{\"id\":\"synthetic\"}}}}}}", .{id.integer});
+                try w.writeAll(&.{ 0x81, @intCast(reply.len) });
+                try w.writeAll(reply);
+                try w.flush();
+                return;
+            }
+        }
+
+        fn serve(self: *Self) anyerror!void {
+            for (0..3) |attempt| {
+                const stream = try self.server.accept(io);
+                defer stream.close(io);
+                var rbuf: [4096]u8 = undefined;
+                var wbuf: [256]u8 = undefined;
+                var rd = net.Stream.Reader.init(stream, io, &rbuf);
+                var wr = net.Stream.Writer.init(stream, io, &wbuf);
+                try requireBearer(&rd.interface, if (attempt == 2) "fixture-b" else "fixture-a");
+                switch (attempt) {
+                    0 => {
+                        try upgrade(&wr.interface);
+                        try self.restarted.wait(io);
+                    },
+                    1 => {
+                        try Io.Dir.cwd().writeFile(io, .{ .sub_path = self.token_path, .data = "fixture-b\n" });
+                        try wr.interface.writeAll("HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n");
+                        self.b_ready_ms.store(Io.Clock.awake.now(io).toMilliseconds(), .release);
+                        try wr.interface.flush();
+                    },
+                    2 => {
+                        try upgrade(&wr.interface);
+                        try answerAuth(&rd.interface, &wr.interface);
+                        try self.release.wait(io);
+                    },
+                    else => unreachable,
+                }
+            }
+        }
+
+        fn runPeer(self: *Self) void {
+            self.runPeerWithDeadline() catch |err| {
+                self.peer_error = err;
+                self.peer_failed.store(true, .release);
+            };
+        }
+
+        fn runPeerWithDeadline(self: *Self) !void {
+            const deadline = @import("io_deadline.zig");
+            switch (try deadline.run(io, watchdog_ms, null, serve, .{self})) {
+                .finished => |result| try result,
+                .timed_out => return error.RestartPeerTimedOut,
+                .canceled => return error.Canceled,
+            }
+        }
+
+        fn checkWatchdog(self: *Self, deadline_ms: i64) !void {
+            if (self.peer_failed.load(.acquire)) return self.peer_error;
+            if (Io.Clock.awake.now(io).toMilliseconds() >= deadline_ms) return error.AuthDeliveryTimedOut;
+            try Io.sleep(io, .fromMilliseconds(1), .awake);
+        }
+    };
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const addr = try net.IpAddress.parseIp4("127.0.0.1", 0);
+    var server = try addr.listen(io, .{});
+    var server_open = true;
+    defer if (server_open) server.deinit(io);
+    const port = server.socket.address.getPort();
+    const dir = try std.fmt.allocPrint(gpa, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    defer gpa.free(dir);
+    const token_path = try std.fmt.allocPrint(gpa, "{s}/ipc-token-{d}", .{ dir, port });
+    defer gpa.free(token_path);
+    try Io.Dir.cwd().writeFile(io, .{ .sub_path = token_path, .data = "fixture-a\n" });
+
+    var e = Engine.init(gpa, io, port);
+    var fixture: Fixture = .{ .engine = &e, .server = server, .token_path = token_path };
+    Fixture.active = &fixture;
+    const original = Engine.post_to_main;
+    Engine.post_to_main = Fixture.post;
+    defer {
+        e.deinit();
+        Engine.post_to_main = original;
+        Fixture.active = undefined;
+        fixture.queue.deinit(gpa);
+    }
+    e.events = .{ .ctx = &fixture, .state = Fixture.onState };
+    try e.setAuth(dir, null);
+    var peer = try Io.concurrent(io, Fixture.runPeer, .{&fixture});
+    defer {
+        e.events = .{};
+        e.stopping.store(true, .release);
+        // Close accepted sockets and then the listener to wake even a dial
+        // that has not yet published a live client.
+        peer.cancel(io);
+        server.deinit(io);
+        server_open = false;
+        if (e.thread) |thread| thread.join();
+        e.thread = null;
+        // Loss deliveries own retired clients; deinit owns the live one.
+        fixture.drain();
+    }
+    try e.start();
+
+    const deadline_ms = Io.Clock.awake.now(io).toMilliseconds() + watchdog_ms;
+    while (fixture.connections == 0) {
+        fixture.drain();
+        if (fixture.connections == 0) try fixture.checkWatchdog(deadline_ms);
+    }
+    e.disconnectForRestart();
+    fixture.restarted.set(io);
+    while (fixture.signed_in_ms == null) {
+        fixture.drain();
+        if (fixture.signed_in_ms == null) try fixture.checkWatchdog(deadline_ms);
+    }
+
+    const b_ready_ms = fixture.b_ready_ms.load(.acquire);
+    try testing.expect(b_ready_ms >= 0);
+    const elapsed_ms = fixture.signed_in_ms.? - b_ready_ms;
+    if (elapsed_ms >= 1_000) std.debug.print("\nSigned-in AuthStatus took {d} ms after bearer B was ready\n", .{elapsed_ms});
+    try testing.expect(elapsed_ms >= 0 and elapsed_ms < 1_000);
+}
+
+test "engine retry bursts end on connection or exhaustion" {
+    const expectEqual = std.testing.expectEqual;
+    var retry: Retry = .{};
+    for (0..cold_retry_attempts) |_| try expectEqual(cold_retry_ms, retry.delayMs(false));
+    try expectEqual(steady_retry_ms, retry.delayMs(false));
+
+    retry = .{};
+    retry.connected();
+    try expectEqual(steady_retry_ms, retry.delayMs(false)); // Ordinary disconnect.
+    try expectEqual(fast_retry_ms, retry.delayMs(true));
+    for (0..cold_retry_attempts) |_| try expectEqual(cold_retry_ms, retry.delayMs(false));
+    try expectEqual(steady_retry_ms, retry.delayMs(false));
+
+    try expectEqual(fast_retry_ms, retry.delayMs(true));
+    try expectEqual(cold_retry_ms, retry.delayMs(false));
+    retry.connected();
+    try expectEqual(steady_retry_ms, retry.delayMs(false));
 }
