@@ -81,7 +81,9 @@ pub fn view(a: *App, c: *ui.Context) void {
     const base = @import("view_settings_appearance.zig").withAccent(theme.colors(dark), a);
     const surfaces = @import("surface_palette.zig");
     const requested = surfaces.requested(a.settings.text("surface"), base.recommended_frosted);
-    const k = surfaces.apply(base, @import("app_surface.zig").sync(a, requested, dark));
+    const peek_early: []const u8 = if (comptime @hasField(ui.Context, "snapshot_request")) c.snapshot_request else "";
+    const setup_opaque = a.view.setup != null and !std.mem.startsWith(u8, peek_early, "settings");
+    const k = surfaces.apply(base, @import("app_surface.zig").sync(a, requested and !setup_opaque, dark));
     const canvas_bg: ui.Color = if (fs) ui.Color.black else if (k.frosted) .transparent else k.shell;
     c.theme.background = canvas_bg;
     c.theme.surface = k.composer;
@@ -152,7 +154,10 @@ pub fn view(a: *App, c: *ui.Context) void {
         c.focus = 0;
         _ = @import("view_setup.zig").keys(c, a);
         if (a.view.setup != null) {
-            c.node(0).style.background = base.shell.alpha(1);
+            if (!setup_opaque) _ = @import("app_surface.zig").sync(a, false, dark);
+            const solid_shell = @import("view_setup.zig").opaqueColor(base.shell);
+            c.theme.background = solid_shell;
+            c.node(0).style.background = solid_shell;
             @import("view_setup.zig").overlay(c, a, base);
             @import("window_chrome.zig").draw(c, a, base);
             @import("app_browser.zig").syncNative(a, c);
