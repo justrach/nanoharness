@@ -188,6 +188,7 @@ pub const TextSystem = struct {
 
     /// Drops every cached font, shaping and wrap.
     fn dropCaches(self: *TextSystem) void {
+        self.cache_drops += 1;
         var fit = self.fonts.valueIterator();
         while (fit.next()) |f| cf.CFRelease(f.ref);
         self.fonts.clearRetainingCapacity();

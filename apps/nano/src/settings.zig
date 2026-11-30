@@ -215,16 +215,27 @@ pub const UiFontFamily = enum {
     geist,
     system,
 
-    pub fn fromKey(_: ?[]const u8) UiFontFamily {
-        return .system;
+    pub fn fromKey(raw: ?[]const u8) UiFontFamily {
+        const key = std.mem.trim(u8, raw orelse return .nanosans, " \t\r\n");
+        if (std.ascii.eqlIgnoreCase(key, "geist")) return .geist;
+        if (std.ascii.eqlIgnoreCase(key, "system")) return .system;
+        return .nanosans;
     }
 
-    pub fn label(_: UiFontFamily) []const u8 {
-        return "";
+    pub fn label(f: UiFontFamily) []const u8 {
+        return switch (f) {
+            .nanosans => "Nanosans",
+            .geist => "Geist",
+            .system => "System",
+        };
     }
 
-    pub fn family(_: UiFontFamily) ?[]const u8 {
-        return null;
+    pub fn family(f: UiFontFamily) ?[]const u8 {
+        return switch (f) {
+            .nanosans => "Nanosans",
+            .geist => "Geist",
+            .system => null,
+        };
     }
 };
 
@@ -976,11 +987,13 @@ pub const Store = struct {
         s.setNumber("uiFontSize", normalizeUiFontSize(size));
     }
 
-    pub fn uiFontFamily(_: *const Store) UiFontFamily {
-        return .system;
+    pub fn uiFontFamily(s: *const Store) UiFontFamily {
+        return UiFontFamily.fromKey(s.text("uiFontFamily"));
     }
 
-    pub fn setUiFontFamily(_: *Store, _: UiFontFamily) void {}
+    pub fn setUiFontFamily(s: *Store, f: UiFontFamily) void {
+        s.setText("uiFontFamily", @tagName(f));
+    }
 
     /// The desktop window's last saved size, or the desktop's same first-run
     /// size. Position is intentionally left to AppKit's centering here.

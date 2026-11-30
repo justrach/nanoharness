@@ -215,9 +215,12 @@ test "desktop parity composer alignment matches the reference and compact width 
     try testing.expectApproxEqAbs(@as(f32, 10), model.x - pill.x, 0.01);
     try testing.expectApproxEqAbs(pill.y + pill.h + 8, model.y, 0.01);
     try testing.expectApproxEqAbs(model.y + 12, mode.y + mode.h / 2, 0.01);
-    // Too narrow for its words, the project chip is drawn once, centred in
-    // the targets' own row under the first (24 + 2 gap + 22 / 2).
-    try testing.expectApproxEqAbs(model.y + 37, project.y + project.h / 2, 0.01);
+    // When narrow for its words, the project chip moves once to row 2
+    // (24 + 2 gap + 22 / 2); when Nanosans fits on row 1, it stays centered
+    // beside the mode chip inside the 10-point inset.
+    const expected_project_center: f32 = if (draft.needsTargetRow(&h.t.ctx, &h.a, pill.w)) model.y + 37 else model.y + 12;
+    try testing.expectApproxEqAbs(expected_project_center, project.y + project.h / 2, 0.01);
+    try testing.expect(project.x + project.w <= pill.x + pill.w - 10 + 0.01);
     const last = textNode(&h.t, "Tour this project") orelse return error.NoStarter;
     const chip = h.t.ctx.node(h.t.ctx.node(last).parent).rect;
     try testing.expectApproxEqAbs(@as(f32, 24), pill.y - chip.y - chip.h, 0.01);

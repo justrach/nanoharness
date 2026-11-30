@@ -44,11 +44,11 @@ const UiHarness = struct {
     fn scrollToFonts(h: *UiHarness) void {
         // Scroll the main Settings pane down until Interface font sits on screen.
         var step: usize = 0;
-        while (step < 8) : (step += 1) {
+        while (step < 16) : (step += 1) {
             if (h.t.findText("Interface font")) |r| {
-                if (r.y >= 40 and r.y + 120 <= h.t.size.h) return;
+                if (r.y >= 60 and r.y + 90 <= h.t.size.h) return;
             }
-            h.t.scroll(h.t.size.w * 0.65, h.t.size.h * 0.5, -1600);
+            h.t.scroll(h.t.size.w * 0.65, h.t.size.h * 0.5, -280);
             h.t.settle(0.1);
         }
     }
@@ -137,9 +137,9 @@ test "interface font picker renders accessible Nanosans, Geist, and System choic
     try testing.expect(h.t.hasText("Code blocks, diffs, and workspace file editors. Font family and size can't be changed in NanoHarness."));
     try testing.expect(h.t.hasText("Cycle size · 16 px"));
 
-    const nano = try fontButton(&h.t.ctx, "Nanosans", header.y - 8);
-    const geist = try fontButton(&h.t.ctx, "Geist", header.y - 8);
-    const sys = try fontButton(&h.t.ctx, "System", header.y - 8);
+    const nano = try fontButton(&h.t.ctx, "Nanosans", header.y - 24);
+    const geist = try fontButton(&h.t.ctx, "Geist", header.y - 24);
+    const sys = try fontButton(&h.t.ctx, "System", header.y - 24);
     try testing.expect(nano.rect.h >= 32);
     try testing.expect(geist.rect.h >= 32);
     try testing.expect(sys.rect.h >= 32);
@@ -157,7 +157,7 @@ test "interface font switches live without cache thrashing across frames" {
     try testing.expectEqualStrings("Nanosans", h.t.ctx.theme.font orelse "");
     try testing.expectEqualStrings("Nanosans", h.t.text.family orelse "");
 
-    const geist_btn = try fontButton(&h.t.ctx, "Geist", header.y - 8);
+    const geist_btn = try fontButton(&h.t.ctx, "Geist", header.y - 24);
     h.t.click(geist_btn.rect.x + geist_btn.rect.w / 2, geist_btn.rect.y + geist_btn.rect.h / 2);
     h.t.settle(0.2);
     try testing.expectEqual(settings.UiFontFamily.geist, h.a.settings.uiFontFamily());
@@ -170,7 +170,7 @@ test "interface font switches live without cache thrashing across frames" {
     try testing.expectEqualStrings("Geist", h.t.text.family orelse "");
     try testing.expectEqual(drops_geist, h.t.text.cache_drops);
 
-    const sys_btn = try fontButton(&h.t.ctx, "System", header.y - 8);
+    const sys_btn = try fontButton(&h.t.ctx, "System", header.y - 24);
     h.t.click(sys_btn.rect.x + sys_btn.rect.w / 2, sys_btn.rect.y + sys_btn.rect.h / 2);
     h.t.settle(0.2);
     try testing.expectEqual(settings.UiFontFamily.system, h.a.settings.uiFontFamily());
@@ -183,7 +183,7 @@ test "interface font switches live without cache thrashing across frames" {
     try testing.expect(h.t.text.family == null);
     try testing.expectEqual(drops_system, h.t.text.cache_drops);
 
-    const nano_btn = try fontButton(&h.t.ctx, "Nanosans", header.y - 8);
+    const nano_btn = try fontButton(&h.t.ctx, "Nanosans", header.y - 24);
     h.t.click(nano_btn.rect.x + nano_btn.rect.w / 2, nano_btn.rect.y + nano_btn.rect.h / 2);
     h.t.settle(0.2);
     try testing.expectEqual(settings.UiFontFamily.nanosans, h.a.settings.uiFontFamily());
@@ -235,14 +235,14 @@ test "interface font chips activate with keyboard Enter and Space" {
     h.scrollToFonts();
 
     const header = h.t.findText("Interface font") orelse return error.MissingInterfaceFontHeading;
-    const geist_btn = try fontButton(&h.t.ctx, "Geist", header.y - 8);
+    const geist_btn = try fontButton(&h.t.ctx, "Geist", header.y - 24);
     h.t.ctx.focus = geist_btn.id;
     h.t.ctx.keyboard_modality = true;
     h.t.key(.enter);
     h.t.settle(0.2);
     try testing.expectEqual(settings.UiFontFamily.geist, h.a.settings.uiFontFamily());
 
-    const nano_btn = try fontButton(&h.t.ctx, "Nanosans", header.y - 8);
+    const nano_btn = try fontButton(&h.t.ctx, "Nanosans", header.y - 24);
     h.t.ctx.focus = nano_btn.id;
     h.t.ctx.keyboard_modality = true;
     _ = h.t.shortcut(.{ .key = ' ' });

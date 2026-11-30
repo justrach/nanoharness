@@ -73,12 +73,20 @@ pub fn build(b: *std.Build) void {
         math_index = index;
     }
     // Harness's bundled fonts (assets/fonts), in a module that embeds them:
-    // Geist isn't installed on most Macs.
+    // Nanosans (default), Geist, and Geist Mono aren't installed on most Macs.
     const font_files = b.addWriteFiles();
     _ = font_files.addCopyDirectory(b.path("assets/fonts"), "fonts", .{ .include_extensions = &.{".ttf"} });
     const fonts_root = font_files.add("fonts.zig",
-        \\//! Geist and Geist Mono, as the GPUI app bundles them.
+        \\//! Nanosans, Geist, and Geist Mono bundled with Harness.
         \\pub const all = [_][]const u8{
+        \\    @embedFile("fonts/Nanosans-Regular.ttf"),
+        \\    @embedFile("fonts/Nanosans-Italic.ttf"),
+        \\    @embedFile("fonts/Nanosans-Medium.ttf"),
+        \\    @embedFile("fonts/Nanosans-MediumItalic.ttf"),
+        \\    @embedFile("fonts/Nanosans-SemiBold.ttf"),
+        \\    @embedFile("fonts/Nanosans-SemiBoldItalic.ttf"),
+        \\    @embedFile("fonts/Nanosans-Bold.ttf"),
+        \\    @embedFile("fonts/Nanosans-BoldItalic.ttf"),
         \\    @embedFile("fonts/Geist.ttf"),
         \\    @embedFile("fonts/Geist-Italic.ttf"),
         \\    @embedFile("fonts/Geist-Medium.ttf"),

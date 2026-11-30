@@ -642,34 +642,67 @@ fn motionCard(c: *ui.Context, a: *App, k: theme.Colors) void {
 
 // Fonts and the conversation's width.
 
-pub fn applyUiFont(_: *ui.Context, _: *const App) void {}
+pub fn applyUiFont(c: *ui.Context, a: *const App) void {
+    c.setFontFamilies(a.settings.uiFontFamily().family(), c.theme.mono_font);
+}
 
 fn fonts(c: *ui.Context, a: *App, k: theme.Colors) void {
+    const settings_mod = @import("settings.zig");
     set.space(c, 36);
     const box = ui.div(c).column().wFull().gap(18);
     defer box.end();
-    const rows = [_]struct { title: []const u8, detail: []const u8, can_resize: bool = false }{
-        .{ .title = "Interface font", .detail = "Menus, sidebars, and conversation text. Font family can't be changed in NanoHarness.", .can_resize = true },
+    const rows = [_]struct { title: []const u8, detail: []const u8, is_interface: bool = false }{
+        .{ .title = "Interface font", .detail = "Menus, sidebars, and conversation text. Choose the interface typeface and text size.", .is_interface = true },
         .{ .title = "Terminal font", .detail = "Terminal panes and shell output. Font family and size can't be changed in NanoHarness." },
         .{ .title = "Code & diff font", .detail = "Code blocks, diffs, and workspace file editors. Font family and size can't be changed in NanoHarness." },
     };
+    const current_font = a.settings.uiFontFamily();
     for (rows) |f| {
         const gap = 24;
-        const control_w: f32 = if (f.can_resize) gap + 140 else 0;
+        const control_w: f32 = if (f.is_interface) gap + 220 else 0;
+        const left_w: f32 = if (f.is_interface) @max(160, @min(set.inner_w - control_w, 520)) else @min(set.inner_w, 520);
         const r = ui.div(c).row().wFull().gap(gap).itemsCenter();
         defer r.end();
         {
-            const l = ui.div(c).column().w(@min(set.inner_w - control_w, 520)).gap(4);
+            const l = ui.div(c).column().w(left_w).gap(4);
             defer l.end();
             set.fieldLabel(c, k, f.title);
             ui.text(c, f.detail, .{ .size = 12, .line_height = 18, .wrap = true, .color = k.muted });
         }
-        if (f.can_resize) {
-            const settings = @import("settings.zig");
+        if (f.is_interface) {
+            const controls = ui.div(c).column().gap(8).itemsEnd();
+            defer controls.end();
+            {
+                const seg = ui.div(c).row().gap(6).itemsCenter();
+                defer seg.end();
+                inline for ([3]settings_mod.UiFontFamily{ .nanosans, .geist, .system }) |opt| {
+                    ui.key(c, "settings-ui-font-" ++ @tagName(opt));
+                    const selected = current_font == opt;
+                    const chip = ui.div(c).row().h(32).px(10).itemsCenter().rounded(7).borderW(1).control();
+                    const hot = !selected and chip.hovered();
+                    _ = if (selected)
+                        chip.border(k.accent).bg(if (k.is_harp) k.active else k.accent_wash)
+                    else
+                        chip.border(k.border).bg(if (hot) k.raised else k.raised.alpha(0.28));
+                    defer chip.end();
+                    ui.text(c, opt.label(), .{
+                        .size = 11.5,
+                        .line_height = 11.5 * phi,
+                        .weight = if (selected) .medium else .regular,
+                        .color = if (selected) k.accent else if (hot) k.text else k.muted,
+                    });
+                    if (@import("control_behavior.zig").activate(c, chip, k, opt.label(), true, selected) and !selected) {
+                        a.settings.setUiFontFamily(opt);
+                        applyUiFont(c, a);
+                        c.changed = true;
+                        a.redraw();
+                    }
+                }
+            }
             const size = a.settings.uiFontSize();
             if (compactAction(c, k, c.print("Cycle size · {d:.0} px", .{size}), true)) {
-                const sizes = settings.ui_font_sizes;
-                a.settings.setUiFontSize(if (size == sizes[sizes.len - 1]) sizes[0] else settings.stepUiFontSize(size, 1));
+                const sizes = settings_mod.ui_font_sizes;
+                a.settings.setUiFontSize(if (size == sizes[sizes.len - 1]) sizes[0] else settings_mod.stepUiFontSize(size, 1));
             }
         }
     }
@@ -757,6 +790,7 @@ const AppearanceFixture = struct {
     }
 
     fn view(a: *App, c: *ui.Context) void {
+        applyUiFont(c, a);
         const prev_w = set.inner_w;
         defer set.inner_w = prev_w;
         set.inner_w = 720;

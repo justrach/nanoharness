@@ -150,6 +150,7 @@ pub const TextSystem = struct {
     }
 
     fn dropCaches(self: *TextSystem) void {
+        self.cache_drops += 1;
         self.fonts.clearRetainingCapacity();
         self.run_fonts.clearRetainingCapacity();
         self.run_faces.clearRetainingCapacity();
