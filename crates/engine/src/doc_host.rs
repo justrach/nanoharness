@@ -1437,6 +1437,19 @@ impl DocHost {
         &self,
         chat_id: &str,
     ) -> Result<Arc<ChatDocHandle>, EngineError> {
+        // A current chat2 handle needs no registry or disk read. Avoid a pool
+        // hop that lets a later delivery overtake an edit at the drain lock.
+        // Legacy and retired handles still go through open_local's cutover checks.
+        let cached = lock(&self.inner.handles)
+            .get(chat_id)
+            .filter(|handle| handle.room_gen >= 2 && !handle.retired.load(Ordering::Acquire))
+            .cloned();
+        if let Some(handle) = cached {
+            handle.touch();
+            Self::note_reopen(&handle);
+            self.activate_sync(&handle);
+            return Ok(handle);
+        }
         let host = self.clone();
         let chat_id = chat_id.to_owned();
         self.inner
