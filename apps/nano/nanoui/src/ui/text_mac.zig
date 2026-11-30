@@ -115,6 +115,7 @@ pub const TextSystem = struct {
     /// The theme's font families (null: the system's).
     family: ?[]const u8 = null,
     mono_family: ?[]const u8 = null,
+    cache_drops: u64 = 0,
     /// Every size times this (`Context.setZoom`).
     zoom: f32 = 1,
     /// Where text breaks into lines.

@@ -83,6 +83,7 @@ test {
     _ = @import("view_settings_devices_updates.zig");
     _ = @import("view_settings_shortcuts.zig");
     _ = @import("view_settings_appearance.zig");
+    _ = @import("tests_ui_font.zig");
     _ = @import("view_drag.zig");
     _ = @import("view_settings_mcp.zig");
     _ = @import("extension_panel.zig");

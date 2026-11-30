@@ -642,6 +642,8 @@ fn motionCard(c: *ui.Context, a: *App, k: theme.Colors) void {
 
 // Fonts and the conversation's width.
 
+pub fn applyUiFont(_: *ui.Context, _: *const App) void {}
+
 fn fonts(c: *ui.Context, a: *App, k: theme.Colors) void {
     set.space(c, 36);
     const box = ui.div(c).column().wFull().gap(18);
@@ -776,7 +778,7 @@ test "appearance explains unavailable image and font settings inline and still c
     );
     f.t.settle(0.2);
     try testing.expect(f.t.hasText("Custom images for empty new threads aren't available in NanoHarness."));
-    try testing.expect(f.t.hasText("Menus, sidebars, and conversation text. Font family can't be changed in NanoHarness."));
+    try testing.expect(f.t.hasText("Menus, sidebars, and conversation text. Choose the interface typeface and text size."));
     try testing.expect(f.t.hasText("Terminal panes and shell output. Font family and size can't be changed in NanoHarness."));
     try testing.expect(f.t.hasText("Code blocks, diffs, and workspace file editors. Font family and size can't be changed in NanoHarness."));
     for ([_][]const u8{ "Choose image", "Fixture UI", "Fixture Terminal", "Fixture Code", "13 px", "12.5 px" }) |label| {

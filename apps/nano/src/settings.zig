@@ -209,6 +209,25 @@ pub const sidebar_default: f32 = sidebar_min;
 pub const right_pane_min: f32 = 360;
 pub const right_pane_default: f32 = 520;
 
+/// Interface font family preference (`uiFontFamily`).
+pub const UiFontFamily = enum {
+    nanosans,
+    geist,
+    system,
+
+    pub fn fromKey(_: ?[]const u8) UiFontFamily {
+        return .system;
+    }
+
+    pub fn label(_: UiFontFamily) []const u8 {
+        return "";
+    }
+
+    pub fn family(_: UiFontFamily) ?[]const u8 {
+        return null;
+    }
+};
+
 /// Interface text sizes (`UiFontSize::ALL` in `typography.rs`, 16px baseline).
 pub const ui_font_sizes = [_]f32{ 12, 13, 14, 15, 16, 18, 20 };
 pub const ui_font_size_default: f32 = 16;
@@ -956,6 +975,12 @@ pub const Store = struct {
     pub fn setUiFontSize(s: *Store, size: f32) void {
         s.setNumber("uiFontSize", normalizeUiFontSize(size));
     }
+
+    pub fn uiFontFamily(_: *const Store) UiFontFamily {
+        return .system;
+    }
+
+    pub fn setUiFontFamily(_: *Store, _: UiFontFamily) void {}
 
     /// The desktop window's last saved size, or the desktop's same first-run
     /// size. Position is intentionally left to AppKit's centering here.

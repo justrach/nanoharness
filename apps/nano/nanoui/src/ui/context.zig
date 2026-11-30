@@ -345,6 +345,8 @@ pub const Context = struct {
         @import("access.zig").applyZoom(c);
     }
 
+    pub fn setFontFamilies(_: *Context, _: ?[]const u8, _: ?[]const u8) void {}
+
     pub fn alloc(c: *Context) std.mem.Allocator {
         if (@import("../rt.zig").enabled) {
             const Ext = struct { extern fn nanoui_rt_ctx_alloc(c: *Context, out: *std.mem.Allocator) callconv(.c) void; };
