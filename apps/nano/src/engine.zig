@@ -607,7 +607,9 @@ test "engine delivers signed-in AuthStatus promptly after a rejected restart rec
         fixture.drain();
         if (fixture.connections == 0) try fixture.checkWatchdog(deadline_ms);
     }
-    e.disconnectForRestart();
+    // Like an acknowledged update stop: arm the retry window, then let the
+    // retiring peer close its socket. The client no longer forces it closed.
+    e.reconnect_fast.store(true, .release);
     fixture.restarted.set(io);
     while (fixture.signed_in_ms == null) {
         fixture.drain();
