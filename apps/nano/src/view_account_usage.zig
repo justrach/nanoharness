@@ -479,6 +479,8 @@ fn drawAccountRow(
 
         const has_plan = if (acc.plan_label) |pl| pl.len > 0 else false;
         const has_err = !acc.active and acc.usage.len == 0 and (if (acc.usage_error) |ue| ue.len > 0 else false);
+        // A click on it does nothing: say why, rather than nothing.
+        const locked = lockedReason(acc);
         if (has_plan or acc.active or has_err) {
             const meta = ui.div(c).row().wFull().gap(6).itemsCenter();
             defer meta.end();
@@ -498,6 +500,7 @@ fn drawAccountRow(
                 };
             }
         }
+        if (locked) |why| ui.text(c, why, .{ .size = 11, .line_height = 15, .wrap = true, .color = k.muted });
     }
 
     if (acc.usage.len > 0) {
@@ -554,6 +557,13 @@ fn drawAccountRow(
     if (picked) {
         activateAccount(a, harness_wire, acc.id);
     }
+}
+
+/// Why a listed account can't be picked, in the menu's words; null when it
+/// can (or is the one in use).
+pub fn lockedReason(acc: accounts.Account) ?[]const u8 {
+    if (acc.active or acc.switchable) return null;
+    return "Harness can't switch to this account.";
 }
 
 fn activateAccount(a: *App, harness_wire: []const u8, id: []const u8) void {

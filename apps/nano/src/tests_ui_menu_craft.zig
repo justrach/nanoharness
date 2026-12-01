@@ -563,3 +563,12 @@ test "menu craft: the keys' row in a long branch list scrolls into view" {
     h.press(S.up);
     try testing.expect(h.t.hasText("release/synthetic"));
 }
+
+// Item 8: an account that can't be switched says why.
+
+test "menu craft: an account that can't be switched says so" {
+    const usage = @import("view_account_usage.zig");
+    try testing.expect(usage.lockedReason(.{ .id = "x", .harness = "cursor", .switchable = false }) != null);
+    try testing.expect(usage.lockedReason(.{ .id = "x", .harness = "cursor", .switchable = false, .active = true }) == null);
+    try testing.expect(usage.lockedReason(.{ .id = "x", .harness = "codex", .switchable = true }) == null);
+}
