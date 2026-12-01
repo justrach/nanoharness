@@ -15,6 +15,7 @@ const panels = @import("app_panels.zig");
 const diff = @import("diff.zig");
 const highlight = @import("highlight.zig");
 const host_view = @import("view_host.zig");
+const menu_surface = @import("menu_surface.zig");
 const App = @import("app.zig").App;
 
 const comment_card_h: f32 = 48;
@@ -713,17 +714,15 @@ pub fn overlays(c: *ui.Context, a: *App, k: theme.Colors) void {
     const p = &a.panels;
     if (p.scope_menu) if (p.scope_anchor) |r| {
         {
-            const back = ui.div(c).fixed().offset(0, 0).size(c.size.w, c.size.h).layer(4);
+            const back = menu_surface.backdrop(c, 0, 4);
             defer back.end();
             if (back.clicked()) p.scope_menu = false;
         }
-        const m = kit.shadowLg(ui.div(c).fixed().offset(r.x, r.y + r.h + 4).w(180).layer(5).column().p(4).gap(1)
-            .bg(k.composer).border(k.border).borderW(1).rounded(10));
+        const m = menu_surface.panel(c, k, .{ .x = r.x, .y = r.y + r.h + 4, .w = 180, .gap = 1 });
         defer m.end();
         for (std.enums.values(panels.Scope)) |s| {
             ui.key(c, @tagName(s));
-            var row = ui.div(c).row().wFull().h(30).px(8).itemsCenter().rounded(7).hover(k.hover);
-            if (s == p.scope) row = row.bg(k.selected);
+            const row = menu_surface.beginRow(c, k, .{ .selected = s == p.scope, .height = 30, .px = 8 });
             defer row.end();
             if (row.clicked()) panels.setScope(a, s);
             ui.text(c, s.label(), .{ .size = 13, .color = k.text });

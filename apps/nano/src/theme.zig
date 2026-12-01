@@ -6,10 +6,9 @@
 const nanoui = @import("nanoui");
 const Color = nanoui.ui.Color;
 
-// GPUI's font-kit maps CoreText's SF Medium trait (0.23) above CSS 500.
-// Its CSS 400–500 matching rule therefore selects SF Regular for MEDIUM.
-// Match that system-family selection, without changing monospaced weights.
-pub const ui_medium_weight: nanoui.ui.Weight = if (@import("builtin").os.tag == .macos) .regular else .medium;
+// With Nanosans as the default interface font across platforms, use true
+// medium weight uniformly (without changing monospaced code weights).
+pub const ui_medium_weight: nanoui.ui.Weight = .medium;
 
 pub const Colors = struct {
     dark: bool,
