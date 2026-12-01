@@ -117,6 +117,80 @@ class CiChangedScopesTests(unittest.TestCase):
         for key, val in mod.detect_from_git(self.repo_root, "pull_request", "0" * 40, "HEAD").items():
             self.assertTrue(val, f"expected fail-open True for {key}")
 
+    def test_lean_proofs_skip_docs_only_pr(self) -> None:
+        s = mod.classify_scopes(["docs/releases/v0.2.257.md", "README.md", "DESIGN.md"], False)
+        self.assertFalse(s["lean_proofs"])
+
+    def test_lean_proofs_skip_unrelated_code_and_unread_nano_parts(self) -> None:
+        for path in (
+            "crates/engine/src/lib.rs",
+            "edge/src/index.ts",
+            "apps/ios/Harness/App.swift",
+            "Cargo.toml",
+            "apps/nano/README.md",
+            "apps/nano/bench/resource.py",
+            "apps/nano/parity/budget.json",
+            "apps/nano/scenes/top-bar-density.json",
+            "apps/nano/scripts/bundle.sh",
+            ".github/workflows/windows.yml",
+        ):
+            with self.subTest(path=path):
+                self.assertFalse(mod.classify_scopes([path], False)["lean_proofs"])
+
+    def test_lean_proofs_run_for_nano_sources(self) -> None:
+        for path in (
+            "apps/nano/src/app.zig",
+            "./apps/nano/src/ux_rules.zig",
+            "apps/nano/src/ux_proof_vectors.csv",
+            "apps/nano/src/telemetry_policy_vectors.csv",
+            "apps/nano/nanoui/src/root.zig",
+            "apps/nano/build.zig",
+            "apps/nano/build.zig.zon",
+            "apps/nano/mcp_tools_build.zig",
+            "apps/nano/themes.json",
+            "apps/nano/assets/icons/close.svg",
+            "apps/nano/native_math/src/lib.rs",
+            "protocol/mcp-tools.json",
+            "rust-toolchain.toml",
+            ".cargo/config.toml",
+        ):
+            with self.subTest(path=path):
+                self.assertTrue(mod.classify_scopes([path], False)["lean_proofs"])
+
+    def test_lean_proofs_run_for_lean_sources(self) -> None:
+        for path in (
+            "apps/nano/lean-proofs/Nano/UiMode3.lean",
+            "apps/nano/lean-proofs/UxVectors.lean",
+        ):
+            with self.subTest(path=path):
+                self.assertTrue(mod.classify_scopes([path], False)["lean_proofs"])
+
+    def test_lean_proofs_run_for_gate_workflow_and_scripts(self) -> None:
+        for path in (
+            ".github/workflows/lean-proofs.yml",
+            "scripts/check-nano-proofs.py",
+            "scripts/check-nano-telemetry-proof.py",
+            "scripts/heavy-build.sh",
+            "scripts/ci-changed-scopes.py",
+            "scripts/test-ci-changed-scopes.py",
+        ):
+            with self.subTest(path=path):
+                self.assertTrue(mod.classify_scopes([path], False)["lean_proofs"])
+
+    def test_lean_proofs_mixed_docs_and_nano_pr_runs(self) -> None:
+        s = mod.classify_scopes(["docs/releases/v0.2.257.md", "apps/nano/src/top_bar_rules.zig"], False)
+        self.assertTrue(s["lean_proofs"])
+
+    def test_lean_proofs_fail_open_on_unknown_or_empty_diff(self) -> None:
+        self.assertTrue(mod.classify_scopes([], False)["lean_proofs"])
+        self.assertTrue(mod.classify_scopes(["", "  "], False)["lean_proofs"])
+        for event in ("merge_group", "workflow_dispatch", ""):
+            with self.subTest(event=event):
+                self.assertTrue(mod.detect_from_git(self.repo_root, event, "HEAD~1", "HEAD")["lean_proofs"])
+        self.assertTrue(mod.detect_from_git(self.repo_root, "pull_request", "", "HEAD")["lean_proofs"])
+        self.assertTrue(mod.detect_from_git(self.repo_root, "push", "0" * 40, "HEAD")["lean_proofs"])
+        self.assertTrue(mod.detect_from_git(self.repo_root, "pull_request", "HEAD", "HEAD")["lean_proofs"])
+
     def test_actual_v02203_release_commit_if_present(self) -> None:
         probe = subprocess.run(
             ["git", "-C", str(self.repo_root), "cat-file", "-e", "66808c553^{commit}"],
