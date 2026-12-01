@@ -10,8 +10,8 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use harness_proto::{
-    McpAppCsp, McpAppResource, McpAppSummary, is_valid_mcp_identifier, is_valid_mcp_tool_name,
-    is_valid_mcp_ui_uri,
+    McpAppCsp, McpAppResource, McpAppSummary, is_bounded_mcp_app_json, is_valid_mcp_identifier,
+    is_valid_mcp_tool_name, is_valid_mcp_ui_uri,
 };
 use serde_json::{Value, json};
 
@@ -48,6 +48,9 @@ pub enum McpAppError {
     Busy,
     /// The app session's call rate bucket is empty.
     RateLimited,
+    /// Tool arguments nested past `harness_proto::MCP_APP_MAX_JSON_DEPTH` or
+    /// holding more than `MCP_APP_MAX_JSON_NODES` values.
+    ArgumentsRejected,
     ToolNotAllowed,
     /// The `ui://` resource failed validation (static reason, safe to show).
     ResourceRejected(&'static str),
@@ -72,6 +75,7 @@ impl McpAppError {
             Self::ServerChanged => "mcp_app_server_changed",
             Self::Busy => "mcp_app_busy",
             Self::RateLimited => "mcp_app_rate_limited",
+            Self::ArgumentsRejected => "mcp_app_arguments_rejected",
             Self::ToolNotAllowed => "mcp_app_tool_not_allowed",
             Self::ResourceRejected(_) => "mcp_app_resource_rejected",
             Self::ResponseTooLarge => "mcp_app_response_too_large",
@@ -99,6 +103,7 @@ impl McpAppError {
             }
             Self::Busy => "too many tool calls from this app are already running",
             Self::RateLimited => "this app is calling tools too quickly",
+            Self::ArgumentsRejected => "the tool arguments are nested too deeply or are too large",
             Self::ToolNotAllowed => "this tool is not available to the app",
             Self::ResponseTooLarge => "the MCP server response exceeded the size limit",
             Self::Upstream(_) => "the MCP server request failed",
@@ -1124,6 +1129,12 @@ pub async fn call_tool(
     if !is_valid_mcp_tool_name(tool_name) {
         return Err(McpAppError::InvalidRequest("invalid MCP tool name"));
     }
+    if arguments
+        .as_ref()
+        .is_some_and(|args| !is_bounded_mcp_app_json(args))
+    {
+        return Err(McpAppError::ArgumentsRejected);
+    }
     let call = sessions.begin_call(app_session_id, server_name, Instant::now())?;
     let cfg = resolve_server_config_with_key(
         graff_home,
@@ -1146,7 +1157,7 @@ pub async fn call_tool(
         return Err(McpAppError::ToolNotAllowed);
     }
 
-    session
+    let result = session
         .rpc(
             "tools/call",
             json!({
@@ -1154,7 +1165,15 @@ pub async fn call_tool(
                 "arguments": arguments.unwrap_or_else(|| json!({})),
             }),
         )
-        .await
+        .await?;
+    // The result is handed to the desktop and on into the app's frame, which
+    // re-serializes it: hold it to the same bounds as arguments.
+    if !is_bounded_mcp_app_json(&result) {
+        return Err(McpAppError::Upstream(format!(
+            "MCP 'tools/call' result for '{tool_name}' exceeded the nesting or size bounds"
+        )));
+    }
+    Ok(result)
 }
 
 #[cfg(test)]
@@ -1534,6 +1553,8 @@ mod tests {
         },
         /// Hold `tools/call` replies until the gate opens.
         GatedCall(Arc<tokio::sync::Notify>),
+        /// Reply to `tools/call` with `structuredContent` nested this deep.
+        DeepCallResult(usize),
     }
 
     /// A Streamable HTTP MCP server on loopback that records every raw
@@ -1639,9 +1660,16 @@ mod tests {
                             "mimeType": "text/html;profile=mcp-app",
                             "text": "<!doctype html><p>Synthetic</p>"
                         }]})),
-                        "tools/call" => Some(json!({
-                            "content": [{ "type": "text", "text": "ok" }]
-                        })),
+                        "tools/call" => Some(match &mode {
+                            MockMode::DeepCallResult(depth) => {
+                                let mut deep = json!(1);
+                                for _ in 0..*depth {
+                                    deep = json!([deep]);
+                                }
+                                json!({ "content": [], "structuredContent": { "v": deep } })
+                            }
+                            _ => json!({ "content": [{ "type": "text", "text": "ok" }] }),
+                        }),
                         _ => Some(json!({})),
                     };
                     let (status, body) = match result {
@@ -2156,6 +2184,70 @@ mod tests {
             code(sessions.begin_call(&c, "x", t0)),
             Some("mcp_app_rate_limited")
         );
+    }
+
+    /// M1: an app's deeply nested `arguments` are refused before anything is
+    /// sent (on the PR head they reached the server), and a deeply nested
+    /// result is not handed on to the app.
+    #[tokio::test]
+    async fn deeply_nested_app_json_is_refused_both_ways() {
+        let (url, log) = spawn_mock(MockMode::DeepCallResult(100)).await;
+        let home = tempfile::tempdir().unwrap();
+        write_user_config(home.path(), json!({"x": {"url": url}}));
+        let sessions = McpAppSessions::default();
+        let sid = fetch_resource(
+            &sessions,
+            home.path(),
+            None,
+            "x",
+            "ui://mock/studio.html",
+            None,
+        )
+        .await
+        .unwrap()
+        .app_session_id;
+        let sent_before = requests(&log).len();
+        let nest = |depth: usize| {
+            let mut v = json!(1);
+            for _ in 0..depth {
+                v = json!([v]);
+            }
+            json!({ "a": v })
+        };
+        for args in [
+            nest(harness_proto::MCP_APP_MAX_JSON_DEPTH),
+            nest(300),
+            json!({ "a": vec![0; harness_proto::MCP_APP_MAX_JSON_NODES] }),
+        ] {
+            let err = call_tool(
+                &sessions,
+                home.path(),
+                &sid,
+                "x",
+                "list_screens",
+                Some(args),
+                None,
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(err.code(), "mcp_app_arguments_rejected");
+        }
+        assert_eq!(requests(&log).len(), sent_before, "nothing was sent");
+
+        // In bounds, the call goes out; the 100-deep result does not come back.
+        let err = call_tool(
+            &sessions,
+            home.path(),
+            &sid,
+            "x",
+            "list_screens",
+            Some(nest(harness_proto::MCP_APP_MAX_JSON_DEPTH - 1)),
+            None,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code(), "mcp_app_upstream_error");
+        assert!(requests(&log).iter().any(|r| r.contains("\"tools/call\"")));
     }
 
     #[test]

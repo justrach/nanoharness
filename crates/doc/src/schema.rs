@@ -382,10 +382,11 @@ fn from_doc_part(p: DocPartJson) -> MessagePart {
                     .view
                     .and_then(|v| serde_json::from_value::<harness_proto::ToolView>(v).ok())
                     .filter(harness_proto::ToolView::is_valid),
+                // Bounded in depth and size before it is deserialized.
                 mcp_app: p
                     .mcp_app
-                    .and_then(|v| serde_json::from_value::<harness_proto::McpAppRef>(v).ok())
-                    .filter(harness_proto::McpAppRef::is_valid),
+                    .as_ref()
+                    .and_then(harness_proto::McpAppRef::from_untrusted_json),
             },
             None => MessagePart::Text {
                 id: p.id,
@@ -1423,8 +1424,7 @@ fn salvage_part(part: &serde_json::Value, entry_id: &str, ix: usize) -> Option<M
             view: None,
             mcp_app: obj
                 .get("mcpApp")
-                .and_then(|v| serde_json::from_value::<harness_proto::McpAppRef>(v.clone()).ok())
-                .filter(harness_proto::McpAppRef::is_valid),
+                .and_then(harness_proto::McpAppRef::from_untrusted_json),
         });
     }
     if let Some(message) = obj.get("message").and_then(|x| x.as_str()) {
@@ -2406,6 +2406,70 @@ mod tests {
             })
             .collect();
         assert_eq!(apps, vec![Some(good), None]);
+    }
+
+    fn synced_mcp_app(extra_key: &str, extra: serde_json::Value) -> serde_json::Value {
+        let mut app = serde_json::json!({
+            "serverName": "standardharness",
+            "resourceUri": "ui://standardharness/review-studio.html",
+            "toolName": "list_screens",
+        });
+        app[extra_key] = extra;
+        app
+    }
+
+    fn tool_doc_part(mcp_app: serde_json::Value) -> DocPartJson {
+        DocPartJson {
+            id: "a".into(),
+            kind: "tool".into(),
+            call: Some(serde_json::json!({
+                "kind": "unknown",
+                "name": "mcp__standardharness__list_screens"
+            })),
+            is_error: Some(false),
+            mcp_app: Some(mcp_app),
+            ..Default::default()
+        }
+    }
+
+    fn read_mcp_app(part: MessagePart) -> Option<harness_proto::McpAppRef> {
+        match part {
+            MessagePart::Tool { mcp_app, .. } => mcp_app,
+            other => panic!("expected a tool part, got {other:?}"),
+        }
+    }
+
+    /// M1: a peer's doc carrying a deeply nested `mcpApp` (in a payload or an
+    /// unknown field) is dropped on both read paths, not passed along. On the
+    /// PR head a 100-deep `toolInput` came through.
+    #[test]
+    fn a_deeply_nested_synced_mcp_app_is_dropped() {
+        let mut deep = serde_json::json!(1);
+        for _ in 0..100 {
+            deep = serde_json::json!([deep]);
+        }
+        for key in ["toolInput", "toolResult", "unknownField"] {
+            let app = synced_mcp_app(key, deep.clone());
+            assert_eq!(
+                read_mcp_app(from_doc_part(tool_doc_part(app.clone()))),
+                None,
+                "{key}"
+            );
+            let salvaged = salvage_part(
+                &serde_json::json!({
+                    "id": "a",
+                    "call": { "kind": "unknown", "name": "mcp__standardharness__list_screens" },
+                    "mcpApp": app,
+                }),
+                "e1",
+                0,
+            )
+            .expect("the tool part itself survives");
+            assert_eq!(read_mcp_app(salvaged), None, "{key}");
+        }
+        // A shallow one still reads.
+        let ok = synced_mcp_app("unknownField", serde_json::json!([[1]]));
+        assert!(read_mcp_app(from_doc_part(tool_doc_part(ok))).is_some());
     }
 
     #[test]

@@ -485,12 +485,53 @@ pub fn is_valid_mcp_ui_uri(uri: &str) -> bool {
         && !uri.contains('#')
 }
 
-fn bounded_mcp_payload(value: Option<serde_json::Value>) -> Option<serde_json::Value> {
-    value.filter(|v| {
-        serde_json::to_vec(v)
+/// Deepest container nesting accepted in untrusted MCP App JSON (tool
+/// arguments from an app, payloads, synced `mcpApp` parts). The desktop's
+/// JSON writer has a fixed nesting stack; this keeps well inside it.
+pub const MCP_APP_MAX_JSON_DEPTH: usize = 64;
+/// Most JSON values (containers and scalars) accepted in the same places.
+pub const MCP_APP_MAX_JSON_NODES: usize = 65_536;
+
+/// True when `value` nests at most `max_depth` containers deep (`[]` is 1,
+/// `[[]]` is 2, a scalar 0) and holds at most `max_nodes` values in all.
+/// Iterative, so a hostile value can't exhaust the stack while it is checked.
+pub fn json_within_limits(value: &serde_json::Value, max_depth: usize, max_nodes: usize) -> bool {
+    use serde_json::Value;
+    let mut stack: Vec<(&Value, usize)> = vec![(value, 0)];
+    let mut seen = 0usize;
+    while let Some((v, depth)) = stack.pop() {
+        seen += 1;
+        let children = match v {
+            Value::Array(items) => items.len(),
+            Value::Object(map) => map.len(),
+            _ => continue,
+        };
+        if depth + 1 > max_depth || seen + stack.len() + children > max_nodes {
+            return false;
+        }
+        match v {
+            Value::Array(items) => stack.extend(items.iter().map(|c| (c, depth + 1))),
+            Value::Object(map) => stack.extend(map.values().map(|c| (c, depth + 1))),
+            _ => {}
+        }
+    }
+    true
+}
+
+/// [`json_within_limits`] with the MCP App bounds.
+pub fn is_bounded_mcp_app_json(value: &serde_json::Value) -> bool {
+    json_within_limits(value, MCP_APP_MAX_JSON_DEPTH, MCP_APP_MAX_JSON_NODES)
+}
+
+fn is_bounded_mcp_payload(value: &serde_json::Value) -> bool {
+    is_bounded_mcp_app_json(value)
+        && serde_json::to_vec(value)
             .map(|bytes| bytes.len() <= MCP_APP_MAX_PAYLOAD_BYTES)
             .unwrap_or(false)
-    })
+}
+
+fn bounded_mcp_payload(value: Option<serde_json::Value>) -> Option<serde_json::Value> {
+    value.filter(is_bounded_mcp_payload)
 }
 
 /// Bounded reference to an interactive SEP-1865 MCP App attached to a tool call.
@@ -543,16 +584,19 @@ impl McpAppRef {
         is_valid_mcp_identifier(&self.server_name)
             && is_valid_mcp_ui_uri(&self.resource_uri)
             && is_valid_mcp_tool_name(&self.tool_name)
-            && self.tool_input.as_ref().is_none_or(|v| {
-                serde_json::to_vec(v)
-                    .map(|bytes| bytes.len() <= MCP_APP_MAX_PAYLOAD_BYTES)
-                    .unwrap_or(false)
-            })
-            && self.tool_result.as_ref().is_none_or(|v| {
-                serde_json::to_vec(v)
-                    .map(|bytes| bytes.len() <= MCP_APP_MAX_PAYLOAD_BYTES)
-                    .unwrap_or(false)
-            })
+            && self.tool_input.as_ref().is_none_or(is_bounded_mcp_payload)
+            && self.tool_result.as_ref().is_none_or(is_bounded_mcp_payload)
+    }
+
+    /// Parse an `mcpApp` from another device's doc. A value past the depth or
+    /// node bounds is rejected whole, before it is deserialized or passed on.
+    pub fn from_untrusted_json(value: &serde_json::Value) -> Option<Self> {
+        if !is_bounded_mcp_app_json(value) {
+            return None;
+        }
+        serde_json::from_value::<Self>(value.clone())
+            .ok()
+            .filter(Self::is_valid)
     }
 }
 
@@ -1526,6 +1570,73 @@ mod generated_image_tests {
                 "expected rejection for {srv} / {uri} / {tool}"
             );
         }
+    }
+
+    fn nested_arrays(depth: usize) -> serde_json::Value {
+        let mut v = serde_json::json!(1);
+        for _ in 0..depth {
+            v = serde_json::json!([v]);
+        }
+        v
+    }
+
+    fn nested_objects(depth: usize) -> serde_json::Value {
+        let mut v = serde_json::json!("leaf");
+        for _ in 0..depth {
+            v = serde_json::json!({ "k": v });
+        }
+        v
+    }
+
+    /// M1: untrusted MCP App JSON is bounded at 64 levels and 65,536 values.
+    #[test]
+    fn mcp_app_json_is_bounded_in_depth_and_node_count() {
+        assert!(is_bounded_mcp_app_json(&serde_json::json!(null)));
+        for nest in [nested_arrays, nested_objects] {
+            assert!(is_bounded_mcp_app_json(&nest(MCP_APP_MAX_JSON_DEPTH)));
+            assert!(!is_bounded_mcp_app_json(&nest(MCP_APP_MAX_JSON_DEPTH + 1)));
+            // Deeper than serde_json's own parse limit (128); building and
+            // dropping much deeper values overflows a test thread by itself.
+            assert!(!is_bounded_mcp_app_json(&nest(500)));
+        }
+        // The array itself is a value: n - 1 elements fill the budget.
+        let flat = |n: usize| serde_json::Value::Array(vec![serde_json::json!(0); n]);
+        assert!(is_bounded_mcp_app_json(&flat(MCP_APP_MAX_JSON_NODES - 1)));
+        assert!(!is_bounded_mcp_app_json(&flat(MCP_APP_MAX_JSON_NODES)));
+        assert!(json_within_limits(&serde_json::json!([[1]]), 2, 3));
+        assert!(!json_within_limits(&serde_json::json!([[1]]), 1, 3));
+        assert!(!json_within_limits(&serde_json::json!([[1]]), 2, 2));
+
+        // A payload past the bounds is dropped, not kept.
+        let app = McpAppRef::new(
+            "standardharness",
+            "ui://standardharness/review-studio.html",
+            "list_screens",
+            None,
+            Some(nested_arrays(MCP_APP_MAX_JSON_DEPTH + 1)),
+            Some(nested_objects(MCP_APP_MAX_JSON_DEPTH)),
+        )
+        .unwrap();
+        assert_eq!(app.tool_input, None);
+        assert!(app.tool_result.is_some());
+        let mut deep = app.clone();
+        deep.tool_result = Some(nested_objects(MCP_APP_MAX_JSON_DEPTH + 1));
+        assert!(!deep.is_valid());
+
+        // From another device's doc: rejected whole, including through an
+        // unknown field.
+        let synced = |extra: serde_json::Value| {
+            let mut v = serde_json::json!({
+                "serverName": "standardharness",
+                "resourceUri": "ui://standardharness/review-studio.html",
+                "toolName": "list_screens"
+            });
+            v["extra"] = extra;
+            McpAppRef::from_untrusted_json(&v)
+        };
+        assert!(synced(nested_arrays(8)).is_some());
+        assert_eq!(synced(nested_arrays(MCP_APP_MAX_JSON_DEPTH)), None);
+        assert_eq!(synced(nested_arrays(500)), None);
     }
 }
 
