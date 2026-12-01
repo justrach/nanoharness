@@ -170,7 +170,11 @@ pub const Lifecycle = struct {
             // AppKit's default titlebar is shorter than our custom row. Use
             // nanoui's native placement hook (also maintained after resize).
             .traffic_lights = if (builtin.os.tag == .macos) .{ .x = 20, .y = @import("panel_chrome.zig").header_height / 2 } else null,
-            .theme = theme.ui(nanoui.isDark()),
+            .theme = blk: {
+                var t = theme.ui(nanoui.isDark());
+                t.font = self.state.settings.uiFontFamily().family();
+                break :blk t;
+            },
             .on_close = .{ .ctx = self, .func = closed },
             .on_fullscreen = .{ .ctx = self, .func = fullScreenChanged },
             .should_close = .{ .ctx = self, .func = shouldClose },

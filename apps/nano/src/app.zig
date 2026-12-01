@@ -23,12 +23,88 @@ const account = @import("app_account.zig");
 const change_requests = @import("app_change_requests.zig");
 pub const uuid = @import("ids.zig").uuid;
 
-/// The sidebar seam's own tween. Keeping its start/end here means a resize
-/// or a reversed Cmd+B cannot restart it from a stale motion-store sample.
+/// The sidebar seam's own analytical spring. Keeping its start, target, and
+/// velocity here means a resize or a reversed Cmd+B cannot restart it from a
+/// stale motion-store sample, while preserving C1 position and velocity
+/// continuity across mid-flight reversals.
 pub const SidebarTween = struct {
     from: f32,
     to: f32,
+    velocity: f32 = 0,
     started: ?f64 = null,
+
+    pub const Sample = struct {
+        pos: f32,
+        vel: f32,
+    };
+
+    pub fn sample(tw: SidebarTween, spring: nanoui.ui.motion.Spring, now: f64) Sample {
+        const dt = @max(0.0, now - (tw.started orelse now));
+        if (dt == 0) return .{ .pos = tw.from, .vel = tw.velocity };
+        const m = spring.matrix(dt);
+        const x0: f64 = @as(f64, tw.from) - @as(f64, tw.to);
+        const v0: f64 = @as(f64, tw.velocity);
+        return .{
+            .pos = @floatCast(@as(f64, tw.to) + m[0] * x0 + m[1] * v0),
+            .vel = @floatCast(m[2] * x0 + m[3] * v0),
+        };
+    }
+
+    /// Advances a sidebar width slot on `spring`. Returns `true` while moving.
+    pub fn step(
+        slot: *?SidebarTween,
+        current_width: *f32,
+        target_width: f32,
+        now: f64,
+        pre_frame: bool,
+        spring: nanoui.ui.motion.Spring,
+    ) bool {
+        if (slot.* == null and @abs(current_width.* - target_width) > 0.01) {
+            const start_time = if (pre_frame) now - (1.0 / 120.0) else now;
+            slot.* = .{
+                .from = current_width.*,
+                .to = target_width,
+                .velocity = 0,
+                .started = start_time,
+            };
+        }
+        if (slot.*) |*tw| {
+            if (tw.started == null) tw.started = now;
+            if (tw.to != target_width) {
+                const prev = tw.sample(spring, now);
+                const clamped_pos = @max(@as(f32, 0), prev.pos);
+                tw.* = .{
+                    .from = clamped_pos,
+                    .to = target_width,
+                    .velocity = prev.vel,
+                    .started = now,
+                };
+            }
+            const dt = @max(0.0, now - tw.started.?);
+            if (dt == 0) {
+                current_width.* = @max(@as(f32, 0), tw.from);
+                return true;
+            }
+            const cur = tw.sample(spring, now);
+            // Left window edge (x = 0) is a hard physical wall: closing past 0
+            // settles cleanly at 0 instead of going negative or rebounding back out.
+            if (tw.to <= 0 and cur.pos <= 0) {
+                current_width.* = 0;
+                slot.* = null;
+                return false;
+            }
+            const eps: f64 = 0.5;
+            const disp: f64 = @as(f64, cur.pos) - @as(f64, tw.to);
+            if (spring.settled(disp, @as(f64, cur.vel), eps)) {
+                current_width.* = tw.to;
+                slot.* = null;
+                return false;
+            }
+            current_width.* = @max(@as(f32, 0), cur.pos);
+            return true;
+        }
+        return false;
+    }
 };
 
 /// A split's insertion tween. The old pane widths are captured before the
@@ -140,6 +216,13 @@ pub const View = struct {
     ref_loading: bool = false,
     ref_space: ?[]u8 = null,
     refs: std.ArrayList([]u8) = .empty,
+    /// The branch menu's search, whether it was open last frame, and the
+    /// keys' row waiting to be scrolled into view.
+    ref_query: nanoui.ui.TextBuffer = .{},
+    ref_was_open: bool = false,
+    ref_reveal: bool = false,
+    /// Its list's height since it opened, which typing never shrinks.
+    ref_list_h: f32 = 0,
     account_menu: bool = false,
     /// Where the controls that open popovers were, as last laid out.
     filter_anchor: ?nanoui.ui.Rect = null,
@@ -159,6 +242,8 @@ pub const View = struct {
     /// Settings › Appearance forced reduced motion on or off last frame
     /// (view_settings_appearance.zig `applyReduceMotion`).
     motion_forced: bool = false,
+    /// Settings › Appearance Live preview toggle state.
+    motion_preview_on: bool = false,
     /// A session row being dragged toward a split target (view_drag.zig).
     drag: @import("view_drag.zig").Drag = .{},
     /// A session row's menu and the dialogs it leads to.
@@ -170,6 +255,10 @@ pub const View = struct {
     space_anchor: ?nanoui.ui.Rect = null,
     chip_anchor: ?nanoui.ui.Rect = null,
     model_picker: @import("model_picker.zig").State = .{},
+    /// The composer's model label rolls its next change: the user just
+    /// picked a model, agent or level. Other changes (a chat or tab
+    /// switch) show at once.
+    roll_model_label: bool = false,
     /// The context ring's hover card (view_context.zig).
     context: @import("view_context.zig").State = .{},
     agent_work: @import("view_agent_work.zig").State = .{},
@@ -284,9 +373,20 @@ pub const View = struct {
     custom_theme_prompt: nanoui.ui.TextBuffer = .{},
     custom_theme_error: std.ArrayList(u8) = .empty,
     custom_theme_list_dirty: bool = false,
+    /// Shared keyboard navigation cursors for `view_menus` & `view_chat_menu`.
+    header_menu_cursor: usize = 0,
+    header_menu_rows: usize = 0,
+    header_menu_activate: bool = false,
+    /// The keyboard row of the one small popup menu open, for those without
+    /// a cursor of their own (`view.popupOpen`, view_menu_kit.zig).
+    popup: @import("view_menu_kit.zig").MenuCursor = .{},
+    chat_menu_cursor: usize = 0,
+    chat_menu_rows: usize = 0,
+    chat_menu_activate: bool = false,
 
     pub fn deinit(v: *View, gpa: Allocator) void {
         @import("text_buffer.zig").deinit(&v.settings_search);
+        @import("text_buffer.zig").deinit(&v.ref_query);
         @import("text_buffer.zig").deinit(&v.subagent_steer);
         v.project_setup.deinit();
         v.open_chooser.deinit();
@@ -419,6 +519,7 @@ pub const App = struct {
     gpa: Allocator,
     io: std.Io,
     engine: engine_mod.Engine,
+    workers: @import("app_workers.zig").Workers = .{},
     window: ?*nanoui.Window = null,
     performance: @import("performance.zig").State = .{},
     spaces: workspace.Spaces,
@@ -439,6 +540,9 @@ pub const App = struct {
     space: ?[]u8 = null,
     transcript: Transcript,
     markdown_cache: @import("markdown_cache.zig").Cache = .{},
+    /// Live replies' last parses, kept while their text is unchanged.
+    markdown_stream: @import("markdown_cache.zig").Stream = .{},
+    sidebar_cache: @import("view_sidebar.zig").Cache = .{},
     visuals: @import("app_visuals.zig").Cache = .{},
     /// UI-only feedback until the engine echoes a locally submitted message.
     pending_sends: std.ArrayList(*@import("app_send_feedback.zig").Pending) = .empty,
@@ -568,6 +672,8 @@ pub const App = struct {
     /// What the window shows that isn't the engine's: the sidebar, its
     /// project filter and search, open sections and tool groups.
     view: View = .{},
+    /// Optimistic archive/rename/delete rollback & Undo toast state.
+    optimistic: @import("app_optimistic.zig").State = .{},
     /// The newest Harness release, asked of GitHub over HTTP/2.
     release: @import("release.zig").Check,
     /// Desktop update pills & Codegraff engine update notice (`view_updates.zig`).
@@ -626,9 +732,21 @@ pub const App = struct {
         try a.engine.start();
     }
 
+    /// Stop producers and release undelivered payloads while App, its I/O,
+    /// and the native dispatcher still exist. Also used by headless owners.
+    pub fn stopWorkers(a: *App) void {
+        if (a.workers.stopped) return;
+        a.dictation.stopRunning();
+        a.workers.stop(a.io);
+        if (comptime @import("builtin").os.tag == .windows) @import("view_updates.zig").cleanupWindowsUpdate(a);
+    }
+
     pub fn deinit(a: *App) void {
+        a.stopWorkers();
         a.performance.deinit();
         a.markdown_cache.deinit();
+        a.markdown_stream.deinit();
+        a.sidebar_cache.deinit();
         a.visuals.deinit(a.gpa);
         @import("text_buffer.zig").deinit(&a.composer);
         @import("app_surface.zig").deinit(a);
@@ -679,6 +797,7 @@ pub const App = struct {
         a.extensions.deinit(a.gpa);
         a.bots.deinit(a.gpa);
         a.view.deinit(a.gpa);
+        a.optimistic.deinit(a.gpa);
         question.deinit(a);
         queue_mod.deinit(a);
         a.panels.deinit();
@@ -748,7 +867,7 @@ pub const App = struct {
     pub fn setArchived(a: *App, id: []const u8, archived: bool) void {
         // Explicit archival is not an undoable side effect of closing a tab.
         if (archived) a.tabs.clearAutoArchived(id);
-        agent.setArchived(a, id, archived);
+        @import("app_optimistic.zig").archiveChat(a, id, archived, archived);
     }
     pub const nowMs = agent.nowMs;
     pub const pendingInput = question.pendingInput;
@@ -794,6 +913,16 @@ pub const App = struct {
         a.ensureModels(a.target().harness);
     }
 
+    /// Settings pages that failed to load, offline for instance, load again
+    /// once the engine connects, rather than keep "Engine not connected".
+    /// Agents does this itself: offline it stays idle until `live`.
+    fn settingsReconnected(a: *App) void {
+        @import("view_settings_usage.zig").reconnected(a);
+        @import("view_settings_accounts.zig").reconnected(a);
+        // MCP servers reload from idle when their page is drawn.
+        if (a.mcp.phase == .failed) a.mcp.phase = .idle;
+    }
+
     pub fn stateChanged(ctx: ?*anyopaque, s: engine_mod.State) void {
         const a: *App = @ptrCast(@alignCast(ctx.?));
         switch (s) {
@@ -815,6 +944,7 @@ pub const App = struct {
                     @import("app_panels.zig").chatChanged(a);
                 }
                 @import("app_actions.zig").reconnected(a);
+                settingsReconnected(a);
                 @import("engine_start.zig").connected(a);
             },
             .disconnected, .connecting => {
@@ -883,6 +1013,7 @@ pub const App = struct {
 
     /// Streams to open again, now that it's time; the seconds until the next.
     pub fn tick(a: *App, now: f64) ?f32 {
+        a.workers.drain();
         a.now = now;
         // A scene's answers, a frame after their calls.
         if (a.engine.pump()) a.redraw();
@@ -972,6 +1103,7 @@ pub const App = struct {
     /// The sessions in the sidebar's order (Settings' `sidebarSort`).
     pub fn resort(a: *App) void {
         workspace.sortChatsBy(a.chats.items, a.settings.sort() == .created);
+        a.chats.revision +%= 1;
     }
 
     /// The sidebar's project filter, kept in the settings as the GPUI app
@@ -1031,19 +1163,25 @@ pub const App = struct {
     /// the current tabs.
     pub fn restoreTabs(a: *App) void {
         if (a.tabs_ready) return;
-        const dirty_boot_draft = a.composer.text().len > 0 or
+        // A prompt sent during the wait opened a chat: it stays.
+        if (!@import("motion_rules.zig").shouldRestoreSavedTabs(a.tabs_ready, a.selected != null, a.tabs.items.items.len == 1 and a.tabs.current() == null)) {
+            a.tabs_ready = true;
+            return;
+        }
+        // Typed text, attachments, picks or a mode chosen during the wait
+        // (#797) keep the boot tab, focused, after the restored ones
+        // (`ux_rules.BootRestore`): nothing typed is lost and no saved
+        // tab's parked draft is written over.
+        const keep_boot = a.composer.text().len > 0 or
             @import("app_attachments.zig").count(a) > 0 or
             a.space != null or
             a.new_no_project or
             a.new_device != null or
             a.new_chat_mode;
-        if (a.selected != null or a.tabs.items.items.len != 1 or a.tabs.current() != null or dirty_boot_draft) {
-            a.tabs_ready = true;
-            return;
-        }
-        if (@import("app_tab_layout.zig").restore(a)) return;
+        if (@import("app_tab_layout.zig").restore(a, keep_boot)) return;
         a.tabs_ready = true;
         const active = a.settings.text("lastChatId");
+        if (keep_boot) return a.restoreBesideBoot(active);
         // A pre-tabs GPUI file has only the last chat. Reopen that one rather
         // than starting blank; an explicitly empty `openTabs` has no active
         // chat and stays empty.
@@ -1075,6 +1213,39 @@ pub const App = struct {
         a.tabs.clearShown();
         for (a.tabs.items.items) |id| if (id) |chat| a.seedTranscriptPosition(chat, null, 0, 0, true, true);
         a.select(a.tabs.current(), null);
+    }
+
+    /// `restoreTabs` with a boot draft: the saved chats open as tabs before
+    /// the boot tab, which keeps its composer, attachments and picks as they
+    /// are, and the focus. Nothing is selected, so nothing is parked or
+    /// replaced. A pre-tabs file's last chat opens the same way.
+    fn restoreBesideBoot(a: *App, active: ?[]const u8) void {
+        var ids: std.ArrayList([]const u8) = .empty;
+        defer ids.deinit(a.gpa);
+        if (a.settings.open_tabs.items.len == 0) {
+            if (active) |only| ids.append(a.gpa, only) catch return;
+        } else ids.appendSlice(a.gpa, a.settings.open_tabs.items) catch return;
+        var at: usize = 0;
+        for (ids.items) |id| {
+            _ = a.findChat(id) orelse continue;
+            if (a.tabs.find(id) != null) continue;
+            const copy = a.gpa.dupe(u8, id) catch continue;
+            a.tabs.insertEmpty(at) catch {
+                a.gpa.free(copy);
+                continue;
+            };
+            a.tabs.items.items[at] = copy;
+            at += 1;
+            // The boot tab moves right with each tab before it.
+            a.tabs.active += 1;
+        }
+        if (at == 0) return;
+        const plan = @import("ux_rules.zig").BootRestore.plan(at, 0, true, false);
+        std.debug.assert(plan.focus == a.tabs.active);
+        a.tabs.clearShown();
+        for (a.tabs.items.items) |id| if (id) |chat| a.seedTranscriptPosition(chat, null, 0, 0, true, true);
+        a.view.focus_composer = true;
+        a.redraw();
     }
 
     pub fn transcriptPosition(a: *App, chat: []const u8) ?*TranscriptPosition {
@@ -1835,6 +2006,7 @@ pub const App = struct {
         switch (r) {
             .item => |v| {
                 a.chats.replace(v) catch return;
+                @import("app_optimistic.zig").reconcileChats(a);
                 a.chats_synced = true;
                 a.resort();
                 a.restoreTabs();
@@ -1852,7 +2024,10 @@ pub const App = struct {
 
     fn onSessions(a: *App, _: u64, r: rpc.Reply) void {
         switch (r) {
-            .item => |v| a.sessions.replace(v) catch {},
+            .item => |v| {
+                a.sessions.replace(v) catch {};
+                @import("app_optimistic.zig").reconcileSessions(a);
+            },
             .done, .err => a.ended(&a.w_sessions),
             .ok => {},
         }
@@ -1895,22 +2070,20 @@ pub const App = struct {
             const updates = @import("view_updates.zig");
             const live_session = !a.offscreen and a.engine.scene == null and
                 (if (a.env) |env| env.get("HARNESS_NANO_NO_ENGINE_START") == null else false);
-            switch (updates.decideEngineVersionAction(
+            const action = updates.decideEngineVersionAction(
                 @import("build_info").version,
                 ver_val.string,
                 live_session,
                 a.engine_start.replaced_once,
-            )) {
+            );
+            switch (action) {
                 .up_to_date => a.view.sidebar_notice_len = 0,
-                .replace_old_session => {
-                    @import("engine_start.zig").replaceOlderEngine(a);
-                    return;
-                },
-                .notify_only => {
+                .replace_old_session, .notify_only => {
                     var notice_buf: [280]u8 = undefined;
                     if (updates.olderEngineNotice(&notice_buf, @import("build_info").version, ver_val.string)) |msg| {
                         a.setSidebarNotice(msg, null);
                     }
+                    if (action == .replace_old_session) @import("engine_start.zig").replaceOlderEngine(a);
                 },
             }
         };
@@ -1979,7 +2152,9 @@ pub const App = struct {
 
     fn watchDoc(a: *App, opening: bool) void {
         const chat = a.selected orelse return;
-        a.w_doc = .{ .id = a.send_(requests.watchDoc(chat, opening), .of(App, a, onDoc)) };
+        // A complete transcript ignores a pending opening tail. Request the
+        // authoritative reset directly, without claiming any cached rows.
+        a.w_doc = .{ .id = a.send_(requests.watchSelectedDoc(chat, opening, a.transcript.complete), .of(App, a, onDoc)) };
     }
 
     /// Opens `chat_id`, or (null) a new chat in `space_id`.
@@ -2006,6 +2181,8 @@ pub const App = struct {
             a.view.subagent_steer.clear();
             a.view.model_picker.chip_width = null;
         }
+        // Another chat's model is not a pick: its label changes at once.
+        a.view.roll_model_label = false;
         if (!same and !a.nav_restoring) a.recordNav(a.selected, chat_id);
         if (!same) if (a.selected) |s| a.retireSlice(s);
         if (!same) a.selected = if (chat_id) |c| a.gpa.dupe(u8, c) catch null else null;
@@ -2163,6 +2340,7 @@ pub const App = struct {
         for (a.chats.items) |*ch| if (std.mem.eql(u8, ch.id, id)) {
             if (!workspace.unseen(ch.*)) return;
             ch.last_seen_ms = a.nowMs();
+            a.chats.revision +%= 1;
             a.request(requests.markChatSeen(id), .of(App, a, onNotice));
             return;
         };
@@ -2280,6 +2458,8 @@ pub const App = struct {
         var reasoning: ?[]const u8 = null;
         var orchestrator: ?[]const u8 = null;
         var service_tier: ?[]const u8 = null;
+        var acp_v2_preview: ?bool = null;
+        var sandbox: []const u8 = "workspace-write";
         var cwd: []const u8 = "~";
         var worktree: ?requests.WorktreeSpec = null;
         const agent_mod = @import("app_agent.zig");
@@ -2290,6 +2470,8 @@ pub const App = struct {
                 reasoning = agent_mod.sendReasoning(a, harness orelse "graff", model, c.reasoning);
                 orchestrator = c.orchestrator;
                 service_tier = agent_mod.sendServiceTier(a, harness orelse "graff", model, c.service_tier);
+                acp_v2_preview = if (c.acp_v2_preview) true else null;
+                sandbox = c.sandbox orelse sandbox;
                 if (c.cwd) |d| cwd = d;
             }
             break :blk id;
@@ -2334,8 +2516,9 @@ pub const App = struct {
             .harness = harness,
             .model = model,
             .reasoning = reasoning,
-            .modelOptions = .{ .orchestrator = orchestrator, .serviceTier = service_tier },
+            .modelOptions = .{ .orchestrator = orchestrator, .serviceTier = service_tier, .harnessAcpV2Preview = acp_v2_preview },
             .cwd = cwd,
+            .sandbox = sandbox,
             .worktree = worktree,
         }), .of(feedback.Pending, pending, feedback.Pending.onReply));
         // Sent: the prompt is no one's draft any more.
@@ -2353,7 +2536,7 @@ pub const App = struct {
     /// Stops the open chat's turn.
     pub fn interrupt(a: *App) void {
         const chat = a.selected orelse return;
-        a.request(requests.interrupt(chat), .of(App, a, onNotice));
+        @import("app_optimistic.zig").interruptChat(a, chat);
     }
 
     /// Updates UI layout state for macOS/desktop minimal fullscreen mode.

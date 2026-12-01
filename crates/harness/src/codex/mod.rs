@@ -53,7 +53,6 @@ use async_trait::async_trait;
 use futures::StreamExt;
 use futures::stream::BoxStream;
 use serde_json::{Value, json};
-use tokio::io::AsyncBufReadExt;
 use tokio::sync::mpsc;
 
 use harness_proto::{
@@ -62,7 +61,10 @@ use harness_proto::{
 };
 
 use crate::jsonrpc::{Incoming, RpcClient};
-use crate::process::{Child, Command, Stdio};
+use crate::process::{
+    Command, Stdio,
+    owned::{self, Child},
+};
 use crate::{Harness, HarnessError, RunControls};
 use catalog::{REASONING_LEVELS, sandbox_mode, sandbox_policy_value, static_models, to_effort};
 use normalize::{
@@ -185,7 +187,7 @@ impl CodexHarness {
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .kill_on_drop(true);
-        let mut child = cmd.spawn().map_err(|e| {
+        let mut child = owned::spawn(&mut cmd).map_err(|e| {
             if e.kind() == std::io::ErrorKind::NotFound {
                 HarnessError::NotInstalled(crate::executable::binary_hint(&exe))
             } else {
@@ -193,7 +195,7 @@ impl CodexHarness {
             }
         })?;
         let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
-            shutdown_child(&mut child, self.kill_grace).await;
+            child.shutdown(self.kill_grace).await;
             return Err(HarnessError::Protocol("codex child has no stdio".into()));
         };
         // The receiver must stay alive for the client's reader loop; agent →
@@ -221,7 +223,7 @@ impl CodexHarness {
             Ok::<Value, HarnessError>(skills)
         };
         let result = tokio::time::timeout(Duration::from_secs(10), discovery).await;
-        shutdown_child(&mut child, self.kill_grace).await;
+        child.shutdown(self.kill_grace).await;
         match result {
             Ok(inner) => inner,
             Err(_) => Err(HarnessError::Protocol("command discovery timed out".into())),
@@ -242,7 +244,7 @@ impl CodexHarness {
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .kill_on_drop(true);
-        let mut child = cmd.spawn().map_err(|e| {
+        let mut child = owned::spawn(&mut cmd).map_err(|e| {
             if e.kind() == std::io::ErrorKind::NotFound {
                 HarnessError::NotInstalled(crate::executable::binary_hint(&exe))
             } else {
@@ -250,7 +252,7 @@ impl CodexHarness {
             }
         })?;
         let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
-            shutdown_child(&mut child, self.kill_grace).await;
+            child.shutdown(self.kill_grace).await;
             return Err(HarnessError::Protocol("codex child has no stdio".into()));
         };
         let (client, _incoming) = RpcClient::new(stdin, stdout);
@@ -313,7 +315,7 @@ impl CodexHarness {
             Ok::<Vec<Model>, HarnessError>(models)
         };
         let result = tokio::time::timeout(Duration::from_secs(10), discovery).await;
-        shutdown_child(&mut child, self.kill_grace).await;
+        child.shutdown(self.kill_grace).await;
         match result {
             Ok(inner) => inner,
             Err(_) => Err(HarnessError::Protocol("model discovery timed out".into())),
@@ -716,7 +718,7 @@ impl CodexHarness {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
-        let mut child = cmd.spawn().map_err(|e| {
+        let mut child = owned::spawn(&mut cmd).map_err(|e| {
             if e.kind() == std::io::ErrorKind::NotFound {
                 HarnessError::NotInstalled(crate::executable::binary_hint(&exe))
             } else {
@@ -734,14 +736,7 @@ impl CodexHarness {
             .ok_or_else(|| HarnessError::Protocol("codex child has no stdout".into()))?;
         let stderr_tail = crate::StderrTail::default();
         if let Some(stderr) = child.stderr.take() {
-            let tail = stderr_tail.clone();
-            tokio::spawn(async move {
-                let mut lines = tokio::io::BufReader::new(stderr).lines();
-                while let Ok(Some(line)) = lines.next_line().await {
-                    tracing::debug!(target: "harness_adapters::codex", "stderr: {line}");
-                    tail.push(&line);
-                }
-            });
+            tokio::spawn(crate::stdio::drain_stderr(stderr, stderr_tail.clone()));
         }
 
         let (client, incoming) = RpcClient::new(stdin, stdout);
@@ -1087,18 +1082,24 @@ async fn run_session(session: Session) {
         Ok::<_, HarnessError>((thread_id, children))
     };
     let (thread_id, mut children) = tokio::select! {
-        res = setup => match res {
+        biased;
+        _ = event_tx.closed() => {
+            child.shutdown(kill_grace).await;
+            return;
+        },
+        res = crate::adapter_setup("Codex", crate::ADAPTER_SETUP_TIMEOUT, setup) => match res {
             Ok(thread_id) => thread_id,
             Err(e) => {
+                child.shutdown(kill_grace).await;
+                stderr_tail.wait_closed().await;
                 let _ = event_tx
                     .send(Ok(AgentEvent::Done {
                         status: DoneStatus::Errored,
                         result: None,
-                        error: Some(e.to_string()),
+                        error: Some(crate::setup_diagnostic(e, &stderr_tail)),
                         session_id: None,
                     }))
                     .await;
-                shutdown_child(&mut child, kill_grace).await;
                 return;
             }
         },
@@ -1111,7 +1112,7 @@ async fn run_session(session: Session) {
                     session_id: None,
                 }))
                 .await;
-            shutdown_child(&mut child, kill_grace).await;
+            child.shutdown(kill_grace).await;
             return;
         }
     };
@@ -1156,23 +1157,39 @@ async fn run_session(session: Session) {
     )
     .await
     {
-        shutdown_child(&mut child, kill_grace).await;
+        child.shutdown(kill_grace).await;
         return;
     }
 
     let mut router = TurnRouter::default();
-    match start_turn(&client, turn_params(&request.prompt)).await {
-        Ok(id) => router.adopt_started(id),
-        Err(e) => {
+    let first_turn = tokio::select! {
+        biased;
+        _ = event_tx.closed() => None,
+        _ = interrupt.cancelled() => None,
+        res = crate::adapter_setup("Codex first turn", crate::ADAPTER_SETUP_TIMEOUT,
+            start_turn(&client, turn_params(&request.prompt))) => Some(res),
+    };
+    match first_turn {
+        Some(Ok(id)) => router.adopt_started(id),
+        outcome => {
+            child.shutdown(kill_grace).await;
+            stderr_tail.wait_closed().await;
+            let (status, error) = match outcome {
+                Some(Err(error)) => (
+                    DoneStatus::Errored,
+                    Some(crate::setup_diagnostic(error, &stderr_tail)),
+                ),
+                None => (DoneStatus::Interrupted, None),
+                Some(Ok(_)) => unreachable!(),
+            };
             let _ = event_tx
                 .send(Ok(AgentEvent::Done {
-                    status: DoneStatus::Errored,
+                    status,
                     result: None,
-                    error: Some(e.to_string()),
+                    error,
                     session_id: Some(thread_id.clone()),
                 }))
                 .await;
-            shutdown_child(&mut child, kill_grace).await;
             return;
         }
     }
@@ -1199,13 +1216,14 @@ async fn run_session(session: Session) {
         .flatten()
         .is_some();
     let mut done_after_interrupt = false;
-    let mut escalation: Option<tokio::task::JoinHandle<()>> = None;
+    let mut escalation = owned::Escalation::idle();
     // The current turn ended on a rejected sign-in and the card was sent; its
     // Done then carries no error text (the card already says what to do).
     let mut reauth_sent = false;
 
     'main: loop {
         tokio::select! {
+            signal = escalation.ready() => escalation.apply(&child, signal, kill_grace),
             inc = incoming.recv() => match inc {
                 Some(Incoming::Notification { method, params }) => {
                 // Foreign-thread traffic FIRST: a child thread's turn/thread
@@ -1532,6 +1550,7 @@ async fn run_session(session: Session) {
                     );
                 }
 
+                Some(Incoming::OrderedResponse { .. }) => {},
                 // stdout EOF or reader gone: the app server exited.
                 Some(Incoming::Eof) | None => break 'main,
             },
@@ -1630,14 +1649,7 @@ async fn run_session(session: Session) {
                     });
                     // Escalate if the app server doesn't wind down (turn/aborted)
                     // within the grace periods: SIGTERM, then SIGKILL.
-                    if let Some(pid) = crate::process::signal_target(&child) {
-                        escalation = Some(tokio::spawn(async move {
-                            tokio::time::sleep(interrupt_grace).await;
-                            send_signal(&pid, Signal::Term);
-                            tokio::time::sleep(kill_grace).await;
-                            send_signal(&pid, Signal::Kill);
-                        }));
-                    }
+                    escalation.start(interrupt_grace);
                 } else {
                     // Idle between turns: nothing to interrupt — the terminal
                     // bookkeeping below still guarantees Done { Interrupted }.
@@ -1666,6 +1678,7 @@ async fn run_session(session: Session) {
             // must not read as a silent success — codex.ts's signal-death
             // handling, reduced to the turn-in-flight case.
             let status = child.try_wait().ok().flatten();
+            stderr_tail.wait_closed().await;
             let _ = event_tx
                 .send(Ok(AgentEvent::Done {
                     status: DoneStatus::Errored,
@@ -1681,10 +1694,7 @@ async fn run_session(session: Session) {
         }
     }
 
-    shutdown_child(&mut child, kill_grace).await;
-    if let Some(handle) = escalation {
-        handle.abort();
-    }
+    child.shutdown(kill_grace).await;
 }
 
 /// Deliver a steer as a fresh `turn/start` on the same thread (the fallback
@@ -1944,8 +1954,6 @@ fn approval_question(method: &str, params: &Value) -> UserInputQuestion {
     }
 }
 
-use crate::{Signal, send_signal, shutdown_child};
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1960,12 +1968,30 @@ mod tests {
     #[test]
     fn full_access_never_asks_and_restricted_autonomy_asks() {
         use harness_proto::SandboxLevel::*;
-        assert_eq!(approval_policy(&autonomy_request(DangerFullAccess, true), false), "never");
-        assert_eq!(approval_policy(&autonomy_request(DangerFullAccess, false), false), "never");
-        assert_eq!(approval_policy(&autonomy_request(WorkspaceWrite, true), false), "never");
-        assert_eq!(approval_policy(&autonomy_request(WorkspaceWrite, false), false), "on-request");
-        assert_eq!(approval_policy(&autonomy_request(ReadOnly, false), false), "on-request");
-        assert_eq!(approval_policy(&autonomy_request(ReadOnly, false), true), "never");
+        assert_eq!(
+            approval_policy(&autonomy_request(DangerFullAccess, true), false),
+            "never"
+        );
+        assert_eq!(
+            approval_policy(&autonomy_request(DangerFullAccess, false), false),
+            "never"
+        );
+        assert_eq!(
+            approval_policy(&autonomy_request(WorkspaceWrite, true), false),
+            "never"
+        );
+        assert_eq!(
+            approval_policy(&autonomy_request(WorkspaceWrite, false), false),
+            "on-request"
+        );
+        assert_eq!(
+            approval_policy(&autonomy_request(ReadOnly, false), false),
+            "on-request"
+        );
+        assert_eq!(
+            approval_policy(&autonomy_request(ReadOnly, false), true),
+            "never"
+        );
     }
     use serde_json::json;
 
@@ -2124,7 +2150,12 @@ mod skill_discovery_tests {
             json!({"type":"skill","name":"review","path":"/repo/a b/SKILL.md"})
         );
         assert_eq!(input[2]["path"], "/repo/other/SKILL.md");
-        assert!(!input[0]["text"].as_str().unwrap().contains("harness-invoke:"));
+        assert!(
+            !input[0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("harness-invoke:")
+        );
         for raw in [
             "$review".into(),
             format!("`{}`", a.link()),

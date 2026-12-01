@@ -38,7 +38,7 @@ pub var slide_chat_width: ?f32 = null;
 /// The column of a pane `w` wide, now `raw`, while the sidebar slides: the
 /// one it has at the slide's narrower end. Panes side by side share what
 /// the gaps between them leave.
-fn slideColumn(a: *const App, w: f32, raw: f32) ?f32 {
+fn slideColumn(a: *const App, w: f32) ?f32 {
     if (a.view.split_reveal != null) return null;
     const narrow = slide_chat_width orelse return null;
     const gaps = if (a.tabs.layout()) |s|
@@ -48,7 +48,10 @@ fn slideColumn(a: *const App, w: f32, raw: f32) ?f32 {
     const total = a.view.chrome.chat_width - gaps;
     if (total <= 1) return null;
     const pane = (w + a.view.seam_inset) * @max(0, narrow - gaps) / total - a.view.seam_inset;
-    return @import("motion_rules.zig").slideColumnWidth(raw, columnWidth(@max(0, pane)));
+    // Allow minor underdamped spring overshoot past the settled sidebar width
+    // to borrow from decorative outer margin without triggering a second
+    // line-wrap, while still clamping inside the 12pt minimum gutter (24pt total).
+    return @import("motion_rules.zig").slideColumnWidth(@max(0, w - 24), columnWidth(@max(0, pane)));
 }
 
 /// The column's width in a main area `w` wide, with its gutters.
@@ -199,7 +202,7 @@ fn rows(c: *ui.Context, a: *App, k: theme.Colors, t: *const tr.Transcript, w: f3
         if (tab.agent) |s| if (&s.transcript == t) break s;
     } else null;
     // A child's tab is in the host panel, which doesn't share the slide.
-    const sliding = if (subagent == null) slideColumn(a, w, raw_col) else null;
+    const sliding = if (subagent == null) slideColumn(a, w) else null;
     const col = sliding orelse @import("motion_rules.zig").tweenColumnWidth(tweening, raw_col, column_w);
     // The last row clears the status strip over the composer and the fade
     // band above it (`bottom_clearance + TRANSCRIPT_FADE_BAND + 8`); the
@@ -963,7 +966,7 @@ fn lane(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, hovered: b
         const buf = c.alloc().alloc(u8, 32) catch return;
         ui.text(c, formatTimestamp(buf, e.created_ms, @import("accounts.zig").localOffset(e.created_ms)), .{ .size = 12, .line_height = 12 * 1.618, .color = k.muted.alpha(0.55) });
     }
-    if (kit.copyButton(c, k, &a.view.copy_feedback, .{ .size = 24, .radius = 6, .icon = 14 })) {
+    if (kit.copyButton(c, k, &a.view.copy_feedback, .{ .size = 24, .radius = 6, .icon = 14, .label = "Copy message" })) {
         var text: std.ArrayList(u8) = .empty;
         for (e.parts.items) |*p| if (p.kind == .text) {
             if (text.items.len > 0) text.appendSlice(c.alloc(), "\n\n") catch {};
@@ -1009,7 +1012,11 @@ fn assistant(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, at: A
         partRows(c, a, k, e, e.parts.items, at, last, answer);
     if (e.status == .streaming and e.parts.items.len == 0) ui.text(c, "Working…", .{ .size = 12, .color = k.muted });
     parts_box.end();
-    if (e.status != .streaming and at.closes) lane(c, a, k, e, hovered, false);
+    if (e.status != .streaming and at.closes) {
+        // What the turn changed, once, under its last reply.
+        @import("view_turn_work.zig").line(c, a, k, at.entries, at.index, at.chat_id);
+        lane(c, a, k, e, hovered, false);
+    }
 }
 
 /// The part a finished reply's answer starts at, which a divider heads,
@@ -1100,7 +1107,7 @@ pub fn streamMarkdown(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Ent
     if (e.role == .assistant and e.status == .complete and p.kind == .text) {
         markdown.withCommandBlocks(c, k, p.text.items, a, chat_id, row_veil);
     } else {
-        markdown.withLinksVeil(c, k, p.text.items, a, chat_id, row_veil, live and !a.offscreen);
+        markdown.withStreamKey(c, k, p.text.items, a, chat_id, row_veil, live, part_id);
     }
     if (!live and row_veil != null) {
         a.view.tool_ui.veils.pruneSettled(a.gpa, part_id);
@@ -1493,7 +1500,7 @@ fn messageChip(c: *ui.Context, feedback: *kit.CopyFeedback, k: theme.Colors, lab
         ui.spacer(c);
         var copy_colors = k;
         copy_colors.hover = tone.alpha(0.12);
-        if (kit.copyButton(c, copy_colors, feedback, .{ .size = 20, .icon = 12, .color = ink.alpha(0.8) })) c.clipboard.write(c.clipboard.ctx, message);
+        if (kit.copyButton(c, copy_colors, feedback, .{ .size = 20, .icon = 12, .color = ink.alpha(0.8), .label = "Copy message" })) c.clipboard.write(c.clipboard.ctx, message);
     }
     // GPUI's line height (phi), as the GPUI renderer draws the chip.
     ui.text(c, message, rows_st(c, 12, .{ .wrap = true, .color = k.text.alpha(0.8) }));

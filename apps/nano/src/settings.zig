@@ -201,6 +201,44 @@ pub const ReduceMotion = enum {
     }
 };
 
+/// Settings › Appearance's "Motion physics", as saved in `motionScheme`.
+pub const MotionScheme = enum {
+    standard,
+    expressive,
+    crisp,
+
+    pub fn fromKey(raw: ?[]const u8) MotionScheme {
+        const k = std.mem.trim(u8, raw orelse return .standard, " \t\r\n");
+        if (std.ascii.eqlIgnoreCase(k, "expressive")) return .expressive;
+        if (std.ascii.eqlIgnoreCase(k, "crisp")) return .crisp;
+        return .standard;
+    }
+
+    pub fn key(s: MotionScheme) []const u8 {
+        return switch (s) {
+            .standard => "standard",
+            .expressive => "expressive",
+            .crisp => "crisp",
+        };
+    }
+
+    pub fn label(s: MotionScheme) []const u8 {
+        return switch (s) {
+            .standard => "Standard",
+            .expressive => "Expressive",
+            .crisp => "Crisp",
+        };
+    }
+
+    pub fn uiScheme(s: MotionScheme) @import("nanoui").ui.motion.Scheme {
+        return switch (s) {
+            .standard => .standard,
+            .expressive => .expressive,
+            .crisp => .crisp,
+        };
+    }
+};
+
 pub const sidebar_min: f32 = 224;
 pub const sidebar_max: f32 = 400;
 pub const sidebar_default: f32 = sidebar_min;
@@ -208,6 +246,36 @@ pub const sidebar_default: f32 = sidebar_min;
 /// A side panel's preferred width (`right_pane_width` in `ui_settings.rs`).
 pub const right_pane_min: f32 = 360;
 pub const right_pane_default: f32 = 520;
+
+/// Interface font family preference (`uiFontFamily`).
+pub const UiFontFamily = enum {
+    nanosans,
+    geist,
+    system,
+
+    pub fn fromKey(raw: ?[]const u8) UiFontFamily {
+        const key = std.mem.trim(u8, raw orelse return .nanosans, " \t\r\n");
+        if (std.ascii.eqlIgnoreCase(key, "geist")) return .geist;
+        if (std.ascii.eqlIgnoreCase(key, "system")) return .system;
+        return .nanosans;
+    }
+
+    pub fn label(f: UiFontFamily) []const u8 {
+        return switch (f) {
+            .nanosans => "Nanosans",
+            .geist => "Geist",
+            .system => "System",
+        };
+    }
+
+    pub fn family(f: UiFontFamily) ?[]const u8 {
+        return switch (f) {
+            .nanosans => "Nanosans",
+            .geist => "Geist",
+            .system => null,
+        };
+    }
+};
 
 /// Interface text sizes (`UiFontSize::ALL` in `typography.rs`, 16px baseline).
 pub const ui_font_sizes = [_]f32{ 12, 13, 14, 15, 16, 18, 20 };
@@ -433,6 +501,14 @@ pub const Store = struct {
 
     pub fn reduceMotion(s: *const Store) ReduceMotion {
         return ReduceMotion.fromKey(s.text("reduceMotion"));
+    }
+
+    pub fn motionScheme(s: *const Store) MotionScheme {
+        return MotionScheme.fromKey(s.text("motionScheme"));
+    }
+
+    pub fn setMotionScheme(s: *Store, scheme: MotionScheme) void {
+        s.setText("motionScheme", scheme.key());
     }
 
     /// The accent preset's name, or null for the theme's own.
@@ -955,6 +1031,14 @@ pub const Store = struct {
 
     pub fn setUiFontSize(s: *Store, size: f32) void {
         s.setNumber("uiFontSize", normalizeUiFontSize(size));
+    }
+
+    pub fn uiFontFamily(s: *const Store) UiFontFamily {
+        return UiFontFamily.fromKey(s.text("uiFontFamily"));
+    }
+
+    pub fn setUiFontFamily(s: *Store, f: UiFontFamily) void {
+        s.setText("uiFontFamily", @tagName(f));
     }
 
     /// The desktop window's last saved size, or the desktop's same first-run

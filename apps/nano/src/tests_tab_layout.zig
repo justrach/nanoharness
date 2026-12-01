@@ -168,7 +168,7 @@ test "restored transcript anchor preserves the same reading position after layou
     defer second.deinit();
     try chats(&second);
     second.settings.setTabLayout(layout);
-    try testing.expect(persistence.restore(&second));
+    try testing.expect(persistence.restore(&second, false));
     var second_fixture: TranscriptFixture = .{ .a = &second };
     var second_ui: ui.Tester = undefined;
     try second_ui.init(testing.allocator, .init(&second_fixture, TranscriptFixture.draw), .{ .width = 670, .height = 410, .dark = true });
@@ -190,7 +190,7 @@ test "legacy transcript layout defaults to bottom and waits for async history" {
     defer a.deinit();
     try chats(&a);
     a.settings.setTabLayout("{\"version\":1,\"active\":0,\"tabs\":[{\"chat\":\"a\"}]}");
-    try testing.expect(persistence.restore(&a));
+    try testing.expect(persistence.restore(&a, false));
     var fixture: TranscriptFixture = .{ .a = &a };
     var t: ui.Tester = undefined;
     try t.init(testing.allocator, .init(&fixture, TranscriptFixture.draw), .{ .width = 900, .height = 700, .dark = true });
@@ -206,13 +206,39 @@ test "legacy transcript layout defaults to bottom and waits for async history" {
     try testing.expectApproxEqAbs(max, offset, 1);
 }
 
+test "perceived speed: a saved layout restores beside a boot draft, which keeps its tab, focus and attachments" {
+    var a: App = .init(testing.allocator, testing.io, 1);
+    defer a.deinit();
+    try chats(&a);
+    const attachments = @import("app_attachments.zig");
+    a.composer.set("typed during the wait");
+    try attachments.stage(&a, "synthetic.txt", "synthetic attachment");
+    try testing.expectEqual(@as(usize, 1), attachments.count(&a));
+    a.settings.setTabLayout("{\"version\":1,\"active\":0,\"tabs\":[{\"chat\":\"a\"},{\"chat\":\"b\"}]}");
+    a.restoreTabs();
+    try testing.expect(a.tabs_ready);
+    try testing.expectEqual(@as(usize, 3), a.tabs.items.items.len);
+    try testing.expectEqualStrings("a", a.tabs.items.items[0].?);
+    try testing.expectEqualStrings("b", a.tabs.items.items[1].?);
+    try testing.expect(a.tabs.items.items[2] == null);
+    try testing.expectEqual(@as(usize, 2), a.tabs.active);
+    try testing.expect(a.selected == null);
+    try testing.expectEqualStrings("typed during the wait", a.composer.text());
+    // Staged under the boot tab's identity, which it kept.
+    try testing.expectEqual(@as(usize, 1), attachments.count(&a));
+    // No two tabs share an identity.
+    for (a.tabs.identities.items, 0..) |x, i| for (a.tabs.identities.items[i + 1 ..]) |y| {
+        try testing.expect(x.pane != y.pane and x.workspace != y.workspace);
+    };
+}
+
 test "a malformed or absent Nano layout falls back without replacing tabs" {
     var a: App = .init(testing.allocator, testing.io, 1);
     defer a.deinit();
     try chats(&a);
-    try testing.expect(!persistence.restore(&a));
+    try testing.expect(!persistence.restore(&a, false));
     try testing.expectEqual(@as(usize, 1), a.tabs.items.items.len);
     a.settings.setTabLayout("{\"version\":1,\"tabs\":[]}");
-    try testing.expect(!persistence.restore(&a));
+    try testing.expect(!persistence.restore(&a, false));
     try testing.expectEqual(@as(usize, 1), a.tabs.items.items.len);
 }

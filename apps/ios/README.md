@@ -194,7 +194,7 @@ Transcript/
 Composer/               glass pill, Send→Steer→Stop morph, QuestionPanel
                         (paged, numbered options, 220ms auto-advance)
 Theme/                  oklch→sRGB converter, exact palette,
-                        Geist/Geist Mono, motion timings + flavour words
+                        Nanosans/Geist Mono, motion timings + flavour words
 ```
 
 ### Parity notes (desktop ⇄ mobile translations)

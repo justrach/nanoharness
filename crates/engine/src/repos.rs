@@ -13,7 +13,10 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{
+    OnceLock,
+    atomic::{AtomicBool, Ordering},
+};
 use std::time::Duration;
 
 use futures::{StreamExt, stream};
@@ -139,10 +142,22 @@ struct ReposInner {
     device_id: String,
     worktrees_root: PathBuf,
     file_searches: std::sync::Mutex<HashMap<PathBuf, std::sync::Weak<tokio::sync::Mutex<()>>>>,
-    http: reqwest::Client,
+    http: OnceLock<reqwest::Client>,
     github_avatars: std::sync::Mutex<HashMap<String, String>>,
     github_avatar_pages: std::sync::Mutex<HashSet<String>>,
     file_index: FileIndexCache,
+}
+
+impl ReposInner {
+    fn http(&self) -> &reqwest::Client {
+        self.http.get_or_init(|| {
+            reqwest::Client::builder()
+                .timeout(GITHUB_AVATAR_TIMEOUT)
+                .user_agent("Comet-Git-History")
+                .build()
+                .unwrap_or_else(|_| reqwest::Client::new())
+        })
+    }
 }
 
 struct IndexedPath {
@@ -180,6 +195,11 @@ pub struct Repos {
 }
 
 impl Repos {
+    #[cfg(test)]
+    pub(crate) fn http_initialized(&self) -> bool {
+        self.inner.http.get().is_some()
+    }
+
     pub(crate) fn data_dir(&self) -> &Path {
         &self.inner.data_dir
     }
@@ -198,11 +218,7 @@ impl Repos {
                 device_id: device_id.to_string(),
                 worktrees_root,
                 file_searches: std::sync::Mutex::new(HashMap::new()),
-                http: reqwest::Client::builder()
-                    .timeout(GITHUB_AVATAR_TIMEOUT)
-                    .user_agent("Comet-Git-History")
-                    .build()
-                    .unwrap_or_else(|_| reqwest::Client::new()),
+                http: OnceLock::new(),
                 github_avatars: std::sync::Mutex::new(HashMap::new()),
                 github_avatar_pages: std::sync::Mutex::new(HashSet::new()),
                 file_index: std::sync::Mutex::new(HashMap::new()),
@@ -1022,7 +1038,7 @@ impl Repos {
 
         if should_fetch {
             let url = format!("https://api.github.com/repos/{owner}/{repo}/commits");
-            let mut request = self.inner.http.get(url).query(&[
+            let mut request = self.inner.http().get(url).query(&[
                 ("per_page", per_page.to_string()),
                 ("page", page.to_string()),
             ]);
@@ -1123,7 +1139,7 @@ impl Repos {
             return Some(path.to_string_lossy().into_owned());
         }
         tokio::fs::create_dir_all(&cache_dir).await.ok()?;
-        let response = self.inner.http.get(url).send().await.ok()?;
+        let response = self.inner.http().get(url).send().await.ok()?;
         if !response.status().is_success()
             || response
                 .content_length()

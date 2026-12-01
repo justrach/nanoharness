@@ -1,115 +1,98 @@
-//! Legacy composer cue helpers. Current desktop removed this separate
-//! card (e941a1f0d): per-file changes now live in the task-tree footer.
-//! Keep the drawing API while shared layout callers migrate, but never
-//! offer a second summary above the composer.
+//! Under a finished reply whose turn changed files: one quiet line,
+//! "3 files changed  +12 −4 · Review", that opens the Changes panel.
+//!
+//! It replaces the floating "N files changed" card over the composer,
+//! which the desktop retired because it sat over the end of the
+//! conversation after every turn that edited a file. This line is part of
+//! the transcript's flow (it covers nothing), has no card, border or fill,
+//! and is the one place a finished turn states what it changed: the tool
+//! tree's footer keeps its file summary only while the turn runs.
 const std = @import("std");
 const nanoui = @import("nanoui");
 const ui = nanoui.ui;
 const theme = @import("theme.zig");
-const icons = @import("icons.zig");
 const kit = @import("view_kit.zig");
+const tr = @import("transcript.zig");
 const turn_work = @import("turn_work.zig");
 const panels = @import("app_panels.zig");
 const App = @import("app.zig").App;
 
-/// The card's least height (`min_h(44)`), and the gap it keeps over the
-/// pill: it grows upward from there as its names wrap (`bottom_full`,
-/// `mb(SPACE_SM)`).
-pub const min_height: f32 = 44;
+/// The space over the line, and its words' line box: what the line adds
+/// to the transcript when its turn finishes.
 pub const gap: f32 = 8;
+pub const text_h: f32 = 18;
+/// The target's padding above and below the words, cancelled by an equal
+/// negative offset so the 32 px target moves nothing (DESIGN.md rule 1).
+const reach: f32 = (32 - text_h) / 2;
 
-const title_st: ui.TextStyle = .{ .size = 13, .line_height = 13 * 1.618, .weight = .medium };
-const names_st: ui.TextStyle = .{ .size = 11, .line_height = 11 * 1.618, .wrap = true };
-const badge_st: ui.TextStyle = .{ .size = 11, .line_height = 11 * 1.618, .weight = .medium };
-const mono: ui.TextStyle = .{ .size = 12, .mono = true };
-/// The border and `py(SPACE_SM)` above and below the content.
-const inset: f32 = 1 + 8;
-/// The Review pill: `py(4)` round its line, at least 24 (`min_h(24)`).
-const badge_h: f32 = @max(24, 2 * 4 + 11 * 1.618);
+/// The line under `entries[index]`, when it closes a finished turn that
+/// changed files. `chat_id` is the chat whose transcript this is.
+pub fn line(c: *ui.Context, a: *App, k: theme.Colors, entries: []const tr.Entry, index: usize, chat_id: ?[]const u8) void {
+    const l = turn_work.turnChangesLine(turn_work.turnChanges(c.alloc(), entries, index)) orelse return;
+    const latest = turn_work.isLatestTurn(entries, index);
+    // The latest turn may have finished its reply but not its work.
+    if (latest) if (chat_id) |id| if (working(a, id)) return;
+    const this_turn = latest and chatTranscript(a, entries);
 
-/// What the names have once the glyph, the counts and the badge are in.
-fn namesRoom(c: *ui.Context, t: turn_work.TurnChanges, w: f32, on: bool) f32 {
-    var room = w - 2 * (12 + 1) - 16 - 8 - (8 + 2 * 8 + c.text.width(if (on) "Showing" else "Review", badge_st));
-    if (t.additions + t.deletions > 0) room -= 8 + c.text.width(c.print("+{d}", .{t.additions}), mono) + 6 + c.text.width(c.print("-{d}", .{t.deletions}), mono);
-    return @max(64, room);
+    ui.key(c, c.print("turn-changes-{s}", .{entries[index].id}));
+    const slot = ui.div(c).row().wFull().h(gap + text_h).pt(gap);
+    defer slot.end();
+    const box = ui.div(c).row().h(32).py(reach).offset(0, -reach).gap(6).itemsCenter().rounded(4).control();
+    defer box.end();
+    const hot = box.hovered();
+    const focused = c.focus == c.node(box.index).id;
+    const label = l.label(c.alloc().alloc(u8, 96) catch return);
+    if (@import("control_behavior.zig").activate(c, box, k, label, true, false)) review(a, chat_id, this_turn);
+    const lit = hot or focused;
+    const words = kit.tabular(kit.style(c, kit.type_caption, text_h, .{ .color = if (lit) k.text else k.muted }));
+    ui.text(c, l.title(), words);
+    if (l.added().len > 0 or l.removed().len > 0) {
+        const counts = ui.div(c).row().gap(4).itemsCenter();
+        defer counts.end();
+        var st = words;
+        st.color = k.diff_add;
+        if (l.added().len > 0) ui.text(c, l.added(), st);
+        st.color = k.diff_del;
+        if (l.removed().len > 0) ui.text(c, l.removed(), st);
+    }
+    var dot = words;
+    dot.color = k.faint;
+    ui.text(c, "·", dot);
+    var action = words;
+    action.color = if (lit) k.accent else k.muted;
+    ui.text(c, turn_work.Line.action, action);
 }
 
-/// The card's height at `w`: the title over the wrapped names, or the
-/// badge if taller, inside the inset; never under `min_height`.
-pub fn cardHeight(c: *ui.Context, a: *App, t: turn_work.TurnChanges, w: f32) f32 {
-    const lines = c.text.wrap(t.names(c.alloc()), names_st, namesRoom(c, t, w, showing(a))).len;
-    const words = 13 * 1.618 + @as(f32, @floatFromInt(@max(1, lines))) * 11 * 1.618;
-    return @max(min_height, 2 * inset + @max(words, badge_h));
+/// Whether the chat's session still reports work.
+fn working(a: *App, chat_id: []const u8) bool {
+    if (a.selected) |id| if (std.mem.eql(u8, id, chat_id)) return a.selectedStatus() == .working;
+    return @import("workspace.zig").statusOf(a.sessions.items, chat_id) == .working;
 }
 
-/// Tailwind's `shadow-sm`, as GPUI's `shadow_sm`.
-const shadow_sm = [_]ui.Shadow{
-    .{ .color = .{ .a = 0.1 }, .blur = 3, .y = 1 },
-    .{ .color = .{ .a = 0.1 }, .blur = 2, .y = 1, .spread = -1 },
-};
-
-/// No detached cue in current desktop; the tree owns its file summaries.
-pub fn changes(c: *ui.Context, a: *App) ?turn_work.TurnChanges {
-    _ = c;
-    _ = a;
-    return null;
+/// Whether `entries` is a chat's own transcript (the open one or a pane's),
+/// not a subagent's, whose turns the Changes panel cannot scope to.
+fn chatTranscript(a: *App, entries: []const tr.Entry) bool {
+    if (entries.ptr == a.transcript.entries.items.ptr) return true;
+    for (a.peers.items) |*p| if (entries.ptr == p.transcript.entries.items.ptr) return true;
+    return false;
 }
 
-/// Whether the right pane shows the working tree's diff now.
-fn showing(a: *App) bool {
-    if (!a.panels.host_open) return false;
-    const t = a.panels.activeTab() orelse return false;
-    return t.kind == .diffs;
-}
-
-/// Open the right pane on the Changes tab, reusing an open one
-/// (`show_turn_changes`).
-fn show(a: *App) void {
-    for (a.panels.tabs.items, 0..) |t, i| if (t.kind == .diffs) {
-        a.panels.host_open = true;
+/// Open the Changes panel, reusing an open Changes tab, as the palette's
+/// "Open diffs" does. A line in an unfocused pane focuses that pane first,
+/// so the panel shows its chat. The latest turn's line scopes the panel to
+/// that turn (`Scope.turn`); the panel can't show an older turn alone, so
+/// an older line opens it on the working tree rather than on the latest.
+pub fn review(a: *App, chat_id: ?[]const u8, this_turn: bool) void {
+    if (chat_id) |id| {
+        const open = if (a.selected) |s| std.mem.eql(u8, s, id) else false;
+        if (!open) a.openChat(id, null);
+    }
+    const p = &a.panels;
+    if (this_turn) p.scope = .turn else if (p.scope == .turn) p.scope = .workingTree;
+    for (p.tabs.items, 0..) |t, i| if (t.kind == .diffs) {
+        p.host_open = true;
+        a.view.strip.focused = .host;
         return panels.showTab(a, i);
     };
     panels.addDiffsTab(a);
-}
-
-/// The card, `w` wide.
-pub fn card(c: *ui.Context, a: *App, k: theme.Colors, t: turn_work.TurnChanges, w: f32) void {
-    ui.key(c, "turn-changes-card");
-    var b = ui.div(c).row().w(w).h(cardHeight(c, a, t, w)).px(12 + 1).py(inset).gap(8).itemsCenter().rounded(10).border(k.border).borderW(1).bg(k.card).shadows(&shadow_sm);
-    if (b.hovered()) b = b.bg(k.raised);
-    defer b.end();
-    if (b.clicked()) show(a);
-    icons.icon(c, .document, 16, k.accent, 0);
-    const on = showing(a);
-    const stats = t.additions + t.deletions > 0;
-    const plus = c.print("+{d}", .{t.additions});
-    const minus = c.print("-{d}", .{t.deletions});
-    const badge = if (on) "Showing" else "Review";
-    {
-        // The names wrap rather than cut off (75560f0fb).
-        const words = ui.div(c).column().w(namesRoom(c, t, w, on));
-        defer words.end();
-        // The frame keeps the words: not a buffer on this stack.
-        const buf = c.alloc().alloc(u8, 32) catch return;
-        var st = title_st;
-        st.color = k.text;
-        ui.text(c, t.title(buf), st);
-        var ns = names_st;
-        ns.color = k.muted;
-        ui.text(c, t.names(c.alloc()), ns);
-    }
-    if (stats) {
-        const counts = ui.div(c).row().gap(6).itemsCenter();
-        defer counts.end();
-        var st = mono;
-        st.color = k.success;
-        ui.text(c, plus, st);
-        st.color = k.danger;
-        ui.text(c, minus, st);
-    }
-    const pill = ui.div(c).row().h(badge_h).px(8).itemsCenter().rounded(6).bg(if (on) k.accent_wash else k.raised);
-    defer pill.end();
-    var st = badge_st;
-    st.color = if (on) k.accent else k.muted;
-    ui.text(c, badge, st);
 }

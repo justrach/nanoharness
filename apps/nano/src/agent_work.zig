@@ -262,7 +262,7 @@ pub fn derive(
                 else if (p.questions.len > 0 and p.questions[0].header.len > 0)
                     p.questions[0].header
                 else
-                    "Waiting on your answer";
+                    "Needs you";
                 break;
             }
         }
@@ -640,4 +640,30 @@ test "809 derive merges todo checklist, substeps, live WatchToolProgress tail, a
     try testing.expectEqualStrings("Lean verifier", w.agents[0].title);
     try testing.expectEqualStrings("claude-opus-4-6", w.agents[0].model);
     try testing.expectEqualStrings("Proving card_within_window", w.agents[0].detail);
+}
+
+test "a pending question with no words of its own reads as Needs you" {
+    const testing = std.testing;
+    var t: tr.Transcript = .{ .gpa = testing.allocator };
+    defer t.deinit();
+    var parsed = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\{"reset":[
+        \\  {"id":"u1","role":"user","parts":[{"id":"up","kind":"text","text":"Synthetic task"}]},
+        \\  {"id":"a1","role":"assistant","status":"streaming","parts":[
+        \\    {"id":"ask","kind":"input","requestId":"synthetic-request","resolved":false,"questions":[]}]}
+        \\]}
+    , .{});
+    defer parsed.deinit();
+    try t.apply(parsed.value);
+    var prog: progress_mod.State = .init(testing.allocator);
+    defer prog.deinit();
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const w = derive(arena.allocator(), t.entries.items, &prog, true);
+    var found = false;
+    for (w.steps) |s| if (s.asks_first) {
+        try testing.expectEqualStrings("Needs you", s.label);
+        found = true;
+    };
+    try testing.expect(found);
 }

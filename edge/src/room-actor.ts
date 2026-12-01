@@ -3,9 +3,9 @@
  * actor over PostgreSQL's store of record (room-core.ts has the logic).
  *
  * The actor holds members, grants, last seq and a ring of recent posts in
- * memory, assigns seq, and acks a post only after PostgreSQL has it; then it
- * broadcasts to connected sockets. It keeps nothing durable of its own but
- * two markers: `room` (its id, so a cold alarm knows what to load) and
+ * memory. In ledger mode it commits posts to local SQLite, flushes them to
+ * PostgreSQL and then delivers the device nudges recorded in SQLite. It also
+ * keeps two markers: `room` (its id, so a cold alarm knows what to load) and
  * `destroyed` (a tombstone that answers 410 room_destroyed forever). On wake
  * it reloads from PostgreSQL; an actor that had a room but finds no row was
  * swept or destroyed elsewhere, so it wipes itself — the two sides heal
@@ -128,10 +128,6 @@ export class RoomActor implements DurableObject {
   private flushTimer: ReturnType<typeof setTimeout> | null = null;
   /** What the alarm is currently set to, so unchanged schedules skip the write. */
   private alarmAt: number | null | undefined = undefined;
-  /** Devices owed a rooms-wakes nudge (device → its user), sent only once
-   * the posts that woke them are in PostgreSQL: their engine reads the body
-   * from there. A failed flush keeps them for the retry that lands. */
-  private pendingNudges = new Map<string, string>();
 
   constructor(
     private readonly ctx: DurableObjectState,
@@ -216,6 +212,10 @@ export class RoomActor implements DurableObject {
       throw new RoomError(404, "room_not_found");
     }
     this.core = core;
+    const ledger = this.ledger();
+    if (ledger && (ledger.hasUnflushed() || ledger.hasPendingNudges())) {
+      this.flushDueAt ??= Date.now() + FLUSH_SAFETY_MS;
+    }
     await this.schedule();
     return core;
   }
@@ -283,10 +283,14 @@ export class RoomActor implements DurableObject {
           }
           if (result === "idle" || !ledger.hasUnflushed()) break;
         }
-        // Writes that arrived during the flush get their own (timer) flush.
-        this.flushDueAt = ledger.hasUnflushed() ? Date.now() + FLUSH_SAFETY_MS : null;
-        // Everything is in PostgreSQL now: the woken devices can drain.
-        if (!ledger.hasUnflushed()) await this.sendPendingNudges();
+        // A device reads the body from PostgreSQL, never from this actor's ledger.
+        if (!ledger.hasUnflushed()) {
+          await Promise.all(ledger.pendingNudges(25).map(async ({ id, deviceId, userId }) => {
+            ledger.finishNudge(id, await this.nudge(deviceId, userId));
+          }));
+        }
+        this.flushDueAt = ledger.hasUnflushed() ? Date.now() + FLUSH_SAFETY_MS
+          : ledger.hasPendingNudges() ? Date.now() + FLUSH_RETRY_MS : null;
       } catch (err) {
         console.error(JSON.stringify({ event: "room_ledger_flush_failed", room: roomId, error: String(err) }));
         this.flushDueAt = Date.now() + FLUSH_RETRY_MS;
@@ -435,18 +439,26 @@ export class RoomActor implements DurableObject {
       }
       case "/post": {
         const result = await this.post(core, caller, body);
-        await this.schedule();
         if (!result.duplicate) {
-          this.broadcast(core, { type: "message", roomId: core.room.id, message: result.message });
-          // Another person's engine reads the wake's body from PostgreSQL, so
-          // the post must be written behind before their device is nudged.
-          if (result.external.some((w) => w.verdict === "allowed")) {
-            for (const w of result.external) {
-              if (w.verdict === "allowed" && w.deviceId) this.pendingNudges.set(w.deviceId, w.userId);
-            }
-            this.ctx.waitUntil(this.ledger() ? this.flushNow() : this.sendPendingNudges());
+          const devices = new Map<string, string>();
+          for (const w of result.external) {
+            if (w.verdict === "allowed" && w.deviceId) devices.set(w.deviceId, w.userId);
           }
+          if (devices.size) {
+            const ledger = this.ledger();
+            if (ledger) {
+              ledger.queueNudges(devices);
+              this.flushDueAt ??= Date.now() + FLUSH_SAFETY_MS;
+              await this.schedule();
+              this.ctx.waitUntil(this.flushNow());
+            } else {
+              // Without write-behind the post is already in the underlying store.
+              this.ctx.waitUntil(Promise.all([...devices].map(([device, user]) => this.nudge(device, user))));
+            }
+          }
+          this.broadcast(core, { type: "message", roomId: core.room.id, message: result.message });
         }
+        await this.schedule();
         return json(result);
       }
       case "/invite":
@@ -522,31 +534,21 @@ export class RoomActor implements DurableObject {
     }
   }
 
-  private async sendPendingNudges(): Promise<void> {
-    if (!this.pendingNudges.size) return;
-    const owed = [...this.pendingNudges].map(([deviceId, userId]) => ({ deviceId, userId, verdict: "allowed" }));
-    this.pendingNudges.clear();
-    await this.nudgeExternal(owed);
-  }
-
-  /** Tell each allowed target's device it has room wakes to collect. The
-   * device room queues the nudge durably while the device is offline. */
-  private async nudgeExternal(external: { deviceId: string; userId: string; verdict: string }[]): Promise<void> {
-    const devices = new Map<string, string>();
-    for (const w of external) if (w.verdict === "allowed" && w.deviceId) devices.set(w.deviceId, w.userId);
-    await Promise.all(
-      [...devices].map(([deviceId, userId]) =>
-        this.env.DEVICE_ROOMS.get(this.env.DEVICE_ROOMS.idFromName(`d2/${deviceId}`))
-          .fetch("https://device/nudge", {
-            method: "POST",
-            headers: { [AUTH_USER_HEADER]: userId, "content-type": "application/json" },
-            body: JSON.stringify({ chatId: ROOM_WAKES_NUDGE })
-          })
-          .catch((err) =>
-            console.error(JSON.stringify({ event: "room_wake_nudge_failed", device: deviceId, error: String(err) }))
-          )
-      )
-    );
+  /** Success means the device room accepted the nudge, even if its device is offline. */
+  private async nudge(deviceId: string, userId: string): Promise<boolean> {
+    try {
+      const res = await this.env.DEVICE_ROOMS.get(this.env.DEVICE_ROOMS.idFromName(`d2/${deviceId}`))
+        .fetch("https://device/nudge", {
+          method: "POST",
+          headers: { [AUTH_USER_HEADER]: userId, "content-type": "application/json" },
+          body: JSON.stringify({ chatId: ROOM_WAKES_NUDGE })
+        });
+      if (res.ok) return true;
+      console.error(JSON.stringify({ event: "room_wake_nudge_failed", status: res.status }));
+    } catch {
+      console.error(JSON.stringify({ event: "room_wake_nudge_failed" }));
+    }
+    return false;
   }
 
   /** Idle expiry for ephemeral rooms, on freshly loaded state. */
@@ -558,15 +560,19 @@ export class RoomActor implements DurableObject {
       const ledger = this.ledger();
       if (ledger) {
         const roomId = this.core?.room.id ?? (await this.ctx.storage.get<string>("room"));
+        this.flushDueAt = null;
+        this.alarmAt = null; // it just fired
         if (roomId && !this.core) {
           try {
             await this.loaded(roomId);
-          } catch {
+          } catch (err) {
+            if (!(err instanceof RoomError && (err.status === 404 || err.status === 410))) {
+              this.flushDueAt = Date.now() + FLUSH_RETRY_MS;
+              await this.schedule();
+            }
             return;
           }
         }
-        this.flushDueAt = null;
-        this.alarmAt = null; // it just fired
         await this.flushNow();
         if (await this.destroyed()) return;
       }

@@ -564,26 +564,177 @@ theorem scope_change_or_unmount_clears_selection (sameScope sourceMounted : Bool
     selectionSurvivesFrame sameScope false = false := by
   cases sameScope <;> cases sourceMounted <;> decide
 
-/-- Startup tab restoration fencing & archived-chat exclusion (`App.restoreTabs`, `#797`):
+/-- Startup tab restoration & archived-chat exclusion (`App.restoreTabs`, `#797`):
 1. `shouldRestoreSavedTabs`: asynchronous `onChats` arrival restores saved tabs only
-   once (`!tabsReady`), on a single untouched boot tab (`singleEmptyTab`), when no
-   chat was already selected (`!hasSelectedChat`) and the user has not typed, staged
-   attachments, or picked a project/device on the boot canvas (`!hasDirtyBootDraft`).
+   once (`!tabsReady`), on the single boot tab (`singleEmptyTab`), when no chat was
+   already selected (`!hasSelectedChat`: a prompt sent during the wait opened one).
 2. `restorableTabChat`: a chat ID in `openTabs` or `tabLayout` is restorable iff it
-   exists in `chats`, is NOT `archived`, and is not already open in another tab. -/
-def shouldRestoreSavedTabs (tabsReady hasSelectedChat singleEmptyTab hasDirtyBootDraft : Bool) : Bool :=
-  !tabsReady && !hasSelectedChat && singleEmptyTab && !hasDirtyBootDraft
+   exists in `chats`, is NOT `archived`, and is not already open in another tab.
+
+`#797` first made a dirty boot draft (text typed, attachments staged, a project,
+device or mode picked on the boot canvas) *cancel* the restore, because restoring
+turned the boot tab into the first saved chat and the draft went with it. That
+theorem (`dirty_boot_draft_blocks_tab_restore`) is replaced: the saved tabs now
+always come back, and the boot draft keeps a tab of its own (`restoreOnSync`), so
+neither the draft nor the saved tabs are lost. -/
+def shouldRestoreSavedTabs (tabsReady hasSelectedChat singleEmptyTab : Bool) : Bool :=
+  !tabsReady && !hasSelectedChat && singleEmptyTab
 
 def restorableTabChat (chatExists isArchived alreadyOpen : Bool) : Bool :=
   chatExists && !isArchived && !alreadyOpen
 
-theorem dirty_boot_draft_blocks_tab_restore (tabsReady hasSelectedChat singleEmptyTab : Bool) :
-    shouldRestoreSavedTabs tabsReady hasSelectedChat singleEmptyTab true = false := by
-  cases tabsReady <;> cases hasSelectedChat <;> cases singleEmptyTab <;> rfl
-
 theorem archived_chat_never_restores_into_open_tabs (chatExists alreadyOpen : Bool) :
     restorableTabChat chatExists true alreadyOpen = false := by
   cases chatExists <;> cases alreadyOpen <;> rfl
+
+/-- A dirty boot draft no longer stands in the way of restoring saved tabs. -/
+theorem dirty_boot_draft_does_not_block_tab_restore :
+    shouldRestoreSavedTabs false false true = true := rfl
+
+/-! #### Where the boot draft lands (`restoreOnSync`)
+
+A composer after restore is a `Pane`: the saved tab it came from (`saved i`, with
+that tab's parked draft) or the boot tab (`boot`, with what was typed at boot).
+The boot draft is the composer text plus everything else typed or picked during
+the wait (attachments, model, project, device, mode): `bootIntent` covers the
+rest, and it travels with the text as one draft. -/
+inductive PaneOrigin where
+  | saved (index : Nat)
+  | boot
+deriving DecidableEq, Repr, BEq
+
+structure Pane where
+  origin : PaneOrigin
+  draft  : String
+deriving DecidableEq, Repr, BEq
+
+/-- The boot tab's composer. -/
+def Pane.isBoot (p : Pane) : Bool :=
+  match p.origin with
+  | .boot => true
+  | .saved _ => false
+
+structure BootState where
+  /-- Each saved tab's parked draft, in tab order. -/
+  saved      : List String
+  savedFocus : Nat
+  /-- What was typed in the composer before the first sync. -/
+  bootDraft  : String
+  /-- Attachments, picks or mode chosen before the first sync. -/
+  bootIntent : Bool
+  /-- A prompt was sent during the wait (it opened a chat). -/
+  sent       : Bool
+deriving Repr
+
+structure Restored where
+  panes : List Pane
+  focus : Nat
+deriving Repr
+
+def BootState.dirty (s : BootState) : Bool := s.bootDraft != "" || s.bootIntent
+
+def savedPanes : Nat → List String → List Pane
+  | _, [] => []
+  | i, d :: ds => ⟨.saved i, d⟩ :: savedPanes (i + 1) ds
+
+/-- The rule: saved tabs come back whenever they exist and nothing was sent;
+a dirty boot draft keeps a tab of its own after them and keeps the focus, so
+the caret never leaves what is being typed and no parked draft is written
+over. A clean boot opens on the saved focus. Once a prompt was sent, the sent
+chat stays (the saved tabs are not reopened over it; its text is in the chat,
+not a composer). -/
+def restoreOnSync (s : BootState) : Restored :=
+  if s.sent then { panes := [⟨.boot, ""⟩], focus := 0 }
+  else if s.saved = [] then { panes := [⟨.boot, s.bootDraft⟩], focus := 0 }
+  else if s.dirty then
+    { panes := savedPanes 0 s.saved ++ [⟨.boot, s.bootDraft⟩], focus := s.saved.length }
+  else { panes := savedPanes 0 s.saved, focus := min s.savedFocus (s.saved.length - 1) }
+
+/-- The 3-second give-up (`view_newchat.boot_hold_s`) only decides what the pane
+draws behind the composer; the composer is drawn and takes typing throughout. -/
+def composerDrawnDuringWait (_holding : Bool) : Bool := true
+
+def giveUp (s : BootState) : BootState := s
+
+/-- Typing during the wait: the same whether the pane is still holding or has
+given up (`held`). -/
+def typeDuringWait (s : BootState) (_held : Bool) (text : String) : BootState :=
+  { s with bootDraft := s.bootDraft ++ text }
+
+theorem savedPanes_no_boot (i : Nat) (ds : List String) :
+    (savedPanes i ds).filter Pane.isBoot = [] := by
+  induction ds generalizing i with
+  | nil => rfl
+  | cons d ds ih => simp [savedPanes, Pane.isBoot, ih]
+
+theorem savedPanes_length (i : Nat) (ds : List String) :
+    (savedPanes i ds).length = ds.length := by
+  induction ds generalizing i with
+  | nil => rfl
+  | cons d ds ih => simp [savedPanes, ih]
+
+theorem savedPanes_drafts (i : Nat) (ds : List String) :
+    (savedPanes i ds).map Pane.draft = ds := by
+  induction ds generalizing i with
+  | nil => rfl
+  | cons d ds ih => simp [savedPanes, ih]
+
+/-- (1) No loss: what was typed before restore is the text of exactly one
+composer afterwards, the boot tab's. (A boot with nothing typed has nothing to
+lose: `clean_boot_has_no_text`.) -/
+theorem boot_draft_is_in_exactly_one_composer (s : BootState) (hs : s.sent = false)
+    (ht : s.bootDraft ≠ "") :
+    ((restoreOnSync s).panes.filter Pane.isBoot).map Pane.draft = [s.bootDraft] := by
+  have hd : s.dirty = true := by simp [BootState.dirty, ht]
+  unfold restoreOnSync
+  simp only [hs]
+  by_cases h0 : s.saved = []
+  · simp [h0]
+    exact ⟨⟨.boot, s.bootDraft⟩, rfl, rfl⟩
+  · simp [h0, hd, List.filter_append, savedPanes_no_boot]
+    exact ⟨⟨.boot, s.bootDraft⟩, rfl, rfl⟩
+
+/-- A clean boot has no draft to keep. -/
+theorem clean_boot_has_no_text (s : BootState) (hd : s.dirty = false) : s.bootDraft = "" := by
+  unfold BootState.dirty at hd
+  simp at hd
+  exact hd.1
+
+/-- (2) No overwrite and (3) restored: when nothing was sent, the saved tabs come
+back first, in order, each with its own parked draft unchanged. -/
+theorem saved_tabs_restored_unchanged (s : BootState) (hs : s.sent = false) :
+    ∃ rest, (restoreOnSync s).panes = savedPanes 0 s.saved ++ rest := by
+  unfold restoreOnSync
+  simp only [hs]
+  by_cases h0 : s.saved = []
+  · exact ⟨[⟨.boot, s.bootDraft⟩], by simp [h0, savedPanes]⟩
+  · by_cases hd : s.dirty = true
+    · exact ⟨[⟨.boot, s.bootDraft⟩], by simp [h0, hd]⟩
+    · exact ⟨[], by simp [h0, hd]⟩
+
+theorem parked_drafts_unchanged (s : BootState) (hs : s.sent = false) :
+    ((restoreOnSync s).panes.take s.saved.length).map Pane.draft = s.saved := by
+  obtain ⟨rest, h⟩ := saved_tabs_restored_unchanged s hs
+  rw [h, List.take_append_of_le_length (by simp [savedPanes_length])]
+  rw [List.take_of_length_le (by simp [savedPanes_length])]
+  exact savedPanes_drafts 0 s.saved
+
+/-- (4) Focus stays with what is being typed: a dirty boot draft ends focused. -/
+theorem focus_on_boot_draft (s : BootState) (hs : s.sent = false) (hd : s.dirty = true) :
+    (restoreOnSync s).panes[(restoreOnSync s).focus]? = some ⟨.boot, s.bootDraft⟩ := by
+  unfold restoreOnSync
+  simp only [hs]
+  by_cases h0 : s.saved = []
+  · simp [h0]
+  · simp [h0, hd, savedPanes_length]
+
+/-- (5) The give-up cannot drop the draft: the composer is drawn either way,
+typing lands the same, and the restore after a give-up is the restore without. -/
+theorem give_up_keeps_draft (s : BootState) (held : Bool) (text : String) :
+    composerDrawnDuringWait held = true ∧
+    typeDuringWait s true text = typeDuringWait s false text ∧
+    restoreOnSync (giveUp s) = restoreOnSync s := by
+  exact ⟨rfl, rfl, rfl⟩
 
 /-- Sidebar `Open workspaces` visibility (`view_sidebar.zig:openWorkspaces`):
 Every open workspace tab is listed in the sidebar tree when workspaces are shown,
@@ -630,7 +781,8 @@ def desktopRegressionCube : Bool :=
   decideCopyTarget false false true == .pageSlice &&
   selectionSurvivesFrame false true == false &&
   selectionSurvivesFrame true false == false &&
-  shouldRestoreSavedTabs false false true true == false &&
+  shouldRestoreSavedTabs false false true == true &&
+  shouldRestoreSavedTabs false true true == false &&
   restorableTabChat true true false == false &&
   workspaceVisibleInSidebarFixed true true == true &&
   isInlineMathDelimiterPair false false false false true false true == false

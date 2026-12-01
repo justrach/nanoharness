@@ -392,13 +392,37 @@ impl RunJournal {
         after_seq: u64,
     ) -> Result<Vec<(u64, AgentEvent)>, JournalError> {
         let path = self.path_for(chat_id);
-        if !path.exists() {
-            return Ok(Vec::new());
+        let mut file = match File::open(&path) {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(e.into()),
+        };
+        if after_seq > 0 {
+            // Most subscribers already have the prefix. Only use the suffix
+            // if it contains their cursor; otherwise keep the full-replay
+            // rules (including a replaced journal whose last seq is smaller).
+            const WINDOW: u64 = 64 * 1024;
+            let len = file.metadata()?.len();
+            if len > WINDOW {
+                file.seek(SeekFrom::Start(len - WINDOW))?;
+                let mut tail = vec![0; WINDOW as usize];
+                match file.read_exact(&mut tail) {
+                    Ok(()) => {
+                        if let Some(events) = replay_suffix(&tail, after_seq) {
+                            return Ok(events);
+                        }
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => (),
+                    Err(e) => return Err(e.into()),
+                }
+                file.rewind()?;
+            }
         }
-        let all = read_lines(&path)?;
-        let last_seq = all.last().map(|(seq, _)| *seq).unwrap_or(0);
+        let mut all = read_file_lines(file, &path)?;
+        let last_seq = all.last().map_or(0, |(seq, _)| *seq);
         let from = if after_seq > last_seq { 0 } else { after_seq };
-        Ok(all.into_iter().filter(|(seq, _)| *seq > from).collect())
+        all.retain(|(seq, _)| *seq > from);
+        Ok(all)
     }
 
     /// The last event in a chat's journal, if any (ignores a torn tail line).
@@ -447,13 +471,43 @@ impl RunJournal {
     }
 }
 
-/// Parse every valid line; malformed lines (torn tail writes) are skipped.
+/// This window starts at an arbitrary byte in the journal. Discard the
+/// first (possibly partial) record and read back to an exact cursor. Seq is
+/// monotonic by construction; if the cursor is outside this suffix (including
+/// after a file replacement), let the ordinary parser choose what to replay.
+fn replay_suffix(bytes: &[u8], after_seq: u64) -> Option<Vec<(u64, AgentEvent)>> {
+    let (_, lines) = bytes.split_at(bytes.iter().position(|&b| b == b'\n')? + 1);
+    let mut out = Vec::new();
+    for line in lines.rsplit(|&b| b == b'\n') {
+        if line.is_empty() {
+            continue;
+        }
+        let parsed: JournalLine = match serde_json::from_slice(line) {
+            Ok(parsed) => parsed,
+            // A trailing, interrupted write is normal. A malformed line of
+            // valid UTF-8 is ignored by the full parser too.
+            Err(_) if std::str::from_utf8(line).is_ok() => continue,
+            Err(_) => return None,
+        };
+        if parsed.seq == after_seq {
+            out.reverse();
+            return Some(out);
+        }
+        if parsed.seq < after_seq {
+            return None;
+        }
+        out.push((parsed.seq, parsed.event));
+    }
+    None
+}
+
+#[cfg(test)]
 fn read_lines(path: &Path) -> Result<Vec<(u64, AgentEvent)>, JournalError> {
-    let file = match File::open(path) {
-        Ok(f) => f,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => return Err(e.into()),
-    };
+    read_file_lines(File::open(path)?, path)
+}
+
+/// Parse every valid line; malformed lines (torn tail writes) are skipped.
+fn read_file_lines(file: File, path: &Path) -> Result<Vec<(u64, AgentEvent)>, JournalError> {
     let mut out = Vec::new();
     for line in BufReader::new(file).lines() {
         let line = line?;
@@ -838,6 +892,58 @@ mod tests {
         let all = journal.replay("chat-1", 0).unwrap();
         assert_eq!(all.len(), 2);
         assert_eq!(all[1].0, 2);
+    }
+
+    #[test]
+    fn replay_falls_back_for_a_cursor_in_a_cut_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let journal = RunJournal::open(dir.path()).unwrap();
+        journal.append("wide", &text("first")).unwrap();
+        journal.append("wide", &text(&"x".repeat(75_000))).unwrap();
+        journal.append("wide", &text("last")).unwrap();
+        let full = journal.replay("wide", 0).unwrap();
+        for n in 1..=3 {
+            assert_eq!(journal.replay("wide", n).unwrap(), full[n as usize..]);
+        }
+        assert_eq!(journal.replay("wide", 4).unwrap(), full);
+    }
+
+    #[test]
+    fn near_tail_replay_cost_tracks_the_suffix_not_the_full_journal() {
+        let dir = tempfile::tempdir().unwrap();
+        let journal = RunJournal::open(dir.path()).unwrap();
+        let path = journal.path_for("busy");
+        let mut writer = std::io::BufWriter::new(File::create(&path).unwrap());
+        let event = text("synthetic event");
+        for seq in 1..=100_000 {
+            serde_json::to_writer(&mut writer, &JournalLineRef { seq, event: &event }).unwrap();
+            writer.write_all(b"\n").unwrap();
+        }
+        writer.write_all(b"{torn").unwrap();
+        writer.flush().unwrap();
+        drop(writer);
+        let mut full = Vec::new();
+        let mut suffix = Vec::new();
+        for _ in 0..5 {
+            let at = std::time::Instant::now();
+            let reference = journal.replay("busy", 0).unwrap();
+            full.push(at.elapsed());
+            let at = std::time::Instant::now();
+            let recent = journal.replay("busy", 99_990).unwrap();
+            suffix.push(at.elapsed());
+            assert_eq!(recent, reference[99_990..]);
+        }
+        full.sort();
+        suffix.sort();
+        eprintln!(
+            "journal: 100000 events, {} bytes, median full {:?}, median last ten {:?}",
+            path.metadata().unwrap().len(),
+            full[2],
+            suffix[2]
+        );
+        assert!(suffix[2] * 5 < full[2], "catch-up rescanned the journal");
+        assert!(journal.replay("busy", 100_000).unwrap().is_empty());
+        assert_eq!(journal.replay("busy", 100_001).unwrap().len(), 100_000);
     }
 
     /// The backward tail scan agrees with a full parse when lines straddle

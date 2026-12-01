@@ -560,13 +560,19 @@ export async function handleFetch(request: Request, env: Env, installSh: string)
 
 export async function handleScheduled(env: Env): Promise<void> {
   if (!env.HYPERDRIVE) return;
-  const ids = await sweepExpiredRooms(env, Math.floor(Date.now() / 1000));
-  await Promise.all(
-    ids.map((id) =>
-      roomActorStub(env.ROOM_ACTORS, id)
-        .fetch(`https://room/wipe?room=${id}`, { method: "POST" })
-        .catch((err) => console.error(JSON.stringify({ event: "room_wipe_failed", room: id, error: String(err) })))
-    )
-  );
+  // Bound the DELETE itself: unselected rooms remain eligible on the next tick.
+  const limit = 25;
+  const ids = await sweepExpiredRooms(env, Math.floor(Date.now() / 1000), limit);
+  const concurrent = 5;
+  for (let i = 0; i < ids.length; i += concurrent) {
+    await Promise.all(ids.slice(i, i + concurrent).map(async (id) => {
+      try {
+        const res = await roomActorStub(env.ROOM_ACTORS, id).fetch(`https://room/wipe?room=${encodeURIComponent(id)}`, { method: "POST" });
+        if (!res.ok) console.error(JSON.stringify({ event: "room_wipe_failed", status: res.status }));
+      } catch {
+        console.error(JSON.stringify({ event: "room_wipe_failed" }));
+      }
+    }));
+  }
   if (ids.length > 0) console.log(JSON.stringify({ event: "rooms_swept", count: ids.length }));
 }

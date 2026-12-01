@@ -85,6 +85,7 @@ pub const TextSystem = struct {
     wraps: @import("wrap_cache.zig").WrapCache(Line) = .{},
     family: ?[]const u8 = null,
     mono_family: ?[]const u8 = null,
+    cache_drops: u64 = 0,
     /// Every size times this (`Context.setZoom`).
     zoom: f32 = 1,
     /// The portable typesetter currently uses its own line breaks for both.
@@ -149,6 +150,7 @@ pub const TextSystem = struct {
     }
 
     fn dropCaches(self: *TextSystem) void {
+        self.cache_drops += 1;
         self.fonts.clearRetainingCapacity();
         self.run_fonts.clearRetainingCapacity();
         self.run_faces.clearRetainingCapacity();

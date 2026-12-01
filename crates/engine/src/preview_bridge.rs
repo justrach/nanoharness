@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -131,6 +132,8 @@ pub struct PreviewService {
     catalog: Catalog,
     catalog_path: PathBuf,
     device_name: String,
+    stopped: Arc<AtomicBool>,
+    start_gate: Arc<tokio::sync::Mutex<()>>,
     inner: Arc<Mutex<ServiceHandle>>,
 }
 
@@ -150,6 +153,8 @@ impl PreviewService {
             catalog: Catalog::new(device_id),
             catalog_path,
             device_name,
+            stopped: Arc::new(AtomicBool::new(false)),
+            start_gate: Arc::new(tokio::sync::Mutex::new(())),
             inner: Arc::new(Mutex::new(ServiceHandle {
                 stop_tx,
                 task: None,
@@ -162,7 +167,11 @@ impl PreviewService {
     }
 
     pub async fn start(&self, projects: Arc<dyn Fn() -> Vec<PathBuf> + Send + Sync>) {
-        self.shutdown().await;
+        self.stop_existing().await;
+        let _gate = self.start_gate.lock().await;
+        if self.stopped.load(Ordering::Acquire) {
+            return;
+        }
         let Some(cli) = zig_helper::find_zig_cli() else {
             tracing::debug!("Zig harness binary not found; preview daemon not started");
             return;
@@ -256,12 +265,7 @@ impl PreviewService {
         guard.task = Some(handle);
     }
 
-    pub fn stop(&self) {
-        let guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-        guard.stop_tx.send_replace(true);
-    }
-
-    pub async fn shutdown(&self) {
+    async fn stop_existing(&self) {
         let task = {
             let mut guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
             guard.stop_tx.send_replace(true);
@@ -270,5 +274,17 @@ impl PreviewService {
         if let Some(task) = task {
             let _ = task.await;
         }
+    }
+
+    pub fn stop(&self) {
+        self.stopped.store(true, Ordering::Release);
+        let guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        guard.stop_tx.send_replace(true);
+    }
+
+    pub async fn shutdown(&self) {
+        self.stopped.store(true, Ordering::Release);
+        let _gate = self.start_gate.lock().await;
+        self.stop_existing().await;
     }
 }

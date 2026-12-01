@@ -280,6 +280,7 @@ test "⌘K Switch theme toggles repeatedly and Default system theme restores sys
     h.t.settle(1);
     try testing.expect(h.t.hasText("Default system theme"));
     try testing.expect(h.t.hasText("Default System"));
+    @import("tests_settings_reveal.zig").reveal(&h.t, "Use default");
     try h.t.clickText("Use default");
     h.t.settle(1);
     try testing.expect(appearance.isSystemDefault(&h.a));
@@ -288,10 +289,7 @@ test "⌘K Switch theme toggles repeatedly and Default system theme restores sys
     appearance.setMode(&h.a, .light);
     h.t.settle(1);
     try testing.expect(!appearance.isSystemDefault(&h.a));
-    if (h.t.findText("Theme")) |anchor| {
-        h.t.scroll(anchor.x + 20, anchor.y + 40, -640);
-        h.t.settle(1);
-    }
+    @import("tests_settings_reveal.zig").reveal(&h.t, "Default System");
     try h.t.clickText("Default System");
     h.t.settle(1);
     try testing.expect(appearance.isSystemDefault(&h.a));
