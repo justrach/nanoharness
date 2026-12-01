@@ -190,6 +190,10 @@ fn topFade(c: *ui.Context, a: *const App, k: theme.Colors, scroll_box: u64) void
     }
 }
 
+/// The live reply's glide to its end, under the scroll box's id: the
+/// `scroll_cap` a following box may scroll to this frame.
+const glide_salt: u32 = 0x7363_6361;
+
 /// A live turn is positioned once, not chased as its content grows. Only an
 /// explicit send starts another anchor; manual scrolling always remains free.
 pub const TurnAnchor = struct { turn: u64, pending: bool = true };
@@ -301,6 +305,22 @@ fn rows(c: *ui.Context, a: *App, k: theme.Colors, t: *const tr.Transcript, w: f3
         c.scroll_seen.put(c.gpa, drawn.box, offset) catch {};
         c.scroll_follow.put(c.gpa, drawn.box, false) catch {};
     };
+    // A new column re-breaks the rows: what the reader looked at stays.
+    const hold = blk: {
+        const was = a.view.wrap_cols.get(drawn.box) orelse 0;
+        a.view.wrap_cols.put(a.gpa, drawn.box, col) catch {};
+        const viewport = c.rects.get(drawn.box);
+        const turn_rect = if (anchor) |x| (if (x.pending) null else c.rects.get(x.turn)) else null;
+        const in_view = if (viewport) |v| (if (turn_rect) |r| r.y < v.y + v.h and r.y + r.h > v.y else false) else false;
+        const following = c.scroll_follow.get(drawn.box) orelse true;
+        const h = @import("motion_rules.zig").rewrapHold(was, col, following, in_view);
+        if (h == .turn) {
+            // Where the last layout showed it, with this frame's wheel.
+            const moved = (c.scroll.get(drawn.box) orelse 0) - (c.scroll_seen.get(drawn.box) orelse 0);
+            c.node(scroll).style.scroll_anchor = .{ .id = anchor.?.turn, .y = turn_rect.?.y - viewport.?.y - moved };
+        }
+        break :blk h;
+    };
     if (subagent == null and t == &a.transcript) {
         if (streaming and !a.offscreen and !c.reduced_motion and !just_stuck and a.view.rail.glide == null) {
             const last_e = &entries_[entries_.len - 1];
@@ -311,20 +331,28 @@ fn rows(c: *ui.Context, a: *App, k: theme.Colors, t: *const tr.Transcript, w: f3
                 a.view.stream_glide_until = c.time + 0.32;
             }
             const follow = c.scroll_follow.get(drawn.box) orelse true;
-            if (follow) {
+            if (follow and hold == .end) {
+                // Uncapped, this layout pins the re-broken end; the glide
+                // starts from there in the next.
+                _ = c.scroll_cap.remove(drawn.box);
+                a.view.stream_repin = true;
+                c.animationFrame();
+            } else if (follow) {
                 const max_s = c.scroll_max.get(drawn.box) orelse 0;
-                const cap = ui.spring(c, drawn.box, 0x7363_6361, max_s, .{ .response = 0.20, .damping = 1.0 });
+                if (a.view.stream_repin) ui.jump(c, drawn.box, glide_salt, max_s);
+                a.view.stream_repin = false;
+                const cap = ui.spring(c, drawn.box, glide_salt, max_s, .{ .response = 0.20, .damping = 1.0 });
                 c.scroll_cap.put(c.gpa, drawn.box, @max(0, cap)) catch {};
                 if (@abs(cap - max_s) > 0.25 or c.time < a.view.stream_glide_until) {
                     c.animationFrame();
                 }
             } else {
-                ui.jump(c, drawn.box, 0x7363_6361, c.scroll.get(drawn.box) orelse 0);
+                ui.jump(c, drawn.box, glide_salt, c.scroll.get(drawn.box) orelse 0);
                 _ = c.scroll_cap.remove(drawn.box);
             }
         } else {
             a.view.stream_sig = 0;
-            ui.jump(c, drawn.box, 0x7363_6361, c.scroll_max.get(drawn.box) orelse 0);
+            ui.jump(c, drawn.box, glide_salt, c.scroll_max.get(drawn.box) orelse 0);
             _ = c.scroll_cap.remove(drawn.box);
         }
     }
@@ -722,7 +750,15 @@ const Remeasure = struct {
         if (self.pending) c.animationFrame();
         if (self.total == 0 and self.above == 0) return;
         if (c.scroll_max.getPtr(box)) |max| max.* = @max(0, max.* + self.total);
-        if (c.scroll_follow.get(box) orelse true) return;
+        if (c.scroll_follow.get(box) orelse true) {
+            // Rows measured again are not text arrived: a live reply's
+            // glide moves by as much at once, so the end stays in view.
+            if (c.scroll_cap.getPtr(box)) |cap| {
+                cap.* = @max(0, cap.* + self.total);
+                ui.jump(c, box, glide_salt, cap.*);
+            }
+            return;
+        }
         if (c.scroll.getPtr(box)) |at| at.* = @max(0, at.* + self.above);
         if (c.scroll_seen.getPtr(box)) |seen| seen.* = @max(0, seen.* + self.above);
     }

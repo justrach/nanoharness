@@ -351,6 +351,11 @@ pub const Style = struct {
     /// A scrolling box that stays at its end as its content grows, while
     /// it was at its end: logs, chats, terminals.
     follow_end: bool = false,
+    /// A scrolling box that keeps one box inside it where the reader saw
+    /// it through this layout, whatever above it changed height (text
+    /// re-broken at a new width): its offset moves by as much, within its
+    /// range. CSS's scroll anchoring, for the layouts that set it.
+    scroll_anchor: ?ScrollAnchor = null,
     /// Its texts (and its children's) can be selected with the pointer and
     /// copied, as a terminal's or a page's (`selection.zig`).
     selectable: bool = false,
@@ -422,6 +427,10 @@ pub const Style = struct {
 
 /// A spring as SwiftUI writes one (`motion.zig`).
 pub const Spring = struct { response: f32, damping: f32 };
+
+/// The box `id` (a node's id) held `y` points below its scrolling
+/// ancestor's top (`Style.scroll_anchor`).
+pub const ScrollAnchor = struct { id: u64, y: f32 };
 
 /// Bytes [start, end) of a text drawn their own way: a color (ANSI
 /// output, syntax), and for rich text a weight, italics, the monospaced

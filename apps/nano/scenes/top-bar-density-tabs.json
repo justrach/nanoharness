@@ -1,0 +1,240 @@
+{
+ "width": 1440,
+ "height": 900,
+ "dark": true,
+ "scale": 2,
+ "surface": "opaque",
+ "devices": [
+  {
+   "id": "local",
+   "name": "Studio"
+  },
+  {
+   "id": "remote",
+   "name": "Build box"
+  }
+ ],
+ "spaces": [
+  {
+   "id": "s",
+   "deviceId": "local",
+   "path": "/synthetic/fieldnotes",
+   "gitDetected": true
+  },
+  {
+   "id": "r",
+   "deviceId": "local",
+   "path": "/synthetic/atlas",
+   "gitDetected": true
+  },
+  {
+   "id": "x",
+   "deviceId": "remote",
+   "path": "/synthetic/remote-lab",
+   "gitDetected": true
+  }
+ ],
+ "chats": [
+  {
+   "id": "a",
+   "deviceId": "local",
+   "title": "Release notes",
+   "archived": false,
+   "spaceId": "r",
+   "lastMessageAt": "2026-10-20T00:00:00Z"
+  },
+  {
+   "id": "b",
+   "deviceId": "local",
+   "title": "Onboarding flow",
+   "archived": false,
+   "spaceId": "s",
+   "lastMessageAt": "2026-10-19T00:00:00Z"
+  },
+  {
+   "id": "c",
+   "deviceId": "local",
+   "title": "Flaky sync test",
+   "archived": false,
+   "spaceId": "s",
+   "lastMessageAt": "2026-10-18T00:00:00Z"
+  },
+  {
+   "id": "d",
+   "deviceId": "local",
+   "title": "Profile cold start",
+   "archived": false,
+   "spaceId": "r",
+   "lastMessageAt": "2026-10-17T00:00:00Z"
+  },
+  {
+   "id": "e",
+   "deviceId": "local",
+   "title": "Pricing page copy",
+   "archived": false,
+   "spaceId": "s",
+   "lastMessageAt": "2026-10-16T00:00:00Z"
+  },
+  {
+   "id": "f",
+   "deviceId": "remote",
+   "title": "Audit icon sizes",
+   "archived": false,
+   "spaceId": "x",
+   "lastMessageAt": "2026-10-15T00:00:00Z"
+  },
+  {
+   "id": "g",
+   "deviceId": "local",
+   "title": "Port parser to Zig",
+   "archived": false,
+   "spaceId": "r",
+   "lastMessageAt": "2026-10-14T00:00:00Z"
+  },
+  {
+   "id": "h",
+   "deviceId": "local",
+   "title": "Queue retry logic",
+   "archived": false,
+   "spaceId": "s",
+   "lastMessageAt": "2026-10-13T00:00:00Z"
+  },
+  {
+   "id": "i",
+   "deviceId": "local",
+   "title": "Migration guide",
+   "archived": false,
+   "spaceId": "s",
+   "lastMessageAt": "2026-10-12T00:00:00Z"
+  },
+  {
+   "id": "j",
+   "deviceId": "local",
+   "title": "Scroll physics",
+   "archived": false,
+   "spaceId": "r",
+   "lastMessageAt": "2026-10-11T00:00:00Z"
+  },
+  {
+   "id": "k",
+   "deviceId": "local",
+   "title": "Crash triage",
+   "archived": false,
+   "spaceId": "s",
+   "lastMessageAt": "2026-10-10T00:00:00Z"
+  },
+  {
+   "id": "l",
+   "deviceId": "local",
+   "title": "Roadmap review",
+   "archived": false,
+   "spaceId": "s",
+   "lastMessageAt": "2026-10-09T00:00:00Z"
+  }
+ ],
+ "sessions": [
+  {
+   "chatId": "c",
+   "status": "awaitingInput"
+  },
+  {
+   "chatId": "g",
+   "status": "awaitingInput"
+  },
+  {
+   "chatId": "k",
+   "status": "errored",
+   "updatedAt": "2026-10-30T00:00:00Z"
+  }
+ ],
+ "open": "a",
+ "steps": [
+  {
+   "press": "cmd+t"
+  },
+  {
+   "click": "Onboarding flow"
+  },
+  {
+   "press": "cmd+t"
+  },
+  {
+   "click": "Flaky sync test"
+  },
+  {
+   "press": "cmd+t"
+  },
+  {
+   "click": "Profile cold start"
+  },
+  {
+   "press": "cmd+t"
+  },
+  {
+   "click": "Pricing page copy"
+  },
+  {
+   "press": "cmd+t"
+  },
+  {
+   "click": "Audit icon sizes"
+  },
+  {
+   "press": "cmd+t"
+  },
+  {
+   "click": "Port parser to Zig"
+  },
+  {
+   "press": "cmd+t"
+  },
+  {
+   "click": "Queue retry logic"
+  },
+  {
+   "press": "cmd+t"
+  },
+  {
+   "click": "Migration guide"
+  },
+  {
+   "press": "cmd+t"
+  },
+  {
+   "click": "Scroll physics"
+  },
+  {
+   "press": "cmd+t"
+  },
+  {
+   "click": "Crash triage"
+  },
+  {
+   "press": "cmd+t"
+  },
+  {
+   "click": "Roadmap review"
+  },
+  {
+   "wait": 0.4
+  },
+  {
+   "snap": "12-tabs"
+  },
+  {
+   "press": "ctrl+cmd+f"
+  },
+  {
+   "wait": 0.4
+  },
+  {
+   "snap": "12-tabs-fullscreen"
+  },
+  {
+   "press": "ctrl+cmd+f"
+  },
+  {
+   "wait": 0.4
+  }
+ ]
+}

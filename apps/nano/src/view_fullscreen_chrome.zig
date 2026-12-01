@@ -400,13 +400,19 @@ pub fn chatHeader(
         const trailing_w: f32 = if (is_split) 74 else 128;
         const proj_style: ui.TextStyle = .{ .size = 11, .line_height = 14, .weight = .medium };
         const meta_style: ui.TextStyle = .{ .size = 10.5, .line_height = 14 };
-        const show_proj = proj_name != null and pane_w >= 240;
+        // As the window's pane headers: in a split only the focused pane
+        // names its project and branch, and another pane its computer only
+        // where it differs from the focused pane's.
+        const focus_chips = focused or !is_split;
+        const focused_dev: ?[]const u8 = if (a.selected) |sel| (if (a.findChat(sel)) |fc| fc.device_id else null) else null;
+        const dev_differs = if (dev_id) |d| (if (focused_dev) |f| !std.mem.eql(u8, d, f) else true) else false;
+        const show_proj = proj_name != null and pane_w >= 240 and focus_chips;
         const proj_max: f32 = if (show_proj) @min(@min(130, pane_w * 0.24), @ceil(c.text.width(proj_name.?, proj_style))) else 0;
         const proj_w: f32 = if (proj_max > 0) proj_max + 20 else 0;
-        const show_branch = branch != null and pane_w >= 390;
+        const show_branch = branch != null and pane_w >= 390 and focus_chips;
         const branch_max: f32 = if (show_branch) @min(@min(135, pane_w * 0.22), @ceil(c.text.width(branch.?, meta_style))) else 0;
         const branch_w: f32 = if (branch_max > 0) branch_max + 26 else 0;
-        const show_device = device_name != null and (is_remote or pane_w >= 620);
+        const show_device = device_name != null and (is_remote or pane_w >= 620) and (focus_chips or dev_differs);
         const device_max: f32 = if (show_device) @min(@min(120, pane_w * 0.18), @ceil(c.text.width(device_name.?, meta_style))) else 0;
         const device_w: f32 = if (device_max > 0) device_max + 24 else 0;
         const lead_icon_w: f32 = (if (focused) @as(f32, 11) else 0) + 18;

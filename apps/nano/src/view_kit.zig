@@ -549,7 +549,13 @@ pub fn glyphText(c: *ui.Context, s: []const u8, st: ui.TextStyle) void {
 /// list's titles).
 pub fn ellipsisText(c: *ui.Context, s: []const u8, st: ui.TextStyle, max_w: f32) void {
     if (max_w <= 0) return;
-    if (c.text.width(s, st) <= max_w) return ui.text(c, s, st);
+    ui.text(c, ellipsized(c, s, st, max_w), st);
+}
+
+/// What `ellipsisText` draws, without drawing it (for a rolling label).
+pub fn ellipsized(c: *ui.Context, s: []const u8, st: ui.TextStyle, max_w: f32) []const u8 {
+    if (max_w <= 0) return "";
+    if (c.text.width(s, st) <= max_w) return s;
     // `truncate_line`: the cut's trailing blanks and ASCII punctuation go.
     var end = truncateAt(c, s, st, max_w);
     // Ensure the shaped "{kept}…" fits `max_w` even when full-run shaping
@@ -558,11 +564,11 @@ pub fn ellipsisText(c: *ui.Context, s: []const u8, st: ui.TextStyle, max_w: f32)
     while (end > 0) {
         const kept = std.mem.trimEnd(u8, s[0..end], " \t\n\r!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~");
         const candidate = c.print("{s}…", .{kept});
-        if (c.text.width(candidate, st) <= max_w) return ui.text(c, candidate, st);
+        if (c.text.width(candidate, st) <= max_w) return candidate;
         end -= 1;
         while (end > 0 and (s[end] & 0xC0) == 0x80) end -= 1;
     }
-    ui.text(c, "…", st);
+    return "…";
 }
 
 /// Where GPUI cuts `s` for an ellipsis (`LineWrapper::should_truncate_line`):
