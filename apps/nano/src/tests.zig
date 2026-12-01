@@ -140,6 +140,7 @@ test {
     _ = @import("tests_ui_split.zig");
     _ = @import("tests_ui_tab_strip.zig");
     _ = @import("tests_ui_top_bar_density.zig");
+    _ = @import("tests_ui_windowed_chrome.zig");
     _ = @import("tests_streaming.zig");
     _ = @import("tests_ui_streaming_visibility.zig");
     _ = @import("tests_ui_redraw.zig");

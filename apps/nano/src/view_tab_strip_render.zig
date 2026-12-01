@@ -121,6 +121,14 @@ fn trailingReserve(a: *const App) f32 {
     return if (width > 0) width + 10 else 0;
 }
 
+/// A side-by-side split, not zoomed, draws a row of pane headers under the
+/// title bar (`slot`), one per pane: in a window, the panes' own headers.
+pub fn paneRowShown(a: *const App) bool {
+    if (a.view.settings_open) return false;
+    const s = a.tabs.layout() orelse return false;
+    return s.axis == .horizontal and !s.zoomed and strip.layoutExpanded(a) == null and s.panes.items.len > 1;
+}
+
 pub fn layout(c: *ui.Context, a: *const App) Layout {
     const left = @max(strip.leftInset(a), a.view.chrome.leading);
     if (a.view.settings_open or strip.count(a) <= 1) return .{ .left = left };
@@ -168,7 +176,7 @@ pub fn layout(c: *ui.Context, a: *const App) Layout {
         .columns = columns,
         // Horizontal splits always have a pane row, even on wide windows.
         // Opening a utility must not move the pane headers between rows.
-        .pane_row = in_row and (if (split) |s| s.panes.items.len > 1 else false),
+        .pane_row = paneRowShown(a),
     };
 }
 
