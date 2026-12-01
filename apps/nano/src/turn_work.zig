@@ -64,6 +64,70 @@ pub fn latestTurnChanges(a: Allocator, entries: []const transcript.Entry) ?TurnC
     return t;
 }
 
+/// The line under a finished turn that changed files: "3 files changed",
+/// "+12" and "−4" (each only when it isn't zero), then Review.
+pub const Line = struct {
+    files: usize,
+    additions: u64,
+    deletions: u64,
+    buf: [80]u8 = undefined,
+    title_len: u8 = 0,
+    added_len: u8 = 0,
+    removed_len: u8 = 0,
+
+    pub const action = "Review";
+
+    /// "1 file changed" / "3 files changed".
+    pub fn title(l: *const Line) []const u8 {
+        return l.buf[0..l.title_len];
+    }
+
+    /// "+12", or "" when nothing was added.
+    pub fn added(l: *const Line) []const u8 {
+        return l.buf[l.title_len..][0..l.added_len];
+    }
+
+    /// "−4", or "" when nothing was removed.
+    pub fn removed(l: *const Line) []const u8 {
+        return l.buf[@as(usize, l.title_len) + l.added_len ..][0..l.removed_len];
+    }
+
+    /// Its accessible name: the words it shows, in order.
+    pub fn label(l: *const Line, buf: []u8) []const u8 {
+        var w: std.Io.Writer = .fixed(buf);
+        w.writeAll(l.title()) catch return l.title();
+        for ([_][]const u8{ l.added(), l.removed() }) |count| if (count.len > 0) {
+            w.print(" {s}", .{count}) catch return l.title();
+        };
+        w.writeAll(" · " ++ action) catch return l.title();
+        return w.buffered();
+    }
+};
+
+/// The line for `changes`, or null when the turn changed nothing.
+pub fn turnChangesLine(changes: ?TurnChanges) ?Line {
+    _ = changes;
+    return null;
+}
+
+/// The changes the line under `entries[i]` reports: null unless it is the
+/// last reply of its turn, nothing in the turn is still streaming, and the
+/// turn changed a file.
+pub fn turnChanges(a: Allocator, entries: []const transcript.Entry, i: usize) ?TurnChanges {
+    _ = a;
+    _ = entries;
+    _ = i;
+    return null;
+}
+
+/// Whether `entries[i]` is in the transcript's latest turn: no human
+/// prompt comes after it.
+pub fn isLatestTurn(entries: []const transcript.Entry, i: usize) bool {
+    _ = entries;
+    _ = i;
+    return false;
+}
+
 fn add(a: Allocator, files: *std.ArrayList([]const u8), path: []const u8) void {
     for (files.items) |f| if (std.mem.eql(u8, f, path)) return;
     files.append(a, path) catch {};
@@ -176,6 +240,152 @@ test "names cap at three (names_cap_at_three)" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     try testing.expectEqualStrings("x.rs, y.rs, z.rs, +1 more", t.names(arena.allocator()));
+}
+
+fn editPart(gpa: Allocator, id: []const u8, tool: transcript.ToolKind, path: []const u8, additions: u64, deletions: u64, is_error: bool) !transcript.Part {
+    var p = try part(gpa, tool, path, is_error);
+    gpa.free(p.id);
+    p.id = try gpa.dupe(u8, id);
+    p.additions = additions;
+    p.deletions = deletions;
+    return p;
+}
+
+fn changed(files: usize, additions: u64, deletions: u64) TurnChanges {
+    const S = struct {
+        const names: [12][]const u8 = @splat("synthetic.txt");
+    };
+    return .{ .files = S.names[0..files], .additions = additions, .deletions = deletions };
+}
+
+test "turn changes line says file or files by count" {
+    const one = turnChangesLine(changed(1, 3, 1)) orelse return error.NoLine;
+    try testing.expectEqualStrings("1 file changed", one.title());
+    const two = turnChangesLine(changed(2, 3, 1)) orelse return error.NoLine;
+    try testing.expectEqualStrings("2 files changed", two.title());
+    const twelve = turnChangesLine(changed(12, 3, 1)) orelse return error.NoLine;
+    try testing.expectEqualStrings("12 files changed", twelve.title());
+    try testing.expectEqualStrings("Review", Line.action);
+}
+
+test "turn changes line shows only the counts that are not zero" {
+    const both = turnChangesLine(changed(3, 12, 4)) orelse return error.NoLine;
+    try testing.expectEqualStrings("+12", both.added());
+    try testing.expectEqualStrings("−4", both.removed());
+    var b: [96]u8 = undefined;
+    try testing.expectEqualStrings("3 files changed +12 −4 · Review", both.label(&b));
+    // A copy keeps its words: the slices are taken from the copy's buffer.
+    const copy = both;
+    try testing.expectEqualStrings("3 files changed", copy.title());
+    const added_only = turnChangesLine(changed(1, 3, 0)) orelse return error.NoLine;
+    try testing.expectEqualStrings("+3", added_only.added());
+    try testing.expectEqualStrings("", added_only.removed());
+    try testing.expectEqualStrings("1 file changed +3 · Review", added_only.label(&b));
+    const removed_only = turnChangesLine(changed(1, 0, 7)) orelse return error.NoLine;
+    try testing.expectEqualStrings("", removed_only.added());
+    try testing.expectEqualStrings("−7", removed_only.removed());
+    const neither = turnChangesLine(changed(2, 0, 0)) orelse return error.NoLine;
+    try testing.expectEqualStrings("", neither.added());
+    try testing.expectEqualStrings("", neither.removed());
+    try testing.expectEqualStrings("2 files changed · Review", neither.label(&b));
+    const huge = turnChangesLine(changed(1, std.math.maxInt(u64), std.math.maxInt(u64))) orelse return error.NoLine;
+    try testing.expectEqualStrings("+18446744073709551615", huge.added());
+    try testing.expectEqualStrings("−18446744073709551615", huge.removed());
+}
+
+test "turn changes line is absent for a turn that changed nothing" {
+    try testing.expect(turnChangesLine(null) == null);
+    try testing.expect(turnChangesLine(changed(0, 0, 0)) == null);
+    try testing.expect(turnChangesLine(changed(0, 5, 2)) == null);
+}
+
+test "turn changes count each turn's own successful edits" {
+    const gpa = testing.allocator;
+    var entries = [_]transcript.Entry{
+        try entry(gpa, .user, &.{}),
+        try entry(gpa, .assistant, &.{
+            try editPart(gpa, "a", .editFile, "src/old.rs", 2, 1, false),
+            try editPart(gpa, "b", .exec, "", 0, 0, false),
+        }),
+        try entry(gpa, .user, &.{}),
+        try entry(gpa, .assistant, &.{
+            try editPart(gpa, "c", .editFile, "src/a.rs", 3, 1, false),
+            try editPart(gpa, "d", .editFile, "src/a.rs", 2, 2, false),
+            try editPart(gpa, "e", .writeFile, "notes/new.md", 5, 0, false),
+            try editPart(gpa, "f", .editFile, "src/b.rs", 9, 9, true),
+            try editPart(gpa, "g", .exec, "", 0, 0, false),
+            try editPart(gpa, "h", .readFile, "src/c.rs", 0, 0, false),
+        }),
+    };
+    defer for (&entries) |*e| e.deinit(gpa);
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const first = turnChanges(arena.allocator(), &entries, 1) orelse return error.NoChanges;
+    try testing.expectEqual(@as(usize, 1), first.files.len);
+    try testing.expectEqualStrings("src/old.rs", first.files[0]);
+    try testing.expectEqual(@as(u64, 2), first.additions);
+    try testing.expectEqual(@as(u64, 1), first.deletions);
+    const second = turnChanges(arena.allocator(), &entries, 3) orelse return error.NoChanges;
+    try testing.expectEqual(@as(usize, 2), second.files.len);
+    try testing.expectEqualStrings("src/a.rs", second.files[0]);
+    try testing.expectEqualStrings("notes/new.md", second.files[1]);
+    try testing.expectEqual(@as(u64, 10), second.additions);
+    try testing.expectEqual(@as(u64, 3), second.deletions);
+    // A prompt has no line of its own.
+    try testing.expect(turnChanges(arena.allocator(), &entries, 0) == null);
+    try testing.expect(turnChanges(arena.allocator(), &entries, 2) == null);
+    try testing.expect(turnChanges(arena.allocator(), &entries, entries.len) == null);
+}
+
+test "turn changes belong to the turn's last reply" {
+    const gpa = testing.allocator;
+    var entries = [_]transcript.Entry{
+        try entry(gpa, .user, &.{}),
+        try entry(gpa, .assistant, &.{try editPart(gpa, "a", .editFile, "src/a.rs", 1, 0, false)}),
+        try entry(gpa, .assistant, &.{try editPart(gpa, "b", .applyPatch, "src/b.rs", 0, 2, false)}),
+    };
+    defer for (&entries) |*e| e.deinit(gpa);
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    try testing.expect(turnChanges(arena.allocator(), &entries, 1) == null);
+    const t = turnChanges(arena.allocator(), &entries, 2) orelse return error.NoChanges;
+    try testing.expectEqual(@as(usize, 2), t.files.len);
+    try testing.expectEqual(@as(u64, 1), t.additions);
+    try testing.expectEqual(@as(u64, 2), t.deletions);
+}
+
+test "turn changes wait for the turn to finish" {
+    const gpa = testing.allocator;
+    var entries = [_]transcript.Entry{
+        try entry(gpa, .user, &.{}),
+        try entry(gpa, .assistant, &.{try editPart(gpa, "a", .editFile, "src/a.rs", 1, 0, false)}),
+        try entry(gpa, .assistant, &.{try editPart(gpa, "b", .editFile, "src/b.rs", 1, 0, false)}),
+    };
+    defer for (&entries) |*e| e.deinit(gpa);
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    try testing.expect(turnChanges(arena.allocator(), &entries, 2) != null);
+    entries[2].status = .streaming;
+    try testing.expect(turnChanges(arena.allocator(), &entries, 2) == null);
+    entries[2].status = .complete;
+    entries[1].status = .streaming;
+    try testing.expect(turnChanges(arena.allocator(), &entries, 2) == null);
+    entries[1].status = .aborted;
+    try testing.expect(turnChanges(arena.allocator(), &entries, 2) != null);
+}
+
+test "turn changes know the latest turn" {
+    const gpa = testing.allocator;
+    var entries = [_]transcript.Entry{
+        try entry(gpa, .user, &.{}),
+        try entry(gpa, .assistant, &.{}),
+        try entry(gpa, .user, &.{}),
+        try entry(gpa, .assistant, &.{}),
+    };
+    defer for (&entries) |*e| e.deinit(gpa);
+    try testing.expect(!isLatestTurn(&entries, 1));
+    try testing.expect(isLatestTurn(&entries, 3));
+    try testing.expect(isLatestTurn(entries[0..2], 1));
 }
 
 test "a diff's lines added and removed are the shortest edit's" {
