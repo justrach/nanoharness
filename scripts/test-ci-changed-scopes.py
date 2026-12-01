@@ -56,7 +56,7 @@ class CiChangedScopesTests(unittest.TestCase):
         self.assertTrue(s["win_ui"])
         self.assertTrue(s["win_app"])
         self.assertTrue(s["ui_macos_job"])
-        for k in ("rust_core", "ui_session_sync", "ui_macos_rust", "win_engine", "cursor_rust", "preview_rust", "preview_edge", "android"):
+        for k in ("rust_core", "ui_session_sync", "ui_macos_rust", "win_engine", "preview_rust", "preview_edge", "android"):
             self.assertFalse(s[k], f"expected {k}=False")
 
     def test_nano_release_pr_version_bump_skips_rust(self) -> None:
@@ -68,19 +68,19 @@ class CiChangedScopesTests(unittest.TestCase):
         self.assertTrue(s["win_ui"])
         self.assertTrue(s["win_app"])
         self.assertTrue(s["ui_macos_job"])
-        for k in ("rust_core", "ui_session_sync", "ui_macos_rust", "win_engine", "cursor_rust", "preview_rust", "android"):
+        for k in ("rust_core", "ui_session_sync", "ui_macos_rust", "win_engine", "preview_rust", "preview_edge", "android"):
             self.assertFalse(s[k], f"expected {k}=False")
 
     def test_meaningful_cargo_change_enables_all_rust_and_android(self) -> None:
         s = mod.classify_scopes(["Cargo.toml", "Cargo.lock"], cargo_meaningful=True)
-        for k in ("rust_core", "ui_session_sync", "ui_macos_rust", "ui_macos_job", "win_app", "win_engine", "cursor_rust", "preview_rust", "android"):
+        for k in ("rust_core", "ui_session_sync", "ui_macos_rust", "ui_macos_job", "win_app", "win_engine", "preview_rust", "android"):
             self.assertTrue(s[k], f"expected {k}=True")
         self.assertFalse(s["nano_ui"])
         self.assertFalse(s["win_ui"])
 
     def test_crates_engine_enables_engine_and_preview_not_android(self) -> None:
         s = mod.classify_scopes(["crates/engine/src/lib.rs"], False)
-        for k in ("rust_core", "ui_session_sync", "ui_macos_rust", "ui_macos_job", "win_app", "win_engine", "cursor_rust", "preview_rust"):
+        for k in ("rust_core", "ui_session_sync", "ui_macos_rust", "ui_macos_job", "win_app", "win_engine", "preview_rust"):
             self.assertTrue(s[k], f"expected {k}=True")
         for k in ("nano_ui", "win_ui", "preview_edge", "android"):
             self.assertFalse(s[k], f"expected {k}=False")
@@ -96,7 +96,7 @@ class CiChangedScopesTests(unittest.TestCase):
                 scopes = mod.classify_scopes([path], False)
                 for key in ("win_ui", "win_app", "win_engine"):
                     self.assertTrue(scopes[key], f"expected {key}=True")
-                for key in ("rust_core", "cursor_rust", "preview_rust", "android"):
+                for key in ("rust_core", "preview_rust", "android"):
                     self.assertFalse(scopes[key], f"expected {key}=False")
 
     def test_workflow_only_pr_runs_windows_but_skips_unrelated_rust_and_android(self) -> None:
@@ -108,7 +108,7 @@ class CiChangedScopesTests(unittest.TestCase):
         self.assertTrue(s["win_ui"])
         self.assertTrue(s["win_app"])
         self.assertTrue(s["win_engine"])
-        for k in ("rust_core", "ui_session_sync", "ui_macos_rust", "cursor_rust", "preview_rust", "android"):
+        for k in ("rust_core", "ui_session_sync", "ui_macos_rust", "preview_rust", "preview_edge", "android"):
             self.assertFalse(s[k], f"expected {k}=False")
 
     def test_workflow_dispatch_and_missing_base_fail_open(self) -> None:
@@ -129,7 +129,7 @@ class CiChangedScopesTests(unittest.TestCase):
         self.assertTrue(s["nano_ui"])
         self.assertTrue(s["win_ui"])
         self.assertTrue(s["ui_macos_job"])
-        for k in ("rust_core", "ui_session_sync", "ui_macos_rust", "win_app", "win_engine", "cursor_rust", "preview_rust", "android"):
+        for k in ("rust_core", "ui_session_sync", "ui_macos_rust", "win_app", "win_engine", "preview_rust", "android"):
             self.assertFalse(s[k], f"expected v0.2.203 release to skip {k}")
 
 
