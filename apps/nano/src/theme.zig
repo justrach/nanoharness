@@ -1,14 +1,14 @@
 //! Harness's desktop palettes from crates/theme's exported registry.
 //! Surface treatment is resolved separately; the sidebar shares the shell,
 //! while rounded conversation panels use the background writing plane.
-//! System type on macOS (Geist elsewhere), Geist Mono for code.
+//! Nanosans interface type by default (Geist and System selectable in
+//! Settings -> Appearance); Geist Mono for code.
 const nanoui = @import("nanoui");
 const Color = nanoui.ui.Color;
 
-// GPUI's font-kit maps CoreText's SF Medium trait (0.23) above CSS 500.
-// Its CSS 400–500 matching rule therefore selects SF Regular for MEDIUM.
-// Match that system-family selection, without changing monospaced weights.
-pub const ui_medium_weight: nanoui.ui.Weight = if (@import("builtin").os.tag == .macos) .regular else .medium;
+// With Nanosans as the default interface font across platforms, use true
+// medium weight uniformly (without changing monospaced code weights).
+pub const ui_medium_weight: nanoui.ui.Weight = .medium;
 
 pub const Colors = struct {
     dark: bool,
@@ -106,6 +106,14 @@ pub const Colors = struct {
         const on: Color = .{ .r = 0.985, .g = 0.985, .b = 0.985 };
         if (contrast(on, k.accent) >= 4.5) return on;
         return if (contrast(black, k.accent) >= contrast(white, k.accent)) black else white;
+    }
+
+    /// Best readable foreground (`0xfbfbfb` when >= 4.5:1, else `black` or
+    /// `white`) over any opaque fill `bg`.
+    pub fn onColor(_: Colors, bg: Color) Color {
+        const on: Color = .{ .r = 0.985, .g = 0.985, .b = 0.985 };
+        if (contrast(on, bg) >= 4.5) return on;
+        return if (contrast(black, bg) >= contrast(white, bg)) black else white;
     }
 };
 
@@ -285,22 +293,22 @@ pub fn ui(dark: bool) nanoui.ui.Theme {
     t.muted = k.muted;
     t.border = k.border;
     t.accent = k.accent;
-    t.accent_hover = k.accent.mix(if (dark) white else black, 0.14);
-    t.accent_text = black;
+    const adj = @import("model_color.zig").adjustLightnessOklch(k.accent.r, k.accent.g, k.accent.b, if (dark) 0.06 else -0.06);
+    t.accent_hover = .{ .r = adj.r, .g = adj.g, .b = adj.b, .a = k.accent.a };
+    t.accent_text = k.onAccent();
     t.track = k.raised;
     t.danger = k.danger;
     t.success = k.success;
-    // UiFontFamily::default_for_platform: native system type on macOS.
-    t.font = if (@import("builtin").os.tag == .macos) null else "Geist";
+    t.font = "Nanosans";
     t.mono_font = "Geist Mono";
     return t;
 }
 
 var fonts_registered = false;
 
-/// Geist and Geist Mono from the GPUI app's own files, before any window:
+/// Bundled Nanosans, Geist, and Geist Mono registered before any window:
 /// most Macs don't have them installed, and a missing family falls back
-/// to the system's font, wider and lighter.
+/// to the system's font.
 pub fn registerFonts() void {
     if (fonts_registered) return;
     fonts_registered = true;

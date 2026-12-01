@@ -32,7 +32,10 @@ pub const compact_single_height: f32 = 46;
 /// Clamps the top edge below the 38pt window titlebar (`header_height + 6`)
 /// so agent tabs are never clipped against the top bar.
 pub fn placement(anchor: ui.Rect, size: ui.Size, new_chat: bool, wanted: f32) struct { x: f32, y: f32, h: f32 } {
-    const top_margin: f32 = @import("panel_chrome.zig").header_height + 6;
+    return placementTop(anchor, size, new_chat, wanted, @import("panel_chrome.zig").header_height + 6);
+}
+
+pub fn placementTop(anchor: ui.Rect, size: ui.Size, new_chat: bool, wanted: f32, top_margin: f32) struct { x: f32, y: f32, h: f32 } {
     const above = @max(0, anchor.y - top_margin - 6);
     const below = @max(0, size.h - anchor.y - anchor.h - 14);
     const down = (new_chat and below >= 180) or (above < 180 and below > above);
@@ -59,11 +62,13 @@ pub fn opened(a: *App) void {
     p.detail = null;
     p.hover_target = null;
     p.detail_rect = null;
-    p.starred = a.selected == null and p.favorites.items.len > 0;
+    p.starred = showsTabs(a) and a.selected == null and p.favorites.items.len > 0;
     p.reveal = true;
     p.height = list_height;
     a.ensureModels(a.target().harness);
     _ = models.ensureCatalog(a, a.target().harness, true);
+    // Starred regroups here, and holds still while the picker is open.
+    p.snapshotStarred(a.gpa);
     if (p.starred) for (a.harnesses.items) |h| {
         if (h.offered) _ = models.ensureCatalog(a, h.id, false);
     };
@@ -116,21 +121,26 @@ pub fn stageCurrentCompact(a: *App) void {
         (a.gpa.dupe(u8, t.orchestrator orelse resolved.orchestrator_default orelse "auto") catch null)
     else
         null;
+    const tier: ?[]u8 = if (resolved.service_tier_supported)
+        (a.gpa.dupe(u8, t.service_tier orelse resolved.service_tier_default orelse "default") catch null)
+    else
+        null;
     p.clearStage(a.gpa);
-    p.stage = .{ .harness = harness, .model = id, .level = level, .orchestrator = orch, .compact = true };
+    p.stage = .{ .harness = harness, .model = id, .level = level, .orchestrator = orch, .service_tier = tier, .compact = true };
     p.focus = false;
     p.detail = null;
     p.hover_target = null;
     var tmp_arena: std.heap.ArenaAllocator = .init(a.gpa);
     defer tmp_arena.deinit();
     const acct_count = accounts_view.accountsForHarness(a, t.harness, tmp_arena.allocator()).len;
-    p.height = compactCardHeight(acct_count > 0, resolved.orchestrator_supported, levels.len > 1);
+    p.height = compactCardHeight(acct_count > 0, resolved.orchestrator_supported, resolved.service_tier_supported, levels.len > 1);
 }
 
-fn compactCardHeight(has_accounts: bool, has_orchestrator: bool, has_levels: bool) f32 {
+fn compactCardHeight(has_accounts: bool, has_orchestrator: bool, has_speed: bool, has_levels: bool) f32 {
     var h: f32 = compact_single_height; // border(2) + body_pad(8) + model_row(34) + 2
     if (has_accounts) h += 37; // divider(5) + account_row(32)
     if (has_orchestrator) h += 37; // divider(5) + orchestrator_row(32)
+    if (has_speed) h += 37; // divider(5) + speed_row(32)
     if (has_levels) h += 88; // divider(5) + header(40) + slider_row(42) + 1
     return h;
 }
@@ -200,10 +210,10 @@ fn reset(c: *ui.Context, a: *App) void {
 }
 
 /// The model `r` as the page shows it: its levels, else its agent's
-/// ladder (`with_agent_ladder`).
+/// ladder (`with_agent_ladder`) only when the agent does not advertise
+/// per-model ladders.
 fn levelsOf(a: *App, harness: []const u8, m: workspace.Model) []const []const u8 {
-    if (m.levels.len > 0) return m.levels;
-    return if (std.mem.eql(u8, harness, a.target().harness)) a.levelsOf(m.id) else &.{};
+    return @import("app_agent.zig").levelsForModel(a, harness, m);
 }
 
 /// A click on a model: its page, the slider where its reasoning is now
@@ -233,7 +243,11 @@ fn stage(c: *ui.Context, a: *App, r: models.Row) void {
         (a.gpa.dupe(u8, a.target().orchestrator orelse r.model.orchestrator_default orelse "auto") catch null)
     else
         null;
-    p.stage = .{ .harness = harness, .model = id, .level = level, .orchestrator = orch, .compact = return_compact };
+    const tier: ?[]u8 = if (r.model.service_tier_supported)
+        (a.gpa.dupe(u8, a.target().service_tier orelse r.model.service_tier_default orelse "default") catch null)
+    else
+        null;
+    p.stage = .{ .harness = harness, .model = id, .level = level, .orchestrator = orch, .service_tier = tier, .compact = return_compact };
     p.slider_seeded = false;
     p.drag_fraction = null;
     p.effort_anim = null;
@@ -246,7 +260,7 @@ fn stage(c: *ui.Context, a: *App, r: models.Row) void {
         var tmp_arena: std.heap.ArenaAllocator = .init(a.gpa);
         defer tmp_arena.deinit();
         const acct_count = accounts_view.accountsForHarness(a, harness, tmp_arena.allocator()).len;
-        break :blk compactCardHeight(acct_count > 0, r.model.orchestrator_supported, levels.len > 1);
+        break :blk compactCardHeight(acct_count > 0, r.model.orchestrator_supported, r.model.service_tier_supported, levels.len > 1);
     } else (if (levels.len > 1) stage_height else 245);
     if (return_compact) {
         p.focus = false;
@@ -294,6 +308,14 @@ fn commit(c: *ui.Context, a: *App) void {
 fn firstModel(rows: []const models.Row) usize {
     for (rows, 0..) |r, i| if (r.header == null) return i;
     return 0;
+}
+
+fn activateModel(c: *ui.Context, a: *App) void {
+    if (a.picker == .none) return;
+    const list = models.rows(a, c.alloc()) catch return;
+    if (list.len == 0) return;
+    const active = @min(a.view.model_picker.active, list.len - 1);
+    stage(c, a, list[active]);
 }
 
 /// AppKit's Home and End (NSHomeFunctionKey, NSEndFunctionKey).
@@ -369,7 +391,7 @@ pub fn keys(c: *ui.Context, a: *App) void {
     const next_agent = c.shortcut(.{ .key = S.tab, .ctrl = true });
     const prev_agent = c.shortcut(.{ .key = S.tab, .ctrl = true, .shift = true });
     if (next_agent or prev_agent) {
-        if (a.selected != null) return;
+        if (a.selected != null or !showsTabs(a)) return;
         var agents: std.ArrayList([]const u8) = .empty;
         for (a.harnesses.items) |h| if (h.offered or std.mem.eql(u8, h.id, a.target().harness)) agents.append(c.alloc(), h.id) catch {};
         if (agents.items.len == 0) return;
@@ -403,7 +425,7 @@ pub fn keys(c: *ui.Context, a: *App) void {
     }
     if (list.len == 0) return;
     p.active = @min(p.active, list.len - 1);
-    if (enter) return stage(c, a, list[p.active]);
+    if (enter) return activateModel(c, a);
     for (0..list.len) |_| {
         p.active = if (down) (p.active + 1) % list.len else (p.active + list.len - 1) % list.len;
         if (list[p.active].header == null) break;
@@ -443,13 +465,15 @@ pub fn popover(c: *ui.Context, a: *App, k: theme.Colors) void {
     const animate_height = is_compact or p.can_return_compact;
     const wanted_h = if (animate_height) blk: {
         const height_sample = models.ScalarTransition.sample(&p.card_height, p.height, c.time, c.reduced_motion);
-        if (height_sample.moving) c.frameIn(1.0 / 120.0);
+        if (height_sample.moving) c.animationFrame();
         break :blk height_sample.value;
     } else blk: {
         p.card_height = null;
         break :blk p.height;
     };
-    const geometry = placement(anchor, c.size, a.selected == null, wanted_h);
+    const chrome = @import("panel_chrome.zig");
+    const top_margin: f32 = (if (a.view.full_screen) chrome.fs_top_inset else chrome.header_height) + 6;
+    const geometry = placementTop(anchor, c.size, a.selected == null, wanted_h, top_margin);
     const h = geometry.h;
     const x = std.math.clamp(anchor.x, 8, @max(8, c.size.w - w - 8));
     const y = geometry.y;
@@ -469,13 +493,16 @@ pub fn popover(c: *ui.Context, a: *App, k: theme.Colors) void {
     // It no longer owns focus or accepts picks during that short exit.
     var motion = if (open) ui.motion.Frame{} else ui.motion.menuOut(c, ui.motion.catalog.menu_out.progress(@floatCast((c.time - p.closing_since.?) / ui.motion.catalog.menu_out.total())));
     if (open) {
-        if (p.opened_at == null) p.opened_at = c.time;
-        const total = ui.motion.catalog.menu_in.total();
-        const raw: f32 = @floatCast(std.math.clamp((c.time - (p.opened_at orelse c.time)) / total, 0, 1));
-        const entered = ui.motion.Easing.css_ease_out.sample(raw)[0];
-        motion.opacity *= 0.3 + 0.7 * entered;
-        motion.y -= 2 * (1 - entered);
-        if (raw < 1) c.animationFrame();
+        if (p.opened_at == null) {
+            p.opened_at = c.time;
+            _ = c.motion_store.map.remove(c.peekId("model-picker-enter"));
+        }
+        ui.key(c, "model-picker-enter");
+        motion = ui.motion.springFrame(c, .fast, .{
+            .initial = .{ .opacity = 0.3, .y = -3, .scale = 0.985 },
+            .target = .{ .opacity = 1, .y = 0, .scale = 1 },
+        });
+        c.next_key = null;
     } else {
         p.opened_at = null;
     }
@@ -487,14 +514,20 @@ pub fn popover(c: *ui.Context, a: *App, k: theme.Colors) void {
         if (p.stage != null) {
             page(c, a, k, w - 2, open);
         } else {
-            tabs(c, a, k, w - 2);
-            // The full-bleed hairline over the search (`crate::theme::hairline(0.08)`).
-            _ = c.leaf(.{ .width = .fill, .height = .{ .px = 1 }, .background = k.ink(0.08) }, .none, null);
+            // A plain chat lists only the Auto tiers: no Starred or agent
+            // tabs (the row stays only for the compact card's Back).
+            const with_tabs = showsTabs(a) or p.can_return_compact;
+            if (with_tabs) {
+                tabs(c, a, k, w - 2);
+                // The full-bleed hairline over the search (`crate::theme::hairline(0.08)`).
+                _ = c.leaf(.{ .width = .fill, .height = .{ .px = 1 }, .background = k.ink(0.08) }, .none, null);
+            }
             search(c, a, k);
             _ = c.leaf(.{ .width = .fill, .height = .{ .px = 1 }, .background = k.ink(0.06) }, .none, null);
-            modelList(c, a, k, w - 2, h - 2 - 39 - 1 - 35 - 1 - 1 - 28, open, motion);
+            const tabs_h: f32 = if (with_tabs) 39 + 1 else 0;
+            modelList(c, a, k, w - 2, h - 2 - tabs_h - 35 - 1 - 1 - 28, open, motion);
             _ = c.leaf(.{ .width = .fill, .height = .{ .px = 1 }, .background = k.ink(0.08) }, .none, null);
-            pickerFooter(c, k);
+            pickerFooter(c, a, k, open);
         }
     }
     if (is_compact and p.account_submenu and open) {
@@ -508,7 +541,7 @@ fn keycap(c: *ui.Context, k: theme.Colors, text: []const u8) void {
     ui.text(c, text, .{ .size = 10, .line_height = 13, .mono = true, .weight = .medium, .color = k.muted });
 }
 
-fn pickerFooter(c: *ui.Context, k: theme.Colors) void {
+fn pickerFooter(c: *ui.Context, a: *App, k: theme.Colors, open: bool) void {
     const bar = ui.div(c).row().wFull().h(28).px(10).gap(10).itemsCenter().bg(k.ink(if (k.dark) 0.02 else 0.015));
     defer bar.end();
     {
@@ -518,8 +551,10 @@ fn pickerFooter(c: *ui.Context, k: theme.Colors) void {
         ui.text(c, "Navigate", .{ .size = 10.5, .line_height = 14, .color = k.muted });
     }
     {
-        const sel = ui.div(c).row().gap(4).itemsCenter();
+        ui.key(c, "model-picker-configure");
+        const sel = ui.div(c).row().gap(4).itemsCenter().rounded(4).hover(k.hover);
         defer sel.end();
+        if (sel.clicked() and open) activateModel(c, a);
         keycap(c, k, "↵");
         ui.text(c, "Configure", .{ .size = 10.5, .line_height = 14, .color = k.muted });
     }
@@ -534,7 +569,10 @@ fn pickerFooter(c: *ui.Context, k: theme.Colors) void {
 
 /// The models: a 34-point row each, in sections by route while browsing
 /// one agent's catalog, flat for a search or the starred.
-fn modelList(c: *ui.Context, a: *App, k: theme.Colors, w: f32, list_h: f32, open: bool, exit: ui.motion.Frame) void {
+fn modelList(c: *ui.Context, a: *App, k: theme.Colors, w: f32, available_h: f32, open: bool, exit: ui.motion.Frame) void {
+    // When expanding from the compact card, there may not yet be room for
+    // the full list chrome. Use the same viewport height for layout and row bounds.
+    const list_h = @max(30, available_h);
     const p = &a.view.model_picker;
     const rows = models.rows(a, c.alloc()) catch return;
     if (rows.len > 0 and (p.active >= rows.len or rows[p.active].header != null)) p.active = firstModel(rows);
@@ -548,7 +586,7 @@ fn modelList(c: *ui.Context, a: *App, k: theme.Colors, w: f32, list_h: f32, open
     var hovered: ?usize = null;
     var detail_row: ?ui.Rect = null;
     {
-        const style: ui.Style = .{ .width = .fill, .height = .{ .px = @max(30, list_h) }, .padding = .{ .left = 6, .right = 6, .top = 1, .bottom = 6 }, .scrollbar = .{ .overlay = k.faint.alpha(0.5) } };
+        const style: ui.Style = .{ .width = .fill, .height = .{ .px = list_h }, .padding = .{ .left = 6, .right = 6, .top = 1, .bottom = 6 }, .scrollbar = .{ .overlay = k.faint.alpha(0.5) } };
         ui.key(c, "model-picker-list");
         const at = c.nodes.items.len;
         ui.scroll(c, style);
@@ -638,13 +676,15 @@ fn modelRow(c: *ui.Context, a: *App, k: theme.Colors, r: models.Row, at: usize, 
     }
     const current = a.target().model orelse if (a.models.items.len > 0) a.models.items[0].id else "";
     const selected = std.mem.eql(u8, r.harness, a.target().harness) and std.mem.eql(u8, current, r.model.id);
-    // `menu_row_nav`: the selected row and the keyboard's lit, a hover wash.
-    var row = ui.div(c).row().wFull().h(34).px(8).gap(9).itemsCenter().rounded(8);
-    row = if (selected or at == p.active or p.detail == at) row.bg(k.selected) else row.hover(k.selected);
+    // `menu_row_nav`: one lit row, the keyboard's, which a moved pointer
+    // takes; the current model shows its check, and the detail card's row
+    // isn't lit on its own.
+    const row = ui.div(c).row().wFull().h(34).px(8).gap(9).itemsCenter().rounded(8);
     defer row.end();
-    const hot = row.hovered();
+    const hovered = row.hovered();
+    const hot = if (open) @import("view_menu_kit.zig").track(row, at, &p.active) else at == p.active;
+    if (hot) _ = row.bg(k.selected);
     const pick = row.clicked();
-    if (open and hot) p.active = at;
     const icon_sz: f32 = if (grouped) 14 else 15;
     icons.icon(c, models.modelIcon(r.model), icon_sz, if (hot or selected) k.text else k.muted.alpha(0.8), icon_sz);
     const ctx_buf = c.alloc().alloc(u8, 24) catch return .{};
@@ -676,7 +716,7 @@ fn modelRow(c: *ui.Context, a: *App, k: theme.Colors, r: models.Row, at: usize, 
         saveFavorites(a);
         c.changed = true;
     } else if (pick and open) stage(c, a, r);
-    return .{ .hovered = hot, .rect = c.rects.get(c.node(row.index).id) };
+    return .{ .hovered = hovered, .rect = c.rects.get(c.node(row.index).id) };
 }
 
 fn rowContextBadge(buf: []u8, m: workspace.Model) ?[]const u8 {
@@ -702,7 +742,8 @@ fn detail(c: *ui.Context, a: *App, k: theme.Colors, r: models.Row, row: ui.Rect,
     const left = c.size.w - right < detail_width + 8 and row.x - 10 >= detail_width + 8;
     const x = if (left) row.x - 10 - detail_width else @min(right, @max(8, c.size.w - detail_width - 8));
     const est: f32 = if (p.detail_rect) |d| d.h else 172;
-    const top_margin: f32 = @import("panel_chrome.zig").header_height + 6;
+    const chrome = @import("panel_chrome.zig");
+    const top_margin: f32 = (if (a.view.full_screen) chrome.fs_top_inset else chrome.header_height) + 6;
     const y = std.math.clamp(row.y, top_margin, @max(top_margin, c.size.h - est - 8));
     ui.key(c, "model-detail-card");
     const card = kit.shadowLg(ui.div(c).fixed().offset(x, y).motion(exit).w(detail_width).layer(7).column().p(16 + 1).gap(11)
@@ -732,6 +773,7 @@ fn detail(c: *ui.Context, a: *App, k: theme.Colors, r: models.Row, row: ui.Rect,
     const levels = levelsOf(a, r.harness, m);
     const facts = [_]struct { []const u8, ?[]const u8 }{
         .{ "Reasoning", models.reasoningRange(range_buf, levels) },
+        .{ "Speed", if (m.service_tier_supported) (if (m.service_tier_ultrafast) "Standard · Fast · Ultra Fast" else "Standard · Fast") else null },
         .{ "Context", if (m.context) |n| models.contextLabel(ctx_buf, n) else null },
         .{ "Billing", if (m.billing) |b| models.billingLabel(b) else null },
     };
@@ -892,7 +934,8 @@ fn compactPage(c: *ui.Context, a: *App, k: theme.Colors, w: f32, open: bool) voi
     const is_binary = models.binary(levels);
     const accts = accounts_view.accountsForHarness(a, harness_id, c.alloc());
     const has_orch = m.orchestrator_supported;
-    const wanted_h = compactCardHeight(accts.len > 0, has_orch, levels.len > 1);
+    const has_speed = m.service_tier_supported;
+    const wanted_h = compactCardHeight(accts.len > 0, has_orch, has_speed, levels.len > 1);
     if (@abs(p.height - wanted_h) > 0.5) {
         p.height = wanted_h;
         c.changed = true;
@@ -926,7 +969,7 @@ fn compactPage(c: *ui.Context, a: *App, k: theme.Colors, w: f32, open: bool) voi
         }
     }
 
-    if (accts.len > 0 or has_orch or levels.len > 1) {
+    if (accts.len > 0 or has_orch or has_speed or levels.len > 1) {
         const sep = ui.div(c).row().wFull().px(4).py(2);
         defer sep.end();
         _ = c.leaf(.{ .width = .fill, .height = .{ .px = 1 }, .background = k.border.alpha(0.6) }, .none, null);
@@ -955,7 +998,7 @@ fn compactPage(c: *ui.Context, a: *App, k: theme.Colors, w: f32, open: bool) voi
             p.account_submenu = !p.account_submenu;
             c.changed = true;
         }
-        if (has_orch or levels.len > 1) {
+        if (has_orch or has_speed or levels.len > 1) {
             const sep2 = ui.div(c).row().wFull().px(4).py(2);
             defer sep2.end();
             _ = c.leaf(.{ .width = .fill, .height = .{ .px = 1 }, .background = k.border.alpha(0.6) }, .none, null);
@@ -1012,14 +1055,72 @@ fn compactPage(c: *ui.Context, a: *App, k: theme.Colors, w: f32, open: bool) voi
                 }
             }
         }
-        if (levels.len > 1) {
+        if (has_speed or levels.len > 1) {
             const sep_orch = ui.div(c).row().wFull().px(4).py(2);
             defer sep_orch.end();
             _ = c.leaf(.{ .width = .fill, .height = .{ .px = 1 }, .background = k.border.alpha(0.6) }, .none, null);
         }
     }
 
-    // 3. Reasoning header + Fast-tier toggle + capsule EffortSlider.
+    // 2c. Optional Service Tier / Speed row (`Standard · Fast · Ultra Fast`) when supported.
+    if (has_speed) {
+        const raw_tier = st.service_tier orelse a.target().service_tier orelse m.service_tier_default;
+        const cur_tier = m.compatibleServiceTier(raw_tier) orelse "default";
+        ui.key(c, "compact-service-tier-row");
+        const tier_row = ui.div(c).row().wFull().h(32).px(8).gap(8).itemsCenter();
+        {
+            defer tier_row.end();
+            ui.text(c, "Speed", .{ .size = 13, .line_height = 17, .color = k.text });
+            ui.spacer(c);
+            const seg_group = ui.div(c).row().h(24).p(2).gap(2).itemsCenter().rounded(7).bg(k.ink(0.06));
+            defer seg_group.end();
+            const Choice = struct { id: []const u8, label: []const u8 };
+            const all_choices = [_]Choice{
+                .{ .id = "default", .label = "Standard" },
+                .{ .id = "fast", .label = "Fast" },
+                .{ .id = "ultrafast", .label = "Ultra Fast" },
+            };
+            const choices: []const Choice = if (m.service_tier_ultrafast) &all_choices else all_choices[0..2];
+            for (choices) |choice| {
+                ui.key(c, c.print("compact-service-tier-{s}", .{choice.id}));
+                const active = std.mem.eql(u8, cur_tier, choice.id);
+                var seg = ui.div(c).row().h(20).px(6).center().rounded(5).control();
+                if (active) {
+                    seg = seg.bg(look_color.alpha(if (k.dark) 0.20 else 0.14)).border(look_color.alpha(0.45)).borderW(1);
+                } else {
+                    seg = seg.hover(k.ink(0.05));
+                }
+                const seg_hot = seg.hovered();
+                const seg_clicked = seg.clicked();
+                {
+                    defer seg.end();
+                    ui.text(c, choice.label, .{
+                        .size = 11.5,
+                        .line_height = 15,
+                        .weight = if (active) .semibold else .medium,
+                        .color = if (active or seg_hot) k.text else k.muted,
+                    });
+                }
+                if (seg_clicked and open) {
+                    if (p.stage) |*s| {
+                        if (a.gpa.dupe(u8, choice.id)) |copy| {
+                            if (s.service_tier) |old| p.retired_strings.append(a.gpa, old) catch a.gpa.free(old);
+                            s.service_tier = copy;
+                        } else |_| {}
+                    }
+                    a.applyLiveServiceTier(choice.id);
+                    c.changed = true;
+                }
+            }
+        }
+        if (levels.len > 1) {
+            const sep_tier = ui.div(c).row().wFull().px(4).py(2);
+            defer sep_tier.end();
+            _ = c.leaf(.{ .width = .fill, .height = .{ .px = 1 }, .background = k.border.alpha(0.6) }, .none, null);
+        }
+    }
+
+    // 3. Reasoning header + capsule EffortSlider.
     if (levels.len > 1) {
         {
             const hdr = ui.div(c).row().wFull().px(8).pt(6).pb(2).gap(8).itemsCenter();
@@ -1031,20 +1132,6 @@ fn compactPage(c: *ui.Context, a: *App, k: theme.Colors, w: f32, open: bool) voi
                 const cur_level = if (p.stage) |s| s.level else st.level;
                 const label = if (cur_level) |i| (if (i < levels.len) models.levelLabel(levels[i], is_binary) else "Default") else "Default";
                 kit.rollText(c, "model-picker-effort-badge", label, .{ .size = 13, .line_height = 17, .weight = .semibold, .color = k.text });
-            }
-            ui.key(c, "compact-fast");
-            var fast_btn = ui.div(c).row().size(28, 28).center().rounded(7).hover(k.hover);
-            if (st.fast) fast_btn = fast_btn.bg(look_color.alpha(if (k.dark) 0.16 else 0.12));
-            const fast_hot = fast_btn.hovered();
-            const fast_clicked = fast_btn.clicked();
-            {
-                defer fast_btn.end();
-                const bolt_color = if (st.fast) look_color else if (fast_hot) k.text else k.muted;
-                icons.icon(c, .@"fast-tier", 15, bolt_color, 15);
-            }
-            if (fast_clicked and open) {
-                if (p.stage) |*s| s.fast = !s.fast;
-                c.changed = true;
             }
         }
         {
@@ -1164,7 +1251,7 @@ fn slider(c: *ui.Context, a: *App, k: theme.Colors, accent: ui.Color, n: usize, 
     const energy_sample = models.ScalarTransition.sample(&p.energy_anim, target_energy, c.time, c.reduced_motion);
     const intensity = energy_sample.value;
     if (effort_sample.moving or press_sample.moving or energy_sample.moving) {
-        c.frameIn(1.0 / 120.0);
+        c.animationFrame();
     }
     var breath: f32 = 0.0;
     if (intensity > 0.001 and !c.reduced_motion) {
@@ -1173,7 +1260,7 @@ fn slider(c: *ui.Context, a: *App, k: theme.Colors, accent: ui.Color, n: usize, 
         p.shimmer_phase = @mod(p.shimmer_phase + dt * (0.32 + 0.22 * intensity), 1.0);
         breath = 0.5 + 0.5 * @sin(std.math.tau * p.shimmer_phase);
         if (!effort_sample.moving and !press_sample.moving and !energy_sample.moving) {
-            c.frameIn(1.0 / 60.0);
+            c.animationFrame();
         }
     } else {
         p.shimmer_last = null;
@@ -1239,6 +1326,13 @@ fn slider(c: *ui.Context, a: *App, k: theme.Colors, accent: ui.Color, n: usize, 
         .bg(ui.Color.hex(0xfffefa)).border(k.border).borderW(1).shadowSm().end();
 }
 
+/// Whether the card draws its Starred and agent tabs: a plain "Chat"
+/// draft or chat offers only the Auto tiers (`model_picker.rows`), which
+/// ignore both, so they would be dead there.
+pub fn showsTabs(a: *const App) bool {
+    return !@import("app_agent.zig").chatMode(a);
+}
+
 fn tabs(c: *ui.Context, a: *App, k: theme.Colors, width: f32) void {
     const p = &a.view.model_picker;
     ui.key(c, "model-picker-tabs");
@@ -1289,8 +1383,10 @@ fn tabs(c: *ui.Context, a: *App, k: theme.Colors, width: f32) void {
             c.changed = true;
         }
     }
+    if (!showsTabs(a)) return;
     if (tab(c, k, .@"star-bold", null, "Starred", p.starred) and a.picker != .none) {
         p.starred = true;
+        p.snapshotStarred(a.gpa);
         reset(c, a);
         for (a.harnesses.items) |h| {
             if (offered(a, h.id, h.offered)) _ = models.ensureCatalog(a, h.id, false);
@@ -1338,24 +1434,49 @@ fn search(c: *ui.Context, a: *App, k: theme.Colors) void {
     const row = ui.div(c).row().wFull().h(35).px(12).pt(1).gap(8).itemsCenter();
     defer row.end();
     icons.icon(c, .magnifer, 14, k.muted, 14);
-    const f = ui.div(c).row().grow().w(0).itemsCenter();
-    defer f.end();
-    ui.key(c, "model-picker-search");
-    const placeholder = if (a.selected == null) "Search models… · Ctrl+Tab agents" else "Search models…";
-    if (a.picker == .none) {
-        const query = p.query.text();
-        ui.text(c, if (query.len > 0) query else placeholder, .{ .size = 14, .weight = .medium, .line_height = 22.75, .color = if (query.len > 0) k.text else k.faint });
-        return;
+    {
+        const f = ui.div(c).row().grow().w(0).itemsCenter();
+        defer f.end();
+        ui.key(c, "model-picker-search");
+        // Ctrl+Tab switches agent tabs: none in an existing or plain chat.
+        const placeholder = if (a.selected == null and showsTabs(a)) "Search models… · Ctrl+Tab agents" else "Search models…";
+        if (a.picker == .none) {
+            const query = p.query.text();
+            ui.text(c, if (query.len > 0) query else placeholder, .{ .size = 14, .weight = .medium, .line_height = 22.75, .color = if (query.len > 0) k.text else k.faint });
+        } else {
+            const at = c.nodes.items.len;
+            const r = ui.textField(c, &p.query, .{ .placeholder = placeholder, .placeholder_color = k.faint, .width = .fill, .bare = true, .size = 14, .weight = .medium, .line_height = 22.75, .caret = @import("view_composer.zig").message_caret, .caret_color = k.accent });
+            const id = c.node(@intCast(at)).id;
+            if (p.focus or c.focus != id) {
+                c.focus = id;
+                c.changed = true;
+                p.focus = false;
+            }
+            if (r.changed) reset(c, a);
+            // AppKit submits the focused search field on plain Return,
+            // rather than delivering the shortcut handled by keys().
+            if (r.submitted) activateModel(c, a);
+        }
     }
-    const at = c.nodes.items.len;
-    const r = ui.textField(c, &p.query, .{ .placeholder = placeholder, .placeholder_color = k.faint, .width = .fill, .bare = true, .size = 14, .weight = .medium, .line_height = 22.75, .caret = @import("view_composer.zig").message_caret, .caret_color = k.accent });
-    const id = c.node(@intCast(at)).id;
-    if (p.focus or c.focus != id) {
-        c.focus = id;
+    ui.key(c, "model-picker-refresh");
+    const refresh_btn = ui.div(c).row().size(24, 24).center().rounded(6).hover(k.hover).control();
+    const refresh_hot = refresh_btn.hovered();
+    const refresh_hit = refresh_btn.clicked();
+    {
+        defer refresh_btn.end();
+        const loading = if (p.catalogs.get(a.target().harness)) |cat| cat.loading else false;
+        icons.icon(c, .refresh, 13, if (loading) k.accent else if (refresh_hot) k.text else k.muted, 13);
+    }
+    if (refresh_hit and a.picker != .none) {
+        if (p.starred) {
+            for (a.harnesses.items) |h| if (offered(a, h.id, h.offered)) {
+                _ = models.refreshCatalog(a, h.id);
+            };
+        } else {
+            _ = models.refreshCatalog(a, a.target().harness);
+        }
         c.changed = true;
-        p.focus = false;
     }
-    if (r.changed) reset(c, a);
 }
 
 fn space(c: *ui.Context, height: f32) void {

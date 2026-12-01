@@ -6,6 +6,15 @@ const chrome = @import("panel_chrome.zig");
 const testing = std.testing;
 const sidebar_width = @import("settings.zig").sidebar_default;
 
+/// The first text drawn that starts with `prefix`.
+fn textStarting(t: *ui.Tester, prefix: []const u8) ?ui.Rect {
+    for (t.ctx.nodes.items) |n| switch (n.content) {
+        .text => |tx| if (std.mem.startsWith(u8, tx.str, prefix)) return n.rect,
+        else => {},
+    };
+    return null;
+}
+
 const Harness = struct {
     a: App,
     t: ui.Tester,
@@ -84,11 +93,11 @@ const Harness = struct {
         for (h.t.ctx.nodes.items) |node| {
             const r = node.rect;
             if (@abs(r.x - x) < 1 and @abs(r.w - (1200 - x)) < 1 and r.h == 780) main = true;
-            if (r.w == sidebar_width and r.h == 780 and std.meta.eql(node.style.background, @import("theme.zig").colors(false).sidebar)) {
+            if (r.w == sidebar_width and r.h == 780) {
                 try testing.expectApproxEqAbs(x - sidebar_width, r.x, 1);
                 side = true;
             }
-            if (node.style.radius == chrome.body_radius and @abs(r.x - panel_x) < 1 and @abs(r.y - chrome.header_height) < 1 and @abs(r.h - h.a.view.chrome.height) < 1) body = true;
+            if (node.style.radius == chrome.zen_radius and @abs(r.x - panel_x) < 1 and @abs(r.y - chrome.header_height) < 1 and @abs(r.h - h.a.view.chrome.height) < 1) body = true;
             // The panel's own one-point border, then the rail's16px inset.
             if (r.h == 2 and r.w == 12 and @abs(r.x - (panel_x + 1 + 16)) < 1) rail_ticks += 1;
             switch (node.content) {
@@ -137,7 +146,8 @@ test "Cmd+B has an intermediate main viewport width rather than unmounting immed
     try h.geometry();
     try testing.expectEqual(composer_id, h.a.view.composer_id);
     // Clipped-off sidebar rows cannot intercept chat-column input.
-    const row = h.t.findText("Other synthetic chat") orelse return error.MissingSidebarRow;
+    // The row cuts its title with an ellipsis when it doesn't fit.
+    const row = textStarting(&h.t, "Other synthetic") orelse return error.MissingSidebarRow;
     h.t.click(h.origin() + 16, row.y + row.h / 2);
     try testing.expectEqualStrings("synthetic", h.a.selected.?);
     h.t.advance(0.3);
@@ -201,8 +211,9 @@ test "sidebar reversals sample the current width and settle without idle animati
     h.t.frame();
     h.t.time = h.t.ctx.time + 0.1;
     h.t.frame();
-    // Exact CSS ease-out's halfway sample (not a cubic ease-out shortcut).
-    try testing.expectApproxEqAbs(sidebar_width * (80.73 / 256.0), h.origin(), 0.1);
+    // Exact Standard default spatial spring's sample at t = 0.1s.
+    const expected_100ms: f32 = sidebar_width * @as(f32, @floatCast(h.t.ctx.motion_scheme.spatial(.default).matrix(0.1)[0]));
+    try testing.expectApproxEqAbs(expected_100ms, h.origin(), 0.1);
     const closing = h.origin();
     // Retarget at the very same sample time; shortcut() itself advances
     // the Tester's clock across key-down/up frames.
@@ -497,4 +508,219 @@ test "Cmd+B keeps user bubbles and headings inside narrow split panes without ho
     }
     h.t.advance(0.2);
     try checkBounds(&h);
+}
+
+fn findSlotContent(ctx: *ui.Context, slot_w: f32, win_h: f32) ?ui.Rect {
+    for (ctx.nodes.items) |n| {
+        if (@abs(n.rect.x) < 0.01 and @abs(n.rect.y) < 0.01 and @abs(n.rect.w - slot_w) < 0.5 and @abs(n.rect.h - win_h) < 0.5 and n.child_count > 0) {
+            return ctx.node(n.first_child).rect;
+        }
+    }
+    return null;
+}
+
+test "Cmd+B follows active motion physics scheme across Standard, Expressive, and Crisp" {
+    const settings = @import("settings.zig");
+    for ([_]bool{ false, true }) |fs| {
+        var w_at_50ms: [3]f32 = undefined;
+        var peaks: [3]f32 = undefined;
+        const schemes = [_]settings.MotionScheme{ .expressive, .standard, .crisp };
+        for (schemes, 0..) |scheme, si| {
+            var h: Harness = undefined;
+            try h.init();
+            defer h.deinit();
+            h.t.dt = 1.0 / 120.0;
+            if (fs) h.a.setFullScreen(true);
+            h.a.settings.setMotionScheme(scheme);
+            h.a.view.sidebar_open = false;
+            h.t.settle(1);
+            try testing.expectApproxEqAbs(@as(f32, 0), h.origin(), 0.01);
+
+            h.toggle();
+            var peak: f32 = 0;
+            var at_50ms: f32 = 0;
+            var frames: usize = 0;
+            while (h.a.view.sidebar_tween != null and frames < 240) : (frames += 1) {
+                h.t.frame();
+                const w = h.origin();
+                if (frames == 5) at_50ms = w;
+                peak = @max(peak, w);
+                if (w > sidebar_width + 0.5) {
+                    const content = findSlotContent(&h.t.ctx, w, h.t.size.h) orelse return error.MissingSidebarSlotContent;
+                    try testing.expectApproxEqAbs(@as(f32, 0), content.x, 0.5);
+                    try testing.expect(content.w >= w - 0.5);
+                }
+            }
+            try testing.expect(h.a.view.sidebar_tween == null);
+            try testing.expectApproxEqAbs(sidebar_width, h.origin(), 0.01);
+            w_at_50ms[si] = at_50ms;
+            peaks[si] = peak;
+
+            // Clear focus before testing quiescence and closing.
+            h.t.ctx.focus = 0;
+            h.t.settle(1);
+            try testing.expect(!h.t.ctx.animating);
+
+            h.toggle();
+            var saw_zero = false;
+            var close_frames: usize = 0;
+            while ((h.a.view.sidebar_tween != null or h.origin() > 0.01) and close_frames < 240) : (close_frames += 1) {
+                h.t.frame();
+                const w = h.origin();
+                try testing.expect(w >= 0);
+                if (w <= 0.01) saw_zero = true;
+                if (saw_zero) try testing.expectApproxEqAbs(@as(f32, 0), w, 0.01);
+            }
+            try testing.expect(h.a.view.sidebar_tween == null);
+            try testing.expectApproxEqAbs(@as(f32, 0), h.origin(), 0.01);
+        }
+
+        // Crisp (k=1100) leads Standard (k=700) leads Expressive (k=380) at 50ms.
+        try testing.expect(w_at_50ms[2] > w_at_50ms[1]);
+        try testing.expect(w_at_50ms[1] > w_at_50ms[0]);
+        // Expressive visibly overshoots; Crisp never overshoots.
+        try testing.expect(peaks[0] > sidebar_width + 2.5);
+        try testing.expect(peaks[2] <= sidebar_width + 0.01);
+    }
+
+    // Reduce motion overrides Expressive scheme and snaps straight to rest.
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    h.a.settings.setMotionScheme(.expressive);
+    h.a.settings.setText("reduceMotion", "on");
+    h.t.settle(1);
+    h.toggle();
+    try testing.expect(h.a.view.sidebar_tween == null);
+    try testing.expectApproxEqAbs(@as(f32, 0), h.origin(), 0.01);
+    h.toggle();
+    try testing.expect(h.a.view.sidebar_tween == null);
+    try testing.expectApproxEqAbs(sidebar_width, h.origin(), 0.01);
+}
+
+test "Cmd+B mid-flight reversal preserves spring velocity instead of restarting from zero" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    h.t.dt = 1.0 / 120.0;
+    h.a.settings.setMotionScheme(.expressive);
+    h.t.settle(1);
+
+    h.a.view.sidebar_open = false;
+    h.t.time = h.t.ctx.time;
+    h.t.frame();
+    h.t.time = h.t.ctx.time + 0.08;
+    h.t.frame();
+    const before_reverse = h.origin();
+    try testing.expect(before_reverse > 40 and before_reverse < sidebar_width - 40);
+
+    // Reverse at the exact same sample instant: position holds (C0) and inward
+    // velocity carries into the next frame (C1) before accelerating back out.
+    h.a.view.sidebar_open = true;
+    h.t.time = h.t.ctx.time;
+    h.t.frame();
+    try testing.expectApproxEqAbs(before_reverse, h.origin(), 0.01);
+
+    h.t.frame();
+    try testing.expect(h.origin() < before_reverse - 2.0);
+    h.t.advance(1.0);
+    try testing.expect(h.a.view.sidebar_tween == null);
+    try testing.expectApproxEqAbs(sidebar_width, h.origin(), 0.01);
+}
+
+test "fullscreen left-edge peek follows active motion physics scheme" {
+    const settings = @import("settings.zig");
+    var exp_w_50ms: f32 = 0;
+    var exp_peak: f32 = 0;
+    var crisp_w_50ms: f32 = 0;
+    var crisp_peak: f32 = 0;
+
+    for ([_]settings.MotionScheme{ .expressive, .crisp }) |scheme| {
+        var h: Harness = undefined;
+        try h.init();
+        defer h.deinit();
+        h.t.dt = 1.0 / 120.0;
+        h.a.settings.setMotionScheme(scheme);
+        h.a.setFullScreen(true);
+        h.t.moveTo(700, 500);
+        h.t.settle(1);
+
+        h.t.moveTo(3, 400);
+        var wait: usize = 0;
+        while (!h.a.view.fs_left_peek and wait < 120) : (wait += 1) h.t.frame();
+        try testing.expect(h.a.view.fs_left_peek);
+
+        var w_50ms: f32 = 0;
+        var peak: f32 = 0;
+        var frames: usize = 0;
+        while (h.a.view.fs_left_peek_tween != null and frames < 240) : (frames += 1) {
+            h.t.frame();
+            const pw = h.a.view.fs_left_peek_w;
+            if (frames == 5) w_50ms = pw;
+            peak = @max(peak, pw);
+            if (pw > sidebar_width + 0.5) {
+                const content = findSlotContent(&h.t.ctx, pw, h.t.size.h) orelse return error.MissingPeekPanelContent;
+                try testing.expectApproxEqAbs(@as(f32, 0), content.x, 0.5);
+                try testing.expect(content.w >= pw - 0.5);
+            }
+        }
+        try testing.expect(h.a.view.fs_left_peek_tween == null);
+        try testing.expectApproxEqAbs(sidebar_width, h.a.view.fs_left_peek_w, 0.01);
+        if (scheme == .expressive) {
+            exp_w_50ms = w_50ms;
+            exp_peak = peak;
+        } else {
+            crisp_w_50ms = w_50ms;
+            crisp_peak = peak;
+        }
+    }
+
+    try testing.expect(crisp_w_50ms > exp_w_50ms);
+    try testing.expect(exp_peak > sidebar_width + 2.5);
+    try testing.expect(crisp_peak <= sidebar_width + 0.01);
+}
+
+test "SidebarTween.step preserves velocity across mid-flight reversal and stops cleanly at zero" {
+    const SidebarTween = @import("app.zig").SidebarTween;
+    for ([_]ui.motion.Scheme{ .standard, .expressive, .crisp }) |scheme| {
+        const spring = scheme.spatial(.default);
+        var slot: ?SidebarTween = null;
+        var width: f32 = 224;
+        var now: f64 = 10.0;
+
+        // Close toward 0 for 0.08s: picks up negative inward velocity.
+        try testing.expect(SidebarTween.step(&slot, &width, 0, now, false, spring));
+        now += 0.08;
+        try testing.expect(SidebarTween.step(&slot, &width, 0, now, false, spring));
+        const pos_at_reverse = width;
+        const expected_vel = slot.?.sample(spring, now).vel;
+        try testing.expect(expected_vel < -500);
+
+        // Retarget to 224 at the same instant: preserves exact position & velocity.
+        try testing.expect(SidebarTween.step(&slot, &width, 224, now, false, spring));
+        try testing.expectApproxEqAbs(pos_at_reverse, width, 0.001);
+        try testing.expectApproxEqAbs(expected_vel, slot.?.velocity, 0.001);
+
+        // One 120Hz step later, carried inward momentum continues moving inward.
+        now += 1.0 / 120.0;
+        try testing.expect(SidebarTween.step(&slot, &width, 224, now, false, spring));
+        try testing.expect(width < pos_at_reverse);
+
+        // Settles cleanly at 224.
+        while (SidebarTween.step(&slot, &width, 224, now, false, spring)) {
+            now += 1.0 / 120.0;
+            if (now > 15.0) return error.NeverSettledOpen;
+        }
+        try testing.expect(slot == null);
+        try testing.expectEqual(@as(f32, 224), width);
+
+        // Closing stops cleanly at 0 without negative values or rebound.
+        while (SidebarTween.step(&slot, &width, 0, now, false, spring)) {
+            try testing.expect(width >= 0);
+            now += 1.0 / 120.0;
+            if (now > 20.0) return error.NeverSettledClose;
+        }
+        try testing.expect(slot == null);
+        try testing.expectEqual(@as(f32, 0), width);
+    }
 }

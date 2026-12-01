@@ -15,27 +15,42 @@ pub const Target = struct {
     model: ?[]const u8,
     reasoning: ?[]const u8,
     orchestrator: ?[]const u8 = null,
+    service_tier: ?[]const u8 = null,
 };
 
 /// The open chat's agent, model and level, else the new chat's. A level
 /// not picked reads as the model's default.
 pub fn target(a: *const App) Target {
-    var t: Target = .{ .harness = a.new_harness, .model = a.new_model, .reasoning = a.new_reasoning, .orchestrator = a.new_orchestrator };
+    var t: Target = .{ .harness = a.new_harness, .model = a.new_model, .reasoning = a.new_reasoning, .orchestrator = a.new_orchestrator, .service_tier = a.new_service_tier };
     if (a.selected) |id| if (a.findChat(id)) |ch| {
-        t = .{ .harness = ch.harness orelse "graff", .model = ch.model, .reasoning = ch.reasoning, .orchestrator = ch.orchestrator };
+        t = .{ .harness = ch.harness orelse "graff", .model = ch.model, .reasoning = ch.reasoning, .orchestrator = ch.orchestrator, .service_tier = ch.service_tier };
     };
     // A plain chat runs on graff's tiers, starting on the first on offer;
     // never the catalog's default model (`selected_model`).
     if (chatMode(a)) {
         t.harness = chat_mode.harness;
         t.orchestrator = null;
+        t.service_tier = null;
         if (t.model == null or !chat_mode.offers(t.model.?)) t.model = chat_mode.defaultId(graffCatalog(a));
     }
     // The model's ladder, else its agent's (`trait_ladder`), at its default.
-    if (t.reasoning == null) if (modelOf(a, t.model) != null) {
-        t.reasoning = rules.defaultReasoning(ladder(a, t.harness, t.model));
-    };
+    // Drop any sticky reasoning level the target model does not offer.
+    if (modelOfFor(a, t.harness, t.model)) |model| {
+        const levels = ladder(a, t.harness, t.model);
+        t.reasoning = supportedReasoning(levels, t.reasoning) orelse rules.defaultReasoning(levels);
+        t.service_tier = model.compatibleServiceTier(t.service_tier);
+    }
     return t;
+}
+
+/// The model `id` names in `harness`'s catalog, else (none picked) its first.
+fn modelOfFor(a: *const App, harness: []const u8, id: ?[]const u8) ?workspace.Model {
+    const list = @import("model_picker.zig").modelsFor(a, harness);
+    if (id) |want| {
+        for (list) |m| if (std.mem.eql(u8, m.id, want)) return m;
+        return null;
+    }
+    return if (list.len > 0) list[0] else null;
 }
 
 /// The model `id` names, else (none picked) the catalog's first: the one
@@ -62,13 +77,60 @@ pub fn levelsOf(a: *const App, id: ?[]const u8) []const []const u8 {
     return ladder(a, target(a).harness, id);
 }
 
-/// The model's levels, else (it lists none) its agent's; none before the
-/// model is known (`trait_ladder`).
+/// Effective reasoning ladder for a known model `m` on `harness`.
+pub fn levelsForModel(a: *const App, harness: []const u8, m: workspace.Model) []const []const u8 {
+    const catalog = @import("model_picker.zig").modelsFor(a, harness);
+    var harness_levels: []const []const u8 = &.{};
+    for (a.harnesses.items) |h| if (std.mem.eql(u8, h.id, harness)) {
+        harness_levels = h.levels;
+        break;
+    };
+    return modelLadder(harness, catalog, harness_levels, m);
+}
+
+/// Pure rule for a model's reasoning ladder:
+/// - A model's own non-empty `levels` always wins.
+/// - Graff (`graff/models`) and any catalog that reports per-model ladders
+///   authoritatively mark effort-less models (e.g. `nanoattention/flint`,
+///   Haiku, local GGUF/MLX models) with `reasoningLevels: []`, so an empty
+///   list must never inherit the harness-wide ladder.
+/// - Non-graff agents whose catalog omits per-model ladders fall back to the
+///   agent's ladder (`trait_ladder`).
+pub fn modelLadder(
+    harness: []const u8,
+    catalog: []const workspace.Model,
+    harness_levels: []const []const u8,
+    model: workspace.Model,
+) []const []const u8 {
+    if (model.levels.len > 0) return model.levels;
+    if (std.mem.eql(u8, harness, "graff")) return &.{};
+    for (catalog) |row| if (row.levels.len > 0) return &.{};
+    return harness_levels;
+}
+
+/// Pure rule: keep `reasoning` only if `levels` offers it; otherwise `null`.
+pub fn supportedReasoning(levels: []const []const u8, reasoning: ?[]const u8) ?[]const u8 {
+    const want = reasoning orelse return null;
+    for (levels) |l| if (std.mem.eql(u8, l, want)) return want;
+    return null;
+}
+
+/// Reasoning value safe to send in `CreateChat` / `Run` for `(harness, model)`.
+/// Preserves explicit `null` (model default) and drops any stale sticky level
+/// not offered by the target model once its catalog row is known.
+pub fn sendReasoning(a: *const App, harness: []const u8, model: ?[]const u8, reasoning: ?[]const u8) ?[]const u8 {
+    const want = reasoning orelse return null;
+    if (modelOfFor(a, harness, model) != null) {
+        return supportedReasoning(ladder(a, harness, model), want);
+    }
+    return want;
+}
+
+/// The model's levels, else (when the agent has no per-model ladders) its
+/// agent's; none before the model is known (`trait_ladder`).
 fn ladder(a: *const App, harness: []const u8, model: ?[]const u8) []const []const u8 {
-    const m = modelOf(a, model) orelse return &.{};
-    if (m.levels.len > 0) return m.levels;
-    for (a.harnesses.items) |h| if (std.mem.eql(u8, h.id, harness)) return h.levels;
-    return &.{};
+    const m = modelOfFor(a, harness, model) orelse return &.{};
+    return levelsForModel(a, harness, m);
 }
 
 pub fn harnessName(a: *const App, id: []const u8) []const u8 {
@@ -102,12 +164,14 @@ pub fn togglePickerCompact(a: *App) void {
 
 /// The agent a new chat starts with.
 pub fn setHarness(a: *App, id: []const u8) void {
+    a.view.roll_model_label = true;
     const copy = a.gpa.dupe(u8, id) catch return;
     a.retireSlice(a.new_harness);
     a.new_harness = copy;
     setNew(a, &a.new_model, null);
     setNew(a, &a.new_reasoning, null);
     setNew(a, &a.new_orchestrator, null);
+    setNew(a, &a.new_service_tier, null);
     // GPUI's effective picks fall back to the sticky per-agent model and
     // the last reasoning level after an agent switch.
     if (!a.new_chat_mode) composer_defaults.adopt(a, id);
@@ -118,9 +182,15 @@ pub fn setHarness(a: *App, id: []const u8) void {
 
 /// The model a new chat starts with; null is the agent's default.
 pub fn setModel(a: *App, id: ?[]const u8) void {
+    a.view.roll_model_label = true;
     const changed = if (id) |want| !sameModel(a.new_model, want) else a.new_model != null;
     setNew(a, &a.new_model, id);
-    if (changed) composer_defaults.adoptModelOptions(a, a.new_harness, id);
+    if (changed) {
+        if (modelOfFor(a, a.new_harness, id) != null and supportedReasoning(ladder(a, a.new_harness, id), a.new_reasoning) == null) {
+            setNew(a, &a.new_reasoning, null);
+        }
+        composer_defaults.adoptModelOptions(a, a.new_harness, id);
+    }
     a.picker = .none;
     if (a.selected == null) composer_defaults.rememberModel(a);
     a.redraw();
@@ -139,12 +209,26 @@ fn keptOrchestrator(a: *const App, ch: workspace.Chat, next_model: ?[]const u8) 
     return if (m.orchestrator_supported) ch.orchestrator else null;
 }
 
+fn keptServiceTier(a: *const App, ch: workspace.Chat, next_model: ?[]const u8) ?[]const u8 {
+    if (sameModel(ch.model, next_model)) return ch.service_tier;
+    const id = next_model orelse return null;
+    const m = modelOf(a, id) orelse return null;
+    return m.compatibleServiceTier(ch.service_tier);
+}
+
+/// A saved choice survives until the target model's catalog is known.
+pub fn sendServiceTier(a: *const App, harness: []const u8, model: ?[]const u8, tier: ?[]const u8) ?[]const u8 {
+    const known = modelOfFor(a, harness, model) orelse return tier;
+    return known.compatibleServiceTier(tier);
+}
+
 fn setNew(a: *App, field: *?[]u8, value: ?[]const u8) void {
     if (field.*) |old| a.retireSlice(old);
     field.* = if (value) |v| a.gpa.dupe(u8, v) catch null else null;
 }
 
 pub fn pickModel(a: *App, id: []const u8) void {
+    a.view.roll_model_label = true;
     if (a.selected == null) {
         setNew(a, &a.new_reasoning, null);
         return setModel(a, id);
@@ -153,6 +237,7 @@ pub fn pickModel(a: *App, id: []const u8) void {
 }
 
 pub fn pickReasoning(a: *App, level: []const u8) void {
+    a.view.roll_model_label = true;
     a.picker = .none;
     if (a.selected == null) {
         setNew(a, &a.new_reasoning, level);
@@ -166,6 +251,7 @@ pub fn pickReasoning(a: *App, level: []const u8) void {
 /// SetChatConfig calls raced: the level call still named the old model and
 /// could turn a just-picked Max back into that model's default.
 pub fn pickModelAndReasoning(a: *App, id: []const u8, level: []const u8) void {
+    a.view.roll_model_label = true;
     a.picker = .none;
     if (a.selected == null) {
         const changed = !sameModel(a.new_model, id);
@@ -179,12 +265,13 @@ pub fn pickModelAndReasoning(a: *App, id: []const u8, level: []const u8) void {
         return a.redraw();
     }
     const ch = a.findChat(a.selected.?);
-    storeChatConfig(a, id, level, if (ch) |c| keptOrchestrator(a, c, id) else null);
+    storeChatConfig(a, id, level, if (ch) |c| keptOrchestrator(a, c, id) else null, if (ch) |c| keptServiceTier(a, c, id) else null);
 }
 
 /// Applies model and reasoning changes live from the compact thinking tier
 /// panel without closing the popover (`compact.rs` `pick_compact_effort`).
 pub fn applyLiveModelAndReasoning(a: *App, id: []const u8, level: ?[]const u8) void {
+    a.view.roll_model_label = true;
     if (a.selected == null) {
         const changed = !sameModel(a.new_model, id);
         setNew(a, &a.new_model, id);
@@ -196,7 +283,7 @@ pub fn applyLiveModelAndReasoning(a: *App, id: []const u8, level: ?[]const u8) v
         return a.redraw();
     }
     const ch = a.findChat(a.selected.?) orelse return;
-    storeChatConfigLive(a, id, level, keptOrchestrator(a, ch, id), false);
+    storeChatConfigLive(a, id, level, keptOrchestrator(a, ch, id), keptServiceTier(a, ch, id), false);
 }
 
 /// Applies an Orchestrator mode (`off` | `auto` | `on`) choice live without closing
@@ -208,7 +295,19 @@ pub fn applyLiveOrchestrator(a: *App, choice: []const u8) void {
         return a.redraw();
     }
     const ch = a.findChat(a.selected.?) orelse return;
-    storeChatConfigLive(a, ch.model, ch.reasoning, choice, false);
+    storeChatConfigLive(a, ch.model, ch.reasoning, choice, ch.service_tier, false);
+}
+
+/// Applies a Service Tier (`default` | `fast` | `ultrafast`) choice live without
+/// closing the compact popover, persisting new-chat defaults or updating the open chat.
+pub fn applyLiveServiceTier(a: *App, choice: []const u8) void {
+    if (a.selected == null) {
+        setNew(a, &a.new_service_tier, choice);
+        composer_defaults.rememberServiceTier(a);
+        return a.redraw();
+    }
+    const ch = a.findChat(a.selected.?) orelse return;
+    storeChatConfigLive(a, ch.model, ch.reasoning, ch.orchestrator, choice, false);
 }
 
 /// Replaces the open chat's config: its agent stays, the model or the
@@ -218,30 +317,47 @@ fn setChatConfig(a: *App, model: ?[]const u8, reasoning: ?[]const u8, new_model:
     const id = a.selected orelse return;
     const ch = a.findChat(id) orelse return;
     const next_model = if (new_model) model else ch.model;
-    storeChatConfig(a, next_model, if (new_model) null else reasoning orelse ch.reasoning, if (new_model) keptOrchestrator(a, ch, next_model) else ch.orchestrator);
+    storeChatConfig(a, next_model, if (new_model) null else reasoning orelse ch.reasoning, if (new_model) keptOrchestrator(a, ch, next_model) else ch.orchestrator, if (new_model) keptServiceTier(a, ch, next_model) else ch.service_tier);
 }
 
 /// One request carries both values, and the local row changes now instead
 /// of waiting for the next WatchChats item.
-fn storeChatConfig(a: *App, model: ?[]const u8, reasoning: ?[]const u8, orchestrator: ?[]const u8) void {
-    storeChatConfigLive(a, model, reasoning, orchestrator, true);
+fn storeChatConfig(a: *App, model: ?[]const u8, reasoning: ?[]const u8, orchestrator: ?[]const u8, service_tier: ?[]const u8) void {
+    storeChatConfigLive(a, model, reasoning, orchestrator, service_tier, true);
 }
 
-fn storeChatConfigLive(a: *App, model: ?[]const u8, reasoning: ?[]const u8, orchestrator: ?[]const u8, focus_composer: bool) void {
+fn storeChatConfigLive(a: *App, model: ?[]const u8, reasoning: ?[]const u8, orchestrator: ?[]const u8, service_tier: ?[]const u8, focus_composer: bool) void {
     const id = a.selected orelse return;
     const ch = a.findChat(id) orelse return;
-    const sent = a.send_(requests.setChatConfig(id, .{
+    if (!sendChatConfig(a, ch, model, reasoning, orchestrator, service_tier, ch.acp_v2_preview)) return;
+    _ = workspace.setChatConfig(&a.chats, id, model, reasoning, orchestrator, service_tier);
+    if (focus_composer) a.view.focus_composer = true;
+    a.redraw();
+}
+
+pub fn toggleChatAcpPreview(a: *App, ch: workspace.Chat) void {
+    if (!std.mem.eql(u8, ch.harness orelse "", "graff")) return;
+    const enabled = !ch.acp_v2_preview;
+    if (!sendChatConfig(a, ch, ch.model, ch.reasoning, ch.orchestrator, ch.service_tier, enabled)) return;
+    workspace.setChatAcpPreview(&a.chats, ch.id, enabled);
+    a.redraw();
+}
+
+fn sendChatConfig(a: *App, ch: workspace.Chat, model: ?[]const u8, reasoning: ?[]const u8, orchestrator: ?[]const u8, service_tier: ?[]const u8, preview: bool) bool {
+    const sent = a.send_(requests.setChatConfig(ch.id, .{
         .harness = ch.harness orelse "graff",
         .model = model,
         .reasoning = reasoning,
-        .modelOptions = .{ .orchestrator = orchestrator },
+        .modelOptions = .{ .orchestrator = orchestrator, .serviceTier = service_tier, .harnessAcpV2Preview = if (preview) true else null },
+        .sandbox = ch.sandbox orelse "workspace-write",
         // The config is replaced whole: a plain chat stays one.
         .chatMode = if (ch.chat_mode) true else null,
     }), .of(App, a, App.onNotice));
-    if (sent == null) return a.setNotice("The config change couldn't be sent. Reconnect and try again.");
-    _ = @import("workspace.zig").setChatConfig(&a.chats, id, model, reasoning, orchestrator);
-    if (focus_composer) a.view.focus_composer = true;
-    a.redraw();
+    if (sent == null) {
+        a.setNotice("The config change couldn't be sent. Reconnect and try again.");
+        return false;
+    }
+    return true;
 }
 
 /// The project a new chat starts in: the one picked, else the first;

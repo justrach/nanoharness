@@ -186,7 +186,7 @@ pub fn dialog(c: *ui.Context, a: *App, k: theme.Colors) void {
             space(c, 4);
             ui.text(c, "Import a local theme into your library or keep it linked to its source.", .{ .size = 13, .line_height = 19, .wrap = true, .color = k.muted });
         }
-        const x = ui.div(c).row().size(28, 28).center().rounded(7).border(k.border).borderW(1).bg(k.raised.alpha(0.28)).hover(k.raised);
+        const x = @import("view_tooltip.zig").on(ui.div(c).row().size(28, 28).center().rounded(7).border(k.border).borderW(1).bg(k.raised.alpha(0.28)).hover(k.raised), k, .{ .text = "Close" });
         defer x.end();
         icons.icon(c, .close, 12, k.muted, 0);
         if (x.clicked()) act = .close;

@@ -63,11 +63,12 @@ pub fn effective_indicator(session: Option<&Session>, now: DateTime<Utc>) -> Ind
     }
 }
 
-/// The full display status for a chat row / tab dot: live states win, then the
-/// synced seen marker decides completed-vs-idle. Staleness gating rides on
-/// [`effective_indicator`]; the derivation itself is [`crate::chat_indicator`].
+/// Completed attention requires a settled session row and an unseen message.
+/// Staleness gating only removes active rows. See [`crate::chat_indicator`].
 pub fn display_status(chat: &Chat, session: Option<&Session>, now: DateTime<Utc>) -> ChatIndicator {
-    let live = session.filter(|s| effective_indicator(Some(s), now) != Indicator::None);
+    let live = session.filter(|s| {
+        s.status == SessionStatus::Idle || effective_indicator(Some(s), now) != Indicator::None
+    });
     crate::chat_indicator(chat, live)
 }
 
@@ -448,6 +449,7 @@ fn tool_chip_content_raw(call: &crate::ToolCall) -> (&'static str, String) {
             ("Todo", format!("{done}/{} done", items.len()))
         }
         ToolCall::Mcp { server, tool, .. } => ("MCP", format!("{server} · {tool}")),
+        ToolCall::AgentCommunication { outgoing, .. } => ("Agent communication", if *outgoing { "sent" } else { "received" }.into()),
         // Subagent spawns decode as Unknown named "Agent[: <description>]"
         // (every native driver's convention): label them "Agent" with the
         // description as the detail — "Tool · Agent: scan repo" read as two
@@ -747,7 +749,7 @@ pub fn tool_group_summary(tools: &[(crate::ToolCall, bool)]) -> String {
             }
             ToolCall::WebFetch { .. } => fetches += 1,
             ToolCall::Todo { .. } => todos += 1,
-            ToolCall::Mcp { .. } | ToolCall::Unknown { .. } => other += 1,
+            ToolCall::Mcp { .. } | ToolCall::Unknown { .. } | ToolCall::AgentCommunication { .. } => other += 1,
         }
     }
     let mut segments: Vec<String> = Vec::new();

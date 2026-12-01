@@ -123,6 +123,135 @@ pub fn wordRange(s: []const u8, at: usize) [2]usize {
     unreachable;
 }
 
+/// A prose double-click may select two words only when the hit is in a
+/// drawn gap and both complete words fit on the hit-tested visual line.
+/// Otherwise use ordinary word selection, including for clicks in margins.
+pub fn proseWordRange(s: []const u8, at: usize, visible_line: ?[2]usize) [2]usize {
+    const hit = wordRange(s, at);
+    const line = visible_line orelse return hit;
+    if (hit[0] <= line[0] or at >= line[1] or hit[1] >= line[1] or class(s, hit[0]) != .space) return hit;
+
+    // Some renderers can leave break characters in the measured line.
+    var pos = hit[0];
+    while (pos < hit[1]) {
+        const ch = scalar(s, pos);
+        switch (ch.cp) {
+            0x0a...0x0d, 0x85, 0x2028, 0x2029 => return hit,
+            else => pos = ch.end,
+        }
+    }
+    const left = wordRange(s, hit[0] - 1);
+    const right = wordRange(s, hit[1]);
+    if (left[0] < line[0] or right[1] > line[1] or class(s, left[0]) != .word or class(s, right[0]) != .word) return hit;
+    return .{ left[0], right[1] };
+}
+
+test "selection prose gap only joins complete words on the same visual line" {
+    const text = "Try café\u{a0}  maple today.";
+    const gap = "\u{a0}  ";
+    const at = "Try café".len;
+    for (at..at + gap.len) |offset| {
+        const joined = proseWordRange(text, offset, .{ 0, text.len });
+        try std.testing.expectEqualStrings("café" ++ gap ++ "maple", text[joined[0]..joined[1]]);
+        for ([_]?[2]usize{ null, .{ 0, at + gap.len }, .{ at, text.len }, .{ "Try ca".len, text.len }, .{ 0, "Try café".len + gap.len + "ma".len } }) |line| {
+            const unjoined = proseWordRange(text, offset, line);
+            try std.testing.expectEqualStrings(gap, text[unjoined[0]..unjoined[1]]);
+        }
+    }
+    for ([_][]const u8{ "\n", "\r\n", "\n\n", "\u{85}", "\u{2028}", "\u{2029}" }) |separator| {
+        var buf: [32]u8 = undefined;
+        const broken = try std.fmt.bufPrint(&buf, "amber{s}maple", .{separator});
+        const range = proseWordRange(broken, "amber".len, .{ 0, broken.len });
+        try std.testing.expectEqualStrings(separator, broken[range[0]..range[1]]);
+    }
+}
+
+/// A logical paragraph, independent of its visual wrapping. Markdown
+/// paragraphs already have separate text nodes; literal newlines delimit
+/// paragraphs in text that has not been parsed as Markdown.
+pub fn paragraphRange(s: []const u8, at: usize) [2]usize {
+    if (s.len == 0) return .{ 0, 0 };
+    const hit = @min(at, s.len - 1);
+    var start = hit;
+    var end = hit;
+    while (start > 0 and s[start - 1] != '\n' and s[start - 1] != '\r') start -= 1;
+    while (end < s.len and s[end] != '\n' and s[end] != '\r') end += 1;
+    return .{ start, end };
+}
+
+fn sentenceStop(cp: u21) bool {
+    return switch (cp) {
+        '.', '!', '?', 0x3002, 0xff01, 0xff1f => true,
+        else => false,
+    };
+}
+
+fn sentenceClose(cp: u21) bool {
+    return switch (cp) {
+        '\"', '\'', ')', ']', '}', 0x2019, 0x201d, 0x3009, 0x300b, 0x300d, 0x300f => true,
+        else => false,
+    };
+}
+
+/// Sentence punctuation followed by whitespace (or a paragraph end) ends
+/// a prose selection. Keep closing quotes/brackets with their sentence,
+/// and never split decimal/version numbers or punctuation inside a URL.
+/// Offsets and the selected text remain the original UTF-8 source bytes.
+pub fn sentenceRange(s: []const u8, at: usize) [2]usize {
+    const paragraph = paragraphRange(s, at);
+    const hit = @min(at, s.len);
+    var start = paragraph[0];
+    while (start < paragraph[1] and class(s, start) == .space) start = scalar(s, start).end;
+    var pos = start;
+    while (pos < paragraph[1]) {
+        const ch = scalar(s, pos);
+        pos = ch.end;
+        if (!sentenceStop(ch.cp)) continue;
+        var end = pos;
+        while (end < paragraph[1]) {
+            const next = scalar(s, end);
+            if (!sentenceStop(next.cp) and !sentenceClose(next.cp)) break;
+            end = next.end;
+        }
+        const cjk = ch.cp == 0x3002 or ch.cp == 0xff01 or ch.cp == 0xff1f;
+        if (end < paragraph[1] and class(s, end) != .space and !cjk) continue;
+        var next = end;
+        while (next < paragraph[1] and class(s, next) == .space) next = scalar(s, next).end;
+        if (hit < next or next == paragraph[1]) return .{ start, end };
+        start = next;
+        pos = next;
+    }
+    var end = paragraph[1];
+    while (end > start and std.ascii.isWhitespace(s[end - 1])) end -= 1;
+    return .{ start, end };
+}
+
+/// Shared prompt/output gesture policy. Four or more clicks stay at the
+/// paragraph; selecting the complete document is a keyboard command only.
+pub fn proseRange(s: []const u8, at: usize, clicks: u32) [2]usize {
+    return switch (clicks) {
+        0, 1 => .{ @min(at, s.len), @min(at, s.len) },
+        2 => wordRange(s, at),
+        3 => sentenceRange(s, at),
+        else => paragraphRange(s, at),
+    };
+}
+
+test "selection prose clicks select word sentence paragraph but never all" {
+    const text = "First sentence. Café 👩‍💻 works! Last sentence.\nAnother paragraph.";
+    const at = std.mem.indexOf(u8, text, "Café").?;
+    for (0..32) |clicks| {
+        const range = proseRange(text, at, @intCast(clicks));
+        const expected = switch (clicks) {
+            0, 1 => "",
+            2 => "Café",
+            3 => "Café 👩‍💻 works!",
+            else => "First sentence. Café 👩‍💻 works! Last sentence.",
+        };
+        try std.testing.expectEqualStrings(expected, text[range[0]..range[1]]);
+    }
+}
+
 /// A word click uses the glyph cell under the pointer, not its nearest
 /// insertion caret (the latter jumps across half a glyph/emoji). Shared by
 /// native and reference shaping; their glyph indices remain source bytes.
@@ -142,6 +271,30 @@ pub fn glyphClusterAt(glyphs: anytype, width: f32, x: f32) usize {
         }
     }
     return best;
+}
+
+test "selection prose boundaries preserve sentences paragraphs and UTF-8 source bytes" {
+    const t = std.testing;
+    for ([_]struct { text: []const u8, hit: []const u8, expected: []const u8 }{
+        .{ .text = "First sentence. Second sentence! Last?", .hit = "Second", .expected = "Second sentence!" },
+        .{ .text = "First sentence. Second sentence! Last?", .hit = "First", .expected = "First sentence." },
+        .{ .text = "First sentence. Second sentence! Last?", .hit = "Last", .expected = "Last?" },
+        .{ .text = "Use v0.2.190 and https://example.com/path. Next sentence.", .hit = "190", .expected = "Use v0.2.190 and https://example.com/path." },
+        .{ .text = "She said \"Done!\" Next sentence.", .hit = "Done", .expected = "She said \"Done!\"" },
+        .{ .text = "Café 👩‍💻 works! Another sentence.", .hit = "👩‍💻", .expected = "Café 👩‍💻 works!" },
+        .{ .text = "你好。下一句！最后？", .hit = "下一", .expected = "下一句！" },
+        .{ .text = "First paragraph.\nSecond paragraph without punctuation", .hit = "Second", .expected = "Second paragraph without punctuation" },
+        .{ .text = "  Unpunctuated text  ", .hit = "text", .expected = "Unpunctuated text" },
+    }) |vector| {
+        const at = std.mem.indexOf(u8, vector.text, vector.hit).?;
+        const r = sentenceRange(vector.text, at);
+        try t.expectEqualStrings(vector.expected, vector.text[r[0]..r[1]]);
+    }
+    try t.expectEqual([2]usize{ 0, 0 }, sentenceRange("", 0));
+    const paragraphs = "First paragraph.\r\nSecond paragraph.\nThird paragraph.";
+    const at = std.mem.indexOf(u8, paragraphs, "Second").?;
+    const r = paragraphRange(paragraphs, at);
+    try t.expectEqualStrings("Second paragraph.", paragraphs[r[0]..r[1]]);
 }
 
 test "selection Unicode grapheme clusters conform to Unicode 17 break vectors" {

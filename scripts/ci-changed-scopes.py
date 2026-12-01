@@ -29,7 +29,6 @@ SCOPE_KEYS = (
     "win_ui",
     "win_app",
     "win_engine",
-    "cursor_rust",
     "preview_rust",
     "preview_edge",
     "android",
@@ -124,7 +123,7 @@ def classify_scopes(changed_files: list[str], cargo_meaningful: bool) -> dict[st
     if not changed_files:
         return all_true_scopes()
 
-    paths = [p.lstrip("./") for p in changed_files if p and p.strip()]
+    paths = [p.removeprefix("./") for p in changed_files if p and p.strip()]
     if not paths:
         return all_true_scopes()
 
@@ -146,9 +145,11 @@ def classify_scopes(changed_files: list[str], cargo_meaningful: bool) -> dict[st
     ui_macos_rust = rust_core or any_exact({"dist/macos/Info.plist"})
     ui_macos_job = ui_macos_rust or nano_paths
 
-    win_ui = nano_paths or any_exact({".github/workflows/windows.yml", *scope_scripts})
+    windows_ci = any_exact({".github/workflows/windows.yml", *scope_scripts})
+    win_ui = nano_paths or windows_ci
     win_app = (
         rust_core
+        or windows_ci
         or nano_paths
         or any_prefix(("dist/windows/", ".github/actions/windows-rust/"))
         or any(
@@ -156,13 +157,7 @@ def classify_scopes(changed_files: list[str], cargo_meaningful: bool) -> dict[st
             for p in paths
         )
     )
-    win_engine = rust_core or any_prefix((".github/actions/windows-rust/",))
-
-    cursor_rust = (
-        cargo_meaningful
-        or any_prefix(("crates/harness/", "crates/doc/", "crates/engine/"))
-        or any(fnmatch(p, "scripts/*cursor-sdk*") for p in paths)
-    )
+    win_engine = rust_core or windows_ci or any_prefix((".github/actions/windows-rust/",))
 
     preview_rust = cargo_meaningful or any_prefix(
         ("apps/nano/src/preview/", "crates/engine/", "crates/proto/", "protocol/")
@@ -194,7 +189,6 @@ def classify_scopes(changed_files: list[str], cargo_meaningful: bool) -> dict[st
         "win_ui": win_ui,
         "win_app": win_app,
         "win_engine": win_engine,
-        "cursor_rust": cursor_rust,
         "preview_rust": preview_rust,
         "preview_edge": preview_edge,
         "android": android,

@@ -5,6 +5,7 @@ const App = @import("app.zig").App;
 const theme = @import("theme.zig");
 const icons = @import("icons.zig");
 const kit = @import("view_kit.zig");
+const status_view = @import("view_status.zig");
 const chrome = @import("panel_chrome.zig");
 const tabs = @import("tabs.zig");
 const workspace = @import("workspace.zig");
@@ -40,7 +41,17 @@ pub const State = struct {
     /// Composer project picker shares search state, but uses desktop's
     /// wider card and New project → No project action ordering.
     footer_folder: bool = false,
+    /// A narrow draft's footer has two project chips: the second row's
+    /// opened this one, so that is the one it stays above.
+    footer_second: bool = false,
     anchor: ?ui.Rect = null,
+    /// Active pane's top-strip folder control and tab rect from the previous frame,
+    /// so keyboard project-picker invocation stays anchored to the active tab.
+    active_folder_anchor: ?ui.Rect = null,
+    active_tab_anchor: ?ui.Rect = null,
+    /// Full screen has no tab slots: the focused chat's project chip in its
+    /// pane header, from the previous frame, or the header without one.
+    pane_header_anchor: ?ui.Rect = null,
     /// The computer chip's own anchor, so a folder menu or the footer cannot
     /// move the device popover while it is open.
     device_anchor: ?ui.Rect = null,
@@ -98,6 +109,11 @@ pub fn active(a: *const App) Panel {
         .host => if (hasHost(a)) .host else .{ .chat = 0 },
         .files => if (hasFiles(a)) .files else .{ .chat = 0 },
     };
+}
+/// The pane whose project the picker changes: the focused chat's, also while
+/// a host or Files tab beside it has the workspace's focus (#15).
+pub fn pickerPanel(a: *const App) Panel {
+    return .{ .chat = if (a.tabs.layout()) |s| s.focus else 0 };
 }
 pub fn focus(a: *App, panel: Panel) void {
     const expanded = a.view.strip.expanded != null;
@@ -193,20 +209,21 @@ pub fn settle(a: *App) void {
             panels.showTab(a, ix);
         },
         .close_host_tab => |ix| panels.closeTab(a, ix),
-        .folder => |pick| {
-            focus(a, pick.panel);
+        .folder => |pick| folder: {
             const space = if (pick.index) |ix| (if (ix < a.spaces.items.len) a.spaces.items[ix].id else return) else null;
+            focus(a, pick.panel);
             if (a.selected) |sel| {
                 const cur_space = if (a.findChat(sel)) |ch| ch.space_id else null;
                 const same_space = if (cur_space) |cs| (if (space) |sp| std.mem.eql(u8, cs, sp) else false) else space == null;
-                if (!same_space) {
-                    a.tabs.setCurrent(null);
-                    a.select(null, space);
-                }
-            } else {
-                if (space == null) a.pickDraftDevice(a.draftDevice());
-                a.select(null, space);
+                if (same_space) break :folder;
+                // A project pick on an established chat creates a fresh tab,
+                // just like Cmd+T. Only a draft can change projects in place.
+                const tab_count = a.tabs.items.items.len;
+                a.newTab();
+                if (a.tabs.items.items.len == tab_count) break :folder;
             }
+            if (space == null) a.pickDraftDevice(a.draftDevice());
+            a.select(null, space);
             a.new_no_project = space == null;
             if (space == null) {
                 if (a.space) |old| a.gpa.free(old);
@@ -230,7 +247,7 @@ pub fn settle(a: *App) void {
         },
         .add_folder => |p| {
             focus(a, p);
-            @import("app_open_chooser.zig").open(a, .new_project);
+            @import("app_project_setup.zig").openOnDevice(a, device(a, p));
         },
     }
     const motion = @import("motion_rules.zig");
@@ -315,8 +332,27 @@ pub fn toggleProjectPicker(a: *App) void {
         a.redraw();
         return;
     }
-    open(a, .folder, active(a), a.view.space_anchor);
-    state.footer_folder = a.view.space_anchor != null;
+    a.view.filter_menu = false;
+    a.view.more_menu = false;
+    a.view.account_menu = false;
+    a.view.space_menu = false;
+    a.view.checkout_menu = false;
+    a.view.ref_menu = false;
+    a.view.star_menu = false;
+    const target = pickerPanel(a);
+    if (state.active_folder_anchor) |anchor| {
+        open(a, .folder, target, anchor);
+        state.footer_folder = false;
+        return;
+    }
+    if (a.view.space_anchor) |anchor| {
+        open(a, .folder, target, anchor);
+        state.footer_folder = true;
+        state.footer_second = false;
+        return;
+    }
+    open(a, .folder, target, state.pane_header_anchor orelse state.active_tab_anchor);
+    state.footer_folder = false;
 }
 
 /// Workspace focus shortcuts remain available while a folder search owns
@@ -334,12 +370,10 @@ pub fn navigationKeys(c: *ui.Context, a: *App) bool {
         a.stepPane(true);
         state.focused = .{ .chat = if (a.tabs.layout()) |s| s.focus else 0 };
     } else if (c.shortcut(.{ .key = '[', .cmd = true, .shift = true })) {
-        const n = a.tabs.items.items.len;
-        if (n > 1) a.showTab((a.tabs.active + n - 1) % n);
+        cycleFlatTab(a, false);
         state.focused = .{ .chat = if (a.tabs.layout()) |s| s.focus else 0 };
     } else if (c.shortcut(.{ .key = ']', .cmd = true, .shift = true })) {
-        const n = a.tabs.items.items.len;
-        if (n > 1) a.showTab((a.tabs.active + 1) % n);
+        cycleFlatTab(a, true);
         state.focused = .{ .chat = if (a.tabs.layout()) |s| s.focus else 0 };
     } else if (c.shortcut(.{ .key = 'l', .cmd = true })) {
         state.focused = .{ .chat = if (a.tabs.layout()) |s| s.focus else 0 };
@@ -373,6 +407,30 @@ pub fn navigationKeys(c: *ui.Context, a: *App) bool {
     return true;
 }
 
+/// Unified flat tab cycling (`Nano.TabNavModel.stepFlatTab`): steps across
+/// all visible flat tabs when unsplit, or workspace tabs in a split view.
+fn cycleFlatTab(a: *App, forward: bool) void {
+    const ux_tab = @import("ux_rules.zig").TabNavModel;
+    const render = @import("view_tab_strip_render.zig");
+    const is_split = if (a.tabs.layout()) |s| s.panes.items.len > 1 else false;
+    if (!is_split) {
+        const spec = render.singleSpec(a);
+        if (spec.n > 1) {
+            const next = ux_tab.stepFlatTab(@intCast(spec.n), @intCast(spec.selected), forward);
+            switch (spec.itemAt(next)) {
+                .global => |ws| queue(a, .{ .global_tab = ws }),
+                .panel => |pt| queue(a, .{ .panel_tab = .{ .pane = pt.pane, .tab = pt.tab } }),
+            }
+            return;
+        }
+    }
+    const n = a.tabs.items.items.len;
+    if (n > 1) {
+        const next = ux_tab.stepFlatTab(@intCast(n), @intCast(a.tabs.active), forward);
+        a.showTab(next);
+    }
+}
+
 /// A menu's field must release keyboard ownership before another workspace
 /// destination is shown, including navigation through a saved custom chord.
 pub fn finishNavigation(c: *ui.Context, a: *App) void {
@@ -389,12 +447,15 @@ pub fn keys(c: *ui.Context, a: *App) void {
     const view_mod = @import("view.zig");
     if (c.shortcut(.{ .key = ui.Shortcut.escape }) or (state.menu == .folder and view_mod.boundShortcut(c, a, "openProjectPicker"))) {
         state.menu = null;
+        c.focus = 0;
         a.view.focus_composer = true;
         a.redraw();
+    } else if (view_mod.boundShortcut(c, a, "openProjectPicker")) {
+        toggleProjectPicker(a);
     } else if (view_mod.boundShortcut(c, a, "newSession") or c.shortcut(.{ .key = 'n', .cmd = true })) {
         state.menu = null;
         state.pending_folder = null;
-        @import("app_open_chooser.zig").open(a, .new_workspace_tab);
+        a.newTab();
     } else if (c.shortcut(.{ .key = 'w', .cmd = true })) {
         state.menu = null;
         state.pending_folder = null;
@@ -495,7 +556,7 @@ pub fn title(a: *const App, panel: Panel) []const u8 {
     };
 }
 pub fn hostTitle(a: *const App, tab: panels.Tab) []const u8 {
-    return if (tab.kind == .git) "Git history" else if (tab.kind == .github) "GitHub" else if (tab.kind == .tool_access) "Tool access" else if (tab.agent) |agent| agent.title else if (tab.browser) |browser| browser.title.text() else if (tab.kind == .diffs) a.panels.scope.label() else std.fs.path.basename(tab.path);
+    return if (tab.kind == .git) "Git history" else if (tab.kind == .github) "GitHub" else if (tab.kind == .design_canvas) "Design Canvas" else if (tab.kind == .tool_access) "Tool access" else if (tab.agent) |agent| agent.title else if (tab.browser) |browser| browser.title.text() else if (tab.kind == .diffs) a.panels.scope.label() else std.fs.path.basename(tab.path);
 }
 pub fn glyph(a: *const App, panel: Panel) icons.Name {
     return switch (panel) {
@@ -508,6 +569,7 @@ pub fn glyph(a: *const App, panel: Panel) icons.Name {
             .git => .@"git-branch",
             .github => .@"pull-request",
             .subagent => .bot,
+            .design_canvas => .@"palette-search",
             .tool_access => .widget,
         } else .plus,
     };
@@ -567,28 +629,18 @@ fn parkedSpace(a: *const App, draft: tabs.Draft) ?workspace.Space {
     return null;
 }
 
-pub fn attention(a: *const App, panel: Panel, k: theme.Colors) ?ui.Color {
+/// The loudest session state among a pane's tabs (session_state.zig), so a
+/// tab says what the sidebar row of its session says.
+pub fn attention(a: *const App, panel: Panel) status_view.Loudest {
     const pane = switch (panel) {
         .chat => |ix| ix,
-        else => return null,
+        else => return .{},
     };
-    var input = if (chatId(a, pane)) |id| @import("app_question.zig").needsInput(a, id) else false;
-    if (chatId(a, pane)) |id| switch (workspace.statusOf(a.sessions.items, id)) {
-        .errored => return k.danger,
-        .awaiting_input => input = true,
-        .idle, .working => {},
-    };
+    var out: status_view.Loudest = .one(a, chatId(a, pane));
     if (a.tabs.layout()) |s| {
-        if (pane < s.panes.items.len) for (s.groups[pane].items.items) |tab| if (tab.chat) |id| {
-            if (@import("app_question.zig").needsInput(a, id)) input = true;
-            switch (workspace.statusOf(a.sessions.items, id)) {
-                .errored => return k.danger,
-                .awaiting_input => input = true,
-                .idle, .working => {},
-            }
-        };
+        if (pane < s.panes.items.len) for (s.groups[pane].items.items) |tab| out.take(a, tab.chat);
     }
-    return if (input) k.warning else null;
+    return out;
 }
 /// The explicit attention shortcut visits requesting tabs in panel order;
 /// streaming alone never changes focus or creates an attention marker.
@@ -602,8 +654,7 @@ pub fn nextAttention(a: *App) void {
         for (0..group.count()) |ix| {
             const chat = if (ix == group.active) chatId(a, pane) else group.items.items[ix].chat;
             const id = chat orelse continue;
-            const status = workspace.statusOf(a.sessions.items, id);
-            if (status != .awaiting_input and status != .errored) continue;
+            if (!@import("session_state.zig").wantsYou(status_view.ofId(a, id))) continue;
             focus(a, .{ .chat = pane });
             if (ix != group.active) a.showPaneTab(ix);
             return;

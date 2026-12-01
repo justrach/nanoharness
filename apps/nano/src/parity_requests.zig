@@ -30,9 +30,11 @@ pub fn cases(gpa: std.mem.Allocator) ![]Case {
         try case(gpa, "create a project", r.createSpace(space, device, dir, false), false),
         try case(gpa, "create a chat", r.createChat(chat, space, .{ .harness = "mock" }), false),
         try case(gpa, "engine info", r.none("EngineInfo"), false),
+        try case(gpa, "local token usage", r.localTokenUsage(), false),
         try case(gpa, "engine ready", r.none("EngineReady"), false),
         try case(gpa, "list agents", r.none("ListHarnesses"), false),
         try case(gpa, "list models", r.listModels("mock"), false),
+        try case(gpa, "force refresh models", r.listModelsForce("mock"), false),
         try case(gpa, "discover project composer commands", r.listCommands(.{ .harness = "mock", .spaceId = space, .path = dir }), false),
         try case(gpa, "discover project composer skills", r.listSkills(.{ .harness = "mock", .spaceId = space, .path = dir }), false),
         try case(gpa, "discover chat composer commands", r.listCommands(.{ .harness = "mock", .chatId = chat }), false),
@@ -121,6 +123,10 @@ pub fn cases(gpa: std.mem.Allocator) ![]Case {
         try case(gpa, "dismiss an agent CLI update", r.dismissHarnessUpdate("claude-code", "2.1.322", "host-parity"), false),
         try case(gpa, "set agent CLI auto-update policy", r.setHarnessUpdatePolicy("claude-code", true, "host-parity"), false),
         try case(gpa, "generate custom theme and animated backdrop", r.generateCustomTheme("kyoto rain at midnight", true, null), false),
+        // Native Flint managed local server (macOS Apple Silicon).
+        try case(gpa, "inspect Native Flint status and RAM tier", r.nativeFlintStatus(null), false),
+        try case(gpa, "start Native Flint with nonexistent synthetic checkpoint", r.startNativeFlint("$DIR/no-flint-weights", 8192, null), false),
+        try case(gpa, "stop Native Flint server", r.stopNativeFlint(null), false),
     };
     return gpa.dupe(Case, &list);
 }

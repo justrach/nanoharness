@@ -47,7 +47,7 @@ fn view(a: *App, c: *ui.Context) void {
     const root = ui.div(c).column().wFull().hFull();
     defer root.end();
     _ = @import("view_transcript.zig").entries(c, a, @import("theme.zig").colors(true), &a.transcript, 620, false, 0);
-    @import("view_image_preview.zig").draw(c, a, @import("theme.zig").colors(true), .{ .x = 0, .y = 0, .w = c.size.w, .h = c.size.h });
+    @import("view_image_preview.zig").draw(c, a, @import("theme.zig").colors(true));
 }
 
 fn initTester(a: *App, tester: *ui.Tester) !void {
@@ -307,7 +307,7 @@ test "reply images dialog contains keyboard focus and restores its trigger" {
     }
     try clickPicture(&tester);
     try t.expectEqual(try controlId(&tester, "Close preview"), tester.ctx.focus);
-    const order = [_][]const u8{ "Zoom out", "Zoom in", "Fit", "Close preview", "Zoom out", "Zoom in" };
+    const order = [_][]const u8{ "Zoom out", "Zoom in", "Fit", "Copy image", "Close preview", "Zoom out", "Zoom in" };
     for (order) |label| {
         tester.key(.tab);
         try t.expectEqual(try controlId(&tester, label), tester.ctx.focus);
@@ -402,13 +402,17 @@ test "reply images wheel zoom is smooth cursor anchored and isolated from the pa
     try t.expectEqual(@as(f32, 1), cache.inspection.inverse);
 }
 
-test "reply images production pane opens and closes assistant and sent pictures" {
+test "reply images production pane opens and closes window previews for assistant and sent pictures" {
     for (0..3) |kind| {
         var a: App = undefined;
         try setup(&a, false);
         defer a.deinit();
         a.openChat("reply-owner", null);
         a.view.sidebar_open = false;
+        if (kind == 0) {
+            for (0..3) |_| a.splitPane(.horizontal);
+            a.focusPane(0);
+        }
         if (kind < 2) {
             try reset(&a, kind == 1);
         } else {
@@ -432,6 +436,19 @@ test "reply images production pane opens and closes assistant and sent pictures"
         tester.click(picture.x + picture.w / 2, picture.y + picture.h / 2);
         tester.settle(3);
         try t.expect(tester.hasText("Image preview"));
+        if (kind == 0) {
+            const s = a.tabs.layout().?;
+            const chrome = @import("panel_chrome.zig");
+            const pane_w = chrome.paneSpanIn(a.view.chrome.chat_width, s.shares.items[0], s.panes.items.len, true, chrome.zen_gutter);
+            const expanded = for (tester.ctx.nodes.items) |node| {
+                if (node.content == .image and node.rect.w > pane_w) break node.rect;
+            } else return error.PreviewTrappedInPane;
+            try t.expect(expanded.x >= 0 and expanded.x + expanded.w <= tester.size.w);
+            try tester.clickText("Zoom in");
+            tester.settle(0.2);
+            try t.expect(a.attachments.images.zoom > 1);
+            try t.expectEqual(@as(usize, 4), a.tabs.layout().?.panes.items.len);
+        }
         if (kind == 0) if (std.c.getenv("NANO_SNAP_DIR")) |dir| {
             var buffer: [1024]u8 = undefined;
             try tester.screenshot(try std.fmt.bufPrint(&buffer, "{s}/chat-image-preview.png", .{std.mem.span(dir)}));
@@ -465,4 +482,224 @@ test "reply images open preview pins cached bytes until explicitly closed" {
     images.reap(&a);
     try t.expect(a.attachments.images.items.items[0] != owner);
     try t.expect(a.attachments.images.items.items[a.attachments.images.items.items.len - 1] == extra);
+}
+
+test "image preview Copy image copies original bytes preserves zoom and surfaces failure" {
+    var a: App = undefined;
+    try setup(&a, false);
+    defer a.deinit();
+    try reset(&a, false);
+    var tester: ui.Tester = undefined;
+    try initTester(&a, &tester);
+    defer tester.deinit();
+    _ = a.engine.pump();
+    tester.settle(3);
+    const owner = a.attachments.images.items.items[0];
+    @import("view_image_preview.zig").open(&a, "reply-owner", owner);
+    tester.settle(1);
+    try t.expect(tester.hasText("Copy image"));
+    // Zoom and pan first: Copy image must still copy full original bytes and leave zoom/pan intact.
+    try tester.clickText("Zoom in");
+    a.attachments.images.center = .{ .x = 0.25, .y = 0.75 };
+    tester.settle(0.2);
+    const zoom_before = a.attachments.images.zoom;
+    const center_before = a.attachments.images.center;
+    try t.expect(zoom_before > 1);
+    try t.expect(center_before.x < 0.49);
+    try tester.clickText("Copy image");
+    tester.settle(0.1);
+    try t.expectEqualSlices(u8, bytes, tester.clipboard_image.items);
+    try t.expect(tester.hasText("Copied"));
+    try t.expect(a.attachments.images.preview == owner);
+    try t.expectEqual(zoom_before, a.attachments.images.zoom);
+    try t.expectApproxEqAbs(center_before.x, a.attachments.images.center.x, 0.001);
+    try t.expectApproxEqAbs(center_before.y, a.attachments.images.center.y, 0.001);
+    // Confirmation clears after 2s.
+    tester.advance(2.1);
+    try t.expect(!tester.hasText("Copied"));
+    // Clipboard failure surfaces without closing the preview.
+    tester.clipboard_image_fail = true;
+    try tester.clickText("Copy image");
+    tester.settle(0.1);
+    try t.expect(tester.hasText("Copy failed"));
+    try t.expect(a.attachments.images.preview == owner);
+}
+
+test "reply images multi-image runs group into a gallery card with switching and preview" {
+    var a: App = undefined;
+    try setup(&a, false);
+    defer a.deinit();
+    // Same encoded fixture serves all three distinct synthetic paths.
+    const encoded = try a.gpa.alloc(u8, std.base64.standard.Encoder.calcSize(bytes.len));
+    defer a.gpa.free(encoded);
+    _ = std.base64.standard.Encoder.encode(encoded, bytes);
+    const Chunk = struct { mimeType: []const u8 = "image/png", data: []const u8, done: bool, nextOffset: usize };
+    const replies = try std.json.Stringify.valueAlloc(a.gpa, .{ .ReadAttachmentChunk = .{ .@"$seq" = [_]Chunk{
+        .{ .data = encoded, .done = true, .nextOffset = encoded.len },
+        .{ .data = encoded, .done = true, .nextOffset = encoded.len },
+        .{ .data = encoded, .done = true, .nextOffset = encoded.len },
+    } } }, .{});
+    defer a.gpa.free(replies);
+    a.engine.scene.?.deinit();
+    a.engine.scene = try std.json.parseFromSlice(std.json.Value, a.gpa, replies, .{});
+    const frame =
+        \\{"reset":[{"id":"reply","role":"assistant","status":"complete","parts":[
+        \\  {"id":"p0","kind":"image","name":"Direction A — compact card","path":"/synthetic/workspace/dir-a.png","mimeType":"image/png"},
+        \\  {"id":"p1","kind":"image","name":"Direction B — rail layout","path":"/synthetic/workspace/dir-b.png","mimeType":"image/png"},
+        \\  {"id":"p2","kind":"image","name":"Direction C — minimal","path":"/synthetic/workspace/dir-c.png","mimeType":"image/png"}
+        \\]}]}
+    ;
+    const parsed = try std.json.parseFromSlice(std.json.Value, a.gpa, frame, .{});
+    defer parsed.deinit();
+    try a.transcript.apply(parsed.value);
+    var tester: ui.Tester = undefined;
+    try initTester(&a, &tester);
+    defer tester.deinit();
+    _ = a.engine.pump();
+    tester.settle(3);
+    try t.expect(tester.hasText("1 of 3"));
+    try t.expect(tester.hasText("Direction A — compact card"));
+    if (std.c.getenv("NANO_SNAP_DIR")) |dir| {
+        var buffer: [1024]u8 = undefined;
+        try tester.screenshot(try std.fmt.bufPrint(&buffer, "{s}/reply-image-gallery.png", .{std.mem.span(dir)}));
+    }
+    try tester.clickText("›");
+    tester.settle(2);
+    try t.expect(tester.hasText("2 of 3"));
+    try t.expect(tester.hasText("Direction B — rail layout"));
+    try tester.clickText("‹");
+    tester.settle(2);
+    try t.expect(tester.hasText("1 of 3"));
+    try clickPicture(&tester);
+    try t.expect(tester.hasText("Image preview"));
+}
+
+test "image preview Annotate mode drops numbered pins and attaches feedback to composer" {
+    var a: App = undefined;
+    try setup(&a, false);
+    defer a.deinit();
+    try reset(&a, false);
+    var tester: ui.Tester = undefined;
+    try initTester(&a, &tester);
+    defer tester.deinit();
+    _ = a.engine.pump();
+    tester.settle(3);
+    try clickPicture(&tester);
+    try t.expect(tester.hasText("Annotate"));
+    try tester.clickText("Annotate");
+    tester.settle(2);
+    const cache = &a.attachments.images;
+    try t.expect(cache.annotate.active);
+    var picture: ui.Rect = undefined;
+    for (tester.ctx.nodes.items) |n| {
+        if (n.content == .image and n.rect.w > 100 and n.rect.h > 100) picture = n.rect;
+    }
+    tester.click(picture.x + picture.w * 0.35, picture.y + picture.h * 0.40);
+    tester.settle(2);
+    tester.click(picture.x + picture.w * 0.72, picture.y + picture.h * 0.65);
+    tester.settle(2);
+    try t.expectEqual(@as(usize, 2), cache.annotate.count);
+    // Re-clicking an existing pin focuses its note instead of adding a duplicate pin.
+    tester.click(picture.x + picture.w * 0.35, picture.y + picture.h * 0.40);
+    tester.settle(2);
+    try t.expectEqual(@as(usize, 2), cache.annotate.count);
+    cache.annotate.pins[0].note.set("Tighten spacing");
+    tester.settle(2);
+    try t.expect(tester.hasText("Send feedback (2)"));
+    if (std.c.getenv("NANO_SNAP_DIR")) |dir| {
+        var buffer: [1024]u8 = undefined;
+        try tester.screenshot(try std.fmt.bufPrint(&buffer, "{s}/image-preview-annotate.png", .{std.mem.span(dir)}));
+    }
+    try tester.clickText("Send feedback (2)");
+    tester.settle(2);
+    try t.expect(cache.preview == null);
+    try t.expectEqual(@as(usize, 1), @import("app_attachments.zig").count(&a));
+    try t.expect(std.mem.indexOf(u8, a.composer.text(), "Image feedback on picture.png:") != null);
+    try t.expect(std.mem.indexOf(u8, a.composer.text(), "Tighten spacing") != null);
+    try t.expect(std.mem.indexOf(u8, a.composer.text(), "2. (") != null);
+}
+
+test "image preview Annotate full production desktop handoff works at narrow width" {
+    var a: App = undefined;
+    try setup(&a, false);
+    defer a.deinit();
+    a.openChat("reply-owner", null);
+    a.view.sidebar_open = false;
+    try reset(&a, false);
+    @import("theme.zig").registerFonts();
+    var tester: ui.Tester = undefined;
+    try tester.init(a.gpa, .init(&a, @import("view.zig").view), .{ .width = 520, .height = 680, .dark = true });
+    defer tester.deinit();
+    tester.ctx.reduced_motion = true;
+    tester.settle(3);
+    _ = a.engine.pump();
+    tester.settle(3);
+    try clickPicture(&tester);
+    try tester.clickText("Annotate");
+    tester.settle(2);
+    var picture: ui.Rect = undefined;
+    for (tester.ctx.nodes.items) |n| {
+        if (n.content == .image and n.rect.w > 100 and n.rect.h > 100) picture = n.rect;
+    }
+    tester.click(picture.x + picture.w * 0.40, picture.y + picture.h * 0.45);
+    tester.settle(2);
+    a.attachments.images.annotate.pins[0].note.set("Align header baseline");
+    tester.settle(2);
+    if (std.c.getenv("NANO_SNAP_DIR")) |dir| {
+        var buffer: [1024]u8 = undefined;
+        try tester.screenshot(try std.fmt.bufPrint(&buffer, "{s}/image-preview-annotate-narrow.png", .{std.mem.span(dir)}));
+    }
+    try tester.clickText("Send feedback (1)");
+    tester.settle(3);
+    try t.expect(a.attachments.images.preview == null);
+    try t.expectEqual(@as(usize, 1), @import("app_attachments.zig").count(&a));
+    try t.expect(tester.hasText("picture.png"));
+    if (std.c.getenv("NANO_SNAP_DIR")) |dir| {
+        var buffer: [1024]u8 = undefined;
+        try tester.screenshot(try std.fmt.bufPrint(&buffer, "{s}/composer-after-annotate.png", .{std.mem.span(dir)}));
+    }
+}
+
+test "reply images Escape peels pin note focus then annotate mode before closing preview" {
+    var a: App = undefined;
+    try setup(&a, false);
+    defer a.deinit();
+    try reset(&a, false);
+    var tester: ui.Tester = undefined;
+    try initTester(&a, &tester);
+    defer tester.deinit();
+    _ = a.engine.pump();
+    tester.settle(3);
+    try clickPicture(&tester);
+    try tester.clickText("Annotate");
+    tester.settle(2);
+    var picture: ui.Rect = undefined;
+    for (tester.ctx.nodes.items) |n| {
+        if (n.content == .image and n.rect.w > 100 and n.rect.h > 100) picture = n.rect;
+    }
+    tester.click(picture.x + picture.w * 0.40, picture.y + picture.h * 0.45);
+    tester.settle(2);
+    const cache = &a.attachments.images;
+    try t.expectEqual(@as(usize, 1), cache.annotate.count);
+    try t.expect(cache.annotate.hasFocus(tester.ctx.focus));
+
+    // 1st Escape leaves the note field while keeping annotate mode and its pin intact.
+    _ = tester.shortcut(.{ .key = ui.Shortcut.escape });
+    tester.settle(1);
+    try t.expect(!cache.annotate.hasFocus(tester.ctx.focus));
+    try t.expect(cache.annotate.active);
+    try t.expect(cache.preview != null);
+    try t.expectEqual(@as(usize, 1), cache.annotate.count);
+
+    // 2nd Escape leaves annotate mode without destroying the open preview or pins.
+    _ = tester.shortcut(.{ .key = ui.Shortcut.escape });
+    tester.settle(1);
+    try t.expect(!cache.annotate.active);
+    try t.expect(cache.preview != null);
+    try t.expectEqual(@as(usize, 1), cache.annotate.count);
+
+    // 3rd Escape closes the preview itself.
+    _ = tester.shortcut(.{ .key = ui.Shortcut.escape });
+    tester.settle(1);
+    try t.expect(cache.preview == null);
 }

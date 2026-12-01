@@ -8,6 +8,7 @@ const ui = nanoui.ui;
 const theme = @import("theme.zig");
 const icons = @import("icons.zig");
 const kit = @import("view_kit.zig");
+const menu_surface = @import("menu_surface.zig");
 const workspace = @import("workspace.zig");
 const App = @import("app.zig").App;
 
@@ -19,6 +20,9 @@ pub const Menu = struct {
     at: ui.Point = .{},
     page: Page = .root,
     open: bool = false,
+    /// The "…" button it opened from, which toggles it: a press there isn't
+    /// a press outside.
+    trigger: ?ui.Rect = null,
 };
 
 /// The dialogs a menu row leads to.
@@ -39,16 +43,79 @@ pub const Dialogs = struct {
 };
 
 pub fn open(a: *App, chat_id: []const u8, at: ui.Point) void {
+    @import("view.zig").closeTransientPopovers(a);
     const m = &a.view.chat_menu;
     m.id.clearRetainingCapacity();
     m.id.appendSlice(a.gpa, chat_id) catch return;
     m.at = at;
     m.page = .root;
     m.open = true;
+    a.view.chat_menu_cursor = 0;
+    a.view.chat_menu_rows = 0;
+    a.view.chat_menu_activate = false;
+    m.trigger = null;
+}
+
+/// The row's "…" button: opens the chat's menu hung below it, clear of it,
+/// or closes it when it's already open for that chat.
+pub fn toggleFrom(a: *App, chat_id: []const u8, button: ui.Rect) void {
+    const m = &a.view.chat_menu;
+    if (m.open and std.mem.eql(u8, m.id.items, chat_id)) return close(a);
+    open(a, chat_id, .{ .x = button.x, .y = button.y + button.h + 4 });
+    m.trigger = button;
 }
 
 fn close(a: *App) void {
     a.view.chat_menu.open = false;
+    a.view.chat_menu_activate = false;
+}
+
+fn copyRowIndex(a: *const App) usize {
+    const ch = a.findChat(a.view.chat_menu.id.items) orelse return 3;
+    return if (std.mem.eql(u8, ch.harness orelse "", "graff")) 4 else 3;
+}
+
+pub fn keys(c: *ui.Context, a: *App) bool {
+    const m = &a.view.chat_menu;
+    if (!m.open) return false;
+    const S = ui.Shortcut;
+    if (c.shortcut(.{ .key = S.escape }) or c.input.key == .escape) {
+        close(a);
+        c.input.key = null;
+        a.redraw();
+        return true;
+    }
+    const count = a.view.chat_menu_rows;
+    if (count > 0) {
+        if (c.shortcut(.{ .key = S.down })) {
+            a.view.chat_menu_cursor = rules.menuStep(a.view.chat_menu_cursor, count, 1) orelse 0;
+            a.redraw();
+            return true;
+        }
+        if (c.shortcut(.{ .key = S.up })) {
+            a.view.chat_menu_cursor = rules.menuStep(a.view.chat_menu_cursor, count, -1) orelse 0;
+            a.redraw();
+            return true;
+        }
+        if (m.page == .root and a.view.chat_menu_cursor == copyRowIndex(a) and c.shortcut(.{ .key = S.right })) {
+            m.page = .copy;
+            a.view.chat_menu_cursor = 0;
+            a.redraw();
+            return true;
+        }
+        if (m.page == .copy and c.shortcut(.{ .key = S.left })) {
+            m.page = .root;
+            a.view.chat_menu_cursor = copyRowIndex(a);
+            a.redraw();
+            return true;
+        }
+        if (c.shortcut(.{ .key = S.enter }) or c.shortcut(.{ .key = ' ' })) {
+            a.view.chat_menu_activate = true;
+            a.redraw();
+            return true;
+        }
+    }
+    return false;
 }
 
 /// Whether a menu or dialog of these is up, for Escape.
@@ -108,44 +175,74 @@ pub fn overlays(c: *ui.Context, a: *App, k: theme.Colors) void {
 
 fn menu(c: *ui.Context, a: *App, k: theme.Colors) void {
     const m = &a.view.chat_menu;
-    if (!m.open) return;
+    if (!m.open) {
+        a.view.chat_menu_rows = 0;
+        a.view.chat_menu_activate = false;
+        return;
+    }
     const ch = a.findChat(m.id.items) orelse return close(a);
+    a.view.chat_menu_rows = 0;
+    var cursor_node: ?u32 = null;
+    defer {
+        a.view.chat_menu_activate = false;
+        if (a.view.chat_menu_rows > 0 and a.view.chat_menu_cursor >= a.view.chat_menu_rows) {
+            a.view.chat_menu_cursor = 0;
+        }
+    }
     {
         // A press anywhere else closes it (`on_mouse_down_out`).
-        if (kit.pressedOutside(c, null)) return close(a);
+        if (kit.pressedOutside(c, m.trigger)) return close(a);
     }
     const w: f32 = 216;
     const h = a.view.chat_menu_h orelse 200;
     const x = rules.snapToWindow(m.at.x, w, c.size.w, 8);
     const y = rules.snapToWindow(m.at.y, h, c.size.h, 8);
-    const card = @import("view_sidebar_menus.zig").held(kit.shadowLg(ui.div(c).fixed().offset(x, y).w(w).layer(5).column().p(5).gap(2)
-        .bg(k.composer).border(k.border).borderW(1).rounded(12)));
+    const card = menu_surface.panel(c, k, .{ .x = x, .y = y, .w = w });
     defer card.end();
     kit.rememberHeight(c, card, &a.view.chat_menu_h);
     switch (m.page) {
         .root => {
             const pinned = isPinned(a, ch.id);
-            if (row(c, k, .pen, "Rename…", k.muted, k.text.alpha(0.9), false)) return startRename(a, ch);
-            if (row(c, k, .pin, if (pinned) "Unpin" else "Pin", k.muted, k.text.alpha(0.9), false)) {
+            if (row(c, a, k, &cursor_node, .pen, "Rename…", k.muted, k.text.alpha(0.9), false)) return startRename(a, ch);
+            if (row(c, a, k, &cursor_node, .pin, if (pinned) "Unpin" else "Pin", k.muted, k.text.alpha(0.9), false)) {
                 close(a);
                 return setPinned(a, ch.id, !pinned);
             }
-            if (row(c, k, .@"archive-minimalistic", "Archive", k.muted, k.text.alpha(0.9), false)) {
+            var key_buf: [64]u8 = undefined;
+            const archive_key = @import("view_menu_kit.zig").bindingBadge(&key_buf, &a.settings, "archiveSession");
+            if (rowHint(c, a, k, &cursor_node, .@"archive-minimalistic", "Archive", k.muted, k.text.alpha(0.9), false, archive_key)) {
                 close(a);
                 return a.setArchived(ch.id, true);
             }
-            if (row(c, k, .copy, "Copy", k.muted, k.text.alpha(0.9), true)) m.page = .copy;
+            if (std.mem.eql(u8, ch.harness orelse "", "graff")) {
+                const label = if (ch.acp_v2_preview) "Use ACP v1" else "Try ACP v2 Preview";
+                if (row(c, a, k, &cursor_node, .pen, label, k.muted, k.text.alpha(0.9), false)) {
+                    close(a);
+                    return @import("app_agent.zig").toggleChatAcpPreview(a, ch);
+                }
+            }
+            if (row(c, a, k, &cursor_node, .copy, "Copy", k.muted, k.text.alpha(0.9), true)) {
+                m.page = .copy;
+                a.view.chat_menu_cursor = 0;
+                a.view.chat_menu_activate = false;
+                return;
+            }
             separator(c, k, w);
-            if (row(c, k, .@"trash-bin-minimalistic", "Delete…", k.danger, k.danger, false)) {
+            if (row(c, a, k, &cursor_node, .@"trash-bin-minimalistic", "Delete…", k.danger, k.danger, false)) {
                 close(a);
                 deleteChat(a, ch.id);
             }
         },
         .copy => {
-            if (row(c, k, .@"alt-arrow-left", "Back", k.muted, k.text.alpha(0.9), false)) m.page = .root;
+            if (row(c, a, k, &cursor_node, .@"alt-arrow-left", "Back", k.muted, k.text.alpha(0.9), false)) {
+                m.page = .root;
+                a.view.chat_menu_cursor = copyRowIndex(a);
+                a.view.chat_menu_activate = false;
+                return;
+            }
             separator(c, k, w);
-            if (copyPath(ch)) |path| if (row(c, k, .copy, "Path", k.muted, k.text.alpha(0.9), false)) return copied(c, a, path, "Path copied");
-            if (row(c, k, .copy, "Harness conversation link", k.muted, k.text.alpha(0.9), false)) {
+            if (copyPath(ch)) |path| if (row(c, a, k, &cursor_node, .copy, "Path", k.muted, k.text.alpha(0.9), false)) return copied(c, a, path, "Path copied");
+            if (row(c, a, k, &cursor_node, .copy, "Harness conversation link", k.muted, k.text.alpha(0.9), false)) {
                 var buf: [512]u8 = undefined;
                 const link = a.external_navigation.conversationLink(&buf, a, ch.id) orelse return close(a);
                 return copied(c, a, link, "Harness conversation link copied");
@@ -153,10 +250,10 @@ fn menu(c: *ui.Context, a: *App, k: theme.Colors) void {
             if (ch.harness_session_id) |sid| if (std.mem.trim(u8, sid, " ").len > 0) {
                 if (ch.harness) |hn| if (std.mem.eql(u8, hn, "codex")) {
                     var buf: [512]u8 = undefined;
-                    if (row(c, k, .copy, "Codex conversation link", k.muted, k.text.alpha(0.9), false))
+                    if (row(c, a, k, &cursor_node, .copy, "Codex conversation link", k.muted, k.text.alpha(0.9), false))
                         return copied(c, a, std.fmt.bufPrint(&buf, "codex://threads/{s}", .{encode(c, std.mem.trim(u8, sid, " "))}) catch return, "Codex conversation link copied");
                 };
-                if (row(c, k, .copy, "Harness session ID", k.muted, k.text.alpha(0.9), false)) return copied(c, a, std.mem.trim(u8, sid, " "), "Harness session ID copied");
+                if (row(c, a, k, &cursor_node, .copy, "Harness session ID", k.muted, k.text.alpha(0.9), false)) return copied(c, a, std.mem.trim(u8, sid, " "), "Harness session ID copied");
             };
         },
     }
@@ -168,35 +265,51 @@ fn copied(c: *ui.Context, a: *App, text: []const u8, note: []const u8) void {
     close(a);
 }
 
-/// `menu_row`: a 16-point icon, 10 points, the label at 13; the selected
-/// wash under the pointer. True when clicked.
-fn row(c: *ui.Context, k: theme.Colors, icon: icons.Name, label: []const u8, tint: ui.Color, color: ui.Color, onward: bool) bool {
-    const r = ui.div(c).row().wFull().px(8).py(6).gap(10).itemsCenter().rounded(7).hover(k.selected);
+/// `menu_row`: a 16-point icon, 10 points, the label at 13; single active
+/// cursor highlight shared between pointer hover and arrow-key stepping.
+fn row(c: *ui.Context, a: *App, k: theme.Colors, cursor_node: *?u32, icon: icons.Name, label: []const u8, tint: ui.Color, color: ui.Color, onward: bool) bool {
+    return rowHint(c, a, k, cursor_node, icon, label, tint, color, onward, "");
+}
+
+/// `row` with its shortcut's badge at the right end.
+fn rowHint(c: *ui.Context, a: *App, k: theme.Colors, cursor_node: *?u32, icon: icons.Name, label: []const u8, tint: ui.Color, color: ui.Color, onward: bool, badge: []const u8) bool {
+    const idx = a.view.chat_menu_rows;
+    a.view.chat_menu_rows += 1;
+    var r = ui.div(c).row().wFull().px(8).py(6).gap(10).itemsCenter().rounded(menu_surface.inner_radius);
+    if (r.hovered() and a.view.chat_menu_cursor != idx) {
+        if (cursor_node.*) |previous| c.node(previous).style.background = null;
+        a.view.chat_menu_cursor = idx;
+        c.changed = true;
+    }
+    const lit = a.view.chat_menu_cursor == idx;
+    if (lit) {
+        r = r.bg(k.selected);
+        cursor_node.* = r.index;
+    }
     defer r.end();
+    const activated = @import("control_behavior.zig").activate(c, r.control(), k, label, true, lit);
     icons.icon(c, icon, 16, tint, 0);
     const t = ui.div(c).row().grow().w(0);
     {
         defer t.end();
-        ui.text(c, label, .{ .size = 13, .line_height = 13 * phi, .color = if (r.hovered() and color.r == k.text.r) k.text else color });
+        ui.text(c, label, .{ .size = 13, .line_height = 13 * phi, .color = if ((lit or r.hovered()) and color.r == k.text.r) k.text else color });
     }
+    @import("view_menu_kit.zig").hintText(c, k, badge);
     if (onward) icons.icon(c, .@"alt-arrow-right", 14, k.muted, 0);
-    return r.clicked();
+    return activated or (a.view.chat_menu_activate and lit);
 }
 
 fn separator(c: *ui.Context, k: theme.Colors, w: f32) void {
-    const line: ui.Color = if (k.dark) .{ .r = 1, .g = 1, .b = 1, .a = 0.07 } else .{ .a = @min(0.07 * 1.35, 0.5) };
-    const box = ui.div(c).column().wFull().py(2);
-    defer box.end();
-    _ = c.leaf(.{ .width = .{ .px = w - 2 }, .height = .{ .px = 1 }, .background = line, .offset = .{ .x = -4 } }, .none, null);
+    menu_surface.separator(c, k, w);
 }
 
-fn isPinned(a: *const App, id: []const u8) bool {
+pub fn isPinned(a: *const App, id: []const u8) bool {
     for (a.settings.pins.items) |p| if (std.mem.eql(u8, p, id)) return true;
     return false;
 }
 
 /// Pin after the last pin, or unpin (`set_chat_pinned`).
-fn setPinned(a: *App, id: []const u8, on: bool) void {
+pub fn setPinned(a: *App, id: []const u8, on: bool) void {
     var next: std.ArrayList([]const u8) = .empty;
     defer next.deinit(a.gpa);
     for (a.settings.pins.items) |p| if (!std.mem.eql(u8, p, id)) next.append(a.gpa, p) catch return;
@@ -244,6 +357,10 @@ fn encode(c: *ui.Context, s: []const u8) []const u8 {
     return w.written();
 }
 
+pub fn renameChat(a: *App, ch: workspace.Chat) void {
+    startRename(a, ch);
+}
+
 fn startRename(a: *App, ch: workspace.Chat) void {
     close(a);
     var id: std.ArrayList(u8) = .empty;
@@ -267,7 +384,12 @@ pub fn scrim(c: *ui.Context, k: theme.Colors) ui.Div {
 /// The dialog card (`dialog_card`): 360 wide, 20 in (and its border),
 /// rounded 16.
 pub fn dialog(c: *ui.Context, k: theme.Colors) ui.Div {
-    var d = ui.div(c).w(360).p(21).column().rounded(16)
+    ui.key(c, "dialog-card");
+    const reveal = ui.motion.springFrame(c, .default, .{
+        .initial = .{ .opacity = 0, .scale = 0.97, .y = 6 },
+        .target = .{ .opacity = 1, .scale = 1, .y = 0 },
+    });
+    var d = ui.div(c).w(360).p(21).column().rounded(16).motion(reveal)
         .bg(if (k.frosted) .transparent else k.composer)
         .border(if (k.dark) ui.Color{ .r = 1, .g = 1, .b = 1, .a = 0.10 } else ui.Color{ .a = 0.135 }).borderW(1);
     if (!k.frosted) d = kit.shadowLg(d);
@@ -279,17 +401,20 @@ pub fn buttons(c: *ui.Context, k: theme.Colors, confirm: []const u8, danger: boo
     _ = c.leaf(.{ .height = .{ .px = 16 } }, .none, null);
     const r = ui.div(c).row().wFull().gap(8).justifyEnd();
     defer r.end();
+    const cb = @import("control_behavior.zig");
     var out: @TypeOf(buttons(c, k, confirm, danger)) = .none;
     {
         const b = ui.div(c).row().px(12).py(6).rounded(8).hover(k.ink(0.06));
         defer b.end();
         ui.text(c, "Cancel", .{ .size = 13, .line_height = kit.measured(13 * phi), .color = if (b.hovered()) k.text else k.muted });
-        if (b.clicked()) out = .cancel;
+        if (cb.activate(c, b.control(), k, "Cancel", true, false)) out = .cancel;
     }
-    const b = ui.div(c).row().px(12).py(6).rounded(8).bg(if (danger) k.danger else k.solid);
+    const fill = if (danger) k.danger else k.solid;
+    const hover_fill = if (danger) k.danger.mix(k.text, 0.14) else k.solid.mix(k.muted, 0.14);
+    const b = ui.div(c).row().px(12).py(6).rounded(8).bg(fill).hover(hover_fill);
     defer b.end();
-    ui.text(c, confirm, .{ .size = 13, .line_height = kit.measured(13 * phi), .weight = .medium, .color = if (danger) ui.Color.white else k.on_solid });
-    if (b.clicked()) out = .confirm;
+    ui.text(c, confirm, .{ .size = 13, .line_height = kit.measured(13 * phi), .weight = .medium, .color = if (danger) k.onColor(fill) else k.on_solid });
+    if (cb.activate(c, b.control(), k, confirm, true, true)) out = .confirm;
     return out;
 }
 
@@ -323,7 +448,7 @@ fn renameDialog(c: *ui.Context, a: *App, k: theme.Colors) void {
             if (space)
                 a.call("Mutate", .{ .op = "renameSpace", .spaceId = id, .name = title }, .of(App, a, App.onNotice))
             else
-                a.call("Mutate", .{ .op = "renameChat", .chatId = id, .title = title }, .of(App, a, App.onNotice));
+                @import("app_optimistic.zig").renameChat(a, id, title);
         }
         endRename(a);
     }
@@ -348,7 +473,7 @@ fn deleteDialog(c: *ui.Context, a: *App, k: theme.Colors) void {
     const pressed = buttons(c, k, "Delete", true);
     if (pressed == .cancel) return endDelete(a);
     if (pressed == .confirm) {
-        a.call("Mutate", .{ .op = "deleteChat", .chatId = id }, .of(App, a, App.onNotice));
+        @import("app_optimistic.zig").deleteChat(a, id);
         a.tabs.forget(id);
         endDelete(a);
     }

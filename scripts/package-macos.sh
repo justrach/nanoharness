@@ -44,8 +44,8 @@ if [[ -n "${HARNESS_BINARY:-}" ]]; then
   [[ -x "$HARNESS_BINARY" ]] || { echo "HARNESS_BINARY is not executable" >&2; exit 1; }
   ENGINE_BINARY="${HARNESS_ENGINE_BINARY:-$(dirname "$HARNESS_BINARY")/harness-engine}"
 else
-  # PROFILE=release for a quicker local package; `dist` is what ships.
-  PROFILE="${PROFILE:-dist}"
+  # PROFILE=release for a quicker local package; `headless` is the smaller shipped engine.
+  PROFILE="${PROFILE:-headless}"
   cargo build --profile "$PROFILE" -p harness-engine --bin harness-engine
   TARGET_DIR="$(cargo metadata --format-version 1 --no-deps | sed -n 's/.*"target_directory":"\([^"]*\)".*/\1/p')"
   ENGINE_BINARY="$TARGET_DIR/$PROFILE/harness-engine"
@@ -110,6 +110,29 @@ else
   rm -rf "$CODEDB_TMP"
 fi
 echo "bundled $("$APP/Contents/Resources/bin/codedb" --version | head -1)"
+# flint (justrach/nanoattention) ships inside Apple Silicon macOS bundles only
+# (Contents/Resources/bin/flint) for managed Native Flint local inference.
+# v0.3.2 targets macOS 15; later builds may raise that minimum. Pin the
+# archive as well as the tag. FLINT_BINARY is a local development override.
+if [[ "$ARCH" == "arm64" ]]; then
+  if [[ -n "${FLINT_BINARY:-}" ]]; then
+    [[ -x "$FLINT_BINARY" ]] || { echo "FLINT_BINARY is not executable" >&2; exit 1; }
+    install -m 755 "$FLINT_BINARY" "$APP/Contents/Resources/bin/flint"
+  else
+    FLINT_ASSET="flint-aarch64-macos.tar.gz"
+    FLINT_URL="${FLINT_RELEASES_URL:-https://github.com/justrach/nanoattention/releases/download/v0.3.2}"
+    FLINT_SHA256="ae5108ee9cb4e6efcf414b2bdab597594b78076413e6b6a77a97bf77b9f25119"
+    FLINT_TMP="$(mktemp -d)"
+    curl -fsSL "$FLINT_URL/$FLINT_ASSET" -o "$FLINT_TMP/$FLINT_ASSET"
+    (cd "$FLINT_TMP" && printf '%s  %s\n' "$FLINT_SHA256" "$FLINT_ASSET" | shasum -a 256 -c -)
+    tar -xzf "$FLINT_TMP/$FLINT_ASSET" -C "$FLINT_TMP"
+    FLINT_SRC="$FLINT_TMP/flint-aarch64-macos/flint"
+    [[ -f "$FLINT_SRC" ]] || FLINT_SRC="$FLINT_TMP/flint"
+    install -m 755 "$FLINT_SRC" "$APP/Contents/Resources/bin/flint"
+    rm -rf "$FLINT_TMP"
+  fi
+  echo "bundled flint ($APP/Contents/Resources/bin/flint)"
+fi
 
 # Guard against host-stamped macOS deployment targets (e.g. building on a
 # newer macOS host without pinning minos, which breaks launch on older macOS).
@@ -141,6 +164,9 @@ check_macho_minos "$APP/Contents/MacOS/harness-engine" "$MIN_MACOS"
 check_macho_minos "$APP/Contents/Resources/bin/harness-github-runners" "$MIN_MACOS"
 check_macho_minos "$APP/Contents/Resources/bin/graff" "15.0"
 check_macho_minos "$APP/Contents/Resources/bin/codedb" "15.0"
+if [[ -f "$APP/Contents/Resources/bin/flint" ]]; then
+  check_macho_minos "$APP/Contents/Resources/bin/flint" "15.0"
+fi
 
 mkdir -p "$APP/Contents/Resources/licenses/fonts"
 cp "$ROOT/apps/nano/assets/fonts/licenses/"* "$APP/Contents/Resources/licenses/fonts/"
@@ -184,6 +210,11 @@ if [[ -n "${CODESIGN_IDENTITY:-}" ]]; then
   codesign --verify --strict "$APP/Contents/Resources/bin/codedb" 2>/dev/null &&
     codesign -dv "$APP/Contents/Resources/bin/codedb" 2>&1 | grep -q "Authority=Developer ID Application" ||
     codesign --force --options runtime --timestamp ${KEYCHAIN_ARGS[@]+"${KEYCHAIN_ARGS[@]}"} --sign "$CODESIGN_IDENTITY" "$APP/Contents/Resources/bin/codedb"
+  if [[ -f "$APP/Contents/Resources/bin/flint" ]]; then
+    codesign --verify --strict "$APP/Contents/Resources/bin/flint" 2>/dev/null &&
+      codesign -dv "$APP/Contents/Resources/bin/flint" 2>&1 | grep -q "Authority=Developer ID Application" ||
+      codesign --force --options runtime --timestamp ${KEYCHAIN_ARGS[@]+"${KEYCHAIN_ARGS[@]}"} --sign "$CODESIGN_IDENTITY" "$APP/Contents/Resources/bin/flint"
+  fi
   # The entitlements let dictation reach the microphone, and dropped or
   # picked files from any folder stay readable, under the hardened runtime
   # (dist/macos/Harness.entitlements).

@@ -50,6 +50,26 @@ teardown uses `destroyNow` after close decisions have been resolved, matching
 Windows' forced-disposal path and avoiding a vetoed-close teardown loop.
 This supplies the same dirty-document veto contract to all desktop windows.
 
+NanoHarness-local selection changes port the unmerged Harness proposals
+https://github.com/justrach/harness/pull/831 and
+https://github.com/justrach/harness/pull/843 to this dependency's current path.
+`src/ui/{selection,text_selection,textedit,textfield,textfield_lines,textarea,types}.zig`
+share source-byte word/sentence/paragraph selection for two/three/four clicks
+in prose and prompt editors, retaining the initial multi-click unit while
+held and extending drags in complete units. Four or more clicks remain
+paragraph-only; Cmd+A remains the explicit select-all command. Code and
+ordinary fields retain word/visual-line selection. The app owns continuous
+edge scrolling in the original selection viewport without disabling row
+culling or replacing split-pane scroll-position preservation.
+
+`src/ui/{accessible_text,a11y}.zig` expose selected source text and UTF-16
+ranges to macOS accessibility. A stable read-only text-area element represents
+cross-paragraph output selections; editor selections use their real field.
+Native hidden-window tests cover queries, stale-selection withdrawal and
+window isolation, not system-wide Speak Selection playback. These public
+struct changes require rebuilding the native runtime through the package
+graph, rather than reusing a runtime compiled against an older layout.
+
 The native timeline row is cherry-picked from upstream proposal
 https://github.com/justrach/nanoui/pull/177, commit
 `b641cf30f360d40f41248478fea3aed0597a14ed`: `src/kit/timeline.zig`
@@ -87,6 +107,19 @@ thumb dragging. Null retains the upstream/default and legacy fade behavior.
 Harness's `Cmd+B sidebar scrollbars` test covers both production sidebar lists
 with simulated time, wheel input, hover, dragging and native screenshots.
 
+Harness-local clipboard image support adds `Clipboard.write_image` in
+`src/ui/input.zig`, `platform.clipboardWriteImage` in `src/platform.zig`,
+macOS PNG/TIFF pasteboard writes in `src/desktop.zig`, and `Tester.clipboard_image`
+in `src/ui/tester.zig` so image previews can copy full image content directly
+and tests can verify success and failure paths without touching the host clipboard.
+
+Harness-local macOS/iOS colour glyph rendering preserves colour emoji RGB and
+internal detail end to end in `src/ui/{atlas,atlas_tt,gpu,paint,metal,shader.metal,text_mac,surface,tester}.zig`
+and `src/ios/surface.zig`: fonts carrying `kCTFontTraitColorGlyphs` rasterize into
+a lazy sRGB premultiplied BGRA8 atlas texture and sample via `Kind.color_text`
+with opacity, clipping, motion blur, and horizontal fades while ordinary text
+keeps its R8 mask, smoothing, and dilation path unchanged.
+
 Harness-local pointer cancellation in `src/ui/{context,frame,surface_events}.zig`
 retires held gestures when a window loses focus, without synthesizing a click
 or drop. Real macOS mouse moves reconcile the tracked button with AppKit's
@@ -95,6 +128,47 @@ preserving completed text ranges. Synthetic/scripted frames do not poll live
 mouse state. Harness's `retention selection window deactivation cancels` and
 `retention selection swallowed release` tests cover offscreen cancellation,
 cross-pane movement, exact Copy and the next ordinary selection.
+
+SDR-clean Windows D3D11/DirectWrite/DXGI parity is selectively cherry-picked
+from upstream `justrach/nanoui` `v0.14.11` (`07d7a34284aeab78ae4ea958a128ca3573bf2673`,
+commits `66b9741`, `0c71af4`, `ac97477`, `ac8dfb1`):
+- `src/ui/corner_sdf.hlsl`, `src/ui/shader.hlsl`, `src/ui/d3d11_glue.zig`,
+  `src/ui/d3d11.zig`, `src/ui/tests_d3d11.zig`, `src/windows/d3d.zig`, and
+  `src/windows/surface_gpu.zig` add continuous/circular `corner_sdf_aa`,
+  8-sample shadow blur with `shadow_dither`, multi-stop `gradient_stops` via
+  `StructuredBuf`, and explicit `DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709`
+  sRGB swap-chain configuration.
+- `src/ui/{dwrite,atlas_tt,text_tt,raster,tests_dwrite}.zig` add GDI Classic
+  per-analysis blend parameters/tags (`254`/`127`) and `GetGdiCompatibleGlyphMetrics`
+  whole-pixel advances + rounded kerning.
+- `src/ui/{gpu,paint,raster,shader.metal,shader.glsl,tests_raster}.zig`
+  preserve negative circular radii through rounded clip packing (`clipRound` /
+  `clipCorners`).
+Harness-local reduce-motion preference support adds
+`Context.system_reduce_motion` and `Context.reduce_motion_override` in
+`src/ui/context.zig`. `src/ui/a11y.zig` (macOS), `src/ios/surface.zig` and
+`src/android/{app,surface}.zig` record what the system asks for and apply an
+app's override before each frame, so Settings › Appearance's System/On/Off
+choice also governs the frame's scrolling. Harness's `settings controls:
+reduce motion` tests cover it.
+
+All Harness-local patches above (including `scroll_fade`, `d3d11_texture`,
+`d3d11_device`, `color_text`, `text_selection`, `should_terminate`, and
+`after_frame`) are retained, and HDR files (`d3d11_hdr.zig`, `hdr.hlsl`,
+`hdr_output.zig`) remain excluded.
+
+NanoHarness-local layout reuse in `src/ui/{layout,context}.zig`: `measure`
+returns a box's size without working it out again when it is asked for the
+width it was last measured at in the same layout (`Node.measured_at`, reset
+when the root is measured). `fitRow` and `arrange` measure a flexible child
+again at its share; without the reuse, rows nested in growing rows cost
+2^depth. `Context.layout_measures` counts the measures done and
+`Context.layout_reuse = false` restores measuring every request; the layout
+tests `nested flexible rows measure a box at most once per row around it` and
+`layout reusing measured boxes places every box as measuring each again does`
+check the cost and that every rect, size and line count is unchanged.
+`Node` and `Context` gained fields, so rebuild the native runtime through the
+package graph rather than reusing one compiled against the older layout.
 
 These changes live in this checked-in package, not an ignored download cache.
 

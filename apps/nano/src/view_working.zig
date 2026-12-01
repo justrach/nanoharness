@@ -96,12 +96,25 @@ pub fn trailer(c: *ui.Context, a: *App, k: theme.Colors, chat_id: ?[]const u8, t
     const pending = @import("app_send_feedback.zig").active(a, id, t);
     const session = workspace.sessionOf(a.sessions.items, id);
     const build_wait = @import("app_progress.zig").waitingSince(a, id);
+    for (@import("app_progress.zig").forChat(a, id).items) |item| {
+        if (!std.mem.startsWith(u8, item.tool_id, "harness:acp-preview:")) continue;
+        const state = item.state orelse continue;
+        const label = if (std.mem.eql(u8, state, "waiting")) "Recovering agent connection" else if (std.mem.eql(u8, state, "child-permission")) "Subagent requested permission" else if (std.mem.eql(u8, state, "child-elicitation")) "Subagent requested input" else continue;
+        const row = ui.div(c).row().wFull().pt(14).gap(8).itemsCenter().control();
+        defer row.end();
+        kit.snake(c, k);
+        ui.text(c, label, kit.style(c, 12, 18, .{ .color = k.muted }));
+        return;
+    }
     const now = a.nowMs();
     const quiet = if (pending != null or build_wait != null) false else if (session) |s|
         now - s.updated_ms > workspace.stale_ms
     else
         false;
-    if (pending == null and build_wait == null and (session == null or session.?.status != .working or (quiet and !turnOpen(t)))) return;
+    if (pending == null and build_wait == null and (session == null or session.?.status != .working or (quiet and !turnOpen(t)))) {
+        if (@import("app_progress.zig").forChat(a, id).waiting) |w| parkedWaitingBanner(c, k, w);
+        return;
+    }
     // A pending question owns the surface, just as GPUI's QuestionPanel.
     for (t.entries.items) |e| for (e.parts.items) |p| {
         if (p.kind == .input and !p.resolved) return;
@@ -119,12 +132,12 @@ pub fn trailer(c: *ui.Context, a: *App, k: theme.Colors, chat_id: ?[]const u8, t
         kit.snake(c, k);
         ui.text(c, wait_label orelse c.print("{s}…", .{word(id, elapsed)}), kit.style(c, 12, 18, .{ .color = k.muted }));
         var buf: [48]u8 = undefined;
-        ui.text(c, c.print("{s}", .{elapsedLabel(&buf, elapsed)}), kit.style(c, 11, 18, .{ .color = k.faint }));
+        ui.text(c, c.print("{s}", .{elapsedLabel(&buf, elapsed)}), kit.style(c, 11, 18, .{ .tabular = true, .color = k.faint }));
         if (quiet) {
             var updated_buf: [48]u8 = undefined;
             const updated = session.?.updated_ms;
             const silent = @divTrunc(@max(now - updated, 0), 1000);
-            ui.text(c, c.print("· Waiting for the model · no update for {s}", .{elapsedLabel(&updated_buf, silent)}), kit.style(c, 11, 18, .{ .color = k.faint }));
+            ui.text(c, c.print("· Waiting for the model · no update for {s}", .{elapsedLabel(&updated_buf, silent)}), kit.style(c, 11, 18, .{ .tabular = true, .color = k.faint }));
         } else if (wait_label == null and live.now == null and live.plan == null and live.thought == null) {
             // Before the turn reports a plan, tool or thought, say that it is
             // still deciding what to do without taking another row.
@@ -154,6 +167,26 @@ fn detailLine(c: *ui.Context, k: theme.Colors, label: []const u8, text: []const 
     const body = ui.div(c).column().wFull();
     defer body.end();
     ui.text(c, text, kit.style(c, 12, 18, .{ .wrap = true, .color = color }));
+}
+
+fn parkedWaitingBanner(c: *ui.Context, k: theme.Colors, w: @import("app_tool_progress.zig").Waiting) void {
+    ui.key(c, "parked-waiting-trailer");
+    const box = ui.div(c).row().wFull().pt(14).gap(8).itemsCenter().control();
+    defer box.end();
+    @import("view_agent_work.zig").paintSpinner(c, 12, 1.4, k.accent, k.accent.alpha(0.2));
+    const summary = if (w.text.len > 0)
+        w.text
+    else if (w.agents.len > 0 and w.jobs.len > 0)
+        c.print("Waiting on {d} subagent{s} and {d} job{s}", .{ w.agents.len, if (w.agents.len == 1) "" else "s", w.jobs.len, if (w.jobs.len == 1) "" else "s" })
+    else if (w.agents.len > 0)
+        c.print("Waiting on {d} background subagent{s}", .{ w.agents.len, if (w.agents.len == 1) "" else "s" })
+    else
+        c.print("Waiting on {d} background job{s}", .{ w.jobs.len, if (w.jobs.len == 1) "" else "s" });
+    ui.text(c, summary, kit.style(c, 12, 18, .{ .color = k.muted }));
+    if (w.wakes) {
+        ui.text(c, "· wakes when done", kit.style(c, 11, 18, .{ .color = k.faint }));
+    }
+    if (!c.reduced_motion) kit.loaderFrame(c, 1.0 / 30.0);
 }
 
 test "a quiet but unanswered turn keeps its working activity" {

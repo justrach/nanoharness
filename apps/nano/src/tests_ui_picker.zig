@@ -154,6 +154,43 @@ test "model search is scoped, stars do not select, and Return opens then uses th
     try testing.expectEqual(h.a.view.composer_id, h.t.ctx.focus);
 }
 
+test "model picker: text-field Return opens the filtered model and confirms it" {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    h.t.typeText("synthetic-max");
+    h.t.settle(1);
+    h.t.key(.enter);
+    h.t.settle(1);
+    h.snap("picker-return");
+    try testing.expect(h.t.hasText("Use model"));
+    try testing.expectEqualStrings("openai/synthetic-max", h.a.view.model_picker.stage.?.model);
+    try testing.expect(h.a.new_model == null);
+    _ = h.t.shortcut(.{ .key = ui.Shortcut.enter });
+    h.t.settle(1);
+    try testing.expectEqualStrings("openai/synthetic-max", h.a.new_model.?);
+    try testing.expect(h.a.picker == .none);
+    try testing.expectEqual(h.a.view.composer_id, h.t.ctx.focus);
+    try testing.expectEqualStrings("", h.a.composer.text());
+}
+
+test "model picker: clicking Configure opens the highlighted model" {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    h.t.typeText("synthetic-max");
+    h.t.settle(1);
+    try h.t.clickText("Configure");
+    h.t.settle(1);
+    try testing.expect(h.t.hasText("Use model"));
+    try testing.expectEqualStrings("openai/synthetic-max", h.a.view.model_picker.stage.?.model);
+    try testing.expect(h.a.new_model == null);
+    try h.t.clickText("Use model");
+    h.t.settle(1);
+    try testing.expectEqualStrings("openai/synthetic-max", h.a.new_model.?);
+    try testing.expect(h.a.picker == .none);
+}
+
 test "a row under the pointer shows a detail card of what the catalog says, and only that" {
     var h: Harness = undefined;
     try h.init(true);
@@ -566,6 +603,31 @@ test "the model picker keeps its agent tabs below the titlebar in a short window
     for ([_][]const u8{ "Navigate", "Configure", "Close", "Plan", "500k" }) |label| {
         try testing.expect(h.t.hasText(label));
     }
+
+    // A transient collapsed viewport has less room than the list chrome.
+    // Rendering must stay safe and the rows must return at normal height.
+    h.t.size.h = 120;
+    h.t.settle(1);
+    try testing.expect(h.a.picker == .model);
+    h.t.size.h = 460;
+    h.t.settle(1);
+    try testing.expect(inPicker(&h, "Synthetic Plan") != null);
+}
+
+test "compact model picker expands by keyboard with an empty catalog" {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    try @import("model_picker.zig").copyModels(&h.a.models, &.{});
+    h.a.setModel("synthetic/local");
+    h.t.settle(1);
+    h.a.togglePickerCompact();
+    h.t.settle(1);
+    try testing.expect(h.a.view.model_picker.stage.?.compact);
+    try testing.expect(h.t.shortcut(.{ .key = ui.Shortcut.enter }));
+    h.t.settle(1);
+    try testing.expect(h.a.view.model_picker.stage == null);
+    try testing.expect(h.t.hasText("No models found"));
 }
 
 test "compact model picker exposes Orchestrator Off Auto On, sends Mutate setChatConfig on open chats" {
@@ -714,4 +776,316 @@ test "live graff chat renders account usage ring alongside context ring and open
     for ([_][]const u8{ "graff accounts", "dev@acme.test", "ChatGPT \u{00b7} Pro", "In use", "Session", "Week", "38%", "24%" }) |needle| {
         try testing.expect(h.t.hasText(needle));
     }
+}
+
+test "model picker refresh button sends ListModels with force true without delaying initial open" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    h.a.engine.scene = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\{"ListModels":[]}
+    , .{});
+    h.a.engine.state = .connected;
+    // Ordinary picker reopen triggers non-forced background refresh (no force:true).
+    h.a.togglePicker();
+    h.t.settle(1);
+    h.a.togglePicker();
+    h.t.settle(1);
+    var saw_non_forced = false;
+    for (h.a.engine.sent.items) |frame| {
+        if (std.mem.indexOf(u8, frame, "\"ListModels\"") != null and
+            std.mem.indexOf(u8, frame, "\"force\":true") == null)
+        {
+            saw_non_forced = true;
+            break;
+        }
+    }
+    try testing.expect(saw_non_forced);
+    if (h.a.view.model_picker.catalogs.get("graff")) |cat| cat.loading = false;
+    h.t.settle(1);
+
+    // Click the refresh icon button on the right of the search bar.
+    var search_row: ?ui.Rect = null;
+    for (h.t.ctx.nodes.items) |n| switch (n.content) {
+        .text => |tx| if (std.mem.startsWith(u8, tx.str, "Search models")) {
+            search_row = n.rect;
+            break;
+        },
+        else => {},
+    };
+    const sr = search_row orelse return error.MissingSearchRow;
+    var refresh_rect: ?ui.Rect = null;
+    for (h.t.ctx.nodes.items) |n| switch (n.content) {
+        .image, .icon => if (n.rect.y < sr.y + sr.h and n.rect.y + n.rect.h > sr.y and (refresh_rect == null or n.rect.x > refresh_rect.?.x)) {
+            refresh_rect = n.rect;
+        },
+        else => {},
+    };
+    const rr = refresh_rect orelse return error.MissingRefreshButton;
+    try testing.expect(rr.x > sr.x + 100);
+    h.t.click(rr.x + rr.w / 2, rr.y + rr.h / 2);
+    h.t.settle(1);
+
+    var saw_forced = false;
+    for (h.a.engine.sent.items) |frame| {
+        if (std.mem.indexOf(u8, frame, "\"ListModels\"") != null and
+            std.mem.indexOf(u8, frame, "\"harness\":\"graff\"") != null and
+            std.mem.indexOf(u8, frame, "\"force\":true") != null)
+        {
+            saw_forced = true;
+            break;
+        }
+    }
+    try testing.expect(saw_forced);
+}
+
+test "compact model picker exposes Speed Ultra Fast and matches the catalog tier on open and new chats" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    h.a.togglePicker();
+    h.t.settle(1);
+
+    const catalog_62 =
+        \\[{"id":"codex/gpt-6.2-sol","label":"GPT-6.2 Sol","maker":"openai","billing":"plan","context":500000,
+        \\  "reasoningLevels":["low","medium","high","xhigh","ultra"],
+        \\  "options":[
+        \\    {"id":"serviceTier","label":"Service Tier","choices":[{"id":"default","label":"Standard"},{"id":"fast","label":"Fast"},{"id":"ultrafast","label":"Ultra Fast"}],"defaultChoice":"default"},
+        \\    {"id":"orchestrator","label":"Orchestrator","choices":[{"id":"off","label":"Off"},{"id":"auto","label":"Auto"},{"id":"on","label":"On"}],"defaultChoice":"auto"}
+        \\  ]}]
+    ;
+    const scene_prefix = "{\"Mutate\":{},\"QueueCommand\":{},\"FocusChat\":{},\"ListModels\":";
+    const model_picker = @import("model_picker.zig");
+    h.a.engine.scene = try std.json.parseFromSlice(std.json.Value, testing.allocator, scene_prefix ++ catalog_62 ++ "}", .{});
+    h.a.engine.state = .connected;
+    _ = model_picker.refreshCatalog(&h.a, "graff");
+    h.t.settle(1);
+
+    const chats = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\[{"id":"c-tier","deviceId":"synthetic-device","title":"Ultrafast chat","spaceId":"synthetic-project","archived":false,
+        \\  "config":{"harness":"graff","model":"codex/gpt-6.2-sol","reasoning":"high","modelOptions":{}}}]
+    , .{});
+    defer chats.deinit();
+    try h.a.chats.replace(chats.value);
+    h.a.openChatInTab("c-tier");
+    h.t.settle(1);
+
+    h.a.togglePickerCompact();
+    h.t.settle(1);
+    for ([_][]const u8{ "Speed", "Standard", "Fast", "Ultra Fast" }) |label| {
+        try testing.expect(h.t.hasText(label));
+    }
+    try h.t.clickText("Ultra Fast");
+    h.t.settle(1);
+    h.snap("compact-ultrafast-dark");
+
+    var sent_set = false;
+    for (h.a.engine.sent.items) |frame| {
+        if (std.mem.indexOf(u8, frame, "\"Mutate\"") != null and
+            std.mem.indexOf(u8, frame, "\"setChatConfig\"") != null and
+            std.mem.indexOf(u8, frame, "\"serviceTier\":\"ultrafast\"") != null)
+        {
+            sent_set = true;
+            break;
+        }
+    }
+    try testing.expect(sent_set);
+    try testing.expectEqualStrings("ultrafast", h.a.findChat("c-tier").?.service_tier.?);
+
+    h.a.newTab();
+    h.a.pickDraftDevice("synthetic-device");
+    h.a.setModel("codex/gpt-6.2-sol");
+    h.t.settle(1);
+    h.a.togglePickerCompact();
+    h.t.settle(1);
+    try h.t.clickText("Ultra Fast");
+    h.t.settle(1);
+    h.a.picker = .none;
+    h.a.composer.set("Start a synthetic chat");
+    const before_create = h.a.engine.sent.items.len;
+    h.a.send();
+    h.t.settle(1);
+    try expectTierRequests(h.a.engine.sent.items[before_create..], "ultrafast", true);
+
+    // Simulate a catalog refresh that drops Ultra Fast while the chat still
+    // has that choice persisted. The picker and the queued turn must agree.
+    const fast_catalog =
+        \\[{"id":"codex/gpt-6.2-sol","label":"GPT-6.2 Sol","maker":"openai","billing":"plan",
+        \\  "options":[{"id":"serviceTier","label":"Service Tier","choices":[{"id":"default","label":"Standard"},{"id":"fast","label":"Fast"}],"defaultChoice":"default"}]}]
+    ;
+    const refreshed = try std.json.parseFromSlice(std.json.Value, testing.allocator, scene_prefix ++ fast_catalog ++ "}", .{});
+    h.a.engine.scene.?.deinit();
+    h.a.engine.scene = refreshed;
+    _ = model_picker.refreshCatalog(&h.a, "graff");
+    h.t.settle(1);
+    h.a.openChatInTab("c-tier");
+    h.t.settle(1);
+    h.a.togglePickerCompact();
+    h.t.settle(1);
+    try testing.expect(h.t.hasText("Fast"));
+    try testing.expect(!h.t.hasText("Ultra Fast"));
+    h.snap("compact-fast-catalog-dark");
+
+    h.a.picker = .none;
+    h.a.composer.set("Continue the synthetic chat");
+    const before_run = h.a.engine.sent.items.len;
+    h.a.send();
+    h.t.settle(1);
+    try expectTierRequests(h.a.engine.sent.items[before_run..], "fast", false);
+    try testing.expectEqualStrings("ultrafast", h.a.findChat("c-tier").?.service_tier.?);
+}
+
+fn expectTierRequests(frames: []const []u8, tier: []const u8, create_expected: bool) !void {
+    var saw_create = false;
+    var saw_run = false;
+    for (frames) |frame| {
+        const create = std.mem.indexOf(u8, frame, "\"createChat\"") != null;
+        const run = std.mem.indexOf(u8, frame, "\"QueueCommand\"") != null;
+        if (!create and !run) continue;
+        var parsed = try std.json.parseFromSlice(std.json.Value, testing.allocator, frame, .{});
+        defer parsed.deinit();
+        const params = parsed.value.object.get("params") orelse return error.MissingParams;
+        const config = if (create)
+            params.object.get("config") orelse return error.MissingConfig
+        else blk: {
+            const command = params.object.get("command") orelse return error.MissingCommand;
+            break :blk command.object.get("request") orelse return error.MissingRequest;
+        };
+        const options = config.object.get("modelOptions") orelse return error.MissingOptions;
+        const actual = options.object.get("serviceTier") orelse return error.MissingServiceTier;
+        try testing.expectEqualStrings(tier, actual.string);
+        saw_create = saw_create or create;
+        saw_run = saw_run or run;
+    }
+    try testing.expectEqual(create_expected, saw_create);
+    try testing.expect(saw_run);
+}
+
+test "graff model with empty reasoningLevels never inherits harness ladder or sends stale xhigh" {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    h.a.picker = .none;
+
+    const graff_harnesses = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\[{"id":"graff","name":"graff","installed":true,"enabled":true,
+        \\  "reasoningLevels":["low","medium","high","xhigh","max","ultra"]},
+        \\ {"id":"claude-code","name":"Claude Code","installed":true,"enabled":true,
+        \\  "reasoningLevels":["low","high"]}]
+    , .{});
+    defer graff_harnesses.deinit();
+    try h.a.harnesses.replace(graff_harnesses.value);
+
+    const graff_models = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\[{"id":"codex/gpt-6.2-sol","label":"GPT-6.2 Sol","maker":"openai","billing":"plan","context":500000,
+        \\  "reasoningLevels":["low","medium","high","xhigh","ultra"]},
+        \\ {"id":"nanoattention/flint","label":"Flint","maker":"nanoattention","billing":"local","context":65536,
+        \\  "reasoningLevels":[]},
+        \\ {"id":"xiaomi/mimo-v2.6-pro","label":"MiMo-V2.6-Pro","maker":"xiaomi","billing":"credits","context":262144,
+        \\  "reasoningLevels":["none","high"]}]
+    , .{});
+    defer graff_models.deinit();
+    try h.a.models.replace(graff_models.value);
+    if (h.a.view.model_picker.catalogs.get("graff")) |cat| {
+        try cat.models.replace(graff_models.value);
+        cat.loaded = true;
+    }
+
+    // Start on GPT-6.2 Sol with sticky xhigh reasoning, then switch to Flint (which has no effort levels).
+    h.a.pickModelAndReasoning("codex/gpt-6.2-sol", "xhigh");
+    h.a.setModel("nanoattention/flint");
+    // Simulate a cold-start sticky composer-defaults.json that left xhigh on Flint.
+    if (h.a.new_reasoning) |old| h.a.gpa.free(old);
+    h.a.new_reasoning = try h.a.gpa.dupe(u8, "xhigh");
+    h.t.settle(1);
+
+    // Open the compact picker on Flint and capture visual state.
+    h.a.togglePickerCompact();
+    h.t.settle(1);
+    h.snap("flint-compact-picker-light");
+
+    // Flint advertises reasoningLevels: [] on Graff — never inherit Graff's harness ladder.
+    try testing.expectEqual(@as(usize, 0), h.a.levelsOf("nanoattention/flint").len);
+    try testing.expect(h.a.target().reasoning == null);
+    try testing.expect(!h.t.hasText("X-High"));
+    try testing.expect(!h.t.hasText("REASONING"));
+    try testing.expect(h.a.view.model_picker.stage != null);
+    try testing.expect(h.a.view.model_picker.stage.?.level == null);
+
+    // Expand the 46-point compact card through its model-change control.
+    // The full list must also render while the container is still growing.
+    try clickRow(&h, "Flint");
+    try testing.expect(h.a.view.model_picker.stage == null);
+    try testing.expect(h.t.containsText("Search models"));
+    try testing.expect(inPicker(&h, "MiMo-V2.6-Pro") != null);
+
+    // Sending a new chat on Flint must never forward stale "xhigh".
+    h.a.picker = .none;
+    h.a.engine.scene = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\{"Mutate":{},"QueueCommand":{}}
+    , .{});
+    h.a.engine.state = .connected;
+    h.a.composer.set("hey there");
+    h.a.send();
+    h.t.settle(1);
+
+    var saw_run = false;
+    for (h.a.engine.sent.items) |frame| {
+        if (std.mem.indexOf(u8, frame, "\"QueueCommand\"") != null or std.mem.indexOf(u8, frame, "\"createChat\"") != null) {
+            if (std.mem.indexOf(u8, frame, "\"QueueCommand\"") != null) saw_run = true;
+            try testing.expect(std.mem.indexOf(u8, frame, "\"reasoning\":\"xhigh\"") == null);
+        }
+    }
+    try testing.expect(saw_run);
+
+    // Stale xhigh on a narrower Graff model (MiMo: ["none","high"]) must never send "xhigh".
+    h.a.select(null, null);
+    h.a.setModel("xiaomi/mimo-v2.6-pro");
+    if (h.a.new_reasoning) |old| h.a.gpa.free(old);
+    h.a.new_reasoning = try h.a.gpa.dupe(u8, "xhigh");
+    try testing.expectEqualStrings("high", h.a.target().reasoning.?);
+    const before_mimo = h.a.engine.sent.items.len;
+    h.a.composer.set("hello mimo");
+    h.a.send();
+    h.t.settle(1);
+    var saw_mimo_run = false;
+    for (h.a.engine.sent.items[before_mimo..]) |frame| {
+        if (std.mem.indexOf(u8, frame, "\"QueueCommand\"") != null) saw_mimo_run = true;
+        try testing.expect(std.mem.indexOf(u8, frame, "\"reasoning\":\"xhigh\"") == null);
+    }
+    try testing.expect(saw_mimo_run);
+
+    // Existing chat saved with stale xhigh on Flint must also drop unsupported reasoning on send.
+    const chats = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\[{"id":"stale-flint","deviceId":"synthetic-device","title":"Flint chat","spaceId":"synthetic-project","archived":false,
+        \\  "config":{"harness":"graff","model":"nanoattention/flint","reasoning":"xhigh","modelOptions":{}}}]
+    , .{});
+    defer chats.deinit();
+    try h.a.chats.replace(chats.value);
+    h.a.openChatInTab("stale-flint");
+    try testing.expect(h.a.target().reasoning == null);
+    const before_existing = h.a.engine.sent.items.len;
+    h.a.composer.set("retry flint");
+    h.a.send();
+    h.t.settle(1);
+    var saw_existing_run = false;
+    for (h.a.engine.sent.items[before_existing..]) |frame| {
+        if (std.mem.indexOf(u8, frame, "\"QueueCommand\"") != null) saw_existing_run = true;
+        try testing.expect(std.mem.indexOf(u8, frame, "\"reasoning\":\"xhigh\"") == null);
+    }
+    try testing.expect(saw_existing_run);
+
+    // Non-graff agent whose catalog omits per-model levels still falls back to its agent ladder.
+    h.a.select(null, null);
+    h.a.setHarness("claude-code");
+    h.a.gpa.free(h.a.models_for);
+    h.a.models_for = try h.a.gpa.dupe(u8, "claude-code");
+    const agent_only_models = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\[{"id":"claude-synthetic","label":"Claude Synthetic","maker":"anthropic","billing":"plan","reasoningLevels":[]}]
+    , .{});
+    defer agent_only_models.deinit();
+    try h.a.models.replace(agent_only_models.value);
+    h.a.setModel("claude-synthetic");
+    try testing.expectEqual(@as(usize, 2), h.a.levelsOf("claude-synthetic").len);
+    try testing.expectEqualStrings("high", h.a.target().reasoning.?);
 }

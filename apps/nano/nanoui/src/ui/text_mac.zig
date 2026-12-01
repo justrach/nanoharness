@@ -115,6 +115,7 @@ pub const TextSystem = struct {
     /// The theme's font families (null: the system's).
     family: ?[]const u8 = null,
     mono_family: ?[]const u8 = null,
+    cache_drops: u64 = 0,
     /// Every size times this (`Context.setZoom`).
     zoom: f32 = 1,
     /// Where text breaks into lines.
@@ -161,6 +162,10 @@ pub const TextSystem = struct {
         return self.atlas.texture;
     }
 
+    pub fn colorTexture(self: *const TextSystem) ?objc.Object {
+        return self.atlas.colorTexture();
+    }
+
     pub fn setScale(self: *TextSystem, scale: f32) void {
         self.scale = scale;
         self.atlas.setScale(scale);
@@ -183,6 +188,7 @@ pub const TextSystem = struct {
 
     /// Drops every cached font, shaping and wrap.
     fn dropCaches(self: *TextSystem) void {
+        self.cache_drops += 1;
         var fit = self.fonts.valueIterator();
         while (fit.next()) |f| cf.CFRelease(f.ref);
         self.fonts.clearRetainingCapacity();

@@ -11,18 +11,44 @@ const workspace = @import("workspace.zig");
 /// An appearance action the palette runs (`AppearanceMode`).
 pub const Appearance = enum { toggle, system, light, dark };
 
+/// An open tab target (either another workspace tab, or a conversation tab
+/// inside the focused split panel).
+pub const OpenTab = struct {
+    ws: usize,
+    pane_tab: ?usize = null,
+};
+
 /// A palette result (`Entry`).
 pub const Entry = union(enum) {
     new_chat,
     new_project,
     settings,
     theme: Appearance,
+    full_screen: bool,
+    toggle_sidebar,
+    split_right,
+    split_down,
+    close_tab,
+    tab_overview,
+    toggle_side_panel,
+    toggle_files,
+    toggle_terminal,
+    chat_history,
+    open_model_picker,
+    open_diffs,
+    archive_chat,
+    toggle_pin_chat,
+    rename_chat,
+    stop_run,
+    copy_chat_link,
     custom_theme_studio,
     custom_theme: []const u8,
     ui_mode: @import("motion_rules.zig").UiMode,
     toggle_part: @import("motion_rules.zig").MovingPart,
     /// An unfocused split pane (its index): picking it moves focus there.
     pane: usize,
+    /// Another open tab in the workspace or focused split panel.
+    open_tab: OpenTab,
     /// A chat, by id.
     chat: []const u8,
     /// Another tool's conversation, by its index in the list kept.
@@ -42,11 +68,29 @@ pub const Entry = union(enum) {
                 .light => "Switch to light theme",
                 .dark => "Switch to dark theme",
             },
+            .full_screen => |is_fs| if (is_fs) "Exit full screen" else "Enter full screen",
+            .toggle_sidebar => "Toggle sidebar",
+            .split_right => "Split pane right",
+            .split_down => "Split pane down",
+            .close_tab => "Close tab or pane",
+            .tab_overview => "Tab overview",
+            .toggle_side_panel => "Toggle side panel",
+            .toggle_files => "Toggle files panel",
+            .toggle_terminal => "Toggle terminal",
+            .chat_history => "Chat history",
+            .open_model_picker => "Switch model",
+            .open_diffs => "Open diffs",
+            .archive_chat => "Archive current session",
+            .toggle_pin_chat => "Pin current session",
+            .rename_chat => "Rename current session",
+            .stop_run => "Stop running session",
+            .copy_chat_link => "Copy session link",
             .custom_theme_studio => "Open Backdrop & Scene Studio",
             .custom_theme => |id| if (@import("custom_themes.zig").findPreset(id)) |p| p.name else null,
             .ui_mode => |m| switch (m) {
                 .zen => "Switch to Zen mode (simple flat view)",
                 .developer => "Switch to Developer mode (full hierarchy)",
+                .design => "Switch to Design mode (Paper canvas)",
             },
             .toggle_part => |part| switch (part) {
                 .open_workspaces_tree => "Toggle open workspaces tree",
@@ -68,6 +112,31 @@ pub const Entry = union(enum) {
                 .system => "Default system theme switch to system theme auto macos reset",
                 else => e.label(),
             },
+            .full_screen => |is_fs| if (is_fs) "Exit full screen fullscreen minimal focus mode" else "Enter full screen fullscreen minimal focus mode",
+            .toggle_sidebar => "Toggle sidebar show hide sessions left panel",
+            .split_right => "Split pane right horizontal side by side",
+            .split_down => "Split pane down vertical stack",
+            .close_tab => "Close tab or pane current",
+            .tab_overview => "Tab overview grid all open sessions workspaces",
+            .toggle_side_panel => "Toggle right side panel diff changes browser",
+            .toggle_files => "Toggle files explorer panel",
+            .toggle_terminal => "Toggle terminal actions dock",
+            .chat_history => "Chat history recent sessions",
+            .open_model_picker => "Switch model agent reasoning",
+            .open_diffs => "Open diffs review changes patch",
+            .archive_chat => "Archive current session hide",
+            .toggle_pin_chat => "Pin unpin star current session",
+            .rename_chat => "Rename current session title",
+            .stop_run => "Stop running session interrupt cancel",
+            .copy_chat_link => "Copy session link url",
+            else => e.label(),
+        };
+    }
+
+    /// Context-aware label variant for state-dependent toggles such as pin.
+    pub fn labelWith(e: Entry, chat_pinned: bool) ?[]const u8 {
+        return switch (e) {
+            .toggle_pin_chat => if (chat_pinned) "Unpin current session" else "Pin current session",
             else => e.label(),
         };
     }
@@ -76,7 +145,7 @@ pub const Entry = union(enum) {
     /// other tools' conversations (`Entry::section`).
     pub fn section(e: Entry) u8 {
         return switch (e) {
-            .pane => 0,
+            .pane, .open_tab => 0,
             .chat => 2,
             .external => 3,
             else => 1,
@@ -87,6 +156,8 @@ pub const Entry = union(enum) {
         if (std.meta.activeTag(x) != std.meta.activeTag(y)) return false;
         return switch (x) {
             .theme => |m| m == y.theme,
+            .full_screen => |fs| fs == y.full_screen,
+            .open_tab => |t| t.ws == y.open_tab.ws and t.pane_tab == y.open_tab.pane_tab,
             .custom_theme => |id| std.mem.eql(u8, id, y.custom_theme),
             .ui_mode => |m| m == y.ui_mode,
             .toggle_part => |part| part == y.toggle_part,
@@ -98,14 +169,117 @@ pub const Entry = union(enum) {
     }
 };
 
-/// Every whitespace-separated word of `query` (already lower case) is in
-/// `text`, case aside (`matches_query`); an empty query matches all.
+/// Context available to the command palette when ranking and filtering actions.
+pub const Context = struct {
+    dark: bool,
+    full_screen: bool = false,
+    has_selected_chat: bool = false,
+    chat_archived: bool = false,
+    chat_pinned: bool = false,
+    chat_running: bool = false,
+    has_workspace: bool = false,
+};
+
+fn isBoundaryByte(s: []const u8, pos: usize) bool {
+    if (pos == 0) return true;
+    return switch (s[pos - 1]) {
+        ' ', '\t', '-', '_', '/', ':', '(', '&', ',' => true,
+        else => s[pos - 1] >= 0x80 and pos >= 2 and std.mem.eql(u8, s[pos - 2 .. pos], "·"),
+    };
+}
+
+fn subsequenceScore(folded: []const u8, tok: []const u8, positions_out: ?*[64]usize) ?i32 {
+    if (tok.len < 2 or tok.len > 64) return null;
+    var best_score: ?i32 = null;
+    var best_pos: [64]usize = undefined;
+    for (folded, 0..) |ch, start_ix| {
+        if (ch != tok[0] or !isBoundaryByte(folded, start_ix)) continue;
+        var cur: [64]usize = undefined;
+        cur[0] = start_ix;
+        var prev = start_ix;
+        var score: i32 = if (start_ix == 0) 65 else 45;
+        var matched = true;
+        for (tok[1..], 1..) |tch, k| {
+            var found: ?usize = null;
+            var j = prev + 1;
+            while (j < folded.len) : (j += 1) {
+                if (folded[j] == tch and (j == prev + 1 or isBoundaryByte(folded, j))) {
+                    found = j;
+                    break;
+                }
+            }
+            const pos = found orelse {
+                matched = false;
+                break;
+            };
+            cur[k] = pos;
+            score += if (pos == prev + 1) 35 else (45 - @as(i32, @intCast(@min(@as(usize, 15), pos - prev))));
+            prev = pos;
+        }
+        if (!matched) continue;
+        score -= @as(i32, @intCast(@min(@as(usize, 20), folded.len / 6)));
+        if (score > 0 and (best_score == null or score > best_score.?)) {
+            best_score = score;
+            @memcpy(best_pos[0..tok.len], cur[0..tok.len]);
+        }
+    }
+    if (best_score != null) if (positions_out) |out| {
+        @memcpy(out[0..tok.len], best_pos[0..tok.len]);
+    };
+    return best_score;
+}
+
+fn tokenScore(folded: []const u8, tok: []const u8) ?i32 {
+    if (tok.len == 0) return 0;
+    var best_sub: ?i32 = null;
+    var from: usize = 0;
+    while (std.mem.indexOfPos(u8, folded, from, tok)) |pos| {
+        const len_bonus: i32 = @intCast(@min(@as(usize, 20), tok.len * 2));
+        const score: i32 = if (pos == 0 and tok.len == folded.len)
+            300
+        else if (pos == 0)
+            220 + len_bonus
+        else if (isBoundaryByte(folded, pos))
+            160 + len_bonus
+        else
+            90 + len_bonus;
+        if (best_sub == null or score > best_sub.?) best_sub = score;
+        from = pos + 1;
+    }
+    if (best_sub) |s| return s;
+    return subsequenceScore(folded, tok, null);
+}
+
+/// Relevance score for `query` against `text` (`null` when no match).
+/// Supports multi-token exact substrings and word-boundary / consecutive
+/// abbreviations (of length >= 2 per token).
+pub fn fuzzyScore(query: []const u8, text: []const u8) ?i32 {
+    var qbuf: [512]u8 = undefined;
+    const trimmed = std.mem.trim(u8, query, " \t\n\r");
+    if (trimmed.len == 0) return 0;
+    const q = foldBuf(&qbuf, trimmed);
+    var tbuf: [1024]u8 = undefined;
+    const folded = foldBuf(&tbuf, text);
+    var total: i32 = 0;
+    var words = std.mem.tokenizeAny(u8, q, " \t\n\r");
+    while (words.next()) |w| {
+        const s = tokenScore(folded, w) orelse return null;
+        total += s;
+    }
+    return total;
+}
+
+/// Every whitespace-separated word of `query` matches `text` as a substring
+/// or word-boundary subsequence, case aside; an empty query matches all.
 pub fn matchesQuery(query: []const u8, text: []const u8) bool {
-    var buf: [1024]u8 = undefined;
-    const folded = foldBuf(&buf, text);
-    var words = std.mem.tokenizeAny(u8, query, " \t\n\r");
-    while (words.next()) |w| if (std.mem.indexOf(u8, folded, w) == null) return false;
-    return true;
+    return fuzzyScore(query, text) != null;
+}
+
+/// Whether flipping `part` changes anything in `mode`: Zen draws its one
+/// filter row whatever the project & activity setting says
+/// (`view_sidebar.filterRow`), so that toggle is not offered there.
+pub fn partTogglesIn(part: @import("motion_rules.zig").MovingPart, mode: @import("motion_rules.zig").UiMode) bool {
+    return !(part == .multi_axis_filters and mode == .zen);
 }
 
 /// The actions a query keeps, in their order; `Switch theme` and
@@ -113,6 +287,22 @@ pub fn matchesQuery(query: []const u8, text: []const u8) bool {
 /// or opening ⌘K always offers them, while explicit light/dark actions stay
 /// searchable for direct selection.
 pub fn actionsFor(query: []const u8, is_dark: bool) Actions {
+    return actionsForContext(query, is_dark, false);
+}
+
+pub fn actionsForContext(query: []const u8, is_dark: bool, full_screen: bool) Actions {
+    return actionsForFullContext(query, .{ .dark = is_dark, .full_screen = full_screen });
+}
+
+fn matchEntryScore(query: []const u8, e: Entry, chat_pinned: bool) ?i32 {
+    const lbl = e.labelWith(chat_pinned) orelse e.label() orelse "";
+    const srch = e.searchText() orelse lbl;
+    if (lbl.len > 0) if (fuzzyScore(query, lbl)) |ls| return ls + 15;
+    if (srch.len > 0) return fuzzyScore(query, srch);
+    return null;
+}
+
+pub fn actionsForFullContext(query: []const u8, ctx: Context) Actions {
     var out: Actions = .{};
     const core = [_]Entry{
         .new_chat,
@@ -121,54 +311,170 @@ pub fn actionsFor(query: []const u8, is_dark: bool) Actions {
         .{ .theme = .toggle },
         .{ .theme = .system },
     };
-    for (core) |e| if (matchesQuery(query, e.searchText().?)) {
-        out.items[out.len] = e;
-        out.len += 1;
+    const trimmed = std.mem.trim(u8, query, " \t\n\r");
+    if (trimmed.len == 0) {
+        for (core) |e| {
+            out.items[out.len] = e;
+            out.len += 1;
+        }
+        if (ctx.full_screen) {
+            const fs_idle = [_]Entry{
+                .{ .full_screen = true },
+                .toggle_sidebar,
+                .split_right,
+            };
+            for (fs_idle) |e| {
+                if (out.len < out.items.len) {
+                    out.items[out.len] = e;
+                    out.len += 1;
+                }
+            }
+        }
+        return out;
+    }
+
+    const Ranked = struct { entry: Entry, total: i32, order: usize };
+    var ranked: [96]Ranked = undefined;
+    var rlen: usize = 0;
+
+    for (core) |e| {
+        if (matchEntryScore(trimmed, e, ctx.chat_pinned)) |s| {
+            if (rlen < ranked.len) {
+                ranked[rlen] = .{ .entry = e, .total = 200 + s, .order = rlen };
+                rlen += 1;
+            }
+        }
+    }
+    if (ctx.has_selected_chat and ctx.chat_running) {
+        if (matchEntryScore(trimmed, .stop_run, ctx.chat_pinned)) |s| {
+            if (rlen < ranked.len) {
+                ranked[rlen] = .{ .entry = .stop_run, .total = 220 + s, .order = rlen };
+                rlen += 1;
+            }
+        }
+    }
+    if (matchEntryScore(trimmed, .open_model_picker, ctx.chat_pinned)) |s| {
+        if (rlen < ranked.len) {
+            ranked[rlen] = .{ .entry = .open_model_picker, .total = 180 + s, .order = rlen };
+            rlen += 1;
+        }
+    }
+    if (ctx.has_selected_chat or ctx.has_workspace) {
+        if (matchEntryScore(trimmed, .open_diffs, ctx.chat_pinned)) |s| {
+            if (rlen < ranked.len) {
+                ranked[rlen] = .{ .entry = .open_diffs, .total = 180 + s, .order = rlen };
+                rlen += 1;
+            }
+        }
+    }
+    if (ctx.has_selected_chat) {
+        const chat_cmds = [_]struct { e: Entry, ok: bool }{
+            .{ .e = .archive_chat, .ok = !ctx.chat_archived },
+            .{ .e = .toggle_pin_chat, .ok = true },
+            .{ .e = .rename_chat, .ok = true },
+            .{ .e = .copy_chat_link, .ok = true },
+        };
+        for (chat_cmds) |item| {
+            if (!item.ok) continue;
+            if (matchEntryScore(trimmed, item.e, ctx.chat_pinned)) |s| {
+                if (rlen < ranked.len) {
+                    ranked[rlen] = .{ .entry = item.e, .total = 180 + s, .order = rlen };
+                    rlen += 1;
+                }
+            }
+        }
+    }
+    if (ctx.full_screen) {
+        const fs_idle = [_]Entry{ .{ .full_screen = true }, .toggle_sidebar, .split_right };
+        for (fs_idle) |e| {
+            if (matchEntryScore(trimmed, e, ctx.chat_pinned)) |s| {
+                if (rlen < ranked.len) {
+                    ranked[rlen] = .{ .entry = e, .total = 50 + s, .order = rlen };
+                    rlen += 1;
+                }
+            }
+        }
+    } else {
+        const fs_cmds = [_]Entry{ .{ .full_screen = false }, .toggle_sidebar, .split_right };
+        for (fs_cmds) |e| {
+            if (matchEntryScore(trimmed, e, ctx.chat_pinned)) |s| {
+                if (rlen < ranked.len) {
+                    ranked[rlen] = .{ .entry = e, .total = 20 + s, .order = rlen };
+                    rlen += 1;
+                }
+            }
+        }
+    }
+    const opposite: Appearance = if (ctx.dark) .light else .dark;
+    const current: Appearance = if (ctx.dark) .dark else .light;
+    const extra = [_]Entry{
+        .split_down,
+        .close_tab,
+        .tab_overview,
+        .toggle_side_panel,
+        .toggle_files,
+        .toggle_terminal,
+        .chat_history,
+        .{ .theme = opposite },
+        .{ .theme = current },
+        .custom_theme_studio,
+        .{ .ui_mode = .zen },
+        .{ .ui_mode = .developer },
+        .{ .ui_mode = .design },
+        .{ .toggle_part = .open_workspaces_tree },
+        .{ .toggle_part = .git_checkout_chrome },
+        .{ .toggle_part = .prompt_rail },
+        .{ .toggle_part = .action_toolbar },
+        .{ .toggle_part = .grouped_sections },
+        .{ .toggle_part = .row_tech_badges },
+        .{ .toggle_part = .multi_axis_filters },
     };
-    if (query.len > 0) {
-        const opposite: Appearance = if (is_dark) .light else .dark;
-        const current: Appearance = if (is_dark) .dark else .light;
-        const extra = [_]Entry{
-            .{ .theme = opposite },
-            .{ .theme = current },
-            .custom_theme_studio,
-            .{ .ui_mode = .zen },
-            .{ .ui_mode = .developer },
-            .{ .toggle_part = .open_workspaces_tree },
-            .{ .toggle_part = .git_checkout_chrome },
-            .{ .toggle_part = .prompt_rail },
-            .{ .toggle_part = .action_toolbar },
-            .{ .toggle_part = .grouped_sections },
-            .{ .toggle_part = .row_tech_badges },
-            .{ .toggle_part = .multi_axis_filters },
-        };
-        for (extra) |e| if (matchesQuery(query, e.label().?)) {
-            if (out.len < out.items.len) {
-                out.items[out.len] = e;
-                out.len += 1;
-            }
-        };
-        const custom_themes = @import("custom_themes.zig");
-        for (custom_themes.userPresets()) |*p| {
-            if (out.len >= out.items.len) break;
-            if (matchesQuery(query, p.name) or matchesQuery(query, p.subtitle) or matchesQuery(query, @tagName(p.backdrop.motif))) {
-                out.items[out.len] = .{ .custom_theme = p.id };
-                out.len += 1;
+    for (extra) |e| {
+        if (matchEntryScore(trimmed, e, ctx.chat_pinned)) |s| {
+            if (rlen < ranked.len) {
+                ranked[rlen] = .{ .entry = e, .total = s, .order = rlen };
+                rlen += 1;
             }
         }
-        for (custom_themes.curated()) |*p| {
-            if (out.len >= out.items.len) break;
-            if (matchesQuery(query, p.name) or matchesQuery(query, p.subtitle) or matchesQuery(query, @tagName(p.backdrop.motif))) {
-                out.items[out.len] = .{ .custom_theme = p.id };
-                out.len += 1;
-            }
+    }
+    const custom_themes = @import("custom_themes.zig");
+    for (custom_themes.userPresets()) |*p| {
+        if (rlen >= ranked.len) break;
+        var comb: [512]u8 = undefined;
+        const all = std.fmt.bufPrint(&comb, "{s} {s} {s}", .{ p.name, p.subtitle, @tagName(p.backdrop.motif) }) catch p.name;
+        const s_opt = fuzzyScore(trimmed, p.name) orelse fuzzyScore(trimmed, all);
+        if (s_opt) |s| {
+            ranked[rlen] = .{ .entry = .{ .custom_theme = p.id }, .total = s - 200, .order = rlen };
+            rlen += 1;
         }
+    }
+    for (custom_themes.curated()) |*p| {
+        if (rlen >= ranked.len) break;
+        var comb: [512]u8 = undefined;
+        const all = std.fmt.bufPrint(&comb, "{s} {s} {s}", .{ p.name, p.subtitle, @tagName(p.backdrop.motif) }) catch p.name;
+        const s_opt = fuzzyScore(trimmed, p.name) orelse fuzzyScore(trimmed, all);
+        if (s_opt) |s| {
+            ranked[rlen] = .{ .entry = .{ .custom_theme = p.id }, .total = s - 200, .order = rlen };
+            rlen += 1;
+        }
+    }
+
+    std.sort.insertion(Ranked, ranked[0..rlen], {}, struct {
+        fn lt(_: void, x: Ranked, y: Ranked) bool {
+            if (x.total != y.total) return x.total > y.total;
+            return x.order < y.order;
+        }
+    }.lt);
+
+    for (ranked[0..rlen]) |r| {
+        out.items[out.len] = r.entry;
+        out.len += 1;
     }
     return out;
 }
 
 pub const Actions = struct {
-    items: [64]Entry = undefined,
+    items: [96]Entry = undefined,
     len: usize = 0,
 
     pub fn slice(x: *const Actions) []const Entry {
@@ -235,9 +541,19 @@ pub fn matchRanges(gpa: std.mem.Allocator, text: []const u8, query: []const u8) 
     var words = std.mem.tokenizeAny(u8, q, " \t\n\r");
     while (words.next()) |w| {
         var from: usize = 0;
+        var found_sub = false;
         while (std.mem.indexOfPos(u8, folded.items, from, w)) |i| {
+            found_sub = true;
             try ranges.append(gpa, .{ .start = orig.items[i].start, .end = orig.items[i + w.len - 1].end });
             from = i + 1;
+        }
+        if (!found_sub and w.len >= 2) {
+            var pos: [64]usize = undefined;
+            if (subsequenceScore(folded.items, w, &pos) != null) {
+                for (pos[0..w.len]) |idx| {
+                    try ranges.append(gpa, orig.items[idx]);
+                }
+            }
         }
     }
     std.sort.insertion(Range, ranges.items, {}, struct {
@@ -452,6 +768,11 @@ fn expectActions(want: []const Entry, q: []const u8, dark: bool) !void {
 
 test "action search hides an empty section and keeps the order" {
     try expectActions(&.{ .new_chat, .new_project, .settings, .{ .theme = .toggle }, .{ .theme = .system } }, "", true);
+    const fs_idle = actionsForContext("", true, true);
+    try testing.expectEqual(@as(usize, 8), fs_idle.len);
+    try testing.expect(fs_idle.slice()[5].eql(.{ .full_screen = true }));
+    try testing.expect(fs_idle.slice()[6].eql(.toggle_sidebar));
+    try testing.expect(fs_idle.slice()[7].eql(.split_right));
     try expectActions(&.{ .new_chat, .new_project }, "new", true);
     try expectActions(&.{.settings}, "settings", true);
     try expectActions(&.{ .{ .theme = .toggle }, .{ .theme = .system }, .{ .theme = .light }, .{ .theme = .dark } }, "theme", true);

@@ -14,6 +14,7 @@ const theme = @import("theme.zig");
 const icons = @import("icons.zig");
 const tip = @import("view_tooltip.zig");
 const attachments = @import("app_attachments.zig");
+const quotes = @import("app_quotes.zig");
 const App = @import("app.zig").App;
 
 /// `WRITE_TEXT_SIZE`, its line (`LINE_HEIGHT_RATIO` 1.6, rounded), the
@@ -24,9 +25,8 @@ const page_max_w: f32 = 720;
 const page_side: f32 = 40;
 pub const toolbar_h: f32 = 40;
 
-/// `toggle_combo`: off macOS Ctrl+Shift+E already splits a pane down.
+/// Off macOS Ctrl+Shift+E already splits a pane down.
 pub const toggle: ui.Shortcut = if (builtin.os.tag == .macos) .{ .key = 'e', .cmd = true, .shift = true } else .{ .key = 'e', .cmd = true, .alt = true };
-const toggle_combo = if (builtin.os.tag == .macos) "mod-shift-e" else "mod-alt-e";
 
 /// Words with a letter or digit in them, split at whitespace (`word_count`).
 pub fn wordCount(text: []const u8) usize {
@@ -83,13 +83,12 @@ fn sendFromPage(a: *App) void {
 /// 32-point circle, the shortcut in its tooltip.
 pub fn button(c: *ui.Context, a: *App, k: theme.Colors) void {
     ui.key(c, "composer-write");
-    var buf: [24]u8 = undefined;
-    const t = c.print("Expand editor  {s}", .{@import("shortcuts.zig").badge(&buf, toggle_combo)});
     if (@import("view_kit.zig").iconButton(c, k, .@"expand-arrows", .{
         .size = 28,
         .radius = 14,
         .icon = 16,
-        .tip = .{ .text = t },
+        .label = "Expand editor",
+        .tip = .{ .text = tip.withChord(c, "Expand editor", toggle) },
     })) open(a);
 }
 
@@ -97,10 +96,9 @@ pub fn button(c: *ui.Context, a: *App, k: theme.Colors) void {
 pub fn page(c: *ui.Context, a: *App, k: theme.Colors, w: f32) void {
     if (c.shortcut(.{ .key = ui.Shortcut.escape }) or c.shortcut(toggle)) return close(a);
     ui.key(c, "write-page");
-    const enter = ui.motion.frame(c, .{
+    const enter = ui.motion.springFrame(c, .default, .{
         .initial = .{ .opacity = 0, .scale = 0.992 },
         .target = .{ .opacity = 1, .scale = 1 },
-        .transition = .{ .tween = .{ .duration = 0.14, .ease = .ease_out } },
     });
     const root = ui.div(c).column().wFull().grow().h(0).motion(enter);
     defer root.end();
@@ -108,7 +106,7 @@ pub fn page(c: *ui.Context, a: *App, k: theme.Colors, w: f32) void {
     if (a.noticeText()) |n| {
         const notice = column(c, w).pt(10);
         defer notice.end();
-        ui.text(c, n, .{ .size = 13, .line_height = 13 * 1.618, .color = k.danger });
+        ui.text(c, n, .{ .size = 13, .line_height = 13 * 1.618, .color = k.danger, .wrap = true });
     }
     if (attachments.count(a) > 0) {
         const material = column(c, w).column().pb(8);
@@ -116,6 +114,12 @@ pub fn page(c: *ui.Context, a: *App, k: theme.Colors, w: f32) void {
         ui.scroll(c, .{ .width = .fill, .max_height = 180, .direction = .column });
         defer ui.end(c);
         @import("view_composer_attachments.zig").strip(c, a, k, pageWidth(w));
+    }
+    if (quotes.count(a) > 0) {
+        ui.key(c, "write-quotes");
+        const material = column(c, w).column().pb(8);
+        defer material.end();
+        @import("view_quotes.zig").strip(c, a, k, pageWidth(w));
     }
     {
         // The bare field contributes two points of vertical padding.
@@ -140,6 +144,7 @@ pub fn page(c: *ui.Context, a: *App, k: theme.Colors, w: f32) void {
             .line_height = line_h,
             .placeholder_color = k.muted,
             .multiline = true,
+            .selection_mode = .prompt,
             .max_lines = lines,
             .caret = @import("view_composer.zig").message_caret,
             .caret_color = k.accent,
@@ -201,22 +206,22 @@ fn toolbar(c: *ui.Context, a: *App, k: theme.Colors, w: f32) void {
         ui.text(c, "Edit message", .{ .size = 13, .line_height = 13 * 1.618, .color = k.muted });
     }
     ui.spacer(c);
-    const has = std.mem.trim(u8, a.composer.text(), " \n\t").len > 0 or attachments.count(a) > 0;
+    const has = std.mem.trim(u8, a.composer.text(), " \n\t").len > 0 or attachments.count(a) > 0 or quotes.count(a) > 0;
     const enabled = has and !@import("app_agent.zig").chatSendBlocked(a);
     {
         ui.key(c, "write-send");
         var b = ui.div(c).row().h(28).px(10).center().rounded(6).border(k.border).borderW(1);
         b = if (enabled) b.hover(k.hover) else b.opacity(0.45);
-        var badge_buf: [24]u8 = undefined;
-        const send = tip.on(b, k, .{ .text = c.print("Send now  {s}", .{@import("shortcuts.zig").badge(&badge_buf, "mod-enter")}) });
+        const send = tip.on(b, k, .{ .text = tip.withChord(c, "Send now", .{ .key = ui.Shortcut.enter, .cmd = true }) });
         defer send.end();
         ui.text(c, "Send now", .{ .size = 13, .line_height = 13 * 1.618, .color = k.text });
         if (enabled and send.clicked()) sendFromPage(a);
     }
     {
         ui.key(c, "write-save");
-        var buf: [24]u8 = undefined;
-        const b = tip.on(ui.div(c).row().h(28).px(12).center().rounded(6).bg(k.solid).hover(k.solid.alpha(0.9)), k, .{ .text = c.print("Keep this draft in the chat  Esc · {s}", .{@import("shortcuts.zig").badge(&buf, toggle_combo)}) });
+        var kb: [64]u8 = undefined;
+        const keys = c.print("Esc · {s}", .{@import("shortcuts.zig").chordBadge(&kb, toggle)});
+        const b = tip.on(ui.div(c).row().h(28).px(12).center().rounded(6).bg(k.solid).hover(k.solid.alpha(0.9)), k, .{ .text = tip.labelWithBadge(c.alloc().alloc(u8, 128) catch &.{}, "Keep this draft in the chat", keys) });
         defer b.end();
         ui.text(c, "Save", .{ .size = 13, .line_height = 13 * 1.618, .weight = .medium, .color = k.on_solid });
         if (b.clicked()) close(a);

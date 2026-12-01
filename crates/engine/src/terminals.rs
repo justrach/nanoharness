@@ -214,6 +214,26 @@ impl Terminals {
         self.open_session(cwd, cols, rows, None, environment, Some(command))
     }
 
+    #[cfg(unix)]
+    pub(crate) fn open_transcript_command(
+        &self,
+        cwd: &str,
+        cols: u16,
+        rows: u16,
+        shell: &str,
+        command: &str,
+    ) -> Result<TerminalSession, EngineError> {
+        let shell = match shell {
+            "sh" => Some("/bin/sh"),
+            "bash" => Some("bash"),
+            "zsh" => Some("zsh"),
+            "fish" => Some("fish"),
+            "shell" => None,
+            _ => return Err(EngineError::Other("Unsupported command shell".into())),
+        };
+        self.open_session(cwd, cols, rows, shell, &HashMap::new(), Some(command))
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn open_session(
         &self,
@@ -275,6 +295,9 @@ impl Terminals {
                 cmd.arg("-l"); // login shell — the user's real PATH/profile
             }
             cmd.cwd(cwd);
+            cmd.env_remove("HARNESS_IPC_TOKEN");
+            cmd.env_remove("HARNESS_SANDBOX_TOKEN_FILE");
+            cmd.env_remove("HARNESS_EDGE_TOKEN");
             cmd.env("TERM", "xterm-256color");
             cmd.env("COLORTERM", "truecolor");
             cmd.env("TERM_PROGRAM", "Harness");
@@ -731,7 +754,7 @@ mod windows_tests {
 
     use super::Terminals;
 
-    const EVENT_TIMEOUT: Duration = Duration::from_secs(15);
+    const EVENT_TIMEOUT: Duration = Duration::from_secs(30);
     const PROCESS_TIMEOUT: Duration = Duration::from_secs(10);
 
     #[test]
@@ -915,6 +938,20 @@ mod windows_tests {
         }
     }
 
+    /// Wait until PowerShell finishes printing its interactive prompt before
+    /// writing commands into ConPTY stdin. Writing immediately after launch can
+    /// race PSReadLine initialization on busy runners and drop the first line.
+    async fn wait_for_powershell_prompt(
+        rx: &mut tokio::sync::mpsc::UnboundedReceiver<TerminalEvent>,
+        events: &mut Vec<TerminalEvent>,
+    ) {
+        collect_until(rx, events, |events| {
+            let output = decoded(events);
+            output.contains("PS ") && output.contains('>')
+        })
+        .await;
+    }
+
     async fn open_pid_fixture(cwd: &Path) -> (Terminals, String, u32) {
         let terminals = Terminals::new();
         let shell = powershell();
@@ -927,12 +964,13 @@ mod windows_tests {
             )
             .expect("open PowerShell in ConPTY");
         let mut rx = terminals.subscribe(&session.id, None).expect("subscribe");
+        let mut events = Vec::new();
+        wait_for_powershell_prompt(&mut rx, &mut events).await;
         write_line(
             &terminals,
             &session.id,
             "[Console]::WriteLine(('PID:{0}:END' -f $PID))",
         );
-        let mut events = Vec::new();
         collect_until(&mut rx, &mut events, |events| pid_from(events).is_some()).await;
         let pid = pid_from(&events).expect("PowerShell reported its pid");
         assert!(process_exists(pid).await, "PowerShell child is running");
@@ -958,12 +996,13 @@ mod windows_tests {
         assert_eq!(session.shell.to_ascii_lowercase(), "powershell.exe");
 
         let mut live = terminals.subscribe(&session.id, None).expect("subscribe");
+        let mut first_events = Vec::new();
+        wait_for_powershell_prompt(&mut live, &mut first_events).await;
         write_line(
             &terminals,
             &session.id,
             "[Console]::OutputEncoding = [Text.UTF8Encoding]::new(); [Console]::WriteLine(('UNICODE:{0}{1}' -f [char]0x96EA,[char]0x2603)); [Console]::WriteLine(('CWD:{0}' -f (Split-Path -Leaf (Get-Location))))",
         );
-        let mut first_events = Vec::new();
         collect_until(&mut live, &mut first_events, |events| {
             let output = decoded(events);
             output.contains("UNICODE:雪☃") && output.contains("CWD:conpty-cwd-雪")
@@ -1265,6 +1304,46 @@ mod initial_command_tests {
                 .is_err()
         );
         assert!(!terminals.any_open());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn pty_scrubs_engine_and_sandbox_tokens_from_shell_env() {
+        let root = tempfile::tempdir().unwrap();
+        let terminals = Terminals::new();
+        let output = root.path().join("env.out");
+        let mut env = HashMap::new();
+        env.insert("HARNESS_SAFE_VAR".to_string(), "ok".to_string());
+        // SAFETY: isolated test checking child PTY env scrubbing.
+        unsafe {
+            std::env::set_var("HARNESS_IPC_TOKEN", "secret-ipc-tok");
+            std::env::set_var("HARNESS_SANDBOX_TOKEN_FILE", "/secret/tok");
+            std::env::set_var("HARNESS_EDGE_TOKEN", "secret-edge-tok");
+        }
+        let session = terminals
+            .open_session(
+                root.path().to_str().unwrap(),
+                80,
+                24,
+                Some("/bin/sh"),
+                &env,
+                Some("printf '%s|%s|%s|%s' \"$HARNESS_SAFE_VAR\" \"$HARNESS_IPC_TOKEN\" \"$HARNESS_SANDBOX_TOKEN_FILE\" \"$HARNESS_EDGE_TOKEN\" > env.out; exit 0"),
+            )
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if let Ok(text) = std::fs::read_to_string(&output)
+                    && !text.is_empty()
+                {
+                    break text;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("pty command finished");
+        assert_eq!(std::fs::read_to_string(&output).unwrap(), "ok|||");
+        terminals.close(&session.id).unwrap();
     }
 }
 

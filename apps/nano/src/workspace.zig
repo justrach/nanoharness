@@ -6,6 +6,7 @@ const std = @import("std");
 const json = std.json;
 const Allocator = std.mem.Allocator;
 const rules = @import("rules.zig");
+const session_state = @import("session_state.zig");
 const alerts = @import("session_alert.zig");
 
 pub const Space = struct {
@@ -49,6 +50,9 @@ pub const Chat = struct {
     model: ?[]const u8,
     reasoning: ?[]const u8 = null,
     orchestrator: ?[]const u8 = null,
+    service_tier: ?[]const u8 = null,
+    acp_v2_preview: bool = false,
+    sandbox: ?[]const u8 = null,
     /// A plain chat, not a coding session (`ChatConfig::chat_mode`).
     chat_mode: bool = false,
     cwd: ?[]const u8,
@@ -110,9 +114,14 @@ pub fn List(comptime T: type, comptime parse: fn (Allocator, json.ObjectMap) ?T)
         arena: std.heap.ArenaAllocator,
         retired: std.ArrayList(std.heap.ArenaAllocator) = .empty,
         items: []T = &.{},
+        /// Changes to snapshot contents or ordering used by derived views.
+        revision: u64 = 0,
         /// Session notification state must outlive whole-list arena replacement,
         /// and die with this App rather than leak into other windows/accounts.
         notification_baselines: if (T == Session) alerts.Observer else void = if (T == Session) .{} else {},
+        /// How each session's last settle ended, as this client saw it
+        /// (session_state.zig): the evidence a row needs to say "Done".
+        outcomes: if (T == Session) session_state.Tracker else void = if (T == Session) .{} else {},
 
         pub fn init(gpa: Allocator) Self {
             return .{ .arena = .init(gpa) };
@@ -134,6 +143,7 @@ pub fn List(comptime T: type, comptime parse: fn (Allocator, json.ObjectMap) ?T)
 
         pub fn deinit(l: *Self) void {
             if (T == Session) l.notification_baselines.deinit(l.arena.child_allocator);
+            if (T == Session) l.outcomes.deinit(l.arena.child_allocator);
             l.reap();
             l.retired.deinit(l.arena.child_allocator);
             l.arena.deinit();
@@ -152,6 +162,8 @@ pub fn List(comptime T: type, comptime parse: fn (Allocator, json.ObjectMap) ?T)
             l.retireArena(l.arena);
             l.arena = next;
             l.items = out.items;
+            if (T == Session) l.outcomes.observe(l.arena.child_allocator, l.items);
+            l.revision +%= 1;
         }
     };
 }
@@ -187,8 +199,18 @@ pub const Model = struct {
     levels: []const []const u8 = &.{},
     orchestrator_supported: bool = false,
     orchestrator_default: ?[]const u8 = null,
+    service_tier_supported: bool = false,
+    service_tier_ultrafast: bool = false,
+    service_tier_default: ?[]const u8 = null,
     /// Its context window in tokens, when the catalog says (`Model::context`).
     context: ?u64 = null,
+
+    pub fn compatibleServiceTier(model: Model, saved: ?[]const u8) ?[]const u8 {
+        if (!model.service_tier_supported) return null;
+        const tier = saved orelse return null;
+        if (std.mem.eql(u8, tier, "ultrafast") and !model.service_tier_ultrafast) return "fast";
+        return tier;
+    }
 };
 
 pub const Spaces = List(Space, parseSpace);
@@ -199,16 +221,24 @@ pub const Sessions = List(Session, parseSession);
 
 /// Reflect a just-queued config edit while the engine's watch catches up.
 /// The strings live in the list's arena until its next whole replacement.
-pub fn setChatConfig(l: *Chats, id: []const u8, model: ?[]const u8, reasoning: ?[]const u8, orchestrator: ?[]const u8) bool {
+pub fn setChatConfig(l: *Chats, id: []const u8, model: ?[]const u8, reasoning: ?[]const u8, orchestrator: ?[]const u8, service_tier: ?[]const u8) bool {
     const alloc = l.arena.allocator();
     for (l.items) |*chat| if (std.mem.eql(u8, chat.id, id)) {
         chat.model = if (model) |v| alloc.dupe(u8, v) catch chat.model else null;
         chat.reasoning = if (reasoning) |v| alloc.dupe(u8, v) catch chat.reasoning else null;
         chat.orchestrator = if (orchestrator) |v| alloc.dupe(u8, v) catch chat.orchestrator else null;
+        chat.service_tier = if (service_tier) |v| alloc.dupe(u8, v) catch chat.service_tier else null;
         return true;
     };
     return false;
 }
+pub fn setChatAcpPreview(l: *Chats, id: []const u8, enabled: bool) void {
+    for (l.items) |*chat| if (std.mem.eql(u8, chat.id, id)) {
+        chat.acp_v2_preview = enabled;
+        return;
+    };
+}
+
 pub const Devices = List(Device, parseDevice);
 
 fn ms(a: Allocator, o: json.ObjectMap, k: []const u8) i64 {
@@ -250,6 +280,8 @@ fn parseSpace(a: Allocator, o: json.ObjectMap) ?Space {
 
 fn parseChat(a: Allocator, o: json.ObjectMap) ?Chat {
     const config = if (o.get("config")) |c| (if (c == .object) c.object else null) else null;
+    const options = if (config) |c| c.get("modelOptions") else null;
+    const preview = if (options) |mo| if (mo == .object) mo.object.get("harnessAcpV2Preview") else null else null;
     return .{
         .id = str(a, o, "id") orelse return null,
         .title = str(a, o, "title"),
@@ -266,6 +298,9 @@ fn parseChat(a: Allocator, o: json.ObjectMap) ?Chat {
         .model = if (config) |c| str(a, c, "model") else null,
         .reasoning = if (config) |c| str(a, c, "reasoning") else null,
         .orchestrator = if (config) |c| (if (c.get("modelOptions")) |mo| (if (mo == .object) str(a, mo.object, "orchestrator") else null) else null) else null,
+        .service_tier = if (config) |c| (if (c.get("modelOptions")) |mo| (if (mo == .object) str(a, mo.object, "serviceTier") else null) else null) else null,
+        .acp_v2_preview = if (preview) |v| v == .bool and v.bool else false,
+        .sandbox = if (config) |c| str(a, c, "sandbox") else null,
         .chat_mode = if (config) |c| (if (c.get("chatMode")) |v| v == .bool and v.bool else false) else false,
         .cwd = str(a, o, "cwd"),
         .harness_session_id = str(a, o, "harnessSessionId"),
@@ -324,12 +359,21 @@ fn parseModel(a: Allocator, o: json.ObjectMap) ?Model {
     const levels = stringList(a, o, "reasoningLevels");
     var orchestrator_supported = false;
     var orchestrator_default: ?[]const u8 = null;
+    var service_tier_supported = false;
+    var service_tier_ultrafast = false;
+    var service_tier_default: ?[]const u8 = null;
     if (o.get("options")) |opts| if (opts == .array) for (opts.array.items) |opt| if (opt == .object) {
         const opt_id = if (opt.object.get("id")) |v| (if (v == .string) v.string else "") else "";
         if (std.mem.eql(u8, opt_id, "orchestrator")) {
             orchestrator_supported = true;
             orchestrator_default = str(a, opt.object, "defaultChoice") orelse "auto";
-            break;
+        } else if (std.mem.eql(u8, opt_id, "serviceTier")) {
+            service_tier_supported = true;
+            service_tier_default = str(a, opt.object, "defaultChoice") orelse "default";
+            if (opt.object.get("choices")) |choices| if (choices == .array) for (choices.array.items) |ch| if (ch == .object) {
+                const cid = if (ch.object.get("id")) |v| (if (v == .string) v.string else "") else "";
+                if (std.mem.eql(u8, cid, "ultrafast")) service_tier_ultrafast = true;
+            };
         }
     };
     return .{
@@ -342,6 +386,9 @@ fn parseModel(a: Allocator, o: json.ObjectMap) ?Model {
         .levels = levels,
         .orchestrator_supported = orchestrator_supported,
         .orchestrator_default = orchestrator_default,
+        .service_tier_supported = service_tier_supported,
+        .service_tier_ultrafast = service_tier_ultrafast,
+        .service_tier_default = service_tier_default,
         .context = if (o.get("context")) |v| (if (v == .integer and v.integer > 0) @as(u64, @intCast(v.integer)) else null) else null,
     };
 }
@@ -407,24 +454,19 @@ pub fn sessionOf(sessions: []const Session, chat_id: []const u8) ?Session {
 /// What a session row's status slot shows (`display_status`,
 /// crates/proto/src/view.rs): a working or waiting session counts while it
 /// is fresh (updated in the last 45 s); an error shows only until it is
-/// seen; otherwise an unseen reply reads as completed.
+/// seen; a settled session with an unseen reply reads as completed.
 pub const Mark = enum { working, completed, awaiting_input, errored, idle };
 
 pub const stale_ms = 45_000;
 
 pub fn markOf(chat: Chat, session: ?Session, now_ms: i64) Mark {
-    const live: ?Status = if (session) |s| switch (s.status) {
-        .idle => null,
-        .errored => .errored,
-        .working, .awaiting_input => if (now_ms - s.updated_ms > stale_ms) null else s.status,
-    } else null;
-    if (live) |st| switch (st) {
-        .working => return .working,
-        .awaiting_input => return .awaiting_input,
-        .errored => if (unseen(chat)) return .errored,
-        .idle => {},
+    const row = session orelse return .idle;
+    return switch (row.status) {
+        .working => if (now_ms - row.updated_ms > stale_ms) .idle else .working,
+        .awaiting_input => if (now_ms - row.updated_ms > stale_ms) .idle else .awaiting_input,
+        .errored => if (unseen(chat)) .errored else .idle,
+        .idle => if (unseen(chat)) .completed else .idle,
     };
-    return if (unseen(chat)) .completed else .idle;
 }
 
 pub fn unseen(chat: Chat) bool {
@@ -525,7 +567,7 @@ test "the sidebar orders by last called, and marks what finished unseen" {
     };
     sortChats(&chats);
     try testing.expectEqualStrings("a", chats[0].id);
-    try testing.expectEqual(Mark.completed, markOf(chats[0], null, 100));
+    try testing.expectEqual(Mark.idle, markOf(chats[0], null, 100));
     try testing.expectEqual(Mark.idle, markOf(chats[1], null, 100));
     const working: Session = .{ .chat_id = "b", .status = .working, .updated_ms = 100 };
     try testing.expectEqual(Mark.working, markOf(chats[1], working, 30_000));

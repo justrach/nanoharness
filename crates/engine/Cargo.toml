@@ -41,7 +41,7 @@ tokio-tungstenite.workspace = true
 ignore.workspace = true
 nucleo-matcher.workspace = true
 # browse Connected apps (browse_link): P-256 ECDSA request signing.
-p256 = { version = "0.13", features = ["ecdsa"] }
+p256 = { version = "0.14", features = ["ecdsa", "getrandom"] }
 rand_core = { version = "0.6", features = ["getrandom"] }
 # Relay tokens are compared in constant time.
 subtle = "2"
@@ -54,6 +54,10 @@ mimalloc.workspace = true
 security-framework = "3"
 # Keep-awake holds an IOKit power assertion named by CFStrings.
 core-foundation = "0.10"
+
+[target.'cfg(all(target_os = "macos", target_arch = "aarch64"))'.dependencies]
+# Native Flint (justrach/nanoattention) tokenizer for Apple Silicon macOS.
+tokenizers = { version = "0.21", default-features = false, features = ["fancy-regex"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Pipes", "Win32_System_Threading"] }
@@ -70,3 +74,6 @@ name = "previews"
 
 [[test]]
 name = "show_visual"
+
+[[test]]
+name = "show_artifact"

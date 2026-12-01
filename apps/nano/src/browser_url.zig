@@ -4,7 +4,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 
 pub const Error = error{ EmptyAddress, InvalidAddress, UnsupportedScheme, Credentials };
-const Parts = struct { scheme: []const u8, authority: []const u8, host: []const u8, tail: []const u8 };
+const Parts = struct { scheme: []const u8, authority: []const u8, host: []const u8, port: ?[]const u8 = null, tail: []const u8 };
 
 fn parts(text: []const u8, explicit: bool) Error!Parts {
     if (text.len == 0) return error.EmptyAddress;
@@ -50,7 +50,7 @@ fn parts(text: []const u8, explicit: bool) Error!Parts {
         for (p) |ch| if (!std.ascii.isDigit(ch)) return error.InvalidAddress;
         _ = std.fmt.parseInt(u16, p, 10) catch return error.InvalidAddress;
     }
-    return .{ .scheme = scheme, .authority = authority, .host = host, .tail = rest[end..] };
+    return .{ .scheme = scheme, .authority = authority, .host = host, .port = port, .tail = rest[end..] };
 }
 
 fn loopback(host: []const u8) bool {
@@ -78,11 +78,46 @@ pub fn normalize(gpa: Allocator, input: []const u8) (Error || Allocator.Error)![
     return result;
 }
 
+/// The local TCP port an explicit http(s) address reaches when its host is
+/// this machine: loopback, `*.localhost`, or the unspecified address that a
+/// browser connects to locally. 80 and 443 by scheme. Anything else,
+/// credentials or port 0 included, is null.
+pub fn loopbackPort(address: []const u8) ?u16 {
+    const p = parts(address, true) catch return null;
+    const unspecified = std.mem.eql(u8, p.host, "0.0.0.0") or std.mem.eql(u8, p.host, "::");
+    if (!loopback(p.host) and !unspecified) return null;
+    const port: u16 = if (p.port) |text| std.fmt.parseInt(u16, text, 10) catch return null else if (std.mem.eql(u8, p.scheme, "https")) 443 else 80;
+    return if (port == 0) null else port;
+}
+
 /// Redirects and clicked links must already be explicit web addresses.
 pub fn allowedNavigation(address: []const u8) bool {
     _ = parts(address, true) catch return false;
     _ = std.Uri.parse(address) catch return false;
     return true;
+}
+
+/// OpenAI sign-in routes that may require WebAuthn/passkeys, which macOS
+/// WKWebView cannot complete for third-party domains without site-owned
+/// Associated Domains.
+pub fn requiresSystemBrowserForPasskeys(address: []const u8) bool {
+    const p = parts(address, true) catch return false;
+    _ = std.Uri.parse(address) catch return false;
+    if (std.ascii.eqlIgnoreCase(p.host, "auth.openai.com") or
+        std.ascii.eqlIgnoreCase(p.host, "auth0.openai.com"))
+    {
+        return true;
+    }
+    if (std.ascii.eqlIgnoreCase(p.host, "chatgpt.com") or
+        std.ascii.eqlIgnoreCase(p.host, "chat.openai.com"))
+    {
+        return std.ascii.startsWithIgnoreCase(p.tail, "/auth");
+    }
+    if (std.ascii.eqlIgnoreCase(p.host, "platform.openai.com")) {
+        return std.ascii.startsWithIgnoreCase(p.tail, "/login") or
+            std.ascii.startsWithIgnoreCase(p.tail, "/auth");
+    }
+    return false;
 }
 
 pub const Range = struct { start: usize, end: usize };
@@ -178,4 +213,28 @@ test "browser policy rejects privileged schemes, credentials and malformed addre
     }
     try std.testing.expect(!allowedNavigation("example.com"));
     try std.testing.expect(!allowedNavigation(" https://example.com"));
+}
+
+test "passkey handoff detects OpenAI auth hosts and login paths without false positives" {
+    for ([_][]const u8{
+        "https://auth.openai.com/log-in",
+        "https://AUTH.OPENAI.COM/api/accounts/authorize?state=1",
+        "https://auth0.openai.com/u/login",
+        "https://chatgpt.com/auth/login",
+        "https://chat.openai.com/auth/login",
+        "https://platform.openai.com/login",
+    }) |url| {
+        try std.testing.expect(requiresSystemBrowserForPasskeys(url));
+    }
+    for ([_][]const u8{
+        "https://auth.openai.com.evil.invalid/log-in",
+        "https://chatgpt.com/",
+        "https://chatgpt.com/c/synthetic",
+        "https://platform.openai.com/docs",
+        "http://localhost:3000/auth/login",
+        "javascript:alert(1)",
+        "https://user:pass@auth.openai.com/log-in",
+    }) |url| {
+        try std.testing.expect(!requiresSystemBrowserForPasskeys(url));
+    }
 }

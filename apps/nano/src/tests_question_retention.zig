@@ -260,7 +260,9 @@ test "retention checkout and ref belong to parked canvas (#595)" {
     try testing.expectEqualStrings("synthetic-base", a.new_ref.?);
 }
 
-test "retention startup fences typed and attachment intent on latest source (#797)" {
+// #797 once cancelled the restore to save a boot draft; the draft now keeps
+// its own focused tab and the saved tab is restored beside it.
+test "retention startup keeps typed and attachment intent in its own tab while saved tabs restore (#797)" {
     for ([_]bool{ false, true }) |attachment| {
         var a: App = .init(testing.allocator, testing.io, 1);
         defer a.deinit();
@@ -274,6 +276,9 @@ test "retention startup fences typed and attachment intent on latest source (#79
         a.restoreTabs();
         try testing.expect(a.tabs_ready);
         try testing.expect(a.selected == null);
+        try testing.expectEqual(@as(usize, 2), a.tabs.items.items.len);
+        try testing.expectEqualStrings("synthetic-saved", a.tabs.items.items[0].?);
+        try testing.expectEqual(@as(usize, 1), a.tabs.active);
         if (attachment) try testing.expectEqual(@as(usize, 1), @import("app_attachments.zig").count(&a)) else try testing.expectEqualStrings("typed synthetic draft", a.composer.text());
     }
 }

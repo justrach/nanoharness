@@ -138,3 +138,80 @@ test "agent login lifecycle cancelled start failure stays silent and malformed c
     try testing.expect(a.view.agents.sign_in == null);
     try testing.expectEqualStrings("Sign-in failed to start: Unexpected reply", a.view.agents.sign_in_failure.?.message);
 }
+
+test "agent login lifecycle paste-code flow renders input and completes via CompleteAgentLogin" {
+    const ui = @import("nanoui").ui;
+    const set = @import("view_settings.zig");
+    @import("theme.zig").registerFonts();
+    var a: App = .init(testing.allocator, testing.io, 1);
+    defer a.deinit();
+    try scene(&a,
+        \\{"StartAgentLogin":{"loginId":"ag-paste-1","url":"","mode":"paste-code"},
+        \\ "PollAgentLogin":{"status":"pending","message":"Finish signing in in your browser, then paste the code."},
+        \\ "CompleteAgentLogin":{"$seq":[{"$err":"Invalid authorization code"},{"accounts":[]}]}}
+    );
+    const catalog = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\[{"id":"antigravity","name":"Antigravity","installed":true,"enabled":false,"canInstall":false,"version":"1.5.14"}]
+    , .{});
+    defer catalog.deinit();
+    a.settings.setSection(.harnesses);
+    set.open(&a);
+    // Drain any initial Settings page loads before seeding the synthetic catalog.
+    for (a.engine.queued.items) |frame| a.gpa.free(frame);
+    a.engine.queued.clearRetainingCapacity();
+    page.setList(&a, catalog.value);
+
+    var t: ui.Tester = undefined;
+    try t.init(testing.allocator, .init(&a, @import("view.zig").view), .{ .width = 1200, .height = 780 });
+    defer t.deinit();
+    t.settle(0.1);
+    try testing.expect(!t.hasText("Submit"));
+
+    page.startSignIn(&a, .antigravity);
+    try deliver(&a, 0, false);
+    try testing.expect(a.view.agents.sign_in != null);
+    try testing.expect(a.view.agents.sign_in.?.paste_code);
+    t.settle(0.1);
+    try testing.expect(t.ctx.focus != 0);
+    try testing.expect(t.hasText("Submit"));
+    try testing.expect(t.hasText("Cancel"));
+
+    // Empty code stays local and prompts the user instead of calling CompleteAgentLogin.
+    page.submitSignInCode(&a);
+    try testing.expect(a.view.agents.sign_in.?.submit_err != null);
+    try testing.expect(!a.view.agents.sign_in.?.submitting);
+    t.settle(0.1);
+    try testing.expect(t.hasText("Paste the authorization code from your browser."));
+
+    // First submission fails: keeps the input open and surfaces the error.
+    a.view.agents.sign_in_code.set("  bad-code  ");
+    page.submitSignInCode(&a);
+    try testing.expect(a.view.agents.sign_in.?.submitting);
+    try deliver(&a, 0, false);
+    try testing.expect(a.view.agents.sign_in != null);
+    try testing.expect(!a.view.agents.sign_in.?.submitting);
+    try testing.expectEqualStrings("Invalid authorization code", a.view.agents.sign_in.?.submit_err.?);
+    t.settle(0.1);
+    try testing.expect(t.hasText("Invalid authorization code"));
+
+    // Second submission succeeds: sends CompleteAgentLogin with trimmed code and clears pending sign-in.
+    a.view.agents.sign_in_code.set("  good-auth-code  ");
+    page.submitSignInCode(&a);
+    var saw_complete = false;
+    for (a.engine.sent.items) |frame| {
+        const parsed = try std.json.parseFromSlice(std.json.Value, testing.allocator, frame, .{});
+        defer parsed.deinit();
+        const o = parsed.value.object;
+        if (!std.mem.eql(u8, o.get("method").?.string, "CompleteAgentLogin")) continue;
+        const params = o.get("params").?.object;
+        if (std.mem.eql(u8, params.get("loginId").?.string, "ag-paste-1") and
+            std.mem.eql(u8, params.get("code").?.string, "good-auth-code"))
+        {
+            saw_complete = true;
+        }
+    }
+    try testing.expect(saw_complete);
+    try deliver(&a, 0, false);
+    try testing.expect(a.view.agents.sign_in == null);
+    try testing.expectEqualStrings("", a.view.agents.sign_in_code.text());
+}

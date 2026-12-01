@@ -4,9 +4,11 @@
     {"name": "create a project", "method": "Mutate", "stream": false, "params": {"op":"createSpace","spaceId":"space-parity","deviceId":"$DEVICE","path":"$DIR","gitDetected":false}},
     {"name": "create a chat", "method": "Mutate", "stream": false, "params": {"op":"createChat","chatId":"chat-parity","spaceId":"space-parity","config":{"harness":"mock","modelOptions":{},"sandbox":"workspace-write"}}},
     {"name": "engine info", "method": "EngineInfo", "stream": false, "params": {}},
+    {"name": "local token usage", "method": "LocalTokenUsage", "stream": false, "params": {}},
     {"name": "engine ready", "method": "EngineReady", "stream": false, "params": {}},
     {"name": "list agents", "method": "ListHarnesses", "stream": false, "params": {}},
     {"name": "list models", "method": "ListModels", "stream": false, "params": {"harness":"mock"}},
+    {"name": "force refresh models", "method": "ListModels", "stream": false, "params": {"harness":"mock","force":true}},
     {"name": "discover project composer commands", "method": "ListCommands", "stream": false, "params": {"harness":"mock","spaceId":"space-parity","path":"$DIR"}},
     {"name": "discover project composer skills", "method": "ListSkills", "stream": false, "params": {"harness":"mock","spaceId":"space-parity","path":"$DIR"}},
     {"name": "discover chat composer commands", "method": "ListCommands", "stream": false, "params": {"harness":"mock","chatId":"chat-parity"}},
@@ -85,6 +87,9 @@
     {"name": "cancel an agent CLI update", "method": "CancelHarnessUpdate", "stream": false, "params": {"harness":"claude-code","targetDeviceId":"host-parity"}},
     {"name": "dismiss an agent CLI update", "method": "DismissHarnessUpdate", "stream": false, "params": {"harness":"claude-code","version":"2.1.322","targetDeviceId":"host-parity"}},
     {"name": "set agent CLI auto-update policy", "method": "SetHarnessUpdatePolicy", "stream": false, "params": {"harness":"claude-code","autoUpdate":true,"targetDeviceId":"host-parity"}},
-    {"name": "generate custom theme and animated backdrop", "method": "GenerateCustomTheme", "stream": false, "params": {"prompt":"kyoto rain at midnight","dark":true}}
+    {"name": "generate custom theme and animated backdrop", "method": "GenerateCustomTheme", "stream": false, "params": {"prompt":"kyoto rain at midnight","dark":true}},
+    {"name": "inspect Native Flint status and RAM tier", "method": "GetNativeFlintStatus", "stream": false, "params": {}},
+    {"name": "start Native Flint with nonexistent synthetic checkpoint", "method": "StartNativeFlint", "stream": false, "params": {"checkpointDir":"$DIR/no-flint-weights","context":8192}},
+    {"name": "stop Native Flint server", "method": "StopNativeFlint", "stream": false, "params": {}}
   ]
 }

@@ -6,6 +6,7 @@ const ui = nanoui.ui;
 const rpc = @import("rpc.zig");
 const App = @import("app.zig").App;
 const Allocator = std.mem.Allocator;
+const pasted_text_view = @import("view_pasted_text.zig");
 
 pub const max_bytes = 24 * 1024 * 1024;
 /// Preserve the established paste-to-file policy independently of the
@@ -36,6 +37,7 @@ pub const State = struct {
     items: std.ArrayList(*Item) = .empty,
     source: ?Source = null,
     images: @import("app_attachment_images.zig").Cache = .{},
+    pasted_preview: pasted_text_view.State = .{},
 
     pub fn deinit(s: *State, gpa: Allocator) void {
         for (s.items.items) |item| item.destroy();
@@ -48,8 +50,12 @@ pub const State = struct {
 pub const Item = struct {
     app: *App,
     owner: []u8,
+    /// A blank composer has no chat ID. Retain its pane identity rather
+    /// than treating all unsent new-chat drafts as the same owner.
+    draft_pane: ?u64 = null,
     name: []u8,
     bytes: []u8,
+    pasted_text: bool = false,
     target: ?[]u8,
     id: [36]u8,
     path: ?[]u8 = null,
@@ -70,7 +76,7 @@ pub const Item = struct {
     }
 
     pub fn active(item: *const Item, a: *const App) bool {
-        return !item.removed and std.mem.eql(u8, item.owner, owner(a));
+        return !item.removed and std.mem.eql(u8, item.owner, owner(a)) and item.draft_pane == draftPane(a);
     }
 
     pub fn remove(item: *Item) void {
@@ -160,6 +166,13 @@ fn owner(a: *const App) []const u8 {
     return if (a.queue_edit) |e| e.row else a.selected orelse "";
 }
 
+fn draftPane(a: *const App) ?u64 {
+    if (a.selected != null or a.queue_edit != null) return null;
+    if (a.tabs.layout()) |s| return s.identities[s.focus];
+    if (a.tabs.active >= a.tabs.identities.items.len) return null;
+    return a.tabs.identities.items[a.tabs.active].pane;
+}
+
 fn host(a: *const App) ?[]const u8 {
     if (a.selected) |id| if (a.findChat(id)) |chat| if (chat.device_id) |device| {
         if (a.device_id) |mine| if (std.mem.eql(u8, mine, device)) return null;
@@ -198,6 +211,10 @@ pub fn ready(a: *const App) bool {
 }
 
 pub fn stage(a: *App, name: []const u8, bytes: []const u8) !void {
+    return stageItem(a, name, bytes, false);
+}
+
+fn stageItem(a: *App, name: []const u8, bytes: []const u8, pasted_text: bool) !void {
     if (bytes.len == 0) return error.EmptyAttachment;
     if (bytes.len > max_bytes) return error.AttachmentTooLarge;
     const item = try a.gpa.create(Item);
@@ -210,7 +227,7 @@ pub fn stage(a: *App, name: []const u8, bytes: []const u8) !void {
     errdefer a.gpa.free(data);
     const target = if (host(a)) |h| try a.gpa.dupe(u8, h) else null;
     errdefer if (target) |h| a.gpa.free(h);
-    item.* = .{ .app = a, .owner = key, .name = label, .bytes = data, .target = target, .id = undefined };
+    item.* = .{ .app = a, .owner = key, .draft_pane = draftPane(a), .name = label, .bytes = data, .pasted_text = pasted_text, .target = target, .id = undefined };
     _ = @import("ids.zig").uuid(a.io, &item.id);
     try a.attachments.items.append(a.gpa, item);
     item.start();
@@ -222,7 +239,10 @@ pub fn stage(a: *App, name: []const u8, bytes: []const u8) !void {
 /// Shared picker/Paste/drop validation. Native drops must validate before
 /// activating another pane; the returned bytes are owned by the caller.
 pub fn readFile(a: *App, path: []const u8) ![]u8 {
-    const bytes = try std.Io.Dir.cwd().readFileAlloc(a.io, path, a.gpa, .limited(max_bytes));
+    const bytes = std.Io.Dir.cwd().readFileAlloc(a.io, path, a.gpa, .limited(max_bytes)) catch |err| switch (err) {
+        error.StreamTooLong => return error.AttachmentTooLarge,
+        else => return err,
+    };
     if (bytes.len == 0) {
         a.gpa.free(bytes);
         return error.EmptyAttachment;
@@ -283,7 +303,7 @@ pub fn paste(c: *ui.Context, a: *App) void {
             var can_inline = text.len <= max_inline_paste_bytes -| a.composer.text().len;
             if (can_inline) can_inline = @import("text_buffer.zig").reserveInline(&a.composer, text.len);
             if (!can_inline) {
-                stage(a, "pasted-text.txt", text) catch {
+                stageItem(a, "pasted-text.txt", text, true) catch {
                     a.setNotice("Couldn't attach the pasted text.");
                 };
                 return;
@@ -342,6 +362,20 @@ pub fn restore(a: *App, text: []const u8, extra_paths: []const []const u8) !void
     a.composer.set(parsed.text);
 }
 
+/// Attach an existing host-jailed path directly to the active composer without
+/// re-uploading bytes; deduplicates against already-attached items for this chat.
+pub fn attachExisting(a: *App, path: []const u8) !void {
+    const refs = @import("attachment_refs.zig");
+    if (!refs.validPath(path)) return error.InvalidAttachmentRef;
+    for (a.attachments.items.items) |item| {
+        if (!item.active(a)) continue;
+        if (item.path) |existing| if (std.mem.eql(u8, existing, path)) return;
+    }
+    const item = try restoredItem(a, path);
+    errdefer item.destroy();
+    try a.attachments.items.append(a.gpa, item);
+}
+
 fn restoredItem(a: *App, path: []const u8) !*Item {
     const item = try a.gpa.create(Item);
     errdefer a.gpa.destroy(item);
@@ -354,7 +388,7 @@ fn restoredItem(a: *App, path: []const u8) !*Item {
     const target = if (host(a)) |h| try a.gpa.dupe(u8, h) else null;
     errdefer if (target) |h| a.gpa.free(h);
     const ref = try a.gpa.dupe(u8, path);
-    item.* = .{ .app = a, .owner = key, .name = label, .bytes = data, .target = target, .id = undefined, .path = ref, .status = .ready };
+    item.* = .{ .app = a, .owner = key, .draft_pane = draftPane(a), .name = label, .bytes = data, .target = target, .id = undefined, .path = ref, .status = .ready };
     _ = @import("ids.zig").uuid(a.io, &item.id);
     return item;
 }
@@ -376,6 +410,7 @@ pub fn reap(a: *App) void {
     while (i < a.attachments.items.items.len) {
         const item = a.attachments.items.items[i];
         if (item.removed) {
+            if (a.attachments.pasted_preview.item == item) a.attachments.pasted_preview = .{};
             _ = a.attachments.items.orderedRemove(i);
             item.destroy();
         } else {

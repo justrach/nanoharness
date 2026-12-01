@@ -29,6 +29,8 @@ pub const Node = struct {
     /// Built using the preceding size; a size change needs another frame.
     layout_dependent: bool = false,
     measured: types.Size = .{},
+    /// The width `measured` was worked out at in this layout (NaN: not yet).
+    measured_at: f32 = std.math.nan(f32),
     rect: types.Rect = .{},
 };
 
@@ -100,6 +102,8 @@ pub const Context = struct {
     text: *text.TextSystem,
     theme: Theme = .light,
     theme_chosen: ?Theme = null, // the view's own choice; null: the system's
+    font_override: ?(?[]const u8) = null,
+    mono_font_override: ?(?[]const u8) = null,
     size: types.Size = .{},
     scale: f32 = 2,
     /// Opt in to device-pixel edges after layout (half ties toward zero).
@@ -244,6 +248,10 @@ pub const Context = struct {
     /// column under it, a crosshair): every move draws a frame while it is
     /// set, not only moves onto another box. Cleared each frame.
     wants_moves: bool = false,
+    /// Clipped 10px overlay scrollbar hover strips from the last paint pass,
+    /// plus whether the pointer was inside one during that paint.
+    overlay_strips: std.ArrayList(types.Rect) = .empty,
+    over_overlay_strip: bool = false,
     /// Set by a view that takes the wheel where nothing scrolls (a
     /// terminal's full-screen program): it then comes as `input.scroll`.
     wants_wheel: bool = false,
@@ -269,10 +277,26 @@ pub const Context = struct {
     motion: @import("motion.zig").State = .{},
     /// The system's Reduce Motion: springs and tweens are their target.
     reduce_motion: bool = false,
+    /// What the system itself asks for, before an app's own preference.
+    system_reduce_motion: bool = false,
+    /// An app's own Reduce Motion choice, or null to follow the system. The
+    /// platform applies it to `reduce_motion`/`reduced_motion` before each
+    /// frame (and before that frame's scrolling), with the system's value
+    /// kept in `system_reduce_motion`.
+    reduce_motion_override: ?bool = null,
+    /// Active Spatial vs. Effects motion physics scheme (`Standard`, `Expressive`, `Crisp`).
+    motion_scheme: @import("motion/scheme.zig").Scheme = .standard,
     /// Horizontal offsets of `scroll_x` boxes, by id.
     scroll_x: std.AutoHashMapUnmanaged(u64, f32) = .empty,
     truncates: std.AutoHashMapUnmanaged(u64, text.Cut) = .empty,
     text_warmed: bool = false,
+    /// Boxes the last layout measured (`layout.measure`), each time it
+    /// worked one out: tests check layout's cost with it.
+    layout_measures: u32 = 0,
+    /// A box measured again at the width it was last measured at keeps
+    /// that size, its boxes theirs. Off, it is worked out again, as it was
+    /// before: the tests compare the two.
+    layout_reuse: bool = true,
     time_driven: enum { none, slow, fast } = .none,
     painting_group: bool = false,
 
@@ -314,6 +338,7 @@ pub const Context = struct {
         c.helps.deinit(c.gpa);
         c.drop_targets.deinit(c.gpa);
         c.truncates.deinit(c.gpa);
+        c.overlay_strips.deinit(c.gpa);
         c.retain.deinit(c.gpa);
     }
 
@@ -322,6 +347,21 @@ pub const Context = struct {
     pub fn setZoom(c: *Context, z: f32) void {
         c.access.zoom = z;
         @import("access.zig").applyZoom(c);
+    }
+
+    fn sameFamily(a: ?[]const u8, b: ?[]const u8) bool {
+        if (a == null or b == null) return a == null and b == null;
+        return std.mem.eql(u8, a.?, b.?);
+    }
+
+    pub fn setFontFamilies(c: *Context, family: ?[]const u8, mono_family: ?[]const u8) void {
+        const changed = !sameFamily(c.text.family, family) or !sameFamily(c.text.mono_family, mono_family);
+        c.font_override = family;
+        c.mono_font_override = mono_family;
+        c.theme.font = family;
+        c.theme.mono_font = mono_family;
+        c.text.setFamilies(family, mono_family);
+        if (changed) c.retain.scroll_scene_ok = false;
     }
 
     pub fn alloc(c: *Context) std.mem.Allocator {
@@ -347,7 +387,8 @@ pub const Context = struct {
     /// Starts building a frame: the root fills the window.
     pub fn begin(c: *Context) void {
         c.noteModality();
-        c.tooltip = .{};
+        // The tooltip group's warmth outlives the frame.
+        c.tooltip = .{ .warm_until = c.tooltip.warm_until };
         if (c.frame == 0 and c.nodes.capacity == 0) hooks.warmMaps(c);
         // Tab moves the focus on, unless a text field has it (it takes Tab).
         if (c.input.key == .tab and (c.focus == 0 or !c.focus_is_text) and c.last_focusable_ids.items.len > 0) {
@@ -372,6 +413,8 @@ pub const Context = struct {
         c.focused_password = false;
         c.wants_wheel = false;
         c.wants_moves = false;
+        c.overlay_strips.clearRetainingCapacity();
+        c.over_overlay_strip = false;
         c.retain.virtual_list = false;
         c.scroll_cap.clearRetainingCapacity();
         c.helps.clearRetainingCapacity();
@@ -481,7 +524,12 @@ pub const Context = struct {
     }
 
     pub fn leafImpl(c: *Context, style: types.Style, content: Content, key: ?[]const u8) u32 {
-        return c.add(.{ .id = c.childId(key), .style = style, .content = content });
+        var owned = content;
+        // The laid-out nodes can be read between frames (for example by
+        // accessibility) after the app has changed or freed its model text.
+        // Keep the bytes with the nodes, until begin() rebuilds the frame.
+        if (owned == .text) owned.text.str = c.alloc().dupe(u8, owned.text.str) catch @panic("OOM");
+        return c.add(.{ .id = c.childId(key), .style = style, .content = owned });
     }
 
     pub fn node(c: *Context, index: u32) *Node {
@@ -549,6 +597,12 @@ pub const Context = struct {
     pub fn pointerOverText(c: *Context) bool {
         for (c.selection.lines.items) |r| if (r.contains(c.input.mouse)) return true;
         return c.selection.dragging;
+    }
+
+    /// Whether the pointer is inside any visible overlay scrollbar hover strip.
+    pub fn pointerOverOverlayStrip(c: *const Context) bool {
+        for (c.overlay_strips.items) |r| if (r.contains(c.input.mouse)) return true;
+        return false;
     }
 
     pub const capScroll = scroll_mod.capScroll;

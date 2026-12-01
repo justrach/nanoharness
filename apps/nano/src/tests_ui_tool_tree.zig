@@ -103,7 +103,7 @@ test "retention 309 a clipped header retains its invocation until the pane has r
     try h.a.transcript.apply(doc.value);
     h.t.settle(1);
     try h.click("Ran 1 command");
-    h.t.resize(420, 1000);
+    h.t.resize(360, 1000);
     h.t.settle(1);
     try h.click("Run");
     try testing.expect(h.t.containsText("\"command\""));
@@ -249,8 +249,22 @@ test "expanded tree results live beside the command, not in a duplicate list" {
     try testing.expect(h.t.hasText("+8"));
     try testing.expect(h.t.hasText("−3"));
     try testing.expect(h.t.hasText("Tool access"));
-    try testing.expect(!h.t.hasText("Review"));
-    try testing.expect(@import("view_turn_work.zig").changes(&h.t.ctx, &h.a) == null);
+    // The turn's changes are one line in the transcript, under the answer,
+    // never a card floating over the composer (the retired cue).
+    const review = h.t.findText("Review") orelse return error.TurnChangesLineMissing;
+    const answer = h.t.findText("The synthetic parser is ready.") orelse return error.AnswerMissing;
+    const composer = h.a.view.composer_anchor orelse return error.ComposerMissing;
+    try testing.expect(review.y > answer.y + answer.h);
+    try testing.expect(review.y + review.h < composer.y);
+    try testing.expect(h.t.hasText("1 file changed"));
+    var reviews: usize = 0;
+    for (h.t.ctx.nodes.items) |node| switch (node.content) {
+        .text => |text| if (std.mem.eql(u8, text.str, "Review")) {
+            reviews += 1;
+        },
+        else => {},
+    };
+    try testing.expectEqual(@as(usize, 1), reviews);
     const command = try textRect(&h.t, "zig build test");
     const result = try textRect(&h.t, "48 passed");
     try testing.expect(@abs((command.y + command.h / 2) - (result.y + result.h / 2)) < 5);
@@ -272,6 +286,27 @@ test "access map opens from the footer and shows real call input and output" {
     try testing.expect(h.a.panels.host_open);
     try testing.expectEqual(@import("app_panels.zig").TabKind.tool_access, h.a.panels.activeTab().?.kind);
     try testing.expect(h.t.hasText("3/5 tools · 6 calls"));
+    snap(&h, "access-map-copy-port");
+    try testing.expect(!h.t.hasText("Failed"));
+    try testing.expect(h.t.hasText("2× · 1 failed"));
+    var red = false;
+    for (h.t.ctx.nodes.items) |node| switch (node.content) {
+        .text => |text| if (std.mem.eql(u8, text.str, "Terminal")) {
+            red = std.meta.eql(text.style.color, h.t.ctx.theme.danger);
+        },
+        else => {},
+    };
+    try testing.expect(red);
+    const terminal = try textRect(&h.t, "Terminal");
+    var red_icon = false;
+    for (h.t.ctx.nodes.items) |node| if (node.content == .image and
+        node.rect.x < terminal.x and node.rect.x > terminal.x - 30 and
+        @abs(node.rect.y - terminal.y) < 10)
+    {
+        red_icon = std.meta.eql(node.content.image.tint, h.t.ctx.theme.danger);
+    };
+    try testing.expect(red_icon);
+    try testing.expect(h.a.transcript.entries.items[1].parts.items[1].is_error);
     try h.click("Terminal");
     try testing.expect(h.t.hasText("INPUT"));
     try testing.expect(h.t.hasText("OUTPUT"));
@@ -439,4 +474,68 @@ test "a newly mounted agent title settles to its actual available width" {
     try h.a.transcript.apply(parsed.value);
     h.t.settle(0.3);
     try testing.expect(h.t.hasText("Review synthetic glyph clipping"));
+}
+
+test "narrow split tool tree shows target filenames and commands instead of anonymous verbs" {
+    const Fixture = struct {
+        a: App,
+        fn view(f: *@This(), c: *ui.Context) void {
+            f.a.view.chrome.width = c.size.w;
+            f.a.view.chrome.chat_width = c.size.w;
+            const k = @import("theme.zig").colors(true);
+            const box = ui.div(c).column().sizeFull().bg(k.background).px(16).py(10);
+            defer box.end();
+            const entry = &f.a.transcript.entries.items[0];
+            @import("view_tool_tree.zig").group(c, &f.a, k, entry, entry.parts.items, false, "synthetic-parent");
+        }
+    };
+    @import("theme.zig").registerFonts();
+    var f: Fixture = .{ .a = .init(testing.allocator, testing.io, 1) };
+    defer f.a.deinit();
+    f.a.offscreen = true;
+    const parsed = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\{"reset":[{"id":"reply","role":"assistant","status":"complete","parts":[
+        \\ {"id":"r1","kind":"tool","call":{"kind":"readFile","path":"src/view_diffs.zig"},"resolved":true,"output":"fn diff() void {}"},
+        \\ {"id":"r2","kind":"tool","call":{"kind":"readFile","path":"src/view_composer.zig"},"resolved":true,"output":"fn pill() void {}"},
+        \\ {"id":"e1","kind":"tool","call":{"kind":"exec","command":"zig build test"},"resolved":true,"output":"12 passed"},
+        \\ {"id":"e2","kind":"tool","call":{"kind":"exec","command":"git status --short"},"resolved":true,"output":"M src/view_diffs.zig"},
+        \\ {"id":"ed","kind":"tool","call":{"kind":"editFile","path":"src/view_tool_tree.zig"},"resolved":true,"diffStats":[{"path":"src/view_tool_tree.zig","additions":8,"deletions":3}]}]}]}
+    , .{});
+    defer parsed.deinit();
+    try f.a.transcript.apply(parsed.value);
+    f.a.view.toggleGroup(f.a.gpa, "synthetic-parent/reply/r1", false);
+
+    for ([_]f32{ 160, 190, 240, 320 }) |w| {
+        var t: ui.Tester = undefined;
+        try t.init(testing.allocator, .init(&f, Fixture.view), .{ .width = w, .height = 340, .scale = 2, .dark = true });
+        defer t.deinit();
+        t.settle(1.2);
+        if (w == 160) if (std.c.getenv("NANO_NARROW_SNAP_DIR")) |dir| {
+            var buf: [1024]u8 = undefined;
+            const path = try std.fmt.bufPrint(&buf, "{s}/narrow-tool-tree.png", .{std.mem.span(dir)});
+            try t.screenshot(path);
+        };
+        if (w == 240) {
+            const file = try textRect(&t, "view_diffs.zig");
+            for (t.ctx.nodes.items) |node| switch (node.content) {
+                .text => |tx| if (std.mem.eql(u8, tx.str, "view_diffs.zig")) {
+                    const badge = t.ctx.node(node.parent).rect;
+                    try testing.expect(file.x + file.w <= badge.x + badge.w + 0.5);
+                },
+                else => {},
+            };
+            try testing.expect(t.hasText("5 tool calls"));
+        }
+        const expected_prefixes = [_][]const u8{ "view_di", "view_co", "zig bui", "git sta", "view_to" };
+        for (expected_prefixes) |prefix| {
+            var visible = false;
+            for (t.ctx.nodes.items) |node| switch (node.content) {
+                .text => |tx| if (std.mem.indexOf(u8, tx.str, prefix) != null and node.rect.w >= 28) {
+                    visible = true;
+                },
+                else => {},
+            };
+            if (!visible) return error.MissingNarrowToolTarget;
+        }
+    }
 }

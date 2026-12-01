@@ -40,11 +40,12 @@ use std::time::Duration;
 mod catalog;
 mod state;
 
+use crate::stdio::Frames;
 use async_trait::async_trait;
 use futures::StreamExt;
 use futures::stream::BoxStream;
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::AsyncWriteExt;
 use tokio::sync::mpsc;
 
 use harness_proto::{
@@ -52,8 +53,11 @@ use harness_proto::{
     RunRequest, SteeringMode, TodoItem, ToolCall,
 };
 
-use crate::process::{Child, ChildStdin, Command, Stdio};
-use crate::{Harness, HarnessError, RunControls, Signal, send_signal, shutdown_child};
+use crate::process::{
+    ChildStdin, Command, Stdio,
+    owned::{self, Child},
+};
+use crate::{Harness, HarnessError, RunControls};
 
 /// The pinned SDK (public beta 1.0.x line; inspected against 1.0.31's
 /// typings). Bump deliberately — see the module header.
@@ -151,38 +155,39 @@ impl CursorHarness {
             .stderr(Stdio::null())
             .kill_on_drop(true);
         let run = async {
-            let output = cmd
-                .output()
-                .await
+            let mut child = owned::spawn(&mut cmd)
                 .map_err(|e| HarnessError::Protocol(format!("cursor models probe: {e}")))?;
-            for line in String::from_utf8_lossy(&output.stdout).lines() {
-                if let Ok(frame) = serde_json::from_str::<Value>(line)
-                    && frame.get("ev").and_then(Value::as_str) == Some("fatal")
-                {
-                    return Err(HarnessError::Protocol(
-                        frame
-                            .get("message")
-                            .and_then(Value::as_str)
-                            .unwrap_or("Cursor model discovery failed")
-                            .to_owned(),
-                    ));
+            let mut frames = Frames::new(child.stdout.take().expect("piped stdout"));
+            let mut items = None;
+            while let Some(line) = frames.next_line().await? {
+                let Ok(mut frame) = serde_json::from_str::<Value>(&line) else {
+                    continue;
+                };
+                match frame.get("ev").and_then(Value::as_str) {
+                    Some("fatal") => {
+                        return Err(HarnessError::Protocol(
+                            frame
+                                .get("message")
+                                .and_then(Value::as_str)
+                                .unwrap_or("Cursor model discovery failed")
+                                .to_owned(),
+                        ));
+                    }
+                    Some("models") if items.is_none() => {
+                        items = frame.get_mut("items").map(Value::take)
+                    }
+                    _ => {}
                 }
             }
-            if !output.status.success() {
+            let status = child.wait().await?;
+            if !status.success() {
                 return Err(HarnessError::Protocol(format!(
-                    "cursor models probe exited with {}",
-                    output.status
+                    "cursor models probe exited with {status}"
                 )));
             }
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            let items = stdout
-                .lines()
-                .filter_map(|line| serde_json::from_str::<Value>(line.trim()).ok())
-                .find(|v| v.get("ev").and_then(Value::as_str) == Some("models"))
-                .and_then(|v| v.get("items").cloned())
-                .ok_or_else(|| {
-                    HarnessError::Protocol("cursor models probe returned no catalog".into())
-                })?;
+            let items = items.ok_or_else(|| {
+                HarnessError::Protocol("cursor models probe returned no catalog".into())
+            })?;
             *self
                 .max_mode_defaults
                 .lock()
@@ -356,7 +361,7 @@ impl Harness for CursorHarness {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
-        let mut child = cmd.spawn().map_err(|e| {
+        let mut child = owned::spawn(&mut cmd).map_err(|e| {
             if e.kind() == std::io::ErrorKind::NotFound {
                 HarnessError::NotInstalled(exe.display().to_string())
             } else {
@@ -374,14 +379,7 @@ impl Harness for CursorHarness {
             .ok_or_else(|| HarnessError::Protocol("cursor shim has no stdout".into()))?;
         let stderr_tail = crate::StderrTail::default();
         if let Some(stderr) = child.stderr.take() {
-            let tail = stderr_tail.clone();
-            tokio::spawn(async move {
-                let mut lines = BufReader::new(stderr).lines();
-                while let Ok(Some(line)) = lines.next_line().await {
-                    tracing::debug!(target: "harness_adapters::cursor", "stderr: {line}");
-                    tail.push(&line);
-                }
-            });
+            tokio::spawn(crate::stdio::drain_stderr(stderr, stderr_tail.clone()));
         }
 
         let (stdin_tx, stdin_rx) = mpsc::unbounded_channel::<String>();
@@ -403,7 +401,7 @@ impl Harness for CursorHarness {
         tokio::spawn(run_session(Session {
             lease,
             child,
-            stdout_lines: BufReader::new(stdout).lines(),
+            stdout_lines: Frames::new(stdout),
             stdin_tx,
             event_tx,
             controls,
@@ -572,7 +570,7 @@ async fn stdin_writer(mut stdin: ChildStdin, mut rx: mpsc::UnboundedReceiver<Str
 struct Session {
     lease: Option<state::Lease>,
     child: Child,
-    stdout_lines: tokio::io::Lines<BufReader<crate::process::ChildStdout>>,
+    stdout_lines: Frames<crate::process::ChildStdout>,
     stdin_tx: mpsc::UnboundedSender<String>,
     event_tx: mpsc::Sender<Result<AgentEvent, HarnessError>>,
     controls: RunControls,
@@ -618,7 +616,7 @@ async fn run_session(session: Session) {
     // A turn is settled and the session is parked awaiting the next prompt.
     let mut parked = false;
     let mut queued_steers: std::collections::VecDeque<String> = std::collections::VecDeque::new();
-    let mut escalation: Option<tokio::task::JoinHandle<()>> = None;
+    let mut escalation = owned::Escalation::idle();
 
     let send = |ev: AgentEvent| {
         let tx = event_tx.clone();
@@ -629,18 +627,12 @@ async fn run_session(session: Session) {
         tokio::select! {
             // A saturated steering queue must not starve cancellation.
             biased;
+            signal = escalation.ready() => escalation.apply(&child, signal, kill_grace),
             _ = interrupt.cancelled(), if !interrupt_sent => {
                 interrupt_sent = true;
                 interrupted = true;
                 let _ = stdin_tx.send(json!({ "op": "interrupt" }).to_string());
-                if let Some(pid) = crate::process::signal_target(&child) {
-                    escalation = Some(tokio::spawn(async move {
-                        tokio::time::sleep(interrupt_grace).await;
-                        send_signal(&pid, Signal::Term);
-                        tokio::time::sleep(kill_grace).await;
-                        send_signal(&pid, Signal::Kill);
-                    }));
-                }
+                escalation.start(interrupt_grace);
             },
 
             line = stdout_lines.next_line() => match line {
@@ -798,7 +790,7 @@ async fn run_session(session: Session) {
                 .await
                 .ok()
                 .and_then(Result::ok);
-            tokio::task::yield_now().await;
+            stderr_tail.wait_closed().await;
             let _ = event_tx
                 .send(Ok(AgentEvent::Done {
                     status: DoneStatus::Errored,
@@ -813,15 +805,8 @@ async fn run_session(session: Session) {
     drop(stdin_tx);
     // EOF asks the shim to cancel/close the SDK and settle its durable state.
     // Signals remain the bounded fallback when the SDK cannot shut down.
-    if !matches!(
-        tokio::time::timeout(interrupt_grace, child.wait()).await,
-        Ok(Ok(_))
-    ) {
-        shutdown_child(&mut child, kill_grace).await;
-    }
-    if let Some(handle) = escalation {
-        handle.abort();
-    }
+    let _ = tokio::time::timeout(interrupt_grace, child.wait()).await;
+    child.shutdown(kill_grace).await;
 }
 
 /// Decode one cursor SDK tool (public vocabulary name + args) into a typed

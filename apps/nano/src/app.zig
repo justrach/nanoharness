@@ -23,12 +23,88 @@ const account = @import("app_account.zig");
 const change_requests = @import("app_change_requests.zig");
 pub const uuid = @import("ids.zig").uuid;
 
-/// The sidebar seam's own tween. Keeping its start/end here means a resize
-/// or a reversed Cmd+B cannot restart it from a stale motion-store sample.
+/// The sidebar seam's own analytical spring. Keeping its start, target, and
+/// velocity here means a resize or a reversed Cmd+B cannot restart it from a
+/// stale motion-store sample, while preserving C1 position and velocity
+/// continuity across mid-flight reversals.
 pub const SidebarTween = struct {
     from: f32,
     to: f32,
+    velocity: f32 = 0,
     started: ?f64 = null,
+
+    pub const Sample = struct {
+        pos: f32,
+        vel: f32,
+    };
+
+    pub fn sample(tw: SidebarTween, spring: nanoui.ui.motion.Spring, now: f64) Sample {
+        const dt = @max(0.0, now - (tw.started orelse now));
+        if (dt == 0) return .{ .pos = tw.from, .vel = tw.velocity };
+        const m = spring.matrix(dt);
+        const x0: f64 = @as(f64, tw.from) - @as(f64, tw.to);
+        const v0: f64 = @as(f64, tw.velocity);
+        return .{
+            .pos = @floatCast(@as(f64, tw.to) + m[0] * x0 + m[1] * v0),
+            .vel = @floatCast(m[2] * x0 + m[3] * v0),
+        };
+    }
+
+    /// Advances a sidebar width slot on `spring`. Returns `true` while moving.
+    pub fn step(
+        slot: *?SidebarTween,
+        current_width: *f32,
+        target_width: f32,
+        now: f64,
+        pre_frame: bool,
+        spring: nanoui.ui.motion.Spring,
+    ) bool {
+        if (slot.* == null and @abs(current_width.* - target_width) > 0.01) {
+            const start_time = if (pre_frame) now - (1.0 / 120.0) else now;
+            slot.* = .{
+                .from = current_width.*,
+                .to = target_width,
+                .velocity = 0,
+                .started = start_time,
+            };
+        }
+        if (slot.*) |*tw| {
+            if (tw.started == null) tw.started = now;
+            if (tw.to != target_width) {
+                const prev = tw.sample(spring, now);
+                const clamped_pos = @max(@as(f32, 0), prev.pos);
+                tw.* = .{
+                    .from = clamped_pos,
+                    .to = target_width,
+                    .velocity = prev.vel,
+                    .started = now,
+                };
+            }
+            const dt = @max(0.0, now - tw.started.?);
+            if (dt == 0) {
+                current_width.* = @max(@as(f32, 0), tw.from);
+                return true;
+            }
+            const cur = tw.sample(spring, now);
+            // Left window edge (x = 0) is a hard physical wall: closing past 0
+            // settles cleanly at 0 instead of going negative or rebounding back out.
+            if (tw.to <= 0 and cur.pos <= 0) {
+                current_width.* = 0;
+                slot.* = null;
+                return false;
+            }
+            const eps: f64 = 0.5;
+            const disp: f64 = @as(f64, cur.pos) - @as(f64, tw.to);
+            if (spring.settled(disp, @as(f64, cur.vel), eps)) {
+                current_width.* = tw.to;
+                slot.* = null;
+                return false;
+            }
+            current_width.* = @max(@as(f32, 0), cur.pos);
+            return true;
+        }
+        return false;
+    }
 };
 
 /// A split's insertion tween. The old pane widths are captured before the
@@ -41,9 +117,37 @@ pub const SplitReveal = struct {
     started: ?f64 = null,
 };
 
+/// A transcript's stable first-visible row, or its end-follow state.
+pub const TranscriptPosition = struct {
+    chat: []u8,
+    entry: ?[]u8 = null,
+    inset: f32 = 0,
+    fallback: f32 = 0,
+    at_end: bool = true,
+    pending: bool = false,
+    restored: bool = false,
+    alignment_frame: ?u64 = null,
+    alignment_frames: u8 = 0,
+    aligned_frames: u8 = 0,
+};
+
+pub fn transcriptScrollBox(chat: []const u8) u64 {
+    return std.hash.Wyhash.hash(0x5452_414e_5343_5250, chat);
+}
+
 /// The window's own state, apart from the engine's.
 pub const View = struct {
     sidebar_open: bool = true,
+    full_screen: bool = false,
+    full_screen_native: bool = false,
+    full_screen_restore_sidebar: bool = true,
+    fs_top_peek: bool = false,
+    fs_left_peek: bool = false,
+    fs_left_peek_w: f32 = 0,
+    fs_left_peek_tween: ?SidebarTween = null,
+    fs_left_edge_at: ?f64 = null,
+    fs_left_leave_at: ?f64 = null,
+    fs_left_need_exit: bool = false,
     /// A prompt was just sent: position the new turn near the top, even
     /// when the reader was browsing older work.
     stick_end: bool = false,
@@ -51,6 +155,8 @@ pub const View = struct {
     steer: @import("steer_order.zig").Store = .{},
     /// Each transcript owns its current-turn anchor, including split peers.
     reply_anchors: std.AutoHashMapUnmanaged(u64, @import("view_transcript.zig").TurnAnchor) = .empty,
+    /// Captured and pending durable viewport state, keyed by the chat's scroll box.
+    transcript_positions: std.AutoHashMapUnmanaged(u64, TranscriptPosition) = .empty,
     /// The jump pill is up. It stays until the reader is near the end.
     jump_shown: bool = false,
     jump_box: u64 = 0,
@@ -67,8 +173,8 @@ pub const View = struct {
     chrome: @import("panel_chrome.zig").Frame = .{},
     strip: @import("view_tab_strip.zig").State = .{},
     tool_ui: @import("tool_ui_state.zig").State = .{},
-    /// The message footer's transient checkmark, keyed by its mounted control.
-    message_copy: @import("view_transcript.zig").CopyFeedback = .{},
+    /// The last copy's transient checkmark, keyed by its mounted control.
+    copy_feedback: @import("view_kit.zig").CopyFeedback = .{},
     /// Focus before a pointer press blurs a control in the sliding sidebar.
     sidebar_press_frame: u64 = 0,
     sidebar_press_focus: bool = false,
@@ -110,6 +216,13 @@ pub const View = struct {
     ref_loading: bool = false,
     ref_space: ?[]u8 = null,
     refs: std.ArrayList([]u8) = .empty,
+    /// The branch menu's search, whether it was open last frame, and the
+    /// keys' row waiting to be scrolled into view.
+    ref_query: nanoui.ui.TextBuffer = .{},
+    ref_was_open: bool = false,
+    ref_reveal: bool = false,
+    /// Its list's height since it opened, which typing never shrinks.
+    ref_list_h: f32 = 0,
     account_menu: bool = false,
     /// Where the controls that open popovers were, as last laid out.
     filter_anchor: ?nanoui.ui.Rect = null,
@@ -126,9 +239,11 @@ pub const View = struct {
     /// Settings › Shortcuts: the shortcut whose chip waits for keys, and
     /// why the last combination was refused.
     recording: ?usize = null,
-    /// Settings › Appshots asked for Screen Recording or Accessibility once.
-    capture_asked: bool = false,
-    text_asked: bool = false,
+    /// Settings › Appearance forced reduced motion on or off last frame
+    /// (view_settings_appearance.zig `applyReduceMotion`).
+    motion_forced: bool = false,
+    /// Settings › Appearance Live preview toggle state.
+    motion_preview_on: bool = false,
     /// A session row being dragged toward a split target (view_drag.zig).
     drag: @import("view_drag.zig").Drag = .{},
     /// A session row's menu and the dialogs it leads to.
@@ -140,10 +255,18 @@ pub const View = struct {
     space_anchor: ?nanoui.ui.Rect = null,
     chip_anchor: ?nanoui.ui.Rect = null,
     model_picker: @import("model_picker.zig").State = .{},
+    /// The composer's model label rolls its next change: the user just
+    /// picked a model, agent or level. Other changes (a chat or tab
+    /// switch) show at once.
+    roll_model_label: bool = false,
     /// The context ring's hover card (view_context.zig).
     context: @import("view_context.zig").State = .{},
+    agent_work: @import("view_agent_work.zig").State = .{},
+    subagent_steer: nanoui.ui.TextBuffer = .{},
     /// The composer footer's account-usage ring and switcher popover (view_account_usage.zig).
     account_usage: @import("view_account_usage.zig").State = .{},
+    /// Settings › Usage: local input/output records, grouped by runtime.
+    usage: @import("view_settings_usage.zig").Page = .{},
     composer_anchor: ?nanoui.ui.Rect = null,
     /// A press in a peer, including its message/control descendants.
     pane_press: ?struct { tab: usize, pane: usize } = null,
@@ -193,6 +316,10 @@ pub const View = struct {
     profile_card: @import("member_card.zig").State = .{},
     /// Top-right unified updates popover state & anchor (`view_updates.zig`).
     before_after: @import("view_before_after.zig").State = .{},
+    gallery: @import("view_image_gallery.zig").State = .{},
+    design: @import("design_canvas.zig").State = .{},
+    tab_overview: @import("view_tab_overview.zig").State = .{},
+    tab_cycle: @import("view_tab_cycle.zig").State = .{},
     updates_popover: bool = false,
     updates_anchor: ?nanoui.ui.Rect = null,
     /// Sidebar `#star-banner` context menu state & last opened external URL.
@@ -246,11 +373,25 @@ pub const View = struct {
     custom_theme_prompt: nanoui.ui.TextBuffer = .{},
     custom_theme_error: std.ArrayList(u8) = .empty,
     custom_theme_list_dirty: bool = false,
+    /// Shared keyboard navigation cursors for `view_menus` & `view_chat_menu`.
+    header_menu_cursor: usize = 0,
+    header_menu_rows: usize = 0,
+    header_menu_activate: bool = false,
+    /// The keyboard row of the one small popup menu open, for those without
+    /// a cursor of their own (`view.popupOpen`, view_menu_kit.zig).
+    popup: @import("view_menu_kit.zig").MenuCursor = .{},
+    chat_menu_cursor: usize = 0,
+    chat_menu_rows: usize = 0,
+    chat_menu_activate: bool = false,
 
     pub fn deinit(v: *View, gpa: Allocator) void {
         @import("text_buffer.zig").deinit(&v.settings_search);
+        @import("text_buffer.zig").deinit(&v.ref_query);
+        @import("text_buffer.zig").deinit(&v.subagent_steer);
         v.project_setup.deinit();
         v.open_chooser.deinit();
+        v.design.deinit();
+        v.tab_overview.deinit();
         @import("text_buffer.zig").deinit(&v.custom_theme_prompt);
         if (v.custom_theme_req_id) |id| gpa.free(id);
         v.custom_theme_error.deinit(gpa);
@@ -258,12 +399,19 @@ pub const View = struct {
         @import("text_buffer.zig").deinit(&v.strip.query);
         v.tool_ui.deinit(gpa);
         v.reply_anchors.deinit(gpa);
+        var viewport_it = v.transcript_positions.valueIterator();
+        while (viewport_it.next()) |position| {
+            gpa.free(position.chat);
+            if (position.entry) |id| gpa.free(id);
+        }
+        v.transcript_positions.deinit(gpa);
         v.github_ci.deinit(gpa);
         v.palette.deinit(gpa);
         v.model_picker.deinit(gpa);
         v.agents.deinit(gpa);
         v.accounts.deinit(gpa);
         v.account_usage.deinit(gpa);
+        v.usage.deinit(gpa);
         v.profile_card.deinit(gpa);
         if (v.last_opened_url) |u| gpa.free(u);
         v.archived.deinit(gpa);
@@ -371,6 +519,7 @@ pub const App = struct {
     gpa: Allocator,
     io: std.Io,
     engine: engine_mod.Engine,
+    workers: @import("app_workers.zig").Workers = .{},
     window: ?*nanoui.Window = null,
     performance: @import("performance.zig").State = .{},
     spaces: workspace.Spaces,
@@ -391,6 +540,9 @@ pub const App = struct {
     space: ?[]u8 = null,
     transcript: Transcript,
     markdown_cache: @import("markdown_cache.zig").Cache = .{},
+    /// Live replies' last parses, kept while their text is unchanged.
+    markdown_stream: @import("markdown_cache.zig").Stream = .{},
+    sidebar_cache: @import("view_sidebar.zig").Cache = .{},
     visuals: @import("app_visuals.zig").Cache = .{},
     /// UI-only feedback until the engine echoes a locally submitted message.
     pending_sends: std.ArrayList(*@import("app_send_feedback.zig").Pending) = .empty,
@@ -416,6 +568,8 @@ pub const App = struct {
     /// ↑/↓ through the open chat's earlier prompts.
     prompt_nav: @import("prompt_history.zig").Nav = .{},
     attachments: @import("app_attachments.zig").State = .{},
+    /// The passages "Add to chat" put on each chat's draft.
+    quotes: @import("app_quotes.zig").State = .{},
     artifacts: @import("artifact_links.zig").State = .{},
     file_drop: @import("view_attachment_drop.zig").State = .{},
     /// The last error the engine gave, shown under the composer.
@@ -450,6 +604,7 @@ pub const App = struct {
     new_device: ?[]u8 = null,
     new_reasoning: ?[]u8 = null,
     new_orchestrator: ?[]u8 = null,
+    new_service_tier: ?[]u8 = null,
     /// The agent `models` lists models for (owned).
     models_for: []u8 = &.{},
     /// The model chip's picker is open.
@@ -510,9 +665,15 @@ pub const App = struct {
     account: account.Account = .{},
     /// The account's Codegraff cloud sandboxes (app_sandboxes.zig).
     cloud_sandboxes: @import("app_sandboxes.zig").State = .{},
+    /// Hosted CodeGraff artifacts (`artifact.codegraff.com`) cache & auto-open state.
+    hosted_artifacts: @import("app_artifacts.zig").State = .{},
+    /// Dedicated Node D Cloud Computer offer/live state (app_computer.zig).
+    cloud_computer: @import("app_computer.zig").State = .{},
     /// What the window shows that isn't the engine's: the sidebar, its
     /// project filter and search, open sections and tool groups.
     view: View = .{},
+    /// Optimistic archive/rename/delete rollback & Undo toast state.
+    optimistic: @import("app_optimistic.zig").State = .{},
     /// The newest Harness release, asked of GitHub over HTTP/2.
     release: @import("release.zig").Check,
     /// Desktop update pills & Codegraff engine update notice (`view_updates.zig`).
@@ -532,6 +693,10 @@ pub const App = struct {
     nav_index: usize = 0,
     nav_initialized: bool = false,
     nav_restoring: bool = false,
+    /// `justrach/browse` Connected Apps (`v1-p256-sig`) client, lazily created.
+    browse_conn: ?*@import("browse_connect.zig").Client = null,
+    /// codegraff #941: tells graff when a preview's last browser tab closed.
+    preview_consumers: @import("preview_consumers_file.zig").Sink = .{},
 
     pub fn init(gpa: Allocator, io: std.Io, port: u16) App {
         return .{
@@ -561,13 +726,27 @@ pub const App = struct {
 
     /// Starts the connection; `a` must stay where it is from now on.
     pub fn start(a: *App) !void {
+        const env_tok = if (a.env) |env| env.get("HARNESS_IPC_TOKEN") else null;
+        try a.engine.setAuth(a.settings.dataDir(), env_tok);
         a.engine.events = .{ .ctx = a, .state = stateChanged };
         try a.engine.start();
     }
 
+    /// Stop producers and release undelivered payloads while App, its I/O,
+    /// and the native dispatcher still exist. Also used by headless owners.
+    pub fn stopWorkers(a: *App) void {
+        if (a.workers.stopped) return;
+        a.dictation.stopRunning();
+        a.workers.stop(a.io);
+        if (comptime @import("builtin").os.tag == .windows) @import("view_updates.zig").cleanupWindowsUpdate(a);
+    }
+
     pub fn deinit(a: *App) void {
+        a.stopWorkers();
         a.performance.deinit();
         a.markdown_cache.deinit();
+        a.markdown_stream.deinit();
+        a.sidebar_cache.deinit();
         a.visuals.deinit(a.gpa);
         @import("text_buffer.zig").deinit(&a.composer);
         @import("app_surface.zig").deinit(a);
@@ -576,10 +755,12 @@ pub const App = struct {
         a.artifacts.deinit(a);
         // An engine started from here stays up: others may be on it now.
         a.engine.deinit();
+        a.hosted_artifacts.deinit(a.gpa);
         a.completion.deinit(a.gpa);
         a.external_navigation.deinit(a.gpa);
         a.reap();
         a.attachments.deinit(a.gpa);
+        a.quotes.deinit(a.gpa);
         a.file_drop.deinit(a.gpa);
         @import("app_send_feedback.zig").deinit(a);
         var blobs = a.tool_blobs.valueIterator();
@@ -590,6 +771,7 @@ pub const App = struct {
             a.gpa.destroy(b);
         }
         a.tool_blobs.deinit(a.gpa);
+        a.flushRememberedTabs();
         a.spaces.deinit();
         a.chats.deinit();
         a.sessions.deinit();
@@ -599,11 +781,6 @@ pub const App = struct {
             a.sound_seen.deinit(a.gpa);
         }
         a.devices.deinit();
-        a.rememberTabs();
-        if (a.tabs_dirty) {
-            a.tabs_dirty = false;
-            a.settings.flushOpenTabsAndLayout();
-        }
         a.tabs.deinit();
         for (a.peers.items) |*p| {
             p.transcript.deinit();
@@ -614,14 +791,24 @@ pub const App = struct {
         a.prompt_nav.reset(a.gpa);
         a.account.deinit(a.gpa);
         a.cloud_sandboxes.deinit();
+        a.cloud_computer.deinit();
         a.settings.deinit();
         a.mcp.deinit(a.gpa);
         a.extensions.deinit(a.gpa);
         a.bots.deinit(a.gpa);
         a.view.deinit(a.gpa);
+        a.optimistic.deinit(a.gpa);
         question.deinit(a);
         queue_mod.deinit(a);
         a.panels.deinit();
+        // Its tabs are gone with it: graff may stop what only they showed.
+        a.preview_consumers.leave(a.gpa, a.io);
+        a.preview_consumers.deinit(a.gpa);
+        if (a.browse_conn) |bc| {
+            bc.deinit();
+            a.gpa.destroy(bc);
+            a.browse_conn = null;
+        }
         a.actions.deinit();
         a.transcript.deinit();
         for (a.retired.items) |*t| t.deinit();
@@ -637,6 +824,7 @@ pub const App = struct {
         if (a.new_model) |m| a.gpa.free(m);
         if (a.new_reasoning) |m| a.gpa.free(m);
         if (a.new_orchestrator) |o| a.gpa.free(o);
+        if (a.new_service_tier) |t| a.gpa.free(t);
         if (a.new_device) |id| a.gpa.free(id);
         if (a.new_ref) |r| a.gpa.free(r);
         a.gpa.free(a.models_for);
@@ -664,12 +852,22 @@ pub const App = struct {
     pub const pickModelAndReasoning = agent.pickModelAndReasoning;
     pub const applyLiveModelAndReasoning = agent.applyLiveModelAndReasoning;
     pub const applyLiveOrchestrator = agent.applyLiveOrchestrator;
+    pub const applyLiveServiceTier = agent.applyLiveServiceTier;
     pub const ensureModels = agent.ensureModels;
     pub const newChatSpace = agent.newChatSpace;
+    pub fn ensureBrowseClient(a: *App) *@import("browse_connect.zig").Client {
+        if (a.browse_conn) |bc| return bc;
+        const bc = a.gpa.create(@import("browse_connect.zig").Client) catch @panic("OOM");
+        bc.* = @import("browse_connect.zig").Client.init(a.gpa, a.io);
+        bc.setSession(a.selected);
+        a.browse_conn = bc;
+        return bc;
+    }
+
     pub fn setArchived(a: *App, id: []const u8, archived: bool) void {
         // Explicit archival is not an undoable side effect of closing a tab.
         if (archived) a.tabs.clearAutoArchived(id);
-        agent.setArchived(a, id, archived);
+        @import("app_optimistic.zig").archiveChat(a, id, archived, archived);
     }
     pub const nowMs = agent.nowMs;
     pub const pendingInput = question.pendingInput;
@@ -715,7 +913,17 @@ pub const App = struct {
         a.ensureModels(a.target().harness);
     }
 
-    fn stateChanged(ctx: ?*anyopaque, s: engine_mod.State) void {
+    /// Settings pages that failed to load, offline for instance, load again
+    /// once the engine connects, rather than keep "Engine not connected".
+    /// Agents does this itself: offline it stays idle until `live`.
+    fn settingsReconnected(a: *App) void {
+        @import("view_settings_usage.zig").reconnected(a);
+        @import("view_settings_accounts.zig").reconnected(a);
+        // MCP servers reload from idle when their page is drawn.
+        if (a.mcp.phase == .failed) a.mcp.phase = .idle;
+    }
+
+    pub fn stateChanged(ctx: ?*anyopaque, s: engine_mod.State) void {
         const a: *App = @ptrCast(@alignCast(ctx.?));
         switch (s) {
             .connected => {
@@ -729,11 +937,14 @@ pub const App = struct {
                 // A cloud sandbox left running keeps costing credit: show it
                 // from the start.
                 @import("app_sandboxes.zig").refresh(a);
+                @import("app_computer.zig").refresh(a);
                 if (a.selected != null) {
                     a.watchDoc(true);
                     queue_mod.watch(a);
                     @import("app_panels.zig").chatChanged(a);
                 }
+                @import("app_actions.zig").reconnected(a);
+                settingsReconnected(a);
                 @import("engine_start.zig").connected(a);
             },
             .disconnected, .connecting => {
@@ -748,6 +959,7 @@ pub const App = struct {
                 a.w_queue = .{};
                 change_requests.disconnected(a);
                 @import("agent_updates.zig").disconnected(a);
+                @import("app_actions.zig").disconnected(a);
                 // Nothing answers: start an engine, as a person would.
                 if (s == .disconnected) @import("engine_start.zig").disconnected(a);
             },
@@ -801,6 +1013,7 @@ pub const App = struct {
 
     /// Streams to open again, now that it's time; the seconds until the next.
     pub fn tick(a: *App, now: f64) ?f32 {
+        a.workers.drain();
         a.now = now;
         // A scene's answers, a frame after their calls.
         if (a.engine.pump()) a.redraw();
@@ -816,9 +1029,29 @@ pub const App = struct {
         if (account.tick(a, now)) |t| next = if (next) |n| @min(n, t) else t;
         if (@import("app_reauth.zig").tick(a, now)) |t| next = if (next) |n| @min(n, t) else t;
         if (@import("app_sandboxes.zig").tick(a, now)) |t| next = if (next) |n| @min(n, t) else t;
+        if (@import("app_computer.zig").tick(a, now)) |t| next = if (next) |n| @min(n, t) else t;
         if (change_requests.tick(a, now)) |t| next = if (next) |n| @min(n, t) else t;
         if (@import("agent_updates.zig").tick(a, now)) |t| next = if (next) |n| @min(n, t) else t;
         if (@import("app_subagents.zig").tick(a, now)) |t| next = if (next) |n| @min(n, t) else t;
+        if (@import("app_panels.zig").tickFiles(a, now)) |t| next = if (next) |n| @min(n, t) else t;
+        if (a.window != null and !a.offscreen) if (a.browse_conn) |bc| {
+            const ux_bc = @import("ux_rules.zig").BrowseConnect;
+            const browser_vis = a.panels.host_open and if (a.panels.activeTab()) |tb|
+                (tb.kind == .browser and if (tb.browser) |br| ux_bc.routeUrl(br.url) == .external_browse and br.belongsTo(a.selected) else false) or
+                    (tb.kind == .design_canvas and a.view.design.source == .browse_snapshot)
+            else
+                false;
+            const now_ms = std.Io.Clock.Timestamp.now(a.io, .real).raw.toMilliseconds();
+            const last_ms = bc.lastFrameMs();
+            const elapsed_u: u32 = if (now_ms > last_ms) @intCast(@min(now_ms - last_ms, 60_000)) else 0;
+            if (ux_bc.shouldPollFrame(bc.status(), browser_vis, elapsed_u, bc.inFlight())) {
+                bc.spawnOp(.refresh, "", 0, 0);
+            }
+            if (browser_vis and bc.status() == .connected) {
+                const deadline = now + 0.8;
+                next = if (next) |n| @min(n, deadline) else deadline;
+            }
+        };
         if (a.w_queue.retry_at) |t| if (now >= t) {
             a.w_queue = .{};
             queue_mod.watch(a);
@@ -870,6 +1103,7 @@ pub const App = struct {
     /// The sessions in the sidebar's order (Settings' `sidebarSort`).
     pub fn resort(a: *App) void {
         workspace.sortChatsBy(a.chats.items, a.settings.sort() == .created);
+        a.chats.revision +%= 1;
     }
 
     /// The sidebar's project filter, kept in the settings as the GPUI app
@@ -929,19 +1163,25 @@ pub const App = struct {
     /// the current tabs.
     pub fn restoreTabs(a: *App) void {
         if (a.tabs_ready) return;
-        const dirty_boot_draft = a.composer.text().len > 0 or
+        // A prompt sent during the wait opened a chat: it stays.
+        if (!@import("motion_rules.zig").shouldRestoreSavedTabs(a.tabs_ready, a.selected != null, a.tabs.items.items.len == 1 and a.tabs.current() == null)) {
+            a.tabs_ready = true;
+            return;
+        }
+        // Typed text, attachments, picks or a mode chosen during the wait
+        // (#797) keep the boot tab, focused, after the restored ones
+        // (`ux_rules.BootRestore`): nothing typed is lost and no saved
+        // tab's parked draft is written over.
+        const keep_boot = a.composer.text().len > 0 or
             @import("app_attachments.zig").count(a) > 0 or
             a.space != null or
             a.new_no_project or
             a.new_device != null or
             a.new_chat_mode;
-        if (a.selected != null or a.tabs.items.items.len != 1 or a.tabs.current() != null or dirty_boot_draft) {
-            a.tabs_ready = true;
-            return;
-        }
-        if (@import("app_tab_layout.zig").restore(a)) return;
+        if (@import("app_tab_layout.zig").restore(a, keep_boot)) return;
         a.tabs_ready = true;
         const active = a.settings.text("lastChatId");
+        if (keep_boot) return a.restoreBesideBoot(active);
         // A pre-tabs GPUI file has only the last chat. Reopen that one rather
         // than starting blank; an explicitly empty `openTabs` has no active
         // chat and stays empty.
@@ -950,6 +1190,7 @@ pub const App = struct {
             _ = a.findChat(only) orelse return;
             a.tabs.setCurrent(only);
             a.tabs.clearShown();
+            a.seedTranscriptPosition(only, null, 0, 0, true, true);
             a.select(only, null);
             return;
         }
@@ -970,7 +1211,104 @@ pub const App = struct {
         if (wanted == 0) return;
         a.tabs.active = active_ix orelse 0;
         a.tabs.clearShown();
+        for (a.tabs.items.items) |id| if (id) |chat| a.seedTranscriptPosition(chat, null, 0, 0, true, true);
         a.select(a.tabs.current(), null);
+    }
+
+    /// `restoreTabs` with a boot draft: the saved chats open as tabs before
+    /// the boot tab, which keeps its composer, attachments and picks as they
+    /// are, and the focus. Nothing is selected, so nothing is parked or
+    /// replaced. A pre-tabs file's last chat opens the same way.
+    fn restoreBesideBoot(a: *App, active: ?[]const u8) void {
+        var ids: std.ArrayList([]const u8) = .empty;
+        defer ids.deinit(a.gpa);
+        if (a.settings.open_tabs.items.len == 0) {
+            if (active) |only| ids.append(a.gpa, only) catch return;
+        } else ids.appendSlice(a.gpa, a.settings.open_tabs.items) catch return;
+        var at: usize = 0;
+        for (ids.items) |id| {
+            _ = a.findChat(id) orelse continue;
+            if (a.tabs.find(id) != null) continue;
+            const copy = a.gpa.dupe(u8, id) catch continue;
+            a.tabs.insertEmpty(at) catch {
+                a.gpa.free(copy);
+                continue;
+            };
+            a.tabs.items.items[at] = copy;
+            at += 1;
+            // The boot tab moves right with each tab before it.
+            a.tabs.active += 1;
+        }
+        if (at == 0) return;
+        const plan = @import("ux_rules.zig").BootRestore.plan(at, 0, true, false);
+        std.debug.assert(plan.focus == a.tabs.active);
+        a.tabs.clearShown();
+        for (a.tabs.items.items) |id| if (id) |chat| a.seedTranscriptPosition(chat, null, 0, 0, true, true);
+        a.view.focus_composer = true;
+        a.redraw();
+    }
+
+    pub fn transcriptPosition(a: *App, chat: []const u8) ?*TranscriptPosition {
+        const position = a.view.transcript_positions.getPtr(transcriptScrollBox(chat)) orelse return null;
+        return if (std.mem.eql(u8, position.chat, chat)) position else null;
+    }
+
+    pub fn seedTranscriptPosition(
+        a: *App,
+        chat: []const u8,
+        entry: ?[]const u8,
+        inset: f32,
+        fallback: f32,
+        at_end: bool,
+        restored: bool,
+    ) void {
+        const box = transcriptScrollBox(chat);
+        const slot = a.view.transcript_positions.getOrPut(a.gpa, box) catch return;
+        const owned_chat = a.gpa.dupe(u8, chat) catch {
+            if (!slot.found_existing) _ = a.view.transcript_positions.remove(box);
+            return;
+        };
+        const owned_entry = if (entry) |id| a.gpa.dupe(u8, id) catch {
+            a.gpa.free(owned_chat);
+            if (!slot.found_existing) _ = a.view.transcript_positions.remove(box);
+            return;
+        } else null;
+        if (slot.found_existing) {
+            a.gpa.free(slot.value_ptr.chat);
+            if (slot.value_ptr.entry) |old| a.gpa.free(old);
+        }
+        slot.value_ptr.* = .{
+            .chat = owned_chat,
+            .entry = owned_entry,
+            .inset = inset,
+            .fallback = fallback,
+            .at_end = at_end,
+            .pending = restored,
+            .restored = restored,
+        };
+    }
+
+    pub fn captureTranscriptPosition(
+        a: *App,
+        chat: []const u8,
+        entry: []const u8,
+        inset: f32,
+        offset: f32,
+        max_offset: f32,
+        follow: bool,
+    ) void {
+        var position = a.transcriptPosition(chat) orelse blk: {
+            a.seedTranscriptPosition(chat, null, 0, offset, follow, false);
+            break :blk a.transcriptPosition(chat) orelse return;
+        };
+        if (position.pending) return;
+        position.fallback = @max(0, offset);
+        position.at_end = follow or max_offset - offset <= 1;
+        position.inset = inset;
+        if (position.entry == null or !std.mem.eql(u8, position.entry.?, entry)) {
+            if (position.entry) |old| a.gpa.free(old);
+            position.entry = a.gpa.dupe(u8, entry) catch null;
+        }
     }
 
     /// Publishes every open chat tab, and the active one, into the GPUI
@@ -994,6 +1332,13 @@ pub const App = struct {
         } else {
             a.settings.flushOpenTabsAndLayout();
         }
+    }
+
+    pub fn flushRememberedTabs(a: *App) void {
+        a.rememberTabs();
+        if (!a.tabs_dirty) return;
+        a.tabs_dirty = false;
+        a.settings.flushOpenTabsAndLayout();
     }
 
     fn addTabId(a: *App, ids: *std.ArrayList([]const u8), id: ?[]const u8) void {
@@ -1021,40 +1366,89 @@ pub const App = struct {
         if (a.findChat(chat_id) == null) return;
         a.view.settings_open = false;
         if (a.selected) |s| if (std.mem.eql(u8, s, chat_id)) {
-            a.view.focus_composer = true;
-            return a.redraw();
+            return a.revealSelectedChat();
         };
         if (a.tabs.find(chat_id)) |at| {
             if (at.tab != a.tabs.active) a.showTab(at.tab);
             if (at.pane) |ix| a.focusPane(ix);
             if (at.panel_tab) |ix| a.showPaneTab(ix);
+            if (a.selected) |s| if (std.mem.eql(u8, s, chat_id)) a.revealSelectedChat();
             return;
         }
         const chat = a.findChat(chat_id).?;
         const project = chat.space_id;
-        // Reading history is not a project-pane replacement. Keep the live
-        // workspace (including its split and drafts) visible in its own tab.
+        // Browse history separately, even when the live workspace has an
+        // empty split pane that an unopened live conversation could reuse.
         if (chat.archived) {
             a.newWorkspaceSession();
             a.tabs.setCurrent(chat_id);
             a.select(chat_id, project);
             return;
         }
-        const destination: ?usize = if (sameProject(a.workspaceProject(a.tabs.active), project))
+        // A blank "New tab" (single tab or split pane with no unsent draft)
+        // opens the chosen live conversation in place instead of abandoning
+        // the empty tab and opening a new tab/workspace elsewhere.
+        if (a.isBlankNewTab()) {
+            a.tabs.setCurrent(chat_id);
+            a.select(chat_id, project);
+            return;
+        }
+        const destination: ?usize = if (project != null) blk: {
+            if (a.canGroupLiveSession(a.tabs.active, project)) break :blk a.tabs.active;
+            for (0..a.tabs.items.items.len) |ix| {
+                if (a.canGroupLiveSession(ix, project)) break :blk ix;
+            }
+            break :blk null;
+        } else if ((if (a.tabs.layout()) |s| s.panes.items.len > 1 else false) and a.workspaceProject(a.tabs.active) == null)
             a.tabs.active
-        else for (0..a.tabs.items.items.len) |ix| {
-            if (sameProject(a.workspaceProject(ix), project)) break ix;
-        } else null;
+        else
+            null;
         if (destination) |ix| {
             a.showTab(ix);
             a.tabs.isolateWorkspace() catch return;
             a.addChatTab(true);
         } else {
-            a.newWorkspaceSession();
+            a.openWorkspaceSession(true);
             a.tabs.isolateWorkspace() catch return;
         }
         a.tabs.setCurrent(chat_id);
         a.select(chat_id, project);
+    }
+
+    /// Selection can stay on the chat while another surface owns input.
+    /// A reveal returns to the chat without reselecting it or resetting its draft.
+    fn revealSelectedChat(a: *App) void {
+        const pane: @import("view_tab_strip.zig").Panel = .{ .chat = if (a.tabs.layout()) |s| s.focus else 0 };
+        a.view.write_open = false;
+        a.bots.page = .none;
+        a.view.strip.focused = pane;
+        if (a.view.strip.expanded != null) a.view.strip.expanded = pane;
+        a.view.focus_composer = true;
+        a.redraw();
+    }
+
+    fn isBlankNewTab(a: *const App) bool {
+        if (a.selected != null or a.tabs.current() != null) return false;
+        if (std.mem.trim(u8, a.composer.text(), " \t\r\n").len > 0) return false;
+        if (@import("app_attachments.zig").count(a) > 0) return false;
+        for (a.panels.tabs.items) |tab| {
+            if (tab.editor) |e| if (e.matchesCurrent(a) and e.dirty()) return false;
+        }
+        return true;
+    }
+
+    fn canGroupLiveSession(a: *const App, ix: usize, project: ?[]const u8) bool {
+        // A standalone archive view is for reading, not a live project workspace.
+        const standalone = if (a.tabs.splits.items[ix]) |s|
+            s.panes.items.len == 1 and s.groups[0].count() == 1
+        else
+            true;
+        if (standalone) {
+            if (a.tabs.items.items[ix]) |id| if (a.findChat(id)) |chat| {
+                if (chat.archived) return false;
+            };
+        }
+        return sameProject(a.workspaceProject(ix), project);
     }
 
     /// The workspace's selected conversation or parked draft owns its project.
@@ -1062,13 +1456,16 @@ pub const App = struct {
     pub fn workspaceProject(a: *const App, ix: usize) ?[]const u8 {
         if (ix >= a.tabs.items.items.len) return null;
         if (a.tabs.items.items[ix]) |id| if (a.findChat(id)) |chat| return chat.space_id;
+        if (a.tabs.splits.items[ix]) |s| if (s.drafts.items[s.focus]) |d| return if (d.no_project) null else d.space;
         if (a.tabs.drafts.items[ix]) |d| return if (d.no_project) null else d.space;
         if (ix == a.tabs.active) if (a.newChatSpace()) |space| return space.id;
         return null;
     }
 
     fn sameProject(left: ?[]const u8, right: ?[]const u8) bool {
-        return if (left) |id| (if (right) |other| std.mem.eql(u8, id, other) else false) else right == null;
+        const a_id = left orelse return false;
+        const b_id = right orelse return false;
+        return std.mem.eql(u8, a_id, b_id);
     }
 
     /// `/resume`'s choice: `chat_id` in the current tab (or pane), wherever
@@ -1080,12 +1477,6 @@ pub const App = struct {
         a.view.settings_open = false;
         a.tabs.setCurrent(chat_id);
         a.select(chat_id, null);
-    }
-
-    /// The active tab's new-chat draft, parked with it.
-    fn park(a: *App) void {
-        const d = drafts.canvas(a) catch return;
-        a.tabs.park(a.tabs.active, null, d);
     }
 
     fn freshPanelDraft(a: *App, draft: tabs_mod.Draft) !tabs_mod.Draft {
@@ -1110,15 +1501,20 @@ pub const App = struct {
     pub fn newTab(a: *App) void {
         var d = drafts.canvas(a) catch return;
         const fresh = a.freshPanelDraft(d) catch return d.deinit(a.gpa);
-        const focus_pane = if (a.tabs.layout()) |s| s.focus else null;
-        a.tabs.park(a.tabs.active, focus_pane, d);
+        @import("app_navigation.zig").parkActiveDraft(a, d);
+        const count = a.tabs.items.items.len;
         a.tabs.newTab();
+        if (a.tabs.items.items.len == count) {
+            var unused = fresh;
+            return unused.deinit(a.gpa);
+        }
         a.view.strip.focused = .{ .chat = 0 };
         a.view.strip.expanded = null;
         a.view.strip.menu = null;
         a.view.strip.pending_folder = null;
         a.select(null, null);
         drafts.adopt(a, fresh);
+        a.view.focus_composer = true;
     }
 
     pub fn addChatTab(a: *App, append: bool) void {
@@ -1141,23 +1537,29 @@ pub const App = struct {
         a.view.strip.pending_folder = null;
         a.select(null, null);
         drafts.adopt(a, fresh);
+        a.view.focus_composer = true;
     }
 
-    /// Sidebar "+": an independent workspace, not another
-    /// tab inside the focused panel. Keep the entire old split and its
-    /// focused draft parked together for when that workspace is reopened.
-    pub fn newWorkspaceSession(a: *App) void {
+    fn openWorkspaceSession(a: *App, at_end: bool) void {
         a.tabs.isolateWorkspace() catch return;
         var d = drafts.canvas(a) catch return;
         const fresh = a.freshPanelDraft(d) catch return d.deinit(a.gpa);
-        a.tabs.park(a.tabs.active, null, d);
-        a.tabs.newTab();
+        @import("app_navigation.zig").parkActiveDraft(a, d);
+        if (at_end) a.tabs.appendTab() else a.tabs.newTab();
         a.view.strip.focused = .{ .chat = 0 };
         a.view.strip.expanded = null;
         a.view.strip.menu = null;
         a.view.strip.pending_folder = null;
         a.select(null, null);
         drafts.adopt(a, fresh);
+        a.view.focus_composer = true;
+    }
+
+    /// Sidebar "+": an independent workspace, not another
+    /// tab inside the focused panel. Keep the entire old split and its
+    /// focused draft parked together for when that workspace is reopened.
+    pub fn newWorkspaceSession(a: *App) void {
+        a.openWorkspaceSession(false);
     }
 
     /// Switch tabs inside the focused split panel; its neighbors stay put.
@@ -1174,28 +1576,23 @@ pub const App = struct {
     /// draft back as it was left (`load_chat_tab`).
     pub fn showTab(a: *App, i: usize) void {
         if (i >= a.tabs.items.items.len or i == a.tabs.active) return;
-        a.park();
+        const outgoing = drafts.canvas(a) catch return;
+        @import("app_navigation.zig").parkActiveDraft(a, outgoing);
         a.tabs.active = i;
         a.tabs.noteShown();
         @import("app_navigation.zig").validateCurrent(a);
         a.view.split_reveal = null;
         a.view.strip.expanded = null;
+        a.view.fs_top_peek = false;
+        @import("view_fullscreen_chrome.zig").clearLeftPeek(a);
         a.view.strip.menu = null;
         a.view.strip.pending_folder = null;
         const focus_pane = if (a.tabs.layout()) |s| s.focus else null;
         a.view.strip.focused = .{ .chat = focus_pane orelse 0 };
         a.select(a.tabs.current(), null);
-        if (a.tabs.unpark(i, focus_pane)) |d| {
-            if (a.selected == null) drafts.adopt(a, d) else {
-                var unused = d;
-                unused.deinit(a.gpa);
-            }
-        } else if (a.tabs.unpark(i, null)) |d| {
-            if (a.selected == null) drafts.adopt(a, d) else {
-                var unused = d;
-                unused.deinit(a.gpa);
-            }
-        }
+        // A populated chat has its own prompt. The pane still owns its canvas
+        // picks, which adopt restores without touching that chat's prompt.
+        if (a.tabs.unpark(i, focus_pane) orelse a.tabs.unpark(i, null)) |d| drafts.adopt(a, d);
     }
 
     pub fn isOnlyNewChat(a: *const App) bool {
@@ -1264,6 +1661,7 @@ pub const App = struct {
         a.view.split_reveal = reveal;
         a.select(null, null);
         drafts.adopt(a, fresh);
+        a.view.focus_composer = true;
     }
 
     /// A session dropped on a split target: the focused pane split along
@@ -1287,14 +1685,13 @@ pub const App = struct {
         const from = s.focus;
         const d = drafts.canvas(a) catch return;
         a.tabs.focusPane(ix);
+        // Programmatic pane switches must hand input to the selected chat too.
+        a.view.strip.focused = .{ .chat = ix };
         a.tabs.park(a.tabs.active, from, d);
         @import("app_navigation.zig").validateCurrent(a);
         const back = a.tabs.unpark(a.tabs.active, ix);
         a.select(a.tabs.current(), null);
-        if (back) |b| {
-            var x = b;
-            if (a.selected == null) drafts.adopt(a, b) else x.deinit(a.gpa);
-        }
+        if (back) |incoming| drafts.adopt(a, incoming);
     }
 
     /// ⌘] / ⌘[: the next pane in a split, else the next tab.
@@ -1377,20 +1774,20 @@ pub const App = struct {
     /// made, then closes, archiving per Settings › Archived.
     pub fn closeByShortcut(a: *App) void {
         const strip = @import("view_tab_strip.zig");
-        const rules = @import("motion_rules.zig");
-        const active_surface: rules.CloseSurface = switch (strip.active(a)) {
+        const focus_close = @import("ux_rules.zig").FocusAndClose;
+        const active_surface: focus_close.SurfaceFocus = switch (strip.active(a)) {
             .chat => .chat,
-            .host => .host,
+            .host => if (a.panels.activeTab()) |t| (if (t.kind == .design_canvas) .design_canvas else .host) else .host,
             .files => .files,
         };
-        const split_panes = strip.chatCount(a);
-        const group_tabs = if (a.tabs.layout()) |s| s.groups[s.focus].count() else 1;
+        const split_panes: u32 = @intCast(strip.chatCount(a));
+        const group_tabs: u32 = @intCast(if (a.tabs.layout()) |s| s.groups[s.focus].count() else 1);
         const zoomed = if (a.tabs.layout()) |s| s.zoomed else false;
         const host_bg_open = strip.hasHost(a) and a.panels.activeTab() != null;
         const expanded = a.view.strip.expanded != null or zoomed;
         const ac = @import("archive_close.zig");
         const needs_ask = ac.asks(a.settings.get(.archive_on_close_chosen), a.settings.get(.archive_sessions_on_close), a.selected != null);
-        switch (rules.decideCloseTarget(
+        switch (focus_close.decideClose(
             active_surface,
             a.view.close_choice,
             group_tabs,
@@ -1400,8 +1797,8 @@ pub const App = struct {
             a.isOnlyNewChat(),
             needs_ask,
         )) {
-            .confirm_choice => return a.chooseCloseArchiving(false),
-            .close_host => {
+            .confirm_archive_choice => return a.chooseCloseArchiving(false),
+            .close_host_tab, .close_design_canvas => {
                 a.view.close_choice = false;
                 if (a.panels.active < a.panels.tabs.items.len) @import("app_panels.zig").closeTab(a, a.panels.active) else a.panels.host_open = false;
                 a.view.strip.menu = null;
@@ -1413,11 +1810,11 @@ pub const App = struct {
                 return a.redraw();
             },
             .noop => return a.redraw(),
-            .ask_choice => {
+            .ask_archive_choice => {
                 a.view.close_choice = true;
                 return a.redraw();
             },
-            .close_pane_tab, .close_split_pane, .close_tab => {
+            .close_pane_tab, .close_split_pane, .close_workspace_tab => {
                 a.closeArchiving(a.settings.get(.archive_sessions_on_close));
             },
         }
@@ -1609,6 +2006,7 @@ pub const App = struct {
         switch (r) {
             .item => |v| {
                 a.chats.replace(v) catch return;
+                @import("app_optimistic.zig").reconcileChats(a);
                 a.chats_synced = true;
                 a.resort();
                 a.restoreTabs();
@@ -1626,7 +2024,10 @@ pub const App = struct {
 
     fn onSessions(a: *App, _: u64, r: rpc.Reply) void {
         switch (r) {
-            .item => |v| a.sessions.replace(v) catch {},
+            .item => |v| {
+                a.sessions.replace(v) catch {};
+                @import("app_optimistic.zig").reconcileSessions(a);
+            },
             .done, .err => a.ended(&a.w_sessions),
             .ok => {},
         }
@@ -1637,11 +2038,16 @@ pub const App = struct {
     fn onDoc(a: *App, id: u64, r: rpc.Reply) void {
         if (a.w_doc.id != id) return onPeerDoc(a, id, r);
         switch (r) {
-            .item => |v| a.transcript.apply(v) catch {
-                // Out of step: start over from a fresh reset.
-                a.engine.cancel(id);
-                a.w_doc = .{};
-                a.watchDoc(false);
+            .item => |v| {
+                const was_reset = v == .object and v.object.get("reset") != null;
+                if (a.transcript.apply(v)) |_| {
+                    @import("app_artifacts.zig").onTranscriptFrame(a, was_reset);
+                } else |_| {
+                    // Out of step: start over from a fresh reset.
+                    a.engine.cancel(id);
+                    a.w_doc = .{};
+                    a.watchDoc(false);
+                }
             },
             .done, .err => a.ended(&a.w_doc),
             .ok => {},
@@ -1664,22 +2070,20 @@ pub const App = struct {
             const updates = @import("view_updates.zig");
             const live_session = !a.offscreen and a.engine.scene == null and
                 (if (a.env) |env| env.get("HARNESS_NANO_NO_ENGINE_START") == null else false);
-            switch (updates.decideEngineVersionAction(
+            const action = updates.decideEngineVersionAction(
                 @import("build_info").version,
                 ver_val.string,
                 live_session,
                 a.engine_start.replaced_once,
-            )) {
+            );
+            switch (action) {
                 .up_to_date => a.view.sidebar_notice_len = 0,
-                .replace_old_session => {
-                    @import("engine_start.zig").replaceOlderEngine(a);
-                    return;
-                },
-                .notify_only => {
+                .replace_old_session, .notify_only => {
                     var notice_buf: [280]u8 = undefined;
                     if (updates.olderEngineNotice(&notice_buf, @import("build_info").version, ver_val.string)) |msg| {
                         a.setSidebarNotice(msg, null);
                     }
+                    if (action == .replace_old_session) @import("engine_start.zig").replaceOlderEngine(a);
                 },
             }
         };
@@ -1730,6 +2134,10 @@ pub const App = struct {
         a.notice_len = n;
     }
 
+    pub fn clearNotice(a: *App) void {
+        a.notice_len = 0;
+    }
+
     pub fn noticeText(a: *const App) ?[]const u8 {
         return if (a.notice_len == 0) null else a.notice[0..a.notice_len];
     }
@@ -1744,7 +2152,9 @@ pub const App = struct {
 
     fn watchDoc(a: *App, opening: bool) void {
         const chat = a.selected orelse return;
-        a.w_doc = .{ .id = a.send_(requests.watchDoc(chat, opening), .of(App, a, onDoc)) };
+        // A complete transcript ignores a pending opening tail. Request the
+        // authoritative reset directly, without claiming any cached rows.
+        a.w_doc = .{ .id = a.send_(requests.watchSelectedDoc(chat, opening, a.transcript.complete), .of(App, a, onDoc)) };
     }
 
     /// Opens `chat_id`, or (null) a new chat in `space_id`.
@@ -1762,15 +2172,28 @@ pub const App = struct {
         a.view.write_open = false;
         // And a Bots page, which sits in the chat's place.
         a.bots.page = .none;
-        @import("app_panes.zig").select(a, chat_id);
+        const promoted_peer = @import("app_panes.zig").select(a, chat_id);
         a.notice_len = 0;
         queue_mod.stop(a);
         const same = if (a.selected) |s| (if (chat_id) |c| std.mem.eql(u8, s, c) else false) else chat_id == null;
+        if (!same) {
+            a.view.agent_work = .{};
+            a.view.subagent_steer.clear();
+            a.view.model_picker.chip_width = null;
+        }
+        // Another chat's model is not a pick: its label changes at once.
+        a.view.roll_model_label = false;
         if (!same and !a.nav_restoring) a.recordNav(a.selected, chat_id);
         if (!same) if (a.selected) |s| a.retireSlice(s);
         if (!same) a.selected = if (chat_id) |c| a.gpa.dupe(u8, c) catch null else null;
-        // A leftover offset from the previous chat parks this one in padding.
-        if (!same) a.view.stick_end = true;
+        // Focusing an already-visible peer preserves its scroll offset and
+        // retires any stale bottom-follow request left by an empty pane.
+        // A restored viewport owns the initial position until it is applied.
+        const restoring_viewport = if (chat_id) |id|
+            (if (a.transcriptPosition(id)) |position| position.pending else false)
+        else
+            false;
+        if (!same) a.view.stick_end = !promoted_peer and !restoring_viewport;
         if (space_id) |s| {
             if (a.space) |old| a.retireSlice(old);
             a.space = a.gpa.dupe(u8, s) catch null;
@@ -1895,6 +2318,7 @@ pub const App = struct {
     pub fn reap(a: *App) void {
         a.panels.github_repository.images.reap();
         @import("app_attachments.zig").reap(a);
+        @import("app_quotes.zig").reap(a);
         @import("app_send_feedback.zig").reap(a);
         a.spaces.reap();
         a.chats.reap();
@@ -1916,6 +2340,7 @@ pub const App = struct {
         for (a.chats.items) |*ch| if (std.mem.eql(u8, ch.id, id)) {
             if (!workspace.unseen(ch.*)) return;
             ch.last_seen_ms = a.nowMs();
+            a.chats.revision +%= 1;
             a.request(requests.markChatSeen(id), .of(App, a, onNotice));
             return;
         };
@@ -1947,6 +2372,9 @@ pub const App = struct {
     /// asked for it (`choose_follow_up`) rather than Settings' choice.
     pub fn sendFollowUp(a: *App, explicit: ?queue_mod.FollowUp) void {
         if (a.queue_edit != null) return queue_mod.finishEdit(a, .commit);
+        // A bare `/name` is the agent's command once its catalog confirms it;
+        // until the catalog answers, the send waits rather than going as text.
+        if (@import("composer_completion.zig").sendGate(a, explicit) == .held) return a.redraw();
         const attachments = @import("app_attachments.zig");
         const completed = @import("composer_completion.zig").prompt(a) catch {
             a.setNotice("Could not prepare selected command or skill. Your draft is preserved.");
@@ -1954,25 +2382,36 @@ pub const App = struct {
         };
         defer if (completed) |p| a.gpa.free(p);
         const text = std.mem.trim(u8, completed orelse a.composer.text(), " \n\t");
-        const attached = attachments.prompt(a, text) catch {
+        const quotes = @import("app_quotes.zig");
+        const quoted = quotes.prompt(a, text) catch {
+            a.setNotice("Couldn't prepare the quoted passages. Your draft is preserved.");
+            return a.redraw();
+        };
+        defer if (quoted) |p| a.gpa.free(p);
+        const message = quoted orelse text;
+        const attached = attachments.prompt(a, message) catch {
             a.setNotice("Wait for the attachments to finish, or remove/retry the failed file.");
             return a.redraw();
         };
         defer if (attached) |p| a.gpa.free(p);
-        const prompt = attached orelse text;
+        const prompt = attached orelse message;
+        // The workspace's own commands are not messages: quotes wait for one.
+        const command = if (attached == null) text else prompt;
         // `/resume` is the workspace's, not the agent's: the palette that
         // puts a chat in this tab (`WorkspaceCommand::Resume`).
-        if (std.mem.eql(u8, prompt, "/resume")) {
+        if (std.mem.eql(u8, command, "/resume")) {
             a.composer.clear();
             return @import("view_palette.zig").toggle(a, .replace_current);
         }
-        if (std.mem.eql(u8, prompt, "/zen")) {
+        if (std.mem.eql(u8, command, "/zen")) {
             a.composer.clear();
+            const was_design = a.settings.uiMode() == .design;
             a.settings.toggleUiMode();
+            if (was_design and a.settings.uiMode() != .design) @import("app_panels.zig").closeDesignCanvas(a);
             return a.redraw();
         }
-        if (std.mem.eql(u8, prompt, "/custom-theme") or std.mem.startsWith(u8, prompt, "/custom-theme ")) {
-            const raw_arg = if (prompt.len > "/custom-theme".len) std.mem.trim(u8, prompt["/custom-theme".len..], " \t\r\n") else "";
+        if (std.mem.eql(u8, command, "/custom-theme") or std.mem.startsWith(u8, command, "/custom-theme ")) {
+            const raw_arg = if (command.len > "/custom-theme".len) std.mem.trim(u8, command["/custom-theme".len..], " \t\r\n") else "";
             var arg_buf: [512]u8 = undefined;
             const n = @min(raw_arg.len, arg_buf.len);
             if (n > 0) @memcpy(arg_buf[0..n], raw_arg[0..n]);
@@ -1980,7 +2419,12 @@ pub const App = struct {
             const studio = @import("view_custom_theme_studio.zig");
             if (n > 0) return studio.openWithPrompt(a, arg_buf[0..n]) else return studio.open(a);
         }
-        if (prompt.len == 0 or a.engine.state != .connected) return;
+        if (prompt.len == 0) return;
+        if (a.engine.state != .connected) {
+            // The Send button is dimmed for this; a click or Return says why.
+            a.setNotice("The engine isn't connected yet, so nothing was sent. Your message is kept; send it once Harness reconnects.");
+            return a.redraw();
+        }
         if (a.selected == null and !a.new_chat_mode and !a.new_no_project and
             a.space != null and a.newChatSpace() == null)
         {
@@ -1990,20 +2434,19 @@ pub const App = struct {
         // A plain chat with no Auto tier would fall to graff's own default.
         if (@import("app_agent.zig").chatSendBlocked(a)) return;
         if (a.queues()) {
-            // Enter falls back to the queue when a steer can't go now; a
-            // shortcut asking for one says why instead.
-            const blocker = queue_mod.steerBlocker(a, text.len > 0, attachments.count(a) > 0);
-            if (explicit == .steer) if (blocker) |why| {
-                a.setNotice(why);
-                return a.redraw();
-            };
-            const action = explicit orelse queue_mod.followUpAction(queue_mod.followUpBehavior(a), blocker);
+            const blocker = queue_mod.steerBlocker(a, message.len > 0, attachments.count(a) > 0);
+            const action = explicit orelse queue_mod.followUpBehavior(a);
             if (action == .steer) {
+                if (blocker) |why| {
+                    a.setNotice(why);
+                    return a.redraw();
+                }
                 queue_mod.steer(a, prompt);
                 // It lands in the transcript, as a prompt does: show it.
                 a.view.stick_end = true;
             } else queue_mod.queueMessage(a, prompt);
             attachments.clear(a);
+            quotes.clear(a);
             a.composer.clear();
             return a.redraw();
         }
@@ -2014,20 +2457,26 @@ pub const App = struct {
         var model: ?[]const u8 = null;
         var reasoning: ?[]const u8 = null;
         var orchestrator: ?[]const u8 = null;
+        var service_tier: ?[]const u8 = null;
+        var acp_v2_preview: ?bool = null;
+        var sandbox: []const u8 = "workspace-write";
         var cwd: []const u8 = "~";
         var worktree: ?requests.WorktreeSpec = null;
+        const agent_mod = @import("app_agent.zig");
         const chat_id = if (a.selected) |id| blk: {
             if (a.findChat(id)) |c| {
                 harness = c.harness;
                 model = c.model;
-                reasoning = c.reasoning;
+                reasoning = agent_mod.sendReasoning(a, harness orelse "graff", model, c.reasoning);
                 orchestrator = c.orchestrator;
+                service_tier = agent_mod.sendServiceTier(a, harness orelse "graff", model, c.service_tier);
+                acp_v2_preview = if (c.acp_v2_preview) true else null;
+                sandbox = c.sandbox orelse sandbox;
                 if (c.cwd) |d| cwd = d;
             }
             break :blk id;
         } else blk: {
             const id = uuid(a.io, &chat_buf);
-            const agent_mod = @import("app_agent.zig");
             const space = agent_mod.newChatSpace(a);
             if (space) |s| cwd = s.path;
             // A git project's new chat runs in a fresh worktree unless its
@@ -2040,13 +2489,14 @@ pub const App = struct {
             const plain = a.new_chat_mode;
             harness = if (plain) t.harness else a.new_harness;
             model = if (plain) t.model else a.new_model;
-            reasoning = a.new_reasoning;
+            reasoning = agent_mod.sendReasoning(a, harness.?, model, a.new_reasoning);
             orchestrator = if (plain) null else t.orchestrator;
+            service_tier = if (plain) null else t.service_tier;
             const config: requests.Config = .{
                 .harness = harness.?,
                 .model = model,
                 .reasoning = reasoning,
-                .modelOptions = .{ .orchestrator = orchestrator },
+                .modelOptions = .{ .orchestrator = orchestrator, .serviceTier = service_tier },
                 .chatMode = if (plain) true else null,
             };
             // A chat with no project names its device instead.
@@ -2066,12 +2516,14 @@ pub const App = struct {
             .harness = harness,
             .model = model,
             .reasoning = reasoning,
-            .modelOptions = .{ .orchestrator = orchestrator },
+            .modelOptions = .{ .orchestrator = orchestrator, .serviceTier = service_tier, .harnessAcpV2Preview = acp_v2_preview },
             .cwd = cwd,
+            .sandbox = sandbox,
             .worktree = worktree,
         }), .of(feedback.Pending, pending, feedback.Pending.onReply));
         // Sent: the prompt is no one's draft any more.
         attachments.clear(a);
+        quotes.clear(a);
         a.composer.clear();
         a.view.stick_end = true;
         if (a.selected == null) {
@@ -2084,6 +2536,38 @@ pub const App = struct {
     /// Stops the open chat's turn.
     pub fn interrupt(a: *App) void {
         const chat = a.selected orelse return;
-        a.request(requests.interrupt(chat), .of(App, a, onNotice));
+        @import("app_optimistic.zig").interruptChat(a, chat);
+    }
+
+    /// Updates UI layout state for macOS/desktop minimal fullscreen mode.
+    pub fn applyFullScreenState(a: *App, on: bool) void {
+        if (a.view.full_screen == on) return;
+        a.view.full_screen = on;
+        a.view.fs_top_peek = false;
+        @import("view_fullscreen_chrome.zig").clearLeftPeek(a);
+        if (on) {
+            a.view.full_screen_restore_sidebar = a.view.sidebar_open;
+            a.view.sidebar_open = false;
+            @import("view_sidebar_search.zig").close(a);
+            a.view.updates_popover = false;
+            a.view.strip.menu = null;
+            a.view.more_menu = false;
+            a.view.filter_menu = false;
+        } else {
+            a.view.sidebar_open = a.view.full_screen_restore_sidebar;
+        }
+        a.redraw();
+    }
+
+    pub fn setFullScreen(a: *App, on: bool) void {
+        a.applyFullScreenState(on);
+        if (a.window) |w| {
+            w.setFullScreen(on);
+            a.view.full_screen_native = w.isFullScreen();
+        }
+    }
+
+    pub fn toggleFullScreen(a: *App) void {
+        a.setFullScreen(!a.view.full_screen);
     }
 };

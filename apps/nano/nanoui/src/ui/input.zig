@@ -150,13 +150,18 @@ pub const FocusedText = struct {
     ends: ?[2]types.Rect = null,
 };
 
-/// Where copied text goes: the system's clipboard, or the Tester's own.
+/// Where copied text and images go: the system's clipboard, or the Tester's own.
 pub const Clipboard = struct {
     ctx: ?*anyopaque = null,
     write: *const fn (ctx: ?*anyopaque, text: []const u8) void = systemWrite,
+    write_image: *const fn (ctx: ?*anyopaque, bytes: []const u8) bool = systemWriteImage,
 
     fn systemWrite(_: ?*anyopaque, s: []const u8) void {
         @import("../platform.zig").clipboardWrite(s);
+    }
+
+    fn systemWriteImage(_: ?*anyopaque, bytes: []const u8) bool {
+        return @import("../platform.zig").clipboardWriteImage(bytes);
     }
 };
 
@@ -212,10 +217,16 @@ pub const Button = enum { left, right, middle };
 /// Where a scroll gesture is: a trackpad's fingers, then its momentum.
 pub const ScrollPhase = enum { none, began, changed, ended, momentum };
 
+pub const DropFile = struct {
+    name: []const u8,
+    bytes: []const u8,
+};
+
 /// What a drag and drop delivered, valid during the frame it arrives in.
 pub const Drop = struct {
     point: types.Point,
     urls: []const []const u8 = &.{},
+    files: []const DropFile = &.{},
     text: []const u8 = "",
 };
 

@@ -135,9 +135,30 @@ test "an empty sidebar matches GPUI without a Sessions disclosure" {
         const parsed = try std.json.parseFromSlice(std.json.Value, testing.allocator, "[]", .{});
         defer parsed.deinit();
         try h.a.chats.replace(parsed.value);
+        h.a.chats_synced = true;
         h.t.settle(1);
         try testing.expect(h.t.hasText("No sessions yet"));
         try testing.expect(!h.t.hasText("Sessions"));
+    }
+}
+
+test "perceived speed: the sidebar claims no empty list before the first chat sync lands" {
+    for ([_][]const u8{ "inOneList", "byStatus" }) |organization| {
+        var h: Harness = undefined;
+        try h.init();
+        defer h.deinit();
+        h.a.settings.setText("sidebarOrganization", organization);
+        const parsed = try std.json.parseFromSlice(std.json.Value, testing.allocator, "[]", .{});
+        defer parsed.deinit();
+        try h.a.chats.replace(parsed.value);
+        // Launch: nothing listed yet because nothing has arrived yet.
+        h.a.chats_synced = false;
+        h.t.settle(1);
+        try testing.expect(!h.t.hasText("No sessions yet"));
+        // The first sync says the list really is empty.
+        h.a.chats_synced = true;
+        h.t.settle(1);
+        try testing.expect(h.t.hasText("No sessions yet"));
     }
 }
 
@@ -440,7 +461,7 @@ test "sidebar large wheel jumps and resizes retain mixed-height rows and exact s
         var extent: f32 = 0;
         while (rects.next()) |entry| {
             const r = entry.value_ptr.*;
-            if (r.w == @import("view_sidebar.zig").widthOf(&h.a) - 16 and r.h > extent) {
+            if (r.w == @import("view_sidebar.zig").cardInnerW(&h.a) - 16 and r.h > extent) {
                 body = entry.key_ptr.*;
                 extent = r.h;
             }
@@ -534,9 +555,7 @@ test "a new pane starts with an empty prompt; each pane and tab keeps its own" {
     // A new chat with a prompt typed, split: the new pane's is empty, on
     // the same agent; going back finds the prompt as it was left.
     h.press(.{ .key = 't', .cmd = true });
-    try testing.expect(h.a.view.open_chooser.open);
-    @import("app_open_chooser.zig").chooseProjectless(&h.a);
-    h.t.settle(1);
+    try testing.expect(!h.a.view.open_chooser.open);
     h.a.composer.set("hey there");
     const harness = try testing.allocator.dupe(u8, h.a.new_harness);
     defer testing.allocator.free(harness);
@@ -603,9 +622,7 @@ test "the composer has the keys after ⌘D, ⌘[ and ⌘]: nothing typed is lost
     try h.init();
     defer h.deinit();
     h.press(.{ .key = 't', .cmd = true });
-    try testing.expect(h.a.view.open_chooser.open);
-    @import("app_open_chooser.zig").chooseProjectless(&h.a);
-    h.t.settle(1);
+    try testing.expect(!h.a.view.open_chooser.open);
     typeKeys(&h, "hey there");
     try testing.expectEqualStrings("hey there", h.a.composer.text());
     h.press(.{ .key = 'd', .cmd = true });
@@ -777,6 +794,7 @@ test "Settings › Appearance: the dark theme's picker lists the dark themes, an
     @import("view_settings.zig").open(&h.a);
     h.a.settings.section = .appearance;
     h.t.settle(1);
+    @import("tests_settings_reveal.zig").reveal(&h.t, "Codegraff Dark");
     try h.t.clickText("Codegraff Dark");
     h.t.settle(1);
     try testing.expectEqual(@as(?bool, true), h.a.view.theme_menu);
@@ -972,6 +990,55 @@ fn openRowMenu(h: *Harness, title: []const u8) !void {
     const b = best orelse return error.NoMenuButton;
     h.t.click(b.x + b.w / 2, b.y + b.h / 2);
     h.t.settle(1);
+}
+
+test "ACP Preview is opt-in for one Graff chat and survives config edits and send" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    const parsed = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\[ {"id":"a","deviceId":"d","title":"Alpha","config":{"harness":"codex"}},
+        \\  {"id":"b","deviceId":"d","title":"Beta","config":{"harness":"graff","model":"fixture","reasoning":"medium","sandbox":"read-only","modelOptions":{"orchestrator":"off","serviceTier":"fast"}}} ]
+    , .{});
+    defer parsed.deinit();
+    try h.a.chats.replace(parsed.value);
+    h.a.engine.scene = try std.json.parseFromSlice(std.json.Value, testing.allocator, "{\"Mutate\":{},\"Command\":{}}", .{});
+    h.a.engine.state = .connected;
+    try openRowMenu(&h, "Alpha");
+    try testing.expect(!h.t.hasText("Try ACP v2 Preview"));
+    h.press(.{ .key = ui.Shortcut.escape });
+    try openRowMenu(&h, "Beta");
+    try testing.expect(h.t.hasText("Try ACP v2 Preview"));
+    h.snap("acp-preview-available");
+    try h.t.clickText("Try ACP v2 Preview");
+    h.t.settle(1);
+    try testing.expect(h.a.findChat("b").?.acp_v2_preview);
+    try testing.expect(!h.a.findChat("a").?.acp_v2_preview);
+    try openRowMenu(&h, "Beta");
+    try testing.expect(h.t.hasText("Use ACP v1"));
+    h.snap("acp-preview-after");
+    try h.t.clickText("Use ACP v1");
+    h.t.settle(1);
+    try testing.expect(!h.a.findChat("b").?.acp_v2_preview);
+    try openRowMenu(&h, "Beta");
+    try h.t.clickText("Try ACP v2 Preview");
+    h.t.settle(1);
+
+    h.a.openChatInTab("b");
+    @import("app_agent.zig").pickReasoning(&h.a, "high");
+    h.a.composer.set("Synthetic submission");
+    h.a.send();
+    var config_edit = false;
+    var submission = false;
+    for (h.a.engine.sent.items) |frame| {
+        if (std.mem.indexOf(u8, frame, "\"harnessAcpV2Preview\":true") == null) continue;
+        try testing.expect(std.mem.indexOf(u8, frame, "\"sandbox\":\"read-only\"") != null);
+        try testing.expect(std.mem.indexOf(u8, frame, "\"serviceTier\":\"fast\"") != null);
+        if (std.mem.indexOf(u8, frame, "\"setChatConfig\"") != null and std.mem.indexOf(u8, frame, "\"reasoning\":\"high\"") != null) config_edit = true;
+        if (std.mem.indexOf(u8, frame, "\"prompt\":\"Synthetic submission\"") != null) submission = true;
+    }
+    try testing.expect(config_edit);
+    try testing.expect(submission);
 }
 
 test "a session's ⋯ menu pins it after the last pin, and unpins it" {
@@ -1323,6 +1390,33 @@ test "Settings › GitHub CI: without an engine it says so, with Retry and Refre
     h.snap("github-ci-no-engine");
 }
 
+fn copyLabelIcon(h: *Harness, label: []const u8) !usize {
+    const text = h.t.findText(label) orelse return error.CopyLabelNotFound;
+    for (h.t.ctx.nodes.items, 0..) |node, i| {
+        if (node.content == .image and node.rect.x < text.x and
+            node.rect.x > text.x - 28 and @abs(node.rect.y - text.y) < 12) return i;
+    }
+    return error.CopyIconNotFound;
+}
+
+test "GitHub snippet copy feedback changes its icon and resets" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    openGithubCi(&h);
+    try githubRunners(&h, "{\"available\": true, \"enabled\": true}");
+    const before = h.t.ctx.nodes.items[try copyLabelIcon(&h, "Copy")].content.image;
+    try h.t.clickText("Copy");
+    h.t.frame();
+    try testing.expectEqualStrings(@import("runners.zig").yaml_snippet, h.t.clipboard.items);
+    const copied = h.t.ctx.nodes.items[try copyLabelIcon(&h, "Copied")].content.image;
+    h.snap("snippet-copy-clicked");
+    try testing.expect(!std.meta.eql(before, copied));
+    h.t.advance(2);
+    try testing.expect(h.t.hasText("Copy"));
+    try testing.expect(std.meta.eql(before, h.t.ctx.nodes.items[try copyLabelIcon(&h, "Copy")].content.image));
+}
+
 test "Settings › GitHub CI: each answer shows its panel" {
     var h: Harness = undefined;
     try h.init();
@@ -1602,6 +1696,10 @@ test "Settings › Agents: session titles name the agent and model; the agent li
     defer parsed.deinit();
     @import("view_settings_agents.zig").setTitles(&h.a, parsed.value);
     h.t.settle(1);
+    // Setup cards can put title controls below the viewport. Bring them into
+    // view before clicking, as a person would, rather than clicking clipped text.
+    h.t.scroll(800, 700, -1200);
+    h.t.settle(1);
     try testing.expect(h.t.hasText("Title harness"));
     try testing.expect(h.t.hasText("Automatic (cheapest model)"));
     try testing.expect(!h.t.hasText("Automatic"));
@@ -1863,6 +1961,50 @@ test "Settings › Accounts: cloud sandboxes with each one's buttons, Delete ask
     try testing.expect(!h.t.hasText("Turn off all"));
 }
 
+fn copyActionRect(h: *Harness, label: []const u8) !ui.Rect {
+    for (h.t.ctx.nodes.items) |node| switch (node.content) {
+        .text => |text| if (std.mem.eql(u8, text.str, label)) return h.t.ctx.node(node.parent).rect,
+        else => {},
+    };
+    return error.CopyActionMissing;
+}
+
+test "sandbox copy feedback confirms only the copied ID and resets" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    h.t.resize(1200, 2400);
+    openAccounts(&h);
+    try accountsReply(&h, "feedSandboxes",
+        \\{"enabled":true,"sandboxes":[
+        \\ {"id":"temporary-one","provider":"daytona","state":"paused","tier":"ephemeral"},
+        \\ {"id":"temporary-two","provider":"daytona","state":"paused","tier":"ephemeral"}]}
+    );
+    const copy_target = try copyActionRect(&h, "Copy ID");
+    const delete_target = try copyActionRect(&h, "Delete");
+    try h.t.clickText("Copy ID");
+    h.t.frame();
+    try testing.expectEqualStrings("temporary-one", h.t.clipboard.items);
+    h.snap("sandbox-copy-clicked");
+    try testing.expect(h.t.hasText("Copied"));
+    try testing.expectEqual(copy_target, try copyActionRect(&h, "Copied"));
+    try testing.expectEqual(delete_target, try copyActionRect(&h, "Delete"));
+    // The other row has not acquired a tick/label merely by being a copy button.
+    try testing.expect(h.t.hasText("Copy ID"));
+    h.t.advance(0.8);
+    try h.t.clickText("Copied");
+    h.t.advance(0.5);
+    try testing.expect(h.t.hasText("Copied"));
+    h.t.advance(0.8);
+    try testing.expect(!h.t.hasText("Copied"));
+    try h.t.clickText("Copy ID");
+    h.t.frame();
+    try h.t.clickText("Copy ID");
+    h.t.frame();
+    try testing.expectEqualStrings("temporary-two", h.t.clipboard.items);
+    try testing.expect(h.t.hasText("Copied"));
+}
+
 test "a failed MCP server's problem line keeps its row the height of its text" {
     var h: Harness = undefined;
     try h.init();
@@ -1904,28 +2046,54 @@ test "opening a chat marks it seen here at once: its Done gives way to its time 
     try testing.expect(!ws.unseen(h.a.findChat("b").?));
 }
 
+test "next session that needs you: Cmd+Shift+J goes there without a split" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    try testing.expectEqualStrings("a", h.a.selected.?);
+    // Nothing wants you: the shortcut leaves the open chat alone.
+    h.press(.{ .key = 'j', .cmd = true, .shift = true });
+    try testing.expectEqualStrings("a", h.a.selected.?);
+    var parsed = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\[{"chatId":"b","status":"awaitingInput"}]
+    , .{});
+    defer parsed.deinit();
+    try h.a.sessions.replace(parsed.value);
+    h.press(.{ .key = 'j', .cmd = true, .shift = true });
+    try testing.expectEqualStrings("b", h.a.selected.?);
+    // It is the only one: pressing again stays put.
+    h.press(.{ .key = 'j', .cmd = true, .shift = true });
+    try testing.expectEqualStrings("b", h.a.selected.?);
+    // Settings lists it with the window's fixed keys.
+    var listed = false;
+    for (@import("shortcuts.zig").fixed) |f| if (f.chord) |chord| {
+        if (std.meta.eql(chord, ui.Shortcut{ .key = 'j', .cmd = true, .shift = true })) listed = true;
+    };
+    try testing.expect(listed);
+}
+
 test "visible chat completion clears Done without reopening the chat" {
     var h: Harness = undefined;
     try h.init();
     defer h.deinit();
     const ws = @import("workspace.zig");
-    // A WatchChats update carries a new reply after this chat was opened.
-    var parsed = try std.json.parseFromSlice(std.json.Value, testing.allocator, chats, .{});
+    const state = "[" ++ chats ++ ",[{\"chatId\":\"a\",\"status\":\"idle\",\"lastCompletedTurn\":\"reply\"}]]";
+    var parsed = try std.json.parseFromSlice(std.json.Value, testing.allocator, state, .{});
     defer parsed.deinit();
-    try h.a.chats.replace(parsed.value);
-    try testing.expectEqual(ws.Mark.completed, ws.markOf(h.a.findChat("a").?, null, h.a.nowMs()));
+    try h.a.chats.replace(parsed.value.array.items[0]);
+    try h.a.sessions.replace(parsed.value.array.items[1]);
+    const settled = ws.sessionOf(h.a.sessions.items, "a").?;
+    try testing.expectEqual(ws.Mark.completed, ws.markOf(h.a.findChat("a").?, settled, h.a.nowMs()));
     h.t.ctx.input.window_active = true;
     h.t.settle(1);
     h.snap("active-chat-done");
     try testing.expect(!ws.unseen(h.a.findChat("a").?));
-    try testing.expectEqual(ws.Mark.idle, ws.markOf(h.a.findChat("a").?, null, h.a.nowMs()));
-    // Other chats keep their unread badge; Cmd+B must not resurrect this one.
+    try testing.expectEqual(ws.Mark.idle, ws.markOf(h.a.findChat("a").?, settled, h.a.nowMs()));
     try testing.expect(ws.unseen(h.a.findChat("b").?));
     h.press(.{ .key = 'b', .cmd = true });
     h.press(.{ .key = 'b', .cmd = true });
     try testing.expect(!ws.unseen(h.a.findChat("a").?));
 }
-
 test "visible chat completion stays unread while inactive or hidden" {
     for (0..5) |hidden| {
         var h: Harness = undefined;
@@ -1983,8 +2151,9 @@ test "a finished turn keeps edit results in its tree while Changes retains revie
     try h.a.transcript.apply(parsed.value);
     h.t.settle(1);
     h.snap("turn-edit-summary");
-    try testing.expect(!h.t.hasText("2 files changed"));
-    try testing.expect(!h.t.hasText("Review"));
+    // The turn's changes are one quiet line under the reply, in the
+    // transcript's flow: never the retired card over the composer.
+    try expectOneChangesLine(&h, "Done.");
     try h.t.clickText("Ran 1 command · edited 2 files");
     h.t.settle(1);
     try testing.expect(h.t.hasText("parser.rs"));
@@ -2031,8 +2200,31 @@ test "a finished turn keeps edit results in its tree while Changes retains revie
     try h.t.clickText("Keep changes");
     h.t.settle(1);
     try testing.expect(!h.a.panels.host_open);
-    try testing.expect(!h.t.hasText("Review"));
+    // Closing Changes leaves the line where it was, still the only one.
+    try expectOneChangesLine(&h, "Done.");
     try testing.expect(h.t.hasText("Ran 1 command · edited 2 files"));
+}
+
+/// One "2 files changed … · Review" line, under `answer` and above the
+/// composer: in the transcript, not floating over the dock.
+fn expectOneChangesLine(h: *Harness, answer_text: []const u8) !void {
+    var titles: usize = 0;
+    var reviews: usize = 0;
+    for (h.t.ctx.nodes.items) |n| switch (n.content) {
+        .text => |tx| {
+            if (std.mem.eql(u8, tx.str, "2 files changed")) titles += 1;
+            if (std.mem.eql(u8, tx.str, "Review")) reviews += 1;
+        },
+        else => {},
+    };
+    try testing.expectEqual(@as(usize, 1), titles);
+    try testing.expectEqual(@as(usize, 1), reviews);
+    try testing.expect(!h.t.hasText("Showing"));
+    const review = h.t.findText("Review").?;
+    const answer = h.t.findText(answer_text) orelse return error.AnswerMissing;
+    const composer = h.a.view.composer_anchor orelse return error.ComposerMissing;
+    try testing.expect(review.y > answer.y + answer.h);
+    try testing.expect(review.y + review.h < composer.y);
 }
 
 test "an opened edit step shows its code as a diff, and a thinned one its files" {
@@ -2218,6 +2410,23 @@ test "bottom-docked checkout and ref popovers open upward above the composer foo
     h.t.settle(1);
     try testing.expectEqualStrings("From feature/popover-upward", if (h.t.findText("From feature/popover-upward")) |_| "From feature/popover-upward" else "");
     try testing.expectEqualStrings("feature/popover-upward", h.a.new_ref.?);
+
+    // Populate 400 synthetic branches and confirm refMenu virtualizes rows in view
+    // instead of capping at 8 or building all 400 rows at once.
+    for (0..400) |bi| {
+        var bbuf: [48]u8 = undefined;
+        const bname = try std.fmt.bufPrint(&bbuf, "feature/branch-{d:0>3}", .{bi});
+        try h.a.view.refs.append(h.a.gpa, try h.a.gpa.dupe(u8, bname));
+    }
+    h.a.view.ref_menu = true;
+    h.t.settle(0.5);
+    var branch_nodes: usize = 0;
+    for (h.t.ctx.nodes.items) |node| {
+        if (node.content == .text and std.mem.startsWith(u8, node.content.text.str, "feature/branch-")) {
+            branch_nodes += 1;
+        }
+    }
+    try testing.expect(branch_nodes > 0 and branch_nodes < 24);
 }
 
 test "Settings Devices and the sidebar footer surface desktop app updates and hourly checks" {
@@ -2509,4 +2718,74 @@ test "older engine version triggers automatic daemon replacement and mid-frame c
     try testing.expectEqualStrings("Model One", h.a.modelLabel(h.a.target().model));
     h.t.frame();
     try testing.expectEqual(@as(usize, 0), h.a.models.retired.items.len);
+}
+
+test "MCP page renders URL logos, monogram fallbacks, filter pills, and expanding tools drawer" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    h.t.resize(1200, 900);
+    const linear_svg =
+        \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+        \\  <rect x="2" y="2" width="20" height="20" rx="6" fill="#5e6ad2"/>
+        \\  <path d="M5 14L10 19M4 10L14 20M8 4L20 16" stroke="#ffffff" stroke-width="2" stroke-linecap="round"/>
+        \\</svg>
+    ;
+    const notion_svg =
+        \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+        \\  <rect x="3" y="3" width="18" height="18" rx="4" fill="#f4f4f5"/>
+        \\  <path d="M8 17V7h2.2l3.8 6.2V7H16v10h-2.1L10 10.6V17H8z" fill="#18181b"/>
+        \\</svg>
+    ;
+    try h.a.mcp.logos.seed("https://mcp.linear.app/sse", linear_svg);
+    try h.a.mcp.logos.seed("https://mcp.notion.com/mcp", notion_svg);
+
+    h.a.engine.scene = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\{"ListMcpServers":[
+        \\  {"name":"linear","source":"global","transport":"http","origin":"https://mcp.linear.app/sse","enabled":true,"state":"ready","toolCount":4,"tools":[
+        \\    {"name":"list_issues","description":"List issues matching filters"},
+        \\    {"name":"create_issue","description":"Create a new issue in a team"},
+        \\    {"name":"update_issue","description":"Update status, assignee, or priority"},
+        \\    {"name":"search_docs","description":"Search workspace documentation"}]},
+        \\  {"name":"notion","source":"workspace","transport":"http","origin":"https://mcp.notion.com/mcp","enabled":true,"state":"needs_login","toolCount":0,"detail":"Sign in required"},
+        \\  {"name":"codedb","source":"global","transport":"stdio","origin":"codedb","enabled":true,"state":"on_demand","toolCount":2,"tools":[
+        \\    {"name":"search_code","description":"Search indexed repositories"},
+        \\    {"name":"read_symbol","description":"Inspect symbol definition"}]},
+        \\  {"name":"analytics","source":"workspace","transport":"http","origin":"https://mcp.example.com/rpc","enabled":true,"state":"failed","toolCount":0,"error":"Connection timed out after 5s"},
+        \\  {"name":"archive","source":"global","transport":"stdio","origin":"archive-mcp","enabled":false,"state":"off","toolCount":0}
+        \\]}
+    , .{});
+    h.a.engine.state = .connected;
+    h.a.settings.section = .mcp;
+    @import("view_settings.zig").open(&h.a);
+    h.t.settle(1);
+
+    try testing.expect(h.t.hasText("linear"));
+    try testing.expect(h.t.hasText("mcp.linear.app"));
+    try testing.expect(h.t.hasText("notion"));
+    try testing.expect(h.t.hasText("codedb"));
+    try testing.expect(h.t.hasText("analytics"));
+    try testing.expect(h.t.hasText("archive"));
+    try testing.expect(h.t.hasText("Needs attention"));
+    try testing.expect(h.t.hasText("6 tools"));
+
+    try h.t.clickText("linear");
+    h.t.advance(0.4);
+    try testing.expect(h.t.hasText("list_issues"));
+    try testing.expect(h.t.hasText("Available tools"));
+    h.snap("mcp-after");
+
+    try h.t.clickText("list_issues");
+    h.t.frame();
+    try testing.expectEqualStrings("list_issues", h.t.clipboard.items);
+
+    try h.t.clickText("Needs attention");
+    h.t.advance(0.2);
+    try testing.expect(h.t.hasText("notion"));
+    try testing.expect(h.t.hasText("analytics"));
+    try testing.expect(!h.t.hasText("codedb"));
+
+    try h.t.clickText("All");
+    h.t.advance(0.2);
+    try testing.expect(h.t.hasText("codedb"));
 }

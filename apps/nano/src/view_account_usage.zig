@@ -425,6 +425,10 @@ pub fn overlay(c: *ui.Context, a: *App, k: theme.Colors) void {
     }
 
     const now_ms = std.Io.Clock.Timestamp.now(a.io, .real).raw.toMilliseconds();
+    // The accounts it can switch to take the keys (Up, Down, Return) and
+    // the pointer as one lit row.
+    a.view.popup.begin(.account_usage);
+    defer a.view.popup.end();
     if (matching.items.len > 4) {
         ui.key(c, "account-usage-list");
         const list = ui.div(c).column().wFull().maxH(220).gap(2).scrollY()
@@ -458,9 +462,9 @@ fn drawAccountRow(
 ) void {
     ui.key(c, c.print("account-usage-row-{d}", .{ix}));
     const interactive = !acc.active and acc.switchable;
-    var row = ui.div(c).row().wFull().px(10).py(8).gap(12).itemsCenter().rounded(8);
-    if (interactive) row = row.hover(k.hover);
+    const row = ui.div(c).row().wFull().px(10).py(8).gap(12).itemsCenter().rounded(8);
     defer row.end();
+    const picked = interactive and a.view.popup.row(row, k.hover, false).picked;
 
     {
         const left = ui.div(c).column().grow().w(0).gap(2);
@@ -475,6 +479,8 @@ fn drawAccountRow(
 
         const has_plan = if (acc.plan_label) |pl| pl.len > 0 else false;
         const has_err = !acc.active and acc.usage.len == 0 and (if (acc.usage_error) |ue| ue.len > 0 else false);
+        // A click on it does nothing: say why, rather than nothing.
+        const locked = lockedReason(acc);
         if (has_plan or acc.active or has_err) {
             const meta = ui.div(c).row().wFull().gap(6).itemsCenter();
             defer meta.end();
@@ -494,6 +500,9 @@ fn drawAccountRow(
                 };
             }
         }
+        // One line, as the row's other captions: a wrapping line in this
+        // zero-based column is measured a word to a line and stretches the card.
+        if (locked) |why| kit.ellipsisText(c, why, .{ .size = 11, .line_height = 15, .color = k.muted }, left_cap);
     }
 
     if (acc.usage.len > 0) {
@@ -547,9 +556,16 @@ fn drawAccountRow(
         }
     }
 
-    if (interactive and row.clicked()) {
+    if (picked) {
         activateAccount(a, harness_wire, acc.id);
     }
+}
+
+/// Why a listed account can't be picked, in the menu's words; null when it
+/// can (or is the one in use).
+pub fn lockedReason(acc: accounts.Account) ?[]const u8 {
+    if (acc.active or acc.switchable) return null;
+    return "Harness can't switch to this account.";
 }
 
 fn activateAccount(a: *App, harness_wire: []const u8, id: []const u8) void {

@@ -42,10 +42,16 @@ pub const SignIn = struct {
     call: ?u64 = null,
     next_poll: ?f64 = null,
     opened: bool = false,
+    /// True when the engine expects the user to paste an OAuth code via `CompleteAgentLogin`.
+    paste_code: bool = false,
+    submitting: bool = false,
+    submit_call: ?u64 = null,
+    submit_err: ?[]u8 = null,
 
     fn deinit(s: *SignIn, gpa: Allocator) void {
         if (s.login_id) |l| gpa.free(l);
         if (s.message) |m| gpa.free(m);
+        if (s.submit_err) |e| gpa.free(e);
     }
 };
 
@@ -98,6 +104,9 @@ pub const Page = struct {
     installing_beta: bool = false,
     install_call: ?u64 = null,
     sign_in: ?SignIn = null,
+    /// Code input for `paste-code` agent sign-ins (e.g., Antigravity).
+    sign_in_code: ui.TextBuffer = .{},
+    focus_sign_in_code: bool = false,
     /// Keep cancelled starts until their reply: it owns the engine login
     /// which must be cancelled even though the visible flow has gone away.
     sign_in_starts: std.ArrayList(SignInStart) = .empty,
@@ -106,14 +115,24 @@ pub const Page = struct {
     /// Screen Recording's Allow was used: System Settings and the restart
     /// instead (macOS asks once).
     screen_requested: bool = false,
+    /// Native Flint managed local server (macOS Apple Silicon only).
+    flint: Phase = .idle,
+    flint_status: @import("native_flint.zig").Status = .{},
+    flint_context: ?u32 = null,
+    flint_custom_dir: std.ArrayList(u8) = .empty,
+    flint_busy: bool = false,
+    flint_call: ?u64 = null,
+    flint_err: std.ArrayList(u8) = .empty,
 
     pub fn deinit(p: *Page, gpa: Allocator) void {
         if (p.list) |*l| l.deinit();
         if (p.title_models) |*m| m.deinit();
-        for ([_]*std.ArrayList(u8){ &p.failure, &p.err, &p.install_notice, &p.titles_failure, &p.models_failure }) |l| l.deinit(gpa);
+        for ([_]*std.ArrayList(u8){ &p.failure, &p.err, &p.install_notice, &p.titles_failure, &p.models_failure, &p.flint_custom_dir, &p.flint_err }) |l| l.deinit(gpa);
+        p.flint_status.deinit(gpa);
         if (p.target) |t| gpa.free(t);
         if (p.title_model) |m| gpa.free(m);
         if (p.sign_in) |*s| s.deinit(gpa);
+        @import("text_buffer.zig").deinit(&p.sign_in_code);
         p.sign_in_starts.deinit(gpa);
         if (p.sign_in_failure) |f| gpa.free(f.message);
     }
@@ -162,6 +181,7 @@ pub fn load(a: *App) void {
     loadDraft(a, null);
     loadCompact(a, .read);
     loadAutonomy(a, null);
+    if (comptime @import("builtin").os.tag == .macos) loadFlint(a);
     p.phase = .loading;
     send(a, &p.list_call, "ListHarnesses", .{ .targetDeviceId = p.target }, .of(App, a, onList));
 }
@@ -343,6 +363,11 @@ fn onSignInStart(a: *App, id: u64, r: rpc.Reply) void {
                 cancelLogin(a, login.?.string);
                 return failSignIn(a, "Sign-in failed to start: Out of memory");
             };
+            if (r.ok.object.get("mode")) |m| if (m == .string and std.mem.eql(u8, m.string, "paste-code")) {
+                s.paste_code = true;
+                p.sign_in_code.clear();
+                p.focus_sign_in_code = true;
+            };
             s.phase = .starting;
             s.next_poll = a.now + 1;
         },
@@ -391,6 +416,7 @@ fn onPoll(a: *App, id: u64, r: rpc.Reply) void {
             if (!s.opened) {
                 s.opened = true;
                 _ = nanoui.shell.openUrl(u.string);
+                if (s.paste_code) p.focus_sign_in_code = true;
             }
             s.phase = .authenticating;
         };
@@ -400,12 +426,72 @@ fn onPoll(a: *App, id: u64, r: rpc.Reply) void {
     } else if (std.mem.eql(u8, status, "done")) {
         if (message) |m| a.gpa.free(m);
         clearFailure(a);
+        p.sign_in_code.clear();
+        p.focus_sign_in_code = false;
         s.deinit(a.gpa);
         p.sign_in = null;
         bump(a, null);
     } else {
         defer if (message) |m| a.gpa.free(m);
+        p.sign_in_code.clear();
+        p.focus_sign_in_code = false;
         failSignIn(a, message orelse "Unknown error");
+    }
+}
+
+fn setSignInSubmitError(gpa: Allocator, s: *SignIn, text: []const u8) void {
+    if (s.submit_err) |old| gpa.free(old);
+    s.submit_err = gpa.dupe(u8, text) catch null;
+}
+
+/// Send a pasted OAuth authorization code for a `paste-code` agent sign-in (e.g., Antigravity).
+pub fn submitSignInCode(a: *App) void {
+    const p = &a.view.agents;
+    const s = if (p.sign_in) |*x| x else return;
+    if (!s.paste_code or s.submitting) return;
+    const login = s.login_id orelse return;
+    const code = std.mem.trim(u8, p.sign_in_code.text(), " \t\r\n");
+    if (code.len == 0) {
+        setSignInSubmitError(a.gpa, s, "Paste the authorization code from your browser.");
+        a.redraw();
+        return;
+    }
+    if (s.submit_err) |old| {
+        a.gpa.free(old);
+        s.submit_err = null;
+    }
+    const attempt = s.attempt;
+    s.submitting = true;
+    s.submit_call = in_call;
+    const call = a.engine.call("CompleteAgentLogin", .{ .loginId = login, .code = code }, .of(App, a, onSignInComplete));
+    if (a.view.agents.sign_in) |*active| if (active.attempt == attempt and active.submit_call == in_call) {
+        active.submit_call = call;
+        if (call == null) {
+            active.submitting = false;
+            setSignInSubmitError(a.gpa, active, "Couldn't submit code: Engine not connected");
+        }
+    };
+    a.redraw();
+}
+
+fn onSignInComplete(a: *App, id: u64, r: rpc.Reply) void {
+    const p = &a.view.agents;
+    const s = if (p.sign_in) |*x| x else return;
+    if (s.submit_call != id and s.submit_call != in_call) return;
+    s.submit_call = null;
+    s.submitting = false;
+    defer a.redraw();
+    switch (r) {
+        .ok => {
+            clearFailure(a);
+            p.sign_in_code.clear();
+            p.focus_sign_in_code = false;
+            s.deinit(a.gpa);
+            p.sign_in = null;
+            bump(a, null);
+        },
+        .err => |e| setSignInSubmitError(a.gpa, s, friendly(e)),
+        else => {},
     }
 }
 
@@ -413,6 +499,8 @@ pub fn cancelSignIn(a: *App) void {
     const p = &a.view.agents;
     var s = p.sign_in orelse return;
     p.sign_in = null;
+    p.sign_in_code.clear();
+    p.focus_sign_in_code = false;
     defer s.deinit(a.gpa);
     if (s.login_id) |login| cancelLogin(a, login);
     a.redraw();
@@ -499,6 +587,104 @@ pub fn setCompact(a: *App, pct: ?u8) void {
     p.compact = .ready;
     p.compact_pct = pct;
     p.err.clearRetainingCapacity();
+}
+
+/// Inspect Native Flint status & host unified memory on the target device.
+pub fn loadFlint(a: *App) void {
+    const p = &a.view.agents;
+    if (!live(a)) return;
+    p.flint = .loading;
+    send(a, &p.flint_call, "GetNativeFlintStatus", .{ .targetDeviceId = p.target }, .of(App, a, onFlint));
+}
+
+pub fn startFlint(a: *App) void {
+    const flint = @import("native_flint.zig");
+    const p = &a.view.agents;
+    if (!live(a) or p.flint_busy) return;
+    p.flint_busy = true;
+    p.flint_err.clearRetainingCapacity();
+    const ctx = flint.effectiveContext(&p.flint_status, p.flint_context);
+    const dir: ?[]const u8 = if (p.flint_custom_dir.items.len > 0)
+        p.flint_custom_dir.items
+    else if (p.flint_status.checkpoint_dir.items.len > 0)
+        p.flint_status.checkpoint_dir.items
+    else
+        null;
+    send(a, &p.flint_call, "StartNativeFlint", .{
+        .checkpointDir = dir,
+        .context = ctx,
+        .targetDeviceId = p.target,
+    }, .of(App, a, onFlintToggle));
+    a.redraw();
+}
+
+pub fn stopFlint(a: *App) void {
+    const p = &a.view.agents;
+    if (!live(a) or p.flint_busy) return;
+    p.flint_busy = true;
+    p.flint_err.clearRetainingCapacity();
+    send(a, &p.flint_call, "StopNativeFlint", .{ .targetDeviceId = p.target }, .of(App, a, onFlintToggle));
+    a.redraw();
+}
+
+pub fn pickFlintFolder(a: *App) void {
+    const p = &a.view.agents;
+    if (p.flint_busy or p.flint_status.state == .running) return;
+    const paths = (nanoui.dialog.open(a.gpa, .{
+        .title = "Choose Flint INT4 weights folder",
+        .button = "Choose",
+        .files = false,
+        .directories = true,
+    }) catch return) orelse return;
+    defer nanoui.dialog.freePaths(a.gpa, paths);
+    if (paths.len == 0) return;
+    setText(a.gpa, &p.flint_custom_dir, paths[0]);
+    p.flint_err.clearRetainingCapacity();
+    a.redraw();
+}
+
+/// Inject a Native Flint status snapshot (tests and visual fixtures).
+pub fn setFlintStatus(a: *App, v: json.Value) void {
+    const p = &a.view.agents;
+    p.flint_status.replaceFromJson(a.gpa, v) catch {
+        p.flint = .failed;
+        setText(a.gpa, &p.flint_err, "Unexpected Native Flint status reply");
+        return;
+    };
+    p.flint = .ready;
+    if (p.flint_context == null and p.flint_status.context > 0) p.flint_context = p.flint_status.context;
+    p.flint_err.clearRetainingCapacity();
+}
+
+fn onFlint(a: *App, id: u64, r: rpc.Reply) void {
+    const p = &a.view.agents;
+    if (!current(&p.flint_call, id)) return;
+    p.flint_busy = false;
+    switch (r) {
+        .ok => |v| setFlintStatus(a, v),
+        .err => |e| {
+            p.flint = .failed;
+            setText(a.gpa, &p.flint_err, friendly(e));
+        },
+        else => {},
+    }
+    a.redraw();
+}
+
+fn onFlintToggle(a: *App, id: u64, r: rpc.Reply) void {
+    const p = &a.view.agents;
+    if (!current(&p.flint_call, id)) return;
+    p.flint_busy = false;
+    switch (r) {
+        .ok => |v| {
+            setFlintStatus(a, v);
+            p.flint_custom_dir.clearRetainingCapacity();
+            if (p.target == null) _ = @import("model_picker.zig").refreshCatalog(a, "graff");
+        },
+        .err => |e| setText(a.gpa, &p.flint_err, friendly(e)),
+        else => {},
+    }
+    a.redraw();
 }
 
 /// `save` writes a level; null reads the device's.
@@ -619,6 +805,12 @@ pub fn setTarget(a: *App, target: ?[]const u8) void {
     p.draft_saving = false;
     p.compact = .idle;
     p.compact_saving = false;
+    p.flint = .idle;
+    p.flint_busy = false;
+    p.flint_call = null;
+    p.flint_context = null;
+    p.flint_custom_dir.clearRetainingCapacity();
+    p.flint_err.clearRetainingCapacity();
     p.titles = .idle;
     p.models = .idle;
     p.title_menu = null;
@@ -675,6 +867,7 @@ pub fn page(c: *ui.Context, a: *App, k: theme.Colors) void {
             rows.list(c, a, k);
         },
     }
+    cards.nativeFlintCard(c, a, k);
     cards.draftCard(c, a, k);
     cards.botsCard(c, a, k);
     cards.titlesCard(c, a, k);
@@ -717,9 +910,10 @@ pub fn errorStrip(c: *ui.Context, k: theme.Colors, message: []const u8, w: f32) 
 }
 
 /// `skeleton_rows`: bars whose washes breathe one after another.
-fn skeleton(c: *ui.Context, k: theme.Colors, count: usize) void {
-    const delta: f32 = @floatCast(@mod(c.time / 2.4, 1.0));
-    kit.loaderFrame(c, 1.0 / 30.0);
+pub fn skeleton(c: *ui.Context, k: theme.Colors, count: usize) void {
+    // Reduced motion: still bars, and no frames for them.
+    const delta: f32 = if (c.reduced_motion) 0 else @floatCast(@mod(c.time / 2.4, 1.0));
+    if (!c.reduced_motion) kit.loaderFrame(c, 1.0 / 30.0);
     const col = ui.div(c).column().wFull().gap(6).py(4);
     defer col.end();
     for (0..count) |i| {

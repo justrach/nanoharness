@@ -1,7 +1,7 @@
 //! Native equation/prose flow. Ordinary paragraphs stay on richText's fast
 //! path. Math paragraphs are wrapped at word boundaries with a shared baseline.
-//! A single transparent, geometrically mapped source run per line supplies
-//! native selection/Copy; visible fragments are controls, not duplicate text.
+//! One selection-only text node maps the whole source to positioned lines.
+//! Visible fragments are controls, not duplicate selectable text.
 const std = @import("std");
 const ui = @import("nanoui").ui;
 const md = @import("markdown.zig");
@@ -56,9 +56,13 @@ fn width(c: *ui.Context, in: md.Inline, st: ui.TextStyle) f32 {
 
 pub fn draw(c: *ui.Context, in: md.Inline, style: ui.TextStyle, color: ui.Color, rich: Rich) void {
     const area = ui.div(c).column().wFull();
+    c.node(area.index).layout_dependent = true;
     defer area.end();
     const old = c.rects.get(c.node(area.index).id);
-    if (old == null) c.changed = true;
+    // `area` is `layout_dependent`, so `ui.frame.run` schedules a bounded
+    // post-layout frame when a newly mounted math container acquires its
+    // measured width; never set `c.changed = true` inside build passes where
+    // layout has not run yet.
     const room = @max(1, if (old) |r| r.w else c.size.w - 40);
     var st = style;
     st.wrap = false;
@@ -80,22 +84,27 @@ pub fn draw(c: *ui.Context, in: md.Inline, style: ui.TextStyle, color: ui.Color,
             };
             const source = if (bold) c.print("\\boldsymbol{{{s}}}", .{m.source}) else m.source;
             var equation = math.layout(c.alloc(), source, m.display, st.size, st.color orelse color);
-            var w: f32 = 0;
-            var a = ascent;
-            var d = depth;
             if (equation) |*eq| {
                 const scale = @min(1, room / eq.width);
                 eq.width *= scale;
                 eq.height *= scale;
                 eq.ascent *= scale;
                 eq.depth *= scale;
-                w = eq.width;
-                a = eq.ascent;
-                d = eq.depth;
+                fs.append(c.alloc(), .{ .start = at, .end = m.end, .width = eq.width, .ascent = eq.ascent, .depth = eq.depth, .equation = eq.*, .group = group, .display = m.display }) catch return;
             } else {
-                w = width(c, slice(c, in, at, m.end), st);
+                const fallback = slice(c, in, at, m.end);
+                const fallback_width = width(c, fallback, st);
+                if (fallback_width > room) {
+                    const wrapped = c.text.wrapAttributed(fallback.text, st, fallback.spans, room);
+                    for (wrapped, 0..) |part, pi| {
+                        const end = if (pi + 1 < wrapped.len) wrapped[pi + 1].start else fallback.text.len;
+                        fs.append(c.alloc(), .{ .start = at + part.start, .end = at + end, .width = width(c, slice(c, in, at + part.start, at + end), st), .ascent = ascent, .depth = depth, .group = group }) catch return;
+                        group += 1;
+                    }
+                } else {
+                    fs.append(c.alloc(), .{ .start = at, .end = m.end, .width = fallback_width, .ascent = ascent, .depth = depth, .group = group, .display = m.display }) catch return;
+                }
             }
-            fs.append(c.alloc(), .{ .start = at, .end = m.end, .width = w, .ascent = a, .depth = d, .equation = equation, .group = group, .display = m.display }) catch return;
             at = m.end;
             mi += 1;
             continue;
@@ -153,31 +162,19 @@ pub fn draw(c: *ui.Context, in: md.Inline, style: ui.TextStyle, color: ui.Color,
         i = end;
     }
     if (line.end > line.from) lines.append(c.alloc(), line) catch return;
-    for (lines.items, 0..) |ln, li| {
-        ui.key(c, c.print("equation-line-{d}", .{li}));
-        const row = ui.div(c).wFull().h(ln.ascent + ln.depth);
-        defer row.end();
-        var x: f32 = if (ln.centered) @max(0, (room - ln.width) / 2) else 0;
-        const start_x = x;
-        for (fs.items[ln.from..ln.end]) |f| {
-            if (f.hard_break) continue;
-            const box = ui.div(c).absolute().offset(x, ln.ascent - f.ascent).size(f.width, f.ascent + f.depth).control();
-            if (f.equation) |eq| {
-                if (!ui.svg(c, .{ .key = eq.svg, .bytes = eq.svg, .width = eq.width, .height = eq.height })) rich(c, slice(c, in, f.start, f.end), st);
-            } else rich(c, slice(c, in, f.start, f.end), st);
-            box.end();
-            x += f.width;
-        }
-        // A continuous source run prevents Copy from inserting a newline
-        // between every word or replacing equations by their visual glyphs.
+    var positioned: std.ArrayList(ui.PositionedTextLine) = .empty;
+    var y: f32 = 0;
+    for (lines.items) |ln| {
         const first = fs.items[ln.from].start;
         var last = fs.items[ln.end - 1].end;
-        if (last > first and in.text[last - 1] == '\n') last -= 1;
+        const height = ln.ascent + ln.depth;
+        defer y += height;
+        if (fs.items[ln.end - 1].hard_break) last -= 1;
         if (last <= first) continue;
         const source = in.text[first..last];
         const raw = c.text.layout(source, st);
         const glyphs = c.alloc().dupe(@TypeOf(raw.glyphs[0]), raw.glyphs) catch return;
-        var fx = start_x;
+        var fx = lineStart(ln, room);
         var gi: usize = 0;
         for (fs.items[ln.from..ln.end]) |f| {
             if (f.hard_break) continue;
@@ -190,14 +187,34 @@ pub fn draw(c: *ui.Context, in: md.Inline, style: ui.TextStyle, color: ui.Color,
             }
             fx += f.width;
         }
-        var invisible = st;
-        invisible.color = ui.Color.transparent;
-        invisible.line_height = ln.ascent + ln.depth;
-        _ = c.leaf(.{ .width = .fill, .height = .{ .px = ln.ascent + ln.depth }, .selectable = true }, .{ .text = .{
-            .str = source,
-            .style = invisible,
+        positioned.append(c.alloc(), .{ .start = first, .end = last, .y = y, .height = height, .layout = .{ .glyphs = glyphs, .width = fx } }) catch return;
+    }
+    if (positioned.items.len > 0) {
+        ui.key(c, "equation-source");
+        _ = c.leaf(.{ .absolute = true, .width = .fill, .height = .fill, .selectable = true }, .{ .text = .{
+            .str = in.text,
+            .style = st,
             .color = .transparent,
-            .cut_lay = .{ .glyphs = glyphs, .width = fx },
+            .positioned_lines = positioned.items,
         } }, null);
     }
+    for (lines.items, 0..) |ln, li| {
+        ui.key(c, c.print("equation-line-{d}", .{li}));
+        const row = ui.div(c).wFull().h(ln.ascent + ln.depth);
+        defer row.end();
+        var x = lineStart(ln, room);
+        for (fs.items[ln.from..ln.end]) |f| {
+            if (f.hard_break) continue;
+            const box = ui.div(c).absolute().offset(x, ln.ascent - f.ascent).size(f.width, f.ascent + f.depth).control();
+            if (f.equation) |eq| {
+                if (!ui.svg(c, .{ .key = eq.svg, .bytes = eq.svg, .width = eq.width, .height = eq.height })) rich(c, slice(c, in, f.start, f.end), st);
+            } else rich(c, slice(c, in, f.start, f.end), st);
+            box.end();
+            x += f.width;
+        }
+    }
+}
+
+fn lineStart(line: Line, room: f32) f32 {
+    return if (line.centered) @max(0, (room - line.width) / 2) else 0;
 }

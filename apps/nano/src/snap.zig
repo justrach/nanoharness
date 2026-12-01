@@ -6,6 +6,10 @@
 //!     {"width": 1200, "height": 780, "dark": false, "scale": 2,
 //!      "spaces": [...], "chats": [...], "devices": [...], "sessions": [...],
 //!      "open": "chat id", "surface": "frosted", // optional surface treatment
+//!      "sessionsBefore": [[...], ...], // earlier session snapshots, in order
+//!      "openTabs": ["chat id", ...], "queue": [...], // the open chat's queue
+//!      "chatsAfterOpen": [...], // the chats once more, after the opens
+//!      "transcriptCompactMode": false,          // optional; default on
 //!      "workspaceScope": "local", "auth": {...}, "codegraff": {...},
 //!      "transcripts": {"chat id": [entry, ...]},  // as a doc reset's
 //!      "steps": [{"press": "cmd+d"}, {"composer": "hey"}, {"type": "x"},
@@ -55,6 +59,9 @@ pub fn main(init: std.process.Init) !void {
     a.dark = dark;
     a.offscreen = true;
     if (str(scene, "surface")) |s| a.settings.setText("surface", s);
+    // Earlier session snapshots, as the engine's watch would have sent them
+    // before the scene's own: the history a row's state is read from.
+    if (scene.get("sessionsBefore")) |v| if (v == .array) for (v.array.items) |snapshot| try a.sessions.replace(snapshot);
     inline for (.{ .{ "spaces", &a.spaces }, .{ "chats", &a.chats }, .{ "devices", &a.devices }, .{ "sessions", &a.sessions } }) |l| {
         if (scene.get(l[0])) |v| try l[1].replace(v);
     }
@@ -76,7 +83,19 @@ pub fn main(init: std.process.Init) !void {
     if (str(scene, "selectedSpace") orelse first(scene, "spaces", "id")) |sp| {
         if (a.space == null) a.space = try gpa.dupe(u8, sp);
     }
-    if (str(scene, "open")) |id| a.openChat(id, null);
+    if (scene.get("openTabs")) |v| if (v == .array) for (v.array.items) |id| if (id == .string) a.openChatInTab(id.string);
+    if (str(scene, "open")) |id| {
+        if (scene.get("openTabs") != null) a.openChatInTab(id) else a.openChat(id, null);
+        if (scene.get("queue")) |v| try a.queue.replace(v);
+        // The chats again, as the engine's watch sends them after the opens:
+        // tabs restored at launch hold chats not seen since.
+        if (scene.get("chatsAfterOpen")) |v| {
+            try a.chats.replace(v);
+            @import("workspace.zig").sortChats(a.chats.items);
+        }
+        if (scene.get("toolProgress")) |v| try @import("app_progress.zig").apply(&a, id, v);
+    }
+    applyPostOpenExtras(&a, scene);
     if (str(scene, "openSettings")) |sec_key| {
         if (@import("settings.zig").Section.fromKey(sec_key)) |sec| a.settings.setSection(sec);
         @import("view_settings.zig").open(&a);
@@ -141,6 +160,9 @@ pub fn main(init: std.process.Init) !void {
             t.click(p[0], p[1]);
         } else if (point(o, "hover")) |p| {
             t.moveTo(p[0], p[1]);
+        } else if (o.get("scroll")) |v| {
+            const p = floats(v, 3) orelse return fail(n, "scroll takes [x, y, dy]", .{});
+            t.scroll(p[0], p[1], p[2]);
         } else if (o.get("drag")) |v| {
             const p = floats(v, 4) orelse return fail(n, "drag takes [x1, y1, x2, y2]", .{});
             t.drag(p[0], p[1], p[2], p[3]);
@@ -232,6 +254,7 @@ fn parity(init: std.process.Init, scene: json.ObjectMap, name: []const u8, out: 
     try applySceneExtras(&a, arena, scene);
     if (str(scene, "selectedChat")) |id| {
         a.openChat(id, null);
+        if (scene.get("toolProgress")) |v| try @import("app_progress.zig").apply(&a, id, v);
         if (scene.get("transcript")) |v| {
             var frame = (reset(arena, v) orelse return error.OutOfMemory);
             // The chat's context meter rides its transcript frame.
@@ -239,6 +262,7 @@ fn parity(init: std.process.Init, scene: json.ObjectMap, name: []const u8, out: 
             a.transcript.apply(frame) catch {};
         }
     }
+    applyPostOpenExtras(&a, scene);
     if (str(scene, "openSettings")) |sec_key| {
         if (@import("settings.zig").Section.fromKey(sec_key)) |sec| a.settings.setSection(sec);
         @import("view_settings.zig").open(&a);
@@ -378,7 +402,15 @@ fn copyFixed(dst: []u8, len_slot: *usize, src: []const u8) void {
 
 fn applySceneExtras(a: *App, arena: std.mem.Allocator, scene: json.ObjectMap) !void {
     if (str(scene, "uiMode")) |m| {
-        if (std.mem.eql(u8, m, "zen")) a.settings.applyUiMode(.zen) else if (std.mem.eql(u8, m, "developer")) a.settings.applyUiMode(.developer);
+        if (std.mem.eql(u8, m, "zen")) a.settings.applyUiMode(.zen) else if (std.mem.eql(u8, m, "developer")) a.settings.applyUiMode(.developer) else if (std.mem.eql(u8, m, "design")) a.settings.applyUiMode(.design);
+    }
+    // "transcriptCompactMode": false draws the transcript expanded.
+    if (scene.get("transcriptCompactMode")) |v| if (v == .bool) a.settings.set(.transcript_compact_mode, v.bool);
+    if (str(scene, "uiFontFamily")) |f| {
+        a.settings.setUiFontFamily(@import("settings.zig").UiFontFamily.fromKey(f));
+    }
+    if (str(scene, "motionScheme")) |ms| {
+        a.settings.setMotionScheme(@import("settings.zig").MotionScheme.fromKey(ms));
     }
     if (scene.get("harnesses")) |v| try a.harnesses.replace(v);
     if (scene.get("models")) |v| {
@@ -401,9 +433,6 @@ fn applySceneExtras(a: *App, arena: std.mem.Allocator, scene: json.ObjectMap) !v
         if (u.get("desktopUpdate")) |b| if (b == .bool) {
             a.updates.desktop_update = b.bool;
         };
-        if (u.get("appReady")) |b| if (b == .bool) {
-            a.updates.app_ready = b.bool;
-        };
         if (u.get("appCanInstall")) |b| if (b == .bool) {
             a.updates.app_can_install = b.bool;
         };
@@ -413,6 +442,9 @@ fn applySceneExtras(a: *App, arena: std.mem.Allocator, scene: json.ObjectMap) !v
         if (str(u, "appLatest")) |ver| {
             copyFixed(&a.release.latest, &a.release.latest_len, ver);
             a.release.succeeded = true;
+            if (u.get("appReady")) |b| if (b == .bool and b.bool) {
+                a.updates.setAppInstalled(ver);
+            };
         }
         if (str(u, "graffKind")) |gk| {
             if (std.mem.eql(u8, gk, "none")) a.updates.graff_kind = .none else if (std.mem.eql(u8, gk, "updating")) a.updates.graff_kind = .updating else if (std.mem.eql(u8, gk, "updated")) a.updates.graff_kind = .updated else if (std.mem.eql(u8, gk, "available")) a.updates.graff_kind = .available;
@@ -441,6 +473,41 @@ fn applySceneExtras(a: *App, arena: std.mem.Allocator, scene: json.ObjectMap) !v
     };
 }
 
+fn applyPostOpenExtras(a: *App, scene: json.ObjectMap) void {
+    if (str(scene, "splitChat")) |sid| {
+        a.splitPane(.horizontal);
+        a.openChat(sid, null);
+        a.focusPane(0);
+    }
+    if (str(scene, "designPreset")) |p| {
+        if (std.mem.eql(u8, p, "mobile")) a.view.design.setPreset(.mobile) else if (std.mem.eql(u8, p, "tablet")) a.view.design.setPreset(.tablet) else if (std.mem.eql(u8, p, "desktop")) a.view.design.setPreset(.desktop);
+    }
+    if (flag(scene, "openDesignCanvas")) {
+        @import("app_panels.zig").openDesignCanvas(a);
+        if (flag(scene, "designSamplePins")) {
+            a.view.design.pin_mode = true;
+            if (a.view.design.addPinNorm(0.28, 0.24)) |ix| a.view.design.pins[ix].note.set("Tighten card spacing to 12px");
+            if (a.view.design.addPinNorm(0.64, 0.56)) |ix| a.view.design.pins[ix].note.set("Check WCAG contrast on mute badge");
+        }
+    }
+    if (str(scene, "openBrowserUrl")) |url| {
+        @import("app_browser.zig").openLink(a, a.selected orelse "default", url);
+    }
+    if (str(scene, "browseState")) |bs| {
+        const bc = a.ensureBrowseClient();
+        if (std.mem.eql(u8, bs, "needs_browse_install")) {
+            bc.state = .needs_browse_install;
+        } else if (std.mem.eql(u8, bs, "waiting_browse_launch")) {
+            bc.state = .waiting_browse_launch;
+        } else if (std.mem.eql(u8, bs, "pairing_pending")) {
+            bc.state = .pairing_pending;
+            bc.pair.code_display = "482 917".*;
+        } else if (std.mem.eql(u8, bs, "discovered")) {
+            bc.state = .discovered;
+        }
+    }
+}
+
 /// Runs frames until the view is still, giving every chat on screen (the
 /// open one, its split's other panes) its transcript from the scene.
 fn settle(t: *ui.Tester, a: *App, transcripts: ?json.ObjectMap, context_usage: ?json.Value, arena: std.mem.Allocator) void {
@@ -465,6 +532,11 @@ fn settle(t: *ui.Tester, a: *App, transcripts: ?json.ObjectMap, context_usage: ?
     if (transcripts) |all| {
         for (a.peers.items) |*p| if (p.transcript.entries.items.len == 0) if (all.get(p.id)) |v| {
             p.transcript.apply(reset(arena, v) orelse continue) catch {};
+            filled = true;
+        };
+        for (a.panels.tabs.items) |tab| if (tab.agent) |sub| if (sub.transcript.entries.items.len == 0) if (all.get(sub.doc)) |v| {
+            sub.transcript.apply(reset(arena, v) orelse continue) catch {};
+            sub.loaded = true;
             filled = true;
         };
     }

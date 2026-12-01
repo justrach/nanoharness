@@ -25,9 +25,9 @@ pub const Stage = struct {
     /// Index into the model's levels; null for the model's default.
     level: ?usize = null,
     orchestrator: ?[]u8 = null,
+    service_tier: ?[]u8 = null,
     error_text: ?[]const u8 = null,
     compact: bool = false,
-    fast: bool = false,
 };
 
 pub const Catalog = struct {
@@ -112,6 +112,11 @@ pub const State = struct {
     anchor: ?ui.Rect = null,
     favorites: std.ArrayList(Favorite) = .empty,
     loaded_favorites: bool = false,
+    /// The Starred list as it stood when it was shown (`snapshotStarred`),
+    /// owned: unstarring a row while the picker is open leaves it in place,
+    /// hollow, to be starred again; the list regroups the next time.
+    shown_starred: std.ArrayList(Favorite) = .empty,
+    starred_snapshot: bool = false,
     catalogs: std.StringHashMapUnmanaged(*Catalog) = .empty,
     /// A click is applied before the next frame, never freeing text that
     /// the current frame's composer or rows still borrow.
@@ -156,6 +161,7 @@ pub const State = struct {
             s.retired_strings.append(gpa, st.harness) catch gpa.free(st.harness);
             s.retired_strings.append(gpa, st.model) catch gpa.free(st.model);
             if (st.orchestrator) |orch| s.retired_strings.append(gpa, orch) catch gpa.free(orch);
+            if (st.service_tier) |tier| s.retired_strings.append(gpa, tier) catch gpa.free(tier);
         }
         s.stage = null;
         s.dragging = false;
@@ -183,6 +189,8 @@ pub const State = struct {
             gpa.free(f.model);
         }
         s.favorites.deinit(gpa);
+        s.freeShownStarred(gpa);
+        s.shown_starred.deinit(gpa);
         var it = s.catalogs.valueIterator();
         while (it.next()) |item| {
             const cat = item.*;
@@ -199,6 +207,32 @@ pub const State = struct {
             if (p.model) |v| gpa.free(v);
             if (p.reasoning) |v| gpa.free(v);
         }
+    }
+
+    /// The Starred rows stay in this order, starred or not, until the next
+    /// snapshot (the picker opening, or its Starred tab chosen).
+    pub fn snapshotStarred(s: *State, gpa: Allocator) void {
+        s.freeShownStarred(gpa);
+        s.starred_snapshot = true;
+        for (s.favorites.items) |f| {
+            const h = gpa.dupe(u8, f.harness) catch continue;
+            const m = gpa.dupe(u8, f.model) catch {
+                gpa.free(h);
+                continue;
+            };
+            s.shown_starred.append(gpa, .{ .harness = h, .model = m }) catch {
+                gpa.free(h);
+                gpa.free(m);
+            };
+        }
+    }
+
+    fn freeShownStarred(s: *State, gpa: Allocator) void {
+        for (s.shown_starred.items) |f| {
+            gpa.free(f.harness);
+            gpa.free(f.model);
+        }
+        s.shown_starred.clearRetainingCapacity();
     }
 
     pub fn favorite(s: *const State, harness: []const u8, model: []const u8) bool {
@@ -241,6 +275,9 @@ pub fn copyModels(to: *workspace.Models, models: []const workspace.Model) !void 
         n.reasoning_default = if (m.reasoning_default) |v| try gpa.dupe(u8, v) else null;
         n.orchestrator_supported = m.orchestrator_supported;
         n.orchestrator_default = if (m.orchestrator_default) |v| try gpa.dupe(u8, v) else null;
+        n.service_tier_supported = m.service_tier_supported;
+        n.service_tier_ultrafast = m.service_tier_ultrafast;
+        n.service_tier_default = if (m.service_tier_default) |v| try gpa.dupe(u8, v) else null;
         const levels = try gpa.alloc([]const u8, m.levels.len);
         for (m.levels, levels) |v, *l| l.* = try gpa.dupe(u8, v);
         n.levels = levels;
@@ -251,6 +288,15 @@ pub fn copyModels(to: *workspace.Models, models: []const workspace.Model) !void 
 }
 
 pub fn ensureCatalog(a: *App, harness: []const u8, refresh: bool) ?*Catalog {
+    return requestCatalog(a, harness, refresh, false);
+}
+
+/// Explicit user-triggered live catalog refresh (`ListModels {"force": true}`).
+pub fn refreshCatalog(a: *App, harness: []const u8) ?*Catalog {
+    return requestCatalog(a, harness, true, true);
+}
+
+fn requestCatalog(a: *App, harness: []const u8, refresh: bool, force: bool) ?*Catalog {
     const p = &a.view.model_picker;
     const cat = p.catalogs.get(harness) orelse blk: {
         const cat = a.gpa.create(Catalog) catch return null;
@@ -268,7 +314,12 @@ pub fn ensureCatalog(a: *App, harness: []const u8, refresh: bool) ?*Catalog {
     };
     if (!cat.loading and (!cat.loaded or refresh) and a.engine.up()) {
         cat.loading = true;
-        a.request(@import("requests.zig").listModels(harness), .of(Catalog, cat, Catalog.reply));
+        const reqs = @import("requests.zig");
+        if (force) {
+            a.request(reqs.listModelsForce(harness), .of(Catalog, cat, Catalog.reply));
+        } else {
+            a.request(reqs.listModels(harness), .of(Catalog, cat, Catalog.reply));
+        }
     }
     return cat;
 }
@@ -332,6 +383,8 @@ pub fn route(m: workspace.Model) []const u8 {
 /// name and mark. Never used to filter a live catalog.
 pub fn providerInfo(id: []const u8) struct { name: []const u8, icon: icons.Name } {
     const P = struct { []const u8, []const u8, icons.Name };
+    const flint = @import("native_flint.zig");
+    if (std.mem.eql(u8, id, flint.provider)) return .{ .name = flint.name, .icon = .globe };
     const table = [_]P{
         .{ "anthropic", "Anthropic", .@"claude-mark" },   .{ "codegraff", "Codegraff", .@"graff-mark" },
         .{ "deepseek", "DeepSeek", .@"maker-deepseek" },  .{ "openai", "OpenAI", .@"openai-mark" },
@@ -474,7 +527,9 @@ pub fn rows(a: *const App, gpa: Allocator) ![]Row {
         return out.toOwnedSlice(gpa);
     }
     if (p.starred) {
-        for (0..4) |b_rank| for (p.favorites.items) |f| {
+        // As shown: a row unstarred meanwhile keeps its place.
+        const starred = if (p.starred_snapshot) p.shown_starred.items else p.favorites.items;
+        for (0..4) |b_rank| for (starred) |f| {
             if (a.selected != null and !std.mem.eql(u8, f.harness, harness)) continue;
             for (modelsFor(a, f.harness)) |m| if (billingRank(m.billing) == b_rank and std.mem.eql(u8, m.id, f.model) and searchRank(query, m) != null) {
                 try out.append(gpa, .{ .harness = f.harness, .model = m });
@@ -601,6 +656,35 @@ test "subscription models and routes come before non-subscription credits and AP
     try testing.expectEqualStrings("kimi/kimi-for-coding", searched[0].model.id);
     try testing.expectEqualStrings("kimi/k3.1-pro", searched[1].model.id);
     try testing.expectEqualStrings("codegraff/kimi-k3", searched[2].model.id);
+}
+
+test "Native Flint follows the live Graff catalog without invented reasoning" {
+    const flint = @import("native_flint.zig");
+    var a: App = .init(testing.allocator, testing.io, 1);
+    defer a.deinit();
+    a.new_harness = try testing.allocator.dupe(u8, "graff");
+    a.models_for = try testing.allocator.dupe(u8, "graff");
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    try testing.expectEqual(@as(usize, 0), (try rows(&a, arena.allocator())).len);
+
+    // A synthetic live engine reply, not a built-in fallback model.
+    const reply = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\[{"id":"nanoattention/flint","label":"Flint","billing":"local","reasoningLevels":[]}]
+    , .{});
+    defer reply.deinit();
+    try a.models.replace(reply.value);
+    const grouped = try rows(&a, arena.allocator());
+    try testing.expectEqual(@as(usize, 2), grouped.len);
+    try testing.expectEqualStrings(flint.name, grouped[0].header.?);
+    try testing.expectEqualStrings(flint.model, grouped[1].model.id);
+    try testing.expectEqual(@as(usize, 0), grouped[1].model.levels.len);
+    try testing.expect(grouped[1].model.reasoning_default == null);
+    try testing.expectEqualStrings("Runs locally", billingLabel(grouped[1].model.billing.?));
+    try testing.expectEqual(icons.Name.globe, modelIcon(grouped[1].model));
+
+    try copyModels(&a.models, &.{});
+    try testing.expectEqual(@as(usize, 0), (try rows(&a, arena.allocator())).len);
 }
 
 test "ScalarTransition glides from pointer release position to snapped effort stop" {

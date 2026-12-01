@@ -107,6 +107,7 @@ pub fn main(init: std.process.Init) !void {
                 return e;
             };
             a.sessions.items[0] = replaySession(&a.transcript, a.nowMs());
+            a.sessions.revision +%= 1;
             dirty = true;
         }
         if (wake_at) |w| if (elapsed >= w) {
