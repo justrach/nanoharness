@@ -9,6 +9,7 @@ const ui = nanoui.ui;
 const theme = @import("theme.zig");
 const icons = @import("icons.zig");
 const kit = @import("view_kit.zig");
+const status_view = @import("view_status.zig");
 const tip = @import("view_tooltip.zig");
 const chrome = @import("panel_chrome.zig");
 const tabs = @import("tabs.zig");
@@ -417,7 +418,9 @@ pub fn chatHeader(
                 projectAnchor(c, a, pane_ix, c.node(lead.index).id);
                 ui.div(c).size(5, 5).rounded(2.5).bg(k.accent.alpha(0.92)).end();
             }
-            icons.icon(c, proj_icon, 12.5, ui.Color.white.alpha(if (focused) 0.78 else 0.45), 0);
+            // The session's state in place of the folder, as a tab shows it.
+            if (!status_view.glyph(c, k, status_view.ofId(a, cid), .{ .box = 12.5, .dot = 6, .surface = .caption, .chat = cid }))
+                icons.icon(c, proj_icon, 12.5, ui.Color.white.alpha(if (focused) 0.78 else 0.45), 0);
             const title_style: ui.TextStyle = .{
                 .size = 11.5,
                 .line_height = 15,

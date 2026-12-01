@@ -27,6 +27,48 @@ pub const State = enum {
     idle,
 };
 
+/// What a state looks like wherever it is drawn: the sidebar's rows, the
+/// tab strip and the fullscreen pane captions all read this one table.
+pub const Glyph = enum { none, spinner, dot, ring, check };
+pub const Role = enum { none, accent, danger, success, muted };
+pub const Look = struct { glyph: Glyph, role: Role, label: ?[]const u8 };
+
+pub fn look(s: State) Look {
+    return switch (s) {
+        .needs_you => .{ .glyph = .dot, .role = .accent, .label = "Input" },
+        .failed => .{ .glyph = .dot, .role = .danger, .label = "Failed" },
+        .working => .{ .glyph = .spinner, .role = .muted, .label = "Working" },
+        .stale => .{ .glyph = .dot, .role = .muted, .label = "No update" },
+        .finished => .{ .glyph = .check, .role = .success, .label = "Done" },
+        .unread => .{ .glyph = .ring, .role = .accent, .label = "Unread" },
+        .idle => .{ .glyph = .none, .role = .none, .label = null },
+    };
+}
+
+/// How loudly a state asks to be looked at: a surface that stands for
+/// several sessions (a workspace tab, a pane's tab group) shows its loudest.
+/// Needs you outranks everything.
+pub fn rank(s: State) u8 {
+    return switch (s) {
+        .needs_you => 6,
+        .failed => 5,
+        .working => 4,
+        .stale => 3,
+        .finished => 2,
+        .unread => 1,
+        .idle => 0,
+    };
+}
+
+pub fn louder(a: State, b: State) State {
+    return if (rank(b) > rank(a)) b else a;
+}
+
+/// A question or a failure: what "Needs you" collects and ⇧⌘J visits.
+pub fn wantsYou(s: State) bool {
+    return s == .needs_you or s == .failed;
+}
+
 /// How the last settle of a run ended, as far as this client saw it.
 pub const Outcome = enum { unknown, succeeded, stopped };
 
@@ -217,6 +259,44 @@ test "session state: a queued follow-up that is stopped undoes the earlier succe
     // with marker 2), then it was stopped.
     const ev = try track(&.{ sessionRow(.working, now - 90_000, "turn-1"), sessionRow(.working, now - 30_000, "turn-2"), sessionRow(.idle, now - 1_000, "turn-2") });
     try testing.expectEqual(Outcome.stopped, ev.outcome);
+}
+
+test "session state: one table maps each state to its glyph, colour and words" {
+    const want = [_]struct { State, Glyph, Role, ?[]const u8 }{
+        .{ .needs_you, .dot, .accent, "Input" },
+        .{ .failed, .dot, .danger, "Failed" },
+        .{ .working, .spinner, .muted, "Working" },
+        .{ .stale, .dot, .muted, "No update" },
+        .{ .finished, .check, .success, "Done" },
+        .{ .unread, .ring, .accent, "Unread" },
+        .{ .idle, .none, .none, null },
+    };
+    try testing.expectEqual(std.enums.values(State).len, want.len);
+    for (want) |w| {
+        const l = look(w[0]);
+        try testing.expectEqual(w[1], l.glyph);
+        try testing.expectEqual(w[2], l.role);
+        if (w[3]) |label| try testing.expectEqualStrings(label, l.label.?) else try testing.expect(l.label == null);
+    }
+    // Success colour and the check belong to a known success alone.
+    for (std.enums.values(State)) |s| {
+        try testing.expectEqual(s == .finished, look(s).role == .success);
+        try testing.expectEqual(s == .finished, look(s).glyph == .check);
+    }
+}
+
+test "session state: needs you outranks every other state" {
+    for (std.enums.values(State)) |s| {
+        try testing.expectEqual(State.needs_you, louder(s, .needs_you));
+        try testing.expectEqual(State.needs_you, louder(.needs_you, s));
+        if (s != .needs_you) try testing.expect(rank(.needs_you) > rank(s));
+        if (s != .idle) try testing.expect(rank(s) > rank(.idle));
+    }
+    try testing.expectEqual(State.failed, louder(.working, .failed));
+    try testing.expectEqual(State.working, louder(.working, .finished));
+    try testing.expectEqual(State.finished, louder(.unread, .finished));
+    try testing.expect(wantsYou(.needs_you) and wantsYou(.failed));
+    for ([_]State{ .working, .stale, .finished, .unread, .idle }) |s| try testing.expect(!wantsYou(s));
 }
 
 test "session state: a question waits however long it takes" {

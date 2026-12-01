@@ -11,6 +11,7 @@ const tip = @import("view_tooltip.zig");
 const rules = @import("rules.zig");
 const workspace = @import("workspace.zig");
 const session_state = @import("session_state.zig");
+const status_view = @import("view_status.zig");
 const App = @import("app.zig").App;
 const settings = @import("settings.zig");
 const GroupIndex = @import("sidebar_groups.zig").Index;
@@ -1434,7 +1435,7 @@ pub fn rowPreview(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat) 
     const r = ui.div(c).row().wFull().h(rowHeight(a, ch)).px(8).pt(6).pb(5).gap(4).itemsCenter();
     defer r.end();
     const now = a.nowMs();
-    statusSlot(c, k, rowMark(a, ch));
+    statusSlot(c, k, rowMark(a, ch), ch.id);
     marks(c, a, k, ch, l, false);
     const time = rules.relativeTime(c.alloc().alloc(u8, 16) catch &.{}, now, ch.timeMs());
     const title_w = widthOf(a) - 16 - 16 - l.marksW() - 4 - 6 - c.text.width(time, .{ .size = 11 });
@@ -1535,8 +1536,7 @@ fn cornerWidth(c: *ui.Context, a: *const App, ch: workspace.Chat, hovered: bool)
 fn cornerWidthWith(c: *ui.Context, a: *const App, ch: workspace.Chat, hovered: bool, mark_state: session_state.State, time: ?[]const u8) f32 {
     const st: ui.TextStyle = .{ .size = 10, .weight = theme.ui_medium_weight };
     if (hovered) return 4 + 11 + 4 + c.text.width(if (ch.archived) "Unarchive" else "Archive", st);
-    const word = statusWord(mark_state);
-    if (word) |w| return 6 + 4 + c.text.width(w, st);
+    if (session_state.look(mark_state).label) |w| return corner_glyph + 4 + c.text.width(w, st);
     return c.text.width(time orelse rules.relativeTime(c.alloc().alloc(u8, 16) catch &.{}, a.nowMs(), ch.timeMs()), st);
 }
 
@@ -1546,17 +1546,8 @@ pub fn rowMark(a: *const App, ch: workspace.Chat) session_state.State {
     return session_state.of(ch, workspace.sessionOf(a.sessions.items, ch.id), a.sessions.outcomes.evidence(ch.id), @import("app_question.zig").needsInput(a, ch.id), a.nowMs());
 }
 
-fn statusWord(mark: session_state.State) ?[]const u8 {
-    return switch (mark) {
-        .working => "Working",
-        .needs_you => "Input",
-        .failed => "Failed",
-        .finished => "Done",
-        .unread => "Unread",
-        .stale => "No update",
-        .idle => null,
-    };
-}
+/// The expanded row's corner glyph slot.
+const corner_glyph: f32 = 11;
 
 /// The expanded row's corner: its status in words, or how long ago;
 /// Archive under the pointer (true when clicked).
@@ -1580,21 +1571,12 @@ fn cornerWith(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, hove
         ui.text(c, if (ch.archived) "Unarchive" else "Archive", .{ .size = 10, .color = k.muted });
         return b.clicked();
     }
-    if (statusWord(mark)) |word| {
-        const color = switch (mark) {
-            .finished => k.success.alpha(0.9),
-            .needs_you, .unread => k.accent,
-            .failed => k.danger,
-            else => k.muted,
-        };
+    const look = session_state.look(mark);
+    if (look.label) |word| {
+        const color = status_view.color(k, look.role);
         const g = ui.div(c).row().gap(4).itemsCenter();
         defer g.end();
-        switch (mark) {
-            .working => kit.snake(c, k),
-            .finished => icons.icon(c, .check, 11, color, 0),
-            .unread => ring(c, 6, color),
-            else => kit.dot(c, 6, color),
-        }
+        _ = status_view.glyph(c, k, mark, .{ .box = corner_glyph, .dot = 6, .surface = .sidebar, .chat = ch.id });
         ui.text(c, word, .{ .size = 10, .weight = theme.ui_medium_weight, .color = color });
         return false;
     }
@@ -1688,7 +1670,7 @@ fn compactSearchRow(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat
     defer r.end();
     const hovered = r.hovered() and !@import("view_drag.zig").dragging(a);
     const now = a.nowMs();
-    statusSlot(c, k, rowMark(a, ch));
+    statusSlot(c, k, rowMark(a, ch), ch.id);
     marks(c, a, k, ch, l, o.lit or hovered);
     const time = rules.relativeTime(c.alloc().alloc(u8, 16) catch &.{}, now, ch.timeMs());
     const far = remote(a, ch);
@@ -1808,17 +1790,9 @@ fn sessionRowWith(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, 
         {
             const lead = ui.div(c).row().size(14, 14).center();
             defer lead.end();
-            switch (mark_state) {
-                .working => kit.snake(c, k),
-                .needs_you => kit.dot(c, 7, k.accent),
-                .failed => kit.dot(c, 7, k.danger),
-                .finished => icons.icon(c, .check, 11, k.success.alpha(0.9), 0),
-                .unread => ring(c, 7, k.accent),
-                .stale => kit.dot(c, 7, k.muted.alpha(0.6)),
-                .idle => {
-                    const hm = icons.harnessMark(ch.harness orelse "graff");
-                    icons.icon(c, hm.name, 13, (hm.brand orelse k.muted).alpha(if (ch.archived and !selected and !hovered) 0.45 else 0.88), 0);
-                },
+            if (!status_view.glyph(c, k, mark_state, .{ .box = 14, .dot = 7, .surface = .sidebar, .chat = ch.id })) {
+                const hm = icons.harnessMark(ch.harness orelse "graff");
+                icons.icon(c, hm.name, 13, (hm.brand orelse k.muted).alpha(if (ch.archived and !selected and !hovered) 0.45 else 0.88), 0);
             }
         }
         zenMonogramWith(c, k, ch, sp, 16);
@@ -1855,7 +1829,7 @@ fn sessionRowWith(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, 
     } else {
         const line = ui.div(c).row().wFull().h(18).gap(4).itemsCenter();
         defer line.end();
-        statusSlot(c, k, mark_state);
+        statusSlot(c, k, mark_state, ch.id);
         marksWith(c, a, k, ch, l, selected or hovered, sp);
         // In the frame's memory: the text is drawn after this returns.
         const time_w = if (hovered) 18 else c.text.width(time, .{ .size = 11 });
@@ -1904,23 +1878,12 @@ fn sessionRowWith(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, 
     if (r.clicked() and !drag.dragging(a)) a.openChatInTab(ch.id);
 }
 
-fn statusSlot(c: *ui.Context, k: theme.Colors, mark: session_state.State) void {
+/// A compact row's leading slot: the session's state, or a faint dot.
+fn statusSlot(c: *ui.Context, k: theme.Colors, mark: session_state.State, chat: []const u8) void {
+    if (status_view.glyph(c, k, mark, .{ .box = 13, .dot = 6, .surface = .sidebar, .chat = chat })) return;
     const s = ui.div(c).row().size(13, 13).center();
     defer s.end();
-    switch (mark) {
-        .working => kit.snake(c, k),
-        .finished => icons.icon(c, .check, 11, k.success.alpha(0.9), 0),
-        .needs_you => kit.dot(c, 6, k.accent.alpha(0.6)),
-        .failed => kit.dot(c, 6, k.danger.alpha(0.65)),
-        .unread => ring(c, 6, k.accent),
-        .stale => kit.dot(c, 6, k.muted.alpha(0.6)),
-        .idle => kit.dot(c, 6, k.ink(0.14)),
-    }
-}
-
-/// A hollow dot: something to read whose outcome isn't a known success.
-fn ring(c: *ui.Context, size: f32, color: ui.Color) void {
-    ui.div(c).size(size, size).rounded(size / 2).border(color).borderW(1.5).end();
+    kit.dot(c, 6, k.ink(0.14));
 }
 
 pub fn zenMonogram(c: *ui.Context, a: *const App, k: theme.Colors, ch: workspace.Chat, size: f32) void {

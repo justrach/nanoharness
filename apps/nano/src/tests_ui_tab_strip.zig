@@ -329,14 +329,16 @@ test "question tab attention remains visible with hidden sidebar without selecti
         if (mode == 2) h.a.splitPane(.horizontal);
         const selected = if (h.a.selected) |id| try testing.allocator.dupe(u8, id) else null;
         defer if (selected) |id| testing.allocator.free(id);
+        const view_status = @import("view_status.zig");
+        var drawn: std.ArrayList(view_status.Drawn) = .empty;
+        defer drawn.deinit(testing.allocator);
+        view_status.test_drawn = &drawn;
+        defer view_status.test_drawn = null;
         h.t.settle(1);
         var markers: usize = 0;
-        for (h.t.ctx.nodes.items) |node| switch (node.content) {
-            .text => |tx| if (std.mem.eql(u8, tx.str, "?") and node.rect.y < h.a.view.chrome.y) {
-                markers += 1;
-            },
-            else => {},
-        };
+        for (drawn.items) |d| {
+            if (d.surface == .tab and d.state == .needs_you) markers += 1;
+        }
         try testing.expect(markers > 0);
         try testing.expectEqual(@as(f32, 0), h.a.view.sidebar_width);
         if (selected) |id| try testing.expectEqualStrings(id, h.a.selected.?) else try testing.expect(h.a.selected == null);
@@ -580,6 +582,99 @@ test "unified strip: parked draft metadata names its own folder and computer" {
     try testing.expectEqualStrings("No project", strip.folder(&h.a, .{ .chat = 1 }).?.name);
 }
 
+/// The states the sidebar and the tab strip drew for `chat` this frame.
+fn drawnFor(drawn: []const @import("view_status.zig").Drawn, surface: @import("view_status.zig").Surface, chat: []const u8) ?@import("session_state.zig").State {
+    var found: ?@import("session_state.zig").State = null;
+    for (drawn) |*d| if (d.surface == surface and std.mem.eql(u8, d.chat(), chat)) {
+        found = d.state;
+    };
+    return found;
+}
+
+test "unified status: a tab and its sidebar row show the same state for every state" {
+    const view_status = @import("view_status.zig");
+    const State = @import("session_state.zig").State;
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    try replace(&h.a.chats,
+        \\[{"id":"a","deviceId":"local","title":"Alpha","spaceId":"local-project","archived":false,"lastMessageAt":"2026-11-30T00:00:00Z"},
+        \\ {"id":"b","deviceId":"remote","title":"Beta","spaceId":"remote-project","archived":false}]
+    );
+    // "a" sits in an inactive tab; "b" is open and settled.
+    h.a.openChatInTab("b");
+    h.t.settle(1);
+    const now = h.a.nowMs();
+    // In order, since the session tracker remembers: a settled run first
+    // seen proves nothing (unread), then a run that finishes (finished).
+    const cases = [_]struct { State, []const []const u8, i64 }{
+        .{
+            .unread,
+            &.{
+                \\[{"chatId":"a","status":"idle","lastCompletedTurn":"turn-1","updatedAt":"2026-11-30T00:00:01Z"}]
+            },
+            0,
+        },
+        .{
+            .finished,
+            &.{
+                \\[{"chatId":"a","status":"working","lastCompletedTurn":"turn-1","updatedAt":"2026-11-30T00:00:02Z"}]
+                ,
+                \\[{"chatId":"a","status":"idle","lastCompletedTurn":"turn-2","updatedAt":"2026-11-30T00:00:03Z"}]
+            },
+            0,
+        },
+        .{
+            .working,
+            &.{
+                \\[{"chatId":"a","status":"working","lastCompletedTurn":"turn-2"}]
+            },
+            1_000,
+        },
+        .{
+            .stale,
+            &.{
+                \\[{"chatId":"a","status":"working","lastCompletedTurn":"turn-2"}]
+            },
+            90_000,
+        },
+        .{
+            .needs_you,
+            &.{
+                \\[{"chatId":"a","status":"awaitingInput","lastCompletedTurn":"turn-2"}]
+            },
+            3_600_000,
+        },
+        .{
+            .failed,
+            &.{
+                \\[{"chatId":"a","status":"errored","lastCompletedTurn":"turn-2"}]
+            },
+            1_000,
+        },
+    };
+    for (cases) |case| {
+        for (case[1]) |snapshot| try replace(&h.a.sessions, snapshot);
+        // A non-zero age restamps the row relative to the real clock.
+        if (case[2] > 0) h.a.sessions.items[0].updated_ms = now - case[2];
+        var drawn: std.ArrayList(view_status.Drawn) = .empty;
+        defer drawn.deinit(testing.allocator);
+        view_status.test_drawn = &drawn;
+        defer view_status.test_drawn = null;
+        h.t.settle(1);
+        const row = drawnFor(drawn.items, .sidebar, "a") orelse {
+            std.debug.print("no sidebar glyph for {s}\n", .{@tagName(case[0])});
+            return error.MissingSidebarState;
+        };
+        const tab = drawnFor(drawn.items, .tab, "a") orelse {
+            std.debug.print("no tab glyph for {s}\n", .{@tagName(case[0])});
+            return error.MissingTabState;
+        };
+        try testing.expectEqual(case[0], row);
+        try testing.expectEqual(row, tab);
+    }
+}
+
 test "unified strip: hidden errors take precedence over streaming without stealing focus" {
     var h: Harness = undefined;
     try h.init(true);
@@ -588,11 +683,15 @@ test "unified strip: hidden errors take precedence over streaming without steali
     h.a.focusPane(0);
     h.a.addChatTab(false);
     h.a.openChat("b", null);
+    // The failure is unseen: a seen one no longer asks for attention.
+    try replace(&h.a.chats,
+        \\[{"id":"a","deviceId":"local","title":"Alpha","spaceId":"local-project","archived":false,"lastMessageAt":"2026-11-30T00:00:00Z"},
+        \\ {"id":"b","deviceId":"remote","title":"Beta","spaceId":"remote-project","archived":false}]
+    );
     try replace(&h.a.sessions,
         \\[{"chatId":"a","status":"errored"},{"chatId":"b","status":"working"}]
     );
-    const k = @import("theme.zig").colors(true);
-    try testing.expectEqualDeep(k.danger, strip.attention(&h.a, .{ .chat = 0 }, k).?);
+    try testing.expectEqual(@import("session_state.zig").State.failed, strip.attention(&h.a, .{ .chat = 0 }).state);
     try testing.expectEqualStrings("b", h.a.selected.?);
     strip.nextAttention(&h.a);
     try testing.expectEqualStrings("a", h.a.selected.?);
