@@ -104,7 +104,7 @@ fn deliverAlert(a: *const App, kind: Kind, chat_id: []const u8) void {
     };
     const title: [:0]const u8 = switch (kind) {
         .done => "Run finished",
-        .request => "Input needed",
+        .request => "Needs you",
         .attention => "Run failed",
         .attach => unreachable,
     };

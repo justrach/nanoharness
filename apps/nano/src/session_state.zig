@@ -35,7 +35,7 @@ pub const Look = struct { glyph: Glyph, role: Role, label: ?[]const u8 };
 
 pub fn look(s: State) Look {
     return switch (s) {
-        .needs_you => .{ .glyph = .dot, .role = .accent, .label = "Input" },
+        .needs_you => .{ .glyph = .dot, .role = .accent, .label = "Needs you" },
         .failed => .{ .glyph = .dot, .role = .danger, .label = "Failed" },
         .working => .{ .glyph = .spinner, .role = .muted, .label = "Working" },
         .stale => .{ .glyph = .dot, .role = .muted, .label = "No update" },
@@ -263,7 +263,7 @@ test "session state: a queued follow-up that is stopped undoes the earlier succe
 
 test "session state: one table maps each state to its glyph, colour and words" {
     const want = [_]struct { State, Glyph, Role, ?[]const u8 }{
-        .{ .needs_you, .dot, .accent, "Input" },
+        .{ .needs_you, .dot, .accent, "Needs you" },
         .{ .failed, .dot, .danger, "Failed" },
         .{ .working, .spinner, .muted, "Working" },
         .{ .stale, .dot, .muted, "No update" },
