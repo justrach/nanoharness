@@ -24,7 +24,31 @@ changed  +12 −4 · Review". Review opens the Changes panel. Rule in
 | TC-14 | Clicks the line of an older turn | The Changes panel opens unscoped (working tree), never on "Latest turn" | UI pointer | `turn changes line of an older turn opens Changes unscoped` |
 | TC-15 | Measures the control | Hit target at least 32 px tall, the text inside it, and the line no taller than its own row so the lane under it doesn't move | UI geometry | `turn changes line has a 32 px target without moving its neighbours` |
 | TC-16 | Splits the chat and clicks the line in the unfocused pane | The line is drawn there; the click focuses that pane, then opens Changes for it | UI split | `turn changes line in an unfocused pane focuses it first` |
+| TC-16b | Splits the chat, focuses the line in the unfocused pane with the keyboard and presses Enter (added by the breaker: mutant M9) | No pointer press reaches the pane, yet the pane is focused and Changes opens for its chat | UI split | `turn changes line in an unfocused pane focuses it on Enter too` |
 | TC-17 | Runs `zig build snap -- scenes/turn-changes-line.json <out>` | Finished turn with edits in compact mode, then fullscreen; `expect` steps find the line | end to end | `scenes/turn-changes-line.json` |
+
+## Mutation pass
+
+Run with `zig build test-build -Dtest-filter="turn changes"`, one mutant
+at a time, each reverted before the next.
+
+| Mutant | Change | Result |
+|---|---|---|
+| M1 | Wrong plural: `files.len == 1` → `== 0` ("1 files changed") | killed (TC-1, TC-14 and one more) |
+| M2 | File count off by one in the title | killed (8 tests) |
+| M3 | Added lines off by one per edit | killed (9 tests) |
+| M4 | Streaming check dropped from `turnChanges` | killed (TC-6) |
+| M5 | Zero-file guard dropped from `turnChangesLine` | killed (TC-3) |
+| M6 | View ignores a chat that still reports work | killed (TC-11) |
+| M7 | Tool tree footer summary shown again on finished turns | killed (TC-9) |
+| M8 | An older turn's Review also scopes to the latest turn | killed (TC-14) |
+| M9 | `review` no longer focuses the line's pane first | survived the pointer test (the pane's own press handler focuses it); TC-16b added, now killed |
+| M10 | "Last reply of its turn" check dropped (a line under every reply) | killed (TC-5, TC-12) |
+
+Not run, to spare the shared build queue: dropping the failed-edit skip
+(TC-4 asserts it), dropping the empty-files guard in `changesIn` (the
+"no edits means no line" rule test asserts it), and removing the 32 px
+target's negative offset (TC-15 asserts it).
 
 Failure paths: the line has no failure state of its own. Review opens the
 Changes panel, whose loading and error states (not a Git repository, engine

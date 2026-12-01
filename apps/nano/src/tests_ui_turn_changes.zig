@@ -369,3 +369,25 @@ test "turn changes line in an unfocused pane focuses it first" {
     try testing.expectEqual(panels.TabKind.diffs, h.a.panels.activeTab().?.kind);
     try testing.expectEqual(panels.Scope.turn, h.a.panels.scope);
 }
+
+test "turn changes line in an unfocused pane focuses it on Enter too" {
+    // No pointer press reaches the pane here, so the pane's own focus on
+    // click doesn't help: the line must focus its pane before opening
+    // Changes, or the panel would show the other pane's chat.
+    var h: Harness = undefined;
+    try h.init(true, edited);
+    defer h.deinit();
+    h.a.splitPane(.horizontal);
+    h.t.settle(1);
+    if (h.a.peer("synthetic").?.transcript.entries.items.len == 0) try Harness.load(&h.a.peer("synthetic").?.transcript, edited);
+    h.t.settle(1);
+    try testing.expect(h.a.tabs.layout().?.focus != 0);
+    h.t.ctx.focus = h.t.ctx.node(try h.line(edited_label)).id;
+    h.t.ctx.keyboard_modality = true;
+    h.t.key(.enter);
+    h.t.settle(1);
+    try testing.expectEqual(@as(usize, 0), h.a.tabs.layout().?.focus);
+    try testing.expectEqualStrings("synthetic", h.a.selected.?);
+    try testing.expect(h.a.panels.host_open);
+    try testing.expectEqual(panels.TabKind.diffs, h.a.panels.activeTab().?.kind);
+}
