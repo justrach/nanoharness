@@ -1152,19 +1152,25 @@ pub const App = struct {
     /// the current tabs.
     pub fn restoreTabs(a: *App) void {
         if (a.tabs_ready) return;
-        const dirty_boot_draft = a.composer.text().len > 0 or
+        // A prompt sent during the wait opened a chat: it stays.
+        if (!@import("motion_rules.zig").shouldRestoreSavedTabs(a.tabs_ready, a.selected != null, a.tabs.items.items.len == 1 and a.tabs.current() == null)) {
+            a.tabs_ready = true;
+            return;
+        }
+        // Typed text, attachments, picks or a mode chosen during the wait
+        // (#797) keep the boot tab, focused, after the restored ones
+        // (`ux_rules.BootRestore`): nothing typed is lost and no saved
+        // tab's parked draft is written over.
+        const keep_boot = a.composer.text().len > 0 or
             @import("app_attachments.zig").count(a) > 0 or
             a.space != null or
             a.new_no_project or
             a.new_device != null or
             a.new_chat_mode;
-        if (a.selected != null or a.tabs.items.items.len != 1 or a.tabs.current() != null or dirty_boot_draft) {
-            a.tabs_ready = true;
-            return;
-        }
-        if (@import("app_tab_layout.zig").restore(a)) return;
+        if (@import("app_tab_layout.zig").restore(a, keep_boot)) return;
         a.tabs_ready = true;
         const active = a.settings.text("lastChatId");
+        if (keep_boot) return a.restoreBesideBoot(active);
         // A pre-tabs GPUI file has only the last chat. Reopen that one rather
         // than starting blank; an explicitly empty `openTabs` has no active
         // chat and stays empty.
@@ -1196,6 +1202,39 @@ pub const App = struct {
         a.tabs.clearShown();
         for (a.tabs.items.items) |id| if (id) |chat| a.seedTranscriptPosition(chat, null, 0, 0, true, true);
         a.select(a.tabs.current(), null);
+    }
+
+    /// `restoreTabs` with a boot draft: the saved chats open as tabs before
+    /// the boot tab, which keeps its composer, attachments and picks as they
+    /// are, and the focus. Nothing is selected, so nothing is parked or
+    /// replaced. A pre-tabs file's last chat opens the same way.
+    fn restoreBesideBoot(a: *App, active: ?[]const u8) void {
+        var ids: std.ArrayList([]const u8) = .empty;
+        defer ids.deinit(a.gpa);
+        if (a.settings.open_tabs.items.len == 0) {
+            if (active) |only| ids.append(a.gpa, only) catch return;
+        } else ids.appendSlice(a.gpa, a.settings.open_tabs.items) catch return;
+        var at: usize = 0;
+        for (ids.items) |id| {
+            _ = a.findChat(id) orelse continue;
+            if (a.tabs.find(id) != null) continue;
+            const copy = a.gpa.dupe(u8, id) catch continue;
+            a.tabs.insertEmpty(at) catch {
+                a.gpa.free(copy);
+                continue;
+            };
+            a.tabs.items.items[at] = copy;
+            at += 1;
+            // The boot tab moves right with each tab before it.
+            a.tabs.active += 1;
+        }
+        if (at == 0) return;
+        const plan = @import("ux_rules.zig").BootRestore.plan(at, 0, true, false);
+        std.debug.assert(plan.focus == a.tabs.active);
+        a.tabs.clearShown();
+        for (a.tabs.items.items) |id| if (id) |chat| a.seedTranscriptPosition(chat, null, 0, 0, true, true);
+        a.view.focus_composer = true;
+        a.redraw();
     }
 
     pub fn transcriptPosition(a: *App, chat: []const u8) ?*TranscriptPosition {

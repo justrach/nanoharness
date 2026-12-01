@@ -435,41 +435,91 @@ test "a legacy saved active chat reopens when openTabs has no rows" {
     try testing.expectEqualStrings("b", h.a.selected.?);
 }
 
-test "perceived speed: saved tabs not yet restored leave the pane empty instead of the new-chat screen" {
-    var h: Harness = undefined;
-    try h.init(true);
-    defer h.deinit();
-    h.a.settings.apply(
-        \\{"openTabs":["b","a"],"lastChatId":"a"}
-    );
-    h.a.tabs.setCurrent(null);
+/// A launch with `saved` tabs, before the first sync: the boot tab alone,
+/// focused, its composer empty. `parked`: the saved chat "a" has an unsent
+/// prompt of its own from the last run.
+fn bootWait(h: *Harness, saved: []const u8, parked: ?[]const u8) void {
+    if (parked) |text| {
+        h.a.select("a", null);
+        h.a.composer.set(text);
+    }
     h.a.select(null, null);
+    h.a.composer.clear();
+    h.a.settings.apply(saved);
+    h.a.tabs.setCurrent(null);
     h.a.tabs_ready = false;
     h.t.frame();
     h.t.frame();
-    // The chats about to reopen are known: no greeting, no composer flashes up.
-    try testing.expect(!h.t.containsText("What should Graff do?"));
-    try testing.expect(h.a.view.composer_frame != h.t.ctx.frame);
-    // The first sync restores them.
-    h.a.restoreTabs();
-    h.t.frame();
-    try testing.expectEqualStrings("a", h.a.selected.?);
-    try testing.expectEqual(@as(usize, 2), h.a.tabs.items.items.len);
 }
 
-test "perceived speed: a restore that never comes gives way to the new-chat screen" {
+test "perceived speed: during the saved-tabs wait the composer takes typing over an empty pane" {
     var h: Harness = undefined;
     try h.init(true);
     defer h.deinit();
-    h.a.settings.apply(
+    bootWait(&h,
+        \\{"openTabs":["b","a"],"lastChatId":"a"}
+    , null);
+    // No greeting or starters flash up for a chat about to reopen...
+    try testing.expect(!h.t.containsText("What should Graff do?"));
+    // ...but the composer is there from the first frame, and takes typing.
+    // (`ctx.frame` counts on at the end of each frame.)
+    try testing.expectEqual(h.t.ctx.frame, h.a.view.composer_frame + 1);
+    h.t.typeText("typed during the wait");
+    h.t.frame();
+    try testing.expectEqualStrings("typed during the wait", h.a.composer.text());
+}
+
+test "perceived speed: a boot draft keeps its own focused tab when the saved tabs restore" {
+    for ([_]?[]const u8{ null, "parked for a" }) |parked| {
+        var h: Harness = undefined;
+        try h.init(true);
+        defer h.deinit();
+        bootWait(&h,
+            \\{"openTabs":["b","a"],"lastChatId":"a"}
+        , parked);
+        h.t.typeText("typed during the wait");
+        h.t.frame();
+        // The first sync.
+        h.a.restoreTabs();
+        h.t.frame();
+        // Both saved tabs came back, in order, and the draft kept a tab of
+        // its own after them, with the focus and the caret.
+        try testing.expect(h.a.tabs_ready);
+        try testing.expectEqual(@as(usize, 3), h.a.tabs.items.items.len);
+        try testing.expectEqualStrings("b", h.a.tabs.items.items[0].?);
+        try testing.expectEqualStrings("a", h.a.tabs.items.items[1].?);
+        try testing.expect(h.a.tabs.items.items[2] == null);
+        try testing.expectEqual(@as(usize, 2), h.a.tabs.active);
+        try testing.expect(h.a.selected == null);
+        try testing.expectEqualStrings("typed during the wait", h.a.composer.text());
+        // The saved chat's own prompt is untouched.
+        h.a.showTab(1);
+        h.t.frame();
+        try testing.expectEqualStrings(parked orelse "", h.a.composer.text());
+        // And the boot draft is still there to come back to.
+        h.a.showTab(2);
+        h.t.frame();
+        try testing.expectEqualStrings("typed during the wait", h.a.composer.text());
+    }
+}
+
+test "perceived speed: a restore that never comes gives way to the new-chat screen and keeps the draft" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    bootWait(&h,
         \\{"openTabs":["b"],"lastChatId":"b"}
-    );
-    h.a.tabs.setCurrent(null);
-    h.a.select(null, null);
-    h.a.tabs_ready = false;
+    , null);
+    h.t.typeText("typed before the give-up");
     h.t.advance(@floatCast(@import("view_newchat.zig").boot_hold_s + 0.5));
     h.t.frame();
     try testing.expect(h.t.containsText("What should Graff do?"));
+    try testing.expectEqualStrings("typed before the give-up", h.a.composer.text());
+    // A sync that does land late still restores, beside the draft.
+    h.a.restoreTabs();
+    h.t.frame();
+    try testing.expectEqual(@as(usize, 2), h.a.tabs.items.items.len);
+    try testing.expectEqualStrings("typed before the give-up", h.a.composer.text());
 }
 
 test "unified strip: one panel has top folder tabs and a 42px content boundary" {

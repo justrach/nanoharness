@@ -520,14 +520,7 @@ fn focused(c: *ui.Context, a: *App, k: theme.Colors) void {
     if (a.bots.page != .none) return @import("view_bots_page.zig").page(c, a, k, transcript_view.paneWidth(c, a));
     @import("view_backdrop.zig").draw(c, a, k);
     if (a.selected == null) {
-        const newchat = @import("view_newchat.zig");
-        // At launch, a pane whose saved tabs are about to reopen stays empty
-        // rather than flash the new-chat screen and its entrance.
-        if (!a.tabs_ready and newchat.holdsForSavedTabs(a.tabs_ready, newchat.hasSavedTabs(a), false, c.time)) {
-            c.frameIn(@floatCast(@max(0.05, newchat.boot_hold_s - c.time)));
-            return;
-        }
-        newchat.canvas(c, a, k);
+        @import("view_newchat.zig").canvas(c, a, k);
     } else {
         @import("view_chat_header.zig").draw(c, a, k, a.selected.?, transcript_view.paneWidth(c, a), true);
         if (a.settings.hierarchyProfile().shows_action_toolbar) @import("view_actions.zig").toolbar(c, a, k);

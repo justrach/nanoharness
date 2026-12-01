@@ -186,6 +186,19 @@ private def emitSpinner : IO Unit := do
     for red in [false, true] do
       IO.println s!"spin_frame,{b2u onScreen},{b2u red},{b2u (Nano.SpinnerMotion.requestsFrame onScreen red)}"
 
+private def emitBootRestore : IO Unit := do
+  for n in [0, 1, 2, 3] do
+    for f in [0, 1, 2, 5] do
+      for typed in [false, true] do
+        for intent in [false, true] do
+          for sent in [false, true] do
+            let s : BootState := { saved := List.replicate n "parked", savedFocus := f, bootDraft := if typed then "typed" else "", bootIntent := intent, sent := sent }
+            let r := restoreOnSync s
+            let bootIx := match r.panes.findIdx? Pane.isBoot with
+              | some i => i
+              | none => 9
+            IO.println s!"boot_restore,{n},{f},{b2u s.dirty},{b2u sent},{r.panes.length},{r.focus},{bootIx}"
+
 def main : IO Unit := do
   emitFooter
   emitOverlay
@@ -198,3 +211,4 @@ def main : IO Unit := do
   emitBrowse
   emitWindowA11y
   emitSpinner
+  emitBootRestore

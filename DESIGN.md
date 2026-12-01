@@ -82,6 +82,8 @@ Some agents, graff and opencode among them, serve models from several providers 
 
 Each tab and pane owns its selection and composer picks (agent, model, reasoning). A new pane or tab starts from the picks of the pane it was opened from, with an empty prompt. Leaving a pane or tab parks its unsent prompt and picks, and coming back restores them. An existing chat's picks live on the chat itself. See `Draft` and `park` in [`apps/nano/src/tabs.zig`](apps/nano/src/tabs.zig).
 
+At launch the composer takes typing from the first frame, while the saved tabs are still on their way (the pane behind it stays empty for up to 3 s instead of flashing the greeting). When they restore, what was typed or attached or picked keeps a new-chat tab of its own after them and keeps the focus; every saved tab comes back with its own parked prompt unchanged. A prompt already sent during the wait has opened its chat, which stays; the saved tabs are not reopened beside it (their chats stay in the sidebar). See `restoreOnSync` in [`apps/nano/lean-proofs/Nano/FrameSchedule.lean`](apps/nano/lean-proofs/Nano/FrameSchedule.lean) and `BootRestore` in [`apps/nano/src/ux_rules.zig`](apps/nano/src/ux_rules.zig).
+
 ## Generated-image galleries
 
 Consecutive images in one reply share one card ([`apps/nano/src/view_image_gallery.zig`](apps/nano/src/view_image_gallery.zig)): the caption, an "N of M" count with Prev and Next, the selected image, and a strip of numbered thumbnails. Clicking the image opens the image preview. A single image renders on its own, and a matched before/after pair renders as a pair (`view_before_after.zig`).

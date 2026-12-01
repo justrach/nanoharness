@@ -228,6 +228,16 @@ test "ux_proof_vectors CSV matches every Lean 4 UX kernel 100%" {
             const on_screen = try parseBool01(it.next().?);
             const reduced = try parseBool01(it.next().?);
             try testing.expectEqual(try parseBool01(it.next().?), ux.SpinnerMotion.requestsFrame(on_screen, reduced));
+        } else if (std.mem.eql(u8, kind, "boot_restore")) {
+            const n = try parseU32(it.next().?);
+            const focus = try parseU32(it.next().?);
+            const dirty = try parseBool01(it.next().?);
+            const sent = try parseBool01(it.next().?);
+            const p = ux.BootRestore.plan(n, focus, dirty, sent);
+            try testing.expectEqual(@as(usize, try parseU32(it.next().?)), p.count);
+            try testing.expectEqual(@as(usize, try parseU32(it.next().?)), p.focus);
+            const boot = try parseU32(it.next().?);
+            try testing.expectEqual(if (boot == 9) null else @as(?usize, boot), p.boot_tab);
         } else {
             return error.UnknownVectorKind;
         }

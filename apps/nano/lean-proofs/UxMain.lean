@@ -38,6 +38,7 @@ def main : IO Unit := do
   assert! (shouldPollFrame .connected true 750 false == true)
   assert! (shouldPollFrame .connected true 500 false == false)
   assert! (Nano.SpinnerMotion.spinnerCube == true)
+  assert! ((restoreOnSync { saved := ["", "parked"], savedFocus := 1, bootDraft := "typed", bootIntent := false, sent := false }).focus == 2)
   IO.println "All 12 Nano UX Lean 4 kernel modules verified."
 where
   every_default_valid_to_bind_check : Bool :=

@@ -854,6 +854,29 @@ pub const WindowA11yFocus = struct {
     }
 };
 
+/// Where a boot draft lands when saved tabs restore
+/// (`Nano.FrameSchedule.restoreOnSync`). Saved tabs come back whenever they
+/// exist and nothing was sent; a dirty boot draft (text, attachments, picks
+/// or mode set before the first sync) keeps a new-chat tab of its own after
+/// them, focused; a clean boot opens on the saved focus.
+pub const BootRestore = struct {
+    pub const Plan = struct {
+        /// Tabs after restore.
+        count: usize,
+        /// The focused tab.
+        focus: usize,
+        /// The boot draft's tab, if it keeps one.
+        boot_tab: ?usize,
+    };
+
+    pub fn plan(saved_len: usize, saved_focus: usize, dirty: bool, sent: bool) Plan {
+        if (sent) return .{ .count = 1, .focus = 0, .boot_tab = 0 };
+        if (saved_len == 0) return .{ .count = 1, .focus = 0, .boot_tab = 0 };
+        if (dirty) return .{ .count = saved_len + 1, .focus = saved_len, .boot_tab = saved_len };
+        return .{ .count = saved_len, .focus = @min(saved_focus, saved_len - 1), .boot_tab = null };
+    }
+};
+
 /// Loader ring motion (`Nano.SpinnerMotion`): integer milliseconds and
 /// millidegrees, as the Lean model, so both sides agree exactly.
 pub const SpinnerMotion = struct {
