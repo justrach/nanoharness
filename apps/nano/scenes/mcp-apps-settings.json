@@ -1,0 +1,41 @@
+{
+  "width": 1280,
+  "height": 800,
+  "dark": false,
+  "scale": 2,
+  "surface": "opaque",
+  "workspaceScope": "local",
+  "openSettings": "mcp",
+  "devices": [{"id": "dev-syn", "name": "Studio"}],
+  "spaces": [{"id": "s", "deviceId": "dev-syn", "path": "/work/fieldnotes", "gitDetected": true}],
+  "chats": [{"id": "a", "deviceId": "dev-syn", "title": "Plan the board layout", "archived": false, "spaceId": "s"}],
+  "open": "a",
+  "replies": {
+    "ListMcpServers": [
+      {"name": "demo-board", "source": "project", "transport": "http", "origin": "https://board.example.test", "enabled": true, "state": "ready", "toolCount": 3,
+       "tools": [{"name": "show_board", "description": "Show the synthetic board"}, {"name": "move_card", "description": "Move a card"}, {"name": "list_cards", "description": "List cards"}]},
+      {"name": "notes-index", "source": "global", "transport": "stdio", "origin": "notes-index", "enabled": true, "state": "on_demand", "toolCount": 1,
+       "tools": [{"name": "search", "description": "Search notes"}]},
+      {"name": "sample-tracker", "source": "global", "transport": "http", "origin": "https://tracker.example.test", "enabled": true, "state": "needs_login", "toolCount": 0, "tools": []},
+      {"name": "archive-feed", "source": "imported", "transport": "http", "origin": "https://feed.example.test", "enabled": false, "state": "off", "toolCount": 0, "tools": []}
+    ],
+    "McpAppList": [
+      {"resourceUri": "ui://demo-board/board.html", "title": "Release board", "toolNames": ["show_board"]},
+      {"resourceUri": "ui://demo-board/timeline.html", "title": "Timeline", "toolNames": ["show_timeline"]}
+    ]
+  },
+  "steps": [
+    {"wait": 0.6},
+    {"expect": "demo-board"},
+    {"expect": "notes-index"},
+    {"snap": "settings-mcp"},
+    {"click": "Apps"},
+    {"wait": 0.6},
+    {"expect": "Release board"},
+    {"expect": "Share your account with its apps"},
+    {"snap": "settings-mcp-apps"},
+    {"press": "ctrl+cmd+f"},
+    {"wait": 0.8},
+    {"snap": "settings-mcp-apps-fullscreen"}
+  ]
+}
