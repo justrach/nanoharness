@@ -192,6 +192,24 @@ test "tooltip craft: the footer's theme and mode buttons name the action, not th
     try testing.expect(mode_tip);
 }
 
+test "tooltip craft: the full-screen left handle's tooltip sits beside it, by the pointer" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    h.a.setFullScreen(true);
+    h.a.view.sidebar_open = false;
+    h.t.settle(1);
+    // The handle is 10×96 at the left edge, centred; its first 8 points peek.
+    const y = @max(@import("panel_chrome.zig").fs_top_inset, (780 - 96) / 2) + 48;
+    h.t.moveTo(9.5, y);
+    h.t.advance(0.8);
+    try testing.expectEqualStrings(if (mac) "Show sidebar (⌘B)" else "Show sidebar (Ctrl+B)", h.t.tooltipText() orelse return error.NoHandleTooltip);
+    const box = h.t.tooltipRect() orelse return error.NoHandleTooltip;
+    // Right of the handle, level with it: not 50 points below the pointer.
+    try testing.expectEqual(@as(f32, 10 + 6), box.x);
+    try testing.expectApproxEqAbs(y, box.y + box.h / 2, 1);
+}
+
 test "tooltip craft: tab close buttons name the close key" {
     var h: Harness = undefined;
     try h.init(true);

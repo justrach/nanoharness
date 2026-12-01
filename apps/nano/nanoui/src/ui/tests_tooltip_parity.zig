@@ -210,6 +210,38 @@ test "tooltip anchored: centred below with a gap, flipped above at the bottom, k
     try testing.expect(tall.y >= 0 and tall.y + 150 <= 300);
 }
 
+test "tooltip anchoredRight: beside a tall edge handle, centred on it, kept in the window" {
+    const win: ui.Size = .{ .w = 400, .h = 300 };
+    const size: ui.Size = .{ .w = 80, .h = 30 };
+    // A 10×96 handle at the left edge: `gap` right of it, centred on it.
+    try testing.expectEqual(ui.Point{ .x = 10 + 6, .y = 100 + 48 - 15 }, tip.anchoredRight(.{ .x = 0, .y = 100, .w = 10, .h = 96 }, size, win));
+    // At the right edge: on its left instead.
+    try testing.expectEqual(@as(f32, 390 - 6 - 80), tip.anchoredRight(.{ .x = 390, .y = 100, .w = 10, .h = 96 }, size, win).x);
+    // Near the bottom: kept `gap` inside it.
+    try testing.expectEqual(@as(f32, 300 - 30 - 6), tip.anchoredRight(.{ .x = 0, .y = 280, .w = 10, .h = 20 }, size, win).y);
+}
+
+/// A tall handle at the window's left edge whose tooltip asks to sit beside it.
+const Handle = struct {
+    fn view(_: *Handle, c: *ui.Context) void {
+        const page = ui.div(c).column().pt(100);
+        defer page.end();
+        ui.div(c).size(10, 96).control().tooltip("Show sidebar", .{ .side = .right }).end();
+    }
+};
+
+test "a tooltip that asks for the right side hangs beside its handle, by the pointer" {
+    var s: Handle = .{};
+    var t: ui.Tester = undefined;
+    try t.init(testing.allocator, .init(&s, Handle.view), .{});
+    defer t.deinit();
+    t.moveTo(5, 148);
+    t.advance(0.6);
+    const box = t.tooltipRect() orelse return error.NoTooltip;
+    try testing.expectEqual(@as(f32, 10 + 6), box.x);
+    try testing.expectApproxEqAbs(@as(f32, 100 + 48), box.y + box.h / 2, 0.5);
+}
+
 test "tooltip placement flips each overflowing axis and clamps an oversized panel" {
     const window: ui.Size = .{ .w = 100, .h = 80 };
     try testing.expectEqual(ui.Point{ .x = 59, .y = 49 }, tip.place(.{ .x = 90, .y = 70 }, .{ .w = 30, .h = 20 }, window));

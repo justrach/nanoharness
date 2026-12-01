@@ -176,7 +176,8 @@ fn drawBezelPill(c: *ui.Context, dk: theme.Colors, key_str: []const u8, tip_text
     const hit = tip.on(
         ui.div(c).row().size(if (vertical) @as(f32, 10) else 96, if (vertical) @as(f32, 96) else chrome.fs_handle_h).center().control(),
         dk,
-        .{ .text = tip_text, .look = .tab, .delay = tip.delayFor(.full_screen) },
+        // The left handle is tall and thin: its tooltip sits beside it.
+        .{ .text = tip_text, .look = .tab, .delay = tip.delayFor(.full_screen), .beside = vertical },
     );
     defer hit.end();
     const hot = hit.hovered();

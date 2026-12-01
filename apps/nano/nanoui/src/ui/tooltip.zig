@@ -1,7 +1,8 @@
 //! Tooltips (`.tooltip(...)`, `tooltip_show_delay`): once the pointer has
 //! been over a box for the delay (500 ms unless it says), a small panel
 //! centred 6 points below the box (above it at the window's bottom, kept
-//! inside the window), beside the control rather than on it. Tooltips are
+//! inside the window), or right of a tall edge handle (`Options.side`):
+//! beside the control rather than on it. Tooltips are
 //! one warm group, as in macOS and the browsers: while one shows, and for
 //! `cool_after` once the pointer leaves the last one, the next shows at
 //! once (`effectiveDelay`). A press hides it until the pointer moves
@@ -23,6 +24,9 @@ pub const Options = struct {
     /// Seconds the pointer is over the box before it shows: GPUI's
     /// `DEFAULT_TOOLTIP_SHOW_DELAY`, or a box's `tooltip_show_delay`.
     delay: f32 = 0.5,
+    /// Which side of its box it hangs on: below (`anchored`), or right of
+    /// a tall, thin box such as a window-edge handle (`anchoredRight`).
+    side: Side = .below,
     /// The box (`text_tooltip`: `surface_raised`, a `border_strong` line);
     /// null: the theme's surface and border. Null `background` and
     /// `border` with `tooltipWith` leave the box to the content.
@@ -194,6 +198,23 @@ pub fn anchored(anchor: types.Rect, size: types.Size, window: types.Size) types.
     return .{ .x = std.math.clamp(x, gap, @max(gap, window.w - size.w - gap)), .y = y };
 }
 
+pub const Side = enum { below, right };
+
+/// Where a tooltip of `size` goes beside the box `anchor`: `gap` right of
+/// it and centred on it; on its left when it would leave the window's
+/// right side and fits there; kept `gap` inside the window's top and
+/// bottom. For a tall, thin box (a window-edge handle), where `anchored`
+/// would put it far below the pointer.
+pub fn anchoredRight(anchor: types.Rect, size: types.Size, window: types.Size) types.Point {
+    var x = anchor.x + anchor.w + gap;
+    if (x + size.w > window.w) {
+        const left = anchor.x - gap - size.w;
+        x = if (left >= 0) left else @max(0, window.w - size.w);
+    }
+    const y = anchor.y + (anchor.h - size.h) / 2;
+    return .{ .x = x, .y = std.math.clamp(y, gap, @max(gap, window.h - size.h - gap)) };
+}
+
 /// Where GPUI puts a tooltip of `size` for the pointer at `mouse`
 /// (`Window::prepaint_tooltip`): 1 point right of and below it; turned to
 /// its left (above it) where it would leave the window's right (bottom)
@@ -252,7 +273,10 @@ pub fn flush(c: *Context) void {
     } else if (c.rects.get(id)) |r| {
         size = .{ .w = r.w, .h = r.h };
     } else c.frameIn(0);
-    const at = if (req.anchor) |r| anchored(r, size, c.size) else place(req.at, size, c.size);
+    const at = if (req.anchor) |r| switch (o.side) {
+        .below => anchored(r, size, c.size),
+        .right => anchoredRight(r, size, c.size),
+    } else place(req.at, size, c.size);
     var st: types.Style = .{
         .absolute = true,
         .fixed = true,

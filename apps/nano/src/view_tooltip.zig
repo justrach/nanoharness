@@ -119,6 +119,9 @@ pub const Tip = struct {
     text: []const u8,
     delay: f32 = standard,
     look: Look = .text,
+    /// Right of a tall, thin control (a window-edge handle) rather than
+    /// below it, where it would hang far from the pointer.
+    beside: bool = false,
 };
 
 /// GPUI's line for `size`-point text (`phi` times it, on the device pixel).
@@ -139,7 +142,9 @@ fn style(size: f32, color: ui.Color, app_font: bool) ui.TextStyle {
 pub fn on(d: ui.Div, k: theme.Colors, t: Tip) ui.Div {
     if (comptime !has) return d;
     if (t.text.len == 0) return d;
-    return d.tooltip(t.text, options(k, t.look, t.delay));
+    var o = options(k, t.look, t.delay);
+    if (t.beside) o.side = .right;
+    return d.tooltip(t.text, o);
 }
 
 /// The box and text of `look`.
