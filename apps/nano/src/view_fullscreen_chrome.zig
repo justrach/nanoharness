@@ -635,9 +635,13 @@ fn trailingControls(
     if (darkIconButton(c, dk, .@"split-columns", 22, 11.5, tip.withKey(c, &a.settings, "Split pane right", "splitTerminal"), false)) {
         strip.splitChoosingFolder(a, .horizontal);
     }
-    ui.key(c, "fullscreen-header-exit");
-    if (darkIconButton(c, dk, .@"expand-arrows", 22, 11, tip.withChord(c, "Exit full screen", shortcuts.full_screen), false)) {
-        a.setFullScreen(false);
+    // While the top peek is open its labelled Exit full screen covers this
+    // header: one control for the action, not a second one under it.
+    if (!a.view.fs_top_peek) {
+        ui.key(c, "fullscreen-header-exit");
+        if (darkIconButton(c, dk, .@"expand-arrows", 22, 11, tip.withChord(c, "Exit full screen", shortcuts.full_screen), false)) {
+            a.setFullScreen(false);
+        }
     }
 }
 
