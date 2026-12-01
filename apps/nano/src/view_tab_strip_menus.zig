@@ -187,8 +187,8 @@ pub fn draw(c: *ui.Context, a: *App, k: theme.Colors) void {
         // files panels keep "panel".
         const pane = target == .chat;
         // The window's fixed keys for a chat pane (Settings › Shortcuts).
-        const zoom_key = if (pane) chord(c, .{ .key = S.enter, .cmd = true, .shift = true }) else "";
-        const close_key = if (pane) chord(c, .{ .key = 'w', .cmd = true }) else "";
+        const zoom_key = if (pane) chord(c, @import("shortcuts.zig").zoom_pane) else "";
+        const close_key = if (pane) chord(c, @import("shortcuts.zig").close_pane) else "";
         if (rowHint(c, a, k, .@"split-columns", if (a.view.strip.expanded != null) "Restore panes" else if (pane) "Zoom pane" else "Zoom panel", zoom_key, &cursor_node)) strip.queue(a, .{ .zoom = target });
         if (rowHint(c, a, k, .close, if (pane) "Close pane" else "Close panel", close_key, &cursor_node)) strip.queue(a, .{ .close = target });
     }

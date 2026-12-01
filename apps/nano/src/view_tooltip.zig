@@ -67,9 +67,8 @@ pub fn entry(comptime action: []const u8) shortcuts.Shortcut {
 
 /// The badge of `action` as the user has bound it ("" when unbound).
 pub fn boundBadge(buf: []u8, settings: *const Settings, comptime action: []const u8) []const u8 {
-    const combo = settings.combo(entry(action));
-    if (combo.len == 0) return "";
-    return shortcuts.platformBadge(buf, combo);
+    _ = comptime entry(action);
+    return @import("view_menu_kit.zig").bindingBadge(buf, settings, action);
 }
 
 /// `label` with the user's binding of the rebindable `action`, in the
