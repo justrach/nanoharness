@@ -197,8 +197,9 @@ pub const Split = struct {
     }
 
     /// Moves the focused pane's far divider (its near one for the last
-    /// pane) toward `d`; nothing when the split runs the other way.
+    /// pane) toward `d`; nothing with no divider or on the other axis.
     fn resize(s: *Split, d: Direction) void {
+        if (s.panes.items.len < 2) return;
         const grow = switch (s.axis) {
             .horizontal => switch (d) {
                 .right => true,
@@ -466,6 +467,21 @@ pub const Tabs = struct {
     pub fn hasIsolatedWorkspaces(t: *const Tabs) bool {
         for (t.splits.items) |other| if (other != null) return true;
         return false;
+    }
+
+    /// Moves every identity past `floor`, so tabs built apart from another
+    /// set (a restored layout beside the boot tab) never share one with it.
+    pub fn renumberAfter(t: *Tabs, floor: u64) void {
+        for (t.identities.items) |*key| {
+            if (key.workspace != 0) key.workspace += floor;
+            if (key.pane != 0) key.pane += floor;
+        }
+        for (t.splits.items) |*slot| if (slot.*) |*s| {
+            for (&s.identities) |*key| if (key.* != 0) {
+                key.* += floor;
+            };
+        };
+        t.next_identity += floor;
     }
 
     pub fn ensurePaneIdentities(t: *Tabs) void {
@@ -936,6 +952,19 @@ test "closing keeps a tab, and the active one stays in range" {
     t.show("c");
     t.forget("c");
     try testing.expect(t.current() == null);
+}
+
+test "resizing a one-pane workspace leaves its share and zoom unchanged" {
+    var t: Tabs = .init(testing.allocator);
+    defer t.deinit();
+    t.show("synthetic");
+    try t.isolateWorkspace();
+    const s = t.layout().?;
+    s.zoomed = true;
+    t.resize(.right);
+    t.resize(.left);
+    try testing.expectEqualSlices(f32, &.{1}, s.shares.items);
+    try testing.expect(s.zoomed);
 }
 
 test "⌘D makes even panes and focuses the new chat; focus swaps; ⌘W closes a pane" {

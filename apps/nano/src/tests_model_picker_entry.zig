@@ -1,7 +1,9 @@
-//! The model picker has one way in: its chip under the composer. No slash
-//! command of the app's own and no shortcut opens it, and the chip works
-//! from the keyboard as it does from the pointer. Driven headlessly on
-//! made-up chats, agents and models; no engine, no person's data.
+//! The model picker's chip is its one on-screen control, and it works from
+//! the keyboard as from the pointer. The action's other ways in (the
+//! `openModelPicker` shortcut, the palette's Switch model and `/model`) are
+//! the one action system, not extra controls: each opens the same picker,
+//! hung from that chip and ready to type. Driven headlessly on made-up
+//! chats, agents and models; no engine, no person's data.
 const std = @import("std");
 const ui = @import("nanoui").ui;
 const App = @import("app.zig").App;
@@ -170,129 +172,97 @@ fn replace(list: anytype, text: []const u8) !void {
     try list.replace(parsed.value);
 }
 
-/// What `/model` offers: every entry named `model` or `…:model`.
-fn modelEntries(h: *Harness, arena: std.mem.Allocator) ![]const completion.Entry {
-    const rows = try completion.entries(&h.a, arena, rules.token("/model", 6).?);
-    var out: std.ArrayList(completion.Entry) = .empty;
-    for (rows) |e| if (std.mem.endsWith(u8, e.name, "model")) try out.append(arena, e);
-    return out.items;
+/// The picker is open on its model list, hung from the composer's chip
+/// (the same anchor the chip's own card uses), with the search taking the
+/// keys: what the shortcut, the palette and `/model` all open.
+fn expectListFromChip(h: *Harness) !void {
+    h.t.settle(1);
+    try testing.expect(h.a.picker == .model);
+    const p = &h.a.view.model_picker;
+    try testing.expect(p.stage == null);
+    const chip = h.a.view.chip_anchor orelse return error.MissingChip;
+    const anchor = p.anchor orelse return error.MissingAnchor;
+    try testing.expectEqualDeep(chip, anchor);
+    // The card grows from the chip: its rows sit over it, from its leading edge.
+    const row = h.inCard("Synthetic Fast") orelse return error.MissingCardText;
+    try testing.expect(row.x >= chip.x and row.x < chip.x + @import("view_picker.zig").menu_width);
+    // Ready to type: the keys go to the search, not the draft.
+    const draft_before = h.a.composer.text().len;
+    h.t.typeText("max");
+    h.t.settle(1);
+    try testing.expectEqualStrings("max", p.query.text());
+    try testing.expectEqual(draft_before, h.a.composer.text().len);
 }
 
-fn noHarnessModel(rows: []const completion.Entry) !void {
-    for (rows) |e| try testing.expect(std.mem.indexOf(u8, e.name, "harness:model") == null);
+test "model picker entry: the openModelPicker shortcut opens the same picker from the chip, ready to type" {
+    // Kept in Settings > Shortcuts, at its default.
+    var listed = false;
+    for (shortcuts.all) |entry| if (std.mem.eql(u8, entry.key, "openModelPicker")) {
+        listed = true;
+        try testing.expectEqualStrings("mod-/", entry.default);
+    };
+    try testing.expect(listed);
+    var h: Harness = undefined;
+    try h.init(no_model_commands);
+    defer h.deinit();
+    h.press(.{ .key = '/', .cmd = true });
+    try expectListFromChip(&h);
+    // The same chord closes it and gives the keys back to the message box.
+    h.press(.{ .key = '/', .cmd = true });
+    try h.expectKeysInDraft();
 }
 
-test "model picker entry: /model offers nothing of the app's where the agent has no model command" {
+test "model picker entry: the palette's Switch model opens the same picker from the chip, ready to type" {
+    var h: Harness = undefined;
+    try h.init(no_model_commands);
+    defer h.deinit();
+    const view_palette = @import("view_palette.zig");
+    view_palette.toggle(&h.a, .preserve_tabs);
+    h.t.settle(1);
+    h.a.view.palette.query.set("switch model");
+    h.t.settle(1);
+    try h.t.clickText("Switch model");
+    h.t.settle(1);
+    try testing.expect(!h.a.view.palette.open);
+    try expectListFromChip(&h);
+    h.press(.{ .key = S.escape });
+    try h.expectKeysInDraft();
+}
+
+test "model picker entry: the app's /model opens the same picker from the chip, ready to type" {
     var h: Harness = undefined;
     try h.init(no_model_commands);
     defer h.deinit();
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
-    try testing.expect(h.a.completion.commands_done);
-    const rows = try modelEntries(&h, arena.allocator());
-    try testing.expectEqual(@as(usize, 0), rows.len);
-    try noHarnessModel(rows);
-    // Nor while the agent's commands are still loading, when the app's own
-    // are offered under `harness:`.
-    h.a.completion.commands_done = false;
-    try noHarnessModel(try completion.entries(&h.a, arena.allocator(), rules.token("/harness:model", 14).?));
-    try testing.expectEqual(@as(usize, 0), (try modelEntries(&h, arena.allocator())).len);
-    h.a.completion.commands_done = true;
-    // Typed and accepted from the menu, it doesn't open the picker.
+    const rows = try completion.entries(&h.a, arena.allocator(), rules.token("/model", 6).?);
+    var app_model = false;
+    for (rows) |e| if (std.mem.eql(u8, e.name, "model")) {
+        if (e.action) |act| app_model = act == .model;
+    };
+    try testing.expect(app_model);
     h.draft("/model");
-    try testing.expect(!h.t.hasText("Choose agent, model and reasoning"));
     h.press(.{ .key = S.tab });
     h.draw();
-    try testing.expectEqual(.none, h.a.picker);
+    try testing.expectEqualStrings("", h.a.composer.text());
+    try expectListFromChip(&h);
 }
 
-test "model picker entry: /model is only the agent's own where the agent has one" {
+test "model picker entry: beside an agent's own /model, /harness:model opens the same picker from the chip" {
     var h: Harness = undefined;
     try h.init(own_model_commands);
     defer h.deinit();
-    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
-    defer arena.deinit();
-    const rows = try modelEntries(&h, arena.allocator());
-    try testing.expectEqual(@as(usize, 1), rows.len);
-    try testing.expectEqualStrings("model", rows[0].name);
-    try testing.expect(rows[0].action == null);
-    try testing.expectEqualStrings("Synthetic agent model command", rows[0].description);
-    try noHarnessModel(rows);
-    try noHarnessModel(try completion.entries(&h.a, arena.allocator(), rules.token("/harness:", 9).?));
-    h.draft("/mo");
-    h.snap("slash-mo-agent-model");
-    try testing.expect(h.t.hasText("Synthetic agent model command"));
-    try testing.expect(!h.t.containsText("harness:model"));
+    // The agent's command keeps its name and sends; it opens no picker.
+    h.draft("/model");
     h.press(.{ .key = S.tab });
     h.draw();
-    // The agent's command, as a reference in the draft; no picker.
     try testing.expectEqualStrings("/model ", h.a.composer.text());
     try testing.expectEqual(.none, h.a.picker);
-    const sent = (try completion.prompt(&h.a)) orelse return error.MissingAgentCommand;
-    defer testing.allocator.free(sent);
-    try testing.expect(std.mem.indexOf(u8, sent, "harness-invoke:") != null);
-}
-
-test "model picker entry: Cmd+/ and Ctrl+/ do not open the picker" {
-    var h: Harness = undefined;
-    try h.init(no_model_commands);
-    defer h.deinit();
-    for ([_]S{ .{ .key = '/', .cmd = true }, .{ .key = '/', .ctrl = true } }) |key| {
-        h.press(key);
-        try testing.expectEqual(.none, h.a.picker);
-    }
-    // Nor from inside an open picker (it used to close it).
-    const chip = h.a.view.chip_anchor orelse return error.MissingChip;
-    h.t.click(chip.x + chip.w / 2, chip.y + chip.h / 2);
-    h.t.settle(1);
-    try testing.expect(h.a.picker == .model);
-    h.press(.{ .key = '/', .cmd = true });
-    try testing.expect(h.a.picker == .model);
-}
-
-test "model picker entry: a saved openModelPicker binding loads cleanly and does nothing" {
-    var h: Harness = undefined;
-    try h.init(no_model_commands);
-    defer h.deinit();
-    h.a.settings.apply(
-        \\{"keymap":{"openModelPicker":"mod-alt-y"}}
-    );
-    try testing.expect(!h.a.settings.keymapChanged());
-    for (shortcuts.all) |entry| try testing.expect(!std.mem.eql(u8, entry.key, "openModelPicker"));
-    h.press(.{ .key = 'y', .cmd = true, .alt = true });
-    try testing.expectEqual(.none, h.a.picker);
-    h.press(.{ .key = '/', .cmd = true });
-    try testing.expectEqual(.none, h.a.picker);
-    try testing.expect(h.a.noticeText() == null);
-}
-
-test "model picker entry: Settings > Shortcuts has no model picker row and nothing advertises a key for it" {
-    for (shortcuts.all) |entry| {
-        try testing.expect(std.ascii.findIgnoreCase(entry.title, "model") == null);
-        try testing.expect(!std.mem.eql(u8, entry.default, "mod-/"));
-    }
-    for (shortcuts.fixed) |entry| try testing.expect(std.ascii.findIgnoreCase(entry.title, "model") == null);
-    var h: Harness = undefined;
-    try h.init(no_model_commands);
-    defer h.deinit();
-    h.a.settings.setSection(.shortcuts);
-    @import("view_settings.zig").open(&h.a);
-    h.t.settle(1);
-    try testing.expect(h.t.hasText("New chat"));
-    try testing.expect(!h.t.hasText("Open model picker"));
-    try testing.expect(!h.t.containsText("model picker"));
-    // The picker itself, the compact card and the full list it expands to,
-    // shows no key that opens it.
-    @import("view_settings.zig").close(&h.a);
-    h.t.settle(1);
-    const chip = h.a.view.chip_anchor orelse return error.MissingChip;
-    h.t.click(chip.x + chip.w / 2, chip.y + chip.h / 2);
-    h.t.settle(1);
-    for ([_]bool{ true, false }) |compact| {
-        try testing.expectEqual(compact, h.a.view.model_picker.stage != null);
-        for ([_][]const u8{ "⌘/", "Cmd+/", "Ctrl+/" }) |hint| try testing.expect(!h.t.containsText(hint));
-        h.press(.{ .key = S.enter });
-    }
+    h.draft("/harness:model");
+    h.press(.{ .key = S.tab });
+    h.draw();
+    try testing.expectEqualStrings("", h.a.composer.text());
+    try expectListFromChip(&h);
 }
 
 test "model picker entry: clicking the chip opens the compact card" {
@@ -379,8 +349,10 @@ test "model picker entry: the chip opens the same card in a window, full screen,
         try testing.expect(h.a.view.model_picker.stage.?.compact);
         h.press(.{ .key = S.escape });
         try testing.expectEqual(.none, h.a.picker);
-        // And never by Cmd+/.
+        // The shortcut opens the same picker from the same chip.
         h.press(.{ .key = '/', .cmd = true });
+        try expectListFromChip(&h);
+        h.press(.{ .key = S.escape });
         try testing.expectEqual(.none, h.a.picker);
     };
 }

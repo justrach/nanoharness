@@ -10,7 +10,7 @@ const rules = @import("completion_rules.zig");
 const App = @import("app.zig").App;
 const Allocator = std.mem.Allocator;
 
-pub const Action = enum { new, resume_chat, settings, diff, files, terminal, rename, stop, help, custom_theme, zen_mode, design_mode };
+pub const Action = enum { model, new, resume_chat, settings, diff, files, terminal, rename, stop, help, custom_theme, zen_mode, design_mode };
 pub const SkillCommand = struct { name: []const u8, harness: []const u8 };
 pub const Entry = struct {
     name: []const u8,
@@ -56,6 +56,8 @@ pub const State = struct {
     failed: bool = false,
     remote: bool = false,
     active: usize = 0,
+    /// The menu's first row shown (view_composer_completion.zig).
+    first: usize = 0,
     query: std.ArrayList(u8) = .empty,
     snapshot: std.ArrayList(u8) = .empty,
     selected: std.ArrayList(Selection) = .empty,
@@ -271,6 +273,7 @@ pub fn refresh(a: *App, caret: usize) ?rules.Token {
     if (s.token_start == null or s.token_start.? != tok.range.start or !std.mem.eql(u8, s.query.items, tok.query)) {
         s.query.replaceRange(a.gpa, 0, s.query.items.len, tok.query) catch return null;
         s.active = 0;
+        s.first = 0;
         s.dismissed = false;
     }
     s.token_start = tok.range.start;
@@ -278,10 +281,10 @@ pub fn refresh(a: *App, caret: usize) ?rules.Token {
     return tok;
 }
 
-/// `chat`: needs an open chat; `run`: needs its run to be going. No `model`:
-/// the model picker opens from its chip only, and `/model` is the agent's.
+/// `chat`: needs an open chat; `run`: needs its run to be going.
 const Native = struct { action: Action, name: []const u8, description: []const u8, chat: bool = false, run: bool = false };
 const native = [_]Native{
+    .{ .action = .model, .name = "model", .description = "Choose agent, model and reasoning" },
     .{ .action = .new, .name = "new", .description = "Start a new session" },
     .{ .action = .resume_chat, .name = "resume", .description = "Resume a Harness session" },
     .{ .action = .settings, .name = "settings", .description = "Open Harness settings" },
@@ -291,7 +294,7 @@ const native = [_]Native{
     .{ .action = .design_mode, .name = "design", .description = "Toggle Design mode (Paper canvas)" },
     .{ .action = .diff, .name = "diff", .description = "Open changes", .chat = true },
     .{ .action = .files, .name = "files", .description = "Open files", .chat = true },
-    .{ .action = .terminal, .name = "terminal", .description = "Open terminal", .chat = true },
+    .{ .action = .terminal, .name = "terminal", .description = "Toggle terminal", .chat = true },
     .{ .action = .rename, .name = "rename", .description = "Rename this session", .chat = true },
     .{ .action = .stop, .name = "stop", .description = "Stop the current run", .chat = true, .run = true },
 };
@@ -456,6 +459,7 @@ pub fn accept(a: *App, c: *ui.Context, tok: rules.Token, entry: Entry) void {
 
 pub fn activate(a: *App, action: Action) void {
     switch (action) {
+        .model => a.togglePicker(),
         .new => a.replaceCurrent(null),
         .resume_chat => @import("view_palette.zig").toggle(a, .replace_current),
         .settings => @import("view_settings.zig").open(a),
@@ -465,7 +469,8 @@ pub fn activate(a: *App, action: Action) void {
         },
         .diff => @import("app_panels.zig").addDiffsTab(a),
         .files => @import("app_files.zig").open(a),
-        .terminal => @import("app_panels.zig").toggleHost(a),
+        // The same action as the palette's "Toggle terminal" and its shortcut.
+        .terminal => @import("app_actions.zig").toggleDock(a),
         .stop => a.interrupt(),
         .custom_theme => @import("view_custom_theme_studio.zig").open(a),
         .zen_mode => {

@@ -2,6 +2,7 @@
 const std = @import("std");
 const ui = @import("nanoui").ui;
 const App = @import("app.zig").App;
+const mg = @import("menu_geometry.zig");
 const testing = std.testing;
 
 const catalog =
@@ -16,13 +17,19 @@ const Harness = struct {
     t: ui.Tester,
 
     fn init(h: *Harness, dark: bool) !void {
+        return h.initWith(dark, .{});
+    }
+
+    const Window = struct { width: f32 = 900, sidebar: bool = false };
+
+    fn initWith(h: *Harness, dark: bool, win: Window) !void {
         @import("theme.zig").registerFonts();
         h.a = .init(testing.allocator, testing.io, 1);
         h.a.offscreen = true;
         h.a.dark = dark;
         h.a.new_harness = try testing.allocator.dupe(u8, "graff");
         h.a.models_for = try testing.allocator.dupe(u8, "graff");
-        h.a.view.sidebar_open = false;
+        h.a.view.sidebar_open = win.sidebar;
         const agents = try std.json.parseFromSlice(std.json.Value, testing.allocator,
             \\[{"id":"graff","name":"graff","enabled":true},
             \\ {"id":"claude-code","name":"Claude Code","enabled":true},
@@ -33,7 +40,7 @@ const Harness = struct {
         const models = try std.json.parseFromSlice(std.json.Value, testing.allocator, catalog, .{});
         defer models.deinit();
         try h.a.models.replace(models.value);
-        try h.t.init(testing.allocator, .init(&h.a, @import("view.zig").view), .{ .width = 900, .height = 750, .dark = dark });
+        try h.t.init(testing.allocator, .init(&h.a, @import("view.zig").view), .{ .width = win.width, .height = 750, .dark = dark });
         h.t.settle(1);
         h.a.togglePicker();
         h.t.settle(1);
@@ -45,7 +52,7 @@ const Harness = struct {
     }
 
     fn snap(h: *Harness, name: []const u8) void {
-        const dir = std.c.getenv("NANO_PICKER_SNAP_DIR") orelse return;
+        const dir = std.c.getenv("NANO_PICKER_SNAP_DIR") orelse std.c.getenv("NANO_SNAP_DIR") orelse return;
         var buf: [1024]u8 = undefined;
         const path = std.fmt.bufPrint(&buf, "{s}/{s}.png", .{ std.mem.span(dir), name }) catch return;
         h.t.screenshot(path) catch {};
@@ -212,6 +219,187 @@ test "a row under the pointer shows a detail card of what the catalog says, and 
     h.t.settle(1);
     try testing.expect(h.a.view.model_picker.detail == null);
     try testing.expect(h.a.picker != .none);
+}
+
+test "picker detail without menu-aim switches after the pointer rests on another row" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    const menu_aim = @import("menu_geometry.zig");
+    menu_aim.enabled = false;
+    defer menu_aim.resetHook();
+    const fast = inPicker(&h, "Synthetic Fast") orelse return error.MissingModel;
+    const max = inPicker(&h, "Synthetic Max") orelse return error.MissingMax;
+    h.t.moveTo(fast.x + 4, fast.y + 4);
+    h.t.advance(0.25);
+    const first = h.a.view.model_picker.detail orelse return error.MissingDetail;
+    h.t.moveTo(max.x + 4, max.y + 4);
+    h.t.advance(0.12);
+    const next = h.a.view.model_picker.detail orelse return error.MissingSwitchedDetail;
+    try testing.expect(next != first);
+    h.snap("picker-aim-before");
+}
+
+test "picker detail with menu-aim holds the card while moving toward it across another row" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    try testing.expect(@import("menu_geometry.zig").enabled);
+    const fast = inPicker(&h, "Synthetic Fast") orelse return error.MissingModel;
+    const max = inPicker(&h, "Synthetic Max") orelse return error.MissingMax;
+    h.t.moveTo(fast.x + 8, fast.y + fast.h / 2);
+    h.t.advance(0.25);
+    const first = h.a.view.model_picker.detail orelse return error.MissingDetail;
+    const card = h.a.view.model_picker.detail_rect orelse return error.MissingCard;
+    const x0 = fast.x + 8;
+    const y0 = fast.y + fast.h / 2;
+    const mid_x = max.x + max.w * 0.7;
+    const mid_y = max.y + max.h / 2;
+    const x1 = card.x + 24;
+    const y1 = card.y + card.h * 0.45;
+    var i: usize = 0;
+    while (i <= 8) : (i += 1) {
+        const f = @as(f32, @floatFromInt(i)) / 8.0;
+        h.t.moveTo(x0 + (mid_x - x0) * f, y0 + (mid_y - y0) * f);
+    }
+    i = 0;
+    while (i <= 10) : (i += 1) {
+        const f = @as(f32, @floatFromInt(i)) / 10.0;
+        h.t.moveTo(mid_x + (x1 - mid_x) * f, mid_y + (y1 - mid_y) * f);
+    }
+    h.snap("picker-aim-after");
+    try testing.expectEqual(@as(?usize, first), h.a.view.model_picker.detail);
+}
+
+/// From the row with the card toward a point in the card, crossing `cross`,
+/// in `steps` frames; checks every frame before the card that the card's
+/// row stays the lit row and its card stays up.
+fn travelToCard(h: *Harness, from: ui.Rect, cross: ui.Rect, steps: usize) !void {
+    const p = &h.a.view.model_picker;
+    const first = p.detail orelse return error.MissingDetail;
+    const card = p.detail_rect orelse return error.MissingCard;
+    const left = card.x + card.w <= from.x;
+    const x0 = if (left) from.x + 4 else from.x + 8;
+    const y0 = from.y + from.h / 2;
+    const x1 = if (left) card.x + card.w - 16 else card.x + 16;
+    const y1 = card.y + card.h * 0.7;
+    var crossed = false;
+    var i: usize = 1;
+    while (i <= steps) : (i += 1) {
+        const f = @as(f32, @floatFromInt(i)) / @as(f32, @floatFromInt(steps));
+        const x = x0 + (x1 - x0) * f;
+        const y = y0 + (y1 - y0) * f;
+        h.t.moveTo(x, y);
+        if (card.contains(.{ .x = x, .y = y })) continue;
+        if (y >= cross.y - 8 and y < cross.y + cross.h + 8) crossed = true;
+        try testing.expectEqual(@as(?usize, first), p.detail);
+        try testing.expectEqual(first, p.active);
+    }
+    try testing.expect(crossed);
+    try testing.expectEqual(@as(?usize, first), p.detail);
+}
+
+test "picker detail: crossing another row toward the card keeps the card's row the one lit row" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    const fast = inPicker(&h, "Synthetic Fast") orelse return error.MissingModel;
+    const max = inPicker(&h, "Synthetic Max") orelse return error.MissingMax;
+    h.t.moveTo(fast.x + 8, fast.y + fast.h / 2);
+    h.t.advance(0.25);
+    const card = h.a.view.model_picker.detail_rect orelse return error.MissingCard;
+    try testing.expect(card.x >= fast.x + fast.w);
+    try travelToCard(&h, fast, max, 20);
+}
+
+test "picker detail: a card that opens left near the window's right edge holds the same way" {
+    var h: Harness = undefined;
+    // The sidebar pushes the composer's chip right; at this width the
+    // picker meets the window's right edge and its card hangs to the left.
+    try h.initWith(true, .{ .width = 820, .sidebar = true });
+    defer h.deinit();
+    const fast = inPicker(&h, "Synthetic Fast") orelse return error.MissingModel;
+    const max = inPicker(&h, "Synthetic Max") orelse return error.MissingMax;
+    h.t.moveTo(fast.x + 4, fast.y + fast.h / 2);
+    h.t.advance(0.25);
+    const p = &h.a.view.model_picker;
+    try testing.expectEqual(mg.Side.left, p.detail_side);
+    const card = p.detail_rect orelse return error.MissingCard;
+    try testing.expect(card.x + card.w <= fast.x);
+    h.snap("picker-aim-left");
+    try travelToCard(&h, fast, max, 20);
+    // Away from the left-hand card, back over Max: Max takes the row at once.
+    const first = p.detail.?;
+    h.t.moveTo(max.x + max.w, max.y + max.h / 2);
+    h.t.moveTo(max.x + max.w + 12, max.y + max.h / 2);
+    try testing.expect(!p.aim.holding);
+    try testing.expect(p.active != first);
+}
+
+test "picker detail: a stall on a crossed row hands it the lit row, then the card" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    const p = &h.a.view.model_picker;
+    const fast = inPicker(&h, "Synthetic Fast") orelse return error.MissingModel;
+    const max = inPicker(&h, "Synthetic Max") orelse return error.MissingMax;
+    h.t.moveTo(fast.x + 8, fast.y + fast.h / 2);
+    h.t.advance(0.25);
+    const first = p.detail orelse return error.MissingDetail;
+    const x0 = fast.x + 8;
+    const y0 = fast.y + fast.h / 2;
+    const x1 = max.x + max.w * 0.7;
+    const y1 = max.y + max.h / 2;
+    var i: usize = 1;
+    while (i <= 8) : (i += 1) {
+        const f = @as(f32, @floatFromInt(i)) / 8.0;
+        h.t.moveTo(x0 + (x1 - x0) * f, y0 + (y1 - y0) * f);
+    }
+    try testing.expect(p.aim.holding);
+    try testing.expectEqual(first, p.active);
+    // Still past the stall timeout: Max lights without the pointer moving,
+    // and its card follows after the usual short wait.
+    h.t.advance(0.32);
+    try testing.expect(!p.aim.holding);
+    try testing.expect(p.active != first);
+    h.t.advance(0.12);
+    try testing.expectEqual(@as(?usize, p.active), p.detail);
+}
+
+test "picker detail: an arrow key during travel to the card wins" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    const p = &h.a.view.model_picker;
+    const fast = inPicker(&h, "Synthetic Fast") orelse return error.MissingModel;
+    const max = inPicker(&h, "Synthetic Max") orelse return error.MissingMax;
+    h.t.moveTo(fast.x + 8, fast.y + fast.h / 2);
+    h.t.advance(0.25);
+    const first = p.detail orelse return error.MissingDetail;
+    const x0 = fast.x + 8;
+    const y0 = fast.y + fast.h / 2;
+    const x1 = max.x + max.w * 0.7;
+    const y1 = max.y + max.h / 2;
+    var i: usize = 1;
+    while (i <= 8) : (i += 1) {
+        const f = @as(f32, @floatFromInt(i)) / 8.0;
+        h.t.moveTo(x0 + (x1 - x0) * f, y0 + (y1 - y0) * f);
+    }
+    try testing.expect(p.aim.holding);
+    // Up: the keys move the lit row, hold or not.
+    _ = h.t.shortcut(.{ .key = ui.Shortcut.up });
+    h.t.frame();
+    try testing.expect(!p.aim.holding);
+    try testing.expect(p.active != first);
+    const keyed = p.active;
+    // The still pointer over Max takes nothing back, stall or not: neither
+    // the lit row nor a card for the row it rests on.
+    var waited: usize = 0;
+    while (waited < 24) : (waited += 1) {
+        h.t.frame();
+        try testing.expectEqual(keyed, p.active);
+        if (p.detail) |d| try testing.expectEqual(keyed, d);
+    }
 }
 
 test "a model's page: its reasoning on a slider, the keys and a drag move it, Use model applies both" {
@@ -839,23 +1027,27 @@ test "model picker refresh button sends ListModels with force true without delay
     try testing.expect(saw_forced);
 }
 
-test "compact model picker exposes Speed Ultra Fast and persists serviceTier on open and new chats" {
+test "compact model picker exposes Speed Ultra Fast and matches the catalog tier on open and new chats" {
     var h: Harness = undefined;
     try h.init(true);
     defer h.deinit();
     h.a.togglePicker();
     h.t.settle(1);
 
-    const catalog_62 = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+    const catalog_62 =
         \\[{"id":"codex/gpt-6.2-sol","label":"GPT-6.2 Sol","maker":"openai","billing":"plan","context":500000,
         \\  "reasoningLevels":["low","medium","high","xhigh","ultra"],
         \\  "options":[
         \\    {"id":"serviceTier","label":"Service Tier","choices":[{"id":"default","label":"Standard"},{"id":"fast","label":"Fast"},{"id":"ultrafast","label":"Ultra Fast"}],"defaultChoice":"default"},
         \\    {"id":"orchestrator","label":"Orchestrator","choices":[{"id":"off","label":"Off"},{"id":"auto","label":"Auto"},{"id":"on","label":"On"}],"defaultChoice":"auto"}
         \\  ]}]
-    , .{});
-    defer catalog_62.deinit();
-    try h.a.models.replace(catalog_62.value);
+    ;
+    const scene_prefix = "{\"Mutate\":{},\"QueueCommand\":{},\"FocusChat\":{},\"ListModels\":";
+    const model_picker = @import("model_picker.zig");
+    h.a.engine.scene = try std.json.parseFromSlice(std.json.Value, testing.allocator, scene_prefix ++ catalog_62 ++ "}", .{});
+    h.a.engine.state = .connected;
+    _ = model_picker.refreshCatalog(&h.a, "graff");
+    h.t.settle(1);
 
     const chats = try std.json.parseFromSlice(std.json.Value, testing.allocator,
         \\[{"id":"c-tier","deviceId":"synthetic-device","title":"Ultrafast chat","spaceId":"synthetic-project","archived":false,
@@ -871,10 +1063,6 @@ test "compact model picker exposes Speed Ultra Fast and persists serviceTier on 
     for ([_][]const u8{ "Speed", "Standard", "Fast", "Ultra Fast" }) |label| {
         try testing.expect(h.t.hasText(label));
     }
-    h.a.engine.scene = try std.json.parseFromSlice(std.json.Value, testing.allocator,
-        \\{"Mutate":{}}
-    , .{});
-    h.a.engine.state = .connected;
     try h.t.clickText("Ultra Fast");
     h.t.settle(1);
     h.snap("compact-ultrafast-dark");
@@ -891,6 +1079,74 @@ test "compact model picker exposes Speed Ultra Fast and persists serviceTier on 
     }
     try testing.expect(sent_set);
     try testing.expectEqualStrings("ultrafast", h.a.findChat("c-tier").?.service_tier.?);
+
+    h.a.newTab();
+    h.a.pickDraftDevice("synthetic-device");
+    h.a.setModel("codex/gpt-6.2-sol");
+    h.t.settle(1);
+    h.a.togglePickerCompact();
+    h.t.settle(1);
+    try h.t.clickText("Ultra Fast");
+    h.t.settle(1);
+    h.a.picker = .none;
+    h.a.composer.set("Start a synthetic chat");
+    const before_create = h.a.engine.sent.items.len;
+    h.a.send();
+    h.t.settle(1);
+    try expectTierRequests(h.a.engine.sent.items[before_create..], "ultrafast", true);
+
+    // Simulate a catalog refresh that drops Ultra Fast while the chat still
+    // has that choice persisted. The picker and the queued turn must agree.
+    const fast_catalog =
+        \\[{"id":"codex/gpt-6.2-sol","label":"GPT-6.2 Sol","maker":"openai","billing":"plan",
+        \\  "options":[{"id":"serviceTier","label":"Service Tier","choices":[{"id":"default","label":"Standard"},{"id":"fast","label":"Fast"}],"defaultChoice":"default"}]}]
+    ;
+    const refreshed = try std.json.parseFromSlice(std.json.Value, testing.allocator, scene_prefix ++ fast_catalog ++ "}", .{});
+    h.a.engine.scene.?.deinit();
+    h.a.engine.scene = refreshed;
+    _ = model_picker.refreshCatalog(&h.a, "graff");
+    h.t.settle(1);
+    h.a.openChatInTab("c-tier");
+    h.t.settle(1);
+    h.a.togglePickerCompact();
+    h.t.settle(1);
+    try testing.expect(h.t.hasText("Fast"));
+    try testing.expect(!h.t.hasText("Ultra Fast"));
+    h.snap("compact-fast-catalog-dark");
+
+    h.a.picker = .none;
+    h.a.composer.set("Continue the synthetic chat");
+    const before_run = h.a.engine.sent.items.len;
+    h.a.send();
+    h.t.settle(1);
+    try expectTierRequests(h.a.engine.sent.items[before_run..], "fast", false);
+    try testing.expectEqualStrings("ultrafast", h.a.findChat("c-tier").?.service_tier.?);
+}
+
+fn expectTierRequests(frames: []const []u8, tier: []const u8, create_expected: bool) !void {
+    var saw_create = false;
+    var saw_run = false;
+    for (frames) |frame| {
+        const create = std.mem.indexOf(u8, frame, "\"createChat\"") != null;
+        const run = std.mem.indexOf(u8, frame, "\"QueueCommand\"") != null;
+        if (!create and !run) continue;
+        var parsed = try std.json.parseFromSlice(std.json.Value, testing.allocator, frame, .{});
+        defer parsed.deinit();
+        const params = parsed.value.object.get("params") orelse return error.MissingParams;
+        const config = if (create)
+            params.object.get("config") orelse return error.MissingConfig
+        else blk: {
+            const command = params.object.get("command") orelse return error.MissingCommand;
+            break :blk command.object.get("request") orelse return error.MissingRequest;
+        };
+        const options = config.object.get("modelOptions") orelse return error.MissingOptions;
+        const actual = options.object.get("serviceTier") orelse return error.MissingServiceTier;
+        try testing.expectEqualStrings(tier, actual.string);
+        saw_create = saw_create or create;
+        saw_run = saw_run or run;
+    }
+    try testing.expectEqual(create_expected, saw_create);
+    try testing.expect(saw_run);
 }
 
 test "graff model with empty reasoningLevels never inherits harness ladder or sends stale xhigh" {

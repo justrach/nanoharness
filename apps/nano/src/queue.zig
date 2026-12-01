@@ -48,6 +48,13 @@ fn parseRow(a: Allocator, o: json.ObjectMap) ?Row {
     return r;
 }
 
+/// A session row's count of queued follow-ups, "2 queued"; none when the
+/// queue is empty.
+pub fn countLabel(buf: []u8, n: usize) ?[]const u8 {
+    if (n == 0) return null;
+    return std.fmt.bufPrint(buf, "{d} queued", .{n}) catch null;
+}
+
 /// The rows in a `WatchQueue` item (`{items, pendingPrompts}`).
 pub fn items(v: json.Value) json.Value {
     if (v == .object) if (v.object.get("items")) |i| return i;
@@ -225,6 +232,13 @@ fn matchesEscapedLabel(escaped: []const u8, raw_name: []const u8) bool {
 }
 
 const testing = std.testing;
+
+test "queued: a row's chip counts what waits, and says nothing for none" {
+    var buf: [32]u8 = undefined;
+    try std.testing.expect(countLabel(&buf, 0) == null);
+    try std.testing.expectEqualStrings("1 queued", countLabel(&buf, 1).?);
+    try std.testing.expectEqualStrings("12 queued", countLabel(&buf, 12).?);
+}
 
 test "rows read their gates, origin and attachments" {
     var rows: Rows = .init(testing.allocator);

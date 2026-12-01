@@ -1,0 +1,97 @@
+{
+  "width": 1200,
+  "height": 780,
+  "dark": true,
+  "surface": "opaque",
+  "spaces": [
+    {
+      "id": "synthetic-space",
+      "deviceId": "synthetic-device",
+      "path": "/synthetic/fieldnotes",
+      "gitDetected": true,
+      "createdAt": "2026-11-01T00:00:00Z"
+    }
+  ],
+  "chats": [
+    {
+      "id": "synthetic",
+      "deviceId": "synthetic-device",
+      "title": "Tidy the synthetic notes",
+      "cwd": "/synthetic/fieldnotes",
+      "spaceId": "synthetic-space",
+      "archived": false,
+      "config": {
+        "harness": "graff",
+        "model": "synthetic-model",
+        "reasoning": null,
+        "modelOptions": {},
+        "sandbox": "workspace-write"
+      },
+      "createdAt": "2026-11-01T00:00:00Z",
+      "lastMessageAt": "2026-11-01T00:00:00Z"
+    }
+  ],
+  "open": "synthetic",
+  "transcripts": {
+    "synthetic": [
+      {
+        "id": "u1",
+        "role": "user",
+        "createdAt": 1793491200000,
+        "deviceId": "synthetic-device",
+        "parts": [{"id": "t", "kind": "text", "text": "What does the synthetic tokenizer do with tabs?"}]
+      },
+      {
+        "id": "a1",
+        "role": "assistant",
+        "status": "complete",
+        "durationMs": 3000,
+        "createdAt": 1793491203000,
+        "deviceId": "synthetic-device",
+        "parts": [
+          {"id": "r", "kind": "tool", "resolved": true, "call": {"kind": "readFile", "path": "src/tokenizer.zig"}, "output": "fn next() void {}"},
+          {"id": "t", "kind": "text", "text": "It expands each tab to four spaces before splitting words. Nothing changed."}
+        ]
+      },
+      {
+        "id": "u2",
+        "role": "user",
+        "createdAt": 1793491260000,
+        "deviceId": "synthetic-device",
+        "parts": [{"id": "t", "kind": "text", "text": "Keep tabs as they are, and note it in the synthetic changelog."}]
+      },
+      {
+        "id": "a2",
+        "role": "assistant",
+        "status": "complete",
+        "durationMs": 42000,
+        "createdAt": 1793491302000,
+        "deviceId": "synthetic-device",
+        "parts": [
+          {"id": "r", "kind": "tool", "resolved": true, "call": {"kind": "readFile", "path": "src/tokenizer.zig"}, "output": "fn next() void {}"},
+          {"id": "e1", "kind": "tool", "resolved": true, "call": {"kind": "editFile", "path": "src/tokenizer.zig"}, "diffStats": [{"path": "src/tokenizer.zig", "additions": 6, "deletions": 3}]},
+          {"id": "e2", "kind": "tool", "resolved": true, "call": {"kind": "editFile", "path": "src/tokenizer_test.zig"}, "diffStats": [{"path": "src/tokenizer_test.zig", "additions": 4, "deletions": 1}]},
+          {"id": "x", "kind": "tool", "resolved": true, "call": {"kind": "exec", "command": "zig build test"}, "output": "14 passed"},
+          {"id": "e3", "kind": "tool", "resolved": true, "call": {"kind": "editFile", "path": "docs/CHANGELOG.md"}, "diffStats": [{"path": "docs/CHANGELOG.md", "additions": 2, "deletions": 0}]},
+          {"id": "t", "kind": "text", "text": "Tabs now pass through unchanged, with a test for it, and the changelog says so under **Unreleased**."}
+        ]
+      }
+    ]
+  },
+  "steps": [
+    {"expect": "3 files changed"},
+    {"expect": "+12"},
+    {"expect": "−4"},
+    {"expect": "Review"},
+    {"snap": "window"},
+    {"click": "Worked for 42s"},
+    {"wait": 0.5},
+    {"snap": "window-work-open"},
+    {"click": "Worked for 42s"},
+    {"wait": 0.5},
+    {"press": "ctrl+cmd+f"},
+    {"wait": 1},
+    {"expect": "3 files changed"},
+    {"snap": "fullscreen"}
+  ]
+}

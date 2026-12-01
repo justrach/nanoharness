@@ -112,6 +112,11 @@ pub const State = struct {
     anchor: ?ui.Rect = null,
     favorites: std.ArrayList(Favorite) = .empty,
     loaded_favorites: bool = false,
+    /// The Starred list as it stood when it was shown (`snapshotStarred`),
+    /// owned: unstarring a row while the picker is open leaves it in place,
+    /// hollow, to be starred again; the list regroups the next time.
+    shown_starred: std.ArrayList(Favorite) = .empty,
+    starred_snapshot: bool = false,
     catalogs: std.StringHashMapUnmanaged(*Catalog) = .empty,
     /// A click is applied before the next frame, never freeing text that
     /// the current frame's composer or rows still borrow.
@@ -124,6 +129,10 @@ pub const State = struct {
     hover_target: ?usize = null,
     hover_since: f64 = 0,
     detail_rect: ?ui.Rect = null,
+    /// The side of its row the card hangs on, and the pointer's aim at it
+    /// (the safe triangle, `view_menu_kit.Aim`).
+    detail_side: @import("menu_geometry.zig").Side = .right,
+    aim: @import("view_menu_kit.zig").Aim = .{},
     /// The slider's track as last laid out, and a drag on it.
     track: ?ui.Rect = null,
     dragging: bool = false,
@@ -184,6 +193,8 @@ pub const State = struct {
             gpa.free(f.model);
         }
         s.favorites.deinit(gpa);
+        s.freeShownStarred(gpa);
+        s.shown_starred.deinit(gpa);
         var it = s.catalogs.valueIterator();
         while (it.next()) |item| {
             const cat = item.*;
@@ -200,6 +211,32 @@ pub const State = struct {
             if (p.model) |v| gpa.free(v);
             if (p.reasoning) |v| gpa.free(v);
         }
+    }
+
+    /// The Starred rows stay in this order, starred or not, until the next
+    /// snapshot (the picker opening, or its Starred tab chosen).
+    pub fn snapshotStarred(s: *State, gpa: Allocator) void {
+        s.freeShownStarred(gpa);
+        s.starred_snapshot = true;
+        for (s.favorites.items) |f| {
+            const h = gpa.dupe(u8, f.harness) catch continue;
+            const m = gpa.dupe(u8, f.model) catch {
+                gpa.free(h);
+                continue;
+            };
+            s.shown_starred.append(gpa, .{ .harness = h, .model = m }) catch {
+                gpa.free(h);
+                gpa.free(m);
+            };
+        }
+    }
+
+    fn freeShownStarred(s: *State, gpa: Allocator) void {
+        for (s.shown_starred.items) |f| {
+            gpa.free(f.harness);
+            gpa.free(f.model);
+        }
+        s.shown_starred.clearRetainingCapacity();
     }
 
     pub fn favorite(s: *const State, harness: []const u8, model: []const u8) bool {
@@ -494,7 +531,9 @@ pub fn rows(a: *const App, gpa: Allocator) ![]Row {
         return out.toOwnedSlice(gpa);
     }
     if (p.starred) {
-        for (0..4) |b_rank| for (p.favorites.items) |f| {
+        // As shown: a row unstarred meanwhile keeps its place.
+        const starred = if (p.starred_snapshot) p.shown_starred.items else p.favorites.items;
+        for (0..4) |b_rank| for (starred) |f| {
             if (a.selected != null and !std.mem.eql(u8, f.harness, harness)) continue;
             for (modelsFor(a, f.harness)) |m| if (billingRank(m.billing) == b_rank and std.mem.eql(u8, m.id, f.model) and searchRank(query, m) != null) {
                 try out.append(gpa, .{ .harness = f.harness, .model = m });

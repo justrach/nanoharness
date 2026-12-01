@@ -42,7 +42,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 use base64::Engine as _;
@@ -330,7 +330,7 @@ pub(crate) struct UsageSnapshot {
 
 struct Inner {
     config: AgentAccountsConfig,
-    http: reqwest::Client,
+    http: OnceLock<reqwest::Client>,
     /// Serializes operations that inspect and then mutate live credential
     /// stores and slots. Without it a concurrent list can snapshot stale
     /// credentials over a freshly signed-in slot, or a switch can race a
@@ -346,6 +346,17 @@ struct Inner {
     /// Slots with a token refresh in flight — a second refresh of the same
     /// (commonly single-use) refresh token would revoke the family.
     inflight_refreshes: Mutex<std::collections::HashSet<String>>,
+}
+
+impl Inner {
+    fn http(&self) -> &reqwest::Client {
+        self.http.get_or_init(|| {
+            reqwest::Client::builder()
+                .timeout(HTTP_TIMEOUT)
+                .build()
+                .unwrap_or_else(|_| reqwest::Client::new())
+        })
+    }
 }
 
 pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -371,14 +382,10 @@ impl AgentAccounts {
                 }
             }
         }
-        let http = reqwest::Client::builder()
-            .timeout(HTTP_TIMEOUT)
-            .build()
-            .unwrap_or_else(|_| reqwest::Client::new());
         Self {
             inner: Arc::new(Inner {
                 config,
-                http,
+                http: OnceLock::new(),
                 ops: tokio::sync::Mutex::new(()),
                 flows: Mutex::new(HashMap::new()),
                 reauth_starts: Mutex::new(HashMap::new()),
@@ -1029,20 +1036,22 @@ impl AgentAccounts {
         login_id: &str,
         code: &str,
     ) -> Option<Result<(), EngineError>> {
+        let code = code.trim();
         let (stdin, state) = match lock(&self.inner.flows).get(login_id) {
             Some(LoginFlow::Task {
                 harness: HarnessId::Antigravity,
                 state,
                 ..
-            }) => (lock(state).stdin.take(), state.clone()),
+            }) => {
+                if code.is_empty() {
+                    return Some(Err(EngineError::Other(
+                        "That code looks empty — paste the whole code.".into(),
+                    )));
+                }
+                (lock(state).stdin.take(), state.clone())
+            }
             _ => return None,
         };
-        let code = code.trim();
-        if code.is_empty() {
-            return Some(Err(EngineError::Other(
-                "That code looks empty — paste the whole code.".into(),
-            )));
-        }
         let Some(mut pipe) = stdin else {
             return Some(Err(EngineError::Other(
                 "This Antigravity sign-in has no paste-code prompt — open the URL from PollAgentLogin if you can reach this host, or update agy so `agy acp --login` is available.".into(),
@@ -1137,8 +1146,13 @@ impl AgentAccounts {
         crate::graff_usage::list_with_usage(self, force_usage).await
     }
 
+    #[cfg(test)]
+    pub(crate) fn http_initialized(&self) -> bool {
+        self.inner.http.get().is_some()
+    }
+
     pub(crate) fn http(&self) -> &reqwest::Client {
-        &self.inner.http
+        self.inner.http()
     }
 
     pub(crate) fn config(&self) -> &AgentAccountsConfig {
@@ -1704,7 +1718,7 @@ impl AgentAccounts {
         }
         let token = self
             .inner
-            .http
+            .http()
             .post(claude_endpoint(CLAUDE_TOKEN_URL))
             .json(&serde_json::json!({
                 "grant_type": "authorization_code",
@@ -1746,7 +1760,7 @@ impl AgentAccounts {
         // Best-effort profile fetch — fills in the plan/org the way Claude Code does.
         let profile: Option<serde_json::Value> = match self
             .inner
-            .http
+            .http()
             .get(CLAUDE_PROFILE_URL)
             .bearer_auth(&access_token)
             .header("anthropic-beta", "oauth-2025-04-20")
@@ -2317,7 +2331,7 @@ impl AgentAccounts {
     async fn claude_usage_request(&self, access_token: &str) -> Result<Option<UsageSnapshot>, ()> {
         let response = self
             .inner
-            .http
+            .http()
             .get(claude_endpoint(CLAUDE_USAGE_URL))
             .bearer_auth(access_token)
             .header("anthropic-beta", "oauth-2025-04-20")
@@ -2344,7 +2358,7 @@ impl AgentAccounts {
         let access_token = str_field(tokens, "access_token")?;
         let body: serde_json::Value = self
             .inner
-            .http
+            .http()
             .get(CODEX_USAGE_URL)
             .bearer_auth(&access_token)
             .header(
@@ -2401,7 +2415,7 @@ impl AgentAccounts {
             .to_string();
         let session: serde_json::Value = self
             .inner
-            .http
+            .http()
             .post(format!("{backend}/auth/exchange_user_api_key"))
             .bearer_auth(api_key)
             .json(&serde_json::json!({}))
@@ -2416,7 +2430,7 @@ impl AgentAccounts {
         let access_token = str_field(&session, "accessToken")?;
         let body: serde_json::Value = self
             .inner
-            .http
+            .http()
             .post(format!("{backend}/{CURSOR_CURRENT_PERIOD_USAGE}"))
             .bearer_auth(&access_token)
             .header("Connect-Protocol-Version", "1")
@@ -2454,7 +2468,7 @@ impl AgentAccounts {
         let refresh_token = str_field(&oauth, "refreshToken")?;
         let body: serde_json::Value = self
             .inner
-            .http
+            .http()
             .post(claude_endpoint(CLAUDE_TOKEN_URL))
             .json(&serde_json::json!({
                 "grant_type": "refresh_token",

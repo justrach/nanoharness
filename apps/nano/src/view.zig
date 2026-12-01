@@ -17,6 +17,7 @@ const App = @import("app.zig").App;
 const chrome = @import("panel_chrome.zig");
 const strip = @import("view_tab_strip.zig");
 const panel_chrome = @import("view_panel_chrome.zig");
+const pasted_text = @import("view_pasted_text.zig");
 
 test {
     _ = @import("tests_selection_retention.zig");
@@ -50,13 +51,18 @@ test "retention selection fully masked horizontal text cannot capture a gutter d
 }
 
 /// Where the title bar's buttons start: right of the traffic lights.
-const cluster_x: f32 = @import("window_chrome.zig").leading;
+fn clusterX() f32 {
+    return @import("window_chrome.zig").leading;
+}
 /// Three 24-point buttons, 8 then 2 points apart.
 const cluster_w: f32 = 24 * 3 + 8 + 2;
 
 pub fn view(a: *App, c: *ui.Context) void {
+    // Settings › Appearance's Reduce motion before anything reads it.
+    @import("view_settings_appearance.zig").applyReduceMotion(c, a);
     @import("performance.zig").begin(a, c);
     a.markdown_cache.beginFrame();
+    a.markdown_stream.beginFrame();
     @import("frame_profile.zig").beginPass();
     a.view.in_pre_tree = true;
     defer a.view.in_pre_tree = false;
@@ -74,11 +80,14 @@ pub fn view(a: *App, c: *ui.Context) void {
     const fs = a.view.full_screen;
     const dark = a.dark orelse nanoui.isDark();
     c.theme = theme.ui(dark);
+    @import("view_settings_appearance.zig").applyUiFont(c, a);
     // The accent Settings › Appearance chose, in place of the theme's.
     const base = @import("view_settings_appearance.zig").withAccent(theme.colors(dark), a);
     const surfaces = @import("surface_palette.zig");
     const requested = surfaces.requested(a.settings.text("surface"), base.recommended_frosted);
-    const k = surfaces.apply(base, @import("app_surface.zig").sync(a, requested, dark));
+    const peek_early: []const u8 = if (comptime @hasField(ui.Context, "snapshot_request")) c.snapshot_request else "";
+    const setup_opaque = a.view.setup != null and !std.mem.startsWith(u8, peek_early, "settings");
+    const k = surfaces.apply(base, @import("app_surface.zig").sync(a, requested and !setup_opaque, dark));
     const canvas_bg: ui.Color = if (fs) ui.Color.black else if (k.frosted) .transparent else k.shell;
     c.theme.background = canvas_bg;
     c.theme.surface = k.composer;
@@ -101,6 +110,8 @@ pub fn view(a: *App, c: *ui.Context) void {
     if (!a.offscreen and c.time < a.view.resize_until) c.frameIn(1.0 / 120.0);
     c.title_bar_height = if (fs) 0 else sidebar.titlebar_h;
     @import("view_kit.zig").beginFrame(c, k);
+    // Closed, the popups' shared cursor starts over at the next one's choice.
+    if (!popupOpen(a)) a.view.popup = .{};
     // Box edges on the device's pixels, a half toward zero, as GPUI's
     // taffy.rs puts them; text keeps the line heights nano gives it.
     if (comptime @hasField(ui.Context, "pixel_snap_text")) {
@@ -138,6 +149,7 @@ pub fn view(a: *App, c: *ui.Context) void {
     a.reap();
     @import("app_subagents.zig").settleFrame(a);
     @import("app_browser.zig").settleFrame(a);
+    @import("app_browser.zig").syncPreviewConsumers(a);
     @import("view_settings_theme_import.zig").settleFrame(a);
     @import("view_settings_devices_updates.zig").settleFrame(a);
     @import("view_setup.zig").ensureChecked(a);
@@ -148,7 +160,10 @@ pub fn view(a: *App, c: *ui.Context) void {
         c.focus = 0;
         _ = @import("view_setup.zig").keys(c, a);
         if (a.view.setup != null) {
-            c.node(0).style.background = base.shell.alpha(1);
+            if (!setup_opaque) _ = @import("app_surface.zig").sync(a, false, dark);
+            const solid_shell = @import("view_setup.zig").opaqueColor(base.shell);
+            c.theme.background = solid_shell;
+            c.node(0).style.background = solid_shell;
             @import("view_setup.zig").overlay(c, a, base);
             @import("window_chrome.zig").draw(c, a, base);
             @import("app_browser.zig").syncNative(a, c);
@@ -170,7 +185,7 @@ pub fn view(a: *App, c: *ui.Context) void {
     }
     strip.settle(a);
     @import("view_attachment_drop.zig").prepare(a);
-    if (!@import("view_image_preview.zig").keys(c, a) and !@import("github_images.zig").keys(c, a)) keys(c, a);
+    if (!pasted_text.keys(c, a) and !@import("view_image_preview.zig").keys(c, a) and !@import("github_images.zig").keys(c, a)) keys(c, a);
     @import("view_fullscreen_chrome.zig").updatePeek(c, a);
     c.setZoom(a.settings.uiFontSize() / 16.0);
     if (!a.offscreen and c.time < a.view.resize_until) c.frameIn(1.0 / 120.0);
@@ -189,10 +204,9 @@ pub fn view(a: *App, c: *ui.Context) void {
     {
         const root = ui.div(c).row().sizeFull().bg(if (fs) ui.Color.black else k.shell);
         defer root.end();
-        // One retained seam tween, independent of the sidebar's mount state.
-        // CSS ease-out (cubic-bezier(0, 0, 0.58, 1)) over 200ms, as GPUI's
-        // RESIZE. A resize does not restart it, and a reversed Cmd+B takes
-        // over at the seam's current position.
+        // One retained analytical spring, independent of the sidebar's mount
+        // state, following `c.motion_scheme.spatial(.default)`. A resize does
+        // not restart it, and a reversed Cmd+B keeps position and velocity.
         const side_width = a.settings.sidebarWidth();
         const target_width: f32 = if (a.view.sidebar_open or a.view.settings_open) side_width else 0;
         if (!a.view.sidebar_ready) {
@@ -202,36 +216,21 @@ pub fn view(a: *App, c: *ui.Context) void {
         } else if (a.view.settings_open) {
             a.view.sidebar_width = side_width;
             a.view.sidebar_tween = null;
-        } else if (c.reduced_motion) {
+        } else if (c.reduced_motion or c.reduce_motion) {
             a.view.sidebar_width = target_width;
             a.view.sidebar_tween = null;
         } else {
-            var tween = a.view.sidebar_tween;
-            if (tween == null and @abs(a.view.sidebar_width - target_width) > 0.01) {
-                const start_time = if (a.window != null and !a.offscreen) c.time - (1.0 / 120.0) else c.time;
-                tween = .{ .from = a.view.sidebar_width, .to = target_width, .started = start_time };
+            if (@import("app.zig").SidebarTween.step(
+                &a.view.sidebar_tween,
+                &a.view.sidebar_width,
+                target_width,
+                c.time,
+                a.window != null and !a.offscreen,
+                c.motion_scheme.spatial(.default),
+            )) {
+                c.frame_in = null;
+                c.animationFrame();
             }
-            if (tween) |*tw| {
-                if (tw.started == null) tw.started = c.time;
-                if (tw.to != target_width) {
-                    const previous_raw: f32 = @floatCast(std.math.clamp((c.time - (tw.started orelse c.time)) / 0.2, 0, 1));
-                    const previous_eased = ui.motion.Easing.css_ease_out.sample(previous_raw)[0];
-                    tw.from = tw.from + (tw.to - tw.from) * previous_eased;
-                    tw.to = target_width;
-                    tw.started = c.time;
-                }
-                const raw: f32 = @floatCast(std.math.clamp((c.time - (tw.started orelse c.time)) / 0.2, 0, 1));
-                if (raw >= 1) {
-                    a.view.sidebar_width = target_width;
-                    tween = null;
-                } else {
-                    const eased = ui.motion.Easing.css_ease_out.sample(raw)[0];
-                    a.view.sidebar_width = tw.from + (tw.to - tw.from) * eased;
-                    c.frame_in = null;
-                    c.animationFrame();
-                }
-            }
-            a.view.sidebar_tween = tween;
         }
         @import("view_fullscreen_chrome.zig").stepLeftPeek(c, a);
         @import("view_drag.zig").update(c, a);
@@ -240,9 +239,13 @@ pub fn view(a: *App, c: *ui.Context) void {
             const slot = ui.div(c).w(a.view.sidebar_width).hFull().clip();
             defer slot.end();
             if (a.view.sidebar_width > 0 and !@import("view_fullscreen_chrome.zig").leftPeekCovers(a)) {
-                // Shrink only the viewport: rows retain their layout and slide
-                // left beneath its clip, rather than squeezing their contents.
-                const content = ui.div(c).absolute().offset(a.view.sidebar_width - side_width, 0).w(side_width).hFull();
+                // Shrink only the viewport on close; anchor at x = 0 and expand
+                // smoothly during underdamped Expressive overshoot so the Zen
+                // gutter stays flush without detaching from the left edge.
+                const content = ui.div(c).absolute()
+                    .offset(@min(@as(f32, 0), a.view.sidebar_width - side_width), 0)
+                    .w(@max(side_width, a.view.sidebar_width))
+                    .hFull();
                 defer content.end();
                 if (a.view.settings_open) settings_view.nav(c, a, k) else sidebar.sidebar(c, a, k);
             }
@@ -341,6 +344,8 @@ pub fn view(a: *App, c: *ui.Context) void {
     @import("app_file_editor.zig").dialog(c, a, popup);
     @import("view_updates.zig").overlayCard(c, a, popup);
     @import("view_updates.zig").updatesPopover(c, a, popup);
+    undoToast(c, a, popup);
+    refusedSplitToast(c, a, popup);
     // Over everything, as the GPUI app's deferred palette (priority 2).
     @import("view_tab_cycle.zig").overlay(c, a, popup);
     @import("view_palette.zig").overlay(c, a, popup);
@@ -349,6 +354,7 @@ pub fn view(a: *App, c: *ui.Context) void {
     @import("view_project_setup.zig").overlay(c, a, popup);
     @import("view_open_chooser.zig").overlay(c, a, popup);
     @import("view_image_preview.zig").draw(c, a, k);
+    pasted_text.draw(c, a, popup);
     @import("app_browser.zig").syncNative(a, c);
     settleSelectionPostTree(a, c);
     // After the overlays: a click that opens a menu has opened it.
@@ -371,8 +377,8 @@ pub fn view(a: *App, c: *ui.Context) void {
 /// no focus of its own, so it isn't one.
 pub fn menuKeepsKeys(a: *const App) bool {
     const v = &a.view;
-    return v.setup != null or v.project_setup.open or v.open_chooser.open or v.strip.menu != null or v.more_menu or v.filter_menu or v.space_menu or v.checkout_menu or v.ref_menu or v.chat_menu.open or v.link_menu.open or
-        v.updates_popover or v.star_menu or v.account_menu or v.theme_menu != null or v.account_usage.open or v.agent_work.pinned or v.context.pinned or v.menus.ctx_at != null or v.palette.open or v.tab_overview.open or v.custom_theme_open or v.theme_import != null or v.dialogs.rename != null or v.dialogs.delete != null or v.search.focus or a.picker != .none or a.actions.menu or a.actions.editor != null or a.actions.command_review != null;
+    return pasted_text.visible(a) or v.setup != null or v.project_setup.open or v.open_chooser.open or v.strip.menu != null or v.more_menu or v.filter_menu or v.space_menu or v.checkout_menu or v.ref_menu or v.chat_menu.open or v.link_menu.open or
+        v.updates_popover or v.star_menu or v.account_menu or v.theme_menu != null or v.account_usage.open or a.panels.scope_menu or v.agent_work.pinned or v.context.pinned or v.menus.ctx_at != null or v.palette.open or v.tab_overview.open or v.custom_theme_open or v.theme_import != null or v.dialogs.rename != null or v.dialogs.delete != null or v.search.focus or a.picker != .none or a.actions.menu or a.actions.editor != null or a.actions.command_review != null;
 }
 
 /// Enforces `Nano.OverlayMutex`: clears all Tier-1 popovers before opening a
@@ -397,7 +403,31 @@ pub fn closeTransientPopovers(a: *App) void {
     v.context.pinned = false;
     v.theme_menu = null;
     a.actions.menu = false;
+    a.panels.scope_menu = false;
     a.picker = .none;
+}
+
+/// One of the small popup menus that share `View.popup` for their keys is
+/// open.
+pub fn popupOpen(a: *const App) bool {
+    const v = &a.view;
+    return v.theme_menu != null or v.accounts.menu or v.agents.device_menu or v.github_ci.size_menu != null or
+        a.panels.scope_menu or a.actions.menu or v.account_usage.open;
+}
+
+/// Escape on one of them: it closes, nothing else does.
+fn closePopup(a: *App) void {
+    const v = &a.view;
+    v.theme_menu = null;
+    v.accounts.menu = false;
+    v.agents.device_menu = false;
+    if (v.github_ci.size_menu) |m| a.gpa.free(m);
+    v.github_ci.size_menu = null;
+    v.github_ci.size_anchor = null;
+    a.panels.scope_menu = false;
+    a.actions.menu = false;
+    v.account_usage.open = false;
+    v.account_usage.card = null;
 }
 
 /// A press lands on the window's root unless something nearer takes focus,
@@ -456,6 +486,134 @@ fn chatPanel(c: *ui.Context, a: *App, k: theme.Colors) void {
     const content = ui.div(c).column().grow().wFull().h(0).rounded(chrome.zen_radius - 1).clip();
     defer content.end();
     focused(c, a, k);
+}
+
+pub const undo_toast_h: f32 = 36;
+
+/// Where the Undo toast sits: centred across the window, 8 below
+/// the top of the panes, in a normal window and in fullscreen alike, and
+/// never wider than the window less 16.
+pub fn undoToastRect(window_w: f32, panes_top: f32, content_w: f32) ui.Rect {
+    const w = @min(content_w, @max(0, window_w - 16));
+    return .{ .x = @round((window_w - w) / 2), .y = panes_top + 8, .w = w, .h = undo_toast_h };
+}
+
+test "perceived speed: the Undo toast is centred under the top of the panes and fits the window" {
+    const r = undoToastRect(1200, 42, 240);
+    try std.testing.expectEqual(@as(f32, 480), r.x);
+    try std.testing.expectEqual(@as(f32, 50), r.y);
+    const narrow = undoToastRect(200, 42, 240);
+    try std.testing.expectEqual(@as(f32, 184), narrow.w);
+    try std.testing.expectEqual(@as(f32, 8), narrow.x);
+}
+
+/// Which Undo the window's toast offers: the archive's or the queue
+/// removal's (app_optimistic.zig). There is one toast; a newer Undo
+/// replaces an older one (`State.setUndo`, `State.setQueueUndo`), and if
+/// both were ever set the one that expires last, the newer, wins.
+pub const UndoToastKind = enum { archive, queue_remove };
+
+pub fn undoToastKind(archive_expires: ?f64, queue_expires: ?f64) ?UndoToastKind {
+    const q = queue_expires orelse return if (archive_expires != null) .archive else null;
+    const ar = archive_expires orelse return .queue_remove;
+    return if (q >= ar) .queue_remove else .archive;
+}
+
+test "perceived speed: one Undo toast, the newer of an archive and a queue removal" {
+    try std.testing.expectEqual(@as(?UndoToastKind, null), undoToastKind(null, null));
+    try std.testing.expectEqual(@as(?UndoToastKind, .archive), undoToastKind(5, null));
+    try std.testing.expectEqual(@as(?UndoToastKind, .queue_remove), undoToastKind(null, 5));
+    try std.testing.expectEqual(@as(?UndoToastKind, .queue_remove), undoToastKind(5, 6));
+    try std.testing.expectEqual(@as(?UndoToastKind, .archive), undoToastKind(7, 6));
+}
+
+/// The Undo toast, over every layout: an archive from the palette or a
+/// shortcut, or a queued prompt's removal, offers Undo with the sidebar
+/// closed or in fullscreen too.
+fn undoToast(c: *ui.Context, a: *App, k: theme.Colors) void {
+    const opt = @import("app_optimistic.zig");
+    const o = &a.optimistic;
+    if (o.undo) |u| if (c.time >= u.expires_at) o.clearUndo(a.gpa);
+    if (o.queue_undo) |u| if (c.time >= u.expires_at) o.clearQueueUndo(a.gpa);
+    const kind = undoToastKind(if (o.undo) |u| u.expires_at else null, if (o.queue_undo) |u| u.expires_at else null) orelse return;
+    const expires_at, const label = switch (kind) {
+        .archive => .{ o.undo.?.expires_at, o.undo.?.label[0..o.undo.?.label_len] },
+        .queue_remove => .{ o.queue_undo.?.expires_at, o.queue_undo.?.label[0..o.queue_undo.?.label_len] },
+    };
+    c.frameIn(@floatCast(expires_at - c.time));
+    const text_st: ui.TextStyle = .{ .size = 11.5, .color = k.text.alpha(0.9) };
+    const undo_st: ui.TextStyle = .{ .size = 11.5, .weight = theme.ui_medium_weight, .color = k.accent };
+    const content_w = 1 + 10 + @ceil(c.text.width(label, text_st)) + 8 + 8 + @ceil(c.text.width("Undo", undo_st)) + 8 + 8 + 20 + 10 + 1;
+    const r = undoToastRect(c.size.w, a.view.chrome.y, content_w);
+    ui.key(c, "undo-toast");
+    const card = kit.shadowLg(ui.div(c).fixed().offset(r.x, r.y).size(r.w, r.h).row().px(10).gap(8).itemsCenter().rounded(8)
+        .bg(k.composer).border(k.border).borderW(1).layer(4));
+    defer card.end();
+    {
+        const tbox = ui.div(c).row().grow().w(0).clip();
+        defer tbox.end();
+        ui.text(c, label, text_st);
+    }
+    var action: enum { none, undo, dismiss } = .none;
+    {
+        ui.key(c, "undo-toast-btn");
+        const btn = ui.div(c).row().px(8).py(3).rounded(6).bg(k.ink(if (k.dark) 0.10 else 0.07)).hover(k.selected);
+        defer btn.end();
+        ui.text(c, "Undo", undo_st);
+        if (@import("control_behavior.zig").activate(c, btn.control(), k, "Undo", true, false)) action = .undo;
+    }
+    {
+        ui.key(c, "undo-toast-dismiss");
+        const rm = ui.div(c).row().w(20).h(20).center().rounded(5).hover(k.ink(0.08));
+        defer rm.end();
+        if (@import("control_behavior.zig").activate(c, rm.control(), k, "Dismiss", true, false)) action = .dismiss;
+        ui.text(c, "×", .{ .size = 12, .color = k.muted });
+    }
+    switch (action) {
+        .none => {},
+        .undo => switch (kind) {
+            .archive => opt.undoArchive(a),
+            .queue_remove => opt.undoQueueRemove(a),
+        },
+        .dismiss => switch (kind) {
+            .archive => {
+                o.clearUndo(a.gpa);
+                a.redraw();
+            },
+            .queue_remove => opt.dismissQueueUndo(a),
+        },
+    }
+}
+
+/// A split refused for room (⌘D, ⇧⌘D, Split right, a drop on a split
+/// target) says why, in the Undo toast's place and card, until it times
+/// out or the Undo toast takes the place.
+fn refusedSplitToast(c: *ui.Context, a: *App, k: theme.Colors) void {
+    const until = a.view.strip.refused_split_until;
+    if (until <= a.now) return;
+    if (a.optimistic.undo != null or a.optimistic.queue_undo != null) return;
+    c.frameIn(@floatCast(until - a.now));
+    const label = @import("top_bar_rules.zig").refused_split_text;
+    const text_st: ui.TextStyle = .{ .size = 11.5, .color = k.text.alpha(0.9) };
+    const content_w = 1 + 10 + @ceil(c.text.width(label, text_st)) + 8 + 20 + 10 + 1;
+    const r = undoToastRect(c.size.w, a.view.chrome.y, content_w);
+    ui.key(c, "refused-split-toast");
+    const card = kit.shadowLg(ui.div(c).fixed().offset(r.x, r.y).size(r.w, r.h).row().px(10).gap(8).itemsCenter().rounded(8)
+        .bg(k.composer).border(k.border).borderW(1).layer(4));
+    defer card.end();
+    {
+        const tbox = ui.div(c).row().grow().w(0).clip();
+        defer tbox.end();
+        ui.text(c, label, text_st);
+    }
+    ui.key(c, "refused-split-dismiss");
+    const rm = ui.div(c).row().w(20).h(20).center().rounded(5).hover(k.ink(0.08));
+    defer rm.end();
+    if (@import("control_behavior.zig").activate(c, rm.control(), k, "Dismiss", true, false)) {
+        a.view.strip.refused_split_until = 0;
+        a.redraw();
+    }
+    ui.text(c, "×", .{ .size = 12, .color = k.muted });
 }
 
 fn selectedChatVisible(a: *const App) bool {
@@ -536,10 +694,9 @@ fn panes(c: *ui.Context, a: *App, k: theme.Colors, s: *tabs.Split, widths: *[tab
                 r.started = c.time;
                 a.view.split_reveal = r;
             }
-            const duration: f64 = 0.24;
+            const duration: f64 = @import("motion_rules.zig").split_reveal_s;
             const raw: f32 = if (c.reduced_motion) 1 else @floatCast(std.math.clamp((c.time - (r.started orelse c.time)) / duration, 0, 1));
-            const inverse = 1 - raw;
-            reveal_t = if (c.reduced_motion) 1 else 1 - inverse * inverse * inverse * inverse * inverse;
+            reveal_t = @import("motion_rules.zig").splitRevealT(raw, c.reduced_motion);
             reveal = r;
             if (raw >= 1) {
                 a.view.split_reveal = null;
@@ -553,6 +710,22 @@ fn panes(c: *ui.Context, a: *App, k: theme.Colors, s: *tabs.Split, widths: *[tab
     const zen = a.settings.uiMode() == .zen;
     const ws_gutter = chrome.zen_gutter;
     const child_parent = if (githubChildInSplit(a)) @import("app_github_repository.zig").parentPane(a) else null;
+    // The focused pane's border glides to the pane that takes focus
+    // (`focus_glide`), with the header's highlight; at rest it is the
+    // focused pane's own border again, exactly where the layout puts it.
+    const body_glide: ?ui.Rect = blk: {
+        if (s.panes.items.len < 2 or s.focus >= tabs.max_panes) break :blk null;
+        const was = a.view.strip.panes[s.focus];
+        const r = was.body_rect orelse break :blk null;
+        const instant = @import("view_tab_strip_render.zig").chromeMoving(c, a) or
+            @import("top_bar_motion.zig").windowResizing(c) or a.view.strip.body_ws != a.tabs.active;
+        break :blk @import("top_bar_motion.zig").glide(c, "pane-body-focus", r, instant);
+    };
+    a.view.strip.body_ws = a.tabs.active;
+    if (body_glide) |g| {
+        ui.key(c, "pane-body-focus");
+        ui.div(c).fixed().offset(g.x, g.y).size(g.w, g.h).rounded(chrome.zen_radius).border(k.accent.alpha(0.45)).borderW(1).layer(1).end();
+    }
     for (s.panes.items, s.shares.items, 0..) |chat, share, ix| {
         ui.key(c, c.print("pane-{d}", .{ix}));
         if (ix > 0) divider(c, a, k, ix, across, total, ws_gutter);
@@ -580,8 +753,13 @@ fn panes(c: *ui.Context, a: *App, k: theme.Colors, s: *tabs.Split, widths: *[tab
                 @import("view_fullscreen_chrome.zig").chatHeader(c, a, k, ix, pane_chat, slot_w, ix == s.focus, true);
             }
             const bpct = @import("ux_rules.zig").FocusAndClose.splitPaneBorderPct(@intCast(s.panes.items.len), ix == s.focus);
+            // Keyed, so its rectangle is found again next frame (the border's glide).
+            ui.key(c, c.print("pane-body-{d}", .{ix}));
             var pane = panel_chrome.bodyForOn(c, k, zen, a.view.full_screen).clip().grow().wFull().h(0);
-            if (bpct == 100) {
+            if (ix < tabs.max_panes) a.view.strip.panes[ix].body_rect = c.rects.get(c.node(pane.index).id);
+            // While focus moves, one border glides between the panes (below);
+            // at rest the focused pane draws its own.
+            if (bpct == 100 and body_glide == null) {
                 pane = pane.border(k.accent.alpha(0.45));
             } else if (bpct > 0) {
                 pane = pane.border(if (a.view.full_screen) ui.Color.white.alpha(0.12) else k.border.alpha(0.55));
@@ -751,7 +929,7 @@ fn keys(c: *ui.Context, a: *App) void {
     const palette = @import("view_palette.zig");
     const tab_overview = @import("view_tab_overview.zig");
     if (c.shortcut(@import("shortcuts.zig").command_palette)) palette.toggle(a, .preserve_tabs);
-    if (c.shortcut(S.native(.{ .cmd = true, .shift = true, .key = '\\' }))) tab_overview.toggle(a);
+    if (c.shortcut(@import("shortcuts.zig").tab_overview)) tab_overview.toggle(a);
     const chat_menu = @import("view_chat_menu.zig");
     if (chat_menu.anyDialog(a)) {
         if (c.shortcut(.{ .key = S.escape })) chat_menu.dismiss(a);
@@ -770,6 +948,8 @@ fn keys(c: *ui.Context, a: *App) void {
         @import("view_tab_cycle.zig").hide(a);
         return;
     }
+    if (chat_menu.keys(c, a)) return;
+    if (@import("view_menus.zig").keys(c, a)) return;
     // A dialog has the keys; else an open header menu takes Escape, the
     // arrows and Return.
     const header_menus = @import("view_sidebar_menus.zig");
@@ -831,6 +1011,19 @@ fn keys(c: *ui.Context, a: *App) void {
             return;
         }
     }
+    // The small popup menus: Escape closes them, the arrows and Return move
+    // and pick their one lit row.
+    if (popupOpen(a)) {
+        if (c.shortcut(.{ .key = S.escape })) {
+            closePopup(a);
+            a.redraw();
+            return;
+        }
+        if (a.view.popup.keys(c)) {
+            a.redraw();
+            return;
+        }
+    }
     if (@import("view_composer_completion.zig").keys(c, a)) return;
     // Configured commands win over fixed aliases: on Linux/Windows both
     // mod-1 (session jump) and Ctrl+1 (tab focus) use the native Control key.
@@ -865,6 +1058,7 @@ fn keys(c: *ui.Context, a: *App) void {
     } else if (!a.view.palette.open) {
         // The session search, while it holds the keys.
         @import("view_sidebar_search.zig").keys(c, a);
+        if (@import("view_diffs.zig").keys(c, a)) return;
     }
     if (boundShortcut(c, a, "toggleSidebar")) {
         @import("frame_profile.zig").note(a, "cmd-b");
@@ -895,13 +1089,19 @@ fn keys(c: *ui.Context, a: *App) void {
     if (c.shortcut(.{ .key = '0', .cmd = true })) {
         a.resetZoom();
     }
-    if (c.shortcut(.{ .key = ',', .cmd = true })) settings_view.open(a);
+    if (c.shortcut(@import("shortcuts.zig").open_settings)) settings_view.open(a);
     if (boundShortcut(c, a, "newProject")) {
         a.addFolder();
         return;
     }
     if (!a.view.settings_open and boundShortcut(c, a, "openProjectPicker")) {
         strip.toggleProjectPicker(a);
+        return;
+    }
+    if (!a.view.settings_open and !picker_had_keys and boundShortcut(c, a, "openModelPicker")) {
+        a.picker = .model;
+        @import("view_picker.zig").opened(a);
+        a.redraw();
         return;
     }
     if (boundShortcut(c, a, "saveFile")) {
@@ -916,7 +1116,7 @@ fn keys(c: *ui.Context, a: *App) void {
     // page takes the same keys back itself.
     if (!a.view.write_open and !a.view.settings_open and a.picker == .none and c.shortcut(@import("view_write.zig").toggle)) @import("view_write.zig").open(a);
     // ⌘F (`open_sidebar_search`): the sidebar, then its search, focused.
-    if (!a.view.settings_open and a.picker == .none and c.shortcut(.{ .key = 'f', .cmd = true })) {
+    if (!a.view.settings_open and a.picker == .none and c.shortcut(@import("shortcuts.zig").search_sessions)) {
         if (!a.view.sidebar_open) toggleSidebar(c, a, false);
         const search = @import("view_sidebar_search.zig");
         if (!a.view.search.open) search.toggle(a) else a.view.search.focus = true;
@@ -929,7 +1129,11 @@ fn keys(c: *ui.Context, a: *App) void {
     if (boundShortcut(c, a, "archiveSession")) {
         if (a.selected) |sel| a.setArchived(sel, true);
     }
-    if (c.shortcut(.{ .key = 'j', .cmd = true, .shift = true })) strip.nextAttention(a);
+    // ⇧⌘J: the sidebar's next session that needs you, split or not; a tab
+    // whose chat the list doesn't show (filtered out) is still reached.
+    if (c.shortcut(@import("shortcuts.zig").next_needing_you)) {
+        if (!sidebar.goNextNeedingYou(c, a)) strip.nextAttention(a);
+    }
     if (c.shortcut(@import("shortcuts.zig").cycle_ui_mode)) {
         const was_design = a.settings.uiMode() == .design;
         a.settings.toggleUiMode();
@@ -954,17 +1158,17 @@ fn keys(c: *ui.Context, a: *App) void {
     if (a.view.close_choice and c.shortcut(.{ .key = S.enter })) {
         a.chooseCloseArchiving(false);
     }
-    if (c.shortcut(.{ .key = 'w', .cmd = true })) a.closeByShortcut();
+    if (c.shortcut(@import("shortcuts.zig").close_pane)) a.closeByShortcut();
     if (boundShortcut(c, a, "splitTerminal")) strip.splitChoosingFolder(a, .horizontal);
     if (boundShortcut(c, a, "splitTerminalDown")) strip.splitChoosingFolder(a, .vertical);
-    if (c.shortcut(.{ .key = S.enter, .cmd = true, .shift = true })) strip.queue(a, .{ .zoom = strip.active(a) });
+    if (c.shortcut(@import("shortcuts.zig").zoom_pane)) strip.queue(a, .{ .zoom = strip.active(a) });
     if (c.shortcut(.{ .key = '=', .cmd = true, .ctrl = true })) {
         a.tabs.equalize();
         a.rememberTabs();
     }
     const arrows = [_]struct { u21, tabs.Direction }{ .{ S.left, .left }, .{ S.right, .right }, .{ S.up, .up }, .{ S.down, .down } };
     for (arrows) |x| {
-        if (c.shortcut(.{ .key = x[0], .cmd = true, .ctrl = true })) {
+        if (c.shortcut(@import("shortcuts.zig").resizePane(x[0]))) {
             a.tabs.resize(x[1]);
             a.rememberTabs();
         }
@@ -1198,7 +1402,7 @@ fn titlebar(c: *ui.Context, a: *App, k: theme.Colors) void {
     // In Settings the navigation column sits in a non-collapsible card under
     // traffic lights, so avoid floating an orphaned sidebar toggle above it.
     if (a.view.settings_open or strip.rendering.usesWindowedChatCaption(a)) return;
-    const bar = ui.div(c).fixed().offset(cluster_x, 4 + (34 - 24) / 2).row().itemsCenter().layer(3);
+    const bar = ui.div(c).fixed().offset(clusterX(), 4 + (34 - 24) / 2).row().itemsCenter().layer(3);
     defer bar.end();
     sidebarToggle(c, a, k);
     // The history control arrives when the seam finishes collapsing rather
@@ -1208,10 +1412,15 @@ fn titlebar(c: *ui.Context, a: *App, k: theme.Colors) void {
 }
 
 fn sidebarToggle(c: *ui.Context, a: *App, k: theme.Colors) void {
+    const tip = @import("view_tooltip.zig");
     ui.key(c, "workspace-sidebar-toggle");
+    var badge_buf: [64]u8 = undefined;
+    const badge = tip.boundBadge(&badge_buf, &a.settings, "toggleSidebar");
+    const text = tip.sidebarToggleTip(c.alloc().alloc(u8, 96) catch &.{}, a.view.sidebar_open, badge);
     if (kit.iconButton(c, k, .@"sidebar-minimalistic-left", .{
         .size = 24,
-        .tip = .{ .text = "Toggle sidebar" },
+        .label = tip.sidebarToggleTip(&.{}, a.view.sidebar_open, ""),
+        .tip = .{ .text = text, .delay = tip.delayFor(.title_bar) },
     })) toggleSidebar(c, a, true);
 }
 
@@ -1221,7 +1430,7 @@ fn historyAndMode(c: *ui.Context, a: *App, k: theme.Colors, left_cluster: bool) 
     // Chat history: its own name and glyph, not the history clock.
     ui.key(c, "titlebar-open-tabs");
     const tabs_label = "Open tabs";
-    const history = @import("view_tooltip.zig").on(ui.div(c).row().size(24, 24).center().rounded(6).hover(k.hover).control(), k, .{ .text = tabs_label });
+    const history = @import("view_tooltip.zig").on(ui.div(c).row().size(24, 24).center().rounded(6).hover(k.hover).control(), k, .{ .text = tabs_label, .delay = @import("view_tooltip.zig").delayFor(.title_bar) });
     const open_tabs = @import("control_behavior.zig").activate(c, history, k, tabs_label, true, false);
     icons.icon(c, .list, 16, k.muted, 0);
     if (open_tabs) strip.open(a, .history, strip.active(a), c.rects.get(c.node(history.index).id));
@@ -1235,7 +1444,7 @@ fn historyAndMode(c: *ui.Context, a: *App, k: theme.Colors, left_cluster: bool) 
     if (kit.iconButton(c, k, if (dev) .terminal else .@"magic-stick-3", .{
         .size = 24,
         .on = dev,
-        .tip = .{ .text = c.print("{s} ({s})", .{ modePillTip(mode), shortcuts.chordBadge(&shortcut_buf, shortcuts.cycle_ui_mode) }) },
+        .tip = .{ .text = c.print("{s} ({s})", .{ modePillTip(mode), shortcuts.chordBadge(&shortcut_buf, shortcuts.cycle_ui_mode) }), .delay = @import("view_tooltip.zig").delayFor(.title_bar) },
     })) {
         const was_design = a.settings.uiMode() == .design;
         a.settings.toggleUiMode();
@@ -1283,13 +1492,12 @@ fn trailing(c: *ui.Context, a: *App, k: theme.Colors) void {
     const sandbox = @import("view_sandbox_strip.zig");
     if (sandbox.toolbarVisible(a)) sandbox.toolbar(c, a, k);
     if (uw > 0) vu.topbarUpdatesButton(c, a, k);
-    const sc = @import("shortcuts.zig");
 
+    const tip = @import("view_tooltip.zig");
+    const glyph_delay = tip.delayFor(.title_bar);
     if (!a.view.settings_open) {
-        var tip_buf: [32]u8 = undefined;
         if (policy.shows_dev_trailing_toggles and eff_cnt >= 3) {
             ui.key(c, "topbar-actions-dock-toggle");
-            const act_k = sc.platformBadge(&tip_buf, a.settings.keymap.get("toggleTerminal") orelse "mod-j");
             const app_actions = @import("app_actions.zig");
             // Nothing to show: disabled, saying why, rather than lit over nothing.
             const runs = app_actions.hasVisibleRun(&a.actions, a.selected);
@@ -1298,15 +1506,14 @@ fn trailing(c: *ui.Context, a: *App, k: theme.Colors) void {
                 .on = runs and a.actions.dock_open,
                 .disabled = !runs,
                 .label = "Toggle terminal & action runs",
-                .tip = .{ .text = if (runs) c.print("Toggle terminal & action runs ({s})", .{act_k}) else app_actions.no_runs_tip },
+                .tip = .{ .text = if (runs) tip.withKey(c, &a.settings, "Toggle terminal & action runs", "toggleTerminal") else app_actions.no_runs_tip, .delay = glyph_delay },
             })) app_actions.toggleDock(a);
             ui.key(c, "topbar-files-toggle");
-            var files_buf: [32]u8 = undefined;
-            const files_k = sc.platformBadge(&files_buf, a.settings.keymap.get("toggleFiles") orelse "mod-e");
             if (kit.iconButton(c, k, .folder, .{
                 .size = 28,
                 .on = a.panels.files_open,
-                .tip = .{ .text = c.print("Toggle files panel ({s})", .{files_k}) },
+                .label = "Toggle files panel",
+                .tip = .{ .text = tip.withKey(c, &a.settings, "Toggle files panel", "toggleFiles"), .delay = glyph_delay },
             })) @import("app_panels.zig").toggleFiles(a);
         } else if (policy.shows_design_canvas_toggle and eff_cnt >= 2) {
             ui.key(c, "topbar-design-canvas-toggle");
@@ -1315,7 +1522,7 @@ fn trailing(c: *ui.Context, a: *App, k: theme.Colors) void {
             if (kit.iconButton(c, k, .@"palette-search", .{
                 .size = 28,
                 .on = canvas_on,
-                .tip = .{ .text = designCanvasTip(canvas_on) },
+                .tip = .{ .text = designCanvasTip(canvas_on), .delay = glyph_delay },
             })) {
                 if (canvas_on) {
                     @import("app_panels.zig").closeDesignCanvas(a);
@@ -1328,13 +1535,11 @@ fn trailing(c: *ui.Context, a: *App, k: theme.Colors) void {
 
     if (strip.rendering.showSidePanelToggle(a)) {
         ui.key(c, "topbar-right-panel-toggle");
-        var pan_buf: [32]u8 = undefined;
-        const pan_k = sc.platformBadge(&pan_buf, a.settings.keymap.get("toggleChanges") orelse "mod-r");
         if (kit.iconButton(c, k, .@"sidebar-minimalistic", .{
             .size = 28,
             .on = strip.hasHost(a),
             .label = "Toggle side panel",
-            .tip = .{ .text = c.print("Toggle side panel ({s})", .{pan_k}) },
+            .tip = .{ .text = tip.withKey(c, &a.settings, "Toggle side panel", "toggleChanges"), .delay = glyph_delay },
         })) @import("app_panels.zig").toggleHost(a);
     }
     if (strip.rendering.usesWindowedChatCaption(a)) {
@@ -1352,7 +1557,7 @@ fn header(c: *ui.Context, a: *App, k: theme.Colors) void {
     // Clear of the title bar's buttons, and 16 points into the main column.
     // The header is the title bar's (GPUI draws it there), not inside the
     // seam's border the column's content is.
-    const left = @max(side + 16, cluster_x + cluster_w + 12 + 32) - side - a.view.seam_inset;
+    const left = @max(side + 16, clusterX() + cluster_w + 12 + 32) - side - a.view.seam_inset;
     const bar = ui.div(c).row().wFull().h(sidebar.titlebar_h).pt(4).pl(left).pr(6).gap(6).itemsCenter().clip();
     defer bar.end();
     const id = a.selected orelse return;

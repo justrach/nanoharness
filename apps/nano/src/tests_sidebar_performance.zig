@@ -212,7 +212,7 @@ test "Cmd+B Zen row and footer indexing is at least 5x faster than repeated scan
             if (!sidebar.listed(&a, ch)) continue;
             if (ch.archived) arch_n += 1;
             if (idx < 32 and !ch.archived) {
-                if (sidebar.rowMark(&a, ch) == .awaiting_input) vis_marks += 1;
+                if (sidebar.rowMark(&a, ch) == .needs_you) vis_marks += 1;
                 if (sidebar.rowMark(&a, ch) != .idle) vis_marks += 1;
             }
         }
@@ -510,6 +510,46 @@ test "fullscreen Cmd+B breaks split-pane text into lines once a slide" {
     }
 }
 
+test "Cmd+B Expressive overshoot still breaks split-pane text into lines once a slide" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    var h: Shell = undefined;
+    try h.init(arena.allocator(), .{ .full_screen = true, .panes = 2, .turns = 8 });
+    defer h.deinit();
+    h.a.settings.setMotionScheme(.expressive);
+    h.t.settle(0.5);
+    const side_w = h.a.settings.sidebarWidth();
+    const box = transcriptBox(h.a.selected.?);
+    for (0..2) |_| {
+        const column = struct {
+            fn of(x: *Shell, id: u64) !f32 {
+                const box_rect = x.t.ctx.rects.get(id) orelse return error.MissingViewport;
+                for (x.t.ctx.nodes.items) |n| if (n.id == id) {
+                    const body = x.t.ctx.node(n.first_child).rect;
+                    try testing.expect(body.w <= box_rect.w and body.x >= box_rect.x - 0.5);
+                    return body.w;
+                };
+                return error.MissingColumn;
+            }
+        }.of;
+        var last = try column(&h, box);
+        const from = last;
+        var changes: usize = 0;
+        var max_w: f32 = 0;
+        _ = h.t.shortcut(.{ .key = 'b', .cmd = true });
+        for (0..80) |_| {
+            max_w = @max(max_w, h.a.view.sidebar_width);
+            const now = try column(&h, box);
+            if (@abs(now - last) > 1) changes += 1;
+            last = now;
+            h.t.frame();
+        }
+        try testing.expect(@abs(last - from) > 8);
+        try testing.expectEqual(@as(usize, 1), changes);
+        if (h.a.view.sidebar_open) try testing.expect(max_w > side_w + 2.5);
+    }
+}
+
 test "fullscreen Cmd+B slide end stays near the viewport in split panes" {
     for (2..4) |panes| {
         // Long enough that the text caches can't hold the whole history,
@@ -707,6 +747,7 @@ test "fullscreen Cmd+B docks a showing peek in place instead of sliding it in ag
     try h.init(arena.allocator(), .{ .full_screen = true, .panes = 1, .turns = 4 });
     defer h.deinit();
     const full = h.a.settings.sidebarWidth();
+    var expected_frames: ?usize = null;
     // Shown whole, and caught partway in.
     for ([_]usize{ 60, 8 }) |dwell| {
         h.t.moveTo(700, 500);
@@ -724,9 +765,9 @@ test "fullscreen Cmd+B docks a showing peek in place instead of sliding it in ag
         var canvas: f32 = 0;
         var frames: usize = 0;
         while (h.a.view.sidebar_tween != null) : (frames += 1) {
-            // The sidebar never steps back, is drawn once, and the canvas
-            // still slides out from under it on the same curve.
-            try testing.expect(sidebarEdge(&h) >= edge - 0.01);
+            // Monotonic while approaching `full`; once an underdamped spring reaches
+            // or slightly overshoots `full`, settling back never dips below `full`.
+            try testing.expect(sidebarEdge(&h) >= @min(edge, full) - 0.01);
             edge = sidebarEdge(&h);
             try testing.expect(h.a.view.sidebar_width >= canvas);
             canvas = h.a.view.sidebar_width;
@@ -738,7 +779,12 @@ test "fullscreen Cmd+B docks a showing peek in place instead of sliding it in ag
             try testing.expectEqual(@as(usize, 1), labels);
             h.t.frame();
         }
-        try testing.expectEqual(@as(usize, 24), frames);
+        try testing.expect(frames >= 16 and frames <= 40);
+        if (expected_frames) |ef| {
+            try testing.expectEqual(ef, frames);
+        } else {
+            expected_frames = frames;
+        }
         try testing.expectApproxEqAbs(full, h.a.view.sidebar_width, 0.01);
         try testing.expectEqual(@as(f32, 0), h.a.view.fs_left_peek_w);
         _ = h.t.shortcut(.{ .key = 'b', .cmd = true });

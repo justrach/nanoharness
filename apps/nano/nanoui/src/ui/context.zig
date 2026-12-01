@@ -29,6 +29,8 @@ pub const Node = struct {
     /// Built using the preceding size; a size change needs another frame.
     layout_dependent: bool = false,
     measured: types.Size = .{},
+    /// The width `measured` was worked out at in this layout (NaN: not yet).
+    measured_at: f32 = std.math.nan(f32),
     rect: types.Rect = .{},
 };
 
@@ -100,12 +102,16 @@ pub const Context = struct {
     text: *text.TextSystem,
     theme: Theme = .light,
     theme_chosen: ?Theme = null, // the view's own choice; null: the system's
+    font_override: ?(?[]const u8) = null,
+    mono_font_override: ?(?[]const u8) = null,
     size: types.Size = .{},
     scale: f32 = 2,
     /// Opt in to device-pixel edges after layout (half ties toward zero).
     pixel_snap: bool = false,
     /// With pixel snapping, round text measurements up to device pixels too.
     pixel_snap_text: bool = true,
+    /// Trim the last frame's backing store when the next tree replaces it.
+    trim_frame_arena: bool = false,
     /// What draws the frames: Metal, OpenGL, or nanoui's own CPU renderer.
     renderer: []const u8 = if (@import("text.zig").portable) "CPU" else "Metal",
     /// Wait for the display's refresh when presenting (Windows' Direct3D 11).
@@ -273,10 +279,26 @@ pub const Context = struct {
     motion: @import("motion.zig").State = .{},
     /// The system's Reduce Motion: springs and tweens are their target.
     reduce_motion: bool = false,
+    /// What the system itself asks for, before an app's own preference.
+    system_reduce_motion: bool = false,
+    /// An app's own Reduce Motion choice, or null to follow the system. The
+    /// platform applies it to `reduce_motion`/`reduced_motion` before each
+    /// frame (and before that frame's scrolling), with the system's value
+    /// kept in `system_reduce_motion`.
+    reduce_motion_override: ?bool = null,
+    /// Active Spatial vs. Effects motion physics scheme (`Standard`, `Expressive`, `Crisp`).
+    motion_scheme: @import("motion/scheme.zig").Scheme = .standard,
     /// Horizontal offsets of `scroll_x` boxes, by id.
     scroll_x: std.AutoHashMapUnmanaged(u64, f32) = .empty,
     truncates: std.AutoHashMapUnmanaged(u64, text.Cut) = .empty,
     text_warmed: bool = false,
+    /// Boxes the last layout measured (`layout.measure`), each time it
+    /// worked one out: tests check layout's cost with it.
+    layout_measures: u32 = 0,
+    /// A box measured again at the width it was last measured at keeps
+    /// that size, its boxes theirs. Off, it is worked out again, as it was
+    /// before: the tests compare the two.
+    layout_reuse: bool = true,
     time_driven: enum { none, slow, fast } = .none,
     painting_group: bool = false,
 
@@ -329,6 +351,21 @@ pub const Context = struct {
         @import("access.zig").applyZoom(c);
     }
 
+    fn sameFamily(a: ?[]const u8, b: ?[]const u8) bool {
+        if (a == null or b == null) return a == null and b == null;
+        return std.mem.eql(u8, a.?, b.?);
+    }
+
+    pub fn setFontFamilies(c: *Context, family: ?[]const u8, mono_family: ?[]const u8) void {
+        const changed = !sameFamily(c.text.family, family) or !sameFamily(c.text.mono_family, mono_family);
+        c.font_override = family;
+        c.mono_font_override = mono_family;
+        c.theme.font = family;
+        c.theme.mono_font = mono_family;
+        c.text.setFamilies(family, mono_family);
+        if (changed) c.retain.scroll_scene_ok = false;
+    }
+
     pub fn alloc(c: *Context) std.mem.Allocator {
         if (@import("../rt.zig").enabled) {
             const Ext = struct { extern fn nanoui_rt_ctx_alloc(c: *Context, out: *std.mem.Allocator) callconv(.c) void; };
@@ -352,7 +389,8 @@ pub const Context = struct {
     /// Starts building a frame: the root fills the window.
     pub fn begin(c: *Context) void {
         c.noteModality();
-        c.tooltip = .{};
+        // The tooltip group's warmth outlives the frame.
+        c.tooltip = .{ .warm_until = c.tooltip.warm_until };
         if (c.frame == 0 and c.nodes.capacity == 0) hooks.warmMaps(c);
         // Tab moves the focus on, unless a text field has it (it takes Tab).
         if (c.input.key == .tab and (c.focus == 0 or !c.focus_is_text) and c.last_focusable_ids.items.len > 0) {
@@ -360,7 +398,8 @@ pub const Context = struct {
             c.input.key = null;
         }
         scroll_mod.updateScrollbarDrag(c);
-        _ = c.arena.reset(.retain_capacity);
+        _ = c.arena.reset(if (c.trim_frame_arena) .{ .retain_with_limit = 64 * 1024 } else .retain_capacity);
+        c.trim_frame_arena = false;
         c.textures.clearRetainingCapacity();
         c.gradients.clearRetainingCapacity();
         c.nodes.clearRetainingCapacity();

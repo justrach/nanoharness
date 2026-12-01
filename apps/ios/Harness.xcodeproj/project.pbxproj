@@ -163,9 +163,9 @@
 		A4000000000000000000E004 /* Exceptions for "Harness" folder in "HarnessWatch" target */ = {
 			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
 			membershipExceptions = (
-				Fonts/Geist-Medium.ttf,
-				Fonts/Geist-SemiBold.ttf,
-				Fonts/Geist.ttf,
+				Fonts/Nanosans-Medium.ttf,
+				Fonts/Nanosans-SemiBold.ttf,
+				Fonts/Nanosans-Regular.ttf,
 				Fonts/GeistMono.ttf,
 			);
 			target = A4000000000000000000T001 /* HarnessWatch */;

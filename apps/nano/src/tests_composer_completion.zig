@@ -264,15 +264,15 @@ test "completion skill acceptance preserves suffix and exact catalog identity on
     try testing.expect(std.mem.endsWith(u8, wire, " prompt remains"));
 }
 
-test "completion local action removes only its trigger and never sends the remaining draft" {
+test "completion local model action removes only its trigger and never sends the remaining draft" {
     var h: Harness = undefined;
     try h.init();
     defer h.deinit();
-    h.draft("/resumeprompt remains", 7);
+    h.draft("/modelprompt remains", 6);
     _ = h.t.shortcut(.{ .key = ui.Shortcut.tab });
     h.draw();
     try testing.expectEqualStrings("prompt remains", h.a.composer.text());
-    try testing.expect(h.a.view.palette.open);
+    try testing.expect(h.a.picker != .none);
     try testing.expect(try lastPrompt(&h) == null);
 }
 
@@ -603,25 +603,25 @@ test "completion exact skill wins in slash and dollar menus while partial querie
     try testing.expect(std.mem.startsWith(u8, encoded, expected));
 }
 
-test "completion provider collisions keep native command identity and namespace local resume action" {
+test "completion provider collisions keep native command identity and namespace local model action" {
     var h: Harness = undefined;
     try h.init();
     defer h.deinit();
     try replies(&h,
-        \\{"ListCommands":[{"name":"resume","description":"Provider resume command"}],"ListSkills":[]}
+        \\{"ListCommands":[{"name":"model","description":"Provider model command"}],"ListSkills":[]}
     );
-    h.draft("/resume", 7);
+    h.draft("/model", 6);
     _ = h.t.shortcut(.{ .key = ui.Shortcut.tab });
     h.draw();
-    try testing.expectEqualStrings("/resume ", h.a.composer.text());
-    try testing.expect(!h.a.view.palette.open);
+    try testing.expectEqualStrings("/model ", h.a.composer.text());
+    try testing.expectEqual(.none, h.a.picker);
     const encoded = (try @import("composer_completion.zig").prompt(&h.a)) orelse return error.MissingProviderSelection;
     defer testing.allocator.free(encoded);
-    h.draft("/harness:resumetail", 15);
+    h.draft("/harness:modeltail", 14);
     _ = h.t.shortcut(.{ .key = ui.Shortcut.tab });
     h.draw();
     try testing.expectEqualStrings("tail", h.a.composer.text());
-    try testing.expect(h.a.view.palette.open);
+    try testing.expect(h.a.picker != .none);
 }
 
 test "completion failed discovery offers actual RPC retry and recovers without sending" {
@@ -828,4 +828,23 @@ test "completion bare workspace commands stay the workspace's" {
     try expectNothingSent(&h);
     try testing.expect(h.a.view.palette.open);
     try testing.expectEqualStrings("", h.a.composer.text());
+}
+
+test "completion /terminal toggles the terminal dock like the palette and Cmd J, not the side panel" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    try h.a.actions.runs.append(testing.allocator, .{
+        .name = try testing.allocator.dupe(u8, "Synthetic build"),
+        .log = .{ .gpa = testing.allocator, .palette = h.a.ansi },
+    });
+    const host_before = h.a.panels.host_open;
+    h.draft("/terminal", 9);
+    _ = h.t.shortcut(.{ .key = ui.Shortcut.tab });
+    h.draw();
+    try testing.expect(h.a.actions.dock_open);
+    try testing.expectEqual(host_before, h.a.panels.host_open);
+    @import("composer_completion.zig").activate(&h.a, .terminal);
+    try testing.expect(!h.a.actions.dock_open);
+    try testing.expectEqual(host_before, h.a.panels.host_open);
 }

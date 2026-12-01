@@ -38,7 +38,7 @@ pub var slide_chat_width: ?f32 = null;
 /// The column of a pane `w` wide, now `raw`, while the sidebar slides: the
 /// one it has at the slide's narrower end. Panes side by side share what
 /// the gaps between them leave.
-fn slideColumn(a: *const App, w: f32, raw: f32) ?f32 {
+fn slideColumn(a: *const App, w: f32) ?f32 {
     if (a.view.split_reveal != null) return null;
     const narrow = slide_chat_width orelse return null;
     const gaps = if (a.tabs.layout()) |s|
@@ -48,7 +48,10 @@ fn slideColumn(a: *const App, w: f32, raw: f32) ?f32 {
     const total = a.view.chrome.chat_width - gaps;
     if (total <= 1) return null;
     const pane = (w + a.view.seam_inset) * @max(0, narrow - gaps) / total - a.view.seam_inset;
-    return @import("motion_rules.zig").slideColumnWidth(raw, columnWidth(@max(0, pane)));
+    // Allow minor underdamped spring overshoot past the settled sidebar width
+    // to borrow from decorative outer margin without triggering a second
+    // line-wrap, while still clamping inside the 12pt minimum gutter (24pt total).
+    return @import("motion_rules.zig").slideColumnWidth(@max(0, w - 24), columnWidth(@max(0, pane)));
 }
 
 /// The column's width in a main area `w` wide, with its gutters.
@@ -187,6 +190,10 @@ fn topFade(c: *ui.Context, a: *const App, k: theme.Colors, scroll_box: u64) void
     }
 }
 
+/// The live reply's glide to its end, under the scroll box's id: the
+/// `scroll_cap` a following box may scroll to this frame.
+const glide_salt: u32 = 0x7363_6361;
+
 /// A live turn is positioned once, not chased as its content grows. Only an
 /// explicit send starts another anchor; manual scrolling always remains free.
 pub const TurnAnchor = struct { turn: u64, pending: bool = true };
@@ -199,7 +206,7 @@ fn rows(c: *ui.Context, a: *App, k: theme.Colors, t: *const tr.Transcript, w: f3
         if (tab.agent) |s| if (&s.transcript == t) break s;
     } else null;
     // A child's tab is in the host panel, which doesn't share the slide.
-    const sliding = if (subagent == null) slideColumn(a, w, raw_col) else null;
+    const sliding = if (subagent == null) slideColumn(a, w) else null;
     const col = sliding orelse @import("motion_rules.zig").tweenColumnWidth(tweening, raw_col, column_w);
     // The last row clears the status strip over the composer and the fade
     // band above it (`bottom_clearance + TRANSCRIPT_FADE_BAND + 8`); the
@@ -237,6 +244,15 @@ fn rows(c: *ui.Context, a: *App, k: theme.Colors, t: *const tr.Transcript, w: f3
     }
     defer ui.end(c);
     var drawn: Drawn = .{ .box = c.node(scroll).id };
+    const viewport_chat = if (subagent == null) chat_id else null;
+    const restored_position = if (viewport_chat) |id| a.transcriptPosition(id) else null;
+    const just_stuck = subagent == null and t == &a.transcript and a.view.stick_end;
+    if (just_stuck) if (restored_position) |position| {
+        // An explicit new send wins over the startup viewport restoration.
+        position.pending = false;
+        position.restored = false;
+    };
+    const restored_viewport = if (restored_position) |position| position.restored else false;
     const entries_ = t.entries.items;
     const streaming = entries_.len > 0 and entries_[entries_.len - 1].status == .streaming;
     // Keep the prompt and current reply near the top, with enough runway
@@ -258,7 +274,7 @@ fn rows(c: *ui.Context, a: *App, k: theme.Colors, t: *const tr.Transcript, w: f3
         const session = if (chat_id) |id| @import("workspace.zig").sessionOf(a.sessions.items, id) else null;
         const pending = if (chat_id) |id| @import("app_send_feedback.zig").active(a, id, t) != null else false;
         const live = streaming or (entries_[entries_.len - 1].role == .user and (pending or (session != null and session.?.status == .working)));
-        if (live or (previous != null and previous.?.turn == turn)) {
+        if (!restored_viewport and (live or (previous != null and previous.?.turn == turn))) {
             const slot = a.view.reply_anchors.getOrPut(a.gpa, drawn.box) catch null;
             if (slot) |s| {
                 if (!s.found_existing or s.value_ptr.turn != turn) s.value_ptr.* = .{
@@ -272,7 +288,6 @@ fn rows(c: *ui.Context, a: *App, k: theme.Colors, t: *const tr.Transcript, w: f3
     }
     // Just sent: past the end, which layout clamps to it, and moving the
     // offset there makes the box follow its end again (`follow_end`).
-    const just_stuck = subagent == null and t == &a.transcript and a.view.stick_end;
     if (just_stuck and anchor != null) {
         a.view.stick_end = false;
         anchor.?.pending = true;
@@ -290,6 +305,22 @@ fn rows(c: *ui.Context, a: *App, k: theme.Colors, t: *const tr.Transcript, w: f3
         c.scroll_seen.put(c.gpa, drawn.box, offset) catch {};
         c.scroll_follow.put(c.gpa, drawn.box, false) catch {};
     };
+    // A new column re-breaks the rows: what the reader looked at stays.
+    const hold = blk: {
+        const was = a.view.wrap_cols.get(drawn.box) orelse 0;
+        a.view.wrap_cols.put(a.gpa, drawn.box, col) catch {};
+        const viewport = c.rects.get(drawn.box);
+        const turn_rect = if (anchor) |x| (if (x.pending) null else c.rects.get(x.turn)) else null;
+        const in_view = if (viewport) |v| (if (turn_rect) |r| r.y < v.y + v.h and r.y + r.h > v.y else false) else false;
+        const following = c.scroll_follow.get(drawn.box) orelse true;
+        const h = @import("motion_rules.zig").rewrapHold(was, col, following, in_view);
+        if (h == .turn) {
+            // Where the last layout showed it, with this frame's wheel.
+            const moved = (c.scroll.get(drawn.box) orelse 0) - (c.scroll_seen.get(drawn.box) orelse 0);
+            c.node(scroll).style.scroll_anchor = .{ .id = anchor.?.turn, .y = turn_rect.?.y - viewport.?.y - moved };
+        }
+        break :blk h;
+    };
     if (subagent == null and t == &a.transcript) {
         if (streaming and !a.offscreen and !c.reduced_motion and !just_stuck and a.view.rail.glide == null) {
             const last_e = &entries_[entries_.len - 1];
@@ -300,20 +331,28 @@ fn rows(c: *ui.Context, a: *App, k: theme.Colors, t: *const tr.Transcript, w: f3
                 a.view.stream_glide_until = c.time + 0.32;
             }
             const follow = c.scroll_follow.get(drawn.box) orelse true;
-            if (follow) {
+            if (follow and hold == .end) {
+                // Uncapped, this layout pins the re-broken end; the glide
+                // starts from there in the next.
+                _ = c.scroll_cap.remove(drawn.box);
+                a.view.stream_repin = true;
+                c.animationFrame();
+            } else if (follow) {
                 const max_s = c.scroll_max.get(drawn.box) orelse 0;
-                const cap = ui.spring(c, drawn.box, 0x7363_6361, max_s, .{ .response = 0.20, .damping = 1.0 });
+                if (a.view.stream_repin) ui.jump(c, drawn.box, glide_salt, max_s);
+                a.view.stream_repin = false;
+                const cap = ui.spring(c, drawn.box, glide_salt, max_s, .{ .response = 0.20, .damping = 1.0 });
                 c.scroll_cap.put(c.gpa, drawn.box, @max(0, cap)) catch {};
                 if (@abs(cap - max_s) > 0.25 or c.time < a.view.stream_glide_until) {
                     c.animationFrame();
                 }
             } else {
-                ui.jump(c, drawn.box, 0x7363_6361, c.scroll.get(drawn.box) orelse 0);
+                ui.jump(c, drawn.box, glide_salt, c.scroll.get(drawn.box) orelse 0);
                 _ = c.scroll_cap.remove(drawn.box);
             }
         } else {
             a.view.stream_sig = 0;
-            ui.jump(c, drawn.box, 0x7363_6361, c.scroll_max.get(drawn.box) orelse 0);
+            ui.jump(c, drawn.box, glide_salt, c.scroll_max.get(drawn.box) orelse 0);
             _ = c.scroll_cap.remove(drawn.box);
         }
     }
@@ -329,7 +368,6 @@ fn rows(c: *ui.Context, a: *App, k: theme.Colors, t: *const tr.Transcript, w: f3
     defer body.end();
     // Loading does not itself imply work; the session row does, even when
     // no assistant part has arrived yet.
-    _ = loading;
     const scroll_rect = c.rects.get(drawn.box);
     const sel_owner_mod = @import("selection_owner.zig");
     const sel_surface = sel_owner_mod.state(c).surface;
@@ -394,6 +432,10 @@ fn rows(c: *ui.Context, a: *App, k: theme.Colors, t: *const tr.Transcript, w: f3
     // What of the open chat's replies can be quoted into its draft.
     var quotable: quote_view.Rows = .{};
     const quote_rows: ?*quote_view.Rows = if (subagent == null and t == &a.transcript) &quotable else null;
+    var restore_entry_exists = false;
+    var restore_entry_rect: ?ui.Rect = null;
+    var captured_visible = false;
+    const capture_ready = viewport_chat != null and !loading and (if (restored_position) |position| !position.pending else true);
     var turn_node: ?u32 = null;
     defer if (turn_node != null) c.end();
     for (entries_, 0..) |*e, i| {
@@ -426,9 +468,17 @@ fn rows(c: *ui.Context, a: *App, k: theme.Colors, t: *const tr.Transcript, w: f3
         if (i > 0) _ = c.leaf(.{ .height = .{ .px = 16 } }, .none, null);
         ui.key(c, c.print("entry-{s}-{s}", .{ chat_id orelse "", e.id }));
         const row_id = c.peekId(null);
+        const restore_target = if (restored_position) |position|
+            position.pending and position.entry != null and std.mem.eql(u8, position.entry.?, e.id)
+        else
+            false;
+        if (restore_target) {
+            restore_entry_exists = true;
+            restore_entry_rect = c.rects.get(row_id);
+        }
         const row_pinned = sel_pin.isPinned(row_id);
         const quoted = quote_rows != null and quote_view.wants(a, e.id);
-        const can_cull = !row_pinned and !quoted and (!just_stuck or i + 1 < entries_.len) and !(anchor != null and i == turn_start.?) and e.status != .streaming;
+        const can_cull = !row_pinned and !quoted and !restore_target and (!just_stuck or i + 1 < entries_.len) and !(anchor != null and i == turn_start.?) and e.status != .streaming;
         if (can_cull and i < cold_cutoff and e.cached_h == 0 and c.rects.get(row_id) == null) {
             const est = estimateEntryHeight(e, col);
             _ = c.leaf(.{ .width = .fill, .height = .{ .px = est } }, .none, null);
@@ -436,6 +486,19 @@ fn rows(c: *ui.Context, a: *App, k: theme.Colors, t: *const tr.Transcript, w: f3
             continue;
         }
         const stand = spacer(c, cull, &remeasure, can_cull, e, &e.cached_h, &e.cached_w, &e.measured_w);
+        if (restore_target and restore_entry_rect == null) restore_entry_rect = if (stand) |st_| st_.rect else c.rects.get(row_id);
+        if (!captured_visible and capture_ready) {
+            const rect = if (stand) |st_| st_.rect else c.rects.get(row_id);
+            if (rect) |r| if (scroll_rect) |viewport| {
+                if (r.y + r.h > viewport.y and r.y < viewport.y + viewport.h) {
+                    const visible_offset = c.scroll.get(drawn.box) orelse 0;
+                    const max_offset = c.scroll_max.get(drawn.box) orelse visible_offset;
+                    const follow = c.scroll_follow.get(drawn.box) orelse true;
+                    a.captureTranscriptPosition(viewport_chat.?, e.id, r.y - viewport.y, visible_offset, max_offset, follow);
+                    captured_visible = true;
+                }
+            };
+        }
         if (stand) |st_| {
             sel_pin.noteCulled();
             if (e.isHumanPrompt()) {
@@ -464,6 +527,51 @@ fn rows(c: *ui.Context, a: *App, k: theme.Colors, t: *const tr.Transcript, w: f3
         }
         if (!probing) sel_pin.observe(c, row_id, row_start);
     }
+    // A frame can rebuild the tree more than once before layout. Its rects
+    // must be combined with the offset from that layout, not a correction
+    // made earlier in the same frame.
+    if (restored_position) |position| if (position.pending and !loading and t.complete and position.alignment_frame != c.frame) {
+        if (c.scroll_max.get(drawn.box)) |max_offset| {
+            var next_offset: ?f32 = null;
+            var follow_end = false;
+            var confirm_alignment = false;
+            const current = c.scroll.get(drawn.box) orelse 0;
+            if (position.at_end) {
+                const sync = @import("motion_rules.zig").stickEndScroll(max_offset);
+                next_offset = sync.scroll;
+                follow_end = sync.follow;
+            } else if (!restore_entry_exists) {
+                // The saved message disappeared from a complete snapshot;
+                // only now use its bounded offset fallback.
+                next_offset = @min(position.fallback, max_offset);
+            } else if (restore_entry_rect) |rect| {
+                if (scroll_rect) |viewport| {
+                    next_offset = @max(0, @min(max_offset, current + rect.y - viewport.y - position.inset));
+                    confirm_alignment = true;
+                }
+            }
+            if (next_offset) |restored_offset| {
+                position.alignment_frame = c.frame;
+                c.scroll.put(c.gpa, drawn.box, restored_offset) catch {};
+                c.scroll_seen.put(c.gpa, drawn.box, restored_offset) catch {};
+                c.scroll_follow.put(c.gpa, drawn.box, follow_end) catch {};
+                _ = c.scroll_cap.remove(drawn.box);
+                a.view.stream_sig = 0;
+                // An initial jump can replace estimated spacers with measured
+                // rows. Confirm against the resulting layout before handing
+                // control back, with a bounded number of frame corrections.
+                position.alignment_frames += 1;
+                position.aligned_frames = if (@abs(current - restored_offset) <= 1) position.aligned_frames + 1 else 0;
+                position.pending = confirm_alignment and position.aligned_frames < 2 and position.alignment_frames < 8;
+                c.changed = true;
+                if (position.pending) c.frameIn(0);
+            } else {
+                c.frameIn(0);
+            }
+        } else {
+            c.frameIn(0);
+        }
+    };
     remeasure.apply(c, drawn.box);
     const trailer_start = c.nodes.items.len;
     if (subagent == null) {
@@ -642,7 +750,15 @@ const Remeasure = struct {
         if (self.pending) c.animationFrame();
         if (self.total == 0 and self.above == 0) return;
         if (c.scroll_max.getPtr(box)) |max| max.* = @max(0, max.* + self.total);
-        if (c.scroll_follow.get(box) orelse true) return;
+        if (c.scroll_follow.get(box) orelse true) {
+            // Rows measured again are not text arrived: a live reply's
+            // glide moves by as much at once, so the end stays in view.
+            if (c.scroll_cap.getPtr(box)) |cap| {
+                cap.* = @max(0, cap.* + self.total);
+                ui.jump(c, box, glide_salt, cap.*);
+            }
+            return;
+        }
         if (c.scroll.getPtr(box)) |at| at.* = @max(0, at.* + self.above);
         if (c.scroll_seen.getPtr(box)) |seen| seen.* = @max(0, seen.* + self.above);
     }
@@ -886,7 +1002,7 @@ fn lane(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, hovered: b
         const buf = c.alloc().alloc(u8, 32) catch return;
         ui.text(c, formatTimestamp(buf, e.created_ms, @import("accounts.zig").localOffset(e.created_ms)), .{ .size = 12, .line_height = 12 * 1.618, .color = k.muted.alpha(0.55) });
     }
-    if (kit.copyButton(c, k, &a.view.copy_feedback, .{ .size = 24, .radius = 6, .icon = 14 })) {
+    if (kit.copyButton(c, k, &a.view.copy_feedback, .{ .size = 24, .radius = 6, .icon = 14, .label = "Copy message" })) {
         var text: std.ArrayList(u8) = .empty;
         for (e.parts.items) |*p| if (p.kind == .text) {
             if (text.items.len > 0) text.appendSlice(c.alloc(), "\n\n") catch {};
@@ -932,7 +1048,11 @@ fn assistant(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, at: A
         partRows(c, a, k, e, e.parts.items, at, last, answer);
     if (e.status == .streaming and e.parts.items.len == 0) ui.text(c, "Working…", .{ .size = 12, .color = k.muted });
     parts_box.end();
-    if (e.status != .streaming and at.closes) lane(c, a, k, e, hovered, false);
+    if (e.status != .streaming and at.closes) {
+        // What the turn changed, once, under its last reply.
+        @import("view_turn_work.zig").line(c, a, k, at.entries, at.index, at.chat_id);
+        lane(c, a, k, e, hovered, false);
+    }
 }
 
 /// The part a finished reply's answer starts at, which a divider heads,
@@ -1023,7 +1143,7 @@ pub fn streamMarkdown(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Ent
     if (e.role == .assistant and e.status == .complete and p.kind == .text) {
         markdown.withCommandBlocks(c, k, p.text.items, a, chat_id, row_veil);
     } else {
-        markdown.withLinksVeil(c, k, p.text.items, a, chat_id, row_veil, live and !a.offscreen);
+        markdown.withStreamKey(c, k, p.text.items, a, chat_id, row_veil, live, part_id);
     }
     if (!live and row_veil != null) {
         a.view.tool_ui.veils.pruneSettled(a.gpa, part_id);
@@ -1416,7 +1536,7 @@ fn messageChip(c: *ui.Context, feedback: *kit.CopyFeedback, k: theme.Colors, lab
         ui.spacer(c);
         var copy_colors = k;
         copy_colors.hover = tone.alpha(0.12);
-        if (kit.copyButton(c, copy_colors, feedback, .{ .size = 20, .icon = 12, .color = ink.alpha(0.8) })) c.clipboard.write(c.clipboard.ctx, message);
+        if (kit.copyButton(c, copy_colors, feedback, .{ .size = 20, .icon = 12, .color = ink.alpha(0.8), .label = "Copy message" })) c.clipboard.write(c.clipboard.ctx, message);
     }
     // GPUI's line height (phi), as the GPUI renderer draws the chip.
     ui.text(c, message, rows_st(c, 12, .{ .wrap = true, .color = k.text.alpha(0.8) }));

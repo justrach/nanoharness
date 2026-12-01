@@ -24,10 +24,9 @@ use tokio_tungstenite::tungstenite::Message as WsMessage;
 
 use harness_doc::{PendingBatch, RegistryDoc, RegistryRow, StateOutcome};
 
+use crate::reconnect::{self, Backoff, STABLE_RESET};
 use crate::types::{RoomStatsSnapshot, StaticUrl, SyncError, UrlProvider};
 
-/// Bound on one dial attempt (URL fetch + WS handshake).
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 /// The server must answer a hello with `state` within this deadline.
 const HELLO_DEADLINE: Duration = Duration::from_secs(15);
 /// A probe's `probe-ok` (or any other protocol frame) must arrive within this
@@ -36,18 +35,6 @@ const PROBE_DEADLINE: Duration = Duration::from_secs(10);
 /// Presence entries older than this are treated as expired (mirrors the
 /// EphemeralStore's 30s TTL the old workspace room used).
 const PRESENCE_TTL: Duration = Duration::from_secs(30);
-const BACKOFF_BASE: Duration = Duration::from_millis(250);
-/// Worst-case dark window after the network returns (event wakes usually
-/// beat this; the cap only matters when every event path missed).
-const BACKOFF_CAP: Duration = Duration::from_secs(16);
-/// A joined session must survive this long before a disconnect resets the
-/// backoff to base. Resetting on join alone lets a connect-and-die socket
-/// (captive portal, half-broken NAT) hot-loop at 250ms forever.
-const STABLE_RESET: Duration = Duration::from_secs(30);
-/// Safety re-check cadence while parked on "OS says offline" — a stuck or
-/// wrong path monitor degrades to slow polling, never to silence.
-const OFFLINE_PARK_RECHECK: Duration = Duration::from_secs(30);
-
 /// Quiet-room probe cadence default. The workspace registry is one room per
 /// engine, so a fixed 15min cadence costs ~100 DO wakes/day total.
 const PROBE_QUIET_DEFAULT: Duration = Duration::from_secs(900);
@@ -76,7 +63,7 @@ pub enum RegistryEvent {
     Disconnected,
     /// Rows/acks were applied to the doc — republish and persist.
     Applied,
-    /// A remote device's presence beat arrived.
+    /// A remote device's presence beat arrived or expired.
     Presence,
 }
 
@@ -359,31 +346,28 @@ impl RegistryClient {
             presence: presence.clone(),
             stats: stats.clone(),
             transport,
-            sync_busy: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            offline_tasks: tokio::task::JoinSet::new(),
         };
         let task = tokio::spawn(actor.run(ready_tx));
 
+        // Own the actor before waiting: canceling construction must not
+        // leave a dial, session, or offline sync task behind.
+        let client = Self {
+            doc,
+            events,
+            shutdown: shutdown_tx,
+            nudge: nudge_tx,
+            probe: probe_tx,
+            redial: redial_tx,
+            presence_out: presence_tx,
+            presence,
+            stats,
+            task: Some(task),
+        };
         match ready_rx.await {
-            Ok(Ok(())) => Ok(Self {
-                doc,
-                events,
-                shutdown: shutdown_tx,
-                nudge: nudge_tx,
-                probe: probe_tx,
-                redial: redial_tx,
-                presence_out: presence_tx,
-                presence,
-                stats,
-                task: Some(task),
-            }),
-            Ok(Err(err)) => {
-                task.abort();
-                Err(err)
-            }
-            Err(_) => {
-                task.abort();
-                Err(SyncError::Closed)
-            }
+            Ok(Ok(())) => Ok(client),
+            Ok(Err(err)) => Err(err),
+            Err(_) => Err(SyncError::Closed),
         }
     }
 
@@ -445,9 +429,11 @@ impl RegistryClient {
     /// Leave cleanly and stop the actor.
     pub async fn shutdown(mut self) {
         let _ = self.shutdown.send(true);
-        if let Some(task) = self.task.take() {
+        // Keep abort ownership if the awaiting caller is itself canceled.
+        if let Some(task) = self.task.as_mut() {
             let _ = task.await;
         }
+        self.task.take();
     }
 }
 
@@ -476,8 +462,8 @@ struct Actor {
     stats: Arc<Stats>,
     /// Plain-HTTPS pull/push (None = socket-only: tests, dev bearers).
     transport: Option<Arc<dyn RegistryTransport>>,
-    /// One offline sync in flight at a time.
-    sync_busy: Arc<std::sync::atomic::AtomicBool>,
+    /// Own at most one offline sync; dropping the actor aborts it.
+    offline_tasks: tokio::task::JoinSet<()>,
 }
 
 enum SessionEnd {
@@ -487,18 +473,42 @@ enum SessionEnd {
     Stop,
 }
 
-/// How a backoff wait ended.
-enum Waited {
-    Elapsed,
-    /// System wake or a sibling dial succeeded: redial NOW on fresh backoff.
-    Woke,
-    Shutdown,
+impl Drop for Actor {
+    fn drop(&mut self) {
+        self.offline_tasks.abort_all();
+        lock(&self.doc).mark_disconnected();
+    }
 }
 
 impl Actor {
     async fn run(mut self, ready: oneshot::Sender<Result<(), SyncError>>) {
+        let presence = self.presence.clone();
+        let events = self.events.clone();
+        let expires = async move {
+            let mut sweep =
+                tokio::time::interval_at(tokio::time::Instant::now() + PRESENCE_TTL, PRESENCE_TTL);
+            sweep.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                sweep.tick().await;
+                let now = tokio::time::Instant::now();
+                let mut map = lock(&presence);
+                let old_len = map.len();
+                map.retain(|_, (_, seen)| now.duration_since(*seen) < PRESENCE_TTL);
+                if map.len() != old_len {
+                    let _ = events.send(RegistryEvent::Presence);
+                }
+            }
+        };
+        tokio::select! {
+            _ = self.run_reconnecting(ready) => {},
+            _ = expires => unreachable!("presence sweep never returns"),
+        }
+        self.offline_tasks.shutdown().await;
+    }
+
+    async fn run_reconnecting(&mut self, ready: oneshot::Sender<Result<(), SyncError>>) {
         let mut ready = Some(ready);
-        let mut backoff = BACKOFF_BASE;
+        let mut backoff = Backoff::new();
         // Pull-first bootstrap: with an HTTPS transport, the doc syncs in
         // ~1 round trip while the socket spends its 4+ on TLS + upgrade +
         // hello — and construction resolves immediately (local-first: the
@@ -511,11 +521,6 @@ impl Actor {
             }
             self.spawn_offline_sync();
         }
-        // Suspend/resume and sibling-dial successes are EVENTS that end a
-        // backoff wait immediately (see room.rs) — without them a recovered
-        // network still waited out the full accumulated delay.
-        let mut wake = crate::wake::subscribe();
-        let mut online = crate::wake::subscribe_online();
         loop {
             if *self.shutdown.borrow() {
                 return;
@@ -525,7 +530,9 @@ impl Actor {
                 .dial_seq
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
                 + 1;
-            let dial = tokio::time::timeout(CONNECT_TIMEOUT, self.connector.connect()).await;
+            let Some(dial) = reconnect::dial(&self.shutdown, self.connector.connect()).await else {
+                return;
+            };
             let pipe = match dial {
                 Ok(Ok(pipe)) => pipe,
                 Ok(Err(err)) => {
@@ -536,10 +543,8 @@ impl Actor {
                     tracing::warn!(error = %err, attempt, "registry dial failed; backing off");
                     self.note_failure(format!("dial failed: {err}"));
                     self.spawn_offline_sync();
-                    match self.wait_backoff(&mut wake, &mut online, backoff).await {
-                        Waited::Shutdown => return,
-                        Waited::Woke => backoff = BACKOFF_BASE,
-                        Waited::Elapsed => backoff = (backoff * 2).min(BACKOFF_CAP),
+                    if !self.wait_backoff(&mut backoff).await {
+                        return;
                     }
                     continue;
                 }
@@ -551,17 +556,19 @@ impl Actor {
                     tracing::warn!(attempt, "registry dial timed out; backing off");
                     self.note_failure("dial timed out".into());
                     self.spawn_offline_sync();
-                    match self.wait_backoff(&mut wake, &mut online, backoff).await {
-                        Waited::Shutdown => return,
-                        Waited::Woke => backoff = BACKOFF_BASE,
-                        Waited::Elapsed => backoff = (backoff * 2).min(BACKOFF_CAP),
+                    if !self.wait_backoff(&mut backoff).await {
+                        return;
                     }
                     continue;
                 }
             };
 
             let session_started = tokio::time::Instant::now();
-            match self.run_session(pipe, &mut ready).await {
+            let shutdown = self.shutdown.clone();
+            let end = reconnect::until_shutdown(&shutdown, self.run_session(pipe, &mut ready))
+                .await
+                .unwrap_or(SessionEnd::Stop);
+            match end {
                 SessionEnd::Stop => return,
                 SessionEnd::Reconnect => {
                     lock(&self.doc).mark_disconnected();
@@ -589,17 +596,15 @@ impl Actor {
                         return;
                     }
                     if joined && session_started.elapsed() >= STABLE_RESET {
-                        backoff = BACKOFF_BASE;
+                        backoff.reset();
                     }
                     // Socket down: sync over HTTPS while we wait — pending
                     // pushes flush and the doc stays fresh at backoff cadence
-                    // (≤16s), so a WS-hostile network degrades to polling
-                    // instead of silence.
+                    // so a WS-hostile network degrades to polling instead
+                    // of silence.
                     self.spawn_offline_sync();
-                    match self.wait_backoff(&mut wake, &mut online, backoff).await {
-                        Waited::Shutdown => return,
-                        Waited::Woke => backoff = BACKOFF_BASE,
-                        Waited::Elapsed => backoff = (backoff * 2).min(BACKOFF_CAP),
+                    if !self.wait_backoff(&mut backoff).await {
+                        return;
                     }
                 }
             }
@@ -613,43 +618,14 @@ impl Actor {
         *lock(&self.stats.last_failure) = Some(msg);
     }
 
-    /// Sleep out one backoff, cut short by system wake, a sibling dial
-    /// success, or shutdown. While the OS reports no network path, the wait
-    /// parks on the event buses (with a coarse safety timer) instead of
-    /// burning dial attempts that cannot succeed.
-    async fn wait_backoff(
-        &mut self,
-        wake: &mut tokio::sync::broadcast::Receiver<()>,
-        online: &mut tokio::sync::broadcast::Receiver<()>,
-        wait: Duration,
-    ) -> Waited {
-        // Drain stale events: only wakes/successes DURING this wait count,
-        // or our own last dial would cut every wait to zero.
-        while wake.try_recv().is_ok() {}
-        while online.try_recv().is_ok() {}
-        use std::sync::atomic::Ordering::Relaxed;
-        let wait = if crate::wake::path_is_offline() {
-            wait.max(OFFLINE_PARK_RECHECK)
-        } else {
-            wait
-        };
-        self.stats
-            .retry_at_ms
-            .store(epoch_ms() + wait.as_millis() as i64, Relaxed);
-        let waited = tokio::select! {
-            _ = tokio::time::sleep(wait) => Waited::Elapsed,
-            _ = wake.recv() => Waited::Woke,
-            _ = online.recv() => Waited::Woke,
-            _ = self.shutdown.changed() => {
-                if *self.shutdown.borrow() {
-                    Waited::Shutdown
-                } else {
-                    Waited::Elapsed
-                }
-            }
-        };
-        self.stats.retry_at_ms.store(0, Relaxed);
-        waited
+    async fn wait_backoff(&self, backoff: &mut Backoff) -> bool {
+        backoff
+            .wait(&self.shutdown, |delay| {
+                use std::sync::atomic::Ordering::Relaxed;
+                let retry_at = delay.map_or(0, |wait| epoch_ms() + wait.as_millis() as i64);
+                self.stats.retry_at_ms.store(retry_at, Relaxed);
+            })
+            .await
     }
 
     async fn run_session(
@@ -792,11 +768,6 @@ impl Actor {
                     tracing::warn!("registry: probe unanswered past deadline; redialing");
                     return SessionEnd::Reconnect;
                 }
-                _ = self.shutdown.changed() => {
-                    if *self.shutdown.borrow() {
-                        return SessionEnd::Stop;
-                    }
-                }
             }
         }
     }
@@ -822,21 +793,33 @@ impl Actor {
     /// batches (POST — LWW replays are no-ops), then pull the delta (GET) and
     /// apply it exactly as a state frame. Single-flight; failures are logged
     /// and retried on the next backoff cycle.
-    fn spawn_offline_sync(&self) {
+    fn spawn_offline_sync(&mut self) {
         use std::sync::atomic::Ordering::Relaxed;
         let Some(transport) = self.transport.clone() else {
             return;
         };
-        if self.sync_busy.swap(true, Relaxed) {
+        // Reap a finished task before deciding whether the slot is busy.
+        let _ = self.offline_tasks.try_join_next();
+        if !self.offline_tasks.is_empty() {
             return;
         }
         let doc = self.doc.clone();
         let events = self.events.clone();
         let presence = self.presence.clone();
         let stats = self.stats.clone();
-        let busy = self.sync_busy.clone();
-        tokio::spawn(async move {
+        self.offline_tasks.spawn(async move {
+            // Restore retryability if a push fails or this task is aborted
+            // while it owns the pending batches. Acks still retire normally.
+            struct RetryUnacked<'a>(&'a Mutex<RegistryDoc>, bool);
+            impl Drop for RetryUnacked<'_> {
+                fn drop(&mut self) {
+                    if self.1 {
+                        lock(self.0).mark_disconnected();
+                    }
+                }
+            }
             let batches: Vec<PendingBatch> = lock(&doc).take_pushable();
+            let mut retry = RetryUnacked(&doc, !batches.is_empty());
             let mut push_failed = false;
             for batch in &batches {
                 let body =
@@ -874,12 +857,8 @@ impl Actor {
                     }
                 }
             }
-            if push_failed {
-                // take_pushable marked them in flight; nothing will clear
-                // that until the next socket disconnect — un-mark so the
-                // next cycle (HTTP or WS) retries them.
-                lock(&doc).mark_disconnected();
-            }
+            retry.1 = push_failed;
+            drop(retry);
             let since = lock(&doc).cursor();
             match transport.fetch(since).await {
                 Ok(body) => {
@@ -917,7 +896,6 @@ impl Actor {
                     tracing::warn!(error = %err, "registry: http pull failed; will retry");
                 }
             }
-            busy.store(false, Relaxed);
         });
     }
 
@@ -1001,3 +979,6 @@ impl Actor {
 
 #[cfg(any(test, feature = "mock-server"))]
 pub mod mock_server;
+
+#[cfg(test)]
+mod tests;

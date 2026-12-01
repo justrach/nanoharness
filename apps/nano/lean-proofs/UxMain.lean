@@ -9,6 +9,8 @@ import Nano.UiMode3
 import Nano.DesignCanvas
 import Nano.BrowseConnect
 import Nano.WindowA11yFocus
+import Nano.SpinnerMotion
+import Nano.TopBarDensity
 
 open Nano.FrameSchedule
 open Nano.OverlayMutex
@@ -36,7 +38,10 @@ def main : IO Unit := do
   assert! (isInteractiveRole .staticText == false)
   assert! (shouldPollFrame .connected true 750 false == true)
   assert! (shouldPollFrame .connected true 500 false == false)
-  IO.println "All 11 Nano UX Lean 4 kernel modules verified."
+  assert! (Nano.SpinnerMotion.spinnerCube == true)
+  assert! (Nano.TopBarDensity.shedCube && Nano.TopBarDensity.wobbleCube && Nano.TopBarDensity.tweenCube)
+  assert! ((restoreOnSync { saved := ["", "parked"], savedFocus := 1, bootDraft := "typed", bootIntent := false, sent := false }).focus == 2)
+  IO.println "All 13 Nano UX Lean 4 kernel modules verified."
 where
   every_default_valid_to_bind_check : Bool :=
     defaultRebindableChords.all (fun p => canBindShortcut p.2 p.1 defaultRebindableChords)

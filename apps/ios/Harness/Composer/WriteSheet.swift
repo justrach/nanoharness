@@ -124,7 +124,7 @@ enum WriteMarkdown {
 
 // MARK: - Drawing the spans
 
-/// The page's typeface: New York by default, Geist from the Aa toggle.
+/// The page's typeface: New York by default, Nanosans from the Aa toggle.
 struct WriteTypeface: Equatable {
     var serif: Bool
     var size: CGFloat
@@ -138,7 +138,9 @@ struct WriteTypeface: Equatable {
         guard serif else {
             let sans = Theme.sansUI(size, weight: bold ? .semibold : .regular)
             guard italic else { return sans }
-            // Geist has no italic cut: lean the upright one.
+            if let cut = UIFont(name: bold ? "Nanosans-SemiBoldItalic" : "Nanosans-Italic", size: size) {
+                return cut
+            }
             let lean = CGAffineTransform(a: 1, b: 0, c: 0.2, d: 1, tx: 0, ty: 0)
             return UIFont(descriptor: UIFontDescriptor(name: sans.fontName, matrix: lean), size: size)
         }

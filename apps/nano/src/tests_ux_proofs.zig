@@ -3,6 +3,7 @@
 const std = @import("std");
 const testing = std.testing;
 const ux = @import("ux_rules.zig");
+const bar = @import("top_bar_rules.zig");
 
 const vectors_csv = @embedFile("ux_proof_vectors.csv");
 
@@ -208,11 +209,85 @@ test "ux_proof_vectors CSV matches every Lean 4 UX kernel 100%" {
             try testing.expectEqual(try parseU32(it.next().?), after.current_focus);
             try testing.expectEqual(try parseU32(it.next().?), sw.active_win);
             try testing.expectEqual(try parseU32(it.next().?), sw.current_focus);
+        } else if (std.mem.eql(u8, kind, "spin_step")) {
+            const SM = ux.SpinnerMotion;
+            const dt = try parseU32(it.next().?);
+            const reduced = try parseBool01(it.next().?);
+            const phase = try parseU32(it.next().?);
+            const regime: SM.Regime = if (try parseU32(it.next().?) == 0) .continuous else .stepped;
+            try testing.expectEqual(regime, SM.regimeOf(dt));
+            try testing.expectEqual(@as(u64, try parseU32(it.next().?)), SM.step(dt, reduced));
+            try testing.expectEqual(@as(u64, try parseU32(it.next().?)), SM.nextPhase(phase, dt, reduced));
+        } else if (std.mem.eql(u8, kind, "spin_cadence")) {
+            const SM = ux.SpinnerMotion;
+            const req = try parseU32(it.next().?);
+            const active = try parseBool01(it.next().?);
+            const interval = SM.loaderIntervalMs(req, active);
+            try testing.expectEqual(@as(u64, try parseU32(it.next().?)), interval);
+            try testing.expectEqual(@as(u64, try parseU32(it.next().?)), SM.step(interval, false));
+        } else if (std.mem.eql(u8, kind, "spin_frame")) {
+            const on_screen = try parseBool01(it.next().?);
+            const reduced = try parseBool01(it.next().?);
+            try testing.expectEqual(try parseBool01(it.next().?), ux.SpinnerMotion.requestsFrame(on_screen, reduced));
+        } else if (std.mem.eql(u8, kind, "boot_restore")) {
+            const n = try parseU32(it.next().?);
+            const focus = try parseU32(it.next().?);
+            const dirty = try parseBool01(it.next().?);
+            const sent = try parseBool01(it.next().?);
+            const p = ux.BootRestore.plan(n, focus, dirty, sent);
+            try testing.expectEqual(@as(usize, try parseU32(it.next().?)), p.count);
+            try testing.expectEqual(@as(usize, try parseU32(it.next().?)), p.focus);
+            const boot = try parseU32(it.next().?);
+            try testing.expectEqual(if (boot == 9) null else @as(?usize, boot), p.boot_tab);
+        } else if (std.mem.eql(u8, kind, "density_shed")) {
+            const w = try parseU32(it.next().?);
+            const n = try parseU32(it.next().?);
+            const p = try parseBool01(it.next().?);
+            const c = try parseBool01(it.next().?);
+            const s = bar.paneShed(w, n, p, c, null, false, false);
+            try expectShed(&it, s);
+            try testing.expectEqual(try parseU32(it.next().?), s.slot_w);
+            try testing.expectEqual(try parseU32(it.next().?), s.title_w);
+        } else if (std.mem.eql(u8, kind, "density_hyst")) {
+            const w = try parseU32(it.next().?);
+            const n = try parseU32(it.next().?);
+            const x = try parseU32(it.next().?);
+            const prev = bar.paneShed(w, n, true, true, null, false, false);
+            const after = bar.paneShed(w - 1, n, true, true, prev, false, false);
+            const s = bar.paneShed(x, n, true, true, after, false, false);
+            try expectShed(&it, s);
+            try testing.expectEqual(try parseU32(it.next().?), s.title_w);
+        } else if (std.mem.eql(u8, kind, "density_roll")) {
+            const len = try parseU32(it.next().?);
+            var ranks: [8]u8 = undefined;
+            var parts = std.mem.splitScalar(u8, it.next().?, ';');
+            var got: usize = 0;
+            while (parts.next()) |tok| if (tok.len > 0) {
+                ranks[got] = @intCast(try parseU32(tok));
+                got += 1;
+            };
+            try testing.expectEqual(@as(usize, len), got);
+            try testing.expectEqual(try parseU32(it.next().?), bar.rollUp(ranks[0..got]));
+        } else if (std.mem.eql(u8, kind, "density_split")) {
+            const e = try parseU32(it.next().?);
+            const n = try parseU32(it.next().?);
+            const gap = try parseU32(it.next().?);
+            try testing.expectEqual(try parseBool01(it.next().?), bar.splitFits(@floatFromInt(e), n, @floatFromInt(gap)));
+        } else if (std.mem.eql(u8, kind, "density_tween")) {
+            // motion_rules.zig needs the app's modules: tests_ui_top_bar_density.zig
+            // replays these rows against `Tween` in the full suite.
         } else {
             return error.UnknownVectorKind;
         }
     }
     try testing.expect(total_rows >= 300);
+}
+
+fn expectShed(it: anytype, s: bar.Shed) !void {
+    try testing.expectEqual(try parseU32(it.next().?), s.inner_shown);
+    try testing.expectEqual(try parseU32(it.next().?), s.inner_hidden);
+    try testing.expectEqual(try parseBool01(it.next().?), s.project);
+    try testing.expectEqual(try parseBool01(it.next().?), s.computer);
 }
 
 test "KeymapPartition default bindings are pairwise disjoint and avoid fixed/reserved chords" {

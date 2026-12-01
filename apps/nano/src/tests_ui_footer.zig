@@ -243,3 +243,37 @@ test "Steer preference promotes a follow-up in an existing local graff chat (#95
     try testing.expectEqualStrings("SteerQueuedMessageNow", promoted.value.object.get("method").?.string);
     try testing.expectEqualStrings("", h.a.composer.text());
 }
+
+test "perceived speed: a chat switch changes the model label at once, and a pick rolls it briefly" {
+    const kit = @import("view_kit.zig");
+    var h: Harness = undefined;
+    try h.init("graff");
+    defer h.deinit();
+    var two = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\[{"id":"one","deviceId":"d","title":"One","archived":false,"spaceId":"g","cwd":"/work/fieldnotes","config":{"harness":"graff","model":"synthetic-alpha"}},
+        \\ {"id":"two","deviceId":"d","title":"Two","archived":false,"spaceId":"g","cwd":"/work/fieldnotes","config":{"harness":"graff","model":"synthetic-beta-long"}}]
+    , .{});
+    defer two.deinit();
+    try h.a.chats.replace(two.value);
+    h.a.engine.scene = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\{"SetChatConfig":{}}
+    , .{});
+    h.a.engine.state = .connected;
+    h.a.select("one", null);
+    h.t.settle(1);
+    try testing.expect(h.t.containsText("synthetic-alpha"));
+    // A keyboard or sidebar switch: the other chat's model, at once.
+    h.a.select("two", null);
+    h.t.frame();
+    h.t.frame();
+    try testing.expect(h.t.containsText("synthetic-beta-long"));
+    try testing.expect(!kit.rollActive("composer-model-label"));
+    // Picking a model is the one change that rolls, and briefly.
+    h.a.pickModel("synthetic-gamma");
+    h.t.frame();
+    h.t.frame();
+    try testing.expect(kit.rollActive("composer-model-label"));
+    h.t.advance(0.26);
+    try testing.expect(!kit.rollActive("composer-model-label"));
+    try testing.expect(h.t.containsText("synthetic-gamma"));
+}

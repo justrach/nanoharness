@@ -1,8 +1,11 @@
 //! One Tab stop for a short horizontal choice group. Arrow/Home/End move focus;
 //! Enter/Space commit separately, so browsing focus never starts a host request.
+//! The one "pick one of N" control: GitHub's compact filters use `choices`,
+//! settings rows `pick` with the `.settings` look.
 const std = @import("std");
 const ui = @import("nanoui").ui;
 const theme = @import("theme.zig");
+const icons = @import("icons.zig");
 const behavior = @import("control_behavior.zig");
 const State = struct {
     ids: [3]u64 = @splat(0),
@@ -11,16 +14,75 @@ const State = struct {
     recover: bool = false,
 };
 
+/// One choice: its words, an optional glyph before them, and the face its
+/// words are set in (a font picker previews each font in itself).
+pub const Option = struct {
+    label: []const u8,
+    icon: ?icons.Name = null,
+    family: ?[]const u8 = null,
+};
+
+pub const Look = enum {
+    /// 24 tall in a bordered well: toolbars and panels.
+    compact,
+    /// 32 tall segments in a borderless 36-point well, so a settings row's
+    /// control is as tall as its tile and every segment is a full hit target.
+    settings,
+
+    fn height(l: Look) f32 {
+        return switch (l) {
+            .compact => 24,
+            .settings => 32,
+        };
+    }
+    fn inset(_: Look) f32 {
+        return 2;
+    }
+};
+
+const pad_x: f32 = 10;
+const icon_size: f32 = 12.5;
+const icon_gap: f32 = 5;
+const text_size: f32 = 12;
+const compact_text_size: f32 = 11.5;
+
 pub fn choices(c: *ui.Context, k: theme.Colors, key: []const u8, labels: []const []const u8, selected: usize, enabled: bool, role: ui.A11yRole) ?usize {
-    std.debug.assert(labels.len > 0 and labels.len <= 3 and selected < labels.len);
+    std.debug.assert(labels.len > 0 and labels.len <= 3);
+    var opts: [3]Option = undefined;
+    for (labels, 0..) |label, i| opts[i] = .{ .label = label };
+    return pick(c, k, key, opts[0..labels.len], selected, enabled, role, .compact);
+}
+
+/// A segment's width in the `.settings` look: wide enough for its words at
+/// the selected weight, so choosing one never moves its neighbours.
+fn segmentWidth(c: *ui.Context, o: Option) f32 {
+    const words = c.text.width(o.label, .{ .size = text_size, .weight = .medium, .family = o.family });
+    return 2 * pad_x + (if (o.icon != null) icon_size + icon_gap else 0) + @ceil(words);
+}
+
+/// The whole group's width in the `.settings` look, for a row's words to
+/// leave room for it.
+pub fn width(c: *ui.Context, options: []const Option) f32 {
+    const l: Look = .settings;
+    var w: f32 = 2 * l.inset() + l.inset() * @as(f32, @floatFromInt(options.len - 1));
+    for (options) |o| w += segmentWidth(c, o);
+    return w;
+}
+
+pub fn pick(c: *ui.Context, k: theme.Colors, key: []const u8, options: []const Option, selected: usize, enabled: bool, role: ui.A11yRole, look: Look) ?usize {
+    std.debug.assert(options.len > 0 and options.len <= 3 and selected < options.len);
     ui.key(c, key);
-    const group = ui.div(c).row().p(2).gap(2).itemsCenter().rounded(8).bg(k.ink(if (k.dark) 0.045 else 0.04)).border(k.border).borderW(1);
+    const well = ui.div(c).row().p(look.inset()).gap(look.inset()).itemsCenter().rounded(8);
+    const group = switch (look) {
+        .compact => well.bg(k.ink(if (k.dark) 0.045 else 0.04)).border(k.border).borderW(1),
+        .settings => well.bg(k.ink(if (k.dark) 0.08 else 0.055)),
+    };
     defer group.end();
     c.addA11y(group.index, .group, key, "", false, true);
     const s = c.state(State, "roving-focus");
-    if (s.ids[0] == 0 or s.selected != selected or s.active >= labels.len) s.active = selected;
+    if (s.ids[0] == 0 or s.selected != selected or s.active >= options.len) s.active = selected;
     s.selected = selected;
-    const focused = std.mem.indexOfScalar(u64, s.ids[0..labels.len], c.focus);
+    const focused = std.mem.indexOfScalar(u64, s.ids[0..options.len], c.focus);
     if (!enabled and focused != null) s.recover = true;
     if (enabled) {
         if (s.recover) {
@@ -30,10 +92,10 @@ pub fn choices(c: *ui.Context, k: theme.Colors, key: []const u8, labels: []const
         if (focused) |at| {
             s.active = at;
             var next = at;
-            if (keyPress(c, .left, ui.Shortcut.left)) next = (at + labels.len - 1) % labels.len;
-            if (keyPress(c, .right, ui.Shortcut.right)) next = (at + 1) % labels.len;
+            if (keyPress(c, .left, ui.Shortcut.left)) next = (at + options.len - 1) % options.len;
+            if (keyPress(c, .right, ui.Shortcut.right)) next = (at + 1) % options.len;
             if (keyPress(c, .home, ui.Shortcut.home)) next = 0;
-            if (keyPress(c, .end, ui.Shortcut.end)) next = labels.len - 1;
+            if (keyPress(c, .end, ui.Shortcut.end)) next = options.len - 1;
             s.active = next;
             if (next != at) {
                 c.focus = s.ids[next];
@@ -42,18 +104,25 @@ pub fn choices(c: *ui.Context, k: theme.Colors, key: []const u8, labels: []const
         }
     }
     var chosen: ?usize = null;
-    for (labels, 0..) |label, i| {
-        ui.key(c, label);
+    for (options, 0..) |o, i| {
+        ui.key(c, o.label);
         const is_selected = i == selected;
-        var b = ui.div(c).row().h(24).px(10).itemsCenter().rounded(6).control();
+        // Concentric with the well: 8 outside, 2 in.
+        var b = ui.div(c).row().h(look.height()).px(pad_x).itemsCenter().rounded(6).control();
+        if (look == .settings) b = b.w(segmentWidth(c, o)).gap(icon_gap).justifyCenter();
         if (is_selected) {
-            b = b.bg(if (k.dark) k.wash(0.11) else k.background).border(if (k.dark) k.ink(0.08) else k.border).borderW(1);
+            b = switch (look) {
+                .compact => b.bg(if (k.dark) k.wash(0.11) else k.background).border(if (k.dark) k.ink(0.08) else k.border).borderW(1),
+                // The one lit segment: a raised face on the well, edged
+                // in the strong border so it reads in both appearances.
+                .settings => b.bg(if (k.dark) k.wash(0.13) else k.background).border(if (k.dark) k.ink(0.14) else k.border_strong).borderW(1),
+            };
         } else {
             b = b.bg(.transparent);
         }
         defer b.end();
         s.ids[i] = b.id();
-        c.addA11y(b.index, role, label, "", is_selected, enabled);
+        c.addA11y(b.index, role, o.label, "", is_selected, enabled);
         if (enabled) {
             if (!is_selected) _ = b.hover(k.ink(if (k.dark) 0.05 else 0.045));
             const interaction = c.interact(b.index, .{ .focusable = i == s.active });
@@ -65,10 +134,20 @@ pub fn choices(c: *ui.Context, k: theme.Colors, key: []const u8, labels: []const
                 c.changed = true;
             }
         }
-        ui.text(c, label, .{
-            .size = 11.5,
+        const color = if (!enabled) k.faint else if (is_selected) k.text else k.muted;
+        if (o.icon) |name| {
+            // Rule 4: centred on the line box the glyph's ink sat 0.75 pt
+            // below the label's cap centre (measured at 2x); half a point up
+            // lands it within a quarter.
+            const lift = ui.div(c).row().offset(0, -0.5);
+            defer lift.end();
+            icons.icon(c, name, icon_size, color, 0);
+        }
+        ui.text(c, o.label, .{
+            .size = if (look == .settings) text_size else compact_text_size,
             .weight = if (is_selected) .medium else .regular,
-            .color = if (!enabled) k.faint else if (is_selected) k.text else k.muted,
+            .color = color,
+            .family = o.family,
         });
     }
     return chosen;
