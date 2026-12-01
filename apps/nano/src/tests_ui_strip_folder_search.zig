@@ -543,17 +543,24 @@ fn clickRect(h: *Harness, r: ui.Rect) void {
     h.t.settle(1);
 }
 
-/// Hovering a narrow slot shows its buttons and moves its chips over, so the
-/// chip is found again under the pointer before the press.
+/// In a split only the focused pane shows its project chip: a press on the
+/// pane's slot focuses it, then the chip is found under the pointer.
 fn clickFolderChip(h: *Harness, pane: usize) !void {
     const x, const y = center(try slotRect(h, pane));
     h.t.moveTo(x, y);
     h.t.settle(1);
+    if (strip.chatCount(&h.a) > 1 and h.a.tabs.layout().?.focus != pane) {
+        h.t.click(x, y);
+        h.t.settle(1);
+    }
     clickRect(h, try slotFolderChip(h, pane));
 }
 
-/// `n` panes; pane 0 the existing chat, the rest drafts.
+/// `n` panes; pane 0 the existing chat, the rest drafts. The window is wide
+/// enough to hold eight at the minimum pane width.
 fn splitInto(h: *Harness, axis: tabs.Axis, n: usize) void {
+    h.t.resize(2400, 780);
+    h.t.settle(1);
     for (1..n) |_| h.a.splitPane(axis);
     h.t.settle(2);
 }
