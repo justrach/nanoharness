@@ -217,7 +217,7 @@ fn rowButtonWidth(c: *ui.Context, k: theme.Colors, name: icons.Name, label: []co
     defer b.end();
     const hot = b.hovered() and enabled;
     icons.icon(c, name, 13, if (hot) k.text else k.muted.alpha(0.8), 0);
-    return b.clicked() and enabled;
+    return @import("control_behavior.zig").activate(c, b.control(), k, label, enabled, false);
 }
 
 fn textButton(c: *ui.Context, k: theme.Colors, name: icons.Name, label: []const u8, enabled: bool) bool {
@@ -227,5 +227,5 @@ fn textButton(c: *ui.Context, k: theme.Colors, name: icons.Name, label: []const 
     defer b.end();
     icons.icon(c, name, 13, k.muted, 0);
     ui.text(c, label, .{ .size = 11.5, .color = k.muted });
-    return b.clicked() and enabled;
+    return @import("control_behavior.zig").activate(c, b.control(), k, label, enabled, false);
 }
