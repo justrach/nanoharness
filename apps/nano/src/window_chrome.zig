@@ -11,8 +11,18 @@ pub fn leadingFor(os: std.Target.Os.Tag) f32 {
 pub fn trailingFor(os: std.Target.Os.Tag) f32 {
     return if (os == .windows) 46 * 3 else 0;
 }
-pub const leading = leadingFor(builtin.os.tag);
-pub const trailing = trailingFor(builtin.os.tag);
+/// This platform's caption room. Variables only so a test can lay the window
+/// out as another platform does (`useMetricsOf`); nothing else writes them.
+pub var leading: f32 = leadingFor(builtin.os.tag);
+pub var trailing: f32 = trailingFor(builtin.os.tag);
+
+/// Tests only: lay the window out with `os`'s caption room (Windows'
+/// 138 pt of caption buttons on the right, macOS' traffic lights on the
+/// left), so a layout rule can be checked for every platform on any host.
+pub fn useMetricsOf(os: std.Target.Os.Tag) void {
+    leading = leadingFor(os);
+    trailing = trailingFor(os);
+}
 pub const Action = enum { minimize, maximize, close };
 
 extern "user32" fn IsZoomed(hwnd: ?*anyopaque) callconv(.winapi) i32;

@@ -51,7 +51,9 @@ test "retention selection fully masked horizontal text cannot capture a gutter d
 }
 
 /// Where the title bar's buttons start: right of the traffic lights.
-const cluster_x: f32 = @import("window_chrome.zig").leading;
+fn clusterX() f32 {
+    return @import("window_chrome.zig").leading;
+}
 /// Three 24-point buttons, 8 then 2 points apart.
 const cluster_w: f32 = 24 * 3 + 8 + 2;
 
@@ -343,6 +345,7 @@ pub fn view(a: *App, c: *ui.Context) void {
     @import("view_updates.zig").overlayCard(c, a, popup);
     @import("view_updates.zig").updatesPopover(c, a, popup);
     undoToast(c, a, popup);
+    refusedSplitToast(c, a, popup);
     // Over everything, as the GPUI app's deferred palette (priority 2).
     @import("view_tab_cycle.zig").overlay(c, a, popup);
     @import("view_palette.zig").overlay(c, a, popup);
@@ -582,6 +585,37 @@ fn undoToast(c: *ui.Context, a: *App, k: theme.Colors) void {
     }
 }
 
+/// A split refused for room (⌘D, ⇧⌘D, Split right, a drop on a split
+/// target) says why, in the Undo toast's place and card, until it times
+/// out or the Undo toast takes the place.
+fn refusedSplitToast(c: *ui.Context, a: *App, k: theme.Colors) void {
+    const until = a.view.strip.refused_split_until;
+    if (until <= a.now) return;
+    if (a.optimistic.undo != null or a.optimistic.queue_undo != null) return;
+    c.frameIn(@floatCast(until - a.now));
+    const label = @import("top_bar_rules.zig").refused_split_text;
+    const text_st: ui.TextStyle = .{ .size = 11.5, .color = k.text.alpha(0.9) };
+    const content_w = 1 + 10 + @ceil(c.text.width(label, text_st)) + 8 + 20 + 10 + 1;
+    const r = undoToastRect(c.size.w, a.view.chrome.y, content_w);
+    ui.key(c, "refused-split-toast");
+    const card = kit.shadowLg(ui.div(c).fixed().offset(r.x, r.y).size(r.w, r.h).row().px(10).gap(8).itemsCenter().rounded(8)
+        .bg(k.composer).border(k.border).borderW(1).layer(4));
+    defer card.end();
+    {
+        const tbox = ui.div(c).row().grow().w(0).clip();
+        defer tbox.end();
+        ui.text(c, label, text_st);
+    }
+    ui.key(c, "refused-split-dismiss");
+    const rm = ui.div(c).row().w(20).h(20).center().rounded(5).hover(k.ink(0.08));
+    defer rm.end();
+    if (@import("control_behavior.zig").activate(c, rm.control(), k, "Dismiss", true, false)) {
+        a.view.strip.refused_split_until = 0;
+        a.redraw();
+    }
+    ui.text(c, "×", .{ .size = 12, .color = k.muted });
+}
+
 fn selectedChatVisible(a: *const App) bool {
     return !a.view.settings_open and !a.view.write_open and
         a.bots.page == .none and a.view.setup == null and
@@ -660,10 +694,9 @@ fn panes(c: *ui.Context, a: *App, k: theme.Colors, s: *tabs.Split, widths: *[tab
                 r.started = c.time;
                 a.view.split_reveal = r;
             }
-            const duration: f64 = 0.24;
+            const duration: f64 = @import("motion_rules.zig").split_reveal_s;
             const raw: f32 = if (c.reduced_motion) 1 else @floatCast(std.math.clamp((c.time - (r.started orelse c.time)) / duration, 0, 1));
-            const inverse = 1 - raw;
-            reveal_t = if (c.reduced_motion) 1 else 1 - inverse * inverse * inverse * inverse * inverse;
+            reveal_t = @import("motion_rules.zig").splitRevealT(raw, c.reduced_motion);
             reveal = r;
             if (raw >= 1) {
                 a.view.split_reveal = null;
@@ -677,6 +710,22 @@ fn panes(c: *ui.Context, a: *App, k: theme.Colors, s: *tabs.Split, widths: *[tab
     const zen = a.settings.uiMode() == .zen;
     const ws_gutter = chrome.zen_gutter;
     const child_parent = if (githubChildInSplit(a)) @import("app_github_repository.zig").parentPane(a) else null;
+    // The focused pane's border glides to the pane that takes focus
+    // (`focus_glide`), with the header's highlight; at rest it is the
+    // focused pane's own border again, exactly where the layout puts it.
+    const body_glide: ?ui.Rect = blk: {
+        if (s.panes.items.len < 2 or s.focus >= tabs.max_panes) break :blk null;
+        const was = a.view.strip.panes[s.focus];
+        const r = was.body_rect orelse break :blk null;
+        const instant = @import("view_tab_strip_render.zig").chromeMoving(c, a) or
+            @import("top_bar_motion.zig").windowResizing(c) or a.view.strip.body_ws != a.tabs.active;
+        break :blk @import("top_bar_motion.zig").glide(c, "pane-body-focus", r, instant);
+    };
+    a.view.strip.body_ws = a.tabs.active;
+    if (body_glide) |g| {
+        ui.key(c, "pane-body-focus");
+        ui.div(c).fixed().offset(g.x, g.y).size(g.w, g.h).rounded(chrome.zen_radius).border(k.accent.alpha(0.45)).borderW(1).layer(1).end();
+    }
     for (s.panes.items, s.shares.items, 0..) |chat, share, ix| {
         ui.key(c, c.print("pane-{d}", .{ix}));
         if (ix > 0) divider(c, a, k, ix, across, total, ws_gutter);
@@ -704,8 +753,13 @@ fn panes(c: *ui.Context, a: *App, k: theme.Colors, s: *tabs.Split, widths: *[tab
                 @import("view_fullscreen_chrome.zig").chatHeader(c, a, k, ix, pane_chat, slot_w, ix == s.focus, true);
             }
             const bpct = @import("ux_rules.zig").FocusAndClose.splitPaneBorderPct(@intCast(s.panes.items.len), ix == s.focus);
+            // Keyed, so its rectangle is found again next frame (the border's glide).
+            ui.key(c, c.print("pane-body-{d}", .{ix}));
             var pane = panel_chrome.bodyForOn(c, k, zen, a.view.full_screen).clip().grow().wFull().h(0);
-            if (bpct == 100) {
+            if (ix < tabs.max_panes) a.view.strip.panes[ix].body_rect = c.rects.get(c.node(pane.index).id);
+            // While focus moves, one border glides between the panes (below);
+            // at rest the focused pane draws its own.
+            if (bpct == 100 and body_glide == null) {
                 pane = pane.border(k.accent.alpha(0.45));
             } else if (bpct > 0) {
                 pane = pane.border(if (a.view.full_screen) ui.Color.white.alpha(0.12) else k.border.alpha(0.55));
@@ -1348,7 +1402,7 @@ fn titlebar(c: *ui.Context, a: *App, k: theme.Colors) void {
     // In Settings the navigation column sits in a non-collapsible card under
     // traffic lights, so avoid floating an orphaned sidebar toggle above it.
     if (a.view.settings_open or strip.rendering.usesWindowedChatCaption(a)) return;
-    const bar = ui.div(c).fixed().offset(cluster_x, 4 + (34 - 24) / 2).row().itemsCenter().layer(3);
+    const bar = ui.div(c).fixed().offset(clusterX(), 4 + (34 - 24) / 2).row().itemsCenter().layer(3);
     defer bar.end();
     sidebarToggle(c, a, k);
     // The history control arrives when the seam finishes collapsing rather
@@ -1503,7 +1557,7 @@ fn header(c: *ui.Context, a: *App, k: theme.Colors) void {
     // Clear of the title bar's buttons, and 16 points into the main column.
     // The header is the title bar's (GPUI draws it there), not inside the
     // seam's border the column's content is.
-    const left = @max(side + 16, cluster_x + cluster_w + 12 + 32) - side - a.view.seam_inset;
+    const left = @max(side + 16, clusterX() + cluster_w + 12 + 32) - side - a.view.seam_inset;
     const bar = ui.div(c).row().wFull().h(sidebar.titlebar_h).pt(4).pl(left).pr(6).gap(6).itemsCenter().clip();
     defer bar.end();
     const id = a.selected orelse return;

@@ -129,6 +129,10 @@ pub const State = struct {
     hover_target: ?usize = null,
     hover_since: f64 = 0,
     detail_rect: ?ui.Rect = null,
+    /// The side of its row the card hangs on, and the pointer's aim at it
+    /// (the safe triangle, `view_menu_kit.Aim`).
+    detail_side: @import("menu_geometry.zig").Side = .right,
+    aim: @import("view_menu_kit.zig").Aim = .{},
     /// The slider's track as last laid out, and a drag on it.
     track: ?ui.Rect = null,
     dragging: bool = false,

@@ -65,6 +65,7 @@ test "settings discovery searches task words across section metadata" {
     try t.expect(matches(.devices, "remote control"));
     try t.expect(matches(.appearance, "font motion"));
     try t.expect(matches(.appearance, "before after design"));
+    try t.expect(!matches(.appearance, "menu aim"));
     // Typography, the first section of Appearance.
     try t.expect(matches(.appearance, "font"));
     try t.expect(matches(.appearance, "text size"));

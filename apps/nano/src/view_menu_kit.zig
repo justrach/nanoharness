@@ -8,6 +8,11 @@
 //! the current choice shows a trailing check rather than a fill. Hover is
 //! ignored after a keypress until the pointer moves (nanoui's
 //! `keyboard_hides_hover`, and `kit.pointerMoved` here).
+//!
+//! A menu with a submenu beside it keeps an `Aim`: while the pointer heads
+//! for the open submenu (the safe triangle, `menu_geometry.decide`), the
+//! row that owns it stays lit and the rows it crosses neither light nor
+//! open their own. The keys always win: a keypress drops the hold.
 const std = @import("std");
 const ui = @import("nanoui").ui;
 const theme = @import("theme.zig");
@@ -15,6 +20,7 @@ const kit = @import("view_kit.zig");
 const rules = @import("rules.zig");
 const shortcuts = @import("shortcuts.zig");
 const settings = @import("settings.zig");
+const mg = @import("menu_geometry.zig");
 
 /// The row a menu lights: the one under a pointer that moved this frame,
 /// else the keyboard's. A still pointer never takes the highlight back from
@@ -24,17 +30,95 @@ pub fn litIndex(cursor: ?usize, hovered: ?usize, pointer_moved: bool) ?usize {
     return cursor;
 }
 
+/// `litIndex` in a menu whose submenu may be open beside it. While the
+/// pointer aims at the submenu (`holding`) the cursor stays on the row that
+/// owns it, whatever the pointer crosses. On the frame the hold ends
+/// (`released`: a stall, or a step out of the triangle) the row under the
+/// pointer takes the cursor even if the pointer has stopped there.
+pub fn litIndexAiming(cursor: ?usize, hovered: ?usize, pointer_moved: bool, holding: bool, released: bool) ?usize {
+    if (holding) return cursor;
+    return litIndex(cursor, hovered, pointer_moved or released);
+}
+
+/// The pointer's path toward a menu's open submenu, judged once a frame by
+/// the safe-triangle rule (`menu_geometry.shouldHoldSubmenu`).
+pub const Aim = struct {
+    path: mg.Tracker = .{},
+    /// This frame's answer: the pointer is heading for the submenu.
+    holding: bool = false,
+    /// The hold ended this frame: the row under the pointer takes the
+    /// cursor at once, still pointer or not.
+    released: bool = false,
+
+    /// Before the parent menu's rows, with the open submenu's card as last
+    /// drawn (null when none is open) and the side it hangs on. True while
+    /// the pointer aims at it. Asks for a frame when the stall timeout
+    /// ends, so a still pointer gets the menu back without moving.
+    pub fn update(a: *Aim, c: *ui.Context, submenu: ?ui.Rect, side: mg.Side) bool {
+        const p = c.input.mouse;
+        a.path.note(p, c.time);
+        const was = a.holding;
+        a.holding = holds(a.path, p, submenu, side, c.time);
+        a.released = was and !a.holding;
+        const target = submenu orelse return false;
+        if (a.holding and !mg.pointInRect(p, target, mg.default_margin)) {
+            const left = mg.default_idle_s - (c.time - a.path.last_move_s);
+            if (left > 0) c.frameIn(@floatCast(left + 0.001));
+        }
+        return a.holding;
+    }
+
+    /// The keys moved: they own the cursor until the pointer moves again,
+    /// and the next step is judged afresh.
+    pub fn keyed(a: *Aim) void {
+        a.* = .{};
+    }
+
+    fn holds(path: mg.Tracker, p: ui.Point, submenu: ?ui.Rect, side: mg.Side, now: f64) bool {
+        const target = submenu orelse return false;
+        if (!mg.enabled) return false;
+        const prev = path.previous() orelse return false;
+        return mg.shouldHoldSubmenu(p, prev, target, side, now, path.last_move_s, mg.default_idle_s);
+    }
+
+    /// The debug triangle and trail (`NANO_MENU_AIM_DEBUG=1`, or a test's
+    /// `menu_geometry.debug`), over everything.
+    pub fn overlay(a: *const Aim, c: *ui.Context, key: []const u8, submenu: ?ui.Rect) void {
+        if (!mg.debugOn()) return;
+        const sub = submenu orelse return;
+        ui.key(c, key);
+        const cv = ui.canvas(c, .{
+            .absolute = true,
+            .fixed = true,
+            .width = .{ .px = c.size.w },
+            .height = .{ .px = c.size.h },
+            .layer = 20,
+        });
+        const mouse = c.input.mouse;
+        var buf: [mg.trail_cap]ui.Point = undefined;
+        mg.paintDebug(cv, mg.fromCursor(mouse, sub), a.path.copyTrail(&buf), !sub.contains(mouse));
+    }
+};
+
 /// Row `d`, the `index`th of its menu, under a cursor kept in `cursor`
 /// (a `*usize` or a `*?usize`): a moved pointer over it moves the cursor
 /// here. True when it is the lit row. Rows drawn earlier in this pass with
 /// the old cursor are redrawn in the same frame (`c.changed`).
 pub fn track(d: ui.Div, index: usize, cursor: anytype) bool {
+    return trackAiming(d, index, cursor, null);
+}
+
+/// `track` in a menu with a submenu beside it: `aim`, updated this frame,
+/// keeps the cursor on the submenu's row while the pointer heads for it.
+pub fn trackAiming(d: ui.Div, index: usize, cursor: anytype, aim: ?*const Aim) bool {
     const c = d.c;
     const hovered: ?usize = if (d.hovered()) index else null;
     const moved = kit.pointerMoved();
+    const holding = if (aim) |m| m.holding else false;
+    const released = if (aim) |m| m.released else false;
     switch (@TypeOf(cursor)) {
         *usize => {
-            const next = litIndex(cursor.*, hovered, moved).?;
+            const next = litIndexAiming(cursor.*, hovered, moved, holding, released).?;
             if (next != cursor.*) {
                 cursor.* = next;
                 c.changed = true;
@@ -42,7 +126,7 @@ pub fn track(d: ui.Div, index: usize, cursor: anytype) bool {
             return cursor.* == index;
         },
         *?usize => {
-            const next = litIndex(cursor.*, hovered, moved);
+            const next = litIndexAiming(cursor.*, hovered, moved, holding, released);
             if (next != cursor.*) {
                 cursor.* = next;
                 c.changed = true;
@@ -55,7 +139,12 @@ pub fn track(d: ui.Div, index: usize, cursor: anytype) bool {
 
 /// `track`, and the lit row filled with `fill`.
 pub fn light(d: ui.Div, index: usize, cursor: anytype, fill: ui.Color) bool {
-    const lit = track(d, index, cursor);
+    return lightAiming(d, index, cursor, fill, null);
+}
+
+/// `trackAiming`, and the lit row filled with `fill`.
+pub fn lightAiming(d: ui.Div, index: usize, cursor: anytype, fill: ui.Color, aim: ?*const Aim) bool {
+    const lit = trackAiming(d, index, cursor, aim);
     if (lit) _ = d.bg(fill);
     return lit;
 }
@@ -92,6 +181,10 @@ pub const MenuCursor = struct {
     /// The keys moved the cursor: bring its row into `scroll`'s view.
     reveal: bool = false,
     scroll: u64 = 0,
+    /// A menu with a submenu beside it updates this before its rows
+    /// (`aim.update`); the rows then keep the submenu's row lit while the
+    /// pointer heads for it.
+    aim: Aim = .{},
 
     /// Up, Down and Return (and Space, as the other menus take it); true
     /// when one was taken. Call before the menu's rows are drawn.
@@ -109,6 +202,7 @@ pub const MenuCursor = struct {
         m.at = s.cursor;
         m.pick = s.pick != null;
         m.reveal = nav != .enter;
+        m.aim.keyed();
         return true;
     }
 
@@ -125,7 +219,7 @@ pub const MenuCursor = struct {
         const i = m.drawn;
         m.drawn += 1;
         if (m.seed and current) m.at = i;
-        const lit = light(d, i, &m.at, fill);
+        const lit = lightAiming(d, i, &m.at, fill, &m.aim);
         if (lit and m.reveal and m.scroll != 0) revealRow(d.c, m.scroll, d);
         return .{ .index = i, .lit = lit, .picked = d.clicked() or (m.pick and lit) };
     }
@@ -232,6 +326,44 @@ test "menu kit: a moved pointer lights the row under it, else the keys' row stay
     try testing.expectEqual(@as(?usize, 1), litIndex(1, null, true));
     try testing.expectEqual(@as(?usize, null), litIndex(null, null, true));
     try testing.expectEqual(@as(?usize, 2), litIndex(null, 2, true));
+}
+
+test "menu kit: while the pointer aims at a submenu, no row it crosses takes the cursor" {
+    // Row 0 owns the open submenu; the pointer, moving, crosses rows 1 and 2.
+    try testing.expectEqual(@as(?usize, 0), litIndexAiming(0, 1, true, true, false));
+    try testing.expectEqual(@as(?usize, 0), litIndexAiming(0, 2, true, true, false));
+    // The hold ends (a stall, or a step out of the triangle): the row under
+    // the pointer takes the cursor at once, even with the pointer still.
+    try testing.expectEqual(@as(?usize, 2), litIndexAiming(0, 2, false, false, true));
+    try testing.expectEqual(@as(?usize, 2), litIndexAiming(0, 2, true, false, false));
+    // A still pointer after the keys moved: the keys keep the light.
+    try testing.expectEqual(@as(?usize, 3), litIndexAiming(3, 2, false, false, false));
+    // Without a submenu it is `litIndex`.
+    for ([_]?usize{ null, 0, 4 }) |cur| for ([_]?usize{ null, 1 }) |hov| for ([_]bool{ false, true }) |moved| {
+        try testing.expectEqual(litIndex(cur, hov, moved), litIndexAiming(cur, hov, moved, false, false));
+    };
+}
+
+test "menu kit: a pointer's path through the triangle holds the cursor, its stall or turn releases it" {
+    // The same sequence `Aim.update` runs, without a window: a submenu to
+    // the right, then one that opened left near the window's right edge.
+    const cases = [_]struct { sub: ui.Rect, side: mg.Side, from: ui.Point, to: ui.Point, away: ui.Point }{
+        .{ .sub = .{ .x = 260, .y = 90, .w = 220, .h = 300 }, .side = .right, .from = .{ .x = 120, .y = 100 }, .to = .{ .x = 160, .y = 130 }, .away = .{ .x = 140, .y = 132 } },
+        .{ .sub = .{ .x = 40, .y = 90, .w = 220, .h = 300 }, .side = .left, .from = .{ .x = 420, .y = 100 }, .to = .{ .x = 380, .y = 130 }, .away = .{ .x = 400, .y = 132 } },
+    };
+    for (cases) |k| {
+        var path: mg.Tracker = .{};
+        path.note(k.from, 1.00);
+        path.note(k.to, 1.02);
+        const held = mg.shouldHoldSubmenu(k.to, path.previous().?, k.sub, k.side, 1.02, path.last_move_s, mg.default_idle_s);
+        try testing.expect(held);
+        try testing.expectEqual(@as(?usize, 0), litIndexAiming(0, 1, true, held, false));
+        // Stalled past the timeout.
+        try testing.expect(!mg.shouldHoldSubmenu(k.to, path.previous().?, k.sub, k.side, 1.02 + mg.default_idle_s, path.last_move_s, mg.default_idle_s));
+        // A step back, away from the submenu.
+        path.note(k.away, 1.04);
+        try testing.expect(!mg.shouldHoldSubmenu(k.away, path.previous().?, k.sub, k.side, 1.04, path.last_move_s, mg.default_idle_s));
+    }
 }
 
 test "menu kit: the keys step, wrap and pick the lit row" {

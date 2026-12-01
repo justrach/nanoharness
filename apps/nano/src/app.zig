@@ -155,6 +155,9 @@ pub const View = struct {
     steer: @import("steer_order.zig").Store = .{},
     /// Each transcript owns its current-turn anchor, including split peers.
     reply_anchors: std.AutoHashMapUnmanaged(u64, @import("view_transcript.zig").TurnAnchor) = .empty,
+    /// The column each transcript's scroll box last laid out in: a new one
+    /// re-breaks its text (`motion_rules.rewrapHold`).
+    wrap_cols: std.AutoHashMapUnmanaged(u64, f32) = .empty,
     /// Captured and pending durable viewport state, keyed by the chat's scroll box.
     transcript_positions: std.AutoHashMapUnmanaged(u64, TranscriptPosition) = .empty,
     /// The jump pill is up. It stays until the reader is near the end.
@@ -357,6 +360,9 @@ pub const View = struct {
     /// Active streaming scroll-glide horizon and last streaming content signature.
     stream_glide_until: f64 = 0,
     stream_sig: u64 = 0,
+    /// The open chat's column changed width while it followed its live
+    /// reply: the glide starts again from the end that layout pinned.
+    stream_repin: bool = false,
     /// Active rendered-selection scope signature and whitespace-origin drag state.
     selection_scope: u64 = 0,
     selection_had_text: bool = false,
@@ -399,6 +405,7 @@ pub const View = struct {
         @import("text_buffer.zig").deinit(&v.strip.query);
         v.tool_ui.deinit(gpa);
         v.reply_anchors.deinit(gpa);
+        v.wrap_cols.deinit(gpa);
         var viewport_it = v.transcript_positions.valueIterator();
         while (viewport_it.next()) |position| {
             gpa.free(position.chat);
@@ -1644,6 +1651,7 @@ pub const App = struct {
     /// ⌘D, ⌘⇧D: the focused pane split, focus in the new pane: a new chat
     /// with the picks of the pane left and an empty prompt (`split_chat`).
     pub fn splitPane(a: *App, axis: tabs_mod.Axis) void {
+        if (a.tabs.canSplit(axis) and !a.splitHasRoom(axis)) return a.refuseSplit();
         var d = drafts.canvas(a) catch return;
         var fresh = a.freshPanelDraft(d) catch return d.deinit(a.gpa);
         var reveal: SplitReveal = .{ .tab = a.tabs.active, .new_index = 0, .old_count = 1 };
@@ -1664,11 +1672,28 @@ pub const App = struct {
         a.view.focus_composer = true;
     }
 
+    /// Whether a split along `axis` leaves every pane at least
+    /// `top_bar_rules.min_pane_w` wide. Stacking keeps the panes' width.
+    pub fn splitHasRoom(a: *const App, axis: tabs_mod.Axis) bool {
+        if (axis == .vertical) return true;
+        const after = (if (a.tabs.layout()) |s| s.panes.items.len else 1) + 1;
+        return @import("top_bar_rules.zig").splitFits(a.view.chrome.chat_width, after, @import("panel_chrome.zig").zen_gutter);
+    }
+
+    /// A split refused for room: nothing changes, and a toast says why.
+    pub fn refuseSplit(a: *App) void {
+        a.view.strip.refused_split_until = a.now + refused_split_s;
+        a.redraw();
+    }
+
+    pub const refused_split_s: f64 = 2.5;
+
     /// A session dropped on a split target: the focused pane split along
     /// `axis`, `chat_id` opened in the new pane. Dragging the chat already
     /// open moves it; the pane it leaves is a new chat (`split_chat_opening`).
     pub fn splitOpening(a: *App, axis: tabs_mod.Axis, chat_id: []const u8) void {
         if (a.findChat(chat_id) == null or !a.tabs.canSplit(axis)) return;
+        if (!a.splitHasRoom(axis)) return a.refuseSplit();
         var d = drafts.canvas(a) catch return;
         if (!(a.tabs.split(axis) catch false)) return d.deinit(a.gpa);
         a.tabs.park(a.tabs.active, a.tabs.layout().?.focus - 1, d);
@@ -2120,7 +2145,8 @@ pub const App = struct {
     pub fn onNotice(a: *App, _: u64, r: rpc.Reply) void {
         switch (r) {
             .err => |e| {
-                if (std.mem.startsWith(u8, e, "unknown method") or std.mem.eql(u8, e, "not connected")) return;
+                // A scene's unanswered call is as an engine without the method.
+                if (std.mem.startsWith(u8, e, "unknown method") or std.mem.eql(u8, e, "not connected") or std.mem.eql(u8, e, "isn't in this scene")) return;
                 a.setNotice(e);
                 a.redraw();
             },
@@ -2383,12 +2409,13 @@ pub const App = struct {
         defer if (completed) |p| a.gpa.free(p);
         const text = std.mem.trim(u8, completed orelse a.composer.text(), " \n\t");
         const quotes = @import("app_quotes.zig");
-        const quoted = quotes.prompt(a, text) catch {
+        const quote_result = quotes.promptWithQuotes(a, text) catch {
             a.setNotice("Couldn't prepare the quoted passages. Your draft is preserved.");
             return a.redraw();
         };
-        defer if (quoted) |p| a.gpa.free(p);
-        const message = quoted orelse text;
+        defer if (quote_result) |result| result.deinit(a.gpa);
+        const message = if (quote_result) |result| result.text else text;
+        const prompt_quotes = if (quote_result) |result| result.quotes else &.{};
         const attached = attachments.prompt(a, message) catch {
             a.setNotice("Wait for the attachments to finish, or remove/retry the failed file.");
             return a.redraw();
@@ -2441,10 +2468,10 @@ pub const App = struct {
                     a.setNotice(why);
                     return a.redraw();
                 }
-                queue_mod.steer(a, prompt);
+                queue_mod.steer(a, prompt, prompt_quotes);
                 // It lands in the transcript, as a prompt does: show it.
                 a.view.stick_end = true;
-            } else queue_mod.queueMessage(a, prompt);
+            } else queue_mod.queueMessage(a, prompt, prompt_quotes);
             attachments.clear(a);
             quotes.clear(a);
             a.composer.clear();
@@ -2507,12 +2534,13 @@ pub const App = struct {
             break :blk id;
         };
         const feedback = @import("app_send_feedback.zig");
-        const pending = feedback.begin(a, chat_id, message_id, prompt) catch {
+        const pending = feedback.begin(a, chat_id, message_id, prompt, prompt_quotes) catch {
             a.setNotice("Couldn't prepare the message. Please try again.");
             return a.redraw();
         };
         a.request(requests.run(chat_id, message_id, .{
             .prompt = prompt,
+            .promptQuotes = if (prompt_quotes.len == 0) null else prompt_quotes,
             .harness = harness,
             .model = model,
             .reasoning = reasoning,

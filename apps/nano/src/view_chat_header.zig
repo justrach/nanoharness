@@ -1,4 +1,5 @@
-//! Quiet 32pt workspace/session context header inside each conversation panel.
+//! Quiet 32pt workspace/session context header inside a windowed Zen
+//! conversation panel that nothing above names (`shownInMode`).
 //! Surfaces project/folder, full conversation title, git branch, remote/host
 //! device, and a clickable ⌘K trigger in minimal fullscreen so orientation holds
 //! even when top tabs overflow or fullscreen hides window chrome.
@@ -19,8 +20,14 @@ const App = @import("app.zig").App;
 pub const bar_height: f32 = 32;
 const phi: f32 = 1.618;
 
+/// Only where nothing above the card names the pane (`cardHeader`): a split's
+/// row of pane headers is each pane's one header, as fullscreen's captions are.
 pub fn shownInMode(a: *const App) bool {
-    return a.settings.uiMode() == .zen and !a.view.full_screen;
+    return @import("top_bar_rules.zig").cardHeader(
+        a.settings.uiMode() == .zen,
+        a.view.full_screen,
+        @import("view_tab_strip_render.zig").paneRowShown(a),
+    );
 }
 
 pub fn height(a: *const App) f32 {
