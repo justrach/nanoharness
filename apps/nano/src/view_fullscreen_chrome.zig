@@ -9,6 +9,7 @@ const ui = nanoui.ui;
 const theme = @import("theme.zig");
 const icons = @import("icons.zig");
 const kit = @import("view_kit.zig");
+const status_view = @import("view_status.zig");
 const tip = @import("view_tooltip.zig");
 const chrome = @import("panel_chrome.zig");
 const tabs = @import("tabs.zig");
@@ -409,7 +410,11 @@ pub fn chatHeader(
         const device_max: f32 = if (show_device) @min(@min(120, pane_w * 0.18), @ceil(c.text.width(device_name.?, meta_style))) else 0;
         const device_w: f32 = if (device_max > 0) device_max + 24 else 0;
         const lead_icon_w: f32 = (if (focused) @as(f32, 11) else 0) + 18;
-        const title_max = @max(72, pane_w - 12 - trailing_w - lead_icon_w - proj_w - branch_w - device_w - 12);
+        // The session's state after its title, as a tab and its row show it;
+        // apart from the focus dot, so the two never read as one.
+        const state = status_view.ofId(a, cid);
+        const state_w: f32 = if (state == .idle) 0 else 13 + 6;
+        const title_max = @max(72, pane_w - 12 - trailing_w - lead_icon_w - state_w - proj_w - branch_w - device_w - 12);
 
         {
             const lead = ui.div(c).row().grow().w(0).gap(6).itemsCenter().clip().control();
@@ -431,6 +436,8 @@ pub fn chatHeader(
             {
                 defer title_wrap.end();
                 kit.ellipsisText(c, title, title_style, title_max);
+                if (state != .idle) ui.div(c).w(6).end();
+                _ = status_view.glyph(c, k, state, .{ .box = 13, .dot = 6, .surface = .caption, .chat = cid });
             }
             if (proj_max > 0) if (proj_name) |pn| {
                 var pchip = ui.div(c).row().h(18).px(5).gap(4).itemsCenter().rounded(4)

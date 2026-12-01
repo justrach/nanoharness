@@ -10,6 +10,8 @@ const kit = @import("view_kit.zig");
 const tip = @import("view_tooltip.zig");
 const rules = @import("rules.zig");
 const workspace = @import("workspace.zig");
+const session_state = @import("session_state.zig");
+const status_view = @import("view_status.zig");
 const App = @import("app.zig").App;
 const settings = @import("settings.zig");
 const GroupIndex = @import("sidebar_groups.zig").Index;
@@ -574,9 +576,8 @@ const RowLookup = struct {
         return null;
     }
 
-    fn markOf(l: *const RowLookup, a: *const App, ch: workspace.Chat, now: i64) workspace.Mark {
-        if (@import("app_question.zig").needsInput(a, ch.id)) return .awaiting_input;
-        return workspace.markOf(ch, l.sessionOf(a, ch.id), now);
+    fn markOf(l: *const RowLookup, a: *const App, ch: workspace.Chat, now: i64) session_state.State {
+        return session_state.of(ch, l.sessionOf(a, ch.id), a.sessions.outcomes.evidence(ch.id), @import("app_question.zig").needsInput(a, ch.id), now);
     }
 };
 
@@ -703,27 +704,28 @@ fn prepareItems(
         const row_h = if (zen) @as(f32, 30) else contextHeight(l.label, l.branch and ch.branch != null, show_updated, l.harness or l.icon);
         const is_pinned = !ch.archived and (if (pins.len > 4) pin_set.contains(ch.id) else pinned(pins, ch.id) != null);
         const sess = if (!ch.archived and (grouped or last_activity != .all)) lk.sessionOf(a, ch.id) else null;
-        const mark = workspace.markOf(ch, sess, by.now);
+        const mark = session_state.of(ch, sess, a.sessions.outcomes.evidence(ch.id), false, by.now);
         if (!ch.archived) {
             if (last_activity.windowMs()) |ms| if (ch.timeMs() > 0) {
                 deadline(next_change, by.now, (ch.timeMs() +| ms) +| 1);
             };
-            if (!is_pinned and (mark == .awaiting_input or (mark == .working and last_activity != .all))) {
+            // A working run turns stale when it goes quiet; a question never expires.
+            if (!is_pinned and mark == .working and last_activity != .all) {
                 deadline(next_change, by.now, (sess.?.updated_ms +| workspace.stale_ms) +| 1);
             }
         }
         if (!ch.archived and !is_pinned and last_activity != .all) {
-            if (mark != .working and mark != .awaiting_input and !last_activity.matches(ch.timeMs(), by.now)) {
+            if (mark != .working and mark != .needs_you and !last_activity.matches(ch.timeMs(), by.now)) {
                 out[idx] = .{};
                 continue;
             }
         }
         var gkey: []const u8 = "";
         if (grouped and !ch.archived and !is_pinned) {
-            gkey = if (mark == .awaiting_input or mark == .errored)
+            gkey = if (mark == .needs_you or mark == .failed)
                 "needs"
             else switch (by.org) {
-                .by_status => workspace.statusGroup(mark, ch.timeMs(), by.now, by.offset).key(),
+                .by_status => workspace.statusGroup(.idle, ch.timeMs(), by.now, by.offset).key(),
                 .by_project => ch.space_id orelse (try std.fmt.allocPrint(gpa, "home:{s}", .{ch.device_id orelse ""})),
                 else => ch.device_id orelse "",
             };
@@ -1286,6 +1288,44 @@ pub fn visibleSessionIds(c: *ui.Context, a: *App) []const []const u8 {
     return out.items;
 }
 
+/// Every listed session in the order the sidebar shows them, pins first,
+/// whether or not its group is collapsed. Archived sessions are left out.
+fn displayOrder(c: *ui.Context, a: *App) []const []const u8 {
+    const gpa = c.alloc();
+    var out: std.ArrayList([]const u8) = .empty;
+    const prep = a.sidebar_cache.get(a, gpa, Grouping.of(a)) orelse return &.{};
+    out.appendSlice(gpa, prep.pins) catch {};
+    if (prep.groups) |index| {
+        for (index.groups.items) |group| {
+            var member: ?usize = group.first;
+            while (member) |i| : (member = index.next[i]) out.append(gpa, a.chats.items[i].id) catch {};
+        }
+    } else {
+        for (a.chats.items, prep.items) |ch, it| if (it.listed and !ch.archived and !it.pinned) {
+            out.append(gpa, ch.id) catch {};
+        };
+    }
+    return out.items;
+}
+
+/// ⇧⌘J: open the next session after the open one, in the sidebar's order
+/// and wrapping, that needs you (session_state.nextNeedingYou). False
+/// when no other listed session does.
+pub fn goNextNeedingYou(c: *ui.Context, a: *App) bool {
+    const ids = displayOrder(c, a);
+    const states = c.alloc().alloc(session_state.State, ids.len) catch return false;
+    var current: ?usize = null;
+    for (ids, states, 0..) |id, *s, i| {
+        s.* = status_view.ofId(a, id);
+        if (a.selected) |sel| if (std.mem.eql(u8, sel, id)) {
+            current = i;
+        };
+    }
+    const next = session_state.nextNeedingYou(states, current) orelse return false;
+    a.openChatInTab(ids[next]);
+    return true;
+}
+
 /// How the lists group this frame: the organization, and for "By status"
 /// the clock and the local zone it reads "Today" by.
 const Grouping = struct {
@@ -1433,7 +1473,7 @@ pub fn rowPreview(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat) 
     const r = ui.div(c).row().wFull().h(rowHeight(a, ch)).px(8).pt(6).pb(5).gap(4).itemsCenter();
     defer r.end();
     const now = a.nowMs();
-    statusSlot(c, k, rowMark(a, ch));
+    statusSlot(c, k, rowMark(a, ch), ch.id);
     marks(c, a, k, ch, l, false);
     const time = rules.relativeTime(c.alloc().alloc(u8, 16) catch &.{}, now, ch.timeMs());
     const title_w = widthOf(a) - 16 - 16 - l.marksW() - 4 - 6 - c.text.width(time, .{ .size = 11 });
@@ -1489,7 +1529,7 @@ fn expandedLines(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, l
     expandedLinesWith(c, a, k, ch, l, lit, hovered, rowMark(a, ch), a.findSpace(ch.space_id), null);
 }
 
-fn expandedLinesWith(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, l: Look, lit: bool, hovered: bool, mark_state: workspace.Mark, space: ?workspace.Space, time: ?[]const u8) void {
+fn expandedLinesWith(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, l: Look, lit: bool, hovered: bool, mark_state: session_state.State, space: ?workspace.Space, time: ?[]const u8) void {
     const inner = widthOf(a) - 16 - 16;
     const subline = k.subline;
     var archive = false;
@@ -1531,30 +1571,21 @@ fn cornerWidth(c: *ui.Context, a: *const App, ch: workspace.Chat, hovered: bool)
     return cornerWidthWith(c, a, ch, hovered, rowMark(a, ch), null);
 }
 
-fn cornerWidthWith(c: *ui.Context, a: *const App, ch: workspace.Chat, hovered: bool, mark_state: workspace.Mark, time: ?[]const u8) f32 {
+fn cornerWidthWith(c: *ui.Context, a: *const App, ch: workspace.Chat, hovered: bool, mark_state: session_state.State, time: ?[]const u8) f32 {
     const st: ui.TextStyle = .{ .size = 10, .weight = theme.ui_medium_weight };
     if (hovered) return 4 + 11 + 4 + c.text.width(if (ch.archived) "Unarchive" else "Archive", st);
-    const word = statusWord(mark_state);
-    if (word) |w| return 6 + 4 + c.text.width(w, st);
+    if (session_state.look(mark_state).label) |w| return corner_glyph + 4 + c.text.width(w, st);
     return c.text.width(time orelse rules.relativeTime(c.alloc().alloc(u8, 16) catch &.{}, a.nowMs(), ch.timeMs()), st);
 }
 
 /// A transcript-owned question remains visible after the live session's
 /// 45-second status expires, including while a different pane is active.
-pub fn rowMark(a: *const App, ch: workspace.Chat) workspace.Mark {
-    if (@import("app_question.zig").needsInput(a, ch.id)) return .awaiting_input;
-    return workspace.markOf(ch, workspace.sessionOf(a.sessions.items, ch.id), a.nowMs());
+pub fn rowMark(a: *const App, ch: workspace.Chat) session_state.State {
+    return session_state.of(ch, workspace.sessionOf(a.sessions.items, ch.id), a.sessions.outcomes.evidence(ch.id), @import("app_question.zig").needsInput(a, ch.id), a.nowMs());
 }
 
-fn statusWord(mark: workspace.Mark) ?[]const u8 {
-    return switch (mark) {
-        .working => "Working",
-        .awaiting_input => "Input",
-        .errored => "Failed",
-        .completed => "Done",
-        .idle => null,
-    };
-}
+/// The expanded row's corner glyph slot.
+const corner_glyph: f32 = 11;
 
 /// The expanded row's corner: its status in words, or how long ago;
 /// Archive under the pointer (true when clicked).
@@ -1568,7 +1599,7 @@ fn cornerIn(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, hovere
     return cornerWith(c, a, k, ch, hovered, subline, rowMark(a, ch), null);
 }
 
-fn cornerWith(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, hovered: bool, subline: ui.Color, mark: workspace.Mark, time: ?[]const u8) bool {
+fn cornerWith(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, hovered: bool, subline: ui.Color, mark: session_state.State, time: ?[]const u8) bool {
     const box = ui.div(c).row().h(14).itemsCenter();
     defer box.end();
     if (hovered) {
@@ -1578,20 +1609,12 @@ fn cornerWith(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, hove
         ui.text(c, if (ch.archived) "Unarchive" else "Archive", .{ .size = 10, .color = k.muted });
         return b.clicked();
     }
-    if (statusWord(mark)) |word| {
-        const color = switch (mark) {
-            .completed => k.success.alpha(0.9),
-            .awaiting_input => k.accent,
-            .errored => k.danger,
-            else => k.muted,
-        };
+    const look = session_state.look(mark);
+    if (look.label) |word| {
+        const color = status_view.color(k, look.role);
         const g = ui.div(c).row().gap(4).itemsCenter();
         defer g.end();
-        switch (mark) {
-            .working => kit.snake(c, k),
-            .completed => icons.icon(c, .check, 11, color, 0),
-            else => kit.dot(c, 6, color),
-        }
+        _ = status_view.glyph(c, k, mark, .{ .box = corner_glyph, .dot = 6, .surface = .sidebar, .chat = ch.id });
         ui.text(c, word, .{ .size = 10, .weight = theme.ui_medium_weight, .color = color });
         return false;
     }
@@ -1685,7 +1708,7 @@ fn compactSearchRow(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat
     defer r.end();
     const hovered = r.hovered() and !@import("view_drag.zig").dragging(a);
     const now = a.nowMs();
-    statusSlot(c, k, rowMark(a, ch));
+    statusSlot(c, k, rowMark(a, ch), ch.id);
     marks(c, a, k, ch, l, o.lit or hovered);
     const time = rules.relativeTime(c.alloc().alloc(u8, 16) catch &.{}, now, ch.timeMs());
     const far = remote(a, ch);
@@ -1790,7 +1813,7 @@ fn sessionRowWith(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, 
     const mark_state = prep.lookup.markOf(a, ch, now);
     const sp = prep.lookup.findSpace(a, ch.space_id);
     const time = if (zen or l.compact or mark_state == .idle) prep.rowTime(c.alloc(), i, now, ch.timeMs()) else "";
-    const waiting = mark_state == .awaiting_input;
+    const waiting = mark_state == .needs_you;
     if (waiting) r = r.border(k.accent.alpha(0.5)).borderW(1).bg(k.accent.alpha(0.08));
     const lh = kit.listenerHover(&a.view.hovers, if (selected) r.bg(k.selected) else r, if (selected) k.selected else if (waiting) k.accent.alpha(0.13) else k.hover);
     r = lh.div;
@@ -1805,20 +1828,16 @@ fn sessionRowWith(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, 
         {
             const lead = ui.div(c).row().size(14, 14).center();
             defer lead.end();
-            switch (mark_state) {
-                .working => kit.snake(c, k),
-                .awaiting_input => kit.dot(c, 7, k.accent),
-                .errored => kit.dot(c, 7, k.danger),
-                else => {
-                    const hm = icons.harnessMark(ch.harness orelse "graff");
-                    icons.icon(c, hm.name, 13, (hm.brand orelse k.muted).alpha(if (ch.archived and !selected and !hovered) 0.45 else 0.88), 0);
-                },
+            if (!status_view.glyph(c, k, mark_state, .{ .box = 14, .dot = 7, .surface = .sidebar, .chat = ch.id })) {
+                const hm = icons.harnessMark(ch.harness orelse "graff");
+                icons.icon(c, hm.name, 13, (hm.brand orelse k.muted).alpha(if (ch.archived and !selected and !hovered) 0.45 else 0.88), 0);
             }
         }
         zenMonogramWith(c, k, ch, sp, 16);
         const time_w = if (hovered) @as(f32, 40) else c.text.width(time, .{ .size = 11 }) + 4;
         const far = remote(a, ch);
-        const title_w = @max(24, cardInnerW(a) - 8 - 16 - 16 - 14 - 16 - 12 - time_w - (if (!hovered and far) @as(f32, 18) else 0));
+        const queued = queuedLabel(c, a, ch.id);
+        const title_w = @max(24, cardInnerW(a) - 8 - 16 - 16 - 14 - 16 - 12 - time_w - (if (!hovered and far) @as(f32, 18) else 0) - queueChipW(c, queued));
         const tc = if (selected or hovered) k.text else if (ch.archived) k.text.alpha(0.55) else k.text.alpha(0.84);
         {
             const t = ui.div(c).row().grow().w(0).clip();
@@ -1835,6 +1854,7 @@ fn sessionRowWith(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, 
             if (m.clicked()) menu = true;
             icons.icon(c, .@"more-horizontal", 13, k.muted, 0);
         } else {
+            queueChip(c, k, queued);
             if (far) {
                 const b = ui.div(c).row().size(14, 14).center();
                 defer b.end();
@@ -1849,12 +1869,13 @@ fn sessionRowWith(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, 
     } else {
         const line = ui.div(c).row().wFull().h(18).gap(4).itemsCenter();
         defer line.end();
-        statusSlot(c, k, mark_state);
+        statusSlot(c, k, mark_state, ch.id);
         marksWith(c, a, k, ch, l, selected or hovered, sp);
         // In the frame's memory: the text is drawn after this returns.
         const time_w = if (hovered) 18 else c.text.width(time, .{ .size = 11 });
         const far = remote(a, ch);
-        const title_w = widthOf(a) - 16 - 16 - l.marksW() - 4 - 6 - time_w - (if (hovered or far) @as(f32, 22) else 0);
+        const queued = queuedLabel(c, a, ch.id);
+        const title_w = widthOf(a) - 16 - 16 - l.marksW() - 4 - 6 - time_w - (if (hovered or far) @as(f32, 22) else 0) - queueChipW(c, queued);
         const tc = if (selected or hovered) k.text else if (ch.archived) k.text.alpha(0.55) else k.text.alpha(0.8);
         {
             const t = ui.div(c).row().grow().w(0).clip();
@@ -1872,6 +1893,7 @@ fn sessionRowWith(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, 
             defer b.end();
             icons.icon(c, .@"remote-server", 13, k.muted.alpha(0.5), 0);
         }
+        queueChip(c, k, queued);
         {
             const tm = ui.div(c).row().pl(6);
             defer tm.end();
@@ -1898,16 +1920,38 @@ fn sessionRowWith(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, 
     if (r.clicked() and !drag.dragging(a)) a.openChatInTab(ch.id);
 }
 
-fn statusSlot(c: *ui.Context, k: theme.Colors, mark: workspace.Mark) void {
+/// "2 queued" when follow-ups wait in a chat whose queue this client
+/// watches (app_queue.zig `queuedFor`); null otherwise.
+fn queuedLabel(c: *ui.Context, a: *const App, chat: []const u8) ?[]const u8 {
+    const n = @import("app_queue.zig").queuedFor(a, chat) orelse return null;
+    return @import("queue.zig").countLabel(c.alloc().alloc(u8, 24) catch return null, n);
+}
+
+const queue_chip_text: ui.TextStyle = .{ .size = 10, .line_height = 12, .weight = .medium, .tabular = true };
+
+/// The chip's width and the gap before it; 0 without one.
+fn queueChipW(c: *ui.Context, label: ?[]const u8) f32 {
+    const text = label orelse return 0;
+    return c.text.width(text, queue_chip_text) + 10 + 6;
+}
+
+/// Queued follow-ups as a quiet chip: a soft neutral tint behind muted
+/// text, never louder than the state glyph.
+fn queueChip(c: *ui.Context, k: theme.Colors, label: ?[]const u8) void {
+    const text = label orelse return;
+    const chip = ui.div(c).row().h(16).px(5).center().rounded(4).bg(k.ink(if (k.dark) 0.10 else 0.07));
+    defer chip.end();
+    var st = queue_chip_text;
+    st.color = k.muted;
+    ui.text(c, text, st);
+}
+
+/// A compact row's leading slot: the session's state, or a faint dot.
+fn statusSlot(c: *ui.Context, k: theme.Colors, mark: session_state.State, chat: []const u8) void {
+    if (status_view.glyph(c, k, mark, .{ .box = 13, .dot = 6, .surface = .sidebar, .chat = chat })) return;
     const s = ui.div(c).row().size(13, 13).center();
     defer s.end();
-    switch (mark) {
-        .working => kit.snake(c, k),
-        .completed => icons.icon(c, .check, 11, k.success.alpha(0.9), 0),
-        .awaiting_input => kit.dot(c, 6, k.accent.alpha(0.6)),
-        .errored => kit.dot(c, 6, k.danger.alpha(0.65)),
-        .idle => kit.dot(c, 6, k.ink(0.14)),
-    }
+    kit.dot(c, 6, k.ink(0.14));
 }
 
 pub fn zenMonogram(c: *ui.Context, a: *const App, k: theme.Colors, ch: workspace.Chat, size: f32) void {
@@ -2391,7 +2435,7 @@ test "render cache refreshes sidebar membership, ordering, settings and exact cl
     chats[1].device_id = "local";
     chats[1].created_ms -= day - 10_000;
     var spaces = [_]workspace.Space{.{ .id = "p", .name = "Synthetic", .path = "/synthetic" }};
-    var sessions = [_]workspace.Session{.{ .chat_id = "a", .status = .awaiting_input, .updated_ms = by.now - workspace.stale_ms }};
+    var sessions = [_]workspace.Session{.{ .chat_id = "a", .status = .awaiting_input, .updated_ms = by.now - workspace.stale_ms - 1 }};
     a.chats.items = &chats;
     a.spaces.items = &spaces;
     a.sessions.items = &sessions;
@@ -2409,7 +2453,8 @@ test "render cache refreshes sidebar membership, ordering, settings and exact cl
     by.now += 1;
     const expired = a.sidebar_cache.get(&a, tmp, by) orelse return error.MissingSnapshot;
     try testing.expect(expired != first); // within the very same wall-clock minute
-    try testing.expectEqualStrings("today", expired.groups.?.groups.items[0].key);
+    // The question still waits: it never expires into "Today".
+    try testing.expectEqualStrings("needs", expired.groups.?.groups.items[0].key);
     try testing.expectEqual(@as(usize, 0), expired.pins.len);
     try testing.expect(!expired.items[1].listed);
     try testing.expectEqualStrings("needs", first.groups.?.groups.items[0].key);
@@ -2419,6 +2464,9 @@ test "render cache refreshes sidebar membership, ordering, settings and exact cl
 
     a.settings.setText("sidebarLastActivity", "all");
     a.settings.setPins(&.{});
+    // Answered: the session settles and leaves "Needs you".
+    sessions[0].status = .idle;
+    a.sessions.revision +%= 1;
     by.org = .by_device;
     const devices = a.sidebar_cache.get(&a, tmp, by) orelse return error.MissingSnapshot;
     try testing.expectEqualStrings("remote", devices.groups.?.groups.items[0].key);

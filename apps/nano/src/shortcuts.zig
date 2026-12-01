@@ -110,6 +110,7 @@ pub const fixed = [_]Fixed{
     .{ .title = "Toggle Zen / Developer mode", .chord = cycle_ui_mode },
     .{ .title = "Toggle Design Canvas", .chord = toggle_design_canvas },
     .{ .title = "Search sessions", .keys = "Cmd+F" },
+    .{ .title = "Next session that needs you", .chord = next_needing_you },
     .{ .title = "Settings", .keys = "Cmd+," },
     .{ .title = "Bigger text (zoom in)", .keys = "Cmd+=" },
     .{ .title = "Smaller text (zoom out)", .keys = "Cmd+-" },
@@ -322,6 +323,8 @@ fn windowShortcut(chord: keymap_partition.Chord) ui.Shortcut {
 /// Settings); the view matches the same values.
 pub const close_pane: ui.Shortcut = .{ .key = 'w', .cmd = true };
 pub const search_sessions: ui.Shortcut = .{ .key = 'f', .cmd = true };
+/// The next session with a question or a failure, in the sidebar's order.
+pub const next_needing_you: ui.Shortcut = .{ .key = 'j', .cmd = true, .shift = true };
 pub const open_settings: ui.Shortcut = .{ .key = ',', .cmd = true };
 pub const zoom_pane: ui.Shortcut = .{ .key = ui.Shortcut.enter, .cmd = true, .shift = true };
 pub const tab_overview: ui.Shortcut = .{ .key = '\\', .cmd = true, .shift = true };

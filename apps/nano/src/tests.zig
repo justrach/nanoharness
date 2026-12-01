@@ -5,6 +5,7 @@ test {
     _ = @import("ws.zig");
     _ = @import("rpc.zig");
     _ = @import("workspace.zig");
+    _ = @import("session_state.zig");
     _ = @import("transcript.zig");
     _ = @import("engine.zig");
     _ = @import("window_chrome.zig");
