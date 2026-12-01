@@ -21,7 +21,7 @@ mod mjpeg;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 use std::time::Duration;
 
 use tokio::time::Instant;
@@ -144,7 +144,7 @@ struct Inner {
     /// Each simulator's frame pump, while one runs (the pump owns the sender).
     screens: Mutex<HashMap<String, Weak<FrameSender>>>,
     inputs: tokio::sync::Mutex<HashMap<String, InputSocket>>,
-    http: reqwest::Client,
+    http: OnceLock<reqwest::Client>,
     /// The last watch or input; with no pump running for `idle_stop` after
     /// it, the helper's watchdog stops it.
     last_used: Mutex<Instant>,
@@ -152,6 +152,18 @@ struct Inner {
     allowlist: Option<HashSet<String>>,
     /// Tests: a fixed helper and device list instead of the real ones.
     fake: Option<Fake>,
+}
+
+impl Inner {
+    fn http(&self) -> &reqwest::Client {
+        self.http.get_or_init(|| {
+            // Loopback only: never through a proxy, which would see the token.
+            reqwest::Client::builder()
+                .no_proxy()
+                .build()
+                .unwrap_or_default()
+        })
+    }
 }
 
 struct Fake {
@@ -209,17 +221,18 @@ impl Simulators {
                 installing: tokio::sync::Mutex::new(()),
                 screens: Mutex::new(HashMap::new()),
                 inputs: tokio::sync::Mutex::new(HashMap::new()),
-                // Loopback only: never through a proxy, which would see the token.
-                http: reqwest::Client::builder()
-                    .no_proxy()
-                    .build()
-                    .unwrap_or_default(),
+                http: OnceLock::new(),
                 last_used: Mutex::new(Instant::now()),
                 idle_stop,
                 allowlist,
                 fake,
             }),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn http_initialized(&self) -> bool {
+        self.inner.http.get().is_some()
     }
 
     fn supported(&self) -> bool {
@@ -368,7 +381,7 @@ impl Simulators {
         screens.insert(id.clone(), Arc::downgrade(&tx));
         let url = format!("{}/sim/helper/{id}/stream.mjpeg", endpoint.origin);
         tokio::spawn(pump(
-            self.inner.http.clone(),
+            self.inner.http().clone(),
             url,
             endpoint.token,
             tx,

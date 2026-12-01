@@ -2647,3 +2647,73 @@ test "older engine version triggers automatic daemon replacement and mid-frame c
     h.t.frame();
     try testing.expectEqual(@as(usize, 0), h.a.models.retired.items.len);
 }
+
+test "MCP page renders URL logos, monogram fallbacks, filter pills, and expanding tools drawer" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    h.t.resize(1200, 900);
+    const linear_svg =
+        \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+        \\  <rect x="2" y="2" width="20" height="20" rx="6" fill="#5e6ad2"/>
+        \\  <path d="M5 14L10 19M4 10L14 20M8 4L20 16" stroke="#ffffff" stroke-width="2" stroke-linecap="round"/>
+        \\</svg>
+    ;
+    const notion_svg =
+        \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+        \\  <rect x="3" y="3" width="18" height="18" rx="4" fill="#f4f4f5"/>
+        \\  <path d="M8 17V7h2.2l3.8 6.2V7H16v10h-2.1L10 10.6V17H8z" fill="#18181b"/>
+        \\</svg>
+    ;
+    try h.a.mcp.logos.seed("https://mcp.linear.app/sse", linear_svg);
+    try h.a.mcp.logos.seed("https://mcp.notion.com/mcp", notion_svg);
+
+    h.a.engine.scene = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\{"ListMcpServers":[
+        \\  {"name":"linear","source":"global","transport":"http","origin":"https://mcp.linear.app/sse","enabled":true,"state":"ready","toolCount":4,"tools":[
+        \\    {"name":"list_issues","description":"List issues matching filters"},
+        \\    {"name":"create_issue","description":"Create a new issue in a team"},
+        \\    {"name":"update_issue","description":"Update status, assignee, or priority"},
+        \\    {"name":"search_docs","description":"Search workspace documentation"}]},
+        \\  {"name":"notion","source":"workspace","transport":"http","origin":"https://mcp.notion.com/mcp","enabled":true,"state":"needs_login","toolCount":0,"detail":"Sign in required"},
+        \\  {"name":"codedb","source":"global","transport":"stdio","origin":"codedb","enabled":true,"state":"on_demand","toolCount":2,"tools":[
+        \\    {"name":"search_code","description":"Search indexed repositories"},
+        \\    {"name":"read_symbol","description":"Inspect symbol definition"}]},
+        \\  {"name":"analytics","source":"workspace","transport":"http","origin":"https://mcp.example.com/rpc","enabled":true,"state":"failed","toolCount":0,"error":"Connection timed out after 5s"},
+        \\  {"name":"archive","source":"global","transport":"stdio","origin":"archive-mcp","enabled":false,"state":"off","toolCount":0}
+        \\]}
+    , .{});
+    h.a.engine.state = .connected;
+    h.a.settings.section = .mcp;
+    @import("view_settings.zig").open(&h.a);
+    h.t.settle(1);
+
+    try testing.expect(h.t.hasText("linear"));
+    try testing.expect(h.t.hasText("mcp.linear.app"));
+    try testing.expect(h.t.hasText("notion"));
+    try testing.expect(h.t.hasText("codedb"));
+    try testing.expect(h.t.hasText("analytics"));
+    try testing.expect(h.t.hasText("archive"));
+    try testing.expect(h.t.hasText("Needs attention"));
+    try testing.expect(h.t.hasText("6 tools"));
+
+    try h.t.clickText("linear");
+    h.t.advance(0.4);
+    try testing.expect(h.t.hasText("list_issues"));
+    try testing.expect(h.t.hasText("Available tools"));
+    h.snap("mcp-after");
+
+    try h.t.clickText("list_issues");
+    h.t.frame();
+    try testing.expectEqualStrings("list_issues", h.t.clipboard.items);
+
+    try h.t.clickText("Needs attention");
+    h.t.advance(0.2);
+    try testing.expect(h.t.hasText("notion"));
+    try testing.expect(h.t.hasText("analytics"));
+    try testing.expect(!h.t.hasText("codedb"));
+
+    try h.t.clickText("All");
+    h.t.advance(0.2);
+    try testing.expect(h.t.hasText("codedb"));
+}

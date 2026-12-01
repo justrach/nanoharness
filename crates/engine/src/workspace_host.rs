@@ -263,11 +263,11 @@ impl WorkspaceHost {
                         tracing::warn!(error = %err, "legacy workspace snapshot load failed; starting empty");
                     }
                 }
+                // Destructive-break hygiene: the pre-spaces row stays unreachable.
+                store.delete_snapshot(LEGACY_WORKSPACE_DOC_ID).ok();
                 doc
             }
         };
-        // Destructive-break hygiene: the pre-spaces row stays unreachable.
-        store.delete_snapshot(LEGACY_WORKSPACE_DOC_ID).ok();
 
         // Boot: upsert our own device row. A user-set name (RenameDevice is LWW from
         // any device) survives restarts. The old fallback sentinel is repaired with
