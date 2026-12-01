@@ -525,6 +525,8 @@ pub const App = struct {
     space: ?[]u8 = null,
     transcript: Transcript,
     markdown_cache: @import("markdown_cache.zig").Cache = .{},
+    /// Live replies' last parses, kept while their text is unchanged.
+    markdown_stream: @import("markdown_cache.zig").Stream = .{},
     sidebar_cache: @import("view_sidebar.zig").Cache = .{},
     visuals: @import("app_visuals.zig").Cache = .{},
     /// UI-only feedback until the engine echoes a locally submitted message.
@@ -728,6 +730,7 @@ pub const App = struct {
         a.stopWorkers();
         a.performance.deinit();
         a.markdown_cache.deinit();
+        a.markdown_stream.deinit();
         a.sidebar_cache.deinit();
         a.visuals.deinit(a.gpa);
         @import("text_buffer.zig").deinit(&a.composer);

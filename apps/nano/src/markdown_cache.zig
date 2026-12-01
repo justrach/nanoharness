@@ -136,6 +136,108 @@ pub const Cache = struct {
         arena.deinit();
         return highlightLines(frame, source, language, palette);
     }
+
+    /// Whether `blocks` is a parse this cache owns (rather than a frame copy
+    /// it could not admit).
+    pub fn holds(self: *const Cache, blocks: []const md.Block) bool {
+        for (self.entries.items) |entry| {
+            if (entry.result == .parsed and entry.result.parsed.blocks.ptr == blocks.ptr) return true;
+        }
+        return false;
+    }
+};
+
+/// Replies that are still streaming. Each live part keeps its last parse
+/// (and its code fences' highlighting) while its text is unchanged, so the
+/// frames between chunks, the veil's fade among them, reuse it. A chunk
+/// replaces that part's results; no streaming prefix enters the settled
+/// `Cache`. Replaced results stay alive until the next `beginFrame`, since
+/// nodes built this frame may borrow them.
+pub const Stream = struct {
+    slots: [slot_count]Slot = @splat(.{}),
+    retired: std.ArrayList(Cache) = .empty,
+    gpa: ?std.mem.Allocator = null,
+    frame: u64 = 0,
+    pub const slot_count = 4;
+
+    pub const Slot = struct {
+        key: u64 = 0,
+        live: bool = false,
+        used: u64 = 0,
+        /// The text last parsed, to tell an unchanged part from a new chunk.
+        source: []const u8 = "",
+        blocks: ?[]const md.Block = null,
+        palette: md.Palette = undefined,
+        cache: Cache = .{},
+    };
+
+    pub fn deinit(self: *Stream) void {
+        for (&self.slots) |*s| {
+            s.cache.deinit();
+            if (self.gpa) |gpa| gpa.free(s.source);
+        }
+        for (self.retired.items) |*c| c.deinit();
+        if (self.gpa) |gpa| self.retired.deinit(gpa);
+        self.* = .{};
+    }
+
+    /// Between frames: free what earlier frames replaced, and let go of
+    /// parts that were not drawn in the last frame.
+    pub fn beginFrame(self: *Stream) void {
+        for (self.retired.items) |*c| c.deinit();
+        self.retired.clearRetainingCapacity();
+        self.frame +%= 1;
+        for (&self.slots) |*s| if (s.live and s.used + 1 < self.frame) {
+            s.cache.deinit();
+            if (self.gpa) |gpa| gpa.free(s.source);
+            s.* = .{};
+        };
+    }
+
+    /// The slot for live part `key` now showing `source`. Its `blocks` are
+    /// still good when the text is the one it last parsed; otherwise they are
+    /// null and its cache is fresh. Null when memory runs out.
+    pub fn slot(self: *Stream, gpa: std.mem.Allocator, key: u64, source: []const u8) ?*Slot {
+        if (self.gpa == null) self.gpa = gpa;
+        const alloc = self.gpa.?;
+        var found: ?*Slot = null;
+        for (&self.slots) |*s| if (s.live and s.key == key) {
+            found = s;
+            break;
+        };
+        if (found == null) {
+            var pick = &self.slots[0];
+            for (&self.slots) |*s| {
+                if (!s.live) {
+                    pick = s;
+                    break;
+                }
+                if (s.used < pick.used) pick = s;
+            }
+            if (!self.retire(pick)) return null;
+            alloc.free(pick.source);
+            pick.* = .{ .key = key, .live = true };
+            found = pick;
+        }
+        const s = found.?;
+        s.used = self.frame;
+        if (s.blocks != null and std.mem.eql(u8, s.source, source)) return s;
+        if (!self.retire(s)) return null;
+        const copy = alloc.dupe(u8, source) catch return null;
+        alloc.free(s.source);
+        s.source = copy;
+        return s;
+    }
+
+    /// Keeps `s`'s results alive until the next frame and empties it.
+    fn retire(self: *Stream, s: *Slot) bool {
+        if (s.cache.gpa != null or s.cache.entries.items.len != 0) {
+            self.retired.append(self.gpa.?, s.cache) catch return false;
+        }
+        s.cache = .{};
+        s.blocks = null;
+        return true;
+    }
 };
 
 pub fn highlightLines(a: std.mem.Allocator, source: []const u8, language: []const u8, palette: hl.Palette) []const Line {
@@ -144,6 +246,36 @@ pub fn highlightLines(a: std.mem.Allocator, source: []const u8, language: []cons
     var it = std.mem.splitScalar(u8, source, '\n');
     while (it.next()) |text| lines.append(a, .{ .text = text, .spans = hl.line(a, text, language, palette, &state) }) catch break;
     return lines.items;
+}
+
+test "perceived speed: a streaming slot keeps its parse while the text is unchanged and frees it between frames" {
+    const testing = std.testing;
+    var stream: Stream = .{};
+    defer stream.deinit();
+    var frame: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer frame.deinit();
+    const colors = @import("theme.zig").colors(true);
+    const palette: md.Palette = .{ .code = colors.accent, .code_bg = colors.accent_wash, .link = colors.text, .muted = colors.muted };
+    const first = stream.slot(testing.allocator, 1, "Streaming **text**").?;
+    try testing.expect(first.blocks == null);
+    const blocks = first.cache.parse(testing.allocator, frame.allocator(), "Streaming **text**", palette);
+    try testing.expect(first.cache.holds(blocks));
+    first.blocks = blocks;
+    first.palette = palette;
+    stream.beginFrame();
+    const again = stream.slot(testing.allocator, 1, "Streaming **text**").?;
+    try testing.expect(again.blocks.?.ptr == blocks.ptr);
+    // A new chunk empties the slot; the old parse lives until the next frame.
+    const next = stream.slot(testing.allocator, 1, "Streaming **text** more").?;
+    try testing.expect(next.blocks == null);
+    try testing.expectEqual(@as(usize, 1), stream.retired.items.len);
+    try testing.expectEqualStrings("Streaming ", blocks[0].paragraph.text[0..10]);
+    stream.beginFrame();
+    try testing.expectEqual(@as(usize, 0), stream.retired.items.len);
+    // A part no longer drawn lets go of its slot.
+    stream.beginFrame();
+    stream.beginFrame();
+    for (stream.slots) |s| try testing.expect(!s.live);
 }
 
 test "render cache keys include text, language and theme, and evict only cold entries between frames" {

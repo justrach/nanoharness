@@ -60,6 +60,7 @@ pub fn view(a: *App, c: *ui.Context) void {
     @import("view_settings_appearance.zig").applyReduceMotion(c, a);
     @import("performance.zig").begin(a, c);
     a.markdown_cache.beginFrame();
+    a.markdown_stream.beginFrame();
     @import("frame_profile.zig").beginPass();
     a.view.in_pre_tree = true;
     defer a.view.in_pre_tree = false;
