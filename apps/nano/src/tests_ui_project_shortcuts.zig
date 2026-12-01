@@ -15,7 +15,11 @@ fn draft(h: *Harness, space: []const u8) void {
     h.t.settle(1);
 }
 
+/// Every pane the split allows, in a window wide enough to hold them at the
+/// minimum pane width.
 fn fillPanes(h: *Harness) void {
+    h.t.resize(2400, 780);
+    h.t.settle(1);
     while (strip.chatCount(&h.a) < tabs.max_panes) h.a.splitPane(.horizontal);
     h.t.settle(1);
 }

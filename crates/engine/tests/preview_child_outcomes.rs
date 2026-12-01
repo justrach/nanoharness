@@ -133,6 +133,7 @@ async fn preview_failed_handoff_status_survives_reopen() {
                 attachments: vec![],
                 worktree: None,
                 resume: None,
+                prompt_quotes: Vec::new(),
             },
             Some("synthetic-request".into()),
         )

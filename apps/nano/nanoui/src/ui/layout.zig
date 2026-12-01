@@ -280,6 +280,7 @@ pub fn arrange(c: *Context, index: u32, rect_in: types.Rect) void {
         arrange(c, child, r);
         pos += m + spacing;
     }
+    if (st.scroll) if (st.scroll_anchor) |held| @import("scroll.zig").holdAnchor(c, index, rect, held);
 }
 
 /// A row's height once its wrapping text has the widths `arrange` will

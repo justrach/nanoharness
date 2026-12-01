@@ -136,7 +136,16 @@ test "minimal full screen keeps project, chat title, branch, host, and clickable
     h.t.settle(1);
 }
 
-test "split panes display each pane's own project and title in minimal full screen" {
+/// A text node in the fullscreen pane captions (above the pane cards).
+fn captionText(h: *Harness, text: []const u8) bool {
+    for (h.t.ctx.nodes.items) |node| switch (node.content) {
+        .text => |tx| if (std.mem.eql(u8, tx.str, text) and node.rect.y < chrome.fs_top_inset) return true,
+        else => {},
+    };
+    return false;
+}
+
+test "split panes display each pane's own title, and the focused pane its project, in minimal full screen" {
     var h: Harness = undefined;
     try h.init(true);
     defer h.deinit();
@@ -145,11 +154,17 @@ test "split panes display each pane's own project and title in minimal full scre
     h.a.setFullScreen(true);
     h.t.settle(1);
 
-    // Left unfocused pane shows cedar (fieldnotes) and right focused pane shows rowan (harbor).
-    try testing.expect(h.t.hasText("fieldnotes"));
+    // Every pane names its chat; only the focused pane (rowan, harbor) names
+    // its project, as the window's pane headers do.
     try testing.expect(h.t.hasText("Cedar layout audit for desktop shell"));
-    try testing.expect(h.t.hasText("harbor"));
     try testing.expect(h.t.hasText("Rowan palette review"));
+    try testing.expect(captionText(&h, "harbor"));
+    try testing.expect(!captionText(&h, "fieldnotes"));
+    // Focus moves: the project follows it.
+    h.a.focusPane(0);
+    h.t.settle(1);
+    try testing.expect(captionText(&h, "fieldnotes"));
+    try testing.expect(!captionText(&h, "harbor"));
 }
 
 test "non-git projects show folder and title cleanly without leaking git branch text" {

@@ -34,11 +34,11 @@ pub const State = struct {
     group: ?usize = null,
     open: ?usize = null,
     sub_active: ?usize = null,
-    /// Open submenu rect & diagonal pointer-corridor anchor for safe triangle hold.
+    /// The open group's menu as last drawn, the side it hangs on, and the
+    /// pointer's aim at it (the safe triangle, `mk.Aim`).
     sub_rect: ?ui.Rect = null,
     sub_side: mg.Side = .right,
-    tri_anchor: ?ui.Point = null,
-    tri_hold_since: f64 = 0,
+    aim: mk.Aim = .{},
     /// The project menu's height as last drawn.
     h: ?f32 = null,
     /// A project's own menu (right-clicked in the list): whose, and where.
@@ -79,8 +79,7 @@ pub fn openView(a: *App) void {
     v.menus.open = null;
     v.menus.sub_active = null;
     v.menus.sub_rect = null;
-    v.menus.tri_anchor = null;
-    v.menus.tri_hold_since = 0;
+    v.menus.aim = .{};
 }
 
 pub fn close(a: *App) void {
@@ -92,8 +91,7 @@ pub fn close(a: *App) void {
     a.view.more_menu = false;
     a.view.menus.open = null;
     a.view.menus.sub_rect = null;
-    a.view.menus.tri_anchor = null;
-    a.view.menus.tri_hold_since = 0;
+    a.view.menus.aim = .{};
 }
 
 pub fn anyOpen(a: *const App) bool {
@@ -124,24 +122,25 @@ pub fn keys(c: *ui.Context, a: *App) void {
         const m = &a.view.menus;
         if (c.shortcut(.{ .key = S.escape })) {
             if (m.open != null) {
-                m.open = null;
-                m.sub_active = null;
-                m.sub_rect = null;
-                m.tri_anchor = null;
-                m.tri_hold_since = 0;
+                closeSubmenu(m);
+                m.aim.keyed();
             } else close(a);
             return;
         }
         if (m.open) |g| {
             const n = groups[g].rows.len;
-            if (c.shortcut(.{ .key = S.down })) m.sub_active = rules.menuStep(m.sub_active, n, 1);
-            if (c.shortcut(.{ .key = S.up })) m.sub_active = rules.menuStep(m.sub_active, n, -1);
+            // The keys win over a pointer on its way to the submenu.
+            if (c.shortcut(.{ .key = S.down })) {
+                m.sub_active = rules.menuStep(m.sub_active, n, 1);
+                m.aim.keyed();
+            }
+            if (c.shortcut(.{ .key = S.up })) {
+                m.sub_active = rules.menuStep(m.sub_active, n, -1);
+                m.aim.keyed();
+            }
             if (c.shortcut(.{ .key = S.left })) {
-                m.open = null;
-                m.sub_active = null;
-                m.sub_rect = null;
-                m.tri_anchor = null;
-                m.tri_hold_since = 0;
+                closeSubmenu(m);
+                m.aim.keyed();
             }
             if (c.shortcut(.{ .key = S.enter })) if (m.sub_active) |i| choose(a, groups[g].rows[i]);
             return;
@@ -149,12 +148,19 @@ pub fn keys(c: *ui.Context, a: *App) void {
         const zen = a.settings.uiMode() == .zen;
         const compact = a.settings.get(.sidebar_compact);
         const count = viewKeyCount(zen, compact);
-        if (c.shortcut(.{ .key = S.down })) m.group = rules.menuStep(m.group, count, 1);
-        if (c.shortcut(.{ .key = S.up })) m.group = rules.menuStep(m.group, count, -1);
+        if (c.shortcut(.{ .key = S.down })) {
+            m.group = rules.menuStep(m.group, count, 1);
+            m.aim.keyed();
+        }
+        if (c.shortcut(.{ .key = S.up })) {
+            m.group = rules.menuStep(m.group, count, -1);
+            m.aim.keyed();
+        }
         if (m.group) |g| if (viewStop(zen, compact, g)) |stop| switch (stop) {
             .group => |gi| if (c.shortcut(.{ .key = S.right }) or c.shortcut(.{ .key = S.enter })) {
                 m.open = gi;
                 m.sub_active = 0;
+                m.aim.keyed();
             },
             else => if (c.shortcut(.{ .key = S.enter }) or c.shortcut(.{ .key = ' ' })) runStop(a, stop),
         };
@@ -172,6 +178,10 @@ pub fn menus(c: *ui.Context, a: *App, k: theme.Colors) void {
     if (a.view.filter_menu) if (a.view.filter_anchor) |r| projects(c, a, k, r);
     if (a.view.filter_menu and a.view.menus.ctx_at != null) spaceMenu(c, a, k);
     if (a.view.more_menu) if (a.view.more_anchor) |r| view(c, a, k, r);
+    if (a.view.more_menu) {
+        const m = &a.view.menus;
+        m.aim.overlay(c, "sidebar-view-menu-aim", if (m.open != null) m.sub_rect else null);
+    }
 }
 
 // The project menu.
@@ -695,8 +705,7 @@ pub fn choose(a: *App, ch: Choice) void {
     const motion = @import("motion_rules.zig");
     if (ch.activity()) |win| {
         s.setText("sidebarLastActivity", win.key());
-        a.view.menus.open = null;
-        a.view.menus.sub_active = null;
+        closeSubmenu(&a.view.menus);
         a.redraw();
         return;
     }
@@ -728,10 +737,7 @@ pub fn choose(a: *App, ch: Choice) void {
         .archived => s.toggle(.sidebar_show_archived),
     }
     switch (ch) {
-        .by_status, .by_device, .by_project, .in_one_list, .last_called, .created => {
-            a.view.menus.open = null;
-            a.view.menus.sub_active = null;
-        },
+        .by_status, .by_device, .by_project, .in_one_list, .last_called, .created => closeSubmenu(&a.view.menus),
         else => {},
     }
     if (ch == .last_called or ch == .created) a.resort();
@@ -767,15 +773,9 @@ fn view(c: *ui.Context, a: *App, k: theme.Colors, r: ui.Rect) void {
     ui.key(c, "sidebar-view-menu");
     const card = card_(c, k, x, y, w);
     defer card.end();
-    // The pointer aiming at an open group's menu (safe triangle) moves no row.
-    const holding = if (m.open != null and m.sub_rect != null and m.tri_anchor != null) blk: {
-        const h = mg.shouldHoldSubmenu(c.input.mouse, m.tri_anchor.?, m.sub_rect.?, m.sub_side, c.time, m.tri_hold_since, mg.default_grace_s);
-        if (h and !mg.pointInRect(c.input.mouse, m.sub_rect.?, mg.default_margin)) {
-            const rem = @max(0.01, (m.tri_hold_since + mg.default_grace_s) - c.time);
-            c.frameIn(@floatCast(rem));
-        }
-        break :blk h;
-    } else false;
+    // The pointer aiming at an open group's menu (the safe triangle) moves
+    // no row and opens no other group.
+    const holding = m.aim.update(c, if (m.open != null) m.sub_rect else null, m.sub_side);
     {
         const motion = @import("motion_rules.zig");
         const mode = a.settings.uiMode();
@@ -799,7 +799,7 @@ fn view(c: *ui.Context, a: *App, k: theme.Colors, r: ui.Rect) void {
                 defer reset.end();
                 ui.text(c, "Reset", .{ .size = 10, .line_height = 13, .weight = .medium, .color = k.text.alpha(0.85) });
                 if (reset.clicked()) {
-                    m.open = null;
+                    closeSubmenu(m);
                     a.settings.applyUiMode(mode);
                     a.redraw();
                 }
@@ -819,7 +819,7 @@ fn view(c: *ui.Context, a: *App, k: theme.Colors, r: ui.Rect) void {
                 defer pill.end();
                 // In the keys' order too; the chosen mode keeps its raised pill,
                 // ringed when the keys are on it.
-                if (stopHover(c, m, pill, item[5], holding, x, w)) {
+                if (stopHover(c, m, pill, item[5], x, w)) {
                     if (item[4]) _ = pill.border(k.accent.alpha(0.6)) else _ = pill.bg(k.selected);
                 }
                 icons.icon(c, item[2], 12, if (item[4]) k.text else k.muted, 0);
@@ -855,7 +855,7 @@ fn view(c: *ui.Context, a: *App, k: theme.Colors, r: ui.Rect) void {
             const on = profile.partEnabled(entry.part);
             var row = ui.div(c).row().wFull().h(29).px(8).gap(8).itemsCenter().rounded(menu_surface.inner_radius).control();
             defer row.end();
-            const lit = stopHover(c, m, row, modes.len + pi, holding, x, w);
+            const lit = stopHover(c, m, row, modes.len + pi, x, w);
             if (lit) _ = row.bg(k.selected);
             if (row.clicked()) runStop(a, .{ .part = entry.part });
             icons.icon(c, entry.icon, 14, k.muted, 0);
@@ -873,30 +873,21 @@ fn view(c: *ui.Context, a: *App, k: theme.Colors, r: ui.Rect) void {
         // The open group stays lit as the path to its menu.
         if (open or m.group == at) row = row.bg(k.selected);
         defer row.end();
-        if (row.hovered() and m.open == gi) {
-            m.tri_anchor = c.input.mouse;
-            m.tri_hold_since = c.time;
-        }
-        // Coming onto a group opens its menu; a click on the group toggles it.
-        if (row.hovered() and m.group != at and !holding) {
+        // Coming onto a group opens its menu, unless the pointer is on its
+        // way to the open one (or hasn't moved since the keys did); a click
+        // on the group toggles it.
+        const hover_at = mk.litIndexAiming(m.group, if (row.hovered()) at else null, kit.pointerMoved(), holding, m.aim.released);
+        if (hover_at == at and m.group != at) {
             m.group = at;
             m.open = gi;
             m.sub_active = null;
             m.sub_rect = null;
-            m.tri_anchor = c.input.mouse;
-            m.tri_hold_since = c.time;
         }
         if (row.clicked()) {
             m.group = at;
-            m.open = if (m.open == gi) null else gi;
-            if (m.open == null) {
+            if (m.open == gi) closeSubmenu(m) else {
+                m.open = gi;
                 m.sub_rect = null;
-                m.tri_anchor = null;
-                m.tri_hold_since = 0;
-            } else {
-                m.sub_rect = null;
-                m.tri_anchor = c.input.mouse;
-                m.tri_hold_since = c.time;
             }
         }
         icons.icon(c, groupIcon(gi), 14, k.muted, 0);
@@ -919,13 +910,11 @@ fn view(c: *ui.Context, a: *App, k: theme.Colors, r: ui.Rect) void {
         const at = head_stops + groups.len;
         var row = ui.div(c).row().wFull().h(29).px(8).gap(8).itemsCenter().rounded(menu_surface.inner_radius);
         defer row.end();
-        const lit = stopHover(c, m, row, at, holding, x, w);
+        const lit = stopHover(c, m, row, at, x, w);
         if (lit) _ = row.bg(k.selected);
         if (row.clicked()) {
             m.group = at;
-            m.open = null;
-            m.sub_rect = null;
-            m.tri_anchor = null;
+            closeSubmenu(m);
             a.settings.toggle(.sidebar_compact);
         }
         icons.icon(c, .@"fold-vertical", 14, k.muted, 0);
@@ -939,13 +928,11 @@ fn view(c: *ui.Context, a: *App, k: theme.Colors, r: ui.Rect) void {
         const on = chosen(a, ch);
         var row = ui.div(c).row().wFull().h(29).px(8).gap(8).itemsCenter().rounded(menu_surface.inner_radius);
         defer row.end();
-        const lit = stopHover(c, m, row, index, holding, x, w);
+        const lit = stopHover(c, m, row, index, x, w);
         if (lit) _ = row.bg(k.selected);
         if (row.clicked()) {
             m.group = index;
-            m.open = null;
-            m.sub_rect = null;
-            m.tri_anchor = null;
+            closeSubmenu(m);
             choose(a, ch);
         }
         icons.icon(c, ch.icon(), 14, k.muted, 0);
@@ -957,7 +944,7 @@ fn view(c: *ui.Context, a: *App, k: theme.Colors, r: ui.Rect) void {
         ui.key(c, "sidebar-open-appearance");
         const row = ui.div(c).row().wFull().h(29).px(8).gap(8).itemsCenter().rounded(menu_surface.inner_radius).control();
         defer row.end();
-        const hot = stopHover(c, m, row, viewKeyCount(zen, compact) - 1, holding, x, w);
+        const hot = stopHover(c, m, row, viewKeyCount(zen, compact) - 1, x, w);
         if (hot) _ = row.bg(k.selected);
         icons.icon(c, .tuning, 14, if (hot) k.text else k.muted, 0);
         const t = ui.div(c).row().grow().w(0).clip();
@@ -969,18 +956,25 @@ fn view(c: *ui.Context, a: *App, k: theme.Colors, r: ui.Rect) void {
 }
 
 /// A view-menu row the keys reach at `index`: a moved pointer over it
-/// takes the keyboard row there (closing an open group's menu, unless the
-/// pointer is aiming at it); true when it's the lit row.
-fn stopHover(c: *ui.Context, m: *State, row: ui.Div, index: usize, holding: bool, x: f32, w: f32) bool {
-    if (row.hovered() and kit.pointerMoved() and !holding and m.group != index and (m.open == null or c.input.mouse.x <= x + w - 28)) {
-        m.group = index;
-        m.open = null;
-        m.sub_active = null;
-        m.sub_rect = null;
-        m.tri_anchor = null;
+/// takes the keyboard row there and closes an open group's menu, unless the
+/// pointer is aiming at that menu (`mk.litIndexAiming`); true when it's the
+/// lit row.
+fn stopHover(c: *ui.Context, m: *State, row: ui.Div, index: usize, x: f32, w: f32) bool {
+    const over = row.hovered() and (m.open == null or c.input.mouse.x <= x + w - 28);
+    const next = mk.litIndexAiming(m.group, if (over) index else null, kit.pointerMoved(), m.aim.holding, m.aim.released);
+    if (next != m.group) {
+        m.group = next;
+        closeSubmenu(m);
         c.changed = true;
     }
     return m.group == index;
+}
+
+/// The open group's menu closes; the pointer's path stays.
+fn closeSubmenu(m: *State) void {
+    m.open = null;
+    m.sub_active = null;
+    m.sub_rect = null;
 }
 
 /// A group's menu beside its row, 10 right of it (`nested_menu`), or left

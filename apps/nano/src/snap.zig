@@ -12,12 +12,16 @@
 //!      "transcriptCompactMode": false,          // optional; default on
 //!      "workspaceScope": "local", "auth": {...}, "codegraff": {...},
 //!      "transcripts": {"chat id": [entry, ...]},  // as a doc reset's
+//!      "openGitHub": true, "openGitHubRepository": true, // with "replies"
 //!      "steps": [{"press": "cmd+d"}, {"composer": "hey"}, {"type": "x"},
 //!                {"click": "visible text"}, {"clickAt": [x, y]},
 //!                {"hover": [x, y]}, {"drag": [x1, y1, x2, y2]},
 //!                {"resize": [w, h]}, {"wait": 0.5},
 //!                {"expect": "text"}, {"expectNot": "text"},
-//!                {"snap": "name"}]}
+//!                {"snap": "name"}],
+//!      "record": false} // true: no settling between steps, to film motion
+//!                       // with {"wait": 0.033}, {"snap": ...} pairs, and
+//!                       // {"dt": 0.004} for a shorter frame (slow motion)
 //!
 //! Without a `snap` step it saves the last frame as `final.png`.
 //!
@@ -143,6 +147,7 @@ pub fn main(init: std.process.Init) !void {
     settle(&t, &a, transcripts, context_usage, init.arena.allocator());
 
     var snaps: usize = 0;
+    const record = flag(scene, "record");
     const steps = if (scene.get("steps")) |v| (if (v == .array) v.array.items else &.{}) else &.{};
     for (steps, 1..) |step, n| {
         if (step != .object) continue;
@@ -156,6 +161,7 @@ pub fn main(init: std.process.Init) !void {
             t.typeText(s);
         } else if (str(o, "click")) |s| {
             t.clickText(s) catch return fail(n, "no text to click: {s}", .{s});
+        } else if (workspaceStep(&t, &a, o) catch return fail(n, "step failed: {s}", .{"workspace step"})) {
         } else if (point(o, "clickAt")) |p| {
             t.click(p[0], p[1]);
         } else if (point(o, "hover")) |p| {
@@ -170,6 +176,10 @@ pub fn main(init: std.process.Init) !void {
             t.resize(p[0], p[1]);
         } else if (num(o, "wait")) |s| {
             t.advance(s);
+        } else if (num(o, "dt")) |s| {
+            // The simulated frame's length: 1/240 filmed and played at 60
+            // fps is a 4x slow motion.
+            t.dt = s;
         } else if (str(o, "expect")) |s| {
             if (!t.containsText(s)) return fail(n, "not drawn: {s}", .{s});
         } else if (str(o, "expectNot")) |s| {
@@ -177,6 +187,15 @@ pub fn main(init: std.process.Init) !void {
         } else if (str(o, "snap")) |name| {
             snaps += 1;
             try save(&t, out, snaps, name);
+            continue;
+        }
+        // "record": true films motion: a step takes its own frames and no
+        // more, so `{"wait": 0.033}, {"snap": "f"}` pairs catch a tween
+        // mid-way instead of after it settles.
+        if (record) {
+            // Chats opened by the step get their transcripts, as the engine
+            // would answer, without settling anything else.
+            fill(&t, &a, transcripts, context_usage, init.arena.allocator(), true);
             continue;
         }
         settle(&t, &a, transcripts, context_usage, init.arena.allocator());
@@ -490,6 +509,13 @@ fn applyPostOpenExtras(a: *App, scene: json.ObjectMap) void {
             if (a.view.design.addPinNorm(0.64, 0.56)) |ix| a.view.design.pins[ix].note.set("Check WCAG contrast on mute badge");
         }
     }
+    // The open chat's GitHub pane; its pages come from the scene's
+    // "replies" (`BrowseCheckoutGitHub`, a `$seq` of made-up pages), and
+    // "openGitHubRepository" goes straight to the repository list.
+    if (flag(scene, "openGitHub")) {
+        @import("app_git.zig").open(a, .github);
+        if (flag(scene, "openGitHubRepository")) @import("app_github_repository.zig").show(a);
+    }
     if (str(scene, "openBrowserUrl")) |url| {
         @import("app_browser.zig").openLink(a, a.selected orelse "default", url);
     }
@@ -512,10 +538,86 @@ fn applyPostOpenExtras(a: *App, scene: json.ObjectMap) void {
 /// open one, its split's other panes) its transcript from the scene.
 fn settle(t: *ui.Tester, a: *App, transcripts: ?json.ObjectMap, context_usage: ?json.Value, arena: std.mem.Allocator) void {
     t.settle(1);
+    fill(t, a, transcripts, context_usage, arena, false);
+}
+
+/// The steps that drive a workspace as the engine and the person would,
+/// for walkthroughs; true when `o` was one.
+/// - `{"clickPrefix": "+"}`: the first text drawn starting with it (a "+N"
+///   chip whose count the scene doesn't know).
+/// - `{"sessionsNow": [...]}`: the engine's session watch mid-scene (a run
+///   finishes, a question arrives).
+/// - `{"newTabChat": "id"}`: a new top-level tab holding that chat.
+/// - `{"paneTab": "id"}`: a new tab in the focused pane, holding that chat.
+fn workspaceStep(t: *ui.Tester, a: *App, o: json.ObjectMap) !bool {
+    if (str(o, "clickPrefix")) |s| {
+        const r = textWithPrefix(t, s) orelse return error.NoSuchText;
+        t.click(r.x + r.w / 2, r.y + r.h / 2);
+    } else if (o.get("sessionsNow")) |v| {
+        try a.sessions.replace(v);
+        a.redraw();
+    } else if (str(o, "newTabChat")) |id| {
+        a.newTab();
+        a.openChat(id, null);
+    } else if (str(o, "paneTab")) |id| {
+        a.addChatTab(false);
+        a.openChat(id, null);
+    } else return false;
+    return true;
+}
+
+test "walkthrough steps open tabs, pane tabs and change a session's state" {
+    const H = @import("tests_ui_tab_strip.zig").Harness;
+    var h: H = undefined;
+    try h.init(true);
+    defer h.deinit();
+    const step = struct {
+        fn run(hh: *H, text: []const u8) !bool {
+            const v = try json.parseFromSlice(json.Value, std.testing.allocator, text, .{});
+            defer v.deinit();
+            const handled = try workspaceStep(&hh.t, &hh.a, v.value.object);
+            hh.t.settle(1);
+            return handled;
+        }
+    }.run;
+    // A third chat, open nowhere, for the pane tab.
+    {
+        const chats = try json.parseFromSlice(json.Value, std.testing.allocator,
+            \\[{"id":"a","deviceId":"local","title":"Alpha","spaceId":"local-project","archived":false},
+            \\ {"id":"b","deviceId":"remote","title":"Beta","spaceId":"remote-project","archived":false},
+            \\ {"id":"c","deviceId":"local","title":"Gamma","spaceId":"local-project","archived":false}]
+        , .{});
+        defer chats.deinit();
+        try h.a.chats.replace(chats.value);
+    }
+    try std.testing.expect(!try step(&h, "{\"wait\": 1}"));
+    try std.testing.expect(try step(&h, "{\"newTabChat\": \"b\"}"));
+    try std.testing.expectEqual(@as(usize, 2), h.a.tabs.items.items.len);
+    try std.testing.expectEqualStrings("b", h.a.selected.?);
+    h.a.splitPane(.horizontal);
+    try std.testing.expect(try step(&h, "{\"paneTab\": \"c\"}"));
+    try std.testing.expectEqual(@as(usize, 2), h.a.tabs.layout().?.groups[h.a.tabs.layout().?.focus].count());
+    try std.testing.expect(try step(&h, "{\"sessionsNow\": [{\"chatId\": \"b\", \"status\": \"awaitingInput\"}]}"));
+    try std.testing.expectEqual(@import("session_state.zig").State.needs_you, @import("view_status.zig").ofId(&h.a, "b"));
+    try std.testing.expectError(error.NoSuchText, step(&h, "{\"clickPrefix\": \"No such text here\"}"));
+}
+
+/// The first text node drawn whose text starts with `prefix`.
+fn textWithPrefix(t: *ui.Tester, prefix: []const u8) ?ui.Rect {
+    for (t.ctx.nodes.items) |node| switch (node.content) {
+        .text => |tx| if (std.mem.startsWith(u8, tx.str, prefix)) return node.rect,
+        else => {},
+    };
+    return null;
+}
+
+/// The engine's answers a scene stands in for (queued requests, the
+/// transcripts of chats on screen), each followed by a frame; no settling.
+fn fill(t: *ui.Tester, a: *App, transcripts: ?json.ObjectMap, context_usage: ?json.Value, arena: std.mem.Allocator, record: bool) void {
     var rounds: usize = 0;
     while (a.engine.queued.items.len > 0 and rounds < 16) : (rounds += 1) {
         _ = a.engine.pump();
-        t.settle(1);
+        if (record) t.frame() else t.settle(1);
     }
     var filled = false;
     if (a.selected) |id| if (a.transcript.entries.items.len == 0) {
@@ -540,7 +642,9 @@ fn settle(t: *ui.Tester, a: *App, transcripts: ?json.ObjectMap, context_usage: ?
             filled = true;
         };
     }
-    if (filled) t.settle(1);
+    if (filled) {
+        if (record) t.frame() else t.settle(1);
+    }
 }
 
 /// `{"reset": entries}`, as the engine's first doc frame, in the run's
