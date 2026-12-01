@@ -212,6 +212,9 @@ fn menu(c: *ui.Context, a: *App, k: theme.Colors, r: ui.Rect) void {
     const m = kit.shadowLg(ui.div(c).fixed().offset(@min(r.x, c.size.w - w - 8), r.y + r.h + 6).w(w).layer(5).column().p(4).gap(2)
         .bg(k.composer).border(k.border).borderW(1).rounded(12));
     defer m.end();
+    // One lit row for the pointer and the keys (Up, Down, Return).
+    a.view.popup.begin(.actions);
+    defer a.view.popup.end();
     {
         const h = ui.div(c).row().px(8).pt(6).pb(4);
         defer h.end();
@@ -221,7 +224,7 @@ fn menu(c: *ui.Context, a: *App, k: theme.Colors, r: ui.Rect) void {
         const e = ui.div(c).column().wFull().px(8).py(6);
         if (x.error_text) |t| ui.text(c, t, kit.style(c, 12, 17, .{ .wrap = true, .color = k.danger }));
         e.end();
-        if (row(c, k, .refresh, "Retry", false)) {
+        if (row(c, a, k, .refresh, "Retry")) {
             x.status = .idle;
             actions.refresh(a);
         }
@@ -229,9 +232,9 @@ fn menu(c: *ui.Context, a: *App, k: theme.Colors, r: ui.Rect) void {
     for (x.list) |act| {
         ui.key(c, c.print("act-{s}", .{act.id}));
         const label = if (act.setup) c.print("{s} (setup)", .{act.name}) else act.name;
-        const rr = ui.div(c).row().wFull().px(8).py(6).gap(10).itemsCenter().rounded(7).hover(k.selected);
+        const rr = ui.div(c).row().wFull().px(8).py(6).gap(10).itemsCenter().rounded(7);
         defer rr.end();
-        const run_clicked = rr.clicked();
+        const run_clicked = a.view.popup.row(rr, k.selected, false).picked;
         icons.icon(c, iconOf(act.icon), 15, k.muted, 0);
         ui.text(c, label, .{ .size = 13, .color = k.text });
         ui.spacer(c);
@@ -242,16 +245,16 @@ fn menu(c: *ui.Context, a: *App, k: theme.Colors, r: ui.Rect) void {
         if (run_clicked) return actions.run(a, act);
     }
     _ = c.leaf(.{ .width = .fill, .height = .{ .px = 1 }, .background = k.border }, .none, null);
-    if (row(c, k, .plus, "Add action", false)) actions.openEditor(a, null);
+    if (row(c, a, k, .plus, "Add action")) actions.openEditor(a, null);
 }
 
-fn row(c: *ui.Context, k: theme.Colors, icon: icons.Name, label: []const u8, on: bool) bool {
-    var r = ui.div(c).row().wFull().px(8).py(6).gap(10).itemsCenter().rounded(7).hover(k.selected);
-    if (on) r = r.bg(k.selected);
+fn row(c: *ui.Context, a: *App, k: theme.Colors, icon: icons.Name, label: []const u8) bool {
+    const r = ui.div(c).row().wFull().px(8).py(6).gap(10).itemsCenter().rounded(7);
     defer r.end();
+    const picked = a.view.popup.row(r, k.selected, false).picked;
     icons.icon(c, icon, 15, k.muted, 0);
     ui.text(c, label, .{ .size = 13, .color = k.text });
-    return r.clicked();
+    return picked;
 }
 
 fn editor(c: *ui.Context, a: *App, k: theme.Colors) void {

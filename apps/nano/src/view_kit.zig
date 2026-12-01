@@ -556,6 +556,12 @@ pub fn beginFrame(c: *ui.Context, k: theme.Colors) void {
 
 var last_mouse: ui.Point = .{ .x = -1e6, .y = -1e6 };
 var pointer_moved = false;
+
+/// Whether the pointer moved (or pressed) since the last frame: a menu's
+/// hover moves its keyboard row only then (view_menu_kit.zig).
+pub fn pointerMoved() bool {
+    return pointer_moved;
+}
 /// GPUI's `on_hover` listener (`motion::hover_listener`): the box's hover
 /// flips only when the pointer moves or presses, so a menu or dialog that
 /// opens under a still pointer leaves it hovered, and one that closes

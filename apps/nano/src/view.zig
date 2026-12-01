@@ -107,6 +107,8 @@ pub fn view(a: *App, c: *ui.Context) void {
     if (!a.offscreen and c.time < a.view.resize_until) c.frameIn(1.0 / 120.0);
     c.title_bar_height = if (fs) 0 else sidebar.titlebar_h;
     @import("view_kit.zig").beginFrame(c, k);
+    // Closed, the popups' shared cursor starts over at the next one's choice.
+    if (!popupOpen(a)) a.view.popup = .{};
     // Box edges on the device's pixels, a half toward zero, as GPUI's
     // taffy.rs puts them; text keeps the line heights nano gives it.
     if (comptime @hasField(ui.Context, "pixel_snap_text")) {
@@ -371,7 +373,7 @@ pub fn view(a: *App, c: *ui.Context) void {
 pub fn menuKeepsKeys(a: *const App) bool {
     const v = &a.view;
     return pasted_text.visible(a) or v.setup != null or v.project_setup.open or v.open_chooser.open or v.strip.menu != null or v.more_menu or v.filter_menu or v.space_menu or v.checkout_menu or v.ref_menu or v.chat_menu.open or v.link_menu.open or
-        v.updates_popover or v.star_menu or v.account_menu or v.theme_menu != null or v.account_usage.open or v.agent_work.pinned or v.context.pinned or v.menus.ctx_at != null or v.palette.open or v.tab_overview.open or v.custom_theme_open or v.theme_import != null or v.dialogs.rename != null or v.dialogs.delete != null or v.search.focus or a.picker != .none or a.actions.menu or a.actions.editor != null or a.actions.command_review != null;
+        v.updates_popover or v.star_menu or v.account_menu or v.theme_menu != null or v.account_usage.open or a.panels.scope_menu or v.agent_work.pinned or v.context.pinned or v.menus.ctx_at != null or v.palette.open or v.tab_overview.open or v.custom_theme_open or v.theme_import != null or v.dialogs.rename != null or v.dialogs.delete != null or v.search.focus or a.picker != .none or a.actions.menu or a.actions.editor != null or a.actions.command_review != null;
 }
 
 /// Enforces `Nano.OverlayMutex`: clears all Tier-1 popovers before opening a
@@ -396,7 +398,31 @@ pub fn closeTransientPopovers(a: *App) void {
     v.context.pinned = false;
     v.theme_menu = null;
     a.actions.menu = false;
+    a.panels.scope_menu = false;
     a.picker = .none;
+}
+
+/// One of the small popup menus that share `View.popup` for their keys is
+/// open.
+pub fn popupOpen(a: *const App) bool {
+    const v = &a.view;
+    return v.theme_menu != null or v.accounts.menu or v.agents.device_menu or v.github_ci.size_menu != null or
+        a.panels.scope_menu or a.actions.menu or v.account_usage.open;
+}
+
+/// Escape on one of them: it closes, nothing else does.
+fn closePopup(a: *App) void {
+    const v = &a.view;
+    v.theme_menu = null;
+    v.accounts.menu = false;
+    v.agents.device_menu = false;
+    if (v.github_ci.size_menu) |m| a.gpa.free(m);
+    v.github_ci.size_menu = null;
+    v.github_ci.size_anchor = null;
+    a.panels.scope_menu = false;
+    a.actions.menu = false;
+    v.account_usage.open = false;
+    v.account_usage.card = null;
 }
 
 /// A press lands on the window's root unless something nearer takes focus,
@@ -829,6 +855,19 @@ fn keys(c: *ui.Context, a: *App) void {
             c.input.key = null;
             c.focus = 0;
             settings_view.close(a);
+            return;
+        }
+    }
+    // The small popup menus: Escape closes them, the arrows and Return move
+    // and pick their one lit row.
+    if (popupOpen(a)) {
+        if (c.shortcut(.{ .key = S.escape })) {
+            closePopup(a);
+            a.redraw();
+            return;
+        }
+        if (a.view.popup.keys(c)) {
+            a.redraw();
             return;
         }
     }

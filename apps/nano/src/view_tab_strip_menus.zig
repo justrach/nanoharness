@@ -7,6 +7,8 @@ const theme = @import("theme.zig");
 const kit = @import("view_kit.zig");
 const icons = @import("icons.zig");
 const rules = @import("rules.zig");
+const mk = @import("view_menu_kit.zig");
+const S = ui.Shortcut;
 
 pub fn draw(c: *ui.Context, a: *App, k: theme.Colors) void {
     const menu = a.view.strip.menu orelse return;
@@ -169,9 +171,9 @@ pub fn draw(c: *ui.Context, a: *App, k: theme.Colors) void {
         },
         .files => {},
     }
-    if (row(c, a, k, .plus, "New tab", false, &cursor_node)) strip.queue(a, .{ .new = target });
+    if (rowHint(c, a, k, .plus, "New tab", binding(c, a, "newSession"), &cursor_node)) strip.queue(a, .{ .new = target });
     if (target == .chat) {
-        if (row(c, a, k, .@"alt-arrow-right", "Split right", false, &cursor_node)) strip.queue(a, .{ .split_right = target });
+        if (rowHint(c, a, k, .@"alt-arrow-right", "Split right", binding(c, a, "splitTerminal"), &cursor_node)) strip.queue(a, .{ .split_right = target });
         if (row(c, a, k, .@"alt-arrow-down", "Split down", false, &cursor_node)) strip.queue(a, .{ .split_down = target });
         if (a.tabs.layout()) |s| {
             const vertical = s.axis == .vertical;
@@ -184,20 +186,40 @@ pub fn draw(c: *ui.Context, a: *App, k: theme.Colors) void {
         // A chat column is a pane (Settings' "Zoom the pane"); the side and
         // files panels keep "panel".
         const pane = target == .chat;
-        if (row(c, a, k, .@"split-columns", if (a.view.strip.expanded != null) "Restore panes" else if (pane) "Zoom pane" else "Zoom panel", false, &cursor_node)) strip.queue(a, .{ .zoom = target });
-        if (row(c, a, k, .close, if (pane) "Close pane" else "Close panel", false, &cursor_node)) strip.queue(a, .{ .close = target });
+        // The window's fixed keys for a chat pane (Settings › Shortcuts).
+        const zoom_key = if (pane) chord(c, .{ .key = S.enter, .cmd = true, .shift = true }) else "";
+        const close_key = if (pane) chord(c, .{ .key = 'w', .cmd = true }) else "";
+        if (rowHint(c, a, k, .@"split-columns", if (a.view.strip.expanded != null) "Restore panes" else if (pane) "Zoom pane" else "Zoom panel", zoom_key, &cursor_node)) strip.queue(a, .{ .zoom = target });
+        if (rowHint(c, a, k, .close, if (pane) "Close pane" else "Close panel", close_key, &cursor_node)) strip.queue(a, .{ .close = target });
     }
 }
 
 fn row(c: *ui.Context, a: *App, k: theme.Colors, glyph: icons.Name, label: []const u8, selected: bool, cursor_node: *?u32) bool {
-    return rowImpl(c, a, k, glyph, label, selected, cursor_node);
+    return rowImpl(c, a, k, glyph, label, selected, "", cursor_node);
+}
+
+/// A row with its shortcut's badge at the right end.
+fn rowHint(c: *ui.Context, a: *App, k: theme.Colors, glyph: icons.Name, label: []const u8, badge: []const u8, cursor_node: *?u32) bool {
+    return rowImpl(c, a, k, glyph, label, false, badge, cursor_node);
 }
 
 fn folderRow(c: *ui.Context, a: *App, k: theme.Colors, glyph: icons.Name, label: []const u8, selected: bool, cursor_node: *?u32) bool {
-    return rowImpl(c, a, k, glyph, label, selected, cursor_node);
+    return rowImpl(c, a, k, glyph, label, selected, "", cursor_node);
 }
 
-fn rowImpl(c: *ui.Context, a: *App, k: theme.Colors, glyph: icons.Name, label: []const u8, selected: bool, cursor_node: ?*?u32) bool {
+/// The user's binding for `key`, as a badge in this frame's memory.
+fn binding(c: *ui.Context, a: *App, key: []const u8) []const u8 {
+    var buf: [64]u8 = undefined;
+    return c.alloc().dupe(u8, mk.bindingBadge(&buf, &a.settings, key)) catch "";
+}
+
+/// A fixed key, as a badge in this frame's memory.
+fn chord(c: *ui.Context, s: ui.Shortcut) []const u8 {
+    var buf: [64]u8 = undefined;
+    return c.alloc().dupe(u8, @import("shortcuts.zig").chordBadge(&buf, s)) catch "";
+}
+
+fn rowImpl(c: *ui.Context, a: *App, k: theme.Colors, glyph: icons.Name, label: []const u8, selected: bool, badge: []const u8, cursor_node: ?*?u32) bool {
     const index = a.view.strip.rows;
     a.view.strip.rows += 1;
     var box = ui.div(c).row().wFull().h(32).px(8).gap(10).itemsCenter().rounded(7).control();
@@ -221,6 +243,7 @@ fn rowImpl(c: *ui.Context, a: *App, k: theme.Colors, glyph: icons.Name, label: [
     icons.icon(c, glyph, 16, k.muted, 0);
     kit.ellipsisText(c, label, .{ .size = 13, .color = k.text }, if (a.view.strip.footer_folder) 216 else 170);
     ui.spacer(c);
+    mk.hintText(c, k, badge);
     if (selected) icons.icon(c, .check, 12, k.muted, 0);
     return box.clicked() or (a.view.strip.activate and a.view.strip.cursor == index);
 }
@@ -324,11 +347,12 @@ fn folderMenu(c: *ui.Context, a: *App, k: theme.Colors, opened_at: ui.Rect) void
         }
     }
     separator(c, k);
+    const new_project_key = binding(c, a, "newProject");
     if (footer) {
-        if (folderRow(c, a, k, .plus, "New project…", false, &cursor_node)) strip.queue(a, .{ .add_folder = target });
+        if (rowHint(c, a, k, .plus, "New project…", new_project_key, &cursor_node)) strip.queue(a, .{ .add_folder = target });
         if (folderRow(c, a, k, .close, "Don't work in a project", a.new_no_project, &cursor_node)) strip.queue(a, .{ .folder = .{ .panel = target, .index = null } });
     } else {
         if (folderRow(c, a, k, .close, "Don't work in a project", false, &cursor_node)) strip.queue(a, .{ .folder = .{ .panel = target, .index = null } });
-        if (folderRow(c, a, k, .plus, "New project…", false, &cursor_node)) strip.queue(a, .{ .add_folder = target });
+        if (rowHint(c, a, k, .plus, "New project…", new_project_key, &cursor_node)) strip.queue(a, .{ .add_folder = target });
     }
 }

@@ -658,14 +658,13 @@ pub fn overlay(c: *ui.Context, a: *App, k: theme.Colors) void {
                 const content = ui.div(c).column().wFull().px(8);
                 defer content.end();
                 var row_hovered = content.hovered();
+                // Every layout: a moved pointer takes the keys' row, so the
+                // one lit row is the one Return opens.
+                const lit = @import("view_menu_kit.zig").track(content, ix, &p.active);
                 if (history) {
-                    if (historyRow(c, a, k, e, ix == p.active, query_text, list_w - 18)) picked = e;
-                } else if (row(c, a, k, e, ix == p.active, query_text, list_w - 18, &closed_entry, &row_hovered)) {
+                    if (historyRow(c, a, k, e, lit, query_text, list_w - 18)) picked = e;
+                } else if (row(c, a, k, e, lit, query_text, list_w - 18, &closed_entry, &row_hovered)) {
                     picked = e;
-                }
-                if (two_pane and row_hovered and !c.keyboard_hides_hover and p.active != ix) {
-                    p.active = ix;
-                    c.changed = true;
                 }
                 if (ix == p.active and p.reveal) reveal(c, id, wrap);
             }
@@ -761,7 +760,7 @@ fn historyRow(c: *ui.Context, a: *App, k: theme.Colors, e: Entry, selected: bool
     if (e != .chat) return false;
     const ch = a.findChat(e.chat) orelse return false;
     var row_ = ui.div(c).row().wFull().px(8).py(7).gap(10).itemsCenter().rounded(10);
-    row_ = if (selected) row_.bg(if (k.is_harp) k.active else k.selected) else row_.hover(k.hover);
+    if (selected) row_ = row_.bg(if (k.is_harp) k.active else k.selected);
     defer row_.end();
     icons.icon(c, .@"chat-round-line", 16, k.muted, 0);
     {
@@ -912,13 +911,13 @@ fn row(c: *ui.Context, a: *App, k: theme.Colors, e: Entry, lit: bool, query: []c
             const folder = if (device.len > 0) c.print("{s} @ {s}", .{ project, device }) else project;
             const branch: ?[]const u8 = if (a.settings.get(.sidebar_show_branch)) if (ch.branch) |b| (if (std.mem.trim(u8, b, " ").len > 0) std.mem.trim(u8, b, " ") else null) else null else null;
             const pr = @import("app_change_requests.zig").forChat(a, ch);
-            const hit = sidebar.searchRow(c, a, k, ch, .{ .folder = folder, .lit = lit, .query = query, .inner = inner - 16, .branch = branch, .pr = if (pr) |x| .{ x[0], x[1] } else null });
+            const hit = sidebar.searchRow(c, a, k, ch, .{ .folder = folder, .lit = lit, .query = query, .inner = inner - 16, .branch = branch, .pr = if (pr) |x| .{ x[0], x[1] } else null, .hover_fill = false });
             return hit.clicked;
         },
         else => {},
     }
     var r = ui.div(c).row().wFull().h(30).px(8).gap(8).itemsCenter().rounded(10);
-    r = if (lit) r.bg(if (k.is_harp) k.active else k.selected) else r.hover(k.hover);
+    if (lit) r = r.bg(if (k.is_harp) k.active else k.selected);
     defer r.end();
     const is_hot = r.hovered();
     hovered_out.* = is_hot;

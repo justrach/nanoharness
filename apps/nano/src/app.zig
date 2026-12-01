@@ -216,6 +216,13 @@ pub const View = struct {
     ref_loading: bool = false,
     ref_space: ?[]u8 = null,
     refs: std.ArrayList([]u8) = .empty,
+    /// The branch menu's search, whether it was open last frame, and the
+    /// keys' row waiting to be scrolled into view.
+    ref_query: nanoui.ui.TextBuffer = .{},
+    ref_was_open: bool = false,
+    ref_reveal: bool = false,
+    /// Its list's height since it opened, which typing never shrinks.
+    ref_list_h: f32 = 0,
     account_menu: bool = false,
     /// Where the controls that open popovers were, as last laid out.
     filter_anchor: ?nanoui.ui.Rect = null,
@@ -366,12 +373,16 @@ pub const View = struct {
     header_menu_cursor: usize = 0,
     header_menu_rows: usize = 0,
     header_menu_activate: bool = false,
+    /// The keyboard row of the one small popup menu open, for those without
+    /// a cursor of their own (`view.popupOpen`, view_menu_kit.zig).
+    popup: @import("view_menu_kit.zig").MenuCursor = .{},
     chat_menu_cursor: usize = 0,
     chat_menu_rows: usize = 0,
     chat_menu_activate: bool = false,
 
     pub fn deinit(v: *View, gpa: Allocator) void {
         @import("text_buffer.zig").deinit(&v.settings_search);
+        @import("text_buffer.zig").deinit(&v.ref_query);
         @import("text_buffer.zig").deinit(&v.subagent_steer);
         v.project_setup.deinit();
         v.open_chooser.deinit();

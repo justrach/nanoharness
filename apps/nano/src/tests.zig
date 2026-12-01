@@ -224,6 +224,8 @@ test {
     _ = @import("tests_ui_project_shortcuts.zig");
     _ = @import("tests_ui_resize.zig");
     _ = @import("tests_ui_strip_folder_search.zig");
+    _ = @import("view_menu_kit.zig");
+    _ = @import("tests_ui_menu_craft.zig");
     _ = @import("tests_tab_layout.zig");
     _ = @import("project_paths.zig");
     _ = @import("graff_update.zig");

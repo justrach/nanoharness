@@ -19,6 +19,9 @@ pub const Menu = struct {
     at: ui.Point = .{},
     page: Page = .root,
     open: bool = false,
+    /// The "…" button it opened from, which toggles it: a press there isn't
+    /// a press outside.
+    trigger: ?ui.Rect = null,
 };
 
 /// The dialogs a menu row leads to.
@@ -49,6 +52,16 @@ pub fn open(a: *App, chat_id: []const u8, at: ui.Point) void {
     a.view.chat_menu_cursor = 0;
     a.view.chat_menu_rows = 0;
     a.view.chat_menu_activate = false;
+    m.trigger = null;
+}
+
+/// The row's "…" button: opens the chat's menu hung below it, clear of it,
+/// or closes it when it's already open for that chat.
+pub fn toggleFrom(a: *App, chat_id: []const u8, button: ui.Rect) void {
+    const m = &a.view.chat_menu;
+    if (m.open and std.mem.eql(u8, m.id.items, chat_id)) return close(a);
+    open(a, chat_id, .{ .x = button.x, .y = button.y + button.h + 4 });
+    m.trigger = button;
 }
 
 fn close(a: *App) void {
@@ -177,7 +190,7 @@ fn menu(c: *ui.Context, a: *App, k: theme.Colors) void {
     }
     {
         // A press anywhere else closes it (`on_mouse_down_out`).
-        if (kit.pressedOutside(c, null)) return close(a);
+        if (kit.pressedOutside(c, m.trigger)) return close(a);
     }
     const w: f32 = 216;
     const h = a.view.chat_menu_h orelse 200;
@@ -195,7 +208,9 @@ fn menu(c: *ui.Context, a: *App, k: theme.Colors) void {
                 close(a);
                 return setPinned(a, ch.id, !pinned);
             }
-            if (row(c, a, k, &cursor_node, .@"archive-minimalistic", "Archive", k.muted, k.text.alpha(0.9), false)) {
+            var key_buf: [64]u8 = undefined;
+            const archive_key = @import("view_menu_kit.zig").bindingBadge(&key_buf, &a.settings, "archiveSession");
+            if (rowHint(c, a, k, &cursor_node, .@"archive-minimalistic", "Archive", k.muted, k.text.alpha(0.9), false, archive_key)) {
                 close(a);
                 return a.setArchived(ch.id, true);
             }
@@ -253,6 +268,11 @@ fn copied(c: *ui.Context, a: *App, text: []const u8, note: []const u8) void {
 /// `menu_row`: a 16-point icon, 10 points, the label at 13; single active
 /// cursor highlight shared between pointer hover and arrow-key stepping.
 fn row(c: *ui.Context, a: *App, k: theme.Colors, cursor_node: *?u32, icon: icons.Name, label: []const u8, tint: ui.Color, color: ui.Color, onward: bool) bool {
+    return rowHint(c, a, k, cursor_node, icon, label, tint, color, onward, "");
+}
+
+/// `row` with its shortcut's badge at the right end.
+fn rowHint(c: *ui.Context, a: *App, k: theme.Colors, cursor_node: *?u32, icon: icons.Name, label: []const u8, tint: ui.Color, color: ui.Color, onward: bool, badge: []const u8) bool {
     const idx = a.view.chat_menu_rows;
     a.view.chat_menu_rows += 1;
     var r = ui.div(c).row().wFull().px(8).py(6).gap(10).itemsCenter().rounded(7);
@@ -274,6 +294,7 @@ fn row(c: *ui.Context, a: *App, k: theme.Colors, cursor_node: *?u32, icon: icons
         defer t.end();
         ui.text(c, label, .{ .size = 13, .line_height = 13 * phi, .color = if ((lit or r.hovered()) and color.r == k.text.r) k.text else color });
     }
+    @import("view_menu_kit.zig").hintText(c, k, badge);
     if (onward) icons.icon(c, .@"alt-arrow-right", 14, k.muted, 0);
     return activated or (a.view.chat_menu_activate and lit);
 }

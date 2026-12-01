@@ -56,6 +56,8 @@ pub const State = struct {
     failed: bool = false,
     remote: bool = false,
     active: usize = 0,
+    /// The menu's first row shown (view_composer_completion.zig).
+    first: usize = 0,
     query: std.ArrayList(u8) = .empty,
     snapshot: std.ArrayList(u8) = .empty,
     selected: std.ArrayList(Selection) = .empty,
@@ -271,6 +273,7 @@ pub fn refresh(a: *App, caret: usize) ?rules.Token {
     if (s.token_start == null or s.token_start.? != tok.range.start or !std.mem.eql(u8, s.query.items, tok.query)) {
         s.query.replaceRange(a.gpa, 0, s.query.items.len, tok.query) catch return null;
         s.active = 0;
+        s.first = 0;
         s.dismissed = false;
     }
     s.token_start = tok.range.start;

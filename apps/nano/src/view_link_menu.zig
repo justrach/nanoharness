@@ -81,9 +81,11 @@ pub fn overlay(c: *ui.Context, a: *App, k: theme.Colors) void {
         .bg(k.composer).border(k.border).borderW(1).rounded(12)));
     defer card.end();
     for (labels, 0..) |label, action| {
-        var row = ui.div(c).row().wFull().h(30).px(8).itemsCenter().rounded(6).hover(k.ink(0.06)).control();
-        if (m.selected == action) row = row.bg(k.ink(0.04));
+        const row = ui.div(c).row().wFull().h(30).px(8).itemsCenter().rounded(6).control();
         defer row.end();
+        // One lit row: a moved pointer takes the keys' row, so Return opens
+        // the row under it.
+        _ = @import("view_menu_kit.zig").light(row, action, &m.selected, k.selected);
         ui.text(c, label, .{ .size = 13, .color = k.text });
         if (row.clicked() or (m.selected == action and c.shortcut(.{ .key = ui.Shortcut.enter }))) {
             m.open = false;
