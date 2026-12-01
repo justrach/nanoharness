@@ -470,8 +470,14 @@ pub fn themeMenu(c: *ui.Context, a: *App, k: theme.Colors) void {
         defer hd.end();
         ui.text(c, if (dark) "D\u{200A}A\u{200A}R\u{200A}K\u{200A} \u{200A}T\u{200A}H\u{200A}E\u{200A}M\u{200A}E\u{200A}S" else "L\u{200A}I\u{200A}G\u{200A}H\u{200A}T\u{200A} \u{200A}T\u{200A}H\u{200A}E\u{200A}M\u{200A}E\u{200A}S", set.st(c, 10, .{ .weight = .medium, .color = k.muted }));
     }
+    const scroll_at = c.nodes.items.len;
     ui.scroll(c, .{ .width = .fill, .max_height = rows_max, .direction = .column, .gap = 1, .scrollbar = .{ .overlay = k.faint.alpha(0.5) } });
     defer ui.end(c);
+    // One lit row for the pointer and the keys (Up, Down, Return).
+    const cur = &a.view.popup;
+    cur.begin(if (dark) .theme_dark else .theme);
+    defer cur.end();
+    cur.scroll = c.node(@intCast(scroll_at)).id;
     const picked = a.settings.themeId(dark);
     for (themes.all()) |*v| if (v.dark == dark) {
         themeMenuRow(c, a, k, picked, dark, v, false);
@@ -488,11 +494,11 @@ fn themeMenuRow(c: *ui.Context, a: *App, k: theme.Colors, picked: []const u8, da
     ui.key(c, c.print("theme-{s}", .{v.id}));
     const active = std.mem.eql(u8, v.id, picked);
     const is_default = std.mem.eql(u8, v.id, default_light_id) or std.mem.eql(u8, v.id, default_dark_id);
-    const base = ui.div(c).row().wFull().px(8).py(5).gap(10).itemsCenter().rounded(7);
-    const lh = kit.listenerHover(&a.view.hovers, if (active) base.bg(if (k.is_harp) k.active else k.selected) else base, k.hover);
-    const row = lh.div;
+    const row = ui.div(c).row().wFull().px(8).py(5).gap(10).itemsCenter().rounded(7);
     defer row.end();
-    const hot = lh.hovered;
+    // The theme in use shows its check; only the cursor's row is filled.
+    const r = a.view.popup.row(row, if (k.is_harp) k.active else k.selected, active);
+    const hot = r.lit;
     preview(c, k, v.colors);
     {
         const n = ui.div(c).row().grow().w(0).clip();
@@ -501,7 +507,7 @@ fn themeMenuRow(c: *ui.Context, a: *App, k: theme.Colors, picked: []const u8, da
     }
     if (is_default) ui.text(c, "Default", set.st(c, 11, .{ .color = k.muted.alpha(0.75) }));
     if (active) icons.icon(c, .check, 14, k.accent, 0);
-    if (row.clicked()) {
+    if (r.picked) {
         a.settings.setTheme(dark, v.id);
         if (has_backdrop) {
             a.settings.setBackdropScene("auto");

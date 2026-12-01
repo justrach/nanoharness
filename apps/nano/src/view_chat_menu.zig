@@ -19,6 +19,9 @@ pub const Menu = struct {
     at: ui.Point = .{},
     page: Page = .root,
     open: bool = false,
+    /// The "…" button it opened from, which toggles it: a press there isn't
+    /// a press outside.
+    trigger: ?ui.Rect = null,
 };
 
 /// The dialogs a menu row leads to.
@@ -49,6 +52,16 @@ pub fn open(a: *App, chat_id: []const u8, at: ui.Point) void {
     a.view.chat_menu_cursor = 0;
     a.view.chat_menu_rows = 0;
     a.view.chat_menu_activate = false;
+    m.trigger = null;
+}
+
+/// The row's "…" button: opens the chat's menu hung below it, clear of it,
+/// or closes it when it's already open for that chat.
+pub fn toggleFrom(a: *App, chat_id: []const u8, button: ui.Rect) void {
+    const m = &a.view.chat_menu;
+    if (m.open and std.mem.eql(u8, m.id.items, chat_id)) return close(a);
+    open(a, chat_id, .{ .x = button.x, .y = button.y + button.h + 4 });
+    m.trigger = button;
 }
 
 fn close(a: *App) void {
@@ -177,7 +190,7 @@ fn menu(c: *ui.Context, a: *App, k: theme.Colors) void {
     }
     {
         // A press anywhere else closes it (`on_mouse_down_out`).
-        if (kit.pressedOutside(c, null)) return close(a);
+        if (kit.pressedOutside(c, m.trigger)) return close(a);
     }
     const w: f32 = 216;
     const h = a.view.chat_menu_h orelse 200;

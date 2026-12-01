@@ -572,24 +572,29 @@ fn deviceMenu(c: *ui.Context, a: *App, k: theme.Colors) void {
         ui.text(c, "D\u{200A}E\u{200A}V\u{200A}I\u{200A}C\u{200A}E\u{200A}S", st(c, 10, .{ .weight = .medium, .color = k.muted }));
     }
     const eff = effective(a);
+    const cur = &a.view.popup;
+    cur.begin(.accounts_device);
+    defer cur.end();
     for (sortedDevices(c, a)) |d| {
         ui.key(c, c.print("accounts-device-{s}", .{d.id}));
         const active = eqOpt(eff, d.id);
         const local = eqOpt(a.device_id, d.id);
-        var r = ui.div(c).row().wFull().px(8).py(5).gap(10).itemsCenter().rounded(7);
-        r = if (active) r.bg(if (k.is_harp) k.active else k.selected) else r.hover(k.hover);
+        const r = ui.div(c).row().wFull().px(8).py(5).gap(10).itemsCenter().rounded(7);
         defer r.end();
+        // One lit row, the keys' and the pointer's; the device shown is checked.
+        const it = cur.row(r, if (k.is_harp) k.active else k.selected, active);
         icons.icon(c, platformIcon(d.platform), 16, k.muted, 0);
         const you_w: f32 = if (local) 10 + c.text.width("You", .{ .size = 10.5 }) else 0;
         {
             const n = ui.div(c).row().grow().w(0);
             defer n.end();
-            kit.ellipsisText(c, d.name, st(c, 13, .{ .color = if (active or r.hovered()) k.text else k.text.alpha(0.9) }), w - 10 - 16 - 10 - 10 - 6 - you_w);
+            kit.ellipsisText(c, d.name, st(c, 13, .{ .color = if (active or it.lit) k.text else k.text.alpha(0.9) }), w - 10 - 16 - 10 - 10 - 6 - you_w - (if (active) @as(f32, 22) else 0));
         }
         if (local) ui.text(c, "You", st(c, 10.5, .{ .color = k.muted.alpha(0.35) }));
         kit.dot(c, 6, if (local) k.success else k.ink(0.2));
+        if (active) icons.icon(c, .check, 12, k.muted, 0);
         // This device: no passthrough, the calls stay direct.
-        if (r.clicked()) return setTarget(a, if (local) null else d.id);
+        if (it.picked) return setTarget(a, if (local) null else d.id);
     }
 }
 

@@ -425,6 +425,10 @@ pub fn overlay(c: *ui.Context, a: *App, k: theme.Colors) void {
     }
 
     const now_ms = std.Io.Clock.Timestamp.now(a.io, .real).raw.toMilliseconds();
+    // The accounts it can switch to take the keys (Up, Down, Return) and
+    // the pointer as one lit row.
+    a.view.popup.begin(.account_usage);
+    defer a.view.popup.end();
     if (matching.items.len > 4) {
         ui.key(c, "account-usage-list");
         const list = ui.div(c).column().wFull().maxH(220).gap(2).scrollY()
@@ -458,9 +462,9 @@ fn drawAccountRow(
 ) void {
     ui.key(c, c.print("account-usage-row-{d}", .{ix}));
     const interactive = !acc.active and acc.switchable;
-    var row = ui.div(c).row().wFull().px(10).py(8).gap(12).itemsCenter().rounded(8);
-    if (interactive) row = row.hover(k.hover);
+    const row = ui.div(c).row().wFull().px(10).py(8).gap(12).itemsCenter().rounded(8);
     defer row.end();
+    const picked = interactive and a.view.popup.row(row, k.hover, false).picked;
 
     {
         const left = ui.div(c).column().grow().w(0).gap(2);
@@ -547,7 +551,7 @@ fn drawAccountRow(
         }
     }
 
-    if (interactive and row.clicked()) {
+    if (picked) {
         activateAccount(a, harness_wire, acc.id);
     }
 }

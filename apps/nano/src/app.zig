@@ -366,6 +366,9 @@ pub const View = struct {
     header_menu_cursor: usize = 0,
     header_menu_rows: usize = 0,
     header_menu_activate: bool = false,
+    /// The keyboard row of the one small popup menu open, for those without
+    /// a cursor of their own (`view.popupOpen`, view_menu_kit.zig).
+    popup: @import("view_menu_kit.zig").MenuCursor = .{},
     chat_menu_cursor: usize = 0,
     chat_menu_rows: usize = 0,
     chat_menu_activate: bool = false,

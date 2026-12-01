@@ -1605,6 +1605,9 @@ pub const SearchRow = struct {
     /// The sidebar search follows the lists' compact setting; the command
     /// palette always shows the two-line row.
     follow_compact: bool = false,
+    /// A wash under the pointer. The command palette's pointer moves its
+    /// keyboard row instead, so only `lit` fills a row there.
+    hover_fill: bool = true,
 };
 
 pub const SearchHit = struct { clicked: bool = false, pressed: bool = false };
@@ -1616,7 +1619,7 @@ pub fn searchRow(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, o
     const meta: f32 = if (o.pr != null) 16 else if (o.branch != null) 14 else 0;
     const h: f32 = if (meta == 0) 45 else 47 + meta;
     var r = ui.div(c).column().wFull().h(h).px(8).py(6).gap(2).rounded(10).clip();
-    r = if (o.lit) r.bg(k.selected) else r.hover(k.hover);
+    r = if (o.lit) r.bg(k.selected) else if (o.hover_fill) r.hover(k.hover) else r;
     defer r.end();
     const hovered = r.hovered() and !@import("view_drag.zig").dragging(a);
     const subline = k.muted;
@@ -1671,7 +1674,7 @@ pub fn searchRow(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, o
 fn compactSearchRow(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, o: SearchRow) SearchHit {
     const l = Look.of(a);
     var r = ui.div(c).row().wFull().h(rowHeight(a, ch)).px(8).pt(6).pb(5).gap(4).itemsCenter().rounded(8).clip();
-    r = if (o.lit) r.bg(k.selected) else r.hover(k.hover);
+    r = if (o.lit) r.bg(k.selected) else if (o.hover_fill) r.hover(k.hover) else r;
     defer r.end();
     const hovered = r.hovered() and !@import("view_drag.zig").dragging(a);
     const now = a.nowMs();
@@ -1789,6 +1792,9 @@ fn sessionRowWith(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, 
     const hovered = lh.hovered and !@import("view_drag.zig").dragging(a);
     var archive = false;
     var menu = false;
+    // The "…" pressed: its rect, so the menu it opened doesn't close at its
+    // press and reopen at its release; a second click closes it.
+    var menu_button: ?ui.Rect = null;
     if (zen) {
         const line = ui.div(c).row().wFull().h(20).gap(6).itemsCenter();
         defer line.end();
@@ -1822,7 +1828,10 @@ fn sessionRowWith(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, 
             icons.icon(c, if (ch.archived) .@"archive-up-minimalistic" else .@"archive-minimalistic", 13, k.muted, 0);
             const m = ui.div(c).row().size(18, 18).center().rounded(4).hover(k.wash(0.10));
             defer m.end();
-            if (m.clicked()) menu = true;
+            if (m.clicked()) {
+                menu = true;
+                menu_button = c.rects.get(c.node(m.index).id);
+            }
             icons.icon(c, .@"more-horizontal", 13, k.muted, 0);
         } else {
             if (far) {
@@ -1869,7 +1878,10 @@ fn sessionRowWith(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, 
                 // The session menu (`{row}-menu`): opens where it's clicked.
                 const m = ui.div(c).row().size(18, 18).center().rounded(4).hover(k.wash(0.10));
                 defer m.end();
-                if (m.clicked()) menu = true;
+                if (m.clicked()) {
+                    menu = true;
+                    menu_button = c.rects.get(c.node(m.index).id);
+                }
                 icons.icon(c, .@"more-horizontal", 13, k.muted, 0);
             } else {
                 ui.text(c, time, .{ .size = 11, .tabular = true, .color = k.subline });
@@ -1879,7 +1891,11 @@ fn sessionRowWith(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, 
     // A right-click opens the same menu where it's clicked.
     if (kit.secondaryClicked(r)) menu = true;
     if (archive) return a.setArchived(ch.id, !ch.archived);
-    if (menu) return @import("view_chat_menu.zig").open(a, ch.id, c.input.mouse);
+    if (menu) {
+        const chat_menu = @import("view_chat_menu.zig");
+        if (menu_button) |b| return chat_menu.toggleFrom(a, ch.id, b);
+        return chat_menu.open(a, ch.id, c.input.mouse);
+    }
     // Pressed, it may be dragged onto the chat to split it; a release that
     // ends a drag isn't a click.
     const drag = @import("view_drag.zig");
