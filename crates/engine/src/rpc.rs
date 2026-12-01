@@ -572,6 +572,17 @@ struct DiscardWorkingTreeParams {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct DiscardWorkingTreeFileParams {
+    chat_id: String,
+    checkout_id: String,
+    expected_checksum: String,
+    path: String,
+    #[serde(default)]
+    hunk_patch: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct ListProjectActionsParams {
     space_id: String,
 }
@@ -1374,6 +1385,72 @@ impl EngineRpc {
         })
     }
 
+    async fn authorize_working_tree_discard(
+        &self,
+        chat_id: &str,
+        checkout_id: &str,
+    ) -> Result<crate::repos::CheckoutIdentity, RpcError> {
+        let chat = self
+            .workspace
+            .chat(chat_id)
+            .map_err(|e| RpcError::Failed(e.to_string()))?
+            .ok_or_else(|| RpcError::Failed("chat not found".into()))?;
+        if chat.device_id != self.doc_host.device_id() {
+            return Err(RpcError::Failed("chat is not hosted by this device".into()));
+        }
+        let cwd = chat
+            .cwd
+            .as_deref()
+            .ok_or_else(|| RpcError::Failed("chat has no checkout".into()))?;
+        let identity = self
+            .repos
+            .checkout_identity(std::path::Path::new(cwd))
+            .await
+            .map_err(|e| RpcError::Failed(e.to_string()))?;
+        if identity.id != checkout_id {
+            return Err(RpcError::Failed(
+                "chat checkout changed since the confirmation was opened".into(),
+            ));
+        }
+
+        // Refuse the mutation when any local chat on this exact
+        // checkout has a live run. We never interrupt an agent as a
+        // side effect of discarding files.
+        let chats = self.workspace.watch_chats().borrow().clone();
+        for candidate in chats {
+            if candidate.device_id != self.doc_host.device_id() {
+                continue;
+            }
+            let same_checkout = if candidate.checkout_id.as_deref() == Some(identity.id.as_str()) {
+                true
+            } else if let Some(candidate_cwd) = candidate.cwd.as_deref() {
+                self.repos
+                    .checkout_identity(std::path::Path::new(candidate_cwd))
+                    .await
+                    .is_ok_and(|candidate_identity| candidate_identity.id == identity.id)
+            } else {
+                false
+            };
+            if same_checkout
+                && self
+                    .sessions
+                    .session_status(&candidate.id)
+                    .is_some_and(|session| {
+                        matches!(
+                            session.status,
+                            harness_proto::SessionStatus::Working
+                                | harness_proto::SessionStatus::AwaitingInput
+                        )
+                    })
+            {
+                return Err(RpcError::Failed(
+                    "an agent is active in this working tree".into(),
+                ));
+            }
+        }
+        Ok(identity)
+    }
+
     /// Accept only a checkout already named by a local chat, contained in a
     /// local space, or registered as a local repository (including linked
     /// worktrees of any of those). Prevents arbitrary filesystem probing via
@@ -2026,6 +2103,7 @@ fn forwardable(method: &str) -> bool {
             | methods::MERGE_CHANGE_REQUEST
             | methods::GET_CHECKOUT_DIFF
             | methods::DISCARD_WORKING_TREE
+            | methods::DISCARD_WORKING_TREE_FILE
             | methods::GET_CHECKOUT_GIT_STATE
             | methods::BROWSE_CHECKOUT_GITHUB
             | methods::APPLY_CHECKOUT_GIT_ACTION
@@ -4056,68 +4134,9 @@ impl RpcService for EngineRpc {
                 // state in the already-large dispatcher stack frame.
                 Box::pin(async move {
                     let p: DiscardWorkingTreeParams = parse_params(params)?;
-                    let chat = self
-                        .workspace
-                        .chat(&p.chat_id)
-                        .map_err(|e| RpcError::Failed(e.to_string()))?
-                        .ok_or_else(|| RpcError::Failed("chat not found".into()))?;
-                    if chat.device_id != self.doc_host.device_id() {
-                        return Err(RpcError::Failed("chat is not hosted by this device".into()));
-                    }
-                    let cwd = chat
-                        .cwd
-                        .as_deref()
-                        .ok_or_else(|| RpcError::Failed("chat has no checkout".into()))?;
                     let identity = self
-                        .repos
-                        .checkout_identity(std::path::Path::new(cwd))
-                        .await
-                        .map_err(|e| RpcError::Failed(e.to_string()))?;
-                    if identity.id != p.checkout_id {
-                        return Err(RpcError::Failed(
-                            "chat checkout changed since the confirmation was opened".into(),
-                        ));
-                    }
-
-                    // Refuse the mutation when any local chat on this exact
-                    // checkout has a live run. We never interrupt an agent as a
-                    // side effect of discarding files.
-                    let chats = self.workspace.watch_chats().borrow().clone();
-                    for candidate in chats {
-                        if candidate.device_id != self.doc_host.device_id() {
-                            continue;
-                        }
-                        let same_checkout =
-                            if candidate.checkout_id.as_deref() == Some(identity.id.as_str()) {
-                                true
-                            } else if let Some(candidate_cwd) = candidate.cwd.as_deref() {
-                                self.repos
-                                    .checkout_identity(std::path::Path::new(candidate_cwd))
-                                    .await
-                                    .is_ok_and(|candidate_identity| {
-                                        candidate_identity.id == identity.id
-                                    })
-                            } else {
-                                false
-                            };
-                        if same_checkout
-                            && self
-                                .sessions
-                                .session_status(&candidate.id)
-                                .is_some_and(|session| {
-                                    matches!(
-                                        session.status,
-                                        harness_proto::SessionStatus::Working
-                                            | harness_proto::SessionStatus::AwaitingInput
-                                    )
-                                })
-                        {
-                            return Err(RpcError::Failed(
-                                "an agent is active in this working tree".into(),
-                            ));
-                        }
-                    }
-
+                        .authorize_working_tree_discard(&p.chat_id, &p.checkout_id)
+                        .await?;
                     let diff_sync = self.diff_sync.clone();
                     // Hold the shared Git workflow gate until the independent
                     // discard task finishes, even if this RPC is cancelled.
@@ -4125,6 +4144,34 @@ impl RpcService for EngineRpc {
                         let _guard = crate::git_actions::mutation_guard(&identity.id).await;
                         diff_sync
                             .discard_working_tree(&identity.id, &p.expected_checksum)
+                            .await
+                    })
+                    .await
+                    .map_err(|_| RpcError::Failed("discard task failed".into()))?
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                    RpcReply::value(&serde_json::json!({
+                        "ok": true,
+                        "checksum": snapshot.checksum,
+                    }))
+                })
+                .await
+            }
+            methods::DISCARD_WORKING_TREE_FILE => {
+                Box::pin(async move {
+                    let p: DiscardWorkingTreeFileParams = parse_params(params)?;
+                    let identity = self
+                        .authorize_working_tree_discard(&p.chat_id, &p.checkout_id)
+                        .await?;
+                    let diff_sync = self.diff_sync.clone();
+                    let snapshot = tokio::spawn(async move {
+                        let _guard = crate::git_actions::mutation_guard(&identity.id).await;
+                        diff_sync
+                            .discard_working_tree_file(
+                                &identity.id,
+                                &p.expected_checksum,
+                                &p.path,
+                                p.hunk_patch.as_deref(),
+                            )
                             .await
                     })
                     .await
@@ -5798,6 +5845,7 @@ mod tests {
         assert!(forwardable(methods::WATCH_CHECKOUT_CHANGE_REQUEST));
         assert!(is_stream_method(methods::WATCH_CHECKOUT_CHANGE_REQUEST));
         assert!(forwardable(methods::DISCARD_WORKING_TREE));
+        assert!(forwardable(methods::DISCARD_WORKING_TREE_FILE));
         assert!(forwardable(methods::GET_CHECKOUT_GIT_STATE));
         assert!(forwardable(methods::APPLY_CHECKOUT_GIT_ACTION));
         assert!(!is_stream_method(methods::GET_CHECKOUT_GIT_STATE));

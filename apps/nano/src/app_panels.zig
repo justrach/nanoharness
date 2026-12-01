@@ -5,11 +5,46 @@
 //! with `GetCheckoutDiff` when its checksum moves; branch and turn scopes
 //! are fetched on demand.
 const std = @import("std");
+const nanoui = @import("nanoui");
+const ui = nanoui.ui;
 const rpc = @import("rpc.zig");
 const requests = @import("requests.zig");
 const diff = @import("diff.zig");
+const text_buffer = @import("text_buffer.zig");
 const App = @import("app.zig").App;
 const Allocator = std.mem.Allocator;
+
+/// A review comment anchored to a diff hunk or line until batched to composer.
+pub const DiffComment = struct {
+    id: u64,
+    path: []u8,
+    hunk_ix: usize,
+    line_ix: ?usize = null,
+    line_no: ?u32 = null,
+    body: []u8,
+};
+
+/// Active inline comment draft opened from a hunk header or diff line.
+pub const CommentDraft = struct {
+    path: []u8,
+    hunk_ix: usize,
+    line_ix: ?usize = null,
+    line_no: ?u32 = null,
+    text: ui.TextBuffer = .{},
+    needs_focus: bool = true,
+};
+
+/// Confirmation target for discarding working-tree changes.
+pub const RevertTarget = union(enum) {
+    all,
+    file: []u8,
+    hunk: struct {
+        path: []u8,
+        hunk_ix: usize,
+        header: []u8,
+        patch: []u8,
+    },
+};
 
 pub const Scope = enum {
     workingTree,
@@ -89,6 +124,12 @@ pub const Panels = struct {
     /// Reviewed file signatures (Wyhash of path + hunks), keyed by owned path.
     reviewed: std.StringHashMapUnmanaged(u64) = .empty,
     selected_diff_file: usize = 0,
+    selected_diff_hunk: usize = 0,
+    diff_scroll_to_selected: bool = false,
+    diff_comments: std.ArrayListUnmanaged(DiffComment) = .empty,
+    next_diff_comment_id: u64 = 1,
+    comment_draft: ?CommentDraft = null,
+    revert_target: ?RevertTarget = null,
     diff: ?Diff = null,
     diff_loading: bool = false,
     diff_error: ?[]u8 = null,
@@ -134,6 +175,8 @@ pub const Panels = struct {
         p.folded.deinit(p.gpa);
         clearReviewed(p);
         p.reviewed.deinit(p.gpa);
+        clearDiffReview(p);
+        p.diff_comments.deinit(p.gpa);
         if (p.diff) |*d| d.arena.deinit();
         if (p.diff_error) |e| p.gpa.free(e);
         p.listings.deinit(p.gpa);
@@ -163,8 +206,46 @@ pub const Panels = struct {
         while (it.next()) |key| p.gpa.free(key.*);
         p.reviewed.clearRetainingCapacity();
         p.selected_diff_file = 0;
+        p.selected_diff_hunk = 0;
+        p.diff_scroll_to_selected = false;
+    }
+
+    pub fn clearDiffComments(p: *Panels) void {
+        for (p.diff_comments.items) |cm| {
+            p.gpa.free(cm.path);
+            p.gpa.free(cm.body);
+        }
+        p.diff_comments.clearRetainingCapacity();
+    }
+
+    pub fn clearDiffReview(p: *Panels) void {
+        clearDiffComments(p);
+        if (p.comment_draft) |*draft| freeCommentDraft(p.gpa, draft);
+        p.comment_draft = null;
+        if (p.revert_target) |*rt| freeRevertTarget(p.gpa, rt);
+        p.revert_target = null;
+        p.discard_confirm = false;
+        p.selected_diff_hunk = 0;
+        p.diff_scroll_to_selected = false;
     }
 };
+
+fn freeCommentDraft(gpa: Allocator, draft: *CommentDraft) void {
+    gpa.free(draft.path);
+    text_buffer.deinit(&draft.text);
+}
+
+fn freeRevertTarget(gpa: Allocator, rt: *RevertTarget) void {
+    switch (rt.*) {
+        .all => {},
+        .file => |path| gpa.free(path),
+        .hunk => |h| {
+            gpa.free(h.path);
+            gpa.free(h.header);
+            gpa.free(h.patch);
+        },
+    }
+}
 
 pub fn destroyTab(p: *Panels, t: Tab) void {
     p.gpa.free(t.path);
@@ -213,6 +294,7 @@ pub fn chatChanged(a: *App) void {
     p.git.clearRetainingCapacity();
     p.folded.clearRetainingCapacity();
     p.clearReviewed();
+    p.clearDiffReview();
     p.selected = null;
     a.retireArena(p.arena);
     p.arena = .init(p.gpa);
@@ -461,6 +543,14 @@ fn onDiff(a: *App, _: u64, r: rpc.Reply) void {
             next.checksum = ar.dupe(u8, strOf(o, "checksum") orelse "") catch "";
             if (p.diff) |old| a.retireArena(old.arena);
             p.diff = next;
+            if (next.files.len == 0) {
+                p.selected_diff_file = 0;
+                p.selected_diff_hunk = 0;
+            } else {
+                p.selected_diff_file = @min(p.selected_diff_file, next.files.len - 1);
+                const hlen = next.files[p.selected_diff_file].hunks.len;
+                p.selected_diff_hunk = if (hlen == 0) 0 else @min(p.selected_diff_hunk, hlen - 1);
+            }
         },
         .err => |e| p.diff_error = p.gpa.dupe(u8, friendlyDiffError(e)) catch null,
         else => {},
@@ -471,10 +561,91 @@ fn onDiff(a: *App, _: u64, r: rpc.Reply) void {
 /// "Discard working tree changes?" answered yes.
 pub fn discard(a: *App) void {
     const p = &a.panels;
+    if (p.revert_target) |*rt| {
+        freeRevertTarget(p.gpa, rt);
+        p.revert_target = null;
+    }
     p.discard_confirm = false;
     const d = p.diff orelse return;
     const chat = a.selected orelse return;
     a.request(requests.discard(chat, d.checkout_id, d.checksum, host(a)), .of(App, a, onDiscarded));
+}
+
+pub fn requestRevertAll(a: *App) void {
+    const p = &a.panels;
+    if (p.revert_target) |*rt| freeRevertTarget(p.gpa, rt);
+    p.revert_target = .all;
+    p.discard_confirm = true;
+    a.redraw();
+}
+
+pub fn requestRevertFile(a: *App, path: []const u8) void {
+    const p = &a.panels;
+    const dup = p.gpa.dupe(u8, path) catch return;
+    if (p.revert_target) |*rt| freeRevertTarget(p.gpa, rt);
+    p.revert_target = .{ .file = dup };
+    p.discard_confirm = false;
+    a.redraw();
+}
+
+pub fn requestRevertHunk(a: *App, file: diff.File, hunk_ix: usize) void {
+    if (hunk_ix >= file.hunks.len) return;
+    const p = &a.panels;
+    const dup_path = p.gpa.dupe(u8, file.path) catch return;
+    errdefer p.gpa.free(dup_path);
+    const dup_header = p.gpa.dupe(u8, file.hunks[hunk_ix].header) catch return;
+    errdefer p.gpa.free(dup_header);
+    const patch = diff.buildSingleHunkPatch(p.gpa, file, hunk_ix) catch return;
+    if (p.revert_target) |*rt| freeRevertTarget(p.gpa, rt);
+    p.revert_target = .{ .hunk = .{
+        .path = dup_path,
+        .hunk_ix = hunk_ix,
+        .header = dup_header,
+        .patch = patch,
+    } };
+    p.discard_confirm = false;
+    a.redraw();
+}
+
+pub fn cancelRevert(a: *App) void {
+    const p = &a.panels;
+    if (p.revert_target) |*rt| {
+        freeRevertTarget(p.gpa, rt);
+        p.revert_target = null;
+    }
+    p.discard_confirm = false;
+    a.redraw();
+}
+
+pub fn confirmRevert(a: *App) void {
+    const p = &a.panels;
+    if (p.revert_target == null) {
+        if (p.discard_confirm) discard(a);
+        return;
+    }
+    var rt = p.revert_target.?;
+    p.revert_target = null;
+    p.discard_confirm = false;
+    defer freeRevertTarget(p.gpa, &rt);
+
+    switch (rt) {
+        .all => {
+            const d = p.diff orelse return;
+            const chat = a.selected orelse return;
+            a.request(requests.discard(chat, d.checkout_id, d.checksum, host(a)), .of(App, a, onDiscarded));
+        },
+        .file => |path| {
+            const d = p.diff orelse return;
+            const chat = a.selected orelse return;
+            a.request(requests.discardFile(chat, d.checkout_id, d.checksum, path, null, host(a)), .of(App, a, onDiscarded));
+        },
+        .hunk => |h| {
+            const d = p.diff orelse return;
+            const chat = a.selected orelse return;
+            a.request(requests.discardFile(chat, d.checkout_id, d.checksum, h.path, h.patch, host(a)), .of(App, a, onDiscarded));
+        },
+    }
+    a.redraw();
 }
 
 fn onDiscarded(a: *App, _: u64, r: rpc.Reply) void {
@@ -560,6 +731,173 @@ pub fn stepDiffFile(a: *App, delta: i32) void {
     const cur_i: isize = @intCast(@min(a.panels.selected_diff_file, d.files.len - 1));
     const next = @mod(cur_i + delta, len_i);
     a.panels.selected_diff_file = @intCast(next);
+    a.panels.selected_diff_hunk = 0;
+    a.panels.diff_scroll_to_selected = true;
+    _ = a.panels.folded.remove(d.files[a.panels.selected_diff_file].path);
+    a.redraw();
+}
+
+pub fn totalDiffHunks(a: *const App) usize {
+    const d = a.panels.diff orelse return 0;
+    var total: usize = 0;
+    for (d.files) |f| total += f.hunks.len;
+    return total;
+}
+
+pub fn hunkGlobalIndex(a: *const App) usize {
+    const d = a.panels.diff orelse return 0;
+    if (d.files.len == 0) return 0;
+    const sel_f = @min(a.panels.selected_diff_file, d.files.len - 1);
+    var offset: usize = 0;
+    for (d.files, 0..) |f, fi| {
+        if (f.hunks.len == 0) continue;
+        if (fi < sel_f) {
+            offset += f.hunks.len;
+        } else if (fi == sel_f) {
+            return offset + @min(a.panels.selected_diff_hunk, f.hunks.len - 1) + 1;
+        } else {
+            return offset + 1;
+        }
+    }
+    return 0;
+}
+
+pub fn stepDiffHunk(a: *App, delta: i32) void {
+    const d = a.panels.diff orelse return;
+    const total = totalDiffHunks(a);
+    if (total == 0) return;
+    const cur_one = hunkGlobalIndex(a);
+    const cur_zero: isize = if (cur_one > 0) @intCast(cur_one - 1) else 0;
+    const total_i: isize = @intCast(total);
+    var rem: usize = @intCast(@mod(cur_zero + delta, total_i));
+    for (d.files, 0..) |f, fi| {
+        if (rem < f.hunks.len) {
+            a.panels.selected_diff_file = fi;
+            a.panels.selected_diff_hunk = rem;
+            a.panels.diff_scroll_to_selected = true;
+            _ = a.panels.folded.remove(f.path);
+            a.redraw();
+            return;
+        }
+        rem -= f.hunks.len;
+    }
+}
+
+pub fn openCommentDraft(a: *App, path: []const u8, hunk_ix: usize, line_ix: ?usize, line_no: ?u32) void {
+    const p = &a.panels;
+    const dup = p.gpa.dupe(u8, path) catch return;
+    if (p.comment_draft) |*old| freeCommentDraft(p.gpa, old);
+    p.comment_draft = .{
+        .path = dup,
+        .hunk_ix = hunk_ix,
+        .line_ix = line_ix,
+        .line_no = line_no,
+        .text = .{},
+        .needs_focus = true,
+    };
+    if (p.diff) |d| {
+        for (d.files, 0..) |f, fi| {
+            if (std.mem.eql(u8, f.path, path)) {
+                p.selected_diff_file = fi;
+                p.selected_diff_hunk = if (f.hunks.len > 0) @min(hunk_ix, f.hunks.len - 1) else 0;
+                break;
+            }
+        }
+    }
+    _ = p.folded.remove(path);
+    a.redraw();
+}
+
+pub fn cancelCommentDraft(a: *App) void {
+    const p = &a.panels;
+    if (p.comment_draft) |*draft| {
+        freeCommentDraft(p.gpa, draft);
+        p.comment_draft = null;
+    }
+    a.redraw();
+}
+
+pub fn saveCommentDraft(a: *App) void {
+    const p = &a.panels;
+    var draft = p.comment_draft orelse return;
+    p.comment_draft = null;
+    defer freeCommentDraft(p.gpa, &draft);
+
+    const trimmed = std.mem.trim(u8, draft.text.text(), " \t\r\n");
+    if (trimmed.len == 0) {
+        a.redraw();
+        return;
+    }
+    const dup_path = p.gpa.dupe(u8, draft.path) catch return;
+    errdefer p.gpa.free(dup_path);
+    const dup_body = p.gpa.dupe(u8, trimmed) catch return;
+    errdefer p.gpa.free(dup_body);
+
+    const id = p.next_diff_comment_id;
+    p.next_diff_comment_id +%= 1;
+    p.diff_comments.append(p.gpa, .{
+        .id = id,
+        .path = dup_path,
+        .hunk_ix = draft.hunk_ix,
+        .line_ix = draft.line_ix,
+        .line_no = draft.line_no,
+        .body = dup_body,
+    }) catch return;
+    a.redraw();
+}
+
+pub fn deleteDiffComment(a: *App, id: u64) void {
+    const p = &a.panels;
+    for (p.diff_comments.items, 0..) |cm, ix| {
+        if (cm.id == id) {
+            const removed = p.diff_comments.orderedRemove(ix);
+            p.gpa.free(removed.path);
+            p.gpa.free(removed.body);
+            a.redraw();
+            return;
+        }
+    }
+}
+
+fn diffHunkHeaderFor(p: *const Panels, path: []const u8, hunk_ix: usize) ?[]const u8 {
+    const d = p.diff orelse return null;
+    for (d.files) |f| {
+        if (std.mem.eql(u8, f.path, path) and hunk_ix < f.hunks.len) {
+            return f.hunks[hunk_ix].header;
+        }
+    }
+    return null;
+}
+
+pub fn sendInlineCommentsToComposer(a: *App) void {
+    const p = &a.panels;
+    if (p.diff_comments.items.len == 0) return;
+
+    var buf: std.ArrayList(u8) = .empty;
+    defer buf.deinit(a.gpa);
+
+    const existing = std.mem.trimEnd(u8, a.composer.text(), " \t\r\n");
+    if (existing.len > 0) {
+        buf.appendSlice(a.gpa, existing) catch return;
+        buf.append(a.gpa, '\n') catch return;
+    }
+
+    for (p.diff_comments.items, 0..) |cm, i| {
+        if (i > 0) buf.append(a.gpa, '\n') catch return;
+        const formatted = if (cm.line_no) |ln|
+            std.fmt.allocPrint(a.gpa, "- `{s}:L{d}` — {s}", .{ cm.path, ln, cm.body })
+        else if (diffHunkHeaderFor(p, cm.path, cm.hunk_ix)) |hdr|
+            std.fmt.allocPrint(a.gpa, "- `{s}` ({s}) — {s}", .{ cm.path, hdr, cm.body })
+        else
+            std.fmt.allocPrint(a.gpa, "- `{s}` — {s}", .{ cm.path, cm.body });
+        const line_str = formatted catch return;
+        defer a.gpa.free(line_str);
+        buf.appendSlice(a.gpa, line_str) catch return;
+    }
+
+    a.composer.set(buf.items);
+    p.clearDiffComments();
+    a.view.focus_composer = true;
     a.redraw();
 }
 
