@@ -83,6 +83,76 @@ pub fn bannerAllowed(enabled: bool, background_only: bool, focused: bool) bool {
     return enabled and (!background_only or !focused);
 }
 
+/// What a session alert says: the session's own title, then what
+/// happened, "Finished", "Needs your input", or "Failed" with the
+/// failure's first line when the app has it.
+pub const Banner = struct { title: [:0]const u8 = "", body: [:0]const u8 = "" };
+const title_max = 96;
+const reason_max = 160;
+pub const banner_buf_len = title_max + reason_max + 16;
+
+pub fn bannerText(buf: *[banner_buf_len]u8, kind: Kind, session: []const u8, reason: ?[]const u8) Banner {
+    const title = std.fmt.bufPrintSentinel(buf, "{s}", .{clipUtf8(if (session.len > 0) session else "New session", title_max)}, 0) catch return .{};
+    const rest = buf[title.len + 1 ..];
+    const body = switch (kind) {
+        .done => std.fmt.bufPrintSentinel(rest, "Finished", .{}, 0),
+        .request => std.fmt.bufPrintSentinel(rest, "Needs your input", .{}, 0),
+        .attention => if (firstLine(reason)) |why|
+            std.fmt.bufPrintSentinel(rest, "Failed: {s}", .{clipUtf8(why, reason_max)}, 0)
+        else
+            std.fmt.bufPrintSentinel(rest, "Failed", .{}, 0),
+        .attach => unreachable,
+    } catch return .{ .title = title };
+    return .{ .title = title, .body = body };
+}
+
+/// `text` cut to at most `max` bytes, never inside a UTF-8 sequence.
+fn clipUtf8(text: []const u8, max: usize) []const u8 {
+    if (text.len <= max) return text;
+    var end = max;
+    while (end > 0 and text[end] & 0xC0 == 0x80) end -= 1;
+    return text[0..end];
+}
+
+/// A reason's first line, trimmed; null when there is nothing to say.
+fn firstLine(reason: ?[]const u8) ?[]const u8 {
+    const r = reason orelse return null;
+    const line = std.mem.trim(u8, r[0 .. std.mem.indexOfScalar(u8, r, '\n') orelse r.len], " \t\r");
+    return if (line.len > 0) line else null;
+}
+
+/// The words of an alert about `chat_id`: its title in the sidebar's words,
+/// and, for a failure, the error the app holds for it (the open chat's or a
+/// visible pane's transcript; other chats' errors aren't on this client).
+pub fn bannerFor(a: *const App, buf: *[banner_buf_len]u8, kind: Kind, chat_id: []const u8) Banner {
+    const title = if (a.findChat(chat_id)) |ch| @import("view_sidebar.zig").chatLabel(ch) else "";
+    return bannerText(buf, kind, title, if (kind == .attention) failureReason(a, chat_id) else null);
+}
+
+fn failureReason(a: *const App, chat_id: []const u8) ?[]const u8 {
+    const t = blk: {
+        if (a.selected) |id| if (std.mem.eql(u8, id, chat_id)) break :blk &a.transcript;
+        for (a.peers.items) |*peer| if (std.mem.eql(u8, peer.id, chat_id)) break :blk &peer.transcript;
+        return null;
+    };
+    return lastError(t.entries.items);
+}
+
+/// The last turn's error message, unless it is a restart notice.
+pub fn lastError(entries: anytype) ?[]const u8 {
+    if (entries.len == 0) return null;
+    const parts = entries[entries.len - 1].parts.items;
+    var i = parts.len;
+    while (i > 0) {
+        i -= 1;
+        const p = parts[i];
+        if (p.kind != .@"error" or p.text.items.len == 0) continue;
+        if (@import("run_errors.zig").restartNotice(p.text.items) != null) return null;
+        return p.text.items;
+    }
+    return null;
+}
+
 /// One session alert, one owner of its chime. Native suppression is final:
 /// falling back after Focus swallowed a delivered banner would bypass Focus.
 fn deliverAlert(a: *const App, kind: Kind, chat_id: []const u8) void {
@@ -102,18 +172,10 @@ fn deliverAlert(a: *const App, kind: Kind, chat_id: []const u8) void {
         record.* = delivery;
         return;
     };
-    const title: [:0]const u8 = switch (kind) {
-        .done => "Run finished",
-        .request => "Needs you",
-        .attention => "Run failed",
-        .attach => unreachable,
-    };
-    const body: [:0]const u8 = switch (kind) {
-        .done => "An agent turn completed.",
-        .request => "An agent is waiting for your input.",
-        .attention => "An agent run needs attention.",
-        .attach => unreachable,
-    };
+    var words: [banner_buf_len]u8 = undefined;
+    const text = bannerFor(a, &words, kind, chat_id);
+    const title = text.title;
+    const body = text.body;
     var workspace_id: [16]u8 = undefined;
     const locator: ?[]const u8 = if (a.external_navigation.locator(a)) |value| blk: {
         workspace_id = value;
@@ -162,6 +224,56 @@ test "a first known session seeds its notification baseline silently" {
     a.chats.items = @as(*[1]workspace.Chat, &chat)[0..];
     observe(&a);
     try testing.expect(a.sessions.notification_baselines.states.get("synthetic") != null);
+}
+
+test "notifications name the session and say what happened" {
+    var buf: [banner_buf_len]u8 = undefined;
+    var b = bannerText(&buf, .done, "Synthetic parser refactor", null);
+    try std.testing.expectEqualStrings("Synthetic parser refactor", b.title);
+    try std.testing.expectEqualStrings("Finished", b.body);
+    b = bannerText(&buf, .request, "Synthetic login flow", null);
+    try std.testing.expectEqualStrings("Synthetic login flow", b.title);
+    try std.testing.expectEqualStrings("Needs your input", b.body);
+    b = bannerText(&buf, .attention, "Synthetic migration", "Synthetic disk is full\nstack trace line");
+    try std.testing.expectEqualStrings("Synthetic migration", b.title);
+    try std.testing.expectEqualStrings("Failed: Synthetic disk is full", b.body);
+    b = bannerText(&buf, .attention, "Synthetic migration", null);
+    try std.testing.expectEqualStrings("Failed", b.body);
+    b = bannerText(&buf, .attention, "Synthetic migration", "  \n");
+    try std.testing.expectEqualStrings("Failed", b.body);
+    b = bannerText(&buf, .done, "", null);
+    try std.testing.expectEqualStrings("New session", b.title);
+    // A long title is cut on a character boundary: never a broken "é".
+    var long_buf: [160]u8 = undefined;
+    var n: usize = 0;
+    while (n + 2 <= long_buf.len) : (n += 2) @memcpy(long_buf[n..][0..2], "é");
+    const long = long_buf[0..n];
+    b = bannerText(&buf, .done, long, null);
+    try std.testing.expect(b.title.len <= 96);
+    try std.testing.expect(std.unicode.utf8ValidateSlice(b.title));
+    try std.testing.expectEqualStrings("Finished", b.body);
+}
+
+test "notifications read the session's title and the open chat's failure" {
+    var a: App = .init(std.testing.allocator, std.testing.io, 1);
+    defer a.deinit();
+    a.offscreen = true;
+    var chat = fixture_chat;
+    chat.title = "Synthetic schema migration";
+    a.chats.items = @as(*[1]workspace.Chat, &chat)[0..];
+    a.selected = try a.gpa.dupe(u8, "synthetic");
+    const parsed = try std.json.parseFromSlice(std.json.Value, std.testing.allocator,
+        \\{"reset":[{"id":"e","role":"assistant","parts":[{"id":"p","kind":"error","message":"Synthetic tool crashed"}]}]}
+    , .{});
+    defer parsed.deinit();
+    try a.transcript.apply(parsed.value);
+    var buf: [banner_buf_len]u8 = undefined;
+    const b = bannerFor(&a, &buf, .attention, "synthetic");
+    try std.testing.expectEqualStrings("Synthetic schema migration", b.title);
+    try std.testing.expectEqualStrings("Failed: Synthetic tool crashed", b.body);
+    // An unknown chat still gets a title, and a finished run no reason.
+    try std.testing.expectEqualStrings("New session", bannerFor(&a, &buf, .attention, "elsewhere").title);
+    try std.testing.expectEqualStrings("Finished", bannerFor(&a, &buf, .done, "synthetic").body);
 }
 
 const fixture_chat: workspace.Chat = .{ .id = "synthetic", .title = null, .space_id = null, .archived = false, .preview = null, .harness = null, .model = null, .cwd = null };
