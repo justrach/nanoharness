@@ -253,6 +253,45 @@ pub fn slideColumnWidth(raw_col: f32, narrow_col: f32) f32 {
     return @min(raw_col, narrow_col);
 }
 
+/// What a transcript holds still in the layout its column changes width in
+/// (Cmd+B's press or slide end, a resize, a split's reveal), so text broken
+/// into lines again doesn't move what the reader was looking at.
+pub const RewrapHold = enum {
+    /// The width is as it was: nothing to hold.
+    none,
+    /// It follows its end: the end, at once. The growth is text re-broken,
+    /// not text arrived, so the live reply's glide doesn't stand in for it.
+    end,
+    /// The live turn on screen keeps its place, however the rows over it
+    /// re-break (`Style.scroll_anchor`).
+    turn,
+};
+
+/// `was_col` is the column the transcript last laid out in (0 before its
+/// first layout), `col` this layout's; `following` whether it follows its
+/// end; `turn_in_view` whether a placed live turn shows in its viewport.
+pub fn rewrapHold(was_col: f32, col: f32, following: bool, turn_in_view: bool) RewrapHold {
+    if (was_col <= 0 or @abs(was_col - col) < 0.5) return .none;
+    if (following) return .end;
+    if (turn_in_view) return .turn;
+    return .none;
+}
+
+test "a re-broken column holds the end it follows or the live turn it shows" {
+    const testing = std.testing;
+    // Same width, or the first layout: nothing moved.
+    try testing.expectEqual(RewrapHold.none, rewrapHold(585, 585, true, true));
+    try testing.expectEqual(RewrapHold.none, rewrapHold(585, 585.25, false, true));
+    try testing.expectEqual(RewrapHold.none, rewrapHold(0, 736, true, true));
+    // Cmd+B narrows or widens the column.
+    try testing.expectEqual(RewrapHold.end, rewrapHold(736, 585, true, true));
+    try testing.expectEqual(RewrapHold.end, rewrapHold(585, 736, true, false));
+    try testing.expectEqual(RewrapHold.turn, rewrapHold(736, 585, false, true));
+    try testing.expectEqual(RewrapHold.turn, rewrapHold(585, 736, false, true));
+    // Reading history, the live turn out of sight: the reader's place is theirs.
+    try testing.expectEqual(RewrapHold.none, rewrapHold(736, 585, false, false));
+}
+
 test "the sliding column is one width from end to end and never overflows its pane" {
     const testing = std.testing;
     var raw: f32 = 420;
