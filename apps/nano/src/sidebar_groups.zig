@@ -1,4 +1,4 @@
-//! Frame-local grouping: one pass over chats, never one scan per group.
+//! Sidebar grouping: one pass over chats, never one scan per group.
 //! UI and keyboard navigation share membership and presentation ordering.
 const std = @import("std");
 const workspace = @import("workspace.zig");
@@ -15,7 +15,7 @@ pub const Index = struct {
     groups: std.ArrayList(Group) = .empty,
     next: []?usize,
 
-    /// All allocations belong to the caller's frame arena. Input order within
+    /// All allocations belong to the caller's arena. Input order within
     /// each group is preserved, independently of later group reordering.
     pub fn build(alloc: std.mem.Allocator, chats: []const workspace.Chat, items: anytype) !Index {
         var out: Index = .{ .next = try alloc.alloc(?usize, chats.len) };

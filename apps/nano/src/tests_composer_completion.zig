@@ -757,6 +757,35 @@ test "completion bare command with arguments stays literal unless accepted" {
     try expectTextOnWire(&h, text);
 }
 
+test "completion bare command says it is waiting while the catalog loads" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    try replies(&h, bare_scene);
+    h.a.composer.set("/compact");
+    h.a.send();
+    try expectNothingSent(&h);
+    // A held send is visible: the draft stays, and nothing else says why.
+    const notice = h.a.noticeText() orelse return error.MissingNotice;
+    try testing.expect(std.mem.indexOf(u8, notice, "/compact") != null);
+    answer(&h);
+    try expectCommandOnWire(&h, "compact");
+    try testing.expect(h.a.noticeText() == null);
+
+    // Withdrawn by an edit: the wait is over, so is the notice.
+    var g: Harness = undefined;
+    try g.init();
+    defer g.deinit();
+    try replies(&g, bare_scene);
+    g.a.composer.set("/compact");
+    g.a.send();
+    try testing.expect(g.a.noticeText() != null);
+    g.a.composer.set("/compact now");
+    answer(&g);
+    try expectNothingSent(&g);
+    try testing.expect(g.a.noticeText() == null);
+}
+
 test "completion bare command held while loading is withdrawn when the draft changes" {
     var h: Harness = undefined;
     try h.init();
@@ -799,4 +828,23 @@ test "completion bare workspace commands stay the workspace's" {
     try expectNothingSent(&h);
     try testing.expect(h.a.view.palette.open);
     try testing.expectEqualStrings("", h.a.composer.text());
+}
+
+test "completion /terminal toggles the terminal dock like the palette and Cmd J, not the side panel" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    try h.a.actions.runs.append(testing.allocator, .{
+        .name = try testing.allocator.dupe(u8, "Synthetic build"),
+        .log = .{ .gpa = testing.allocator, .palette = h.a.ansi },
+    });
+    const host_before = h.a.panels.host_open;
+    h.draft("/terminal", 9);
+    _ = h.t.shortcut(.{ .key = ui.Shortcut.tab });
+    h.draw();
+    try testing.expect(h.a.actions.dock_open);
+    try testing.expectEqual(host_before, h.a.panels.host_open);
+    @import("composer_completion.zig").activate(&h.a, .terminal);
+    try testing.expect(!h.a.actions.dock_open);
+    try testing.expectEqual(host_before, h.a.panels.host_open);
 }

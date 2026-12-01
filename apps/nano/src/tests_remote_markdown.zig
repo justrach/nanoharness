@@ -231,3 +231,38 @@ test "remote markdown does not poison following transcript links attachments or 
     try t.expectEqual(@as(usize, 1), blocks[0].paragraph.images.len);
     try t.expect(blocks[0].paragraph.links.len > 0);
 }
+
+test "perceived speed: a streaming reply whose text has not changed is parsed once, not once a frame" {
+    theme.registerFonts();
+    var a: App = undefined;
+    try setup(&a);
+    defer a.deinit();
+    const first = "## Synthetic stream\n\nSome **bold** progress.\n\n```zig\nconst ready = true;\n```\n\nStill typing";
+    var f: Fixture = .{ .a = &a, .source = "", .following = first };
+    defer f.veil.deinit(a.gpa);
+    var tester: ui.Tester = undefined;
+    try tester.init(a.gpa, .init(&f, Fixture.view), .{ .width = 620, .height = 700, .dark = true });
+    defer tester.deinit();
+    tester.frame();
+    try t.expect(tester.containsText("Synthetic stream"));
+    try t.expect(tester.containsText("const ready = true;"));
+
+    // A new chunk: one parse, then 60 frames (the veil's fade runs at up to
+    // 120 Hz) with the same text. The old path parsed and highlighted the
+    // whole reply on every one of them.
+    const second = "## Synthetic stream\n\nSome **bold** progress.\n\n```zig\nconst ready = true;\n```\n\nStill typing more";
+    f.following = second;
+    md.test_parse_calls = 0;
+    const lines_before = @import("highlight.zig").test_line_calls;
+    for (0..60) |_| tester.frame();
+    try t.expectEqual(@as(usize, 1), md.test_parse_calls);
+    try t.expect(@import("highlight.zig").test_line_calls - lines_before <= 1);
+    try t.expect(tester.containsText("Still typing more"));
+    try t.expect(tester.containsText("const ready = true;"));
+
+    // The next chunk is parsed again, once.
+    f.following = second ++ " and done";
+    for (0..10) |_| tester.frame();
+    try t.expectEqual(@as(usize, 2), md.test_parse_calls);
+    try t.expect(tester.containsText("Still typing more and done"));
+}

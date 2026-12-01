@@ -19,15 +19,14 @@ const row_height: f32 = 36;
 
 pub const RowLayout = struct {
     stacked: bool,
-    drag: bool,
     columns: usize,
     button_width: f32,
     fit_width: f32,
 };
 
 /// Reserve the tray's border/padding and row gutters before allocating
-/// actions. Drop the decorative drag handle before taking space from text
-/// or actions; when those no longer fit, put actions on rows of their own.
+/// actions; when text and actions no longer fit, put actions on rows of
+/// their own. Rows have no drag handle: the queue has no reordering.
 pub fn rowLayout(width: f32, actions: usize) RowLayout {
     const available = @max(0, width - 26);
     const count = @max(1, actions);
@@ -36,24 +35,21 @@ pub fn rowLayout(width: f32, actions: usize) RowLayout {
     const button_width = @min(28, available);
     return .{
         .stacked = available < action_width + 4 + 32,
-        .drag = available >= action_width + 4 + 32 + 18,
         .columns = columns,
         .button_width = button_width,
         .fit_width = @min(@max(0, width), @as(f32, @floatFromInt(columns)) * button_width + @as(f32, @floatFromInt(columns - 1)) * 4 + 26),
     };
 }
 
-test "composer dock queue layout sacrifices drag before wrapping priority actions" {
+test "composer dock queue layout wraps priority actions only when they no longer fit" {
     const narrow = rowLayout(108, 4);
-    try std.testing.expect(narrow.stacked and !narrow.drag);
+    try std.testing.expect(narrow.stacked);
     try std.testing.expectEqual(@as(usize, 2), narrow.columns);
     try std.testing.expectEqual(@as(f32, 86), narrow.fit_width);
     try std.testing.expectEqual(@as(usize, 3), rowLayout(148, 4).columns);
     try std.testing.expectEqual(@as(f32, 118), rowLayout(148, 4).fit_width);
     try std.testing.expectEqual(@as(f32, 86), rowLayout(488, 2).fit_width);
-    const single = rowLayout(188, 4);
-    try std.testing.expect(!single.stacked and !single.drag);
-    try std.testing.expect(rowLayout(208, 4).drag);
+    try std.testing.expect(!rowLayout(188, 4).stacked);
 }
 
 pub fn tray(c: *ui.Context, a: *App, k: theme.Colors, w: f32) bool {
@@ -92,8 +88,6 @@ fn row(c: *ui.Context, a: *App, k: theme.Colors, r: queue.Row, newest: bool, com
     line = if (editing) line.bg(k.ink(0.06)) else line.hover(k.ink(0.04));
     defer line.end();
     const gated = r.gate != .none;
-    if (!compact or (!stacked and layout.drag))
-        icons.icon(c, .@"queue-drag-handle", 13, k.muted.alpha(if (gated) 0.35 * 0.5 else 0.5), 14);
     if (!stacked) {
         var col = ui.div(c).column().clip().grow().w(0);
         defer col.end();
@@ -137,7 +131,7 @@ fn row(c: *ui.Context, a: *App, k: theme.Colors, r: queue.Row, newest: bool, com
             if (rowButton(c, k, .@"fast-tier", "Steer into active turn", true)) queue_mod.steerRowNow(a, r.id);
         } else {
             var sb = ui.div(c).row().h(28).px(8).center().rounded(5).opacity(0.72).hover(k.ink(0.07));
-            sb = tip.on(sb, k, .{ .text = "Steer into active turn", .delay = tip.quick, .look = .queue });
+            sb = tip.on(sb, k, .{ .text = "Steer into active turn", .look = .queue });
             defer sb.end();
             if (sb.clicked()) queue_mod.steerRowNow(a, r.id);
             ui.text(c, "Steer", .{ .size = 11.5, .color = k.muted });
@@ -152,7 +146,7 @@ fn row(c: *ui.Context, a: *App, k: theme.Colors, r: queue.Row, newest: bool, com
     } else {
         var b = ui.div(c).row().size(72, 28).center().rounded(5).opacity(if (can_send) 0.72 else 0.45);
         if (can_send) b = b.hover(k.ink(0.07));
-        b = tip.on(b, k, .{ .text = send_tip, .delay = tip.quick, .look = .queue });
+        b = tip.on(b, k, .{ .text = send_tip, .look = .queue });
         defer b.end();
         if (b.clicked() and can_send) a.queueSendNow(r.id);
         ui.text(c, label, .{ .size = 11.5, .color = k.muted });
@@ -219,19 +213,19 @@ fn rowButton(c: *ui.Context, k: theme.Colors, name: icons.Name, label: []const u
 fn rowButtonWidth(c: *ui.Context, k: theme.Colors, name: icons.Name, label: []const u8, enabled: bool, width: f32) bool {
     var b = ui.div(c).row().size(width, 28).center().rounded(5).opacity(if (enabled) 0.72 else 0.45);
     if (enabled) b = b.hover(k.ink(0.07));
-    b = tip.on(b, k, .{ .text = label, .delay = tip.quick, .look = .queue });
+    b = tip.on(b, k, .{ .text = label, .look = .queue });
     defer b.end();
     const hot = b.hovered() and enabled;
     icons.icon(c, name, 13, if (hot) k.text else k.muted.alpha(0.8), 0);
-    return b.clicked() and enabled;
+    return @import("control_behavior.zig").activate(c, b.control(), k, label, enabled, false);
 }
 
 fn textButton(c: *ui.Context, k: theme.Colors, name: icons.Name, label: []const u8, enabled: bool) bool {
     var b = ui.div(c).row().h(28).px(8).gap(5).itemsCenter().rounded(5).hover(k.ink(0.07));
     if (!enabled) b = b.opacity(0.45);
-    b = tip.on(b, k, .{ .text = label, .delay = tip.quick, .look = .queue });
+    b = tip.on(b, k, .{ .text = label, .look = .queue });
     defer b.end();
     icons.icon(c, name, 13, k.muted, 0);
     ui.text(c, label, .{ .size = 11.5, .color = k.muted });
-    return b.clicked() and enabled;
+    return @import("control_behavior.zig").activate(c, b.control(), k, label, enabled, false);
 }

@@ -48,7 +48,7 @@ fn toolbar(c: *ui.Context, a: *App, k: theme.Colors, s: *design.State, audit: de
         ui.key(c, p[2]);
         var seg = ui.div(c).row().h(22).px(5).gap(3).itemsCenter().rounded(5).control();
         seg = if (active) seg.bg(k.background).border(k.border_strong).borderW(1) else seg.hover(k.hover);
-        seg = tip.on(seg, k, .{ .text = p[3], .delay = tip.quick });
+        seg = tip.on(seg, k, .{ .text = p[3] });
         defer seg.end();
         icons.icon(c, p[1], 11, if (active) k.text else k.muted, 0);
         ui.text(c, p[2], .{ .size = 10.5, .weight = if (active) .medium else .regular, .color = if (active) k.text else k.muted });
@@ -59,7 +59,7 @@ fn toolbar(c: *ui.Context, a: *App, k: theme.Colors, s: *design.State, audit: de
     }
 
     // Zoom controls (click percentage pill to reset to 100%)
-    if (kit.iconButton(c, k, .@"alt-arrow-left", .{ .size = 22, .icon = 11, .tip = .{ .text = "Zoom out" } })) {
+    if (kit.iconButton(c, k, .minus, .{ .size = 22, .icon = 11, .tip = .{ .text = "Zoom out" } })) {
         s.stepZoom(false);
         a.redraw();
     }
@@ -67,7 +67,7 @@ fn toolbar(c: *ui.Context, a: *App, k: theme.Colors, s: *design.State, audit: de
         s.resetZoom();
         a.redraw();
     }
-    if (kit.iconButton(c, k, .@"alt-arrow-right", .{ .size = 22, .icon = 11, .tip = .{ .text = "Zoom in" } })) {
+    if (kit.iconButton(c, k, .plus, .{ .size = 22, .icon = 11, .tip = .{ .text = "Zoom in" } })) {
         s.stepZoom(true);
         a.redraw();
     }
@@ -381,7 +381,7 @@ fn inspectorDrawer(c: *ui.Context, a: *App, k: theme.Colors, s: *design.State, a
                 const top = ui.div(c).row().wFull().itemsCenter().gap(4);
                 ui.text(c, c.print("#{d} ({d}%, {d}%)", .{ idx + 1, pin.permille_x / 10, pin.permille_y / 10 }), .{ .size = 10.5, .weight = .medium, .color = k.accent });
                 ui.spacer(c);
-                if (kit.iconButton(c, k, .close, .{ .size = 18, .icon = 10 })) remove_idx = idx;
+                if (kit.iconButton(c, k, .close, .{ .size = 18, .icon = 10, .label = "Remove pin" })) remove_idx = idx;
                 top.end();
                 _ = ui.textField(c, &pin.note, .{
                     .placeholder = "Describe fix…",

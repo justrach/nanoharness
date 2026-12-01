@@ -39,6 +39,29 @@ fn lastCall(a: *const App, method: []const u8) !?u64 {
     return found;
 }
 
+test "deep lifecycle reconnect asks for an opening tail only for incomplete history" {
+    for ([_]bool{ false, true }) |complete| {
+        var a: App = .init(testing.allocator, testing.io, 1);
+        defer a.deinit();
+        a.offscreen = true;
+        try scene(&a, "{}");
+        a.selected = try a.gpa.dupe(u8, "fixture-chat");
+        try transcript(&a, if (complete) "{\"reset\":[]}" else "{\"reset\":[],\"historyPending\":true}");
+        a.engine.state = .connected;
+        App.stateChanged(&a, .connected);
+        const id = (try lastCall(&a, "WatchDocMessages")) orelse return error.MissingTranscriptWatch;
+        for (a.engine.sent.items) |frame| {
+            const p = try std.json.parseFromSlice(std.json.Value, testing.allocator, frame, .{});
+            defer p.deinit();
+            if (p.value.object.get("id").?.integer != id) continue;
+            const params = p.value.object.get("params").?.object;
+            try testing.expectEqualStrings("fixture-chat", params.get("chatId").?.string);
+            try testing.expectEqual(!complete, params.get("openingTail").?.bool);
+            try testing.expect(params.get("known") == null);
+        }
+    }
+}
+
 test "deep lifecycle an explicit empty boot canvas defeats late saved restoration" {
     var a: App = .init(testing.allocator, testing.io, 1);
     defer a.deinit();
@@ -248,7 +271,7 @@ test "deep lifecycle archived saved selections and split peers restore as refere
     a.settings.setTabLayout(
         \\{"version":1,"tabs":[{"chat":"a","split":{"focus":0,"shares":[1,1],"panes":[{}, {"chat":"b"}]}}]}
     );
-    try testing.expect(layout.restore(&a));
+    try testing.expect(layout.restore(&a, false));
     try testing.expect(a.selected != null);
     try testing.expectEqualStrings("a", a.selected.?);
     try testing.expect(a.findChat("a").?.archived);
@@ -275,7 +298,7 @@ test "deep lifecycle restored geometry normalizes large shares and rejects invis
         const json = try std.fmt.allocPrint(testing.allocator, "{{\"version\":1,\"tabs\":[{{\"chat\":\"b\",\"split\":{{\"focus\":0,\"shares\":{s},\"panes\":[{{}},{{\"chat\":\"a\"}}]}}}}]}}", .{shares});
         defer testing.allocator.free(json);
         a.settings.setTabLayout(json);
-        try testing.expect(layout.restore(&a));
+        try testing.expect(layout.restore(&a, false));
         if (a.tabs.layout()) |split| {
             var sum: f64 = 0;
             for (split.shares.items) |share| {
@@ -371,7 +394,7 @@ test "deep lifecycle duplicate saved chat identities are restored only once" {
     a.settings.setTabLayout(
         \\{"version":1,"tabs":[{"chat":"b","split":{"focus":0,"shares":[1,1],"panes":[{"tabs":[{}, {"chat":"a"}]},{"chat":"b"}]}},{"chat":"a"}]}
     );
-    try testing.expect(layout.restore(&a));
+    try testing.expect(layout.restore(&a, false));
     var b: usize = 0;
     var archived: usize = 0;
     for (a.tabs.items.items, 0..) |id, ix| {

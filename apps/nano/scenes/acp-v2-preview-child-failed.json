@@ -1,0 +1,60 @@
+{
+  "width": 1280,
+  "height": 820,
+  "scale": 1,
+  "dark": false,
+  "surface": "opaque",
+  "workspaceScope": "local",
+  "open": "chat-syn",
+  "devices": [{"id": "dev-syn"}],
+  "chats": [{
+    "id": "chat-syn",
+    "deviceId": "dev-syn",
+    "title": "Synthetic child outcome",
+    "config": {"harness": "graff"}
+  }],
+  "replies": {"FocusChat": {}, "FetchToolBlob": {}, "WatchDocMessages": []},
+  "transcripts": {
+    "chat-syn": [
+      {"id": "prompt", "role": "user", "parts": [{"id": "text", "kind": "text", "text": "Check the synthetic handoff."}]},
+      {"id": "assistant", "role": "assistant", "status": "complete", "parts": [{
+        "id": "handoff",
+        "kind": "tool",
+        "resolved": true,
+        "call": {"kind": "agentCommunication", "outgoing": true, "childKey": "acp2-child:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+        "subagentRef": "chat-syn--sub--fd5d8f38f7cd3ace",
+        "subagentStatus": "failed"
+      }]}
+    ],
+    "chat-syn--sub--fd5d8f38f7cd3ace": [
+      {"id": "reply", "role": "assistant", "status": "complete", "parts": [{"id": "text", "kind": "text", "text": "A synthetic check could not be completed."}]}
+    ]
+  },
+  "steps": [
+    {"composer": "Synthetic parent draft"},
+    {"clickAt": [450, 623]},
+    {"wait": 0.6},
+    {"expect": "Agent communication"},
+    {"click": "Agent communication"},
+    {"wait": 0.4},
+    {"expect": "A synthetic check could not be completed."},
+    {"expect": "Failed"},
+    {"expectNot": "Done"},
+    {"expectNot": "Follow up on Agent communication"},
+    {"expectNot": "Steer Agent communication"},
+    {"expect": "Synthetic parent draft"},
+    {"snap": "child-failed"},
+    {"clickAt": [1249, 60]},
+    {"expectNot": "A synthetic check could not be completed."},
+    {"expect": "Synthetic parent draft"},
+    {"click": "Agent communication"},
+    {"wait": 0.4},
+    {"expect": "A synthetic check could not be completed."},
+    {"expect": "Failed"},
+    {"expectNot": "Done"},
+    {"expectNot": "Follow up on Agent communication"},
+    {"expectNot": "Steer Agent communication"},
+    {"expect": "Synthetic parent draft"},
+    {"snap": "child-reopened"}
+  ]
+}

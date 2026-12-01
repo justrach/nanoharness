@@ -53,8 +53,20 @@ pub fn Slot(comptime T: type) type {
             s.why.deinit(gpa);
         }
 
+        /// The value to show: the ready one, which a reload keeps on screen
+        /// until its reply replaces it.
         pub fn get(s: *const Self) ?T {
-            return if (s.phase == .ready) s.value else null;
+            return if (s.phase == .ready or s.refreshing()) s.value else null;
+        }
+
+        /// Reloading over a value already shown: drawn dimmed, not as skeletons.
+        pub fn refreshing(s: *const Self) bool {
+            return s.phase == .loading and s.arena != null;
+        }
+
+        /// The phase to draw: a reload over a value draws the value.
+        pub fn shown(s: *const Self) Phase {
+            return if (s.refreshing()) .ready else s.phase;
         }
 
         pub fn take(s: *Self, ar: std.heap.ArenaAllocator, v: T) void {
@@ -155,6 +167,13 @@ pub fn engineUp(a: *App) bool {
 
 pub fn target(a: *App) ?[]const u8 {
     return a.view.accounts.target;
+}
+
+/// The engine connected: a page whose logins failed to load (opened
+/// offline, say) loads again when next drawn, as Agents does.
+pub fn reconnected(a: *App) void {
+    const p = &a.view.accounts;
+    if (p.started and p.snapshot.phase == .failed) p.started = false;
 }
 
 // Loading.
@@ -287,6 +306,9 @@ fn setTarget(a: *App, to: ?[]const u8) void {
     replace(a.gpa, &p.busy_graff, null);
     if (p.graff.arena) |*ar| ar.deinit();
     p.graff = .{ .why = p.graff.why };
+    // Another device's logins and usage are not this one's, even dimmed.
+    p.snapshot.clear();
+    p.usage.clear();
     p.notice.clearRetainingCapacity();
     // The notice was about the last device's key.
     p.key_notice = false;
@@ -572,24 +594,29 @@ fn deviceMenu(c: *ui.Context, a: *App, k: theme.Colors) void {
         ui.text(c, "D\u{200A}E\u{200A}V\u{200A}I\u{200A}C\u{200A}E\u{200A}S", st(c, 10, .{ .weight = .medium, .color = k.muted }));
     }
     const eff = effective(a);
+    const cur = &a.view.popup;
+    cur.begin(.accounts_device);
+    defer cur.end();
     for (sortedDevices(c, a)) |d| {
         ui.key(c, c.print("accounts-device-{s}", .{d.id}));
         const active = eqOpt(eff, d.id);
         const local = eqOpt(a.device_id, d.id);
-        var r = ui.div(c).row().wFull().px(8).py(5).gap(10).itemsCenter().rounded(7);
-        r = if (active) r.bg(if (k.is_harp) k.active else k.selected) else r.hover(k.hover);
+        const r = ui.div(c).row().wFull().px(8).py(5).gap(10).itemsCenter().rounded(7);
         defer r.end();
+        // One lit row, the keys' and the pointer's; the device shown is checked.
+        const it = cur.row(r, if (k.is_harp) k.active else k.selected, active);
         icons.icon(c, platformIcon(d.platform), 16, k.muted, 0);
         const you_w: f32 = if (local) 10 + c.text.width("You", .{ .size = 10.5 }) else 0;
         {
             const n = ui.div(c).row().grow().w(0);
             defer n.end();
-            kit.ellipsisText(c, d.name, st(c, 13, .{ .color = if (active or r.hovered()) k.text else k.text.alpha(0.9) }), w - 10 - 16 - 10 - 10 - 6 - you_w);
+            kit.ellipsisText(c, d.name, st(c, 13, .{ .color = if (active or it.lit) k.text else k.text.alpha(0.9) }), w - 10 - 16 - 10 - 10 - 6 - you_w - (if (active) @as(f32, 22) else 0));
         }
         if (local) ui.text(c, "You", st(c, 10.5, .{ .color = k.muted.alpha(0.35) }));
         kit.dot(c, 6, if (local) k.success else k.ink(0.2));
+        if (active) icons.icon(c, .check, 12, k.muted, 0);
         // This device: no passthrough, the calls stay direct.
-        if (r.clicked()) return setTarget(a, if (local) null else d.id);
+        if (it.picked) return setTarget(a, if (local) null else d.id);
     }
 }
 
@@ -617,9 +644,10 @@ fn codegraff(c: *ui.Context, a: *App, k: theme.Colors, now: i64) void {
         if (rows.ghost(c, k, .{ .label = "View usage" })) _ = nanoui.shell.openUrl("https://codegraff.com/dashboard/usage");
     }
     {
-        const cd = rows.card(c, k, 8);
+        var cd = rows.card(c, k, 8);
+        if (p.usage.refreshing()) cd = cd.opacity(set.refreshing_opacity);
         defer cd.end();
-        switch (p.usage.phase) {
+        switch (p.usage.shown()) {
             .idle, .loading => rows.skeleton(c, k, true, false),
             .failed => quietBody(c, k, c.print("CodeGraff usage unavailable: {s}", .{p.usage.why.items}), 12),
             .ready => if (p.usage.value) |u| usageRow(c, k, u, now) else quietBody(c, k, "Sign in with Codegraff from the account menu to see your usage.", 13),
@@ -701,7 +729,10 @@ fn jobsCard(c: *ui.Context, a: *App, k: theme.Colors) void {
 /// Click to retry, or each provider's rows.
 fn providerSections(c: *ui.Context, a: *App, k: theme.Colors, now: i64) void {
     const p = &a.view.accounts;
-    switch (p.snapshot.phase) {
+    // A reload keeps the rows, a little dimmed, until its reply lands.
+    const body = ui.div(c).column().wFull().opacity(if (p.snapshot.refreshing()) set.refreshing_opacity else 1);
+    defer body.end();
+    switch (p.snapshot.shown()) {
         .idle, .loading => for (accounts.providers) |pv| rows.providerLoading(c, k, pv),
         .failed => if (rows.errorStrip(c, k, p.snapshot.why.items, true)) load(a, .retry),
         .ready => for (accounts.providers) |pv| {
@@ -730,4 +761,27 @@ fn providerSections(c: *ui.Context, a: *App, k: theme.Colors, now: i64) void {
             };
         },
     }
+}
+
+test "perceived speed: a slot that reloads keeps showing its last ready value" {
+    const gpa = std.testing.allocator;
+    var s: Slot(u32) = .{};
+    defer s.deinit(gpa);
+    s.take(.init(gpa), 7);
+    // What `load` does on Refresh and after a login.
+    s.phase = .loading;
+    try std.testing.expectEqual(@as(?u32, 7), s.get());
+    try std.testing.expect(s.refreshing());
+    try std.testing.expectEqual(Phase.ready, s.shown());
+    // With nothing loaded yet there is nothing to show.
+    var empty: Slot(u32) = .{};
+    defer empty.deinit(gpa);
+    empty.phase = .loading;
+    try std.testing.expectEqual(@as(?u32, null), empty.get());
+    try std.testing.expect(!empty.refreshing());
+    try std.testing.expectEqual(Phase.loading, empty.shown());
+    // Clearing (another device) drops the value: skeletons again.
+    s.clear();
+    s.phase = .loading;
+    try std.testing.expectEqual(@as(?u32, null), s.get());
 }

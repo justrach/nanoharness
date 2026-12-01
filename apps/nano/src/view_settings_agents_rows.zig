@@ -69,38 +69,83 @@ fn row(c: *ui.Context, a: *App, k: theme.Colors, d: agents.Descriptor, first: bo
     if (failure != null) push(&acts, &n, .retry);
 
     ui.key(c, c.print("agents-row-{s}", .{id.wire()}));
-    var r = set.row(c, k, first, false);
-    if (signing) r = r.opacity(0.65) else if (!d.installed) r = r.opacity(0.55);
-    defer r.end();
+    const paste_code = signing and p.sign_in.?.paste_code and p.sign_in.?.login_id != null;
     {
-        // `row_tile` with the brand tint kept (Claude's mark stays orange).
-        const mark = icons.harnessMark(id.wire());
-        const t = ui.div(c).row().size(36, 36).center().rounded(10).border(k.border).borderW(1).bg(k.ink(0.03));
-        defer t.end();
-        icons.icon(c, mark.name, 16, mark.brand orelse k.muted, 0);
+        var r = set.row(c, k, first, false);
+        if (signing and !paste_code) r = r.opacity(0.65) else if (!d.installed) r = r.opacity(0.55);
+        defer r.end();
+        {
+            // `row_tile` with the brand tint kept (Claude's mark stays orange).
+            const mark = icons.harnessMark(id.wire());
+            const t = ui.div(c).row().size(36, 36).center().rounded(10).border(k.border).borderW(1).bg(k.ink(0.03));
+            defer t.end();
+            icons.icon(c, mark.name, 16, mark.brand orelse k.muted, 0);
+        }
+        var used: f32 = 36 + 14 + 32 + 14;
+        for (acts[0..n]) |act| used += page.actionW(c, label(act)) + 14;
+        const w = @max(set.inner_w - 2 - 2 * 20 - used, 80);
+        {
+            const col = ui.div(c).column().w(w);
+            defer col.end();
+            page.title(c, k, d.name, w);
+            meta(c, a, k, d, enabled, signing, failure, w);
+        }
+        for (acts[0..n]) |act| {
+            // While another agent installs, the install actions don't act.
+            const inert = busy and (act == .install or act == .update or act == .beta);
+            const clicked = if (inert) inertAction(c, k, label(act)) else shots.action(c, k, label(act));
+            if (clicked) switch (act) {
+                .install, .update => page.install(a, id, false),
+                .beta => page.install(a, id, true),
+                .cancel_install => page.cancelInstall(a),
+                .sign_in, .retry => page.startSignIn(a, id),
+                .cancel_sign_in => page.cancelSignIn(a),
+            };
+        }
+        if (page.toggle(c, k, enabled, rule.interactive)) page.setEnabled(a, id, !enabled);
     }
-    var used: f32 = 36 + 14 + 32 + 14;
-    for (acts[0..n]) |act| used += page.actionW(c, label(act)) + 14;
-    const w = @max(set.inner_w - 2 - 2 * 20 - used, 80);
+    if (paste_code) pasteCodeBar(c, a, k, &p.sign_in.?);
+}
+
+fn pasteCodeBar(c: *ui.Context, a: *App, k: theme.Colors, s: *page.SignIn) void {
+    const p = &a.view.agents;
+    const wrap = ui.div(c).column().wFull().pl(70).pr(20).pb(14).gap(6);
+    defer wrap.end();
+    var submitted = false;
     {
-        const col = ui.div(c).column().w(w);
-        defer col.end();
-        page.title(c, k, d.name, w);
-        meta(c, a, k, d, enabled, signing, failure, w);
+        const line = ui.div(c).row().wFull().gap(8).itemsCenter();
+        defer line.end();
+        {
+            const fr = ui.div(c).row().grow().w(0).px(11).py(6).rounded(8).border(k.ink(0.08)).borderW(1).bg(k.ink(0.04));
+            defer fr.end();
+            const at = c.nodes.items.len;
+            const opts: ui.TextFieldOptions = .{
+                .placeholder = "Paste authorization code",
+                .placeholder_color = k.faint,
+                .width = .fill,
+                .bare = true,
+                .size = 13,
+                .line_height = kit.measured(20),
+            };
+            const r = ui.textField(c, &p.sign_in_code, opts);
+            if (p.focus_sign_in_code) {
+                c.focus = c.node(@intCast(at)).id;
+                c.changed = true;
+                p.focus_sign_in_code = false;
+            }
+            submitted = r.submitted;
+        }
+        const has_code = std.mem.trim(u8, p.sign_in_code.text(), " \t\r\n").len > 0;
+        const submit_label: []const u8 = if (s.submitting) "Verifying…" else "Submit";
+        var btn = ui.div(c).row().px(12).py(6).rounded(8).bg(k.solid);
+        if (s.submitting or !has_code) btn = btn.opacity(0.5);
+        defer btn.end();
+        ui.text(c, submit_label, set.st(c, 12, .{ .weight = .medium, .color = k.on_solid }));
+        if ((btn.clicked() or submitted) and !s.submitting) page.submitSignInCode(a);
     }
-    for (acts[0..n]) |act| {
-        // While another agent installs, the install actions don't act.
-        const inert = busy and (act == .install or act == .update or act == .beta);
-        const clicked = if (inert) inertAction(c, k, label(act)) else shots.action(c, k, label(act));
-        if (clicked) switch (act) {
-            .install, .update => page.install(a, id, false),
-            .beta => page.install(a, id, true),
-            .cancel_install => page.cancelInstall(a),
-            .sign_in, .retry => page.startSignIn(a, id),
-            .cancel_sign_in => page.cancelSignIn(a),
-        };
+    if (s.submit_err) |err_text| {
+        ui.text(c, err_text, set.st(c, 12, .{ .wrap = true, .color = k.danger_muted.alpha(0.9) }));
     }
-    if (page.toggle(c, k, enabled, rule.interactive)) page.setEnabled(a, id, !enabled);
 }
 
 fn push(acts: *[4]Action, n: *usize, act: Action) void {

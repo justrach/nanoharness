@@ -47,24 +47,13 @@ pub fn docked(c: *ui.Context, a: *App, k: theme.Colors) void {
     // the queue's scroll viewport or use decorative padding as scroll content.
     const outer = ui.div(c).column().wFull().px(16).pb(if (a.selected == null and @import("view_newchat.zig").needsTargetRow(c, a, w)) @as(f32, 64) else 40).gap(if (queued) queue_view.gap else 0).itemsCenter();
     defer outer.end();
-    // Anchor the work cue to the whole dock so it clears queued rows.
-    {
-        const work = @import("view_turn_work.zig");
-        if (work.changes(c, a)) |t| {
-            ui.key(c, "dock-overlays");
-            const top = ui.div(c).column().w(w).h(0);
-            defer top.end();
-            ui.key(c, "turn-work-cue");
-            const cue = ui.div(c).row().absolute().offset(-8, -(work.cardHeight(c, a, t, w + 16) + work.gap));
-            defer cue.end();
-            work.card(c, a, k, t, w + 16);
-        }
-    }
     // Keyed: the tray coming and going must not change the input's id
     // (which would take its focus).
     dictationStatus(c, a, k, w);
     ui.key(c, "queue-tray");
     _ = queue_view.tray(c, a, k, w);
+    ui.key(c, "composer-stopping");
+    stoppingBanner(c, a, k, w);
     ui.key(c, "composer-notice");
     noticeBanner(c, a, k, w, queued);
     ui.key(c, "composer");
@@ -269,7 +258,7 @@ pub fn pill(c: *ui.Context, a: *App, k: theme.Colors, w: f32, shape: Shape, corn
 const dictate = @import("app_dictation.zig");
 
 fn attachButtons(c: *ui.Context, a: *App, k: theme.Colors, show_mic: bool) void {
-    if (kit.iconButton(c, k, .paperclip, .{ .size = 28, .radius = 14, .icon = 18 }))
+    if (kit.iconButton(c, k, .paperclip, .{ .size = 28, .radius = 14, .icon = 18, .tip = .{ .text = "Attach files" } }))
         attachments.pick(a);
     // The mic shows where the device's Codex voice was found, and while a
     // session is live.
@@ -286,7 +275,9 @@ fn micButton(c: *ui.Context, a: *App, k: theme.Colors) bool {
     const busy = s.running != null and !listening;
     const level = std.math.clamp(s.level, 0, 1);
     ui.key(c, "composer-dictate");
-    const base = ui.div(c).row().size(28, 28).center().roundedFull().circular();
+    // What a click does now (`dictate.toggle`): start, finish, or cancel.
+    const label: []const u8 = if (listening) "Stop dictation" else if (busy) "Cancel dictation" else "Dictate";
+    const base = @import("view_tooltip.zig").on(ui.div(c).row().size(28, 28).center().roundedFull().circular(), k, .{ .text = label });
     const b = if (listening) base.bg(k.danger.alpha(0.10 + 0.30 * level)) else kit.listenerHover(&a.view.hovers, base, k.ink(0.10)).div;
     defer b.end();
     icons.icon(c, .microphone, 17, if (listening) k.danger else if (busy) k.faint else k.muted, 0);
@@ -311,6 +302,19 @@ pub fn dictationStatus(c: *ui.Context, a: *App, k: theme.Colors, w: f32) void {
     defer row.end();
     _ = c.leaf(.{ .width = .{ .px = 5 }, .height = .{ .px = 5 }, .radius = 2.5, .background = dot }, .none, null);
     kit.ellipsisText(c, text, .{ .size = 11, .line_height = 14, .color = k.faint }, w - 16 - 11);
+}
+
+/// A stop asked for and not yet landed (app_optimistic.zig): the same small
+/// square the session's row, tab and caption show for Stopping.
+fn stoppingBanner(c: *ui.Context, a: *const App, k: theme.Colors, w: f32) void {
+    if (!a.optimistic.isStopping(a.selected)) return;
+    const wrap = ui.div(c).row().w(w).pb(6).justifyEnd();
+    defer wrap.end();
+    const badge = ui.div(c).row().px(10).py(4).gap(6).itemsCenter().rounded(8)
+        .bg(k.ink(if (k.dark) 0.08 else 0.05)).border(k.border).borderW(1);
+    defer badge.end();
+    _ = c.leaf(.{ .width = .{ .px = 8 }, .height = .{ .px = 8 }, .radius = 2, .background = k.muted }, .none, null);
+    ui.text(c, "Stopping…", .{ .size = 12, .color = k.muted });
 }
 
 /// Separate, width-bounded composer status region (#44). Lives above the keyed
@@ -447,13 +451,8 @@ fn input(c: *ui.Context, a: *App, k: theme.Colors, shape: Shape) void {
     if (a.queue_edit != null and c.shortcut(.{ .key = ui.Shortcut.escape })) a.queueFinishEdit(.cancel);
 }
 
-/// The message caret (composer.rs, the input's paint: "a rounded accent
-/// bar, inset from the line box"): 3 points wide, 2 short of the line box
-/// top and bottom, 1.5 round, in the primary accent (the user's accent
-/// override included). It blinks at 500 ms and is solid after an edit or
-/// a caret move, as nanoui's caret already does.
-/// GPUI's insertion caret: a hairline on the glyph, not a 3-point block.
-pub const message_caret: ui.TextFieldCaret = .{ .width = 3, .inset = 1, .radius = 1.5 };
+/// Keep the accent caret thin so it doesn't cover adjacent punctuation.
+pub const message_caret: ui.TextFieldCaret = .{ .width = 1.5, .inset = 1, .radius = 0.75 };
 
 /// ↑ at the text's start or ↓ at its end steps through the chat's earlier
 /// prompts (`history_step`, `navigate_prompt_history`), unless a question,
@@ -623,8 +622,11 @@ pub fn chipWithMax(c: *ui.Context, a: *App, k: theme.Colors, max_w_override: ?f3
     const live_label_w = @ceil(c.text.width(live_label, chip_measure_style));
     const live_suffix_w: f32 = if (live_suffix) |sfx| 6 + @ceil(c.text.width(sfx, chip_measure_style)) else 0;
     if (live_label_w + live_suffix_w <= text_room) {
-        kit.rollText(c, "composer-model-label", live_label, label_st);
-        if (live_suffix) |sfx| kit.rollText(c, "composer-effort-suffix", sfx, suffix_st);
+        // Only a pick rolls the label; a chat or tab switch changes it at once.
+        const roll = a.view.roll_model_label;
+        var changed = kit.rollTextWhen(c, "composer-model-label", live_label, label_st, roll);
+        if (live_suffix) |sfx| changed = kit.rollTextWhen(c, "composer-effort-suffix", sfx, suffix_st, roll) or changed;
+        if (changed) a.view.roll_model_label = false;
     } else {
         kit.ellipsisText(c, live_label, label_st, text_room);
     }
@@ -682,28 +684,85 @@ fn chipMaker(a: *App) ?icons.Name {
 
 /// A label still loading: a 56 by 11 bar whose opacity breathes between
 /// 0.35 and 0.75 every 2.4 s (popover.rs `skeleton_bar`).
-fn skeleton(c: *ui.Context) void {
-    const phase = @sin(@as(f32, @floatCast(c.time)) * std.math.tau / 2.4) * 0.5 + 0.5;
-    kit.loaderFrame(c, 1.0 / 30.0);
+pub fn skeleton(c: *ui.Context) void {
+    // Reduced motion: a still bar, and no frames for it.
+    const phase: f32 = if (c.reduced_motion) 0.5 else @sin(@as(f32, @floatCast(c.time)) * std.math.tau / 2.4) * 0.5 + 0.5;
+    if (!c.reduced_motion) kit.loaderFrame(c, 1.0 / 30.0);
     _ = c.leaf(.{ .width = .{ .px = 56 }, .height = .{ .px = 11 }, .radius = 5.5, .background = c.theme.text.alpha(0.08 * (0.35 + 0.4 * phase)) }, .none, null);
+}
+
+pub const SendFacts = struct {
+    empty: bool,
+    running: bool,
+    stopping: bool = false,
+    chat_blocked: bool = false,
+    uploads_ready: bool = true,
+    connected: bool = true,
+};
+
+pub const SendButton = struct {
+    stop: bool,
+    stopping: bool = false,
+    /// Drawn faint: a click would not send now.
+    dimmed: bool,
+    /// A click does something: sends, stops, or says why it can't send.
+    acts: bool,
+};
+
+/// The Send/Stop button's state. It is dimmed whenever a click can't send
+/// (nothing typed, the engine down, a plain chat with no Auto tier,
+/// uploads still going). With the engine down a click still reaches
+/// `App.send`, which says so instead of failing silently.
+pub fn sendButton(f: SendFacts) SendButton {
+    const stop = f.running and f.empty;
+    if (stop and f.stopping) return .{ .stop = true, .stopping = true, .dimmed = true, .acts = false };
+    if (stop) return .{ .stop = true, .stopping = false, .dimmed = false, .acts = true };
+    const sendable = !f.empty and !f.chat_blocked and f.uploads_ready;
+    return .{ .stop = false, .stopping = false, .dimmed = !sendable or !f.connected, .acts = sendable };
+}
+
+test "send button dims when it can't send and still explains a disconnected send" {
+    const t = std.testing;
+    try t.expectEqual(SendButton{ .stop = false, .dimmed = true, .acts = false }, sendButton(.{ .empty = true, .running = false }));
+    try t.expectEqual(SendButton{ .stop = false, .dimmed = false, .acts = true }, sendButton(.{ .empty = false, .running = false }));
+    try t.expectEqual(SendButton{ .stop = false, .dimmed = true, .acts = true }, sendButton(.{ .empty = false, .running = false, .connected = false }));
+    try t.expectEqual(SendButton{ .stop = false, .dimmed = true, .acts = false }, sendButton(.{ .empty = false, .running = false, .uploads_ready = false }));
+    try t.expectEqual(SendButton{ .stop = true, .dimmed = false, .acts = true }, sendButton(.{ .empty = true, .running = true }));
+}
+
+/// What the round button does: the palette's words for stopping.
+pub fn sendTip(stop: bool) []const u8 {
+    return if (stop) "Stop running session" else "Send";
+}
+
+test "the send button says Send, or Stop running session mid-run" {
+    try std.testing.expectEqualStrings("Send", sendTip(false));
+    try std.testing.expectEqualStrings("Stop running session", sendTip(true));
 }
 
 /// Send (or queue, while a run goes); Stop with nothing typed mid-run.
 fn send(c: *ui.Context, a: *App, k: theme.Colors, pad_left: f32) void {
     const empty = std.mem.trim(u8, a.composer.text(), " \n\t").len == 0 and attachments.count(a) == 0 and quotes.count(a) == 0;
-    const running = a.selectedStatus() == .working;
-    const stop = running and empty;
-    // Dimmed only when it can't send at all; an empty box just does nothing.
-    const blocked = !stop and (@import("app_agent.zig").chatSendBlocked(a) or !attachments.ready(a));
+    const state = sendButton(.{
+        .empty = empty,
+        .running = a.selectedStatus() == .working,
+        .stopping = a.optimistic.isStopping(a.selected),
+        .chat_blocked = @import("app_agent.zig").chatSendBlocked(a),
+        .uploads_ready = attachments.ready(a),
+        .connected = a.engine.state == .connected,
+    });
+    const stop = state.stop;
     const pad = ui.div(c).row().pl(pad_left);
     defer pad.end();
     // Filled with the primary accent, its glyph contrast-checked on it
     // (`render_send_button`, `on_primary_accent`). `.circular()` renders a
     // true analytical Euclidean circle rather than a squircle polygon.
     var b = ui.div(c).row().size(28, 28).center().roundedFull().circular().bg(k.accent);
-    b = b.opacity(if (blocked) 0.35 else if (b.hovered()) 0.85 else 1);
+    b = @import("view_tooltip.zig").on(b, k, .{ .text = sendTip(stop) });
+    b = b.opacity(if (state.dimmed) 0.35 else if (b.hovered()) 0.85 else 1);
     defer b.end();
-    if (b.clicked() and !blocked and (stop or !empty)) {
+    const label: []const u8 = if (state.stopping) "Stopping…" else if (stop) "Stop" else "Send";
+    if (@import("control_behavior.zig").activate(c, b.control(), k, label, state.acts, false)) {
         if (stop) a.interrupt() else a.send();
     }
     if (stop) {

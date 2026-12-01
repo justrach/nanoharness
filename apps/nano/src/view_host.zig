@@ -47,14 +47,29 @@ fn subagentSurface(c: *ui.Context, a: *App, k: theme.Colors, s: *@import("app_su
 
     // Resolve live state and model from the parent transcript + WatchToolProgress.
     var model: []const u8 = "";
-    var sub_state: aw.AgentState = if (!s.frozen and !s.transcript.complete) .running else .completed;
+    // Without its chip in a loaded parent, a settled child's outcome is unknown.
+    var sub_state: aw.AgentState = if (!s.frozen and !s.transcript.complete) .running else .ended;
     const session = @import("workspace.zig").sessionOf(a.sessions.items, s.parent);
     const parent_working = if (session) |row| row.status == .working else false;
     const selected_parent = if (a.selected) |id| std.mem.eql(u8, id, s.parent) else false;
     const parent_transcript = if (selected_parent) &a.transcript else if (a.peer(s.parent)) |peer| &peer.transcript else &s.transcript;
     for (parent_transcript.entries.items) |*e| {
         for (e.parts.items) |*p| {
-            if (!p.agent or !std.mem.eql(u8, p.subagent_ref, s.doc)) continue;
+            if (!std.mem.eql(u8, p.subagent_ref, s.doc)) continue;
+            if (s.read_only) {
+                if (!p.agent_communication) continue;
+                // The handoff's own ToolResult says only that the message
+                // was delivered. Never use it as the child's outcome.
+                sub_state = switch (p.subagent_status orelse .unknown) {
+                    .running => if (s.transcript.complete) .ended else .running,
+                    .done => .completed,
+                    .failed => .failed,
+                    .cancelled => .cancelled,
+                    .disconnected, .unknown => .ended,
+                };
+                continue;
+            }
+            if (!p.agent) continue;
             const live = @import("app_progress.zig").forChat(a, s.parent).find(p.id);
             sub_state = aw.resolveAgentState(
                 if (live) |l| l.state else null,
@@ -87,18 +102,19 @@ fn subagentSurface(c: *ui.Context, a: *App, k: theme.Colors, s: *@import("app_su
             const pill_bg = switch (sub_state) {
                 .running => k.accent.alpha(0.14),
                 .failed => k.danger.alpha(0.14),
-                .completed, .cancelled => k.ink(0.06),
+                .completed, .cancelled, .ended => k.ink(0.06),
             };
             const pill_fg = switch (sub_state) {
                 .running => k.accent,
                 .failed => k.danger,
-                .completed, .cancelled => k.muted,
+                .completed, .cancelled, .ended => k.muted,
             };
             const pill_label = switch (sub_state) {
                 .running => "Running",
                 .completed => "Done",
                 .failed => "Failed",
                 .cancelled => "Stopped",
+                .ended => "Ended",
             };
             const pill = ui.div(c).row().h(22).px(8).gap(5).itemsCenter().rounded(11).bg(pill_bg);
             if (sub_state == .running) vaw.paintSpinner(c, 10, 1.35, k.accent, k.accent.alpha(0.22));
@@ -113,6 +129,14 @@ fn subagentSurface(c: *ui.Context, a: *App, k: theme.Colors, s: *@import("app_su
     }
     _ = c.leaf(.{ .width = .fill, .height = .{ .px = 1 }, .background = k.border }, .none, null);
 
+    // The feed's error, in the transcript's error style, while it retries.
+    if (s.error_text) |message| {
+        ui.key(c, "subagent-feed-error");
+        const pad = ui.div(c).column().wFull().px(14).pt(12);
+        defer pad.end();
+        @import("view_transcript.zig").noticeChip(c, &a.view.copy_feedback, k, "Couldn't load this subagent's transcript", message).end();
+    }
+
     // 2. Scrollable subagent transcript.
     _ = @import("view_transcript.zig").entries(
         c,
@@ -124,6 +148,7 @@ fn subagentSurface(c: *ui.Context, a: *App, k: theme.Colors, s: *@import("app_su
         14,
     );
 
+    if (s.read_only) return;
     // 3. Mid-task Steer subagent bar (routes through parent session, never FocusChat/Run on s.doc).
     _ = c.leaf(.{ .width = .fill, .height = .{ .px = 1 }, .background = k.border }, .none, null);
     {
@@ -148,7 +173,7 @@ fn subagentSurface(c: *ui.Context, a: *App, k: theme.Colors, s: *@import("app_su
         });
         const trimmed = std.mem.trim(u8, a.view.subagent_steer.text(), " \t\r\n");
         const can_send = trimmed.len > 0 and a.engine.state == .connected;
-        var send_btn = ui.div(c).row().size(22, 22).center().rounded(11).bg(if (can_send) k.accent else k.ink(0.06));
+        var send_btn = tip.on(ui.div(c).row().size(22, 22).center().rounded(11).bg(if (can_send) k.accent else k.ink(0.06)), k, .{ .text = "Send" });
         if (can_send) send_btn = kit.pressFeedback(send_btn.control());
         icons.icon(c, .@"arrow-up", 11, if (can_send) .hex(0xffffff) else k.faint, 0);
         const clicked_send = send_btn.clicked() and can_send;
@@ -161,7 +186,7 @@ fn subagentSurface(c: *ui.Context, a: *App, k: theme.Colors, s: *@import("app_su
 }
 
 pub fn submitSubagentSteer(a: *App, s: *const @import("app_subagents.zig").Agent, text: []const u8) void {
-    if (!s.belongsTo(a.selected) or a.engine.state != .connected) return;
+    if (s.read_only or !s.belongsTo(a.selected) or a.engine.state != .connected) return;
     const selected_parent = if (a.selected) |id| std.mem.eql(u8, id, s.parent) else false;
     const q = @import("app_queue.zig");
     const prompt = std.fmt.allocPrint(a.gpa, "For subagent \"{s}\": {s}", .{ s.title, text }) catch return;
@@ -201,8 +226,8 @@ fn band(c: *ui.Context, a: *App, k: theme.Colors) void {
         var chip = ui.div(c).row().size(112, 24).px(6).gap(5).itemsCenter().rounded(6).clip();
         chip = if (on) chip.bg(k.wash(0.10)) else chip.hover(k.wash(0.06));
         // `SurfaceTabTooltip`: a file tab's path.
-        if (t.kind == .file) chip = tip.on(chip, k, .{ .text = t.path, .delay = tip.quick, .look = .tab });
-        if (t.browser) |browser| chip = tip.on(chip, k, .{ .text = c.print("{s}", .{browser.address.text()}), .delay = tip.quick, .look = .tab });
+        if (t.kind == .file) chip = tip.on(chip, k, .{ .text = t.path, .look = .tab });
+        if (t.browser) |browser| chip = tip.on(chip, k, .{ .text = c.print("{s}", .{browser.address.text()}), .look = .tab });
         defer chip.end();
         const hot = chip.hovered();
         if (chip.clicked() and !on) show = i;
@@ -215,7 +240,7 @@ fn band(c: *ui.Context, a: *App, k: theme.Colors) void {
         kit.fadeText(c, title, .{ .size = 11.5, .color = if (on) k.text else k.muted }, if (hot) 62 else 82);
         if (hot) {
             ui.spacer(c);
-            const x = ui.div(c).row().size(16, 16).center().rounded(4).hover(k.wash(0.12));
+            const x = tip.on(ui.div(c).row().size(16, 16).center().rounded(4).hover(k.wash(0.12)), k, .{ .text = "Close tab" });
             defer x.end();
             if (x.clicked()) close = i;
             icons.icon(c, .close, 10, k.muted, 0);
@@ -259,7 +284,7 @@ fn file(c: *ui.Context, a: *App, k: theme.Colors, path: []const u8) void {
     const editor = if (a.panels.activeTab()) |tab| tab.editor else null;
     {
         // The breadcrumbs' `FileEditorTooltip`: the whole path.
-        const bar = tip.on(ui.div(c).row().wFull().h(36).px(12).gap(5).itemsCenter().border(k.border).borderW(0).clip(), k, .{ .text = path, .delay = tip.quick, .look = .file });
+        const bar = tip.on(ui.div(c).row().wFull().h(36).px(12).gap(5).itemsCenter().border(k.border).borderW(0).clip(), k, .{ .text = path, .look = .file });
         defer bar.end();
         {
             const crumbs = ui.div(c).row().grow().w(0).gap(5).itemsCenter().clip();

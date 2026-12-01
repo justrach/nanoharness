@@ -5,10 +5,12 @@ const App = @import("app.zig").App;
 const theme = @import("theme.zig");
 const icons = @import("icons.zig");
 const kit = @import("view_kit.zig");
+const status_view = @import("view_status.zig");
 const chrome = @import("panel_chrome.zig");
 const tabs = @import("tabs.zig");
 const strip = @import("view_tab_strip.zig");
 const tip = @import("view_tooltip.zig");
+const shortcuts = @import("shortcuts.zig");
 const caption = @import("window_chrome.zig");
 const panel_chrome = @import("view_panel_chrome.zig");
 
@@ -93,11 +95,16 @@ pub fn trailingModeButtonsWidth(a: *const App) f32 {
 }
 
 pub fn utilityWidth(a: *const App) f32 {
+    const caption_controls = usesWindowedChatCaption(a);
+    const collapsed = a.view.sidebar_width <= 1;
     const widths = [_]f32{
         if (@import("view_sandbox_strip.zig").toolbarVisible(a)) @import("view_sandbox_strip.zig").toolbar_width else 0,
         @import("view_updates.zig").topbarUpdatesWidth(a),
         trailingModeButtonsWidth(a),
         if (showSidePanelToggle(a)) 28 else 0,
+        if (caption_controls and collapsed) 24 else 0,
+        if (caption_controls and collapsed) 24 else 0,
+        if (caption_controls) 24 else 0,
     };
     var total: f32 = 0;
     for (widths) |w| if (w > 0) {
@@ -269,29 +276,30 @@ fn otherWorkspaces(c: *ui.Context, a: *App, k: theme.Colors, count: usize, width
 
 fn newTab(c: *ui.Context, a: *App, k: theme.Colors) void {
     ui.key(c, "instrument-new-tab");
-    if (kit.iconButton(c, k, .plus, .{ .icon = 14, .label = "New tab" })) a.newTab();
+    // Bare by design: tests_ui_tab_strip keeps New tab accessible without a bubble.
+    if (kit.iconButton(c, k, .plus, .{ .icon = 14, .label = "New tab", .tip = .{ .text = "" } })) a.newTab();
 }
 
-fn chatNeedsInput(a: *const App, id: ?[]const u8) bool {
-    return if (id) |chat| @import("app_question.zig").needsInput(a, chat) else false;
+/// The slot's pane menu is open on `target` (its chevron says nothing then).
+fn paneMenuOpen(a: *const App, target: strip.Panel) bool {
+    const state = &a.view.strip;
+    return state.menu == .panel and strip.same(state.target, target);
 }
 
-fn workspaceNeedsInput(a: *const App, ws: usize) bool {
-    if (chatNeedsInput(a, workspaceChatId(a, ws))) return true;
+/// The loudest state among a workspace tab's chats: its own, its panes'
+/// and their tab groups'.
+fn workspaceState(a: *const App, ws: usize) status_view.Loudest {
+    var out: status_view.Loudest = .one(a, workspaceChatId(a, ws));
     if (ws < a.tabs.splits.items.len) if (a.tabs.splits.items[ws]) |s| {
-        for (s.panes.items) |id| if (chatNeedsInput(a, id)) return true;
-        for (&s.groups) |*g| for (g.items.items) |tab| if (chatNeedsInput(a, tab.chat)) return true;
+        for (s.panes.items) |id| out.take(a, id);
+        for (&s.groups) |*g| for (g.items.items) |tab| out.take(a, tab.chat);
     };
-    return false;
+    return out;
 }
 
-fn questionMark(c: *ui.Context, k: theme.Colors, pending: bool) bool {
-    if (!pending) return false;
-    ui.key(c, "tab-question-attention");
-    const badge = ui.div(c).size(14, 14).center().rounded(5).bg(k.warning.alpha(0.15));
-    defer badge.end();
-    ui.text(c, "?", .{ .size = 11, .weight = .semibold, .color = k.warning });
-    return true;
+/// A tab's state glyph in its leading slot; false for idle.
+fn tabState(c: *ui.Context, k: theme.Colors, l: status_view.Loudest, box: f32) bool {
+    return status_view.glyph(c, k, l.state, .{ .box = box, .dot = 7, .surface = .tab, .chat = l.chat });
 }
 
 pub fn workspaceChatId(a: *const App, ws: usize) ?[]const u8 {
@@ -324,7 +332,7 @@ fn topWorkspacePill(c: *ui.Context, a: *App, k: theme.Colors, ws: usize, pill_w:
     const pill_wu: u32 = @intFromFloat(@round(@max(0, pill_w)));
     const reserve_close = hover_rules.tabControlsReserve(pill_wu, false, true);
     const label_budget: f32 = @floatFromInt(hover_rules.tabLabelWidth(pill_wu, false, pill_hot, true) -| 16);
-    if (!questionMark(c, k, workspaceNeedsInput(a, ws))) icons.icon(c, if (panes_n > 1) .widget else .@"chat-round-line", 13, vis.icon, 0);
+    if (!tabState(c, k, workspaceState(a, ws), 13)) icons.icon(c, if (panes_n > 1) .widget else .@"chat-round-line", 13, vis.icon, 0);
     kit.ellipsisText(c, t_name, .{ .size = 11.5, .line_height = 14, .weight = vis.weight, .color = vis.fg }, label_budget);
     var closed = false;
     if (reserve_close > 0) {
@@ -333,7 +341,7 @@ fn topWorkspacePill(c: *ui.Context, a: *App, k: theme.Colors, ws: usize, pill_w:
         const op: f32 = @as(f32, @floatFromInt(hover_rules.tabCloseGlyphOpacityPct(false, pill_hot, true))) / 100.0;
         const close_wrap = ui.div(c).row().size(16, 16).center().opacity(op);
         defer close_wrap.end();
-        if (kit.iconButton(c, k, .close, .{ .size = 16, .radius = 4, .icon = 10, .tip = if (pill_hot) .{ .text = "Close tab" } else null }) and pill_hot) {
+        if (kit.iconButton(c, k, .close, .{ .size = 16, .radius = 4, .icon = 10, .label = "Close tab", .tip = .{ .text = if (pill_hot) tip.withChord(c, "Close tab", shortcuts.close_pane) else "" } }) and pill_hot) {
             closed = true;
             strip.queue(a, .{ .close_global_tab = ws });
         }
@@ -395,7 +403,7 @@ fn inactiveTabPill(c: *ui.Context, a: *App, k: theme.Colors, slot_ix: usize, pan
     const pill_wu: u32 = @intFromFloat(@round(@max(0, pill_w)));
     const reserve_close = hover_rules.tabControlsReserve(pill_wu, false, true);
     const label_budget: f32 = @floatFromInt(hover_rules.tabLabelWidth(pill_wu, false, pill_hot, true) -| 16);
-    if (!questionMark(c, k, chatNeedsInput(a, chat_id))) icons.icon(c, .@"chat-round-line", 13, vis.icon, 0);
+    if (!tabState(c, k, .one(a, chat_id), 13)) icons.icon(c, .@"chat-round-line", 13, vis.icon, 0);
     kit.ellipsisText(c, t_name, .{ .size = 11.5, .line_height = 14, .weight = vis.weight, .color = vis.fg }, label_budget);
     var pill_closed = false;
     if (reserve_close > 0) {
@@ -404,7 +412,7 @@ fn inactiveTabPill(c: *ui.Context, a: *App, k: theme.Colors, slot_ix: usize, pan
         const op: f32 = @as(f32, @floatFromInt(hover_rules.tabCloseGlyphOpacityPct(false, pill_hot, true))) / 100.0;
         const close_wrap = ui.div(c).row().size(16, 16).center().opacity(op);
         defer close_wrap.end();
-        if (kit.iconButton(c, k, .close, .{ .size = 16, .radius = 4, .icon = 10, .tip = if (pill_hot) .{ .text = "Close tab" } else null }) and pill_hot) {
+        if (kit.iconButton(c, k, .close, .{ .size = 16, .radius = 4, .icon = 10, .label = "Close tab", .tip = .{ .text = if (pill_hot) tip.withChord(c, "Close tab", shortcuts.close_pane) else "" } }) and pill_hot) {
             pill_closed = true;
             strip.queue(a, .{ .close_panel_tab = .{ .pane = pane, .tab = tab_ix } });
         }
@@ -449,13 +457,8 @@ fn slotBox(c: *ui.Context, a: *App, k: theme.Colors, target: strip.Panel, ix: us
     const show_controls = hot or c.focus == c.node(box.index).id;
     const menu_count = strip.tabCount(a, target);
     var handled = false;
-    if (questionMark(c, k, if (target == .chat) chatNeedsInput(a, strip.chatId(a, target.chat)) else false)) {
-        // The question remains dormant; this badge never requests focus.
-    } else if (strip.attention(a, target, k)) |color| {
-        const mark = ui.div(c).row().size(14, 14).center();
-        defer mark.end();
-        ui.div(c).size(7, 7).rounded(3.5).bg(color).end();
-    } else icons.icon(c, strip.glyph(a, target), 14, if (github_child) k.accent else vis.icon, 0);
+    // A question stays dormant: the glyph never requests focus.
+    if (!tabState(c, k, strip.attention(a, target), 14)) icons.icon(c, strip.glyph(a, target), 14, if (github_child) k.accent else vis.icon, 0);
     {
         const text = ui.div(c).column().grow().w(0).clip();
         defer text.end();
@@ -535,14 +538,20 @@ fn slotBox(c: *ui.Context, a: *App, k: theme.Colors, target: strip.Panel, ix: us
     }
     if (show_controls and width >= 220) {
         ui.key(c, "slot-add");
-        if (kit.iconButton(c, k, .plus, .{ .size = 18, .radius = 4, .icon = 11, .tip = .{ .text = if (target == .chat) "New tab" else "New surface" } })) {
+        if (kit.iconButton(c, k, .plus, .{
+            .size = 18,
+            .radius = 4,
+            .icon = 11,
+            .label = if (target == .chat) "New tab" else "New surface",
+            .tip = .{ .text = if (target == .chat) tip.withKey(c, &a.settings, "New tab", "newSession") else "New surface" },
+        })) {
             handled = true;
             if (target == .chat) a.newTab() else strip.queue(a, .{ .new = target });
         }
     }
     if ((target != .chat and menu_count > 1) or show_controls) {
         ui.key(c, "slot-menu");
-        const button = ui.div(c).row().h(18).minW(18).px(3).gap(2).center().rounded(4).hover(k.ink(0.10)).control();
+        const button = tip.on(ui.div(c).row().h(18).minW(18).px(3).gap(2).center().rounded(4).hover(k.ink(0.10)).control(), k, .{ .text = if (paneMenuOpen(a, target)) "" else "Pane options" });
         defer button.end();
         if (target != .chat and menu_count > 1) ui.text(c, c.print("{d}", .{menu_count}), .{ .size = 11, .color = k.muted });
         icons.icon(c, .@"alt-arrow-down", 11, k.muted, 0);
@@ -558,7 +567,7 @@ fn slotBox(c: *ui.Context, a: *App, k: theme.Colors, target: strip.Panel, ix: us
     }
     if (show_controls and width >= chrome.slot_room_for_close) {
         ui.key(c, "slot-close");
-        if (kit.iconButton(c, k, .close, .{ .size = 18, .radius = 4, .icon = 11, .tip = .{ .text = "Close tab" } })) {
+        if (kit.iconButton(c, k, .close, .{ .size = 18, .radius = 4, .icon = 11, .label = "Close tab", .tip = .{ .text = tip.withChord(c, "Close tab", shortcuts.close_pane) } })) {
             handled = true;
             switch (target) {
                 .chat => |pane| strip.queue(a, .{ .close_panel_tab = .{ .pane = pane, .tab = if (a.tabs.layout()) |s| s.groups[pane].active else 0 } }),
@@ -683,6 +692,11 @@ pub fn singleSpec(a: *const App) SingleSpec {
     };
 }
 
+pub fn usesWindowedChatCaption(a: *const App) bool {
+    return a.settings.uiMode() == .zen and !a.view.full_screen and !a.view.settings_open and
+        a.selected != null and strip.count(a) == 1 and singleSpec(a).n == 1;
+}
+
 pub fn singleItemChat(a: *const App, spec: SingleSpec, ix: usize) ?[]const u8 {
     return switch (spec.itemAt(ix)) {
         .global => |ws| workspaceChatId(a, ws),
@@ -726,7 +740,16 @@ fn single(c: *ui.Context, a: *App, k: theme.Colors, left: f32) void {
     const spec = singleSpec(a);
     const n = spec.n;
     const selected = spec.selected;
-    const lane_x = if (zen) zenTabStartX(a) else a.view.sidebar_width + left;
+    // One windowed Zen conversation reads as a caption, not a selected tab in an empty strip.
+    const lone_caption = usesWindowedChatCaption(a);
+    const caption_text: ui.TextStyle = .{ .size = 11.5, .line_height = 15, .weight = .semibold, .color = k.text };
+    const caption_dot_w: f32 = 5;
+    const lane_x = if (lone_caption)
+        @max(caption.leading, a.view.chrome.x + 16) - 8
+    else if (zen)
+        zenTabStartX(a)
+    else
+        a.view.sidebar_width + left;
     const available = if (zen)
         @max(0, c.size.w - lane_x - dev_room - caption.trailing - right_extra - 12)
     else
@@ -748,7 +771,8 @@ fn single(c: *ui.Context, a: *App, k: theme.Colors, left: f32) void {
     ui.key(c, "panel-tabs");
     const lane = ui.div(c).fixed().offset(lane_x, chrome.tab_top).size(available, chrome.tab_height + chrome.tab_top).clip().layer(2);
     defer lane.end();
-    const row = ui.div(c).absolute().offset(0, 0).row().h(chrome.tab_height).gap(3).itemsCenter();
+    var row = ui.div(c).absolute().offset(0, 0).row().h(chrome.tab_height).gap(3).itemsCenter();
+    if (lone_caption) row = row.wFull().justifyEnd();
     defer row.end();
     for (win_start..win_end) |ix| {
         const item = spec.itemAt(ix);
@@ -759,35 +783,40 @@ fn single(c: *ui.Context, a: *App, k: theme.Colors, left: f32) void {
         };
         const ch = if (chat) |id| a.findChat(id) else null;
         const label = if (ch) |v| @import("view_sidebar.zig").chatLabel(v) else "New tab";
-        const pill_w: f32 = if (zen and n == 1)
+        const pill_w: f32 = if (lone_caption)
+            @min(slot_w, @ceil(c.text.width(label, caption_text)) + 16 + caption_dot_w + 6 + 14 + 6 + 22)
+        else if (zen and n == 1)
             @min(slot_w, @max(140, c.text.width(label, .{ .size = 12.5, .weight = .medium }) + 58))
         else
             slot_w;
         ui.key(c, c.print("panel-tab-{d}", .{ix}));
         const active = ix == selected;
         var cap = ui.div(c).row().size(pill_w, if (zen) @as(f32, 28) else 30).px(8).gap(6).itemsCenter().rounded(7).clip().control();
-        cap = applyTabBox(cap, k, tabStyle(k, active, false), active);
+        if (!lone_caption) cap = applyTabBox(cap, k, tabStyle(k, active, false), active);
         defer cap.end();
         if (active) {
             if (c.rects.get(c.node(cap.index).id)) |r| a.view.strip.active_tab_anchor = r;
         }
         const hot = cap.hovered();
         const vis = tabStyle(k, active, hot);
-        const pending_question = switch (item) {
-            .global => |ws| workspaceNeedsInput(a, ws),
-            .panel => chatNeedsInput(a, chat),
+        const state: status_view.Loudest = switch (item) {
+            .global => |ws| workspaceState(a, ws),
+            .panel => .one(a, chat),
         };
         const show_close = !settings_open and (hot or (n > 1 and active));
-        const show_spacer = !show_close and !zen;
+        const show_spacer = !show_close and (!zen or lone_caption);
         const has_trailing = show_close or show_spacer;
-        const show_monogram = !pending_question and zen and panes_n == 1 and ch != null;
-        const lead_w: f32 = if (show_monogram) 16 else 14;
+        const show_monogram = !lone_caption and state.state == .idle and zen and panes_n == 1 and ch != null;
+        const lead_w: f32 = if (lone_caption) caption_dot_w + 6 + 14 else if (show_monogram) 16 else 14;
         const split_badge_text: ?[]const u8 = if (zen and panes_n > 1) c.print("{d}", .{panes_n}) else null;
         const split_badge_w: f32 = if (split_badge_text) |txt| @max(16, @ceil(c.text.width(txt, .{ .size = 10, .weight = .medium })) + 8) else 0;
         const trail_w: f32 = (if (split_badge_w > 0) 6 + split_badge_w else 0) + (if (has_trailing) @as(f32, 22) else 0);
         const label_w: f32 = @max(0, pill_w - (16 + lead_w + 6 + trail_w));
-        if (!questionMark(c, k, pending_question)) {
-            if (show_monogram) {
+        if (lone_caption) ui.div(c).size(caption_dot_w, caption_dot_w).rounded(caption_dot_w / 2).bg(k.accent.alpha(0.92)).end();
+        if (!tabState(c, k, state, 14)) {
+            if (lone_caption) {
+                icons.icon(c, if (ch != null) .folder else .@"chat-round-line", 14, k.muted, 0);
+            } else if (show_monogram) {
                 @import("view_sidebar.zig").zenMonogram(c, a, k, ch.?, 16);
             } else {
                 icons.icon(c, if (panes_n > 1) .widget else .@"chat-round-line", 14, vis.icon, 0);
@@ -796,7 +825,9 @@ fn single(c: *ui.Context, a: *App, k: theme.Colors, left: f32) void {
         {
             const labels = ui.div(c).column().grow().w(0).clip();
             defer labels.end();
-            if (zen) {
+            if (lone_caption) {
+                kit.ellipsisText(c, label, caption_text, label_w);
+            } else if (zen) {
                 kit.ellipsisText(c, label, .{ .size = 12.5, .line_height = 16, .weight = vis.weight, .color = vis.fg }, label_w);
             } else {
                 kit.ellipsisText(c, label, .{ .size = 12, .line_height = 14, .weight = vis.weight, .color = vis.fg }, label_w);
@@ -823,7 +854,7 @@ fn single(c: *ui.Context, a: *App, k: theme.Colors, left: f32) void {
         }
         var handled = false;
         if (show_close) {
-            if (kit.iconButton(c, k, .close, .{ .size = 16, .radius = 4, .icon = 11, .tip = .{ .text = "Close tab" } })) {
+            if (kit.iconButton(c, k, .close, .{ .size = 16, .radius = 4, .icon = 11, .label = "Close tab", .tip = .{ .text = tip.withChord(c, "Close tab", shortcuts.close_pane) } })) {
                 handled = true;
                 switch (item) {
                     .panel => |pt| strip.queue(a, .{ .close_panel_tab = .{ .pane = pt.pane, .tab = pt.tab } }),
@@ -851,7 +882,8 @@ fn single(c: *ui.Context, a: *App, k: theme.Colors, left: f32) void {
     }
     if (show_add) {
         ui.key(c, "panel-add-tab");
-        if (kit.iconButton(c, k, .plus, .{ .icon = 14, .label = "New tab" })) a.newTab();
+        // Bare by design, as the windowed strip's "+" (`newTab`).
+        if (kit.iconButton(c, k, .plus, .{ .icon = 14, .label = "New tab", .tip = .{ .text = "" } })) a.newTab();
     }
     // Device is its own fixed trailing lane, never a tab's suffix.
     if (show_dev) devicePicker(c, a, k);

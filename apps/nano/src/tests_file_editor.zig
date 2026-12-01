@@ -78,6 +78,44 @@ fn expectVisibilityRequests(h: *Harness, start: usize, include_ignored: bool) !v
     try testing.expectEqual(@as(usize, 1), search);
 }
 
+test "perceived speed: file search keeps its results while typing and sends one request per pause" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    try connect(&h,
+        \\{"ListWorkspaceDirectory":{"entries":[]},"SearchWorkspaceFiles":[{"path":"src/synthetic.zig","name":"synthetic.zig","kind":"file"}]}
+    );
+    files.toggle(&h.a);
+    h.a.panels.search.set("syn");
+    files.search(&h.a);
+    _ = h.a.engine.pump();
+    try testing.expectEqual(@as(usize, 1), h.a.panels.results.len);
+    const sent = try count(&h, "SearchWorkspaceFiles");
+    const t0 = h.a.now;
+    // Four quick keystrokes, 30 ms apart.
+    for ([_][]const u8{ "synt", "synth", "synthe", "synthet" }, 0..) |q, i| {
+        h.a.panels.search.set(q);
+        h.a.now = t0 + @as(f64, @floatFromInt(i)) * 0.03;
+        files.searchTyped(&h.a);
+        // The last answer stays on screen until the next one arrives.
+        try testing.expectEqual(@as(usize, 1), h.a.panels.results.len);
+    }
+    try testing.expectEqual(sent, try count(&h, "SearchWorkspaceFiles"));
+    // A pause sends the last query, once.
+    _ = h.a.tick(t0 + 0.09 + 0.2);
+    _ = h.a.tick(t0 + 0.09 + 0.3);
+    try testing.expectEqual(sent + 1, try count(&h, "SearchWorkspaceFiles"));
+    try testing.expectEqual(@as(usize, 1), h.a.panels.results.len);
+    _ = h.a.engine.pump();
+    try testing.expect(!h.a.panels.searching);
+    try testing.expectEqual(@as(usize, 1), h.a.panels.results.len);
+    // Clearing the box clears the results at once.
+    h.a.panels.search.set("");
+    files.searchTyped(&h.a);
+    try testing.expectEqual(@as(usize, 0), h.a.panels.results.len);
+    try testing.expectEqual(sent + 1, try count(&h, "SearchWorkspaceFiles"));
+}
+
 test "file settings Word wrap changes a mounted editor without changing its text" {
     var h: Harness = undefined;
     try h.init(true);
@@ -564,6 +602,27 @@ test "file editor blank canvas uses explicit space checkout target and returns t
         try testing.expectEqualStrings("local-project", params.get("spaceId").?.string);
         try testing.expectEqualStrings("/synthetic/fieldnotes", params.get("checkoutPath").?.string);
     }
+}
+
+test "session parity followup dirty file in another pane does not occupy this blank pane" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    try connect(&h, writable);
+    h.a.newTab();
+    h.a.select(null, "local-project");
+    const e = try open(&h);
+    edit(e, "Keep these draft file edits");
+    h.a.splitPane(.horizontal);
+    const workspace = h.a.tabs.active;
+    h.a.openChatInTab("b");
+    try testing.expectEqualStrings("b", h.a.selected.?);
+    try testing.expectEqual(workspace, h.a.tabs.active);
+    try testing.expectEqual(@as(usize, 1), h.a.tabs.layout().?.focus);
+    h.a.focusPane(0);
+    try testing.expect(h.a.selected == null);
+    try testing.expect(e.dirty());
+    try testing.expect(e.matchesCurrent(&h.a));
 }
 
 test "file editor closed blank canvas recovers an owner without replacing surviving chat work" {
