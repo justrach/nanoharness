@@ -48,9 +48,27 @@ pub const IconButton = struct {
     disabled: bool = false,
     /// Explicit accessible name; otherwise use the tooltip or icon name.
     label: ?[]const u8 = null,
-    /// Its tooltip, where the GPUI app has one.
+    /// Its tooltip. Without one an icon button still says what it does: its
+    /// accessible name (`iconButtonTip`). An empty text means none, for a
+    /// button whose purpose another tooltip or visible text already gives.
     tip: ?@import("view_tooltip.zig").Tip = null,
 };
+
+/// The tooltip an icon button shows: its own, else its label, else the
+/// name its icon stands for (`fallback`). Never missing by omission.
+pub fn iconButtonTip(o: IconButton, fallback: []const u8) @import("view_tooltip.zig").Tip {
+    if (o.tip) |t| return t;
+    return .{ .text = o.label orelse fallback };
+}
+
+test "an icon button's tooltip falls back to its label, then its icon's name" {
+    const t = std.testing;
+    try t.expectEqualStrings("Copy code", iconButtonTip(.{ .tip = .{ .text = "Copy code" }, .label = "Copy" }, "Copy").text);
+    try t.expectEqualStrings("Remove quote", iconButtonTip(.{ .label = "Remove quote" }, "Close").text);
+    try t.expectEqualStrings("Close", iconButtonTip(.{}, "Close").text);
+    // An explicit empty text keeps it bare.
+    try t.expectEqualStrings("", iconButtonTip(.{ .tip = .{ .text = "" }, .label = "New tab" }, "Add").text);
+}
 
 /// The last successful copy belongs to one mounted control, never a borrowed
 /// message or frame-arena string. All copy icons keep the same 1.2-second tick.
@@ -90,7 +108,7 @@ fn iconButtonInner(c: *ui.Context, k: theme.Colors, name: icons.Name, o: IconBut
     var b = ui.div(c).row().size(o.size, o.size).center().rounded(o.radius);
     if (o.radius * 2 >= o.size) b = b.circular();
     if (o.on) b = b.bg(k.hover) else if (!o.disabled) b = b.hover(k.hover);
-    if (o.tip) |t| b = @import("view_tooltip.zig").on(b, k, t);
+    b = @import("view_tooltip.zig").on(b, k, iconButtonTip(o, if (o.tip == null and o.label == null) iconButtonLabel(c, name) else ""));
     if (!o.disabled) b = pressFeedback(b.control());
     const label = o.label orelse if (o.tip) |t| (if (t.text.len > 0) t.text else iconButtonLabel(c, name)) else iconButtonLabel(c, name);
     // Keep the focusable interaction last: pointer-only feedback must not

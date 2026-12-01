@@ -340,8 +340,8 @@ test "desktop issues project picker, model picker, reopenClosedTab shortcuts and
     // "+": the title row's "New session" is the one new-session button.
     const search_btn = h.a.view.search_anchor orelse return error.MissingSearchButton;
     h.t.moveTo(search_btn.x + search_btn.w / 2, search_btn.y + search_btn.h / 2);
-    h.t.advance(0.4);
-    try testing.expectEqualStrings("Search sessions", h.t.tooltipText() orelse return error.MissingSearchTooltip);
+    h.t.advance(0.75);
+    try testing.expectEqualStrings(if (@import("builtin").os.tag == .macos) "Search sessions (⌘F)" else "Search sessions (Ctrl+F)", h.t.tooltipText() orelse return error.MissingSearchTooltip);
     h.t.moveTo(600, 400);
     h.t.advance(0.1);
 

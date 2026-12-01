@@ -223,6 +223,7 @@ pub const div = @import("div.zig").div;
 pub const Div = @import("div.zig").Div;
 /// Delayed, window-contained hints for a control.
 pub const TooltipOptions = @import("tooltip.zig").Options;
+pub const TooltipSide = @import("tooltip.zig").Side;
 pub const tooltip = @import("tooltip.zig").tooltip;
 pub const tooltipWith = @import("tooltip.zig").tooltipWith;
 pub const list = @import("list.zig").list;

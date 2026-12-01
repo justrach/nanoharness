@@ -9,6 +9,7 @@ const chrome = @import("panel_chrome.zig");
 const tabs = @import("tabs.zig");
 const strip = @import("view_tab_strip.zig");
 const tip = @import("view_tooltip.zig");
+const shortcuts = @import("shortcuts.zig");
 const caption = @import("window_chrome.zig");
 const panel_chrome = @import("view_panel_chrome.zig");
 
@@ -274,7 +275,14 @@ fn otherWorkspaces(c: *ui.Context, a: *App, k: theme.Colors, count: usize, width
 
 fn newTab(c: *ui.Context, a: *App, k: theme.Colors) void {
     ui.key(c, "instrument-new-tab");
-    if (kit.iconButton(c, k, .plus, .{ .icon = 14, .label = "New tab" })) a.newTab();
+    // Bare by design: tests_ui_tab_strip keeps New tab accessible without a bubble.
+    if (kit.iconButton(c, k, .plus, .{ .icon = 14, .label = "New tab", .tip = .{ .text = "" } })) a.newTab();
+}
+
+/// The slot's pane menu is open on `target` (its chevron says nothing then).
+fn paneMenuOpen(a: *const App, target: strip.Panel) bool {
+    const state = &a.view.strip;
+    return state.menu == .panel and strip.same(state.target, target);
 }
 
 fn chatNeedsInput(a: *const App, id: ?[]const u8) bool {
@@ -338,7 +346,7 @@ fn topWorkspacePill(c: *ui.Context, a: *App, k: theme.Colors, ws: usize, pill_w:
         const op: f32 = @as(f32, @floatFromInt(hover_rules.tabCloseGlyphOpacityPct(false, pill_hot, true))) / 100.0;
         const close_wrap = ui.div(c).row().size(16, 16).center().opacity(op);
         defer close_wrap.end();
-        if (kit.iconButton(c, k, .close, .{ .size = 16, .radius = 4, .icon = 10, .tip = if (pill_hot) .{ .text = "Close tab" } else null }) and pill_hot) {
+        if (kit.iconButton(c, k, .close, .{ .size = 16, .radius = 4, .icon = 10, .label = "Close tab", .tip = .{ .text = if (pill_hot) tip.withChord(c, "Close tab", shortcuts.close_pane) else "" } }) and pill_hot) {
             closed = true;
             strip.queue(a, .{ .close_global_tab = ws });
         }
@@ -409,7 +417,7 @@ fn inactiveTabPill(c: *ui.Context, a: *App, k: theme.Colors, slot_ix: usize, pan
         const op: f32 = @as(f32, @floatFromInt(hover_rules.tabCloseGlyphOpacityPct(false, pill_hot, true))) / 100.0;
         const close_wrap = ui.div(c).row().size(16, 16).center().opacity(op);
         defer close_wrap.end();
-        if (kit.iconButton(c, k, .close, .{ .size = 16, .radius = 4, .icon = 10, .tip = if (pill_hot) .{ .text = "Close tab" } else null }) and pill_hot) {
+        if (kit.iconButton(c, k, .close, .{ .size = 16, .radius = 4, .icon = 10, .label = "Close tab", .tip = .{ .text = if (pill_hot) tip.withChord(c, "Close tab", shortcuts.close_pane) else "" } }) and pill_hot) {
             pill_closed = true;
             strip.queue(a, .{ .close_panel_tab = .{ .pane = pane, .tab = tab_ix } });
         }
@@ -540,14 +548,20 @@ fn slotBox(c: *ui.Context, a: *App, k: theme.Colors, target: strip.Panel, ix: us
     }
     if (show_controls and width >= 220) {
         ui.key(c, "slot-add");
-        if (kit.iconButton(c, k, .plus, .{ .size = 18, .radius = 4, .icon = 11, .tip = .{ .text = if (target == .chat) "New tab" else "New surface" } })) {
+        if (kit.iconButton(c, k, .plus, .{
+            .size = 18,
+            .radius = 4,
+            .icon = 11,
+            .label = if (target == .chat) "New tab" else "New surface",
+            .tip = .{ .text = if (target == .chat) tip.withKey(c, &a.settings, "New tab", "newSession") else "New surface" },
+        })) {
             handled = true;
             if (target == .chat) a.newTab() else strip.queue(a, .{ .new = target });
         }
     }
     if ((target != .chat and menu_count > 1) or show_controls) {
         ui.key(c, "slot-menu");
-        const button = ui.div(c).row().h(18).minW(18).px(3).gap(2).center().rounded(4).hover(k.ink(0.10)).control();
+        const button = tip.on(ui.div(c).row().h(18).minW(18).px(3).gap(2).center().rounded(4).hover(k.ink(0.10)).control(), k, .{ .text = if (paneMenuOpen(a, target)) "" else "Pane options" });
         defer button.end();
         if (target != .chat and menu_count > 1) ui.text(c, c.print("{d}", .{menu_count}), .{ .size = 11, .color = k.muted });
         icons.icon(c, .@"alt-arrow-down", 11, k.muted, 0);
@@ -563,7 +577,7 @@ fn slotBox(c: *ui.Context, a: *App, k: theme.Colors, target: strip.Panel, ix: us
     }
     if (show_controls and width >= chrome.slot_room_for_close) {
         ui.key(c, "slot-close");
-        if (kit.iconButton(c, k, .close, .{ .size = 18, .radius = 4, .icon = 11, .tip = .{ .text = "Close tab" } })) {
+        if (kit.iconButton(c, k, .close, .{ .size = 18, .radius = 4, .icon = 11, .label = "Close tab", .tip = .{ .text = tip.withChord(c, "Close tab", shortcuts.close_pane) } })) {
             handled = true;
             switch (target) {
                 .chat => |pane| strip.queue(a, .{ .close_panel_tab = .{ .pane = pane, .tab = if (a.tabs.layout()) |s| s.groups[pane].active else 0 } }),
@@ -850,7 +864,7 @@ fn single(c: *ui.Context, a: *App, k: theme.Colors, left: f32) void {
         }
         var handled = false;
         if (show_close) {
-            if (kit.iconButton(c, k, .close, .{ .size = 16, .radius = 4, .icon = 11, .tip = .{ .text = "Close tab" } })) {
+            if (kit.iconButton(c, k, .close, .{ .size = 16, .radius = 4, .icon = 11, .label = "Close tab", .tip = .{ .text = tip.withChord(c, "Close tab", shortcuts.close_pane) } })) {
                 handled = true;
                 switch (item) {
                     .panel => |pt| strip.queue(a, .{ .close_panel_tab = .{ .pane = pt.pane, .tab = pt.tab } }),
@@ -878,7 +892,8 @@ fn single(c: *ui.Context, a: *App, k: theme.Colors, left: f32) void {
     }
     if (show_add) {
         ui.key(c, "panel-add-tab");
-        if (kit.iconButton(c, k, .plus, .{ .icon = 14, .label = "New tab" })) a.newTab();
+        // Bare by design, as the windowed strip's "+" (`newTab`).
+        if (kit.iconButton(c, k, .plus, .{ .icon = 14, .label = "New tab", .tip = .{ .text = "" } })) a.newTab();
     }
     // Device is its own fixed trailing lane, never a tab's suffix.
     if (show_dev) devicePicker(c, a, k);

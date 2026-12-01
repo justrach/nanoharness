@@ -10,7 +10,6 @@ const theme = @import("theme.zig");
 const icons = @import("icons.zig");
 const file_icons = @import("file_icons.zig");
 const kit = @import("view_kit.zig");
-const tip_quick = @import("view_tooltip.zig").quick;
 const panels = @import("app_panels.zig");
 const files = @import("app_files.zig");
 const App = @import("app.zig").App;
@@ -47,7 +46,6 @@ fn toolbar(c: *ui.Context, a: *App, k: theme.Colors) void {
         const on = a.settings.get(.files_show_all);
         if (kit.iconButton(c, k, if (on) .eye else .@"eye-closed", .{ .icon = 14, .on = on, .color = if (on) k.text else k.muted, .tip = .{
             .text = if (on) "Hide hidden and ignored files" else "Show all files (even hidden)",
-            .delay = tip_quick,
             .look = .file,
         } }))
             files.setShowAll(a, !on);

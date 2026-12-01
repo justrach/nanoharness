@@ -781,6 +781,16 @@ test "send button dims when it can't send and still explains a disconnected send
     try t.expectEqual(SendButton{ .stop = true, .dimmed = false, .acts = true }, sendButton(.{ .empty = true, .running = true }));
 }
 
+/// What the round button does: the palette's words for stopping.
+pub fn sendTip(stop: bool) []const u8 {
+    return if (stop) "Stop running session" else "Send";
+}
+
+test "the send button says Send, or Stop running session mid-run" {
+    try std.testing.expectEqualStrings("Send", sendTip(false));
+    try std.testing.expectEqualStrings("Stop running session", sendTip(true));
+}
+
 /// Send (or queue, while a run goes); Stop with nothing typed mid-run.
 fn send(c: *ui.Context, a: *App, k: theme.Colors, pad_left: f32) void {
     const empty = std.mem.trim(u8, a.composer.text(), " \n\t").len == 0 and attachments.count(a) == 0 and quotes.count(a) == 0;
@@ -799,6 +809,7 @@ fn send(c: *ui.Context, a: *App, k: theme.Colors, pad_left: f32) void {
     // (`render_send_button`, `on_primary_accent`). `.circular()` renders a
     // true analytical Euclidean circle rather than a squircle polygon.
     var b = ui.div(c).row().size(28, 28).center().roundedFull().circular().bg(k.accent);
+    b = @import("view_tooltip.zig").on(b, k, .{ .text = sendTip(stop) });
     b = b.opacity(if (state.dimmed) 0.35 else if (b.hovered()) 0.85 else 1);
     defer b.end();
     const label: []const u8 = if (state.stopping) "Stopping…" else if (stop) "Stop" else "Send";

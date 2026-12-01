@@ -1016,7 +1016,7 @@ fn sidebarGraffRow(c: *ui.Context, a: *App, k: theme.Colors) void {
             .none => "",
         };
         ui.key(c, "sidebar-graff-update-open");
-        const open_btn = tip.on(ui.div(c).row().grow().w(0).gap(6).itemsCenter(), k, .{ .text = hint, .delay = tip.quick });
+        const open_btn = tip.on(ui.div(c).row().grow().w(0).gap(6).itemsCenter(), k, .{ .text = hint, .delay = tip.delayFor(.sidebar) });
         defer open_btn.end();
         icons.icon(c, .@"graff-mark", 13, k.accent, 0);
         const text_w = @import("view_sidebar.zig").widthOf(a) - 16 - 12 - 13 - 6 - 26;
@@ -1030,7 +1030,7 @@ fn sidebarGraffRow(c: *ui.Context, a: *App, k: theme.Colors) void {
         ui.key(c, "sidebar-graff-update-dismiss");
         const close_btn = tip.on(ui.div(c).row().size(18, 18).center().rounded(4).hover(k.ink(0.08)), k, .{
             .text = "Dismiss for this version",
-            .delay = tip.quick,
+            .delay = tip.delayFor(.sidebar),
         });
         defer close_btn.end();
         icons.icon(c, .close, 10, k.muted, 0);
@@ -1069,7 +1069,7 @@ fn sidebarAppUpdateRow(c: *ui.Context, a: *App, k: theme.Colors, ver: []const u8
         else
             c.print("Update to v{s}", .{ver});
         ui.key(c, "sidebar-update-restart");
-        const btn = tip.on(ui.div(c).row().grow().w(0).gap(6).itemsCenter(), k, .{ .text = hint, .delay = tip.quick });
+        const btn = tip.on(ui.div(c).row().grow().w(0).gap(6).itemsCenter(), k, .{ .text = hint, .delay = tip.delayFor(.sidebar) });
         defer btn.end();
         icons.icon(c, .refresh, 13, k.accent, 0);
         const text_w = @import("view_sidebar.zig").widthOf(a) - 16 - 12 - 13 - 6 - 26;
@@ -1080,7 +1080,7 @@ fn sidebarAppUpdateRow(c: *ui.Context, a: *App, k: theme.Colors, ver: []const u8
         ui.key(c, "sidebar-update-dismiss");
         const close_btn = tip.on(ui.div(c).row().size(18, 18).center().rounded(4).hover(k.ink(0.08)), k, .{
             .text = if (ready) "Not now: use the update when you reopen Harness" else "Dismiss for this version",
-            .delay = tip.quick,
+            .delay = tip.delayFor(.sidebar),
         });
         defer close_btn.end();
         icons.icon(c, .close, 10, k.muted, 0);
@@ -1115,7 +1115,7 @@ pub fn titlebarControl(c: *ui.Context, a: *App, k: theme.Colors) void {
         c.print("v{s} is ready — click to restart now.", .{ver})
     else
         c.print("Harness v{s} is available. {s}", .{ ver, if (a.updates.app_install_checked and !a.updates.app_can_install) "Click to view the release; install manually." else "Click to update." });
-    const b = tip.on(ui.div(c).row().size(24, 24).center().rounded(6).hover(k.hover).control(), k, .{ .text = label, .delay = tip.quick });
+    const b = tip.on(ui.div(c).row().size(24, 24).center().rounded(6).hover(k.hover).control(), k, .{ .text = label, .delay = tip.delayFor(.title_bar) });
     defer b.end();
     icons.icon(c, .refresh, 15, k.accent, 0);
     if (ready) {
@@ -1544,7 +1544,7 @@ pub fn topbarUpdatesButton(c: *ui.Context, a: *App, k: theme.Colors) void {
         ui.div(c).row().h(28).pl(5).pr(8).gap(6).itemsCenter().roundedFull()
             .bg(bg).border(k.border).borderW(1).hover(k.hover).control(),
         k,
-        .{ .text = if (rows.len == 1) "1 update" else c.print("{d} updates", .{rows.len}), .delay = tip.quick },
+        .{ .text = if (rows.len == 1) "1 update" else c.print("{d} updates", .{rows.len}), .delay = tip.delayFor(.title_bar) },
     );
     const clicked = btn.clicked();
     if (c.rects.get(c.node(btn.index).id)) |r| a.view.updates_anchor = r;

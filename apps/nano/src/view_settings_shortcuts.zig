@@ -143,7 +143,7 @@ fn sendCard(c: *ui.Context, a: *App, k: theme.Colors) void {
     const ctl = ui.div(c).row().gap(10).itemsCenter();
     defer ctl.end();
     if (!on_enter) {
-        const reset = ui.div(c).row().size(26, 26).center().rounded(7).hover(k.ink(0.04));
+        const reset = @import("view_tooltip.zig").on(ui.div(c).row().size(26, 26).center().rounded(7).hover(k.ink(0.04)), k, .{ .text = "Restore default" });
         defer reset.end();
         icons.icon(c, .restart, 13, k.muted, 0);
         if (reset.clicked()) a.settings.setText("composerSendBehavior", "enter");
