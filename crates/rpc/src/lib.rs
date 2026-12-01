@@ -344,6 +344,9 @@ pub mod methods {
     /// Permanently restore one chat-owned checkout to its current HEAD and
     /// remove only its untracked, non-ignored paths.
     pub const DISCARD_WORKING_TREE: &str = "DiscardWorkingTree";
+    /// Permanently restore one relative path (or single hunk patch) inside a
+    /// chat-owned working tree to its current HEAD.
+    pub const DISCARD_WORKING_TREE_FILE: &str = "DiscardWorkingTreeFile";
     pub const GET_CHECKOUT_GIT_STATE: &str = "GetCheckoutGitState";
     pub const BROWSE_CHECKOUT_GITHUB: &str = "BrowseCheckoutGitHub";
     pub const APPLY_CHECKOUT_GIT_ACTION: &str = "ApplyCheckoutGitAction";

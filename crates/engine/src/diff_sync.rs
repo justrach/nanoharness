@@ -41,7 +41,7 @@ use std::time::Duration;
 
 use serde::Serialize;
 use sha2::{Digest, Sha256};
-use tokio::io::AsyncReadExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{mpsc, watch};
 use tokio_util::sync::CancellationToken;
 
@@ -331,20 +331,52 @@ impl CheckoutDiffSync {
         checkout_id: &str,
         expected_checksum: &str,
     ) -> Result<DiffSnapshot, EngineError> {
+        let checksum = expected_checksum.to_owned();
+        self.spawn_discard(checkout_id, move |repos, root| async move {
+            discard_working_tree(&repos, &root, &checksum).await
+        })
+        .await
+    }
+
+    /// Discard uncommitted changes for a single path (or single unified hunk
+    /// patch) inside a tracked checkout after verifying the snapshot checksum.
+    pub async fn discard_working_tree_file(
+        &self,
+        checkout_id: &str,
+        expected_checksum: &str,
+        path: &str,
+        hunk_patch: Option<&str>,
+    ) -> Result<DiffSnapshot, EngineError> {
+        let checksum = expected_checksum.to_owned();
+        let path = path.to_owned();
+        let hunk_patch = hunk_patch.map(str::to_owned);
+        self.spawn_discard(checkout_id, move |repos, root| async move {
+            discard_working_tree_file(&repos, &root, &checksum, &path, hunk_patch.as_deref()).await
+        })
+        .await
+    }
+
+    async fn spawn_discard<F, Fut>(
+        &self,
+        checkout_id: &str,
+        op: F,
+    ) -> Result<DiffSnapshot, EngineError>
+    where
+        F: FnOnce(Repos, PathBuf) -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = Result<DiffSnapshot, EngineError>> + Send + 'static,
+    {
         let entry = lock(&self.inner.entries)
             .get(checkout_id)
             .cloned()
             .ok_or_else(|| EngineError::Other("checkout is no longer available".into()))?;
         let inner = self.inner.clone();
-        let expected_checksum = expected_checksum.to_owned();
         // Own task: a started discard always runs to completion even if the
         // RPC caller goes away, and the nested git captures start from a fresh
         // worker stack instead of stacking on the RPC dispatcher's frames
         // (which overflowed the 2 MiB worker stack in debug builds).
         tokio::spawn(async move {
             let _guard = entry.discard_lock.lock().await;
-            let result =
-                discard_working_tree(&inner.repos, &entry.identity.root, &expected_checksum).await;
+            let result = op(inner.repos.clone(), entry.identity.root.clone()).await;
 
             // Publish immediately instead of waiting for the watcher debounce.
             // The watcher kick remains useful if an external writer races this
@@ -1568,19 +1600,38 @@ async fn run_git_for_path_batch(
     }))
 }
 
-/// Restore staged and unstaged tracked paths to the snapshot's HEAD, then ask
-/// Git to remove only the exact untracked paths it reported. Ignored files are
-/// excluded by porcelain status and `git clean` intentionally omits `-x`;
-/// nested repositories and submodule contents are never recursively cleaned.
-pub async fn discard_working_tree(
+fn validate_relative_diff_path(path: &str) -> Result<(), EngineError> {
+    if path.is_empty() || path.contains('\0') {
+        return Err(EngineError::Other("invalid diff file path".into()));
+    }
+    let rel = Path::new(path);
+    if rel.is_absolute() {
+        return Err(EngineError::Other("diff path must be relative".into()));
+    }
+    for component in rel.components() {
+        match component {
+            Component::Normal(_) => {}
+            _ => {
+                return Err(EngineError::Other(
+                    "diff path must not contain parent or root components".into(),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn validate_discard_snapshot(
     repos: &Repos,
     root: &Path,
     expected_checksum: &str,
-) -> Result<DiffSnapshot, EngineError> {
+) -> Result<(String, Vec<Vec<u8>>, Vec<Vec<u8>>), EngineError> {
     let snapshot = capture_diff(repos, root).await?;
-    let head = snapshot.head_sha.as_deref().ok_or_else(|| {
-        EngineError::Other("cannot discard changes before the first commit".into())
-    })?;
+    let head = snapshot
+        .head_sha
+        .as_deref()
+        .ok_or_else(|| EngineError::Other("cannot discard changes before the first commit".into()))?
+        .to_owned();
     if snapshot.truncated {
         return Err(EngineError::Other(
             "cannot safely discard a partial diff snapshot".into(),
@@ -1610,6 +1661,14 @@ pub async fn discard_working_tree(
         ));
     }
     let (tracked, untracked) = status_paths(&status.stdout);
+    Ok((head, tracked, untracked))
+}
+
+fn ensure_non_directory_paths(
+    root: &Path,
+    tracked: &[Vec<u8>],
+    untracked: &[Vec<u8>],
+) -> Result<(), EngineError> {
     let is_directory = |path: &Vec<u8>| {
         std::fs::symlink_metadata(root.join(PathBuf::from(path_argument(path))))
             .is_ok_and(|metadata| metadata.is_dir())
@@ -1620,15 +1679,224 @@ pub async fn discard_working_tree(
         ));
     }
     // Git tracks files and symlinks, so a tracked path that is a directory on
-    // disk is a submodule or a file replaced by a directory. `git restore`
-    // leaves submodule contents in place (the final check would then fail
-    // after everything else was already discarded) and removes a replacing
-    // directory wholesale, ignored files included. Refuse before mutating.
+    // disk is a submodule or a file replaced by a directory. Refuse before mutating.
     if tracked.iter().any(is_directory) {
         return Err(EngineError::Other(
             "cannot discard submodule or directory changes safely".into(),
         ));
     }
+    Ok(())
+}
+
+fn cleanup_empty_untracked_parents(root: &Path, untracked: &[Vec<u8>]) {
+    // `--untracked-files=all` gives exact files, so `git clean` can leave
+    // their now-empty parent directories behind. Remove only empty ancestors;
+    // ignored files or any concurrent writer make `remove_dir` stop safely.
+    for path in untracked {
+        let full = root.join(PathBuf::from(path_argument(path)));
+        let mut parent = full.parent();
+        while let Some(directory) = parent {
+            if directory == root || std::fs::remove_dir(directory).is_err() {
+                break;
+            }
+            parent = directory.parent();
+        }
+    }
+}
+
+fn parse_hunk_header_counts(line: &str) -> Result<(usize, usize), EngineError> {
+    let rest = line
+        .strip_prefix("@@ ")
+        .ok_or_else(|| EngineError::Other("invalid hunk header".into()))?;
+    let mut parts = rest.split_whitespace();
+    let old_tok = parts
+        .next()
+        .and_then(|t| t.strip_prefix('-'))
+        .ok_or_else(|| EngineError::Other("invalid hunk header old range".into()))?;
+    let new_tok = parts
+        .next()
+        .and_then(|t| t.strip_prefix('+'))
+        .ok_or_else(|| EngineError::Other("invalid hunk header new range".into()))?;
+    let end_tok = parts
+        .next()
+        .ok_or_else(|| EngineError::Other("invalid hunk header terminator".into()))?;
+    if end_tok != "@@" {
+        return Err(EngineError::Other("invalid hunk header terminator".into()));
+    }
+    let parse_count = |tok: &str| -> Result<usize, EngineError> {
+        match tok.split_once(',') {
+            Some((start, count)) => {
+                let _ = start
+                    .parse::<usize>()
+                    .map_err(|_| EngineError::Other("invalid hunk line number".into()))?;
+                count
+                    .parse::<usize>()
+                    .map_err(|_| EngineError::Other("invalid hunk line count".into()))
+            }
+            None => {
+                let _ = tok
+                    .parse::<usize>()
+                    .map_err(|_| EngineError::Other("invalid hunk line number".into()))?;
+                Ok(1)
+            }
+        }
+    };
+    Ok((parse_count(old_tok)?, parse_count(new_tok)?))
+}
+
+async fn apply_reverse_hunk_patch(root: &Path, path: &str, patch: &str) -> Result<(), EngineError> {
+    if patch.trim().is_empty() {
+        return Err(EngineError::Other("hunk patch is empty".into()));
+    }
+    let expected_git = format!("diff --git a/{path} b/{path}");
+    let expected_a = format!("--- a/{path}");
+    let expected_b = format!("+++ b/{path}");
+    let mut saw_a = false;
+    let mut saw_b = false;
+    let mut saw_hunk = false;
+    let mut old_count: usize = 0;
+    let mut new_count: usize = 0;
+    let mut old_seen: usize = 0;
+    let mut new_seen: usize = 0;
+
+    for raw_line in patch.lines() {
+        let line = raw_line.trim_end_matches('\r');
+        if !saw_hunk {
+            if line == expected_git {
+                continue;
+            }
+            if line == expected_a || line == "--- /dev/null" {
+                if saw_a {
+                    return Err(EngineError::Other(
+                        "hunk patch has duplicate old file header".into(),
+                    ));
+                }
+                saw_a = true;
+                continue;
+            }
+            if line == expected_b {
+                if saw_b {
+                    return Err(EngineError::Other(
+                        "hunk patch has duplicate new file header".into(),
+                    ));
+                }
+                saw_b = true;
+                continue;
+            }
+            if line.starts_with("@@ ") {
+                if !saw_a || !saw_b {
+                    return Err(EngineError::Other(
+                        "hunk patch missing file header before hunk".into(),
+                    ));
+                }
+                (old_count, new_count) = parse_hunk_header_counts(line)?;
+                saw_hunk = true;
+                continue;
+            }
+            return Err(EngineError::Other(
+                "unexpected header line in single-hunk patch".into(),
+            ));
+        }
+
+        if line.starts_with('\\') {
+            continue;
+        }
+        if old_seen >= old_count && new_seen >= new_count {
+            return Err(EngineError::Other(
+                "single-hunk patch contains extra trailing lines or hunks".into(),
+            ));
+        }
+        if line.starts_with(' ') {
+            if old_seen >= old_count || new_seen >= new_count {
+                return Err(EngineError::Other(
+                    "hunk context exceeds header count".into(),
+                ));
+            }
+            old_seen += 1;
+            new_seen += 1;
+        } else if line.starts_with('-') {
+            if old_seen >= old_count {
+                return Err(EngineError::Other(
+                    "hunk deletions exceed header count".into(),
+                ));
+            }
+            old_seen += 1;
+        } else if line.starts_with('+') {
+            if new_seen >= new_count {
+                return Err(EngineError::Other(
+                    "hunk additions exceed header count".into(),
+                ));
+            }
+            new_seen += 1;
+        } else {
+            return Err(EngineError::Other(
+                "invalid line prefix in single-hunk patch body".into(),
+            ));
+        }
+    }
+
+    if !saw_hunk || old_seen != old_count || new_seen != new_count {
+        return Err(EngineError::Other(
+            "single-hunk patch line counts do not match header".into(),
+        ));
+    }
+    let mut command = tokio::process::Command::new("git");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.as_std_mut().creation_flags(0x08000000);
+    }
+    command
+        .arg("-C")
+        .arg(root)
+        .args([
+            "apply",
+            "--reverse",
+            "--unidiff-zero",
+            "--whitespace=nowarn",
+            "-",
+        ])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let mut child = command
+        .spawn()
+        .map_err(|error| EngineError::Other(format!("git apply spawn failed: {error}")))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin
+            .write_all(patch.as_bytes())
+            .await
+            .map_err(|error| EngineError::Other(format!("git apply stdin failed: {error}")))?;
+        let _ = stdin.shutdown().await;
+    }
+    let output = child
+        .wait_with_output()
+        .await
+        .map_err(|error| EngineError::Other(format!("git apply failed: {error}")))?;
+    if output.status.success() {
+        return Ok(());
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let message = stderr.trim();
+    Err(EngineError::Other(if message.is_empty() {
+        format!("git hunk revert failed ({})", output.status)
+    } else {
+        format!("git hunk revert: {message}")
+    }))
+}
+
+/// Restore staged and unstaged tracked paths to the snapshot's HEAD, then ask
+/// Git to remove only the exact untracked paths it reported. Ignored files are
+/// excluded by porcelain status and `git clean` intentionally omits `-x`;
+/// nested repositories and submodule contents are never recursively cleaned.
+pub async fn discard_working_tree(
+    repos: &Repos,
+    root: &Path,
+    expected_checksum: &str,
+) -> Result<DiffSnapshot, EngineError> {
+    let (head, tracked, untracked) =
+        validate_discard_snapshot(repos, root, expected_checksum).await?;
+    ensure_non_directory_paths(root, &tracked, &untracked)?;
 
     let restore_args = [
         OsString::from("restore"),
@@ -1639,19 +1907,7 @@ pub async fn discard_working_tree(
     run_git_for_paths(root, &restore_args, &tracked).await?;
     let clean_args = [OsString::from("clean"), OsString::from("-fd")];
     run_git_for_paths(root, &clean_args, &untracked).await?;
-    // `--untracked-files=all` gives exact files, so `git clean` can leave
-    // their now-empty parent directories behind. Remove only empty ancestors;
-    // ignored files or any concurrent writer make `remove_dir` stop safely.
-    for path in &untracked {
-        let full = root.join(PathBuf::from(path_argument(path)));
-        let mut parent = full.parent();
-        while let Some(directory) = parent {
-            if directory == root || std::fs::remove_dir(directory).is_err() {
-                break;
-            }
-            parent = directory.parent();
-        }
-    }
+    cleanup_empty_untracked_parents(root, &untracked);
 
     let final_snapshot = capture_diff(repos, root).await?;
     if !final_snapshot.files.is_empty() || !final_snapshot.patch.trim().is_empty() {
@@ -1660,6 +1916,52 @@ pub async fn discard_working_tree(
         ));
     }
     Ok(final_snapshot)
+}
+
+/// Revert either a single changed file (tracked or untracked) or a single
+/// unified hunk patch in that file, leaving all other changes intact.
+pub async fn discard_working_tree_file(
+    repos: &Repos,
+    root: &Path,
+    expected_checksum: &str,
+    path: &str,
+    hunk_patch: Option<&str>,
+) -> Result<DiffSnapshot, EngineError> {
+    validate_relative_diff_path(path)?;
+    let (head, tracked, untracked) =
+        validate_discard_snapshot(repos, root, expected_checksum).await?;
+    let needle = path.as_bytes();
+    let target_tracked: Vec<Vec<u8>> = tracked.into_iter().filter(|p| p == needle).collect();
+    let target_untracked: Vec<Vec<u8>> = untracked.into_iter().filter(|p| p == needle).collect();
+    if target_tracked.is_empty() && target_untracked.is_empty() {
+        return Err(EngineError::Other(format!(
+            "no uncommitted changes for {path}"
+        )));
+    }
+    ensure_non_directory_paths(root, &target_tracked, &target_untracked)?;
+
+    if let Some(patch) = hunk_patch {
+        if target_tracked.is_empty() {
+            return Err(EngineError::Other(format!(
+                "cannot revert a single hunk of untracked file {path}"
+            )));
+        }
+        apply_reverse_hunk_patch(root, path, patch).await?;
+    } else if !target_tracked.is_empty() {
+        let restore_args = [
+            OsString::from("restore"),
+            OsString::from(format!("--source={head}")),
+            OsString::from("--staged"),
+            OsString::from("--worktree"),
+        ];
+        run_git_for_paths(root, &restore_args, &target_tracked).await?;
+    } else {
+        let clean_args = [OsString::from("clean"), OsString::from("-fd")];
+        run_git_for_paths(root, &clean_args, &target_untracked).await?;
+        cleanup_empty_untracked_parents(root, &target_untracked);
+    }
+
+    capture_diff(repos, root).await
 }
 
 /// Snapshot of one COMMIT's changes: first-parent (or the empty tree for a
@@ -2193,5 +2495,138 @@ mod watch_budget_tests {
         );
         assert!(!marker.exists(), "git diff must not execute --output");
         assert!(super::merge_base(dir.path(), "--all").await.is_err());
+    }
+
+    #[tokio::test]
+    async fn discard_working_tree_file_reverts_tracked_untracked_and_single_hunk_safely() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let run_git = |args: &[&str]| {
+            let status = std::process::Command::new("git")
+                .arg("-C")
+                .arg(root)
+                .args(args)
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .unwrap();
+            assert!(status.success(), "git {args:?}");
+        };
+
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        let initial_a = (1..=30)
+            .map(|n| format!("line_{n:02}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n";
+        std::fs::write(root.join("src/a.txt"), &initial_a).unwrap();
+        std::fs::write(root.join("src/b.txt"), "base b\n").unwrap();
+        run_git(&["init", "-q"]);
+        run_git(&["config", "user.name", "Fixture"]);
+        run_git(&["config", "user.email", "fixture@example.com"]);
+        run_git(&["add", "-A"]);
+        run_git(&["commit", "-q", "-m", "initial"]);
+
+        // Edit two hunks in src/a.txt, modify src/b.txt, and add one untracked file.
+        let edited_a = initial_a
+            .replace("line_02", "line_02_edited")
+            .replace("line_28", "line_28_edited");
+        std::fs::write(root.join("src/a.txt"), edited_a).unwrap();
+        std::fs::write(root.join("src/b.txt"), "modified b\n").unwrap();
+        std::fs::create_dir_all(root.join("scratch/nested")).unwrap();
+        std::fs::write(root.join("scratch/nested/temp.txt"), "temp untracked\n").unwrap();
+
+        let repos =
+            crate::Repos::with_worktrees_root(dir.path(), "device", dir.path().join("worktrees"));
+        let snap1 = super::capture_diff(&repos, root).await.unwrap();
+        assert_eq!(snap1.files.len(), 3);
+
+        // Stale checksum and traversal paths are rejected.
+        assert!(
+            super::discard_working_tree_file(&repos, root, "wrong-checksum", "src/a.txt", None)
+                .await
+                .is_err()
+        );
+        assert!(
+            super::discard_working_tree_file(&repos, root, &snap1.checksum, "../outside.txt", None)
+                .await
+                .is_err()
+        );
+
+        // Revert only the first hunk of src/a.txt while keeping the second hunk and other files.
+        let hunk0_patch = "--- a/src/a.txt\n+++ b/src/a.txt\n@@ -1,5 +1,5 @@\n line_01\n-line_02\n+line_02_edited\n line_03\n line_04\n line_05\n";
+        let snap2 = super::discard_working_tree_file(
+            &repos,
+            root,
+            &snap1.checksum,
+            "src/a.txt",
+            Some(hunk0_patch),
+        )
+        .await
+        .unwrap();
+        let after_hunk = std::fs::read_to_string(root.join("src/a.txt")).unwrap();
+        assert!(after_hunk.contains("line_02\n"));
+        assert!(!after_hunk.contains("line_02_edited"));
+        assert!(after_hunk.contains("line_28_edited"));
+
+        // Revert all remaining changes in src/b.txt while leaving src/a.txt and scratch/nested/temp.txt.
+        let snap3 =
+            super::discard_working_tree_file(&repos, root, &snap2.checksum, "src/b.txt", None)
+                .await
+                .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(root.join("src/b.txt")).unwrap(),
+            "base b\n"
+        );
+        assert_eq!(snap3.files.len(), 2);
+
+        // Revert the untracked file and clean empty parent dir while preserving src/a.txt hunk 2.
+        let snap4 = super::discard_working_tree_file(
+            &repos,
+            root,
+            &snap3.checksum,
+            "scratch/nested/temp.txt",
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(!root.join("scratch/nested/temp.txt").exists());
+        assert_eq!(snap4.files.len(), 1);
+        assert_eq!(snap4.files[0].path, "src/a.txt");
+
+        // Deleting a `-- comment` line yields a `--- comment` line inside the hunk body, which
+        // must be accepted, while smuggling a second file or hunk after the hunk must fail.
+        let smuggled_patch = "--- a/src/a.txt\n+++ b/src/a.txt\n@@ -27,3 +27,3 @@\n line_27\n-line_28_edited\n+line_28\n line_29\n--- a/src/b.txt\n+++ b/src/b.txt\n@@ -1 +1 @@\n-base b\n+evil\n";
+        assert!(
+            super::discard_working_tree_file(
+                &repos,
+                root,
+                &snap4.checksum,
+                "src/a.txt",
+                Some(smuggled_patch),
+            )
+            .await
+            .is_err()
+        );
+
+        std::fs::write(root.join("src/comments.sql"), "-- old comment\nselect 1;\n").unwrap();
+        run_git(&["add", "src/comments.sql"]);
+        run_git(&["commit", "-q", "-m", "add sql"]);
+        std::fs::write(root.join("src/comments.sql"), "-- new comment\nselect 1;\n").unwrap();
+        let snap5 = super::capture_diff(&repos, root).await.unwrap();
+        let comment_hunk = "--- a/src/comments.sql\n+++ b/src/comments.sql\n@@ -1,2 +1,2 @@\n--- old comment\n+-- new comment\n select 1;\n";
+        let _snap6 = super::discard_working_tree_file(
+            &repos,
+            root,
+            &snap5.checksum,
+            "src/comments.sql",
+            Some(comment_hunk),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(root.join("src/comments.sql")).unwrap(),
+            "-- old comment\nselect 1;\n"
+        );
     }
 }

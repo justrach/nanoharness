@@ -305,6 +305,10 @@ pub fn discard(chat_id: []const u8, checkout_id: []const u8, checksum: []const u
     return .{ .method = "DiscardWorkingTree", .params = .{ .chatId = chat_id, .checkoutId = checkout_id, .expectedChecksum = checksum, .targetDeviceId = host } };
 }
 
+pub fn discardFile(chat_id: []const u8, checkout_id: []const u8, checksum: []const u8, path: []const u8, hunk_patch: ?[]const u8, host: ?[]const u8) Request(struct { chatId: []const u8, checkoutId: []const u8, expectedChecksum: []const u8, path: []const u8, hunkPatch: ?[]const u8 = null, targetDeviceId: ?[]const u8 = null }) {
+    return .{ .method = "DiscardWorkingTreeFile", .params = .{ .chatId = chat_id, .checkoutId = checkout_id, .expectedChecksum = checksum, .path = path, .hunkPatch = hunk_patch, .targetDeviceId = host } };
+}
+
 const DirectoryListing = struct { chatId: []const u8, directory: []const u8, includeIgnored: bool, cursor: ?[]const u8, targetDeviceId: ?[]const u8 };
 
 pub fn listDirectory(chat_id: []const u8, dir: []const u8, include_ignored: bool, host: ?[]const u8) Request(DirectoryListing) {
