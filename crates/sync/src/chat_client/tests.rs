@@ -880,6 +880,122 @@ async fn checkpoint_fetch_overlaps_row_backfill() {
     client.shutdown().await;
 }
 
+#[test]
+fn issue_273_checkpoint_buffer_limits_total_bytes_even_below_frame_cap() {
+    let mut buffered = CheckpointFrames::<10, 16>::new();
+    let raw = encode(frame_type::PRESENCE, &serde_json::json!({}), b"x").into_boxed_slice();
+    assert_eq!(raw.len(), 8);
+    for _ in 0..2 {
+        buffered.push(raw.clone().into_vec()).unwrap();
+    }
+    assert_eq!(buffered.frames.as_ref().unwrap().len(), 2);
+    buffered.push(raw.into_vec()).unwrap();
+    assert!(buffered.frames.is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn issue_273_checkpoint_overflow_requests_fresh_rows_and_waits_for_their_done() {
+    let (pipe, mut end) = pipe_pair();
+    let sink = Arc::new(RecordingSink::default());
+    let (gate_tx, gate_rx) = oneshot::channel();
+    let fetch = Arc::new(GatedFetcher {
+        gate: Mutex::new(Some(gate_rx)),
+        bytes: b"checkpoint".to_vec(),
+    });
+    let mut joining = tokio::spawn(ChatClient::connect_with_tuned(
+        connector(vec![pipe]),
+        sink.clone(),
+        fetch,
+        "dev-a",
+        0,
+        ChatTuning::default(),
+    ));
+    expect_kind(&mut end, frame_type::HELLO).await;
+    send(
+        &end,
+        frame_type::STATE,
+        serde_json::json!({"headSeq": 5, "seqFloor": 0,
+        "checkpointSeq": 4, "checkpointSize": 10, "rowCount": 1, "rowBytes": 2}),
+        b"frontier",
+    )
+    .await;
+    let initial = expect_kind(&mut end, frame_type::ROWS_REQ).await;
+    assert_eq!(initial.header["after"], 4);
+    // Tiny frames cross the count bound while the download is gated. A row
+    // in this discarded response must not import, or advance even after fetch.
+    send(
+        &end,
+        frame_type::ROW,
+        serde_json::json!({"seq":5,"device":"dev-b","batchId":"b5"}),
+        b"old",
+    )
+    .await;
+    for _ in 0..330 {
+        send(
+            &end,
+            frame_type::PRESENCE,
+            serde_json::json!({"device":"dev-b","at":1}),
+            b"",
+        )
+        .await;
+    }
+    gate_tx.send(()).unwrap();
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), end.rx.recv())
+            .await
+            .is_err(),
+        "replacement must not race the original response's terminator"
+    );
+    assert_eq!(*lock(&sink.ops), ["ckpt@4"]);
+    send(
+        &end,
+        frame_type::ROWS_DONE,
+        serde_json::json!({"headSeq": 5}),
+        b"",
+    )
+    .await;
+    let fresh = tokio::time::timeout(
+        Duration::from_secs(1),
+        expect_kind(&mut end, frame_type::ROWS_REQ),
+    )
+    .await
+    .expect("overflow must re-request the rows on the same socket");
+    assert_eq!(fresh.header["after"], 4);
+    assert_eq!(fresh.header["excludeOwn"], false);
+    assert!(
+        !joining.is_finished(),
+        "stale ROWS_DONE cannot complete catch-up"
+    );
+    for (seq, payload) in [(5, b"r5"), (6, b"r6")] {
+        send(
+            &end,
+            frame_type::ROW,
+            serde_json::json!({"seq":seq,"device":"dev-b","batchId":format!("b{seq}")}),
+            payload,
+        )
+        .await;
+    }
+    send(
+        &end,
+        frame_type::ROWS_DONE,
+        serde_json::json!({"headSeq": 6}),
+        b"",
+    )
+    .await;
+    let client = tokio::time::timeout(Duration::from_secs(1), &mut joining)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(client.caught_up());
+    assert_eq!(client.stats().cursor, 6);
+    assert_eq!(
+        *lock(&sink.rows),
+        [(b"r5".to_vec(), 5), (b"r6".to_vec(), 6)]
+    );
+    client.shutdown().await;
+}
+
 /// A batch queued while offline flushes right after the reconnect's state
 /// answer — NOT after backfill converges. The server script only serves the
 /// backfill AFTER seeing (and acking) the push; the old order deadlocks here.

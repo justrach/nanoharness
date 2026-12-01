@@ -216,6 +216,10 @@ jobs:
           } >>"$GITHUB_ENV"
       - name: package dmg
         if: steps.signing.outputs.enabled == 'true'
+        # Signed releases always use the repository's pinned Flint artifact.
+        env:
+          FLINT_BINARY: ''
+          FLINT_RELEASES_URL: ''
         run: ./scripts/heavy-build.sh scripts/package-macos.sh
       - name: verify signed stable macOS distribution
         if: steps.signing.outputs.enabled == 'true'

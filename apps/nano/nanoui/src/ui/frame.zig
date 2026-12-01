@@ -41,11 +41,13 @@ pub fn run(c: *Context, view: View, ts: *text.TextSystem, instances: *std.ArrayL
     c.size = size;
     c.scale = scale;
     c.theme = theme;
+    if (c.font_override) |f| c.theme.font = f;
+    if (c.mono_font_override) |m| c.theme.mono_font = m;
     c.animating = false;
     c.frame_in = null;
     c.time_driven = .none;
     c.painting_group = false;
-    ts.setFamilies(theme.font, theme.mono_font);
+    ts.setFamilies(c.theme.font, c.theme.mono_font);
     ts.beginFrame();
     @import("scroll.zig").updateScrollbarDrag(c);
 

@@ -162,8 +162,24 @@ pub fn entries(a: *const App, gpa: std.mem.Allocator, query: []const u8) ![]Entr
         }
     }
     if (!history) {
-        const actions = pal.actionsForContext(query, isDark(a), a.view.full_screen);
-        try out.appendSlice(gpa, actions.slice());
+        const sel_chat = if (a.selected) |cid| a.findChat(cid) else null;
+        const chat_menu = @import("view_chat_menu.zig");
+        const chat_pinned = if (sel_chat) |ch| chat_menu.isPinned(a, ch.id) else false;
+        const chat_running = if (a.selected) |cid| @import("workspace.zig").statusOf(a.sessions.items, cid) == .working else false;
+        const actions = pal.actionsForFullContext(query, .{
+            .dark = isDark(a),
+            .full_screen = a.view.full_screen,
+            .has_selected_chat = sel_chat != null,
+            .chat_archived = if (sel_chat) |ch| ch.archived else false,
+            .chat_pinned = chat_pinned,
+            .chat_running = chat_running,
+            .has_workspace = sel_chat != null or a.newChatSpace() != null,
+        });
+        const mode = a.settings.uiMode();
+        for (actions.slice()) |e| {
+            if (e == .toggle_part and !pal.partTogglesIn(e.toggle_part, mode)) continue;
+            try out.append(gpa, e);
+        }
     }
     const p = &a.view.palette;
     if (!history and p.external.items.len > 0 and pal.matchesQuery(query, "import conversations from other tools")) try out.append(gpa, .import_all);
@@ -215,6 +231,10 @@ pub fn deviceOrEmpty(a: *const App, id: ?[]const u8) []const u8 {
 /// What picking `e` does (`activate_command`): the theme switches with the
 /// palette left open; anything else closes it first.
 pub fn activate(a: *App, e: Entry) void {
+    activateWith(null, a, e);
+}
+
+pub fn activateWith(ctx: ?*ui.Context, a: *App, e: Entry) void {
     const p = &a.view.palette;
     if (e == .theme) {
         const appearance = @import("view_settings_appearance.zig");
@@ -230,7 +250,8 @@ pub fn activate(a: *App, e: Entry) void {
     close(a);
     switch (e) {
         .new_chat => if (replace) a.replaceCurrent(null) else a.newTab(),
-        .new_project => @import("app_open_chooser.zig").open(a, .new_project),
+        // The real New project form, as the sidebar's New project opens it.
+        .new_project => a.addFolder(),
         .settings => @import("view_settings.zig").open(a),
         .theme => unreachable,
         .full_screen => |is_fs| a.setFullScreen(!is_fs),
@@ -245,16 +266,42 @@ pub fn activate(a: *App, e: Entry) void {
         .tab_overview => @import("view_tab_overview.zig").open(a),
         .toggle_side_panel => @import("app_panels.zig").toggleHost(a),
         .toggle_files => @import("app_files.zig").toggle(a),
-        .toggle_terminal => {
-            a.actions.dock_open = !a.actions.dock_open;
+        .toggle_terminal => @import("app_actions.zig").toggleDock(a),
+        .chat_history => toggle(a, .chat_history),
+        .open_model_picker => {
+            a.picker = .model;
+            @import("view_picker.zig").opened(a);
             a.redraw();
         },
-        .chat_history => toggle(a, .chat_history),
-        .custom_theme_studio => @import("view_custom_theme_studio.zig").open(a),
-        .open_design_canvas => {
-            a.settings.applyUiMode(.design);
-            @import("app_panels.zig").openDesignCanvas(a);
+        .open_diffs => @import("app_panels.zig").addDiffsTab(a),
+        .archive_chat => if (a.selected) |cid| {
+            var buf: [256]u8 = undefined;
+            const own = buf[0..@min(cid.len, buf.len)];
+            @memcpy(own, cid[0..own.len]);
+            a.setArchived(own, true);
         },
+        .toggle_pin_chat => if (a.selected) |cid| {
+            var buf: [256]u8 = undefined;
+            const own = buf[0..@min(cid.len, buf.len)];
+            @memcpy(own, cid[0..own.len]);
+            const cm = @import("view_chat_menu.zig");
+            cm.setPinned(a, own, !cm.isPinned(a, own));
+            a.redraw();
+        },
+        .rename_chat => if (a.selected) |cid| if (a.findChat(cid)) |ch| {
+            @import("view_chat_menu.zig").renameChat(a, ch);
+            a.redraw();
+        },
+        .stop_run => a.interrupt(),
+        .copy_chat_link => if (ctx) |ui_ctx| if (a.selected) |cid| {
+            var buf: [512]u8 = undefined;
+            if (a.external_navigation.conversationLink(&buf, a, cid)) |link| {
+                ui_ctx.clipboard.write(ui_ctx.clipboard.ctx, link);
+                a.setNotice("Harness conversation link copied");
+                a.redraw();
+            }
+        },
+        .custom_theme_studio => @import("view_custom_theme_studio.zig").open(a),
         .custom_theme => |id| if (@import("custom_themes.zig").findPreset(id)) |preset| {
             @import("view_custom_theme_studio.zig").applyPreset(a, preset.*);
         },
@@ -277,7 +324,7 @@ pub fn activate(a: *App, e: Entry) void {
             importExternal(a, &.{.{ .source = x.source, .id = x.id }});
         },
         .import_all => importExternal(a, null),
-        .pane => |ix| a.focusPane(ix),
+        .pane => |ix| @import("view_tab_strip.zig").focus(a, .{ .chat = ix }),
         .open_tab => |t| {
             a.view.settings_open = false;
             if (t.pane_tab) |pt| a.showPaneTab(pt) else a.showTab(t.ws);
@@ -449,8 +496,8 @@ pub fn closeEntry(a: *App, e: Entry) void {
             var buf: [256]u8 = undefined;
             const own = buf[0..@min(id.len, buf.len)];
             @memcpy(own, id[0..own.len]);
+            // The window's Undo toast says so, and offers Undo.
             a.setArchived(own, true);
-            a.setNotice("Session archived");
             a.redraw();
         },
         else => {},
@@ -500,7 +547,7 @@ pub fn keys(c: *ui.Context, a: *App) void {
     defer p.enter.release();
     if (!p.enter.press(false)) return;
     // The results for the query as typed now, not as last drawn.
-    activate(a, active);
+    activateWith(c, a, active);
 }
 
 fn scrimColor(a: *const App, k: theme.Colors) ui.Color {
@@ -537,8 +584,13 @@ pub fn overlay(c: *ui.Context, a: *App, k: theme.Colors) void {
     if (scrim.clicked()) return close(a);
     // Its children inside its 1-point border, as GPUI lays them out.
     const card_border = if (a.view.full_screen and k.dark) ui.Color.white.alpha(0.14) else k.border;
+    ui.key(c, "command-palette-card");
+    const enter = ui.motion.springFrame(c, .fast, .{
+        .initial = .{ .opacity = 0, .y = -6 },
+        .target = .{ .opacity = 1, .y = 0 },
+    });
     var card = @import("view_sidebar_menus.zig").held(ui.div(c).w(w).column().p(1).rounded(16)
-        .bg(if (k.frosted) .transparent else k.composer).border(card_border).borderW(1).clip());
+        .bg(if (k.frosted) .transparent else k.composer).border(card_border).borderW(1).clip().motion(enter));
     if (!k.frosted) card = kit.shadowLg(card);
     defer card.end();
     if (k.frosted) frostedBackdrop(c, k);
@@ -606,14 +658,13 @@ pub fn overlay(c: *ui.Context, a: *App, k: theme.Colors) void {
                 const content = ui.div(c).column().wFull().px(8);
                 defer content.end();
                 var row_hovered = content.hovered();
+                // Every layout: a moved pointer takes the keys' row, so the
+                // one lit row is the one Return opens.
+                const lit = @import("view_menu_kit.zig").track(content, ix, &p.active);
                 if (history) {
-                    if (historyRow(c, a, k, e, ix == p.active, query_text, list_w - 18)) picked = e;
-                } else if (row(c, a, k, e, ix == p.active, query_text, list_w - 18, &closed_entry, &row_hovered)) {
+                    if (historyRow(c, a, k, e, lit, query_text, list_w - 18)) picked = e;
+                } else if (row(c, a, k, e, lit, query_text, list_w - 18, &closed_entry, &row_hovered)) {
                     picked = e;
-                }
-                if (two_pane and row_hovered and !c.keyboard_hides_hover and p.active != ix) {
-                    p.active = ix;
-                    c.changed = true;
                 }
                 if (ix == p.active and p.reveal) reveal(c, id, wrap);
             }
@@ -652,7 +703,7 @@ pub fn overlay(c: *ui.Context, a: *App, k: theme.Colors) void {
     }
     switch (preview_action) {
         .none => {},
-        .activate => if (active_entry) |ae| activate(a, ae),
+        .activate => if (active_entry) |ae| activateWith(c, a, ae),
         .split => if (active_entry) |ae| splitEntry(a, ae),
         .rename => if (active_entry) |ae| renameEntry(a, ae),
         .duplicate => if (active_entry) |ae| duplicateEntry(a, ae),
@@ -663,7 +714,7 @@ pub fn overlay(c: *ui.Context, a: *App, k: theme.Colors) void {
             return;
         },
     }
-    if (picked) |e| activate(a, e);
+    if (picked) |e| activateWith(c, a, e);
 }
 
 /// Desktop's MENU_BLUR and composer_sidebar_tint, without Liquid Glass's
@@ -709,7 +760,7 @@ fn historyRow(c: *ui.Context, a: *App, k: theme.Colors, e: Entry, selected: bool
     if (e != .chat) return false;
     const ch = a.findChat(e.chat) orelse return false;
     var row_ = ui.div(c).row().wFull().px(8).py(7).gap(10).itemsCenter().rounded(10);
-    row_ = if (selected) row_.bg(if (k.is_harp) k.active else k.selected) else row_.hover(k.hover);
+    if (selected) row_ = row_.bg(if (k.is_harp) k.active else k.selected);
     defer row_.end();
     icons.icon(c, .@"chat-round-line", 16, k.muted, 0);
     {
@@ -795,7 +846,7 @@ fn header(c: *ui.Context, a: *App, k: theme.Colors, w: f32, result_count: usize)
         if (res.submitted) {
             const list = entries(a, c.alloc(), queryOf(c, a)) catch return;
             if (list.len > 0) {
-                activate(a, list[@min(p.active, list.len - 1)]);
+                activateWith(c, a, list[@min(p.active, list.len - 1)]);
                 c.changed = true;
             }
         }
@@ -860,13 +911,13 @@ fn row(c: *ui.Context, a: *App, k: theme.Colors, e: Entry, lit: bool, query: []c
             const folder = if (device.len > 0) c.print("{s} @ {s}", .{ project, device }) else project;
             const branch: ?[]const u8 = if (a.settings.get(.sidebar_show_branch)) if (ch.branch) |b| (if (std.mem.trim(u8, b, " ").len > 0) std.mem.trim(u8, b, " ") else null) else null else null;
             const pr = @import("app_change_requests.zig").forChat(a, ch);
-            const hit = sidebar.searchRow(c, a, k, ch, .{ .folder = folder, .lit = lit, .query = query, .inner = inner - 16, .branch = branch, .pr = if (pr) |x| .{ x[0], x[1] } else null });
+            const hit = sidebar.searchRow(c, a, k, ch, .{ .folder = folder, .lit = lit, .query = query, .inner = inner - 16, .branch = branch, .pr = if (pr) |x| .{ x[0], x[1] } else null, .hover_fill = false });
             return hit.clicked;
         },
         else => {},
     }
     var r = ui.div(c).row().wFull().h(30).px(8).gap(8).itemsCenter().rounded(10);
-    r = if (lit) r.bg(if (k.is_harp) k.active else k.selected) else r.hover(k.hover);
+    if (lit) r = r.bg(if (k.is_harp) k.active else k.selected);
     defer r.end();
     const is_hot = r.hovered();
     hovered_out.* = is_hot;
@@ -946,10 +997,11 @@ fn row(c: *ui.Context, a: *App, k: theme.Colors, e: Entry, lit: bool, query: []c
             icons.icon(c, glyph, 16, k.muted, 0);
             var buf: [32]u8 = undefined;
             const hint = commandHint(a, e, &buf);
+            const chat_pinned = if (a.selected) |cid| @import("view_chat_menu.zig").isPinned(a, cid) else false;
             {
                 const t = ui.div(c).row().grow().w(0).clip();
                 defer t.end();
-                kit.highlightText(c, k, e.label().?, st, room, query);
+                kit.highlightText(c, k, e.labelWith(chat_pinned) orelse e.label().?, st, room, query);
             }
             if (hint) |h| kit.kbdHint(c, k, h) else if (e == .theme and e.theme == .toggle) {
                 ui.text(c, if (k.dark) "Dark → Light" else "Light → Dark", .{ .size = 11, .line_height = 11 * phi, .color = k.muted.alpha(0.75) });
@@ -999,8 +1051,14 @@ fn entryIcon(k: theme.Colors, e: Entry) icons.Name {
         .toggle_files => .folder,
         .toggle_terminal => .terminal,
         .chat_history => .@"clock-circle",
+        .open_model_picker => .@"magic-stick-3",
+        .open_diffs => .@"file-code",
+        .archive_chat => .@"archive-minimalistic",
+        .toggle_pin_chat => .pin,
+        .rename_chat => .pen,
+        .stop_run => .@"danger-triangle",
+        .copy_chat_link => .copy,
         .custom_theme_studio, .custom_theme => .@"magic-stick-3",
-        .open_design_canvas => .@"palette-search",
         .ui_mode => |m| switch (m) {
             .zen => .@"magic-stick-3",
             .developer => .terminal,
@@ -1028,7 +1086,6 @@ fn commandHint(a: *const App, e: Entry, buf: []u8) ?[]const u8 {
         .toggle_side_panel => shortcuts.badge(buf, comboFor(a, "toggleChanges")),
         .toggle_files => shortcuts.badge(buf, comboFor(a, "toggleFiles")),
         .toggle_terminal => shortcuts.badge(buf, comboFor(a, "toggleTerminal")),
-        .open_design_canvas => shortcuts.badge(buf, "mod-alt-d"),
         .ui_mode => |m| shortcuts.badge(buf, if (m == .design) "mod-alt-d" else "mod-shift-m"),
         else => null,
     };
@@ -1203,10 +1260,11 @@ fn previewPane(c: *ui.Context, a: *const App, k: theme.Colors, maybe_entry: ?Ent
         else => {
             var hint_buf: [32]u8 = undefined;
             const hint = commandHint(a, e, &hint_buf);
+            const chat_pinned = if (a.selected) |cid| @import("view_chat_menu.zig").isPinned(a, cid) else false;
             const title = if (e == .import_all)
                 c.print("Import {d} conversations", .{a.view.palette.external.items.len})
             else
-                e.label() orelse "Command";
+                e.labelWith(chat_pinned) orelse e.label() orelse "Command";
             {
                 const card = ui.div(c).column().wFull().grow().h(0).p(16).gap(12).rounded(12).bg(k.ink(if (k.dark) 0.04 else 0.025)).border(k.border.alpha(0.7)).borderW(1);
                 defer card.end();
@@ -1292,7 +1350,7 @@ fn previewActionsBar(
 }
 
 /// A shortcut's combination as the keymap has it, its default when unset.
-fn comboFor(a: *const App, key: []const u8) []const u8 {
+pub fn comboFor(a: *const App, key: []const u8) []const u8 {
     for (shortcuts.all) |sc| if (std.mem.eql(u8, sc.key, key)) {
         const combo = a.settings.combo(sc);
         return if (combo.len > 0) combo else sc.default;

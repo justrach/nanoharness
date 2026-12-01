@@ -345,3 +345,72 @@ test "onboarding guards Next during active CLI install and supports arrow keys o
     h.press(.{ .key = S.right });
     try testing.expectEqual(@as(?usize, 1), h.a.view.setup.?.starter);
 }
+
+test "onboarding disables frosted canvas background, forces opaque panes, and blocks pointer hits below" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    h.a.dark = false;
+    h.a.settings.setText("surface", "frosted");
+    setup.open(&h.a, 0);
+    h.t.settle(1);
+
+    try testing.expectApproxEqAbs(@as(f32, 1.0), h.t.ctx.theme.background.a, 0.001);
+    try testing.expectApproxEqAbs(@as(f32, 1.0), setup.opaqueColor(ui.Color.white.alpha(0.35)).a, 0.001);
+
+    var saw_setup_root = false;
+    for (h.t.ctx.nodes.items) |node| {
+        if (node.style.layer == 9 and node.rect.w >= 1199.5 and node.rect.h >= 779.5) {
+            try testing.expect(node.interactive);
+            try testing.expect(node.style.background != null);
+            try testing.expectApproxEqAbs(@as(f32, 1.0), node.style.background.?.a, 0.001);
+            saw_setup_root = true;
+        }
+    }
+    try testing.expect(saw_setup_root);
+
+    // Deliberately pass a frosted/translucent palette over a full-window clickable
+    // button below to verify both panes force alpha=1 and root_base blocks hits.
+    const Probe = struct {
+        app: *App,
+        under_clicks: usize = 0,
+
+        fn draw(p: *@This(), c: *ui.Context) void {
+            const surfaces = @import("surface_palette.zig");
+            const base = @import("theme.zig").builtin(false);
+            const frosted = surfaces.apply(base, true);
+            const bg = ui.div(c).fixed().offset(0, 0).size(c.size.w, c.size.h).bg(base.shell);
+            defer bg.end();
+            const under_btn = ui.div(c).fixed().offset(0, 0).size(c.size.w, c.size.h).control();
+            defer under_btn.end();
+            if (under_btn.clicked()) p.under_clicks += 1;
+            setup.overlay(c, p.app, frosted);
+        }
+    };
+
+    var probe: Probe = .{ .app = &h.a };
+    var probe_t: ui.Tester = undefined;
+    try probe_t.init(testing.allocator, .init(&probe, Probe.draw), .{ .width = 1200, .height = 780, .dark = false });
+    defer probe_t.deinit();
+    probe_t.settle(1);
+
+    var saw_probe_root = false;
+    var saw_probe_right = false;
+    for (probe_t.ctx.nodes.items) |node| {
+        if (node.style.layer == 9 and node.rect.w >= 1199.5 and node.rect.h >= 779.5) {
+            try testing.expect(node.interactive);
+            try testing.expect(node.style.background != null);
+            try testing.expectApproxEqAbs(@as(f32, 1.0), node.style.background.?.a, 0.001);
+            saw_probe_root = true;
+        } else if (node.rect.x >= 300 and node.rect.h >= 779.5 and node.rect.w >= 400 and node.style.background != null) {
+            try testing.expectApproxEqAbs(@as(f32, 1.0), node.style.background.?.a, 0.001);
+            saw_probe_right = true;
+        }
+    }
+    try testing.expect(saw_probe_root);
+    try testing.expect(saw_probe_right);
+
+    probe_t.click(900, 60);
+    probe_t.settle(1);
+    try testing.expectEqual(@as(usize, 0), probe.under_clicks);
+}

@@ -56,6 +56,9 @@ const SCHEMA = [
      member TEXT NOT NULL, device_id TEXT NOT NULL, row TEXT NOT NULL, dirty INTEGER NOT NULL DEFAULT 0,
      PRIMARY KEY (member, device_id))`,
   `CREATE TABLE IF NOT EXISTS ledger_removed (member TEXT NOT NULL, device_id TEXT NOT NULL, PRIMARY KEY (member, device_id))`,
+  `CREATE TABLE IF NOT EXISTS ledger_nudges (
+     id INTEGER PRIMARY KEY AUTOINCREMENT, device_id TEXT NOT NULL UNIQUE, user_id TEXT NOT NULL,
+     last_attempt INTEGER NOT NULL DEFAULT 0)`,
   `CREATE TABLE IF NOT EXISTS ledger_messages (
      seq INTEGER PRIMARY KEY, row TEXT NOT NULL, sender_user_id TEXT NOT NULL, client_id TEXT,
      flushed INTEGER NOT NULL DEFAULT 0)`,
@@ -68,6 +71,14 @@ const SCHEMA = [
 export class LedgerRoomStore implements RoomStore {
   private ready = false;
   private readonly sql: SqlStorage;
+  private writes: Promise<void> = Promise.resolve();
+
+  /** Order PostgreSQL membership changes with snapshots that can write those members back. */
+  private ordered<T>(write: () => Promise<T>): Promise<T> {
+    const result = this.writes.then(write);
+    this.writes = result.then(() => {}, () => {});
+    return result;
+  }
 
   constructor(
     private readonly storage: DurableObjectStorage,
@@ -142,6 +153,30 @@ export class LedgerRoomStore implements RoomStore {
     );
   }
 
+  /** Replacing an owed nudge gives it a new id: a late ack cannot erase a newer wake. */
+  queueNudges(devices: ReadonlyMap<string, string>): void {
+    this.init();
+    this.storage.transactionSync(() => {
+      for (const [device, user] of devices) {
+        this.exec("INSERT OR REPLACE INTO ledger_nudges (device_id, user_id) VALUES (?, ?)", device, user);
+      }
+    });
+  }
+
+  hasPendingNudges(): boolean {
+    return this.rows("SELECT 1 FROM ledger_nudges LIMIT 1").length > 0;
+  }
+
+  pendingNudges(limit: number): { id: number; deviceId: string; userId: string }[] {
+    return this.rows("SELECT id, device_id, user_id FROM ledger_nudges ORDER BY last_attempt, id LIMIT ?", limit)
+      .map((r) => ({ id: r.id as number, deviceId: r.device_id as string, userId: r.user_id as string }));
+  }
+
+  finishNudge(id: number, delivered: boolean): void {
+    if (delivered) this.exec("DELETE FROM ledger_nudges WHERE id = ?", id);
+    else this.exec("UPDATE ledger_nudges SET last_attempt = ? WHERE id = ?", Date.now(), id);
+  }
+
   private members(): MemberRow[] {
     return this.rows("SELECT row FROM ledger_members ORDER BY rowid").map((r) => JSON.parse(r.row as string) as MemberRow);
   }
@@ -176,7 +211,7 @@ export class LedgerRoomStore implements RoomStore {
       // PostgreSQL moved past what this ledger ever wrote: posts landed there
       // without it (ROOM_LEDGER was off, or an older version ran). Trusting
       // the ledger would reuse those seqs and the flush would drop ours.
-      if (pg.room.lastSeq > this.flushedSeq()) return this.rehydrate(id);
+      if (pg.room.lastSeq > this.flushedSeq()) return this.ordered(() => this.rehydrate(id));
       const room: RoomRow = { ...local, archivedAt: pg.room.archivedAt };
       return { room, members: this.members(), access: pg.access, recent: this.recent() };
     }
@@ -422,7 +457,11 @@ export class LedgerRoomStore implements RoomStore {
    * exists there (destroyed or swept); the caller wipes. Rows written while
    * the flush was in flight stay dirty (their counters moved) for the next one.
    */
-  async flush(roomId: string): Promise<"ok" | "gone" | "idle" | "diverged"> {
+  flush(roomId: string): Promise<"ok" | "gone" | "idle" | "diverged"> {
+    return this.ordered(() => this.flushSlice(roomId));
+  }
+
+  private async flushSlice(roomId: string): Promise<"ok" | "gone" | "idle" | "diverged"> {
     const room = this.localRoom();
     if (!room || room.id !== roomId) return "idle";
     const messages = this.rows("SELECT row FROM ledger_messages WHERE flushed = 0 ORDER BY seq LIMIT ?", FLUSH_BATCH).map(
@@ -496,11 +535,16 @@ export class LedgerRoomStore implements RoomStore {
   respondInvite(roomId: string, userId: string, accept: boolean, now: number): Promise<boolean> {
     return this.pg.respondInvite(roomId, userId, accept, now);
   }
-  async removePerson(roomId: string, userId: string): Promise<void> {
-    await this.pg.removePerson(roomId, userId);
-    for (const m of this.members().filter((x) => x.userId === userId)) {
-      this.exec("DELETE FROM ledger_members WHERE member = ? AND device_id = ?", m.member, m.deviceId);
-    }
+  removePerson(roomId: string, userId: string): Promise<void> {
+    return this.ordered(async () => {
+      await this.pg.removePerson(roomId, userId);
+      this.storage.transactionSync(() => {
+        for (const m of this.members().filter((x) => x.userId === userId)) {
+          this.exec("DELETE FROM ledger_members WHERE member = ? AND device_id = ?", m.member, m.deviceId);
+        }
+        this.exec("DELETE FROM ledger_nudges WHERE user_id = ?", userId);
+      });
+    });
   }
   /** Local rows are rewritten before the first await, so any write-behind
    * that starts from here on carries the redacted text; PostgreSQL then

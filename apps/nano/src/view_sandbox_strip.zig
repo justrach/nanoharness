@@ -133,7 +133,7 @@ fn turnOff(c: *ui.Context, a: *App, k: theme.Colors, ids: []const []const u8) vo
     // GPUI's px 8, py 3 and a 1-point border, which nanoui draws inside.
     var b = ui.div(c).row().px(9).py(4).rounded(6).border(k.border).borderW(1).bg(k.raised);
     b = if (busy) b.opacity(0.6) else b.hover(k.raised.mix(k.text, 0.06));
-    b = tip.on(b, k, .{ .text = sandboxes.turn_off_hint, .delay = tip.quick });
+    b = tip.on(b, k, .{ .text = sandboxes.turn_off_hint });
     defer b.end();
     ui.text(c, turnOffLabel(a, ids.len), st(c, 11, .{ .weight = .medium, .color = k.text }));
     if (!busy and b.clicked()) state.turnOff(a, ids);
@@ -328,7 +328,7 @@ fn renderComputerCard(
     text_w: f32,
 ) void {
     ui.key(c, key);
-    var r = tip.on(ui.div(c).row().wFull().h(52).px(8).py(7).rounded(10).gap(8).itemsCenter(), k, .{ .text = hint, .delay = tip.quick });
+    var r = tip.on(ui.div(c).row().wFull().h(52).px(8).py(7).rounded(10).gap(8).itemsCenter(), k, .{ .text = hint });
     r = r.bg(k.raised.mix(tone, if (k.dark) 0.055 else 0.035))
         .border(tone.alpha(if (live) 0.24 else 0.14)).borderW(1)
         .hover(k.raised.mix(k.text, 0.05));
@@ -418,7 +418,6 @@ pub fn strip(c: *ui.Context, a: *App, k: theme.Colors, pb: f32) void {
     {
         const open = tip.on(ui.div(c).column().grow().w(0).gap(1), k, .{
             .text = sandboxes.compactTooltip(c.alloc(), sum) catch "",
-            .delay = tip.quick,
         });
         defer open.end();
         {
@@ -470,7 +469,6 @@ pub fn toolbar(c: *ui.Context, a: *App, k: theme.Colors) void {
         // `compact_tooltip`: what runs and what it costs.
         const open = tip.on(ui.div(c).row().px(6).h(26).gap(4).itemsCenter().rounded(6).hover(k.hover).control(), k, .{
             .text = sandboxes.compactTooltip(c.alloc(), sum) catch "",
-            .delay = tip.quick,
         });
         defer open.end();
         kit.dot(c, 6, tone);
