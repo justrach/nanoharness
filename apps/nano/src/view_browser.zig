@@ -23,14 +23,14 @@ pub fn draw(c: *ui.Context, a: *App, k: theme.Colors, b: *Browser) void {
             const conn = bc.status() == .connected;
             if (kit.iconButton(c, k, .@"arrow-left", .{ .size = 24, .icon = 13, .tip = .{ .text = "Back" } }) and conn) bc.spawnOp(.back, "", 0, 0);
             if (kit.iconButton(c, k, .@"arrow-right", .{ .size = 24, .icon = 13, .tip = .{ .text = "Forward" } }) and conn) bc.spawnOp(.forward, "", 0, 0);
-            if (kit.iconButton(c, k, .refresh, .{ .size = 24, .icon = 13, .tip = .{ .text = "Reload" } }) and conn) bc.spawnOp(.reload, "", 0, 0);
+            if (kit.iconButton(c, k, .refresh, .{ .size = 24, .icon = 13, .label = "Reload", .tip = .{ .text = @import("view_tooltip.zig").withKey(c, &a.settings, "Reload", "browserReload") } }) and conn) bc.spawnOp(.reload, "", 0, 0);
         } else if (comptime builtin.os.tag == .macos) {
             const n = b.native;
             if (b.artifact_id == null) {
                 if (kit.iconButton(c, k, .@"arrow-left", .{ .size = 24, .icon = 13, .tip = .{ .text = "Back" } })) if (n) |native| if (native.canBack()) native.back();
                 if (kit.iconButton(c, k, .@"arrow-right", .{ .size = 24, .icon = 13, .tip = .{ .text = "Forward" } })) if (n) |native| if (native.canForward()) native.forward();
             }
-            if (kit.iconButton(c, k, .refresh, .{ .size = 24, .icon = 13, .tip = .{ .text = "Reload" } })) if (n) |native| native.reload();
+            if (kit.iconButton(c, k, .refresh, .{ .size = 24, .icon = 13, .label = "Reload", .tip = .{ .text = @import("view_tooltip.zig").withKey(c, &a.settings, "Reload", "browserReload") } })) if (n) |native| native.reload();
         }
         if (b.artifact_id != null) {
             kit.fadeText(c, b.title.text(), .{ .size = 11.5, .weight = .medium, .color = k.text }, 330);
@@ -87,6 +87,13 @@ pub fn draw(c: *ui.Context, a: *App, k: theme.Colors, b: *Browser) void {
         const notice = ui.div(c).column().wFull().px(12).py(8);
         defer notice.end();
         ui.text(c, b.notice.text(), .{ .size = 12, .wrap = true, .color = k.danger });
+    }
+    if (comptime builtin.os.tag == .macos) {
+        if (b.saved_view) |saved| if (saved.kind == .mcpApp) {
+            const notice = ui.div(c).column().wFull().px(12).py(8);
+            defer notice.end();
+            ui.text(c, "Saved result. Live tool calls are unavailable.", .{ .size = 12, .wrap = true, .color = k.muted });
+        };
     }
     const body = ui.div(c).column().wFull().grow().h(0).center().gap(8);
     defer body.end();
@@ -146,9 +153,16 @@ fn drawBrowseViewport(c: *ui.Context, a: *App, k: theme.Colors, b: *Browser) voi
         }
         ui.spacer(c);
         if (st == .connected) {
-            if (browseBtn(c, k, "Open in browse", true)) bc.spawnOp(.show, "", 0, 0);
+            if (browseBtn(c, k, "Open in browse", true)) {
+                // The browse window outlives this tab, and Nano cannot see it.
+                a.preview_consumers.hold(a.gpa, b.url);
+                bc.spawnOp(.show, "", 0, 0);
+            }
         } else if (b.url.len > 0) {
-            if (browseBtn(c, k, "Open externally", false)) _ = @import("app_browser.zig").open_external_url(b.url);
+            if (browseBtn(c, k, "Open externally", false)) {
+                a.preview_consumers.hold(a.gpa, b.url);
+                _ = @import("app_browser.zig").open_external_url(b.url);
+            }
         }
     }
 

@@ -1,7 +1,8 @@
 //! Tooltips where the GPUI app has them, driven headlessly on made-up data:
-//! each shows its text once the pointer has been over its control for the
-//! control's delay (350 ms, or GPUI's default 500 ms), not before, by the
-//! pointer; leaving or a press hides it. They need a nanoui with tooltips
+//! each shows its text once the pointer has been over its control for its
+//! surface's delay (`view_tooltip.delayFor`: 700 ms in the sidebar, 500 ms
+//! by default), not before, centred below the control; leaving or a press
+//! hides it. They need a nanoui with tooltips
 //! (view_tooltip.zig); with one without, these skip.
 const std = @import("std");
 const nanoui = @import("nanoui");
@@ -82,15 +83,16 @@ fn sidebarViewOptions() !void {
     const x = r.x + r.w / 2;
     const y = r.y + r.h / 2;
     h.t.moveTo(x, y);
-    h.t.advance(0.3);
+    // The sidebar is crossed all day: its help waits 700 ms.
+    h.t.advance(0.6);
     try testing.expect(h.shown() == null and !h.t.hasText("Sidebar view options"));
-    h.t.advance(0.1);
+    h.t.advance(0.15);
     try testing.expectEqualStrings("Sidebar view options", h.shown().?);
     try testing.expect(h.t.hasText("Sidebar view options"));
-    // By the pointer, 1 right of it and 1 below, as GPUI places it.
+    // Beside the control, not on it: centred 6 points below the button.
     const box = h.t.tooltipRect().?;
-    try testing.expectEqual(x + 1, box.x);
-    try testing.expectEqual(y + 1, box.y);
+    try testing.expectApproxEqAbs(x, box.x + box.w / 2, 0.5);
+    try testing.expectEqual(r.y + r.h + 6, box.y);
     // Shared action bubble: 13-point app text on an 18-point line, py 5
     // inside a 1-point border (rich project cards retain their own layout).
     try testing.expectApproxEqAbs(@as(f32, 30), box.h, 0.01);
@@ -100,7 +102,7 @@ fn sidebarViewOptions() !void {
     try testing.expect(h.shown() == null);
     // A press on the button hides it, and opens the menu.
     h.t.moveTo(x, y);
-    h.t.advance(0.4);
+    h.t.advance(0.75);
     try testing.expect(h.shown() != null);
     h.t.click(x, y);
     h.t.advance(0.5);
@@ -108,7 +110,7 @@ fn sidebarViewOptions() !void {
     try testing.expect(h.a.view.more_menu);
 }
 
-test "the sidebar's ⋯ says Sidebar view options after 350 ms, not before; leaving or a press hides it" {
+test "the sidebar's ⋯ says Sidebar view options after 700 ms, not before, below it; leaving or a press hides it" {
     if (comptime tip.has) try sidebarViewOptions() else return error.SkipZigTest;
 }
 
@@ -133,9 +135,9 @@ fn projectIcon() !void {
     // The tooltip must add exactly one copy, independent of that chrome.
     const before = h.count("Unknown device");
     h.t.moveTo(r.x + r.w / 2, r.y + r.h / 2);
-    h.t.advance(0.3);
+    h.t.advance(0.6);
     try testing.expect(h.shown() == null);
-    h.t.advance(0.1);
+    h.t.advance(0.15);
     // The app's own card: the project over its device.
     try testing.expectEqualStrings("", h.shown().?);
     try testing.expectEqual(before + 1, h.count("Unknown device"));
@@ -155,7 +157,7 @@ fn projectIcon() !void {
     try testing.expect(h.shown() == null);
 }
 
-test "a project icon names its project and device after 350 ms" {
+test "a project icon names its project and device after the sidebar's 700 ms" {
     if (comptime tip.has) try projectIcon() else return error.SkipZigTest;
 }
 
@@ -166,14 +168,14 @@ fn turnOff() !void {
     try h.sandboxes(running);
     const off = h.t.findText("Turn off") orelse return error.NoButton;
     h.t.moveTo(off.x + 2, off.y + 2);
-    h.t.advance(0.3);
+    h.t.advance(0.45);
     try testing.expect(h.shown() == null);
     h.t.advance(0.1);
     try testing.expectEqualStrings(sandboxes.turn_off_hint, h.shown().?);
     h.snap("tooltip-turn-off");
 }
 
-test "the sandbox strip's Turn off explains itself after 350 ms" {
+test "the sandbox strip's Turn off explains itself after the standard 500 ms" {
     if (comptime tip.has) try turnOff() else return error.SkipZigTest;
 }
 

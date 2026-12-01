@@ -16,6 +16,7 @@ pub mod chat_frames;
 pub mod device_crypto;
 pub mod dial;
 pub mod net_path;
+mod reconnect;
 pub mod registry;
 pub mod socket;
 mod store;

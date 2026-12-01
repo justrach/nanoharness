@@ -104,24 +104,29 @@ pub fn deviceMenu(c: *ui.Context, a: *App, k: theme.Colors, at: ui.Rect) void {
         ui.text(c, "D\u{200A}E\u{200A}V\u{200A}I\u{200A}C\u{200A}E\u{200A}S", set.st(c, 10, .{ .weight = .medium, .color = k.muted }));
     }
     const effective: ?[]const u8 = p.target orelse a.device_id;
+    const cur = &a.view.popup;
+    cur.begin(.agents_device);
+    defer cur.end();
     for (sortedDevices(c.alloc(), a.devices.items)) |d| {
         ui.key(c, c.print("agents-device-{s}", .{d.id}));
         const active = eqlOpt(d.id, effective);
         const local = eqlOpt(d.id, a.device_id);
-        var r = ui.div(c).row().wFull().px(8).py(5).gap(10).itemsCenter().rounded(7);
-        r = if (active) r.bg(if (k.is_harp) k.active else k.selected) else r.hover(k.hover);
+        const r = ui.div(c).row().wFull().px(8).py(5).gap(10).itemsCenter().rounded(7);
         defer r.end();
-        const hot = r.hovered();
+        // One lit row, the keys' and the pointer's; the device shown is checked.
+        const it = cur.row(r, if (k.is_harp) k.active else k.selected, active);
+        const hot = it.lit;
         icons.icon(c, platformIcon(d.platform), 16, k.muted, 0);
         const you: f32 = if (local) 10 + c.text.width("You", .{ .size = 10.5 }) else 0;
         {
             const n = ui.div(c).row().grow().w(0);
             defer n.end();
-            kit.ellipsisText(c, d.name, set.st(c, 13, .{ .color = if (active or hot) k.text else k.text.alpha(0.9) }), w - 10 - 16 - 16 - 10 - 6 - 10 - you);
+            kit.ellipsisText(c, d.name, set.st(c, 13, .{ .color = if (active or hot) k.text else k.text.alpha(0.9) }), w - 10 - 16 - 16 - 10 - 6 - 10 - you - (if (active) @as(f32, 22) else 0));
         }
         if (local) ui.text(c, "You", set.st(c, 10.5, .{ .color = k.muted }));
         kit.dot(c, 6, if (local) k.success else k.ink(0.2));
-        if (r.clicked()) setTarget(a, if (local) null else d.id);
+        if (active) icons.icon(c, .check, 12, k.muted, 0);
+        if (it.picked) setTarget(a, if (local) null else d.id);
     }
 }
 
@@ -131,20 +136,25 @@ pub fn deviceMenu(c: *ui.Context, a: *App, k: theme.Colors, at: ui.Rect) void {
 /// Harness, so their screenshots use its macOS grant.
 pub fn screenAccess(c: *ui.Context, a: *App, k: theme.Colors) void {
     if (comptime @import("builtin").os.tag != .macos) return;
+    screenAccessFor(c, a, k, shots.capabilities().capture == .ready);
+}
+
+/// The card with the grant as given. Nano can't relaunch itself, so after
+/// asking it says to quit and reopen rather than offering a restart button.
+pub fn screenAccessFor(c: *ui.Context, a: *App, k: theme.Colors, granted: bool) void {
     const p = &a.view.agents;
-    const granted = shots.capabilities().capture == .ready;
     const status = if (granted) "Allowed" else "Off";
     const allow = !granted and !p.screen_requested;
     const after = !granted and p.screen_requested;
     var controls_w = badgeW(c, status);
     if (allow) controls_w += 8 + actionW(c, "Allow");
-    if (after) controls_w += 8 + actionW(c, "Open System Settings") + 8 + actionW(c, "Restart Harness");
+    if (after) controls_w += 8 + actionW(c, "Open System Settings");
     const description = if (granted)
         "Agents can take screenshots, for example to check a UI they built."
     else if (p.screen_requested)
-        "Turn on Harness under Screen Recording, then restart Harness. Running agents stop on restart; your chats are kept."
+        "Turn on Harness under Screen Recording, then quit and reopen Harness. Running agents stop when Harness quits; your chats are kept."
     else
-        "Lets agents take screenshots, for example to check a UI they built. macOS asks once, and the change applies after Harness restarts.";
+        "Lets agents take screenshots, for example to check a UI they built. macOS asks once, and the change applies after you quit and reopen Harness.";
     const inner = cardInner();
     // The words take what the controls leave, at least 200; less, and
     // the controls wrap under them.
@@ -173,7 +183,6 @@ pub fn screenAccess(c: *ui.Context, a: *App, k: theme.Colors) void {
         };
         if (after) {
             if (shots.action(c, k, "Open System Settings")) _ = nanoui.shell.openUrl("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture");
-            if (shots.action(c, k, "Restart Harness")) a.setNotice("Restarting isn't in Harness Nano yet: quit and open it again.");
         }
     }
     set.space(c, 4);

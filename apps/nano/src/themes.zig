@@ -83,6 +83,13 @@ pub fn find(id: []const u8) ?*const Variant {
     return @import("custom_themes.zig").findVariant(id);
 }
 
+/// True when `id` is present in the bundled `themes.json` catalog (requiring
+/// no disk read of `theme-library.json` or custom user themes for frame 1).
+pub fn hasBuiltin(id: []const u8) bool {
+    for (all()) |v| if (std.mem.eql(u8, v.id, id)) return true;
+    return false;
+}
+
 fn parse(gpa: std.mem.Allocator, text: []const u8, curated: bool) ![]const Variant {
     const doc = try json.parseFromSliceLeaky(json.Value, gpa, text, .{});
     var out: std.ArrayList(Variant) = .empty;

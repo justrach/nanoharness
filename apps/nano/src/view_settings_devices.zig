@@ -61,6 +61,10 @@ pub const Pending = struct {
     id: []u8,
     device_id: []u8,
     summary: []u8,
+    /// The engine's `allowOnce`: false where one approval can't cover the
+    /// action (a terminal's every keystroke is its own request), so the row
+    /// offers only Always allow and Deny.
+    allow_once: bool = true,
 };
 
 fn setTo(gpa: Allocator, list: *std.ArrayList(u8), s: []const u8) void {
@@ -174,12 +178,20 @@ fn clearPending(p: *Page, gpa: Allocator) void {
     p.pending.clearRetainingCapacity();
 }
 
-pub fn addPending(p: *Page, gpa: Allocator, id: []const u8, device_id: []const u8, summary: []const u8) void {
+pub fn addPending(p: *Page, gpa: Allocator, id: []const u8, device_id: []const u8, summary: []const u8, allow_once: bool) void {
     p.pending.append(gpa, .{
         .id = gpa.dupe(u8, id) catch return,
         .device_id = gpa.dupe(u8, device_id) catch return,
         .summary = gpa.dupe(u8, summary) catch return,
+        .allow_once = allow_once,
     }) catch {};
+}
+
+/// A `GetRemoteApprovals` item's `allowOnce`; an engine that predates the
+/// field leaves it out, and its rows keep the button they always had.
+pub fn allowOnceOf(item: std.json.ObjectMap) bool {
+    const v = item.get("allowOnce") orelse return true;
+    return v != .bool or v.bool;
 }
 
 fn loadApprovals(a: *App) void {
@@ -203,7 +215,7 @@ fn onApprovals(a: *App, id: u64, r: rpc.Reply) void {
                     const pid = if (item.object.get("id")) |x| (if (x == .string) x.string else "") else "";
                     const device = if (item.object.get("deviceId")) |x| (if (x == .string) x.string else "") else "";
                     const summary = if (item.object.get("summary")) |x| (if (x == .string) x.string else "") else "";
-                    if (pid.len > 0) addPending(p, a.gpa, pid, device, summary);
+                    if (pid.len > 0) addPending(p, a.gpa, pid, device, summary, allowOnceOf(item.object));
                 }
             };
         },
@@ -325,10 +337,14 @@ pub fn page(c: *ui.Context, a: *App, k: theme.Colors) void {
                 _ = kit.focusRing(c, r, k.accent, 2);
             }
             set.tile(c, k, .refresh);
-            set.words(c, k, "Install updates automatically", if (enabled)
-                "Download and install verified updates in the background. Restart when you're ready; your running chats won't be interrupted. Turning this off doesn't cancel an installation already underway."
+            const windows = @import("builtin").os.tag == .windows;
+            set.words(c, k, if (windows) "Download updates automatically" else "Install updates automatically", if (enabled)
+                (if (windows)
+                    "Download verified updates in the background. Choose Restart to update when your local engine is idle."
+                else
+                    "Download and install verified updates in the background. Restart when you're ready; your running chats won't be interrupted. Turning this off doesn't cancel an installation already underway.")
             else
-                "Automatic installation is available in the installed macOS app. This build still checks hourly; update it manually.", 40);
+                "This installation still checks hourly; install updates manually.", 40);
             if (set.toggle(c, k, a.settings.get(.automatically_install_updates), enabled) or (enabled and r.clicked())) {
                 a.settings.toggle(.automatically_install_updates);
                 if (a.settings.get(.automatically_install_updates)) upd.checkForUpdates(a);
@@ -374,7 +390,7 @@ pub fn page(c: *ui.Context, a: *App, k: theme.Colors) void {
             defer r.end();
             set.tile(c, k, .@"remote-server");
             set.words(c, k, "Approve remote action", item.summary, 168);
-            if (action(c, k, null, "Allow once", false)) resolvePending(a, item.id, true, false);
+            if (item.allow_once and action(c, k, null, "Allow once", false)) resolvePending(a, item.id, true, false);
             if (action(c, k, null, "Always allow", false)) resolvePending(a, item.id, true, true);
             if (action(c, k, null, "Deny", false)) resolvePending(a, item.id, false, false);
         }
@@ -558,24 +574,93 @@ test "native updater settings describe hourly checks without an inert restart to
     try t.init(std.testing.allocator, .init(&a, @import("view.zig").view), .{ .width = 1200, .height = 780 });
     defer t.deinit();
     t.settle(1);
+    const label = if (@import("builtin").os.tag == .windows) "Download updates automatically" else "Install updates automatically";
     try std.testing.expect(t.hasText("Automatic update checks"));
-    try std.testing.expect(t.hasText("Install updates automatically"));
+    try std.testing.expect(t.hasText(label));
     try std.testing.expect(a.settings.get(.automatically_install_updates));
     try std.testing.expect(!t.hasText("Restart automatically to install updates"));
     try std.testing.expect(a.settings.get(.restart_to_install_updates));
-    try t.clickText("Install updates automatically");
+    try t.clickText(label);
     t.settle(0.1);
     try std.testing.expect(a.settings.get(.automatically_install_updates)); // Unsupported builds cannot change the default.
     a.updates.app_install_checked = true;
     a.updates.app_can_install = true;
     t.settle(0.1);
-    try t.clickText("Install updates automatically");
+    try t.clickText(label);
     t.settle(0.1);
     try std.testing.expect(!a.settings.get(.automatically_install_updates));
-    try t.clickText("Install updates automatically");
+    try t.clickText(label);
     t.settle(0.1);
     try std.testing.expect(a.settings.get(.automatically_install_updates));
     try std.testing.expect(!a.updates.app_downloading);
+}
+
+test "a parked remote action offers Allow once only where the engine says one approval covers it" {
+    theme.registerFonts();
+    var a: App = .init(std.testing.allocator, std.testing.io, 1);
+    defer a.deinit();
+    a.settings.setSection(.devices);
+    set.open(&a);
+    var t: ui.Tester = undefined;
+    try t.init(std.testing.allocator, .init(&a, @import("view.zig").view), .{ .width = 1200, .height = 780 });
+    defer t.deinit();
+    // A terminal keystroke from a made-up phone: each keystroke is its own
+    // request, so Allow once would cover a single one.
+    addPending(&a.view.devices, a.gpa, "pending-terminal", "phone-synthetic", "WriteTerminal from Synthetic Phone", false);
+    t.settle(0.1);
+    try testing.expect(t.hasText("Approve remote action"));
+    try testing.expect(t.hasText("Always allow"));
+    try testing.expect(t.hasText("Deny"));
+    try testing.expect(!t.hasText("Allow once"));
+    addPending(&a.view.devices, a.gpa, "pending-git", "phone-synthetic", "ApplyCheckoutGitAction from Synthetic Phone", true);
+    t.settle(0.1);
+    try testing.expect(t.hasText("Allow once"));
+
+    const parsed = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\[{"id":"a","allowOnce":false},{"id":"b","allowOnce":true},{"id":"c"}]
+    , .{});
+    defer parsed.deinit();
+    const items = parsed.value.array.items;
+    try testing.expect(!allowOnceOf(items[0].object));
+    try testing.expect(allowOnceOf(items[1].object));
+    try testing.expect(allowOnceOf(items[2].object));
+}
+
+test "Windows updater settings offer restart only after staging" {
+    if (@import("builtin").os.tag != .windows) return error.SkipZigTest;
+    theme.registerFonts();
+    var a: App = .init(testing.allocator, testing.io, 1);
+    defer a.deinit();
+    a.settings.setSection(.devices);
+    set.open(&a);
+    a.updates.app_install_checked = true;
+    const version = "99.0.1";
+    @memcpy(a.release.latest[0..version.len], version);
+    a.release.latest_len = version.len;
+    a.release.succeeded = true;
+    var t: ui.Tester = undefined;
+    try t.init(testing.allocator, .init(&a, @import("view.zig").view), .{ .width = 1200, .height = 780 });
+    defer t.deinit();
+    t.settle(1);
+    try testing.expect(t.hasText("v99.0.1 is available. Update this installation manually; checks run hourly."));
+    try testing.expect(!t.hasText("Restart to update"));
+    try snapshotUpdaterSettings(&t, "windows-update-before.png");
+
+    a.updates.app_can_install = true;
+    t.settle(0.1);
+    try testing.expect(t.hasText("Update to v99.0.1"));
+    try testing.expect(!t.hasText("Restart to update"));
+    a.updates.setAppInstalled(version);
+    t.settle(0.1);
+    try testing.expect(t.hasText("Harness v99.0.1 is ready. Restart to update."));
+    try testing.expect(t.hasText("Restart to update"));
+    try snapshotUpdaterSettings(&t, "windows-update-after.png");
+}
+
+fn snapshotUpdaterSettings(t: *ui.Tester, name: []const u8) !void {
+    const dir = std.c.getenv("NANO_SNAP_DIR") orelse return;
+    var buf: [1024]u8 = undefined;
+    try t.screenshot(try std.fmt.bufPrint(&buf, "{s}/{s}", .{ std.mem.span(dir), name }));
 }
 
 test "presence, last seen, the subtitle and the id chip as the GPUI app's" {

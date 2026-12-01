@@ -613,9 +613,12 @@ pub fn selectionSurvivesFrame(same_scope: bool, source_mounted: bool) bool {
     return same_scope and source_mounted;
 }
 
-/// Startup tab restoration fencing (`Nano.FrameSchedule.shouldRestoreSavedTabs`, `#797`).
-pub fn shouldRestoreSavedTabs(tabs_ready: bool, has_selected_chat: bool, single_empty_tab: bool, has_dirty_boot_draft: bool) bool {
-    return !tabs_ready and !has_selected_chat and single_empty_tab and !has_dirty_boot_draft;
+/// Startup tab restoration (`Nano.FrameSchedule.shouldRestoreSavedTabs`, `#797`):
+/// once, on the single boot tab, unless a prompt sent during the wait
+/// selected a chat. A boot draft no longer cancels it; it keeps a tab of its
+/// own (`ux_rules.BootRestore`).
+pub fn shouldRestoreSavedTabs(tabs_ready: bool, has_selected_chat: bool, single_empty_tab: bool) bool {
+    return !tabs_ready and !has_selected_chat and single_empty_tab;
 }
 
 /// Restorable tab chat eligibility (`Nano.FrameSchedule.restorableTabChat`, `#797`).
@@ -817,8 +820,9 @@ test "lean ScrollFollow and Tween kernels: stickEndScroll quiescence and C0 reta
     try std.testing.expect(!selectionSurvivesFrame(false, true));
     try std.testing.expect(!selectionSurvivesFrame(true, false));
     try std.testing.expect(selectionSurvivesFrame(true, true));
-    try std.testing.expect(!shouldRestoreSavedTabs(false, false, true, true));
-    try std.testing.expect(shouldRestoreSavedTabs(false, false, true, false));
+    try std.testing.expect(shouldRestoreSavedTabs(false, false, true));
+    try std.testing.expect(!shouldRestoreSavedTabs(false, true, true));
+    try std.testing.expect(!shouldRestoreSavedTabs(true, false, true));
     try std.testing.expect(!restorableTabChat(true, true, false));
     try std.testing.expect(restorableTabChat(true, false, false));
     try std.testing.expect(workspaceVisibleInSidebar(true, true));

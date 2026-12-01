@@ -356,7 +356,7 @@ pub fn island(c: *ui.Context, a: *App, k: theme.Colors, pane_w: f32, pane_h: f32
         // than the ordinary Update button and must not overlap the copy.
         const text_w = @max(0, list_w - 2 - 24 - 20 - 20 - action_w);
         const tip_text = c.print("{s} · {s}\n{s}", .{ updates.agentName(row.status.harness), row.device_name, row.status.manual_command orelse label });
-        const inner = tip.on(ui.div(c).row().wFull().grow().px(12).gap(10).itemsCenter(), k, .{ .text = tip_text, .delay = tip.quick });
+        const inner = tip.on(ui.div(c).row().wFull().grow().px(12).gap(10).itemsCenter(), k, .{ .text = tip_text });
         defer inner.end();
         const mark = icons.harnessMark(row.status.harness);
         icons.icon(c, mark.name, 20, mark.brand orelse k.muted, 0);

@@ -5,7 +5,7 @@ const ui = @import("nanoui").ui;
 const App = @import("app.zig").App;
 const theme = @import("theme.zig");
 const menus = @import("view_sidebar_menus.zig");
-const menu_aim = @import("menu_aim.zig");
+const menu_aim = @import("menu_geometry.zig");
 const testing = std.testing;
 
 const Harness = struct {

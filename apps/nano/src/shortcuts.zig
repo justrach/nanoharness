@@ -38,12 +38,14 @@ pub const Shortcut = struct {
 
 const jump_description = "Open the session at this place in the sidebar list.";
 
-/// The Appshot capture's, recorded on the Appshots page (Control-Option-Space
-/// on the Mac, `ShortcutId::CaptureAppshot`).
+/// The GPUI app's Appshot capture key (Control-Option-Space on the Mac,
+/// `ShortcutId::CaptureAppshot`). Nano has no capture and shows no row for
+/// it; the file keeps it as saved.
 pub const appshot: Shortcut = .{ .key = "captureAppshot", .group = .sessions, .title = "Capture Appshot", .description = "", .default = "ctrl-alt-space" };
 
-/// In the page's order (`ShortcutId::ALL`, Appshots' left out: it has a
-/// page of its own).
+/// In the page's order (`ShortcutId::ALL`, Appshots' left out). The keys
+/// stay the GPUI app's (`splitTerminal`), so saved bindings still load; the
+/// titles say what the keys do here.
 pub const all = [_]Shortcut{
     .{ .key = "saveFile", .group = .files, .title = "Save file", .description = "Save the active workspace file.", .default = "mod-s" },
     .{ .key = "browserReload", .group = .browser, .title = "Reload browser page", .description = "Reload the focused browser tab.", .default = "mod-shift-r" },
@@ -51,8 +53,8 @@ pub const all = [_]Shortcut{
     .{ .key = "toggleChanges", .group = .panels, .title = "Toggle right sidebar", .description = "Show or hide the right sidebar for the current session.", .default = "mod-r" },
     .{ .key = "toggleFiles", .group = .panels, .title = "Toggle files panel", .description = "Show or hide the files panel for the current session.", .default = "mod-e" },
     .{ .key = "toggleTerminal", .group = .panels, .title = "Toggle terminal", .description = "Show or hide the terminal for the current session.", .default = "mod-j" },
-    .{ .key = "splitTerminal", .group = .panels, .title = "Split terminal right", .description = "Split the focused terminal to the right, like Ghostty ⌘D.", .default = "mod-d" },
-    .{ .key = "splitTerminalDown", .group = .panels, .title = "Split terminal down", .description = "Split the focused terminal downward.", .default = "" },
+    .{ .key = "splitTerminal", .group = .panels, .title = "Split chat right", .description = "Split the chat column to the right, like Ghostty ⌘D, with a new chat in the new pane.", .default = "mod-d" },
+    .{ .key = "splitTerminalDown", .group = .panels, .title = "Split chat down", .description = "Split the chat column downward, with a new chat in the new pane.", .default = "" },
     .{ .key = "newSession", .group = .sessions, .title = "New chat", .description = "Open a new chat tab, preserving the current chat and split layout.", .default = "mod-t" },
     .{ .key = "openModelPicker", .group = .sessions, .title = "Open model picker", .description = "Open the model picker for the current session.", .default = "mod-/" },
     .{ .key = "nextSession", .group = .sessions, .title = "Next tab or session", .description = "Switch to the next tab when two or more are open; otherwise select the next session in the sidebar.", .default = "ctrl-tab" },
@@ -78,11 +80,11 @@ fn jumps() [9]Shortcut {
 }
 
 /// The read-only group under them: the window's own keys
-/// (`fixed_rows`, from the live keymap on macOS).
+/// (`fixed_rows`, from the live keymap on macOS). None repeats a rebindable
+/// row: those keys follow the binding, so a fixed copy would go stale.
 pub const Fixed = struct { title: []const u8, keys: []const u8 = "", chord: ?ui.Shortcut = null };
 pub const fixed_label = "Panes, tabs and the composer";
 pub const fixed = [_]Fixed{
-    .{ .title = "Split the chat to the right", .keys = "Cmd+D" },
     .{ .title = "Close the pane (back to one column)", .keys = "Cmd+W" },
     .{ .title = "Next pane", .keys = "Cmd+]" },
     .{ .title = "Previous pane", .keys = "Cmd+[" },
@@ -90,14 +92,12 @@ pub const fixed = [_]Fixed{
     .{ .title = "Move to the pane on the right", .keys = "Opt+Cmd+→" },
     .{ .title = "Move to the pane above", .keys = "Opt+Cmd+↑" },
     .{ .title = "Move to the pane below", .keys = "Opt+Cmd+↓" },
-    .{ .title = "Grow the pane to the left", .keys = "Ctrl+Cmd+←" },
-    .{ .title = "Grow the pane to the right", .keys = "Ctrl+Cmd+→" },
-    .{ .title = "Grow the pane up", .keys = "Ctrl+Cmd+↑" },
-    .{ .title = "Grow the pane down", .keys = "Ctrl+Cmd+↓" },
+    .{ .title = "Grow the pane to the left", .chord = resizePane(ui.Shortcut.left) },
+    .{ .title = "Grow the pane to the right", .chord = resizePane(ui.Shortcut.right) },
+    .{ .title = "Grow the pane up", .chord = resizePane(ui.Shortcut.up) },
+    .{ .title = "Grow the pane down", .chord = resizePane(ui.Shortcut.down) },
     .{ .title = "Make all panes the same size", .keys = "Ctrl+Cmd+=" },
     .{ .title = "Zoom the pane (and back)", .keys = "Cmd+Shift+Enter" },
-    .{ .title = "New chat tab", .keys = "Cmd+T" },
-    .{ .title = "Reopen closed chat tab", .keys = "Cmd+Shift+T" },
     .{ .title = "Next chat tab", .keys = "Cmd+Shift+]" },
     .{ .title = "Previous chat tab", .keys = "Cmd+Shift+[" },
     .{ .title = "First chat tab (2–8 for the next ones)", .keys = "Ctrl+1" },
@@ -110,6 +110,7 @@ pub const fixed = [_]Fixed{
     .{ .title = "Toggle Zen / Developer mode", .chord = cycle_ui_mode },
     .{ .title = "Toggle Design Canvas", .chord = toggle_design_canvas },
     .{ .title = "Search sessions", .keys = "Cmd+F" },
+    .{ .title = "Next session that needs you", .chord = next_needing_you },
     .{ .title = "Settings", .keys = "Cmd+," },
     .{ .title = "Bigger text (zoom in)", .keys = "Cmd+=" },
     .{ .title = "Smaller text (zoom out)", .keys = "Cmd+-" },
@@ -301,6 +302,15 @@ test "key-caps as the GPUI app's badges on the Mac (`badge_combos_use_mac_glyphs
 /// (`KeyBinding::new(&platform_combo("mod-k"), ToggleCommandPalette)`).
 pub const command_palette: ui.Shortcut = .{ .key = 'k', .cmd = true };
 
+/// Command maps to Control off macOS. Use a distinct chord there so Ctrl+Arrow
+/// is available to editors and Ctrl+Alt+Arrow can still switch panes.
+pub fn resizePane(key: u21) ui.Shortcut {
+    return if (@import("builtin").os.tag == .macos)
+        .{ .key = key, .cmd = true, .ctrl = true }
+    else
+        .{ .key = key, .ctrl = true, .alt = true, .shift = true };
+}
+
 const keymap_partition = @import("ux_rules.zig").KeymapPartition;
 pub const cycle_ui_mode = windowShortcut(keymap_partition.cycle_ui_mode);
 pub const toggle_design_canvas = windowShortcut(keymap_partition.toggle_design_canvas);
@@ -309,9 +319,40 @@ fn windowShortcut(chord: keymap_partition.Chord) ui.Shortcut {
     return .{ .key = chord.code, .cmd = chord.cmd, .ctrl = chord.ctrl, .alt = chord.alt, .shift = chord.shift };
 }
 
+/// The window's fixed keys that tooltips name (`fixed` lists them in
+/// Settings); the view matches the same values.
+pub const close_pane: ui.Shortcut = .{ .key = 'w', .cmd = true };
+pub const search_sessions: ui.Shortcut = .{ .key = 'f', .cmd = true };
+/// The next session with a question or a failure, in the sidebar's order.
+pub const next_needing_you: ui.Shortcut = .{ .key = 'j', .cmd = true, .shift = true };
+pub const open_settings: ui.Shortcut = .{ .key = ',', .cmd = true };
+pub const zoom_pane: ui.Shortcut = .{ .key = ui.Shortcut.enter, .cmd = true, .shift = true };
+pub const tab_overview: ui.Shortcut = .{ .key = '\\', .cmd = true, .shift = true };
+/// ⌃⌘F on the Mac; F11 elsewhere (the view also takes Ctrl+Cmd+F there).
+pub const full_screen: ui.Shortcut = if (@import("builtin").os.tag == .macos) .{ .key = 'f', .cmd = true, .ctrl = true } else .{ .key = ui.Shortcut.f(11) };
+
 fn chordBadgeFor(os: std.Target.Os.Tag, buf: []u8, chord: ui.Shortcut) []const u8 {
     var combo_buf: [64]u8 = undefined;
-    return platformBadgeFor(os, buf, fromShortcut(&combo_buf, chord) orelse return "");
+    const combo = fromShortcut(&combo_buf, chord) orelse {
+        // A bare function key: "F11".
+        if (!chord.shift and chord.key >= ui.Shortcut.f(1) and chord.key <= ui.Shortcut.f(20))
+            return std.fmt.bufPrint(buf, "F{d}", .{chord.key - ui.Shortcut.f(1) + 1}) catch "";
+        return "";
+    };
+    return platformBadgeFor(os, buf, combo);
+}
+
+test "fixed chords as the platform shows them" {
+    var buf: [64]u8 = undefined;
+    try testing.expectEqualStrings("⌘W", chordBadgeFor(.macos, &buf, close_pane));
+    try testing.expectEqualStrings("Ctrl+W", chordBadgeFor(.windows, &buf, close_pane));
+    try testing.expectEqualStrings("⌘F", chordBadgeFor(.macos, &buf, search_sessions));
+    try testing.expectEqualStrings("Ctrl+F", chordBadgeFor(.linux, &buf, search_sessions));
+    try testing.expectEqualStrings("⌘,", chordBadgeFor(.macos, &buf, open_settings));
+    try testing.expectEqualStrings("⇧⌘Enter", chordBadgeFor(.macos, &buf, zoom_pane));
+    try testing.expectEqualStrings("⇧⌘\\", chordBadgeFor(.macos, &buf, tab_overview));
+    try testing.expectEqualStrings("⌃⌘F", chordBadgeFor(.macos, &buf, .{ .key = 'f', .cmd = true, .ctrl = true }));
+    try testing.expectEqualStrings("F11", chordBadgeFor(.linux, &buf, .{ .key = ui.Shortcut.f(11) }));
 }
 
 pub fn chordBadge(buf: []u8, chord: ui.Shortcut) []const u8 {

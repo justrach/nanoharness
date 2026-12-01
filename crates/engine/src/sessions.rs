@@ -885,6 +885,7 @@ impl SessionsEngine {
         let controls = RunControls {
             origin: Some(harness_adapters::RunOrigin {
                 chat_id: chat_id.to_string(),
+                submission_id: Some(user_id.clone()),
                 ipc_token: self.inner.ipc_mcp_token.get().cloned(),
                 ..Default::default()
             }),
@@ -898,7 +899,7 @@ impl SessionsEngine {
             chat_id.to_string(),
             RunHandle {
                 run_id: run_id.clone(),
-                steerable: harness.supports_steering(),
+                steerable: harness.supports_steering_for(&request),
                 steers_attachments: harness.steers_attachments(),
                 runtime_config: RuntimeConfig::from_request(harness_id, &request),
                 steer_tx,
@@ -2071,6 +2072,10 @@ impl Inner {
     /// state-only update (`output` empty, `state` present) preserves any
     /// already-streamed log tail while advancing the child's lifecycle state.
     fn set_tool_progress(&self, chat_id: &str, tool_id: &str, output: &str, state: Option<&str>) {
+        if tool_id.starts_with(harness_proto::ACP_PREVIEW_STATUS_PREFIX) && state == Some("cleared") {
+            self.clear_tool_progress(chat_id, Some(tool_id));
+            return;
+        }
         self.tool_progress_channel(chat_id).send_modify(|items| {
             match items.iter_mut().find(|i| i.tool_id == tool_id) {
                 Some(existing) => {
@@ -2560,18 +2565,41 @@ impl SubagentSink {
     }
 }
 
+/// How a subagent's transcript entry is frozen when it settles. Only a
+/// child that finished its task is complete; one that failed, was stopped
+/// or lost its connection ended without finishing it (the Done's error,
+/// when it has one, folds in as the entry's error part).
+fn subagent_entry_status(status: DoneStatus) -> MessageStatus {
+    match status {
+        DoneStatus::Completed => MessageStatus::Complete,
+        DoneStatus::Errored
+        | DoneStatus::Interrupted
+        | DoneStatus::Cancelled
+        | DoneStatus::Disconnected => MessageStatus::Aborted,
+    }
+}
+
 /// The parent-chip refresh a tagged event implies, for the in-place (parked)
 /// path — LIFECYCLE ONLY, mirroring the fold (live tails were rejected:
 /// per-delta chip rewrites grew the parent doc for the whole run).
 fn subagent_chip_update(event: &AgentEvent) -> Option<&'static str> {
     match event {
-        AgentEvent::Done { status, .. } => Some(match status {
-            DoneStatus::Errored => "failed",
-            DoneStatus::Cancelled => "cancelled",
-            DoneStatus::Disconnected => "disconnected",
-            _ => "done",
-        }),
+        AgentEvent::Done { status, .. } => {
+            Some(harness_doc::SubagentStatus::from(*status).as_str())
+        }
         _ => Some("running"),
+    }
+}
+
+/// Unlike legacy spawn chips, a Preview handoff describes message delivery;
+/// only the linked child's own terminal event can settle its lifecycle.
+fn preview_child_status(status: DoneStatus) -> (harness_doc::SubagentStatus, &'static str) {
+    use harness_doc::SubagentStatus;
+    match status {
+        DoneStatus::Completed => (SubagentStatus::Done, "done"),
+        DoneStatus::Errored => (SubagentStatus::Failed, "failed"),
+        DoneStatus::Cancelled | DoneStatus::Interrupted => (SubagentStatus::Cancelled, "cancelled"),
+        DoneStatus::Disconnected => (SubagentStatus::Disconnected, "disconnected"),
     }
 }
 
@@ -3290,6 +3318,9 @@ async fn drive_run(
     // settled subagent: it announces more work is coming.
     let mut settled_subagents: std::collections::HashSet<String> = std::collections::HashSet::new();
     // Live subagent sinks, parent tool-use id → transcript doc state.
+    let mut preview_rows = Vec::<(String, String)>::new();
+    let mut preview_child_docs =
+        std::collections::HashMap::<String, (String, harness_doc::SubagentStatus)>::new();
     let mut subagents: std::collections::HashMap<String, SubagentSink> =
         std::collections::HashMap::new();
     // NESTED spawns → the sink whose transcript holds their chip (a
@@ -3993,6 +4024,17 @@ async fn drive_run(
             if done {
                 settled_subagents.insert(parent_tool_use_id.clone());
             }
+            // A chip-only Done (no transcript doc: graff's default progress
+            // rows, whose detached child outlives its finished spawn call)
+            // stamps the chip's lifecycle in place, as a sink's Done does.
+            if done_only && !chip_streaming && !nested {
+                let _ = doc_ref.update_subagent_chip(
+                    parent_tool_use_id,
+                    None,
+                    subagent_chip_update(sub_event),
+                    None,
+                );
+            }
             if let Some(sink) = subagents.get_mut(parent_tool_use_id) {
                 if let AgentEvent::UserMessage { text } = sub_event.as_ref() {
                     // A steer splits ENTRIES, not parts — handled at the
@@ -4003,6 +4045,55 @@ async fn drive_run(
                 let was_clean = !sink.dirty;
                 harness_doc::fold_event_into_parts(&mut sink.folded, sub_event);
                 sink.dirty = true;
+                if parent_tool_use_id.starts_with("acp2-child:") {
+                    let first_content = !sink.folded.is_empty()
+                        && preview_child_docs.len() < 256
+                        && !preview_child_docs.contains_key(parent_tool_use_id);
+                    if first_content {
+                        preview_child_docs.insert(
+                            parent_tool_use_id.clone(),
+                            (sink.doc_id.clone(), harness_doc::SubagentStatus::Running),
+                        );
+                    }
+                    if (first_content || done)
+                        && let Some((doc_id, status)) = preview_child_docs.get_mut(parent_tool_use_id)
+                    {
+                        let wire_status = if let AgentEvent::Done {
+                            status: outcome, ..
+                        } = sub_event.as_ref()
+                        {
+                            let (typed, wire) = preview_child_status(*outcome);
+                            *status = typed;
+                            wire
+                        } else {
+                            "running"
+                        };
+                        for (row_id, _) in preview_rows
+                            .iter()
+                            .filter(|(_, key)| key == parent_tool_use_id)
+                        {
+                            let _ = doc_ref.update_agent_communication_link(
+                                row_id,
+                                parent_tool_use_id,
+                                doc_id,
+                                wire_status,
+                            );
+                        }
+                        for part in &mut folded {
+                            if let MessagePart::Tool { call: harness_proto::ToolCall::AgentCommunication { child_key, .. }, subagent_ref, subagent_status, .. } = part
+                                && child_key == parent_tool_use_id
+                            {
+                                *subagent_ref = Some(doc_id.clone());
+                                *subagent_status = Some(*status);
+                                if !dirty {
+                                    flush_at = tokio::time::Instant::now()
+                                        + std::time::Duration::from_millis(STREAM_COMMIT_MS);
+                                }
+                                dirty = true;
+                            }
+                        }
+                    }
+                }
                 // `flush_at` is otherwise only rescheduled when the parent
                 // turns dirty. A child streaming under an idle parent would
                 // find the deadline already past and commit its doc on every
@@ -4024,18 +4115,7 @@ async fn drive_run(
                 }
                 if done {
                     let status = match sub_event.as_ref() {
-                        AgentEvent::Done {
-                            status: DoneStatus::Errored,
-                            ..
-                        } => MessageStatus::Complete,
-                        AgentEvent::Done {
-                            status: DoneStatus::Interrupted,
-                            ..
-                        } => MessageStatus::Aborted,
-                        AgentEvent::Done {
-                            status: DoneStatus::Cancelled | DoneStatus::Disconnected,
-                            ..
-                        } => MessageStatus::Aborted,
+                        AgentEvent::Done { status, .. } => subagent_entry_status(*status),
                         _ => MessageStatus::Complete,
                     };
                     let sink = subagents.remove(parent_tool_use_id).expect("checked");
@@ -4561,6 +4641,18 @@ async fn drive_run(
         let skip_fold = matches!(&event, AgentEvent::SessionStarted { .. }) && !folded.is_empty();
         if !skip_fold {
             fold_event_into_parts(&mut folded, &event);
+            if let AgentEvent::ToolCall { id, call: harness_proto::ToolCall::AgentCommunication { child_key, .. } } = &event
+                && preview_rows.len() < 256 && !preview_rows.iter().any(|(row, _)| row == id)
+            {
+                preview_rows.push((id.clone(), child_key.clone()));
+            }
+            if let AgentEvent::ToolCall { id, call: harness_proto::ToolCall::AgentCommunication { child_key, .. } } = &event
+                && let Some((doc_id, status)) = preview_child_docs.get(child_key)
+                && let Some(MessagePart::Tool { subagent_ref, subagent_status, .. }) = folded.iter_mut().find(|part| part.id() == id)
+            {
+                *subagent_ref = Some(doc_id.clone());
+                *subagent_status = Some(*status);
+            }
             // R2 sidecar PARKED (2026-08-10, product call): the fold's
             // summary/stats ARE the doc's whole record — no refs stamped, no
             // uploads. Full outputs survive only in the host's local run
@@ -4912,6 +5004,24 @@ async fn drive_run(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn subagent_terminal_chip_status_matches_child_outcome() {
+        use super::{AgentEvent, DoneStatus, subagent_chip_update};
+
+        for (status, expected) in [
+            (DoneStatus::Completed, "done"),
+            (DoneStatus::Interrupted, "cancelled"),
+        ] {
+            let event = AgentEvent::Done {
+                status,
+                result: None,
+                error: None,
+                session_id: None,
+            };
+            assert_eq!(subagent_chip_update(&event), Some(expected), "{status:?}");
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn same_dir_matches_a_symlink_to_its_real_path_only() {
@@ -5371,6 +5481,49 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn preview_communication_late_binds_committed_row_and_freezes() {
+        use super::{AgentEvent, DoneStatus, subagent_doc_id};
+        use harness_doc::{MessagePart, SubagentStatus};
+        use std::time::Duration;
+        let (feed, rx) = tokio::sync::mpsc::unbounded_channel();
+        let registry = crate::registry::HarnessRegistry::new();
+        registry.register(std::sync::Arc::new(FeedHarness {
+            steerable: true,
+            feed: std::sync::Mutex::new(Some(rx)),
+        }));
+        let dir = tempfile::tempdir().unwrap();
+        let core = crate::EngineCore::assemble(dir.path(), std::sync::Arc::new(registry), HarnessId::Mock, None).unwrap();
+        let chat = "synthetic-parent";
+        let key = "acp2-child:synthetic";
+        core.sessions.dispatch(chat, HarnessId::Mock, request(), None).await.unwrap();
+        let parent = core.doc_host.open(chat).unwrap();
+        let done = || AgentEvent::Done { status: DoneStatus::Completed, result: None, error: None, session_id: None };
+        feed.send(AgentEvent::ToolCall { id: "communication".into(), call: harness_proto::ToolCall::AgentCommunication { child_key: key.into(), outgoing: true } }).unwrap();
+        feed.send(done()).unwrap();
+        let row = || parent.doc().read_entries().unwrap().into_iter().flat_map(|e| e.parts).find(|p| p.id() == "communication");
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while row().is_none() { tokio::time::sleep(Duration::from_millis(15)).await; }
+        }).await.unwrap();
+        assert!(matches!(row(), Some(MessagePart::Tool { subagent_ref: None, .. })));
+        let child = |event| AgentEvent::Subagent { parent_tool_use_id: key.into(), event: Box::new(event) };
+        feed.send(child(AgentEvent::TextDelta { text: "Synthetic child content".into() })).unwrap();
+        feed.send(child(done())).unwrap();
+        feed.send(child(AgentEvent::TextDelta { text: "Late straggler".into() })).unwrap();
+        let id = subagent_doc_id(chat, key);
+        tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                if matches!(row(), Some(MessagePart::Tool { subagent_ref: Some(reference), subagent_status: Some(SubagentStatus::Done), .. }) if reference == id) { break; }
+                tokio::time::sleep(Duration::from_millis(15)).await;
+            }
+        }).await.unwrap();
+        let child_doc = core.doc_host.open(&id).unwrap();
+        let transcript = format!("{:?}", child_doc.doc().read_entries().unwrap());
+        assert!(transcript.contains("Synthetic child content"));
+        assert!(!transcript.contains("Late straggler"));
+        core.shutdown().await;
+    }
+
     // A child streaming under an idle parent found the commit deadline
     // already past, so every event fired the commit branch and wrote the
     // child doc, instead of once per STREAM_COMMIT_MS window.
@@ -5431,6 +5584,184 @@ mod tests {
             session_id: None,
         })
         .unwrap();
+        core.shutdown().await;
+    }
+
+    // A child that failed was frozen as a plain "complete" entry: its
+    // transcript read like a finished task. It must end aborted, with the
+    // failure text it was given as an error part.
+    #[tokio::test]
+    async fn failed_subagent_transcript_is_not_recorded_complete() {
+        use super::{AgentEvent, DoneStatus, MessagePart, MessageStatus, subagent_doc_id};
+        use std::time::Duration;
+
+        let (feed, rx) = tokio::sync::mpsc::unbounded_channel();
+        let registry = crate::registry::HarnessRegistry::new();
+        registry.register(std::sync::Arc::new(FeedHarness {
+            steerable: false,
+            feed: std::sync::Mutex::new(Some(rx)),
+        }));
+        let dir = tempfile::tempdir().unwrap();
+        let core = crate::EngineCore::assemble(
+            dir.path(),
+            std::sync::Arc::new(registry),
+            HarnessId::Mock,
+            None,
+        )
+        .unwrap();
+        let chat = "chat-sub-failed";
+        core.sessions
+            .dispatch(chat, HarnessId::Mock, request(), None)
+            .await
+            .unwrap();
+        let child = |event: AgentEvent| AgentEvent::Subagent {
+            parent_tool_use_id: "spawn-1".into(),
+            event: Box::new(event),
+        };
+        feed.send(AgentEvent::ToolCall {
+            id: "spawn-1".into(),
+            call: harness_proto::ToolCall::Unknown {
+                name: "Agent: Audit the synthetic parser".into(),
+                input: None,
+            },
+        })
+        .unwrap();
+        feed.send(child(AgentEvent::TextDelta {
+            text: "Reading the synthetic parser.".into(),
+        }))
+        .unwrap();
+        let reason = "subagent sa-001 failed before producing a report: synthetic 503";
+        feed.send(child(AgentEvent::Done {
+            status: DoneStatus::Errored,
+            result: None,
+            error: Some(reason.into()),
+            session_id: None,
+        }))
+        .unwrap();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+
+        let entries = core
+            .doc_host
+            .open(&subagent_doc_id(chat, "spawn-1"))
+            .unwrap()
+            .doc_arc()
+            .read_entries()
+            .unwrap();
+        let reply = entries.last().expect("the child's transcript entry");
+        assert_eq!(reply.status, Some(MessageStatus::Aborted), "{entries:?}");
+        assert!(
+            reply.parts.iter().any(|p| matches!(p,
+                MessagePart::Error { message, .. } if message == reason)),
+            "{entries:?}"
+        );
+
+        feed.send(AgentEvent::Done {
+            status: DoneStatus::Completed,
+            result: None,
+            error: None,
+            session_id: None,
+        })
+        .unwrap();
+        core.shutdown().await;
+    }
+
+    // graff's default progress rows give a detached child no transcript doc;
+    // its spawn call resolved as success long before it failed. The child's
+    // terminal state and reason (as the adapter maps graff's last row) must
+    // land on the chip, or the chip reverts to that success once the live
+    // row is gone.
+    #[tokio::test]
+    async fn detached_child_failure_settles_its_finished_spawn_chip() {
+        use super::{AgentEvent, DoneStatus, MessagePart};
+        use harness_doc::SubagentStatus;
+        use std::time::Duration;
+
+        let (feed, rx) = tokio::sync::mpsc::unbounded_channel();
+        let registry = crate::registry::HarnessRegistry::new();
+        registry.register(std::sync::Arc::new(FeedHarness {
+            steerable: true,
+            feed: std::sync::Mutex::new(Some(rx)),
+        }));
+        let dir = tempfile::tempdir().unwrap();
+        let core = crate::EngineCore::assemble(
+            dir.path(),
+            std::sync::Arc::new(registry),
+            HarnessId::Mock,
+            None,
+        )
+        .unwrap();
+        let chat = "chat-detached-failed";
+        core.sessions
+            .dispatch(chat, HarnessId::Mock, request(), None)
+            .await
+            .unwrap();
+        feed.send(AgentEvent::ToolCall {
+            id: "spawn-1".into(),
+            call: harness_proto::ToolCall::Unknown {
+                name: "Agent: Inspect example".into(),
+                input: None,
+            },
+        })
+        .unwrap();
+        feed.send(AgentEvent::ToolResult {
+            id: "spawn-1".into(),
+            is_error: false,
+            output: Some("Started background agent sa-001.".into()),
+            diff: None,
+        })
+        .unwrap();
+        feed.send(AgentEvent::Done {
+            status: DoneStatus::Completed,
+            result: None,
+            error: None,
+            session_id: Some("ses-1".into()),
+        })
+        .unwrap();
+        tokio::time::sleep(Duration::from_millis(150)).await;
+
+        let reason = "synthetic bad argument [invalid-arguments failure, 1 attempt]";
+        let tagged = |event: AgentEvent| AgentEvent::Subagent {
+            parent_tool_use_id: "spawn-1".into(),
+            event: Box::new(event),
+        };
+        feed.send(tagged(AgentEvent::SubagentProgress {
+            summary: reason.into(),
+        }))
+        .unwrap();
+        feed.send(tagged(AgentEvent::Done {
+            status: DoneStatus::Errored,
+            result: None,
+            error: Some(reason.into()),
+            session_id: None,
+        }))
+        .unwrap();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+
+        let entries = core
+            .doc_host
+            .open(chat)
+            .unwrap()
+            .doc_arc()
+            .read_entries()
+            .unwrap();
+        let chip = entries
+            .iter()
+            .flat_map(|e| e.parts.iter())
+            .find(|p| matches!(p, MessagePart::Tool { id, .. } if id == "spawn-1"))
+            .expect("the spawn chip");
+        let MessagePart::Tool {
+            subagent_status,
+            subagent_tail,
+            subagent_ref,
+            ..
+        } = chip
+        else {
+            unreachable!()
+        };
+        assert_eq!(*subagent_status, Some(SubagentStatus::Failed), "{chip:?}");
+        assert_eq!(subagent_tail.as_deref(), Some(reason), "{chip:?}");
+        // No transcript doc exists for it, so the chip never links to one.
+        assert_eq!(*subagent_ref, None, "{chip:?}");
         core.shutdown().await;
     }
 

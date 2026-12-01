@@ -56,6 +56,8 @@ pub const State = struct {
     failed: bool = false,
     remote: bool = false,
     active: usize = 0,
+    /// The menu's first row shown (view_composer_completion.zig).
+    first: usize = 0,
     query: std.ArrayList(u8) = .empty,
     snapshot: std.ArrayList(u8) = .empty,
     selected: std.ArrayList(Selection) = .empty,
@@ -271,6 +273,7 @@ pub fn refresh(a: *App, caret: usize) ?rules.Token {
     if (s.token_start == null or s.token_start.? != tok.range.start or !std.mem.eql(u8, s.query.items, tok.query)) {
         s.query.replaceRange(a.gpa, 0, s.query.items.len, tok.query) catch return null;
         s.active = 0;
+        s.first = 0;
         s.dismissed = false;
     }
     s.token_start = tok.range.start;
@@ -278,7 +281,8 @@ pub fn refresh(a: *App, caret: usize) ?rules.Token {
     return tok;
 }
 
-const Native = struct { action: Action, name: []const u8, description: []const u8, chat: bool = false };
+/// `chat`: needs an open chat; `run`: needs its run to be going.
+const Native = struct { action: Action, name: []const u8, description: []const u8, chat: bool = false, run: bool = false };
 const native = [_]Native{
     .{ .action = .model, .name = "model", .description = "Choose agent, model and reasoning" },
     .{ .action = .new, .name = "new", .description = "Start a new session" },
@@ -290,10 +294,27 @@ const native = [_]Native{
     .{ .action = .design_mode, .name = "design", .description = "Toggle Design mode (Paper canvas)" },
     .{ .action = .diff, .name = "diff", .description = "Open changes", .chat = true },
     .{ .action = .files, .name = "files", .description = "Open files", .chat = true },
-    .{ .action = .terminal, .name = "terminal", .description = "Open terminal", .chat = true },
+    .{ .action = .terminal, .name = "terminal", .description = "Toggle terminal", .chat = true },
     .{ .action = .rename, .name = "rename", .description = "Rename this session", .chat = true },
-    .{ .action = .stop, .name = "stop", .description = "Stop the current run", .chat = true },
+    .{ .action = .stop, .name = "stop", .description = "Stop the current run", .chat = true, .run = true },
 };
+
+/// Whether the slash menu offers a native command: chat commands need an
+/// open chat, and `/stop` a run to stop.
+fn nativeOffered(n: Native, has_chat: bool, running: bool) bool {
+    if (n.chat and !has_chat) return false;
+    return !n.run or running;
+}
+
+test "slash menu offers /stop only while a run goes" {
+    const stop = for (native) |n| {
+        if (n.action == .stop) break n;
+    } else unreachable;
+    try std.testing.expect(!nativeOffered(stop, false, false));
+    try std.testing.expect(!nativeOffered(stop, true, false));
+    try std.testing.expect(nativeOffered(stop, true, true));
+    for (native) |n| if (!n.run) try std.testing.expectEqual(!n.chat, nativeOffered(n, false, false));
+}
 
 pub fn entries(a: *App, gpa: Allocator, tok: rules.Token) ![]Entry {
     var all: std.ArrayList(Entry) = .empty;
@@ -304,8 +325,9 @@ pub fn entries(a: *App, gpa: Allocator, tok: rules.Token) ![]Entry {
         if (!skill_command) try all.append(gpa, command);
     };
     try all.appendSlice(gpa, a.completion.skills.items);
+    const running = a.selectedStatus() == .working;
     if (tok.prefix == '/') for (native) |n| {
-        if (n.chat and a.selected == null) continue;
+        if (!nativeOffered(n, a.selected != null, running)) continue;
         // Until provider discovery completes, use an explicitly local namespace
         // rather than temporarily stealing a provider's unqualified command.
         var name = if (a.completion.commands_done) n.name else try std.fmt.allocPrint(gpa, "harness:{s}", .{n.name});
@@ -447,7 +469,8 @@ pub fn activate(a: *App, action: Action) void {
         },
         .diff => @import("app_panels.zig").addDiffsTab(a),
         .files => @import("app_files.zig").open(a),
-        .terminal => @import("app_panels.zig").toggleHost(a),
+        // The same action as the palette's "Toggle terminal" and its shortcut.
+        .terminal => @import("app_actions.zig").toggleDock(a),
         .stop => a.interrupt(),
         .custom_theme => @import("view_custom_theme_studio.zig").open(a),
         .zen_mode => {
