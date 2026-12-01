@@ -93,7 +93,8 @@ fn hitTest(obj: objc.Object, _: objc.SEL, point: objc.CGPoint) callconv(.c) ?obj
         s.cursor_dirty = true;
         return null;
     }
-    return obj;
+    // Let AppKit hit-test native children such as the Browser's WebKit view.
+    return objc.msgSuper(?objc.Object, obj, objc.class("NSView"), "hitTest:", .{point});
 }
 
 /// The view gives up the keyboard (a page took it): no box has the focus.
@@ -200,7 +201,8 @@ fn mouseMoved(obj: objc.Object, _: objc.SEL, event: objc.Object) callconv(.c) vo
     if (!cancelled and s.transparent and s.ctx.inStageHoleAt(s.ctx.input.mouse) and s.ctx.hot == 0) return;
     const before = s.ctx.hot;
     s.ctx.updateHot();
-    if (cancelled or s.ctx.hot != before or s.ctx.wants_moves) {
+    const over_strip = s.ctx.pointerOverOverlayStrip();
+    if (cancelled or s.ctx.hot != before or s.ctx.wants_moves or over_strip != s.ctx.over_overlay_strip) {
         if (s.visible()) s.requestFrame() else s.frame();
         return;
     }

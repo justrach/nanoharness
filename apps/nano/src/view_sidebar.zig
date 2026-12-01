@@ -10,7 +10,11 @@ const kit = @import("view_kit.zig");
 const tip = @import("view_tooltip.zig");
 const rules = @import("rules.zig");
 const workspace = @import("workspace.zig");
+const session_state = @import("session_state.zig");
+const status_view = @import("view_status.zig");
 const App = @import("app.zig").App;
+const settings = @import("settings.zig");
+const GroupIndex = @import("sidebar_groups.zig").Index;
 
 const builtin = @import("builtin");
 
@@ -19,13 +23,27 @@ pub const star_github_url = "https://github.com/justrach/codegraff";
 /// "No sessions yet": GPUI's default line (φ), up to a device pixel.
 const empty_line = kit.measured(12 * 1.618);
 
+/// What an empty session list says: nothing until the first chat sync has
+/// landed, since before then an empty list only means nothing has arrived.
+pub fn emptyListCopy(chats_synced: bool, shown: usize) ?[]const u8 {
+    if (!chats_synced or shown != 0) return null;
+    return "No sessions yet";
+}
+
+test "perceived speed: an empty list says so only after the first sync" {
+    try std.testing.expect(emptyListCopy(false, 0) == null);
+    try std.testing.expectEqualStrings("No sessions yet", emptyListCopy(true, 0).?);
+    try std.testing.expect(emptyListCopy(true, 2) == null);
+    try std.testing.expect(emptyListCopy(false, 2) == null);
+}
+
 pub const width: f32 = @import("settings.zig").sidebar_default;
 
 pub fn widthOf(a: *const App) f32 {
     return a.settings.sidebarWidth();
 }
 pub fn cardInnerW(a: *const App) f32 {
-    return widthOf(a) - @import("panel_chrome.zig").zen_gutter * 1.5;
+    return widthOf(a) - (if (a.view.full_screen) @as(f32, 4) else @import("panel_chrome.zig").zen_gutter * 1.5);
 }
 pub const titlebar_h: f32 = 38;
 
@@ -34,51 +52,60 @@ pub fn sidebar(c: *ui.Context, a: *App, k: theme.Colors) void {
     const fs = a.view.full_screen;
     const chrome = @import("panel_chrome.zig");
     const panel_chrome = @import("view_panel_chrome.zig");
-    const side = ui.div(c).column().w(widthOf(a)).hFull();
+    const sk = if (fs) @import("view_fullscreen_chrome.zig").sidebarColors(a, k) else k;
+    const side = ui.div(c).column().wFull().hFull();
     defer side.end();
-    sidebarTitlebar(c, a, k);
+    sidebarTitlebar(c, a, sk);
     if (!fs) ui.div(c).h(chrome.top_pad).end();
-    const wrap = ui.div(c).column().wFull().grow().h(0).pl(chrome.zen_gutter).pr(chrome.zen_gutter / 2.0).pb(chrome.zen_gutter);
+    // In fullscreen, drop the floating sidebar card so rows melt flush into
+    // the pure #000000 bezel (`pl(2) + px(8) == 10`, matching `sidebarTitlebar`).
+    const wrap = if (fs)
+        ui.div(c).column().wFull().grow().h(0).pl(2).pr(2).pb(chrome.zen_gutter)
+    else
+        ui.div(c).column().wFull().grow().h(0).pl(chrome.zen_gutter).pr(chrome.zen_gutter / 2.0).pb(chrome.zen_gutter);
     defer wrap.end();
     ui.key(c, "zen-sidebar-card");
-    const card = panel_chrome.zenSidebarOn(c, k, fs).wFull().grow().h(0).pt(6).clip();
+    const card = if (fs)
+        ui.div(c).column().wFull().grow().h(0).pt(2).clip()
+    else
+        panel_chrome.zenSidebarOn(c, k, false).wFull().grow().h(0).pt(6).clip();
     defer card.end();
     if (zen) {
-        zenNavRows(c, a, k);
-        filterRow(c, a, k);
+        zenNavRows(c, a, sk);
+        filterRow(c, a, sk);
         const search = @import("view_sidebar_search.zig");
-        search.controls(c, a, k);
+        search.controls(c, a, sk);
         var archived_count = a.view.cached_archived_count;
-        if (!search.results(c, a, k)) {
-            openWorkspaces(c, a, k);
-            archived_count = lists(c, a, k);
+        if (!search.results(c, a, sk)) {
+            openWorkspaces(c, a, sk);
+            archived_count = lists(c, a, sk);
         }
-        @import("view_bots.zig").group(c, a, k);
-        zenFooter(c, a, k, archived_count);
+        @import("view_bots.zig").group(c, a, sk);
+        zenFooter(c, a, sk, archived_count, k.dark);
         return;
     }
     const search = @import("view_sidebar_search.zig");
-    filterRow(c, a, k);
+    filterRow(c, a, sk);
     // The session search's field, and its results in the lists' place
     // while it filters (view_sidebar_search.zig).
-    search.controls(c, a, k);
-    if (!search.results(c, a, k)) {
-        openWorkspaces(c, a, k);
-        _ = lists(c, a, k);
+    search.controls(c, a, sk);
+    if (!search.results(c, a, sk)) {
+        openWorkspaces(c, a, sk);
+        _ = lists(c, a, sk);
     }
     // Contacts, not chats in a folder: shown on every project filter.
-    @import("view_bots.zig").group(c, a, k);
-    footer(c, a, k);
+    @import("view_bots.zig").group(c, a, sk);
+    footer(c, a, sk, k.dark);
 }
 
 pub fn navHistoryControls(c: *ui.Context, a: *App, k: theme.Colors) void {
     {
         ui.key(c, "sidebar-nav-back");
         if (a.canGoBack()) {
-            if (kit.iconButton(c, k, .@"arrow-left", .{ .size = 24, .radius = 6, .icon = 15, .color = k.muted, .tip = .{ .text = "Go back", .delay = tip.quick } }))
+            if (kit.iconButton(c, k, .@"arrow-left", .{ .size = 24, .radius = 6, .icon = 15, .color = k.muted, .tip = .{ .text = "Go back", .delay = tip.delayFor(.sidebar) } }))
                 a.goBack();
         } else {
-            const disabled = tip.on(ui.div(c).row().size(24, 24).center().rounded(6), k, .{ .text = "Go back", .delay = tip.quick });
+            const disabled = tip.on(ui.div(c).row().size(24, 24).center().rounded(6), k, .{ .text = "Go back", .delay = tip.delayFor(.sidebar) });
             icons.icon(c, .@"arrow-left", 15, k.muted.alpha(0.32), 0);
             disabled.end();
         }
@@ -87,10 +114,10 @@ pub fn navHistoryControls(c: *ui.Context, a: *App, k: theme.Colors) void {
     {
         ui.key(c, "sidebar-nav-forward");
         if (a.canGoForward()) {
-            if (kit.iconButton(c, k, .@"arrow-right", .{ .size = 24, .radius = 6, .icon = 15, .color = k.muted, .tip = .{ .text = "Go forward", .delay = tip.quick } }))
+            if (kit.iconButton(c, k, .@"arrow-right", .{ .size = 24, .radius = 6, .icon = 15, .color = k.muted, .tip = .{ .text = "Go forward", .delay = tip.delayFor(.sidebar) } }))
                 a.goForward();
         } else {
-            const disabled = tip.on(ui.div(c).row().size(24, 24).center().rounded(6), k, .{ .text = "Go forward", .delay = tip.quick });
+            const disabled = tip.on(ui.div(c).row().size(24, 24).center().rounded(6), k, .{ .text = "Go forward", .delay = tip.delayFor(.sidebar) });
             icons.icon(c, .@"arrow-right", 15, k.muted.alpha(0.32), 0);
             disabled.end();
         }
@@ -102,7 +129,7 @@ fn sidebarTitlebar(c: *ui.Context, a: *App, k: theme.Colors) void {
     const fs = a.view.full_screen;
     const menus = @import("view_sidebar_menus.zig");
     const side_w = widthOf(a);
-    const bar_k = if (fs) theme.colors(true) else k;
+    const bar_k = if (fs) @import("view_fullscreen_chrome.zig").sidebarColors(a, k) else k;
     const layout = if (zen) @import("motion_rules.zig").zenSidebarTitlebarLayout(side_w) else @import("motion_rules.zig").sidebarTitlebarLayout(side_w);
     const group_gap: f32 = if (side_w >= 240) 8 else 4;
     const right_margin: f32 = if (zen) 10 else if (side_w >= 240) 8 else 4;
@@ -110,12 +137,26 @@ fn sidebarTitlebar(c: *ui.Context, a: *App, k: theme.Colors) void {
     const bar = ui.div(c).row().wFull().h(titlebar_h).pt(4).pl(lead_x).pr(right_margin).itemsCenter();
     defer bar.end();
     if (fs) {
+        const fs_chrome = @import("view_fullscreen_chrome.zig");
+        const peeking = a.view.fs_left_peek and !a.view.sidebar_open;
         ui.key(c, "fullscreen-sidebar-toggle");
-        if (kit.iconButton(c, bar_k, .@"sidebar-minimalistic-left", .{ .size = 24, .radius = 6, .icon = 16, .color = bar_k.muted, .tip = .{ .text = "Hide sidebar (\u{2318}B)", .delay = tip.quick } })) {
-            a.view.sidebar_open = false;
-            @import("view_sidebar_search.zig").close(a);
-            a.view.search.focus = false;
-            a.view.focus_composer = true;
+        if (kit.iconButton(c, bar_k, .@"sidebar-minimalistic-left", .{
+            .size = 24,
+            .radius = 6,
+            .icon = 16,
+            .color = bar_k.muted,
+            .label = if (peeking) "Dock sidebar" else "Hide sidebar",
+            .tip = .{ .text = tip.withKey(c, &a.settings, if (peeking) "Dock sidebar" else "Hide sidebar", "toggleSidebar"), .delay = tip.delayFor(.full_screen) },
+        })) {
+            fs_chrome.togglingSidebar(a);
+            if (peeking) {
+                a.view.sidebar_open = true;
+            } else {
+                a.view.sidebar_open = false;
+                @import("view_sidebar_search.zig").close(a);
+                a.view.search.focus = false;
+                a.view.focus_composer = true;
+            }
             a.redraw();
         }
         ui.div(c).w(6).end();
@@ -124,15 +165,24 @@ fn sidebarTitlebar(c: *ui.Context, a: *App, k: theme.Colors) void {
     ui.div(c).w(group_gap).end();
     if (!zen) {
         ui.key(c, "sidebar-titlebar-new-session");
-        if (kit.iconButton(c, bar_k, .plus, .{ .size = 24, .radius = 6, .icon = 16, .color = bar_k.muted, .tip = .{ .text = "New session", .delay = tip.quick } }))
+        if (kit.iconButton(c, bar_k, .plus, .{ .size = 24, .radius = 6, .icon = 16, .color = bar_k.muted, .tip = .{ .text = "New session", .delay = tip.delayFor(.sidebar) } }))
             a.newWorkspaceSession();
     }
     ui.spacer(c);
     {
         ui.key(c, "sidebar-view-options");
-        const more = tip.on(ui.div(c).row(), bar_k, .{ .text = if (a.view.more_menu) "" else "Sidebar view options", .delay = tip.quick });
+        const more = ui.div(c).row();
         defer more.end();
-        if (kit.iconButton(c, bar_k, .@"more-horizontal", .{ .size = 24, .radius = 6, .icon = 16, .color = bar_k.muted, .on = a.view.more_menu }))
+        if (kit.iconButton(c, bar_k, .@"more-horizontal", .{
+            .size = 24,
+            .radius = 6,
+            .icon = 16,
+            .color = bar_k.muted,
+            .on = a.view.more_menu,
+            .label = "Sidebar view options",
+            // None over its own open menu.
+            .tip = .{ .text = if (a.view.more_menu) "" else "Sidebar view options", .delay = tip.delayFor(.sidebar) },
+        }))
             if (a.view.more_menu) menus.close(a) else menus.openView(a);
         if (c.rects.get(c.node(more.index).id)) |r| a.view.more_anchor = r;
     }
@@ -226,10 +276,9 @@ pub fn openWorkspaces(c: *ui.Context, a: *App, k: theme.Colors) void {
         const multi_tabs = sess.tabs.len > 1;
         {
             ui.key(c, c.print("workspace-session-{d}", .{idx}));
-            const row_mot = ui.motion.frame(c, .{
-                .initial = .{ .opacity = 0 },
-                .target = .{ .opacity = 1 },
-                .transition = .{ .tween = .{ .duration = 0.14, .ease = ui.motion.Easing.css_ease_out } },
+            const row_mot = ui.motion.springFrame(c, .fast, .{
+                .initial = .{ .opacity = 0, .y = 3 },
+                .target = .{ .opacity = 1, .y = 0 },
             });
             var row = ui.div(c).row().wFull().h(32).px(8).gap(7).itemsCenter().rounded(7).control().motion(row_mot);
             if (sess.active and !multi_tabs) {
@@ -246,7 +295,7 @@ pub fn openWorkspaces(c: *ui.Context, a: *App, k: theme.Colors) void {
                 const mark = ui.div(c).row().size(20, 20).center();
                 defer mark.end();
                 if (hovered and !multi_tabs and sessions.items.len > 1) {
-                    const close_btn = ui.div(c).row().size(18, 18).center().rounded(4).hover(k.wash(0.12));
+                    const close_btn = tip.on(ui.div(c).row().size(18, 18).center().rounded(4).hover(k.wash(0.12)), k, .{ .text = "Close tab", .delay = tip.delayFor(.sidebar) });
                     defer close_btn.end();
                     if (close_btn.clicked()) {
                         closed = true;
@@ -264,7 +313,7 @@ pub fn openWorkspaces(c: *ui.Context, a: *App, k: theme.Colors) void {
                 spacer.end();
                 const pill = ui.div(c).row().h(18).minW(18).px(5).center().rounded(9).bg(k.ink(if (k.dark) 0.12 else 0.07));
                 defer pill.end();
-                ui.text(c, c.print("{d}", .{sess.tabs.len}), .{ .size = 10.5, .weight = theme.ui_medium_weight, .color = k.muted });
+                ui.text(c, c.print("{d}", .{sess.tabs.len}), .{ .size = 10.5, .weight = theme.ui_medium_weight, .tabular = true, .color = k.muted });
             }
             if (!closed and row.clicked()) {
                 if (sess.ws != a.tabs.active) a.showTab(sess.ws);
@@ -276,10 +325,9 @@ pub fn openWorkspaces(c: *ui.Context, a: *App, k: theme.Colors) void {
             for (sess.tabs, 0..) |t, t_ix| {
                 const tab_title = if (t.chat_id) |cid| (if (a.findChat(cid)) |chat| chatLabel(chat) else "New tab") else "New tab";
                 ui.key(c, c.print("workspace-session-{d}-tab-{d}", .{ idx, t_ix }));
-                const tab_mot = ui.motion.frame(c, .{
-                    .initial = .{ .opacity = 0 },
-                    .target = .{ .opacity = 1 },
-                    .transition = .{ .tween = .{ .duration = 0.12, .ease = ui.motion.Easing.css_ease_out } },
+                const tab_mot = ui.motion.springFrame(c, .fast, .{
+                    .initial = .{ .opacity = 0, .y = 3 },
+                    .target = .{ .opacity = 1, .y = 0 },
                     .delay = ui.motion.stagger(t_ix, 0.02),
                 });
                 const trow_wrap = ui.div(c).row().wFull().h(28).itemsCenter().motion(tab_mot);
@@ -301,7 +349,7 @@ pub fn openWorkspaces(c: *ui.Context, a: *App, k: theme.Colors) void {
                     const tmark = ui.div(c).row().size(18, 18).center();
                     defer tmark.end();
                     if (thovered) {
-                        const close_btn = ui.div(c).row().size(16, 16).center().rounded(4).hover(k.wash(0.12));
+                        const close_btn = tip.on(ui.div(c).row().size(16, 16).center().rounded(4).hover(k.wash(0.12)), k, .{ .text = "Close tab", .delay = tip.delayFor(.sidebar) });
                         defer close_btn.end();
                         if (close_btn.clicked()) {
                             tclosed = true;
@@ -348,21 +396,23 @@ fn openChatMark(c: *ui.Context, a: *const App, k: theme.Colors, chat_id: ?[]cons
 }
 
 fn zenNavRows(c: *ui.Context, a: *App, k: theme.Colors) void {
-    const mac = builtin.os.tag == .macos;
     const box = ui.div(c).column().wFull().px(8).pt(8).pb(4).gap(2);
     defer box.end();
 
     {
         ui.key(c, "zen-nav-new-chat");
-        const row = ui.div(c).row().wFull().h(28).px(8).gap(8).itemsCenter().rounded(7).hover(k.hover).control();
-        const clicked = row.clicked();
+        const row = ui.div(c).row().wFull().h(32).px(8).gap(8).itemsCenter().rounded(7).hover(k.hover).control();
+        const clicked = @import("control_behavior.zig").activate(c, row, k, "New chat", true, false);
         const hot = row.hovered();
         {
             defer row.end();
             icons.icon(c, .plus, 15, if (hot) k.text else k.muted, 0);
             ui.text(c, "New chat", .{ .size = 13, .line_height = 17, .weight = theme.ui_medium_weight, .color = k.text.alpha(if (hot) 0.98 else 0.88) });
             ui.spacer(c);
-            ui.text(c, if (mac) "⌘N" else "Ctrl+N", .{ .size = 11, .line_height = 14, .color = k.faint });
+            // The rebindable New chat key (⌘T by default), as the palette shows it.
+            var key_buf: [48]u8 = undefined;
+            const new_key = @import("shortcuts.zig").platformBadge(&key_buf, @import("view_palette.zig").comboFor(a, "newSession"));
+            ui.text(c, new_key, .{ .size = 11, .line_height = 14, .color = k.faint });
         }
         if (clicked) a.newTab();
     }
@@ -370,9 +420,10 @@ fn zenNavRows(c: *ui.Context, a: *App, k: theme.Colors) void {
     {
         const searching = a.view.search.open;
         ui.key(c, "zen-nav-search");
-        var row = ui.div(c).row().wFull().h(28).px(8).gap(8).itemsCenter().rounded(7).hover(k.hover).control();
-        if (searching) row = row.bg(k.selected);
-        const clicked = row.clicked();
+        var row = ui.div(c).row().wFull().h(32).px(8).gap(8).itemsCenter().rounded(7);
+        row = if (searching) row.bg(k.selected) else row.hover(k.hover);
+        row = row.control();
+        const clicked = @import("control_behavior.zig").activate(c, row, k, "Search", true, searching);
         const hot = row.hovered();
         if (c.rects.get(c.node(row.index).id)) |r| a.view.search_anchor = r;
         {
@@ -380,15 +431,16 @@ fn zenNavRows(c: *ui.Context, a: *App, k: theme.Colors) void {
             icons.icon(c, .magnifer, 15, if (searching or hot) k.text else k.muted, 0);
             ui.text(c, "Search", .{ .size = 13, .line_height = 17, .weight = theme.ui_medium_weight, .color = k.text.alpha(if (searching or hot) 0.98 else 0.88) });
             ui.spacer(c);
-            ui.text(c, if (mac) "⌘F" else "Ctrl+F", .{ .size = 11, .line_height = 14, .color = k.faint });
+            var key_buf: [48]u8 = undefined;
+            ui.text(c, @import("shortcuts.zig").platformBadge(&key_buf, "mod-f"), .{ .size = 11, .line_height = 14, .color = k.faint });
         }
         if (clicked) @import("view_sidebar_search.zig").toggle(a);
     }
 
     {
         ui.key(c, "zen-nav-pull-requests");
-        const row = ui.div(c).row().wFull().h(28).px(8).gap(8).itemsCenter().rounded(7).hover(k.hover).control();
-        const clicked = row.clicked();
+        const row = ui.div(c).row().wFull().h(32).px(8).gap(8).itemsCenter().rounded(7).hover(k.hover).control();
+        const clicked = @import("control_behavior.zig").activate(c, row, k, "Pull requests", true, false);
         const hot = row.hovered();
         {
             defer row.end();
@@ -480,9 +532,9 @@ fn filterRow(c: *ui.Context, a: *App, k: theme.Colors) void {
     ui.text(c, "Window", .{ .size = 10, .color = k.muted.alpha(0.75) });
     ui.spacer(c);
     inline for (.{
-        .{ LastAct.d1, "24h" },
-        .{ LastAct.d7, "Wk" },
-        .{ LastAct.all, "Any" },
+        .{ LastAct.d1, "1d" },
+        .{ LastAct.d7, "7d" },
+        .{ LastAct.all, "All" },
     }) |opt| {
         const selected = act == opt[0];
         ui.key(c, opt[1]);
@@ -507,21 +559,18 @@ const RowLookup = struct {
 
     fn init(gpa: std.mem.Allocator, a: *const App) RowLookup {
         var out: RowLookup = .{};
-        if (a.spaces.items.len > 4) {
+        if (a.spaces.items.len > 4) if (out.spaces.ensureTotalCapacity(gpa, @intCast(a.spaces.items.len))) |_| {
             out.use_spaces = true;
-            out.spaces.ensureTotalCapacity(gpa, @intCast(a.spaces.items.len)) catch {};
-            for (a.spaces.items) |sp| out.spaces.put(gpa, sp.id, sp) catch {};
-        }
-        if (a.sessions.items.len > 4) {
+            for (a.spaces.items) |sp| out.spaces.putAssumeCapacity(sp.id, sp);
+        } else |_| {};
+        if (a.sessions.items.len > 4) if (out.sessions.ensureTotalCapacity(gpa, @intCast(a.sessions.items.len))) |_| {
             out.use_sessions = true;
-            out.sessions.ensureTotalCapacity(gpa, @intCast(a.sessions.items.len)) catch {};
-            for (a.sessions.items) |s| out.sessions.put(gpa, s.chat_id, s) catch {};
-        }
-        if (a.chats.items.len > 4 and a.settings.pins.items.len > 0) {
+            for (a.sessions.items) |s| out.sessions.putAssumeCapacity(s.chat_id, s);
+        } else |_| {};
+        if (a.chats.items.len > 4 and a.settings.pins.items.len > 0) if (out.chats.ensureTotalCapacity(gpa, @intCast(a.chats.items.len))) |_| {
             out.use_chats = true;
-            out.chats.ensureTotalCapacity(gpa, @intCast(a.chats.items.len)) catch {};
-            for (a.chats.items, 0..) |ch, i| out.chats.put(gpa, ch.id, i) catch {};
-        }
+            for (a.chats.items, 0..) |ch, i| out.chats.putAssumeCapacity(ch.id, i);
+        } else |_| {};
         return out;
     }
 
@@ -536,17 +585,14 @@ const RowLookup = struct {
         return workspace.sessionOf(a.sessions.items, id);
     }
 
-    fn findChat(l: *const RowLookup, a: *const App, id: []const u8) ?workspace.Chat {
-        if (l.use_chats) {
-            const ix = l.chats.get(id) orelse return null;
-            return if (ix < a.chats.items.len) a.chats.items[ix] else null;
-        }
-        return a.findChat(id);
+    fn chatIndex(l: *const RowLookup, a: *const App, id: []const u8) ?usize {
+        if (l.use_chats) return l.chats.get(id);
+        for (a.chats.items, 0..) |ch, i| if (std.mem.eql(u8, ch.id, id)) return i;
+        return null;
     }
 
-    fn markOf(l: *const RowLookup, a: *const App, ch: workspace.Chat, now: i64) workspace.Mark {
-        if (@import("app_question.zig").needsInput(a, ch.id)) return .awaiting_input;
-        return workspace.markOf(ch, l.sessionOf(a, ch.id), now);
+    fn markOf(l: *const RowLookup, a: *const App, ch: workspace.Chat, now: i64) session_state.State {
+        return session_state.of(ch, l.sessionOf(a, ch.id), a.sessions.outcomes.evidence(ch.id), @import("app_question.zig").needsInput(a, ch.id), a.optimistic.isStopping(ch.id), now);
     }
 };
 
@@ -572,18 +618,19 @@ pub fn listed(a: *const App, chat: workspace.Chat) bool {
 }
 
 /// The pins this list shows, in pin order: listed and not archived.
-pub fn visiblePins(a: *const App, gpa: std.mem.Allocator) []const []const u8 {
-    const lk = RowLookup.init(gpa, a);
-    return visiblePinsWith(a, gpa, &lk);
+pub fn visiblePins(a: *App, gpa: std.mem.Allocator) []const []const u8 {
+    return if (a.sidebar_cache.get(a, gpa, Grouping.of(a))) |prep| prep.pins else &.{};
 }
 
-fn visiblePinsWith(a: *const App, gpa: std.mem.Allocator, lk: *const RowLookup) []const []const u8 {
+fn visiblePinsWith(a: *const App, gpa: std.mem.Allocator, lk: *const RowLookup, now: i64) ![]const []const u8 {
     var out: std.ArrayList([]const u8) = .empty;
     if (a.settings.pins.items.len == 0) return out.items;
     const filter_space: ?[]const u8 = if (a.view.filter) |f| (if (lk.findSpace(a, f) != null) f else null) else null;
     const last_activity = a.settings.lastActivity();
-    const now = a.nowMs();
-    for (a.settings.pins.items) |id| if (lk.findChat(a, id)) |ch| if (!ch.archived and listedWith(a, ch, lk, filter_space) and last_activity.matches(ch.timeMs(), now)) out.append(gpa, id) catch {};
+    for (a.settings.pins.items) |id| if (lk.chatIndex(a, id)) |i| {
+        const ch = a.chats.items[i];
+        if (!ch.archived and listedWith(a, ch, lk, filter_space) and last_activity.matches(ch.timeMs(), now)) try out.append(gpa, ch.id);
+    };
     return out.items;
 }
 
@@ -641,8 +688,9 @@ fn prepareItems(
     grouped: bool,
     by: Grouping,
     lk: *const RowLookup,
-) []const ChatItem {
-    const out = gpa.alloc(ChatItem, a.chats.items.len) catch return &.{};
+    next_change: *i64,
+) ![]const ChatItem {
+    const out = try gpa.alloc(ChatItem, a.chats.items.len);
     const filter_space: ?[]const u8 = if (a.view.filter) |f| (if (lk.findSpace(a, f) != null) f else null) else null;
     const last_activity = a.settings.lastActivity();
     const l = Look.of(a);
@@ -650,8 +698,8 @@ fn prepareItems(
     const zen = a.settings.uiMode() == .zen;
     var pin_set: std.StringHashMapUnmanaged(void) = .empty;
     if (pins.len > 4) {
-        pin_set.ensureTotalCapacity(gpa, @intCast(pins.len)) catch {};
-        for (pins) |pid| pin_set.put(gpa, pid, {}) catch {};
+        try pin_set.ensureTotalCapacity(gpa, @intCast(pins.len));
+        for (pins) |pid| pin_set.putAssumeCapacity(pid, {});
     }
     for (a.chats.items, 0..) |ch, idx| {
         // A subagent's chat, or a bot's standing chat (its row is in the
@@ -670,23 +718,30 @@ fn prepareItems(
         };
         const row_h = if (zen) @as(f32, 30) else contextHeight(l.label, l.branch and ch.branch != null, show_updated, l.harness or l.icon);
         const is_pinned = !ch.archived and (if (pins.len > 4) pin_set.contains(ch.id) else pinned(pins, ch.id) != null);
+        const sess = if (!ch.archived and (grouped or last_activity != .all)) lk.sessionOf(a, ch.id) else null;
+        const mark = session_state.of(ch, sess, a.sessions.outcomes.evidence(ch.id), false, a.optimistic.isStopping(ch.id), by.now);
+        if (!ch.archived) {
+            if (last_activity.windowMs()) |ms| if (ch.timeMs() > 0) {
+                deadline(next_change, by.now, (ch.timeMs() +| ms) +| 1);
+            };
+            // A working run turns stale when it goes quiet; a question never expires.
+            if (!is_pinned and (mark == .working or mark == .stopping) and last_activity != .all) {
+                deadline(next_change, by.now, (sess.?.updated_ms +| workspace.stale_ms) +| 1);
+            }
+        }
         if (!ch.archived and !is_pinned and last_activity != .all) {
-            const sess = lk.sessionOf(a, ch.id);
-            const mark = workspace.markOf(ch, sess, by.now);
-            if (mark != .working and mark != .awaiting_input and !last_activity.matches(ch.timeMs(), by.now)) {
+            if (mark != .working and mark != .stopping and mark != .needs_you and !last_activity.matches(ch.timeMs(), by.now)) {
                 out[idx] = .{};
                 continue;
             }
         }
         var gkey: []const u8 = "";
         if (grouped and !ch.archived and !is_pinned) {
-            const sess = lk.sessionOf(a, ch.id);
-            const mark = workspace.markOf(ch, sess, by.now);
-            gkey = if (mark == .awaiting_input or mark == .errored)
+            gkey = if (mark == .needs_you or mark == .failed)
                 "needs"
             else switch (by.org) {
-                .by_status => workspace.statusGroup(mark, ch.timeMs(), by.now, by.offset).key(),
-                .by_project => ch.space_id orelse (std.fmt.allocPrint(gpa, "home:{s}", .{ch.device_id orelse ""}) catch ""),
+                .by_status => workspace.statusGroup(.idle, ch.timeMs(), by.now, by.offset).key(),
+                .by_project => ch.space_id orelse (try std.fmt.allocPrint(gpa, "home:{s}", .{ch.device_id orelse ""})),
                 else => ch.device_id orelse "",
             };
         }
@@ -694,6 +749,190 @@ fn prepareItems(
     }
     return out;
 }
+
+fn deadline(next: *i64, now: i64, at: i64) void {
+    if (at > now) next.* = @min(next.*, at);
+}
+
+const Stamp = struct {
+    ptr: usize,
+    len: usize,
+    revision: u64,
+
+    fn of(items: anytype, revision: u64) Stamp {
+        return .{ .ptr = @intFromPtr(items.ptr), .len = items.len, .revision = revision };
+    }
+};
+
+const Inputs = struct {
+    chats: Stamp,
+    spaces: Stamp,
+    sessions: Stamp,
+    bots: Stamp,
+    pins: Stamp,
+    org: settings.Organization,
+    activity: settings.LastActivity,
+    look: Look,
+    zen: bool,
+    show_updated: bool,
+    offset: i64,
+    day: i64,
+    positive_clock: bool,
+
+    fn of(a: *const App, by: Grouping) Inputs {
+        return .{
+            .chats = .of(a.chats.items, a.chats.revision),
+            .spaces = .of(a.spaces.items, a.spaces.revision),
+            .sessions = .of(a.sessions.items, a.sessions.revision),
+            .bots = .of(a.bots.list.items, a.bots.list.revision),
+            // Settings replaces the list in its doc arena; it never edits pins in place.
+            .pins = .of(a.settings.pins.items, 0),
+            .org = by.org,
+            .activity = a.settings.lastActivity(),
+            .look = Look.of(a),
+            .zen = a.settings.uiMode() == .zen,
+            .show_updated = a.settings.get(.sidebar_show_updated),
+            .offset = by.offset,
+            .day = if (by.org == .by_status) @divFloor(by.now + by.offset * std.time.ms_per_s, std.time.ms_per_day) else 0,
+            .positive_clock = by.now > 0,
+        };
+    }
+};
+
+const time_minute = std.time.ms_per_min;
+const TimeLabel = struct {
+    minute: i64 = std.math.minInt(i64),
+    age_minute: i64 = -1,
+    len: usize = 0,
+    buf: [16]u8 = undefined,
+
+    fn get(label: *TimeLabel, now: i64, then: i64) []const u8 {
+        const minute = @divFloor(now, time_minute);
+        // A row timestamp needn't align with the wall-clock minute.
+        const age_minute = @divFloor(@max(now - then, 0), time_minute);
+        if (label.minute != minute or label.age_minute != age_minute) {
+            label.len = rules.relativeTime(&label.buf, now, then).len;
+            label.minute = minute;
+            label.age_minute = age_minute;
+        }
+        return label.buf[0..label.len];
+    }
+};
+
+const Prepared = struct {
+    inputs: Inputs,
+    filter: ?[]const u8,
+    local_device: ?[]const u8,
+    sampled: i64,
+    next_change: i64,
+    lookup: RowLookup,
+    pins: []const []const u8,
+    items: []const ChatItem,
+    groups: ?GroupIndex,
+    collapse_keys: []const []const u8,
+    times: []TimeLabel,
+    active: usize,
+    regular_height: f32,
+    archived_heights: []const f32,
+    pin_height: f32,
+
+    fn build(gpa: std.mem.Allocator, a: *const App, by: Grouping, inputs: Inputs) !*Prepared {
+        const lk = RowLookup.init(gpa, a);
+        const filter = if (a.view.filter) |v| try gpa.dupe(u8, v) else null;
+        const device = if (a.device_id) |v| try gpa.dupe(u8, v) else null;
+        var next_change: i64 = std.math.maxInt(i64);
+        const pins = try visiblePinsWith(a, gpa, &lk, by.now);
+        const grouped = by.org != .in_one_list;
+        const items = try prepareItems(gpa, a, pins, grouped, by, &lk, &next_change);
+        var index = if (grouped) try GroupIndex.build(gpa, a.chats.items, items) else null;
+        const collapse_keys = if (index) |*ix| keys: {
+            ix.order(by.org, a.device_id);
+            const keys = try gpa.alloc([]const u8, ix.groups.items.len);
+            for (keys, ix.groups.items) |*key, group| key.* = try std.fmt.allocPrint(gpa, "{s}:{s}", .{ by.prefix(), group.key });
+            break :keys keys;
+        } else &.{};
+        const times = try gpa.alloc(TimeLabel, items.len);
+        @memset(times, .{});
+        var active: usize = 0;
+        var regular_height: f32 = 0;
+        var archived_heights: std.ArrayList(f32) = .empty;
+        try archived_heights.append(gpa, 0);
+        for (a.chats.items, items) |ch, item| {
+            if (!item.listed) continue;
+            if (ch.archived) {
+                try archived_heights.append(gpa, archived_heights.items[archived_heights.items.len - 1] + item.row_h + 2);
+            } else if (!item.pinned) {
+                active += 1;
+                regular_height += item.row_h + 2;
+            }
+        }
+        var pin_height: f32 = 0;
+        for (pins) |id| if (lk.chatIndex(a, id)) |i| {
+            pin_height += items[i].row_h + 2;
+        };
+        const prep = try gpa.create(Prepared);
+        prep.* = .{
+            .inputs = inputs,
+            .filter = filter,
+            .local_device = device,
+            .sampled = by.now,
+            .next_change = next_change,
+            .lookup = lk,
+            .pins = pins,
+            .items = items,
+            .groups = index,
+            .collapse_keys = collapse_keys,
+            .times = times,
+            .active = active,
+            .regular_height = regular_height,
+            .archived_heights = archived_heights.items,
+            .pin_height = pin_height,
+        };
+        return prep;
+    }
+
+    fn rowTime(p: *Prepared, frame: std.mem.Allocator, i: usize, now: i64, then: i64) []const u8 {
+        // Layout/paint borrows this frame's copy, even if navigation or a
+        // later build updates the cached label before the node is painted.
+        return frame.dupe(u8, p.times[i].get(now, then)) catch "";
+    }
+};
+
+fn sameId(x: ?[]const u8, y: ?[]const u8) bool {
+    return if (x) |id| std.mem.eql(u8, id, y orelse return false) else y == null;
+}
+
+pub const Cache = struct {
+    arena: ?std.heap.ArenaAllocator = null,
+    prepared: ?*Prepared = null,
+
+    pub fn deinit(self: *Cache) void {
+        if (self.arena) |*arena| arena.deinit();
+        self.* = .{};
+    }
+
+    fn get(self: *Cache, a: *App, frame: std.mem.Allocator, by: Grouping) ?*Prepared {
+        const inputs = Inputs.of(a, by);
+        if (self.prepared) |p| {
+            if (std.meta.eql(p.inputs, inputs) and by.now >= p.sampled and by.now < p.next_change and
+                sameId(p.filter, a.view.filter) and sameId(p.local_device, a.device_id)) return p;
+        }
+        var arena: std.heap.ArenaAllocator = .init(a.gpa);
+        if (Prepared.build(arena.allocator(), a, by, inputs)) |p| {
+            // Earlier nodes (or pin navigation) can still borrow this snapshot.
+            if (self.arena == null or retired: {
+                a.retired_arenas.append(a.gpa, self.arena.?) catch break :retired false;
+                break :retired true;
+            }) {
+                self.arena = arena;
+                self.prepared = p;
+                return p;
+            }
+        } else |_| {}
+        arena.deinit();
+        return Prepared.build(frame, a, by, inputs) catch null;
+    }
+};
 
 const ListStats = struct {
     total_height: f32,
@@ -703,87 +942,52 @@ const ListStats = struct {
     archived_full_h: f32,
 };
 
-// Single-pass accumulation for viewport bounds, disclosure reveal heights,
-// and Zen footer archived count without rescanning `a.chats.items`.
-fn measureList(
-    c: *ui.Context,
-    a: *const App,
-    pins: []const []const u8,
-    items: []const ChatItem,
-    grouped: bool,
-    by: Grouping,
-    lk: *const RowLookup,
-) ListStats {
+// Disclosure choices are live; membership and full extents are cached.
+fn measureList(c: *ui.Context, a: *const App, p: *const Prepared) ListStats {
     var height: f32 = 4;
-    if (pins.len > 0) {
+    const grouped = p.groups != null;
+    if (p.pins.len > 0) {
         height += 30;
-        if (a.view.pinned_open) {
-            height += 6;
-            for (pins) |id| if (lk.findChat(a, id)) |ch| {
-                height += rowHeight(a, ch) + 2;
-            };
-        }
+        if (a.view.pinned_open) height += 6 + p.pin_height;
         if (!grouped) height += 12;
     }
-    var active: usize = 0;
-    var archived: usize = 0;
-    var regular_full_h: f32 = 0;
-    var archived_full_h: f32 = 0;
-    var keys: std.StringHashMapUnmanaged(bool) = .empty;
-    for (a.chats.items, items) |ch, it| if (it.listed) {
-        if (ch.archived) {
-            if (archived < a.view.archived_limit) archived_full_h += it.row_h + 2;
-            archived += 1;
-        } else if (!it.pinned) {
-            active += 1;
-            regular_full_h += it.row_h + 2;
-            if (grouped) {
-                const key = it.group_key;
-                const entry = keys.getOrPut(c.alloc(), key) catch continue;
-                if (!entry.found_existing) {
-                    const open = a.view.groupOpen(c.print("{s}:{s}", .{ by.prefix(), key }), true);
-                    entry.value_ptr.* = open;
-                    height += if (open) @as(f32, 46) else 44;
-                }
-                if (entry.value_ptr.*) height += it.row_h + 2;
-            } else if (a.view.sessions_open) height += it.row_h + 2;
+    if (p.groups) |index| {
+        for (index.groups.items, p.collapse_keys) |g, collapse| {
+            const open = a.view.groupOpen(collapse, true);
+            height += if (open) 46 + g.height else 44;
         }
-    };
+    } else if (a.view.sessions_open) height += p.regular_height;
+    const archived = p.archived_heights.len - 1;
+    const archived_full_h = p.archived_heights[@min(archived, a.view.archived_limit)];
     const show_more_h: f32 = if (archived > a.view.archived_limit) (if (a.settings.get(.sidebar_compact)) @as(f32, 29) else 36) + 2 else 0;
-    if (regular_full_h >= 2) regular_full_h -= 2;
-    var archive_panel_h = archived_full_h;
-    if (archive_panel_h >= 2) archive_panel_h -= 2;
-    archive_panel_h += show_more_h;
-    if (active == 0 and pins.len == 0) {
+    if (p.active == 0 and p.pins.len == 0) {
         height += 8 + c.text.lineHeight(.{ .size = 12 });
-    } else if (!grouped and active > 0) height += 30 + (if (a.view.sessions_open) @as(f32, 2) else 0);
+    } else if (!grouped and p.active > 0) height += 30 + (if (a.view.sessions_open) @as(f32, 2) else 0);
     const zen = a.settings.uiMode() == .zen;
     const arch_open = if (zen) a.view.zen_archived_open else a.view.archived_open;
-    const inline_archived = !zen or arch_open;
-    if (inline_archived and archived > 0 and a.settings.get(.sidebar_show_archived)) {
+    if ((!zen or arch_open) and archived > 0 and a.settings.get(.sidebar_show_archived)) {
         height += 6 + 30;
-        if (arch_open) {
-            height += 2 + archived_full_h + show_more_h;
-        }
+        if (arch_open) height += 2 + archived_full_h + show_more_h;
     }
     return .{
         .total_height = height + 6,
-        .active = active,
+        .active = p.active,
         .archived = archived,
-        .regular_full_h = regular_full_h,
-        .archived_full_h = archive_panel_h,
+        .regular_full_h = @max(0, p.regular_height - 2),
+        .archived_full_h = @max(0, archived_full_h - 2) + show_more_h,
     };
 }
 
 /// Equal-work indexed Zen preparation pass for sidebar performance benchmarks.
 pub fn zenIndexPass(a: *const App, gpa: std.mem.Allocator) struct { listed: usize, archived: usize, active_marks: usize } {
     const lk = RowLookup.init(gpa, a);
-    const pins = visiblePinsWith(a, gpa, &lk);
-    const items = prepareItems(gpa, a, pins, false, .{ .org = .in_one_list, .now = a.nowMs() }, &lk);
+    const now = a.nowMs();
+    const pins = visiblePinsWith(a, gpa, &lk, now) catch return .{ .listed = 0, .archived = 0, .active_marks = 0 };
+    var next_change: i64 = std.math.maxInt(i64);
+    const items = prepareItems(gpa, a, pins, false, .{ .org = .in_one_list, .now = now }, &lk, &next_change) catch return .{ .listed = 0, .archived = 0, .active_marks = 0 };
     var listed_n: usize = 0;
     var archived_n: usize = 0;
     var marks_n: usize = 0;
-    const now = a.nowMs();
     for (a.chats.items, items) |ch, it| if (it.listed) {
         listed_n += 1;
         if (ch.archived) {
@@ -809,13 +1013,12 @@ fn lists(c: *ui.Context, a: *App, k: theme.Colors) usize {
     const moving = drag.moving(a);
     window.eager = moving != null;
     const target = drag.sidebarTarget(a);
-    const gpa = c.alloc();
-    const lk = RowLookup.init(gpa, a);
-    const pins = visiblePinsWith(a, gpa, &lk);
     const by = Grouping.of(a);
-    const grouped = by.org != .in_one_list;
-    const items = prepareItems(gpa, a, pins, grouped, by, &lk);
-    const stats = measureList(c, a, pins, items, grouped, by, &lk);
+    const prep = a.sidebar_cache.get(a, c.alloc(), by) orelse return 0;
+    const pins = prep.pins;
+    const grouped = prep.groups != null;
+    const items = prep.items;
+    const stats = measureList(c, a, prep);
     a.view.cached_archived_count = stats.archived;
     if (!window.eager) {
         const bounded = @min(offset, @max(0, stats.total_height - c.size.h));
@@ -834,11 +1037,7 @@ fn lists(c: *ui.Context, a: *App, k: theme.Colors) usize {
         window.y += 30;
         if (pin_disc.visible(a.view.pinned_open)) {
             window.y += 2;
-            var pin_full_h: f32 = 6;
-            for (pins) |pid| if (lk.findChat(a, pid)) |pch| {
-                pin_full_h += rowHeight(a, pch) + 2;
-            };
-            if (pins.len > 0 and pin_full_h >= 2) pin_full_h -= 2;
+            const pin_full_h: f32 = (if (pins.len > 0) @as(f32, 4) else 6) + prep.pin_height;
             const animating = pin_disc.animating and moving == null;
             const clip_box = if (animating)
                 ui.div(c).column().wFull().h(pin_full_h * pin_disc.reveal).clip().opacity(@import("motion_rules.zig").disclosureOpacity(pin_disc.reveal))
@@ -855,7 +1054,8 @@ fn lists(c: *ui.Context, a: *App, k: theme.Colors) usize {
                 .regular => null,
             } else null;
             for (pins, 0..) |id, ix| {
-                const ch = lk.findChat(a, id) orelse continue;
+                const i = prep.lookup.chatIndex(a, id) orelse continue;
+                const ch = a.chats.items[i];
                 // Rows give way: toward the held row's place among them, or
                 // apart for one coming from Sessions.
                 var dy: f32 = 0;
@@ -868,7 +1068,7 @@ fn lists(c: *ui.Context, a: *App, k: theme.Colors) usize {
                     if (ix >= g) dy = row_slot;
                 }
                 const held = source_pin != null and source_pin.? == ix;
-                if (rows.include(c, &window, rowHeight(a, ch))) slotRow(c, a, k, ch, dy, held, &lk);
+                if (rows.include(c, &window, items[i].row_h)) slotRow(c, a, k, ch, dy, held, prep, i, by.now);
             }
             rows.flush(c);
             window.y += 4;
@@ -890,21 +1090,23 @@ fn lists(c: *ui.Context, a: *App, k: theme.Colors) usize {
         if (active == 0 and pins.len == 0 and moving == null) {
             a.view.sessions_header = null;
             a.view.session_rows = null;
-            const empty = ui.div(c).row().px(8).pb(8);
-            defer empty.end();
-            ui.text(c, "No sessions yet", .{ .size = 12, .line_height = empty_line, .color = k.faint });
-            window.y += 8 + empty_line;
-        } else groups(c, a, k, items, by, moving, &window, &lk);
+            if (emptyListCopy(a.chats_synced, 0)) |copy| {
+                const empty = ui.div(c).row().px(8).pb(8);
+                defer empty.end();
+                ui.text(c, copy, .{ .size = 12, .line_height = empty_line, .color = k.faint });
+                window.y += 8 + empty_line;
+            }
+        } else groups(c, a, k, prep, by, moving, &window);
     } else regular: {
         // GPUI has no Sessions disclosure when the regular list is empty.
         // A drag still needs that section as its drop target.
         if (active == 0 and moving == null) {
             a.view.sessions_header = null;
             a.view.session_rows = null;
-            if (pins.len == 0) {
+            if (emptyListCopy(a.chats_synced, pins.len)) |copy| {
                 const empty = ui.div(c).row().px(8).pb(8);
                 defer empty.end();
-                ui.text(c, "No sessions yet", .{ .size = 12, .line_height = empty_line, .color = k.faint });
+                ui.text(c, copy, .{ .size = 12, .line_height = empty_line, .color = k.faint });
                 window.y += 8 + empty_line;
             }
             break :regular;
@@ -932,11 +1134,11 @@ fn lists(c: *ui.Context, a: *App, k: theme.Colors) usize {
         window.y += 2;
         var rows: Rows = .{};
         const unpinning = source_pin != null and target != null and target.? == .regular;
-        for (a.chats.items, items) |ch, it| if (it.listed and !ch.archived and !it.pinned) {
+        for (a.chats.items, items, 0..) |ch, it, i| if (it.listed and !ch.archived and !it.pinned) {
             const held = moving != null and std.mem.eql(u8, moving.?, ch.id);
             // Dragged to the pins, a session's row leaves the list.
             if (held and target != null and target.? == .pinned) continue;
-            if (rows.include(c, &window, it.row_h)) slotRow(c, a, k, ch, 0, held, &lk);
+            if (rows.include(c, &window, it.row_h)) slotRow(c, a, k, ch, 0, held, prep, i, by.now);
         };
         rows.flush(c);
         // An empty body still has its outer gap.
@@ -947,10 +1149,12 @@ fn lists(c: *ui.Context, a: *App, k: theme.Colors) usize {
             const e = ui.div(c).row().wFull().h(48).px(10).itemsCenter();
             defer e.end();
             ui.text(c, "Drop here to unpin", .{ .size = 12, .line_height = 12 * 1.618, .color = k.muted });
-        } else if (active == 0 and pins.len == 0) {
-            const e = ui.div(c).row().px(8).py(6);
-            defer e.end();
-            ui.text(c, "No sessions yet", .{ .size = 12, .line_height = empty_line, .color = k.faint });
+        } else if (active == 0) {
+            if (emptyListCopy(a.chats_synced, pins.len)) |copy| {
+                const e = ui.div(c).row().px(8).py(6);
+                defer e.end();
+                ui.text(c, copy, .{ .size = 12, .line_height = empty_line, .color = k.faint });
+            }
         }
     }
     // Show › Archived off, or Zen keeps Archived pinned to the bottom until opened.
@@ -979,9 +1183,9 @@ fn lists(c: *ui.Context, a: *App, k: theme.Colors) usize {
         window.y += 2;
         var rows: Rows = .{};
         var shown: usize = 0;
-        for (a.chats.items, items) |ch, it| if (it.listed and ch.archived) {
+        for (a.chats.items, items, 0..) |ch, it, i| if (it.listed and ch.archived) {
             if (shown == a.view.archived_limit) break;
-            if (rows.include(c, &window, it.row_h)) sessionRowWith(c, a, k, ch, &lk);
+            if (rows.include(c, &window, it.row_h)) sessionRowWith(c, a, k, ch, prep, i, by.now);
             shown += 1;
         };
         rows.flush(c);
@@ -1002,19 +1206,16 @@ fn lists(c: *ui.Context, a: *App, k: theme.Colors) usize {
 /// By status, by project or by device (`sidebar_organization`): a
 /// disclosure for each, in the order their newest sessions come; this
 /// device's first, and "Needs you" above "Today" above "Earlier".
-fn groups(c: *ui.Context, a: *App, k: theme.Colors, items: []const ChatItem, by: Grouping, moving: ?[]const u8, window: *Window, lk: *const RowLookup) void {
+fn groups(c: *ui.Context, a: *App, k: theme.Colors, prep: *Prepared, by: Grouping, moving: ?[]const u8, window: *Window) void {
     const by_project = by.org == .by_project;
-    const gpa = c.alloc();
-    var index = @import("sidebar_groups.zig").Index.build(gpa, a.chats.items, items) catch return;
-    index.order(by.org, a.device_id);
+    const index = prep.groups.?;
     a.view.sessions_header = null;
     a.view.session_rows = null;
     var omitted: Rows = .{};
-    for (index.groups.items) |group| {
+    for (index.groups.items, prep.collapse_keys) |group, collapse| {
         const key = group.key;
         const count = group.count;
         const height = group.height;
-        const collapse = c.print("{s}:{s}", .{ by.prefix(), key });
         var open = a.view.groupOpen(collapse, true);
         const extent: f32 = 14 + 28 + (if (open) 4 + @max(0, height - 2) else @as(f32, 0));
         const start = window.y;
@@ -1028,7 +1229,7 @@ fn groups(c: *ui.Context, a: *App, k: theme.Colors, items: []const ChatItem, by:
         else if (by.org == .by_status)
             workspace.StatusGroup.fromKey(key).?.label()
         else if (by_project)
-            (if (std.mem.startsWith(u8, key, "home:")) "~" else if (lk.findSpace(a, key)) |sp| sp.name else "?")
+            (if (std.mem.startsWith(u8, key, "home:")) "~" else if (prep.lookup.findSpace(a, key)) |sp| sp.name else "?")
         else
             a.deviceName(key);
         {
@@ -1076,7 +1277,7 @@ fn groups(c: *ui.Context, a: *App, k: theme.Colors, items: []const ChatItem, by:
         while (member) |i| : (member = index.next[i]) {
             const ch = a.chats.items[i];
             const held = moving != null and std.mem.eql(u8, moving.?, ch.id);
-            if (rows.include(c, &inside, items[i].row_h)) slotRow(c, a, k, ch, 0, held, lk);
+            if (rows.include(c, &inside, prep.items[i].row_h)) slotRow(c, a, k, ch, 0, held, prep, i, by.now);
         }
         rows.flush(c);
     }
@@ -1089,31 +1290,59 @@ fn groups(c: *ui.Context, a: *App, k: theme.Colors, items: []const ChatItem, by:
 pub fn visibleSessionIds(c: *ui.Context, a: *App) []const []const u8 {
     const gpa = c.alloc();
     var out: std.ArrayList([]const u8) = .empty;
-    const lk = RowLookup.init(gpa, a);
-    const pins = visiblePinsWith(a, gpa, &lk);
     const by = Grouping.of(a);
-    const grouped = by.org != .in_one_list;
-    const items = prepareItems(gpa, a, pins, grouped, by, &lk);
-    if (pins.len > 0 and a.view.pinned_open) {
-        for (pins) |id| {
-            if (lk.findChat(a, id) != null) out.append(gpa, id) catch {};
-        }
-    }
-    if (grouped) {
-        var index = @import("sidebar_groups.zig").Index.build(gpa, a.chats.items, items) catch return out.items;
-        index.order(by.org, a.device_id);
-        for (index.groups.items) |group| {
-            const collapse = c.print("{s}:{s}", .{ by.prefix(), group.key });
+    const prep = a.sidebar_cache.get(a, gpa, by) orelse return &.{};
+    if (a.view.pinned_open) out.appendSlice(gpa, prep.pins) catch {};
+    if (prep.groups) |index| {
+        for (index.groups.items, prep.collapse_keys) |group, collapse| {
             if (!a.view.groupOpen(collapse, true)) continue;
             var member: ?usize = group.first;
             while (member) |i| : (member = index.next[i]) out.append(gpa, a.chats.items[i].id) catch {};
         }
     } else if (a.view.sessions_open) {
-        for (a.chats.items, items) |ch, it| if (it.listed and !ch.archived and !it.pinned) {
+        for (a.chats.items, prep.items) |ch, it| if (it.listed and !ch.archived and !it.pinned) {
             out.append(gpa, ch.id) catch {};
         };
     }
     return out.items;
+}
+
+/// Every listed session in the order the sidebar shows them, pins first,
+/// whether or not its group is collapsed. Archived sessions are left out.
+fn displayOrder(c: *ui.Context, a: *App) []const []const u8 {
+    const gpa = c.alloc();
+    var out: std.ArrayList([]const u8) = .empty;
+    const prep = a.sidebar_cache.get(a, gpa, Grouping.of(a)) orelse return &.{};
+    out.appendSlice(gpa, prep.pins) catch {};
+    if (prep.groups) |index| {
+        for (index.groups.items) |group| {
+            var member: ?usize = group.first;
+            while (member) |i| : (member = index.next[i]) out.append(gpa, a.chats.items[i].id) catch {};
+        }
+    } else {
+        for (a.chats.items, prep.items) |ch, it| if (it.listed and !ch.archived and !it.pinned) {
+            out.append(gpa, ch.id) catch {};
+        };
+    }
+    return out.items;
+}
+
+/// ⇧⌘J: open the next session after the open one, in the sidebar's order
+/// and wrapping, that needs you (session_state.nextNeedingYou). False
+/// when no other listed session does.
+pub fn goNextNeedingYou(c: *ui.Context, a: *App) bool {
+    const ids = displayOrder(c, a);
+    const states = c.alloc().alloc(session_state.State, ids.len) catch return false;
+    var current: ?usize = null;
+    for (ids, states, 0..) |id, *s, i| {
+        s.* = status_view.ofId(a, id);
+        if (a.selected) |sel| if (std.mem.eql(u8, sel, id)) {
+            current = i;
+        };
+    }
+    const next = session_state.nextNeedingYou(states, current) orelse return false;
+    a.openChatInTab(ids[next]);
+    return true;
 }
 
 /// How the lists group this frame: the organization, and for "By status"
@@ -1123,7 +1352,7 @@ const Grouping = struct {
     now: i64 = 0,
     offset: i64 = 0,
 
-    fn of(a: *App) Grouping {
+    fn of(a: *const App) Grouping {
         const profile = a.settings.hierarchyProfile();
         const org = if (profile.flat_session_list) .in_one_list else a.settings.organization();
         const now = a.nowMs();
@@ -1142,26 +1371,14 @@ const Grouping = struct {
     }
 };
 
-/// A session's group: its status section, its project (or its device's
-/// home), or its device.
-fn groupKey(c: *ui.Context, a: *App, ch: workspace.Chat, by: Grouping) []const u8 {
-    const mark = workspace.markOf(ch, workspace.sessionOf(a.sessions.items, ch.id), by.now);
-    if (mark == .awaiting_input or mark == .errored) return "needs";
-    return switch (by.org) {
-        .by_status => workspace.statusGroup(workspace.markOf(ch, workspace.sessionOf(a.sessions.items, ch.id), by.now), ch.timeMs(), by.now, by.offset).key(),
-        .by_project => ch.space_id orelse c.print("home:{s}", .{ch.device_id orelse ""}),
-        else => ch.device_id orelse "",
-    };
-}
-
 /// A row, moved `dy` while rows give way; the held one keeps its place
 /// empty, drawn instead under the pointer.
-fn slotRow(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, dy: f32, held: bool, lk: ?*const RowLookup) void {
+fn slotRow(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, dy: f32, held: bool, prep: *Prepared, i: usize, now: i64) void {
     ui.key(c, c.print("slot-{s}", .{ch.id}));
     var w = ui.div(c).column().wFull().offset(0, dy);
     if (held) w = w.opacity(0);
     defer w.end();
-    sessionRowWith(c, a, k, ch, lk);
+    sessionRowWith(c, a, k, ch, prep, i, now);
 }
 
 fn rectOf(c: *ui.Context, d: ui.Div) ?ui.Rect {
@@ -1207,7 +1424,7 @@ fn sectionAt(c: *ui.Context, k: theme.Colors, label: []const u8, count: usize, o
     const h = ui.div(c).row().wFull().h(28).px(8).gap(8).itemsCenter().rounded(8).hover(k.hover.alpha(0.35));
     if (h.clicked()) open.* = !open.*;
     const color = if (k.is_harp) k.muted else k.muted.alpha(0.55);
-    ui.text(c, if (open.*) label else c.print("{s} ({d})", .{ label, count }), .{ .size = 11.5, .weight = theme.ui_medium_weight, .color = color });
+    ui.text(c, if (open.*) label else c.print("{s} ({d})", .{ label, count }), .{ .size = 11.5, .weight = theme.ui_medium_weight, .tabular = true, .color = color });
     ui.spacer(c);
     icons.icon(c, if (open.*) .@"alt-arrow-down" else .@"alt-arrow-right", 12, color, 0);
     h.end();
@@ -1221,7 +1438,7 @@ fn section(c: *ui.Context, k: theme.Colors, label: []const u8, count: usize, ope
     defer h.end();
     if (h.clicked()) open.* = !open.*;
     const color = if (k.is_harp) k.muted else k.muted.alpha(0.55);
-    ui.text(c, if (open.*) label else c.print("{s} ({d})", .{ label, count }), .{ .size = 11.5, .weight = theme.ui_medium_weight, .color = color });
+    ui.text(c, if (open.*) label else c.print("{s} ({d})", .{ label, count }), .{ .size = 11.5, .weight = theme.ui_medium_weight, .tabular = true, .color = color });
     ui.spacer(c);
     icons.icon(c, if (open.*) .@"alt-arrow-down" else .@"alt-arrow-right", 12, color, 0);
     return open.*;
@@ -1275,7 +1492,7 @@ pub fn rowPreview(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat) 
     const r = ui.div(c).row().wFull().h(rowHeight(a, ch)).px(8).pt(6).pb(5).gap(4).itemsCenter();
     defer r.end();
     const now = a.nowMs();
-    statusSlot(c, k, rowMark(a, ch));
+    statusSlot(c, k, rowMark(a, ch), ch.id);
     marks(c, a, k, ch, l, false);
     const time = rules.relativeTime(c.alloc().alloc(u8, 16) catch &.{}, now, ch.timeMs());
     const title_w = widthOf(a) - 16 - 16 - l.marksW() - 4 - 6 - c.text.width(time, .{ .size = 11 });
@@ -1328,37 +1545,37 @@ fn folderLabelWith(c: *ui.Context, a: *const App, ch: workspace.Chat, space: ?wo
 /// The expanded row's lines: "project @ device" with the status or time,
 /// the marks and title, then the branch.
 fn expandedLines(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, l: Look, lit: bool, hovered: bool) void {
-    expandedLinesWith(c, a, k, ch, l, lit, hovered, rowMark(a, ch), a.findSpace(ch.space_id));
+    expandedLinesWith(c, a, k, ch, l, lit, hovered, rowMark(a, ch), a.findSpace(ch.space_id), null);
 }
 
-fn expandedLinesWith(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, l: Look, lit: bool, hovered: bool, mark_state: workspace.Mark, space: ?workspace.Space) void {
+fn expandedLinesWith(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, l: Look, lit: bool, hovered: bool, mark_state: session_state.State, space: ?workspace.Space, time: ?[]const u8) void {
     const inner = widthOf(a) - 16 - 16;
     const subline = k.subline;
     var archive = false;
     if (l.label) {
         const line = ui.div(c).row().wFull().gap(8).itemsCenter();
         defer line.end();
-        const corner_w = cornerWidthWith(c, a, ch, hovered, mark_state);
+        const corner_w = cornerWidthWith(c, a, ch, hovered, mark_state, time);
         {
             const t = ui.div(c).row().grow().w(0).clip();
             defer t.end();
             kit.fadeText(c, folderLabelWith(c, a, ch, space), .{ .size = 11, .line_height = 14, .color = subline }, inner - 8 - corner_w);
         }
-        archive = cornerWith(c, a, k, ch, hovered, k.subline, mark_state);
+        archive = cornerWith(c, a, k, ch, hovered, k.subline, mark_state, time);
     }
     {
         const line = ui.div(c).row().wFull().gap(8).itemsCenter();
         defer line.end();
         marksWith(c, a, k, ch, l, lit, space);
         const marks_w = (if (l.harness) @as(f32, 21) else 0) + (if (l.icon) @as(f32, 21) else 0);
-        const corner_w = if (l.label) 0 else cornerWidthWith(c, a, ch, hovered, mark_state) + 8;
+        const corner_w = if (l.label) 0 else cornerWidthWith(c, a, ch, hovered, mark_state, time) + 8;
         const tc = if (lit) k.text else if (ch.archived) k.text.alpha(0.55) else k.text.alpha(0.8);
         {
             const t = ui.div(c).row().grow().w(0).clip();
             defer t.end();
             kit.fadeText(c, chatLabel(ch), kit.style(c, 13, 17, .{ .color = tc }), inner - marks_w - corner_w);
         }
-        if (!l.label) archive = cornerWith(c, a, k, ch, hovered, k.subline, mark_state);
+        if (!l.label) archive = cornerWith(c, a, k, ch, hovered, k.subline, mark_state, time);
     }
     if (l.branch) if (ch.branch) |b| {
         const line = ui.div(c).row().wFull().gap(4).itemsCenter();
@@ -1370,33 +1587,24 @@ fn expandedLinesWith(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Cha
 }
 
 fn cornerWidth(c: *ui.Context, a: *const App, ch: workspace.Chat, hovered: bool) f32 {
-    return cornerWidthWith(c, a, ch, hovered, rowMark(a, ch));
+    return cornerWidthWith(c, a, ch, hovered, rowMark(a, ch), null);
 }
 
-fn cornerWidthWith(c: *ui.Context, a: *const App, ch: workspace.Chat, hovered: bool, mark_state: workspace.Mark) f32 {
+fn cornerWidthWith(c: *ui.Context, a: *const App, ch: workspace.Chat, hovered: bool, mark_state: session_state.State, time: ?[]const u8) f32 {
     const st: ui.TextStyle = .{ .size = 10, .weight = theme.ui_medium_weight };
     if (hovered) return 4 + 11 + 4 + c.text.width(if (ch.archived) "Unarchive" else "Archive", st);
-    const word = statusWord(mark_state);
-    if (word) |w| return 6 + 4 + c.text.width(w, st);
-    return c.text.width(rules.relativeTime(c.alloc().alloc(u8, 16) catch &.{}, a.nowMs(), ch.timeMs()), st);
+    if (session_state.look(mark_state).label) |w| return corner_glyph + 4 + c.text.width(w, st);
+    return c.text.width(time orelse rules.relativeTime(c.alloc().alloc(u8, 16) catch &.{}, a.nowMs(), ch.timeMs()), st);
 }
 
 /// A transcript-owned question remains visible after the live session's
 /// 45-second status expires, including while a different pane is active.
-pub fn rowMark(a: *const App, ch: workspace.Chat) workspace.Mark {
-    if (@import("app_question.zig").needsInput(a, ch.id)) return .awaiting_input;
-    return workspace.markOf(ch, workspace.sessionOf(a.sessions.items, ch.id), a.nowMs());
+pub fn rowMark(a: *const App, ch: workspace.Chat) session_state.State {
+    return session_state.of(ch, workspace.sessionOf(a.sessions.items, ch.id), a.sessions.outcomes.evidence(ch.id), @import("app_question.zig").needsInput(a, ch.id), a.optimistic.isStopping(ch.id), a.nowMs());
 }
 
-fn statusWord(mark: workspace.Mark) ?[]const u8 {
-    return switch (mark) {
-        .working => "Working",
-        .awaiting_input => "Input",
-        .errored => "Failed",
-        .completed => "Done",
-        .idle => null,
-    };
-}
+/// The expanded row's corner glyph slot.
+const corner_glyph: f32 = 11;
 
 /// The expanded row's corner: its status in words, or how long ago;
 /// Archive under the pointer (true when clicked).
@@ -1407,10 +1615,10 @@ fn corner(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, hovered:
 /// `corner` with the time in `subline`: a search result's is the muted
 /// text itself, the sidebar's half of it.
 fn cornerIn(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, hovered: bool, subline: ui.Color) bool {
-    return cornerWith(c, a, k, ch, hovered, subline, rowMark(a, ch));
+    return cornerWith(c, a, k, ch, hovered, subline, rowMark(a, ch), null);
 }
 
-fn cornerWith(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, hovered: bool, subline: ui.Color, mark: workspace.Mark) bool {
+fn cornerWith(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, hovered: bool, subline: ui.Color, mark: session_state.State, time: ?[]const u8) bool {
     const box = ui.div(c).row().h(14).itemsCenter();
     defer box.end();
     if (hovered) {
@@ -1420,24 +1628,16 @@ fn cornerWith(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, hove
         ui.text(c, if (ch.archived) "Unarchive" else "Archive", .{ .size = 10, .color = k.muted });
         return b.clicked();
     }
-    if (statusWord(mark)) |word| {
-        const color = switch (mark) {
-            .completed => k.success.alpha(0.9),
-            .awaiting_input => k.accent,
-            .errored => k.danger,
-            else => k.muted,
-        };
+    const look = session_state.look(mark);
+    if (look.label) |word| {
+        const color = status_view.color(k, look.role);
         const g = ui.div(c).row().gap(4).itemsCenter();
         defer g.end();
-        switch (mark) {
-            .working => kit.snake(c, k),
-            .completed => icons.icon(c, .check, 11, color, 0),
-            else => kit.dot(c, 6, color),
-        }
+        _ = status_view.glyph(c, k, mark, .{ .box = corner_glyph, .dot = 6, .surface = .sidebar, .chat = ch.id });
         ui.text(c, word, .{ .size = 10, .weight = theme.ui_medium_weight, .color = color });
         return false;
     }
-    ui.text(c, rules.relativeTime(c.alloc().alloc(u8, 16) catch &.{}, a.nowMs(), ch.timeMs()), .{ .size = 10, .weight = theme.ui_medium_weight, .color = subline });
+    ui.text(c, time orelse rules.relativeTime(c.alloc().alloc(u8, 16) catch &.{}, a.nowMs(), ch.timeMs()), .{ .size = 10, .weight = theme.ui_medium_weight, .color = subline });
     return false;
 }
 
@@ -1457,6 +1657,9 @@ pub const SearchRow = struct {
     /// The sidebar search follows the lists' compact setting; the command
     /// palette always shows the two-line row.
     follow_compact: bool = false,
+    /// A wash under the pointer. The command palette's pointer moves its
+    /// keyboard row instead, so only `lit` fills a row there.
+    hover_fill: bool = true,
 };
 
 pub const SearchHit = struct { clicked: bool = false, pressed: bool = false };
@@ -1468,7 +1671,7 @@ pub fn searchRow(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, o
     const meta: f32 = if (o.pr != null) 16 else if (o.branch != null) 14 else 0;
     const h: f32 = if (meta == 0) 45 else 47 + meta;
     var r = ui.div(c).column().wFull().h(h).px(8).py(6).gap(2).rounded(10).clip();
-    r = if (o.lit) r.bg(k.selected) else r.hover(k.hover);
+    r = if (o.lit) r.bg(k.selected) else if (o.hover_fill) r.hover(k.hover) else r;
     defer r.end();
     const hovered = r.hovered() and !@import("view_drag.zig").dragging(a);
     const subline = k.muted;
@@ -1523,11 +1726,11 @@ pub fn searchRow(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, o
 fn compactSearchRow(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, o: SearchRow) SearchHit {
     const l = Look.of(a);
     var r = ui.div(c).row().wFull().h(rowHeight(a, ch)).px(8).pt(6).pb(5).gap(4).itemsCenter().rounded(8).clip();
-    r = if (o.lit) r.bg(k.selected) else r.hover(k.hover);
+    r = if (o.lit) r.bg(k.selected) else if (o.hover_fill) r.hover(k.hover) else r;
     defer r.end();
     const hovered = r.hovered() and !@import("view_drag.zig").dragging(a);
     const now = a.nowMs();
-    statusSlot(c, k, rowMark(a, ch));
+    statusSlot(c, k, rowMark(a, ch), ch.id);
     marks(c, a, k, ch, l, o.lit or hovered);
     const time = rules.relativeTime(c.alloc().alloc(u8, 16) catch &.{}, now, ch.timeMs());
     const far = remote(a, ch);
@@ -1545,7 +1748,7 @@ fn compactSearchRow(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat
         const trail = ui.div(c).row().w(trailing_w).gap(4).itemsCenter().justifyEnd();
         defer trail.end();
         if (hovered) {
-            const b = ui.div(c).row().size(18, 18).center().rounded(4).hover(k.wash(0.10));
+            const b = tip.on(ui.div(c).row().size(18, 18).center().rounded(4).hover(k.wash(0.10)), k, .{ .text = rowArchiveTip(c, a, ch), .delay = tip.delayFor(.session_row) });
             defer b.end();
             if (b.clicked()) archive = true;
             icons.icon(c, if (ch.archived) .@"archive-up-minimalistic" else .@"archive-minimalistic", 13, k.muted, 0);
@@ -1566,8 +1769,8 @@ fn compactSearchRow(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat
     return .{ .clicked = r.clicked(), .pressed = it.pressed and c.input.pressed };
 }
 
-/// The inline note (`sidebar-notice`): danger-edged, a click dismisses it;
-/// a timed one goes on its own.
+/// The inline danger note (`sidebar-notice`). The archive Undo toast is the
+/// window's (`undoToast` in view.zig), so it shows with the sidebar closed.
 fn notice(c: *ui.Context, a: *App, k: theme.Colors) void {
     const v = &a.view;
     if (v.sidebar_notice_len == 0) return;
@@ -1593,7 +1796,7 @@ fn notice(c: *ui.Context, a: *App, k: theme.Colors) void {
     }
 }
 
-fn sessionRowWith(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, lk: ?*const RowLookup) void {
+fn sessionRowWith(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, prep: *Prepared, i: usize, now: i64) void {
     ui.key(c, c.print("row-{s}", .{ch.id}));
     const zen = a.settings.uiMode() == .zen;
     const selected = a.selected != null and std.mem.eql(u8, a.selected.?, ch.id);
@@ -1604,10 +1807,10 @@ fn sessionRowWith(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, 
     if (zen or l.compact) r = r.justifyCenter();
     // Hovered as GPUI's row is (its `hover_listener`): by the pointer's
     // moves, so its menu opening under a still pointer leaves it hovered.
-    const now = a.nowMs();
-    const mark_state = if (lk) |lkp| lkp.markOf(a, ch, now) else rowMark(a, ch);
-    const sp = if (lk) |lkp| lkp.findSpace(a, ch.space_id) else a.findSpace(ch.space_id);
-    const waiting = mark_state == .awaiting_input;
+    const mark_state = prep.lookup.markOf(a, ch, now);
+    const sp = prep.lookup.findSpace(a, ch.space_id);
+    const time = if (zen or l.compact or mark_state == .idle) prep.rowTime(c.alloc(), i, now, ch.timeMs()) else "";
+    const waiting = mark_state == .needs_you;
     if (waiting) r = r.border(k.accent.alpha(0.5)).borderW(1).bg(k.accent.alpha(0.08));
     const lh = kit.listenerHover(&a.view.hovers, if (selected) r.bg(k.selected) else r, if (selected) k.selected else if (waiting) k.accent.alpha(0.13) else k.hover);
     r = lh.div;
@@ -1616,43 +1819,47 @@ fn sessionRowWith(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, 
     const hovered = lh.hovered and !@import("view_drag.zig").dragging(a);
     var archive = false;
     var menu = false;
+    // The "…" pressed: its rect, so the menu it opened doesn't close at its
+    // press and reopen at its release; a second click closes it.
+    var menu_button: ?ui.Rect = null;
     if (zen) {
         const line = ui.div(c).row().wFull().h(20).gap(6).itemsCenter();
         defer line.end();
         {
             const lead = ui.div(c).row().size(14, 14).center();
             defer lead.end();
-            switch (mark_state) {
-                .working => kit.snake(c, k),
-                .awaiting_input => kit.dot(c, 7, k.accent),
-                .errored => kit.dot(c, 7, k.danger),
-                else => {
-                    const hm = icons.harnessMark(ch.harness orelse "graff");
-                    icons.icon(c, hm.name, 13, (hm.brand orelse k.muted).alpha(if (ch.archived and !selected and !hovered) 0.45 else 0.88), 0);
-                },
+            if (!status_view.glyph(c, k, mark_state, .{ .box = 14, .dot = 7, .surface = .sidebar, .chat = ch.id })) {
+                const hm = icons.harnessMark(ch.harness orelse "graff");
+                icons.icon(c, hm.name, 13, (hm.brand orelse k.muted).alpha(if (ch.archived and !selected and !hovered) 0.45 else 0.88), 0);
             }
         }
         zenMonogramWith(c, k, ch, sp, 16);
-        const time = rules.relativeTime(c.alloc().alloc(u8, 16) catch &.{}, now, ch.timeMs());
         const time_w = if (hovered) @as(f32, 40) else c.text.width(time, .{ .size = 11 }) + 4;
         const far = remote(a, ch);
-        const title_w = @max(24, cardInnerW(a) - 8 - 16 - 16 - 14 - 16 - 12 - time_w - (if (!hovered and far) @as(f32, 18) else 0));
         const tc = if (selected or hovered) k.text else if (ch.archived) k.text.alpha(0.55) else k.text.alpha(0.84);
+        const title_st = kit.style(c, 13, 17, .{ .color = tc });
+        // The hover's controls take the chip's place.
+        const q = queuedFit(c, a, ch, title_st, cardInnerW(a) - 8 - 16 - 16 - 14 - 16 - 12 - time_w - (if (!hovered and far) @as(f32, 18) else 0), 6, !hovered);
         {
-            const t = ui.div(c).row().grow().w(0).clip();
+            var t = ui.div(c).row().grow().w(0).clip();
+            if (q.tip) |s| t = tip.on(t, k, .{ .text = s, .delay = tip.delayFor(.session_row) });
             defer t.end();
-            kit.fadeText(c, chatLabel(ch), kit.style(c, 13, 17, .{ .color = tc }), title_w);
+            kit.ellipsisText(c, chatLabel(ch), title_st, q.fit.title_w);
         }
         if (hovered) {
-            const b = ui.div(c).row().size(18, 18).center().rounded(4).hover(k.wash(0.10));
+            const b = tip.on(ui.div(c).row().size(18, 18).center().rounded(4).hover(k.wash(0.10)), k, .{ .text = rowArchiveTip(c, a, ch), .delay = tip.delayFor(.session_row) });
             defer b.end();
             if (b.clicked()) archive = true;
             icons.icon(c, if (ch.archived) .@"archive-up-minimalistic" else .@"archive-minimalistic", 13, k.muted, 0);
-            const m = ui.div(c).row().size(18, 18).center().rounded(4).hover(k.wash(0.10));
+            const m = tip.on(ui.div(c).row().size(18, 18).center().rounded(4).hover(k.wash(0.10)), k, .{ .text = "More actions", .delay = tip.delayFor(.session_row) });
             defer m.end();
-            if (m.clicked()) menu = true;
+            if (m.clicked()) {
+                menu = true;
+                menu_button = c.rects.get(c.node(m.index).id);
+            }
             icons.icon(c, .@"more-horizontal", 13, k.muted, 0);
         } else {
+            queueChip(c, k, q);
             if (far) {
                 const b = ui.div(c).row().size(14, 14).center();
                 defer b.end();
@@ -1660,29 +1867,31 @@ fn sessionRowWith(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, 
             }
             const tm = ui.div(c).row().pl(4);
             defer tm.end();
-            ui.text(c, time, .{ .size = 11, .color = k.subline });
+            ui.text(c, time, .{ .size = 11, .tabular = true, .color = k.subline });
         }
     } else if (!l.compact) {
-        expandedLinesWith(c, a, k, ch, l, selected or hovered, hovered, mark_state, sp);
+        expandedLinesWith(c, a, k, ch, l, selected or hovered, hovered, mark_state, sp, time);
     } else {
         const line = ui.div(c).row().wFull().h(18).gap(4).itemsCenter();
         defer line.end();
-        statusSlot(c, k, mark_state);
+        statusSlot(c, k, mark_state, ch.id);
         marksWith(c, a, k, ch, l, selected or hovered, sp);
         // In the frame's memory: the text is drawn after this returns.
-        const time = rules.relativeTime(c.alloc().alloc(u8, 16) catch &.{}, now, ch.timeMs());
-        const time_w = if (hovered) 18 else c.text.width(time, .{ .size = 11 });
+        const time_w = if (hovered) 18 else c.text.width(time, .{ .size = 11, .tabular = true });
         const far = remote(a, ch);
-        const title_w = widthOf(a) - 16 - 16 - l.marksW() - 4 - 6 - time_w - (if (hovered or far) @as(f32, 22) else 0);
         const tc = if (selected or hovered) k.text else if (ch.archived) k.text.alpha(0.55) else k.text.alpha(0.8);
+        const title_st = kit.style(c, 13, 17, .{ .color = tc });
+        // The card's inside, less the row's 8 a side and the list's inset.
+        const q = queuedFit(c, a, ch, title_st, cardInnerW(a) - 16 - 16 - l.marksW() - 4 - 6 - time_w - (if (hovered or far) @as(f32, 22) else 0), 4, true);
         {
-            const t = ui.div(c).row().grow().w(0).clip();
+            var t = ui.div(c).row().grow().w(0).clip();
+            if (q.tip) |s| t = tip.on(t, k, .{ .text = s, .delay = tip.delayFor(.session_row) });
             defer t.end();
-            kit.fadeText(c, chatLabel(ch), kit.style(c, 13, 17, .{ .color = tc }), title_w);
+            kit.ellipsisText(c, chatLabel(ch), title_st, q.fit.title_w);
         }
         if (hovered) {
             // The archive control takes the remote slot while the pointer is here.
-            const b = ui.div(c).row().size(18, 18).center().rounded(4).hover(k.wash(0.10));
+            const b = tip.on(ui.div(c).row().size(18, 18).center().rounded(4).hover(k.wash(0.10)), k, .{ .text = rowArchiveTip(c, a, ch), .delay = tip.delayFor(.session_row) });
             defer b.end();
             if (b.clicked()) archive = true;
             icons.icon(c, if (ch.archived) .@"archive-up-minimalistic" else .@"archive-minimalistic", 13, k.muted, 0);
@@ -1691,45 +1900,99 @@ fn sessionRowWith(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, 
             defer b.end();
             icons.icon(c, .@"remote-server", 13, k.muted.alpha(0.5), 0);
         }
+        queueChip(c, k, q);
         {
             const tm = ui.div(c).row().pl(6);
             defer tm.end();
             if (hovered) {
                 // The session menu (`{row}-menu`): opens where it's clicked.
-                const m = ui.div(c).row().size(18, 18).center().rounded(4).hover(k.wash(0.10));
+                const m = tip.on(ui.div(c).row().size(18, 18).center().rounded(4).hover(k.wash(0.10)), k, .{ .text = "More actions", .delay = tip.delayFor(.session_row) });
                 defer m.end();
-                if (m.clicked()) menu = true;
+                if (m.clicked()) {
+                    menu = true;
+                    menu_button = c.rects.get(c.node(m.index).id);
+                }
                 icons.icon(c, .@"more-horizontal", 13, k.muted, 0);
             } else {
-                ui.text(c, time, .{ .size = 11, .color = k.subline });
+                ui.text(c, time, .{ .size = 11, .tabular = true, .color = k.subline });
             }
         }
     }
     // A right-click opens the same menu where it's clicked.
     if (kit.secondaryClicked(r)) menu = true;
     if (archive) return a.setArchived(ch.id, !ch.archived);
-    if (menu) return @import("view_chat_menu.zig").open(a, ch.id, c.input.mouse);
+    if (menu) {
+        const chat_menu = @import("view_chat_menu.zig");
+        if (menu_button) |b| return chat_menu.toggleFrom(a, ch.id, b);
+        return chat_menu.open(a, ch.id, c.input.mouse);
+    }
     // Pressed, it may be dragged onto the chat to split it; a release that
     // ends a drag isn't a click.
     const drag = @import("view_drag.zig");
     const it = r.interaction();
     if (it.pressed and c.input.pressed) drag.press(c, a, ch.id, it.rect);
-    if (r.clicked() and !drag.dragging(a)) {
-        // A Bots page sits in the chat's place: its own row brings it back.
-        if (selected) @import("bots.zig").close(a) else a.openChatInTab(ch.id);
-    }
+    if (r.clicked() and !drag.dragging(a)) a.openChatInTab(ch.id);
 }
 
-fn statusSlot(c: *ui.Context, k: theme.Colors, mark: workspace.Mark) void {
+/// "2 queued" when follow-ups wait in a chat whose queue this client
+/// watches (app_queue.zig `queuedFor`); null otherwise.
+fn queuedLabel(c: *ui.Context, a: *const App, chat: []const u8) ?[]const u8 {
+    const n = @import("app_queue.zig").queuedFor(a, chat) orelse return null;
+    return @import("queue.zig").countLabel(c.alloc().alloc(u8, 24) catch return null, n);
+}
+
+const queue_chip_text: ui.TextStyle = .{ .size = 10, .line_height = 12, .weight = .medium, .tabular = true };
+
+/// A row's queued chip as it fits beside the title
+/// (session_state.zig `queueFit`): "2 queued", "2" or nothing, and the
+/// row's tooltip with the words whenever the chip doesn't show them.
+const Queued = struct {
+    fit: session_state.QueueFit,
+    full: []const u8 = "",
+    count: []const u8 = "",
+    tip: ?[]const u8 = null,
+};
+
+/// `room`: what the title and chip share; `gap`: the line's gap before the
+/// chip; `chip`: false while something else takes the chip's place.
+fn queuedFit(c: *ui.Context, a: *const App, ch: workspace.Chat, title_st: ui.TextStyle, room: f32, gap: f32, chip: bool) Queued {
+    const full = queuedLabel(c, a, ch.id) orelse return .{ .fit = .{ .chip = .hidden, .title_w = @max(0, room) } };
+    // "2 queued" → "2".
+    const count = full[0 .. std.mem.indexOfScalar(u8, full, ' ') orelse full.len];
+    const label = chatLabel(ch);
+    const fit = if (chip)
+        session_state.queueFit(room, c.text.width(label, title_st), queueChipW(c, full, gap), queueChipW(c, count, gap))
+    else
+        session_state.QueueFit{ .chip = .hidden, .title_w = @max(0, room) };
+    return .{ .fit = fit, .full = full, .count = count, .tip = if (fit.chip == .full) null else c.print("{s} · {s}", .{ label, full }) };
+}
+
+/// A chip's width with `text` and the line's gap before it.
+fn queueChipW(c: *ui.Context, text: []const u8, gap: f32) f32 {
+    return c.text.width(text, queue_chip_text) + 10 + gap;
+}
+
+/// Queued follow-ups as a quiet chip: a soft neutral tint behind muted
+/// text, never louder than the state glyph.
+fn queueChip(c: *ui.Context, k: theme.Colors, q: Queued) void {
+    const text = switch (q.fit.chip) {
+        .full => q.full,
+        .count => q.count,
+        .hidden => return,
+    };
+    const chip = ui.div(c).row().h(16).px(5).center().rounded(4).bg(k.ink(if (k.dark) 0.10 else 0.07));
+    defer chip.end();
+    var st = queue_chip_text;
+    st.color = k.muted;
+    ui.text(c, text, st);
+}
+
+/// A compact row's leading slot: the session's state, or a faint dot.
+fn statusSlot(c: *ui.Context, k: theme.Colors, mark: session_state.State, chat: []const u8) void {
+    if (status_view.glyph(c, k, mark, .{ .box = 13, .dot = 6, .surface = .sidebar, .chat = chat })) return;
     const s = ui.div(c).row().size(13, 13).center();
     defer s.end();
-    switch (mark) {
-        .working => kit.snake(c, k),
-        .completed => icons.icon(c, .check, 11, k.success.alpha(0.9), 0),
-        .awaiting_input => kit.dot(c, 6, k.accent.alpha(0.6)),
-        .errored => kit.dot(c, 6, k.danger.alpha(0.65)),
-        .idle => kit.dot(c, 6, k.ink(0.14)),
-    }
+    kit.dot(c, 6, k.ink(0.14));
 }
 
 pub fn zenMonogram(c: *ui.Context, a: *const App, k: theme.Colors, ch: workspace.Chat, size: f32) void {
@@ -1778,7 +2041,7 @@ fn firstLine(s: []const u8) []const u8 {
     return s[0 .. std.mem.indexOfScalar(u8, s, '\n') orelse s.len];
 }
 
-fn zenFooter(c: *ui.Context, a: *App, k: theme.Colors, archived_count: usize) void {
+fn zenFooter(c: *ui.Context, a: *App, k: theme.Colors, archived_count: usize, app_dark: bool) void {
     notice(c, a, k);
     if (a.offscreen or a.window != null)
         @import("view_sandbox_strip.zig").computers(c, a, k)
@@ -1789,8 +2052,8 @@ fn zenFooter(c: *ui.Context, a: *App, k: theme.Colors, archived_count: usize) vo
         const wrap = ui.div(c).column().wFull().px(8).pt(2).pb(2);
         defer wrap.end();
         ui.key(c, "zen-archived-footer");
-        const ar = ui.div(c).row().wFull().h(28).px(8).itemsCenter().rounded(7).hover(k.hover).control();
-        const clicked = ar.clicked();
+        const ar = ui.div(c).row().wFull().h(32).px(8).itemsCenter().rounded(7).hover(k.hover).control();
+        const clicked = @import("control_behavior.zig").activate(c, ar, k, "Archived", true, a.view.zen_archived_open);
         {
             defer ar.end();
             ui.text(c, "Archived", .{ .size = 12, .line_height = 16, .color = k.muted });
@@ -1825,7 +2088,7 @@ fn zenFooter(c: *ui.Context, a: *App, k: theme.Colors, archived_count: usize) vo
                 ui.key(c, "star-banner-open");
                 const open_btn = tip.on(ui.div(c).row().grow().w(0).hFull().gap(7).itemsCenter().control(), k, .{
                     .text = "Star justrach/codegraff on GitHub",
-                    .delay = tip.quick,
+                    .delay = tip.delayFor(.sidebar),
                 });
                 open_clicked = open_btn.clicked();
                 defer open_btn.end();
@@ -1836,7 +2099,7 @@ fn zenFooter(c: *ui.Context, a: *App, k: theme.Colors, archived_count: usize) vo
                 ui.key(c, "star-banner-dismiss");
                 const close_btn = tip.on(ui.div(c).row().size(20, 20).center().rounded(5).hover(k.ink(0.10)).control(), k, .{
                     .text = "Dismiss",
-                    .delay = tip.quick,
+                    .delay = tip.delayFor(.sidebar),
                 });
                 dismiss_clicked = close_btn.clicked();
                 defer close_btn.end();
@@ -1878,11 +2141,11 @@ fn zenFooter(c: *ui.Context, a: *App, k: theme.Colors, archived_count: usize) vo
             "Sign in";
         ui.key(c, "sidebar-account-row");
         const btn = tip.on(
-            ui.div(c).row().grow().w(0).h(30).px(5).gap(8).itemsCenter().rounded(7).hover(k.hover).control(),
+            ui.div(c).row().grow().w(0).h(32).px(5).gap(8).itemsCenter().rounded(7).hover(k.hover).control(),
             k,
-            .{ .text = c.print("Account: {s} (click for card, right-click for menu)", .{label}), .delay = tip.quick },
+            .{ .text = c.print("Account settings: {s}", .{label}), .delay = tip.delayFor(.sidebar) },
         );
-        const clicked = btn.clicked();
+        const clicked = @import("control_behavior.zig").activate(c, btn, k, label, true, a.view.account_menu);
         const rclick = kit.secondaryClicked(btn);
         if (c.rects.get(c.node(btn.index).id)) |r| a.view.account_anchor = r;
         {
@@ -1916,7 +2179,7 @@ fn zenFooter(c: *ui.Context, a: *App, k: theme.Colors, archived_count: usize) vo
             a.redraw();
         }
     }
-    sidebarThemeButton(c, a, k);
+    sidebarThemeButton(c, a, k, app_dark);
     {
         const mode = a.settings.uiMode();
         const dev = mode == .developer;
@@ -1930,7 +2193,7 @@ fn zenFooter(c: *ui.Context, a: *App, k: theme.Colors, archived_count: usize) vo
                 .border(if (dev or des) k.muted.alpha(0.35) else k.muted.alpha(0.22)).borderW(1)
                 .hover(k.hover),
             k,
-            .{ .text = "Click to toggle mode (⇧⌘M cycles Zen/Dev) · Right-click for Zen / Dev / Design", .delay = tip.quick },
+            .{ .text = modeTip(c, mode), .delay = tip.delayFor(.sidebar) },
         );
         const pill_clicked = pill.clicked();
         const pill_rclick = kit.secondaryClicked(pill);
@@ -1952,7 +2215,7 @@ fn zenFooter(c: *ui.Context, a: *App, k: theme.Colors, archived_count: usize) vo
         const gear = tip.on(
             ui.div(c).row().size(26, 26).center().rounded(7).hover(k.hover).control(),
             k,
-            .{ .text = "Settings (⌘,)", .delay = tip.quick },
+            .{ .text = tip.withChord(c, "Settings", @import("shortcuts.zig").open_settings), .delay = tip.delayFor(.sidebar) },
         );
         const clicked = gear.clicked();
         const rclick = kit.secondaryClicked(gear);
@@ -1971,15 +2234,15 @@ fn zenFooter(c: *ui.Context, a: *App, k: theme.Colors, archived_count: usize) vo
     }
 }
 
-fn sidebarThemeButton(c: *ui.Context, a: *App, k: theme.Colors) void {
+fn sidebarThemeButton(c: *ui.Context, a: *App, k: theme.Colors, app_dark: bool) void {
     const appearance = @import("view_settings_appearance.zig");
     const sys = appearance.isSystemDefault(a);
-    const glyph: icons.Name = if (sys) .monitor else if (k.dark) .moon else .sun;
+    const glyph: icons.Name = if (sys) .monitor else if (app_dark) .moon else .sun;
     ui.key(c, "sidebar-theme-button");
     const btn = tip.on(
         ui.div(c).row().size(24, 24).center().rounded(6).hover(k.hover).control(),
         k,
-        .{ .text = "Click to switch theme · Right-click for Default system theme", .delay = tip.quick },
+        .{ .text = themeTip(app_dark), .delay = tip.delayFor(.sidebar) },
     );
     const clicked = btn.clicked();
     const rclick = kit.secondaryClicked(btn);
@@ -1993,6 +2256,40 @@ fn sidebarThemeButton(c: *ui.Context, a: *App, k: theme.Colors) void {
     } else if (rclick) {
         appearance.applySystemDefault(a);
     }
+}
+
+/// The footer's mode pill does what the title bar's does: the same words
+/// (`view.modePillTip`) and the same fixed key.
+fn modeTip(c: *ui.Context, mode: @import("motion_rules.zig").UiMode) []const u8 {
+    return tip.withChord(c, @import("view.zig").modePillTip(mode), @import("shortcuts.zig").cycle_ui_mode);
+}
+
+/// The theme button names what a click does, as the palette does.
+pub fn themeTip(app_dark: bool) []const u8 {
+    return if (app_dark) "Switch to light theme" else "Switch to dark theme";
+}
+
+/// A row's archive button: Archive or Unarchive, with the archive key
+/// only on the open chat's row, the one chat that key acts on.
+pub fn archiveTip(buf: []u8, archived: bool, open: bool, key_badge: []const u8) []const u8 {
+    if (archived) return "Unarchive";
+    return tip.labelWithBadge(buf, "Archive", if (open) key_badge else "");
+}
+
+fn rowArchiveTip(c: *ui.Context, a: *const App, ch: workspace.Chat) []const u8 {
+    var badge_buf: [64]u8 = undefined;
+    const open = a.selected != null and std.mem.eql(u8, a.selected.?, ch.id);
+    const key_badge = tip.boundBadge(&badge_buf, &a.settings, "archiveSession");
+    return archiveTip(c.alloc().alloc(u8, 96) catch &.{}, ch.archived, open, key_badge);
+}
+
+test "sidebar tooltips name the action: theme, archive" {
+    var buf: [64]u8 = undefined;
+    try std.testing.expectEqualStrings("Switch to light theme", themeTip(true));
+    try std.testing.expectEqualStrings("Switch to dark theme", themeTip(false));
+    try std.testing.expectEqualStrings("Archive (⇧⌘A)", archiveTip(&buf, false, true, "⇧⌘A"));
+    try std.testing.expectEqualStrings("Archive", archiveTip(&buf, false, false, "⇧⌘A"));
+    try std.testing.expectEqualStrings("Unarchive", archiveTip(&buf, true, true, "⇧⌘A"));
 }
 
 fn renderFallbackAvatar(c: *ui.Context, k: theme.Colors, label: []const u8, has_identity: bool) void {
@@ -2014,7 +2311,7 @@ fn renderFallbackAvatar(c: *ui.Context, k: theme.Colors, label: []const u8, has_
     }
 }
 
-fn footer(c: *ui.Context, a: *App, k: theme.Colors) void {
+fn footer(c: *ui.Context, a: *App, k: theme.Colors, app_dark: bool) void {
     notice(c, a, k);
     if (a.offscreen or a.window != null)
         @import("view_sandbox_strip.zig").computers(c, a, k)
@@ -2031,9 +2328,9 @@ fn footer(c: *ui.Context, a: *App, k: theme.Colors) void {
         const has_identity = signed_in or a.account.codegraff.signed_in;
         const display = m.name orelse m.line;
         ui.key(c, "user-menu");
-        var b = ui.div(c).row().size(24, 24).center().rounded(7);
+        var b = ui.div(c).row().size(32, 32).center().rounded(8).control();
         b = if (a.view.account_menu) b.bg(k.hover) else b.hover(k.hover);
-        b = tip.on(b, k, .{ .text = c.print("Account menu: {s}", .{display}) });
+        b = tip.on(b, k, .{ .text = c.print("Account menu: {s}", .{display}), .delay = tip.delayFor(.sidebar) });
         defer b.end();
         if (b.clicked()) {
             const was_open = a.view.account_menu;
@@ -2053,13 +2350,21 @@ fn footer(c: *ui.Context, a: *App, k: theme.Colors) void {
             false;
         if (!drew_avatar) renderFallbackAvatar(c, k, display, has_identity);
     }
-    sidebarThemeButton(c, a, k);
+    sidebarThemeButton(c, a, k, app_dark);
     {
         const searching = a.view.search.open;
         ui.key(c, "sidebar-search-trigger");
-        const search_wrap = tip.on(ui.div(c).row(), k, .{ .text = "Search sessions", .delay = tip.quick });
+        const search_wrap = ui.div(c).row();
         defer search_wrap.end();
-        if (kit.iconButton(c, k, .magnifer, .{ .size = 24, .radius = 6, .icon = 15, .color = k.muted, .on = searching }))
+        if (kit.iconButton(c, k, .magnifer, .{
+            .size = 24,
+            .radius = 6,
+            .icon = 15,
+            .color = k.muted,
+            .on = searching,
+            .label = "Search sessions",
+            .tip = .{ .text = tip.withChord(c, "Search sessions", @import("shortcuts.zig").search_sessions), .delay = tip.delayFor(.sidebar) },
+        }))
             @import("view_sidebar_search.zig").toggle(a);
         if (c.rects.get(c.node(search_wrap.index).id)) |r| a.view.search_anchor = r;
     }
@@ -2077,7 +2382,7 @@ fn footer(c: *ui.Context, a: *App, k: theme.Colors) void {
                 .border(k.border.alpha(0.55)).borderW(1)
                 .hover(k.hover),
             k,
-            .{ .text = "Click to toggle mode (⇧⌘M) · Right-click for Zen / Dev / Design", .delay = tip.quick },
+            .{ .text = modeTip(c, mode), .delay = tip.delayFor(.sidebar) },
         );
         defer pill.end();
         icons.icon(c, icon_name, 12, if (dev or des) k.text else k.muted, 0);
@@ -2092,15 +2397,157 @@ fn footer(c: *ui.Context, a: *App, k: theme.Colors) void {
     }
     {
         ui.key(c, "chat-history");
-        const history = tip.on(ui.div(c).row().size(26, 26).center().rounded(7).hover(k.hover).control(), k, .{ .text = "Chat history", .delay = tip.quick });
+        const history = tip.on(ui.div(c).row().size(26, 26).center().rounded(7).hover(k.hover).control(), k, .{ .text = "Chat history", .delay = tip.delayFor(.sidebar) });
         defer history.end();
         icons.icon(c, .@"clock-circle", 15, k.muted, 0);
         if (history.clicked()) @import("view_palette.zig").toggle(a, .chat_history);
     }
-    ui.div(c).w(0).end();
-    ui.key(c, "sidebar-session-create");
-    const b = tip.on(ui.div(c).row().size(26, 26).center().rounded(7).hover(k.hover).control(), k, .{ .text = "New workspace", .delay = tip.quick });
-    defer b.end();
-    icons.icon(c, .plus, 15, k.muted, 0);
-    if (b.clicked()) a.newWorkspaceSession();
+    // No second "+" here: the title row's "New session" is the same action.
+}
+
+test "render cache reuses sidebar preparation across 120 Hz frames for 1024 synthetic sessions" {
+    const testing = std.testing;
+    var a: App = .init(testing.allocator, testing.io, 1);
+    defer a.deinit();
+    var frame: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer frame.deinit();
+    const tmp = frame.allocator();
+    const chats = try a.chats.arena.allocator().alloc(workspace.Chat, 1024);
+    const sessions = try a.sessions.arena.allocator().alloc(workspace.Session, chats.len);
+    const spaces = try a.spaces.arena.allocator().alloc(workspace.Space, 128);
+    for (spaces, 0..) |*space, n| {
+        const id = try std.fmt.allocPrint(a.spaces.arena.allocator(), "project-{d}", .{n});
+        space.* = .{ .id = id, .name = id, .path = "/synthetic" };
+    }
+    const now = 2 * std.time.ms_per_day + 2000;
+    for (chats, sessions, 0..) |*chat, *session, n| {
+        const id = try std.fmt.allocPrint(a.chats.arena.allocator(), "chat-{d}", .{n});
+        chat.* = .{ .id = id, .space_id = spaces[n % spaces.len].id, .title = null, .archived = n % 4 == 0, .preview = null, .harness = null, .model = null, .cwd = null, .created_ms = now - 1234 };
+        session.* = .{ .chat_id = id, .status = .idle };
+    }
+    a.chats.items = chats;
+    a.spaces.items = spaces;
+    a.sessions.items = sessions;
+    a.settings.setPins(&.{ "chat-1", "chat-2" });
+    const by: Grouping = .{ .org = .by_project, .now = now };
+    const first = a.sidebar_cache.get(&a, tmp, by) orelse return error.MissingSnapshot;
+    try testing.expectEqual(@as(usize, 256), first.archived_heights.len - 1);
+    try testing.expectEqual(@as(usize, 766), first.active);
+    try testing.expectEqual(@as(usize, 96), first.groups.?.groups.items.len);
+    try testing.expectEqualStrings("chat-1", first.pins[0]);
+    try testing.expectEqual(@as(?usize, 1), first.lookup.chatIndex(&a, "chat-1"));
+    const cap = a.sidebar_cache.arena.?.queryCapacity();
+    const warm_start = std.Io.Clock.awake.now(testing.io).toNanoseconds();
+    for (0..64) |n| {
+        const tick: Grouping = .{ .org = by.org, .now = now + @as(i64, @intCast(n * 8)) };
+        const warm = a.sidebar_cache.get(&a, tmp, tick) orelse return error.MissingSnapshot;
+        try testing.expect(warm == first);
+        std.mem.doNotOptimizeAway(warm.groups.?.groups.items.len);
+    }
+    const warm_ns = std.Io.Clock.awake.now(testing.io).toNanoseconds() - warm_start;
+    const cold_start = std.Io.Clock.awake.now(testing.io).toNanoseconds();
+    for (0..64) |n| {
+        var cold_arena: std.heap.ArenaAllocator = .init(testing.allocator);
+        defer cold_arena.deinit();
+        const tick: Grouping = .{ .org = by.org, .now = now + @as(i64, @intCast(n * 8)) };
+        const cold = try Prepared.build(cold_arena.allocator(), &a, tick, Inputs.of(&a, tick));
+        try testing.expectEqual(first.groups.?.groups.items.len, cold.groups.?.groups.items.len);
+        std.mem.doNotOptimizeAway(cold.groups.?.groups.items.len);
+    }
+    const cold_ns = std.Io.Clock.awake.now(testing.io).toNanoseconds() - cold_start;
+    std.debug.print("\nSynthetic sidebar preparation, 64 frames: cached={d}us, rebuilt={d}us\n", .{ @divTrunc(warm_ns, 1000), @divTrunc(cold_ns, 1000) });
+    try testing.expect(warm_ns * 5 < cold_ns);
+    try testing.expectEqual(cap, a.sidebar_cache.arena.?.queryCapacity());
+    try testing.expectEqual(@as(usize, 0), a.retired_arenas.items.len);
+}
+
+test "render cache refreshes sidebar membership, ordering, settings and exact clock transitions" {
+    const testing = std.testing;
+    var a: App = .init(testing.allocator, testing.io, 1);
+    defer a.deinit();
+    var frame: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer frame.deinit();
+    const tmp = frame.allocator();
+    const day = std.time.ms_per_day;
+    var by: Grouping = .{ .org = .by_status, .now = 2 * day + 10_001 };
+    const chat: workspace.Chat = .{ .id = "a", .title = null, .space_id = "p", .device_id = "remote", .archived = false, .preview = null, .harness = null, .model = null, .cwd = null, .created_ms = 2 * day + 1 };
+    var chats = [_]workspace.Chat{ chat, chat };
+    chats[1].id = "b";
+    chats[1].device_id = "local";
+    chats[1].created_ms -= day - 10_000;
+    var spaces = [_]workspace.Space{.{ .id = "p", .name = "Synthetic", .path = "/synthetic" }};
+    var sessions = [_]workspace.Session{.{ .chat_id = "a", .status = .awaiting_input, .updated_ms = by.now - workspace.stale_ms - 1 }};
+    a.chats.items = &chats;
+    a.spaces.items = &spaces;
+    a.sessions.items = &sessions;
+    a.settings.setText("sidebarLastActivity", "1d");
+    a.settings.setPins(&.{"b"});
+    const first = a.sidebar_cache.get(&a, tmp, by) orelse return error.MissingSnapshot;
+    try testing.expectEqualStrings("needs", first.groups.?.groups.items[0].key);
+    try testing.expectEqualStrings("b", first.pins[0]);
+    try testing.expectEqual(by.now + 1, first.next_change);
+    const earlier_node = first.rowTime(tmp, 0, by.now, chats[0].timeMs());
+    try testing.expectEqualStrings("now", earlier_node);
+    try testing.expectEqualStrings("now", first.rowTime(tmp, 0, 2 * day + time_minute, chats[0].timeMs()));
+    try testing.expectEqualStrings("1m", first.rowTime(tmp, 0, 2 * day + time_minute + 1, chats[0].timeMs()));
+    try testing.expectEqualStrings("now", earlier_node);
+    by.now += 1;
+    const expired = a.sidebar_cache.get(&a, tmp, by) orelse return error.MissingSnapshot;
+    try testing.expect(expired != first); // within the very same wall-clock minute
+    // The question still waits: it never expires into "Today".
+    try testing.expectEqualStrings("needs", expired.groups.?.groups.items[0].key);
+    try testing.expectEqual(@as(usize, 0), expired.pins.len);
+    try testing.expect(!expired.items[1].listed);
+    try testing.expectEqualStrings("needs", first.groups.?.groups.items[0].key);
+    try testing.expectEqualStrings("b", first.pins[0]);
+    a.reap();
+    try testing.expectEqual(@as(usize, 0), a.retired_arenas.items.len);
+
+    a.settings.setText("sidebarLastActivity", "all");
+    a.settings.setPins(&.{});
+    // Answered: the session settles and leaves "Needs you".
+    sessions[0].status = .idle;
+    a.sessions.revision +%= 1;
+    by.org = .by_device;
+    const devices = a.sidebar_cache.get(&a, tmp, by) orelse return error.MissingSnapshot;
+    try testing.expectEqualStrings("remote", devices.groups.?.groups.items[0].key);
+    a.device_id = try a.gpa.dupe(u8, "local");
+    const local = a.sidebar_cache.get(&a, tmp, by) orelse return error.MissingSnapshot;
+    try testing.expectEqualStrings("local", local.groups.?.groups.items[0].key);
+    a.settings.setPins(&.{"b"});
+    const pinned_view = a.sidebar_cache.get(&a, tmp, by) orelse return error.MissingSnapshot;
+    try testing.expectEqualStrings("b", pinned_view.pins[0]);
+    try testing.expectEqualStrings("remote", pinned_view.groups.?.groups.items[0].key);
+    a.settings.setPins(&.{});
+    const bot_doc = try std.json.parseFromSliceLeaky(std.json.Value, tmp, "[{\"name\":\"Synthetic\",\"chat\":\"b\"}]", .{});
+    try a.bots.list.replace(bot_doc);
+    const bots = a.sidebar_cache.get(&a, tmp, by) orelse return error.MissingSnapshot;
+    try testing.expectEqual(@as(usize, 1), bots.active);
+    try testing.expect(!bots.items[1].listed);
+    const session_doc = try std.json.parseFromSliceLeaky(std.json.Value, tmp, "[{\"chatId\":\"a\",\"status\":\"errored\"}]", .{});
+    chats[0].last_message_ms = by.now;
+    try a.sessions.replace(session_doc);
+    const failure = a.sidebar_cache.get(&a, tmp, by) orelse return error.MissingSnapshot;
+    try testing.expectEqualStrings("needs", failure.groups.?.groups.items[0].key);
+    a.markSeen("a");
+    const seen = a.sidebar_cache.get(&a, tmp, by) orelse return error.MissingSnapshot;
+    try testing.expectEqualStrings("remote", seen.groups.?.groups.items[0].key);
+    a.resort();
+    const sorted = a.sidebar_cache.get(&a, tmp, by) orelse return error.MissingSnapshot;
+    try testing.expect(sorted != seen);
+    a.view.setFilter(a.gpa, "p");
+    const filtered = a.sidebar_cache.get(&a, tmp, by) orelse return error.MissingSnapshot;
+    try testing.expect(filtered != sorted);
+    by.org = .by_status;
+    by.now = 3 * day - 1;
+    const today = a.sidebar_cache.get(&a, tmp, by) orelse return error.MissingSnapshot;
+    try testing.expectEqualStrings("today", today.groups.?.groups.items[0].key);
+    by.now += 1;
+    const midnight = a.sidebar_cache.get(&a, tmp, by) orelse return error.MissingSnapshot;
+    try testing.expectEqualStrings("earlier", midnight.groups.?.groups.items[0].key);
+    const empty_spaces = try std.json.parseFromSliceLeaky(std.json.Value, tmp, "[]", .{});
+    try a.spaces.replace(empty_spaces);
+    const gone = a.sidebar_cache.get(&a, tmp, by) orelse return error.MissingSnapshot;
+    try testing.expectEqual(@as(usize, 0), gone.active);
+    try testing.expectEqual(@as(usize, 0), gone.groups.?.groups.items.len);
 }

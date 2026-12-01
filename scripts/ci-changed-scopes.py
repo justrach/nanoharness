@@ -29,7 +29,6 @@ SCOPE_KEYS = (
     "win_ui",
     "win_app",
     "win_engine",
-    "cursor_rust",
     "preview_rust",
     "preview_edge",
     "android",
@@ -160,12 +159,6 @@ def classify_scopes(changed_files: list[str], cargo_meaningful: bool) -> dict[st
     )
     win_engine = rust_core or windows_ci or any_prefix((".github/actions/windows-rust/",))
 
-    cursor_rust = (
-        cargo_meaningful
-        or any_prefix(("crates/harness/", "crates/doc/", "crates/engine/"))
-        or any(fnmatch(p, "scripts/*cursor-sdk*") for p in paths)
-    )
-
     preview_rust = cargo_meaningful or any_prefix(
         ("apps/nano/src/preview/", "crates/engine/", "crates/proto/", "protocol/")
     )
@@ -196,7 +189,6 @@ def classify_scopes(changed_files: list[str], cargo_meaningful: bool) -> dict[st
         "win_ui": win_ui,
         "win_app": win_app,
         "win_engine": win_engine,
-        "cursor_rust": cursor_rust,
         "preview_rust": preview_rust,
         "preview_edge": preview_edge,
         "android": android,

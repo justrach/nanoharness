@@ -143,6 +143,230 @@ fn autonomy_reply(registry: &HarnessRegistry) -> serde_json::Value {
 }
 
 #[derive(Debug, Deserialize)]
+struct SetRemoteControlParams {
+    enabled: bool,
+}
+
+/// `GetRemoteControl` / `SetRemoteControl` reply.
+fn remote_control_reply(registry: &HarnessRegistry) -> serde_json::Value {
+    serde_json::json!({ "enabled": registry.remote_control() })
+}
+
+/// Device-row name for an id, for refusal texts; `None` when unnamed.
+pub type DeviceNames = std::sync::Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
+
+/// Host-relay wrapper: the same [`EngineRpc`] the local IPC socket serves,
+/// with [`harness_rpc::admit_relay_caller`] in front. Compromised-edge frames
+/// cannot flip the gate (`SetRemoteControl` is local-only), cannot apply
+/// updates or autonomy, and first execution / file write / terminal from a
+/// remote caller parks until a person on this computer approves.
+pub struct RelayRpc {
+    inner: std::sync::Arc<dyn RpcService>,
+    registry: std::sync::Arc<HarnessRegistry>,
+    /// This computer's device id, and the names refusals read from.
+    host_device_id: String,
+    names: Option<DeviceNames>,
+}
+
+impl RelayRpc {
+    pub fn wrap(
+        inner: std::sync::Arc<dyn RpcService>,
+        registry: std::sync::Arc<HarnessRegistry>,
+    ) -> std::sync::Arc<Self> {
+        std::sync::Arc::new(Self {
+            inner,
+            registry,
+            host_device_id: String::new(),
+            names: None,
+        })
+    }
+
+    /// [`Self::wrap`], naming this computer and the caller in refusals.
+    pub fn wrap_named(
+        inner: std::sync::Arc<dyn RpcService>,
+        registry: std::sync::Arc<HarnessRegistry>,
+        host_device_id: impl Into<String>,
+        names: DeviceNames,
+    ) -> std::sync::Arc<Self> {
+        std::sync::Arc::new(Self {
+            inner,
+            registry,
+            host_device_id: host_device_id.into(),
+            names: Some(names),
+        })
+    }
+
+    fn name_of(&self, device_id: &str) -> Option<String> {
+        if device_id.is_empty() {
+            return None;
+        }
+        self.names
+            .as_ref()
+            .and_then(|names| names(device_id))
+            .map(|name| name.trim().to_string())
+            .filter(|name| !name.is_empty())
+    }
+}
+
+fn relay_caller_device(params: &serde_json::Value) -> String {
+    for key in ["relayDeviceId", "fromDevice", "deviceId"] {
+        if let Some(id) = params
+            .get(key)
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+        {
+            return id.to_string();
+        }
+    }
+    params
+        .pointer("/entry/issuedBy")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("")
+        .to_string()
+}
+
+/// SHA-256 over a relayed request's params with object keys sorted, so the
+/// same request digests the same however its sender ordered them. Called
+/// after `relayDeviceId` is stripped: the caller is bound separately.
+pub fn relay_request_digest(params: &serde_json::Value) -> String {
+    fn canonical(value: &serde_json::Value, out: &mut String) {
+        match value {
+            serde_json::Value::Object(map) => {
+                let mut keys: Vec<&String> = map.keys().collect();
+                keys.sort();
+                out.push('{');
+                for (ix, key) in keys.into_iter().enumerate() {
+                    if ix > 0 {
+                        out.push(',');
+                    }
+                    out.push_str(&serde_json::Value::String(key.clone()).to_string());
+                    out.push(':');
+                    canonical(&map[key], out);
+                }
+                out.push('}');
+            }
+            serde_json::Value::Array(items) => {
+                out.push('[');
+                for (ix, item) in items.iter().enumerate() {
+                    if ix > 0 {
+                        out.push(',');
+                    }
+                    canonical(item, out);
+                }
+                out.push(']');
+            }
+            scalar => out.push_str(&scalar.to_string()),
+        }
+    }
+    use sha2::Digest as _;
+    let mut text = String::new();
+    canonical(params, &mut text);
+    sha2::Sha256::digest(text.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+#[async_trait]
+impl RpcService for RelayRpc {
+    async fn handle(
+        &self,
+        method: &str,
+        mut params: serde_json::Value,
+    ) -> Result<RpcReply, RpcError> {
+        let caller = relay_caller_device(&params);
+        if let Some(obj) = params.as_object_mut() {
+            obj.remove("relayDeviceId");
+        }
+        let identified = harness_rpc::relay_caller_identified(&caller);
+        let approved = self.registry.is_sandbox_host()
+            || (identified && self.registry.remote_device_approved(&caller));
+        let mut verdict = harness_rpc::admit_relay_caller(
+            self.registry.remote_control(),
+            method,
+            &caller,
+            approved,
+        );
+        let allow_once = harness_rpc::relay_allow_once_method(method);
+        let mut request_digest = None;
+        if verdict == harness_rpc::RelayAdmit::NeedsApproval && allow_once {
+            // Remote control is on, the method is gated and not local-only,
+            // and the caller is identified but unapproved: only here may an
+            // "Allow once" for this exact request stand in for approval.
+            let digest = relay_request_digest(&params);
+            if self.registry.take_relay_once_grant(
+                &caller,
+                method,
+                &digest,
+                std::time::Instant::now(),
+            ) {
+                tracing::info!(method, device = %caller, "relay: remote action admitted by Allow once");
+                verdict = harness_rpc::RelayAdmit::Allow;
+            } else {
+                request_digest = Some(digest);
+            }
+        }
+        if verdict == harness_rpc::RelayAdmit::Allow {
+            return self.inner.handle(method, params).await;
+        }
+        let caller_class = if !identified {
+            "unidentified"
+        } else if approved {
+            "approved"
+        } else {
+            "unapproved"
+        };
+        let logged_device = if identified { caller.as_str() } else { "-" };
+        tracing::info!(
+            method,
+            reason = harness_rpc::relay_refusal_reason(verdict),
+            caller = caller_class,
+            device = %logged_device,
+            "relay: remote action refused"
+        );
+        let device_name = if identified {
+            self.name_of(&caller)
+        } else {
+            None
+        };
+        if verdict == harness_rpc::RelayAdmit::NeedsApproval {
+            // A name is the peer's own to set, so the owner also sees the id
+            // it asserted (its first 8 characters, as Settings shows ids).
+            let short_id: String = caller.chars().take(8).collect();
+            let label = match &device_name {
+                Some(name) => format!("{name} ({short_id})"),
+                None => caller.clone(),
+            };
+            self.registry
+                .park_remote_approval(harness_rpc::RemoteApproval {
+                    id: crate::new_id(),
+                    kind: "rpc".into(),
+                    device_id: caller.clone(),
+                    chat_id: params
+                        .get("chatId")
+                        .and_then(|v| v.as_str())
+                        .map(str::to_string),
+                    command_id: None,
+                    method: Some(method.to_string()),
+                    summary: format!("{method} from {label}"),
+                    allow_once,
+                    request_digest,
+                });
+        }
+        let host_name = self.name_of(&self.host_device_id);
+        let text = harness_rpc::relay_refusal_text(
+            verdict,
+            allow_once,
+            host_name.as_deref(),
+            device_name.as_deref(),
+        )
+        .unwrap_or_default();
+        Err(RpcError::Failed(text))
+    }
+}
+
+#[derive(Debug, Deserialize)]
 struct SetGraffCompactAtParams {
     /// Percent of the context window; `null` restores graff's default.
     pct: Option<u8>,
@@ -348,6 +572,17 @@ struct DiscardWorkingTreeParams {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct DiscardWorkingTreeFileParams {
+    chat_id: String,
+    checkout_id: String,
+    expected_checksum: String,
+    path: String,
+    #[serde(default)]
+    hunk_patch: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct ListProjectActionsParams {
     space_id: String,
 }
@@ -415,7 +650,8 @@ fn tool_file_path(call: &ToolCall) -> Option<&str> {
         | ToolCall::WebSearch { .. }
         | ToolCall::Todo { .. }
         | ToolCall::Mcp { .. }
-        | ToolCall::Unknown { .. } => None,
+        | ToolCall::Unknown { .. }
+        | ToolCall::AgentCommunication { .. } => None,
     }
 }
 
@@ -1149,6 +1385,154 @@ impl EngineRpc {
         })
     }
 
+    async fn authorize_working_tree_discard(
+        &self,
+        chat_id: &str,
+        checkout_id: &str,
+    ) -> Result<crate::repos::CheckoutIdentity, RpcError> {
+        let chat = self
+            .workspace
+            .chat(chat_id)
+            .map_err(|e| RpcError::Failed(e.to_string()))?
+            .ok_or_else(|| RpcError::Failed("chat not found".into()))?;
+        if chat.device_id != self.doc_host.device_id() {
+            return Err(RpcError::Failed("chat is not hosted by this device".into()));
+        }
+        let cwd = chat
+            .cwd
+            .as_deref()
+            .ok_or_else(|| RpcError::Failed("chat has no checkout".into()))?;
+        let identity = self
+            .repos
+            .checkout_identity(std::path::Path::new(cwd))
+            .await
+            .map_err(|e| RpcError::Failed(e.to_string()))?;
+        if identity.id != checkout_id {
+            return Err(RpcError::Failed(
+                "chat checkout changed since the confirmation was opened".into(),
+            ));
+        }
+
+        // Refuse the mutation when any local chat on this exact
+        // checkout has a live run. We never interrupt an agent as a
+        // side effect of discarding files.
+        let chats = self.workspace.watch_chats().borrow().clone();
+        for candidate in chats {
+            if candidate.device_id != self.doc_host.device_id() {
+                continue;
+            }
+            let same_checkout = if candidate.checkout_id.as_deref() == Some(identity.id.as_str()) {
+                true
+            } else if let Some(candidate_cwd) = candidate.cwd.as_deref() {
+                self.repos
+                    .checkout_identity(std::path::Path::new(candidate_cwd))
+                    .await
+                    .is_ok_and(|candidate_identity| candidate_identity.id == identity.id)
+            } else {
+                false
+            };
+            if same_checkout
+                && self
+                    .sessions
+                    .session_status(&candidate.id)
+                    .is_some_and(|session| {
+                        matches!(
+                            session.status,
+                            harness_proto::SessionStatus::Working
+                                | harness_proto::SessionStatus::AwaitingInput
+                        )
+                    })
+            {
+                return Err(RpcError::Failed(
+                    "an agent is active in this working tree".into(),
+                ));
+            }
+        }
+        Ok(identity)
+    }
+
+    /// Accept only a checkout already named by a local chat, contained in a
+    /// local space, or registered as a local repository (including linked
+    /// worktrees of any of those). Prevents arbitrary filesystem probing via
+    /// git/diff RPCs.
+    async fn authorized_checkout_root(&self, cwd: &str) -> Result<std::path::PathBuf, RpcError> {
+        let requested = std::path::PathBuf::from(crate::repos::expand_home(cwd));
+        let requested_canon = tokio::fs::canonicalize(&requested).await.ok();
+        let local_device = self.doc_host.device_id().to_owned();
+        let mut chats_rx = self.workspace.watch_chats();
+        let mut spaces_rx = self.workspace.watch_spaces();
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(250);
+        loop {
+            let chats = chats_rx.borrow_and_update().clone();
+            let requested_path = requested.clone();
+            let canon = requested_canon.clone();
+            let device = local_device.clone();
+            if rpc_blocking(move || {
+                Ok(chats.iter().any(|chat| {
+                    chat.device_id == device
+                        && chat.cwd.as_deref().is_some_and(|cwd| {
+                            let cand = std::path::PathBuf::from(crate::repos::expand_home(cwd));
+                            cand == requested_path
+                                || canon.as_ref().is_some_and(|req| {
+                                    std::fs::canonicalize(cand).is_ok_and(|actual| &actual == req)
+                                })
+                        })
+                }))
+            })
+            .await?
+            {
+                return Ok(requested);
+            }
+
+            let spaces = spaces_rx.borrow_and_update().clone();
+            for space in spaces
+                .iter()
+                .filter(|space| space.device_id == local_device)
+            {
+                let cand = std::path::PathBuf::from(crate::repos::expand_home(&space.path));
+                if cand == requested
+                    || (requested_canon.is_some()
+                        && tokio::fs::canonicalize(cand).await.ok() == requested_canon)
+                {
+                    return Ok(requested);
+                }
+                if let Some(checkout) = self
+                    .repos
+                    .workspace_checkout(std::path::Path::new(&space.path), &requested)
+                    .await
+                {
+                    return Ok(checkout);
+                }
+            }
+
+            let repos = self.repos.clone();
+            for repo_path in rpc_blocking(move || Ok(repos.registered_paths())).await? {
+                if repo_path == requested
+                    || (requested_canon.is_some()
+                        && tokio::fs::canonicalize(&repo_path).await.ok() == requested_canon)
+                {
+                    return Ok(requested);
+                }
+                if let Some(checkout) = self.repos.workspace_checkout(&repo_path, &requested).await
+                {
+                    return Ok(checkout);
+                }
+            }
+
+            if tokio::time::Instant::now() >= deadline {
+                break;
+            }
+            tokio::select! {
+                _ = chats_rx.changed() => {}
+                _ = spaces_rx.changed() => {}
+                _ = tokio::time::sleep_until(deadline) => break,
+            }
+        }
+        Err(RpcError::BadParams(
+            "cwd is not a known checkout on this device".into(),
+        ))
+    }
+
     /// Accept only a checkout already named by a local chat or contained in a
     /// local space. Remote clients must not turn this RPC into an arbitrary path probe.
     async fn change_request_root(&self, cwd: &str) -> Result<std::path::PathBuf, RpcError> {
@@ -1198,7 +1582,7 @@ impl EngineRpc {
     /// files still changed in its checkout. The search worker validates and
     /// normalizes them against the resolved root before using them as ranking
     /// hints, so stale or out-of-workspace tool paths simply disappear.
-    fn featured_file_paths(&self, chat_id: &str) -> Vec<String> {
+    async fn featured_file_paths(&self, chat_id: String) -> Result<Vec<String>, RpcError> {
         fn collect_entry(
             entry: &harness_doc::SessionMessageEntry,
             paths: &mut Vec<String>,
@@ -1219,27 +1603,34 @@ impl EngineRpc {
             false
         }
 
-        let mut paths = Vec::new();
-        let mut seen = HashSet::new();
-        if let Ok(handle) = self.doc_host.open(chat_id) {
-            let cached_empty = {
-                let watch = handle.watch_messages();
-                let snapshot = watch.borrow();
-                for entry in snapshot.entries.iter().rev() {
-                    if collect_entry(entry, &mut paths, &mut seen) {
-                        break;
+        let host = self.doc_host.clone();
+        let id = chat_id.clone();
+        let (mut paths, mut seen) = rpc_blocking(move || {
+            let mut paths = Vec::new();
+            let mut seen = HashSet::new();
+            if let Ok(handle) = host.open(&id) {
+                let cached_empty = {
+                    let watch = handle.watch_messages();
+                    let snapshot = watch.borrow();
+                    for entry in snapshot.entries.iter().rev() {
+                        if collect_entry(entry, &mut paths, &mut seen) {
+                            break;
+                        }
                     }
+                    snapshot.entries.is_empty()
+                };
+                if cached_empty && paths.len() < FILE_SEARCH_FEATURED_PATHS {
+                    let _ = handle
+                        .doc()
+                        .walk_entries_rev(|entry| !collect_entry(&entry, &mut paths, &mut seen));
                 }
-                snapshot.entries.is_empty()
-            };
-            if cached_empty && paths.len() < FILE_SEARCH_FEATURED_PATHS {
-                let _ = handle
-                    .doc()
-                    .walk_entries_rev(|entry| !collect_entry(&entry, &mut paths, &mut seen));
             }
-        }
 
-        if let Ok(Some(chat)) = self.workspace.chat(chat_id) {
+            Ok((paths, seen))
+        })
+        .await?;
+
+        if let Ok(Some(chat)) = self.workspace.chat(&chat_id) {
             let diffs = self.diff_sync.watch_diffs().borrow().clone();
             let diff = chat
                 .checkout_id
@@ -1261,7 +1652,7 @@ impl EngineRpc {
                 }
             }
         }
-        paths
+        Ok(paths)
     }
 
     /// Forward a device-addressed call over the target device's relay. On transport
@@ -1270,13 +1661,24 @@ impl EngineRpc {
         &self,
         target: &str,
         method: &str,
-        params: serde_json::Value,
+        mut params: serde_json::Value,
     ) -> Result<RpcReply, RpcError> {
         let Some(links) = &self.links else {
             return Err(RpcError::Failed(format!(
                 "cannot reach device {target}: remote routing unavailable (offline)"
             )));
         };
+        if let Some(obj) = params.as_object_mut()
+            && !obj
+                .get("relayDeviceId")
+                .and_then(|v| v.as_str())
+                .is_some_and(|s| !s.is_empty())
+        {
+            obj.insert(
+                "relayDeviceId".to_string(),
+                serde_json::Value::String(self.doc_host.device_id().to_string()),
+            );
+        }
         let client = links.client(target).await?;
         if is_stream_method(method) {
             // Streams are unbounded by design (a quiet WATCH_* is healthy);
@@ -1631,6 +2033,10 @@ fn forwardable(method: &str) -> bool {
             | methods::SET_TITLE_SETTINGS
             | methods::GET_AUTONOMY
             | methods::SET_AUTONOMY
+            | methods::GET_REMOTE_CONTROL
+            | methods::GET_REMOTE_APPROVALS
+            | methods::GET_E2EE
+            | methods::GET_DEVICE_IDENTITY
             | methods::GET_GRAFF_DRAFT_SUBAGENTS
             | methods::SET_GRAFF_DRAFT_SUBAGENTS
             | methods::GET_GRAFF_COMPACT_AT
@@ -1697,6 +2103,7 @@ fn forwardable(method: &str) -> bool {
             | methods::MERGE_CHANGE_REQUEST
             | methods::GET_CHECKOUT_DIFF
             | methods::DISCARD_WORKING_TREE
+            | methods::DISCARD_WORKING_TREE_FILE
             | methods::GET_CHECKOUT_GIT_STATE
             | methods::BROWSE_CHECKOUT_GITHUB
             | methods::APPLY_CHECKOUT_GIT_ACTION
@@ -1766,6 +2173,7 @@ fn is_stream_method(method: &str) -> bool {
     matches!(
         method,
         methods::WATCH_DOC_MESSAGES
+            | methods::WATCH_REMOTE_APPROVALS
             | methods::WATCH_QUEUE
             | methods::WATCH_TOOL_PROGRESS
             | methods::SUBSCRIBE_TERMINAL
@@ -1884,6 +2292,20 @@ fn doc_messages_stream_from(
         },
     )
     .boxed()
+}
+
+/// Run a synchronous RPC step off the async workers without changing the
+/// operation's error mapping. Callers await each side effect before replying.
+async fn rpc_blocking<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, RpcError> + Send + 'static,
+) -> Result<T, RpcError> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|error| RpcError::Failed(error.to_string()))?
+}
+
+fn rpc_failed(error: impl std::fmt::Display) -> RpcError {
+    RpcError::Failed(error.to_string())
 }
 
 /// First paint reads only the local tail; full history is deferred until the
@@ -2277,6 +2699,54 @@ impl RpcService for EngineRpc {
                     .map_err(RpcError::Failed)?;
                 RpcReply::value(&serde_json::json!({ "ok": true }))
             }
+            methods::CODEGRAFF_ARTIFACT_FRAME_URL => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase", deny_unknown_fields)]
+                struct P {
+                    artifact_id: String,
+                }
+                let p: P = parse_params(params)?;
+                let frame = crate::codegraff_auth::CodegraffAuth::shared(self.repos.data_dir())
+                    .artifact_frame_url(&p.artifact_id)
+                    .await
+                    .map_err(RpcError::Failed)?;
+                RpcReply::value(&frame)
+            }
+            methods::CODEGRAFF_ARTIFACT_SET_VISIBILITY => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase", deny_unknown_fields)]
+                struct P {
+                    artifact_id: String,
+                    visibility: String,
+                }
+                let p: P = parse_params(params)?;
+                let artifact = crate::codegraff_auth::CodegraffAuth::shared(self.repos.data_dir())
+                    .update_artifact(&p.artifact_id, None, None, None, Some(&p.visibility))
+                    .await
+                    .map_err(RpcError::Failed)?;
+                RpcReply::value(&artifact)
+            }
+            methods::CODEGRAFF_COMPUTER => {
+                let offer = crate::codegraff_auth::CodegraffAuth::shared(self.repos.data_dir())
+                    .computer_offer()
+                    .await
+                    .map_err(RpcError::Failed)?;
+                RpcReply::value(&offer)
+            }
+            methods::CODEGRAFF_COMPUTER_CHECKOUT => {
+                let checkout = crate::codegraff_auth::CodegraffAuth::shared(self.repos.data_dir())
+                    .computer_checkout()
+                    .await
+                    .map_err(RpcError::Failed)?;
+                RpcReply::value(&checkout)
+            }
+            methods::CODEGRAFF_COMPUTER_START => {
+                let live = crate::codegraff_auth::CodegraffAuth::shared(self.repos.data_dir())
+                    .computer_start()
+                    .await
+                    .map_err(RpcError::Failed)?;
+                RpcReply::value(&live)
+            }
             methods::ROOM_REQUEST => {
                 #[derive(Deserialize)]
                 struct P {
@@ -2297,7 +2767,13 @@ impl RpcService for EngineRpc {
             }
             methods::ENGINE_INFO => RpcReply::value(&self.engine_info),
             methods::ENGINE_READY => RpcReply::value(&serde_json::json!({ "ready": true })),
-            methods::LIST_HARNESSES => RpcReply::value(&self.registry.descriptors()),
+            methods::LIST_HARNESSES => {
+                let registry = self.registry.clone();
+                let descriptors = tokio::task::spawn_blocking(move || registry.descriptors())
+                    .await
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                RpcReply::value(&descriptors)
+            }
             methods::INSTALL_HARNESS => {
                 let p: InstallHarnessParams = parse_params(params)?;
                 let installing = self.registry.installs.begin(p.harness)?;
@@ -2318,6 +2794,89 @@ impl RpcService for EngineRpc {
                 let p: SetAutonomyParams = parse_params(params)?;
                 self.registry.set_autonomy(p.autonomy);
                 RpcReply::value(&autonomy_reply(&self.registry))
+            }
+            methods::GET_REMOTE_CONTROL => RpcReply::value(&remote_control_reply(&self.registry)),
+            methods::SET_REMOTE_CONTROL => {
+                if let Some(target) = params.get("targetDeviceId").and_then(|v| v.as_str())
+                    && target != self.doc_host.device_id()
+                {
+                    return Err(RpcError::Failed(harness_rpc::RELAY_LOCAL_ONLY.into()));
+                }
+                let p: SetRemoteControlParams = parse_params(params)?;
+                self.registry.set_remote_control(p.enabled);
+                if p.enabled {
+                    for chat_id in self.registry.take_parked_command_chats() {
+                        if let Ok(handle) = self.doc_host.open_async(&chat_id).await {
+                            self.doc_host.drain_commands(&handle).await;
+                        }
+                    }
+                }
+                RpcReply::value(&remote_control_reply(&self.registry))
+            }
+            methods::GET_REMOTE_APPROVALS => RpcReply::value(&serde_json::json!({
+                "items": self.registry.pending_remote_approvals(),
+            })),
+            methods::WATCH_REMOTE_APPROVALS => Ok(RpcReply::StreamRaw(watch_stream(
+                self.registry.watch_remote_approvals(),
+            ))),
+            methods::APPROVE_REMOTE_ACTION => {
+                #[derive(Deserialize)]
+                struct P {
+                    id: String,
+                    #[serde(default)]
+                    always: bool,
+                }
+                let p: P = parse_params(params)?;
+                let pending = self.registry.pending_remote_approvals();
+                let item = pending.into_iter().find(|a| a.id == p.id);
+                if !self.registry.resolve_remote_approval(&p.id, true, p.always) {
+                    return Err(RpcError::Failed("unknown remote approval".into()));
+                }
+                if let Some(chat_id) = item.and_then(|a| a.chat_id) {
+                    if let Ok(handle) = self.doc_host.open_async(&chat_id).await {
+                        self.doc_host.drain_commands(&handle).await;
+                    }
+                }
+                RpcReply::value(&serde_json::json!({
+                    "ok": true,
+                    "items": self.registry.pending_remote_approvals(),
+                }))
+            }
+            methods::DENY_REMOTE_ACTION => {
+                #[derive(Deserialize)]
+                struct P {
+                    id: String,
+                }
+                let p: P = parse_params(params)?;
+                if !self.registry.resolve_remote_approval(&p.id, false, false) {
+                    return Err(RpcError::Failed("unknown remote approval".into()));
+                }
+                RpcReply::value(&serde_json::json!({
+                    "ok": true,
+                    "items": self.registry.pending_remote_approvals(),
+                }))
+            }
+            methods::GET_DEVICE_IDENTITY => {
+                let keys = self.registry.ensure_device_keys();
+                RpcReply::value(&serde_json::json!({
+                    "deviceId": self.doc_host.device_id(),
+                    "verifyingKey": keys.verifying_key_b64(),
+                    "ecdhPublic": keys.ecdh_public_b64(),
+                }))
+            }
+            methods::GET_E2EE => RpcReply::value(&serde_json::json!({
+                "enabled": self.registry.e2ee(),
+            })),
+            methods::SET_E2EE => {
+                #[derive(Deserialize)]
+                struct P {
+                    enabled: bool,
+                }
+                let p: P = parse_params(params)?;
+                self.registry.set_e2ee(p.enabled);
+                RpcReply::value(&serde_json::json!({
+                    "enabled": self.registry.e2ee(),
+                }))
             }
             methods::GET_GRAFF_DRAFT_SUBAGENTS => {
                 RpcReply::value(&self.registry.graff_draft_subagents())
@@ -2347,17 +2906,15 @@ impl RpcService for EngineRpc {
                 RpcReply::value(&self.registry.graff_compact_at())
             }
             methods::GET_NATIVE_FLINT_STATUS => {
-                let flint = self
-                    .flint
-                    .as_ref()
-                    .ok_or_else(|| RpcError::Failed("Native Flint is unavailable on this engine".into()))?;
+                let flint = self.flint.as_ref().ok_or_else(|| {
+                    RpcError::Failed("Native Flint is unavailable on this engine".into())
+                })?;
                 RpcReply::value(&flint.status())
             }
             methods::START_NATIVE_FLINT => {
-                let flint = self
-                    .flint
-                    .as_ref()
-                    .ok_or_else(|| RpcError::Failed("Native Flint is unavailable on this engine".into()))?;
+                let flint = self.flint.as_ref().ok_or_else(|| {
+                    RpcError::Failed("Native Flint is unavailable on this engine".into())
+                })?;
                 let p: crate::flint::StartNativeFlintParams = if params.is_null() {
                     Default::default()
                 } else {
@@ -2367,10 +2924,9 @@ impl RpcService for EngineRpc {
                 RpcReply::value(&status)
             }
             methods::STOP_NATIVE_FLINT => {
-                let flint = self
-                    .flint
-                    .as_ref()
-                    .ok_or_else(|| RpcError::Failed("Native Flint is unavailable on this engine".into()))?;
+                let flint = self.flint.as_ref().ok_or_else(|| {
+                    RpcError::Failed("Native Flint is unavailable on this engine".into())
+                })?;
                 RpcReply::value(&flint.stop())
             }
             methods::SET_TITLE_SETTINGS => {
@@ -2392,7 +2948,11 @@ impl RpcService for EngineRpc {
                 update_harness_enabled(&self.registry, p.harness, p.enabled).await?;
                 // Fresh catalog in the reply: the page repaints from it in one
                 // round trip, and a refused/raced toggle self-corrects.
-                RpcReply::value(&self.registry.descriptors())
+                let registry = self.registry.clone();
+                let descriptors = tokio::task::spawn_blocking(move || registry.descriptors())
+                    .await
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                RpcReply::value(&descriptors)
             }
             methods::LIST_MODELS => {
                 let p: ListModelsParams = parse_params(params)?;
@@ -2469,10 +3029,12 @@ impl RpcService for EngineRpc {
             }
             methods::QUEUE_COMMAND => {
                 let p: QueueCommandParams = parse_params(params)?;
-                let command_id = self
-                    .doc_host
-                    .queue_command_with_transfers(&p.chat_id, p.command, p.transfers)
-                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                let host = self.doc_host.clone();
+                let command_id = rpc_blocking(move || {
+                    host.queue_command_with_transfers(&p.chat_id, p.command, p.transfers)
+                        .map_err(rpc_failed)
+                })
+                .await?;
                 RpcReply::value(&serde_json::json!({ "commandId": command_id }))
             }
             methods::TAKE_PROJECT_ACTION_SETUP => {
@@ -2491,9 +3053,8 @@ impl RpcService for EngineRpc {
             }
             methods::RETRY_DELIVERY => {
                 let p: ChatParams = parse_params(params)?;
-                self.doc_host
-                    .retry_delivery(&p.chat_id)
-                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                let host = self.doc_host.clone();
+                rpc_blocking(move || host.retry_delivery(&p.chat_id).map_err(rpc_failed)).await?;
                 RpcReply::value(&serde_json::json!({}))
             }
             methods::RELAY_COMMAND => {
@@ -2507,9 +3068,8 @@ impl RpcService for EngineRpc {
             }
             methods::FOCUS_CHAT => {
                 let p: ChatParams = parse_params(params)?;
-                self.doc_host
-                    .focus_chat(&p.chat_id)
-                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                let host = self.doc_host.clone();
+                rpc_blocking(move || host.focus_chat(&p.chat_id).map_err(rpc_failed)).await?;
                 RpcReply::value(&serde_json::json!({}))
             }
             methods::SHOW_VISUAL => {
@@ -2538,6 +3098,202 @@ impl RpcService for EngineRpc {
                     "attached": true,
                     "id": format!("show-visual:{}", p.id),
                     "title": p.title,
+                }))
+            }
+            methods::CREATE_ARTIFACT => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase", deny_unknown_fields)]
+                struct P {
+                    chat_id: String,
+                    id: String,
+                    title: String,
+                    format: String,
+                    content: String,
+                    visibility: Option<String>,
+                }
+                let p: P = parse_params(params)?;
+                let chat = self
+                    .workspace
+                    .chat(&p.chat_id)
+                    .map_err(|e| RpcError::Failed(e.to_string()))?
+                    .ok_or_else(|| RpcError::BadParams("chat not found".into()))?;
+                if chat.device_id != self.doc_host.device_id() {
+                    return Err(RpcError::BadParams("chat belongs to another device".into()));
+                }
+                self.sessions
+                    .ensure_active_artifact_run(&p.chat_id)
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                if p.id.is_empty()
+                    || p.id.len() > 128
+                    || !p
+                        .id
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+                {
+                    return Err(RpcError::BadParams("create_artifact id is invalid".into()));
+                }
+                let trimmed_title = p.title.trim();
+                if trimmed_title.is_empty()
+                    || trimmed_title.chars().count()
+                        > harness_proto::artifact::ARTIFACT_TITLE_MAX_CHARS
+                {
+                    return Err(RpcError::BadParams(
+                        "Artifact title must be 1 to 200 characters.".into(),
+                    ));
+                }
+                if !harness_proto::artifact::is_valid_artifact_format(&p.format) {
+                    return Err(RpcError::BadParams(
+                        "Artifact format must be html, svg, or markdown.".into(),
+                    ));
+                }
+                if p.content.is_empty()
+                    || p.content.len() > crate::codegraff_auth::artifacts::MAX_ARTIFACT_BYTES
+                {
+                    return Err(RpcError::BadParams(
+                        "Artifact content must be non-empty and at most 2 MiB.".into(),
+                    ));
+                }
+                if let Some(vis) = p.visibility.as_deref()
+                    && !harness_proto::artifact::is_valid_artifact_visibility(vis)
+                {
+                    return Err(RpcError::BadParams(
+                        "Artifact visibility must be private or public.".into(),
+                    ));
+                }
+                let art = crate::codegraff_auth::CodegraffAuth::shared(self.repos.data_dir())
+                    .create_artifact(
+                        trimmed_title,
+                        &p.format,
+                        &p.content,
+                        p.visibility.as_deref(),
+                    )
+                    .await
+                    .map_err(RpcError::Failed)?;
+                self.sessions
+                    .show_artifact(
+                        &p.chat_id,
+                        &art.id,
+                        &art.id,
+                        &art.title,
+                        &art.format,
+                        &art.visibility,
+                        &art.url,
+                    )
+                    .await
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                RpcReply::value(&serde_json::json!({
+                    "attached": true,
+                    "id": format!("show-artifact:{}", art.id),
+                    "artifactId": art.id,
+                    "title": art.title,
+                    "format": art.format,
+                    "visibility": art.visibility,
+                    "url": art.url,
+                    "publicUrl": art.public_url,
+                    "frameUrl": art.frame_url,
+                    "frameExpiresAt": art.frame_expires_at,
+                }))
+            }
+            methods::UPDATE_ARTIFACT => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase", deny_unknown_fields)]
+                struct P {
+                    chat_id: String,
+                    artifact_id: String,
+                    title: Option<String>,
+                    format: Option<String>,
+                    content: Option<String>,
+                    visibility: Option<String>,
+                }
+                let p: P = parse_params(params)?;
+                let chat = self
+                    .workspace
+                    .chat(&p.chat_id)
+                    .map_err(|e| RpcError::Failed(e.to_string()))?
+                    .ok_or_else(|| RpcError::BadParams("chat not found".into()))?;
+                if chat.device_id != self.doc_host.device_id() {
+                    return Err(RpcError::BadParams("chat belongs to another device".into()));
+                }
+                self.sessions
+                    .ensure_active_artifact_run(&p.chat_id)
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                if !harness_proto::artifact::is_valid_artifact_id(&p.artifact_id) {
+                    return Err(RpcError::BadParams("Invalid artifactId.".into()));
+                }
+                let trimmed_title = p.title.as_deref().map(str::trim);
+                if let Some(title) = trimmed_title
+                    && (title.is_empty()
+                        || title.chars().count()
+                            > harness_proto::artifact::ARTIFACT_TITLE_MAX_CHARS)
+                {
+                    return Err(RpcError::BadParams(
+                        "Artifact title must be 1 to 200 characters.".into(),
+                    ));
+                }
+                if let Some(format) = p.format.as_deref()
+                    && !harness_proto::artifact::is_valid_artifact_format(format)
+                {
+                    return Err(RpcError::BadParams(
+                        "Artifact format must be html, svg, or markdown.".into(),
+                    ));
+                }
+                if let Some(content) = p.content.as_deref()
+                    && (content.is_empty()
+                        || content.len() > crate::codegraff_auth::artifacts::MAX_ARTIFACT_BYTES)
+                {
+                    return Err(RpcError::BadParams(
+                        "Artifact content must be non-empty and at most 2 MiB.".into(),
+                    ));
+                }
+                if let Some(vis) = p.visibility.as_deref()
+                    && !harness_proto::artifact::is_valid_artifact_visibility(vis)
+                {
+                    return Err(RpcError::BadParams(
+                        "Artifact visibility must be private or public.".into(),
+                    ));
+                }
+                if trimmed_title.is_none()
+                    && p.format.is_none()
+                    && p.content.is_none()
+                    && p.visibility.is_none()
+                {
+                    return Err(RpcError::BadParams(
+                        "Provide at least one artifact field to update.".into(),
+                    ));
+                }
+                let art = crate::codegraff_auth::CodegraffAuth::shared(self.repos.data_dir())
+                    .update_artifact(
+                        &p.artifact_id,
+                        trimmed_title,
+                        p.format.as_deref(),
+                        p.content.as_deref(),
+                        p.visibility.as_deref(),
+                    )
+                    .await
+                    .map_err(RpcError::Failed)?;
+                self.sessions
+                    .show_artifact(
+                        &p.chat_id,
+                        &art.id,
+                        &art.id,
+                        &art.title,
+                        &art.format,
+                        &art.visibility,
+                        &art.url,
+                    )
+                    .await
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                RpcReply::value(&serde_json::json!({
+                    "attached": true,
+                    "id": format!("show-artifact:{}", art.id),
+                    "artifactId": art.id,
+                    "title": art.title,
+                    "format": art.format,
+                    "visibility": art.visibility,
+                    "url": art.url,
+                    "publicUrl": art.public_url,
+                    "frameUrl": art.frame_url,
+                    "frameExpiresAt": art.frame_expires_at,
                 }))
             }
             methods::SHOW_IMAGE => {
@@ -2596,14 +3352,13 @@ impl RpcService for EngineRpc {
                         opening_doc_messages_stream(self.doc_host.clone(), p.chat_id).await?,
                     ));
                 }
-                let handle = self
-                    .doc_host
-                    .open(&p.chat_id)
-                    .map_err(|e| RpcError::Failed(e.to_string()))?;
-                Ok(RpcReply::StreamRaw(doc_messages_stream(
-                    handle.watch_messages(),
-                    handle.doc_arc(),
-                )))
+                let host = self.doc_host.clone();
+                let (rx, doc) = rpc_blocking(move || {
+                    let handle = host.open(&p.chat_id).map_err(rpc_failed)?;
+                    Ok((handle.watch_messages(), handle.doc_arc()))
+                })
+                .await?;
+                Ok(RpcReply::StreamRaw(doc_messages_stream(rx, doc)))
             }
             methods::WATCH_QUEUE => {
                 #[derive(Serialize)]
@@ -2617,13 +3372,13 @@ impl RpcService for EngineRpc {
                 // starts this watch alongside the transcript's, so keep that
                 // import off the async workers like the transcript path does.
                 let host = self.doc_host.clone();
-                let handle = tokio::task::spawn_blocking(move || host.open(&p.chat_id))
-                    .await
-                    .map_err(|e| RpcError::Failed(e.to_string()))?
-                    .map_err(|e| RpcError::Failed(e.to_string()))?;
-                // Prompts first: watch_queue's publish then fills both.
-                let prompts = handle.watch_pending_prompts();
-                let rx = handle.watch_queue();
+                let (rx, prompts) = rpc_blocking(move || {
+                    let handle = host.open(&p.chat_id).map_err(rpc_failed)?;
+                    // Prompts first: watch_queue's publish then fills both.
+                    let prompts = handle.watch_pending_prompts();
+                    Ok((handle.watch_queue(), prompts))
+                })
+                .await?;
                 Ok(RpcReply::StreamRaw(
                     futures::stream::unfold(
                         (rx, prompts, true),
@@ -2675,9 +3430,9 @@ impl RpcService for EngineRpc {
             }
             methods::QUEUE_MESSAGE => {
                 let p: QueueMessageParams = parse_params(params)?;
-                let id = self
-                    .doc_host
-                    .queue_message_with_origin(
+                let host = self.doc_host.clone();
+                let id = rpc_blocking(move || {
+                    host.queue_message_with_origin(
                         &p.chat_id,
                         &p.text,
                         p.attachments,
@@ -2685,15 +3440,19 @@ impl RpcService for EngineRpc {
                         p.turn_origin,
                         p.peer_chat_id,
                     )
-                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                    .map_err(rpc_failed)
+                })
+                .await?;
                 RpcReply::value(&serde_json::json!({ "id": id }))
             }
             methods::UPDATE_QUEUED_MESSAGE => {
                 let p: QueuedMessageParams = parse_params(params)?;
-                let changed = self
-                    .doc_host
-                    .update_queued_message(&p.chat_id, &p.id, &p.text)
-                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                let host = self.doc_host.clone();
+                let changed = rpc_blocking(move || {
+                    host.update_queued_message(&p.chat_id, &p.id, &p.text)
+                        .map_err(rpc_failed)
+                })
+                .await?;
                 RpcReply::value(&serde_json::json!({ "changed": changed }))
             }
             methods::BEGIN_QUEUED_MESSAGE_EDIT => {
@@ -2758,10 +3517,12 @@ impl RpcService for EngineRpc {
             }
             methods::MOVE_QUEUED_MESSAGE => {
                 let p: QueuedMessageParams = parse_params(params)?;
-                let changed = self
-                    .doc_host
-                    .move_queued_message(&p.chat_id, &p.id, p.to_index)
-                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                let host = self.doc_host.clone();
+                let changed = rpc_blocking(move || {
+                    host.move_queued_message(&p.chat_id, &p.id, p.to_index)
+                        .map_err(rpc_failed)
+                })
+                .await?;
                 RpcReply::value(&serde_json::json!({ "changed": changed }))
             }
             methods::REMOVE_QUEUED_MESSAGE => {
@@ -3264,9 +4025,10 @@ impl RpcService for EngineRpc {
                         commit_sha: Option<String>,
                     }
                     let p: P = parse_params(params)?;
+                    let authorized_cwd = self.authorized_checkout_root(&p.cwd).await?;
                     let identity = self
                         .repos
-                        .checkout_identity(std::path::Path::new(&p.cwd))
+                        .checkout_identity(&authorized_cwd)
                         .await
                         .map_err(|e| RpcError::Failed(e.to_string()))?;
                     let root = identity.root.as_path();
@@ -3372,68 +4134,9 @@ impl RpcService for EngineRpc {
                 // state in the already-large dispatcher stack frame.
                 Box::pin(async move {
                     let p: DiscardWorkingTreeParams = parse_params(params)?;
-                    let chat = self
-                        .workspace
-                        .chat(&p.chat_id)
-                        .map_err(|e| RpcError::Failed(e.to_string()))?
-                        .ok_or_else(|| RpcError::Failed("chat not found".into()))?;
-                    if chat.device_id != self.doc_host.device_id() {
-                        return Err(RpcError::Failed("chat is not hosted by this device".into()));
-                    }
-                    let cwd = chat
-                        .cwd
-                        .as_deref()
-                        .ok_or_else(|| RpcError::Failed("chat has no checkout".into()))?;
                     let identity = self
-                        .repos
-                        .checkout_identity(std::path::Path::new(cwd))
-                        .await
-                        .map_err(|e| RpcError::Failed(e.to_string()))?;
-                    if identity.id != p.checkout_id {
-                        return Err(RpcError::Failed(
-                            "chat checkout changed since the confirmation was opened".into(),
-                        ));
-                    }
-
-                    // Refuse the mutation when any local chat on this exact
-                    // checkout has a live run. We never interrupt an agent as a
-                    // side effect of discarding files.
-                    let chats = self.workspace.watch_chats().borrow().clone();
-                    for candidate in chats {
-                        if candidate.device_id != self.doc_host.device_id() {
-                            continue;
-                        }
-                        let same_checkout =
-                            if candidate.checkout_id.as_deref() == Some(identity.id.as_str()) {
-                                true
-                            } else if let Some(candidate_cwd) = candidate.cwd.as_deref() {
-                                self.repos
-                                    .checkout_identity(std::path::Path::new(candidate_cwd))
-                                    .await
-                                    .is_ok_and(|candidate_identity| {
-                                        candidate_identity.id == identity.id
-                                    })
-                            } else {
-                                false
-                            };
-                        if same_checkout
-                            && self
-                                .sessions
-                                .session_status(&candidate.id)
-                                .is_some_and(|session| {
-                                    matches!(
-                                        session.status,
-                                        harness_proto::SessionStatus::Working
-                                            | harness_proto::SessionStatus::AwaitingInput
-                                    )
-                                })
-                        {
-                            return Err(RpcError::Failed(
-                                "an agent is active in this working tree".into(),
-                            ));
-                        }
-                    }
-
+                        .authorize_working_tree_discard(&p.chat_id, &p.checkout_id)
+                        .await?;
                     let diff_sync = self.diff_sync.clone();
                     // Hold the shared Git workflow gate until the independent
                     // discard task finishes, even if this RPC is cancelled.
@@ -3453,16 +4156,44 @@ impl RpcService for EngineRpc {
                 })
                 .await
             }
+            methods::DISCARD_WORKING_TREE_FILE => {
+                Box::pin(async move {
+                    let p: DiscardWorkingTreeFileParams = parse_params(params)?;
+                    let identity = self
+                        .authorize_working_tree_discard(&p.chat_id, &p.checkout_id)
+                        .await?;
+                    let diff_sync = self.diff_sync.clone();
+                    let snapshot = tokio::spawn(async move {
+                        let _guard = crate::git_actions::mutation_guard(&identity.id).await;
+                        diff_sync
+                            .discard_working_tree_file(
+                                &identity.id,
+                                &p.expected_checksum,
+                                &p.path,
+                                p.hunk_patch.as_deref(),
+                            )
+                            .await
+                    })
+                    .await
+                    .map_err(|_| RpcError::Failed("discard task failed".into()))?
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                    RpcReply::value(&serde_json::json!({
+                        "ok": true,
+                        "checksum": snapshot.checksum,
+                    }))
+                })
+                .await
+            }
             methods::GET_CHECKOUT_FILE_DIFF_TEXT => {
                 // This branch contains several large nested async futures. Keep it
                 // behind an allocation so every unrelated RPC does not carry that
                 // state in `EngineRpc::handle`'s stack frame.
                 Box::pin(async move {
                     let p: harness_proto::GetCheckoutFileDiffTextRequest = parse_params(params)?;
-                    let identity =
-                        Box::pin(self.repos.checkout_identity(std::path::Path::new(&p.cwd)))
-                            .await
-                            .map_err(|error| RpcError::Failed(error.to_string()))?;
+                    let authorized_cwd = self.authorized_checkout_root(&p.cwd).await?;
+                    let identity = Box::pin(self.repos.checkout_identity(&authorized_cwd))
+                        .await
+                        .map_err(|error| RpcError::Failed(error.to_string()))?;
                     if identity.id != p.checkout_id {
                         return Err(RpcError::Failed("checkoutId does not match cwd".into()));
                     }
@@ -3649,18 +4380,20 @@ impl RpcService for EngineRpc {
             }
             methods::LIST_BRANCHES => {
                 let p: RepoPathParams = parse_params(params)?;
+                let repo_path = self.authorized_checkout_root(&p.repo_path).await?;
                 let branches = self
                     .repos
-                    .branches(std::path::Path::new(&p.repo_path))
+                    .branches(&repo_path)
                     .await
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
                 RpcReply::value(&branches)
             }
             methods::LIST_REFS => {
                 let p: RepoPathParams = parse_params(params)?;
+                let repo_path = self.authorized_checkout_root(&p.repo_path).await?;
                 let refs = self
                     .repos
-                    .refs(std::path::Path::new(&p.repo_path))
+                    .refs(&repo_path)
                     .await
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
                 RpcReply::value(&refs)
@@ -3679,9 +4412,10 @@ impl RpcService for EngineRpc {
                     crate::repos::GIT_HISTORY_DEFAULT_LIMIT
                 }
                 let p: P = parse_params(params)?;
+                let cwd = self.authorized_checkout_root(&p.cwd).await?;
                 let history = self
                     .repos
-                    .history(std::path::Path::new(&p.cwd), p.cursor, p.limit)
+                    .history(&cwd, p.cursor, p.limit)
                     .await
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
                 RpcReply::value(&history)
@@ -3701,9 +4435,10 @@ impl RpcService for EngineRpc {
                     crate::repos::GIT_HISTORY_DEFAULT_LIMIT
                 }
                 let p: P = parse_params(params)?;
+                let cwd = self.authorized_checkout_root(&p.cwd).await?;
                 let history = self
                     .repos
-                    .search_history(std::path::Path::new(&p.cwd), &p.query, p.cursor, p.limit)
+                    .search_history(&cwd, &p.query, p.cursor, p.limit)
                     .await
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
                 RpcReply::value(&history)
@@ -3728,6 +4463,7 @@ impl RpcService for EngineRpc {
                     crate::repos::GIT_HISTORY_DEFAULT_LIMIT
                 }
                 let p: P = parse_params(params)?;
+                let cwd = self.authorized_checkout_root(&p.cwd).await?;
                 let authors: Vec<_> = p
                     .authors
                     .into_iter()
@@ -3737,7 +4473,7 @@ impl RpcService for EngineRpc {
                     .collect();
                 let avatar_paths = self
                     .repos
-                    .history_avatar_urls(std::path::Path::new(&p.cwd), &authors, p.cursor, p.limit)
+                    .history_avatar_urls(&cwd, &authors, p.cursor, p.limit)
                     .await;
                 let mut avatars = std::collections::HashMap::new();
                 for (email, path) in avatar_paths {
@@ -3752,8 +4488,9 @@ impl RpcService for EngineRpc {
             }
             methods::FETCH_ALL => {
                 let p: RepoPathParams = parse_params(params)?;
+                let repo_path = self.authorized_checkout_root(&p.repo_path).await?;
                 self.repos
-                    .fetch_all(std::path::Path::new(&p.repo_path))
+                    .fetch_all(&repo_path)
                     .await
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
                 // Remote refs are repository state too. Force the checkout
@@ -3764,9 +4501,10 @@ impl RpcService for EngineRpc {
             }
             methods::SWITCH_REF => {
                 let p: SwitchRefParams = parse_params(params)?;
+                let repo_path = self.authorized_checkout_root(&p.repo_path).await?;
                 let branch = self
                     .repos
-                    .switch_ref(std::path::Path::new(&p.repo_path), &p.ref_name)
+                    .switch_ref(&repo_path, &p.ref_name)
                     .await
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
                 RpcReply::value(&serde_json::json!({ "branch": branch }))
@@ -3797,12 +4535,12 @@ impl RpcService for EngineRpc {
                 }
                 let matches = tokio::time::timeout(FILE_SEARCH_RPC_TIMEOUT, async {
                     let root = self.file_search_root(&p).await?;
-                    let featured_paths = p
-                        .chat_id
-                        .as_deref()
-                        .filter(|_| p.query.is_empty())
-                        .map(|chat_id| self.featured_file_paths(chat_id))
-                        .unwrap_or_default();
+                    let featured_paths =
+                        if let Some(chat_id) = p.chat_id.filter(|_| p.query.is_empty()) {
+                            self.featured_file_paths(chat_id).await?
+                        } else {
+                            Vec::new()
+                        };
                     self.repos
                         .search_files(root, p.query, featured_paths)
                         .await
@@ -3953,11 +4691,21 @@ impl RpcService for EngineRpc {
             }
             methods::DELETE_WORKTREE => {
                 let p: DeleteWorktreeParams = parse_params(params)?;
+                let repo_path = self.authorized_checkout_root(&p.repo_path).await?;
+                let worktree_path = std::path::PathBuf::from(&p.worktree_path);
+                if worktree_path.exists()
+                    && self
+                        .repos
+                        .workspace_checkout(&repo_path, &worktree_path)
+                        .await
+                        .is_none()
+                {
+                    return Err(RpcError::BadParams(
+                        "worktreePath does not belong to repoPath".into(),
+                    ));
+                }
                 self.repos
-                    .delete_worktree(
-                        std::path::Path::new(&p.repo_path),
-                        std::path::Path::new(&p.worktree_path),
-                    )
+                    .delete_worktree(&repo_path, &worktree_path)
                     .await
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
                 RpcReply::value(&serde_json::json!({ "ok": true }))
@@ -4092,27 +4840,48 @@ impl RpcService for EngineRpc {
             }
             methods::OPEN_TERMINAL => {
                 let p: OpenTerminalParams = parse_params(params)?;
-                // Prefer an explicit real path (new-chat canvas has no row
-                // yet). `space-canvas:{spaceId}` names the selected project
-                // so a missing/tilde cwd still lands in that folder.
-                let chat_cwd = self
-                    .workspace
-                    .chat(&p.chat_id)
-                    .ok()
-                    .flatten()
-                    .and_then(|chat| chat.cwd);
-                let space_cwd = canvas_space_id(&p.chat_id).and_then(|space_id| {
-                    self.workspace
-                        .space(space_id)
-                        .ok()
-                        .flatten()
-                        .map(|space| space.path)
-                });
-                let cwd = resolve_open_terminal_cwd(p.cwd, chat_cwd, space_cwd);
-                let session = self
-                    .terminals
-                    .open(&cwd, p.cols, p.rows)
-                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                let local_device = self.doc_host.device_id().to_owned();
+                let workspace = self.workspace.clone();
+                let (cwd, authorize) = rpc_blocking(move || {
+                    let chat = workspace.chat(&p.chat_id).ok().flatten();
+                    if let Some(chat) = chat.as_ref()
+                        && chat.device_id != local_device
+                    {
+                        return Err(RpcError::BadParams("chat belongs to another device".into()));
+                    }
+                    let chat_cwd = chat.and_then(|chat| chat.cwd);
+                    let space = canvas_space_id(&p.chat_id)
+                        .and_then(|space_id| workspace.space(space_id).ok().flatten());
+                    if let Some(space) = space.as_ref()
+                        && space.device_id != local_device
+                    {
+                        return Err(RpcError::BadParams(
+                            "space belongs to another device".into(),
+                        ));
+                    }
+                    let space_cwd = space.map(|space| space.path);
+                    let authorize = meaningful_cwd(p.cwd.clone()).filter(|explicit| {
+                        let expanded =
+                            std::path::PathBuf::from(crate::repos::expand_home(explicit));
+                        !(expanded == home_dir()
+                            || std::fs::canonicalize(&expanded)
+                                .ok()
+                                .zip(std::fs::canonicalize(home_dir()).ok())
+                                .is_some_and(|(a, b)| a == b))
+                    });
+                    Ok((
+                        resolve_open_terminal_cwd(p.cwd, chat_cwd, space_cwd),
+                        authorize,
+                    ))
+                })
+                .await?;
+                if let Some(explicit) = authorize {
+                    self.authorized_checkout_root(&explicit).await?;
+                }
+                let terminals = self.terminals.clone();
+                let session =
+                    rpc_blocking(move || terminals.open(&cwd, p.cols, p.rows).map_err(rpc_failed))
+                        .await?;
                 RpcReply::value(&session)
             }
             methods::SUBSCRIBE_TERMINAL => {
@@ -4375,17 +5144,24 @@ impl RpcService for EngineRpc {
             }
             methods::UPLOAD_CHUNK => {
                 let p: UploadChunkParams = parse_params(params)?;
-                self.uploads
-                    .append(&p.upload_id, &p.data, p.seq)
-                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                let uploads = self.uploads.clone();
+                rpc_blocking(move || {
+                    uploads
+                        .append(&p.upload_id, &p.data, p.seq)
+                        .map_err(rpc_failed)
+                })
+                .await?;
                 RpcReply::value(&serde_json::json!({ "ok": true }))
             }
             methods::UPLOAD_COMMIT => {
                 let p: UploadCommitParams = parse_params(params)?;
-                let path = self
-                    .uploads
-                    .commit(&p.upload_id, &p.file_name)
-                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                let uploads = self.uploads.clone();
+                let path = rpc_blocking(move || {
+                    uploads
+                        .commit(&p.upload_id, &p.file_name)
+                        .map_err(rpc_failed)
+                })
+                .await?;
                 // Bytes just landed on this device: any command deferred on
                 // them (queued-attachment refs) is executable NOW.
                 self.doc_host.kick_drains();
@@ -4393,19 +5169,24 @@ impl RpcService for EngineRpc {
             }
             methods::READ_ATTACHMENT_CHUNK => {
                 let p: ReadAttachmentChunkParams = parse_params(params)?;
-                // Path jail: the uploads dir plus every workspace-known chat cwd.
-                let roots: Vec<std::path::PathBuf> = self
-                    .workspace
-                    .read_chats()
-                    .unwrap_or_default()
-                    .into_iter()
-                    .filter_map(|chat| chat.cwd)
-                    .map(std::path::PathBuf::from)
-                    .collect();
-                let chunk = self
-                    .uploads
-                    .read_chunk(&p.path, p.offset, &roots)
-                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                let local_device = self.doc_host.device_id().to_owned();
+                let workspace = self.workspace.clone();
+                let uploads = self.uploads.clone();
+                let chunk = rpc_blocking(move || {
+                    // Path jail: the uploads dir plus chat cwds hosted by THIS device.
+                    let roots: Vec<_> = workspace
+                        .read_chats()
+                        .unwrap_or_default()
+                        .into_iter()
+                        .filter(|chat| chat.device_id == local_device)
+                        .filter_map(|chat| chat.cwd)
+                        .map(std::path::PathBuf::from)
+                        .collect();
+                    uploads
+                        .read_chunk(&p.path, p.offset, &roots)
+                        .map_err(rpc_failed)
+                })
+                .await?;
                 RpcReply::value(&chunk)
             }
             methods::FETCH_TOOL_BLOB => {
@@ -4419,6 +5200,138 @@ impl RpcService for EngineRpc {
             }
             other => Err(RpcError::UnknownMethod(other.to_string())),
         }
+    }
+}
+
+/// Scoped local-IPC RPC service for Harness's own MCP server. Restricts calls
+/// to the chat/room/artifact surface and prevents bypassing human-approval
+/// prompts or mutating unrelated device settings/lifecycle.
+pub struct McpScopedRpc {
+    inner: std::sync::Arc<dyn RpcService>,
+}
+
+impl McpScopedRpc {
+    pub fn new(inner: std::sync::Arc<dyn RpcService>) -> Self {
+        Self { inner }
+    }
+}
+
+#[async_trait]
+impl RpcService for McpScopedRpc {
+    async fn handle(
+        &self,
+        method: &str,
+        mut params: serde_json::Value,
+    ) -> Result<RpcReply, RpcError> {
+        let allowed = match method {
+            methods::WATCH_CHATS
+            | methods::WATCH_SPACES
+            | methods::WATCH_SESSIONS
+            | methods::WATCH_DEVICES
+            | methods::WATCH_DOC_MESSAGES
+            | methods::WATCH_QUEUE
+            | methods::LOCAL_DEVICE
+            | methods::ENGINE_INFO
+            | methods::ENGINE_READY
+            | methods::LIST_HARNESSES
+            | methods::LIST_MODELS
+            | methods::BOTS_STATE
+            | methods::ROOM_REQUEST
+            | methods::SHOW_IMAGE
+            | methods::SHOW_VISUAL
+            | methods::CREATE_ARTIFACT
+            | methods::UPDATE_ARTIFACT
+            | methods::RUN_BOT => true,
+            methods::QUEUE_MESSAGE => {
+                let Some(obj) = params.as_object_mut() else {
+                    return Err(RpcError::BadParams("params object required".into()));
+                };
+                obj.insert("turnOrigin".into(), serde_json::json!("peer"));
+                true
+            }
+            methods::MUTATE => matches!(
+                params.get("op").and_then(|v| v.as_str()),
+                Some("createChat" | "renameChat" | "setChatArchived")
+            ),
+            methods::QUEUE_COMMAND => {
+                let Some(cmd) = params.get_mut("command").and_then(|v| v.as_object_mut()) else {
+                    return Err(RpcError::BadParams("command object required".into()));
+                };
+                match cmd.get("kind").and_then(|v| v.as_str()) {
+                    Some("respondInput") => {
+                        cmd.insert("fromAgent".into(), serde_json::Value::Bool(true));
+                        true
+                    }
+                    Some("run") => {
+                        if let Some(req) = cmd.get_mut("request").and_then(|v| v.as_object_mut()) {
+                            req.insert("turnOrigin".into(), serde_json::json!("peer"));
+                        }
+                        true
+                    }
+                    Some("steer") => {
+                        cmd.insert("turnOrigin".into(), serde_json::json!("peer"));
+                        true
+                    }
+                    Some("interrupt" | "dismissInput") => true,
+                    _ => false,
+                }
+            }
+            _ => false,
+        };
+        if !allowed {
+            return Err(RpcError::Failed(format!(
+                "method {method} is not permitted on MCP token"
+            )));
+        }
+        self.inner.handle(method, params).await
+    }
+}
+
+/// Methods the host-relay surface (`RemoteRelayRpc`) accepts from another
+/// device: forwardable device-control RPCs, `RelayCommand`, and `#180` liveness
+/// / configuration probes (`EngineInfo`, `EngineReady`) that `RelayRpc` serves
+/// even before remote control is opted in.
+fn remote_relay_allowed(method: &str) -> bool {
+    forwardable(method)
+        || method == methods::RELAY_COMMAND
+        || matches!(method, methods::ENGINE_INFO | methods::ENGINE_READY)
+}
+
+/// Host-relay RPC wrapper exposed to remote peers over DeviceRoom. Only
+/// forwardable device-control methods (plus `RelayCommand` and host probes)
+/// may be invoked remotely, and multi-hop re-forwarding to another device is
+/// refused.
+pub struct RemoteRelayRpc {
+    inner: std::sync::Arc<dyn RpcService>,
+    local_device_id: String,
+}
+
+impl RemoteRelayRpc {
+    pub fn new(inner: std::sync::Arc<dyn RpcService>, local_device_id: impl Into<String>) -> Self {
+        Self {
+            inner,
+            local_device_id: local_device_id.into(),
+        }
+    }
+}
+
+#[async_trait]
+impl RpcService for RemoteRelayRpc {
+    async fn handle(&self, method: &str, params: serde_json::Value) -> Result<RpcReply, RpcError> {
+        if !remote_relay_allowed(method) {
+            return Err(RpcError::Failed(format!(
+                "method {method} is not forwardable over DeviceRelay"
+            )));
+        }
+        if let Some(target) = params.get("targetDeviceId").and_then(|v| v.as_str())
+            && !target.is_empty()
+            && target != self.local_device_id
+        {
+            return Err(RpcError::Failed(format!(
+                "remote relay cannot re-forward {method} to {target}"
+            )));
+        }
+        self.inner.handle(method, params).await
     }
 }
 
@@ -4906,9 +5819,24 @@ mod tests {
     fn local_device_is_not_forwardable() {
         assert!(!forwardable(methods::LOCAL_DEVICE));
         assert!(!forwardable(methods::SHOW_VISUAL));
+        assert!(!forwardable(methods::CREATE_ARTIFACT));
+        assert!(!forwardable(methods::UPDATE_ARTIFACT));
         assert!(!forwardable(methods::FOCUS_CHAT));
         assert!(!forwardable(methods::ENGINE_INFO));
         assert!(!forwardable(methods::ENGINE_READY));
+        assert!(forwardable(methods::GET_REMOTE_CONTROL));
+        assert!(forwardable(methods::GET_REMOTE_APPROVALS));
+        assert!(
+            !forwardable(methods::SET_REMOTE_CONTROL),
+            "opting this computer into remote control is local IPC only"
+        );
+        assert!(
+            !forwardable(methods::WATCH_REMOTE_APPROVALS),
+            "approval chips are local to the computer"
+        );
+        assert!(!forwardable(methods::APPROVE_REMOTE_ACTION));
+        assert!(!forwardable(methods::DENY_REMOTE_ACTION));
+        assert!(!forwardable(methods::SET_E2EE));
         assert!(forwardable(methods::QUEUE_COMMAND));
         assert!(forwardable(methods::SEARCH_FILES));
         assert!(forwardable(methods::SEARCH_GIT_HISTORY));
@@ -4917,6 +5845,7 @@ mod tests {
         assert!(forwardable(methods::WATCH_CHECKOUT_CHANGE_REQUEST));
         assert!(is_stream_method(methods::WATCH_CHECKOUT_CHANGE_REQUEST));
         assert!(forwardable(methods::DISCARD_WORKING_TREE));
+        assert!(forwardable(methods::DISCARD_WORKING_TREE_FILE));
         assert!(forwardable(methods::GET_CHECKOUT_GIT_STATE));
         assert!(forwardable(methods::APPLY_CHECKOUT_GIT_ACTION));
         assert!(!is_stream_method(methods::GET_CHECKOUT_GIT_STATE));
@@ -5606,5 +6535,227 @@ mod context_usage_tests {
         );
 
         host.shutdown_workers().await;
+    }
+
+    struct EchoMethodService;
+
+    #[async_trait]
+    impl RpcService for EchoMethodService {
+        async fn handle(
+            &self,
+            method: &str,
+            params: serde_json::Value,
+        ) -> Result<RpcReply, RpcError> {
+            RpcReply::value(&serde_json::json!({ "method": method, "params": params }))
+        }
+    }
+
+    #[tokio::test]
+    async fn mcp_scoped_rpc_restricts_surface_and_forces_agent_flags() {
+        let svc = McpScopedRpc::new(std::sync::Arc::new(EchoMethodService));
+
+        for denied in [
+            methods::STOP_ENGINE,
+            methods::AUTH_STATUS,
+            methods::OPEN_TERMINAL,
+            methods::SET_AUTONOMY,
+            methods::WRITE_WORKSPACE_FILE,
+        ] {
+            let err = svc
+                .handle(denied, serde_json::json!({}))
+                .await
+                .err()
+                .expect("denied method must fail");
+            assert!(err.to_string().contains("not permitted"), "{denied}: {err}");
+        }
+
+        let bad_mutate = svc
+            .handle(
+                methods::MUTATE,
+                serde_json::json!({ "op": "deleteChat", "chatId": "c1" }),
+            )
+            .await
+            .err()
+            .expect("deleteChat must be refused on MCP token");
+        assert!(bad_mutate.to_string().contains("not permitted"));
+
+        assert!(
+            svc.handle(
+                methods::MUTATE,
+                serde_json::json!({ "op": "createChat", "id": "c1", "title": "Chat" }),
+            )
+            .await
+            .is_ok()
+        );
+        assert!(
+            svc.handle(methods::WATCH_CHATS, serde_json::json!({}))
+                .await
+                .is_ok()
+        );
+
+        let reply = svc
+            .handle(
+                methods::QUEUE_COMMAND,
+                serde_json::json!({
+                    "chatId": "c1",
+                    "command": {
+                        "kind": "respondInput",
+                        "requestId": "req-1",
+                        "answers": [],
+                        "fromAgent": false
+                    }
+                }),
+            )
+            .await
+            .unwrap();
+        let val = reply.into_value().unwrap();
+        assert_eq!(val["params"]["command"]["fromAgent"], true);
+
+        let steer_reply = svc
+            .handle(
+                methods::QUEUE_COMMAND,
+                serde_json::json!({
+                    "chatId": "c1",
+                    "command": {
+                        "kind": "steer",
+                        "prompt": "follow up",
+                        "turnOrigin": "human"
+                    }
+                }),
+            )
+            .await
+            .unwrap();
+        let steer_val = steer_reply.into_value().unwrap();
+        assert_eq!(steer_val["params"]["command"]["turnOrigin"], "peer");
+
+        let queue_reply = svc
+            .handle(
+                methods::QUEUE_MESSAGE,
+                serde_json::json!({
+                    "chatId": "c1",
+                    "text": "queued follow up",
+                    "turnOrigin": "human"
+                }),
+            )
+            .await
+            .unwrap();
+        let queue_val = queue_reply.into_value().unwrap();
+        assert_eq!(queue_val["params"]["turnOrigin"], "peer");
+    }
+
+    #[tokio::test]
+    async fn remote_relay_rpc_blocks_non_forwardable_and_re_forwarding() {
+        let svc = RemoteRelayRpc::new(std::sync::Arc::new(EchoMethodService), "dev-local");
+
+        for denied in [
+            methods::LOCAL_DEVICE,
+            methods::AUTH_STATUS,
+            methods::MUTATE,
+            methods::STOP_ENGINE,
+            methods::SET_REMOTE_CONTROL,
+            methods::SET_E2EE,
+        ] {
+            let err = svc
+                .handle(denied, serde_json::json!({}))
+                .await
+                .err()
+                .expect("non-forwardable method must fail");
+            assert!(
+                err.to_string().contains("not forwardable"),
+                "{denied}: {err}"
+            );
+        }
+
+        for probe in [
+            methods::ENGINE_INFO,
+            methods::ENGINE_READY,
+            methods::GET_REMOTE_CONTROL,
+            methods::GET_REMOTE_APPROVALS,
+            methods::LIST_HARNESSES,
+            methods::GET_DEVICE_IDENTITY,
+            methods::GET_E2EE,
+        ] {
+            assert!(
+                svc.handle(probe, serde_json::json!({})).await.is_ok(),
+                "{probe} probe must be permitted on RemoteRelayRpc"
+            );
+        }
+
+        // Cross-device targetDeviceId must not multi-hop through a remote relay.
+        let hop_err = svc
+            .handle(
+                methods::LIST_HARNESSES,
+                serde_json::json!({ "targetDeviceId": "dev-third" }),
+            )
+            .await
+            .err()
+            .expect("cross-device targetDeviceId must be refused");
+        assert!(
+            hop_err.to_string().contains("cannot re-forward"),
+            "{hop_err}"
+        );
+
+        // Local-target and RelayCommand succeed.
+        assert!(
+            svc.handle(
+                methods::LIST_HARNESSES,
+                serde_json::json!({ "targetDeviceId": "dev-local" }),
+            )
+            .await
+            .is_ok()
+        );
+        assert!(
+            svc.handle(methods::RELAY_COMMAND, serde_json::json!({}))
+                .await
+                .is_ok()
+        );
+
+        // Composed with RelayRpc: probes still work with remote control off,
+        // while forwardable actions require opt-in and non-forwardable methods
+        // are blocked before RelayRpc admission.
+        let registry = std::sync::Arc::new(HarnessRegistry::new());
+        let composed = RemoteRelayRpc::new(
+            RelayRpc::wrap(std::sync::Arc::new(EchoMethodService), registry.clone()),
+            "dev-local",
+        );
+        assert!(
+            composed
+                .handle(methods::ENGINE_INFO, serde_json::json!({}))
+                .await
+                .is_ok()
+        );
+        let off_err = composed
+            .handle(methods::LIST_REPOS, serde_json::json!({}))
+            .await
+            .err()
+            .expect("non-probe must fail when remote control is off");
+        assert!(
+            off_err.to_string().contains("Remote control is off"),
+            "{off_err}"
+        );
+        registry.set_remote_control(true);
+        assert!(
+            composed
+                .handle(methods::LIST_REPOS, serde_json::json!({}))
+                .await
+                .is_ok()
+        );
+        let autonomy_err = composed
+            .handle(methods::SET_AUTONOMY, serde_json::json!({}))
+            .await
+            .err()
+            .expect("SetAutonomy must be blocked by RelayRpc even when forwardable");
+        assert!(
+            autonomy_err
+                .to_string()
+                .contains("only be done on the computer"),
+            "{autonomy_err}"
+        );
+        let non_fwd = composed
+            .handle(methods::AUTH_STATUS, serde_json::json!({}))
+            .await
+            .err()
+            .expect("AuthStatus must still be blocked even with remote control on");
+        assert!(non_fwd.to_string().contains("not forwardable"), "{non_fwd}");
     }
 }

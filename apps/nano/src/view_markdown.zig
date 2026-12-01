@@ -12,6 +12,8 @@ const theme = @import("theme.zig");
 const md = @import("markdown.zig");
 const cache_mod = @import("markdown_cache.zig");
 var active_cache: ?*cache_mod.Cache = null;
+/// The live part being drawn, whose parse lasts while its text is unchanged.
+var active_stream: ?*cache_mod.Stream.Slot = null;
 const kit = @import("view_kit.zig");
 const icons = @import("icons.zig");
 const veil_mod = @import("veil.zig");
@@ -76,7 +78,8 @@ pub fn withCommandBlocks(
 }
 
 /// Draws Markdown `src` with optional streaming fade-in veil and live
-/// inline-mark balancing.
+/// inline-mark balancing. A streaming part is told apart from others by its
+/// chat and its text buffer; `withStreamKey` names it exactly.
 pub fn withLinksVeil(
     c: *ui.Context,
     colors: theme.Colors,
@@ -86,9 +89,31 @@ pub fn withLinksVeil(
     row_veil: ?*veil_mod.RowVeil,
     streaming: bool,
 ) void {
+    var h = std.hash.Wyhash.init(0x5354_5245_414d);
+    h.update(parent orelse "");
+    h.update(std.mem.asBytes(&@intFromPtr(src.ptr)));
+    withStreamKey(c, colors, src, a, parent, row_veil, streaming, h.final());
+}
+
+/// `withLinksVeil` for the live part `stream_key` (`tool_ui_state.key`).
+pub fn withStreamKey(
+    c: *ui.Context,
+    colors: theme.Colors,
+    src: []const u8,
+    a: *@import("app.zig").App,
+    parent: ?[]const u8,
+    row_veil: ?*veil_mod.RowVeil,
+    streaming: bool,
+    stream_key: u64,
+) void {
     const old_cache = active_cache;
-    active_cache = &a.markdown_cache;
+    const old_stream = active_stream;
+    // Prefixes (including code fences) never enter the settled cache: a live
+    // part keeps its own last parse while its text is unchanged.
+    active_stream = if (streaming) a.markdown_stream.slot(a.gpa, stream_key, src) else null;
+    active_cache = if (active_stream) |s| &s.cache else if (streaming) null else &a.markdown_cache;
     defer active_cache = old_cache;
+    defer active_stream = old_stream;
     const old_owner = link_owner;
     const old_veil = active_veil;
     const old_streaming = active_streaming;
@@ -103,10 +128,27 @@ pub fn withLinksVeil(
     }
     link_owner = if (parent) |p| .{ .app = a, .parent = p } else null;
     active_veil = row_veil;
-    active_streaming = streaming;
+    active_streaming = streaming and !a.offscreen;
     veil_now_ms = c.time * 1000.0;
     current_elem_ix = 0;
-    markdown(c, colors, src, &a.view.copy_feedback);
+    // A live part's text can grow before this frame is painted: parse a copy
+    // (a stream slot copies it only when it changed).
+    const frame_src = if (streaming and active_stream == null) c.alloc().dupe(u8, src) catch return else src;
+    markdown(c, colors, frame_src, &a.view.copy_feedback);
+}
+
+/// A live part's blocks: the slot's while its text is unchanged, else parsed
+/// once from a copy of this frame's text and kept for the next frames.
+fn streamBlocks(c: *ui.Context, s: *cache_mod.Stream.Slot, src: []const u8, palette: md.Palette) []const md.Block {
+    if (s.blocks) |b| if (std.meta.eql(s.palette, palette)) return b;
+    const owned = c.alloc().dupe(u8, src) catch return &.{};
+    const src_in = if (active_streaming) veil_mod.balanceStreamingMarkdown(c.alloc(), owned) else owned;
+    const blocks = s.cache.parse(c.gpa, c.alloc(), src_in, palette);
+    if (s.cache.holds(blocks)) {
+        s.blocks = blocks;
+        s.palette = palette;
+    }
+    return blocks;
 }
 
 /// Native provider prose, without transcript or navigation capabilities.
@@ -115,6 +157,9 @@ pub fn withLinksVeil(
 /// Opening the canonical provider page belongs to the caller's explicit action.
 pub fn providerMarkdown(c: *ui.Context, colors: theme.Colors, src: []const u8, a: *@import("app.zig").App) void {
     const old_cache = active_cache;
+    const old_stream = active_stream;
+    defer active_stream = old_stream;
+    active_stream = null;
     const old_owner = link_owner;
     const old_veil = active_veil;
     const old_streaming = active_streaming;
@@ -168,9 +213,11 @@ fn veilElemId(block_ix: usize, kind: u8, row_ix: usize, col_ix: usize) usize {
 pub fn markdown(c: *ui.Context, colors: theme.Colors, src: []const u8, feedback: *kit.CopyFeedback) void {
     k = colors;
     body = kit.style(c, 15, 22.5, .{ .wrap = true });
-    const src_in = if (active_streaming) veil_mod.balanceStreamingMarkdown(c.alloc(), src) else src;
     const palette: md.Palette = .{ .code = k.accent, .code_bg = k.accent_wash, .link = k.text, .muted = k.muted };
-    const blocks = if (active_cache) |cache| cache.parse(c.gpa, c.alloc(), src_in, palette) else md.parse(c.alloc(), src_in, palette);
+    const blocks = if (active_stream) |s| streamBlocks(c, s, src, palette) else blk: {
+        const src_in = if (active_streaming) veil_mod.balanceStreamingMarkdown(c.alloc(), src) else src;
+        break :blk if (active_cache) |cache| cache.parse(c.gpa, c.alloc(), src_in, palette) else md.parse(c.alloc(), src_in, palette);
+    };
     const col = ui.div(c).column().wFull();
     c.node(col.index).style.selectable = true;
     defer col.end();
@@ -187,7 +234,10 @@ pub fn markdown(c: *ui.Context, colors: theme.Colors, src: []const u8, feedback:
     }
     if (active_veil) |v| {
         v.finishSeeding();
-        if (v.isFading()) c.frameIn(1.0 / 120.0);
+        if (v.isFading()) {
+            c.animationFrame();
+            c.frameIn(1.0 / 120.0);
+        }
     }
 }
 
@@ -320,7 +370,7 @@ fn rich(c: *ui.Context, in: md.Inline, style: ui.TextStyle) void {
             if (activate) {
                 if (link_owner) |owner| {
                     if (local_artifact) {
-                        @import("artifact_links.zig").open(owner.app, owner.parent, link.url);
+                        @import("artifact_links.zig").openReference(owner.app, owner.parent, link.url);
                     } else @import("app_browser.zig").openLink(owner.app, owner.parent, link.url);
                 } else {
                     _ = nanoui.shell.openUrl(link.url);
@@ -456,7 +506,7 @@ fn codeBlock(c: *ui.Context, lang: []const u8, src: []const u8, feedback: *kit.C
             }
         };
         ui.key(c, "code-copy");
-        if (kit.copyButton(c, k, feedback, .{ .size = 22, .radius = 5, .icon = 12 })) c.clipboard.write(c.clipboard.ctx, src);
+        if (kit.copyButton(c, k, feedback, .{ .size = 22, .radius = 5, .icon = 12, .label = "Copy code" })) c.clipboard.write(c.clipboard.ctx, src);
     }
     _ = c.leaf(.{ .width = .fill, .height = .{ .px = 1 }, .background = k.border }, .none, null);
     if (can_draw_mermaid and !show_source) {
@@ -707,8 +757,8 @@ test "remote markdown scopes inherited transcript state and restores it exactly"
     defer tester.deinit();
     tester.settle(3);
     try testing.expect(f.restored);
-    try testing.expect(f.cache.arena == null);
-    try testing.expect(f.app.markdown_cache.arena != null);
+    try testing.expect(f.cache.entries.items.len == 0);
+    try testing.expect(f.app.markdown_cache.entries.items.len != 0);
     try testing.expect(f.veil.seeding);
     try testing.expectEqual(@as(usize, 0), f.veil.elems.count());
     try testing.expect(tester.hasText("*Provider tail"));
@@ -818,4 +868,56 @@ test "streaming veil deterministic block and cell ids prevent replaying finished
     try testing.expect(veilElemId(0, 0, 0, 0) != veilElemId(1, 0, 0, 0));
     try testing.expect(veilElemId(1, 2, 0, 0) != veilElemId(1, 3, 1, 0));
     try testing.expect(veilElemId(1, 3, 1, 0) != veilElemId(1, 3, 1, 1));
+}
+
+test "render cache keeps a growing transcript and its code in frame storage until settled" {
+    const testing = std.testing;
+    const Transcript = @import("transcript.zig");
+    const Fixture = struct {
+        app: @import("app.zig").App,
+        serial: usize = 0,
+        status: Transcript.EntryStatus = .streaming,
+
+        fn view(f: *@This(), c: *ui.Context) void {
+            f.app.markdown_cache.beginFrame();
+            var buf: [512]u8 = undefined;
+            const prefix = "Synthetic prefix";
+            @memcpy(buf[0..prefix.len], prefix);
+            @memset(buf[prefix.len..][0..f.serial], 'x');
+            const tail = std.fmt.bufPrint(buf[prefix.len + f.serial ..], "\n\n```zig\nconst step = {d};\n```", .{f.serial}) catch unreachable;
+            const source = buf[0 .. prefix.len + f.serial + tail.len];
+            // Give the transcript path caller-owned bytes; no borrowed source
+            // may survive into layout after these bytes are overwritten.
+            const entry: Transcript.Entry = .{ .id = @constCast("reply"), .role = .assistant, .status = f.status };
+            var part: Transcript.Part = .{ .id = @constCast("part"), .kind = .text };
+            part.text.items = source;
+            @import("view_transcript.zig").streamMarkdown(c, &f.app, theme.fallback(true), &entry, &part, null);
+            @memset(source, '?');
+        }
+    };
+    theme.registerFonts();
+    var f: Fixture = .{ .app = .init(testing.allocator, testing.io, 1) };
+    defer f.app.deinit();
+    f.app.offscreen = true;
+    var tester: ui.Tester = undefined;
+    try tester.init(testing.allocator, .init(&f, Fixture.view), .{ .width = 620, .height = 500 });
+    defer tester.deinit();
+    for (1..97) |i| {
+        f.serial = i;
+        // Exercise both transcript modes in this offscreen Tester: native
+        // balancing/veil enabled, then the deterministic scene path.
+        f.app.offscreen = i > 48;
+        tester.frame();
+        try testing.expectEqual(@as(usize, 0), f.app.markdown_cache.entries.items.len);
+        if (i == 48) try testing.expect(tester.hasText("const step = 48;"));
+    }
+    try testing.expect(tester.containsText("Synthetic prefix"));
+    try testing.expect(tester.hasText("const step = 96;"));
+    f.status = .complete;
+    tester.frame();
+    try testing.expectEqual(@as(usize, 2), f.app.markdown_cache.entries.items.len);
+    try testing.expect(tester.containsText("Synthetic prefix"));
+    try testing.expect(tester.hasText("const step = 96;"));
+    tester.frame();
+    try testing.expectEqual(@as(usize, 2), f.app.markdown_cache.entries.items.len);
 }

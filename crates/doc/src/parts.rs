@@ -197,6 +197,30 @@ pub enum SubagentStatus {
     Disconnected,
 }
 
+impl From<harness_proto::DoneStatus> for SubagentStatus {
+    fn from(status: harness_proto::DoneStatus) -> Self {
+        use harness_proto::DoneStatus;
+        match status {
+            DoneStatus::Completed => Self::Done,
+            DoneStatus::Interrupted | DoneStatus::Cancelled => Self::Cancelled,
+            DoneStatus::Errored => Self::Failed,
+            DoneStatus::Disconnected => Self::Disconnected,
+        }
+    }
+}
+
+impl SubagentStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Running => "running",
+            Self::Done => "done",
+            Self::Failed => "failed",
+            Self::Cancelled => "cancelled",
+            Self::Disconnected => "disconnected",
+        }
+    }
+}
+
 /// One rendered part of an assistant message.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
@@ -217,6 +241,16 @@ pub enum MessagePart {
         id: String,
         title: String,
         script: String,
+    },
+    /// Hosted interactive HTML/SVG/Markdown artifact metadata (payload lives in R2).
+    #[serde(rename_all = "camelCase")]
+    Artifact {
+        id: String,
+        artifact_id: String,
+        title: String,
+        format: String,
+        visibility: String,
+        url: String,
     },
     /// Model thinking. Carries its body in a dedicated doc field (`reasoning`,
     /// never `text`) so pre-reasoning desktop builds — whose unknown-kind
@@ -307,6 +341,7 @@ impl MessagePart {
             MessagePart::Text { id, .. }
             | MessagePart::Image { id, .. }
             | MessagePart::Visual { id, .. }
+            | MessagePart::Artifact { id, .. }
             | MessagePart::Reasoning { id, .. }
             | MessagePart::Tool { id, .. }
             | MessagePart::Delegation { id, .. }
@@ -345,6 +380,21 @@ impl MessagePart {
                 mime_type,
             } => id.len() + path.len() + name.len() + mime_type.len(),
             MessagePart::Visual { id, title, script } => id.len() + title.len() + script.len(),
+            MessagePart::Artifact {
+                id,
+                artifact_id,
+                title,
+                format,
+                visibility,
+                url,
+            } => {
+                id.len()
+                    + artifact_id.len()
+                    + title.len()
+                    + format.len()
+                    + visibility.len()
+                    + url.len()
+            }
             MessagePart::Error { message, .. } => message.len(),
         }
     }
@@ -410,6 +460,39 @@ pub fn fold_event_into_parts(out: &mut Vec<MessagePart>, event: &AgentEvent) {
                 *existing = visual;
             } else {
                 out.push(visual);
+            }
+        }
+        AgentEvent::GeneratedArtifact {
+            id,
+            artifact_id,
+            title,
+            format,
+            visibility,
+            url,
+        } => {
+            if harness_proto::artifact::validate_artifact(
+                artifact_id,
+                title,
+                format,
+                visibility,
+                url,
+            )
+            .is_err()
+            {
+                return;
+            }
+            let artifact = MessagePart::Artifact {
+                id: id.clone(),
+                artifact_id: artifact_id.clone(),
+                title: title.trim().to_owned(),
+                format: format.clone(),
+                visibility: visibility.clone(),
+                url: url.clone(),
+            };
+            if let Some(existing) = out.iter_mut().find(|p| p.id() == id) {
+                *existing = artifact;
+            } else {
+                out.push(artifact);
             }
         }
         AgentEvent::ReasoningDelta { text } => {
@@ -648,12 +731,7 @@ pub fn fold_event_into_parts(out: &mut Vec<MessagePart>, event: &AgentEvent) {
             event,
         } => {
             let status = match event.as_ref() {
-                AgentEvent::Done { status, .. } => Some(match status {
-                    harness_proto::DoneStatus::Errored => SubagentStatus::Failed,
-                    harness_proto::DoneStatus::Cancelled => SubagentStatus::Cancelled,
-                    harness_proto::DoneStatus::Disconnected => SubagentStatus::Disconnected,
-                    _ => SubagentStatus::Done,
-                }),
+                AgentEvent::Done { status, .. } => Some(SubagentStatus::from(*status)),
                 // A new assignment reopens a settled chip. Providers may
                 // announce it with user text or a confirmed turn boundary.
                 AgentEvent::UserMessage { .. } | AgentEvent::Steered { .. } => {
@@ -1018,6 +1096,62 @@ mod tests {
                 id: "bad".into(),
                 title: "Overview".into(),
                 script: "x".repeat(64 * 1024 + 1),
+            },
+        );
+        assert_eq!(parts.len(), 3);
+    }
+
+    #[test]
+    fn generated_artifact_fold_is_ordered_validated_and_updatable() {
+        let mut parts = vec![];
+        let art_id = "art-0123456789abcdef01234567";
+        let url = format!("https://codegraff.com/a/{art_id}");
+        fold_event_into_parts(&mut parts, &text_delta("before"));
+        fold_event_into_parts(
+            &mut parts,
+            &AgentEvent::GeneratedArtifact {
+                id: format!("show-artifact:{art_id}"),
+                artifact_id: art_id.into(),
+                title: "Chart v1".into(),
+                format: "html".into(),
+                visibility: "private".into(),
+                url: url.clone(),
+            },
+        );
+        fold_event_into_parts(&mut parts, &text_delta("after"));
+        fold_event_into_parts(
+            &mut parts,
+            &AgentEvent::GeneratedArtifact {
+                id: format!("show-artifact:{art_id}"),
+                artifact_id: art_id.into(),
+                title: "Chart v2".into(),
+                format: "html".into(),
+                visibility: "public".into(),
+                url: url.clone(),
+            },
+        );
+        assert_eq!(parts.len(), 3);
+        assert!(matches!(
+            &parts[1],
+            MessagePart::Artifact { title, visibility, .. } if title == "Chart v2" && visibility == "public"
+        ));
+        let serialized = serde_json::to_value(&parts[1]).unwrap();
+        assert_eq!(serialized["kind"], "artifact");
+        assert_eq!(serialized["artifactId"], art_id);
+        assert_eq!(
+            serde_json::from_value::<MessagePart>(serialized).unwrap(),
+            parts[1]
+        );
+        // Invalid URL with token is ignored
+        fold_event_into_parts(
+            &mut parts,
+            &AgentEvent::GeneratedArtifact {
+                id: "bad".into(),
+                artifact_id: art_id.into(),
+                title: "Bad".into(),
+                format: "html".into(),
+                visibility: "private".into(),
+                url: format!("{url}?t=secret"),
             },
         );
         assert_eq!(parts.len(), 3);
@@ -1554,8 +1688,14 @@ mod tests {
     }
 
     #[test]
-    fn subagent_cancelled_and_disconnected_remain_distinct() {
+    fn subagent_terminal_chip_status_matches_child_outcome() {
         for (outcome, expected) in [
+            (harness_proto::DoneStatus::Completed, SubagentStatus::Done),
+            (harness_proto::DoneStatus::Errored, SubagentStatus::Failed),
+            (
+                harness_proto::DoneStatus::Interrupted,
+                SubagentStatus::Cancelled,
+            ),
             (
                 harness_proto::DoneStatus::Cancelled,
                 SubagentStatus::Cancelled,
@@ -1588,9 +1728,13 @@ mod tests {
                     }),
                 },
             );
-            assert!(
-                matches!(&parts[0], MessagePart::Tool { subagent_status: Some(actual), .. } if *actual == expected)
-            );
+            let MessagePart::Tool {
+                subagent_status, ..
+            } = &parts[0]
+            else {
+                panic!("expected spawn tool part");
+            };
+            assert_eq!(*subagent_status, Some(expected), "{outcome:?}");
         }
     }
 

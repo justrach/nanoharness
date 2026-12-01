@@ -1,0 +1,8336 @@
+{
+ "width": 1440,
+ "height": 900,
+ "dark": false,
+ "scale": 1,
+ "surface": "opaque",
+ "record": true,
+ "transcriptCompactMode": true,
+ "replies": {
+  "FocusChat": {},
+  "WatchDocMessages": [],
+  "ListProjectActions": {
+   "actions": [
+    {
+     "id": "test",
+     "name": "Run tests",
+     "command": "make test",
+     "icon": "play"
+    }
+   ]
+  }
+ },
+ "devices": [
+  {
+   "id": "local",
+   "name": "Studio"
+  },
+  {
+   "id": "remote",
+   "name": "Build box"
+  }
+ ],
+ "spaces": [
+  {
+   "id": "s",
+   "deviceId": "local",
+   "path": "/synthetic/fieldnotes",
+   "gitDetected": true
+  },
+  {
+   "id": "r",
+   "deviceId": "local",
+   "path": "/synthetic/atlas",
+   "gitDetected": true
+  },
+  {
+   "id": "x",
+   "deviceId": "remote",
+   "path": "/synthetic/remote-lab",
+   "gitDetected": true
+  }
+ ],
+ "chats": [
+  {
+   "id": "a",
+   "deviceId": "local",
+   "title": "Release notes",
+   "archived": false,
+   "spaceId": "s",
+   "config": {
+    "harness": "graff",
+    "model": "synthetic-model"
+   },
+   "lastMessageAt": "2026-10-30T00:00:00Z"
+  },
+  {
+   "id": "b",
+   "deviceId": "local",
+   "title": "Flaky sync test",
+   "archived": false,
+   "spaceId": "s",
+   "config": {
+    "harness": "graff",
+    "model": "synthetic-model"
+   },
+   "lastMessageAt": "2026-10-30T00:00:00Z"
+  },
+  {
+   "id": "c",
+   "deviceId": "remote",
+   "title": "Port parser to Zig",
+   "archived": false,
+   "spaceId": "x",
+   "config": {
+    "harness": "graff",
+    "model": "synthetic-model"
+   },
+   "lastMessageAt": "2026-10-30T00:00:00Z"
+  },
+  {
+   "id": "d",
+   "deviceId": "local",
+   "title": "Profile cold start",
+   "archived": false,
+   "spaceId": "r",
+   "config": {
+    "harness": "graff",
+    "model": "synthetic-model"
+   },
+   "lastMessageAt": "2026-10-30T00:00:00Z"
+  },
+  {
+   "id": "e",
+   "deviceId": "local",
+   "title": "Triage crash reports",
+   "archived": false,
+   "spaceId": "r",
+   "config": {
+    "harness": "graff",
+    "model": "synthetic-model"
+   },
+   "lastMessageAt": "2026-10-30T00:00:00Z"
+  },
+  {
+   "id": "f",
+   "deviceId": "local",
+   "title": "Scroll physics",
+   "archived": false,
+   "spaceId": "r",
+   "config": {
+    "harness": "graff",
+    "model": "synthetic-model"
+   },
+   "lastMessageAt": "2026-10-30T00:00:00Z"
+  },
+  {
+   "id": "g",
+   "deviceId": "local",
+   "title": "Queue retry logic",
+   "archived": false,
+   "spaceId": "s",
+   "config": {
+    "harness": "graff",
+    "model": "synthetic-model"
+   },
+   "lastMessageAt": "2026-10-30T00:00:00Z"
+  },
+  {
+   "id": "h",
+   "deviceId": "local",
+   "title": "Migration guide",
+   "archived": false,
+   "spaceId": "s",
+   "config": {
+    "harness": "graff",
+    "model": "synthetic-model"
+   },
+   "lastMessageAt": "2026-10-30T00:00:00Z"
+  },
+  {
+   "id": "i",
+   "deviceId": "local",
+   "title": "Roadmap review",
+   "archived": false,
+   "spaceId": "r",
+   "config": {
+    "harness": "graff",
+    "model": "synthetic-model"
+   },
+   "lastMessageAt": "2026-10-30T00:00:00Z"
+  },
+  {
+   "id": "j",
+   "deviceId": "local",
+   "title": "Pricing page copy",
+   "archived": false,
+   "spaceId": "s",
+   "config": {
+    "harness": "graff",
+    "model": "synthetic-model"
+   },
+   "lastMessageAt": "2026-10-30T00:00:00Z"
+  },
+  {
+   "id": "k",
+   "deviceId": "remote",
+   "title": "Audit icon sizes",
+   "archived": false,
+   "spaceId": "x",
+   "config": {
+    "harness": "graff",
+    "model": "synthetic-model"
+   },
+   "lastMessageAt": "2026-10-30T00:00:00Z"
+  },
+  {
+   "id": "l",
+   "deviceId": "local",
+   "title": "Onboarding flow",
+   "archived": false,
+   "spaceId": "s",
+   "config": {
+    "harness": "graff",
+    "model": "synthetic-model"
+   },
+   "lastMessageAt": "2026-10-30T00:00:00Z"
+  },
+  {
+   "id": "m",
+   "deviceId": "remote",
+   "title": "Billing webhooks",
+   "archived": false,
+   "spaceId": "x",
+   "config": {
+    "harness": "graff",
+    "model": "synthetic-model"
+   },
+   "lastMessageAt": "2026-10-30T00:00:00Z"
+  },
+  {
+   "id": "n",
+   "deviceId": "local",
+   "title": "Docs search",
+   "archived": false,
+   "spaceId": "r",
+   "config": {
+    "harness": "graff",
+    "model": "synthetic-model"
+   },
+   "lastMessageAt": "2026-10-30T00:00:00Z"
+  },
+  {
+   "id": "o",
+   "deviceId": "local",
+   "title": "Theme tokens",
+   "archived": false,
+   "spaceId": "s",
+   "config": {
+    "harness": "graff",
+    "model": "synthetic-model"
+   },
+   "lastMessageAt": "2026-10-30T00:00:00Z"
+  },
+  {
+   "id": "p",
+   "deviceId": "remote",
+   "title": "Crash symbols",
+   "archived": false,
+   "spaceId": "x",
+   "config": {
+    "harness": "graff",
+    "model": "synthetic-model"
+   },
+   "lastMessageAt": "2026-10-30T00:00:00Z"
+  }
+ ],
+ "sessionsBefore": [
+  [
+   {
+    "chatId": "d",
+    "status": "working",
+    "lastCompletedTurn": "d1",
+    "updatedAt": "2099-01-01T00:00:00Z"
+   }
+  ]
+ ],
+ "sessions": [
+  {
+   "chatId": "b",
+   "status": "working",
+   "updatedAt": "2099-01-01T00:00:00Z"
+  },
+  {
+   "chatId": "c",
+   "status": "awaitingInput",
+   "updatedAt": "2099-01-01T00:00:00Z"
+  },
+  {
+   "chatId": "d",
+   "status": "idle",
+   "lastCompletedTurn": "d2",
+   "updatedAt": "2026-10-30T00:00:00Z"
+  },
+  {
+   "chatId": "e",
+   "status": "errored",
+   "updatedAt": "2026-10-30T00:00:00Z"
+  },
+  {
+   "chatId": "g",
+   "status": "working",
+   "updatedAt": "2026-10-01T00:00:00Z"
+  },
+  {
+   "chatId": "m",
+   "status": "working",
+   "updatedAt": "2099-01-01T00:00:00Z"
+  }
+ ],
+ "open": "a",
+ "queue": [
+  {
+   "id": "q1",
+   "text": "Then tidy the changelog headings"
+  },
+  {
+   "id": "q2",
+   "text": "And bump the version"
+  }
+ ],
+ "transcripts": {
+  "a": [
+   {
+    "id": "u1",
+    "role": "user",
+    "parts": [
+     {
+      "id": "p",
+      "kind": "text",
+      "text": "Can you take a look at release notes?"
+     }
+    ]
+   },
+   {
+    "id": "a1",
+    "role": "assistant",
+    "status": "complete",
+    "parts": [
+     {
+      "id": "p",
+      "kind": "text",
+      "text": "I read through the code around release notes. Two things stand out: the retry path keeps a stale handle, and the tests only cover the happy path. I'll fix the first and add a case for the second."
+     }
+    ]
+   },
+   {
+    "id": "u2",
+    "role": "user",
+    "parts": [
+     {
+      "id": "p",
+      "kind": "text",
+      "text": "Sounds good, go ahead."
+     }
+    ]
+   },
+   {
+    "id": "a2",
+    "role": "assistant",
+    "status": "complete",
+    "parts": [
+     {
+      "id": "p",
+      "kind": "text",
+      "text": "Done with the handle: it is now released when the request ends. Writing the failing test next, then the fix."
+     }
+    ]
+   }
+  ],
+  "b": [
+   {
+    "id": "u1",
+    "role": "user",
+    "parts": [
+     {
+      "id": "p",
+      "kind": "text",
+      "text": "Can you take a look at flaky sync test?"
+     }
+    ]
+   },
+   {
+    "id": "a1",
+    "role": "assistant",
+    "status": "complete",
+    "parts": [
+     {
+      "id": "p",
+      "kind": "text",
+      "text": "I read through the code around flaky sync test. Two things stand out: the retry path keeps a stale handle, and the tests only cover the happy path. I'll fix the first and add a case for the second."
+     }
+    ]
+   },
+   {
+    "id": "u2",
+    "role": "user",
+    "parts": [
+     {
+      "id": "p",
+      "kind": "text",
+      "text": "Sounds good, go ahead."
+     }
+    ]
+   },
+   {
+    "id": "a2",
+    "role": "assistant",
+    "status": "streaming",
+    "parts": [
+     {
+      "id": "p",
+      "kind": "text",
+      "text": "Running the suite again with the new case added. So far the parser tests pass and"
+     }
+    ]
+   }
+  ],
+  "c": [
+   {
+    "id": "u1",
+    "role": "user",
+    "parts": [
+     {
+      "id": "p",
+      "kind": "text",
+      "text": "Can you take a look at port parser to zig?"
+     }
+    ]
+   },
+   {
+    "id": "a1",
+    "role": "assistant",
+    "status": "complete",
+    "parts": [
+     {
+      "id": "p",
+      "kind": "text",
+      "text": "I read through the code around port parser to zig. Two things stand out: the retry path keeps a stale handle, and the tests only cover the happy path. I'll fix the first and add a case for the second."
+     }
+    ]
+   },
+   {
+    "id": "u2",
+    "role": "user",
+    "parts": [
+     {
+      "id": "p",
+      "kind": "text",
+      "text": "Sounds good, go ahead."
+     }
+    ]
+   },
+   {
+    "id": "a2",
+    "role": "assistant",
+    "status": "complete",
+    "parts": [
+     {
+      "id": "p",
+      "kind": "text",
+      "text": "Done with the handle: it is now released when the request ends. Writing the failing test next, then the fix."
+     }
+    ]
+   }
+  ],
+  "d": [
+   {
+    "id": "u1",
+    "role": "user",
+    "parts": [
+     {
+      "id": "p",
+      "kind": "text",
+      "text": "Can you take a look at profile cold start?"
+     }
+    ]
+   },
+   {
+    "id": "a1",
+    "role": "assistant",
+    "status": "complete",
+    "parts": [
+     {
+      "id": "p",
+      "kind": "text",
+      "text": "I read through the code around profile cold start. Two things stand out: the retry path keeps a stale handle, and the tests only cover the happy path. I'll fix the first and add a case for the second."
+     }
+    ]
+   },
+   {
+    "id": "u2",
+    "role": "user",
+    "parts": [
+     {
+      "id": "p",
+      "kind": "text",
+      "text": "Sounds good, go ahead."
+     }
+    ]
+   },
+   {
+    "id": "a2",
+    "role": "assistant",
+    "status": "complete",
+    "parts": [
+     {
+      "id": "p",
+      "kind": "text",
+      "text": "Done with the handle: it is now released when the request ends. Writing the failing test next, then the fix."
+     }
+    ]
+   }
+  ],
+  "e": [
+   {
+    "id": "u1",
+    "role": "user",
+    "parts": [
+     {
+      "id": "p",
+      "kind": "text",
+      "text": "Can you take a look at triage crash reports?"
+     }
+    ]
+   },
+   {
+    "id": "a1",
+    "role": "assistant",
+    "status": "complete",
+    "parts": [
+     {
+      "id": "p",
+      "kind": "text",
+      "text": "I read through the code around triage crash reports. Two things stand out: the retry path keeps a stale handle, and the tests only cover the happy path. I'll fix the first and add a case for the second."
+     }
+    ]
+   },
+   {
+    "id": "u2",
+    "role": "user",
+    "parts": [
+     {
+      "id": "p",
+      "kind": "text",
+      "text": "Sounds good, go ahead."
+     }
+    ]
+   },
+   {
+    "id": "a2",
+    "role": "assistant",
+    "status": "complete",
+    "parts": [
+     {
+      "id": "p",
+      "kind": "text",
+      "text": "Done with the handle: it is now released when the request ends. Writing the failing test next, then the fix."
+     }
+    ]
+   }
+  ],
+  "f": [
+   {
+    "id": "u1",
+    "role": "user",
+    "parts": [
+     {
+      "id": "p",
+      "kind": "text",
+      "text": "Can you take a look at scroll physics?"
+     }
+    ]
+   },
+   {
+    "id": "a1",
+    "role": "assistant",
+    "status": "complete",
+    "parts": [
+     {
+      "id": "p",
+      "kind": "text",
+      "text": "I read through the code around scroll physics. Two things stand out: the retry path keeps a stale handle, and the tests only cover the happy path. I'll fix the first and add a case for the second."
+     }
+    ]
+   },
+   {
+    "id": "u2",
+    "role": "user",
+    "parts": [
+     {
+      "id": "p",
+      "kind": "text",
+      "text": "Sounds good, go ahead."
+     }
+    ]
+   },
+   {
+    "id": "a2",
+    "role": "assistant",
+    "status": "complete",
+    "parts": [
+     {
+      "id": "p",
+      "kind": "text",
+      "text": "Done with the handle: it is now released when the request ends. Writing the failing test next, then the fix."
+     }
+    ]
+   }
+  ],
+  "g": [
+   {
+    "id": "u1",
+    "role": "user",
+    "parts": [
+     {
+      "id": "p",
+      "kind": "text",
+      "text": "Can you take a look at queue retry logic?"
+     }
+    ]
+   },
+   {
+    "id": "a1",
+    "role": "assistant",
+    "status": "complete",
+    "parts": [
+     {
+      "id": "p",
+      "kind": "text",
+      "text": "I read through the code around queue retry logic. Two things stand out: the retry path keeps a stale handle, and the tests only cover the happy path. I'll fix the first and add a case for the second."
+     }
+    ]
+   },
+   {
+    "id": "u2",
+    "role": "user",
+    "parts": [
+     {
+      "id": "p",
+      "kind": "text",
+      "text": "Sounds good, go ahead."
+     }
+    ]
+   },
+   {
+    "id": "a2",
+    "role": "assistant",
+    "status": "complete",
+    "parts": [
+     {
+      "id": "p",
+      "kind": "text",
+      "text": "Done with the handle: it is now released when the request ends. Writing the failing test next, then the fix."
+     }
+    ]
+   }
+  ],
+  "h": [
+   {
+    "id": "u1",
+    "role": "user",
+    "parts": [
+     {
+      "id": "p",
+      "kind": "text",
+      "text": "Can you take a look at migration guide?"
+     }
+    ]
+   },
+   {
+    "id": "a1",
+    "role": "assistant",
+    "status": "complete",
+    "parts": [
+     {
+      "id": "p",
+      "kind": "text",
+      "text": "I read through the code around migration guide. Two things stand out: the retry path keeps a stale handle, and the tests only cover the happy path. I'll fix the first and add a case for the second."
+     }
+    ]
+   },
+   {
+    "id": "u2",
+    "role": "user",
+    "parts": [
+     {
+      "id": "p",
+      "kind": "text",
+      "text": "Sounds good, go ahead."
+     }
+    ]
+   },
+   {
+    "id": "a2",
+    "role": "assistant",
+    "status": "complete",
+    "parts": [
+     {
+      "id": "p",
+      "kind": "text",
+      "text": "Done with the handle: it is now released when the request ends. Writing the failing test next, then the fix."
+     }
+    ]
+   }
+  ],
+  "i": [
+   {
+    "id": "u1",
+    "role": "user",
+    "parts": [
+     {
+      "id": "p",
+      "kind": "text",
+      "text": "Can you take a look at roadmap review?"
+     }
+    ]
+   },
+   {
+    "id": "a1",
+    "role": "assistant",
+    "status": "complete",
+    "parts": [
+     {
+      "id": "p",
+      "kind": "text",
+      "text": "I read through the code around roadmap review. Two things stand out: the retry path keeps a stale handle, and the tests only cover the happy path. I'll fix the first and add a case for the second."
+     }
+    ]
+   },
+   {
+    "id": "u2",
+    "role": "user",
+    "parts": [
+     {
+      "id": "p",
+      "kind": "text",
+      "text": "Sounds good, go ahead."
+     }
+    ]
+   },
+   {
+    "id": "a2",
+    "role": "assistant",
+    "status": "complete",
+    "parts": [
+     {
+      "id": "p",
+      "kind": "text",
+      "text": "Done with the handle: it is now released when the request ends. Writing the failing test next, then the fix."
+     }
+    ]
+   }
+  ],
+  "j": [
+   {
+    "id": "u1",
+    "role": "user",
+    "parts": [
+     {
+      "id": "p",
+      "kind": "text",
+      "text": "Can you take a look at pricing page copy?"
+     }
+    ]
+   },
+   {
+    "id": "a1",
+    "role": "assistant",
+    "status": "complete",
+    "parts": [
+     {
+      "id": "p",
+      "kind": "text",
+      "text": "I read through the code around pricing page copy. Two things stand out: the retry path keeps a stale handle, and the tests only cover the happy path. I'll fix the first and add a case for the second."
+     }
+    ]
+   },
+   {
+    "id": "u2",
+    "role": "user",
+    "parts": [
+     {
+      "id": "p",
+      "kind": "text",
+      "text": "Sounds good, go ahead."
+     }
+    ]
+   },
+   {
+    "id": "a2",
+    "role": "assistant",
+    "status": "complete",
+    "parts": [
+     {
+      "id": "p",
+      "kind": "text",
+      "text": "Done with the handle: it is now released when the request ends. Writing the failing test next, then the fix."
+     }
+    ]
+   }
+  ],
+  "k": [
+   {
+    "id": "u1",
+    "role": "user",
+    "parts": [
+     {
+      "id": "p",
+      "kind": "text",
+      "text": "Can you take a look at audit icon sizes?"
+     }
+    ]
+   },
+   {
+    "id": "a1",
+    "role": "assistant",
+    "status": "complete",
+    "parts": [
+     {
+      "id": "p",
+      "kind": "text",
+      "text": "I read through the code around audit icon sizes. Two things stand out: the retry path keeps a stale handle, and the tests only cover the happy path. I'll fix the first and add a case for the second."
+     }
+    ]
+   },
+   {
+    "id": "u2",
+    "role": "user",
+    "parts": [
+     {
+      "id": "p",
+      "kind": "text",
+      "text": "Sounds good, go ahead."
+     }
+    ]
+   },
+   {
+    "id": "a2",
+    "role": "assistant",
+    "status": "complete",
+    "parts": [
+     {
+      "id": "p",
+      "kind": "text",
+      "text": "Done with the handle: it is now released when the request ends. Writing the failing test next, then the fix."
+     }
+    ]
+   }
+  ],
+  "l": [
+   {
+    "id": "u1",
+    "role": "user",
+    "parts": [
+     {
+      "id": "p",
+      "kind": "text",
+      "text": "Can you take a look at onboarding flow?"
+     }
+    ]
+   },
+   {
+    "id": "a1",
+    "role": "assistant",
+    "status": "complete",
+    "parts": [
+     {
+      "id": "p",
+      "kind": "text",
+      "text": "I read through the code around onboarding flow. Two things stand out: the retry path keeps a stale handle, and the tests only cover the happy path. I'll fix the first and add a case for the second."
+     }
+    ]
+   },
+   {
+    "id": "u2",
+    "role": "user",
+    "parts": [
+     {
+      "id": "p",
+      "kind": "text",
+      "text": "Sounds good, go ahead."
+     }
+    ]
+   },
+   {
+    "id": "a2",
+    "role": "assistant",
+    "status": "complete",
+    "parts": [
+     {
+      "id": "p",
+      "kind": "text",
+      "text": "Done with the handle: it is now released when the request ends. Writing the failing test next, then the fix."
+     }
+    ]
+   }
+  ],
+  "m": [
+   {
+    "id": "u1",
+    "role": "user",
+    "parts": [
+     {
+      "id": "p",
+      "kind": "text",
+      "text": "Can you take a look at billing webhooks?"
+     }
+    ]
+   },
+   {
+    "id": "a1",
+    "role": "assistant",
+    "status": "complete",
+    "parts": [
+     {
+      "id": "p",
+      "kind": "text",
+      "text": "I read through the code around billing webhooks. Two things stand out: the retry path keeps a stale handle, and the tests only cover the happy path. I'll fix the first and add a case for the second."
+     }
+    ]
+   },
+   {
+    "id": "u2",
+    "role": "user",
+    "parts": [
+     {
+      "id": "p",
+      "kind": "text",
+      "text": "Sounds good, go ahead."
+     }
+    ]
+   },
+   {
+    "id": "a2",
+    "role": "assistant",
+    "status": "streaming",
+    "parts": [
+     {
+      "id": "p",
+      "kind": "text",
+      "text": "Running the suite again with the new case added. So far the parser tests pass and"
+     }
+    ]
+   }
+  ],
+  "n": [
+   {
+    "id": "u1",
+    "role": "user",
+    "parts": [
+     {
+      "id": "p",
+      "kind": "text",
+      "text": "Can you take a look at docs search?"
+     }
+    ]
+   },
+   {
+    "id": "a1",
+    "role": "assistant",
+    "status": "complete",
+    "parts": [
+     {
+      "id": "p",
+      "kind": "text",
+      "text": "I read through the code around docs search. Two things stand out: the retry path keeps a stale handle, and the tests only cover the happy path. I'll fix the first and add a case for the second."
+     }
+    ]
+   },
+   {
+    "id": "u2",
+    "role": "user",
+    "parts": [
+     {
+      "id": "p",
+      "kind": "text",
+      "text": "Sounds good, go ahead."
+     }
+    ]
+   },
+   {
+    "id": "a2",
+    "role": "assistant",
+    "status": "complete",
+    "parts": [
+     {
+      "id": "p",
+      "kind": "text",
+      "text": "Done with the handle: it is now released when the request ends. Writing the failing test next, then the fix."
+     }
+    ]
+   }
+  ],
+  "o": [
+   {
+    "id": "u1",
+    "role": "user",
+    "parts": [
+     {
+      "id": "p",
+      "kind": "text",
+      "text": "Can you take a look at theme tokens?"
+     }
+    ]
+   },
+   {
+    "id": "a1",
+    "role": "assistant",
+    "status": "complete",
+    "parts": [
+     {
+      "id": "p",
+      "kind": "text",
+      "text": "I read through the code around theme tokens. Two things stand out: the retry path keeps a stale handle, and the tests only cover the happy path. I'll fix the first and add a case for the second."
+     }
+    ]
+   },
+   {
+    "id": "u2",
+    "role": "user",
+    "parts": [
+     {
+      "id": "p",
+      "kind": "text",
+      "text": "Sounds good, go ahead."
+     }
+    ]
+   },
+   {
+    "id": "a2",
+    "role": "assistant",
+    "status": "complete",
+    "parts": [
+     {
+      "id": "p",
+      "kind": "text",
+      "text": "Done with the handle: it is now released when the request ends. Writing the failing test next, then the fix."
+     }
+    ]
+   }
+  ],
+  "p": [
+   {
+    "id": "u1",
+    "role": "user",
+    "parts": [
+     {
+      "id": "p",
+      "kind": "text",
+      "text": "Can you take a look at crash symbols?"
+     }
+    ]
+   },
+   {
+    "id": "a1",
+    "role": "assistant",
+    "status": "complete",
+    "parts": [
+     {
+      "id": "p",
+      "kind": "text",
+      "text": "I read through the code around crash symbols. Two things stand out: the retry path keeps a stale handle, and the tests only cover the happy path. I'll fix the first and add a case for the second."
+     }
+    ]
+   },
+   {
+    "id": "u2",
+    "role": "user",
+    "parts": [
+     {
+      "id": "p",
+      "kind": "text",
+      "text": "Sounds good, go ahead."
+     }
+    ]
+   },
+   {
+    "id": "a2",
+    "role": "assistant",
+    "status": "complete",
+    "parts": [
+     {
+      "id": "p",
+      "kind": "text",
+      "text": "Done with the handle: it is now released when the request ends. Writing the failing test next, then the fix."
+     }
+    ]
+   }
+  ]
+ },
+ "steps": [
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "press": "cmd+d"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "click": "Flaky sync test"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "press": "cmd+d"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "click": "Port parser to Zig"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "press": "cmd+d"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "click": "Profile cold start"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s01"
+  },
+  {
+   "press": "cmd+["
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "press": "cmd+["
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "press": "cmd+]"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "clickAt": [
+    306,
+    50
+   ]
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s02"
+  },
+  {
+   "resize": [
+    1440,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    1434,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    1428,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    1422,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    1416,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    1410,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    1404,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    1398,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    1392,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    1386,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    1380,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    1374,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    1368,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    1362,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    1356,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    1350,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    1344,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    1338,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    1332,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    1326,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    1320,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    1314,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    1308,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    1302,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    1296,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    1290,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    1284,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    1278,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    1272,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    1266,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    1260,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    1254,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    1248,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    1242,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    1236,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    1230,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    1224,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    1218,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    1212,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    1206,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    1200,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    1194,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    1188,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    1182,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    1176,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    1170,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    1164,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    1158,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    1152,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    1146,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    1140,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    1134,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    1128,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    1122,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    1116,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    1110,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    1104,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    1098,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    1092,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    1086,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    1080,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    1074,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    1068,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    1062,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    1056,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    1050,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    1044,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    1038,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    1032,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    1026,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    1020,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    1014,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    1008,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    1002,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    996,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    990,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    984,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    978,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    972,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    966,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    960,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    954,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    948,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    942,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    936,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    930,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    924,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    918,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    912,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    906,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    900,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    900,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    910,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    920,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    930,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    940,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    950,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    960,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    970,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    980,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    990,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    1000,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    1010,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    1020,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    1030,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    1040,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    1050,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    1060,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    1070,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    1080,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    1090,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    1100,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    1110,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    1120,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    1130,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    1140,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    1150,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    1160,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    1170,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    1180,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    1190,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    1200,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    1210,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    1220,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    1230,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    1240,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    1250,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    1260,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    1270,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    1280,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    1290,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    1300,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    1310,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    1320,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    1330,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    1340,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    1350,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    1360,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    1370,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    1380,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    1390,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    1400,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    1410,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    1420,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    1430,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    1440,
+    900
+   ]
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "resize": [
+    1440,
+    900
+   ]
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s07"
+  },
+  {
+   "newTabChat": "e"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "newTabChat": "f"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "newTabChat": "g"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "newTabChat": "h"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "newTabChat": "i"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "newTabChat": "j"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "newTabChat": "k"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "newTabChat": "l"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "newTabChat": "m"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "clickPrefix": "+"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "type": "mig"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "press": "enter"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  },
+  {
+   "wait": 0.016666666666666666
+  },
+  {
+   "snap": "s05"
+  }
+ ]
+}

@@ -47,6 +47,30 @@ pub const Harness = struct {
         };
         return null;
     }
+    fn captionControl(h: *Harness) !u32 {
+        for (h.t.ctx.nodes.items, 0..) |node, i| {
+            if (!node.style.control or node.rect.h != 28) continue;
+            var child = node.first_child;
+            while (child != std.math.maxInt(u32)) : (child = h.t.ctx.nodes.items[child].next) {
+                const dot = h.t.ctx.nodes.items[child];
+                if (dot.rect.w == 5 and dot.rect.h == 5) return @intCast(i);
+            }
+        }
+        return error.MissingChatCaptionControl;
+    }
+    fn button(h: *Harness, comptime name: []const u8) !ui.Rect {
+        for (h.t.ctx.nodes.items, 0..) |node, i| switch (node.content) {
+            .image => |im| if (node.rect.y < chrome.header_height and im.source == .encoded and std.mem.eql(u8, im.source.encoded, @import("icons_svg").get(name))) {
+                var at: u32 = @intCast(i);
+                while (at != std.math.maxInt(u32)) : (at = h.t.ctx.nodes.items[at].parent) {
+                    const parent = h.t.ctx.nodes.items[at];
+                    if (parent.style.control and parent.rect.w == 24 and parent.rect.h == 24) return parent.rect;
+                }
+            },
+            else => {},
+        };
+        return error.MissingTitlebarButton;
+    }
     fn snap(h: *Harness, name: []const u8) void {
         const dir = std.c.getenv("NANO_SNAP_DIR") orelse return;
         var buf: [1024]u8 = undefined;
@@ -58,6 +82,235 @@ fn replace(list: anytype, text: []const u8) !void {
     var parsed = try std.json.parseFromSlice(std.json.Value, testing.allocator, text, .{});
     defer parsed.deinit();
     try list.replace(parsed.value);
+}
+
+test "single Zen chat ends beside the device and controls with or without its sidebar" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    h.a.settings.applyUiMode(.zen);
+    try testing.expectEqual(@as(usize, 1), h.a.tabs.items.items.len);
+
+    var flat = true;
+    var sidebar_x: ?f32 = null;
+    for ([_]bool{ true, false }) |sidebar_open| {
+        h.a.view.sidebar_open = sidebar_open;
+        h.t.settle(1);
+        h.snap(if (sidebar_open) "caption-sidebar-open" else "caption-sidebar-closed");
+        const cap = h.t.ctx.nodes.items[try h.captionControl()];
+        flat = flat and (if (cap.style.background) |bg| bg.a == 0 else true) and
+            cap.style.border == null and cap.style.shadows.len == 0;
+
+        const native_caption = @import("window_chrome.zig");
+        const utilities = strip.rendering.utilityWidth(&h.a);
+        const expected_end = h.t.ctx.size.w - native_caption.trailing - utilities - 10 - chrome.device_room - 12;
+        try testing.expectApproxEqAbs(expected_end, cap.rect.x + cap.rect.w, 1);
+        const sidebar = try h.button("sidebar-minimalistic-left");
+        try testing.expectApproxEqAbs(h.t.ctx.size.w - native_caption.trailing - 10, sidebar.x + sidebar.w, 1);
+        try testing.expectApproxEqAbs(@as(f32, 21), sidebar.y + sidebar.h / 2, 0.01);
+        if (sidebar_x) |x| try testing.expectApproxEqAbs(x, sidebar.x, 1) else sidebar_x = sidebar.x;
+        if (sidebar_open) {
+            try testing.expectError(error.MissingTitlebarButton, h.button("list"));
+        } else {
+            const history = try h.button("list");
+            const mode = try h.button("magic-stick-3");
+            try testing.expect(history.x < mode.x and mode.x < sidebar.x);
+            try testing.expect(history.x >= cap.rect.x + cap.rect.w);
+            try testing.expectApproxEqAbs(@as(f32, 21), history.y + history.h / 2, 0.01);
+            try testing.expectApproxEqAbs(@as(f32, 21), mode.y + mode.h / 2, 0.01);
+        }
+    }
+    h.a.view.full_screen = true;
+    h.t.settle(1);
+    h.snap("caption-fullscreen");
+    try testing.expect(flat);
+    try testing.expectEqualStrings("a", h.a.selected.?);
+}
+
+test "session navigation parity opens archived history outside a blank split pane" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    try replace(&h.a.chats,
+        \\[ {"id":"a","deviceId":"local","title":"Live session","spaceId":"local-project","archived":false},
+        \\  {"id":"history","deviceId":"local","title":"Archived session","spaceId":"local-project","archived":true} ]
+    );
+    h.a.settings.applyUiMode(.developer);
+    h.a.splitPane(.horizontal);
+    const live = h.a.tabs.active;
+    try testing.expect(h.a.selected == null);
+    h.a.openChatInTab("history");
+    h.t.settle(2);
+    h.snap("archive-split");
+
+    try testing.expectEqualStrings("history", h.a.selected.?);
+    try testing.expectEqual(@as(usize, 2), h.a.tabs.items.items.len);
+    try testing.expect(h.a.tabs.active != live);
+    try testing.expect(h.a.tabs.layout() == null);
+    const history = h.a.tabs.active;
+    h.a.showTab(live);
+    h.a.openChatInTab("history");
+    try testing.expectEqual(history, h.a.tabs.active);
+    try testing.expectEqual(@as(usize, 2), h.a.tabs.items.items.len);
+    h.a.closeTab(history);
+    try testing.expectEqual(live, h.a.tabs.active);
+    const split = h.a.tabs.layout() orelse return error.MissingSplit;
+    try testing.expectEqual(@as(usize, 2), split.panes.items.len);
+    try testing.expectEqualStrings("a", split.panes.items[0].?);
+    try testing.expectEqual(@as(usize, 1), split.focus);
+    try testing.expect(split.panes.items[1] == null and h.a.selected == null);
+}
+
+test "session parity followup restores split picks without replacing either chat prompt" {
+    for ([_]bool{ false, true }) |new_workspace| {
+        var h: Harness = undefined;
+        try h.init(true);
+        defer h.deinit();
+        h.a.newTab();
+        h.a.showTab(0);
+        if (h.a.new_model) |old| h.a.retireSlice(old);
+        h.a.new_model = try h.a.gpa.dupe(u8, "alpha-pick");
+        h.a.composer.set("Unsent Alpha prompt");
+        h.a.splitOpening(.horizontal, "b");
+        if (h.a.new_model) |old| h.a.retireSlice(old);
+        h.a.new_model = try h.a.gpa.dupe(u8, "beta-pick");
+        h.a.composer.set("Unsent Beta prompt");
+
+        if (new_workspace) h.a.newWorkspaceSession() else h.a.showTab(1);
+        if (h.a.new_model) |old| h.a.retireSlice(old);
+        h.a.new_model = try h.a.gpa.dupe(u8, "other-workspace-pick");
+        h.a.openChatInTab("b");
+        try testing.expectEqualStrings("b", h.a.selected.?);
+        try testing.expectEqualStrings("Unsent Beta prompt", h.a.composer.text());
+        try testing.expectEqualStrings("beta-pick", h.a.new_model orelse "");
+
+        h.a.openChatInTab("a");
+        try testing.expectEqualStrings("Unsent Alpha prompt", h.a.composer.text());
+        try testing.expectEqualStrings("alpha-pick", h.a.new_model orelse "");
+        h.a.openChatInTab("b");
+        try testing.expectEqualStrings("Unsent Beta prompt", h.a.composer.text());
+        try testing.expectEqualStrings("beta-pick", h.a.new_model orelse "");
+        try testing.expectEqual(@as(usize, 2), h.a.tabs.layout().?.panes.items.len);
+    }
+}
+
+test "session parity followup clicking the selected session returns input from expanded Host and Files" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    h.a.settings.applyUiMode(.developer);
+    h.a.settings.setText("sidebarOrganization", "inOneList");
+    h.a.settings.setText("sidebarLastActivity", "all");
+    h.a.splitOpening(.horizontal, "b");
+    h.a.composer.set("Unsent Beta prompt");
+    const workspace_count = h.a.tabs.items.items.len;
+    for ([_]strip.Panel{ .host, .files }) |cover| {
+        h.a.view.strip.focused = cover;
+        h.a.view.strip.expanded = cover;
+        h.t.settle(2);
+        try testing.expect(!@import("app_question.zig").ownsActivePane(&h.a));
+        var target: ?ui.Rect = null;
+        for (h.t.ctx.nodes.items) |node| switch (node.content) {
+            .text => |tx| if (std.mem.eql(u8, tx.str, "Beta") and node.rect.x < h.a.view.sidebar_width) {
+                if (target == null or node.rect.y > target.?.y) target = node.rect;
+            },
+            else => {},
+        };
+        const row = target orelse return error.MissingSelectedSessionRow;
+        h.t.click(row.x + row.w / 2, row.y + row.h / 2);
+        h.t.settle(2);
+
+        try testing.expectEqualStrings("b", h.a.selected.?);
+        try testing.expect(@import("app_question.zig").ownsActivePane(&h.a));
+        try testing.expectEqualStrings("Unsent Beta prompt", h.a.composer.text());
+        try testing.expectEqual(workspace_count, h.a.tabs.items.items.len);
+        const split = h.a.tabs.layout().?;
+        try testing.expectEqual(@as(usize, 1), split.focus);
+        try testing.expectEqual(@as(usize, 2), split.panes.items.len);
+        try testing.expectEqualStrings("a", split.panes.items[0].?);
+    }
+}
+
+test "session parity followup opening a live chat leaves an archive-only workspace alone" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    try replace(&h.a.chats,
+        \\[ {"id":"a","deviceId":"local","title":"Alpha","spaceId":"local-project","archived":false},
+        \\  {"id":"archive","deviceId":"local","title":"Older session","spaceId":"local-project","archived":true},
+        \\  {"id":"next","deviceId":"local","title":"Newer session","spaceId":"local-project","archived":false} ]
+    );
+    h.a.openChatInTab("archive");
+    const archive = h.a.tabs.active;
+    try testing.expect(archive != 0);
+    try testing.expect(h.a.tabs.layout() == null);
+    // Creating a new workspace can give the old archive view a one-pane
+    // layout shell. It is still a standalone archive, not a live group.
+    h.a.newWorkspaceSession();
+    h.a.closeTab(h.a.tabs.active);
+    try testing.expectEqual(archive, h.a.tabs.active);
+    try testing.expectEqual(@as(usize, 1), h.a.tabs.layout().?.panes.items.len);
+    h.a.openChatInTab("next");
+    try testing.expectEqualStrings("next", h.a.selected.?);
+    try testing.expectEqual(@as(usize, 0), h.a.tabs.active);
+    try testing.expectEqual(archive, h.a.tabs.find("archive").?.tab);
+    try testing.expectEqual(@as(usize, 0), h.a.tabs.find("a").?.tab);
+    try testing.expectEqual(@as(usize, 2), h.a.tabs.items.items.len);
+    h.a.showTab(archive);
+    try testing.expectEqualStrings("archive", h.a.selected.?);
+    try testing.expectEqual(@as(usize, 1), h.a.tabs.layout().?.groups[0].count());
+}
+
+test "session parity followup blank pane reuse only checks attachments owned by its composer" {
+    const attachments = @import("app_attachments.zig");
+    for ([_]bool{ false, true }) |attached_to_blank| {
+        var h: Harness = undefined;
+        try h.init(true);
+        defer h.deinit();
+        if (attached_to_blank) h.a.splitPane(.horizontal);
+        try attachments.stage(&h.a, "synthetic.txt", "Synthetic attachment");
+        if (!attached_to_blank) h.a.splitPane(.horizontal);
+        try testing.expect(h.a.selected == null);
+        const workspace = h.a.tabs.active;
+        h.a.openChatInTab("b");
+        try testing.expectEqualStrings("b", h.a.selected.?);
+        if (attached_to_blank) {
+            try testing.expect(h.a.tabs.active != workspace);
+            h.a.showTab(workspace);
+            try testing.expect(h.a.selected == null);
+        } else {
+            try testing.expectEqual(workspace, h.a.tabs.active);
+            try testing.expectEqual(@as(usize, 1), h.a.tabs.layout().?.focus);
+            h.a.openChatInTab("a");
+        }
+        try testing.expectEqual(@as(usize, 1), attachments.count(&h.a));
+    }
+}
+
+test "session parity followup two blank split panes keep their own attachments" {
+    const attachments = @import("app_attachments.zig");
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    h.a.settings.applyUiMode(.developer);
+    h.a.newWorkspaceSession();
+    const workspace = h.a.tabs.active;
+    try attachments.stage(&h.a, "synthetic.txt", "Synthetic attachment");
+    h.a.splitPane(.horizontal);
+    try testing.expect(h.a.selected == null);
+    const attachments_on_right = attachments.count(&h.a);
+    h.a.openChatInTab("b");
+    h.t.settle(2);
+    h.snap("blank-split-attachment");
+
+    try testing.expectEqual(@as(usize, 0), attachments_on_right);
+    try testing.expectEqual(workspace, h.a.tabs.active);
+    try testing.expectEqualStrings("b", h.a.selected.?);
+    try testing.expectEqual(@as(usize, 1), h.a.tabs.layout().?.focus);
+    try testing.expectEqual(@as(usize, 0), attachments.count(&h.a));
+    h.a.focusPane(0);
+    try testing.expect(h.a.selected == null);
+    try testing.expectEqual(@as(usize, 1), attachments.count(&h.a));
 }
 
 test "question tab attention remains visible with hidden sidebar without selecting the question chat" {
@@ -76,14 +329,16 @@ test "question tab attention remains visible with hidden sidebar without selecti
         if (mode == 2) h.a.splitPane(.horizontal);
         const selected = if (h.a.selected) |id| try testing.allocator.dupe(u8, id) else null;
         defer if (selected) |id| testing.allocator.free(id);
+        const view_status = @import("view_status.zig");
+        var drawn: std.ArrayList(view_status.Drawn) = .empty;
+        defer drawn.deinit(testing.allocator);
+        view_status.test_drawn = &drawn;
+        defer view_status.test_drawn = null;
         h.t.settle(1);
         var markers: usize = 0;
-        for (h.t.ctx.nodes.items) |node| switch (node.content) {
-            .text => |tx| if (std.mem.eql(u8, tx.str, "?") and node.rect.y < h.a.view.chrome.y) {
-                markers += 1;
-            },
-            else => {},
-        };
+        for (drawn.items) |d| {
+            if (d.surface == .tab and d.state == .needs_you) markers += 1;
+        }
         try testing.expect(markers > 0);
         try testing.expectEqual(@as(f32, 0), h.a.view.sidebar_width);
         if (selected) |id| try testing.expectEqualStrings(id, h.a.selected.?) else try testing.expect(h.a.selected == null);
@@ -182,6 +437,93 @@ test "a legacy saved active chat reopens when openTabs has no rows" {
     try testing.expectEqualStrings("b", h.a.selected.?);
 }
 
+/// A launch with `saved` tabs, before the first sync: the boot tab alone,
+/// focused, its composer empty. `parked`: the saved chat "a" has an unsent
+/// prompt of its own from the last run.
+fn bootWait(h: *Harness, saved: []const u8, parked: ?[]const u8) void {
+    if (parked) |text| {
+        h.a.select("a", null);
+        h.a.composer.set(text);
+    }
+    h.a.select(null, null);
+    h.a.composer.clear();
+    h.a.settings.apply(saved);
+    h.a.tabs.setCurrent(null);
+    h.a.tabs_ready = false;
+    h.t.frame();
+    h.t.frame();
+}
+
+test "perceived speed: during the saved-tabs wait the composer takes typing over an empty pane" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    bootWait(&h,
+        \\{"openTabs":["b","a"],"lastChatId":"a"}
+    , null);
+    // No greeting or starters flash up for a chat about to reopen...
+    try testing.expect(!h.t.containsText("What should Graff do?"));
+    // ...but the composer is there from the first frame, and takes typing.
+    // (`ctx.frame` counts on at the end of each frame.)
+    try testing.expectEqual(h.t.ctx.frame, h.a.view.composer_frame + 1);
+    h.t.typeText("typed during the wait");
+    h.t.frame();
+    try testing.expectEqualStrings("typed during the wait", h.a.composer.text());
+}
+
+test "perceived speed: a boot draft keeps its own focused tab when the saved tabs restore" {
+    for ([_]?[]const u8{ null, "parked for a" }) |parked| {
+        var h: Harness = undefined;
+        try h.init(true);
+        defer h.deinit();
+        bootWait(&h,
+            \\{"openTabs":["b","a"],"lastChatId":"a"}
+        , parked);
+        h.t.typeText("typed during the wait");
+        h.t.frame();
+        // The first sync.
+        h.a.restoreTabs();
+        h.t.frame();
+        // Both saved tabs came back, in order, and the draft kept a tab of
+        // its own after them, with the focus and the caret.
+        try testing.expect(h.a.tabs_ready);
+        try testing.expectEqual(@as(usize, 3), h.a.tabs.items.items.len);
+        try testing.expectEqualStrings("b", h.a.tabs.items.items[0].?);
+        try testing.expectEqualStrings("a", h.a.tabs.items.items[1].?);
+        try testing.expect(h.a.tabs.items.items[2] == null);
+        try testing.expectEqual(@as(usize, 2), h.a.tabs.active);
+        try testing.expect(h.a.selected == null);
+        try testing.expectEqualStrings("typed during the wait", h.a.composer.text());
+        // The saved chat's own prompt is untouched.
+        h.a.showTab(1);
+        h.t.frame();
+        try testing.expectEqualStrings(parked orelse "", h.a.composer.text());
+        // And the boot draft is still there to come back to.
+        h.a.showTab(2);
+        h.t.frame();
+        try testing.expectEqualStrings("typed during the wait", h.a.composer.text());
+    }
+}
+
+test "perceived speed: a restore that never comes gives way to the new-chat screen and keeps the draft" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    bootWait(&h,
+        \\{"openTabs":["b"],"lastChatId":"b"}
+    , null);
+    h.t.typeText("typed before the give-up");
+    h.t.advance(@floatCast(@import("view_newchat.zig").boot_hold_s + 0.5));
+    h.t.frame();
+    try testing.expect(h.t.containsText("What should Graff do?"));
+    try testing.expectEqualStrings("typed before the give-up", h.a.composer.text());
+    // A sync that does land late still restores, beside the draft.
+    h.a.restoreTabs();
+    h.t.frame();
+    try testing.expectEqual(@as(usize, 2), h.a.tabs.items.items.len);
+    try testing.expectEqualStrings("typed before the give-up", h.a.composer.text());
+}
+
 test "unified strip: one panel has top folder tabs and a 42px content boundary" {
     for ([_]bool{ true, false }) |dark| {
         var h: Harness = undefined;
@@ -214,6 +556,9 @@ test "unified strip: split slots own both titles without a second peer header" {
     for (h.t.ctx.nodes.items) |node| switch (node.content) {
         .text => |tx| {
             if (node.rect.x < h.a.view.sidebar_width) continue;
+            // The top row's split tab keeps Alpha's name while the focused
+            // pane is a new chat (`top_bar_rules.splitTabTitle`): not a header.
+            if (node.rect.y < chrome.header_height) continue;
             if (std.mem.eql(u8, tx.str, "Alpha")) {
                 try testing.expect(alpha == null);
                 try testing.expect(node.rect.y >= chrome.header_height and node.rect.y < h.a.view.chrome.y);
@@ -327,6 +672,263 @@ test "unified strip: parked draft metadata names its own folder and computer" {
     try testing.expectEqualStrings("No project", strip.folder(&h.a, .{ .chat = 1 }).?.name);
 }
 
+/// The states the sidebar and the tab strip drew for `chat` this frame.
+fn drawnFor(drawn: []const @import("view_status.zig").Drawn, surface: @import("view_status.zig").Surface, chat: []const u8) ?@import("session_state.zig").State {
+    var found: ?@import("session_state.zig").State = null;
+    for (drawn) |*d| if (d.surface == surface and std.mem.eql(u8, d.chat(), chat)) {
+        found = d.state;
+    };
+    return found;
+}
+
+test "unified status: a tab and its sidebar row show the same state for every state" {
+    const view_status = @import("view_status.zig");
+    const State = @import("session_state.zig").State;
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    try replace(&h.a.chats,
+        \\[{"id":"a","deviceId":"local","title":"Alpha","spaceId":"local-project","archived":false,"lastMessageAt":"2026-11-30T00:00:00Z"},
+        \\ {"id":"b","deviceId":"remote","title":"Beta","spaceId":"remote-project","archived":false}]
+    );
+    // "a" sits in an inactive tab; "b" is open and settled.
+    h.a.openChatInTab("b");
+    h.t.settle(1);
+    const now = h.a.nowMs();
+    // In order, since the session tracker remembers: a settled run first
+    // seen proves nothing (unread), then a run that finishes (finished).
+    const cases = [_]struct { State, []const []const u8, i64 }{
+        .{
+            .unread,
+            &.{
+                \\[{"chatId":"a","status":"idle","lastCompletedTurn":"turn-1","updatedAt":"2026-11-30T00:00:01Z"}]
+            },
+            0,
+        },
+        .{
+            .finished,
+            &.{
+                \\[{"chatId":"a","status":"working","lastCompletedTurn":"turn-1","updatedAt":"2026-11-30T00:00:02Z"}]
+                ,
+                \\[{"chatId":"a","status":"idle","lastCompletedTurn":"turn-2","updatedAt":"2026-11-30T00:00:03Z"}]
+            },
+            0,
+        },
+        .{
+            .working,
+            &.{
+                \\[{"chatId":"a","status":"working","lastCompletedTurn":"turn-2"}]
+            },
+            1_000,
+        },
+        .{
+            .stale,
+            &.{
+                \\[{"chatId":"a","status":"working","lastCompletedTurn":"turn-2"}]
+            },
+            90_000,
+        },
+        .{
+            .needs_you,
+            &.{
+                \\[{"chatId":"a","status":"awaitingInput","lastCompletedTurn":"turn-2"}]
+            },
+            3_600_000,
+        },
+        .{
+            .failed,
+            &.{
+                \\[{"chatId":"a","status":"errored","lastCompletedTurn":"turn-2"}]
+            },
+            1_000,
+        },
+    };
+    for (cases) |case| {
+        for (case[1]) |snapshot| try replace(&h.a.sessions, snapshot);
+        // A non-zero age restamps the row relative to the real clock.
+        if (case[2] > 0) h.a.sessions.items[0].updated_ms = now - case[2];
+        var drawn: std.ArrayList(view_status.Drawn) = .empty;
+        defer drawn.deinit(testing.allocator);
+        view_status.test_drawn = &drawn;
+        defer view_status.test_drawn = null;
+        h.t.settle(1);
+        const row = drawnFor(drawn.items, .sidebar, "a") orelse {
+            std.debug.print("no sidebar glyph for {s}\n", .{@tagName(case[0])});
+            return error.MissingSidebarState;
+        };
+        const tab = drawnFor(drawn.items, .tab, "a") orelse {
+            std.debug.print("no tab glyph for {s}\n", .{@tagName(case[0])});
+            return error.MissingTabState;
+        };
+        try testing.expectEqual(case[0], row);
+        try testing.expectEqual(row, tab);
+    }
+}
+
+test "queued follow-ups show on the open session's row in Zen and compact rows" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    for ([_]bool{ false, true }) |compact| {
+        if (compact) {
+            h.a.settings.applyUiMode(.developer);
+            h.a.settings.set(.sidebar_compact, true);
+        }
+        try replace(&h.a.queue,
+            \\[{"id":"q1","text":"first synthetic follow-up"},{"id":"q2","text":"second synthetic follow-up"}]
+        );
+        h.t.settle(1);
+        try testing.expect(h.t.hasText("2 queued"));
+        try replace(&h.a.queue, "[]");
+        h.t.settle(1);
+        try testing.expect(!h.t.hasText("2 queued"));
+        try testing.expect(!h.t.hasText("0 queued"));
+    }
+}
+
+/// The open session's title on its sidebar row, and the texts drawn after
+/// it on the same line (the queued chip, the time).
+const RowTexts = struct { title: []const u8, title_rect: ui.Rect, title_box: ui.Rect, after: [8][]const u8 = undefined, after_len: usize = 0 };
+
+fn sessionRowTexts(h: *Harness, prefix: []const u8) ?RowTexts {
+    const nodes = h.t.ctx.nodes.items;
+    var found: ?usize = null;
+    // The session list is under the open workspaces: the lowest match.
+    for (nodes, 0..) |n, i| switch (n.content) {
+        .text => |tx| if (n.rect.x < h.a.view.sidebar_width and std.mem.startsWith(u8, tx.str, prefix)) {
+            if (found == null or n.rect.y > nodes[found.?].rect.y) found = i;
+        },
+        else => {},
+    };
+    const i = found orelse return null;
+    const title = nodes[i];
+    // The box that clips the title: the room it is given on the row.
+    var box = title.rect;
+    var at = title.parent;
+    while (at != std.math.maxInt(u32)) : (at = nodes[at].parent) {
+        if (nodes[at].style.clip) {
+            box = nodes[at].rect;
+            break;
+        }
+    }
+    var out: RowTexts = .{ .title = title.content.text.str, .title_rect = title.rect, .title_box = box };
+    const mid = title.rect.y + title.rect.h / 2;
+    for (nodes) |n| switch (n.content) {
+        .text => |tx| if (n.rect.x >= box.x + box.w - 1 and n.rect.x < h.a.view.sidebar_width and n.rect.y <= mid and n.rect.y + n.rect.h >= mid and out.after_len < out.after.len) {
+            out.after[out.after_len] = tx.str;
+            out.after_len += 1;
+        },
+        else => {},
+    };
+    return out;
+}
+
+test "queued chip: a narrow row keeps its title and steps the chip down, a wide row shows it whole" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    try replace(&h.a.chats,
+        \\[{"id":"a","deviceId":"local","title":"Tidy the synthetic field notes","spaceId":"local-project","archived":false},
+        \\ {"id":"b","deviceId":"remote","title":"Beta","spaceId":"remote-project","archived":false}]
+    );
+    h.a.settings.applyUiMode(.developer);
+    h.a.settings.set(.sidebar_compact, true);
+    try replace(&h.a.queue,
+        \\[{"id":"q1","text":"first synthetic follow-up"},{"id":"q2","text":"second synthetic follow-up"}]
+    );
+    // The narrowest sidebar: the title keeps its room and is cut with an
+    // ellipsis; the chip gives up its words first.
+    h.a.settings.setNumber("sidebarWidth", @import("settings.zig").sidebar_min);
+    h.t.settle(2);
+    const narrow = sessionRowTexts(&h, "Tidy the") orelse return error.MissingSessionRow;
+    try testing.expect(narrow.title_box.w >= 80);
+    // Cut where its box ends, not clipped mid-glyph past the ellipsis.
+    try testing.expect(narrow.title_rect.x + narrow.title_rect.w <= narrow.title_box.x + narrow.title_box.w + 0.5);
+    try testing.expect(std.mem.endsWith(u8, narrow.title, "…"));
+    for (narrow.after[0..narrow.after_len]) |s| try testing.expect(!std.mem.eql(u8, s, "2 queued"));
+    // Its words stay on the row's tooltip.
+    h.t.moveTo(1, 700);
+    h.t.advance(0.1);
+    h.t.moveTo(narrow.title_box.x + narrow.title_box.w / 2, narrow.title_box.y + narrow.title_box.h / 2);
+    h.t.advance(0.8);
+    const tip = h.t.tooltipText() orelse return error.MissingRowTooltip;
+    try testing.expect(std.mem.indexOf(u8, tip, "2 queued") != null);
+    h.t.moveTo(1, 700);
+    h.t.advance(0.1);
+    // The widest sidebar: the whole title and the whole chip.
+    h.a.settings.setNumber("sidebarWidth", @import("settings.zig").sidebar_max);
+    h.t.settle(2);
+    const wide = sessionRowTexts(&h, "Tidy the") orelse return error.MissingSessionRow;
+    try testing.expectEqualStrings("Tidy the synthetic field notes", wide.title);
+    const chip = for (wide.after[0..wide.after_len]) |s| {
+        if (std.mem.eql(u8, s, "2 queued")) break true;
+    } else false;
+    try testing.expect(chip);
+}
+
+test "queued follow-ups: the row's chip counts the queue an optimistic removal shows" {
+    const queue = @import("queue.zig");
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    h.a.caps.queue = true;
+    h.a.caps.actions = true;
+    const rows = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\{"items":[{"id":"q1","text":"first synthetic follow-up"},{"id":"q2","text":"second synthetic follow-up"}]}
+    , .{});
+    defer rows.deinit();
+    try h.a.queue.replace(queue.items(rows.value));
+    h.a.engine.scene = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\{"RemoveQueuedMessage":{"removed":true}}
+    , .{});
+    h.t.settle(1);
+    try testing.expect(h.t.hasText("2 queued"));
+    // Removed on this frame, before the engine answers: the chip follows
+    // the tray, and a stale snapshot of the queue doesn't bring it back.
+    h.a.queueRemove("q1");
+    try testing.expectEqual(@as(?usize, 1), @import("app_queue.zig").queuedFor(&h.a, "a"));
+    try h.a.queue.replace(queue.items(rows.value));
+    @import("app_optimistic.zig").reconcileQueue(&h.a);
+    h.t.settle(1);
+    try testing.expect(h.t.hasText("1 queued"));
+    try testing.expect(!h.t.hasText("2 queued"));
+}
+
+test "unified status: a stop asked for reads Stopping on the row and the tab alike" {
+    const view_status = @import("view_status.zig");
+    const State = @import("session_state.zig").State;
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    // "a" sits in an inactive tab; "b" is open.
+    h.a.openChatInTab("b");
+    try replace(&h.a.sessions,
+        \\[{"chatId":"a","status":"working"}]
+    );
+    h.a.sessions.items[0].updated_ms = h.a.nowMs() - 1_000;
+    h.a.engine.scene = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\{"QueueCommand":{"ok":true}}
+    , .{});
+    @import("app_optimistic.zig").interruptChat(&h.a, "a");
+    try testing.expect(h.a.optimistic.isStopping("a"));
+    var drawn: std.ArrayList(view_status.Drawn) = .empty;
+    defer drawn.deinit(testing.allocator);
+    view_status.test_drawn = &drawn;
+    defer view_status.test_drawn = null;
+    h.t.settle(1);
+    try testing.expectEqual(@as(?State, .stopping), drawnFor(drawn.items, .sidebar, "a"));
+    try testing.expectEqual(@as(?State, .stopping), drawnFor(drawn.items, .tab, "a"));
+    // Once the run settles the stop has landed: no glyph is left behind.
+    try replace(&h.a.sessions,
+        \\[{"chatId":"a","status":"idle"}]
+    );
+    @import("app_optimistic.zig").reconcileSessions(&h.a);
+    try testing.expect(!h.a.optimistic.isStopping("a"));
+    drawn.clearRetainingCapacity();
+    h.t.settle(1);
+    try testing.expect(drawnFor(drawn.items, .sidebar, "a") != State.stopping);
+}
+
 test "unified strip: hidden errors take precedence over streaming without stealing focus" {
     var h: Harness = undefined;
     try h.init(true);
@@ -335,11 +937,15 @@ test "unified strip: hidden errors take precedence over streaming without steali
     h.a.focusPane(0);
     h.a.addChatTab(false);
     h.a.openChat("b", null);
+    // The failure is unseen: a seen one no longer asks for attention.
+    try replace(&h.a.chats,
+        \\[{"id":"a","deviceId":"local","title":"Alpha","spaceId":"local-project","archived":false,"lastMessageAt":"2026-11-30T00:00:00Z"},
+        \\ {"id":"b","deviceId":"remote","title":"Beta","spaceId":"remote-project","archived":false}]
+    );
     try replace(&h.a.sessions,
         \\[{"chatId":"a","status":"errored"},{"chatId":"b","status":"working"}]
     );
-    const k = @import("theme.zig").colors(true);
-    try testing.expectEqualDeep(k.danger, strip.attention(&h.a, .{ .chat = 0 }, k).?);
+    try testing.expectEqual(@import("session_state.zig").State.failed, strip.attention(&h.a, .{ .chat = 0 }).state);
     try testing.expectEqualStrings("b", h.a.selected.?);
     strip.nextAttention(&h.a);
     try testing.expectEqualStrings("a", h.a.selected.?);
@@ -551,9 +1157,11 @@ test "session hierarchy nests all tabs under the session in sidebar and shows si
     try testing.expect(!h.a.view.open_chooser.open);
     try testing.expect(h.a.tabs.layout() == null);
     try testing.expectEqual(@as(usize, 2), h.a.tabs.items.items.len);
-    // Top strip on the new canvas shows the split session ("Beta", "2 split panes") AND the new tab ("New tab")!
+    // Top strip on the new canvas shows the split session ("Beta" and a "2"
+    // pane badge) AND the new tab ("New tab")!
     try testing.expect(h.topText("Beta") != null);
-    try testing.expect(h.topText("2 split panes") != null);
+    try testing.expect(h.topText("2") != null);
+    try testing.expect(h.topText("2 split panes") == null);
     try testing.expect(h.topText("New tab") != null);
     // Sidebar shows Session 0 with its 2 split panes ("Alpha", "Beta") nested underneath it, plus Session 1 ("New session").
     var side_alpha = false;
@@ -1074,7 +1682,12 @@ test "zen top tab bar avoids false overflow, keeps single-line split badges, and
     h.a.newWorkspaceSession();
     h.a.newWorkspaceSession();
     h.a.openChat("c4", "p1");
+    // Six panes need a window that holds six at the minimum pane width; the
+    // split then survives the narrower window below.
+    h.t.resize(1700, 620);
+    h.t.settle(1);
     for (0..5) |_| h.a.splitPane(.horizontal);
+    try testing.expectEqual(@as(usize, 6), h.a.tabs.layout().?.panes.items.len);
     h.a.newWorkspaceSession();
     h.a.openChat("c5", "p1");
     h.a.showTab(3); // Active single-chat tab ("Willow Review Notes")
@@ -1357,6 +1970,19 @@ test "tabStyle gives only active tabs an elevated surface and keeps inactive tab
 }
 
 test "browse-style top tab bar highlights only the active tab in stable index order across split and single workspaces" {
+    try browseTabBar();
+}
+
+test "browse-style top tab bar keeps its order and highlight with Windows caption buttons" {
+    // Windows keeps 138 pt of caption buttons on the right and no traffic
+    // lights on the left: the same rules, checked on any host.
+    const caption = @import("window_chrome.zig");
+    caption.useMetricsOf(.windows);
+    defer caption.useMetricsOf(@import("builtin").os.tag);
+    try browseTabBar();
+}
+
+fn browseTabBar() !void {
     var h: Harness = undefined;
     try h.init(false);
     defer h.deinit();
@@ -1419,12 +2045,17 @@ test "browse-style top tab bar highlights only the active tab in stable index or
     }
 
     // 1. Active split workspace stays in its true slot (index 2) rather than jumping to slot 0.
-    const t0 = topPrefix(&h.t.ctx, h.a.view.sidebar_width, "Maple Cache") orelse return error.MissingWorkspace0;
-    const t1 = topPrefix(&h.t.ctx, h.a.view.sidebar_width, "Alder Stream") orelse return error.MissingWorkspace1;
-    const t2 = h.topText("Split · 2 panes") orelse return error.MissingActiveSplitTab;
-    const t3 = topPrefix(&h.t.ctx, h.a.view.sidebar_width, "Spruce Build") orelse return error.MissingWorkspace3;
-    const t4 = topPrefix(&h.t.ctx, h.a.view.sidebar_width, "Juniper Design") orelse return error.MissingWorkspace4;
-    const t5 = topPrefix(&h.t.ctx, h.a.view.sidebar_width, "Linden Sync") orelse return error.MissingWorkspace5;
+    // Tabs are found by their titles' first word, as the single row's are
+    // below: the split row has the single row's room (`topRowLane`), and with
+    // Windows' caption buttons a 6-tab row cuts titles near nine characters.
+    const t0 = topPrefix(&h.t.ctx, h.a.view.sidebar_width, "Maple") orelse return error.MissingWorkspace0;
+    const t1 = topPrefix(&h.t.ctx, h.a.view.sidebar_width, "Alder") orelse return error.MissingWorkspace1;
+    // The active split tab keeps a titled pane's name while its focused pane
+    // is a new chat.
+    const t2 = topPrefix(&h.t.ctx, h.a.view.sidebar_width, "Willow") orelse return error.MissingActiveSplitTab;
+    const t3 = topPrefix(&h.t.ctx, h.a.view.sidebar_width, "Spruce") orelse return error.MissingWorkspace3;
+    const t4 = topPrefix(&h.t.ctx, h.a.view.sidebar_width, "Juniper") orelse return error.MissingWorkspace4;
+    const t5 = topPrefix(&h.t.ctx, h.a.view.sidebar_width, "Linden") orelse return error.MissingWorkspace5;
     try testing.expect(t0.x < t1.x and t1.x < t2.x and t2.x < t3.x and t3.x < t4.x and t4.x < t5.x);
 
     // 2. Only the active top workspace tab has a filled surface + border + shadow; the other 5 stay transparent.

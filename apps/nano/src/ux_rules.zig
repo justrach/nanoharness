@@ -434,7 +434,12 @@ pub const KeymapPartition = struct {
     pub const key_up: u21 = 260;
     pub const key_down: u21 = 261;
 
+    pub const cycle_ui_mode: Chord = .{ .code = 'm', .cmd = true, .shift = true };
+    pub const toggle_design_canvas: Chord = .{ .code = 'd', .cmd = true, .alt = true };
+
     pub const fixed_window_chords = [_]Chord{
+        cycle_ui_mode,
+        toggle_design_canvas,
         .{ .code = 'w', .cmd = true },
         .{ .code = 'k', .cmd = true },
         .{ .code = 'l', .cmd = true },
@@ -491,8 +496,6 @@ pub const KeymapPartition = struct {
         .{ .action_id = 6, .chord = .{ .code = ',', .cmd = true } },
         .{ .action_id = 7, .chord = .{ .code = 'f', .cmd = true } },
         .{ .action_id = 8, .chord = .{ .code = 's', .cmd = true, .shift = true } },
-        .{ .action_id = 9, .chord = .{ .code = 'm', .cmd = true, .shift = true } },
-        .{ .action_id = 10, .chord = .{ .code = 'd', .cmd = true, .alt = true } },
     };
 
     pub fn memChord(c: Chord, xs: []const Chord) bool {
@@ -848,5 +851,75 @@ pub const WindowA11yFocus = struct {
         next.current_focus = next_saved;
         next.window_focused = true;
         return next;
+    }
+};
+
+/// Where a boot draft lands when saved tabs restore
+/// (`Nano.FrameSchedule.restoreOnSync`). Saved tabs come back whenever they
+/// exist and nothing was sent; a dirty boot draft (text, attachments, picks
+/// or mode set before the first sync) keeps a new-chat tab of its own after
+/// them, focused; a clean boot opens on the saved focus.
+pub const BootRestore = struct {
+    pub const Plan = struct {
+        /// Tabs after restore.
+        count: usize,
+        /// The focused tab.
+        focus: usize,
+        /// The boot draft's tab, if it keeps one.
+        boot_tab: ?usize,
+    };
+
+    pub fn plan(saved_len: usize, saved_focus: usize, dirty: bool, sent: bool) Plan {
+        if (sent) return .{ .count = 1, .focus = 0, .boot_tab = 0 };
+        if (saved_len == 0) return .{ .count = 1, .focus = 0, .boot_tab = 0 };
+        if (dirty) return .{ .count = saved_len + 1, .focus = saved_len, .boot_tab = saved_len };
+        return .{ .count = saved_len, .focus = @min(saved_focus, saved_len - 1), .boot_tab = null };
+    }
+};
+
+/// Loader ring motion (`Nano.SpinnerMotion`): integer milliseconds and
+/// millidegrees, as the Lean model, so both sides agree exactly.
+pub const SpinnerMotion = struct {
+    pub const turn: u64 = 360000;
+    pub const half_turn: u64 = 180000;
+    /// One turn a second, in millidegrees per millisecond.
+    pub const speed: u64 = 360;
+    /// The most one frame turns the ring: 60°.
+    pub const max_step: u64 = 60000;
+
+    pub const Regime = enum { continuous, stepped };
+
+    /// Frames closer together than one step's worth of turning are drawn for
+    /// something else (streaming, an animation); further apart, the ring is
+    /// stepping on its own at the loader cadence.
+    pub fn regimeOf(dt_ms: u64) Regime {
+        return if (speed *| dt_ms < max_step) .continuous else .stepped;
+    }
+
+    pub fn advance(r: Regime, dt_ms: u64, reduced: bool) u64 {
+        if (reduced or dt_ms == 0) return 0;
+        return switch (r) {
+            .continuous => @min(speed *| dt_ms, max_step),
+            .stepped => max_step,
+        };
+    }
+
+    /// The advance in the regime the interval puts the ring in.
+    pub fn step(dt_ms: u64, reduced: bool) u64 {
+        return advance(regimeOf(dt_ms), dt_ms, reduced);
+    }
+
+    pub fn nextPhase(phase: u64, dt_ms: u64, reduced: bool) u64 {
+        return (phase + step(dt_ms, reduced)) % turn;
+    }
+
+    /// `view_kit.loaderInterval` in milliseconds (#814).
+    pub fn loaderIntervalMs(requested_ms: u64, window_active: bool) u64 {
+        const i = @max(requested_ms, 500);
+        return if (window_active) i else i * 3;
+    }
+
+    pub fn requestsFrame(on_screen: bool, reduced: bool) bool {
+        return on_screen and !reduced;
     }
 };

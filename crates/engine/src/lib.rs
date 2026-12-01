@@ -73,15 +73,19 @@ pub use change_requests::{ChangeRequestCacheKey, CheckoutChangeRequests};
 pub use diff_sync::{
     CheckoutDiffSync, DiffFileTextPair, DiffSidecar, DiffSnapshot, TurnSnapshot,
     capture_commit_diff, capture_diff, capture_diff_against, capture_turn_diff,
-    discard_working_tree, merge_base, read_diff_file_text, snapshot_tree, working_diff_base,
+    discard_working_tree, discard_working_tree_file, merge_base, read_diff_file_text,
+    snapshot_tree, working_diff_base,
 };
 pub use doc_host::{ChatDocHandle, DocHost, DocHostConfig, EdgeConfig};
 pub use instance_lock::InstanceLock;
 pub use profile::EngineProfile;
 pub use project_actions::ProjectActionsStore;
-pub use registry::{HarnessDescriptor, HarnessRegistry, default_registry};
+pub use registry::{
+    HarnessDescriptor, HarnessRegistry, default_registry, env_opted_in, parse_harness_id,
+    parse_opted_in_list,
+};
 pub use repos::{CheckoutIdentity, Repos, is_own_branch, worktree_branch_from_title};
-pub use rpc::EngineRpc;
+pub use rpc::{DeviceNames, EngineRpc, RelayRpc, relay_request_digest};
 pub use run_journal::{JournalError, RunJournal};
 pub use sessions::{JournaledEvent, SessionsEngine, SteerOutcome};
 pub use source_control::{
@@ -254,13 +258,37 @@ impl EngineCore {
         edge: Option<EdgeConfig>,
         lock: InstanceLock,
     ) -> Result<Self, EngineError> {
+        Self::assemble_with_profile_locked_device(
+            profile,
+            registry,
+            default_harness,
+            edge,
+            lock,
+            None,
+        )
+    }
+
+    fn assemble_with_profile_locked_device(
+        profile: EngineProfile,
+        registry: Arc<HarnessRegistry>,
+        default_harness: HarnessId,
+        edge: Option<EdgeConfig>,
+        lock: InstanceLock,
+        device_id: Option<String>,
+    ) -> Result<Self, EngineError> {
         let data_dir = profile.device_root();
         std::fs::create_dir_all(data_dir)?;
         let legacy_uploads_root = profile.claim_legacy_uploads_root()?;
-        let device_id = load_or_create_device_id(data_dir)?;
+        let device_id = match device_id {
+            Some(id) => id,
+            None => load_or_create_device_id(data_dir)?,
+        };
         // This device's harness enablement (Settings → Agents) rides the
         // engine data dir — per-device, like the CLI installs it gates.
+        // Headless hosts overlay HARNESS_OPTED_IN / HARNESS_PROVIDER in
+        // memory so a prefs-file or env opt-in works without the GUI.
         registry.load_prefs(data_dir);
+        registry.apply_env_opt_ins();
         let store = Arc::new(DocsStore::open(profile.store_root())?);
         let store_for_import = store.clone();
         let journal = Arc::new(RunJournal::open(profile.store_root().join("journals"))?);
@@ -509,9 +537,10 @@ impl EngineCore {
             .map_err(|e| EngineError::Other(e.to_string()))
     }
 
-    /// Start hosting our device room: serve the full RPC surface to relay clients and
-    /// warm-open chat docs on nudges (§7 cold-chat command delivery). The token source
-    /// re-reads auth on every (re)dial, so token refreshes take effect at reconnect.
+    /// Start hosting our device room: serve ControlRpc to relay clients (gated
+    /// by Settings → Devices → Allow remote control) and warm-open chat docs
+    /// on nudges (§7 cold-chat command delivery). The token source re-reads
+    /// auth on every (re)dial, so token refreshes take effect at reconnect.
     pub fn start_host_relay(&self, edge_url: &str) -> harness_rpc::HostRelay {
         let auth = self.auth();
         let config =
@@ -541,7 +570,7 @@ impl EngineCore {
                 }
             }
         });
-        harness_rpc::HostRelay::spawn(config, self.rpc_service(), on_nudge)
+        harness_rpc::HostRelay::spawn(config, self.relay_rpc_service(), on_nudge)
     }
 
     pub fn rpc_service(&self) -> Arc<EngineRpc> {
@@ -578,6 +607,25 @@ impl EngineCore {
             .with_external_history(self.external_history.clone())
             .with_harness_updates(self.harness_updates.clone());
         Arc::new(rpc)
+    }
+
+    /// The ControlRpc surface exposed on this computer's device-room host
+    /// socket. Same handlers as [`Self::rpc_service`], gated by Settings →
+    /// Devices → Allow remote control so a compromised edge cannot drive
+    /// commands on a machine that never opted in.
+    pub fn relay_rpc_service(&self) -> std::sync::Arc<dyn harness_rpc::RpcService> {
+        let doc_host = self.doc_host.clone();
+        let names: crate::rpc::DeviceNames =
+            std::sync::Arc::new(move |device_id: &str| doc_host.device_name(device_id));
+        std::sync::Arc::new(rpc::RemoteRelayRpc::new(
+            crate::rpc::RelayRpc::wrap_named(
+                self.rpc_service(),
+                self.registry.clone(),
+                self.device_id.clone(),
+                names,
+            ),
+            self.device_id.clone(),
+        ))
     }
 
     /// Revoke every account-scoped transport before any slower graceful
@@ -663,12 +711,20 @@ pub struct Engine {
 pub struct EngineRuntime {
     core: EngineCore,
     host_relay: std::sync::Mutex<Option<harness_rpc::HostRelay>>,
+    background_config: std::sync::Mutex<Option<DeferredBackgroundConfig>>,
+}
+
+struct DeferredBackgroundConfig {
+    edge_url: String,
+    edge_enabled: bool,
+    token_changes: Option<tokio::sync::watch::Receiver<u64>>,
 }
 
 /// Operations reserved for local `harness headless` IPC, not relayed to peers.
 struct HeadlessRpc {
     inner: Arc<dyn RpcService>,
     stop_tx: tokio::sync::mpsc::UnboundedSender<()>,
+    update_quiescent: update_bridge::QuiescentCheck,
     #[cfg(unix)]
     terminals: Terminals,
 }
@@ -782,24 +838,110 @@ impl RpcService for HeadlessRpc {
                 params,
             );
         }
-        if method != methods::STOP_ENGINE {
+        let for_update = method == methods::STOP_ENGINE_FOR_UPDATE;
+        if !for_update && method != methods::STOP_ENGINE {
             return self.inner.handle(method, params).await;
+        }
+        if for_update {
+            if params.get("pid").and_then(serde_json::Value::as_u64)
+                != Some(u64::from(std::process::id()))
+            {
+                return Err(RpcError::Failed("The local engine changed".into()));
+            }
+            if !(self.update_quiescent)() {
+                return Err(RpcError::Failed("The local engine is busy".into()));
+            }
         }
 
         let stop_tx = self.stop_tx.clone();
+        let still_idle = for_update.then(|| self.update_quiescent.clone());
         // Let the unary success frame reach the client before `Engine::run`
-        // aborts the IPC server and drains the runtime.
+        // aborts the IPC server and drains the runtime. Work might have arrived
+        // from another client while the response was in flight.
         tokio::spawn(async move {
             tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-            let _ = stop_tx.send(());
+            if still_idle.is_none_or(|check| check()) {
+                let _ = stop_tx.send(());
+            }
         });
-        RpcReply::value(&serde_json::json!({ "ok": true }))
+        if for_update {
+            RpcReply::value(&serde_json::json!({ "pid": std::process::id() }))
+        } else {
+            RpcReply::value(&serde_json::json!({ "ok": true }))
+        }
     }
 }
 
 impl EngineRuntime {
     pub fn core(&self) -> &EngineCore {
         &self.core
+    }
+
+    /// Starts non-critical background workers (preview-daemon, keep-awake, CLI/app
+    /// release checkers, managed ACP prewarm, codedb bundle check). Called after
+    /// IPC binds in `Engine::run()` so clients can connect immediately.
+    pub fn start_background_services(&self) {
+        let Some(cfg) = self
+            .background_config
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+        else {
+            return;
+        };
+        let preview_workspace = self.core.workspace.clone();
+        let preview_device = self.core.device_id.clone();
+        let previews = self.core.previews.clone();
+        let projects = Arc::new(move || {
+            preview_workspace
+                .read_chats()
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|chat| chat.device_id == preview_device)
+                .filter_map(|chat| chat.cwd.map(std::path::PathBuf::from))
+                .collect()
+        });
+        tokio::spawn(async move {
+            previews.start(projects).await;
+        });
+        self.core.start_keep_awake();
+        self.core.harness_updates.start();
+        // Installed desktop bundles and managed servers use a public stable
+        // release feed, so update checks also run for local-only, signed-out
+        // workspaces.
+        let install = update_bridge::detect_install();
+        let check_updates =
+            cfg.edge_enabled || install.supports_desktop_update() || install.checks_releases();
+        if check_updates {
+            // Release checker: polls the release feed hourly on the wall clock; managed
+            // headless installs apply + restart themselves (HARNESS_AUTO_UPDATE=0 opts
+            // out) — gated on quiescence so a restart never lands under a live run or
+            // open PTY.
+            let quiescent: update_bridge::QuiescentCheck = {
+                let sessions = self.core.sessions.clone();
+                let terminals = self.core.terminals.clone();
+                let harness_updates = self.core.harness_updates.clone();
+                Arc::new(move || {
+                    !sessions.any_active() && !terminals.any_open() && !harness_updates.any_active()
+                })
+            };
+            let updater = update_bridge::Updater::spawn(cfg.edge_url, Some(quiescent));
+            if let Some(mut token_changes) = cfg.token_changes {
+                let updater_for_tokens = updater.clone();
+                let wake = tokio::spawn(async move {
+                    while token_changes.changed().await.is_ok() {
+                        updater_for_tokens.check_now();
+                    }
+                });
+                self.core.set_updater_wake(wake);
+            }
+            self.core.set_updater(updater);
+        }
+        // Managed ACP adapters install in the background at boot (agents
+        // whose CLI is present but whose adapter isn't yet), so a first chat
+        // never waits on — or dies inside — an npm run.
+        harness_adapters::acp::prewarm_managed_adapters();
+        tokio::spawn(harness_adapters::codedb_bundle::keep_current());
     }
 
     pub fn workspace_scope(&self) -> WorkspaceScope {
@@ -966,7 +1108,9 @@ impl Engine {
         auth: Auth,
         profile: EngineProfile,
     ) -> anyhow::Result<EngineRuntime> {
-        Self::assemble_runtime_inner(config, auth, profile, None).await
+        let runtime = Self::assemble_runtime_inner(config, auth, profile, None).await?;
+        runtime.start_background_services();
+        Ok(runtime)
     }
 
     /// Like [`Self::assemble_runtime`], but against an [`InstanceLock`] the
@@ -978,7 +1122,9 @@ impl Engine {
         profile: EngineProfile,
         lock: InstanceLock,
     ) -> anyhow::Result<EngineRuntime> {
-        Self::assemble_runtime_inner(config, auth, profile, Some(lock)).await
+        let runtime = Self::assemble_runtime_inner(config, auth, profile, Some(lock)).await?;
+        runtime.start_background_services();
+        Ok(runtime)
     }
 
     async fn assemble_runtime_inner(
@@ -1020,76 +1166,41 @@ impl Engine {
         }
         let device_id = load_or_create_device_id(profile.device_root())?;
         let edge = edge_enabled.then(|| {
-            EdgeConfig::new(config.edge_url.clone(), Arc::new(auth.clone())).with_device(device_id)
+            EdgeConfig::new(config.edge_url.clone(), Arc::new(auth.clone()))
+                .with_device(device_id.clone())
         });
 
+        let registry = Arc::new(default_registry());
+        if auth.is_sandbox() {
+            registry.set_sandbox_host(true);
+        }
         let preview_org = profile.org_id().to_string();
         let core = match lock {
-            Some(lock) => EngineCore::assemble_with_profile_locked(
+            Some(lock) => EngineCore::assemble_with_profile_locked_device(
                 profile,
-                Arc::new(default_registry()),
+                registry,
                 config.default_harness,
                 edge.clone(),
                 lock,
+                Some(device_id),
             )?,
-            None => EngineCore::assemble_with_profile(
-                profile,
-                Arc::new(default_registry()),
-                config.default_harness,
-                edge.clone(),
-            )?,
+            None => {
+                let data_dir = profile.device_root();
+                std::fs::create_dir_all(data_dir)?;
+                let lock = InstanceLock::acquire(data_dir)?;
+                EngineCore::assemble_with_profile_locked_device(
+                    profile,
+                    registry,
+                    config.default_harness,
+                    edge.clone(),
+                    lock,
+                    Some(device_id),
+                )?
+            }
         };
         core.set_auth(auth.clone());
         let _ = preview_org;
-        {
-            let preview_workspace = core.workspace.clone();
-            let preview_device = core.device_id.clone();
-            let projects = Arc::new(move || {
-                preview_workspace
-                    .read_chats()
-                    .unwrap_or_default()
-                    .into_iter()
-                    .filter(|chat| chat.device_id == preview_device)
-                    .filter_map(|chat| chat.cwd.map(std::path::PathBuf::from))
-                    .collect()
-            });
-            core.previews.start(projects).await;
-        }
-        core.start_keep_awake();
-        core.harness_updates.start();
-        // Installed desktop bundles and managed servers use a public stable
-        // release feed, so update checks also run for local-only, signed-out
-        // workspaces.
-        let install = update_bridge::detect_install();
-        let check_updates =
-            edge_enabled || install.supports_desktop_update() || install.checks_releases();
-        if check_updates {
-            // Release checker: polls the release feed hourly on the wall clock; managed
-            // headless installs apply + restart themselves (HARNESS_AUTO_UPDATE=0 opts
-            // out) — gated on quiescence so a restart never lands under a live run or
-            // open PTY.
-            let quiescent: update_bridge::QuiescentCheck = {
-                let sessions = core.sessions.clone();
-                let terminals = core.terminals.clone();
-                Arc::new(move || !sessions.any_active() && !terminals.any_open())
-            };
-            let updater = update_bridge::Updater::spawn(config.edge_url.clone(), Some(quiescent));
-            if let Some(mut token_changes) = edge.as_ref().and_then(EdgeConfig::token_changes) {
-                let updater_for_tokens = updater.clone();
-                let wake = tokio::spawn(async move {
-                    while token_changes.changed().await.is_ok() {
-                        updater_for_tokens.check_now();
-                    }
-                });
-                core.set_updater_wake(wake);
-            }
-            core.set_updater(updater);
-        }
         tracing::info!(device_id = %core.device_id, "engine core assembled");
-        // Managed ACP adapters install in the background at boot (agents
-        // whose CLI is present but whose adapter isn't yet), so a first chat
-        // never waits on — or dies inside — an npm run.
-        harness_adapters::acp::prewarm_managed_adapters();
 
         let host_relay = edge.as_ref().map(|edge| {
             let mut link_config =
@@ -1114,6 +1225,11 @@ impl Engine {
         Ok(EngineRuntime {
             core,
             host_relay: std::sync::Mutex::new(host_relay),
+            background_config: std::sync::Mutex::new(Some(DeferredBackgroundConfig {
+                edge_url: config.edge_url.clone(),
+                edge_enabled,
+                token_changes: edge.as_ref().and_then(EdgeConfig::token_changes),
+            })),
         })
     }
 
@@ -1141,7 +1257,7 @@ impl Engine {
         let profile = profile
             .ok_or_else(|| EngineError::Other("synced workspace profile is not ready".into()))?;
 
-        let runtime = Self::assemble_runtime(&config, auth, profile).await?;
+        let runtime = Self::assemble_runtime_inner(&config, auth, profile, None).await?;
 
         // A daemon exists to serve this port, so a bind failure is fatal here —
         // unlike the headed app, which can still work over its in-process
@@ -1150,10 +1266,49 @@ impl Engine {
         let service: Arc<dyn RpcService> = Arc::new(HeadlessRpc {
             inner: runtime.core().rpc_service(),
             stop_tx,
+            update_quiescent: {
+                let sessions = runtime.core().sessions.clone();
+                let terminals = runtime.core().terminals.clone();
+                let harness_updates = runtime.core().harness_updates.clone();
+                Arc::new(move || {
+                    !sessions.any_active() && !terminals.any_open() && !harness_updates.any_active()
+                })
+            },
             #[cfg(unix)]
             terminals: runtime.core().terminals.clone(),
         });
-        let server = serve_ipc(config.ipc_port, service).await?;
+        let mcp_service: Arc<dyn RpcService> =
+            Arc::new(rpc::McpScopedRpc::new(runtime.core().rpc_service()));
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", config.ipc_port)).await?;
+        let bound_port = listener.local_addr()?.port();
+        let admin_token = new_ipc_token();
+        let mcp_token = new_ipc_token();
+        runtime.core().sessions.set_ipc_mcp_token(mcp_token.clone());
+
+        let is_sandbox =
+            std::env::var_os("HARNESS_SANDBOX_TOKEN_FILE").is_some_and(|v| !v.is_empty());
+        let admin_path = ipc_token_path(&config.data_dir, bound_port);
+        let mcp_path = ipc_mcp_token_path(&config.data_dir, bound_port);
+        if is_sandbox {
+            // In a sandbox runtime, keep the admin token out of reach on disk and
+            // deliver only the scoped MCP token directly to ACP's harness MCP server.
+            let _ = std::fs::remove_file(&admin_path);
+            let _ = std::fs::remove_file(&mcp_path);
+        } else {
+            write_secret_token_file(&admin_path, &admin_token)?;
+            write_secret_token_file(&mcp_path, &mcp_token)?;
+        }
+
+        let server = serve_ipc_authenticated_listener(
+            listener,
+            harness_rpc::IpcAuth {
+                admin_token,
+                admin_service: service,
+                mcp_token,
+                mcp_service,
+            },
+        );
+        runtime.start_background_services();
         // Bot routines run only while this engine does: it checks them once
         // a minute, and graff records what came due in between.
         let bot_ticker = bots::spawn_ticker(
@@ -1181,6 +1336,10 @@ impl Engine {
             }
         }
         tracing::info!("shutting down");
+        if !is_sandbox {
+            let _ = std::fs::remove_file(&admin_path);
+            let _ = std::fs::remove_file(&mcp_path);
+        }
         bot_ticker.abort();
         server.abort();
         runtime.shutdown().await;
@@ -1224,6 +1383,70 @@ async fn shutdown_signal() -> std::io::Result<()> {
 /// engine. That second case is the point — an embedded engine that keeps the
 /// port to itself forces anyone wanting a second viewport (the terminal app) to
 /// stop the desktop app, start a daemon, and start it again in the right order.
+pub fn ipc_token_path(data_dir: &Path, port: u16) -> PathBuf {
+    data_dir.join(format!("ipc-token-{port}"))
+}
+
+pub fn ipc_mcp_token_path(data_dir: &Path, port: u16) -> PathBuf {
+    data_dir.join(format!("ipc-mcp-token-{port}"))
+}
+
+fn new_ipc_token() -> String {
+    use rand_core::RngCore;
+    let mut bytes = [0u8; 32];
+    rand_core::OsRng.fill_bytes(&mut bytes);
+    let mut hex = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        use std::fmt::Write;
+        let _ = write!(&mut hex, "{b:02x}");
+    }
+    hex
+}
+
+fn write_secret_token_file(path: &Path, token: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let tmp = path.with_file_name(format!(
+        ".ipc-token-{}.tmp",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    {
+        let mut file = opts.open(&tmp)?;
+        file.write_all(token.as_bytes())?;
+        file.sync_all()?;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
+    }
+    if let Err(err) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err);
+    }
+    Ok(())
+}
+
+pub fn serve_ipc_authenticated_listener(
+    listener: tokio::net::TcpListener,
+    auth: harness_rpc::IpcAuth,
+) -> tokio::task::JoinHandle<()> {
+    let port = listener.local_addr().ok().map(|addr| addr.port());
+    tracing::info!(?port, "IPC server listening (authenticated)");
+    tokio::spawn(harness_rpc::serve_ws_listener_authenticated(
+        listener, auth,
+    ))
+}
+
 /// Serving here means any viewport can just attach.
 ///
 /// Localhost only, exactly as before: this widens *which process* can serve the
@@ -1438,14 +1661,23 @@ fn select_local_device_name(
 
 #[cfg(target_os = "macos")]
 fn native_friendly_device_name() -> Option<String> {
-    let output = std::process::Command::new("/usr/sbin/scutil")
-        .args(["--get", "ComputerName"])
-        .output()
-        .ok()?;
-    output
-        .status
-        .success()
-        .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+    use core_foundation::base::TCFType;
+    use core_foundation::string::{CFString, CFStringRef};
+    #[link(name = "SystemConfiguration", kind = "framework")]
+    unsafe extern "C" {
+        fn SCDynamicStoreCopyComputerName(
+            store: *const std::ffi::c_void,
+            name_encoding: *mut u32,
+        ) -> CFStringRef;
+    }
+    let cf_ref = unsafe { SCDynamicStoreCopyComputerName(std::ptr::null(), std::ptr::null_mut()) };
+    if cf_ref.is_null() {
+        return None;
+    }
+    let cf_str = unsafe { CFString::wrap_under_create_rule(cf_ref) };
+    let name = cf_str.to_string();
+    let trimmed = name.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -1681,5 +1913,75 @@ fn replace_empty_device_id(temp_path: &Path, path: &Path) -> std::io::Result<()>
             Err(err) => return Err(err),
         }
         std::fs::hard_link(temp_path, path)
+    }
+}
+
+#[cfg(test)]
+mod startup_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn engine_assembly_leaves_http_clients_lazy() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = EngineCore::assemble(
+            dir.path(),
+            Arc::new(HarnessRegistry::new()),
+            HarnessId::Mock,
+            None,
+        )
+        .unwrap();
+        assert!(!core.auth().http_initialized());
+        assert!(!core.doc_host.http_initialized());
+        assert!(!core.repos.http_initialized());
+        assert!(!core.simulators.http_initialized());
+        assert!(!core.agent_accounts.http_initialized());
+        assert!(!core.harness_updates.http_initialized());
+        assert!(!core.diff_sync.http_initialized());
+        core.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn engine_assembly_with_default_registry_skips_sync_cli_probes() {
+        let dir = tempfile::tempdir().unwrap();
+        let started = std::time::Instant::now();
+        let core = EngineCore::assemble(
+            dir.path(),
+            Arc::new(default_registry()),
+            HarnessId::Graff,
+            None,
+        )
+        .unwrap();
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < std::time::Duration::from_millis(500),
+            "EngineCore::assemble with default_registry took {elapsed:?} (should not block on shell_env/CLI probes)"
+        );
+        core.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn preview_service_shutdown_cancels_concurrent_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let svc = preview_bridge::PreviewService::new(
+            dir.path().join("previews.json"),
+            "dev-1".into(),
+            "Test".into(),
+        )
+        .unwrap();
+        let start_svc = svc.clone();
+        let handle = tokio::spawn(async move {
+            start_svc.start(Arc::new(Vec::new)).await;
+        });
+        svc.shutdown().await;
+        handle.await.unwrap();
+        // Repeated shutdown after start finishes remains idempotent and clean.
+        svc.shutdown().await;
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_in_process_computer_name_resolves() {
+        let name = native_friendly_device_name();
+        assert!(name.as_deref().is_none_or(|s| !s.trim().is_empty()));
     }
 }

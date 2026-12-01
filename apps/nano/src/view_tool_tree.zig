@@ -72,19 +72,22 @@ pub fn group(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, parts
     const children = ui.div(c).column().wFull().pt(2);
     defer children.end();
     rememberHeight(c, a, fold_id, children.index);
-    if (is_animating) c.frameIn(1.0 / 30.0);
+    if (is_animating) c.animationFrame();
     for (arrivals, 0..) |arrival, i| {
         const p = &parts[parts.len - 1 - i];
         ui.key(c, c.print("tool-{s}", .{p.id}));
         rowImpl(c, a, k, e, p, parent, arrival);
-        if ((arrival.progress < 1 or arrival.connector < 1) and !c.reduced_motion) c.frameIn(1.0 / 30.0);
+        if ((arrival.progress < 1 or arrival.connector < 1) and !c.reduced_motion) c.animationFrame();
     }
     const footer = ui.div(c).row().wFull().h(rules.footer_height + rules.footer_gap).pt(rules.footer_gap).pl(56).gap(12).itemsCenter().control();
     defer footer.end();
     {
         const summary = ui.div(c).row().grow().w(0).clip();
         defer summary.end();
-        if (e.status != .streaming or !rules.live(parts)) chrome.summary(c, k, rules.diffs(c.alloc(), parts));
+        // Finished groups summarise their files while the turn runs; once
+        // it is done the turn's line under the reply says it, once
+        // (view_turn_work.zig), so the footer doesn't repeat it.
+        if (e.status == .streaming and !rules.live(parts)) chrome.summary(c, k, rules.diffs(c.alloc(), parts));
     }
     if (parent) |chat| {
         const access = kit.pressFeedback(ui.div(c).row().h(rules.footer_height).px(6).gap(5).itemsCenter().rounded(6).control().hover(k.ink(0.06)));
@@ -106,7 +109,7 @@ fn rowImpl(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, p: *con
     const live_prog = @import("app_progress.zig").forChat(a, parent).find(p.id);
     const ag_state = if (p.agent) aw.resolveAgentState(if (live_prog) |lp| lp.state else null, p.subagent_status, p.resolved, p.is_error, e.status == .streaming) else .completed;
     const ag_running = p.agent and ag_state == .running;
-    const agent_linked = p.agent and p.subagent_ref.len > 0 and p.subagent_title.len > 0 and parent != null;
+    const agent_linked = (p.agent or p.agent_communication) and p.subagent_ref.len > 0 and p.subagent_title.len > 0 and parent != null;
     const view_linked = p.saved_view != null and parent != null;
     const linked = agent_linked or view_linked;
     const ordinary = p.kind == .tool and !p.agent and !view_linked;
@@ -244,7 +247,7 @@ fn rowImpl(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, p: *con
     const body = ui.div(c).column().wFull().pl(6).gap(4).pb(4);
     defer body.end();
     rememberHeight(c, a, fold_id, body.index);
-    if (is_animating) c.frameIn(1.0 / 30.0);
+    if (is_animating) c.animationFrame();
     if (p.kind == .reasoning) return transcript_view.streamMarkdown(c, a, k, e, p, parent);
     if (is_todo_list) {
         const checklist_w = if (c.rects.get(c.node(content.index).id)) |cr| @max(180, cr.w - 32) else 520;
@@ -291,6 +294,8 @@ fn agentRowTrail(
         ui.text(c, "Failed", kit.style(c, 11.5, 16, .{ .weight = .medium, .color = k.danger }));
     } else if (ag_state == .cancelled) {
         ui.text(c, "Stopped", kit.style(c, 11.5, 16, .{ .color = k.muted }));
+    } else if (ag_state == .ended) {
+        ui.text(c, "Ended", kit.style(c, 11.5, 16, .{ .color = k.muted }));
     } else {
         if (model.len > 0) kit.fadeText(c, model, kit.style(c, 11, 16, .{ .color = k.faint }), 110);
         ui.text(c, "Done", kit.style(c, 11.5, 16, .{ .color = k.muted }));

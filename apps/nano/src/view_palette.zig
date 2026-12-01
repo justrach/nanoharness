@@ -63,7 +63,9 @@ pub const State = struct {
 pub fn toggle(a: *App, navigation: Navigation) void {
     const p = &a.view.palette;
     if (p.open and p.navigation == navigation) return close(a);
-    // The session search and the header's menus give way.
+    // The session search, overview grid and the header's menus give way.
+    a.view.tab_overview.open = false;
+    @import("view_fullscreen_chrome.zig").clearLeftPeek(a);
     @import("view_sidebar_search.zig").close(a);
     @import("view_sidebar_menus.zig").close(a);
     p.open = true;
@@ -101,7 +103,7 @@ fn paneLabel(a: *const App, ix: usize) struct { title: []const u8, project: []co
     return .{ .title = title, .project = if (a.findSpace(ch.space_id)) |sp| sp.name else "" };
 }
 
-fn firstLine(s: []const u8) []const u8 {
+pub fn firstLine(s: []const u8) []const u8 {
     return s[0 .. std.mem.indexOfScalar(u8, s, '\n') orelse s.len];
 }
 
@@ -120,7 +122,7 @@ pub fn entries(a: *const App, gpa: std.mem.Allocator, query: []const u8) ![]Entr
     var in_panes: std.ArrayList([]const u8) = .empty;
     defer in_panes.deinit(gpa);
     const history = a.view.palette.navigation == .chat_history;
-    if (!history and !a.view.settings_open) if (a.tabs.layout()) |s| for (s.panes.items, 0..) |pane, ix| {
+    if (a.view.palette.navigation == .preserve_tabs and !a.view.settings_open) if (a.tabs.layout()) |s| for (s.panes.items, 0..) |pane, ix| {
         if (ix == s.focus) continue;
         if (pane) |id| try in_panes.append(gpa, id);
         const l = paneLabel(a, ix);
@@ -160,8 +162,24 @@ pub fn entries(a: *const App, gpa: std.mem.Allocator, query: []const u8) ![]Entr
         }
     }
     if (!history) {
-        const actions = pal.actionsForContext(query, isDark(a), a.view.full_screen);
-        try out.appendSlice(gpa, actions.slice());
+        const sel_chat = if (a.selected) |cid| a.findChat(cid) else null;
+        const chat_menu = @import("view_chat_menu.zig");
+        const chat_pinned = if (sel_chat) |ch| chat_menu.isPinned(a, ch.id) else false;
+        const chat_running = if (a.selected) |cid| @import("workspace.zig").statusOf(a.sessions.items, cid) == .working else false;
+        const actions = pal.actionsForFullContext(query, .{
+            .dark = isDark(a),
+            .full_screen = a.view.full_screen,
+            .has_selected_chat = sel_chat != null,
+            .chat_archived = if (sel_chat) |ch| ch.archived else false,
+            .chat_pinned = chat_pinned,
+            .chat_running = chat_running,
+            .has_workspace = sel_chat != null or a.newChatSpace() != null,
+        });
+        const mode = a.settings.uiMode();
+        for (actions.slice()) |e| {
+            if (e == .toggle_part and !pal.partTogglesIn(e.toggle_part, mode)) continue;
+            try out.append(gpa, e);
+        }
     }
     const p = &a.view.palette;
     if (!history and p.external.items.len > 0 and pal.matchesQuery(query, "import conversations from other tools")) try out.append(gpa, .import_all);
@@ -204,7 +222,7 @@ fn appendUniqueId(gpa: std.mem.Allocator, list: *std.ArrayList([]const u8), id: 
     try list.append(gpa, id);
 }
 
-fn deviceOrEmpty(a: *const App, id: ?[]const u8) []const u8 {
+pub fn deviceOrEmpty(a: *const App, id: ?[]const u8) []const u8 {
     const want = id orelse return "";
     for (a.devices.items) |d| if (std.mem.eql(u8, d.id, want)) return d.name;
     return "";
@@ -213,6 +231,10 @@ fn deviceOrEmpty(a: *const App, id: ?[]const u8) []const u8 {
 /// What picking `e` does (`activate_command`): the theme switches with the
 /// palette left open; anything else closes it first.
 pub fn activate(a: *App, e: Entry) void {
+    activateWith(null, a, e);
+}
+
+pub fn activateWith(ctx: ?*ui.Context, a: *App, e: Entry) void {
     const p = &a.view.palette;
     if (e == .theme) {
         const appearance = @import("view_settings_appearance.zig");
@@ -228,7 +250,8 @@ pub fn activate(a: *App, e: Entry) void {
     close(a);
     switch (e) {
         .new_chat => if (replace) a.replaceCurrent(null) else a.newTab(),
-        .new_project => @import("app_open_chooser.zig").open(a, .new_project),
+        // The real New project form, as the sidebar's New project opens it.
+        .new_project => a.addFolder(),
         .settings => @import("view_settings.zig").open(a),
         .theme => unreachable,
         .full_screen => |is_fs| a.setFullScreen(!is_fs),
@@ -240,18 +263,45 @@ pub fn activate(a: *App, e: Entry) void {
         .split_right => @import("view_tab_strip.zig").splitChoosingFolder(a, .horizontal),
         .split_down => @import("view_tab_strip.zig").splitChoosingFolder(a, .vertical),
         .close_tab => a.closeByShortcut(),
+        .tab_overview => @import("view_tab_overview.zig").open(a),
         .toggle_side_panel => @import("app_panels.zig").toggleHost(a),
         .toggle_files => @import("app_files.zig").toggle(a),
-        .toggle_terminal => {
-            a.actions.dock_open = !a.actions.dock_open;
+        .toggle_terminal => @import("app_actions.zig").toggleDock(a),
+        .chat_history => toggle(a, .chat_history),
+        .open_model_picker => {
+            a.picker = .model;
+            @import("view_picker.zig").opened(a);
             a.redraw();
         },
-        .chat_history => toggle(a, .chat_history),
-        .custom_theme_studio => @import("view_custom_theme_studio.zig").open(a),
-        .open_design_canvas => {
-            a.settings.applyUiMode(.design);
-            @import("app_panels.zig").openDesignCanvas(a);
+        .open_diffs => @import("app_panels.zig").addDiffsTab(a),
+        .archive_chat => if (a.selected) |cid| {
+            var buf: [256]u8 = undefined;
+            const own = buf[0..@min(cid.len, buf.len)];
+            @memcpy(own, cid[0..own.len]);
+            a.setArchived(own, true);
         },
+        .toggle_pin_chat => if (a.selected) |cid| {
+            var buf: [256]u8 = undefined;
+            const own = buf[0..@min(cid.len, buf.len)];
+            @memcpy(own, cid[0..own.len]);
+            const cm = @import("view_chat_menu.zig");
+            cm.setPinned(a, own, !cm.isPinned(a, own));
+            a.redraw();
+        },
+        .rename_chat => if (a.selected) |cid| if (a.findChat(cid)) |ch| {
+            @import("view_chat_menu.zig").renameChat(a, ch);
+            a.redraw();
+        },
+        .stop_run => a.interrupt(),
+        .copy_chat_link => if (ctx) |ui_ctx| if (a.selected) |cid| {
+            var buf: [512]u8 = undefined;
+            if (a.external_navigation.conversationLink(&buf, a, cid)) |link| {
+                ui_ctx.clipboard.write(ui_ctx.clipboard.ctx, link);
+                a.setNotice("Harness conversation link copied");
+                a.redraw();
+            }
+        },
+        .custom_theme_studio => @import("view_custom_theme_studio.zig").open(a),
         .custom_theme => |id| if (@import("custom_themes.zig").findPreset(id)) |preset| {
             @import("view_custom_theme_studio.zig").applyPreset(a, preset.*);
         },
@@ -274,7 +324,7 @@ pub fn activate(a: *App, e: Entry) void {
             importExternal(a, &.{.{ .source = x.source, .id = x.id }});
         },
         .import_all => importExternal(a, null),
-        .pane => |ix| a.focusPane(ix),
+        .pane => |ix| @import("view_tab_strip.zig").focus(a, .{ .chat = ix }),
         .open_tab => |t| {
             a.view.settings_open = false;
             if (t.pane_tab) |pt| a.showPaneTab(pt) else a.showTab(t.ws);
@@ -289,7 +339,19 @@ pub fn activate(a: *App, e: Entry) void {
     }
 }
 
-const PreviewAction = enum { none, activate, split, close };
+const PreviewAction = enum { none, activate, split, rename, duplicate, close };
+
+fn entryChatId(a: *const App, e: Entry) ?[]const u8 {
+    return switch (e) {
+        .chat => |id| id,
+        .open_tab => |ot| openTabChatId(a, ot),
+        .pane => |ix| if (a.tabs.layout()) |s|
+            (if (ix == s.focus) a.tabs.current() else if (ix < s.panes.items.len) s.panes.items[ix] else null)
+        else
+            null,
+        else => null,
+    };
+}
 
 fn openTabChatId(a: *const App, ot: pal.OpenTab) ?[]const u8 {
     const render = @import("view_tab_strip_render.zig");
@@ -314,6 +376,58 @@ fn sectionTitle(e: Entry) []const u8 {
         .external, .import_all => "Other Tools",
         else => "Commands",
     };
+}
+
+/// Opens rename dialog pre-filled with the highlighted session (`⌘R`).
+pub fn renameEntry(a: *App, e: Entry) void {
+    const cid = entryChatId(a, e) orelse return;
+    const ch = a.findChat(cid) orelse return;
+    close(a);
+    @import("view_chat_menu.zig").renameChat(a, ch);
+    a.redraw();
+}
+
+/// Opens a fresh sibling tab targeted to the same project & computer (`⇧⌘D`).
+pub fn duplicateEntry(a: *App, e: Entry) void {
+    if (e != .chat and e != .open_tab and e != .pane) return;
+    const cid = entryChatId(a, e);
+    const ch = if (cid) |id| a.findChat(id) else null;
+    const ws_proj: ?[]const u8 = if (e == .open_tab and e.open_tab.pane_tab == null) a.workspaceProject(e.open_tab.ws) else null;
+    const space_id: ?[]const u8 = if (ch) |chat| chat.space_id else ws_proj;
+    const device_id: ?[]const u8 = if (ch) |chat| chat.device_id else null;
+    const no_project = (ch != null and ch.?.space_id == null);
+
+    var space_buf: [256]u8 = undefined;
+    const space_copy: ?[]const u8 = if (space_id) |sp| blk: {
+        const s = space_buf[0..@min(sp.len, space_buf.len)];
+        @memcpy(s, sp[0..s.len]);
+        break :blk s;
+    } else null;
+    var device_buf: [256]u8 = undefined;
+    const device_copy: ?[]const u8 = if (device_id) |dv| blk: {
+        const s = device_buf[0..@min(dv.len, device_buf.len)];
+        @memcpy(s, dv[0..s.len]);
+        break :blk s;
+    } else null;
+
+    close(a);
+    a.view.settings_open = false;
+    a.newTab();
+    if (space_copy) |sp| {
+        if (a.space) |old| a.retireSlice(old);
+        a.space = a.gpa.dupe(u8, sp) catch null;
+        a.new_no_project = false;
+    } else if (no_project) {
+        if (a.space) |old| a.retireSlice(old);
+        a.space = null;
+        a.new_no_project = true;
+    }
+    if (device_copy) |dv| {
+        if (a.new_device) |old| a.retireSlice(old);
+        a.new_device = a.gpa.dupe(u8, dv) catch null;
+    }
+    a.ensureModels(a.target().harness);
+    a.redraw();
 }
 
 /// Opens `e` in a horizontal split beside the current pane (`⌘D`).
@@ -350,7 +464,7 @@ pub fn splitEntry(a: *App, e: Entry) void {
     }
 }
 
-/// Closes an open tab or pane (`⌘⌫` or inline `×`) while keeping the switcher open.
+/// Closes an open tab/pane or archives a recent session (`⌘⌫` or preview button) while keeping the switcher open.
 pub fn closeEntry(a: *App, e: Entry) void {
     switch (e) {
         .open_tab => |ot| {
@@ -376,13 +490,23 @@ pub fn closeEntry(a: *App, e: Entry) void {
             a.closePanel();
             a.redraw();
         },
+        .chat => |id| {
+            const ch = a.findChat(id) orelse return;
+            if (ch.archived) return;
+            var buf: [256]u8 = undefined;
+            const own = buf[0..@min(id.len, buf.len)];
+            @memcpy(own, id[0..own.len]);
+            // The window's Undo toast says so, and offers Undo.
+            a.setArchived(own, true);
+            a.redraw();
+        },
         else => {},
     }
 }
 
 /// The palette's keys, taken before anything else sees them: ↑↓ / Ctrl+N/P /
-/// Tab round the results, Return picks, ⌘D splits, ⌘⌫ closes open tabs/panes,
-/// Escape closes.
+/// Tab round the results, Return picks, ⌘D splits, ⌘R renames, ⇧⌘D duplicates,
+/// ⌘⌫ closes/archives, Escape closes.
 pub fn keys(c: *ui.Context, a: *App) void {
     const p = &a.view.palette;
     if (!p.open) return;
@@ -395,9 +519,11 @@ pub fn keys(c: *ui.Context, a: *App) void {
         c.shortcut(.{ .ctrl = true, .key = 'p' }) or
         (!history and c.shortcut(.{ .shift = true, .key = S.tab })));
     const enter = c.shortcut(.{ .key = S.enter });
-    const split_key = !history and c.shortcut(S.native(.{ .cmd = true, .key = 'd' }));
+    const dup_key = !history and c.shortcut(S.native(.{ .cmd = true, .shift = true, .key = 'd' }));
+    const split_key = !history and !dup_key and c.shortcut(S.native(.{ .cmd = true, .key = 'd' }));
+    const rename_key = !history and c.shortcut(S.native(.{ .cmd = true, .key = 'r' }));
     const close_key = !history and c.shortcut(S.native(.{ .cmd = true, .key = S.backspace }));
-    if (!down and !up and !enter and !split_key and !close_key) return;
+    if (!down and !up and !enter and !dup_key and !split_key and !rename_key and !close_key) return;
     const list = entries(a, c.alloc(), queryOf(c, a)) catch return;
     if (down or up) {
         if (list.len == 0) return;
@@ -407,6 +533,8 @@ pub fn keys(c: *ui.Context, a: *App) void {
     }
     if (list.len == 0) return;
     const active = list[@min(p.active, list.len - 1)];
+    if (dup_key) return duplicateEntry(a, active);
+    if (rename_key) return renameEntry(a, active);
     if (split_key) return splitEntry(a, active);
     if (close_key) {
         closeEntry(a, active);
@@ -419,7 +547,7 @@ pub fn keys(c: *ui.Context, a: *App) void {
     defer p.enter.release();
     if (!p.enter.press(false)) return;
     // The results for the query as typed now, not as last drawn.
-    activate(a, active);
+    activateWith(c, a, active);
 }
 
 fn scrimColor(a: *const App, k: theme.Colors) ui.Color {
@@ -456,8 +584,13 @@ pub fn overlay(c: *ui.Context, a: *App, k: theme.Colors) void {
     if (scrim.clicked()) return close(a);
     // Its children inside its 1-point border, as GPUI lays them out.
     const card_border = if (a.view.full_screen and k.dark) ui.Color.white.alpha(0.14) else k.border;
+    ui.key(c, "command-palette-card");
+    const enter = ui.motion.springFrame(c, .fast, .{
+        .initial = .{ .opacity = 0, .y = -6 },
+        .target = .{ .opacity = 1, .y = 0 },
+    });
     var card = @import("view_sidebar_menus.zig").held(ui.div(c).w(w).column().p(1).rounded(16)
-        .bg(if (k.frosted) .transparent else k.composer).border(card_border).borderW(1).clip());
+        .bg(if (k.frosted) .transparent else k.composer).border(card_border).borderW(1).clip().motion(enter));
     if (!k.frosted) card = kit.shadowLg(card);
     defer card.end();
     if (k.frosted) frostedBackdrop(c, k);
@@ -525,14 +658,13 @@ pub fn overlay(c: *ui.Context, a: *App, k: theme.Colors) void {
                 const content = ui.div(c).column().wFull().px(8);
                 defer content.end();
                 var row_hovered = content.hovered();
+                // Every layout: a moved pointer takes the keys' row, so the
+                // one lit row is the one Return opens.
+                const lit = @import("view_menu_kit.zig").track(content, ix, &p.active);
                 if (history) {
-                    if (historyRow(c, a, k, e, ix == p.active, query_text, list_w - 18)) picked = e;
-                } else if (row(c, a, k, e, ix == p.active, query_text, list_w - 18, &closed_entry, &row_hovered)) {
+                    if (historyRow(c, a, k, e, lit, query_text, list_w - 18)) picked = e;
+                } else if (row(c, a, k, e, lit, query_text, list_w - 18, &closed_entry, &row_hovered)) {
                     picked = e;
-                }
-                if (two_pane and row_hovered and !c.keyboard_hides_hover and p.active != ix) {
-                    p.active = ix;
-                    c.changed = true;
                 }
                 if (ix == p.active and p.reveal) reveal(c, id, wrap);
             }
@@ -551,13 +683,15 @@ pub fn overlay(c: *ui.Context, a: *App, k: theme.Colors) void {
     }
     if (!history) {
         _ = c.leaf(.{ .width = .fill, .height = .{ .px = 1 }, .background = hairline(k) }, .none, null);
-        const f = ui.div(c).row().wFull().h(32).px(16).gap(12).itemsCenter();
+        const f = ui.div(c).row().wFull().h(32).px(16).gap(10).itemsCenter();
         defer f.end();
         keyHint(c, k, "↑ ↓", "Navigate");
         keyHint(c, k, "↵", "Select");
         if (two_pane) {
             keyHint(c, k, "⌘D", "Split");
-            keyHint(c, k, "⌘Del", "Close tab");
+            keyHint(c, k, "⌘R", "Rename");
+            keyHint(c, k, "⇧⌘D", "New tab");
+            keyHint(c, k, "⌘Del", "Close");
         }
         keyHint(c, k, "Esc", "Close");
     }
@@ -569,8 +703,10 @@ pub fn overlay(c: *ui.Context, a: *App, k: theme.Colors) void {
     }
     switch (preview_action) {
         .none => {},
-        .activate => if (active_entry) |ae| activate(a, ae),
+        .activate => if (active_entry) |ae| activateWith(c, a, ae),
         .split => if (active_entry) |ae| splitEntry(a, ae),
+        .rename => if (active_entry) |ae| renameEntry(a, ae),
+        .duplicate => if (active_entry) |ae| duplicateEntry(a, ae),
         .close => if (active_entry) |ae| {
             closeEntry(a, ae);
             const after = entries(a, c.alloc(), queryOf(c, a)) catch &.{};
@@ -578,7 +714,7 @@ pub fn overlay(c: *ui.Context, a: *App, k: theme.Colors) void {
             return;
         },
     }
-    if (picked) |e| activate(a, e);
+    if (picked) |e| activateWith(c, a, e);
 }
 
 /// Desktop's MENU_BLUR and composer_sidebar_tint, without Liquid Glass's
@@ -624,7 +760,7 @@ fn historyRow(c: *ui.Context, a: *App, k: theme.Colors, e: Entry, selected: bool
     if (e != .chat) return false;
     const ch = a.findChat(e.chat) orelse return false;
     var row_ = ui.div(c).row().wFull().px(8).py(7).gap(10).itemsCenter().rounded(10);
-    row_ = if (selected) row_.bg(if (k.is_harp) k.active else k.selected) else row_.hover(k.hover);
+    if (selected) row_ = row_.bg(if (k.is_harp) k.active else k.selected);
     defer row_.end();
     icons.icon(c, .@"chat-round-line", 16, k.muted, 0);
     {
@@ -710,7 +846,7 @@ fn header(c: *ui.Context, a: *App, k: theme.Colors, w: f32, result_count: usize)
         if (res.submitted) {
             const list = entries(a, c.alloc(), queryOf(c, a)) catch return;
             if (list.len > 0) {
-                activate(a, list[@min(p.active, list.len - 1)]);
+                activateWith(c, a, list[@min(p.active, list.len - 1)]);
                 c.changed = true;
             }
         }
@@ -738,6 +874,20 @@ fn header(c: *ui.Context, a: *App, k: theme.Colors, w: f32, result_count: usize)
             defer badge.end();
             ui.text(c, badge_text, .{ .size = 11, .line_height = 11 * phi, .weight = theme.ui_medium_weight, .color = k.muted });
         }
+        {
+            ui.key(c, "command-palette-overview");
+            const ob = @import("view_tooltip.zig").on(
+                ui.div(c).size(22, 22).center().rounded(6).hover(k.hover).control(),
+                k,
+                .{ .text = "Visual tab overview (⇧⌘\\)" },
+            );
+            defer ob.end();
+            icons.icon(c, .widget, 13, k.muted, 0);
+            if (ob.clicked()) {
+                close(a);
+                @import("view_tab_overview.zig").open(a);
+            }
+        }
         var buf: [32]u8 = undefined;
         kit.kbdHint(c, k, shortcuts.badge(&buf, "mod-k"));
     }
@@ -761,13 +911,13 @@ fn row(c: *ui.Context, a: *App, k: theme.Colors, e: Entry, lit: bool, query: []c
             const folder = if (device.len > 0) c.print("{s} @ {s}", .{ project, device }) else project;
             const branch: ?[]const u8 = if (a.settings.get(.sidebar_show_branch)) if (ch.branch) |b| (if (std.mem.trim(u8, b, " ").len > 0) std.mem.trim(u8, b, " ") else null) else null else null;
             const pr = @import("app_change_requests.zig").forChat(a, ch);
-            const hit = sidebar.searchRow(c, a, k, ch, .{ .folder = folder, .lit = lit, .query = query, .inner = inner - 16, .branch = branch, .pr = if (pr) |x| .{ x[0], x[1] } else null });
+            const hit = sidebar.searchRow(c, a, k, ch, .{ .folder = folder, .lit = lit, .query = query, .inner = inner - 16, .branch = branch, .pr = if (pr) |x| .{ x[0], x[1] } else null, .hover_fill = false });
             return hit.clicked;
         },
         else => {},
     }
     var r = ui.div(c).row().wFull().h(30).px(8).gap(8).itemsCenter().rounded(10);
-    r = if (lit) r.bg(if (k.is_harp) k.active else k.selected) else r.hover(k.hover);
+    if (lit) r = r.bg(if (k.is_harp) k.active else k.selected);
     defer r.end();
     const is_hot = r.hovered();
     hovered_out.* = is_hot;
@@ -847,10 +997,11 @@ fn row(c: *ui.Context, a: *App, k: theme.Colors, e: Entry, lit: bool, query: []c
             icons.icon(c, glyph, 16, k.muted, 0);
             var buf: [32]u8 = undefined;
             const hint = commandHint(a, e, &buf);
+            const chat_pinned = if (a.selected) |cid| @import("view_chat_menu.zig").isPinned(a, cid) else false;
             {
                 const t = ui.div(c).row().grow().w(0).clip();
                 defer t.end();
-                kit.highlightText(c, k, e.label().?, st, room, query);
+                kit.highlightText(c, k, e.labelWith(chat_pinned) orelse e.label().?, st, room, query);
             }
             if (hint) |h| kit.kbdHint(c, k, h) else if (e == .theme and e.theme == .toggle) {
                 ui.text(c, if (k.dark) "Dark → Light" else "Light → Dark", .{ .size = 11, .line_height = 11 * phi, .color = k.muted.alpha(0.75) });
@@ -895,12 +1046,19 @@ fn entryIcon(k: theme.Colors, e: Entry) icons.Name {
         .split_right => .@"split-columns",
         .split_down => .@"fold-vertical",
         .close_tab => .close,
+        .tab_overview => .widget,
         .toggle_side_panel => .@"sidebar-minimalistic",
         .toggle_files => .folder,
         .toggle_terminal => .terminal,
         .chat_history => .@"clock-circle",
+        .open_model_picker => .@"magic-stick-3",
+        .open_diffs => .@"file-code",
+        .archive_chat => .@"archive-minimalistic",
+        .toggle_pin_chat => .pin,
+        .rename_chat => .pen,
+        .stop_run => .@"danger-triangle",
+        .copy_chat_link => .copy,
         .custom_theme_studio, .custom_theme => .@"magic-stick-3",
-        .open_design_canvas => .@"palette-search",
         .ui_mode => |m| switch (m) {
             .zen => .@"magic-stick-3",
             .developer => .terminal,
@@ -924,16 +1082,16 @@ fn commandHint(a: *const App, e: Entry, buf: []u8) ?[]const u8 {
             break :blk if (c_down.len > 0) shortcuts.badge(buf, c_down) else null;
         },
         .close_tab => shortcuts.badge(buf, "mod-w"),
+        .tab_overview => shortcuts.badge(buf, "mod-shift-\\"),
         .toggle_side_panel => shortcuts.badge(buf, comboFor(a, "toggleChanges")),
         .toggle_files => shortcuts.badge(buf, comboFor(a, "toggleFiles")),
         .toggle_terminal => shortcuts.badge(buf, comboFor(a, "toggleTerminal")),
-        .open_design_canvas => shortcuts.badge(buf, "mod-alt-d"),
         .ui_mode => |m| shortcuts.badge(buf, if (m == .design) "mod-alt-d" else "mod-shift-m"),
         else => null,
     };
 }
 
-fn transcriptForChat(a: *const App, chat_id: []const u8) ?*const @import("transcript.zig").Transcript {
+pub fn transcriptForChat(a: *const App, chat_id: []const u8) ?*const @import("transcript.zig").Transcript {
     if (a.selected) |sel| if (std.mem.eql(u8, sel, chat_id)) return &a.transcript;
     for (a.peers.items) |*peer_item| {
         if (std.mem.eql(u8, peer_item.id, chat_id)) return &peer_item.transcript;
@@ -941,7 +1099,7 @@ fn transcriptForChat(a: *const App, chat_id: []const u8) ?*const @import("transc
     return null;
 }
 
-fn firstTextPart(entry: *const @import("transcript.zig").Entry) ?[]const u8 {
+pub fn firstTextPart(entry: *const @import("transcript.zig").Entry) ?[]const u8 {
     for (entry.parts.items) |*part| {
         if (part.kind == .text) {
             const trimmed = std.mem.trim(u8, part.text.items, " \t\n\r");
@@ -1082,7 +1240,9 @@ fn previewPane(c: *ui.Context, a: *const App, k: theme.Colors, maybe_entry: ?Ent
                     }
                 }
             }
-            previewActionsBar(c, k, action_label, e == .chat or e == .open_tab, closable, action);
+            const can_rename = ch != null;
+            const close_tip: ?[]const u8 = if (closable) "Close (\u{2318}Del)" else if (ch != null and !ch.?.archived) "Archive session (\u{2318}Del)" else null;
+            previewActionsBar(c, k, action_label, e == .chat or e == .open_tab, can_rename, true, close_tip, !closable, action);
         },
         .external => |i| {
             const x = a.view.palette.external.items[i];
@@ -1095,15 +1255,16 @@ fn previewPane(c: *ui.Context, a: *const App, k: theme.Colors, maybe_entry: ?Ent
                 if (x.folder().len > 0) previewChip(c, k, .folder, x.folder());
                 ui.text(c, c.print("Updated {s} · Imports into Graff", .{when}), .{ .size = 12, .line_height = 12 * phi, .color = k.muted });
             }
-            previewActionsBar(c, k, "Import & Open ↩", false, false, action);
+            previewActionsBar(c, k, "Import & Open ↩", false, false, false, null, false, action);
         },
         else => {
             var hint_buf: [32]u8 = undefined;
             const hint = commandHint(a, e, &hint_buf);
+            const chat_pinned = if (a.selected) |cid| @import("view_chat_menu.zig").isPinned(a, cid) else false;
             const title = if (e == .import_all)
                 c.print("Import {d} conversations", .{a.view.palette.external.items.len})
             else
-                e.label() orelse "Command";
+                e.labelWith(chat_pinned) orelse e.label() orelse "Command";
             {
                 const card = ui.div(c).column().wFull().grow().h(0).p(16).gap(12).rounded(12).bg(k.ink(if (k.dark) 0.04 else 0.025)).border(k.border.alpha(0.7)).borderW(1);
                 defer card.end();
@@ -1124,7 +1285,7 @@ fn previewPane(c: *ui.Context, a: *const App, k: theme.Colors, maybe_entry: ?Ent
                 _ = c.leaf(.{ .width = .fill, .height = .{ .px = 1 }, .background = k.border.alpha(0.5) }, .none, null);
                 ui.text(c, if (e == .new_chat) "Opens a fresh session draft in a new tab." else "Runs immediately on the active workspace view.", .{ .size = 12, .line_height = 12 * phi, .color = k.muted });
             }
-            previewActionsBar(c, k, "Run Command ↩", e == .new_chat, false, action);
+            previewActionsBar(c, k, "Run Command ↩", e == .new_chat, false, false, null, false, action);
         },
     }
 }
@@ -1136,7 +1297,17 @@ fn previewChip(c: *ui.Context, k: theme.Colors, glyph: icons.Name, label: []cons
     kit.ellipsisText(c, label, .{ .size = 11, .line_height = 11 * phi, .color = k.muted }, 140);
 }
 
-fn previewActionsBar(c: *ui.Context, k: theme.Colors, primary_label: []const u8, can_split: bool, closable: bool, action: *PreviewAction) void {
+fn previewActionsBar(
+    c: *ui.Context,
+    k: theme.Colors,
+    primary_label: []const u8,
+    can_split: bool,
+    can_rename: bool,
+    can_duplicate: bool,
+    close_tip: ?[]const u8,
+    close_is_archive: bool,
+    action: *PreviewAction,
+) void {
     const row_ = ui.div(c).row().wFull().gap(8).itemsCenter();
     defer row_.end();
     {
@@ -1155,17 +1326,31 @@ fn previewActionsBar(c: *ui.Context, k: theme.Colors, primary_label: []const u8,
         if (b.clicked()) action.* = .split;
     }
     ui.spacer(c);
-    if (closable) {
-        ui.key(c, "palette-preview-close");
-        const b = @import("view_tooltip.zig").on(ui.div(c).size(28, 28).center().rounded(14).bg(k.ink(if (k.dark) 0.07 else 0.05)).border(k.border.alpha(0.7)).borderW(1).hover(k.hover), k, .{ .text = "Close (⌘Del)" });
+    if (can_rename) {
+        ui.key(c, "palette-preview-rename");
+        const b = @import("view_tooltip.zig").on(ui.div(c).size(28, 28).center().rounded(14).bg(k.ink(if (k.dark) 0.07 else 0.05)).border(k.border.alpha(0.7)).borderW(1).hover(k.hover).control(), k, .{ .text = "Rename session (\u{2318}R)" });
         defer b.end();
-        icons.icon(c, .@"trash-bin-minimalistic", 13, k.muted, 0);
+        icons.icon(c, .pen, 13, k.muted, 0);
+        if (b.clicked()) action.* = .rename;
+    }
+    if (can_duplicate) {
+        ui.key(c, "palette-preview-duplicate");
+        const b = @import("view_tooltip.zig").on(ui.div(c).size(28, 28).center().rounded(14).bg(k.ink(if (k.dark) 0.07 else 0.05)).border(k.border.alpha(0.7)).borderW(1).hover(k.hover).control(), k, .{ .text = "New tab in same project (\u{21e7}\u{2318}D)" });
+        defer b.end();
+        icons.icon(c, .copy, 13, k.muted, 0);
+        if (b.clicked()) action.* = .duplicate;
+    }
+    if (close_tip) |tip_text| {
+        ui.key(c, "palette-preview-close");
+        const b = @import("view_tooltip.zig").on(ui.div(c).size(28, 28).center().rounded(14).bg(k.ink(if (k.dark) 0.07 else 0.05)).border(k.border.alpha(0.7)).borderW(1).hover(k.hover).control(), k, .{ .text = tip_text });
+        defer b.end();
+        icons.icon(c, if (close_is_archive) .@"archive-minimalistic" else .@"trash-bin-minimalistic", 13, k.muted, 0);
         if (b.clicked()) action.* = .close;
     }
 }
 
 /// A shortcut's combination as the keymap has it, its default when unset.
-fn comboFor(a: *const App, key: []const u8) []const u8 {
+pub fn comboFor(a: *const App, key: []const u8) []const u8 {
     for (shortcuts.all) |sc| if (std.mem.eql(u8, sc.key, key)) {
         const combo = a.settings.combo(sc);
         return if (combo.len > 0) combo else sc.default;

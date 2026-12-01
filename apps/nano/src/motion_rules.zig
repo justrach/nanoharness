@@ -244,6 +244,66 @@ pub fn tweenColumnWidth(tweening: bool, raw_col: f32, max_col: f32) f32 {
     return raw_col;
 }
 
+/// The transcript column while the sidebar slides (`Nano.Tween.slideColumnWidth`):
+/// the narrower end's column, `narrow_col`, for the whole slide, so visible text
+/// breaks into lines once instead of at every width on the way.
+/// Proven in `Nano/Tween.lean` never to exceed `raw_col`, and to be one width for
+/// every frame whose pane is at least as wide as the narrower end.
+pub fn slideColumnWidth(raw_col: f32, narrow_col: f32) f32 {
+    return @min(raw_col, narrow_col);
+}
+
+/// What a transcript holds still in the layout its column changes width in
+/// (Cmd+B's press or slide end, a resize, a split's reveal), so text broken
+/// into lines again doesn't move what the reader was looking at.
+pub const RewrapHold = enum {
+    /// The width is as it was: nothing to hold.
+    none,
+    /// It follows its end: the end, at once. The growth is text re-broken,
+    /// not text arrived, so the live reply's glide doesn't stand in for it.
+    end,
+    /// The live turn on screen keeps its place, however the rows over it
+    /// re-break (`Style.scroll_anchor`).
+    turn,
+};
+
+/// `was_col` is the column the transcript last laid out in (0 before its
+/// first layout), `col` this layout's; `following` whether it follows its
+/// end; `turn_in_view` whether a placed live turn shows in its viewport.
+pub fn rewrapHold(was_col: f32, col: f32, following: bool, turn_in_view: bool) RewrapHold {
+    if (was_col <= 0 or @abs(was_col - col) < 0.5) return .none;
+    if (following) return .end;
+    if (turn_in_view) return .turn;
+    return .none;
+}
+
+test "a re-broken column holds the end it follows or the live turn it shows" {
+    const testing = std.testing;
+    // Same width, or the first layout: nothing moved.
+    try testing.expectEqual(RewrapHold.none, rewrapHold(585, 585, true, true));
+    try testing.expectEqual(RewrapHold.none, rewrapHold(585, 585.25, false, true));
+    try testing.expectEqual(RewrapHold.none, rewrapHold(0, 736, true, true));
+    // Cmd+B narrows or widens the column.
+    try testing.expectEqual(RewrapHold.end, rewrapHold(736, 585, true, true));
+    try testing.expectEqual(RewrapHold.end, rewrapHold(585, 736, true, false));
+    try testing.expectEqual(RewrapHold.turn, rewrapHold(736, 585, false, true));
+    try testing.expectEqual(RewrapHold.turn, rewrapHold(585, 736, false, true));
+    // Reading history, the live turn out of sight: the reader's place is theirs.
+    try testing.expectEqual(RewrapHold.none, rewrapHold(736, 585, false, false));
+}
+
+test "the sliding column is one width from end to end and never overflows its pane" {
+    const testing = std.testing;
+    var raw: f32 = 420;
+    while (raw <= 495) : (raw += 2.5) {
+        try testing.expectEqual(@as(f32, 420), slideColumnWidth(raw, 420));
+        try testing.expect(slideColumnWidth(raw, 420) <= raw);
+    }
+    try testing.expectEqual(@as(f32, 400), slideColumnWidth(400, 420));
+    // At the cap on both ends nothing changes.
+    try testing.expectEqual(@as(f32, 736), slideColumnWidth(736, 736));
+}
+
 /// Right-side control reservation inside a top-strip slot (`Nano.StripMenu.slotControlsWidth`).
 /// When unhovered (`!hovered`) and `menu_count <= 1`, reserves `0px` instead of `66px`.
 pub fn slotControlsWidth(slot_w: f32, hovered: bool, menu_count: usize) f32 {
@@ -592,9 +652,12 @@ pub fn selectionSurvivesFrame(same_scope: bool, source_mounted: bool) bool {
     return same_scope and source_mounted;
 }
 
-/// Startup tab restoration fencing (`Nano.FrameSchedule.shouldRestoreSavedTabs`, `#797`).
-pub fn shouldRestoreSavedTabs(tabs_ready: bool, has_selected_chat: bool, single_empty_tab: bool, has_dirty_boot_draft: bool) bool {
-    return !tabs_ready and !has_selected_chat and single_empty_tab and !has_dirty_boot_draft;
+/// Startup tab restoration (`Nano.FrameSchedule.shouldRestoreSavedTabs`, `#797`):
+/// once, on the single boot tab, unless a prompt sent during the wait
+/// selected a chat. A boot draft no longer cancels it; it keeps a tab of its
+/// own (`ux_rules.BootRestore`).
+pub fn shouldRestoreSavedTabs(tabs_ready: bool, has_selected_chat: bool, single_empty_tab: bool) bool {
+    return !tabs_ready and !has_selected_chat and single_empty_tab;
 }
 
 /// Restorable tab chat eligibility (`Nano.FrameSchedule.restorableTabChat`, `#797`).
@@ -796,8 +859,9 @@ test "lean ScrollFollow and Tween kernels: stickEndScroll quiescence and C0 reta
     try std.testing.expect(!selectionSurvivesFrame(false, true));
     try std.testing.expect(!selectionSurvivesFrame(true, false));
     try std.testing.expect(selectionSurvivesFrame(true, true));
-    try std.testing.expect(!shouldRestoreSavedTabs(false, false, true, true));
-    try std.testing.expect(shouldRestoreSavedTabs(false, false, true, false));
+    try std.testing.expect(shouldRestoreSavedTabs(false, false, true));
+    try std.testing.expect(!shouldRestoreSavedTabs(false, true, true));
+    try std.testing.expect(!shouldRestoreSavedTabs(true, false, true));
     try std.testing.expect(!restorableTabChat(true, true, false));
     try std.testing.expect(restorableTabChat(true, false, false));
     try std.testing.expect(workspaceVisibleInSidebar(true, true));
@@ -1413,3 +1477,129 @@ test "lean FrameSchedule split containment, Zeron sidebar titlebar, and Agent-Up
     try std.testing.expectEqual(@as(f32, 230), card.h);
     try std.testing.expect(card.h >= pill.h);
 }
+
+// ---------------------------------------------------------------------------
+// The top bar's motion vocabulary. Every top-bar motion names one of three
+// tokens (`TopBarMotion.token`); none picks its own duration or curve.
+// All three share the ⌘D pane reveal's curve, ease-out quint, the reference
+// feel: fast start, soft landing, no overshoot.
+
+/// ⌘D / ⇧⌘D: a new pane grows into place over this long (view.zig
+/// `splitPanes`). Pinned by a test: the reference the tokens derive from.
+pub const split_reveal_s: f64 = 0.24;
+
+/// The ⌘D reveal's curve at linear progress `raw` in [0, 1]: ease-out
+/// quint, `1 - (1 - raw)^5`; at once (1) under reduced motion.
+pub fn splitRevealT(raw: f32, reduced: bool) f32 {
+    if (reduced) return 1;
+    const inverse = 1 - raw;
+    return 1 - inverse * inverse * inverse * inverse * inverse;
+}
+
+pub const MotionToken = enum {
+    /// Position or size: tabs sliding, a list growing, a chip's scale, a
+    /// nudge. The ⌘D reveal's own curve and duration.
+    move,
+    /// Appearing or disappearing in place: controls on focus or hover, a
+    /// chip shed or brought back, the computer chip.
+    fade,
+    /// Content changing in place: a title rolling, a number ticking, a
+    /// state mark changing. `view_kit.roll_total_s`, the text roll's time.
+    swap,
+
+    pub fn seconds(t: MotionToken) f64 {
+        return switch (t) {
+            .move => split_reveal_s,
+            .fade => 0.16,
+            .swap => 0.25,
+        };
+    }
+
+    /// Eased progress at linear progress `u` in [0, 1]: the same ease-out
+    /// quint for all three, entering and leaving alike.
+    pub fn ease(t: MotionToken, u: f32) f32 {
+        _ = t;
+        return splitRevealT(std.math.clamp(u, 0, 1), false);
+    }
+};
+
+/// Each motion the top bar makes, and its token: the one table the views
+/// read (`top_bar_motion.zig`). No call site names a duration or a curve.
+pub const TopBarMotion = enum {
+    split_title_swap,
+    pane_count_tick,
+    more_count_tick,
+    state_mark_swap,
+    /// The chevron and close of a pane without focus, on hover.
+    pane_controls_fade,
+    /// A project or computer chip coming or going, shed by width or by focus.
+    chip_fade,
+    more_chip_fade,
+    more_list_fade,
+    /// A pane title's weight and colour as focus arrives or leaves.
+    title_emphasis,
+    /// A tab's second line as it becomes a split pill and back.
+    subline_fade,
+    /// The room a chip holds: it grows in and collapses after it fades.
+    chip_slot,
+    more_chip_slot,
+    more_list_grow,
+    tab_slide,
+    /// The one focus highlight (header box, pane border) sliding to the
+    /// pane that takes focus.
+    focus_glide,
+    /// A pane title rising to the first line as its chip row fades in.
+    title_lift,
+    /// A tab's width and height: a split tab's title changing, the first
+    /// ⌘D turning a tab into a split pill, new tabs taking room.
+    pill_resize,
+    subline_size,
+
+    pub fn token(m: TopBarMotion) MotionToken {
+        return switch (m) {
+            .split_title_swap, .pane_count_tick, .more_count_tick, .state_mark_swap => .swap,
+            .pane_controls_fade, .chip_fade, .more_chip_fade, .more_list_fade, .title_emphasis, .subline_fade => .fade,
+            .chip_slot, .more_chip_slot, .more_list_grow, .tab_slide, .focus_glide, .title_lift, .pill_resize, .subline_size => .move,
+        };
+    }
+};
+
+/// One eased value on its way from `from` to `to` since `since` (seconds).
+/// Retargeting starts from where the value is now, never from its start;
+/// it rests exactly at `to` once its token's time is up, and asks for no
+/// frame after that.
+pub const Tween = struct {
+    from: f32,
+    to: f32,
+    since: f64 = 0,
+    token: MotionToken,
+
+    pub fn at(v: f32, token: MotionToken) Tween {
+        return .{ .from = v, .to = v, .token = token };
+    }
+
+    pub fn sample(tw: Tween, now: f64) f32 {
+        if (tw.from == tw.to) return tw.to;
+        const u = (now - tw.since) / tw.token.seconds();
+        if (u >= 1) return tw.to;
+        if (u <= 0) return tw.from;
+        return tw.from + (tw.to - tw.from) * tw.token.ease(@floatCast(u));
+    }
+
+    pub fn retarget(tw: *Tween, to: f32, now: f64) void {
+        if (to == tw.to) return;
+        tw.from = tw.sample(now);
+        tw.to = to;
+        tw.since = now;
+    }
+
+    /// There at once, still: reduced motion, first paint.
+    pub fn jump(tw: *Tween, v: f32) void {
+        tw.* = .at(v, tw.token);
+    }
+
+    /// At rest: no frame is needed for it.
+    pub fn settled(tw: Tween, now: f64) bool {
+        return tw.from == tw.to or now - tw.since >= tw.token.seconds();
+    }
+};

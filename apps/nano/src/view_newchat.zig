@@ -32,6 +32,34 @@ pub const suggestion_gap: f32 = 14;
 pub const chip_h: f32 = 28;
 pub const chip_gap: f32 = 6;
 
+/// How long, from launch, the pane waits for saved tabs before the new-chat
+/// greeting and starters show anyway (an engine that never connects).
+pub const boot_hold_s: f64 = 3;
+
+/// At launch, before the first sync restores the saved tabs, the pane
+/// behind the composer stays empty rather than flash the greeting, starters
+/// and their entrance for a chat that is about to reopen. The composer is
+/// drawn and takes typing from the first frame throughout: what is typed
+/// keeps its own tab when the saved tabs come back (`ux_rules.BootRestore`).
+/// Nothing waits without saved tabs, once a chat is open, or after
+/// `boot_hold_s`.
+pub fn holdsForSavedTabs(tabs_ready: bool, has_saved_tabs: bool, has_selected_chat: bool, since_launch_s: f64) bool {
+    return !tabs_ready and has_saved_tabs and !has_selected_chat and since_launch_s < boot_hold_s;
+}
+
+/// Whether the app has tabs saved from the last run to reopen.
+pub fn hasSavedTabs(a: *const App) bool {
+    return a.settings.open_tabs.items.len > 0 or a.settings.text("lastChatId") != null or a.settings.tabLayout() != null;
+}
+
+test "perceived speed: the new-chat screen waits only for saved tabs, and not forever" {
+    try std.testing.expect(holdsForSavedTabs(false, true, false, 0));
+    try std.testing.expect(!holdsForSavedTabs(true, true, false, 0));
+    try std.testing.expect(!holdsForSavedTabs(false, false, false, 0));
+    try std.testing.expect(!holdsForSavedTabs(false, true, true, 0));
+    try std.testing.expect(!holdsForSavedTabs(false, true, false, boot_hold_s));
+}
+
 /// The greeting over the composer (`starters::greeting`): "Hi Rach. What
 /// should Graff do?", by the first name only and never by an email; else
 /// just the question.
@@ -62,6 +90,8 @@ pub fn canvas(c: *ui.Context, a: *App, k: theme.Colors) void {
     // keeping bottom-aligned flow in short or expanded panes so chips never
     // overlap the composer dock.
     const center_hero = pane_h >= 520 and !a.view.composer_expanded;
+    const holding = !a.tabs_ready and holdsForSavedTabs(a.tabs_ready, hasSavedTabs(a), a.selected != null, c.time);
+    if (holding) c.frameIn(@floatCast(@max(0.05, boot_hold_s - c.time)));
     {
         ui.scroll(c, .{
             .width = .fill,
@@ -72,8 +102,10 @@ pub fn canvas(c: *ui.Context, a: *App, k: theme.Colors) void {
             .follow_end = !center_hero,
         });
         defer ui.end(c);
-        if (center_hero) _ = c.leaf(.{ .height = .{ .px = @min(72, (pane_h - 460) * 0.28) } }, .none, null);
-        suggestions(c, a, k, w);
+        if (!holding) {
+            if (center_hero) _ = c.leaf(.{ .height = .{ .px = @min(72, (pane_h - 460) * 0.28) } }, .none, null);
+            suggestions(c, a, k, w);
+        }
     }
     _ = c.leaf(.{ .height = .{ .px = 24 } }, .none, null);
     composer.docked(c, a, k);
@@ -83,10 +115,9 @@ const phi: f32 = 1.618;
 
 pub fn suggestions(c: *ui.Context, a: *App, k: theme.Colors, w: f32) void {
     ui.key(c, "new-conversation-suggestions");
-    const enter = ui.motion.frame(c, .{
-        .initial = .{ .opacity = 0 },
-        .target = .{ .opacity = 1 },
-        .transition = .{ .tween = .{ .duration = 0.16, .ease = ui.motion.Easing.css_ease_out } },
+    const enter = ui.motion.springFrame(c, .default, .{
+        .initial = .{ .opacity = 0, .y = 6 },
+        .target = .{ .opacity = 1, .y = 0 },
     });
     const box = ui.div(c).column().w(w).itemsCenter().gap(suggestion_gap).motion(enter);
     defer box.end();
@@ -264,12 +295,15 @@ pub fn footer(c: *ui.Context, a: *App, k: theme.Colors, w: f32) void {
             if (lay.slots[ix(.follow)].w > 0) composer.followUpChip(c, a, k, lay.slots[ix(.follow)].label == 0);
             // Keep the execution target beside the draft, not only in the
             // titlebar. Picking another host clears an incompatible project.
+            // Once crushed, both move to the second row: drawn there only.
             var computer: ?ui.Rect = null;
-            if (lay.labels[ix(.computer)]) |label| {
-                if (footerChipAt(c, k, "picker-computer", .monitor, label, lay.slots[ix(.computer)], &computer))
-                    strip.open(a, .device, strip.active(a), computer);
+            if (!lay.need_target_row) {
+                if (lay.labels[ix(.computer)]) |label| {
+                    if (footerChipAt(c, k, "picker-computer", .monitor, label, lay.slots[ix(.computer)], &computer))
+                        strip.open(a, .device, strip.active(a), computer);
+                }
+                if (lay.labels[ix(.project)]) |label| projectChip(c, a, k, label, lay.slots[ix(.project)]);
             }
-            if (lay.labels[ix(.project)]) |label| projectChip(c, a, k, label, lay.slots[ix(.project)]);
             if (lay.git_chrome) if (space) |s| if (s.git) {
                 if (lay.labels[ix(.checkout)]) |label| if (footerChipAt(c, k, "picker-checkout", if (a.new_checkout_local) .folder else .@"folder-with-files", label, lay.slots[ix(.checkout)], &a.view.checkout_anchor)) {
                     a.view.checkout_menu = !a.view.checkout_menu;
@@ -317,8 +351,12 @@ pub fn footer(c: *ui.Context, a: *App, k: theme.Colors, w: f32) void {
         }
         if (proj_l) |pl| {
             var row2_space: ?ui.Rect = null;
-            if (footerChipAt(c, k, "picker-project", .folder, pl, proj_slot, &row2_space)) {
-                if (row2_space) |r| a.view.space_anchor = r;
+            const state = &a.view.strip;
+            const hit = footerChipAt(c, k, "picker-project", .folder, pl, proj_slot, &row2_space);
+            // The only Project chip: the keyboard's and the menu's anchor.
+            if (row2_space) |r| a.view.space_anchor = r;
+            if (hit) {
+                state.footer_second = true;
                 toggleSpaceMenu(a);
             }
         }
@@ -344,6 +382,7 @@ fn toggleSpaceMenu(a: *App) void {
 /// mutation.
 fn projectChip(c: *ui.Context, a: *App, k: theme.Colors, label: []const u8, slot: rules.FooterSlot) void {
     if (footerChipAt(c, k, "picker-project", .folder, label, slot, &a.view.space_anchor)) {
+        a.view.strip.footer_second = false;
         toggleSpaceMenu(a);
     }
 }
@@ -398,11 +437,10 @@ fn starterChips(c: *ui.Context, a: *App, k: theme.Colors, w: f32) void {
         defer row.end();
         for (shown[start..end], widths[start..end], 0..) |s, cw, chip_ix| {
             ui.key(c, s.title);
-            const chip_enter = ui.motion.frame(c, .{
-                .initial = .{ .opacity = 0 },
-                .target = .{ .opacity = 1 },
-                .transition = .{ .tween = .{ .duration = 0.14, .ease = ui.motion.Easing.css_ease_out } },
-                .delay = ui.motion.stagger(start + chip_ix, 0.025),
+            const chip_enter = ui.motion.springFrame(c, .fast, .{
+                .initial = .{ .opacity = 0, .y = 5, .scale = 0.98 },
+                .target = .{ .opacity = 1, .y = 0, .scale = 1 },
+                .delay = ui.motion.stagger(start + chip_ix, 0.022),
             });
             const b = ui.div(c).row().h(chip_h).w(cw).px(11).gap(6).itemsCenter().rounded(14).bg(k.ink(if (k.dark) 0.04 else 0.022)).border(k.border).borderW(1).hover(k.hover).motion(chip_enter);
             defer b.end();

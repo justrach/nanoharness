@@ -38,7 +38,7 @@ const NativeSpeech = struct {
         const nsapp = objc.msg(objc.Object, objc.class("NSApplication"), "sharedApplication", .{});
         n.runtime = .{ .gpa = testing.allocator, .io = testing.io, .options = .{ .quit_on_last_window_closed = false }, .nsapp = nsapp, .delegate = nsapp, .flags = .{ .hidden = true } };
         n.a.view.focus_composer = true;
-        n.window = try n.runtime.newWindow(.{ .width = 1200, .height = 780, .visible = false, .content = .{ .view = .init(n, NativeSpeech.view) } });
+        n.window = try n.runtime.newWindow(.{ .width = 1200, .height = 780, .visible = false, .kind = .panel, .non_activating = true, .content = .{ .view = .init(n, NativeSpeech.view) } });
         n.frame();
     }
 
@@ -192,4 +192,40 @@ test "native speech selection is isolated between native windows" {
     try a.selectOutput();
     try testing.expectEqualStrings(selected, objc.fromNSString(objc.msg(?objc.Object, a.window.surface.?.nsview, "accessibilitySelectedText", .{})));
     try testing.expectEqualStrings("", objc.fromNSString(objc.msg(?objc.Object, b.window.surface.?.nsview, "accessibilitySelectedText", .{})));
+}
+
+test "published native text frame retains its arena across occlusion" {
+    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    const pool = objc.Pool.push();
+    defer pool.pop();
+    var n: NativeSpeech = undefined;
+    try n.init();
+    defer n.deinit();
+    try n.selectOutput();
+    const s = n.window.surface.?;
+    const elem = objc.msg(?objc.Object, s.nsview, "accessibilityFocusedUIElement", .{}) orelse return error.NativeSelectionFocusMissing;
+    _ = objc.msg(objc.Object, elem, "retain", .{});
+    defer objc.msg(void, elem, "release", .{});
+    // Exercise a frame larger than the occlusion trim's 64 KiB budget.
+    @memset(try s.ctx.alloc().alloc(u8, 96 * 1024), 0);
+    const head = s.ctx.arena.state.used_list orelse return error.NoPublishedFrameArena;
+    const address = @intFromPtr(head);
+    const used = head.end_index;
+    try testing.expect(used != 0 and s.ctx.nodes.items.len != 0);
+
+    s.is_visible = true; // Only the cached bit: AppKit's window remains hidden.
+    s.occlusionChanged();
+    try testing.expect(!s.is_visible and s.pending);
+    // Inspect only current allocator metadata, never the saved head or node contents.
+    const live = s.ctx.arena.state.used_list orelse return error.PublishedFrameArenaReset;
+    if (@intFromPtr(live) != address or live.end_index != used) return error.PublishedFrameArenaReset;
+    const Range = extern struct { location: usize, length: usize };
+    const range = objc.msg(Range, elem, "accessibilitySelectedTextRange", .{});
+    try testing.expectEqual(objc.msg(usize, objc.nsString(selected), "length", .{}), range.length);
+    try testing.expectEqualStrings(selected, objc.fromNSString(objc.msg(?objc.Object, elem, "accessibilityStringForRange:", .{range})));
+    const frame = s.ctx.frame;
+    s.setOcclusionVisible(true); // Wake the surface, not the physical window.
+    try testing.expect(!s.released and s.ctx.frame > frame and !s.ctx.trim_frame_arena);
+    try testing.expect(!objc.msg(objc.BOOL, n.window.nswindow, "isVisible", .{}));
+    try testing.expectEqualStrings(selected, objc.fromNSString(objc.msg(?objc.Object, s.nsview, "accessibilitySelectedText", .{})));
 }

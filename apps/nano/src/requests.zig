@@ -55,6 +55,7 @@ pub fn runBot(bot: []const u8, message: ?[]const u8, routine: ?[]const u8) Reque
 pub const ModelOptions = struct {
     orchestrator: ?[]const u8 = null,
     serviceTier: ?[]const u8 = null,
+    harnessAcpV2Preview: ?bool = null,
 };
 
 pub const Config = struct {
@@ -149,6 +150,18 @@ pub fn focusChat(chat_id: []const u8) Request(struct { chatId: []const u8 }) {
 
 pub fn watchDoc(chat_id: []const u8, opening_tail: bool) Request(struct { chatId: []const u8, openingTail: bool }) {
     return .{ .method = "WatchDocMessages", .params = .{ .chatId = chat_id, .openingTail = opening_tail } };
+}
+
+pub fn watchSelectedDoc(chat_id: []const u8, opening: bool, complete: bool) @TypeOf(watchDoc(chat_id, opening)) {
+    return watchDoc(chat_id, opening and !complete);
+}
+
+test "selected transcript reconnect requests only a usable opening tail" {
+    const expect = @import("std").testing.expect;
+    try expect(!watchSelectedDoc("mock", true, true).params.openingTail);
+    try expect(watchSelectedDoc("mock", true, false).params.openingTail);
+    try expect(!watchSelectedDoc("mock", false, false).params.openingTail);
+    try expect(!watchSelectedDoc("mock", false, true).params.openingTail);
 }
 
 pub fn fetchToolBlob(blob_ref: []const u8) Request(struct { blobRef: []const u8 }) {
@@ -292,8 +305,19 @@ pub fn discard(chat_id: []const u8, checkout_id: []const u8, checksum: []const u
     return .{ .method = "DiscardWorkingTree", .params = .{ .chatId = chat_id, .checkoutId = checkout_id, .expectedChecksum = checksum, .targetDeviceId = host } };
 }
 
-pub fn listDirectory(chat_id: []const u8, dir: []const u8, include_ignored: bool, host: ?[]const u8) Request(struct { chatId: []const u8, directory: []const u8, includeIgnored: bool, targetDeviceId: ?[]const u8 }) {
-    return .{ .method = "ListWorkspaceDirectory", .params = .{ .chatId = chat_id, .directory = dir, .includeIgnored = include_ignored, .targetDeviceId = host } };
+pub fn discardFile(chat_id: []const u8, checkout_id: []const u8, checksum: []const u8, path: []const u8, hunk_patch: ?[]const u8, host: ?[]const u8) Request(struct { chatId: []const u8, checkoutId: []const u8, expectedChecksum: []const u8, path: []const u8, hunkPatch: ?[]const u8 = null, targetDeviceId: ?[]const u8 = null }) {
+    return .{ .method = "DiscardWorkingTreeFile", .params = .{ .chatId = chat_id, .checkoutId = checkout_id, .expectedChecksum = checksum, .path = path, .hunkPatch = hunk_patch, .targetDeviceId = host } };
+}
+
+const DirectoryListing = struct { chatId: []const u8, directory: []const u8, includeIgnored: bool, cursor: ?[]const u8, targetDeviceId: ?[]const u8 };
+
+pub fn listDirectory(chat_id: []const u8, dir: []const u8, include_ignored: bool, host: ?[]const u8) Request(DirectoryListing) {
+    return listDirectoryPage(chat_id, dir, include_ignored, null, host);
+}
+
+/// The engine's `nextCursor` is an opaque string, scoped to the directory and visibility mode.
+pub fn listDirectoryPage(chat_id: []const u8, dir: []const u8, include_ignored: bool, cursor: ?[]const u8, host: ?[]const u8) Request(DirectoryListing) {
+    return .{ .method = "ListWorkspaceDirectory", .params = .{ .chatId = chat_id, .directory = dir, .includeIgnored = include_ignored, .cursor = cursor, .targetDeviceId = host } };
 }
 
 pub fn searchFiles(chat_id: []const u8, query: []const u8, include_ignored: bool, host: ?[]const u8) Request(struct { chatId: []const u8, query: []const u8, includeIgnored: bool, limit: u16, targetDeviceId: ?[]const u8 }) {

@@ -715,15 +715,23 @@ fn sizeMenu(c: *ui.Context, a: *App, k: theme.Colors, inst: *const runners.Insta
         defer hd.end();
         ui.text(c, tracked(c, "Default size"), set.st(c, 10, .{ .weight = .medium, .color = k.muted }));
     }
+    const cur = &a.view.popup;
+    cur.begin(.ci_size);
+    defer cur.end();
     for (sizes) |*size| {
         ui.key(c, c.print("github-ci-size-{s}", .{size.key}));
         const active = if (repo.default_size) |d| std.mem.eql(u8, d, size.key) else false;
-        var row = ui.div(c).row().wFull().px(8).py(5).gap(10).itemsCenter().rounded(7);
-        row = if (active) row.bg(if (k.is_harp) k.active else k.selected) else row.hover(k.hover);
+        const row = ui.div(c).row().wFull().px(8).py(5).gap(10).itemsCenter().rounded(7);
         defer row.end();
-        const hot = row.hovered();
-        kit.ellipsisText(c, runners.sizeOptionLabel(c.alloc(), size) catch "", set.st(c, 13, .{ .color = if (active or hot) k.text else k.text.alpha(0.9) }), w - 2 * 5 - 16);
-        if (row.clicked()) {
+        // One lit row, the keys' and the pointer's; the size in use is checked.
+        const it = cur.row(row, if (k.is_harp) k.active else k.selected, active);
+        const hot = it.lit;
+        kit.ellipsisText(c, runners.sizeOptionLabel(c.alloc(), size) catch "", set.st(c, 13, .{ .color = if (active or hot) k.text else k.text.alpha(0.9) }), w - 2 * 5 - 16 - 22);
+        if (active) {
+            ui.spacer(c);
+            icons.icon(c, .check, 12, k.muted, 0);
+        }
+        if (it.picked) {
             closeSizeMenu(a);
             setRepoSize(a, inst.installation_id, repo.full_name, size.key);
         }

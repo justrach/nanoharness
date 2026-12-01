@@ -1,16 +1,18 @@
-//! Settings › MCP servers, as the GPUI app's (settings/mcp.rs): the servers
-//! graff starts for agents (`ListMcpServers`), each with its state, tool
-//! count and origin; Reconnect, Sign in and the switch act through
-//! `McpServerAction`, and a row opens to its tools.
+//! Settings › MCP servers: service cards with live URL logos,
+//! tinted brand monogram fallbacks, status filter pills, soft-tinted state
+//! chips, and an animated expandable tools drawer with click-to-copy.
 const std = @import("std");
+const builtin = @import("builtin");
 const json = std.json;
 const nanoui = @import("nanoui");
 const ui = nanoui.ui;
 const theme = @import("theme.zig");
 const icons = @import("icons.zig");
+const kit = @import("view_kit.zig");
 const set = @import("view_settings.zig");
 const rpc = @import("rpc.zig");
 const workspace = @import("workspace.zig");
+const mcp_logos = @import("mcp_logos.zig");
 const App = @import("app.zig").App;
 const Allocator = std.mem.Allocator;
 
@@ -28,6 +30,8 @@ pub const Server = struct {
     tool_count: usize = 0,
     tools: []Tool = &.{},
 };
+
+pub const Filter = enum { all, connected, attention, off };
 
 fn parseServer(a: Allocator, o: json.ObjectMap) ?Server {
     const str = workspace.str;
@@ -53,14 +57,17 @@ pub const Servers = workspace.List(Server, parseServer);
 
 /// The page's state, kept between visits as the GPUI app keeps its page.
 pub const Mcp = struct {
-    phase: enum { idle, loading, loaded, failed } = .idle,
+    phase: enum { idle, loading, recovering, loaded, partial, failed } = .idle,
     servers: Servers,
     failure: std.ArrayList(u8) = .empty,
     /// An action's error, over the list; cleared by a click.
     notice: std.ArrayList(u8) = .empty,
     /// The server an action is running for; "" for Check all.
-    busy: ?std.ArrayList(u8) = null,
+    busy: ?struct { name: []const u8, call: ?u64 = null } = null,
     open: std.StringHashMapUnmanaged(void) = .empty,
+    filter: Filter = .all,
+    logos: mcp_logos.Cache = .{},
+    copy_feedback: kit.CopyFeedback = .{},
     /// The project (its space id) the last load was for (`McpTarget`);
     /// none for every project, as before the engine was up.
     target: std.ArrayList(u8) = .empty,
@@ -70,13 +77,23 @@ pub const Mcp = struct {
     }
 
     pub fn deinit(m: *Mcp, gpa: Allocator) void {
+        m.logos.deinit();
         m.servers.deinit();
         m.failure.deinit(gpa);
         m.notice.deinit(gpa);
-        if (m.busy) |*b| b.deinit(gpa);
+        m.endAction(gpa);
         m.closeAll(gpa);
         m.open.deinit(gpa);
         m.target.deinit(gpa);
+    }
+
+    fn loading(m: *const Mcp) bool {
+        return m.phase == .loading or m.phase == .recovering;
+    }
+
+    fn endAction(m: *Mcp, gpa: Allocator) void {
+        if (m.busy) |b| gpa.free(b.name);
+        m.busy = null;
     }
 
     fn closeAll(m: *Mcp, gpa: Allocator) void {
@@ -89,9 +106,9 @@ pub const Mcp = struct {
 /// A state's words and its dot's colour (`McpServerState`).
 pub fn stateLabel(s: []const u8) []const u8 {
     const names = .{
-        .{ "ready", "Connected" },          .{ "on_demand", "Starts on first use" }, .{ "connecting", "Connecting" },
-        .{ "failed", "Failed" },            .{ "needs_login", "Sign-in required" },  .{ "off", "Off" },
-        .{ "opt_in", "Off (optional)" },    .{ "not_started", "Not started" },
+        .{ "ready", "Connected" },       .{ "on_demand", "Starts on first use" }, .{ "connecting", "Connecting" },
+        .{ "failed", "Failed" },         .{ "needs_login", "Sign-in required" },  .{ "off", "Off" },
+        .{ "opt_in", "Off (optional)" }, .{ "not_started", "Not started" },
     };
     inline for (names) |n| if (std.mem.eql(u8, s, n[0])) return n[1];
     return "Not checked yet";
@@ -100,8 +117,29 @@ pub fn stateLabel(s: []const u8) []const u8 {
 fn stateColor(k: theme.Colors, s: []const u8) ui.Color {
     if (std.mem.eql(u8, s, "ready") or std.mem.eql(u8, s, "on_demand")) return k.success;
     if (std.mem.eql(u8, s, "failed")) return k.danger;
-    if (std.mem.eql(u8, s, "off") or std.mem.eql(u8, s, "opt_in") or std.mem.eql(u8, s, "not_started")) return k.muted.alpha(0.4);
+    if (std.mem.eql(u8, s, "off") or std.mem.eql(u8, s, "opt_in") or std.mem.eql(u8, s, "not_started")) return k.muted;
     return k.warning;
+}
+
+fn isConnectedState(s: Server) bool {
+    return s.enabled and (std.mem.eql(u8, s.state, "ready") or std.mem.eql(u8, s.state, "on_demand"));
+}
+
+fn isAttentionState(s: Server) bool {
+    return std.mem.eql(u8, s.state, "failed") or std.mem.eql(u8, s.state, "needs_login");
+}
+
+fn isOffState(s: Server) bool {
+    return !s.enabled or std.mem.eql(u8, s.state, "off") or std.mem.eql(u8, s.state, "opt_in");
+}
+
+fn matchesFilter(s: Server, f: Filter) bool {
+    return switch (f) {
+        .all => true,
+        .connected => isConnectedState(s),
+        .attention => isAttentionState(s),
+        .off => isOffState(s),
+    };
 }
 
 /// The project the list is for: the one picked for new chats when it was
@@ -115,25 +153,38 @@ fn retargeted(a: *const App) bool {
     return !std.mem.eql(u8, a.mcp.target.items, a.space orelse "");
 }
 
-fn load(a: *App) void {
-    a.mcp.phase = .loading;
+fn load(a: *App, recovering: bool) void {
+    const m = &a.mcp;
+    m.notice.clearRetainingCapacity();
     // Without the engine there's no list, and the target stays as it was.
-    if (a.engine.up()) {
-        a.mcp.target.clearRetainingCapacity();
-        a.mcp.target.appendSlice(a.gpa, a.space orelse "") catch {};
+    if (a.engine.up() and retargeted(a)) {
+        // A pending action belongs to the previous project, even if it
+        // completes after the new list has loaded.
+        m.endAction(a.gpa);
+        m.closeAll(a.gpa);
+        const target = a.space orelse "";
+        m.target.ensureTotalCapacity(a.gpa, target.len) catch {
+            fail(a, "Could not load project MCP servers");
+            return;
+        };
+        m.target.clearRetainingCapacity();
+        m.target.appendSliceAssumeCapacity(target);
     }
-    if (project(a)) |p| {
-        a.call("ListMcpServers", .{ .cwd = p.path }, .of(App, a, onList));
-    } else a.call("ListMcpServers", .{}, .of(App, a, onList));
+    m.phase = if (recovering) .recovering else .loading;
+    const handler: rpc.Handler = .of(App, a, onList);
+    const call = if (project(a)) |p|
+        a.engine.call("ListMcpServers", .{ .cwd = p.path }, handler)
+    else
+        a.engine.call("ListMcpServers", rpc.empty, handler);
+    if (call == null and m.loading()) onList(a, 0, .{ .err = "Could not send MCP list request" });
 }
 
 fn onList(a: *App, _: u64, r: rpc.Reply) void {
     switch (r) {
-        .ok => |v| {
-            a.mcp.servers.replace(v) catch return fail(a, "Unexpected reply");
+        .ok => |v| if (a.mcp.servers.replace(v)) |_| {
             a.mcp.phase = .loaded;
-            a.mcp.closeAll(a.gpa);
-        },
+            a.mcp.failure.clearRetainingCapacity();
+        } else |_| fail(a, "Unexpected reply"),
         .err => |e| fail(a, if (std.mem.eql(u8, e, "not connected")) "Engine not connected" else e),
         else => {},
     }
@@ -141,34 +192,48 @@ fn onList(a: *App, _: u64, r: rpc.Reply) void {
 }
 
 fn fail(a: *App, why: []const u8) void {
-    a.mcp.phase = .failed;
+    a.mcp.phase = if (a.mcp.phase == .recovering) .partial else .failed;
     a.mcp.failure.clearRetainingCapacity();
     a.mcp.failure.appendSlice(a.gpa, why) catch {};
 }
 
 fn act(a: *App, action: []const u8, name: ?[]const u8) void {
-    if (a.mcp.busy != null) return;
-    a.mcp.notice.clearRetainingCapacity();
-    var b: std.ArrayList(u8) = .empty;
-    b.appendSlice(a.gpa, name orelse "") catch {};
-    a.mcp.busy = b;
-    if (project(a)) |p| {
-        a.call("McpServerAction", .{ .action = action, .name = name, .cwd = p.path }, .of(App, a, onAction));
-    } else a.call("McpServerAction", .{ .action = action, .name = name }, .of(App, a, onAction));
+    const m = &a.mcp;
+    if (m.busy != null or m.loading() or retargeted(a)) return;
+    m.notice.clearRetainingCapacity();
+    m.busy = .{ .name = a.gpa.dupe(u8, name orelse "") catch return };
+    const call = if (project(a)) |p|
+        a.engine.call("McpServerAction", .{ .action = action, .name = name, .cwd = p.path }, .of(App, a, onAction))
+    else
+        a.engine.call("McpServerAction", .{ .action = action, .name = name }, .of(App, a, onAction));
+    // Failed sends can reply synchronously, clearing busy before call returns.
+    if (m.busy) |*b| {
+        if (call) |id| b.call = id else onAction(a, 0, .{ .err = "Could not send MCP action" });
+    }
 }
 
-fn onAction(a: *App, _: u64, r: rpc.Reply) void {
-    if (a.mcp.busy) |*b| b.deinit(a.gpa);
-    a.mcp.busy = null;
+fn onAction(a: *App, id: u64, r: rpc.Reply) void {
+    const m = &a.mcp;
+    const busy = m.busy orelse return;
+    if (busy.call) |call| if (call != id) return;
+    const check_all = busy.name.len == 0;
+    m.endAction(a.gpa);
+    if (retargeted(a)) return a.redraw();
     switch (r) {
-        .ok => |v| merge(a, v) catch {
-            a.mcp.notice.clearRetainingCapacity();
-            a.mcp.notice.appendSlice(a.gpa, "Unexpected reply") catch {};
+        .ok => |v| if (v != .array) {
+            m.notice.appendSlice(a.gpa, "Unexpected reply") catch {};
+        } else if (check_all and (m.phase == .failed or m.phase == .partial)) {
+            // graff reconnect --all returns only enabled servers. Keep those
+            // results, but reload the full list to include switched-off ones.
+            m.servers.replace(v) catch {
+                m.notice.appendSlice(a.gpa, "Unexpected reply") catch {};
+                return a.redraw();
+            };
+            load(a, true);
+        } else merge(a, v) catch {
+            m.notice.appendSlice(a.gpa, "Unexpected reply") catch {};
         },
-        .err => |e| {
-            a.mcp.notice.clearRetainingCapacity();
-            a.mcp.notice.appendSlice(a.gpa, e) catch {};
-        },
+        .err => |e| m.notice.appendSlice(a.gpa, e) catch {},
         else => {},
     }
     a.redraw();
@@ -176,7 +241,7 @@ fn onAction(a: *App, _: u64, r: rpc.Reply) void {
 
 /// The servers an action touched, in place by name; new ones after.
 fn merge(a: *App, reply: json.Value) !void {
-    if (a.mcp.phase != .loaded or reply != .array) return;
+    if (a.mcp.phase != .loaded and a.mcp.phase != .partial) return;
     var arena: std.heap.ArenaAllocator = .init(a.gpa);
     defer arena.deinit();
     const ar = arena.allocator();
@@ -220,21 +285,31 @@ fn asJson(ar: Allocator, s: Server) !json.Value {
 const phi: f32 = 1.618;
 
 pub fn page(c: *ui.Context, a: *App, k: theme.Colors) void {
-    if (a.mcp.phase == .idle or (a.mcp.phase != .loading and a.engine.up() and retargeted(a))) load(a);
+    a.mcp.logos.setDataDir(a.settings.dataDir());
+    if (a.mcp.phase == .idle or (!a.mcp.loading() and a.engine.up() and retargeted(a))) load(a, false);
     const m = &a.mcp;
     {
         const h = ui.div(c).row().wFull().itemsCenter();
         defer h.end();
         set.header(c, k, "MCP servers", if (m.phase == .loaded and m.servers.items.len > 0) m.servers.items.len else null);
         ui.spacer(c);
-        const checking = if (m.busy) |b| b.items.len == 0 else false;
-        var b = ui.div(c).row().px(11).py(7).gap(6).itemsCenter().rounded(8).border(k.border).borderW(1).hover(k.ink(0.06));
-        if (checking) b = b.opacity(0.5);
+        const checking = if (m.busy) |b| b.name.len == 0 else false;
+        const actionable = m.busy == null and !m.loading() and !retargeted(a);
+        ui.key(c, "mcp-check-all");
+        var b = kit.pressFeedback(ui.div(c).row().px(11).py(7).gap(6).itemsCenter().rounded(8).border(k.border).borderW(1).control());
+        b = if (actionable) b.hover(k.ink(0.06)) else b.opacity(0.5);
         defer b.end();
         const hot = b.hovered();
-        icons.icon(c, .refresh, 14, k.muted, 0);
-        ui.text(c, if (checking) "Checking…" else "Check all", .{ .size = 12, .line_height = 12 * phi, .color = if (hot) k.text else k.muted });
-        if (b.clicked()) act(a, "reconnect", null);
+        if (checking and !c.reduced_motion and !a.offscreen and !builtin.is_test) {
+            const spin = ui.div(c).row().size(14, 14).center().rotate(@floatCast(@mod(c.time * 4.5, 2.0 * std.math.pi)));
+            defer spin.end();
+            icons.icon(c, .refresh, 14, k.accent, 0);
+            c.frameIn(1.0 / 30.0);
+        } else {
+            icons.icon(c, .refresh, 14, if (hot and actionable) k.text else k.muted, 0);
+        }
+        ui.text(c, if (checking) "Checking…" else "Check all", .{ .size = 12, .line_height = 12 * phi, .color = if (hot and actionable) k.text else k.muted });
+        if (b.clicked() and actionable) act(a, "reconnect", null);
     }
     const copy = if (project(a)) |p|
         c.print("Servers graff starts for agents in {s}: this project's .mcp.json plus your user-level and imported servers. Reconnect runs a fresh handshake and refreshes the tools the next turn sees.", .{p.name})
@@ -243,19 +318,29 @@ pub fn page(c: *ui.Context, a: *App, k: theme.Colors) void {
     set.subtitle(c, k, copy, false);
     if (m.notice.items.len > 0) if (errorStrip(c, k, m.notice.items)) m.notice.clearRetainingCapacity();
     switch (m.phase) {
-        .idle, .loading => {
-            set.space(c, 24);
-            ui.text(c, "Loading MCP servers…", .{ .size = 12.5, .line_height = 12.5 * phi, .color = k.muted.alpha(0.6) });
+        .idle, .loading => loadingSkeleton(c, a, k),
+        .recovering => {
+            set.subtitle(c, k, "Loading the full list…", false);
+            if (!retargeted(a) and m.servers.items.len > 0) list(c, a, k);
         },
-        .failed => {
-            _ = errorStrip(c, k, m.failure.items);
+        .failed, .partial => {
+            const partial = m.phase == .partial;
+            const message = if (partial)
+                c.print("Couldn't load the full list. Only Check all results are available: {s}", .{m.failure.items})
+            else
+                m.failure.items;
+            _ = errorStrip(c, k, message);
             set.space(c, 8);
-            const r = ui.div(c).row().px(10).py(6).rounded(8).hover(k.ink(0.06));
-            defer r.end();
-            ui.text(c, "Retry", .{ .size = 12, .line_height = 12 * phi, .color = k.muted });
-            if (r.clicked()) load(a);
+            {
+                var r = kit.pressFeedback(ui.div(c).row().px(10).py(6).rounded(8).border(k.border).borderW(1).control());
+                r = if (m.busy == null) r.hover(k.ink(0.06)) else r.opacity(0.5);
+                defer r.end();
+                ui.text(c, "Retry", .{ .size = 12, .line_height = 12 * phi, .color = k.muted });
+                if (r.clicked() and m.busy == null) load(a, partial and !retargeted(a));
+            }
+            if (partial and m.servers.items.len > 0) list(c, a, k);
         },
-        .loaded => if (m.servers.items.len == 0) empty(c, k) else list(c, a, k),
+        .loaded => if (m.servers.items.len == 0) empty(c, a, k) else list(c, a, k),
     }
 }
 
@@ -280,102 +365,353 @@ pub fn errorStrip(c: *ui.Context, k: theme.Colors, message: []const u8) bool {
     return s.clicked();
 }
 
-fn empty(c: *ui.Context, k: theme.Colors) void {
-    set.space(c, 96);
-    const e = ui.div(c).column().wFull().itemsCenter();
-    defer e.end();
-    icons.icon(c, .@"remote-server", 28, k.muted.alpha(0.2), 0);
-    set.space(c, 12);
-    ui.text(c, "No MCP servers configured", .{ .size = 14, .line_height = 14 * phi, .color = k.muted.alpha(0.5) });
-    set.space(c, 4);
-    ui.text(c, "Add one with `graff mcp add`, or ask an agent to.", .{ .size = 12, .line_height = 12 * phi, .color = k.muted.alpha(0.4) });
-}
-
-fn list(c: *ui.Context, a: *App, k: theme.Colors) void {
+fn loadingSkeleton(c: *ui.Context, a: *const App, k: theme.Colors) void {
     set.space(c, 16);
-    const cd = ui.div(c).column().wFull().p(1).rounded(12).border(k.border).borderW(1).bg(if (k.frosted) k.card else k.shell);
-    defer cd.end();
-    for (a.mcp.servers.items, 0..) |s, ix| {
-        ui.key(c, s.name);
-        if (ix > 0) _ = c.leaf(.{ .width = .fill, .height = .{ .px = 1 }, .background = k.border }, .none, null);
-        server(c, a, k, s);
+    const col = ui.div(c).column().wFull().gap(10);
+    defer col.end();
+    const pulse: f32 = if (c.reduced_motion or a.offscreen or builtin.is_test)
+        0.55
+    else blk: {
+        c.frameIn(1.0 / 24.0);
+        break :blk 0.4 + 0.35 * @as(f32, @floatCast(0.5 - 0.5 * @cos(c.time * 3.0)));
+    };
+    const fill = k.ink(if (k.dark) 0.038 else 0.025);
+    const edge_col = if (k.dark) k.border else @import("view_panel_chrome.zig").zenEdge(k);
+    for (0..3) |ix| {
+        ui.key(c, c.print("mcp-skel-{d}", .{ix}));
+        const cd = ui.div(c).row().wFull().px(18).py(14).gap(14).itemsCenter().rounded(12).border(edge_col).borderW(1).bg(fill).opacity(pulse);
+        defer cd.end();
+        _ = c.leaf(.{ .width = .{ .px = 36 }, .height = .{ .px = 36 }, .radius = 9, .background = k.ink(0.06) }, .none, null);
+        const lines = ui.div(c).column().gap(6).grow();
+        defer lines.end();
+        _ = c.leaf(.{ .width = .{ .px = 140 - @as(f32, @floatFromInt(ix * 18)) }, .height = .{ .px = 12 }, .radius = 4, .background = k.ink(0.07) }, .none, null);
+        _ = c.leaf(.{ .width = .{ .px = 220 - @as(f32, @floatFromInt(ix * 24)) }, .height = .{ .px = 10 }, .radius = 4, .background = k.ink(0.045) }, .none, null);
     }
 }
 
-fn server(c: *ui.Context, a: *App, k: theme.Colors, s: Server) void {
+fn empty(c: *ui.Context, a: *App, k: theme.Colors) void {
+    set.space(c, 28);
+    const fill = k.ink(if (k.dark) 0.038 else 0.025);
+    const edge_col = if (k.dark) k.border else @import("view_panel_chrome.zig").zenEdge(k);
+    const e = ui.div(c).column().wFull().py(44).px(24).itemsCenter().rounded(12).border(edge_col).borderW(1).bg(fill);
+    defer e.end();
+    const disc = ui.div(c).row().size(44, 44).center().rounded(12).bg(k.ink(if (k.dark) 0.05 else 0.035)).border(k.border).borderW(1);
+    {
+        defer disc.end();
+        icons.icon(c, .@"remote-server", 22, k.muted.alpha(0.55), 0);
+    }
+    set.space(c, 12);
+    ui.text(c, "No MCP servers configured", .{ .size = 14, .line_height = 14 * phi, .weight = .medium, .color = k.text.alpha(0.85) });
+    set.space(c, 4);
+    ui.text(c, "Add a server from the CLI or ask an agent to configure one for this workspace.", .{ .size = 12, .line_height = 12 * phi, .color = k.muted.alpha(0.7) });
+    set.space(c, 14);
+    ui.key(c, "mcp-empty-copy-cmd");
+    const cmd_pill = kit.pressFeedback(ui.div(c).row().px(12).py(7).gap(8).itemsCenter().rounded(8).bg(k.ink(if (k.dark) 0.05 else 0.04)).border(k.border).borderW(1).hover(k.hover).control());
+    defer cmd_pill.end();
+    const pid = cmd_pill.id();
+    const copied = a.mcp.copy_feedback.shown(c, pid);
+    ui.text(c, "graff mcp add", .{ .size = 12, .line_height = 12 * phi, .mono = true, .color = k.text.alpha(0.9) });
+    icons.icon(c, if (copied) .check else .copy, 13, if (copied) k.success else k.muted, 0);
+    if (cmd_pill.clicked()) {
+        c.clipboard.write(c.clipboard.ctx, "graff mcp add");
+        a.mcp.copy_feedback.confirm(c, pid);
+    }
+}
+
+fn list(c: *ui.Context, a: *App, k: theme.Colors) void {
+    const items = a.mcp.servers.items;
+    var connected_n: usize = 0;
+    var attention_n: usize = 0;
+    var off_n: usize = 0;
+    var total_tools: usize = 0;
+    for (items) |s| {
+        if (isConnectedState(s)) connected_n += 1;
+        if (isAttentionState(s)) attention_n += 1;
+        if (isOffState(s)) off_n += 1;
+        total_tools += s.tool_count;
+    }
+    // Keep active filter valid if counts change after an action.
+    if ((a.mcp.filter == .connected and connected_n == 0) or
+        (a.mcp.filter == .attention and attention_n == 0) or
+        (a.mcp.filter == .off and off_n == 0))
+    {
+        a.mcp.filter = .all;
+    }
+
+    set.space(c, 14);
+    {
+        const bar = ui.div(c).row().wFull().itemsCenter().gap(6);
+        defer bar.end();
+        filterPill(c, a, k, .all, "All", items.len);
+        if (connected_n > 0) filterPill(c, a, k, .connected, "Connected", connected_n);
+        if (attention_n > 0) filterPill(c, a, k, .attention, "Needs attention", attention_n);
+        if (off_n > 0) filterPill(c, a, k, .off, "Off", off_n);
+        ui.spacer(c);
+        if (total_tools > 0) {
+            ui.text(c, c.print("{d} {s}", .{ total_tools, if (total_tools == 1) "tool" else "tools" }), .{ .size = 11.5, .line_height = 11.5 * phi, .tabular = true, .color = k.muted.alpha(0.65) });
+        }
+    }
+
+    set.space(c, 12);
+    const col = ui.div(c).column().wFull().gap(10);
+    defer col.end();
+    var shown_ix: usize = 0;
+    for (items) |s| {
+        if (!matchesFilter(s, a.mcp.filter)) continue;
+        ui.key(c, s.name);
+        server(c, a, k, s, shown_ix);
+        shown_ix += 1;
+    }
+}
+
+fn filterPill(c: *ui.Context, a: *App, k: theme.Colors, target: Filter, label: []const u8, count: usize) void {
+    const active = a.mcp.filter == target;
+    ui.key(c, @tagName(target));
+    var p = kit.pressFeedback(ui.div(c).row().px(10).py(5).gap(6).itemsCenter().roundedFull()
+        .bg(if (active) k.selected else k.ink(if (k.dark) 0.03 else 0.02))
+        .border(if (active) k.border_strong else k.border)
+        .borderW(1)
+        .hover(if (active) k.selected else k.hover)
+        .control());
+    defer p.end();
+    const hot = p.hovered();
+    ui.text(c, label, .{
+        .size = 11.5,
+        .line_height = 11.5 * phi,
+        .weight = if (active) .medium else .regular,
+        .color = if (active or hot) k.text else k.muted,
+    });
+    ui.text(c, c.print("{d}", .{count}), .{
+        .size = 11,
+        .line_height = 11 * phi,
+        .tabular = true,
+        .color = if (active) k.text.alpha(0.75) else k.muted.alpha(0.55),
+    });
+    if (p.clicked()) {
+        a.mcp.filter = target;
+        a.redraw();
+    }
+}
+
+fn server(c: *ui.Context, a: *App, k: theme.Colors, s: Server, ix: usize) void {
     const m = &a.mcp;
-    const busy = if (m.busy) |b| (b.items.len == 0 and s.enabled) or std.mem.eql(u8, b.items, s.name) else false;
+    const actionable = m.busy == null and !m.loading() and !retargeted(a);
+    const busy = if (m.busy) |b| (b.name.len == 0 and s.enabled) or std.mem.eql(u8, b.name, s.name) else false;
     const open = m.open.contains(s.name);
-    const box = ui.div(c).column().wFull();
+    const fill = if (k.frosted) k.card else k.ink(if (k.dark) 0.038 else 0.025);
+    const edge_col = if (k.dark) k.border else @import("view_panel_chrome.zig").zenEdge(k);
+
+    const enter = ui.motion.springFrame(c, .fast, .{
+        .initial = .{ .opacity = 0, .y = 6 },
+        .target = .{ .opacity = 1, .y = 0 },
+        .delay = ui.motion.stagger(@min(ix, 6), 0.02),
+    });
+
+    const box = ui.div(c).column().wFull().rounded(12).border(edge_col).borderW(1).bg(fill).clip().motion(enter);
     defer box.end();
-    const r = ui.div(c).row().wFull().px(20).py(14).gap(14).itemsCenter().hover(k.hover);
+
+    const r = ui.div(c).row().wFull().px(18).py(14).gap(14).itemsCenter().hover(k.hover);
     {
         defer r.end();
-        set.tile(c, k, if (std.mem.eql(u8, s.transport, "http")) .@"remote-server" else .terminal);
+        logoTile(c, a, k, s);
         // Wrapped text needs its width up front: the row less its edge,
-        // insets, tile, the buttons after and the gaps (at zero, the
-        // problem's line took a word a line and the row grew that tall).
+        // insets, tile, trailing buttons, toggle, chevron, and gaps.
         const sign_in = std.mem.eql(u8, s.state, "needs_login");
-        var trailing: f32 = 14 + 40;
+        var trailing: f32 = 14 + 40 + 10 + 18;
         if (sign_in) trailing += 14 + buttonW(c, if (busy) "Signing in…" else "Sign in");
         if (s.enabled) trailing += 14 + buttonW(c, if (busy) "Connecting…" else "Reconnect");
-        const words_w = @max(set.inner_w - 2 - 2 * 20 - 36 - 14 - trailing, 80);
+        const words_w = @max(set.inner_w - 2 - 2 * 18 - 36 - 14 - trailing, 80);
         const words = ui.div(c).column().w(words_w);
         {
             defer words.end();
-            const t = ui.div(c).row().gap(8).itemsCenter();
+            const t = ui.div(c).row().gap(7).itemsCenter();
             {
                 defer t.end();
                 ui.text(c, s.name, set.st(c, 13, .{ .weight = .medium, .color = k.text }));
                 if (s.source.len > 0) badge(c, k, s.source);
+                if (mcp_logos.extractHost(s.origin)) |host| {
+                    domainBadge(c, k, host);
+                } else if (std.mem.eql(u8, s.transport, "stdio")) {
+                    domainBadge(c, k, "stdio");
+                }
             }
-            set.space(c, 1);
-            const meta = ui.div(c).row().gap(8).itemsCenter();
+            set.space(c, 3);
+            const meta = ui.div(c).row().gap(7).itemsCenter();
             {
                 defer meta.end();
-                const st = set.st(c, 12, .{ .color = k.muted.alpha(0.65) });
-                const dotrow = ui.div(c).row().gap(6).itemsCenter();
-                {
-                    defer dotrow.end();
-                    _ = c.leaf(.{ .width = .{ .px = 7 }, .height = .{ .px = 7 }, .radius = 3.5, .background = stateColor(k, s.state) }, .none, null);
-                    ui.text(c, stateLabel(s.state), st);
-                }
+                const st = set.st(c, 12, .{ .color = k.muted.alpha(0.7), .tabular = true });
+                statusChip(c, a, k, s.state, busy);
                 if (s.tool_count > 0) {
                     ui.text(c, "·", set.st(c, 12, .{ .color = k.muted.alpha(0.3) }));
                     ui.text(c, c.print("{d} {s}", .{ s.tool_count, if (s.tool_count == 1) "tool" else "tools" }), st);
                 }
-                if (s.origin.len > 0) {
+                if (s.origin.len > 0 and mcp_logos.extractHost(s.origin) == null) {
                     ui.text(c, "·", set.st(c, 12, .{ .color = k.muted.alpha(0.3) }));
                     ui.text(c, s.origin, st);
                 }
             }
             if (s.problem) |p| {
                 set.space(c, 4);
-                ui.text(c, p, .{ .size = 12, .line_height = 12 * phi, .wrap = true, .color = k.danger_muted.alpha(0.9) });
+                ui.text(c, p, .{ .size = 12, .line_height = 12 * phi, .wrap = true, .color = k.danger_muted.alpha(0.95) });
             }
         }
         if (sign_in) {
-            if (button(c, k, .@"key-minimalistic", if (busy) "Signing in…" else "Sign in", busy)) act(a, "login", s.name);
+            ui.key(c, "mcp-signin");
+            if (accentButton(c, k, .@"key-minimalistic", if (busy) "Signing in…" else "Sign in", !actionable) and actionable) act(a, "login", s.name);
         }
-        if (s.enabled) if (button(c, k, .restart, if (busy) "Connecting…" else "Reconnect", busy)) act(a, "reconnect", s.name);
-        if (set.toggle(c, k, s.enabled, true)) act(a, if (s.enabled) "disable" else "enable", s.name);
+        if (s.enabled) {
+            ui.key(c, "mcp-reconnect");
+            if (button(c, k, .restart, if (busy) "Connecting…" else "Reconnect", !actionable) and actionable) act(a, "reconnect", s.name);
+        }
+        if (set.toggle(c, k, s.enabled, actionable)) act(a, if (s.enabled) "disable" else "enable", s.name);
+
+        // Rotating disclosure chevron.
+        ui.key(c, "mcp-chevron");
+        const chev_rot = ui.motion.springNumber(c, "chev-rot", if (open) std.math.pi / 2.0 else 0.0, .spatial, .fast);
+        const chev = ui.div(c).row().size(18, 18).center().rotate(chev_rot);
+        defer chev.end();
+        icons.icon(c, .@"alt-arrow-right", 13, if (r.hovered() or open) k.text.alpha(0.8) else k.muted.alpha(0.55), 0);
     }
     if (r.clicked()) toggleOpen(a, s.name);
     if (!open) return;
-    const tools = ui.div(c).column().wFull().pl(70).pr(20).pb(12).gap(4);
+
+    // Hairline divider + recessed smoothly-entering tools drawer.
+    _ = c.leaf(.{ .width = .fill, .height = .{ .px = 1 }, .background = k.border.alpha(0.65) }, .none, null);
+    ui.key(c, "mcp-drawer");
+    const drawer_enter = ui.motion.springFrame(c, .fast, .{
+        .initial = .{ .opacity = 0, .y = -4 },
+        .target = .{ .opacity = 1, .y = 0 },
+    });
+    const tools = ui.div(c).column().wFull().pl(68).pr(18).pt(10).pb(12).gap(4)
+        .bg(k.ink(if (k.dark) 0.024 else 0.016))
+        .motion(drawer_enter);
     defer tools.end();
     if (s.tools.len == 0) {
-        ui.text(c, "No tools known yet. Reconnect lists them.", .{ .size = 12, .line_height = 12 * phi, .color = k.muted.alpha(0.6) });
+        ui.text(c, "No tools known yet. Reconnect lists them.", .{ .size = 12, .line_height = 12 * phi, .color = k.muted.alpha(0.65) });
         return;
     }
-    for (s.tools) |t| {
-        const row = ui.div(c).row().wFull().gap(8);
+    {
+        const hdr = ui.div(c).row().wFull().pb(4).itemsCenter().gap(6);
+        defer hdr.end();
+        ui.text(c, "Available tools", .{ .size = 11, .line_height = 11 * phi, .weight = .medium, .color = k.muted.alpha(0.7) });
+        ui.text(c, c.print("({d})", .{s.tools.len}), .{ .size = 11, .line_height = 11 * phi, .tabular = true, .color = k.muted.alpha(0.5) });
+    }
+    for (s.tools, 0..) |t, t_ix| {
+        ui.key(c, c.print("tool-{d}", .{t_ix}));
+        const row = ui.div(c).row().wFull().px(8).py(5).gap(8).itemsCenter().rounded(7).hover(k.hover).control();
         defer row.end();
+        const rid = row.id();
+        const copied = a.mcp.copy_feedback.shown(c, rid);
+        _ = c.leaf(.{ .width = .{ .px = 4 }, .height = .{ .px = 4 }, .radius = 2, .background = if (copied) k.success else k.accent.alpha(0.6) }, .none, null);
         ui.text(c, t.name, .{ .size = 12, .line_height = 12 * phi, .mono = true, .color = k.text });
         const d = ui.div(c).row().grow().w(0).clip();
-        defer d.end();
-        ui.text(c, t.description, .{ .size = 12, .line_height = 12 * phi, .color = k.muted.alpha(0.7) });
+        {
+            defer d.end();
+            ui.text(c, t.description, .{ .size = 12, .line_height = 12 * phi, .color = k.muted.alpha(0.75) });
+        }
+        if (copied or row.hovered()) {
+            icons.icon(c, if (copied) .check else .copy, 12, if (copied) k.success else k.muted.alpha(0.65), 0);
+        }
+        if (row.clicked()) {
+            c.clipboard.write(c.clipboard.ctx, t.name);
+            a.mcp.copy_feedback.confirm(c, rid);
+        }
     }
+}
+
+fn logoTile(c: *ui.Context, a: *App, k: theme.Colors, s: Server) void {
+    const live_net = !a.offscreen and !builtin.is_test;
+    if (s.origin.len > 0) {
+        if (a.mcp.logos.get(a.io, s.origin, live_net)) |entry| {
+            switch (entry.status.load(.acquire)) {
+                .ready => {
+                    const tile_bg = k.ink(if (k.dark) 0.055 else 0.03);
+                    const box = ui.div(c).row().size(36, 36).center().rounded(9).bg(tile_bg).border(k.border).borderW(1);
+                    defer box.end();
+                    ui.key(c, "mcp-logo-fade");
+                    const fade = ui.motion.springFrame(c, .fast, .{
+                        .initial = .{ .opacity = 0, .scale = 0.9 },
+                        .target = .{ .opacity = 1, .scale = 1.0 },
+                    });
+                    const wrap = ui.div(c).row().size(20, 20).center().motion(fade);
+                    defer wrap.end();
+                    const raw = entry.drawBytes();
+                    const drew = switch (entry.format) {
+                        .svg => ui.svg(c, .{
+                            .key = c.print("mcp-logo-svg:{x}", .{entry.hash}),
+                            .bytes = raw,
+                            .size = 20,
+                        }),
+                        .raster => ui.image(c, .{
+                            .key = c.print("mcp-logo-img:{x}", .{entry.hash}),
+                            .source = .{ .encoded = raw },
+                            .box = .{ .w = 20, .h = 20 },
+                            .radius = 4,
+                        }),
+                    };
+                    if (drew) return;
+                },
+                .queued, .loading => {
+                    if (live_net) c.frameIn(0.08);
+                    monogramTile(c, k, s, true);
+                    return;
+                },
+                .failed => {},
+            }
+        }
+    }
+    monogramTile(c, k, s, false);
+}
+
+fn monogramTile(c: *ui.Context, k: theme.Colors, s: Server, loading: bool) void {
+    const hue = mcp_logos.hueForName(s.name, k.dark);
+    const bg_alpha: f32 = if (k.dark) 0.16 else 0.12;
+    const border_alpha: f32 = if (k.dark) 0.28 else 0.22;
+    var box = ui.div(c).row().size(36, 36).center().rounded(9).bg(hue.alpha(bg_alpha)).border(hue.alpha(border_alpha)).borderW(1);
+    if (loading and !c.reduced_motion) {
+        const pulse: f32 = @floatCast(0.65 + 0.35 * (0.5 + 0.5 * @cos(c.time * 4.0)));
+        box = box.opacity(pulse);
+    }
+    defer box.end();
+    const initial = firstUpper(c, s.name);
+    if (initial.len > 0) {
+        ui.text(c, initial, .{ .size = 14, .line_height = 14 * phi, .weight = .semibold, .color = hue });
+    } else {
+        icons.icon(c, if (std.mem.eql(u8, s.transport, "http")) .@"remote-server" else .terminal, 16, hue, 0);
+    }
+}
+
+fn firstUpper(c: *ui.Context, name: []const u8) []const u8 {
+    const trimmed = std.mem.trim(u8, name, " \t\r\n");
+    if (trimmed.len == 0) return "";
+    const ch = trimmed[0];
+    if (ch < 128) return c.print("{c}", .{std.ascii.toUpper(ch)});
+    return "";
+}
+
+fn statusChip(c: *ui.Context, a: *const App, k: theme.Colors, state: []const u8, busy: bool) void {
+    const col = stateColor(k, state);
+    const muted_off = std.mem.eql(u8, state, "off") or std.mem.eql(u8, state, "opt_in") or std.mem.eql(u8, state, "not_started");
+    const chip_bg = if (muted_off)
+        k.ink(if (k.dark) 0.06 else 0.04)
+    else
+        col.alpha(if (k.dark) 0.16 else 0.12);
+    const text_col = if (muted_off)
+        k.muted.alpha(0.75)
+    else
+        col.mix(if (k.dark) ui.Color.white else ui.Color.black, if (k.dark) 0.20 else 0.28);
+
+    const chip = ui.div(c).row().px(7).py(2).gap(5).itemsCenter().roundedFull().bg(chip_bg);
+    defer chip.end();
+
+    const pulsing = (busy or std.mem.eql(u8, state, "connecting")) and !c.reduced_motion and !a.offscreen and !builtin.is_test;
+    var dot_alpha: f32 = if (muted_off) 0.45 else 1.0;
+    if (pulsing) {
+        c.frameIn(1.0 / 30.0);
+        dot_alpha = @floatCast(0.35 + 0.65 * (0.5 + 0.5 * @cos(c.time * 5.0)));
+    }
+    _ = c.leaf(.{ .width = .{ .px = 6 }, .height = .{ .px = 6 }, .radius = 3, .background = col.alpha(dot_alpha) }, .none, null);
+    ui.text(c, stateLabel(state), .{ .size = 11, .line_height = 11 * phi, .weight = .medium, .color = text_col });
 }
 
 fn toggleOpen(a: *App, name: []const u8) void {
@@ -384,22 +720,26 @@ fn toggleOpen(a: *App, name: []const u8) void {
     a.mcp.open.put(a.gpa, k, {}) catch a.gpa.free(k);
 }
 
-/// `badge`: a quiet pill.
+/// `badge`: a quiet pill for server source (`global` / `project` / `imported`).
 pub fn badge(c: *ui.Context, k: theme.Colors, label: []const u8) void {
-    const b = ui.div(c).row().px(9).py(3).roundedFull().border(k.border).borderW(1);
+    const b = ui.div(c).row().px(8).py(2).roundedFull().bg(k.ink(if (k.dark) 0.055 else 0.04));
     defer b.end();
-    ui.text(c, label, .{ .size = 10.5, .line_height = 10.5 * phi, .color = k.muted });
+    ui.text(c, label, .{ .size = 10.5, .line_height = 10.5 * phi, .color = k.muted.alpha(0.85) });
+}
+
+fn domainBadge(c: *ui.Context, k: theme.Colors, label: []const u8) void {
+    const b = ui.div(c).row().px(7).py(2).rounded(6).border(k.border.alpha(0.75)).borderW(1);
+    defer b.end();
+    ui.text(c, label, .{ .size = 10.5, .line_height = 10.5 * phi, .mono = true, .color = k.muted.alpha(0.7) });
 }
 
 /// `action_button`: a bordered ghost action with its icon.
-/// A `button`'s width: 11 in each side (10 and its border), the glyph, the
-/// gap and the words.
 fn buttonW(c: *ui.Context, label: []const u8) f32 {
     return 2 * 11 + 14 + 6 + c.text.width(label, .{ .size = 12 });
 }
 
 fn button(c: *ui.Context, k: theme.Colors, icon: icons.Name, label: []const u8, busy: bool) bool {
-    var b = ui.div(c).row().px(11).py(7).gap(6).itemsCenter().rounded(8).border(k.border).borderW(1).hover(k.ink(0.06));
+    var b = kit.pressFeedback(ui.div(c).row().px(11).py(7).gap(6).itemsCenter().rounded(8).border(k.border).borderW(1).hover(k.ink(0.06)).control());
     if (busy) b = b.opacity(0.5);
     defer b.end();
     icons.icon(c, icon, 14, k.muted, 0);
@@ -407,7 +747,152 @@ fn button(c: *ui.Context, k: theme.Colors, icon: icons.Name, label: []const u8, 
     return b.clicked();
 }
 
+fn accentButton(c: *ui.Context, k: theme.Colors, icon: icons.Name, label: []const u8, busy: bool) bool {
+    var b = kit.pressFeedback(ui.div(c).row().px(11).py(7).gap(6).itemsCenter().rounded(8)
+        .bg(k.accent.alpha(if (k.dark) 0.16 else 0.12))
+        .border(k.accent.alpha(0.28)).borderW(1)
+        .hover(k.accent.alpha(if (k.dark) 0.24 else 0.18))
+        .control());
+    if (busy) b = b.opacity(0.5);
+    defer b.end();
+    icons.icon(c, icon, 14, k.accent, 0);
+    ui.text(c, label, .{ .size = 12, .line_height = 12 * phi, .weight = .medium, .color = k.accent });
+    return b.clicked();
+}
+
 const testing = std.testing;
+
+test "settings audit MCP Check all recovers a failed list without losing switched-off servers or expansion" {
+    const Harness = @import("tests_ui_tab_strip.zig").Harness;
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    h.a.engine.scene = try json.parseFromSlice(json.Value, testing.allocator,
+        \\{"ListMcpServers":{"$seq":[{"$err":"Synthetic MCP list failure"},
+        \\  [{"name":"demo-tools","state":"ready","toolCount":1,"tools":[{"name":"first-tool"}]},
+        \\   {"name":"demo-off","state":"off","enabled":false}]]},
+        \\ "McpServerAction":{"$seq":[[{"name":"demo-tools","state":"ready","toolCount":1,"tools":[{"name":"first-tool"}]}],
+        \\   [{"name":"demo-tools","state":"ready","toolCount":1,"tools":[{"name":"updated-tool"}]}]]}}
+    , .{});
+    h.a.engine.state = .connected;
+    h.a.settings.section = .mcp;
+    set.open(&h.a);
+    h.t.advance(0.2);
+    try testing.expect(h.t.hasText("Synthetic MCP list failure"));
+
+    try h.t.clickText("Check all");
+    h.t.advance(0.2);
+    try testing.expect(!h.t.hasText("Synthetic MCP list failure"));
+    try testing.expect(h.t.hasText("demo-tools"));
+    try testing.expect(h.t.hasText("demo-off"));
+    try testing.expect(!h.t.hasText("Retry"));
+
+    try h.t.clickText("demo-tools");
+    h.t.advance(0.1);
+    try testing.expect(h.t.hasText("first-tool"));
+    try h.t.clickText("Check all");
+    h.t.advance(0.2);
+    try testing.expect(h.t.hasText("updated-tool"));
+    try testing.expect(h.t.hasText("demo-off"));
+}
+
+test "settings audit MCP shows checked rows when the full-list recovery fails and Retry preserves expansion" {
+    const Harness = @import("tests_ui_tab_strip.zig").Harness;
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    h.a.engine.scene = try json.parseFromSlice(json.Value, testing.allocator,
+        \\{"ListMcpServers":{"$seq":[{"$err":"Synthetic initial failure"},{"$err":"Synthetic recovery failure"},
+        \\  [{"name":"demo-tools","state":"on_demand","tools":[{"name":"demo-tool"}]},{"name":"demo-off","enabled":false}]]},
+        \\ "McpServerAction":[{"name":"demo-tools","state":"ready","tools":[{"name":"demo-tool"}]}]}
+    , .{});
+    h.a.engine.state = .connected;
+    h.a.settings.section = .mcp;
+    set.open(&h.a);
+    h.t.advance(0.2);
+    try h.t.clickText("Check all");
+    h.t.advance(0.2);
+    try testing.expect(!h.t.hasText("Synthetic initial failure"));
+    try testing.expect(h.t.containsText("Synthetic recovery failure"));
+    try testing.expect(h.t.hasText("demo-tools"));
+    try testing.expect(!h.t.hasText("No MCP servers configured"));
+
+    try h.t.clickText("demo-tools");
+    h.t.advance(0.1);
+    try testing.expect(h.t.hasText("demo-tool"));
+    try h.t.clickText("Retry");
+    h.t.advance(0.2);
+    try testing.expect(h.t.hasText("demo-tool"));
+    try testing.expect(h.t.hasText("demo-off"));
+    try testing.expect(!h.t.containsText("Synthetic recovery failure"));
+}
+
+test "settings audit MCP disabled switch does not toggle the server disclosure" {
+    const Harness = @import("tests_ui_tab_strip.zig").Harness;
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    h.a.engine.scene = try json.parseFromSlice(json.Value, testing.allocator,
+        \\{"ListMcpServers":[{"name":"demo-tools","state":"ready"}],
+        \\ "McpServerAction":[{"name":"demo-tools","state":"ready"}]}
+    , .{});
+    h.a.engine.state = .connected;
+    h.a.settings.section = .mcp;
+    set.open(&h.a);
+    h.t.advance(0.2);
+    h.a.mcp.busy = .{ .name = try testing.allocator.dupe(u8, "demo-tools") };
+    h.t.advance(0.2);
+    const track = for (h.t.ctx.nodes.items) |node| {
+        if (node.rect.w == 32 and node.rect.h == 18 and node.rect.x > h.t.size.w / 2) break node.rect;
+    } else return error.MissingServerSwitch;
+    const before = h.a.engine.sent.items.len;
+    h.t.click(track.x + 16, track.y + 9);
+    try testing.expect(!h.a.mcp.open.contains("demo-tools"));
+    h.t.click(track.x + 16, track.y - 4);
+    try testing.expectEqual(before, h.a.engine.sent.items.len);
+    try testing.expect(!h.a.mcp.open.contains("demo-tools"));
+    try h.t.clickText("demo-tools");
+    try testing.expect(h.a.mcp.open.contains("demo-tools"));
+}
+
+test "settings audit MCP ignores Check all replies from the previous project" {
+    const Harness = @import("tests_ui_tab_strip.zig").Harness;
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    h.a.select(null, "local-project");
+    h.a.engine.scene = try json.parseFromSlice(json.Value, testing.allocator,
+        \\{"ListMcpServers":{"$seq":[[{"name":"local-tools"}],[{"name":"remote-tools"}]]},
+        \\ "McpServerAction":[{"name":"local-action-result"}]}
+    , .{});
+    h.a.engine.state = .connected;
+    h.a.settings.section = .mcp;
+    set.open(&h.a);
+    h.t.advance(0.2);
+    try testing.expect(h.t.hasText("local-tools"));
+
+    // Send the same action directly so we can hold the reply before the
+    // tester renders another frame and pumps the scene.
+    act(&h.a, "reconnect", null);
+    const held = try h.a.engine.queued.toOwnedSlice(testing.allocator);
+    defer {
+        for (held) |frame| testing.allocator.free(frame);
+        testing.allocator.free(held);
+    }
+    try testing.expectEqual(@as(usize, 1), held.len);
+    const action = try json.parseFromSlice(json.Value, testing.allocator, h.a.engine.sent.items[h.a.engine.sent.items.len - 1], .{});
+    defer action.deinit();
+    try testing.expectEqualStrings("McpServerAction", action.value.object.get("method").?.string);
+    try testing.expectEqualStrings("/synthetic/fieldnotes", action.value.object.get("params").?.object.get("cwd").?.string);
+
+    h.a.select(null, "remote-project");
+    h.t.advance(0.2);
+    try testing.expect(h.t.hasText("remote-tools"));
+    try h.a.engine.mux.dispatch(held[0]);
+    h.t.advance(0.2);
+    try testing.expect(h.t.hasText("remote-tools"));
+    try testing.expect(!h.t.hasText("local-action-result"));
+}
 
 test "servers read as the engine sends them, and state names as the GPUI app's" {
     var l: Servers = .init(testing.allocator);

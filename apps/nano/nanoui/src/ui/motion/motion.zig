@@ -21,6 +21,11 @@ const ch_mod = @import("channel.zig");
 pub const Channel = ch_mod.Channel;
 pub const Transition = ch_mod.Transition;
 pub const Spring = @import("spring.zig").Spring;
+pub const scheme = @import("scheme.zig");
+pub const Scheme = scheme.Scheme;
+pub const Speed = scheme.Speed;
+pub const Role = scheme.Role;
+pub const Token = scheme.Token;
 pub const Easing = @import("easing.zig").Easing;
 pub const State = store.State;
 pub const Keyframes = @import("keyframes.zig").Keyframes;
@@ -128,6 +133,8 @@ pub const Motion = struct {
     hover: ?Target = null,
     press: ?Target = null,
     transition: Transition = .default,
+    /// Optional non-overshooting transition for opacity and background channels.
+    effects_transition: ?Transition = null,
     /// Seconds before it moves (`stagger` for a list's).
     delay: f32 = 0,
     /// When the layout moves the box, it glides there (by `transition`).
@@ -219,6 +226,31 @@ pub fn number(c: *Context, key: []const u8, value: f32, tr: Transition) f32 {
     return @floatCast(ch.value);
 }
 
+pub fn spatialTransition(c: *const Context, speed: Speed) Transition {
+    if (c.reduced_motion or c.reduce_motion) return .instant;
+    return .{ .spring = c.motion_scheme.spatial(speed) };
+}
+
+pub fn effectsTransition(c: *const Context, speed: Speed) Transition {
+    if (c.reduced_motion or c.reduce_motion) return .instant;
+    return .{ .spring = c.motion_scheme.effects(speed) };
+}
+
+pub fn springFrame(c: *Context, speed: Speed, m: Motion) Frame {
+    var resolved = m;
+    resolved.transition = spatialTransition(c, speed);
+    resolved.effects_transition = effectsTransition(c, speed);
+    return frame(c, resolved);
+}
+
+pub fn springNumber(c: *Context, key: []const u8, value: f32, role: Role, speed: Speed) f32 {
+    const tr = switch (role) {
+        .spatial => spatialTransition(c, speed),
+        .effects => effectsTransition(c, speed),
+    };
+    return number(c, key, value, tr);
+}
+
 /// The delay of item `i` of a list whose items follow each other by `each`
 /// seconds.
 pub fn stagger(i: usize, each: f32) f32 {
@@ -280,7 +312,9 @@ fn step(c: *Context, s: *State, id: u64, m: Motion, initial: ?Target, leaving: b
             goal = goal.overlay(p);
         };
     }
-    const tr: Transition = if (c.reduced_motion or c.reduce_motion) .instant else m.transition;
+    const reduced = c.reduced_motion or c.reduce_motion;
+    const spatial_tr: Transition = if (reduced) .instant else m.transition;
+    const effects_tr: Transition = if (reduced) .instant else (m.effects_transition orelse m.transition);
     var f: Frame = .{ .gestures = m.hover != null or m.press != null, .layout = if (m.layout) id else 0 };
     if (m.layout) s.layout_transition = m.transition;
     for (0..store.channels) |i| {
@@ -299,7 +333,8 @@ fn step(c: *Context, s: *State, id: u64, m: Motion, initial: ?Target, leaving: b
             ch.* = .at(entry orelse rest(i) orelse target);
             s.has |= bit;
         }
-        ch.retarget(target, tr, if (c.reduced_motion or c.reduce_motion) 0 else m.delay, c.time);
+        const ch_tr = if (Scheme.isEffectChannel(i)) effects_tr else spatial_tr;
+        ch.retarget(target, ch_tr, if (reduced) 0 else m.delay, c.time);
         ch.sample(c.time);
         setChannel(&f, i, @floatCast(ch.value));
         if (ch.moving) f.animating = true;

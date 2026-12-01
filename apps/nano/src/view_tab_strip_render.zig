@@ -5,12 +5,17 @@ const App = @import("app.zig").App;
 const theme = @import("theme.zig");
 const icons = @import("icons.zig");
 const kit = @import("view_kit.zig");
+const status_view = @import("view_status.zig");
 const chrome = @import("panel_chrome.zig");
 const tabs = @import("tabs.zig");
 const strip = @import("view_tab_strip.zig");
 const tip = @import("view_tooltip.zig");
+const shortcuts = @import("shortcuts.zig");
 const caption = @import("window_chrome.zig");
 const panel_chrome = @import("view_panel_chrome.zig");
+const bar = @import("top_bar_rules.zig");
+const tbm = @import("top_bar_motion.zig");
+const session_state = @import("session_state.zig");
 
 const light_tab_shadow = [_]ui.Shadow{
     .{ .color = .{ .a = 0.08 }, .y = 1, .blur = 2.5 },
@@ -93,11 +98,16 @@ pub fn trailingModeButtonsWidth(a: *const App) f32 {
 }
 
 pub fn utilityWidth(a: *const App) f32 {
+    const caption_controls = usesWindowedChatCaption(a);
+    const collapsed = a.view.sidebar_width <= 1;
     const widths = [_]f32{
         if (@import("view_sandbox_strip.zig").toolbarVisible(a)) @import("view_sandbox_strip.zig").toolbar_width else 0,
         @import("view_updates.zig").topbarUpdatesWidth(a),
         trailingModeButtonsWidth(a),
         if (showSidePanelToggle(a)) 28 else 0,
+        if (caption_controls and collapsed) 24 else 0,
+        if (caption_controls and collapsed) 24 else 0,
+        if (caption_controls) 24 else 0,
     };
     var total: f32 = 0;
     for (widths) |w| if (w > 0) {
@@ -168,6 +178,7 @@ pub fn draw(c: *ui.Context, a: *App, k: theme.Colors, lane: Layout, pane_widths:
         return;
     }
     if (!strip.hasHost(a)) a.view.strip.host_tab_rect = null;
+    a.view.strip.glide = null;
     if (lane.count == 0) return single(c, a, k, lane.left);
     const n = lane.count;
     const columns = lane.columns and !lane.pane_row;
@@ -187,10 +198,29 @@ pub fn draw(c: *ui.Context, a: *App, k: theme.Colors, lane: Layout, pane_widths:
         @max(0, avail_bar - 164)
     else
         avail_bar * 0.38;
-    const other_shown: usize = if (other_tabs > 0 and max_other_budget >= 76) @min(other_tabs, @as(usize, @intFromFloat(@max(1, @floor(max_other_budget / 76))))) else 0;
-    const other_pill_w: f32 = if (other_shown > 0) @min(128, @max(72, max_other_budget / @as(f32, @floatFromInt(other_shown)) - 4)) else 0;
+    // Another tab is drawn only as wide as a readable title (`tab_min_w`).
+    const tab_min: f32 = @floatFromInt(bar.tab_min_w);
+    const other_shown: usize = if (other_tabs > 0 and max_other_budget >= tab_min + 4) @min(other_tabs, @as(usize, @intFromFloat(@max(1, @floor(max_other_budget / (tab_min + 4)))))) else 0;
+    const other_pill_w: f32 = if (other_shown > 0) @min(128, @max(tab_min, max_other_budget / @as(f32, @floatFromInt(other_shown)) - 4)) else 0;
     const other_reserve: f32 = if (other_shown > 0) @as(f32, @floatFromInt(other_shown)) * (other_pill_w + 4) else 0;
     if (lane.pane_row) {
+        // One focus highlight for the pane headers: at rest the focused slot
+        // draws its own box where the layout puts it; while focus moves the
+        // box slides from the old header to the new one (`focus_glide`).
+        const focus = strip.active(a);
+        if (focus == .chat and focus.chat < tabs.max_panes) {
+            const was = a.view.strip.panes[focus.chat];
+            if (was.slot_rect) |r| {
+                const instant = chromeMoving(c, a) or was.ws != a.tabs.active;
+                if (tbm.glide(c, "pane-header-focus", r, instant)) |g| {
+                    a.view.strip.glide = g;
+                    ui.key(c, "pane-header-focus");
+                    var hl = ui.div(c).fixed().offset(g.x, g.y).size(g.w, g.h).rounded(6).layer(2);
+                    hl = applyTabBox(hl, k, tabStyle(k, true, false), true);
+                    hl.end();
+                }
+            }
+        }
         {
             ui.key(c, "instrument-strip");
             const row = ui.div(c).fixed().offset(a.view.chrome.x, chrome.header_height)
@@ -199,42 +229,47 @@ pub fn draw(c: *ui.Context, a: *App, k: theme.Colors, lane: Layout, pane_widths:
             for (lane.targets[0..n], widths[0..n], 0..) |target, width, ix| slot(c, a, k, target, ix, width);
         }
         ui.key(c, "instrument-workspaces");
-        const ws_avail = @max(0, c.size.w - a.view.sidebar_width - left - lane.right - 8);
         const ws_n = a.tabs.items.items.len;
         const active_ws = a.tabs.active;
-        const ws_win = singleWindow(ws_avail, ws_n, active_ws, 27);
-        const actions = ui.div(c).fixed().offset(a.view.sidebar_width + left, 0)
+        // The single row's lane and window (`topRowLane`): opening or
+        // closing a split moves no tab and changes no "+N".
+        const row_lane = topRowLane(c, a, left, ws_n);
+        const ws_avail = row_lane.available;
+        const ws_win = singleWindow(ws_avail, ws_n, active_ws, row_lane.add_room);
+        a.view.strip.top_hidden = ws_win.hidden_count;
+        const actions = ui.div(c).fixed().offset(row_lane.x, 0)
             .size(ws_avail, chrome.tab_height + chrome.tab_top)
             .pt(chrome.top_pad).row().gap(3).itemsCenter().layer(2);
         defer actions.end();
-        for (ws_win.win_start..ws_win.win_end) |ws| {
-            if (ws == active_ws) {
-                ui.key(c, c.print("top-workspace-tab-{d}", .{ws}));
-                const vis = tabStyle(k, true, false);
-                const split_lbl = c.print("Split · {d} panes", .{strip.chatCount(a)});
-                const pill_w: f32 = if (ws_n == 1)
-                    @min(ws_win.slot_w, @max(120, c.text.width(split_lbl, .{ .size = 11.5, .weight = vis.weight }) + 38))
-                else
-                    ws_win.slot_w;
-                var current = ui.div(c).row().size(pill_w, 28).px(8).gap(6).itemsCenter().rounded(8).clip().control();
-                current = applyTabBox(current, k, vis, true);
-                defer current.end();
-                icons.icon(c, .widget, 14, vis.icon, 0);
-                kit.ellipsisText(c, split_lbl, .{ .size = 11.5, .line_height = 14, .weight = vis.weight, .color = vis.fg }, @max(0, pill_w - 36));
-            } else {
-                topWorkspacePill(c, a, k, ws, ws_win.slot_w);
-            }
+        // Sizes first: while any tab's width eases, its neighbours follow the
+        // layout and don't also slide.
+        var sizes: [64]PillSize = undefined;
+        var any_moving = false;
+        const shown_n = @min(ws_win.win_end - ws_win.win_start, sizes.len);
+        for (0..shown_n) |i| {
+            const ws = ws_win.win_start + i;
+            const pill_w: f32 = if (ws == active_ws and ws_n == 1)
+                @min(ws_win.slot_w, @max(120, workspacePillNatural(c, a, ws)))
+            else
+                ws_win.slot_w;
+            sizes[i] = pillSize(c, a, ws, pill_w, 28);
+            any_moving = any_moving or sizes[i].moving;
         }
-        if (ws_win.hidden_count > 0) {
-            ui.key(c, "split-workspace-overflow");
-            var more = ui.div(c).row().size(overflow_pill_w, 28).center().rounded(8)
-                .bg(k.ink(if (k.dark) 0.06 else 0.04)).hover(k.hover).control();
-            more = tip.on(more, k, .{ .text = c.print("{d} more open tab{s}", .{ ws_win.hidden_count, if (ws_win.hidden_count == 1) "" else "s" }), .look = .tab });
-            defer more.end();
-            ui.text(c, c.print("+{d}", .{ws_win.hidden_count}), .{ .size = 11, .weight = .medium, .color = k.muted });
-            if (more.clicked()) strip.open(a, .history, strip.active(a), c.rects.get(c.node(more.index).id));
-        }
-        if (ws_avail >= 27) newTab(c, a, k);
+        for (0..shown_n) |i| topWorkspacePill(c, a, k, ws_win.win_start + i, sizes[i], ws_win.win_start + i == active_ws, !any_moving);
+        a.view.strip.top_row_frame = c.frame;
+        moreChip(c, a, k, .{
+            .key = "split-workspace-overflow",
+            .hidden = ws_win.hidden_count,
+            .state = hiddenWorkspacesState(a, ws_win),
+            .h = 28,
+            .radius = 8,
+            .target = strip.active(a),
+            .pane = null,
+        });
+        // A split keeps its New tab even as Zen's only tab (the single row
+        // then shows a caption instead); one tab never overflows, so the
+        // window is the same either way.
+        if (row_lane.add_room > 0 or ws_n == 1) newTab(c, a, k);
         return;
     }
     const shared = @min(chrome.slot_max, chrome.sharedSlotRoom(@max(0, c.size.w - a.view.sidebar_width - other_reserve - lane.right), left, 8, n));
@@ -261,7 +296,7 @@ fn otherWorkspaces(c: *ui.Context, a: *App, k: theme.Colors, count: usize, width
     var rendered: usize = 0;
     for (0..a.tabs.items.items.len) |ws| {
         if (ws == a.tabs.active) continue;
-        topWorkspacePill(c, a, k, ws, width);
+        topWorkspacePill(c, a, k, ws, pillSize(c, a, ws, width, 28), false, true);
         rendered += 1;
         if (rendered == count) break;
     }
@@ -269,29 +304,30 @@ fn otherWorkspaces(c: *ui.Context, a: *App, k: theme.Colors, count: usize, width
 
 fn newTab(c: *ui.Context, a: *App, k: theme.Colors) void {
     ui.key(c, "instrument-new-tab");
-    if (kit.iconButton(c, k, .plus, .{ .icon = 14, .label = "New tab" })) a.newTab();
+    // Bare by design: tests_ui_tab_strip keeps New tab accessible without a bubble.
+    if (kit.iconButton(c, k, .plus, .{ .icon = 14, .label = "New tab", .tip = .{ .text = "" } })) a.newTab();
 }
 
-fn chatNeedsInput(a: *const App, id: ?[]const u8) bool {
-    return if (id) |chat| @import("app_question.zig").needsInput(a, chat) else false;
+/// The slot's pane menu is open on `target` (its chevron says nothing then).
+fn paneMenuOpen(a: *const App, target: strip.Panel) bool {
+    const state = &a.view.strip;
+    return state.menu == .panel and strip.same(state.target, target);
 }
 
-fn workspaceNeedsInput(a: *const App, ws: usize) bool {
-    if (chatNeedsInput(a, workspaceChatId(a, ws))) return true;
+/// The loudest state among a workspace tab's chats: its own, its panes'
+/// and their tab groups'.
+fn workspaceState(a: *const App, ws: usize) status_view.Loudest {
+    var out: status_view.Loudest = .one(a, workspaceChatId(a, ws));
     if (ws < a.tabs.splits.items.len) if (a.tabs.splits.items[ws]) |s| {
-        for (s.panes.items) |id| if (chatNeedsInput(a, id)) return true;
-        for (&s.groups) |*g| for (g.items.items) |tab| if (chatNeedsInput(a, tab.chat)) return true;
+        for (s.panes.items) |id| out.take(a, id);
+        for (&s.groups) |*g| for (g.items.items) |tab| out.take(a, tab.chat);
     };
-    return false;
+    return out;
 }
 
-fn questionMark(c: *ui.Context, k: theme.Colors, pending: bool) bool {
-    if (!pending) return false;
-    ui.key(c, "tab-question-attention");
-    const badge = ui.div(c).size(14, 14).center().rounded(5).bg(k.warning.alpha(0.15));
-    defer badge.end();
-    ui.text(c, "?", .{ .size = 11, .weight = .semibold, .color = k.warning });
-    return true;
+/// A tab's state glyph in its leading slot; false for idle.
+fn tabState(c: *ui.Context, k: theme.Colors, l: status_view.Loudest, box: f32) bool {
+    return status_view.glyph(c, k, l.state, .{ .box = box, .dot = 7, .surface = .tab, .chat = l.chat });
 }
 
 pub fn workspaceChatId(a: *const App, ws: usize) ?[]const u8 {
@@ -309,23 +345,181 @@ fn workspacePaneCount(a: *const App, ws: usize) usize {
     return 1;
 }
 
-fn topWorkspacePill(c: *ui.Context, a: *App, k: theme.Colors, ws: usize, pill_w: f32) void {
+const pill_title_st: ui.TextStyle = .{ .size = 11.5, .line_height = 14 };
+const badge_st: ui.TextStyle = .{ .size = 10, .line_height = 12, .weight = .medium };
+
+fn badgeWidth(c: *ui.Context, n: usize) f32 {
+    return @max(16, @ceil(c.text.width(c.print("{d}", .{n}), badge_st)) + 8);
+}
+
+fn chatTitle(a: *const App, id: ?[]const u8) ?[]const u8 {
+    const ch = a.findChat(id orelse return null) orelse return null;
+    return @import("view_sidebar.zig").chatLabel(ch);
+}
+
+/// Whether chat `id` is in workspace tab `ws`: a pane's, or a tab's in a
+/// pane's group.
+fn workspaceHas(a: *const App, ws: usize, id: []const u8) bool {
+    const primary = if (ws == a.tabs.active) a.selected else a.tabs.items.items[ws];
+    if (primary) |p| if (std.mem.eql(u8, p, id)) return true;
+    if (ws < a.tabs.splits.items.len) if (a.tabs.splits.items[ws]) |s| {
+        for (s.panes.items) |p| if (p) |cid| if (std.mem.eql(u8, cid, id)) return true;
+        for (&s.groups) |*g| for (g.items.items) |t| if (t.chat) |cid| if (std.mem.eql(u8, cid, id)) return true;
+    };
+    return false;
+}
+
+/// A workspace tab's title (`bar.splitTabTitle`): its focused pane's chat;
+/// while that pane is a new chat, the last focused pane that had a title;
+/// "New tab" only when no pane has one. And its pane count.
+fn workspaceTitle(a: *App, ws: usize) bar.Pill {
+    const focused = if (ws == a.tabs.active) a.selected else a.tabs.items.items[ws];
+    const focused_title = chatTitle(a, focused);
+    var remembered: ?[]const u8 = null;
+    if (ws < a.view.strip.names.len) {
+        const name = &a.view.strip.names[ws];
+        if (focused_title != null) {
+            name.set(focused.?);
+        } else if (name.get()) |id| {
+            if (workspaceHas(a, ws, id)) remembered = chatTitle(a, id);
+        }
+    }
+    const title = bar.splitTabTitle(focused_title, remembered, chatTitle(a, workspaceChatId(a, ws)));
+    return bar.workspacePill(title, workspacePaneCount(a, ws));
+}
+
+/// A lone split tab's width: its title, badge and mark, unclipped.
+fn workspacePillNatural(c: *ui.Context, a: *App, ws: usize) f32 {
+    const p = workspaceTitle(a, ws);
+    var st = pill_title_st;
+    st.weight = .medium;
+    return 8 + 13 + 6 + @ceil(c.text.width(p.title, st)) + (if (p.badge) |n| 6 + badgeWidth(c, n) else 0) + 8;
+}
+
+/// The chord a state's tooltip names: ⇧⌘J goes to the next session that
+/// wants the person (a question or a failure); otherwise `place`, the
+/// chord that goes to the surface itself (⌃1…⌃8 for a top-row tab), if any.
+fn stateChord(c: *ui.Context, s: session_state.State, place: ?ui.Shortcut) []const u8 {
+    const chord = if (session_state.wantsYou(s)) shortcuts.next_needing_you else place orelse return "";
+    var buf: [64]u8 = undefined;
+    return c.alloc().dupe(u8, shortcuts.chordBadge(&buf, chord)) catch "";
+}
+
+/// ⌃1…⌃8 show the first eight top-row tabs (`navigationKeys`).
+fn tabChord(ws: usize) ?ui.Shortcut {
+    return if (ws < 8) .{ .key = @as(u21, @intCast('1' + ws)), .ctrl = true } else null;
+}
+
+/// An icon-only state mark, `box` square, with its tooltip (title, state,
+/// chord) in the warm group so a pass along the bar reads each at once; a
+/// changed state fades in (`state_mark_swap`). Idle draws `fallback` in the
+/// same box, so a dot and an icon start their titles at one x.
+fn stateMark(c: *ui.Context, k: theme.Colors, key: []const u8, l: status_view.Loudest, title: []const u8, box: f32, fallback: ?icons.Name, fallback_color: ui.Color, place: ?ui.Shortcut) void {
+    const look = session_state.look(l.state);
+    const p = tbm.progress(c, .state_mark_swap, key, @floatFromInt(session_state.rank(l.state)));
+    var mark = ui.div(c).row().size(box, box).center().opacity(p);
+    {
+        // An idle chat's icon says so too, so a pass along the marks reads
+        // every one.
+        var buf: [320]u8 = undefined;
+        const text = c.alloc().dupe(u8, bar.stateTip(&buf, title, look.label orelse "Idle", stateChord(c, l.state, place))) catch "";
+        mark = tip.on(mark, k, .{ .text = text, .delay = tip.obscure, .look = .tab });
+    }
+    defer mark.end();
+    if (!tabState(c, k, l, box)) if (fallback) |name| icons.icon(c, name, box, fallback_color, 0);
+}
+
+/// A split tab's pane count, ticking when it changes (`pane_count_tick`).
+fn countBadge(c: *ui.Context, k: theme.Colors, key: []const u8, n: usize, active: bool) void {
+    var badge = ui.div(c).row().size(badgeWidth(c, n), 16).center().rounded(4).clip()
+        .bg(k.ink(if (k.dark) (if (active) 0.12 else 0.08) else (if (active) 0.08 else 0.06)));
+    badge = tip.on(badge, k, .{ .text = c.print("{d} panes", .{n}), .look = .tab });
+    defer badge.end();
+    var st = badge_st;
+    st.color = if (active) k.text else k.muted;
+    _ = kit.rollTextWhen(c, key, c.print("{d}", .{n}), st, true);
+}
+
+/// A tab's second line in the single row (branch, agent, model): also drawn,
+/// fading out, while the first ⌘D turns that tab into a split pill.
+fn subline(c: *ui.Context, a: *const App, k: theme.Colors, chat: ?[]const u8, label_w: f32) void {
+    const ch = a.findChat(chat orelse return) orelse return;
+    const meta = ui.div(c).row().gap(6).h(12).itemsCenter();
+    defer meta.end();
+    if (ch.branch) |branch| kit.ellipsisText(c, branch, .{ .size = 10, .line_height = 12, .color = k.muted }, @max(0, label_w * 0.45));
+    const mark = icons.harnessMark(ch.harness orelse "graff");
+    icons.icon(c, mark.name, 12, mark.brand orelse k.muted, 0);
+    kit.ellipsisText(c, ch.model orelse ch.harness orelse "Graff", .{ .size = 10, .line_height = 12, .color = k.muted }, @max(0, label_w * 0.5 - 15));
+}
+
+/// A top-row tab's size, shared by the single row and the split row (one key
+/// per tab), so the first ⌘D morphs the two-line tab into the split pill and
+/// the last pane's close morphs it back (`pill_resize`). A tab opened after
+/// the row was drawn grows from nothing; on first paint every tab is at its
+/// size at once.
+const PillSize = struct {
+    w: f32,
+    h: f32,
+    moving: bool,
+    /// Where `w` is headed: titles are cut to it, not to every width on the
+    /// way, so a growing tab reveals its title instead of re-cutting it.
+    target_w: f32,
+};
+
+fn pillSize(c: *ui.Context, a: *App, ws: usize, w: f32, h: f32) PillSize {
+    // The ⌘D reveal is not a reason to snap: the morph runs alongside it.
+    const instant = sidebarMoving(c, a) or tbm.windowResizing(c);
+    const born: ?f32 = if (a.view.strip.top_row_frame + 1 >= c.frame and c.frame > 2) 0 else null;
+    const sw = tbm.step(c, .pill_resize, c.print("top-pill-w-{d}", .{ws}), w, .{ .instant = instant, .from = born });
+    const sh = tbm.step(c, .pill_resize, c.print("top-pill-h-{d}", .{ws}), h, .{ .instant = instant });
+    return .{ .w = sw.value, .h = sh.value, .moving = sw.moving or sh.moving, .target_w = w };
+}
+
+/// A workspace tab in the top row: its focused pane's title (rolling when
+/// it changes, `bar.splitTabTitle`), a pane count for a split, and the
+/// loudest state among all its chats. The active one has no close of its own
+/// (⌘W).
+fn topWorkspacePill(c: *ui.Context, a: *App, k: theme.Colors, ws: usize, size: PillSize, active: bool, slide_on: bool) void {
+    const p = workspaceTitle(a, ws);
+    const pill_w = size.w;
+    if (active) a.view.strip.top_pill_w = pill_w;
     ui.key(c, c.print("top-workspace-tab-{d}", .{ws}));
-    const cid = workspaceChatId(a, ws);
-    const ch = if (cid) |id| a.findChat(id) else null;
-    const t_name = if (ch) |v| @import("view_sidebar.zig").chatLabel(v) else "New tab";
-    const panes_n = workspacePaneCount(a, ws);
-    var pill = ui.div(c).row().size(pill_w, 28).px(8).gap(6).itemsCenter().rounded(8).clip().control();
-    pill = applyTabBox(pill, k, tabStyle(k, false, false), false);
+    if (active) a.view.strip.top_active_x = if (c.rects.get(c.peekId(null))) |r| r.x else null;
+    const slide = tbm.slide(c, chromeMoving(c, a) or !slide_on);
+    var pill = ui.div(c).row().size(pill_w, size.h).px(8).gap(6).itemsCenter().rounded(8).clip().control().motion(slide);
+    pill = applyTabBox(pill, k, tabStyle(k, active, false), active);
     defer pill.end();
-    const pill_hot = pill.hovered();
-    const vis = tabStyle(k, false, pill_hot);
+    const pill_hot = !active and pill.hovered();
+    const vis = tabStyle(k, active, pill_hot);
     const hover_rules = @import("ux_rules.zig").HoverStability;
-    const pill_wu: u32 = @intFromFloat(@round(@max(0, pill_w)));
-    const reserve_close = hover_rules.tabControlsReserve(pill_wu, false, true);
-    const label_budget: f32 = @floatFromInt(hover_rules.tabLabelWidth(pill_wu, false, pill_hot, true) -| 16);
-    if (!questionMark(c, k, workspaceNeedsInput(a, ws))) icons.icon(c, if (panes_n > 1) .widget else .@"chat-round-line", 13, vis.icon, 0);
-    kit.ellipsisText(c, t_name, .{ .size = 11.5, .line_height = 14, .weight = vis.weight, .color = vis.fg }, label_budget);
+    const pill_wu: u32 = @intFromFloat(@round(@max(0, size.target_w)));
+    const reserve_close = if (active) 0 else hover_rules.tabControlsReserve(pill_wu, false, true);
+    const badge_room: f32 = if (p.badge) |n| 6 + badgeWidth(c, n) else 0;
+    const label_budget: f32 = @max(0, @as(f32, @floatFromInt((if (active) pill_wu -| 16 else hover_rules.tabLabelWidth(pill_wu, false, pill_hot, true)) -| 19)) - badge_room);
+    stateMark(c, k, c.print("ws-mark-{d}", .{ws}), workspaceState(a, ws), p.title, 13, if (p.badge != null) .widget else .@"chat-round-line", vis.icon, tabChord(ws));
+    // The single row's second line, fading out as this tab becomes a pill.
+    const sub = tbm.toward(c, .subline_fade, c.print("top-pill-sub-{d}", .{ws}), false);
+    const sub_h = tbm.value(c, .subline_size, c.print("top-pill-sub-{d}", .{ws}), 0);
+    {
+        const text = ui.div(c).column().w(label_budget).clip();
+        defer text.end();
+        {
+            const title_box = ui.div(c).row().w(label_budget).h(14).clip();
+            defer title_box.end();
+            var st = pill_title_st;
+            st.weight = vis.weight;
+            st.color = vis.fg;
+            _ = kit.rollTextWhen(c, c.print("ws-title-{d}", .{ws}), kit.ellipsized(c, p.title, st, label_budget), st, true);
+        }
+        if (sub > 0.001 and sub_h > 0.5) {
+            const line = ui.div(c).column().w(label_budget).h(sub_h).clip().opacity(sub);
+            defer line.end();
+            // The line the single tab showed: its chat's, which a new pane
+            // doesn't replace (`bar.splitTabTitle`).
+            subline(c, a, k, workspaceChatId(a, ws), label_budget);
+        }
+    }
+    if (p.badge) |n| countBadge(c, k, c.print("ws-badge-{d}", .{ws}), n, active);
     var closed = false;
     if (reserve_close > 0) {
         const spacer = ui.div(c).row().grow();
@@ -333,60 +527,156 @@ fn topWorkspacePill(c: *ui.Context, a: *App, k: theme.Colors, ws: usize, pill_w:
         const op: f32 = @as(f32, @floatFromInt(hover_rules.tabCloseGlyphOpacityPct(false, pill_hot, true))) / 100.0;
         const close_wrap = ui.div(c).row().size(16, 16).center().opacity(op);
         defer close_wrap.end();
-        if (kit.iconButton(c, k, .close, .{ .size = 16, .radius = 4, .icon = 10, .tip = if (pill_hot) .{ .text = "Close tab" } else null }) and pill_hot) {
+        if (kit.iconButton(c, k, .close, .{ .size = 16, .radius = 4, .icon = 10, .label = "Close tab", .tip = .{ .text = if (pill_hot) tip.withChord(c, "Close tab", shortcuts.close_pane) else "" } }) and pill_hot) {
             closed = true;
             strip.queue(a, .{ .close_global_tab = ws });
         }
     }
-    if (!closed and pill.clicked()) strip.queue(a, .{ .global_tab = ws });
+    if (!active and !closed and pill.clicked()) strip.queue(a, .{ .global_tab = ws });
 }
 
+/// The window, the sidebar or a new split moving every tab at once: tabs
+/// follow at once rather than slide behind.
+pub fn chromeMoving(c: *ui.Context, a: *const App) bool {
+    return a.view.split_reveal != null or sidebarMoving(c, a) or tbm.windowResizing(c);
+}
+
+fn sidebarMoving(c: *ui.Context, a: *const App) bool {
+    return tbm.sidebarSliding(c, a.view.sidebar_width);
+}
+
+/// The loudest state among the window's workspace tabs `win` leaves out.
+fn hiddenWorkspacesState(a: *const App, win: TabWindow) status_view.Loudest {
+    var out: status_view.Loudest = .{};
+    for (0..a.tabs.items.items.len) |ws| if (ws < win.win_start or ws >= win.win_end) {
+        const l = workspaceState(a, ws);
+        if (session_state.rank(l.state) > session_state.rank(out.state)) out = l;
+    };
+    return out;
+}
+
+const MoreSpec = struct {
+    key: []const u8,
+    hidden: usize,
+    state: status_view.Loudest,
+    h: f32,
+    radius: f32,
+    /// Where the list opens, and for a pane's chip, the pane whose tabs it lists.
+    target: strip.Panel,
+    pane: ?usize,
+};
+
+/// One overflow rule for the top row and every pane: a "+N" chip that
+/// carries the loudest state it hides in its corner, names its count in its
+/// tooltip, and opens the tab list from itself. Its room grows in and
+/// collapses (`more_chip_slot`) with the chip clipped to it as it fades
+/// (`more_chip_fade`); its number ticks (`more_count_tick`).
+fn moreChip(c: *ui.Context, a: *App, k: theme.Colors, spec: MoreSpec) void {
+    const shown = spec.hidden > 0;
+    // A leaving chip still says what it held while it fades.
+    const count = tbm.lastCount(spec.key, spec.hidden);
+    const fade = tbm.toward(c, .more_chip_fade, spec.key, shown);
+    const room = tbm.step(c, .more_chip_slot, spec.key, if (shown) overflow_pill_w else 0, .{}).value;
+    if (count == 0 or (room < 0.5 and fade < 0.001)) return;
+    ui.key(c, spec.key);
+    const slot_box = ui.div(c).row().size(room, spec.h).clip();
+    defer slot_box.end();
+    var more = ui.div(c).row().size(overflow_pill_w, spec.h).center().rounded(spec.radius)
+        .bg(k.ink(if (k.dark) 0.06 else 0.04)).opacity(fade);
+    if (shown) more = more.hover(k.hover).control();
+    var tip_buf: [64]u8 = undefined;
+    const count_tip = bar.moreTip(&tip_buf, count);
+    const look = session_state.look(spec.state.state);
+    var buf: [320]u8 = undefined;
+    const tip_text = if (look.label) |label| bar.stateTip(&buf, count_tip, label, stateChord(c, spec.state.state, null)) else count_tip;
+    if (shown) more = tip.on(more, k, .{ .text = c.alloc().dupe(u8, tip_text) catch "", .look = .tab });
+    defer more.end();
+    if (look.glyph != .none) {
+        const corner = ui.div(c).absolute().offset(overflow_pill_w - 10, 1).size(9, 9).center();
+        defer corner.end();
+        const p = tbm.progress(c, .state_mark_swap, spec.key, @floatFromInt(session_state.rank(spec.state.state)));
+        const mark = ui.div(c).row().size(9, 9).center().opacity(p);
+        defer mark.end();
+        _ = status_view.glyph(c, k, spec.state.state, .{ .box = 9, .dot = 6, .surface = .tab, .chat = spec.state.chat });
+    }
+    _ = kit.rollTextWhen(c, spec.key, c.print("+{d}", .{count}), .{ .size = 11, .weight = .medium, .color = k.muted }, true);
+    if (!shown) return;
+    if (spec.pane) |pane| {
+        a.view.strip.panes[pane].more = spec.hidden;
+        a.view.strip.panes[pane].more_state = spec.state.state;
+    }
+    if (more.clicked()) {
+        strip.open(a, .history, spec.target, c.rects.get(c.node(more.index).id));
+        a.view.strip.history_pane = spec.pane;
+    }
+}
+
+/// A pane's header: its own slot, the inner tabs that fit beside it, and a
+/// "+N" chip for the rest, as `bar.paneShed` lays them out. The shed rule
+/// reads neither focus nor hover, so nothing moves when either changes.
 fn slot(c: *ui.Context, a: *App, k: theme.Colors, target: strip.Panel, ix: usize, width: f32) void {
     if (target == .host and @import("app_github_repository.zig").surface(a)) {
         // A narrower centered cap leaves room for both outward shoulders
         // as the child tab flows into its wider reading surface.
         const lane = ui.div(c).row().size(width, chrome.tab_height).center();
         defer lane.end();
-        slotBox(c, a, k, target, ix, @max(0, @min(chrome.slot_max, width - 2 * chrome.shoulder)), false);
+        const w = @max(0, @min(chrome.slot_max, width - 2 * chrome.shoulder));
+        slotBox(c, a, k, target, ix, w, false, bar.paneShed(@intFromFloat(@round(w)), 0, false, true, null, false, false));
         return;
     }
-    if (target == .chat) {
-        if (a.tabs.layout()) |s| {
-            const pane = target.chat;
-            const g = &s.groups[pane];
-            const tab_n = g.count();
-            if (tab_n > 1) {
-                const inactive_n: f32 = @floatFromInt(tab_n - 1);
-                const min_active_w: f32 = 148;
-                const min_inactive_w: f32 = 72;
-                if (width >= min_active_w + inactive_n * (min_inactive_w + 3)) {
-                    ui.key(c, c.print("instrument-slot-group-{d}", .{ix}));
-                    const group_row = ui.div(c).row().size(width, chrome.tab_height).gap(3).itemsCenter().clip();
-                    defer group_row.end();
-                    const group_hot = group_row.hovered();
-                    const max_inactive = (width - min_active_w) / inactive_n - 3;
-                    const inactive_w = @min(132, @min(max_inactive, @max(min_inactive_w, (width - 3 * inactive_n) * 0.34 / inactive_n)));
-                    const active_w = @max(min_active_w, width - inactive_n * (inactive_w + 3));
-                    for (0..tab_n) |t_ix| {
-                        if (t_ix == g.active) {
-                            slotBox(c, a, k, target, ix, active_w, group_hot);
-                        } else {
-                            inactiveTabPill(c, a, k, ix, pane, t_ix, g.items.items[t_ix].chat, inactive_w);
-                        }
-                    }
-                    return;
-                }
-            }
+    const ws = a.tabs.active;
+    const split = a.tabs.layout();
+    var inactive: u32 = 0;
+    if (target == .chat) if (split) |s| {
+        if (target.chat < s.panes.items.len) inactive = @intCast(s.groups[target.chat].count() - 1);
+    };
+    const pane: ?usize = if (target == .chat) target.chat else null;
+    const prev: ?bar.Shed = if (pane) |p| (if (a.view.strip.panes[p].ws == ws) a.view.strip.panes[p].shed else null) else null;
+    const w: u32 = @intFromFloat(@round(@max(0, width)));
+    const shed = bar.paneShed(w, inactive, strip.folder(a, target) != null, true, prev, false, false);
+    if (pane) |p| {
+        a.view.strip.panes[p].shed = shed;
+        a.view.strip.panes[p].ws = ws;
+        a.view.strip.panes[p].more = 0;
+        a.view.strip.panes[p].more_state = .idle;
+    }
+    const more_key = c.print("pane-more-{d}-{d}", .{ ws, ix });
+    if (inactive == 0) {
+        slotBox(c, a, k, target, ix, width, false, shed);
+        // Kept in step while hidden, so the chip fades in when tabs overflow.
+        moreChip(c, a, k, .{ .key = more_key, .hidden = 0, .state = .{}, .h = 28, .radius = 6, .target = target, .pane = pane });
+        return;
+    }
+    const s = split.?;
+    const g = &s.groups[target.chat];
+    ui.key(c, c.print("instrument-slot-group-{d}", .{ix}));
+    const group_row = ui.div(c).row().size(width, chrome.tab_height).gap(bar.tab_gap).itemsCenter().clip();
+    defer group_row.end();
+    const group_hot = group_row.hovered();
+    // The window of tabs that fit holds the active one, as the top row's does.
+    const n = g.count();
+    const visible = shed.inner_shown + 1;
+    const start: usize = if (g.active < visible) 0 else @min(n - visible, g.active + 1 - visible);
+    var hidden: status_view.Loudest = .{};
+    for (0..n) |t_ix| {
+        const chat = if (t_ix == g.active) strip.chatId(a, target.chat) else g.items.items[t_ix].chat;
+        if (t_ix < start or t_ix >= start + visible) {
+            hidden.take(a, chat);
+        } else if (t_ix == g.active) {
+            slotBox(c, a, k, target, ix, @floatFromInt(shed.slot_w), group_hot, shed);
+        } else {
+            inactiveTabPill(c, a, k, ix, target.chat, t_ix, chat, @floatFromInt(bar.tab_min_w));
         }
     }
-    slotBox(c, a, k, target, ix, width, false);
+    moreChip(c, a, k, .{ .key = more_key, .hidden = shed.inner_hidden, .state = hidden, .h = 28, .radius = 6, .target = target, .pane = pane });
 }
 
 fn inactiveTabPill(c: *ui.Context, a: *App, k: theme.Colors, slot_ix: usize, pane: usize, tab_ix: usize, chat_id: ?[]const u8, pill_w: f32) void {
     ui.key(c, c.print("instrument-slot-{d}-tab-{d}", .{ slot_ix, tab_ix }));
     const ch = if (chat_id) |cid| a.findChat(cid) else null;
     const t_name = if (ch) |v| @import("view_sidebar.zig").chatLabel(v) else "New tab";
-    var pill = ui.div(c).row().size(pill_w, chrome.tab_height).px(7).gap(5).itemsCenter().rounded(6).clip().control();
+    const slide = tbm.slide(c, chromeMoving(c, a));
+    var pill = ui.div(c).row().size(pill_w, chrome.tab_height).px(7).gap(5).itemsCenter().rounded(6).clip().control().motion(slide);
     pill = applyTabBox(pill, k, tabStyle(k, false, false), false);
     defer pill.end();
     const pill_hot = pill.hovered();
@@ -395,7 +685,7 @@ fn inactiveTabPill(c: *ui.Context, a: *App, k: theme.Colors, slot_ix: usize, pan
     const pill_wu: u32 = @intFromFloat(@round(@max(0, pill_w)));
     const reserve_close = hover_rules.tabControlsReserve(pill_wu, false, true);
     const label_budget: f32 = @floatFromInt(hover_rules.tabLabelWidth(pill_wu, false, pill_hot, true) -| 16);
-    if (!questionMark(c, k, chatNeedsInput(a, chat_id))) icons.icon(c, .@"chat-round-line", 13, vis.icon, 0);
+    stateMark(c, k, c.print("tab-mark-{d}-{d}-{d}", .{ a.tabs.active, pane, tab_ix }), .one(a, chat_id), t_name, 13, .@"chat-round-line", vis.icon, null);
     kit.ellipsisText(c, t_name, .{ .size = 11.5, .line_height = 14, .weight = vis.weight, .color = vis.fg }, label_budget);
     var pill_closed = false;
     if (reserve_close > 0) {
@@ -404,7 +694,7 @@ fn inactiveTabPill(c: *ui.Context, a: *App, k: theme.Colors, slot_ix: usize, pan
         const op: f32 = @as(f32, @floatFromInt(hover_rules.tabCloseGlyphOpacityPct(false, pill_hot, true))) / 100.0;
         const close_wrap = ui.div(c).row().size(16, 16).center().opacity(op);
         defer close_wrap.end();
-        if (kit.iconButton(c, k, .close, .{ .size = 16, .radius = 4, .icon = 10, .tip = if (pill_hot) .{ .text = "Close tab" } else null }) and pill_hot) {
+        if (kit.iconButton(c, k, .close, .{ .size = 16, .radius = 4, .icon = 10, .label = "Close tab", .tip = .{ .text = if (pill_hot) tip.withChord(c, "Close tab", shortcuts.close_pane) else "" } }) and pill_hot) {
             pill_closed = true;
             strip.queue(a, .{ .close_panel_tab = .{ .pane = pane, .tab = tab_ix } });
         }
@@ -414,19 +704,50 @@ fn inactiveTabPill(c: *ui.Context, a: *App, k: theme.Colors, slot_ix: usize, pan
     }
 }
 
-fn slotBox(c: *ui.Context, a: *App, k: theme.Colors, target: strip.Panel, ix: usize, width: f32, group_hot: bool) void {
-    ui.key(c, c.print("instrument-slot-{d}", .{ix}));
+const chip_st: ui.TextStyle = .{ .size = 10, .line_height = 12 };
+
+/// A chip's width for a label `text_w` wide: icon and gap, and its chevron
+/// and padding when it can be changed (`motion_rules.icon_and_gap`,
+/// `editable_extra`).
+fn chipChrome(editable: bool) f32 {
+    const mr = @import("motion_rules.zig");
+    return mr.icon_and_gap + (if (editable) mr.editable_extra else 0);
+}
+
+/// A pane's own slot. Its title starts and ends in the same place whatever
+/// has focus or the pointer: the chevron and close always have their room
+/// (`bar.controls_reserve`), shown in the focused pane and faded in on hover
+/// or keyboard focus elsewhere (`pane_controls_fade`). In a split only the
+/// focused pane shows its project chip, and another pane its computer chip
+/// only where it differs from the focused pane's (`chip_fade`, `chip_slot`).
+fn slotBox(c: *ui.Context, a: *App, k: theme.Colors, target: strip.Panel, ix: usize, width: f32, group_hot: bool, shed: bar.Shed) void {
+    const ws = a.tabs.active;
     const on = strip.same(strip.active(a), target);
+    // The pane a split's keys and pickers act on: its focused chat pane, also
+    // while a side panel or Files beside it has the workspace's focus.
+    const focused_pane = if (target == .chat) strip.same(strip.pickerPanel(a), target) else on;
+    const in_split = target == .chat and strip.chatCount(a) > 1;
     const name = strip.title(a, target);
     const github_child = target == .host and @import("app_github_repository.zig").surface(a);
     const computer = if (github_child) c.print("↳ {s}", .{@import("app_github_repository.zig").ownerTitle(a)}) else strip.deviceLabel(a, strip.device(a, target));
     const project = strip.folder(a, target);
-    var box = ui.div(c).row().size(width, chrome.tab_height).pl(7).pr(4).gap(6).itemsCenter().rounded(6).clip().control();
+    const menu_count = strip.tabCount(a, target);
+    // A side panel's chevron counts its tabs: that count has room of its own.
+    // A side panel's "+" opens its surface picker, an action of its own (a
+    // chat pane's would only repeat the top row's New tab): its room too.
+    const add_room: f32 = if (target != .chat and width >= 220) 24 else 0;
+    const count_room: f32 = (if (target != .chat and menu_count > 1) @as(f32, 8) else 0) + add_room;
+    ui.key(c, c.print("instrument-slot-{d}", .{ix}));
+    // At rest the focused slot draws the focus box itself; while focus moves
+    // between panes one box glides there instead (`draw`) and slots are plain.
+    const boxed = on and !(target == .chat and a.view.strip.glide != null);
+    var box = ui.div(c).row().size(width, chrome.tab_height).pl(7).pr(bar.trail_pad).gap(6).itemsCenter().rounded(6).clip().control();
     if (github_child and on) {
         box = box.bg(k.background);
     } else {
-        box = applyTabBox(box, k, tabStyle(k, on, false), on);
+        box = applyTabBox(box, k, tabStyle(k, boxed, false), boxed);
     }
+    if (target == .chat and target.chat < tabs.max_panes) a.view.strip.panes[target.chat].slot_rect = c.rects.get(c.node(box.index).id);
     if (github_child) {
         const measured = c.rects.get(c.node(box.index).id);
         if (!std.meta.eql(measured, a.view.strip.host_tab_rect)) {
@@ -437,52 +758,93 @@ fn slotBox(c: *ui.Context, a: *App, k: theme.Colors, target: strip.Panel, ix: us
         }
     }
     defer box.end();
-    if (strip.same(strip.active(a), target)) {
+    if (strip.same(strip.pickerPanel(a), target)) {
         if (c.rects.get(c.node(box.index).id)) |r| a.view.strip.active_tab_anchor = r;
+    }
+    // A picker open on this tab follows it; its folder chip, below, wins.
+    if (a.view.strip.menu == .folder and !a.view.strip.footer_folder and strip.same(a.view.strip.target, target)) {
+        if (c.rects.get(c.node(box.index).id)) |r| a.view.strip.anchor = r;
     }
     const hot = box.hovered() or group_hot;
     const vis = tabStyle(k, on, hot);
-    const show_controls = hot or c.focus == c.node(box.index).id;
-    const menu_count = strip.tabCount(a, target);
+    const controls_visible = focused_pane or hot or c.focus == c.node(box.index).id or paneMenuOpen(a, target) or
+        (target != .chat and menu_count > 1);
     var handled = false;
-    if (questionMark(c, k, if (target == .chat) chatNeedsInput(a, strip.chatId(a, target.chat)) else false)) {
-        // The question remains dormant; this badge never requests focus.
-    } else if (strip.attention(a, target, k)) |color| {
-        const mark = ui.div(c).row().size(14, 14).center();
-        defer mark.end();
-        ui.div(c).size(7, 7).rounded(3.5).bg(color).end();
-    } else icons.icon(c, strip.glyph(a, target), 14, if (github_child) k.accent else vis.icon, 0);
+    // A question stays dormant: the glyph never requests focus.
+    stateMark(c, k, c.print("pane-mark-{d}-{d}", .{ ws, ix }), strip.attention(a, target), name, 14, strip.glyph(a, target), if (github_child) k.accent else vis.icon, null);
+    const room = @max(0, @as(f32, @floatFromInt(shed.title_w)) - count_room);
+    // In a split the focused pane's computer is the one the others compare to.
+    const differs = in_split and !focused_pane and !std.mem.eql(u8, computer, strip.deviceLabel(a, strip.device(a, strip.pickerPanel(a))));
+    const project_drawn = shed.project and project != null and (!in_split or focused_pane);
+    const computer_drawn = shed.computer and (!in_split or focused_pane or differs);
+    // The title fades between its focused and plain looks (`title_emphasis`)
+    // and sits centred on its mark over an empty chip row, rising to the
+    // first line as chips fade in under it (`title_lift`); its x never moves.
+    const emph = tbm.toward(c, .title_emphasis, c.print("title-{d}-{d}", .{ ws, ix }), on);
+    const dy = tbm.value(c, .title_lift, c.print("title-{d}-{d}", .{ ws, ix }), @floatFromInt(bar.titleDy(!project_drawn and !computer_drawn)));
+    if (target == .chat) a.view.strip.panes[target.chat].title_dy = dy;
     {
-        const text = ui.div(c).column().grow().w(0).clip();
+        const text = ui.div(c).column().w(room).clip();
         defer text.end();
-        const room = @import("motion_rules.zig").slotTextRoom(width, show_controls, if (target == .chat) 1 else menu_count);
-        kit.ellipsisText(c, name, .{ .size = 12, .line_height = 14, .weight = vis.weight, .color = vis.fg }, room);
-        const meta = ui.div(c).row().h(14).wFull().gap(6).itemsCenter().clip();
+        if (target == .chat) {
+            if (c.rects.get(c.node(text.index).id)) |r| {
+                a.view.strip.panes[target.chat].title_x = r.x;
+                a.view.strip.panes[target.chat].title_w = r.w;
+            }
+        }
+        {
+            const title_box = ui.div(c).row().w(room).h(14).offset(0, dy);
+            defer title_box.end();
+            const strong: ui.TextStyle = .{ .size = 12, .line_height = 14, .weight = .medium, .color = k.text };
+            const plain: ui.TextStyle = .{ .size = 12, .line_height = 14, .weight = .regular, .color = if (hot) k.text else k.muted };
+            if (emph > 0.001) {
+                const layer_on = ui.div(c).absolute().offset(0, 0).opacity(emph);
+                defer layer_on.end();
+                kit.ellipsisText(c, name, strong, room);
+            }
+            if (emph < 0.999) {
+                const layer_off = ui.div(c).absolute().offset(0, 0).opacity(1 - emph);
+                defer layer_off.end();
+                kit.ellipsisText(c, name, plain, room);
+            }
+        }
+        const meta = ui.div(c).row().h(14).wFull().itemsCenter().clip();
         defer meta.end();
         const device_editable = target == .chat;
-        const chip_st: ui.TextStyle = .{ .size = 10, .line_height = 12, .color = k.muted };
-        const dev_text_w = c.text.width(computer, chip_st);
-        const pick_text_w: ?f32 = if (project) |f| c.text.width(f.name, chip_st) else null;
+        const chip_min: f32 = @floatFromInt(bar.chip_min_w);
+        const gap: f32 = @floatFromInt(bar.chip_gap);
+        const dev_text_w = @ceil(c.text.width(computer, chip_st));
+        const pick_text_w: f32 = if (project) |f| @ceil(c.text.width(f.name, chip_st)) else 0;
         const pick_changeable = if (project) |f| f.changeable else false;
-        const chips = @import("motion_rules.zig").slotChipWidths(room, dev_text_w, device_editable, pick_text_w, pick_changeable);
-        if (chips.dev_w > 0) {
-            const dev_glyph_only = chips.dev_text_max <= 0;
+        // The project chip, when drawn, keeps at least its readable width;
+        // where it isn't (an unfocused pane) the computer may use its room.
+        const dev_cap = room - (if (project_drawn) chip_min + gap else 0);
+        const dev_w = std.math.clamp(dev_text_w + chipChrome(device_editable), chip_min, @max(chip_min, dev_cap));
+        // A chip's room grows in and collapses (`chip_slot`) while the chip,
+        // clipped to it, fades (`chip_fade`): shed by width or by focus alike.
+        const dev_fade = tbm.toward(c, .chip_fade, c.print("dev-{d}-{d}", .{ ws, ix }), computer_drawn);
+        const dev_room = tbm.value(c, .chip_slot, c.print("dev-{d}-{d}", .{ ws, ix }), if (computer_drawn) dev_w + gap else 0);
+        if (target == .chat) {
+            a.view.strip.panes[target.chat].computer = computer_drawn;
+            a.view.strip.panes[target.chat].computer_opacity = dev_fade;
+        }
+        if (dev_room > 0.5 or dev_fade > 0.001) {
+            const dev_slot = ui.div(c).row().w(dev_room).h(14).itemsCenter().clip();
+            defer dev_slot.end();
             ui.key(c, "slot-device");
-            var dev = ui.div(c).row().w(chips.dev_w).h(14).gap(3).itemsCenter().rounded(3).clip();
-            if (device_editable) dev = dev.px(3).hover(k.ink(0.10)).control();
-            if (dev_glyph_only or dev_text_w > chips.dev_text_max) dev = tip.on(dev, k, .{ .text = computer, .look = .tab });
+            var dev = ui.div(c).row().w(dev_w).h(14).gap(3).itemsCenter().rounded(3).clip().opacity(dev_fade);
+            if (device_editable and computer_drawn) dev = dev.px(3).hover(k.ink(0.10)).control() else if (device_editable) dev = dev.px(3);
+            if (computer_drawn and dev_text_w + chipChrome(device_editable) > dev_w) dev = tip.on(dev, k, .{ .text = computer, .look = .tab });
             defer dev.end();
             const dev_rect = c.rects.get(c.node(dev.index).id) orelse c.rects.get(c.node(box.index).id);
             if (device_editable and a.view.strip.menu == .device and strip.same(a.view.strip.target, target)) {
                 if (dev_rect) |r| a.view.strip.device_anchor = r;
             }
             icons.icon(c, if (github_child) .@"split-columns" else .monitor, 10, k.muted, 0);
-            if (!dev_glyph_only) {
-                kit.ellipsisText(c, computer, chip_st, chips.dev_text_max);
-            }
+            kit.ellipsisText(c, computer, chip_st, @max(0, dev_w - chipChrome(device_editable)));
             if (device_editable) {
-                if (!dev_glyph_only) icons.icon(c, .@"alt-arrow-down", 9, k.muted, 0);
-                if (dev.clicked()) {
+                icons.icon(c, .@"alt-arrow-down", 9, k.muted, 0);
+                if (computer_drawn and dev.clicked()) {
                     handled = true;
                     const state = &a.view.strip;
                     if (state.menu == .device and strip.same(state.target, target)) {
@@ -494,28 +856,32 @@ fn slotBox(c: *ui.Context, a: *App, k: theme.Colors, target: strip.Panel, ix: us
                 }
             }
         }
-        if (project) |f| if (chips.pick_w > 0) {
-            const pick_glyph_only = chips.pick_text_max <= 0;
+        const pick_fade = tbm.toward(c, .chip_fade, c.print("pick-{d}-{d}", .{ ws, ix }), project_drawn);
+        const pick_room = room - (if (computer_drawn) dev_w + gap else 0);
+        const pick_w = std.math.clamp(pick_text_w + chipChrome(pick_changeable), chip_min, @max(chip_min, pick_room));
+        const pick_slot_w = tbm.value(c, .chip_slot, c.print("pick-{d}-{d}", .{ ws, ix }), if (project_drawn) pick_w else 0);
+        if (target == .chat) a.view.strip.panes[target.chat].project = project_drawn;
+        if (project) |f| if (pick_slot_w > 0.5 or pick_fade > 0.001) {
+            const pick_slot = ui.div(c).row().w(pick_slot_w).h(14).itemsCenter().clip();
+            defer pick_slot.end();
             ui.key(c, "slot-folder");
-            var pick = ui.div(c).row().w(chips.pick_w).h(14).gap(3).itemsCenter().rounded(3).clip();
-            if (f.changeable) pick = pick.px(3).hover(k.ink(0.10)).control();
-            if (pick_glyph_only or (pick_text_w orelse 0) > chips.pick_text_max) pick = tip.on(pick, k, .{ .text = f.name, .look = .tab });
+            var pick = ui.div(c).row().w(pick_w).h(14).gap(3).itemsCenter().rounded(3).clip().opacity(pick_fade);
+            if (f.changeable and project_drawn) pick = pick.px(3).hover(k.ink(0.10)).control() else if (f.changeable) pick = pick.px(3);
+            if (project_drawn and pick_text_w + chipChrome(pick_changeable) > pick_w) pick = tip.on(pick, k, .{ .text = f.name, .look = .tab });
             defer pick.end();
             const pick_rect = c.rects.get(c.node(pick.index).id) orelse c.rects.get(c.node(box.index).id);
-            if (f.changeable and strip.same(strip.active(a), target)) {
+            if (f.changeable and strip.same(strip.pickerPanel(a), target)) {
                 if (pick_rect) |r| a.view.strip.active_folder_anchor = r;
             }
             if (f.changeable and a.view.strip.menu == .folder and !a.view.strip.footer_folder and strip.same(a.view.strip.target, target)) {
                 if (pick_rect) |r| a.view.strip.anchor = r;
             }
             icons.icon(c, .folder, 10, k.muted, 0);
-            if (!pick_glyph_only) {
-                kit.ellipsisText(c, f.name, chip_st, chips.pick_text_max);
-            }
+            kit.ellipsisText(c, f.name, chip_st, @max(0, pick_w - chipChrome(f.changeable)));
             if (f.changeable) {
-                if (!pick_glyph_only) icons.icon(c, .@"alt-arrow-down", 9, k.muted, 0);
-                strip.offerSplitFolder(c, a, target, c.rects.get(c.node(pick.index).id));
-                if (pick.clicked()) {
+                icons.icon(c, .@"alt-arrow-down", 9, k.muted, 0);
+                if (project_drawn) strip.offerSplitFolder(c, a, target, c.rects.get(c.node(pick.index).id));
+                if (project_drawn and pick.clicked()) {
                     handled = true;
                     const state = &a.view.strip;
                     if (state.menu == .folder and !state.footer_folder and strip.same(state.target, target)) {
@@ -529,16 +895,30 @@ fn slotBox(c: *ui.Context, a: *App, k: theme.Colors, target: strip.Panel, ix: us
             }
         };
     }
-    if (show_controls and width >= 220) {
+    // The chevron and close: always this much room, drawn while visible or
+    // fading out, clickable from the frame they are laid out.
+    const controls_w: f32 = @as(f32, @floatFromInt(bar.controls_reserve - 6)) + count_room;
+    const op = tbm.toward(c, .pane_controls_fade, c.print("controls-{d}-{d}", .{ ws, ix }), controls_visible);
+    if (target == .chat) {
+        a.view.strip.panes[target.chat].controls = controls_visible or op > 0.001;
+        a.view.strip.panes[target.chat].controls_opacity = op;
+    }
+    ui.key(c, "slot-controls");
+    const controls = ui.div(c).row().size(controls_w, 18).gap(4).itemsCenter().justifyEnd();
+    defer controls.end();
+    if (!controls_visible and op <= 0.001) return finish(c, a, target, box, handled);
+    const fade = ui.div(c).row().gap(4).itemsCenter().opacity(op);
+    defer fade.end();
+    if (add_room > 0) {
         ui.key(c, "slot-add");
-        if (kit.iconButton(c, k, .plus, .{ .size = 18, .radius = 4, .icon = 11, .tip = .{ .text = if (target == .chat) "New tab" else "New surface" } })) {
+        if (kit.iconButton(c, k, .plus, .{ .size = 18, .radius = 4, .icon = 11, .label = "New surface", .tip = .{ .text = "New surface" } })) {
             handled = true;
-            if (target == .chat) a.newTab() else strip.queue(a, .{ .new = target });
+            strip.queue(a, .{ .new = target });
         }
     }
-    if ((target != .chat and menu_count > 1) or show_controls) {
+    {
         ui.key(c, "slot-menu");
-        const button = ui.div(c).row().h(18).minW(18).px(3).gap(2).center().rounded(4).hover(k.ink(0.10)).control();
+        const button = tip.on(ui.div(c).row().h(18).minW(18).px(3).gap(2).center().rounded(4).hover(k.ink(0.10)).control(), k, .{ .text = if (paneMenuOpen(a, target)) "" else "Pane options" });
         defer button.end();
         if (target != .chat and menu_count > 1) ui.text(c, c.print("{d}", .{menu_count}), .{ .size = 11, .color = k.muted });
         icons.icon(c, .@"alt-arrow-down", 11, k.muted, 0);
@@ -552,9 +932,9 @@ fn slotBox(c: *ui.Context, a: *App, k: theme.Colors, target: strip.Panel, ix: us
             }
         }
     }
-    if (show_controls and width >= chrome.slot_room_for_close) {
+    if (width >= chrome.slot_room_for_close) {
         ui.key(c, "slot-close");
-        if (kit.iconButton(c, k, .close, .{ .size = 18, .radius = 4, .icon = 11, .tip = .{ .text = "Close tab" } })) {
+        if (kit.iconButton(c, k, .close, .{ .size = 18, .radius = 4, .icon = 11, .label = "Close tab", .tip = .{ .text = tip.withChord(c, "Close tab", shortcuts.close_pane) } })) {
             handled = true;
             switch (target) {
                 .chat => |pane| strip.queue(a, .{ .close_panel_tab = .{ .pane = pane, .tab = if (a.tabs.layout()) |s| s.groups[pane].active else 0 } }),
@@ -563,6 +943,11 @@ fn slotBox(c: *ui.Context, a: *App, k: theme.Colors, target: strip.Panel, ix: us
             }
         }
     }
+    finish(c, a, target, box, handled);
+}
+
+/// A click on the slot itself focuses it; a secondary click opens its menu.
+fn finish(c: *ui.Context, a: *App, target: strip.Panel, box: ui.Div, handled: bool) void {
     if (!handled and box.clicked()) strip.queue(a, .{ .focus = target });
     if (kit.secondaryClicked(box)) strip.open(a, .panel, target, c.rects.get(c.node(box.index).id));
 }
@@ -596,7 +981,7 @@ pub fn singleWindow(available: f32, n: usize, selected: usize, add_room: f32) Ta
         .selected_right = 0,
     };
     const gap: f32 = 3;
-    const min_w: f32 = 112;
+    const min_w: f32 = @floatFromInt(bar.tab_min_w);
     const max_w: f32 = 240;
     const fit_budget = @max(0, available - add_room);
     const min_needed = @as(f32, @floatFromInt(n)) * min_w + @as(f32, @floatFromInt(n -| 1)) * gap;
@@ -679,6 +1064,20 @@ pub fn singleSpec(a: *const App) SingleSpec {
     };
 }
 
+/// A single-row tab's title: a top-row tab named by `bar.splitTabTitle`, a
+/// pane's tab by its chat.
+fn singleLabel(a: *App, spec: SingleSpec, ix: usize) []const u8 {
+    return switch (spec.itemAt(ix)) {
+        .global => |ws| workspaceTitle(a, ws).title,
+        .panel => chatTitle(a, singleItemChat(a, spec, ix)) orelse "New tab",
+    };
+}
+
+pub fn usesWindowedChatCaption(a: *const App) bool {
+    return a.settings.uiMode() == .zen and !a.view.full_screen and !a.view.settings_open and
+        a.selected != null and strip.count(a) == 1 and singleSpec(a).n == 1;
+}
+
 pub fn singleItemChat(a: *const App, spec: SingleSpec, ix: usize) ?[]const u8 {
     return switch (spec.itemAt(ix)) {
         .global => |ws| workspaceChatId(a, ws),
@@ -713,6 +1112,26 @@ fn zenTabStartX(a: *const App) f32 {
     return closed_x + (open_x - closed_x) * t;
 }
 
+/// Where the top row's tabs go and how much room they have: one rule for
+/// the single row and the split row, so opening or closing a split leaves
+/// every tab, the "+N" and the "+" where they were (only the active tab
+/// morphs). A split keeps the device picker's room, empty.
+pub const TopRowLane = struct { x: f32, available: f32, add_room: f32 };
+
+pub fn topRowLane(c: *ui.Context, a: *const App, left: f32, n: usize) TopRowLane {
+    const zen = a.settings.uiMode() == .zen;
+    const settings_open = a.view.settings_open;
+    const dev_room: f32 = if (!settings_open and showDevicePicker(a)) chrome.device_room else 0;
+    const right_extra = trailingReserve(a);
+    const x = if (zen) zenTabStartX(a) else a.view.sidebar_width + left;
+    const available = if (zen)
+        @max(0, c.size.w - x - dev_room - caption.trailing - right_extra - 12)
+    else
+        @max(0, a.view.chrome.width - left - dev_room - caption.trailing - right_extra - 4);
+    const show_add = !settings_open and (!zen or n > 1);
+    return .{ .x = x, .available = available, .add_room = if (show_add) 27 else 0 };
+}
+
 fn single(c: *ui.Context, a: *App, k: theme.Colors, left: f32) void {
     const zen = a.settings.uiMode() == .zen;
     const settings_open = a.view.settings_open;
@@ -722,14 +1141,20 @@ fn single(c: *ui.Context, a: *App, k: theme.Colors, left: f32) void {
     const spec = singleSpec(a);
     const n = spec.n;
     const selected = spec.selected;
-    const lane_x = if (zen) zenTabStartX(a) else a.view.sidebar_width + left;
-    const available = if (zen)
+    // One windowed Zen conversation reads as a caption, not a selected tab in an empty strip.
+    const lone_caption = usesWindowedChatCaption(a);
+    const caption_text: ui.TextStyle = .{ .size = 11.5, .line_height = 15, .weight = .semibold, .color = k.text };
+    const caption_dot_w: f32 = 5;
+    const row_lane = topRowLane(c, a, left, n);
+    const lane_x = if (lone_caption) @max(caption.leading, a.view.chrome.x + 16) - 8 else row_lane.x;
+    const available = if (lone_caption and zen)
         @max(0, c.size.w - lane_x - dev_room - caption.trailing - right_extra - 12)
     else
-        @max(0, a.view.chrome.width - left - dev_room - caption.trailing - right_extra - 4);
-    const show_add = !settings_open and (!zen or n > 1);
-    const add_room: f32 = if (show_add) 27 else 0;
+        row_lane.available;
+    const add_room = row_lane.add_room;
+    const show_add = add_room > 0;
     const win = singleWindow(available, n, selected, add_room);
+    a.view.strip.top_hidden = win.hidden_count;
     const win_start = win.win_start;
     const win_end = win.win_end;
     const hidden_count = win.hidden_count;
@@ -744,9 +1169,33 @@ fn single(c: *ui.Context, a: *App, k: theme.Colors, left: f32) void {
     ui.key(c, "panel-tabs");
     const lane = ui.div(c).fixed().offset(lane_x, chrome.tab_top).size(available, chrome.tab_height + chrome.tab_top).clip().layer(2);
     defer lane.end();
-    const row = ui.div(c).absolute().offset(0, 0).row().h(chrome.tab_height).gap(3).itemsCenter();
+    var row = ui.div(c).absolute().offset(0, 0).row().h(chrome.tab_height).gap(3).itemsCenter();
+    if (lone_caption) row = row.wFull().justifyEnd();
     defer row.end();
-    for (win_start..win_end) |ix| {
+    // Sizes first (`pillSize`, one key per top-row tab, shared with the split
+    // row): while any tab's width eases, its neighbours follow the layout and
+    // don't also slide.
+    var sizes: [64]PillSize = undefined;
+    var any_moving = false;
+    const shown_n = @min(win_end - win_start, sizes.len);
+    for (0..shown_n) |i| {
+        const ix = win_start + i;
+        const label = singleLabel(a, spec, ix);
+        const w: f32 = if (lone_caption)
+            @min(slot_w, @ceil(c.text.width(label, caption_text)) + 16 + caption_dot_w + 6 + 14 + 6 + 22)
+        else if (zen and n == 1)
+            @min(slot_w, @max(140, c.text.width(label, .{ .size = 12.5, .weight = .medium }) + 58))
+        else
+            slot_w;
+        const key_ix = switch (spec.itemAt(ix)) {
+            .global => |ws| ws,
+            .panel => |pt| 1000 + pt.tab,
+        };
+        sizes[i] = pillSize(c, a, key_ix, w, if (zen) 28 else 30);
+        any_moving = any_moving or sizes[i].moving;
+    }
+    a.view.strip.top_row_frame = c.frame;
+    for (win_start..win_start + shown_n) |ix| {
         const item = spec.itemAt(ix);
         const chat = singleItemChat(a, spec, ix);
         const panes_n = switch (item) {
@@ -754,36 +1203,47 @@ fn single(c: *ui.Context, a: *App, k: theme.Colors, left: f32) void {
             .panel => @as(usize, 1),
         };
         const ch = if (chat) |id| a.findChat(id) else null;
-        const label = if (ch) |v| @import("view_sidebar.zig").chatLabel(v) else "New tab";
-        const pill_w: f32 = if (zen and n == 1)
-            @min(slot_w, @max(140, c.text.width(label, .{ .size = 12.5, .weight = .medium }) + 58))
-        else
-            slot_w;
+        const label = singleLabel(a, spec, ix);
+        const size = sizes[ix - win_start];
+        const pill_w = size.w;
         ui.key(c, c.print("panel-tab-{d}", .{ix}));
         const active = ix == selected;
-        var cap = ui.div(c).row().size(pill_w, if (zen) @as(f32, 28) else 30).px(8).gap(6).itemsCenter().rounded(7).clip().control();
-        cap = applyTabBox(cap, k, tabStyle(k, active, false), active);
+        if (active) a.view.strip.top_pill_w = pill_w;
+        if (active) a.view.strip.top_active_x = if (c.rects.get(c.peekId(null))) |r| r.x else null;
+        const slide = tbm.slide(c, chromeMoving(c, a) or any_moving);
+        var cap = ui.div(c).row().size(pill_w, size.h).px(8).gap(6).itemsCenter().rounded(7).clip().control().motion(slide);
+        if (!lone_caption) cap = applyTabBox(cap, k, tabStyle(k, active, false), active);
         defer cap.end();
         if (active) {
             if (c.rects.get(c.node(cap.index).id)) |r| a.view.strip.active_tab_anchor = r;
         }
         const hot = cap.hovered();
         const vis = tabStyle(k, active, hot);
-        const pending_question = switch (item) {
-            .global => |ws| workspaceNeedsInput(a, ws),
-            .panel => chatNeedsInput(a, chat),
+        const state: status_view.Loudest = switch (item) {
+            .global => |ws| workspaceState(a, ws),
+            .panel => .one(a, chat),
         };
         const show_close = !settings_open and (hot or (n > 1 and active));
-        const show_spacer = !show_close and !zen;
+        const show_spacer = !show_close and (!zen or lone_caption);
         const has_trailing = show_close or show_spacer;
-        const show_monogram = !pending_question and zen and panes_n == 1 and ch != null;
-        const lead_w: f32 = if (show_monogram) 16 else 14;
-        const split_badge_text: ?[]const u8 = if (zen and panes_n > 1) c.print("{d}", .{panes_n}) else null;
+        const show_monogram = !lone_caption and state.state == .idle and zen and panes_n == 1 and ch != null;
+        const lead_w: f32 = if (lone_caption) caption_dot_w + 6 + 14 else if (show_monogram) 16 else 14;
+        // A split tab counts its panes in a badge in every mode.
+        const split_badge_text: ?[]const u8 = if (panes_n > 1) c.print("{d}", .{panes_n}) else null;
         const split_badge_w: f32 = if (split_badge_text) |txt| @max(16, @ceil(c.text.width(txt, .{ .size = 10, .weight = .medium })) + 8) else 0;
         const trail_w: f32 = (if (split_badge_w > 0) 6 + split_badge_w else 0) + (if (has_trailing) @as(f32, 22) else 0);
-        const label_w: f32 = @max(0, pill_w - (16 + lead_w + 6 + trail_w));
-        if (!questionMark(c, k, pending_question)) {
-            if (show_monogram) {
+        // Cut to the width the tab is headed for, not each width on the way.
+        const label_w: f32 = @max(0, size.target_w - (16 + lead_w + 6 + trail_w));
+        if (lone_caption) ui.div(c).size(caption_dot_w, caption_dot_w).rounded(caption_dot_w / 2).bg(k.accent.alpha(0.92)).end();
+        if (state.state != .idle) {
+            stateMark(c, k, c.print("panel-tab-mark-{d}", .{ix}), state, label, 14, null, vis.icon, switch (item) {
+                .global => |ws| tabChord(ws),
+                .panel => null,
+            });
+        } else {
+            if (lone_caption) {
+                icons.icon(c, if (ch != null) .folder else .@"chat-round-line", 14, k.muted, 0);
+            } else if (show_monogram) {
                 @import("view_sidebar.zig").zenMonogram(c, a, k, ch.?, 16);
             } else {
                 icons.icon(c, if (panes_n > 1) .widget else .@"chat-round-line", 14, vis.icon, 0);
@@ -792,34 +1252,37 @@ fn single(c: *ui.Context, a: *App, k: theme.Colors, left: f32) void {
         {
             const labels = ui.div(c).column().grow().w(0).clip();
             defer labels.end();
-            if (zen) {
+            if (lone_caption) {
+                kit.ellipsisText(c, label, caption_text, label_w);
+            } else if (zen) {
                 kit.ellipsisText(c, label, .{ .size = 12.5, .line_height = 16, .weight = vis.weight, .color = vis.fg }, label_w);
             } else {
                 kit.ellipsisText(c, label, .{ .size = 12, .line_height = 14, .weight = vis.weight, .color = vis.fg }, label_w);
-                if (panes_n > 1) {
-                    const meta = ui.div(c).row().gap(6).h(12).itemsCenter();
-                    defer meta.end();
-                    kit.ellipsisText(c, c.print("{d} split panes", .{panes_n}), .{ .size = 10, .line_height = 12, .color = k.muted }, label_w);
-                } else if (ch) |chat_row| {
-                    const meta = ui.div(c).row().gap(6).h(12).itemsCenter();
-                    defer meta.end();
-                    if (chat_row.branch) |branch| kit.ellipsisText(c, branch, .{ .size = 10, .line_height = 12, .color = k.muted }, @max(0, label_w * 0.45));
-                    const mark = icons.harnessMark(chat_row.harness orelse "graff");
-                    icons.icon(c, mark.name, 12, mark.brand orelse k.muted, 0);
-                    kit.ellipsisText(c, chat_row.model orelse chat_row.harness orelse "Graff", .{ .size = 10, .line_height = 12, .color = k.muted }, @max(0, label_w * 0.5 - 15));
+                // The second line, fading in as a split pill turns back into
+                // this tab (and out on the first ⌘D, in `topWorkspacePill`).
+                const sub_key = switch (item) {
+                    .global => |ws| c.print("top-pill-sub-{d}", .{ws}),
+                    .panel => |pt| c.print("top-pill-sub-p{d}", .{pt.tab}),
+                };
+                const sub = tbm.toward(c, .subline_fade, sub_key, ch != null);
+                const sub_h = tbm.value(c, .subline_size, sub_key, if (ch != null) 12 else 0);
+                if (sub > 0.001 and sub_h > 0.5) {
+                    const line = ui.div(c).column().h(sub_h).clip().opacity(sub);
+                    defer line.end();
+                    subline(c, a, k, chat, label_w);
                 }
             }
         }
         if (split_badge_text) |txt| {
             var badge = ui.div(c).row().size(split_badge_w, 16).center().rounded(4)
                 .bg(k.ink(if (k.dark) (if (active) 0.12 else 0.08) else (if (active) 0.08 else 0.06)));
-            badge = tip.on(badge, k, .{ .text = c.print("{d} split panes", .{panes_n}), .look = .tab });
+            badge = tip.on(badge, k, .{ .text = c.print("{d} panes", .{panes_n}), .look = .tab });
             defer badge.end();
-            ui.text(c, txt, .{ .size = 10, .line_height = 12, .weight = .medium, .color = if (active) k.text else k.muted });
+            _ = kit.rollTextWhen(c, c.print("panel-tab-badge-{d}", .{ix}), txt, .{ .size = 10, .line_height = 12, .weight = .medium, .color = if (active) k.text else k.muted }, true);
         }
         var handled = false;
         if (show_close) {
-            if (kit.iconButton(c, k, .close, .{ .size = 16, .radius = 4, .icon = 11, .tip = .{ .text = "Close tab" } })) {
+            if (kit.iconButton(c, k, .close, .{ .size = 16, .radius = 4, .icon = 11, .label = "Close tab", .tip = .{ .text = tip.withChord(c, "Close tab", shortcuts.close_pane) } })) {
                 handled = true;
                 switch (item) {
                     .panel => |pt| strip.queue(a, .{ .close_panel_tab = .{ .pane = pt.pane, .tab = pt.tab } }),
@@ -836,18 +1299,29 @@ fn single(c: *ui.Context, a: *App, k: theme.Colors, left: f32) void {
         }
         if (kit.secondaryClicked(cap)) strip.open(a, .panel, .{ .chat = if (a.tabs.layout()) |s| s.focus else 0 }, c.rects.get(c.node(cap.index).id));
     }
-    if (hidden_count > 0) {
-        ui.key(c, "panel-tabs-overflow");
-        var more = ui.div(c).row().size(overflow_pill_w, if (zen) @as(f32, 28) else 26).center().rounded(if (zen) @as(f32, 7) else 6)
-            .bg(k.ink(if (k.dark) 0.06 else 0.04)).hover(k.hover).control();
-        more = @import("view_tooltip.zig").on(more, k, .{ .text = c.print("{d} more open tab{s}", .{ hidden_count, if (hidden_count == 1) "" else "s" }), .look = .tab });
-        defer more.end();
-        ui.text(c, c.print("+{d}", .{hidden_count}), .{ .size = 11, .weight = .medium, .color = k.muted });
-        if (more.clicked()) strip.open(a, .history, .{ .chat = if (a.tabs.layout()) |s| s.focus else 0 }, c.rects.get(c.node(more.index).id));
+    {
+        var hidden: status_view.Loudest = .{};
+        for (0..n) |ix| if (ix < win_start or ix >= win_end) {
+            const l: status_view.Loudest = switch (spec.itemAt(ix)) {
+                .global => |ws| workspaceState(a, ws),
+                .panel => .one(a, singleItemChat(a, spec, ix)),
+            };
+            if (session_state.rank(l.state) > session_state.rank(hidden.state)) hidden = l;
+        };
+        moreChip(c, a, k, .{
+            .key = "panel-tabs-overflow",
+            .hidden = hidden_count,
+            .state = hidden,
+            .h = if (zen) 28 else 26,
+            .radius = if (zen) 7 else 6,
+            .target = .{ .chat = if (a.tabs.layout()) |s| s.focus else 0 },
+            .pane = null,
+        });
     }
     if (show_add) {
         ui.key(c, "panel-add-tab");
-        if (kit.iconButton(c, k, .plus, .{ .icon = 14, .label = "New tab" })) a.newTab();
+        // Bare by design, as the windowed strip's "+" (`newTab`).
+        if (kit.iconButton(c, k, .plus, .{ .icon = 14, .label = "New tab", .tip = .{ .text = "" } })) a.newTab();
     }
     // Device is its own fixed trailing lane, never a tab's suffix.
     if (show_dev) devicePicker(c, a, k);

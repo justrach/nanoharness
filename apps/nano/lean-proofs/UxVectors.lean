@@ -9,6 +9,8 @@ import Nano.UiMode3
 import Nano.DesignCanvas
 import Nano.BrowseConnect
 import Nano.WindowA11yFocus
+import Nano.SpinnerMotion
+import Nano.TopBarDensity
 
 open Nano.FrameSchedule
 open Nano.OverlayMutex
@@ -170,6 +172,60 @@ private def emitWindowA11y : IO Unit := do
         let sw := onSwitchWindow st 2 77
         IO.println s!"winfocus,{b2u modalOpen},{cur},{modalId},{after.currentFocus},{sw.activeWin},{sw.currentFocus}"
 
+private def emitSpinner : IO Unit := do
+  let rgId (r : Nano.SpinnerMotion.Regime) : Nat := match r with
+    | .continuous => 0 | .stepped => 1
+  for dt in [0, 1, 8, 16, 17, 33, 100, 166, 167, 168, 200, 500, 1500, 3000] do
+    for red in [false, true] do
+      for ph in [0, 300000, 359999] do
+        IO.println s!"spin_step,{dt},{b2u red},{ph},{rgId (Nano.SpinnerMotion.regimeOf dt)},{Nano.SpinnerMotion.step dt red},{Nano.SpinnerMotion.nextPhase ph dt red}"
+  for req in [0, 33, 66, 500, 700] do
+    for active in [false, true] do
+      let i := Nano.SpinnerMotion.loaderIntervalMs req active
+      IO.println s!"spin_cadence,{req},{b2u active},{i},{Nano.SpinnerMotion.step i false}"
+  for onScreen in [false, true] do
+    for red in [false, true] do
+      IO.println s!"spin_frame,{b2u onScreen},{b2u red},{b2u (Nano.SpinnerMotion.requestsFrame onScreen red)}"
+
+private def emitBootRestore : IO Unit := do
+  for n in [0, 1, 2, 3] do
+    for f in [0, 1, 2, 5] do
+      for typed in [false, true] do
+        for intent in [false, true] do
+          for sent in [false, true] do
+            let s : BootState := { saved := List.replicate n "parked", savedFocus := f, bootDraft := if typed then "typed" else "", bootIntent := intent, sent := sent }
+            let r := restoreOnSync s
+            let bootIx := match r.panes.findIdx? Pane.isBoot with
+              | some i => i
+              | none => 9
+            IO.println s!"boot_restore,{n},{f},{b2u s.dirty},{b2u sent},{r.panes.length},{r.focus},{bootIx}"
+
+private def emitDensity : IO Unit := do
+  let D := Nano.TopBarDensity.paneShed
+  for w in [0, 60, 113, 114, 132, 133, 169, 170, 194, 195, 231, 232, 309, 310, 400, 465, 600, 900] do
+    for n in [0, 1, 3] do
+      for p in [false, true] do
+        for c in [false, true] do
+          let s := D w n p c none false false
+          IO.println s!"density_shed,{w},{n},{b2u p},{b2u c},{s.innerShown},{s.innerHidden},{b2u s.project},{b2u s.computer},{s.slotW},{s.titleW}"
+  for w in [133, 170, 195, 232, 310, 425] do
+    for n in [0, 1, 3] do
+      for x in [w - 1, w, w + 3, w + 5, w + 6] do
+        let prev := D w n true true none false false
+        let after := D (w - 1) n true true (some prev) false false
+        let s := D x n true true (some after) false false
+        IO.println s!"density_hyst,{w},{n},{x},{s.innerShown},{s.innerHidden},{b2u s.project},{b2u s.computer},{s.titleW}"
+  for xs in [[], [0], [3, 7, 1], [2, 2], [5, 0, 6, 1]] do
+    let joined := String.intercalate ";" (xs.map toString)
+    IO.println s!"density_roll,{xs.length},{joined},{Nano.TopBarDensity.rollUp xs}"
+  for e in [400, 405, 406, 935, 1188, 1655] do
+    for n in [1, 2, 4, 5, 6, 8] do
+      IO.println s!"density_split,{e},{n},6,{b2u (Nano.TopBarDensity.splitFits e n 6)}"
+  for tok in [0, 1, 2] do
+    let d := Nano.TopBarDensity.tokenMs tok
+    for e in [0, 1, 16, 40, d / 4, d / 2, d - 1, d, d + 16] do
+      IO.println s!"density_tween,{tok},{e},{Nano.TopBarDensity.tweenMilli d e},{b2u (Nano.TopBarDensity.requestsFrame d e)}"
+
 def main : IO Unit := do
   emitFooter
   emitOverlay
@@ -181,3 +237,6 @@ def main : IO Unit := do
   emitDesign
   emitBrowse
   emitWindowA11y
+  emitSpinner
+  emitBootRestore
+  emitDensity

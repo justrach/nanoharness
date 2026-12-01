@@ -6,6 +6,16 @@ const attachments = @import("app_attachments.zig");
 const icons = @import("icons.zig");
 const kit = @import("view_kit.zig");
 const theme = @import("theme.zig");
+const themes = @import("themes.zig");
+const pasted_text = @import("view_pasted_text.zig");
+const tip = @import("view_tooltip.zig");
+const control = @import("control_behavior.zig");
+
+/// Opaque hover backing for the remove badge: compositing `k.hover` onto
+/// `k.composer` prevents translucent alpha from letting dark thumbnails bleed through.
+pub fn removeHoverBg(k: theme.Colors) ui.Color {
+    return themes.over(k.composer, k.hover);
+}
 
 pub fn strip(c: *ui.Context, a: *App, k: theme.Colors, w: f32) void {
     const n = attachments.count(a);
@@ -31,15 +41,24 @@ pub fn strip(c: *ui.Context, a: *App, k: theme.Colors, w: f32) void {
                 const thumb = ui.div(c).row().size(56, 56).center().rounded(8).border(if (item.status == .failed) k.danger else k.border).bg(k.hover).clip();
                 defer thumb.end();
                 picture(c, k, &item.id, item.name, item.preview());
+                if (item.pasted_text) {
+                    const label = c.print("Preview {s}", .{item.name});
+                    _ = tip.on(thumb.hover(k.ink(0.1)), k, .{ .text = label });
+                    if (control.activate(c, thumb, k, label, true, false)) pasted_text.open(c, a, item);
+                } else if (item.status == .failed and thumb.clicked()) item.start();
                 if (item.status != .ready or (attachments.isImageName(item.name) and item.preview().len == 0)) {
                     const state = ui.div(c).row().absolute().offset(38, 38).size(18, 18).center().roundedFull().bg(k.composer);
                     defer state.end();
                     icons.icon(c, if (item.status == .failed) .refresh else .@"clock-circle", 12, if (item.status == .failed) k.danger else k.muted, 0);
+                    if (item.pasted_text and item.status == .failed) {
+                        const label = "Retry upload";
+                        _ = tip.on(state.hover(removeHoverBg(k)), k, .{ .text = label });
+                        if (control.activate(c, state, k, label, true, false)) item.start();
+                    }
                 }
-                if (item.status == .failed and thumb.clicked()) item.start();
             }
             kit.ellipsisText(c, item.name, .{ .size = 10, .line_height = 12, .color = k.muted }, 56);
-            const remove = ui.div(c).row().absolute().offset(36, 0).size(20, 20).center().roundedFull().bg(k.composer).hover(k.hover);
+            const remove = ui.div(c).row().absolute().offset(36, 0).size(20, 20).center().roundedFull().bg(k.composer).hover(removeHoverBg(k));
             defer remove.end();
             icons.icon(c, .close, 10, k.muted, 0);
             if (remove.clicked()) {

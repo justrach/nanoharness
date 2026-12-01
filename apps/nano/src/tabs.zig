@@ -197,8 +197,9 @@ pub const Split = struct {
     }
 
     /// Moves the focused pane's far divider (its near one for the last
-    /// pane) toward `d`; nothing when the split runs the other way.
+    /// pane) toward `d`; nothing with no divider or on the other axis.
     fn resize(s: *Split, d: Direction) void {
+        if (s.panes.items.len < 2) return;
         const grow = switch (s.axis) {
             .horizontal => switch (d) {
                 .right => true,
@@ -387,19 +388,27 @@ pub const Tabs = struct {
         return if (ix < s.drafts.items.len) &s.drafts.items[ix] else null;
     }
 
-    /// Where `id` is open: its tab, and its pane there when it isn't the
-    /// tab's focused one.
+    /// Where `id` is open. Prefer the current workspace, including its
+    /// inactive local panel tabs, before a duplicate parked elsewhere.
     pub fn find(t: *const Tabs, id: []const u8) ?struct { tab: usize, pane: ?usize, panel_tab: ?usize = null } {
         if (t.paneOf(t.active, id)) |ix| return .{ .tab = t.active, .pane = ix };
-        for (t.items.items, 0..) |c, i| if (c) |have| if (std.mem.eql(u8, have, id)) return .{ .tab = i, .pane = null };
-        for (0..t.splits.items.len) |i| if (t.paneOf(i, id)) |ix| return .{ .tab = i, .pane = ix };
-        for (t.splits.items, 0..) |layout_state, i| if (layout_state) |s| {
-            for (s.groups[0..s.panes.items.len], 0..) |group, pane| {
-                for (group.items.items, 0..) |tab, ix| if (tab.chat) |chat| {
-                    if (std.mem.eql(u8, chat, id)) return .{ .tab = i, .pane = pane, .panel_tab = ix };
-                };
-            }
+        if (t.current()) |have| if (std.mem.eql(u8, have, id)) return .{ .tab = t.active, .pane = null };
+        if (t.localTabOf(t.active, id)) |at| return .{ .tab = t.active, .pane = at.pane, .panel_tab = at.panel_tab };
+        for (t.items.items, 0..) |c, i| if (i != t.active) if (c) |have| if (std.mem.eql(u8, have, id)) return .{ .tab = i, .pane = null };
+        for (0..t.splits.items.len) |i| if (i != t.active) if (t.paneOf(i, id)) |ix| return .{ .tab = i, .pane = ix };
+        for (0..t.splits.items.len) |i| if (i != t.active) if (t.localTabOf(i, id)) |at| {
+            return .{ .tab = i, .pane = at.pane, .panel_tab = at.panel_tab };
         };
+        return null;
+    }
+
+    fn localTabOf(t: *const Tabs, workspace: usize, id: []const u8) ?struct { pane: usize, panel_tab: usize } {
+        const s = t.splits.items[workspace] orelse return null;
+        for (s.groups[0..s.panes.items.len], 0..) |group, pane| {
+            for (group.items.items, 0..) |tab, ix| if (tab.chat) |chat| {
+                if (std.mem.eql(u8, chat, id)) return .{ .pane = pane, .panel_tab = ix };
+            };
+        }
         return null;
     }
 
@@ -458,6 +467,21 @@ pub const Tabs = struct {
     pub fn hasIsolatedWorkspaces(t: *const Tabs) bool {
         for (t.splits.items) |other| if (other != null) return true;
         return false;
+    }
+
+    /// Moves every identity past `floor`, so tabs built apart from another
+    /// set (a restored layout beside the boot tab) never share one with it.
+    pub fn renumberAfter(t: *Tabs, floor: u64) void {
+        for (t.identities.items) |*key| {
+            if (key.workspace != 0) key.workspace += floor;
+            if (key.pane != 0) key.pane += floor;
+        }
+        for (t.splits.items) |*slot| if (slot.*) |*s| {
+            for (&s.identities) |*key| if (key.* != 0) {
+                key.* += floor;
+            };
+        };
+        t.next_identity += floor;
     }
 
     pub fn ensurePaneIdentities(t: *Tabs) void {
@@ -854,6 +878,31 @@ pub const Tabs = struct {
         s.zoomed = false;
     }
 
+    /// Magnetic share stops when releasing a dragged split divider (`Split.stops`).
+    pub const snap_stops = [_]f32{ 1.0 / 3.0, 0.5, 2.0 / 3.0 };
+    pub const snap_tolerance: f32 = 0.03;
+
+    pub fn snapFraction(fraction: f32) f32 {
+        for (snap_stops) |stop| {
+            if (@abs(fraction - stop) <= snap_tolerance) return stop;
+        }
+        return fraction;
+    }
+
+    /// Snaps divider `divider_ix` onto nearby thirds/halves when within `snap_tolerance`.
+    pub fn snapDivider(t: *Tabs, divider_ix: usize) void {
+        const s = t.layout() orelse return;
+        const sh = s.shares.items;
+        if (divider_ix == 0 or divider_ix >= sh.len) return;
+        const total = sh[divider_ix - 1] + sh[divider_ix];
+        if (total <= 0) return;
+        const snapped = snapFraction(sh[divider_ix - 1] / total);
+        const min = @min(s.minShare(), total / 2);
+        const first = std.math.clamp(snapped * total, min, total - min);
+        sh[divider_ix - 1] = first;
+        sh[divider_ix] = total - first;
+    }
+
     /// ⌃⌘=.
     pub fn equalize(t: *Tabs) void {
         if (t.layout()) |s| {
@@ -903,6 +952,19 @@ test "closing keeps a tab, and the active one stays in range" {
     t.show("c");
     t.forget("c");
     try testing.expect(t.current() == null);
+}
+
+test "resizing a one-pane workspace leaves its share and zoom unchanged" {
+    var t: Tabs = .init(testing.allocator);
+    defer t.deinit();
+    t.show("synthetic");
+    try t.isolateWorkspace();
+    const s = t.layout().?;
+    s.zoomed = true;
+    t.resize(.right);
+    t.resize(.left);
+    try testing.expectEqualSlices(f32, &.{1}, s.shares.items);
+    try testing.expect(s.zoomed);
 }
 
 test "⌘D makes even panes and focuses the new chat; focus swaps; ⌘W closes a pane" {
@@ -993,4 +1055,57 @@ test "a dragged chat moves into its new pane, out of every other place" {
     const found = t.find("a").?;
     try testing.expectEqual(@as(usize, 1), found.tab);
     try testing.expect(found.pane == null and found.panel_tab == null);
+}
+
+test "split divider snapFraction and snapDivider snap near 1/3, 1/2, and 2/3 stops" {
+    try testing.expectApproxEqAbs(@as(f32, 0.5), Tabs.snapFraction(0.48), 1e-6);
+    try testing.expectApproxEqAbs(@as(f32, 0.5), Tabs.snapFraction(0.525), 1e-6);
+    try testing.expectApproxEqAbs(@as(f32, 1.0 / 3.0), Tabs.snapFraction(0.35), 1e-6);
+    try testing.expectApproxEqAbs(@as(f32, 2.0 / 3.0), Tabs.snapFraction(0.65), 1e-6);
+    try testing.expectApproxEqAbs(@as(f32, 0.42), Tabs.snapFraction(0.42), 1e-6);
+
+    var t: Tabs = .init(testing.allocator);
+    defer t.deinit();
+    t.show("a");
+    _ = try t.split(.horizontal);
+    var d: Drag = .{ .divider = 1, .origin = 0, .start = @splat(0) };
+    @memcpy(d.start[0..2], t.layout().?.shares.items);
+    t.dragDivider(d, -0.02);
+    t.snapDivider(1);
+    const sh = t.layout().?.shares.items;
+    try testing.expectApproxEqAbs(@as(f32, 0.5), sh[0], 1e-6);
+    try testing.expectApproxEqAbs(@as(f32, 0.5), sh[1], 1e-6);
+
+    t.dragDivider(d, -0.155);
+    t.snapDivider(1);
+    try testing.expectApproxEqAbs(@as(f32, 1.0 / 3.0), t.layout().?.shares.items[0], 1e-5);
+    try testing.expectApproxEqAbs(@as(f32, 2.0 / 3.0), t.layout().?.shares.items[1], 1e-5);
+}
+
+test "session navigation parity prefers active panel tabs before parked workspace duplicates" {
+    var t: Tabs = .init(testing.allocator);
+    defer t.deinit();
+    t.show("a");
+    try testing.expect(try t.split(.horizontal));
+    t.setCurrent("c");
+    try t.newPaneTab(.{
+        .text = try testing.allocator.dupe(u8, ""),
+        .harness = try testing.allocator.dupe(u8, ""),
+    });
+    const active_split = t.layout().?;
+    testing.allocator.free(active_split.groups[1].items.items[0].chat.?);
+    active_split.groups[1].items.items[0].chat = try testing.allocator.dupe(u8, "b");
+    t.setCurrent("d");
+
+    // Another parked workspace intentionally also contains b.
+    t.newTab();
+    t.setCurrent("x");
+    try testing.expect(try t.split(.horizontal));
+    t.setCurrent("b");
+    t.show("a");
+
+    const found = t.find("b").?;
+    try testing.expectEqual(@as(usize, 0), found.tab);
+    try testing.expectEqual(@as(?usize, 1), found.pane);
+    try testing.expectEqual(@as(?usize, 0), found.panel_tab);
 }

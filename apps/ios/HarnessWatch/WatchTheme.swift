@@ -1,5 +1,5 @@
 // Harness's look on the Watch: the Codegraff Dark palette from
-// Harness/Theme/themes.json (`codegraff-dark`), Geist, and the Harness mark.
+// Harness/Theme/themes.json (`codegraff-dark`), Nanosans, and the Harness mark.
 // The Watch has no theme picker, so the colours are fixed here.
 
 import SwiftUI
@@ -24,12 +24,12 @@ enum WatchTheme {
 
     static let cardRadius: CGFloat = 18
 
-    /// Geist by weight (each cut registers as its own family).
+    /// Nanosans by weight (each cut registers as its own family).
     static func sans(_ size: CGFloat, _ weight: Font.Weight = .regular, relativeTo style: Font.TextStyle = .body) -> Font {
         let name = switch weight {
-        case .medium: "Geist-Medium"
-        case .semibold, .bold: "Geist-SemiBold"
-        default: "Geist-Regular"
+        case .medium: "Nanosans-Medium"
+        case .semibold, .bold: "Nanosans-SemiBold"
+        default: "Nanosans-Regular"
         }
         return .custom(name, size: size, relativeTo: style)
     }

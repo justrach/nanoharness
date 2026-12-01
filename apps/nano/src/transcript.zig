@@ -12,7 +12,7 @@ const Allocator = std.mem.Allocator;
 pub const Role = enum { user, assistant, system };
 pub const EntryStatus = enum { streaming, complete, aborted };
 
-pub const PartKind = enum { text, reasoning, tool, image, visual, delegation, input, @"error", other };
+pub const PartKind = enum { text, reasoning, tool, image, visual, artifact, delegation, input, @"error", other };
 
 /// A tool call's kind (`ToolCall`, crates/proto/src/agent.rs).
 pub const ToolKind = enum { exec, readFile, writeFile, editFile, applyPatch, search, glob, webFetch, webSearch, todo, mcp, unknown };
@@ -96,6 +96,8 @@ pub const Part = struct {
     /// of the RPC frame. Ordinary tools never become agents from a stray ref.
     agent: bool = false,
     subagent_ref: []u8 = &.{},
+    agent_communication: bool = false,
+    communication_child_key: []u8 = &.{},
     subagent_title: []u8 = &.{},
     subagent_status: ?@import("agent_link.zig").Status = null,
     subagent_tail: []u8 = &.{},
@@ -121,6 +123,11 @@ pub const Part = struct {
     reauth: ?@import("reauth_recovery.zig").Provider = null,
     /// A visual part's bounded Luau source script.
     script: []u8 = &.{},
+    /// A hosted CodeGraff artifact part (`artifact.codegraff.com`).
+    artifact_id: []u8 = &.{},
+    artifact_format: []u8 = &.{},
+    artifact_visibility: []u8 = &.{},
+    artifact_url: []u8 = &.{},
     /// An input part's request and its questions, in `arena`.
     request_id: []const u8 = "",
     questions: []const Question = &.{},
@@ -136,6 +143,7 @@ pub const Part = struct {
         gpa.free(p.output);
         gpa.free(p.output_ref);
         gpa.free(p.subagent_ref);
+        gpa.free(p.communication_child_key);
         gpa.free(p.subagent_title);
         gpa.free(p.subagent_tail);
         gpa.free(p.stat_paths);
@@ -143,6 +151,10 @@ pub const Part = struct {
         if (p.diff_old) |s| gpa.free(s);
         if (p.diff_new) |s| gpa.free(s);
         gpa.free(p.script);
+        gpa.free(p.artifact_id);
+        gpa.free(p.artifact_format);
+        gpa.free(p.artifact_visibility);
+        gpa.free(p.artifact_url);
         p.text.deinit(gpa);
         if (p.arena) |a| {
             a.deinit();
@@ -410,7 +422,7 @@ fn parsePart(gpa: Allocator, o: json.ObjectMap) !Part {
             p.output_bytes = uint(o.get("outputBytes"));
             if (string(o.get("subagentRef"))) |s| p.subagent_ref = try gpa.dupe(u8, s);
             const raw_sub_st = string(o.get("subagentStatus")) orelse "";
-            p.subagent_status = if (std.mem.eql(u8, raw_sub_st, "completed")) .done else std.meta.stringToEnum(@import("agent_link.zig").Status, raw_sub_st);
+            p.subagent_status = @import("agent_link.zig").Status.parse(raw_sub_st);
             if (string(o.get("subagentTail"))) |s| p.subagent_tail = try gpa.dupe(u8, s);
             if (o.get("view")) |v| p.saved_view = @import("saved_view.zig").View.parse(v);
             try diffStats(gpa, &p, o);
@@ -426,6 +438,23 @@ fn parsePart(gpa: Allocator, o: json.ObjectMap) !Part {
         .visual => {
             try p.text.appendSlice(gpa, string(o.get("title")) orelse "");
             if (string(o.get("script"))) |sc| p.script = try gpa.dupe(u8, sc);
+        },
+        .artifact => {
+            const art_id = string(o.get("artifactId")) orelse "";
+            const art_title = string(o.get("title")) orelse "";
+            const art_fmt = string(o.get("format")) orelse "";
+            const art_vis = string(o.get("visibility")) orelse "";
+            const art_url = string(o.get("url")) orelse "";
+            if (@import("artifact_url.zig").validatePart(art_id, art_title, art_fmt, art_vis, art_url)) {
+                try p.text.appendSlice(gpa, std.mem.trim(u8, art_title, " \t\r\n"));
+                p.artifact_id = try gpa.dupe(u8, art_id);
+                p.artifact_format = try gpa.dupe(u8, art_fmt);
+                p.artifact_visibility = try gpa.dupe(u8, art_vis);
+                p.artifact_url = try gpa.dupe(u8, art_url);
+            } else {
+                // Reject malformed metadata or signed ?t= URLs into an inert empty text part.
+                p.kind = .text;
+            }
         },
         .delegation, .other => {},
     }
@@ -519,7 +548,13 @@ fn toolCall(gpa: Allocator, p: *Part, call: ?json.Value) !void {
         p.compaction = m;
     }
     p.agent = @import("agent_link.zig").isAgent(o);
-    p.subagent_title = (try @import("agent_link.zig").title(gpa, o)) orelse &.{};
+    if (@import("agent_link.zig").communication(o)) |outgoing| {
+        p.agent_communication = true;
+        if (string(o.get("childKey"))) |key| p.communication_child_key = try gpa.dupe(u8, key);
+        p.subagent_title = try gpa.dupe(u8, if (outgoing) "Agent communication · sent" else "Agent communication · received");
+    } else {
+        p.subagent_title = (try @import("agent_link.zig").title(gpa, o)) orelse &.{};
+    }
     // Keep read paths too: file badges need the identity, not just chip text.
     if (p.tool == .readFile or p.tool == .writeFile or p.tool == .editFile or p.tool == .applyPatch) {
         if (string(o.get("path"))) |f| p.path = try gpa.dupe(u8, f);

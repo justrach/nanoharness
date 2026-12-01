@@ -42,10 +42,16 @@ pub const SignIn = struct {
     call: ?u64 = null,
     next_poll: ?f64 = null,
     opened: bool = false,
+    /// True when the engine expects the user to paste an OAuth code via `CompleteAgentLogin`.
+    paste_code: bool = false,
+    submitting: bool = false,
+    submit_call: ?u64 = null,
+    submit_err: ?[]u8 = null,
 
     fn deinit(s: *SignIn, gpa: Allocator) void {
         if (s.login_id) |l| gpa.free(l);
         if (s.message) |m| gpa.free(m);
+        if (s.submit_err) |e| gpa.free(e);
     }
 };
 
@@ -98,6 +104,9 @@ pub const Page = struct {
     installing_beta: bool = false,
     install_call: ?u64 = null,
     sign_in: ?SignIn = null,
+    /// Code input for `paste-code` agent sign-ins (e.g., Antigravity).
+    sign_in_code: ui.TextBuffer = .{},
+    focus_sign_in_code: bool = false,
     /// Keep cancelled starts until their reply: it owns the engine login
     /// which must be cancelled even though the visible flow has gone away.
     sign_in_starts: std.ArrayList(SignInStart) = .empty,
@@ -124,6 +133,7 @@ pub const Page = struct {
         if (p.target) |t| gpa.free(t);
         if (p.title_model) |m| gpa.free(m);
         if (p.sign_in) |*s| s.deinit(gpa);
+        @import("text_buffer.zig").deinit(&p.sign_in_code);
         p.sign_in_starts.deinit(gpa);
         if (p.sign_in_failure) |f| gpa.free(f.message);
     }
@@ -354,6 +364,11 @@ fn onSignInStart(a: *App, id: u64, r: rpc.Reply) void {
                 cancelLogin(a, login.?.string);
                 return failSignIn(a, "Sign-in failed to start: Out of memory");
             };
+            if (r.ok.object.get("mode")) |m| if (m == .string and std.mem.eql(u8, m.string, "paste-code")) {
+                s.paste_code = true;
+                p.sign_in_code.clear();
+                p.focus_sign_in_code = true;
+            };
             s.phase = .starting;
             s.next_poll = a.now + 1;
         },
@@ -402,6 +417,7 @@ fn onPoll(a: *App, id: u64, r: rpc.Reply) void {
             if (!s.opened) {
                 s.opened = true;
                 _ = nanoui.shell.openUrl(u.string);
+                if (s.paste_code) p.focus_sign_in_code = true;
             }
             s.phase = .authenticating;
         };
@@ -411,12 +427,72 @@ fn onPoll(a: *App, id: u64, r: rpc.Reply) void {
     } else if (std.mem.eql(u8, status, "done")) {
         if (message) |m| a.gpa.free(m);
         clearFailure(a);
+        p.sign_in_code.clear();
+        p.focus_sign_in_code = false;
         s.deinit(a.gpa);
         p.sign_in = null;
         bump(a, null);
     } else {
         defer if (message) |m| a.gpa.free(m);
+        p.sign_in_code.clear();
+        p.focus_sign_in_code = false;
         failSignIn(a, message orelse "Unknown error");
+    }
+}
+
+fn setSignInSubmitError(gpa: Allocator, s: *SignIn, text: []const u8) void {
+    if (s.submit_err) |old| gpa.free(old);
+    s.submit_err = gpa.dupe(u8, text) catch null;
+}
+
+/// Send a pasted OAuth authorization code for a `paste-code` agent sign-in (e.g., Antigravity).
+pub fn submitSignInCode(a: *App) void {
+    const p = &a.view.agents;
+    const s = if (p.sign_in) |*x| x else return;
+    if (!s.paste_code or s.submitting) return;
+    const login = s.login_id orelse return;
+    const code = std.mem.trim(u8, p.sign_in_code.text(), " \t\r\n");
+    if (code.len == 0) {
+        setSignInSubmitError(a.gpa, s, "Paste the authorization code from your browser.");
+        a.redraw();
+        return;
+    }
+    if (s.submit_err) |old| {
+        a.gpa.free(old);
+        s.submit_err = null;
+    }
+    const attempt = s.attempt;
+    s.submitting = true;
+    s.submit_call = in_call;
+    const call = a.engine.call("CompleteAgentLogin", .{ .loginId = login, .code = code }, .of(App, a, onSignInComplete));
+    if (a.view.agents.sign_in) |*active| if (active.attempt == attempt and active.submit_call == in_call) {
+        active.submit_call = call;
+        if (call == null) {
+            active.submitting = false;
+            setSignInSubmitError(a.gpa, active, "Couldn't submit code: Engine not connected");
+        }
+    };
+    a.redraw();
+}
+
+fn onSignInComplete(a: *App, id: u64, r: rpc.Reply) void {
+    const p = &a.view.agents;
+    const s = if (p.sign_in) |*x| x else return;
+    if (s.submit_call != id and s.submit_call != in_call) return;
+    s.submit_call = null;
+    s.submitting = false;
+    defer a.redraw();
+    switch (r) {
+        .ok => {
+            clearFailure(a);
+            p.sign_in_code.clear();
+            p.focus_sign_in_code = false;
+            s.deinit(a.gpa);
+            p.sign_in = null;
+            bump(a, null);
+        },
+        .err => |e| setSignInSubmitError(a.gpa, s, friendly(e)),
+        else => {},
     }
 }
 
@@ -424,6 +500,8 @@ pub fn cancelSignIn(a: *App) void {
     const p = &a.view.agents;
     var s = p.sign_in orelse return;
     p.sign_in = null;
+    p.sign_in_code.clear();
+    p.focus_sign_in_code = false;
     defer s.deinit(a.gpa);
     if (s.login_id) |login| cancelLogin(a, login);
     a.redraw();
@@ -840,9 +918,10 @@ pub fn errorStrip(c: *ui.Context, k: theme.Colors, message: []const u8, w: f32) 
 }
 
 /// `skeleton_rows`: bars whose washes breathe one after another.
-fn skeleton(c: *ui.Context, k: theme.Colors, count: usize) void {
-    const delta: f32 = @floatCast(@mod(c.time / 2.4, 1.0));
-    kit.loaderFrame(c, 1.0 / 30.0);
+pub fn skeleton(c: *ui.Context, k: theme.Colors, count: usize) void {
+    // Reduced motion: still bars, and no frames for them.
+    const delta: f32 = if (c.reduced_motion) 0 else @floatCast(@mod(c.time / 2.4, 1.0));
+    if (!c.reduced_motion) kit.loaderFrame(c, 1.0 / 30.0);
     const col = ui.div(c).column().wFull().gap(6).py(4);
     defer col.end();
     for (0..count) |i| {

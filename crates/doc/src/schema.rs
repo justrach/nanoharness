@@ -56,9 +56,10 @@ pub struct SessionMessageEntry {
     pub status: Option<MessageStatus>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub continuation_of: Option<String>,
-    /// Wall-clock length of this assistant turn, stamped when the segment
-    /// finishes. Absent on user rows, live streams, and docs written before
-    /// the field existed.
+    /// Active awake duration of this assistant turn, stamped when the segment
+    /// finishes (monotonic clock where available, excluding system sleep, with
+    /// wall-clock fallback only when resumed without an explicit origin).
+    /// Absent on user rows, live streams, and docs written before the field existed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration_ms: Option<i64>,
 }
@@ -80,6 +81,14 @@ struct DocPartJson {
     title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     script: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    artifact_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    format: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    visibility: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     text: Option<String>,
     /// Thinking body for `kind: "reasoning"` (additive). Deliberately NOT the
@@ -163,6 +172,33 @@ fn to_doc_part(part: &MessagePart) -> Result<DocPartJson, DocError> {
                 ..Default::default()
             }
         }
+        MessagePart::Artifact {
+            id,
+            artifact_id,
+            title,
+            format,
+            visibility,
+            url,
+        } => {
+            harness_proto::artifact::validate_artifact(
+                artifact_id,
+                title,
+                format,
+                visibility,
+                url,
+            )
+            .map_err(|error| DocError::Schema(error.into()))?;
+            DocPartJson {
+                id: id.clone(),
+                kind: "artifact".into(),
+                artifact_id: Some(artifact_id.clone()),
+                title: Some(title.trim().to_owned()),
+                format: Some(format.clone()),
+                visibility: Some(visibility.clone()),
+                url: Some(url.clone()),
+                ..Default::default()
+            }
+        }
         MessagePart::Text { id, text } => DocPartJson {
             id: id.clone(),
             kind: "text".into(),
@@ -204,16 +240,7 @@ fn to_doc_part(part: &MessagePart) -> Result<DocPartJson, DocError> {
             diff_ref: diff_ref.clone(),
             diff_stats: diff_stats.as_ref().map(serde_json::to_value).transpose()?,
             subagent_ref: subagent_ref.clone(),
-            subagent_status: subagent_status.map(|s| {
-                match s {
-                    SubagentStatus::Running => "running",
-                    SubagentStatus::Done => "done",
-                    SubagentStatus::Failed => "failed",
-                    SubagentStatus::Cancelled => "cancelled",
-                    SubagentStatus::Disconnected => "disconnected",
-                }
-                .to_owned()
-            }),
+            subagent_status: subagent_status.map(|s| s.as_str().to_owned()),
             subagent_tail: subagent_tail.clone(),
             view: view.as_ref().map(serde_json::to_value).transpose()?,
             ..Default::default()
@@ -265,11 +292,55 @@ fn visual_part(id: String, title: Option<String>, script: Option<String>) -> Mes
     }
 }
 
+/// Keep invalid or off-origin artifact records out of rendering, including salvage reads.
+fn artifact_part(
+    id: String,
+    artifact_id: Option<String>,
+    title: Option<String>,
+    format: Option<String>,
+    visibility: Option<String>,
+    url: Option<String>,
+) -> MessagePart {
+    match (artifact_id, title, format, visibility, url) {
+        (Some(artifact_id), Some(title), Some(format), Some(visibility), Some(url))
+            if harness_proto::artifact::validate_artifact(
+                &artifact_id,
+                &title,
+                &format,
+                &visibility,
+                &url,
+            )
+            .is_ok() =>
+        {
+            MessagePart::Artifact {
+                id,
+                artifact_id,
+                title: title.trim().to_owned(),
+                format,
+                visibility,
+                url,
+            }
+        }
+        _ => MessagePart::Text {
+            id,
+            text: String::new(),
+        },
+    }
+}
+
 /// Doc part json → app part (mirror of `fromDocParts`; malformed degrades to empty text).
 fn from_doc_part(p: DocPartJson) -> MessagePart {
     match p.kind.as_str() {
         "image" => image_part(p.id, p.path, p.name, p.mime_type),
         "visual" => visual_part(p.id, p.title, p.script),
+        "artifact" => artifact_part(
+            p.id,
+            p.artifact_id,
+            p.title,
+            p.format,
+            p.visibility,
+            p.url,
+        ),
         "tool" => match p.call.and_then(|c| serde_json::from_value(c).ok()) {
             Some(call) => MessagePart::Tool {
                 id: p.id,
@@ -602,6 +673,33 @@ impl SessionDoc {
         }
     }
 
+    /// IDs of the salvaged transcript entries, newest first. Ordinary message
+    /// maps need only their scalar `id`; malformed entries without one still
+    /// use the same recovered ID as the full transcript read.
+    pub fn entry_ids_rev(&self) -> impl Iterator<Item = String> + '_ {
+        use loro::{Container, ValueOrContainer};
+        let messages = self.doc.get_list("messages");
+        (0..messages.len()).rev().filter_map(move |index| {
+            let entry = messages.get(index)?;
+            if let ValueOrContainer::Container(Container::Map(map)) = &entry
+                && let Some(id) = map.get("id")
+                && let LoroValue::String(id) = id.get_deep_value()
+            {
+                return Some(id.as_str().to_owned());
+            }
+            self.salvage_entry(entry.get_deep_value().to_json_value())
+                .map(|entry| entry.id)
+        })
+    }
+
+    pub fn last_entry_id(&self) -> Option<String> {
+        self.entry_ids_rev().next()
+    }
+
+    pub fn has_entry_id(&self, id: &str) -> bool {
+        self.entry_ids_rev().any(|entry_id| entry_id == id)
+    }
+
     /// Read a bounded suffix directly from the containers, without expanding
     /// the full messages tree. For first paint only: the full watch must follow.
     /// Limits count parts rather than joined messages (one turn can have tens
@@ -717,30 +815,56 @@ impl SessionDoc {
         Ok(join_continuation_entries(entries))
     }
 
-    /// Read the commands ledger.
+    /// Read the entire commands ledger, including outcomes (e.g. for explicit
+    /// delivery recovery). Use [`Self::read_pending_commands`] for drains.
     ///
     /// Same skip-not-fail policy as `read_entries`: any device can append
     /// here, and one malformed entry must not wedge command draining for the
     /// chat forever (an unparseable command can't be executed anyway).
     pub fn read_commands(&self) -> Result<Vec<SessionCommandEntry>, DocError> {
-        // Container-scoped for the same reason as `read_entries`: the drain
-        // loop runs this per tick and must not pay for the transcript.
         let commands = self
             .doc
             .get_list("commands")
             .get_deep_value()
             .to_json_value();
         let raw: Vec<serde_json::Value> = serde_json::from_value(commands)?;
-        Ok(raw
-            .into_iter()
-            .filter_map(|v| match serde_json::from_value(v) {
-                Ok(entry) => Some(entry),
-                Err(err) => {
-                    tracing::warn!(error = %err, "skipping malformed command entry");
-                    None
-                }
-            })
-            .collect())
+        Ok(raw.into_iter().filter_map(Self::decode_command).collect())
+    }
+
+    /// Read pending commands in ledger order. Inspect each map's status before
+    /// expanding its payload; terminal history can be large but never executes.
+    pub fn read_pending_commands(&self) -> Result<Vec<SessionCommandEntry>, DocError> {
+        use loro::{Container, ValueOrContainer};
+        let commands = self.doc.get_list("commands");
+        let mut pending = Vec::new();
+        // Loro snapshots the shallow list before visiting it, so a concurrent
+        // import cannot shift indices in the middle of this pass.
+        commands.for_each(|command| {
+            if let ValueOrContainer::Container(Container::Map(map)) = &command
+                && !matches!(map.get("status").map(|status| status.get_deep_value()),
+                    Some(LoroValue::String(status)) if status.as_str() == "pending")
+            {
+                return;
+            }
+            // Legacy inline values have no map handle. Decode them individually
+            // and apply the same status filter (and malformed-entry policy).
+            if let Some(entry) = Self::decode_command(command.get_deep_value().to_json_value())
+                && entry.status == SessionCommandStatus::Pending
+            {
+                pending.push(entry);
+            }
+        });
+        Ok(pending)
+    }
+
+    fn decode_command(value: serde_json::Value) -> Option<SessionCommandEntry> {
+        match serde_json::from_value(value) {
+            Ok(entry) => Some(entry),
+            Err(err) => {
+                tracing::warn!(error = %err, "skipping malformed command entry");
+                None
+            }
+        }
     }
 
     /// Append a command entry (rule 1: own entries only, append-only).
@@ -948,6 +1072,17 @@ impl SessionDoc {
         status: Option<&str>,
         tail: Option<&str>,
     ) -> Result<bool, DocError> {
+        self.update_tool_child(part_id, subagent_ref, status, tail, |call| call.is_subagent_spawn())
+    }
+
+    /// Bind only the typed communication row for this exact child key.
+    pub fn update_agent_communication_link(&self, part_id: &str, child_key: &str, doc_id: &str, status: &str) -> Result<bool, DocError> {
+        self.update_tool_child(part_id, Some(doc_id), Some(status), None, |call| {
+            matches!(call, harness_proto::ToolCall::AgentCommunication { child_key: key, .. } if key == child_key)
+        })
+    }
+
+    fn update_tool_child(&self, part_id: &str, subagent_ref: Option<&str>, status: Option<&str>, tail: Option<&str>, accepts: impl FnOnce(harness_proto::ToolCall) -> bool) -> Result<bool, DocError> {
         let messages = self.doc.get_list("messages");
         for i in (0..messages.len()).rev() {
             let Some(loro::ValueOrContainer::Container(loro::Container::Map(entry))) =
@@ -980,15 +1115,15 @@ impl SessionDoc {
                     // claude's background shells settled through the
                     // subagent subtype, 2026-08-20) must not decorate an
                     // ordinary chip with a ref to a doc it never had.
-                    let is_spawn = part
+                    let is_target = part
                         .get("call")
                         .and_then(|v| match v {
                             loro::ValueOrContainer::Value(v) => serde_json::to_value(v).ok(),
                             _ => None,
                         })
                         .and_then(|j| serde_json::from_value::<harness_proto::ToolCall>(j).ok())
-                        .is_some_and(|c| c.is_subagent_spawn());
-                    if !is_spawn {
+                        .is_some_and(accepts);
+                    if !is_target {
                         return Ok(false);
                     }
                     if let Some(r) = subagent_ref {
@@ -1070,6 +1205,10 @@ fn push_part(parts: &LoroList, part: &MessagePart) -> Result<(), DocError> {
         ("mimeType", &doc_part.mime_type),
         ("title", &doc_part.title),
         ("script", &doc_part.script),
+        ("artifactId", &doc_part.artifact_id),
+        ("format", &doc_part.format),
+        ("visibility", &doc_part.visibility),
+        ("url", &doc_part.url),
     ] {
         if let Some(value) = value {
             map.insert(key, value.as_str())?;
@@ -1265,6 +1404,17 @@ fn salvage_part(part: &serde_json::Value, entry_id: &str, ix: usize) -> Option<M
         let field = |key| obj.get(key).and_then(|v| v.as_str()).map(str::to_owned);
         return Some(visual_part(id, field("title"), field("script")));
     }
+    if obj.get("kind").and_then(|v| v.as_str()) == Some("artifact") {
+        let field = |key| obj.get(key).and_then(|v| v.as_str()).map(str::to_owned);
+        return Some(artifact_part(
+            id,
+            field("artifactId"),
+            field("title"),
+            field("format"),
+            field("visibility"),
+            field("url"),
+        ));
+    }
     if obj.get("kind").and_then(|v| v.as_str()) == Some("image") {
         let field = |key| obj.get(key).and_then(|v| v.as_str()).map(str::to_owned);
         return Some(image_part(
@@ -1409,6 +1559,7 @@ pub struct SegmentWriter<'a> {
     /// Mirror of what we've written so far (part id → app part).
     written: Vec<MessagePart>,
     created_at: i64,
+    started_instant: Option<std::time::Instant>,
 }
 
 impl<'a> SegmentWriter<'a> {
@@ -1442,6 +1593,7 @@ impl<'a> SegmentWriter<'a> {
             entry_index,
             written: Vec::new(),
             created_at,
+            started_instant: Some(std::time::Instant::now()),
         })
     }
 
@@ -1464,6 +1616,7 @@ impl<'a> SegmentWriter<'a> {
             entry_index,
             written,
             created_at,
+            started_instant: None,
         }
     }
 
@@ -1575,9 +1728,21 @@ impl<'a> SegmentWriter<'a> {
     }
 
     /// Finish the stream: sync final parts, stamp a terminal status, and
-    /// record how long the turn ran (`now - createdAt`).
+    /// record how long the turn ran (preferring monotonic awake duration over
+    /// wall-clock `now - createdAt`).
     pub fn finish(self, folded: &[MessagePart], status: MessageStatus) -> Result<(), DocError> {
-        self.finish_slice(folded, status)
+        self.finish_slice(folded, status, None)
+    }
+
+    /// Finish the stream with an explicit awake duration in milliseconds
+    /// (used when the segment was resumed or its writer was created after turn start).
+    pub fn finish_with_duration(
+        self,
+        folded: &[MessagePart],
+        status: MessageStatus,
+        duration_ms: Option<i64>,
+    ) -> Result<(), DocError> {
+        self.finish_slice(folded, status, duration_ms)
     }
 
     pub fn finish_cows(
@@ -1585,23 +1750,44 @@ impl<'a> SegmentWriter<'a> {
         folded: &[std::borrow::Cow<'_, MessagePart>],
         status: MessageStatus,
     ) -> Result<(), DocError> {
-        self.finish_slice(folded, status)
+        self.finish_slice(folded, status, None)
+    }
+
+    pub fn finish_cows_with_duration(
+        self,
+        folded: &[std::borrow::Cow<'_, MessagePart>],
+        status: MessageStatus,
+        duration_ms: Option<i64>,
+    ) -> Result<(), DocError> {
+        self.finish_slice(folded, status, duration_ms)
     }
 
     fn finish_slice<P: std::borrow::Borrow<MessagePart>>(
         mut self,
         folded: &[P],
         status: MessageStatus,
+        duration_ms: Option<i64>,
     ) -> Result<(), DocError> {
         self.sync_slice(folded)?;
         let map = self.entry_map()?;
         map.insert("status", status_str(status))?;
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis() as i64)
-            .unwrap_or(self.created_at);
-        if self.created_at > 0 {
-            map.insert("durationMs", (now - self.created_at).max(0))?;
+        let elapsed = duration_ms
+            .map(|ms| ms.max(0))
+            .or_else(|| {
+                self.started_instant
+                    .map(|s| s.elapsed().as_millis().min(i64::MAX as u128) as i64)
+            })
+            .or_else(|| {
+                (self.created_at > 0).then(|| {
+                    let now = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_millis() as i64)
+                        .unwrap_or(self.created_at);
+                    (now - self.created_at).max(0)
+                })
+            });
+        if let Some(ms) = elapsed {
+            map.insert("durationMs", ms)?;
         }
         self.doc.doc.commit();
         Ok(())
@@ -1624,6 +1810,10 @@ fn update_part_fields(map: &LoroMap, part: &MessagePart) -> Result<(), DocError>
         ("mimeType", &doc_part.mime_type),
         ("title", &doc_part.title),
         ("script", &doc_part.script),
+        ("artifactId", &doc_part.artifact_id),
+        ("format", &doc_part.format),
+        ("visibility", &doc_part.visibility),
+        ("url", &doc_part.url),
     ] {
         if let Some(value) = value {
             map.insert(key, value.as_str())?;
@@ -2028,6 +2218,54 @@ mod tests {
     }
 
     #[test]
+    fn generated_artifact_persists_updates_roundtrips_and_salvages() {
+        let art_id = "art-0123456789abcdef01234567";
+        let url = format!("https://codegraff.com/a/{art_id}");
+        let doc = SessionDoc::init("artifacts").unwrap();
+        let mut writer = SegmentWriter::begin(&doc, "a", "owner", 1).unwrap();
+        let mut parts = vec![MessagePart::Artifact {
+            id: format!("show-artifact:{art_id}"),
+            artifact_id: art_id.into(),
+            title: "Diagram".into(),
+            format: "html".into(),
+            visibility: "private".into(),
+            url: url.clone(),
+        }];
+        writer.sync(&parts).unwrap();
+        if let MessagePart::Artifact { visibility, .. } = &mut parts[0] {
+            *visibility = "public".into();
+        }
+        writer.sync(&parts).unwrap();
+        assert_eq!(doc.read_entries().unwrap()[0].parts, parts);
+        let valid = serde_json::json!({
+            "kind": "artifact",
+            "id": "a1",
+            "artifactId": art_id,
+            "title": "Diagram",
+            "format": "html",
+            "visibility": "private",
+            "url": url,
+            "isError": 42
+        });
+        assert!(matches!(
+            salvage_part(&valid, "a", 0),
+            Some(MessagePart::Artifact { .. })
+        ));
+        for bad in [
+            serde_json::json!({"kind":"artifact", "id":"a1", "text":"must not leak"}),
+            serde_json::json!({"kind":"artifact", "id":"a1", "artifactId":"bad", "title":"X", "format":"html", "visibility":"private", "url":"https://codegraff.com/a/bad"}),
+            serde_json::json!({"kind":"artifact", "id":"a1", "artifactId":art_id, "title":"X", "format":"html", "visibility":"private", "url":format!("{url}?t=secret")}),
+        ] {
+            assert!(
+                matches!(from_doc_part(serde_json::from_value(bad.clone()).unwrap()), MessagePart::Text { text, .. } if text.is_empty())
+            );
+            assert!(
+                matches!(salvage_part(&bad, "a", 0), Some(MessagePart::Text { text, .. }) if text.is_empty())
+            );
+        }
+    }
+
+    #[test]
     fn generated_image_persists_updates_and_salvages() {
         let doc = SessionDoc::init("images").unwrap();
         let mut writer = SegmentWriter::begin(&doc, "a", "owner", 1).unwrap();
@@ -2257,7 +2495,14 @@ mod tests {
                 },
             ),
         ];
+        let mut parts = parts;
+        parts.push(tool("communication", harness_proto::ToolCall::AgentCommunication { child_key: "owned".into(), outgoing: true }));
         w.sync(&parts).unwrap();
+        drop(w);
+        assert!(!doc.update_agent_communication_link("communication", "wrong", "foreign", "done").unwrap());
+        assert!(doc.update_agent_communication_link("communication", "owned", "local-child", "running").unwrap());
+        assert!(doc.update_agent_communication_link("communication", "owned", "local-child", "done").unwrap());
+        assert!(matches!(&doc.read_entries().unwrap()[0].parts[2], MessagePart::Tool { subagent_ref: Some(reference), subagent_status: Some(SubagentStatus::Done), .. } if reference == "local-child"));
         assert!(
             doc.update_subagent_chip(
                 "toolu_spawn",
@@ -2643,6 +2888,155 @@ mod tests {
     }
 
     #[test]
+    fn command_and_entry_fast_reads_match_full_reads_after_import() {
+        use crate::commands::SessionCommandPayload;
+        let doc = SessionDoc::init("fast-reads").unwrap();
+        let mut command = SessionCommandEntry {
+            id: "resolved".into(),
+            payload: SessionCommandPayload::Interrupt {},
+            issued_by: "fixture".into(),
+            issued_at: 0,
+            based_on: None,
+            expires_at: None,
+            status: SessionCommandStatus::Pending,
+            resolution: None,
+        };
+        doc.queue_command(&command).unwrap();
+        doc.set_command_status("resolved", SessionCommandStatus::Applied, None)
+            .unwrap();
+        command.id = "modern".into();
+        doc.queue_command(&command).unwrap();
+        command.id = "inline".into();
+        let commands = doc.doc().get_list("commands");
+        commands
+            .push(loro_value_from_json(
+                &serde_json::to_value(&command).unwrap(),
+            ))
+            .unwrap();
+        let broken = commands.push_container(LoroMap::new()).unwrap();
+        broken.insert("status", "pending").unwrap();
+
+        doc.push_message(&user_entry("first", "normal")).unwrap();
+        let messages = doc.doc().get_list("messages");
+        let salvage = messages.push_container(LoroMap::new()).unwrap();
+        salvage.insert("role", "assistant").unwrap(); // missing id; deterministic recovery
+        messages.push("not an entry").unwrap(); // invalid trailing value
+        doc.doc().commit();
+
+        let raw = LoroDoc::new();
+        raw.import(&doc.export_snapshot().unwrap()).unwrap();
+        let imported = SessionDoc::from_doc(raw);
+        let pending: Vec<_> = imported
+            .read_commands()
+            .unwrap()
+            .into_iter()
+            .filter(|entry| entry.status == SessionCommandStatus::Pending)
+            .collect();
+        assert_eq!(imported.read_pending_commands().unwrap(), pending);
+        assert_eq!(
+            pending
+                .iter()
+                .map(|entry| entry.id.as_str())
+                .collect::<Vec<_>>(),
+            ["modern", "inline"]
+        );
+        let full_ids: Vec<_> = imported
+            .read_entries()
+            .unwrap()
+            .into_iter()
+            .rev()
+            .map(|entry| entry.id)
+            .collect();
+        assert_eq!(imported.entry_ids_rev().collect::<Vec<_>>(), full_ids);
+        assert!(full_ids[0].starts_with("recovered-"));
+        assert_eq!(imported.last_entry_id().as_ref(), full_ids.first());
+        assert!(imported.has_entry_id("first"));
+        assert!(!imported.has_entry_id("unknown"));
+    }
+
+    #[test]
+    fn drain_history_shape() {
+        use crate::commands::SessionCommandPayload;
+        use std::{hint::black_box, time::Instant};
+
+        let doc = SessionDoc::init("drain-history").unwrap();
+        let mut command = SessionCommandEntry {
+            id: String::new(),
+            payload: SessionCommandPayload::Steer {
+                turn_origin: Default::default(),
+                prompt: "historical prompt ".repeat(512),
+                message_id: None,
+            },
+            issued_by: "fixture".into(),
+            issued_at: 0,
+            based_on: None,
+            expires_at: None,
+            status: SessionCommandStatus::Applied,
+            resolution: None,
+        };
+        for i in 0..384 {
+            command.id = format!("command-{i}");
+            doc.queue_command(&command).unwrap();
+            doc.push_message(&user_entry(
+                &format!("message-{i}"),
+                &"history ".repeat(1024),
+            ))
+            .unwrap();
+        }
+        command.status = SessionCommandStatus::Pending;
+        let pending: Vec<_> = ["pending-first", "pending-second"]
+            .into_iter()
+            .map(|id| {
+                command.id = id.into();
+                doc.queue_command(&command).unwrap();
+                command.clone()
+            })
+            .collect();
+        fn fastest<T>(scan: impl Fn() -> T) -> std::time::Duration {
+            (0..5)
+                .map(|_| {
+                    let start = Instant::now();
+                    black_box(scan());
+                    start.elapsed()
+                })
+                .min()
+                .unwrap()
+        }
+        let full_commands = fastest(|| {
+            doc.read_commands()
+                .unwrap()
+                .into_iter()
+                .filter(|entry| entry.status == SessionCommandStatus::Pending)
+                .collect::<Vec<_>>()
+        });
+        let drain_commands = || doc.read_pending_commands().unwrap();
+        assert_eq!(drain_commands(), pending);
+        let fast_commands = fastest(drain_commands);
+
+        let full_messages = fastest(|| {
+            let messages = doc.read_entries().unwrap();
+            (
+                messages.last().map(|entry| entry.id.clone()),
+                messages.iter().any(|entry| entry.id == "message-0"),
+            )
+        });
+        let lookup = || (doc.last_entry_id(), doc.has_entry_id("message-0"));
+        assert_eq!(lookup(), (Some("message-383".into()), true));
+        let fast_messages = fastest(lookup);
+        eprintln!(
+            "commands: {full_commands:?} → {fast_commands:?}; transcript: {full_messages:?} → {fast_messages:?}"
+        );
+        assert!(
+            full_commands > fast_commands * 4,
+            "drain expanded the command history"
+        );
+        assert!(
+            full_messages > fast_messages * 4,
+            "drain expanded the transcript history"
+        );
+    }
+
+    #[test]
     fn tail_materializes_last_n_joined() {
         let doc = SessionDoc::init("chat-1").unwrap();
         for i in 0..5 {
@@ -2807,5 +3201,83 @@ mod context_usage_tests {
         assert_eq!(newest[0].parts.len(), 2);
         // Zero part budget reads no partial entries.
         assert!(doc.read_newest_entries(4, 0).unwrap().is_empty());
+    }
+
+    #[test]
+    fn segment_writer_begin_uses_monotonic_duration_not_wall_clock_skew() {
+        let doc = SessionDoc::init("duration-monotonic").unwrap();
+        let skewed_created_at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64
+            - 54 * 60 * 1000;
+        let w = SegmentWriter::begin(&doc, "e1", "dev", skewed_created_at).unwrap();
+        w.finish(
+            &[MessagePart::Text {
+                id: "p1".into(),
+                text: "done".into(),
+            }],
+            MessageStatus::Complete,
+        )
+        .unwrap();
+        let entries = doc.read_entries().unwrap();
+        let d = entries[0].duration_ms.expect("durationMs stamped");
+        assert!(
+            d < 5_000,
+            "expected monotonic duration < 5s despite 54m wall-clock skew, got {d}"
+        );
+    }
+
+    #[test]
+    fn segment_writer_resume_uses_explicit_duration_over_wall_clock() {
+        let doc = SessionDoc::init("duration-explicit").unwrap();
+        let skewed_created_at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64
+            - 54 * 60 * 1000;
+        let w = SegmentWriter::begin(&doc, "e1", "dev", skewed_created_at).unwrap();
+        let (ix, written) = w.into_state();
+        let resumed = SegmentWriter::resume(&doc, ix, written);
+        resumed
+            .finish_with_duration(
+                &[MessagePart::Text {
+                    id: "p1".into(),
+                    text: "resumed".into(),
+                }],
+                MessageStatus::Complete,
+                Some(612_000),
+            )
+            .unwrap();
+        let entries = doc.read_entries().unwrap();
+        assert_eq!(entries[0].duration_ms, Some(612_000));
+    }
+
+    #[test]
+    fn segment_writer_resume_falls_back_to_wall_clock_when_no_duration_given() {
+        let doc = SessionDoc::init("duration-fallback").unwrap();
+        let past_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64
+            - 10_000;
+        let w = SegmentWriter::begin(&doc, "e1", "dev", past_ms).unwrap();
+        let (ix, written) = w.into_state();
+        let resumed = SegmentWriter::resume(&doc, ix, written);
+        resumed
+            .finish(
+                &[MessagePart::Text {
+                    id: "p1".into(),
+                    text: "fallback".into(),
+                }],
+                MessageStatus::Complete,
+            )
+            .unwrap();
+        let entries = doc.read_entries().unwrap();
+        let d = entries[0].duration_ms.expect("durationMs stamped");
+        assert!(
+            d >= 9_000,
+            "resumed writer without explicit duration falls back to wall clock, got {d}"
+        );
     }
 }

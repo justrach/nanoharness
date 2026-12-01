@@ -11,6 +11,9 @@ const nanoui = @import("nanoui");
 const json = std.json;
 const rpc = @import("rpc.zig");
 const requests = @import("requests.zig");
+const image_url = @import("github_image_url.zig");
+const image_transport = @import("github_image_transport.zig");
+const Message = @import("app_workers.zig").Message;
 const App = @import("app.zig").App;
 const Allocator = std.mem.Allocator;
 
@@ -66,11 +69,8 @@ pub const Account = struct {
     /// stop asking (`POLL_EVERY`, `POLL_FOR`).
     poll_at: ?f64 = null,
     poll_until: f64 = 0,
-    avatar_lock: std.atomic.Value(bool) = .init(false),
     avatar_bytes: ?[]u8 = null,
     avatar_url_loaded: ?[]u8 = null,
-    avatar_pending_bytes: ?[]u8 = null,
-    avatar_pending_url: ?[]u8 = null,
     avatar_fetching: bool = false,
 
     pub fn deinit(acc: *Account, gpa: Allocator) void {
@@ -78,8 +78,6 @@ pub const Account = struct {
         if (acc.codegraff.who) |w| gpa.free(w);
         if (acc.avatar_bytes) |b| gpa.free(b);
         if (acc.avatar_url_loaded) |u| gpa.free(u);
-        if (acc.avatar_pending_bytes) |b| gpa.free(b);
-        if (acc.avatar_pending_url) |u| gpa.free(u);
     }
 };
 
@@ -286,7 +284,10 @@ fn onCodegraff(a: *App, _: u64, r: rpc.Reply) void {
     if (pending) acc.codegraff.pending = true;
     // A sign-in just finished: the account may already have a sandbox
     // running.
-    if (got.signed_in and !got.pending and acc.poll_at != null) @import("app_sandboxes.zig").refresh(a);
+    if (got.signed_in and !got.pending and acc.poll_at != null) {
+        @import("app_sandboxes.zig").refresh(a);
+        @import("app_computer.zig").refresh(a);
+    }
     if (got.signed_in) acc.poll_at = null;
     a.redraw();
 }
@@ -629,118 +630,172 @@ test "readUser decodes optional cardTraits object" {
     try testing.expectEqual(@as(u32, 2), ct.seal);
 }
 
-fn lockAvatar(acc: *Account) void {
-    while (acc.avatar_lock.cmpxchgWeak(false, true, .acquire, .monotonic) != null) {
-        std.atomic.spinLoopHint();
-    }
-}
-
-fn unlockAvatar(acc: *Account) void {
-    acc.avatar_lock.store(false, .release);
-}
-
 fn clearAvatar(acc: *Account, gpa: Allocator) void {
     if (acc.avatar_bytes) |b| gpa.free(b);
     acc.avatar_bytes = null;
     if (acc.avatar_url_loaded) |u| gpa.free(u);
     acc.avatar_url_loaded = null;
-    lockAvatar(acc);
-    if (acc.avatar_pending_bytes) |b| gpa.free(b);
-    acc.avatar_pending_bytes = null;
-    if (acc.avatar_pending_url) |u| gpa.free(u);
-    acc.avatar_pending_url = null;
-    acc.avatar_fetching = false;
-    unlockAvatar(acc);
+}
+
+const max_avatar_bytes: usize = 2 * 1024 * 1024;
+
+/// Allow public HTTPS avatar URLs only. Rejects HTTP/local schemes, credentials,
+/// custom ports, IP literals, single-label hosts, and local/internal domains.
+pub fn validAvatarUrl(url: []const u8) bool {
+    const prefix = "https://";
+    if (url.len > 4096 or !std.ascii.startsWithIgnoreCase(url, prefix)) return false;
+    for (url) |ch| if (ch <= 0x20 or ch == 0x7f or ch == '\\') return false;
+    const rest = url[prefix.len..];
+    const end = std.mem.indexOfAny(u8, rest, "/?#") orelse rest.len;
+    const host = rest[0..end];
+    if (end < rest.len and rest[end] != '/') return false;
+    if (host.len == 0 or host.len > 253) return false;
+    if (std.mem.indexOfAny(u8, host, ":@%[]") != null) return false;
+    if (host[0] == '.' or host[host.len - 1] == '.') return false;
+
+    var dots: usize = 0;
+    var prev_dot = false;
+    var last_label_start: usize = 0;
+    for (host, 0..) |ch, i| {
+        if (ch == '.') {
+            if (prev_dot) return false;
+            prev_dot = true;
+            dots += 1;
+            last_label_start = i + 1;
+        } else {
+            prev_dot = false;
+            if (!std.ascii.isAlphanumeric(ch) and ch != '-') return false;
+        }
+    }
+    if (dots == 0) return false;
+    const tld = host[last_label_start..];
+    // Reject IPv4 dotted-quad / numeric final labels (public DNS TLDs are never numeric).
+    if (tld.len == 0 or std.ascii.isDigit(tld[0])) return false;
+    for ([_][]const u8{ ".localhost", ".local", ".internal", ".home.arpa", ".localdomain" }) |suffix| {
+        if (std.ascii.endsWithIgnoreCase(host, suffix)) return false;
+    }
+    return true;
 }
 
 fn maybeFetchAvatar(a: *App) void {
     const user = a.account.user orelse return clearAvatar(&a.account, a.gpa);
     const url = user.avatar_url orelse return clearAvatar(&a.account, a.gpa);
-    if (!std.mem.startsWith(u8, url, "https://")) return;
+    if (!validAvatarUrl(url)) return clearAvatar(&a.account, a.gpa);
     if (a.account.avatar_url_loaded) |loaded| {
         if (std.mem.eql(u8, loaded, url)) return;
     }
     clearAvatar(&a.account, a.gpa);
-    if (a.offscreen or builtin.is_test) return;
-    lockAvatar(&a.account);
-    if (a.account.avatar_fetching) {
-        unlockAvatar(&a.account);
+    if (a.offscreen or builtin.is_test or a.account.avatar_fetching) return;
+    const job = a.gpa.create(Avatar) catch return;
+    job.* = .{ .app = a, .url = a.gpa.dupe(u8, url) catch {
+        a.gpa.destroy(job);
         return;
-    }
+    } };
+    a.workers.start(a.io, Avatar.work, .{job}) catch {
+        Avatar.finish(&job.message, false);
+        return;
+    };
     a.account.avatar_fetching = true;
-    unlockAvatar(&a.account);
-    const dup = a.gpa.dupe(u8, url) catch {
-        lockAvatar(&a.account);
-        a.account.avatar_fetching = false;
-        unlockAvatar(&a.account);
-        return;
-    };
-    const t = std.Thread.spawn(.{}, avatarWorker, .{ a, dup }) catch {
-        a.gpa.free(dup);
-        lockAvatar(&a.account);
-        a.account.avatar_fetching = false;
-        unlockAvatar(&a.account);
-        return;
-    };
-    t.detach();
 }
 
-fn avatarWorker(a: *App, url: []u8) void {
-    defer a.gpa.free(url);
-    const res = std.process.run(a.gpa, a.io, .{
-        .argv = &.{ "/usr/bin/curl", "-fsSL", "--max-time", "5", "--max-filesize", "2097152", "--", url },
-        .stdout_limit = .limited(2 << 20),
-        .stderr_limit = .limited(4096),
-    }) catch {
-        lockAvatar(&a.account);
-        a.account.avatar_fetching = false;
-        unlockAvatar(&a.account);
-        return;
-    };
-    defer a.gpa.free(res.stderr);
-    const ok = switch (res.term) {
-        .exited => |code| code == 0 and res.stdout.len > 0,
-        else => false,
-    };
-    if (!ok) {
-        a.gpa.free(res.stdout);
-        lockAvatar(&a.account);
-        a.account.avatar_fetching = false;
-        unlockAvatar(&a.account);
-        return;
+const Avatar = struct {
+    app: *App,
+    url: []u8,
+    bytes: ?[]u8 = null,
+    message: Message = .{ .finish = finish },
+
+    fn work(job: *Avatar) void {
+        const a = job.app;
+        if (image_transport.fetchWithPolicy(a.gpa, a.io, job.url, validAvatarUrl)) |body| {
+            if (body.len <= max_avatar_bytes and image_url.raster(body)) job.bytes = body else a.gpa.free(body);
+        } else |_| {}
+        a.workers.post(&job.message);
     }
-    const done_url = a.gpa.dupe(u8, url) catch {
-        a.gpa.free(res.stdout);
-        lockAvatar(&a.account);
-        a.account.avatar_fetching = false;
-        unlockAvatar(&a.account);
-        return;
-    };
-    lockAvatar(&a.account);
-    if (a.account.avatar_pending_bytes) |old| a.gpa.free(old);
-    if (a.account.avatar_pending_url) |old| a.gpa.free(old);
-    a.account.avatar_pending_bytes = res.stdout;
-    a.account.avatar_pending_url = done_url;
-    a.account.avatar_fetching = false;
-    unlockAvatar(&a.account);
-    _ = nanoui.App.onMain(a, avatarDelivered);
+
+    fn finish(message: *Message, apply: bool) void {
+        const job: *Avatar = @fieldParentPtr("message", message);
+        const a = job.app;
+        defer a.gpa.destroy(job);
+        if (apply) {
+            a.account.avatar_fetching = false;
+            const current = if (a.account.user) |u| u.avatar_url else null;
+            if (current != null and std.mem.eql(u8, current.?, job.url)) {
+                if (job.bytes) |body| {
+                    clearAvatar(&a.account, a.gpa);
+                    a.account.avatar_url_loaded = job.url;
+                    a.account.avatar_bytes = body;
+                    a.redraw();
+                    return;
+                }
+            } else {
+                // Identity changed while fetching; ask for the current one.
+                maybeFetchAvatar(a);
+            }
+        }
+        if (job.bytes) |body| a.gpa.free(body);
+        a.gpa.free(job.url);
+    }
+};
+
+test "worker lifecycle rejects an avatar delivered after sign-out" {
+    const t = std.testing;
+    var a: App = .init(t.allocator, t.io, 1);
+    defer a.deinit();
+    const job = try t.allocator.create(Avatar);
+    job.* = .{ .app = &a, .url = try t.allocator.dupe(u8, "https://example.com/old-avatar.png"), .bytes = try t.allocator.dupe(u8, "synthetic old avatar") };
+    a.account.avatar_fetching = true;
+    a.workers.post(&job.message);
+    a.workers.drain();
+    try t.expect(!a.account.avatar_fetching);
+    try t.expect(a.account.avatar_bytes == null);
+    try t.expect(a.account.avatar_url_loaded == null);
 }
 
-fn avatarDelivered(ctx: ?*anyopaque) callconv(.c) void {
-    const a: *App = @ptrCast(@alignCast(ctx orelse return));
-    lockAvatar(&a.account);
-    const bytes = a.account.avatar_pending_bytes;
-    const url = a.account.avatar_pending_url;
-    a.account.avatar_pending_bytes = null;
-    a.account.avatar_pending_url = null;
-    unlockAvatar(&a.account);
-    if (bytes) |b| {
-        if (a.account.avatar_bytes) |old| a.gpa.free(old);
-        a.account.avatar_bytes = b;
+test "avatar URL policy rejects loopback, private/local hosts, credentials, ports, and unsafe redirects" {
+    const t = std.testing;
+    for ([_][]const u8{
+        "https://avatars.githubusercontent.com/u/1?v=4",
+        "https://lh3.googleusercontent.com/a/synthetic-avatar",
+        "https://cdn.example.com/ada.png",
+    }) |good| try t.expect(validAvatarUrl(good));
+
+    for ([_][]const u8{
+        "http://avatars.githubusercontent.com/u/1",
+        "file:///etc/passwd",
+        "https://localhost/avatar.png",
+        "https://sub.localhost/avatar.png",
+        "https://printer.local/avatar.png",
+        "https://metadata.google.internal/computeMetadata/v1/",
+        "https://127.0.0.1/avatar.png",
+        "https://169.254.169.254/latest/meta-data/",
+        "https://[::1]/avatar.png",
+        "https://2130706433/avatar.png",
+        "https://user@avatars.githubusercontent.com/u/1",
+        "https://avatars.githubusercontent.com:8443/u/1",
+        "https://avatars.githubusercontent.com\\@evil.invalid/u/1",
+        "https://avatars.githubusercontent.com/u/1\n",
+    }) |bad| try t.expect(!validAvatarUrl(bad));
+
+    const base = "https://cdn.example.com/avatar.png";
+    for ([_][]const u8{
+        "http://127.0.0.1:27664/rpc",
+        "https://127.0.0.1/avatar.png",
+        "https://localhost/avatar.png",
+        "https://169.254.169.254/latest/meta-data/",
+        "file:///etc/passwd",
+    }) |target| {
+        try t.expectError(
+            error.ImageRedirectRejected,
+            image_transport.resolveRedirectWith(t.allocator, base, target, 0, validAvatarUrl),
+        );
     }
-    if (url) |u| {
-        if (a.account.avatar_url_loaded) |old| a.gpa.free(old);
-        a.account.avatar_url_loaded = u;
-    }
-    a.redraw();
+    const ok_hop = try image_transport.resolveRedirectWith(
+        t.allocator,
+        base,
+        "https://avatars.githubusercontent.com/u/42",
+        0,
+        validAvatarUrl,
+    );
+    defer t.allocator.free(ok_hop);
+    try t.expectEqualStrings("https://avatars.githubusercontent.com/u/42", ok_hop);
 }

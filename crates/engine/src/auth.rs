@@ -20,7 +20,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 use futures::FutureExt;
@@ -434,7 +434,7 @@ struct AuthInner {
     /// Whether construction loaded a parseable CodeGraff session. This is an
     /// immutable startup fact: refresh or sign-out must not rewrite it.
     loaded_codegraff_session: bool,
-    http: reqwest::Client,
+    http: OnceLock<reqwest::Client>,
     state_tx: watch::Sender<AuthState>,
     token_tx: watch::Sender<u64>,
     stored: Mutex<Option<StoredSession>>,
@@ -452,6 +452,18 @@ struct AuthInner {
     retry_tx: watch::Sender<u64>,
     /// Loopback callback listener port, bound lazily on the first headed sign-in.
     loopback: tokio::sync::Mutex<Option<u16>>,
+}
+
+impl AuthInner {
+    fn http(&self) -> &reqwest::Client {
+        self.http.get_or_init(|| {
+            reqwest::Client::builder()
+                .timeout(HTTP_TIMEOUT)
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .expect("construct Harness auth HTTP client")
+        })
+    }
 }
 
 #[derive(Default)]
@@ -534,17 +546,12 @@ impl Auth {
         let (state_tx, _) = watch::channel(initial);
         let (token_tx, _) = watch::channel(0);
         let (retry_tx, _) = watch::channel(0);
-        let http = reqwest::Client::builder()
-            .timeout(HTTP_TIMEOUT)
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .expect("construct Harness auth HTTP client");
         Self {
             inner: Arc::new(AuthInner {
                 config,
                 codegraff,
                 loaded_codegraff_session,
-                http,
+                http: OnceLock::new(),
                 state_tx,
                 token_tx,
                 stored: Mutex::new(stored),
@@ -591,6 +598,17 @@ impl Auth {
 
     pub fn codegraff_enabled(&self) -> bool {
         self.inner.codegraff.is_some()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn http_initialized(&self) -> bool {
+        self.inner.http.get().is_some()
+    }
+
+    /// True when this auth instance is backed by a lease-bound cloud sandbox
+    /// token file (`HARNESS_SANDBOX_TOKEN_FILE`).
+    pub fn is_sandbox(&self) -> bool {
+        self.inner.config.sandbox_token_file.is_some()
     }
 
     /// True when construction loaded a parseable persisted CodeGraff session.
@@ -1006,7 +1024,7 @@ impl Auth {
         );
         let res = self
             .inner
-            .http
+            .http()
             .post(&url)
             .json(&serde_json::json!({
                 "code": code,
@@ -1249,7 +1267,7 @@ impl Auth {
         );
         let res = self
             .inner
-            .http
+            .http()
             .post(&url)
             .json(&RefreshBody {
                 refresh_token: &refresh_token,
@@ -1413,7 +1431,7 @@ impl Auth {
             self.inner.config.edge_url.trim_end_matches('/'),
             path
         );
-        let mut req = self.inner.http.request(method, &url).bearer_auth(token);
+        let mut req = self.inner.http().request(method, &url).bearer_auth(token);
         if let Some(body) = body {
             req = req.json(&body);
         }
@@ -1483,7 +1501,7 @@ impl Auth {
             "{}/auth/me",
             self.inner.config.edge_url.trim_end_matches('/')
         );
-        let Ok(res) = self.inner.http.get(&url).bearer_auth(token).send().await else {
+        let Ok(res) = self.inner.http().get(&url).bearer_auth(token).send().await else {
             return;
         };
         if !res.status().is_success() {
@@ -1941,7 +1959,7 @@ mod tests {
         config.codegraff_client_id = Some("client_test".into());
         let mut auth = Auth::new(config);
         let dns = Arc::new(FailingDns::default());
-        Arc::get_mut(&mut auth.inner).unwrap().http = dns.client();
+        Arc::get_mut(&mut auth.inner).unwrap().http = OnceLock::from(dns.client());
 
         let barrier = Arc::new(tokio::sync::Barrier::new(20));
         let mut tasks = tokio::task::JoinSet::new();

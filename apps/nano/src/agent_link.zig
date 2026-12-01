@@ -1,7 +1,24 @@
 //! The GPUI transcript's spawn genus and task-title rules, without UI or I/O.
 const std = @import("std");
 
-pub const Status = enum { running, done, failed, cancelled, disconnected };
+/// A spawn chip's lifecycle (`subagentStatus`). `unknown` is a status this
+/// build doesn't know (a newer engine's); it is never read as no status.
+pub const Status = enum {
+    running,
+    done,
+    failed,
+    cancelled,
+    disconnected,
+    unknown,
+
+    /// Absent or empty: no lifecycle was recorded (null). The doc's
+    /// `completed` is `done`.
+    pub fn parse(raw: []const u8) ?Status {
+        if (raw.len == 0) return null;
+        if (std.mem.eql(u8, raw, "completed")) return .done;
+        return std.meta.stringToEnum(Status, raw) orelse .unknown;
+    }
+};
 
 fn str(o: std.json.ObjectMap, key: []const u8) ?[]const u8 {
     const v = o.get(key) orelse return null;
@@ -21,6 +38,25 @@ pub fn isAgent(call: std.json.ObjectMap) bool {
     const n = name(call) orelse return false;
     return std.mem.eql(u8, n, "Agent") or std.mem.startsWith(u8, n, "Agent: ") or
         (std.mem.eql(u8, str(call, "kind") orelse "", "unknown") and std.mem.startsWith(u8, n, "Wait for agent"));
+}
+
+pub fn communication(call: std.json.ObjectMap) ?bool {
+    if (!std.mem.eql(u8, str(call, "kind") orelse "", "agentCommunication")) return null;
+    const outgoing = call.get("outgoing") orelse return null;
+    return if (outgoing == .bool) outgoing.bool else null;
+}
+
+pub fn ownedCommunicationRef(parent: []const u8, key: []const u8, doc: []const u8) bool {
+    const prefix = "acp2-child:";
+    if (!std.mem.startsWith(u8, key, prefix) or key.len != prefix.len + 64) return false;
+    for (key[prefix.len..]) |ch| if (!std.ascii.isHex(ch)) return false;
+    const separator = "--sub--";
+    if (doc.len != parent.len + separator.len + 16 or !std.mem.startsWith(u8, doc, parent)) return false;
+    if (!std.mem.eql(u8, doc[parent.len..][0..separator.len], separator)) return false;
+    var digest: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(key, &digest, .{});
+    const hex = std.fmt.bytesToHex(digest[0..8].*, .lower);
+    return std.mem.eql(u8, doc[parent.len + separator.len ..], &hex);
 }
 
 fn taskTitle(text: []const u8) ?[]const u8 {

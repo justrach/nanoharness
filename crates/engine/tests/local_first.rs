@@ -11,8 +11,10 @@ use tokio_tungstenite::tungstenite::Message as WsMessage;
 use tokio_tungstenite::tungstenite::handshake::server::{
     Request as WsRequest, Response as WsResponse,
 };
-use harness_engine::{AuthState, Engine, EngineConfig, EngineInfo, HarnessId, WorkspaceScope};
-use harness_rpc::{connect_ws, memory_client, methods};
+use harness_engine::{
+    AuthState, Engine, EngineConfig, EngineInfo, HarnessId, WorkspaceScope, ipc_token_path,
+};
+use harness_rpc::{connect_ws, connect_ws_with_bearer, memory_client, methods};
 
 fn config(
     data_dir: &std::path::Path,
@@ -529,6 +531,15 @@ async fn explicit_dev_bearer_keeps_online_routing_enabled() {
 
 #[tokio::test]
 async fn headless_stop_rpc_drains_the_daemon_and_releases_ipc() {
+    assert_headless_stop(false).await;
+}
+
+#[tokio::test]
+async fn headless_stop_for_update_rejects_wrong_pid_and_drains_the_daemon() {
+    assert_headless_stop(true).await;
+}
+
+async fn assert_headless_stop(update: bool) {
     let dir = tempfile::tempdir().unwrap();
     let port = {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -543,9 +554,31 @@ async fn headless_stop_rpc_drains_the_daemon_and_releases_ipc() {
     engine_config.ipc_port = port;
     let daemon = tokio::spawn(Engine::new(engine_config).run());
 
+    let token_path = ipc_token_path(dir.path(), port);
+    let token = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            if let Ok(raw) = std::fs::read_to_string(&token_path) {
+                let t = raw.trim().to_string();
+                if !t.is_empty() {
+                    break t;
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("headless IPC token file was not written");
+
+    assert!(
+        connect_ws(&format!("ws://127.0.0.1:{port}")).await.is_err(),
+        "unauthenticated IPC dial must be rejected"
+    );
+
     let client = tokio::time::timeout(std::time::Duration::from_secs(5), async {
         loop {
-            if let Ok(client) = connect_ws(&format!("ws://127.0.0.1:{port}")).await {
+            if let Ok(client) =
+                connect_ws_with_bearer(&format!("ws://127.0.0.1:{port}"), Some(&token)).await
+            {
                 break client;
             }
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
@@ -554,13 +587,27 @@ async fn headless_stop_rpc_drains_the_daemon_and_releases_ipc() {
     .await
     .expect("headless IPC did not start");
 
-    assert_eq!(
-        client
-            .call(methods::STOP_ENGINE, serde_json::json!({}))
-            .await
-            .unwrap(),
-        serde_json::json!({ "ok": true })
-    );
+    let (method, params, expected) = if update {
+        // An unrelated engine on the configured port must not be stopped.
+        assert!(
+            client
+                .call(
+                    methods::STOP_ENGINE_FOR_UPDATE,
+                    serde_json::json!({ "pid": 0 })
+                )
+                .await
+                .is_err()
+        );
+        let pid = serde_json::json!({ "pid": std::process::id() });
+        (methods::STOP_ENGINE_FOR_UPDATE, pid.clone(), pid)
+    } else {
+        (
+            methods::STOP_ENGINE,
+            serde_json::json!({}),
+            serde_json::json!({ "ok": true }),
+        )
+    };
+    assert_eq!(client.call(method, params).await.unwrap(), expected);
     tokio::time::timeout(std::time::Duration::from_secs(5), daemon)
         .await
         .expect("headless engine did not stop")
@@ -589,9 +636,26 @@ async fn headless_sign_out_closes_joined_edge_rooms_and_stops_daemon() {
     engine_config.ipc_port = port;
     let daemon = tokio::spawn(Engine::new(engine_config).run());
 
+    let token_path = ipc_token_path(dir.path(), port);
+    let token = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            if let Ok(raw) = std::fs::read_to_string(&token_path) {
+                let t = raw.trim().to_string();
+                if !t.is_empty() {
+                    break t;
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("headless IPC token file was not written");
+
     let client = tokio::time::timeout(std::time::Duration::from_secs(5), async {
         loop {
-            if let Ok(client) = connect_ws(&format!("ws://127.0.0.1:{port}")).await {
+            if let Ok(client) =
+                connect_ws_with_bearer(&format!("ws://127.0.0.1:{port}"), Some(&token)).await
+            {
                 break client;
             }
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
