@@ -637,7 +637,7 @@ pub fn undoQueueRemove(a: *App) void {
     const text = a.gpa.dupe(u8, u.text) catch return;
     defer a.gpa.free(text);
     a.optimistic.clearQueueUndo(a.gpa);
-    a.request(requests.queueMessage(chat, text), .of(App, a, App.onNotice));
+    a.request(requests.queueMessage(chat, text, &.{}), .of(App, a, App.onNotice));
     a.redraw();
 }
 

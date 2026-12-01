@@ -118,6 +118,7 @@ async fn exercise_teardown(name: &str, setup_timeout: bool) {
         attachments: Vec::new(),
         worktree: None,
         resume: None,
+        prompt_quotes: Vec::new(),
     };
     let mut stream = timeout(Duration::from_secs(4), harness.run(request, controls))
         .await
