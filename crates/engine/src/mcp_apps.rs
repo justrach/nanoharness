@@ -48,6 +48,9 @@ pub enum McpAppError {
     Busy,
     /// The app session's call rate bucket is empty.
     RateLimited,
+    /// The journal entry `toolCallId` names belongs to another server or
+    /// resource than the fetch asked for.
+    PayloadMismatch,
     /// Tool arguments nested past `harness_proto::MCP_APP_MAX_JSON_DEPTH` or
     /// holding more than `MCP_APP_MAX_JSON_NODES` values.
     ArgumentsRejected,
@@ -76,6 +79,7 @@ impl McpAppError {
             Self::Busy => "mcp_app_busy",
             Self::RateLimited => "mcp_app_rate_limited",
             Self::ArgumentsRejected => "mcp_app_arguments_rejected",
+            Self::PayloadMismatch => "mcp_app_payload_mismatch",
             Self::ToolNotAllowed => "mcp_app_tool_not_allowed",
             Self::ResourceRejected(_) => "mcp_app_resource_rejected",
             Self::ResponseTooLarge => "mcp_app_response_too_large",
@@ -104,6 +108,7 @@ impl McpAppError {
             Self::Busy => "too many tool calls from this app are already running",
             Self::RateLimited => "this app is calling tools too quickly",
             Self::ArgumentsRejected => "the tool arguments are nested too deeply or are too large",
+            Self::PayloadMismatch => "that tool call did not open this app",
             Self::ToolNotAllowed => "this tool is not available to the app",
             Self::ResponseTooLarge => "the MCP server response exceeded the size limit",
             Self::Upstream(_) => "the MCP server request failed",
@@ -1108,7 +1113,74 @@ pub async fn fetch_resource(
         csp: extract_csp(item),
         allowed_app_tools,
         app_session_id,
+        tool_input: None,
+        tool_result: None,
     })
+}
+
+/// The initial tool input and result for an app opened from a chip.
+#[derive(Debug, Clone, PartialEq)]
+pub struct McpAppPayload {
+    pub tool_input: Option<Value>,
+    pub tool_result: Option<Value>,
+}
+
+/// Longest chat id / tool call id accepted from the desktop.
+const MAX_REF_ID_LEN: usize = 256;
+
+/// Find the payload for the app that tool call `tool_call_id` opened, in this
+/// device's run journal for its chat (`events`).
+///
+/// - `Ok(None)`: the journal has no app for that call (the tool ran on
+///   another device, or the payload was dropped for its bounds).
+/// - [`McpAppError::PayloadMismatch`]: the entry belongs to a different
+///   server or resource than the fetch asked for, or the call's own identity
+///   (`mcp__<server>__<tool>`) isn't that server, so one server's payload
+///   can't be handed to another's app.
+pub fn find_app_payload(
+    events: &[(u64, harness_proto::AgentEvent)],
+    tool_call_id: &str,
+    server_name: &str,
+    resource_uri: &str,
+) -> Result<Option<McpAppPayload>, McpAppError> {
+    use harness_proto::AgentEvent;
+    if tool_call_id.is_empty() || tool_call_id.len() > MAX_REF_ID_LEN {
+        return Err(McpAppError::InvalidRequest("invalid tool call id"));
+    }
+    let Some(app) = events.iter().rev().find_map(|(_, event)| match event {
+        AgentEvent::McpApp { id, app } if id == tool_call_id => Some(app),
+        _ => None,
+    }) else {
+        return Ok(None);
+    };
+    let identity = events
+        .iter()
+        .find_map(|(_, event)| match event {
+            AgentEvent::ToolCall { id, call } if id == tool_call_id => Some(call),
+            _ => None,
+        })
+        .and_then(harness_proto::ToolCall::mcp_server);
+    if identity != Some(server_name)
+        || app.server_name != server_name
+        || app.resource_uri != resource_uri
+    {
+        return Err(McpAppError::PayloadMismatch);
+    }
+    if !app.is_valid() {
+        return Ok(None);
+    }
+    Ok(Some(McpAppPayload {
+        tool_input: app.tool_input.clone(),
+        tool_result: app.tool_result.clone(),
+    }))
+}
+
+/// Validate a `chatId` from the desktop before it names a journal file.
+pub fn check_chat_id(chat_id: &str) -> Result<(), McpAppError> {
+    if chat_id.is_empty() || chat_id.len() > MAX_REF_ID_LEN {
+        return Err(McpAppError::InvalidRequest("invalid chat id"));
+    }
+    Ok(())
 }
 
 /// Invoke an app-visible MCP tool (`_meta.ui.visibility` includes `"app"` or is unset)
@@ -2248,6 +2320,90 @@ mod tests {
         .unwrap_err();
         assert_eq!(err.code(), "mcp_app_upstream_error");
         assert!(requests(&log).iter().any(|r| r.contains("\"tools/call\"")));
+    }
+
+    /// M4: the app's tool payload is read from the local run journal (where
+    /// `AgentEvent::McpApp` keeps it) for the chip that opened it, and only
+    /// for the server and resource that chip's own call ran on.
+    #[test]
+    fn an_app_payload_is_read_from_the_local_journal_for_its_own_server_only() {
+        use harness_proto::{AgentEvent, McpAppRef, ToolCall};
+        let dir = tempfile::tempdir().unwrap();
+        let journal = crate::run_journal::RunJournal::open(dir.path()).unwrap();
+        let studio = "ui://standardharness/review-studio.html";
+        let tool_call = |id: &str, name: &str| AgentEvent::ToolCall {
+            id: id.into(),
+            call: ToolCall::Unknown {
+                name: name.into(),
+                input: Some(json!({ "status": "waiting" })),
+            },
+        };
+        let app_event = |id: &str, server: &str| AgentEvent::McpApp {
+            id: id.into(),
+            app: McpAppRef::new(
+                server,
+                studio,
+                "list_screens",
+                None,
+                Some(json!({ "status": "waiting" })),
+                Some(json!({ "count": 2 })),
+            )
+            .unwrap(),
+        };
+        for event in [
+            tool_call("t1", "mcp__standardharness__list_screens"),
+            app_event("t1", "standardharness"),
+            // A journal entry whose app claims a server its call didn't run on.
+            tool_call("t2", "mcp__other__list_screens"),
+            app_event("t2", "standardharness"),
+            tool_call("t3", "mcp__standardharness__list_screens"),
+        ] {
+            journal.append("chat-1", &event).unwrap();
+        }
+        let events = journal.replay("chat-1", 0).unwrap();
+
+        let payload = find_app_payload(&events, "t1", "standardharness", studio)
+            .unwrap()
+            .unwrap();
+        assert_eq!(payload.tool_input, Some(json!({ "status": "waiting" })));
+        assert_eq!(payload.tool_result, Some(json!({ "count": 2 })));
+
+        for (id, server, uri) in [
+            ("t1", "other", studio),
+            ("t1", "standardharness", "ui://standardharness/other.html"),
+            ("t2", "standardharness", studio),
+            ("t2", "other", studio),
+        ] {
+            let err = find_app_payload(&events, id, server, uri).unwrap_err();
+            assert_eq!(
+                err.code(),
+                "mcp_app_payload_mismatch",
+                "{id} {server} {uri}"
+            );
+        }
+        // No app recorded for the call, or no such call, or another device's
+        // chat: no payload, not an error.
+        for id in ["t3", "t9"] {
+            assert_eq!(
+                find_app_payload(&events, id, "standardharness", studio).unwrap(),
+                None
+            );
+        }
+        let other_chat = journal.replay("chat-2", 0).unwrap();
+        assert_eq!(
+            find_app_payload(&other_chat, "t1", "standardharness", studio).unwrap(),
+            None
+        );
+        for bad in ["", &"x".repeat(MAX_REF_ID_LEN + 1)] {
+            assert_eq!(
+                find_app_payload(&events, bad, "standardharness", studio)
+                    .unwrap_err()
+                    .code(),
+                "mcp_app_invalid_request"
+            );
+            assert!(check_chat_id(bad).is_err());
+        }
+        assert!(check_chat_id("chat-1").is_ok());
     }
 
     #[test]

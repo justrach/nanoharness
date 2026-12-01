@@ -651,7 +651,8 @@ pub fn fold_event_into_parts(out: &mut Vec<MessagePart>, event: &AgentEvent) {
                     && pid == id
                     && call.mcp_server() == Some(app.server_name.as_str())
                 {
-                    *slot = Some(app.clone());
+                    // Identifiers only: the payloads stay in the run journal.
+                    *slot = Some(app.identifiers_only());
                 }
             }
         }
@@ -1626,6 +1627,32 @@ mod tests {
             let parts = fold_app_onto(call.clone(), studio_app());
             assert_eq!(folded_app(&parts), Some(studio_app()), "{call:?}");
         }
+    }
+
+    /// M4: the chip keeps the app's identifiers, never its tool payloads (they
+    /// stay in the local run journal). On the PR head both were copied in.
+    #[test]
+    fn an_mcp_app_chip_carries_no_tool_payloads() {
+        let app = harness_proto::McpAppRef::new(
+            "standardharness",
+            "ui://standardharness/review-studio.html",
+            "list_screens",
+            Some("Review Studio"),
+            Some(serde_json::json!({ "apiKey": "synthetic-secret" })),
+            Some(serde_json::json!({ "count": 1 })),
+        )
+        .unwrap();
+        let parts = fold_app_onto(
+            ToolCall::Unknown {
+                name: "mcp__standardharness__list_screens".into(),
+                input: None,
+            },
+            app.clone(),
+        );
+        let folded = folded_app(&parts).expect("the app folds onto its chip");
+        assert_eq!(folded, app.identifiers_only());
+        assert_eq!((folded.tool_input, folded.tool_result), (None, None));
+        assert_eq!(folded.title.as_deref(), Some("Review Studio"));
     }
 
     #[test]

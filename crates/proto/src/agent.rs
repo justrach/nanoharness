@@ -588,6 +588,18 @@ impl McpAppRef {
             && self.tool_result.as_ref().is_none_or(is_bounded_mcp_payload)
     }
 
+    /// The form that may enter a synced doc: identifiers only. Tool inputs
+    /// and results stay in the local run journal (on `AgentEvent::McpApp`),
+    /// like every other tool's full input; the engine reads them from there,
+    /// keyed by the chip's chat id and tool call id, when the app opens.
+    pub fn identifiers_only(&self) -> Self {
+        Self {
+            tool_input: None,
+            tool_result: None,
+            ..self.clone()
+        }
+    }
+
     /// Parse an `mcpApp` from another device's doc. A value past the depth or
     /// node bounds is rejected whole, before it is deserialized or passed on.
     pub fn from_untrusted_json(value: &serde_json::Value) -> Option<Self> {
@@ -629,6 +641,13 @@ pub struct McpAppResource {
     /// presents it.
     #[serde(default)]
     pub app_session_id: String,
+    /// The originating tool call's input, read from this device's run
+    /// journal when the fetch named `chatId` + `toolCallId`; never synced.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_input: Option<serde_json::Value>,
+    /// The originating tool call's result, from the same journal entry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_result: Option<serde_json::Value>,
 }
 
 /// Summary of an interactive MCP App resource offered by a server (`McpAppList`).
