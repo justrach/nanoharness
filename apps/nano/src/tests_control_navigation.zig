@@ -100,6 +100,54 @@ test "native choices skip disabled rows and recover focus without stealing it" {
     try t.expectEqual(@as(usize, 0), s.commits);
 }
 
+const Tabs = struct {
+    selected: usize = 0,
+    commits: usize = 0,
+
+    fn view(s: *Tabs, c: *ui.Context) void {
+        const root = ui.div(c).column().p(10);
+        defer root.end();
+        const k = theme.colors(false);
+        if (groups.choicesLook(c, k, "Test tabs", &.{ "Summary", "Code", "Activity" }, s.selected, true, .tab, .tabs)) |selected| {
+            s.selected = selected;
+            s.commits += 1;
+        }
+    }
+};
+
+test "native word tabs are full 32 point targets with one Tab stop and arrow focus" {
+    var s: Tabs = .{};
+    var tester: ui.Tester = undefined;
+    try tester.init(t.allocator, .init(&s, Tabs.view), .{ .width = 500, .height = 120 });
+    defer tester.deinit();
+    tester.settle(0.1);
+    // One Tab stop for the group, as in every look.
+    try t.expectEqual(@as(usize, 1), tester.ctx.last_focusable_ids.items.len);
+    for ([_][]const u8{ "Summary", "Code", "Activity" }) |label| {
+        const r = tester.ctx.rects.get(try named(&tester.ctx, label)).?;
+        try t.expect(r.w >= 32 and r.h >= 32);
+    }
+    // Tabs sit 8 apart, without a well around them.
+    const summary = tester.ctx.rects.get(try named(&tester.ctx, "Summary")).?;
+    const code = tester.ctx.rects.get(try named(&tester.ctx, "Code")).?;
+    try t.expectApproxEqAbs(@as(f32, 8), code.x - (summary.x + summary.w), 0.5);
+    tester.key(.tab);
+    try t.expectEqual(try named(&tester.ctx, "Summary"), tester.ctx.focus);
+    tester.key(.right);
+    try t.expectEqual(try named(&tester.ctx, "Code"), tester.ctx.focus);
+    try t.expectEqual(@as(usize, 0), s.commits);
+    tester.key(.enter);
+    try t.expectEqual(@as(usize, 1), s.selected);
+    try t.expectEqual(@as(usize, 1), s.commits);
+    // Picking one never moves its neighbours: one weight for every word.
+    tester.settle(0.1);
+    const code_after = tester.ctx.rects.get(try named(&tester.ctx, "Code")).?;
+    const activity_after = tester.ctx.rects.get(try named(&tester.ctx, "Activity")).?;
+    try t.expectApproxEqAbs(code.x, code_after.x, 0.01);
+    try t.expectApproxEqAbs(code.w, code_after.w, 0.01);
+    try t.expect(activity_after.x > code_after.x + code_after.w);
+}
+
 fn menuView(a: *@import("app.zig").App, c: *ui.Context) void {
     @import("view_menus.zig").menus(c, a, theme.colors(false));
 }

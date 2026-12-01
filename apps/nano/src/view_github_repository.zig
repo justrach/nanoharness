@@ -157,7 +157,9 @@ fn listControls(c: *ui.Context, a: *App, k: theme.Colors, compact: bool, ready: 
         .closed => 1,
         .all => 2,
     };
-    if (groups.choices(c, k, "GitHub state filter", &.{ "Open", "Closed", "All" }, selected, ready, .radio_button)) |chosen|
+    // The shared segmented control, every segment a full 32-point target.
+    const opts = [_]groups.Option{ .{ .label = "Open" }, .{ .label = "Closed" }, .{ .label = "All" } };
+    if (groups.pick(c, k, "GitHub state filter", &opts, selected, ready, .radio_button, .settings)) |chosen|
         flow.list(a, s.list_kind, states[chosen]);
 }
 
