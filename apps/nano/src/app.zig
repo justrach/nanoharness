@@ -248,6 +248,10 @@ pub const View = struct {
     space_anchor: ?nanoui.ui.Rect = null,
     chip_anchor: ?nanoui.ui.Rect = null,
     model_picker: @import("model_picker.zig").State = .{},
+    /// The composer's model label rolls its next change: the user just
+    /// picked a model, agent or level. Other changes (a chat or tab
+    /// switch) show at once.
+    roll_model_label: bool = false,
     /// The context ring's hover card (view_context.zig).
     context: @import("view_context.zig").State = .{},
     agent_work: @import("view_agent_work.zig").State = .{},
@@ -2124,6 +2128,8 @@ pub const App = struct {
             a.view.subagent_steer.clear();
             a.view.model_picker.chip_width = null;
         }
+        // Another chat's model is not a pick: its label changes at once.
+        a.view.roll_model_label = false;
         if (!same and !a.nav_restoring) a.recordNav(a.selected, chat_id);
         if (!same) if (a.selected) |s| a.retireSlice(s);
         if (!same) a.selected = if (chat_id) |c| a.gpa.dupe(u8, c) catch null else null;
