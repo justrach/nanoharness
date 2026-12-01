@@ -59,7 +59,8 @@ const UiHarness = struct {
 
 fn fontButton(c: *ui.Context, label: []const u8, min_y: f32) !struct { id: u64, rect: ui.Rect } {
     for (c.a11y_items.items) |item| {
-        if (item.role != .button or !std.mem.eql(u8, item.label, label)) continue;
+        // One choice of a segmented group (`control_group.pick`).
+        if (item.role != .radio_button or !std.mem.eql(u8, item.label, label)) continue;
         const rect = c.rects.get(item.id) orelse continue;
         if (rect.y + rect.h < min_y) continue;
         return .{ .id = item.id, .rect = rect };
@@ -135,10 +136,12 @@ test "interface font picker renders accessible Nanosans, Geist, and System choic
     h.scrollToFonts();
 
     const header = h.t.findText("Interface font") orelse return error.MissingInterfaceFontHeading;
-    try testing.expect(h.t.hasText("Menus, sidebars, and conversation text. Choose the interface typeface and text size."));
-    try testing.expect(h.t.hasText("Terminal panes and shell output. Font family and size can't be changed in NanoHarness."));
-    try testing.expect(h.t.hasText("Code blocks, diffs, and workspace file editors. Font family and size can't be changed in NanoHarness."));
-    try testing.expect(h.t.hasText("Cycle size · 16 px"));
+    try testing.expect(h.t.hasText("Menus, sidebars, and conversation text."));
+    // The size is a stepper showing the size in use; code and terminal
+    // faces are a caption, not rows that can't be changed.
+    try testing.expect(h.t.hasText("16 px"));
+    try testing.expect(h.t.hasText("Code and terminal use Geist Mono."));
+    try testing.expect(!h.t.containsText("can't be changed"));
 
     const nano = try fontButton(&h.t.ctx, "Nanosans", header.y - 24);
     const geist = try fontButton(&h.t.ctx, "Geist", header.y - 24);
