@@ -150,6 +150,44 @@ pub fn applyScroll(c: *Context, dy: f32) bool {
     return false;
 }
 
+/// After `layout.arrange` placed box `index` (at `box`) and its children:
+/// its offset moves by however far `held.id` landed from `held.y` below
+/// its top, within its range, and the children move back by as much
+/// (`Style.scroll_anchor`).
+pub fn holdAnchor(c: *Context, index: u32, box: types.Rect, held: types.ScrollAnchor) void {
+    const n = c.node(index);
+    const target = findBox(c, n.first_child, held.id) orelse return;
+    const drift = c.node(target).rect.y - box.y - held.y;
+    if (@abs(drift) < 0.25) return;
+    const at = c.scroll.getPtr(n.id) orelse return;
+    const max = c.scroll_max.get(n.id) orelse return;
+    const next = std.math.clamp(at.* + drift, 0, max);
+    const moved = next - at.*;
+    if (moved == 0) return;
+    at.* = next;
+    if (n.style.follow_end) c.scroll_seen.put(c.gpa, n.id, next) catch {};
+    shiftBoxes(c, n.first_child, -moved);
+}
+
+fn findBox(c: *Context, first: u32, id: u64) ?u32 {
+    var child = first;
+    while (child != none) : (child = c.node(child).next) {
+        if (c.node(child).id == id) return child;
+        if (findBox(c, c.node(child).first_child, id)) |found| return found;
+    }
+    return null;
+}
+
+fn shiftBoxes(c: *Context, first: u32, dy: f32) void {
+    var child = first;
+    while (child != none) : (child = c.node(child).next) {
+        // From the window's corner, whatever scrolls (`arrange`).
+        if (c.node(child).style.fixed) continue;
+        c.node(child).rect.y += dy;
+        shiftBoxes(c, c.node(child).first_child, dy);
+    }
+}
+
 /// Resolves vertical scroll and rubber-band overscroll for box `n` in `layout.arrange`.
 pub fn arrangeScrollY(c: *Context, n: *const ctx_mod.Node, inner_main: f32, used: f32) f32 {
     const st = n.style;
