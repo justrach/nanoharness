@@ -1,7 +1,8 @@
 //! One Tab stop for a short horizontal choice group. Arrow/Home/End move focus;
 //! Enter/Space commit separately, so browsing focus never starts a host request.
-//! The one "pick one of N" control: GitHub's compact filters use `choices`,
-//! settings rows `pick` with the `.settings` look.
+//! The one "pick one of N" control: settings rows and the GitHub state
+//! filter use `pick` with the `.settings` look, the GitHub panes' section
+//! tabs the `.tabs` look (`choicesLook`).
 const std = @import("std");
 const ui = @import("nanoui").ui;
 const theme = @import("theme.zig");
@@ -28,15 +29,22 @@ pub const Look = enum {
     /// 32 tall segments in a borderless 36-point well, so a settings row's
     /// control is as tall as its tile and every segment is a full hit target.
     settings,
+    /// A row of words with no well, the chosen one in primary ink over a
+    /// 2-point accent rule: a pane's section tabs (Summary / Code /
+    /// Activity). Each word is a full 32-point target.
+    tabs,
 
     fn height(l: Look) f32 {
         return switch (l) {
             .compact => 24,
-            .settings => 32,
+            .settings, .tabs => 32,
         };
     }
-    fn inset(_: Look) f32 {
-        return 2;
+    fn inset(l: Look) f32 {
+        return switch (l) {
+            .compact, .settings => 2,
+            .tabs => 0,
+        };
     }
 };
 
@@ -52,6 +60,18 @@ pub fn choices(c: *ui.Context, k: theme.Colors, key: []const u8, labels: []const
     for (labels, 0..) |label, i| opts[i] = .{ .label = label };
     return pick(c, k, key, opts[0..labels.len], selected, enabled, role, .compact);
 }
+
+/// `choices` in another look.
+pub fn choicesLook(c: *ui.Context, k: theme.Colors, key: []const u8, labels: []const []const u8, selected: usize, enabled: bool, role: ui.A11yRole, look: Look) ?usize {
+    std.debug.assert(labels.len > 0 and labels.len <= 3);
+    var opts: [3]Option = undefined;
+    for (labels, 0..) |label, i| opts[i] = .{ .label = label };
+    return pick(c, k, key, opts[0..labels.len], selected, enabled, role, look);
+}
+
+const tab_pad_x: f32 = 4;
+const tab_gap: f32 = 8;
+const tab_text_size: f32 = 13;
 
 /// A segment's width in the `.settings` look: wide enough for its words at
 /// the selected weight, so choosing one never moves its neighbours.
@@ -76,6 +96,7 @@ pub fn pick(c: *ui.Context, k: theme.Colors, key: []const u8, options: []const O
     const group = switch (look) {
         .compact => well.bg(k.ink(if (k.dark) 0.045 else 0.04)).border(k.border).borderW(1),
         .settings => well.bg(k.ink(if (k.dark) 0.08 else 0.055)),
+        .tabs => well.gap(tab_gap),
     };
     defer group.end();
     c.addA11y(group.index, .group, key, "", false, true);
@@ -108,14 +129,17 @@ pub fn pick(c: *ui.Context, k: theme.Colors, key: []const u8, options: []const O
         ui.key(c, o.label);
         const is_selected = i == selected;
         // Concentric with the well: 8 outside, 2 in.
-        var b = ui.div(c).row().h(look.height()).px(pad_x).itemsCenter().rounded(6).control();
+        var b = ui.div(c).row().h(look.height()).px(if (look == .tabs) tab_pad_x else pad_x).itemsCenter().rounded(6).control();
         if (look == .settings) b = b.w(segmentWidth(c, o)).gap(icon_gap).justifyCenter();
-        if (is_selected) {
+        if (look == .tabs) {
+            b = b.bg(.transparent);
+        } else if (is_selected) {
             b = switch (look) {
                 .compact => b.bg(if (k.dark) k.wash(0.11) else k.background).border(if (k.dark) k.ink(0.08) else k.border).borderW(1),
                 // The one lit segment: a raised face on the well, edged
                 // in the strong border so it reads in both appearances.
                 .settings => b.bg(if (k.dark) k.wash(0.13) else k.background).border(if (k.dark) k.ink(0.14) else k.border_strong).borderW(1),
+                .tabs => unreachable,
             };
         } else {
             b = b.bg(.transparent);
@@ -124,7 +148,7 @@ pub fn pick(c: *ui.Context, k: theme.Colors, key: []const u8, options: []const O
         s.ids[i] = b.id();
         c.addA11y(b.index, role, o.label, "", is_selected, enabled);
         if (enabled) {
-            if (!is_selected) _ = b.hover(k.ink(if (k.dark) 0.05 else 0.045));
+            if (!is_selected and look != .tabs) _ = b.hover(k.ink(if (k.dark) 0.05 else 0.045));
             const interaction = c.interact(b.index, .{ .focusable = i == s.active });
             behavior.indicate(c, b, k, interaction.focused);
             if (interaction.clicked) {
@@ -134,7 +158,8 @@ pub fn pick(c: *ui.Context, k: theme.Colors, key: []const u8, options: []const O
                 c.changed = true;
             }
         }
-        const color = if (!enabled) k.faint else if (is_selected) k.text else k.muted;
+        const hot = enabled and look == .tabs and b.hovered();
+        const color = if (!enabled) k.faint else if (is_selected or hot) k.text else k.muted;
         if (o.icon) |name| {
             // Rule 4: centred on the line box the glyph's ink sat 0.75 pt
             // below the label's cap centre (measured at 2x); half a point up
@@ -142,6 +167,20 @@ pub fn pick(c: *ui.Context, k: theme.Colors, key: []const u8, options: []const O
             const lift = ui.div(c).row().offset(0, -0.5);
             defer lift.end();
             icons.icon(c, name, icon_size, color, 0);
+        }
+        if (look == .tabs) {
+            // Words that keep one weight, so choosing a tab never moves
+            // its neighbours.
+            const st: ui.TextStyle = .{ .size = tab_text_size, .line_height = 16, .weight = .medium, .color = color, .family = o.family };
+            ui.text(c, o.label, st);
+            if (is_selected) {
+                // A 2-point accent rule along the bottom of the 32-point
+                // target, exactly under the words: an absolute child is
+                // placed from the padded content box, where the words start.
+                const rule = ui.div(c).absolute().offset(0, look.height() - 2).w(@ceil(c.text.width(o.label, st))).h(2).rounded(1).bg(if (enabled) k.accent else k.faint);
+                rule.end();
+            }
+            continue;
         }
         ui.text(c, o.label, .{
             .size = if (look == .settings) text_size else compact_text_size,

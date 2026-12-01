@@ -769,6 +769,7 @@ for line in sys.stdin:
                 attachments: Vec::new(),
                 worktree: None,
                 resume: replay.then(|| "root".into()),
+                prompt_quotes: Vec::new(),
             };
             let (_steering, steering) = mpsc::channel(1);
             let controls = RunControls {

@@ -14,7 +14,7 @@ test "restore pending remote snapshots deduplicate local sends and render every 
     var h: Harness = undefined;
     try h.init(true);
     defer h.deinit();
-    const local = try feedback.begin(&h.a, "a", "local-message", "LOCAL_SYNTHETIC");
+    const local = try feedback.begin(&h.a, "a", "local-message", "LOCAL_SYNTHETIC", &.{});
     try snapshot(&h, "a",
         \\{"pendingPrompts":[{"messageId":"local-message","text":"LOCAL_SYNTHETIC","issuedAt":123},{"messageId":"remote-message","text":"SECOND_SYNTHETIC","issuedAt":124}]}
     );

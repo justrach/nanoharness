@@ -181,9 +181,32 @@ pub fn stateTip(buf: []u8, title: []const u8, state: ?[]const u8, badge: []const
     return std.fmt.bufPrint(buf, "{s} · {s} ({s})", .{ title, s, badge }) catch title;
 }
 
+/// A pane names itself in one header, the same in a window and in
+/// fullscreen. A Zen chat card carries its own context header
+/// (`view_chat_header.zig`) only where nothing above the card names the
+/// pane: not in fullscreen, which captions every pane above its card, and
+/// not under a split's row of pane headers. Developer names its panes in the
+/// title bar.
+pub fn cardHeader(zen: bool, full_screen: bool, pane_row: bool) bool {
+    return zen and !full_screen and !pane_row;
+}
+
 /// The "+N" chip's tooltip: how many tabs it holds.
 pub fn moreTip(buf: []u8, hidden: usize) []const u8 {
     return std.fmt.bufPrint(buf, "{d} more open tab{s}", .{ hidden, if (hidden == 1) "" else "s" }) catch "";
+}
+
+test "windowed chrome WC-1: a chat card carries its own header only where nothing above it names the pane" {
+    // A windowed Zen chat with no pane row: its card's header names it.
+    try std.testing.expect(cardHeader(true, false, false));
+    // A split's pane row already names each pane; fullscreen captions every
+    // pane above its card; Developer names panes in the title bar.
+    try std.testing.expect(!cardHeader(true, false, true));
+    try std.testing.expect(!cardHeader(true, true, false));
+    try std.testing.expect(!cardHeader(true, true, true));
+    for ([_]bool{ false, true }) |fs| for ([_]bool{ false, true }) |row| {
+        try std.testing.expect(!cardHeader(false, fs, row));
+    };
 }
 
 test "top bar density TBD-6b: a computer chip that returns never lets the project chip stay without it" {

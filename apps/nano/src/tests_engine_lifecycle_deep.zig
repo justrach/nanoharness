@@ -120,7 +120,7 @@ test "deep lifecycle rejected local send restores a prompt never an agent questi
     try ask(&a);
     a.composer.set("");
     const feedback = @import("app_send_feedback.zig");
-    const pending = try feedback.begin(&a, "a", "message", "Failed synthetic prompt");
+    const pending = try feedback.begin(&a, "a", "message", "Failed synthetic prompt", &.{});
     pending.onReply(0, .{ .err = "Synthetic send rejection" });
     feedback.reap(&a);
     try testing.expectEqualStrings("", a.composer.text());
@@ -322,7 +322,7 @@ test "deep lifecycle live progress and remote pending ownership end when panes h
     try testing.expect(try a.tabs.split(.horizontal));
     a.tabs.setCurrent("b");
     a.select("b", null);
-    const pending = try feedback.begin(&a, "a", "remote", "Synthetic remote pending");
+    const pending = try feedback.begin(&a, "a", "remote", "Synthetic remote pending", &.{});
     pending.remote = true;
     pending.finished = true;
     _ = progress.tick(&a, 0);

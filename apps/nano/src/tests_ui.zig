@@ -1512,6 +1512,19 @@ test "Settings › GitHub CI: the concurrent-jobs stepper stays within 1…8; Di
     try testing.expect(!h.t.hasText("40"));
     try githubRunners(&h, "{\"available\": true, \"enabled\": true, \"installations\": [{\"installationId\": \"1\", \"account\": \"studio\", \"maxConcurrent\": 0, \"repos\": [{\"fullName\": \"studio/site\", \"enabled\": true}]}], \"sizes\": [{\"key\": \"standard\", \"cpu\": 2, \"memoryGiB\": 4, \"pricePerHourMicroUsd\": 100000}]}");
     try testing.expect(h.t.hasText("1"));
+    // The bare "−" and "+" are 32-point targets that say what they do.
+    for ([_][]const u8{ "Fewer concurrent jobs", "More concurrent jobs" }) |label| {
+        const item = for (h.t.ctx.a11y_items.items) |it| {
+            if (std.mem.eql(u8, it.label, label)) break it;
+        } else return error.MissingStepper;
+        const r = h.t.ctx.nodes.items[item.node_index].rect;
+        try testing.expect(r.w >= 32 and r.h >= 32);
+        h.t.moveTo(600, 200);
+        h.t.advance(0.5);
+        h.t.moveTo(r.x + r.w / 2, r.y + r.h / 2);
+        h.t.advance(0.8);
+        if (comptime @import("view_tooltip.zig").has) try testing.expectEqualStrings(label, h.t.tooltipText() orelse "");
+    }
     try h.t.clickText("Disconnect");
     h.t.settle(1);
     try testing.expect(h.t.hasText("Disconnect for good?"));

@@ -27,6 +27,8 @@ test {
     _ = @import("tests_git_workflow.zig");
     _ = @import("tests_github_repository.zig");
     _ = @import("tests_github_responsive.zig");
+    _ = @import("tests_github_polish.zig");
+    _ = @import("github_display.zig");
     _ = @import("tests_control_behavior.zig");
     _ = @import("tests_control_navigation.zig");
     _ = @import("tests_composer_dock_layout.zig");
@@ -140,6 +142,7 @@ test {
     _ = @import("tests_ui_split.zig");
     _ = @import("tests_ui_tab_strip.zig");
     _ = @import("tests_ui_top_bar_density.zig");
+    _ = @import("tests_ui_windowed_chrome.zig");
     _ = @import("tests_streaming.zig");
     _ = @import("tests_ui_streaming_visibility.zig");
     _ = @import("tests_ui_redraw.zig");

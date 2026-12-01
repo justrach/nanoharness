@@ -120,6 +120,21 @@ change.
 |---|---|---|---|---|
 | TBD-6b | Last frame showed the project chip with no computer to name; now there is one, with too little room (added by the breaker: mutant M-b) | The project chip goes too: never a project chip without the computer chip | rule | `top bar density TBD-6b: a computer chip that returns never lets the project chip stay without it` |
 
+## Third pass: one header per pane (the rest of #249)
+
+Rule `cardHeader` in `top_bar_rules.zig`; view tests
+in `apps/nano/src/tests_ui_windowed_chrome.zig`. No Lean model: the rule
+is not part of `TopBarDensity.lean`'s shed, roll-up or tween proofs, and is
+one boolean expression checked over every input by WC-1.
+
+| Id | The user or caller | Then | Layer | Test |
+|---|---|---|---|---|
+| WC-1 | Asks whether a chat card draws its own header, for every mode, fullscreen and pane row | Only a windowed Zen card with no pane row above it | rule | `windowed chrome WC-1: a chat card carries its own header only where nothing above it names the pane` |
+| WC-2 | Splits Alpha and Beta side by side in a Zen window, then goes fullscreen | Each title once over the panes, the unfocused pane's project nowhere, and the same counts in fullscreen. Failed before the fix: each title twice | UI tree | `windowed chrome WC-2: a Zen split names each pane once, in its pane header, as fullscreen does` |
+| WC-2w | WC-2 laid out with Windows' caption room (`window_chrome.useMetricsOf(.windows)`) | The same | UI tree | `windowed chrome WC-2w: with Windows caption buttons too, a Zen split names each pane once` |
+| WC-3 | Stacks the two (no pane row) | Each card keeps its own header, each title once | UI tree | `windowed chrome WC-3: a stacked split, with no pane row, keeps each card's own header` |
+| WC-5 | Opens the fullscreen top peek over one chat, then closes it | One Exit full screen while it is open (the peek's), the header's icon again once it closes. Failed before the fix: two | UI tree | `windowed chrome WC-5: the fullscreen top peek offers Exit full screen once` |
+
 ## What this change does not cover
 
 - The "+N" list closes at once: closing removes its rows and their
