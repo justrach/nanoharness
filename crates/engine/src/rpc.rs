@@ -725,9 +725,15 @@ struct McpAppFetchResourceParams {
 struct McpAppCallToolParams {
     server_name: String,
     tool_name: String,
+    /// From the `McpAppFetchResource` reply; the call runs against what that
+    /// fetch pinned.
+    app_session_id: String,
     #[serde(default)]
     arguments: Option<serde_json::Value>,
+    /// Accepted for older desktops and ignored: the session's pinned working
+    /// directory is used, so a call can't re-point the app at another config.
     #[serde(default)]
+    #[allow(dead_code)]
     cwd: Option<String>,
 }
 
@@ -4793,6 +4799,7 @@ impl RpcService for EngineRpc {
                 let cg_key = crate::codegraff_auth::CodegraffAuth::shared(self.repos.data_dir())
                     .current_key();
                 let resource = crate::mcp_apps::fetch_resource(
+                    crate::mcp_apps::McpAppSessions::global(),
                     &home,
                     p.cwd.as_deref().map(std::path::Path::new),
                     &p.server_name,
@@ -4811,8 +4818,9 @@ impl RpcService for EngineRpc {
                 let cg_key = crate::codegraff_auth::CodegraffAuth::shared(self.repos.data_dir())
                     .current_key();
                 let result = crate::mcp_apps::call_tool(
+                    crate::mcp_apps::McpAppSessions::global(),
                     &home,
-                    p.cwd.as_deref().map(std::path::Path::new),
+                    &p.app_session_id,
                     &p.server_name,
                     &p.tool_name,
                     p.arguments,

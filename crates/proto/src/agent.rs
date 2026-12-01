@@ -580,6 +580,11 @@ pub struct McpAppResource {
     pub csp: McpAppCsp,
     #[serde(default)]
     pub allowed_app_tools: Vec<String>,
+    /// Opaque engine-side session pinned to the server's resolved URL and
+    /// auth decision at fetch time; every `McpAppCallTool` for this app
+    /// presents it.
+    #[serde(default)]
+    pub app_session_id: String,
 }
 
 /// Summary of an interactive MCP App resource offered by a server (`McpAppList`).
