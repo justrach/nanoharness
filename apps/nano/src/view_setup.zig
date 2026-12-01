@@ -911,7 +911,7 @@ fn effortPane(c: *ui.Context, a: *App, k: theme.Colors, s: *Setup, right_w: f32)
             const r = ui.div(c).row().w(right_w).gap(10).itemsCenter();
             defer r.end();
             ui.key(c, "setup-effort-less");
-            if (kit.iconButton(c, k, .@"alt-arrow-left", .{ .size = 30, .radius = 8, .icon = 14 })) nudge(a, -1);
+            if (kit.iconButton(c, k, .@"alt-arrow-left", .{ .size = 30, .radius = 8, .icon = 14, .label = "Faster" })) nudge(a, -1);
             {
                 const bars = ui.div(c).row().grow().w(0).gap(4);
                 defer bars.end();
@@ -926,7 +926,7 @@ fn effortPane(c: *ui.Context, a: *App, k: theme.Colors, s: *Setup, right_w: f32)
                 }
             }
             ui.key(c, "setup-effort-more");
-            if (kit.iconButton(c, k, .@"alt-arrow-right", .{ .size = 30, .radius = 8, .icon = 14 })) nudge(a, 1);
+            if (kit.iconButton(c, k, .@"alt-arrow-right", .{ .size = 30, .radius = 8, .icon = 14, .label = "Deeper" })) nudge(a, 1);
         }
         ui.text(c, c.print("Level {d} of {d}", .{ at + 1, x.levels.len }), set.st(c, 12, .{ .tabular = true, .color = k.faint }));
     };

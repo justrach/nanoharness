@@ -966,7 +966,7 @@ fn lane(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, hovered: b
         const buf = c.alloc().alloc(u8, 32) catch return;
         ui.text(c, formatTimestamp(buf, e.created_ms, @import("accounts.zig").localOffset(e.created_ms)), .{ .size = 12, .line_height = 12 * 1.618, .color = k.muted.alpha(0.55) });
     }
-    if (kit.copyButton(c, k, &a.view.copy_feedback, .{ .size = 24, .radius = 6, .icon = 14 })) {
+    if (kit.copyButton(c, k, &a.view.copy_feedback, .{ .size = 24, .radius = 6, .icon = 14, .label = "Copy message" })) {
         var text: std.ArrayList(u8) = .empty;
         for (e.parts.items) |*p| if (p.kind == .text) {
             if (text.items.len > 0) text.appendSlice(c.alloc(), "\n\n") catch {};
@@ -1496,7 +1496,7 @@ fn messageChip(c: *ui.Context, feedback: *kit.CopyFeedback, k: theme.Colors, lab
         ui.spacer(c);
         var copy_colors = k;
         copy_colors.hover = tone.alpha(0.12);
-        if (kit.copyButton(c, copy_colors, feedback, .{ .size = 20, .icon = 12, .color = ink.alpha(0.8) })) c.clipboard.write(c.clipboard.ctx, message);
+        if (kit.copyButton(c, copy_colors, feedback, .{ .size = 20, .icon = 12, .color = ink.alpha(0.8), .label = "Copy message" })) c.clipboard.write(c.clipboard.ctx, message);
     }
     // GPUI's line height (phi), as the GPUI renderer draws the chip.
     ui.text(c, message, rows_st(c, 12, .{ .wrap = true, .color = k.text.alpha(0.8) }));

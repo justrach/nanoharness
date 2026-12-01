@@ -461,7 +461,7 @@ fn codeBlock(c: *ui.Context, lang: []const u8, src: []const u8, feedback: *kit.C
             }
         };
         ui.key(c, "code-copy");
-        if (kit.copyButton(c, k, feedback, .{ .size = 22, .radius = 5, .icon = 12 })) c.clipboard.write(c.clipboard.ctx, src);
+        if (kit.copyButton(c, k, feedback, .{ .size = 22, .radius = 5, .icon = 12, .label = "Copy code" })) c.clipboard.write(c.clipboard.ctx, src);
     }
     _ = c.leaf(.{ .width = .fill, .height = .{ .px = 1 }, .background = k.border }, .none, null);
     if (can_draw_mermaid and !show_source) {

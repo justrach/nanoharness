@@ -235,7 +235,7 @@ fn menu(c: *ui.Context, a: *App, k: theme.Colors, r: ui.Rect) void {
         icons.icon(c, iconOf(act.icon), 15, k.muted, 0);
         ui.text(c, label, .{ .size = 13, .color = k.text });
         ui.spacer(c);
-        if (kit.iconButton(c, k, .@"settings-minimalistic", .{ .size = 22, .radius = 5, .icon = 14 })) {
+        if (kit.iconButton(c, k, .@"settings-minimalistic", .{ .size = 22, .radius = 5, .icon = 14, .label = "Edit action" })) {
             actions.openEditor(a, act);
             return;
         }
@@ -486,7 +486,12 @@ pub fn dock(c: *ui.Context, a: *App, k: theme.Colors) void {
         }
         if (close) |i| return actions.closeRun(a, i);
         ui.spacer(c);
-        if (kit.iconButton(c, k, .close, .{ .size = 24, .icon = 12 })) x.dock_open = false;
+        if (kit.iconButton(c, k, .close, .{
+            .size = 24,
+            .icon = 12,
+            .label = "Close terminal & action runs",
+            .tip = .{ .text = @import("view_tooltip.zig").withKey(c, &a.settings, "Close terminal & action runs", "toggleTerminal") },
+        })) x.dock_open = false;
     }
     const r = &x.runs.items[x.dock_active];
     if (r.block != null) terminalKeys(c, a, k, r);
