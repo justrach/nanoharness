@@ -535,3 +535,136 @@ test "top bar density TBD-20: under reduced motion controls appear at once; on f
     try testing.expectEqual(@as(f32, 0), strip.panes[0].controls_opacity);
     try testing.expect(!h.t.ctx.animating);
 }
+
+test "top bar density TBD-23: a split tab keeps a titled pane's name while its focused pane is a new chat" {
+    try testing.expectEqualStrings("Beta", bar.splitTabTitle("Beta", "Alpha", "Alpha"));
+    // ⌘D focuses a new, untitled pane: the tab keeps the last titled one.
+    try testing.expectEqualStrings("Alpha", bar.splitTabTitle(null, "Alpha", "Gamma"));
+    // That pane closed: any pane with a title.
+    try testing.expectEqualStrings("Gamma", bar.splitTabTitle(null, null, "Gamma"));
+    try testing.expectEqualStrings("New tab", bar.splitTabTitle(null, null, null));
+    // A title sits centred on its mark over an empty chip row, on the first
+    // line above chips, never outside the header's two lines.
+    try testing.expectEqual(@as(u32, 7), bar.titleDy(true));
+    try testing.expectEqual(@as(u32, 0), bar.titleDy(false));
+}
+
+test "top bar density TBD-24: Cmd+D never renames the split tab; its count ticks; New tab only when no pane has a title" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    @import("top_bar_motion.zig").reset();
+    h.t.settle(1);
+    for ([_]usize{ 2, 3 }) |n| {
+        h.press(.{ .key = 'd', .cmd = true });
+        try testing.expectEqual(n, h.a.tabs.layout().?.panes.items.len);
+        try testing.expect(h.a.selected == null);
+        try testing.expect(topText(&h, "Alpha") != null);
+        try testing.expect(topText(&h, "New tab") == null);
+        var buf: [4]u8 = undefined;
+        try testing.expect(topText(&h, std.fmt.bufPrint(&buf, "{d}", .{n}) catch unreachable) != null);
+    }
+    // A tab of new chats alone reads New tab.
+    h.a.newTab();
+    h.t.settle(1);
+    h.press(.{ .key = 'd', .cmd = true });
+    try testing.expect(topText(&h, "New tab") != null);
+}
+
+test "top bar density TBD-25: focus slides one highlight from pane to pane and retargets mid-way" {
+    var h: Harness = undefined;
+    try initSplit(&h);
+    defer h.deinit();
+    const strip = &h.a.view.strip;
+    try testing.expect(strip.glide == null);
+    const from = strip.panes[1].slot_rect.?;
+    const to = strip.panes[0].slot_rect.?;
+    h.a.focusPane(0);
+    h.t.frame();
+    h.t.frame();
+    const mid = strip.glide orelse return error.FocusDidNotGlide;
+    try testing.expect(mid.x < from.x and mid.x > to.x);
+    // Back before it lands: it turns from where it is (it is still on its
+    // way left in the frame focus returns), never from either end.
+    h.a.focusPane(1);
+    h.t.frame();
+    const turn = strip.glide orelse return error.FocusDidNotGlide;
+    h.t.frame();
+    const back = strip.glide orelse return error.FocusDidNotGlide;
+    try testing.expect(turn.x < mid.x and turn.x > to.x);
+    try testing.expect(back.x > turn.x and back.x < from.x);
+    h.t.settle(1);
+    try testing.expect(strip.glide == null);
+    try testing.expect(!h.t.ctx.animating);
+}
+
+test "top bar density TBD-26: an unfocused title sits centred on its mark and rises as focus brings its chips" {
+    var h: Harness = undefined;
+    try initSplit(&h);
+    defer h.deinit();
+    // Both panes on one computer: the unfocused pane's chip row is empty.
+    try replace(&h.a.chats,
+        \\[{"id":"a","deviceId":"local","title":"Alpha","spaceId":"local-project","archived":false},
+        \\ {"id":"b","deviceId":"local","title":"Beta","spaceId":"local-project","archived":false}]
+    );
+    h.t.settle(1);
+    const strip = &h.a.view.strip;
+    try testing.expectEqual(@as(f32, 7), strip.panes[0].title_dy);
+    try testing.expectEqual(@as(f32, 0), strip.panes[1].title_dy);
+    const x0 = strip.panes[0].title_x;
+    h.a.focusPane(0);
+    h.t.frame();
+    h.t.frame();
+    try testing.expect(strip.panes[0].title_dy > 0 and strip.panes[0].title_dy < 7);
+    h.t.settle(1);
+    try testing.expectEqual(@as(f32, 0), strip.panes[0].title_dy);
+    try testing.expectEqual(@as(f32, 7), strip.panes[1].title_dy);
+    try testing.expectEqual(x0, strip.panes[0].title_x);
+}
+
+test "top bar density TBD-27: a chip that goes fades in place before its room collapses" {
+    var h: Harness = undefined;
+    try initSplit(&h);
+    defer h.deinit();
+    const strip = &h.a.view.strip;
+    // Alpha's computer differs from the focused Beta's: shown.
+    try testing.expectEqual(@as(f32, 1), strip.panes[0].computer_opacity);
+    try replace(&h.a.chats,
+        \\[{"id":"a","deviceId":"remote","title":"Alpha","spaceId":"remote-project","archived":false},
+        \\ {"id":"b","deviceId":"remote","title":"Beta","spaceId":"remote-project","archived":false}]
+    );
+    h.t.frame();
+    h.t.frame();
+    try testing.expect(!strip.panes[0].computer);
+    try testing.expect(strip.panes[0].computer_opacity > 0 and strip.panes[0].computer_opacity < 1);
+    h.t.settle(1);
+    try testing.expectEqual(@as(f32, 0), strip.panes[0].computer_opacity);
+}
+
+test "top bar density TBD-28: the first Cmd+D morphs the tab into the split pill, and back when the split closes" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    @import("top_bar_motion.zig").reset();
+    h.a.settings.applyUiMode(.developer);
+    h.t.settle(1);
+    const single_w = h.a.view.strip.top_pill_w;
+    try testing.expect(single_w > 0);
+    _ = h.t.shortcut(.{ .key = 'd', .cmd = true });
+    h.t.frame();
+    h.t.frame();
+    const mid = h.a.view.strip.top_pill_w;
+    h.t.settle(1);
+    const split_w = h.a.view.strip.top_pill_w;
+    try testing.expect(split_w != single_w);
+    try testing.expect((mid - single_w) * (mid - split_w) < 0);
+    // ⌘W closes the new pane: back to the single tab, eased the other way.
+    _ = h.t.shortcut(.{ .key = 'w', .cmd = true });
+    h.t.frame();
+    h.t.frame();
+    const back = h.a.view.strip.top_pill_w;
+    h.t.settle(1);
+    try testing.expect(h.a.tabs.layout() == null or h.a.tabs.layout().?.panes.items.len == 1);
+    try testing.expectApproxEqAbs(single_w, h.a.view.strip.top_pill_w, 0.5);
+    try testing.expect((back - split_w) * (back - single_w) < 0);
+}

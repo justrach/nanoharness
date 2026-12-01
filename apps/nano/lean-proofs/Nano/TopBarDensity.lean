@@ -11,7 +11,10 @@
       one of them.
   (2) A pane header sheds inner tabs, then the project chip, then the
       computer chip; nothing is drawn below its normal size; the parts add
-      up to the pane; the title's place never depends on focus or hover.
+      up to the pane. The title's x never moves: the layout never reads
+      focus or hover. Its y moves only when focus changes what the chip row
+      under it shows (`titleDy`): centred on its mark over an empty row,
+      on the first line above chips.
   (3) Hysteresis: what a pane drew last frame never keeps a control that
       no longer fits, and a wobble of a few points flips the header once.
   (4) Every top-bar tween (`move`, `fade`, `swap`: ease-out quint) is
@@ -122,6 +125,21 @@ theorem title_x_fixed (w n : Nat) (p c : Bool) (prev : Option Shed) (f h : Bool)
 theorem controls_keep_hit_size (w n : Nat) (p c : Bool) (prev : Option Shed) (f h : Bool) :
     (paneShed w n p c prev f h).reserve ≥ 2 * controlW := by
   simp [paneShed, controlsReserve, controlW]
+
+/-- A title's offset below the header's first line: half a 14 pt line over
+    an empty chip row, none above chips. Nothing else moves it. -/
+def titleLine : Nat := 14
+
+def titleDy (chipRowEmpty : Bool) : Nat := if chipRowEmpty then titleLine / 2 else 0
+
+theorem title_y_only_by_chip_row (e : Bool) :
+    titleDy e = if e then 7 else 0 := by
+  cases e <;> rfl
+
+/-- The title never leaves its line: centred, it is still inside the
+    header's two lines (14 + 14). -/
+theorem title_stays_in_header (e : Bool) : titleDy e + titleLine ≤ 2 * titleLine := by
+  cases e <;> decide
 
 /-- One cell: shed order, readable chips, and conservation. -/
 def shedCell (w n : Nat) (p c : Bool) (prev : Option Shed) : Bool :=

@@ -4,8 +4,9 @@
 //!   tabs into a "+N" chip, then the project chip, then the computer chip)
 //!   and never draws a control below its normal size (`paneShed`).
 //! - The space for a pane's chevron and close is always reserved, so its
-//!   title never moves when focus or hover changes: `paneShed` doesn't read
-//!   either.
+//!   title's x never moves when focus or hover changes: `paneShed` doesn't
+//!   read either. Its y moves only when focus changes what the chip row
+//!   under it shows (`titleDy`): centred on its mark over an empty row.
 //! - A surface that stands for several sessions shows the loudest of their
 //!   states (`rollUp`): pane, split tab and "+N" chip alike.
 //! - A split that would leave a pane narrower than `min_pane_w` is refused
@@ -152,6 +153,24 @@ pub const Pill = struct { title: []const u8, badge: ?usize };
 
 pub fn workspacePill(focused_title: ?[]const u8, panes: usize) Pill {
     return .{ .title = focused_title orelse "New tab", .badge = if (panes > 1) panes else null };
+}
+
+/// A split tab's title: its focused pane's chat; while that pane is a new
+/// chat with no title yet, the last focused pane that had one (still a pane
+/// of the split); else any pane's; "New tab" only when no pane has a title.
+/// So ⌘D, which focuses a new empty pane, never renames the tab.
+pub fn splitTabTitle(focused: ?[]const u8, remembered: ?[]const u8, any_pane: ?[]const u8) []const u8 {
+    return focused orelse remembered orelse any_pane orelse "New tab";
+}
+
+/// How far a pane's title sits below the header's first line: centred on
+/// its state mark (half a 14 line) while its chip row is empty, on the
+/// first line once chips show under it. Only `y`: the title's `x` is
+/// `lead_w` always.
+pub const title_line: u32 = 14;
+
+pub fn titleDy(chip_row_empty: bool) u32 {
+    return if (chip_row_empty) title_line / 2 else 0;
 }
 
 /// An icon-only state's tooltip: "Title · State", and its chord's badge in

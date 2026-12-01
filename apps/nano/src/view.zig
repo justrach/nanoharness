@@ -708,6 +708,22 @@ fn panes(c: *ui.Context, a: *App, k: theme.Colors, s: *tabs.Split, widths: *[tab
     const zen = a.settings.uiMode() == .zen;
     const ws_gutter = chrome.zen_gutter;
     const child_parent = if (githubChildInSplit(a)) @import("app_github_repository.zig").parentPane(a) else null;
+    // The focused pane's border glides to the pane that takes focus
+    // (`focus_glide`), with the header's highlight; at rest it is the
+    // focused pane's own border again, exactly where the layout puts it.
+    const body_glide: ?ui.Rect = blk: {
+        if (s.panes.items.len < 2 or s.focus >= tabs.max_panes) break :blk null;
+        const was = a.view.strip.panes[s.focus];
+        const r = was.body_rect orelse break :blk null;
+        const instant = @import("view_tab_strip_render.zig").chromeMoving(c, a) or
+            @import("top_bar_motion.zig").windowResizing(c) or a.view.strip.body_ws != a.tabs.active;
+        break :blk @import("top_bar_motion.zig").glide(c, "pane-body-focus", r, instant);
+    };
+    a.view.strip.body_ws = a.tabs.active;
+    if (body_glide) |g| {
+        ui.key(c, "pane-body-focus");
+        ui.div(c).fixed().offset(g.x, g.y).size(g.w, g.h).rounded(chrome.zen_radius).border(k.accent.alpha(0.45)).borderW(1).layer(1).end();
+    }
     for (s.panes.items, s.shares.items, 0..) |chat, share, ix| {
         ui.key(c, c.print("pane-{d}", .{ix}));
         if (ix > 0) divider(c, a, k, ix, across, total, ws_gutter);
@@ -735,8 +751,13 @@ fn panes(c: *ui.Context, a: *App, k: theme.Colors, s: *tabs.Split, widths: *[tab
                 @import("view_fullscreen_chrome.zig").chatHeader(c, a, k, ix, pane_chat, slot_w, ix == s.focus, true);
             }
             const bpct = @import("ux_rules.zig").FocusAndClose.splitPaneBorderPct(@intCast(s.panes.items.len), ix == s.focus);
+            // Keyed, so its rectangle is found again next frame (the border's glide).
+            ui.key(c, c.print("pane-body-{d}", .{ix}));
             var pane = panel_chrome.bodyForOn(c, k, zen, a.view.full_screen).clip().grow().wFull().h(0);
-            if (bpct == 100) {
+            if (ix < tabs.max_panes) a.view.strip.panes[ix].body_rect = c.rects.get(c.node(pane.index).id);
+            // While focus moves, one border glides between the panes (below);
+            // at rest the focused pane draws its own.
+            if (bpct == 100 and body_glide == null) {
                 pane = pane.border(k.accent.alpha(0.45));
             } else if (bpct > 0) {
                 pane = pane.border(if (a.view.full_screen) ui.Color.white.alpha(0.12) else k.border.alpha(0.55));

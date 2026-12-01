@@ -52,27 +52,77 @@ fn idOf(m: Motion, key: []const u8) u64 {
 }
 
 pub fn value(c: *ui.Context, m: Motion, key: []const u8, target: f32) f32 {
+    return step(c, m, key, target, .{}).value;
+}
+
+pub const Options = struct {
+    /// Where a value seen for the first time starts (else at its target):
+    /// a pill that is born from another one's size.
+    from: ?f32 = null,
+    /// At its target at once: the window, the sidebar or a new split is
+    /// moving everything this frame, and a tween would trail behind.
+    instant: bool = false,
+};
+
+pub const Sample = struct { value: f32, moving: bool };
+
+/// `value`, with options, and whether it is still on its way.
+pub fn step(c: *ui.Context, m: Motion, key: []const u8, target: f32, o: Options) Sample {
     const id = idOf(m, key);
     const token = m.token();
     const s = find(id) orelse {
         const fresh = claim(id);
-        fresh.* = .{ .key = id, .used = true, .ctx = @intFromPtr(c), .frame = c.frame, .tween = .at(target, token) };
-        return target;
+        fresh.* = .{ .key = id, .used = true, .ctx = @intFromPtr(c), .frame = c.frame, .tween = .at(o.from orelse target, token) };
+        if (o.from == null or o.instant or reduced(c)) {
+            fresh.tween = .at(target, token);
+            return .{ .value = target, .moving = false };
+        }
+        fresh.tween.retarget(target, c.time);
+        c.animationFrame();
+        return .{ .value = fresh.tween.sample(c.time), .moving = true };
     };
     // Mounted without a break (this frame or the last one, in this window):
-    // anything else is a first paint and shows at once.
+    // anything else is a first paint and shows at once, unless it is born
+    // `from` somewhere.
     const continuous = s.ctx == @intFromPtr(c) and (s.frame == c.frame or s.frame + 1 == c.frame);
     s.ctx = @intFromPtr(c);
     s.frame = c.frame;
-    if (!continuous or reduced(c)) {
+    if (!continuous and o.from != null and !o.instant and !reduced(c)) s.tween = .at(o.from.?, token);
+    if ((!continuous and o.from == null) or o.instant or reduced(c)) {
         s.tween = .at(target, token);
-        return target;
+        return .{ .value = target, .moving = false };
     }
     s.tween.token = token;
     s.tween.retarget(target, c.time);
     const v = s.tween.sample(c.time);
-    if (!s.tween.settled(c.time)) c.animationFrame();
-    return v;
+    const moving = !s.tween.settled(c.time);
+    if (moving) c.animationFrame();
+    return .{ .value = v, .moving = moving };
+}
+
+/// A rectangle gliding to `target` (`focus_glide`), or null at rest: then
+/// the caller draws the highlight on its box itself, exactly where the
+/// layout puts it. `instant` while everything moves at once.
+pub fn glide(c: *ui.Context, key: []const u8, target: ui.Rect, instant: bool) ?ui.Rect {
+    var moving = false;
+    var out: ui.Rect = undefined;
+    inline for (.{ "x", "y", "w", "h" }) |f| {
+        const s = step(c, .focus_glide, c.print("{s}-{s}", .{ key, f }), @field(target, f), .{ .instant = instant });
+        @field(out, f) = s.value;
+        moving = moving or s.moving;
+    }
+    return if (moving) out else null;
+}
+
+/// The last non-zero count keyed `key`: what a leaving "+N" chip still says
+/// while it fades.
+pub fn lastCount(key: []const u8, n: usize) usize {
+    var h = std.hash.Wyhash.init(0x636f756e);
+    h.update(key);
+    const id = h.final();
+    const s = find(id) orelse claim(id);
+    if (n > 0) s.tween = .at(@floatFromInt(n), .swap);
+    return @intFromFloat(@max(0, s.tween.to));
 }
 
 /// How far (0 to 1, eased) the value keyed `key` has come since its target
@@ -103,22 +153,42 @@ pub fn transition(c: *const ui.Context, m: Motion) ui.motion.Transition {
 /// follows at once instead of trailing behind. Apply with `Div.motion`; key
 /// the box first (`ui.key`).
 pub fn slide(c: *ui.Context, chrome_moving: bool) ui.motion.Frame {
-    const tr: ui.motion.Transition = if (chrome_moving or chromeMoved(c)) .instant else transition(c, .tab_slide);
+    const tr: ui.motion.Transition = if (chrome_moving or windowResizing(c)) .instant else transition(c, .tab_slide);
     return ui.motion.frame(c, .{ .layout = true, .transition = tr });
 }
 
-var last_size: ui.Size = .{};
-var last_size_frame: u64 = 0;
-var moved_frame: u64 = 0;
+/// A value watched from frame to frame: whether it changed this frame or the
+/// one before (in this window; another window starts afresh).
+const Watch = struct {
+    ctx: usize = 0,
+    frame: u64 = 0,
+    last: [2]f32 = .{ 0, 0 },
+    moved: ?u64 = null,
+
+    fn changed(w: *Watch, c: *ui.Context, v: [2]f32) bool {
+        if (w.ctx != @intFromPtr(c)) w.* = .{ .ctx = @intFromPtr(c), .frame = c.frame, .last = v };
+        if (w.frame != c.frame) {
+            if (w.last[0] != v[0] or w.last[1] != v[1]) w.moved = c.frame;
+            w.last = v;
+            w.frame = c.frame;
+        }
+        const m = w.moved orelse return false;
+        return c.frame <= m + 1;
+    }
+};
+
+var window_watch: Watch = .{};
+var sidebar_watch: Watch = .{};
 
 /// The window changed size this frame or the one before.
-fn chromeMoved(c: *ui.Context) bool {
-    if (last_size_frame != c.frame) {
-        if (last_size.w != c.size.w or last_size.h != c.size.h) moved_frame = c.frame;
-        last_size = c.size;
-        last_size_frame = c.frame;
-    }
-    return c.frame <= moved_frame + 1;
+pub fn windowResizing(c: *ui.Context) bool {
+    return window_watch.changed(c, .{ c.size.w, c.size.h });
+}
+
+/// The sidebar's width (`sidebar_w`) changed this frame or the one before:
+/// it is sliding open or shut, or being dragged.
+pub fn sidebarSliding(c: *ui.Context, sidebar_w: f32) bool {
+    return sidebar_watch.changed(c, .{ sidebar_w, 0 });
 }
 
 /// Tests only: forget every tween.

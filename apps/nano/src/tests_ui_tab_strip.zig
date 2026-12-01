@@ -556,6 +556,9 @@ test "unified strip: split slots own both titles without a second peer header" {
     for (h.t.ctx.nodes.items) |node| switch (node.content) {
         .text => |tx| {
             if (node.rect.x < h.a.view.sidebar_width) continue;
+            // The top row's split tab keeps Alpha's name while the focused
+            // pane is a new chat (`top_bar_rules.splitTabTitle`): not a header.
+            if (node.rect.y < chrome.header_height) continue;
             if (std.mem.eql(u8, tx.str, "Alpha")) {
                 try testing.expect(alpha == null);
                 try testing.expect(node.rect.y >= chrome.header_height and node.rect.y < h.a.view.chrome.y);
@@ -1951,8 +1954,9 @@ test "browse-style top tab bar highlights only the active tab in stable index or
     // 1. Active split workspace stays in its true slot (index 2) rather than jumping to slot 0.
     const t0 = topPrefix(&h.t.ctx, h.a.view.sidebar_width, "Maple Cache") orelse return error.MissingWorkspace0;
     const t1 = topPrefix(&h.t.ctx, h.a.view.sidebar_width, "Alder Stream") orelse return error.MissingWorkspace1;
-    // The active split tab reads as its focused pane: a new chat.
-    const t2 = h.topText("New tab") orelse return error.MissingActiveSplitTab;
+    // The active split tab keeps a titled pane's name while its focused pane
+    // is a new chat.
+    const t2 = topPrefix(&h.t.ctx, h.a.view.sidebar_width, "Willow Table") orelse return error.MissingActiveSplitTab;
     const t3 = topPrefix(&h.t.ctx, h.a.view.sidebar_width, "Spruce Build") orelse return error.MissingWorkspace3;
     const t4 = topPrefix(&h.t.ctx, h.a.view.sidebar_width, "Juniper Design") orelse return error.MissingWorkspace4;
     const t5 = topPrefix(&h.t.ctx, h.a.view.sidebar_width, "Linden Sync") orelse return error.MissingWorkspace5;

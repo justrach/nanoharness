@@ -1489,23 +1489,38 @@ pub const MotionToken = enum {
 pub const TopBarMotion = enum {
     split_title_swap,
     pane_count_tick,
-    pane_controls_fade,
-    shed_control_fade,
-    shed_control_scale,
-    more_chip_fade,
-    more_chip_scale,
     more_count_tick,
-    more_list_grow,
-    more_list_fade,
-    computer_chip_fade,
     state_mark_swap,
+    /// The chevron and close of a pane without focus, on hover.
+    pane_controls_fade,
+    /// A project or computer chip coming or going, shed by width or by focus.
+    chip_fade,
+    more_chip_fade,
+    more_list_fade,
+    /// A pane title's weight and colour as focus arrives or leaves.
+    title_emphasis,
+    /// A tab's second line as it becomes a split pill and back.
+    subline_fade,
+    /// The room a chip holds: it grows in and collapses after it fades.
+    chip_slot,
+    more_chip_slot,
+    more_list_grow,
     tab_slide,
+    /// The one focus highlight (header box, pane border) sliding to the
+    /// pane that takes focus.
+    focus_glide,
+    /// A pane title rising to the first line as its chip row fades in.
+    title_lift,
+    /// A tab's width and height: a split tab's title changing, the first
+    /// ⌘D turning a tab into a split pill, new tabs taking room.
+    pill_resize,
+    subline_size,
 
     pub fn token(m: TopBarMotion) MotionToken {
         return switch (m) {
             .split_title_swap, .pane_count_tick, .more_count_tick, .state_mark_swap => .swap,
-            .pane_controls_fade, .shed_control_fade, .more_chip_fade, .more_list_fade, .computer_chip_fade => .fade,
-            .shed_control_scale, .more_chip_scale, .more_list_grow, .tab_slide => .move,
+            .pane_controls_fade, .chip_fade, .more_chip_fade, .more_list_fade, .title_emphasis, .subline_fade => .fade,
+            .chip_slot, .more_chip_slot, .more_list_grow, .tab_slide, .focus_glide, .title_lift, .pill_resize, .subline_size => .move,
         };
     }
 };

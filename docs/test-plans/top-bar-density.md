@@ -71,6 +71,28 @@ expression it had inline.
 | P-3 | Lean: every threshold wobbled | `wobble_cube_holds` | proof | `Nano/TopBarDensity.lean` |
 | P-4 | Lean: each token monotone, ≤ 1000‰, 0 at start, ≥ 900‰ at half time, exactly 1000‰ and no frame from its end | `tween_cube_holds` | proof | `Nano/TopBarDensity.lean` |
 
+## Second pass: interaction
+
+| Id | The user or caller | Then | Layer | Test |
+|---|---|---|---|---|
+| TBD-23 | Names a split tab whose focused pane is a new chat; sits a title over an empty chip row | The last titled pane's name, else any pane's, "New tab" only with none; the title 7 below the first line, 0 above chips | rule | `top bar density TBD-23: a split tab keeps a titled pane's name while its focused pane is a new chat` |
+| TBD-24 | Presses ⌘D twice on "Alpha", then splits a tab of new chats | The tab reads "Alpha" with "2" then "3"; the new chats' tab reads "New tab" | UI keyboard | `top bar density TBD-24: Cmd+D never renames the split tab; its count ticks; New tab only when no pane has a title` |
+| TBD-25 | Moves focus to the other pane, and back two frames later | One highlight is between the two headers, then turns from where it is; at rest none, and no frames asked | UI motion | `top bar density TBD-25: focus slides one highlight from pane to pane and retargets mid-way` |
+| TBD-26 | Focuses an unfocused pane whose chip row is empty | Its title rises from 7 to 0 as its chips come; the other's sinks to 7; x unchanged | UI motion | `top bar density TBD-26: an unfocused title sits centred on its mark and rises as focus brings its chips` |
+| TBD-27 | Makes a pane's computer the focused pane's | Its computer chip fades in place (between 0 and 1 two frames later), then is gone | UI motion | `top bar density TBD-27: a chip that goes fades in place before its room collapses` |
+| TBD-28 | Presses ⌘D on a lone tab, then ⌘W | The tab's width is between the two-line tab's and the split pill's two frames in, both ways | UI motion | `top bar density TBD-28: the first Cmd+D morphs the tab into the split pill, and back when the split closes` |
+| TBD-29 | Splits in fullscreen, then moves focus | Every caption names its chat; only the focused pane names its project, and it follows focus | UI tree | `split panes display each pane's own title, and the focused pane its project, in minimal full screen` (tests_ui_chat_context.zig) |
+| TBD-30 | Runs the walkthrough's scene steps (`newTabChat`, `paneTab`, `sessionsNow`, `clickPrefix`) | A new tab with the chat; a new pane tab; the session's state changes; a missing text fails | snap | `walkthrough steps open tabs, pane tabs and change a session's state` (snap.zig) |
+| P-5 | Lean: a title's y offset depends only on whether its chip row is empty, and stays in the header | `title_y_only_by_chip_row`, `title_stays_in_header` | proof | `Nano/TopBarDensity.lean` |
+
+Motion added in this pass, each by its token: `focus_glide` (move: the
+header box and the pane border), `title_emphasis` (fade: weight and colour
+cross-fade), `title_lift` (move), `pill_resize` and `subline_size` (move:
+the first ⌘D's morph, a split tab's title change, new tabs taking room),
+`subline_fade` (fade), `chip_slot` and `more_chip_slot` (move: a chip's
+room growing in and collapsing, the chip clipped to it while `chip_fade`
+or `more_chip_fade` fades it).
+
 ## Mutation pass
 
 Rule mutants ran with `zig test apps/nano/src/tests_ux_proofs.zig` (the
@@ -95,10 +117,9 @@ change.
 
 ## What this change does not cover
 
-- Fullscreen pane captions (`view_fullscreen_chrome.zig`) keep their own,
-  older rules: every pane names its project there
-  (`tests_ui_chat_context.zig` requires it), so the window and fullscreen
-  differ on unfocused panes' chips.
+- The "+N" list closes at once: closing removes its rows and their
+  actions in the same frame, and a fading copy would have to be drawn
+  inert beside the real menu.
 - ⇧⌘D (stacking) is checked against the width rule only, which a vertical
   split never changes; there is no minimum pane height.
 - Pane tabs can't be opened from a scene's keys, so the "+N" chip inside a
