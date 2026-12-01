@@ -317,3 +317,18 @@ test "github showPagination shows only when there is another page to turn to" {
     try testing.expect(github.showPagination(.issues, .{ .repository = repo, .kind = .issues, .page = 2, .hasNextPage = false }));
     try testing.expect(github.showPagination(.files, .{ .repository = repo, .kind = .files, .page = 2, .hasNextPage = true }));
 }
+
+test "github detail counts wrap rather than run past a pane a few points narrower than they are" {
+    // "123456 files · +987654321 / −123456789" is about 250 points wide:
+    // one line at 280 here, and already past 280 with Windows' metrics.
+    const files_page: flow.Page = .{ .repository = repo, .kind = .files, .page = 2, .hasNextPage = true, .files = &.{.{ .filename = "src/navigation.zig", .status = "modified", .additions = 987654321, .deletions = 123456789 }} };
+    for ([_]f32{ 260, 270 }) |width| {
+        for ([_]flow.Page{ detail_page, files_page }) |page| {
+            var f: Fixture = undefined;
+            try f.init(width, 760, page);
+            defer f.deinit();
+            try f.horizontalTextBounds();
+            try f.inViewport(try f.containing("123456 files"));
+        }
+    }
+}

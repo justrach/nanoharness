@@ -259,7 +259,9 @@ fn diffStat(c: *ui.Context, k: theme.Colors, count: u64, adds: u64, dels: u64) v
     const spans = c.alloc().alloc(ui.Span, 2) catch return;
     spans[0] = .{ .start = @intCast(plus), .end = @intCast(end_plus), .color = k.diff_add };
     spans[1] = .{ .start = @intCast(minus), .end = @intCast(words.len), .color = k.diff_del };
-    ui.richText(c, words, spans, .{ .size = kit.text_body, .line_height = 16, .tabular = true, .color = k.muted });
+    // Wraps at its spaces rather than run past a narrow pane: large counts
+    // make the line about 250 points wide.
+    ui.richText(c, words, spans, .{ .size = kit.text_body, .line_height = 16, .tabular = true, .wrap = true, .color = k.muted });
 }
 
 /// As many label chips as fit in `room`, in order; the rest are dropped.
