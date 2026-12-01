@@ -387,7 +387,8 @@ pub const Context = struct {
     /// Starts building a frame: the root fills the window.
     pub fn begin(c: *Context) void {
         c.noteModality();
-        c.tooltip = .{};
+        // The tooltip group's warmth outlives the frame.
+        c.tooltip = .{ .warm_until = c.tooltip.warm_until };
         if (c.frame == 0 and c.nodes.capacity == 0) hooks.warmMaps(c);
         // Tab moves the focus on, unless a text field has it (it takes Tab).
         if (c.input.key == .tab and (c.focus == 0 or !c.focus_is_text) and c.last_focusable_ids.items.len > 0) {
