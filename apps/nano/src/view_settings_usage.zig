@@ -60,6 +60,17 @@ pub fn shownPhase(phase: Phase, has_summary: bool) Phase {
     return if (phase == .loading and has_summary) .ready else phase;
 }
 
+/// A page whose last load failed (offline among the reasons) starts over
+/// once the engine connects; one loading or loaded stays as it is.
+pub fn phaseOnConnect(phase: Phase) Phase {
+    return if (phase == .failed) .idle else phase;
+}
+
+/// The engine connected: a failed summary loads again when drawn.
+pub fn reconnected(a: *App) void {
+    a.view.usage.phase = phaseOnConnect(a.view.usage.phase);
+}
+
 fn parseNumber(value: ?json.Value) ?u64 {
     const v = value orelse return null;
     return switch (v) {

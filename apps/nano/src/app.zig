@@ -898,6 +898,16 @@ pub const App = struct {
         a.ensureModels(a.target().harness);
     }
 
+    /// Settings pages that failed to load, offline for instance, load again
+    /// once the engine connects, rather than keep "Engine not connected".
+    /// Agents does this itself: offline it stays idle until `live`.
+    fn settingsReconnected(a: *App) void {
+        @import("view_settings_usage.zig").reconnected(a);
+        @import("view_settings_accounts.zig").reconnected(a);
+        // MCP servers reload from idle when their page is drawn.
+        if (a.mcp.phase == .failed) a.mcp.phase = .idle;
+    }
+
     pub fn stateChanged(ctx: ?*anyopaque, s: engine_mod.State) void {
         const a: *App = @ptrCast(@alignCast(ctx.?));
         switch (s) {
@@ -919,6 +929,7 @@ pub const App = struct {
                     @import("app_panels.zig").chatChanged(a);
                 }
                 @import("app_actions.zig").reconnected(a);
+                settingsReconnected(a);
                 @import("engine_start.zig").connected(a);
             },
             .disconnected, .connecting => {

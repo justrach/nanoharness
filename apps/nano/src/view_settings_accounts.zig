@@ -169,6 +169,13 @@ pub fn target(a: *App) ?[]const u8 {
     return a.view.accounts.target;
 }
 
+/// The engine connected: a page whose logins failed to load (opened
+/// offline, say) loads again when next drawn, as Agents does.
+pub fn reconnected(a: *App) void {
+    const p = &a.view.accounts;
+    if (p.started and p.snapshot.phase == .failed) p.started = false;
+}
+
 // Loading.
 
 /// `load`: with no engine the accounts fail and nothing else is asked.
