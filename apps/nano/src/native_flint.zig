@@ -73,8 +73,17 @@ pub const ModelKind = enum {
 
     pub fn setupText(self: ModelKind) []const u8 {
         return switch (self) {
-            .flint => "Download the INT4 weights, pick a context window that fits your Mac's unified memory, then turn the local server on. Choose " ++ model ++ " from Graff's model picker.",
-            .inkling => "Download Thinking Machines Inkling 2 Mini weights, pick a context window, then turn the local server on. Choose " ++ inkling_model ++ " from Graff's model picker.",
+            .flint => "Download the INT4 weights (about 23 GB), pick a context window that fits your Mac's unified memory, then turn the local server on. Choose " ++ model ++ " from Graff's model picker.",
+            .inkling => "Download the Inkling 2 Mini weights (about 20 GB), pick a context window, then turn the local server on. Choose " ++ inkling_model ++ " from Graff's model picker.",
+        };
+    }
+
+    /// What the download button leads to, said before anyone follows it:
+    /// where it opens, how much it is, and what running it needs.
+    pub fn downloadNote(self: ModelKind) []const u8 {
+        return switch (self) {
+            .flint => "Opens " ++ download_url ++ " in your browser. The weights are about 23 GB; running them needs 32 GB of unified memory or more.",
+            .inkling => "Opens " ++ inkling_download_url ++ " in your browser. The weights are about 20 GB; running them needs 32 GB of unified memory or more.",
         };
     }
 
@@ -314,7 +323,10 @@ pub fn ramFraction(st: *const Status, selected_context: u32) f32 {
     return ramFractionFor(st, st.model_kind, selected_context);
 }
 
-pub fn statusBadgeFor(st: *const Status, kind: ModelKind, busy: bool) []const u8 {
+/// The card's status pill for `kind`. A model whose weights the engine
+/// hasn't found says so instead of a plain "Off", unless a folder was just
+/// picked here (the engine checks that one when the server starts).
+pub fn statusBadgeFor(st: *const Status, kind: ModelKind, busy: bool, has_custom_dir: bool) []const u8 {
     if (busy) return if (st.state == .running) "Stopping…" else "Starting…";
     return switch (st.state) {
         .running => "Running",
@@ -326,13 +338,22 @@ pub fn statusBadgeFor(st: *const Status, kind: ModelKind, busy: bool) []const u8
             "Needs 32 GB RAM"
         else if (!binaryAvailableFor(st, kind))
             "Runtime missing"
+        else if (!checkpointValidFor(st, kind) and !has_custom_dir)
+            "Weights needed"
         else
             "Off",
     };
 }
 
 pub fn statusBadge(st: *const Status, busy: bool) []const u8 {
-    return statusBadgeFor(st, st.model_kind, busy);
+    return statusBadgeFor(st, st.model_kind, busy, false);
+}
+
+/// Why the server last failed, from the engine's status, with what to do
+/// about it; empty while nothing has failed.
+pub fn failureText(st: *const Status) []const u8 {
+    if (st.state != .@"error") return "";
+    return if (st.err.items.len > 0) st.err.items else "The local server stopped unexpectedly. Turn it on again to retry.";
 }
 
 pub fn ramSummaryFor(buf: []u8, st: *const Status, kind: ModelKind, selected_context: u32) []const u8 {
@@ -432,4 +453,81 @@ test "Native Flint parses engine status JSON payload" {
     try testing.expectEqual(@as(u32, 65_536), st.context);
     try testing.expectEqualStrings("/tmp/flint", st.checkpoint_dir.items);
     try testing.expectEqualStrings("Running", statusBadge(&st, false));
+}
+
+test "NanoAttention states each model's setup honestly" {
+    const testing = std.testing;
+    var st: Status = .{
+        .platform_supported = true,
+        .ram_supported = true,
+        .ram_tier = .optimal,
+        .total_ram_gb = 64,
+        .max_context = 131_072,
+        .model_kind = .flint,
+        .binary_available = true,
+        .flint_binary_available = true,
+        .nano_binary_available = false,
+        .checkpoint_valid = true,
+        .flint_checkpoint_valid = true,
+        .inkling_checkpoint_valid = false,
+    };
+    // Installed: Flint's runtime and weights are there; the server is off.
+    try testing.expectEqualStrings("Off", statusBadgeFor(&st, .flint, false, false));
+    try testing.expect(canStartFor(&st, .flint, 32_768, false));
+    // Not installed: no `nano` runtime, so Inkling can't start whatever is picked.
+    try testing.expectEqualStrings("Runtime missing", statusBadgeFor(&st, .inkling, false, false));
+    try testing.expect(!canStartFor(&st, .inkling, 32_768, true));
+    // Runtime there, weights not: says so, and a picked folder lets it try.
+    st.nano_binary_available = true;
+    try testing.expectEqualStrings("Weights needed", statusBadgeFor(&st, .inkling, false, false));
+    try testing.expect(!canStartFor(&st, .inkling, 32_768, false));
+    try testing.expectEqualStrings("Off", statusBadgeFor(&st, .inkling, false, true));
+    try testing.expect(canStartFor(&st, .inkling, 32_768, true));
+    // Failed: the engine's reason, or a remedy when it gave none.
+    st.state = .@"error";
+    try testing.expectEqualStrings("Error", statusBadgeFor(&st, .inkling, false, false));
+    try testing.expect(std.mem.indexOf(u8, failureText(&st), "Turn it on again") != null);
+    try st.err.appendSlice(testing.allocator, "Native Inkling runtime (`nano`) was not found (set NANO_BINARY).");
+    defer st.err.deinit(testing.allocator);
+    try testing.expectEqualStrings(st.err.items, failureText(&st));
+    st.state = .stopped;
+    try testing.expectEqualStrings("", failureText(&st));
+    // Unsupported on this machine: both models, before anything else.
+    st.platform_supported = false;
+    for (ModelKind.all) |kind| try testing.expectEqualStrings("Apple Silicon only", statusBadgeFor(&st, kind, false, true));
+    st.platform_supported = true;
+    st.ram_supported = false;
+    for (ModelKind.all) |kind| try testing.expectEqualStrings("Needs 32 GB RAM", statusBadgeFor(&st, kind, false, true));
+}
+
+test "NanoAttention states the download's size and needs before it opens" {
+    const testing = std.testing;
+    for (ModelKind.all) |kind| {
+        const note = kind.downloadNote();
+        try testing.expect(std.mem.indexOf(u8, note, kind.downloadUrl()) != null);
+        try testing.expect(std.mem.startsWith(u8, kind.downloadUrl(), "https://"));
+        try testing.expect(std.mem.indexOf(u8, note, "GB") != null);
+        try testing.expect(std.mem.indexOf(u8, note, "32 GB of unified memory") != null);
+        try testing.expect(std.mem.indexOf(u8, kind.setupText(), "GB)") != null);
+        try testing.expect(std.mem.indexOf(u8, kind.setupText(), kind.modelId()) != null);
+    }
+}
+
+test "NanoAttention reads an engine without Inkling as Flint only" {
+    // What an engine from before Inkling sends: no modelKind, no per-model fields.
+    const testing = std.testing;
+    const raw =
+        \\{"platformSupported":true,"ramSupported":true,"ramTier":"good","totalRamGb":64,"minRamGb":32,"recommendedContext":32768,"maxContext":65536,"estimatedFootprintGb":31,"binaryAvailable":true,"checkpointDir":"/tmp/flint","checkpointValid":true,"state":"stopped","context":32768}
+    ;
+    const parsed = try json.parseFromSlice(json.Value, testing.allocator, raw, .{});
+    defer parsed.deinit();
+    var st: Status = .{};
+    defer st.deinit(testing.allocator);
+    try st.replaceFromJson(testing.allocator, parsed.value);
+    try testing.expectEqual(ModelKind.flint, st.model_kind);
+    try testing.expectEqualStrings("/tmp/flint", checkpointDirFor(&st, .flint));
+    try testing.expect(canStartFor(&st, .flint, 32_768, false));
+    try testing.expectEqualStrings("", checkpointDirFor(&st, .inkling));
+    try testing.expectEqualStrings("Runtime missing", statusBadgeFor(&st, .inkling, false, true));
+    try testing.expect(!canStartFor(&st, .inkling, 32_768, true));
 }

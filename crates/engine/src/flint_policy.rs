@@ -64,6 +64,14 @@ impl NativeModelKind {
         }
     }
 
+    /// The name Settings shows for the model.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Flint => "Flint INT4",
+            Self::Inkling => "Inkling 2 Mini",
+        }
+    }
+
     pub fn parse(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
             "flint" => Some(Self::Flint),
@@ -662,6 +670,25 @@ mod tests {
         assert_eq!(cfg.vocab_size, 150_144);
         assert_eq!(cfg.max_position_embeddings, 131_072);
         assert_eq!(cfg.eos_token_ids, vec![150_001, 150_003]);
+    }
+
+    /// An Inkling 2 Mini checkpoint keeps its vocabulary and context under
+    /// `text_config`; before Inkling support the validator rejected it for
+    /// a missing top-level `vocab_size`. Synthetic files, no weights.
+    #[test]
+    fn inkling_config_json_validates_as_a_checkpoint() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("config.json"),
+            r#"{"model_type":"inkling2_loop","eos_token_id":200006,"text_config":{"unpadded_vocab_size":200058,"vocab_size":201024,"model_max_length":1048576}}"#,
+        )
+        .unwrap();
+        std::fs::write(dir.path().join("tokenizer.json"), "{}").unwrap();
+        std::fs::write(dir.path().join("model-00001-of-00001.safetensors"), b"").unwrap();
+        let cfg = validate_checkpoint_dir(dir.path()).expect("an Inkling checkpoint validates");
+        assert_eq!(cfg.vocab_size, 200_058);
+        assert_eq!(cfg.max_position_embeddings, 1_048_576);
+        assert_eq!(cfg.eos_token_ids, vec![200_006]);
     }
 
     #[test]

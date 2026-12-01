@@ -217,9 +217,11 @@ fn validate_expected_checkpoint(dir: &Path, expected: NativeModelKind) -> (bool,
         Ok(cfg) => (
             false,
             Some(format!(
-                "Checkpoint is {}; choose {} weights or switch model.",
-                cfg.model_kind.model_id(),
-                expected.model_id()
+                "{} holds {} weights, not {}. Choose a folder of {} weights or switch the model.",
+                dir.display(),
+                cfg.model_kind.label(),
+                expected.label(),
+                expected.label()
             )),
         ),
         Err(hint) => (false, Some(hint)),
@@ -393,10 +395,12 @@ impl FlintManager {
             && explicit != checkpoint_cfg.model_kind
         {
             return Err(format!(
-                "Selected {} runtime, but {} is a {} checkpoint.",
-                explicit.model_id(),
+                "{} holds {} weights, not {}. Choose a folder of {} weights or switch the model to {}.",
                 checkpoint_dir.display(),
-                checkpoint_cfg.model_kind.model_id()
+                checkpoint_cfg.model_kind.label(),
+                explicit.label(),
+                explicit.label(),
+                checkpoint_cfg.model_kind.label()
             ));
         }
         let effective_kind = checkpoint_cfg.model_kind;
@@ -1213,6 +1217,103 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.contains("32 GB"));
+    }
+
+    /// A synthetic Flint-shaped checkpoint: config, tokenizer and an empty
+    /// shard. Nothing here is ever loaded by a runtime.
+    fn synthetic_flint_checkpoint(dir: &Path) {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(
+            dir.join("config.json"),
+            r#"{"vocab_size":150144,"max_position_embeddings":131072,"eos_token_id":150001}"#,
+        )
+        .unwrap();
+        std::fs::write(dir.join("tokenizer.json"), "{}").unwrap();
+        std::fs::write(dir.join("model-00001.safetensors"), b"").unwrap();
+    }
+
+    #[tokio::test]
+    async fn manager_refuses_inkling_on_flint_weights_before_spawning_or_saving() {
+        let root = tempfile::tempdir().unwrap();
+        let weights = root.path().join("flint-int4");
+        synthetic_flint_checkpoint(&weights);
+        let registry = Arc::new(HarnessRegistry::new());
+        let mgr = FlintManager::with_hardware(
+            root.path().to_path_buf(),
+            registry.clone(),
+            FlintHardware {
+                macos_arm64: true,
+                total_ram_bytes: 64 * GIB,
+            },
+        );
+        let err = mgr
+            .start(StartNativeFlintParams {
+                checkpoint_dir: Some(weights.display().to_string()),
+                context: Some(8_192),
+                model_kind: Some(NativeModelKind::Inkling),
+            })
+            .await
+            .unwrap_err();
+        assert!(
+            err.contains("holds Flint INT4 weights, not Inkling 2 Mini"),
+            "{err}"
+        );
+        assert!(
+            err.contains("switch the model to Flint INT4"),
+            "a remedy: {err}"
+        );
+        // Refused before resolving a runtime: nothing saved, nothing running.
+        assert_eq!(registry.native_model_kind(), None);
+        assert_eq!(registry.native_inkling_checkpoint_dir(), None);
+        assert_eq!(mgr.status().state, NativeFlintState::Stopped);
+    }
+
+    #[tokio::test]
+    async fn status_reports_each_model_with_its_own_weights_and_remedy() {
+        let root = tempfile::tempdir().unwrap();
+        let weights = root.path().join("flint-int4");
+        synthetic_flint_checkpoint(&weights);
+        let registry = Arc::new(HarnessRegistry::new());
+        // Both models point at Flint weights; Inkling was picked last.
+        registry.set_native_model_prefs(
+            NativeModelKind::Flint,
+            Some(weights.display().to_string()),
+            Some(16_384),
+        );
+        registry.set_native_model_prefs(
+            NativeModelKind::Inkling,
+            Some(weights.display().to_string()),
+            None,
+        );
+        let mgr = FlintManager::with_hardware(
+            root.path().to_path_buf(),
+            registry,
+            FlintHardware {
+                macos_arm64: true,
+                total_ram_bytes: 64 * GIB,
+            },
+        );
+        let st = mgr.status();
+        assert_eq!(st.model_kind, NativeModelKind::Inkling);
+        assert_eq!(st.model_id, "inkling-2-mini");
+        assert!(st.flint_checkpoint_valid);
+        assert_eq!(st.flint_checkpoint_hint, None);
+        assert!(!st.inkling_checkpoint_valid);
+        let hint = st.inkling_checkpoint_hint.unwrap();
+        assert!(
+            hint.contains("holds Flint INT4 weights, not Inkling 2 Mini"),
+            "{hint}"
+        );
+        assert!(
+            hint.contains("Choose a folder of Inkling 2 Mini weights"),
+            "{hint}"
+        );
+        // The top-level fields an older desktop reads describe the picked model.
+        assert!(!st.checkpoint_valid);
+        assert_eq!(st.state, NativeFlintState::Stopped);
+        // Inkling's footprint table, not Flint's.
+        assert_eq!(st.context, 16_384);
+        assert_eq!(st.estimated_footprint_gb, 25);
     }
 
     #[tokio::test]

@@ -10,6 +10,7 @@ const icons = @import("icons.zig");
 const kit = @import("view_kit.zig");
 const set = @import("view_settings.zig");
 const shots = @import("view_settings_appshots.zig");
+const groups = @import("control_group.zig");
 const workspace = @import("workspace.zig");
 const agents = @import("agents.zig");
 const page = @import("view_settings_agents.zig");
@@ -207,7 +208,7 @@ pub fn nativeFlintCard(c: *ui.Context, a: *App, k: theme.Colors) void {
     const has_custom = p.flint_custom_dir.items.len > 0;
     const can_start = ready and flint.canStartFor(st, model, ctx, has_custom);
     const can_toggle = ready and !p.flint_busy and (running or can_start);
-    const pill_label = if (ready) flint.statusBadgeFor(st, model, p.flint_busy) else if (p.flint == .failed) "Unavailable" else "Checking…";
+    const pill_label = if (ready) flint.statusBadgeFor(st, model, p.flint_busy, has_custom) else if (p.flint == .failed) "Unavailable" else "Checking…";
 
     // Header row: title + live status pill + explicit On/Off server switch.
     {
@@ -278,32 +279,21 @@ pub fn nativeFlintCard(c: *ui.Context, a: *App, k: theme.Colors) void {
         ui.text(c, flint.ramAdviceFor(st, model), set.st(c, 11.5, .{ .wrap = true, .color = k.muted }));
     }
 
-    // Model selector (`Flint INT4` / `Inkling 2 Mini`).
+    // Model: the shared segmented control (32-point segments, arrow keys
+    // move focus, Enter or Space picks). Fixed while the server runs, as
+    // the context row's "Stop to change" says.
     if (ready and st.platform_supported) {
         set.space(c, 12);
-        const mod_row = ui.div(c).row().wFull().gap(6).itemsCenter();
+        const mod_row = ui.div(c).row().wFull().gap(10).itemsCenter();
         defer mod_row.end();
         ui.text(c, "Model", set.st(c, 12, .{ .weight = .medium, .color = k.text }));
-        set.space(c, 2);
-        for (flint.ModelKind.all) |kind| {
-            const selected = model == kind;
-            const interactive = !running and !p.flint_busy;
-            ui.key(c, c.print("native-flint-model-{s}", .{kind.wire()}));
-            var pill = ui.div(c).row().roundedFull();
-            pill = if (selected)
-                pill.px(9).py(3).bg(k.success.alpha(0.14))
-            else
-                pill.px(9).py(3).border(k.border).borderW(1);
-            if (running and !selected) pill = pill.opacity(0.32);
-            defer pill.end();
-            const hot = interactive and !selected and pill.hovered();
-            ui.text(c, kind.label(), set.st(c, 11, .{ .color = if (selected)
-                k.success_muted.alpha(0.95)
-            else if (hot)
-                k.text
-            else
-                k.muted }));
-            if (interactive and !selected and pill.clicked()) {
+        var opts: [flint.ModelKind.all.len]groups.Option = undefined;
+        for (flint.ModelKind.all, 0..) |kind, i| opts[i] = .{ .label = kind.label() };
+        const at = std.mem.indexOfScalar(flint.ModelKind, &flint.ModelKind.all, model) orelse 0;
+        const can_switch = !running and !p.flint_busy;
+        if (groups.pick(c, k, "NanoAttention model", &opts, at, can_switch, .radio_button, .settings)) |i| {
+            const kind = flint.ModelKind.all[i];
+            if (kind != model) {
                 p.flint_model = kind;
                 p.flint_custom_dir.clearRetainingCapacity();
                 p.flint_err.clearRetainingCapacity();
@@ -380,15 +370,20 @@ pub fn nativeFlintCard(c: *ui.Context, a: *App, k: theme.Colors) void {
         set.space(c, 6);
         const hint_box = ui.div(c).column().w(w);
         defer hint_box.end();
+        // Why the engine didn't take the folder it has, then what to fetch
+        // and how big it is, before the download button is reached.
         const hint = flint.checkpointHintFor(st, model);
-        ui.text(c, if (hint.len > 0) hint else model.setupText(), set.st(c, 11.5, .{ .wrap = true, .color = k.muted }));
+        if (hint.len > 0) ui.text(c, hint, set.st(c, 11.5, .{ .wrap = true, .color = k.warning.alpha(0.95) }));
+        ui.text(c, model.setupText(), set.st(c, 11.5, .{ .wrap = true, .color = k.muted }));
     }
 
-    if (p.flint_err.items.len > 0) {
+    // A failed request from here first; else why the server itself failed.
+    const failure = if (p.flint_err.items.len > 0) p.flint_err.items else if (ready) flint.failureText(st) else "";
+    if (failure.len > 0) {
         set.space(c, 8);
         const eb = ui.div(c).column().w(w);
         defer eb.end();
-        ui.text(c, p.flint_err.items, set.st(c, 12, .{ .wrap = true, .color = k.danger_muted.alpha(0.9) }));
+        ui.text(c, failure, set.st(c, 12, .{ .wrap = true, .color = k.danger_muted.alpha(0.9) }));
     }
 
     set.space(c, 12);
@@ -397,11 +392,20 @@ pub fn nativeFlintCard(c: *ui.Context, a: *App, k: theme.Colors) void {
         defer actions.end();
         if (ready and st.platform_supported and st.ram_supported and p.target == null and !running) {
             ui.key(c, "native-flint-choose-folder");
-            if (shots.action(c, k, "Choose weights folder…")) page.pickFlintFolder(a);
+            if (cardAction(c, k, "Choose weights folder…", model.dialogTitle())) page.pickFlintFolder(a);
         }
         ui.key(c, "native-flint-download");
-        if (shots.action(c, k, flint.download_label)) _ = nanoui.shell.openUrl(model.downloadUrl());
+        if (cardAction(c, k, flint.download_label, model.downloadNote())) _ = nanoui.shell.openUrl(model.downloadUrl());
     }
+}
+
+/// A card's text button: 32 points tall, Enter or Space activates it as a
+/// click does, and `tip` says where it leads before it is pressed.
+fn cardAction(c: *ui.Context, k: theme.Colors, label: []const u8, tip: []const u8) bool {
+    const b = @import("view_tooltip.zig").on(ui.div(c).row().h(32).px(10).gap(6).rounded(8).itemsCenter().hover(k.ink(0.06)).control(), k, .{ .text = tip });
+    defer b.end();
+    ui.text(c, label, set.st(c, 12, .{ .color = if (b.hovered()) k.text else k.muted }));
+    return @import("control_behavior.zig").activate(c, b, k, label, true, false);
 }
 
 /// graff's child agents (`render_graff_draft_subagents`).

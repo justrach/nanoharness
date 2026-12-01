@@ -2481,4 +2481,57 @@ mod title_tests {
         assert_eq!(remaining.len(), 1);
         assert_eq!(remaining[0].id, "a3");
     }
+
+    /// Prefs a desktop from before Inkling wrote still load as Flint, and
+    /// picking Inkling keeps the Flint keys that desktop reads untouched.
+    #[test]
+    fn native_model_prefs_load_from_flint_only_files_and_keep_flint_keys() {
+        use crate::flint_policy::NativeModelKind;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("harness-prefs.json");
+        std::fs::write(
+            &path,
+            r#"{"nativeFlintCheckpointDir":"/synthetic/flint-int4","nativeFlintContext":16384}"#,
+        )
+        .unwrap();
+        let registry = HarnessRegistry::new();
+        registry.load_prefs(dir.path());
+        assert_eq!(registry.native_model_kind(), None);
+        assert_eq!(registry.native_inkling_checkpoint_dir(), None);
+        assert_eq!(
+            registry.native_flint_checkpoint_dir().as_deref(),
+            Some("/synthetic/flint-int4")
+        );
+        assert_eq!(registry.native_flint_context(), Some(16_384));
+
+        registry.set_native_model_prefs(
+            NativeModelKind::Inkling,
+            Some("/synthetic/inkling-2-mini".into()),
+            None,
+        );
+        let saved: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(saved["nativeFlintCheckpointDir"], "/synthetic/flint-int4");
+        assert_eq!(saved["nativeFlintContext"], 16_384);
+        assert_eq!(
+            saved["nativeInklingCheckpointDir"],
+            "/synthetic/inkling-2-mini"
+        );
+        assert_eq!(saved["nativeModelKind"], "inkling");
+
+        // A kind this build doesn't know (a later one's) reads as Flint
+        // instead of failing the whole file.
+        std::fs::write(
+            &path,
+            r#"{"nativeModelKind":"future-model","nativeFlintCheckpointDir":"/synthetic/flint-int4"}"#,
+        )
+        .unwrap();
+        let later = HarnessRegistry::new();
+        later.load_prefs(dir.path());
+        assert_eq!(later.native_model_kind(), None);
+        assert_eq!(
+            later.native_flint_checkpoint_dir().as_deref(),
+            Some("/synthetic/flint-int4")
+        );
+    }
 }
