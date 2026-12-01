@@ -9,9 +9,83 @@ const icons = @import("icons.zig");
 const menu_surface = @import("menu_surface.zig");
 const rules = @import("rules.zig");
 const mk = @import("view_menu_kit.zig");
+const tbm = @import("top_bar_motion.zig");
 const S = ui.Shortcut;
 
+const HistoryItem = struct { title: []const u8, current: bool, action: strip.Action };
+
+/// The "+N" list: the window's tabs, or a pane's own when its chip opened
+/// it, under a filter that has the keys as it opens (type to find a tab).
+/// Up, Down and Return move and pick through the shared menu cursor.
+fn historyMenu(c: *ui.Context, a: *App, k: theme.Colors, cursor_node: *?u32) void {
+    const render = @import("view_tab_strip_render.zig");
+    const state = &a.view.strip;
+    var items: std.ArrayList(HistoryItem) = .empty;
+    const label = struct {
+        fn of(app: *const App, chat: ?[]const u8) []const u8 {
+            const id = chat orelse return "New tab";
+            return if (app.findChat(id)) |ch| @import("view_sidebar.zig").chatLabel(ch) else "Conversation";
+        }
+    }.of;
+    if (state.history_pane) |pane| {
+        if (a.tabs.layout()) |s| if (pane < s.panes.items.len) {
+            const group = &s.groups[pane];
+            for (0..group.count()) |ix| {
+                const chat = if (ix == group.active) strip.chatId(a, pane) else group.items.items[ix].chat;
+                items.append(c.alloc(), .{ .title = label(a, chat), .current = ix == group.active, .action = .{ .panel_tab = .{ .pane = pane, .tab = ix } } }) catch return;
+            }
+        };
+    } else if (strip.count(a) <= 1) {
+        const spec = render.singleSpec(a);
+        for (0..spec.n) |ix| {
+            const action: strip.Action = switch (spec.itemAt(ix)) {
+                .global => |ws| .{ .global_tab = ws },
+                .panel => |pt| .{ .panel_tab = .{ .pane = pt.pane, .tab = pt.tab } },
+            };
+            items.append(c.alloc(), .{ .title = label(a, render.singleItemChat(a, spec, ix)), .current = ix == spec.selected, .action = action }) catch return;
+        }
+    } else {
+        for (0..a.tabs.items.items.len) |ix| {
+            items.append(c.alloc(), .{ .title = label(a, render.workspaceChatId(a, ix)), .current = ix == a.tabs.active, .action = .{ .global_tab = ix } }) catch return;
+        }
+    }
+    {
+        ui.key(c, "history-search");
+        const field = ui.div(c).row().wFull().px(10).py(6).rounded(menu_surface.inner_radius).bg(k.ink(0.04));
+        defer field.end();
+        const field_id = c.peekId(null);
+        if (state.search_focus) {
+            c.focus = field_id;
+            state.search_focus = false;
+        }
+        const result = ui.textField(c, &state.query, .{ .placeholder = "Find a tab…", .placeholder_color = k.faint, .width = .fill, .bare = true, .size = 13 });
+        if (result.changed) state.cursor = 0;
+        if (result.submitted) state.activate = true;
+    }
+    ui.div(c).h(4).wFull().end();
+    const titles = c.alloc().alloc([]const u8, items.items.len) catch return;
+    for (items.items, titles) |it, *t| t.* = it.title;
+    const matches = mk.rankedMatches(c.alloc(), titles, state.query.text()) catch return;
+    if (matches.len == 0) {
+        const empty = ui.div(c).row().wFull().px(8).py(6);
+        defer empty.end();
+        ui.text(c, "No tabs match", .{ .size = 12, .color = k.faint });
+    }
+    for (matches) |ix| {
+        const it = items.items[ix];
+        if (row(c, a, k, .@"chat-round-line", it.title, it.current, cursor_node)) strip.queue(a, it.action);
+    }
+    if (state.query.text().len == 0) {
+        separator(c, k);
+        if (row(c, a, k, .plus, "New tab", false, cursor_node)) strip.queue(a, .{ .new = strip.active(a) });
+    }
+}
+
 pub fn draw(c: *ui.Context, a: *App, k: theme.Colors) void {
+    // Kept in step while closed, so the tab list grows in from its chip.
+    const list_open = a.view.strip.menu == .history;
+    const list_fade = tbm.toward(c, .more_list_fade, "more-list", list_open);
+    const list_drop = tbm.value(c, .more_list_grow, "more-list", if (list_open) 0 else -6);
     const menu = a.view.strip.menu orelse return;
     const anchor = (if (menu == .device) a.view.strip.device_anchor orelse a.view.strip.anchor else a.view.strip.anchor) orelse ui.Rect{ .x = a.view.sidebar_width + 16, .y = 5, .w = 100, .h = 32 };
     if (a.view.strip.focus_menu) {
@@ -42,7 +116,8 @@ pub fn draw(c: *ui.Context, a: *App, k: theme.Colors) void {
             return;
         }
     }
-    const card = menu_surface.panel(c, k, .{ .x = x, .y = y, .w = width, .max_h = @max(0, c.size.h - y - 8), .bg = k.overlay.alpha(1), .scroll_y = true });
+    var card = menu_surface.panel(c, k, .{ .x = x, .y = y + (if (list_open) list_drop else 0), .w = width, .max_h = @max(0, c.size.h - y - 8), .bg = k.overlay.alpha(1), .scroll_y = true });
+    if (list_open) card = card.opacity(list_fade);
     defer card.end();
     if (menu == .device) {
         const id = strip.device(a, target);
@@ -67,29 +142,7 @@ pub fn draw(c: *ui.Context, a: *App, k: theme.Colors) void {
         }
         return;
     }
-    if (menu == .history) {
-        const render = @import("view_tab_strip_render.zig");
-        if (strip.count(a) <= 1) {
-            const spec = render.singleSpec(a);
-            for (0..spec.n) |ix| {
-                const chat = render.singleItemChat(a, spec, ix);
-                const title = if (chat) |id| (if (a.findChat(id)) |ch| @import("view_sidebar.zig").chatLabel(ch) else "Conversation") else "New tab";
-                if (row(c, a, k, .@"chat-round-line", title, ix == spec.selected, &cursor_node)) switch (spec.itemAt(ix)) {
-                    .global => |ws| strip.queue(a, .{ .global_tab = ws }),
-                    .panel => |pt| strip.queue(a, .{ .panel_tab = .{ .pane = pt.pane, .tab = pt.tab } }),
-                };
-            }
-        } else {
-            for (0..a.tabs.items.items.len) |ix| {
-                const chat = render.workspaceChatId(a, ix);
-                const title = if (chat) |id| (if (a.findChat(id)) |ch| @import("view_sidebar.zig").chatLabel(ch) else "Conversation") else "New tab";
-                if (row(c, a, k, .@"chat-round-line", title, ix == a.tabs.active, &cursor_node)) strip.queue(a, .{ .global_tab = ix });
-            }
-        }
-        separator(c, k);
-        if (row(c, a, k, .plus, "New tab", false, &cursor_node)) strip.queue(a, .{ .new = strip.active(a) });
-        return;
-    }
+    if (menu == .history) return historyMenu(c, a, k, &cursor_node);
     switch (target) {
         .chat => |pane| {
             if (a.settings.hierarchyProfile().shows_git_checkout_chrome) {

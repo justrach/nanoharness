@@ -1477,3 +1477,129 @@ test "lean FrameSchedule split containment, Zeron sidebar titlebar, and Agent-Up
     try std.testing.expectEqual(@as(f32, 230), card.h);
     try std.testing.expect(card.h >= pill.h);
 }
+
+// ---------------------------------------------------------------------------
+// The top bar's motion vocabulary. Every top-bar motion names one of three
+// tokens (`TopBarMotion.token`); none picks its own duration or curve.
+// All three share the ⌘D pane reveal's curve, ease-out quint, the reference
+// feel: fast start, soft landing, no overshoot.
+
+/// ⌘D / ⇧⌘D: a new pane grows into place over this long (view.zig
+/// `splitPanes`). Pinned by a test: the reference the tokens derive from.
+pub const split_reveal_s: f64 = 0.24;
+
+/// The ⌘D reveal's curve at linear progress `raw` in [0, 1]: ease-out
+/// quint, `1 - (1 - raw)^5`; at once (1) under reduced motion.
+pub fn splitRevealT(raw: f32, reduced: bool) f32 {
+    if (reduced) return 1;
+    const inverse = 1 - raw;
+    return 1 - inverse * inverse * inverse * inverse * inverse;
+}
+
+pub const MotionToken = enum {
+    /// Position or size: tabs sliding, a list growing, a chip's scale, a
+    /// nudge. The ⌘D reveal's own curve and duration.
+    move,
+    /// Appearing or disappearing in place: controls on focus or hover, a
+    /// chip shed or brought back, the computer chip.
+    fade,
+    /// Content changing in place: a title rolling, a number ticking, a
+    /// state mark changing. `view_kit.roll_total_s`, the text roll's time.
+    swap,
+
+    pub fn seconds(t: MotionToken) f64 {
+        return switch (t) {
+            .move => split_reveal_s,
+            .fade => 0.16,
+            .swap => 0.25,
+        };
+    }
+
+    /// Eased progress at linear progress `u` in [0, 1]: the same ease-out
+    /// quint for all three, entering and leaving alike.
+    pub fn ease(t: MotionToken, u: f32) f32 {
+        _ = t;
+        return splitRevealT(std.math.clamp(u, 0, 1), false);
+    }
+};
+
+/// Each motion the top bar makes, and its token: the one table the views
+/// read (`top_bar_motion.zig`). No call site names a duration or a curve.
+pub const TopBarMotion = enum {
+    split_title_swap,
+    pane_count_tick,
+    more_count_tick,
+    state_mark_swap,
+    /// The chevron and close of a pane without focus, on hover.
+    pane_controls_fade,
+    /// A project or computer chip coming or going, shed by width or by focus.
+    chip_fade,
+    more_chip_fade,
+    more_list_fade,
+    /// A pane title's weight and colour as focus arrives or leaves.
+    title_emphasis,
+    /// A tab's second line as it becomes a split pill and back.
+    subline_fade,
+    /// The room a chip holds: it grows in and collapses after it fades.
+    chip_slot,
+    more_chip_slot,
+    more_list_grow,
+    tab_slide,
+    /// The one focus highlight (header box, pane border) sliding to the
+    /// pane that takes focus.
+    focus_glide,
+    /// A pane title rising to the first line as its chip row fades in.
+    title_lift,
+    /// A tab's width and height: a split tab's title changing, the first
+    /// ⌘D turning a tab into a split pill, new tabs taking room.
+    pill_resize,
+    subline_size,
+
+    pub fn token(m: TopBarMotion) MotionToken {
+        return switch (m) {
+            .split_title_swap, .pane_count_tick, .more_count_tick, .state_mark_swap => .swap,
+            .pane_controls_fade, .chip_fade, .more_chip_fade, .more_list_fade, .title_emphasis, .subline_fade => .fade,
+            .chip_slot, .more_chip_slot, .more_list_grow, .tab_slide, .focus_glide, .title_lift, .pill_resize, .subline_size => .move,
+        };
+    }
+};
+
+/// One eased value on its way from `from` to `to` since `since` (seconds).
+/// Retargeting starts from where the value is now, never from its start;
+/// it rests exactly at `to` once its token's time is up, and asks for no
+/// frame after that.
+pub const Tween = struct {
+    from: f32,
+    to: f32,
+    since: f64 = 0,
+    token: MotionToken,
+
+    pub fn at(v: f32, token: MotionToken) Tween {
+        return .{ .from = v, .to = v, .token = token };
+    }
+
+    pub fn sample(tw: Tween, now: f64) f32 {
+        if (tw.from == tw.to) return tw.to;
+        const u = (now - tw.since) / tw.token.seconds();
+        if (u >= 1) return tw.to;
+        if (u <= 0) return tw.from;
+        return tw.from + (tw.to - tw.from) * tw.token.ease(@floatCast(u));
+    }
+
+    pub fn retarget(tw: *Tween, to: f32, now: f64) void {
+        if (to == tw.to) return;
+        tw.from = tw.sample(now);
+        tw.to = to;
+        tw.since = now;
+    }
+
+    /// There at once, still: reduced motion, first paint.
+    pub fn jump(tw: *Tween, v: f32) void {
+        tw.* = .at(v, tw.token);
+    }
+
+    /// At rest: no frame is needed for it.
+    pub fn settled(tw: Tween, now: f64) bool {
+        return tw.from == tw.to or now - tw.since >= tw.token.seconds();
+    }
+};

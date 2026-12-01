@@ -10,6 +10,7 @@ import Nano.DesignCanvas
 import Nano.BrowseConnect
 import Nano.WindowA11yFocus
 import Nano.SpinnerMotion
+import Nano.TopBarDensity
 
 open Nano.FrameSchedule
 open Nano.OverlayMutex
@@ -199,6 +200,32 @@ private def emitBootRestore : IO Unit := do
               | none => 9
             IO.println s!"boot_restore,{n},{f},{b2u s.dirty},{b2u sent},{r.panes.length},{r.focus},{bootIx}"
 
+private def emitDensity : IO Unit := do
+  let D := Nano.TopBarDensity.paneShed
+  for w in [0, 60, 113, 114, 132, 133, 169, 170, 194, 195, 231, 232, 309, 310, 400, 465, 600, 900] do
+    for n in [0, 1, 3] do
+      for p in [false, true] do
+        for c in [false, true] do
+          let s := D w n p c none false false
+          IO.println s!"density_shed,{w},{n},{b2u p},{b2u c},{s.innerShown},{s.innerHidden},{b2u s.project},{b2u s.computer},{s.slotW},{s.titleW}"
+  for w in [133, 170, 195, 232, 310, 425] do
+    for n in [0, 1, 3] do
+      for x in [w - 1, w, w + 3, w + 5, w + 6] do
+        let prev := D w n true true none false false
+        let after := D (w - 1) n true true (some prev) false false
+        let s := D x n true true (some after) false false
+        IO.println s!"density_hyst,{w},{n},{x},{s.innerShown},{s.innerHidden},{b2u s.project},{b2u s.computer},{s.titleW}"
+  for xs in [[], [0], [3, 7, 1], [2, 2], [5, 0, 6, 1]] do
+    let joined := String.intercalate ";" (xs.map toString)
+    IO.println s!"density_roll,{xs.length},{joined},{Nano.TopBarDensity.rollUp xs}"
+  for e in [400, 405, 406, 935, 1188, 1655] do
+    for n in [1, 2, 4, 5, 6, 8] do
+      IO.println s!"density_split,{e},{n},6,{b2u (Nano.TopBarDensity.splitFits e n 6)}"
+  for tok in [0, 1, 2] do
+    let d := Nano.TopBarDensity.tokenMs tok
+    for e in [0, 1, 16, 40, d / 4, d / 2, d - 1, d, d + 16] do
+      IO.println s!"density_tween,{tok},{e},{Nano.TopBarDensity.tweenMilli d e},{b2u (Nano.TopBarDensity.requestsFrame d e)}"
+
 def main : IO Unit := do
   emitFooter
   emitOverlay
@@ -212,3 +239,4 @@ def main : IO Unit := do
   emitWindowA11y
   emitSpinner
   emitBootRestore
+  emitDensity
