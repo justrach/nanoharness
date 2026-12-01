@@ -452,10 +452,24 @@ pub const background_tick_divisor: f32 = 3;
 
 pub fn loaderFrame(c: *ui.Context, seconds: f32) void {
     if (!loaderOnScreen(c)) return;
-    // nanoui invalidates the window, not an individual spinner. Keep
-    // quiet working sessions at 2 Hz; input and streaming still draw immediately.
+    c.frameIn(loaderInterval(seconds, c.input.window_active));
+}
+
+/// The redraw interval `loaderFrame` asks for. nanoui invalidates the
+/// window, not an individual spinner: keep quiet working sessions at 2 Hz
+/// (#814), and a background window at a third of that; input and streaming
+/// still draw immediately.
+pub fn loaderInterval(seconds: f32, window_active: bool) f32 {
     const interval = @max(seconds, 0.5);
-    c.frameIn(if (c.input.window_active) interval else interval * background_tick_divisor);
+    return if (window_active) interval else interval * background_tick_divisor;
+}
+
+/// Which of `steps` positions a looping loader shows at `time`: one step
+/// per loader redraw, so the 2 Hz redraw never skips positions.
+pub fn loaderStep(time: f64, window_active: bool, steps: usize) usize {
+    const interval: f64 = loaderInterval(0, window_active);
+    const n: u64 = @intFromFloat(@max(0, @floor(time / interval)));
+    return @intCast(n % steps);
 }
 
 pub fn loaderOnScreen(c: *ui.Context) bool {
@@ -614,7 +628,8 @@ pub fn gradientSpinner(c: *ui.Context) void {
         _ = c.leaf(.{ .width = .{ .px = spinner_w }, .height = .{ .px = spinner_w } }, .none, null);
         return;
     }
-    const delta: f32 = @floatCast(@mod(c.time / 0.75, 1.0));
+    // Reduced motion: the grid at rest, and no frames for it.
+    const delta: f32 = if (c.reduced_motion) 0 else @floatCast(@mod(c.time / 0.75, 1.0));
     for (0..3) |row| {
         const r = ui.div(c).row().gap(cell / 2);
         defer r.end();
@@ -624,7 +639,7 @@ pub fn gradientSpinner(c: *ui.Context) void {
             _ = c.leaf(.{ .width = .{ .px = cell }, .height = .{ .px = cell }, .radius = cell / 2, .background = tint.alpha(gspinOpacity(delta + d / 4, 0.1)) }, .none, null);
         }
     }
-    loaderFrame(c, 1.0 / 30.0);
+    if (!c.reduced_motion) loaderFrame(c, 1.0 / 30.0);
 }
 
 pub const mini_spinner_w: f32 = 2 * 1.5 + 1;
@@ -632,7 +647,9 @@ pub const mini_spinner_w: f32 = 2 * 1.5 + 1;
 /// `mini_mono_spinner`: compact 2x3 monochrome snake shared by agent install/status rows.
 pub fn miniSpinner(c: *ui.Context, color: ui.Color) void {
     const order = [_][2]u8{ .{ 0, 0 }, .{ 1, 0 }, .{ 1, 1 }, .{ 1, 2 }, .{ 0, 2 }, .{ 0, 1 } };
-    const step: usize = @intFromFloat(@mod(@floor(c.time * 15), 6));
+    // One cell per loader redraw (at 15 Hz a 2 Hz redraw skipped seven),
+    // and still under reduced motion.
+    const step: usize = if (c.reduced_motion) 0 else loaderStep(c.time, c.input.window_active, order.len);
     const box = ui.div(c).column().gap(1);
     defer box.end();
     for (0..3) |rw| {
@@ -647,7 +664,7 @@ pub fn miniSpinner(c: *ui.Context, color: ui.Color) void {
             _ = c.leaf(.{ .width = .{ .px = 1.5 }, .height = .{ .px = 1.5 }, .background = color.alpha(lit) }, .none, null);
         }
     }
-    loaderFrame(c, 1.0 / 15.0);
+    if (!c.reduced_motion) loaderFrame(c, 1.0 / 15.0);
 }
 
 /// `gspin_opacity`: full, down to `dim` over 45% of the period, resting,

@@ -98,3 +98,54 @@ test "#814 a different working chat builds at least 5x fewer transcript nodes" {
     try testing.expect(full_nodes >= t.ctx.nodes.items.len * 5);
     try testing.expect(t.containsText("Synthetic paragraph 599"));
 }
+
+test "perceived speed: a spinner redrawn at the loader's cadence moves less than a quarter turn each time" {
+    const vaw = @import("view_agent_work.zig");
+    // #814 keeps a focused window's loader at 2 Hz and a background one at a third of that.
+    for ([_]struct { active: bool, interval: f64 }{ .{ .active = true, .interval = 0.5 }, .{ .active = false, .interval = 1.5 } }) |w| {
+        var previous = vaw.spinnerPhase(3.1, w.active, false);
+        for (1..40) |i| {
+            const phase = vaw.spinnerPhase(3.1 + @as(f64, @floatFromInt(i)) * w.interval, w.active, false);
+            const moved = @mod(phase - previous + 1, 1);
+            try testing.expect(moved > 0 and moved < 0.25);
+            previous = phase;
+        }
+    }
+    // Reduced motion holds the ring still.
+    try testing.expectEqual(@as(f32, 0), vaw.spinnerPhase(7.3, true, true));
+    try testing.expectEqual(@as(f32, 0), vaw.spinnerPhase(9.9, true, true));
+}
+
+const Loader = enum { gradient, mini, label_skeleton, rows_skeleton };
+
+fn spinnerView(comptime which: Loader) fn (*u8, *ui.Context) void {
+    return struct {
+        fn view(_: *u8, c: *ui.Context) void {
+            const kit = @import("view_kit.zig");
+            switch (which) {
+                .gradient => kit.gradientSpinner(c),
+                .mini => kit.miniSpinner(c, ui.Color.hex(0x808080)),
+                .label_skeleton => @import("view_composer.zig").skeleton(c),
+                .rows_skeleton => @import("view_settings_agents.zig").skeleton(c, @import("theme.zig").colors(true), 3),
+            }
+        }
+    }.view;
+}
+
+test "perceived speed: under reduced motion the gradient and mini spinners and skeleton waves hold still and schedule no frames" {
+    @import("theme.zig").registerFonts();
+    inline for (comptime std.enums.values(Loader)) |which| {
+        var state: u8 = 0;
+        var t: ui.Tester = undefined;
+        try t.init(testing.allocator, .init(&state, spinnerView(which)), .{ .width = 300, .height = 200, .dark = true });
+        defer t.deinit();
+        t.ctx.reduced_motion = true;
+        t.ctx.frame_in = null;
+        t.frame();
+        try testing.expect(t.ctx.frame_in == null);
+        // With motion, the same spinner keeps its loader tick.
+        t.ctx.reduced_motion = false;
+        t.frame();
+        try testing.expect(t.ctx.frame_in != null);
+    }
+}

@@ -682,9 +682,10 @@ fn chipMaker(a: *App) ?icons.Name {
 
 /// A label still loading: a 56 by 11 bar whose opacity breathes between
 /// 0.35 and 0.75 every 2.4 s (popover.rs `skeleton_bar`).
-fn skeleton(c: *ui.Context) void {
-    const phase = @sin(@as(f32, @floatCast(c.time)) * std.math.tau / 2.4) * 0.5 + 0.5;
-    kit.loaderFrame(c, 1.0 / 30.0);
+pub fn skeleton(c: *ui.Context) void {
+    // Reduced motion: a still bar, and no frames for it.
+    const phase: f32 = if (c.reduced_motion) 0.5 else @sin(@as(f32, @floatCast(c.time)) * std.math.tau / 2.4) * 0.5 + 0.5;
+    if (!c.reduced_motion) kit.loaderFrame(c, 1.0 / 30.0);
     _ = c.leaf(.{ .width = .{ .px = 56 }, .height = .{ .px = 11 }, .radius = 5.5, .background = c.theme.text.alpha(0.08 * (0.35 + 0.4 * phase)) }, .none, null);
 }
 

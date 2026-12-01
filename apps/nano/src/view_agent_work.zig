@@ -477,6 +477,19 @@ fn paintStepOnCanvas(
     }
 }
 
+/// Positions in one turn of the ring: one per loader redraw, 60° apart,
+/// under a quarter turn so a 2 Hz redraw reads as a turn, not a jump.
+pub const spinner_steps: usize = 6;
+
+/// The ring's rotation in turns at `time`. A continuous turn a second
+/// sampled at the loader's 2 Hz (#814) jumped half a turn per frame; this
+/// advances one step per redraw instead, and holds still under reduced motion.
+pub fn spinnerPhase(time: f64, window_active: bool, reduced_motion: bool) f32 {
+    if (reduced_motion) return 0;
+    const step = kit.loaderStep(time, window_active, spinner_steps);
+    return @as(f32, @floatFromInt(step)) / @as(f32, @floatFromInt(spinner_steps));
+}
+
 pub fn paintSpinner(c: *ui.Context, size: f32, stroke: f32, color: ui.Color, track: ui.Color) void {
     const cv = ui.canvas(c, .{ .width = .{ .px = size }, .height = .{ .px = size } });
     paintSpinnerOnCanvas(cv, c, .{ .x = size / 2, .y = size / 2 }, size * 0.38, stroke, color, track);
@@ -492,7 +505,7 @@ fn paintSpinnerOnCanvas(
     track: ui.Color,
 ) void {
     cv.ring(center, radius, stroke, track);
-    const phase: f32 = if (c.reduced_motion) 0 else @floatCast(@mod(c.time, 1.0));
+    const phase = spinnerPhase(c.time, c.input.window_active, c.reduced_motion);
     const start_angle = -std.math.pi / 2.0 + phase * std.math.tau;
     const sweep = std.math.tau * (306.0 / 360.0); // 54° gap, as GPUI's SPINNER_SWEEP
     const segs: usize = 24;
