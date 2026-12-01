@@ -44,6 +44,10 @@ pub enum McpAppError {
     UnknownSession,
     /// The server's URL or auth decision changed since the app was fetched.
     ServerChanged,
+    /// [`MAX_IN_FLIGHT_PER_APP`] calls already running for this app session.
+    Busy,
+    /// The app session's call rate bucket is empty.
+    RateLimited,
     ToolNotAllowed,
     /// The `ui://` resource failed validation (static reason, safe to show).
     ResourceRejected(&'static str),
@@ -66,6 +70,8 @@ impl McpAppError {
             Self::ServerShadowed(_) => "mcp_app_server_shadowed",
             Self::UnknownSession => "mcp_app_unknown_session",
             Self::ServerChanged => "mcp_app_server_changed",
+            Self::Busy => "mcp_app_busy",
+            Self::RateLimited => "mcp_app_rate_limited",
             Self::ToolNotAllowed => "mcp_app_tool_not_allowed",
             Self::ResourceRejected(_) => "mcp_app_resource_rejected",
             Self::ResponseTooLarge => "mcp_app_response_too_large",
@@ -91,6 +97,8 @@ impl McpAppError {
             Self::ServerChanged => {
                 "this server's configuration changed since the app opened; reopen the app"
             }
+            Self::Busy => "too many tool calls from this app are already running",
+            Self::RateLimited => "this app is calling tools too quickly",
             Self::ToolNotAllowed => "this tool is not available to the app",
             Self::ResponseTooLarge => "the MCP server response exceeded the size limit",
             Self::Upstream(_) => "the MCP server request failed",
@@ -504,24 +512,77 @@ pub(crate) fn check_pin(
 /// Most app sessions kept at once; the least recently used idle one goes first.
 const MAX_APP_SESSIONS: usize = 64;
 
+/// Most `McpAppCallTool` calls one app session may have in flight.
+pub const MAX_IN_FLIGHT_PER_APP: usize = 4;
+/// Token bucket per app session: this many calls in a burst...
+pub const APP_CALL_BURST: u64 = 8;
+/// ...refilled at this many calls per second.
+pub const APP_CALLS_PER_SEC: u64 = 2;
+
+/// Token bucket in thousandths of a call, driven by the caller's clock.
+#[derive(Debug, Clone)]
+struct RateBucket {
+    milli: u64,
+    last: Instant,
+}
+
+impl RateBucket {
+    fn full(now: Instant) -> Self {
+        Self {
+            milli: APP_CALL_BURST * 1000,
+            last: now,
+        }
+    }
+
+    fn try_take(&mut self, now: Instant) -> bool {
+        let elapsed_ms = now.saturating_duration_since(self.last).as_millis() as u64;
+        // `APP_CALLS_PER_SEC` calls per 1000 ms is that many thousandths per ms.
+        self.milli = self
+            .milli
+            .saturating_add(elapsed_ms.saturating_mul(APP_CALLS_PER_SEC))
+            .min(APP_CALL_BURST * 1000);
+        self.last = self.last.max(now);
+        if self.milli >= 1000 {
+            self.milli -= 1000;
+            true
+        } else {
+            false
+        }
+    }
+}
+
 struct AppSession {
     server_name: String,
     cwd: Option<PathBuf>,
     pinned: PinnedServer,
     last_used: Instant,
+    in_flight: usize,
+    bucket: RateBucket,
 }
 
 /// Open MCP App sessions, keyed by the opaque id `McpAppFetchResource`
-/// returns. Each pins the server's resolved URL and auth decision.
+/// returns. Each pins the server's resolved URL and auth decision, and
+/// bounds its app's tool calls in flight and per second.
 #[derive(Default)]
 pub struct McpAppSessions {
     inner: Mutex<HashMap<String, AppSession>>,
 }
 
-/// What a tool call needs from its session.
-pub(crate) struct SessionCall {
+/// One admitted tool call: what it needs from its session, and its slot in
+/// the session's in-flight count, released on drop.
+pub(crate) struct SessionCall<'a> {
+    sessions: &'a McpAppSessions,
+    id: String,
     pub cwd: Option<PathBuf>,
     pub pinned: PinnedServer,
+}
+
+impl Drop for SessionCall<'_> {
+    fn drop(&mut self) {
+        if let Some(session) = self.sessions.lock().get_mut(&self.id) {
+            session.in_flight = session.in_flight.saturating_sub(1);
+        }
+    }
 }
 
 impl McpAppSessions {
@@ -561,24 +622,38 @@ impl McpAppSessions {
                 cwd: cwd.map(Path::to_path_buf),
                 pinned,
                 last_used: now,
+                in_flight: 0,
+                bucket: RateBucket::full(now),
             },
         );
         id
     }
 
+    /// Admit one tool call for `app_session_id`, or refuse it: unknown
+    /// session, [`MAX_IN_FLIGHT_PER_APP`] already running (which costs no
+    /// rate budget), or the session's rate bucket is empty.
     pub(crate) fn begin_call(
         &self,
         app_session_id: &str,
         server_name: &str,
         now: Instant,
-    ) -> Result<SessionCall, McpAppError> {
+    ) -> Result<SessionCall<'_>, McpAppError> {
         let mut map = self.lock();
         let session = map
             .get_mut(app_session_id)
             .filter(|s| s.server_name == server_name)
             .ok_or(McpAppError::UnknownSession)?;
         session.last_used = now;
+        if session.in_flight >= MAX_IN_FLIGHT_PER_APP {
+            return Err(McpAppError::Busy);
+        }
+        if !session.bucket.try_take(now) {
+            return Err(McpAppError::RateLimited);
+        }
+        session.in_flight += 1;
         Ok(SessionCall {
+            sessions: self,
+            id: app_session_id.to_owned(),
             cwd: session.cwd.clone(),
             pinned: session.pinned.clone(),
         })
@@ -1457,6 +1532,8 @@ mod tests {
             total: usize,
             written: Arc<std::sync::atomic::AtomicUsize>,
         },
+        /// Hold `tools/call` replies until the gate opens.
+        GatedCall(Arc<tokio::sync::Notify>),
     }
 
     /// A Streamable HTTP MCP server on loopback that records every raw
@@ -1541,6 +1618,11 @@ mod tests {
                         }
                         let _ = stream.write_all(b"0\r\n\r\n").await;
                         return;
+                    }
+                    if let MockMode::GatedCall(gate) = &mode
+                        && method == "tools/call"
+                    {
+                        gate.notified().await;
                     }
                     let result = match method {
                         "notifications/initialized" => None,
@@ -1930,6 +2012,149 @@ mod tests {
         assert!(
             accepted < 64 * 1024 * 1024,
             "the client accepted {accepted} of {total} bytes"
+        );
+    }
+
+    /// M3: an app session runs at most 4 tool calls at once; the rest are
+    /// refused with a distinct code before anything is sent. On the PR head
+    /// all 8 concurrent calls ran.
+    #[tokio::test]
+    async fn app_tool_calls_beyond_the_in_flight_cap_are_refused() {
+        let gate = Arc::new(tokio::sync::Notify::new());
+        let (url, log) = spawn_mock(MockMode::GatedCall(gate.clone())).await;
+        let home = tempfile::tempdir().unwrap();
+        write_user_config(home.path(), json!({"x": {"url": url}}));
+        let sessions = McpAppSessions::default();
+        let sid = fetch_resource(
+            &sessions,
+            home.path(),
+            None,
+            "x",
+            "ui://mock/studio.html",
+            None,
+        )
+        .await
+        .unwrap()
+        .app_session_id;
+        let calls_sent = || {
+            requests(&log)
+                .iter()
+                .filter(|r| r.contains("\"tools/call\""))
+                .count()
+        };
+        let calls = (0..8).map(|_| {
+            call_tool(
+                &sessions,
+                home.path(),
+                &sid,
+                "x",
+                "list_screens",
+                None,
+                None,
+            )
+        });
+        let all = futures::future::join_all(calls);
+        tokio::pin!(all);
+        // Run until the admitted calls are parked at the server, then open the gate.
+        let results = loop {
+            tokio::select! {
+                results = &mut all => break results,
+                _ = tokio::time::sleep(Duration::from_millis(5)) => {
+                    if calls_sent() >= MAX_IN_FLIGHT_PER_APP {
+                        gate.notify_waiters();
+                    }
+                }
+            }
+        };
+        let ok = results.iter().filter(|r| r.is_ok()).count();
+        let busy = results
+            .iter()
+            .filter(|r| r.as_ref().err().map(McpAppError::code) == Some("mcp_app_busy"))
+            .count();
+        assert_eq!((ok, busy), (4, 4), "{results:?}");
+        assert_eq!(calls_sent(), 4);
+        // The slots are released: the next call runs.
+        let next = call_tool(
+            &sessions,
+            home.path(),
+            &sid,
+            "x",
+            "list_screens",
+            None,
+            None,
+        );
+        tokio::pin!(next);
+        let result = loop {
+            tokio::select! {
+                result = &mut next => break result,
+                _ = tokio::time::sleep(Duration::from_millis(5)) => gate.notify_waiters(),
+            }
+        };
+        result.unwrap();
+    }
+
+    /// M3: each app session has its own token bucket (8 calls, then 2 per
+    /// second), driven here by a synthetic clock; a call refused as busy
+    /// costs no budget.
+    #[test]
+    fn app_tool_calls_are_rate_limited_per_session() {
+        let sessions = McpAppSessions::default();
+        let pin = ResolvedServerConfig {
+            url: "https://a.example.com/mcp".into(),
+            headers: BTreeMap::new(),
+            codegraff_auth: false,
+        }
+        .pin();
+        let t0 = Instant::now();
+        let ms = |n: u64| t0 + Duration::from_millis(n);
+        let a = sessions.open("x", None, pin.clone(), t0);
+        let b = sessions.open("x", None, pin.clone(), t0);
+        fn code(r: Result<SessionCall<'_>, McpAppError>) -> Option<&'static str> {
+            r.err().map(|e| e.code())
+        }
+
+        for _ in 0..APP_CALL_BURST {
+            assert_eq!(code(sessions.begin_call(&a, "x", t0)), None);
+        }
+        assert_eq!(
+            code(sessions.begin_call(&a, "x", t0)),
+            Some("mcp_app_rate_limited")
+        );
+        assert_eq!(
+            code(sessions.begin_call(&a, "x", ms(499))),
+            Some("mcp_app_rate_limited")
+        );
+        assert_eq!(code(sessions.begin_call(&a, "x", ms(500))), None);
+        assert_eq!(
+            code(sessions.begin_call(&a, "x", ms(500))),
+            Some("mcp_app_rate_limited")
+        );
+        // Another session is unaffected.
+        assert_eq!(code(sessions.begin_call(&b, "x", t0)), None);
+        // A long pause refills to the burst, not beyond.
+        for _ in 0..APP_CALL_BURST {
+            assert_eq!(code(sessions.begin_call(&a, "x", ms(3_600_000))), None);
+        }
+        assert_eq!(
+            code(sessions.begin_call(&a, "x", ms(3_600_000))),
+            Some("mcp_app_rate_limited")
+        );
+
+        // Busy refusals don't spend tokens.
+        let c = sessions.open("x", None, pin, t0);
+        let held: Vec<_> = (0..MAX_IN_FLIGHT_PER_APP)
+            .map(|_| sessions.begin_call(&c, "x", t0).ok().unwrap())
+            .collect();
+        for _ in 0..20 {
+            assert_eq!(code(sessions.begin_call(&c, "x", t0)), Some("mcp_app_busy"));
+        }
+        drop(held);
+        for _ in MAX_IN_FLIGHT_PER_APP as u64..APP_CALL_BURST {
+            assert_eq!(code(sessions.begin_call(&c, "x", t0)), None);
+        }
+        assert_eq!(
+            code(sessions.begin_call(&c, "x", t0)),
+            Some("mcp_app_rate_limited")
         );
     }
 
