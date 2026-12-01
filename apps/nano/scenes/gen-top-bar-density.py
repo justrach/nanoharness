@@ -171,6 +171,10 @@ CAPTIONS = {
     "s09": "⌘W closes panes; the last one turns back into the tab.",
     "s10": "Fullscreen follows the same rules.",
     "s11": "4× slower: a focus move, then ⌘D.",
+    "c01": "Seven tabs; the active one is split, then ⌘W closes back to one pane.",
+    "c02": "⌘W: the tabs, \"+N\" and \"+\" stay put; only the active tab turns back.",
+    "c03": "⌘D from one pane: again only the active tab changes.",
+    "c04": "4× slower: ⌘W, then ⌘D.",
 }
 
 
@@ -319,7 +323,30 @@ def write_walkthrough():
         f.write("\n")
 
 
+def write_split_close():
+    """The last split closing and the first one opening, among seven tabs, at
+    60 fps, then both again 4x slower."""
+    scene = walk_base(True)
+    steps = []
+    for cid in "efghij":
+        steps += [{"newTabChat": cid}]
+    steps += film(40, "c01") + [{"press": "cmd+d"}] + film(30, "c01") + [{"click": "Flaky sync test"}] + film(40, "c01")
+    steps += [{"press": "cmd+w"}] + film(60, "c02")
+    steps += [{"press": "cmd+d"}] + film(60, "c03") + [{"click": "Flaky sync test"}] + film(30, "c03")
+    slow_frames = round(0.45 * FPS * SLOW)
+    steps += [{"dt": 1 / (FPS * SLOW)}, {"press": "cmd+w"}]
+    steps += [x for _ in range(slow_frames) for x in ({"wait": 1 / (FPS * SLOW)}, {"snap": "c04"})]
+    steps += [{"press": "cmd+d"}]
+    steps += [x for _ in range(slow_frames) for x in ({"wait": 1 / (FPS * SLOW)}, {"snap": "c04"})]
+    steps += [{"dt": 1 / FPS}] + film(30, "c04")
+    scene["steps"] = steps
+    with open(os.path.join(HERE, "top-bar-split-close.json"), "w") as f:
+        json.dump(scene, f, indent=1, ensure_ascii=False)
+        f.write("\n")
+
+
 if __name__ == "__main__":
     main()
     write_motion()
     write_walkthrough()
+    write_split_close()

@@ -668,3 +668,73 @@ test "top bar density TBD-28: the first Cmd+D morphs the tab into the split pill
     try testing.expectApproxEqAbs(single_w, h.a.view.strip.top_pill_w, 0.5);
     try testing.expect((back - split_w) * (back - single_w) < 0);
 }
+
+test "top bar density TBD-32: an idle mark's tooltip names the chat and Idle" {
+    var h: Harness = undefined;
+    try initSplit(&h);
+    defer h.deinit();
+    const title = topText(&h, "Beta") orelse return error.MissingSplitTitle;
+    const text = tipAt(&h, title.x - 6 - 6.5, title.y + title.h / 2) orelse return error.MissingStateTooltip;
+    try testing.expect(std.mem.startsWith(u8, text, "Beta · Idle"));
+}
+
+const Row = struct { x: f32, hidden: usize };
+
+/// The active top-row tab's x and the "+N" count, read after two more
+/// frames: an x is the one the previous frame laid out.
+fn topRow(h: *Harness) !Row {
+    h.t.frame();
+    h.t.frame();
+    return .{ .x = h.a.view.strip.top_active_x orelse return error.NoActiveTab, .hidden = h.a.view.strip.top_hidden };
+}
+
+test "top bar density TBD-31: opening or closing a split moves no top-row tab and changes no +N" {
+    const many =
+        \\[{"id":"a","deviceId":"local","title":"Alpha","spaceId":"local-project","archived":false},
+        \\ {"id":"b","deviceId":"local","title":"Beta","spaceId":"local-project","archived":false},
+        \\ {"id":"c","deviceId":"local","title":"Gamma","spaceId":"local-project","archived":false},
+        \\ {"id":"d","deviceId":"local","title":"Delta","spaceId":"local-project","archived":false},
+        \\ {"id":"e","deviceId":"local","title":"Epsilon","spaceId":"local-project","archived":false},
+        \\ {"id":"f","deviceId":"local","title":"Zeta","spaceId":"local-project","archived":false},
+        \\ {"id":"g","deviceId":"local","title":"Eta","spaceId":"local-project","archived":false},
+        \\ {"id":"i","deviceId":"local","title":"Theta","spaceId":"local-project","archived":false},
+        \\ {"id":"j","deviceId":"local","title":"Iota","spaceId":"local-project","archived":false},
+        \\ {"id":"k","deviceId":"local","title":"Kappa","spaceId":"local-project","archived":false},
+        \\ {"id":"l","deviceId":"local","title":"Lambda","spaceId":"local-project","archived":false},
+        \\ {"id":"m","deviceId":"local","title":"Mu","spaceId":"local-project","archived":false}]
+    ;
+    const ids = "abcdefgijklm";
+    for ([_]bool{ false, true }) |zen| for ([_]bool{ true, false }) |sidebar| for ([_]usize{ 1, 3, 6, 12 }) |n| {
+        // One Zen chat reads as a caption, not a tab: another design.
+        if (zen and n == 1) continue;
+        var h: Harness = undefined;
+        try h.init(true);
+        defer h.deinit();
+        @import("top_bar_motion.zig").reset();
+        h.a.settings.applyUiMode(if (zen) .zen else .developer);
+        try replace(&h.a.chats, many);
+        for (1..n) |i| {
+            h.a.newTab();
+            h.a.openChat(ids[i .. i + 1], null);
+        }
+        h.a.view.sidebar_open = sidebar;
+        if (!sidebar) h.a.view.sidebar_width = 0;
+        h.t.settle(2);
+        errdefer std.debug.print("zen={} sidebar={} n={d}\n", .{ zen, sidebar, n });
+        const one = try topRow(&h);
+        // 1 → 2 panes.
+        h.press(.{ .key = 'd', .cmd = true });
+        h.t.settle(2);
+        try testing.expectEqual(@as(usize, 2), h.a.tabs.layout().?.panes.items.len);
+        const two = try topRow(&h);
+        try testing.expectApproxEqAbs(one.x, two.x, 0.5);
+        try testing.expectEqual(one.hidden, two.hidden);
+        // 2 → 1.
+        h.press(.{ .key = 'w', .cmd = true });
+        h.t.settle(2);
+        try testing.expect(h.a.tabs.layout() == null or h.a.tabs.layout().?.panes.items.len == 1);
+        const back = try topRow(&h);
+        try testing.expectApproxEqAbs(one.x, back.x, 0.5);
+        try testing.expectEqual(one.hidden, back.hidden);
+    };
+}

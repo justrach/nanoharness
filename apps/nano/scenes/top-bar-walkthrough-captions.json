@@ -9,5 +9,9 @@
  "s08": "A split that would leave a pane under 200 pt is refused, and says why.",
  "s09": "⌘W closes panes; the last one turns back into the tab.",
  "s10": "Fullscreen follows the same rules.",
- "s11": "4× slower: a focus move, then ⌘D."
+ "s11": "4× slower: a focus move, then ⌘D.",
+ "c01": "Seven tabs; the active one is split, then ⌘W closes back to one pane.",
+ "c02": "⌘W: the tabs, \"+N\" and \"+\" stay put; only the active tab turns back.",
+ "c03": "⌘D from one pane: again only the active tab changes.",
+ "c04": "4× slower: ⌘W, then ⌘D."
 }

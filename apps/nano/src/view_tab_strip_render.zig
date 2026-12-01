@@ -229,11 +229,15 @@ pub fn draw(c: *ui.Context, a: *App, k: theme.Colors, lane: Layout, pane_widths:
             for (lane.targets[0..n], widths[0..n], 0..) |target, width, ix| slot(c, a, k, target, ix, width);
         }
         ui.key(c, "instrument-workspaces");
-        const ws_avail = @max(0, c.size.w - a.view.sidebar_width - left - lane.right - 8);
         const ws_n = a.tabs.items.items.len;
         const active_ws = a.tabs.active;
-        const ws_win = singleWindow(ws_avail, ws_n, active_ws, 27);
-        const actions = ui.div(c).fixed().offset(a.view.sidebar_width + left, 0)
+        // The single row's lane and window (`topRowLane`): opening or
+        // closing a split moves no tab and changes no "+N".
+        const row_lane = topRowLane(c, a, left, ws_n);
+        const ws_avail = row_lane.available;
+        const ws_win = singleWindow(ws_avail, ws_n, active_ws, row_lane.add_room);
+        a.view.strip.top_hidden = ws_win.hidden_count;
+        const actions = ui.div(c).fixed().offset(row_lane.x, 0)
             .size(ws_avail, chrome.tab_height + chrome.tab_top)
             .pt(chrome.top_pad).row().gap(3).itemsCenter().layer(2);
         defer actions.end();
@@ -262,7 +266,10 @@ pub fn draw(c: *ui.Context, a: *App, k: theme.Colors, lane: Layout, pane_widths:
             .target = strip.active(a),
             .pane = null,
         });
-        if (ws_avail >= 27) newTab(c, a, k);
+        // A split keeps its New tab even as Zen's only tab (the single row
+        // then shows a caption instead); one tab never overflows, so the
+        // window is the same either way.
+        if (row_lane.add_room > 0 or ws_n == 1) newTab(c, a, k);
         return;
     }
     const shared = @min(chrome.slot_max, chrome.sharedSlotRoom(@max(0, c.size.w - a.view.sidebar_width - other_reserve - lane.right), left, 8, n));
@@ -411,9 +418,11 @@ fn stateMark(c: *ui.Context, k: theme.Colors, key: []const u8, l: status_view.Lo
     const look = session_state.look(l.state);
     const p = tbm.progress(c, .state_mark_swap, key, @floatFromInt(session_state.rank(l.state)));
     var mark = ui.div(c).row().size(box, box).center().opacity(p);
-    if (look.label) |label| {
+    {
+        // An idle chat's icon says so too, so a pass along the marks reads
+        // every one.
         var buf: [320]u8 = undefined;
-        const text = c.alloc().dupe(u8, bar.stateTip(&buf, title, label, stateChord(c, l.state, place))) catch "";
+        const text = c.alloc().dupe(u8, bar.stateTip(&buf, title, look.label orelse "Idle", stateChord(c, l.state, place))) catch "";
         mark = tip.on(mark, k, .{ .text = text, .delay = tip.obscure, .look = .tab });
     }
     defer mark.end();
@@ -475,6 +484,7 @@ fn topWorkspacePill(c: *ui.Context, a: *App, k: theme.Colors, ws: usize, size: P
     const pill_w = size.w;
     if (active) a.view.strip.top_pill_w = pill_w;
     ui.key(c, c.print("top-workspace-tab-{d}", .{ws}));
+    if (active) a.view.strip.top_active_x = if (c.rects.get(c.peekId(null))) |r| r.x else null;
     const slide = tbm.slide(c, chromeMoving(c, a) or !slide_on);
     var pill = ui.div(c).row().size(pill_w, size.h).px(8).gap(6).itemsCenter().rounded(8).clip().control().motion(slide);
     pill = applyTabBox(pill, k, tabStyle(k, active, false), active);
@@ -1102,6 +1112,26 @@ fn zenTabStartX(a: *const App) f32 {
     return closed_x + (open_x - closed_x) * t;
 }
 
+/// Where the top row's tabs go and how much room they have: one rule for
+/// the single row and the split row, so opening or closing a split leaves
+/// every tab, the "+N" and the "+" where they were (only the active tab
+/// morphs). A split keeps the device picker's room, empty.
+pub const TopRowLane = struct { x: f32, available: f32, add_room: f32 };
+
+pub fn topRowLane(c: *ui.Context, a: *const App, left: f32, n: usize) TopRowLane {
+    const zen = a.settings.uiMode() == .zen;
+    const settings_open = a.view.settings_open;
+    const dev_room: f32 = if (!settings_open and showDevicePicker(a)) chrome.device_room else 0;
+    const right_extra = trailingReserve(a);
+    const x = if (zen) zenTabStartX(a) else a.view.sidebar_width + left;
+    const available = if (zen)
+        @max(0, c.size.w - x - dev_room - caption.trailing - right_extra - 12)
+    else
+        @max(0, a.view.chrome.width - left - dev_room - caption.trailing - right_extra - 4);
+    const show_add = !settings_open and (!zen or n > 1);
+    return .{ .x = x, .available = available, .add_room = if (show_add) 27 else 0 };
+}
+
 fn single(c: *ui.Context, a: *App, k: theme.Colors, left: f32) void {
     const zen = a.settings.uiMode() == .zen;
     const settings_open = a.view.settings_open;
@@ -1115,19 +1145,16 @@ fn single(c: *ui.Context, a: *App, k: theme.Colors, left: f32) void {
     const lone_caption = usesWindowedChatCaption(a);
     const caption_text: ui.TextStyle = .{ .size = 11.5, .line_height = 15, .weight = .semibold, .color = k.text };
     const caption_dot_w: f32 = 5;
-    const lane_x = if (lone_caption)
-        @max(caption.leading, a.view.chrome.x + 16) - 8
-    else if (zen)
-        zenTabStartX(a)
-    else
-        a.view.sidebar_width + left;
-    const available = if (zen)
+    const row_lane = topRowLane(c, a, left, n);
+    const lane_x = if (lone_caption) @max(caption.leading, a.view.chrome.x + 16) - 8 else row_lane.x;
+    const available = if (lone_caption and zen)
         @max(0, c.size.w - lane_x - dev_room - caption.trailing - right_extra - 12)
     else
-        @max(0, a.view.chrome.width - left - dev_room - caption.trailing - right_extra - 4);
-    const show_add = !settings_open and (!zen or n > 1);
-    const add_room: f32 = if (show_add) 27 else 0;
+        row_lane.available;
+    const add_room = row_lane.add_room;
+    const show_add = add_room > 0;
     const win = singleWindow(available, n, selected, add_room);
+    a.view.strip.top_hidden = win.hidden_count;
     const win_start = win.win_start;
     const win_end = win.win_end;
     const hidden_count = win.hidden_count;
@@ -1182,6 +1209,7 @@ fn single(c: *ui.Context, a: *App, k: theme.Colors, left: f32) void {
         ui.key(c, c.print("panel-tab-{d}", .{ix}));
         const active = ix == selected;
         if (active) a.view.strip.top_pill_w = pill_w;
+        if (active) a.view.strip.top_active_x = if (c.rects.get(c.peekId(null))) |r| r.x else null;
         const slide = tbm.slide(c, chromeMoving(c, a) or any_moving);
         var cap = ui.div(c).row().size(pill_w, size.h).px(8).gap(6).itemsCenter().rounded(7).clip().control().motion(slide);
         if (!lone_caption) cap = applyTabBox(cap, k, tabStyle(k, active, false), active);

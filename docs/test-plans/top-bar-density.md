@@ -83,6 +83,8 @@ expression it had inline.
 | TBD-28 | Presses ⌘D on a lone tab, then ⌘W | The tab's width is between the two-line tab's and the split pill's two frames in, both ways | UI motion | `top bar density TBD-28: the first Cmd+D morphs the tab into the split pill, and back when the split closes` |
 | TBD-29 | Splits in fullscreen, then moves focus | Every caption names its chat; only the focused pane names its project, and it follows focus | UI tree | `split panes display each pane's own title, and the focused pane its project, in minimal full screen` (tests_ui_chat_context.zig) |
 | TBD-30 | Runs the walkthrough's scene steps (`newTabChat`, `paneTab`, `sessionsNow`, `clickPrefix`) | A new tab with the chat; a new pane tab; the session's state changes; a missing text fails | snap | `walkthrough steps open tabs, pane tabs and change a session's state` (snap.zig) |
+| TBD-31 | With 1, 3, 6 and 12 tabs, sidebar open and closed, Developer and Zen (2+ tabs), presses ⌘D then ⌘W | The active tab's x and the "+N" count are the same before and after each (one lane rule, `topRowLane`). Failed before the fix: 6 tabs, sidebar open, x 847 → 947 | UI | `top bar density TBD-31: opening or closing a split moves no top-row tab and changes no +N` |
+| TBD-32 | Hovers an idle tab's mark | "Beta · Idle", with its chord | UI tree | `top bar density TBD-32: an idle mark's tooltip names the chat and Idle` |
 | P-5 | Lean: a title's y offset depends only on whether its chip row is empty, and stays in the header | `title_y_only_by_chip_row`, `title_stays_in_header` | proof | `Nano/TopBarDensity.lean` |
 
 Motion added in this pass, each by its token: `focus_glide` (move: the

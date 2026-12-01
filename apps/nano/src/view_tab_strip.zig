@@ -87,8 +87,11 @@ pub const State = struct {
     /// The frame the top row was last drawn: a tab born after it grows in;
     /// the first paint shows every tab at its size at once.
     top_row_frame: u64 = 0,
-    /// The active top-row tab's width last frame (tests read it).
+    /// The active top-row tab's width, its x last frame, and how many tabs
+    /// the "+N" holds (tests read them).
     top_pill_w: f32 = 0,
+    top_active_x: ?f32 = null,
+    top_hidden: usize = 0,
 };
 
 pub const Name = struct {
