@@ -6,6 +6,15 @@ const chrome = @import("panel_chrome.zig");
 const testing = std.testing;
 const sidebar_width = @import("settings.zig").sidebar_default;
 
+/// The first text drawn that starts with `prefix`.
+fn textStarting(t: *ui.Tester, prefix: []const u8) ?ui.Rect {
+    for (t.ctx.nodes.items) |n| switch (n.content) {
+        .text => |tx| if (std.mem.startsWith(u8, tx.str, prefix)) return n.rect,
+        else => {},
+    };
+    return null;
+}
+
 const Harness = struct {
     a: App,
     t: ui.Tester,
@@ -137,7 +146,8 @@ test "Cmd+B has an intermediate main viewport width rather than unmounting immed
     try h.geometry();
     try testing.expectEqual(composer_id, h.a.view.composer_id);
     // Clipped-off sidebar rows cannot intercept chat-column input.
-    const row = h.t.findText("Other synthetic chat") orelse return error.MissingSidebarRow;
+    // The row cuts its title with an ellipsis when it doesn't fit.
+    const row = textStarting(&h.t, "Other synthetic") orelse return error.MissingSidebarRow;
     h.t.click(h.origin() + 16, row.y + row.h / 2);
     try testing.expectEqualStrings("synthetic", h.a.selected.?);
     h.t.advance(0.3);

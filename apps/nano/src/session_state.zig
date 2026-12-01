@@ -92,6 +92,28 @@ pub fn nextNeedingYou(states: []const State, current: ?usize) ?usize {
     return null;
 }
 
+/// How a session row's "N queued" chip shares its line with the title.
+/// The title comes first: it keeps `queue_title_min_w` (all of it when it
+/// is shorter) and the chip steps down to fit what is left, "2 queued",
+/// then "2", then nothing. Whenever the chip isn't showing its words, the
+/// row's tooltip says them.
+pub const QueueChip = enum { full, count, hidden };
+pub const QueueFit = struct { chip: QueueChip, title_w: f32 };
+
+/// About a dozen characters of a 13-point title.
+pub const queue_title_min_w: f32 = 80;
+
+/// `room`: the width the title and the chip share. `title_w`: the whole
+/// title's width. `full_w` and `count_w`: each chip form's width, its gap
+/// included. The title's width out is all of `room` the chip leaves.
+pub fn queueFit(room: f32, title_w: f32, full_w: f32, count_w: f32) QueueFit {
+    const r = @max(0, room);
+    const keep = @min(@max(0, title_w), queue_title_min_w);
+    if (r - full_w >= keep) return .{ .chip = .full, .title_w = r - full_w };
+    if (r - count_w >= keep) return .{ .chip = .count, .title_w = r - count_w };
+    return .{ .chip = .hidden, .title_w = r };
+}
+
 /// How the last settle of a run ended, as far as this client saw it.
 pub const Outcome = enum { unknown, succeeded, stopped };
 
@@ -219,6 +241,35 @@ fn track(steps: []const workspace.Session) !Evidence {
     defer t.deinit(testing.allocator);
     for (steps) |s| t.observe(testing.allocator, &.{s});
     return t.evidence("synthetic");
+}
+
+test "queued chip fit: the title keeps its minimum and the chip steps down full, count, hidden" {
+    // A long title (150) beside "2 queued" (56) or "2" (20), gaps included.
+    try testing.expectEqual(QueueFit{ .chip = .full, .title_w = 244 }, queueFit(300, 150, 56, 20));
+    try testing.expectEqual(QueueFit{ .chip = .full, .title_w = 80 }, queueFit(136, 150, 56, 20));
+    try testing.expectEqual(QueueFit{ .chip = .count, .title_w = 89 }, queueFit(109, 150, 56, 20));
+    try testing.expectEqual(QueueFit{ .chip = .count, .title_w = 80 }, queueFit(100, 150, 56, 20));
+    try testing.expectEqual(QueueFit{ .chip = .hidden, .title_w = 90 }, queueFit(90, 150, 56, 20));
+    try testing.expectEqual(QueueFit{ .chip = .hidden, .title_w = 0 }, queueFit(-12, 150, 56, 20));
+    // A short title needs only its own width: the whole chip still fits.
+    try testing.expectEqual(QueueFit{ .chip = .full, .title_w = 53 }, queueFit(109, 40, 56, 20));
+    // Every width: a shown chip never leaves the title under its minimum or
+    // spills past the room, and a wider row never shows a smaller form.
+    var last: QueueChip = .hidden;
+    var room: f32 = 0;
+    while (room <= 400) : (room += 0.5) {
+        const fit = queueFit(room, 150, 56, 20);
+        const chip_w: f32 = switch (fit.chip) {
+            .full => 56,
+            .count => 20,
+            .hidden => 0,
+        };
+        if (fit.chip != .hidden) try testing.expect(fit.title_w >= queue_title_min_w);
+        try testing.expectApproxEqAbs(room, fit.title_w + chip_w, 0.001);
+        try testing.expect(@backingInt(fit.chip) <= @backingInt(last));
+        last = fit.chip;
+    }
+    try testing.expectEqual(QueueChip.full, last);
 }
 
 test "session state: a successful turn finished unseen reads as finished" {

@@ -783,6 +783,86 @@ test "queued follow-ups show on the open session's row in Zen and compact rows" 
     }
 }
 
+/// The open session's title on its sidebar row, and the texts drawn after
+/// it on the same line (the queued chip, the time).
+const RowTexts = struct { title: []const u8, title_rect: ui.Rect, title_box: ui.Rect, after: [8][]const u8 = undefined, after_len: usize = 0 };
+
+fn sessionRowTexts(h: *Harness, prefix: []const u8) ?RowTexts {
+    const nodes = h.t.ctx.nodes.items;
+    var found: ?usize = null;
+    // The session list is under the open workspaces: the lowest match.
+    for (nodes, 0..) |n, i| switch (n.content) {
+        .text => |tx| if (n.rect.x < h.a.view.sidebar_width and std.mem.startsWith(u8, tx.str, prefix)) {
+            if (found == null or n.rect.y > nodes[found.?].rect.y) found = i;
+        },
+        else => {},
+    };
+    const i = found orelse return null;
+    const title = nodes[i];
+    // The box that clips the title: the room it is given on the row.
+    var box = title.rect;
+    var at = title.parent;
+    while (at != std.math.maxInt(u32)) : (at = nodes[at].parent) {
+        if (nodes[at].style.clip) {
+            box = nodes[at].rect;
+            break;
+        }
+    }
+    var out: RowTexts = .{ .title = title.content.text.str, .title_rect = title.rect, .title_box = box };
+    const mid = title.rect.y + title.rect.h / 2;
+    for (nodes) |n| switch (n.content) {
+        .text => |tx| if (n.rect.x >= box.x + box.w - 1 and n.rect.x < h.a.view.sidebar_width and n.rect.y <= mid and n.rect.y + n.rect.h >= mid and out.after_len < out.after.len) {
+            out.after[out.after_len] = tx.str;
+            out.after_len += 1;
+        },
+        else => {},
+    };
+    return out;
+}
+
+test "queued chip: a narrow row keeps its title and steps the chip down, a wide row shows it whole" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    try replace(&h.a.chats,
+        \\[{"id":"a","deviceId":"local","title":"Tidy the synthetic field notes","spaceId":"local-project","archived":false},
+        \\ {"id":"b","deviceId":"remote","title":"Beta","spaceId":"remote-project","archived":false}]
+    );
+    h.a.settings.applyUiMode(.developer);
+    h.a.settings.set(.sidebar_compact, true);
+    try replace(&h.a.queue,
+        \\[{"id":"q1","text":"first synthetic follow-up"},{"id":"q2","text":"second synthetic follow-up"}]
+    );
+    // The narrowest sidebar: the title keeps its room and is cut with an
+    // ellipsis; the chip gives up its words first.
+    h.a.settings.setNumber("sidebarWidth", @import("settings.zig").sidebar_min);
+    h.t.settle(2);
+    const narrow = sessionRowTexts(&h, "Tidy the") orelse return error.MissingSessionRow;
+    try testing.expect(narrow.title_box.w >= 80);
+    // Cut where its box ends, not clipped mid-glyph past the ellipsis.
+    try testing.expect(narrow.title_rect.x + narrow.title_rect.w <= narrow.title_box.x + narrow.title_box.w + 0.5);
+    try testing.expect(std.mem.endsWith(u8, narrow.title, "…"));
+    for (narrow.after[0..narrow.after_len]) |s| try testing.expect(!std.mem.eql(u8, s, "2 queued"));
+    // Its words stay on the row's tooltip.
+    h.t.moveTo(1, 700);
+    h.t.advance(0.1);
+    h.t.moveTo(narrow.title_box.x + narrow.title_box.w / 2, narrow.title_box.y + narrow.title_box.h / 2);
+    h.t.advance(0.8);
+    const tip = h.t.tooltipText() orelse return error.MissingRowTooltip;
+    try testing.expect(std.mem.indexOf(u8, tip, "2 queued") != null);
+    h.t.moveTo(1, 700);
+    h.t.advance(0.1);
+    // The widest sidebar: the whole title and the whole chip.
+    h.a.settings.setNumber("sidebarWidth", @import("settings.zig").sidebar_max);
+    h.t.settle(2);
+    const wide = sessionRowTexts(&h, "Tidy the") orelse return error.MissingSessionRow;
+    try testing.expectEqualStrings("Tidy the synthetic field notes", wide.title);
+    const chip = for (wide.after[0..wide.after_len]) |s| {
+        if (std.mem.eql(u8, s, "2 queued")) break true;
+    } else false;
+    try testing.expect(chip);
+}
+
 test "queued follow-ups: the row's chip counts the queue an optimistic removal shows" {
     const queue = @import("queue.zig");
     var h: Harness = undefined;

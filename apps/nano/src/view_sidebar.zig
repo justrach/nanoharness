@@ -1836,13 +1836,15 @@ fn sessionRowWith(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, 
         zenMonogramWith(c, k, ch, sp, 16);
         const time_w = if (hovered) @as(f32, 40) else c.text.width(time, .{ .size = 11 }) + 4;
         const far = remote(a, ch);
-        const queued = queuedLabel(c, a, ch.id);
-        const title_w = @max(24, cardInnerW(a) - 8 - 16 - 16 - 14 - 16 - 12 - time_w - (if (!hovered and far) @as(f32, 18) else 0) - queueChipW(c, queued));
         const tc = if (selected or hovered) k.text else if (ch.archived) k.text.alpha(0.55) else k.text.alpha(0.84);
+        const title_st = kit.style(c, 13, 17, .{ .color = tc });
+        // The hover's controls take the chip's place.
+        const q = queuedFit(c, a, ch, title_st, cardInnerW(a) - 8 - 16 - 16 - 14 - 16 - 12 - time_w - (if (!hovered and far) @as(f32, 18) else 0), 6, !hovered);
         {
-            const t = ui.div(c).row().grow().w(0).clip();
+            var t = ui.div(c).row().grow().w(0).clip();
+            if (q.tip) |s| t = tip.on(t, k, .{ .text = s, .delay = tip.delayFor(.session_row) });
             defer t.end();
-            kit.fadeText(c, chatLabel(ch), kit.style(c, 13, 17, .{ .color = tc }), title_w);
+            kit.ellipsisText(c, chatLabel(ch), title_st, q.fit.title_w);
         }
         if (hovered) {
             const b = tip.on(ui.div(c).row().size(18, 18).center().rounded(4).hover(k.wash(0.10)), k, .{ .text = rowArchiveTip(c, a, ch), .delay = tip.delayFor(.session_row) });
@@ -1857,7 +1859,7 @@ fn sessionRowWith(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, 
             }
             icons.icon(c, .@"more-horizontal", 13, k.muted, 0);
         } else {
-            queueChip(c, k, queued);
+            queueChip(c, k, q);
             if (far) {
                 const b = ui.div(c).row().size(14, 14).center();
                 defer b.end();
@@ -1875,15 +1877,17 @@ fn sessionRowWith(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, 
         statusSlot(c, k, mark_state, ch.id);
         marksWith(c, a, k, ch, l, selected or hovered, sp);
         // In the frame's memory: the text is drawn after this returns.
-        const time_w = if (hovered) 18 else c.text.width(time, .{ .size = 11 });
+        const time_w = if (hovered) 18 else c.text.width(time, .{ .size = 11, .tabular = true });
         const far = remote(a, ch);
-        const queued = queuedLabel(c, a, ch.id);
-        const title_w = widthOf(a) - 16 - 16 - l.marksW() - 4 - 6 - time_w - (if (hovered or far) @as(f32, 22) else 0) - queueChipW(c, queued);
         const tc = if (selected or hovered) k.text else if (ch.archived) k.text.alpha(0.55) else k.text.alpha(0.8);
+        const title_st = kit.style(c, 13, 17, .{ .color = tc });
+        // The card's inside, less the row's 8 a side and the list's inset.
+        const q = queuedFit(c, a, ch, title_st, cardInnerW(a) - 16 - 16 - l.marksW() - 4 - 6 - time_w - (if (hovered or far) @as(f32, 22) else 0), 4, true);
         {
-            const t = ui.div(c).row().grow().w(0).clip();
+            var t = ui.div(c).row().grow().w(0).clip();
+            if (q.tip) |s| t = tip.on(t, k, .{ .text = s, .delay = tip.delayFor(.session_row) });
             defer t.end();
-            kit.fadeText(c, chatLabel(ch), kit.style(c, 13, 17, .{ .color = tc }), title_w);
+            kit.ellipsisText(c, chatLabel(ch), title_st, q.fit.title_w);
         }
         if (hovered) {
             // The archive control takes the remote slot while the pointer is here.
@@ -1896,7 +1900,7 @@ fn sessionRowWith(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, 
             defer b.end();
             icons.icon(c, .@"remote-server", 13, k.muted.alpha(0.5), 0);
         }
-        queueChip(c, k, queued);
+        queueChip(c, k, q);
         {
             const tm = ui.div(c).row().pl(6);
             defer tm.end();
@@ -1939,16 +1943,43 @@ fn queuedLabel(c: *ui.Context, a: *const App, chat: []const u8) ?[]const u8 {
 
 const queue_chip_text: ui.TextStyle = .{ .size = 10, .line_height = 12, .weight = .medium, .tabular = true };
 
-/// The chip's width and the gap before it; 0 without one.
-fn queueChipW(c: *ui.Context, label: ?[]const u8) f32 {
-    const text = label orelse return 0;
-    return c.text.width(text, queue_chip_text) + 10 + 6;
+/// A row's queued chip as it fits beside the title
+/// (session_state.zig `queueFit`): "2 queued", "2" or nothing, and the
+/// row's tooltip with the words whenever the chip doesn't show them.
+const Queued = struct {
+    fit: session_state.QueueFit,
+    full: []const u8 = "",
+    count: []const u8 = "",
+    tip: ?[]const u8 = null,
+};
+
+/// `room`: what the title and chip share; `gap`: the line's gap before the
+/// chip; `chip`: false while something else takes the chip's place.
+fn queuedFit(c: *ui.Context, a: *const App, ch: workspace.Chat, title_st: ui.TextStyle, room: f32, gap: f32, chip: bool) Queued {
+    const full = queuedLabel(c, a, ch.id) orelse return .{ .fit = .{ .chip = .hidden, .title_w = @max(0, room) } };
+    // "2 queued" → "2".
+    const count = full[0 .. std.mem.indexOfScalar(u8, full, ' ') orelse full.len];
+    const label = chatLabel(ch);
+    const fit = if (chip)
+        session_state.queueFit(room, c.text.width(label, title_st), queueChipW(c, full, gap), queueChipW(c, count, gap))
+    else
+        session_state.QueueFit{ .chip = .hidden, .title_w = @max(0, room) };
+    return .{ .fit = fit, .full = full, .count = count, .tip = if (fit.chip == .full) null else c.print("{s} · {s}", .{ label, full }) };
+}
+
+/// A chip's width with `text` and the line's gap before it.
+fn queueChipW(c: *ui.Context, text: []const u8, gap: f32) f32 {
+    return c.text.width(text, queue_chip_text) + 10 + gap;
 }
 
 /// Queued follow-ups as a quiet chip: a soft neutral tint behind muted
 /// text, never louder than the state glyph.
-fn queueChip(c: *ui.Context, k: theme.Colors, label: ?[]const u8) void {
-    const text = label orelse return;
+fn queueChip(c: *ui.Context, k: theme.Colors, q: Queued) void {
+    const text = switch (q.fit.chip) {
+        .full => q.full,
+        .count => q.count,
+        .hidden => return,
+    };
     const chip = ui.div(c).row().h(16).px(5).center().rounded(4).bg(k.ink(if (k.dark) 0.10 else 0.07));
     defer chip.end();
     var st = queue_chip_text;
