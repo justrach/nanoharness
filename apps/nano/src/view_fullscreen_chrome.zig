@@ -24,6 +24,35 @@ pub const left_edge_px: f32 = 8.0;
 pub const left_dwell_s: f64 = 0.14;
 pub const left_grace_s: f64 = 0.28;
 
+/// Pure #000000 black bezel palette for borderless attached fullscreen
+/// sidebars and Settings navigation, preserving the user's accent while
+/// keeping opaque neutral foregrounds/fills so `.alpha()` and `.mix()` compose
+/// cleanly without light-mode bleed.
+pub fn sidebarColors(a: *const App, app_k: theme.Colors) theme.Colors {
+    _ = app_k;
+    var sk = @import("view_settings_appearance.zig").withAccent(theme.colors(true), a);
+    sk.dark = true;
+    sk.frosted = false;
+    sk.background = ui.Color.black;
+    sk.shell = ui.Color.black;
+    sk.sidebar = ui.Color.black;
+    sk.card = ui.Color.hex(0x111111);
+    sk.panel = ui.Color.hex(0x111111);
+    sk.raised = ui.Color.hex(0x141414);
+    sk.composer = ui.Color.hex(0x141414);
+    sk.text = ui.Color.hex(0xEDEDED);
+    sk.muted = ui.Color.hex(0x9A9A9A);
+    sk.faint = ui.Color.hex(0x636363);
+    sk.subline = ui.Color.hex(0x737373);
+    sk.border = ui.Color.white.alpha(0.12);
+    sk.border_strong = ui.Color.white.alpha(0.20);
+    sk.hover = ui.Color.white.alpha(0.09);
+    sk.active = ui.Color.white.alpha(0.14);
+    sk.selected = ui.Color.white.alpha(0.12);
+    sk.tone = ui.Color.white;
+    return sk;
+}
+
 fn knownDevice(a: *const App, id: ?[]const u8) ?[]const u8 {
     const want = id orelse return null;
     for (a.devices.items) |d| if (std.mem.eql(u8, d.id, want)) return d.name;

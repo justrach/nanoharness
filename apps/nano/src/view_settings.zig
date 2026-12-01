@@ -70,21 +70,29 @@ pub fn space(c: *ui.Context, h: f32) void {
 /// groups. The top Back is Settings' one close control in every mode and
 /// width (Settings always shows this sidebar); Escape closes it too.
 pub fn nav(c: *ui.Context, a: *App, k: theme.Colors) void {
+    const fs = a.view.full_screen;
     const chrome = @import("panel_chrome.zig");
     const panel_chrome = @import("view_panel_chrome.zig");
-    const top_inset: f32 = if (a.view.full_screen) chrome.fs_top_inset else chrome.header_height;
-    const side = ui.div(c).column().w(sidebar.widthOf(a)).hFull()
-        .pt(top_inset).pl(chrome.zen_gutter).pr(chrome.zen_gutter / 2.0).pb(chrome.zen_gutter);
+    const sk = if (fs) @import("view_fullscreen_chrome.zig").sidebarColors(a, k) else k;
+    const side = if (fs)
+        ui.div(c).column().w(sidebar.widthOf(a)).hFull()
+            .pt(chrome.fs_top_inset).pl(2).pr(2).pb(chrome.zen_gutter)
+    else
+        ui.div(c).column().w(sidebar.widthOf(a)).hFull()
+            .pt(chrome.header_height).pl(chrome.zen_gutter).pr(chrome.zen_gutter / 2.0).pb(chrome.zen_gutter);
     defer side.end();
     ui.key(c, "zen-settings-nav-card");
-    const nav_card = panel_chrome.zenSidebarOn(c, k, a.view.full_screen).wFull().grow().h(0).pt(4).clip();
+    const nav_card = if (fs)
+        ui.div(c).column().wFull().grow().h(0).pt(4).clip()
+    else
+        panel_chrome.zenSidebarOn(c, k, false).wFull().grow().h(0).pt(4).clip();
     defer nav_card.end();
-    navBody(c, a, k, a.settings.uiMode() == .zen);
+    navBody(c, a, sk, a.settings.uiMode() == .zen);
 }
 
 fn navBody(c: *ui.Context, a: *App, k: theme.Colors, zen: bool) void {
     const panel_chrome = @import("view_panel_chrome.zig");
-    const nav_w = sidebar.widthOf(a) - @import("panel_chrome.zig").zen_gutter * 1.5;
+    const nav_w = sidebar.cardInnerW(a);
     {
         const list = ui.div(c).column().wFull().grow().h(0).px(8).clip();
         defer list.end();
