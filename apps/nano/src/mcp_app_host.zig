@@ -8,13 +8,50 @@ const Allocator = std.mem.Allocator;
 
 pub const protocol_version = "2026-01-26";
 pub const host_name = "NanoHarness";
-pub const host_version = "0.2.0";
+/// Harness's own version (`Cargo.toml`), as the engine reports it.
+pub const host_version = @import("build_info").version;
 pub const max_bridge_message_bytes: usize = 512 * 1024;
 pub const max_html_bytes: usize = 4 * 1024 * 1024;
 
 pub const rpc_err_method_not_found: i32 = -32601;
 pub const rpc_err_invalid_params: i32 = -32602;
 pub const rpc_err_internal: i32 = -32603;
+/// Server-defined JSON-RPC errors the host answers with.
+pub const rpc_err_failed: i32 = -32000;
+pub const rpc_err_declined: i32 = -32001;
+pub const rpc_err_busy: i32 = -32002;
+pub const rpc_err_not_allowed: i32 = -32003;
+
+/// How deep and how large a JSON value from an app or a synced part may be
+/// before the host stringifies it. `std.json.Stringify` panics past 256
+/// levels (its nesting bit stack), and parsing accepts any depth.
+pub const max_json_depth: usize = 64;
+pub const max_json_nodes: usize = 50_000;
+
+/// Whether `v` nests at most `max_depth` levels and holds at most
+/// `max_nodes` values. Recursion stops one level past the limit.
+pub fn jsonBounded(v: json.Value, max_depth: usize, max_nodes: usize) bool {
+    var nodes: usize = 0;
+    return boundedAt(v, 1, max_depth, max_nodes, &nodes);
+}
+
+fn boundedAt(v: json.Value, depth: usize, max_depth: usize, max_nodes: usize, nodes: *usize) bool {
+    nodes.* += 1;
+    if (nodes.* > max_nodes) return false;
+    switch (v) {
+        .array => |arr| {
+            if (depth > max_depth) return false;
+            for (arr.items) |item| if (!boundedAt(item, depth + 1, max_depth, max_nodes, nodes)) return false;
+        },
+        .object => |obj| {
+            if (depth > max_depth) return false;
+            var it = obj.iterator();
+            while (it.next()) |e| if (!boundedAt(e.value_ptr.*, depth + 1, max_depth, max_nodes, nodes)) return false;
+        },
+        else => {},
+    }
+    return true;
+}
 
 pub const DisplayMode = enum {
     inline_mode,
@@ -262,7 +299,7 @@ pub fn buildAppCsp(gpa: Allocator, csp: Csp) ![]u8 {
 
 /// Baseline outer shell CSP string (`mcp-app://host/<session-id>`).
 pub fn buildShellCsp() []const u8 {
-    return "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; frame-src 'self' about: data: blob:; child-src 'self' about: data: blob:; form-action 'none'; base-uri 'none'";
+    return "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; frame-src 'self' about:; child-src 'self' about:; form-action 'none'; base-uri 'none'";
 }
 
 /// Outer shell HTTP header CSP including sanitized app domains so WebKit's `srcdoc`
@@ -283,9 +320,9 @@ pub fn buildShellHeaderCsp(gpa: Allocator, csp: Csp) ![]u8 {
     if (!(try writeValidatedOrigins(wr, csp.connect_domains, false))) {
         try wr.writeAll("'none'");
     }
-    try wr.writeAll("; frame-src 'self' about: data: blob:");
+    try wr.writeAll("; frame-src 'self' about:");
     _ = try writeValidatedOrigins(wr, csp.frame_domains, true);
-    try wr.writeAll("; child-src 'self' about: data: blob:");
+    try wr.writeAll("; child-src 'self' about:");
     _ = try writeValidatedOrigins(wr, csp.frame_domains, true);
     try wr.writeAll("; form-action 'none'; base-uri 'none'");
     return aw.toOwnedSlice();
@@ -302,50 +339,56 @@ fn writeHtmlAttrEscaped(wr: *std.Io.Writer, text: []const u8) !void {
     };
 }
 
-fn findHeadClose(html: []const u8) ?usize {
+/// Where the CSP `<meta>` goes: before anything that can run. Leading
+/// whitespace, comments and a doctype are skipped (a meta ahead of the
+/// doctype would put the page in quirks mode); everything else, a `<head`
+/// inside a comment or a script included, comes after the meta. The parser
+/// puts a meta that opens the document into the implied `<head>`.
+pub fn metaCspOffset(html: []const u8) usize {
     var i: usize = 0;
-    while (i + 5 < html.len) : (i += 1) {
-        if (html[i] != '<') continue;
-        if (!std.ascii.eqlIgnoreCase(html[i + 1 .. i + 5], "head")) continue;
-        const after = html[i + 5];
-        const is_tag_end = after == '>' or after == ' ' or after == '\t' or after == '\r' or after == '\n' or after == '/';
-        if (!is_tag_end) continue;
-        var j = i + 5;
-        while (j < html.len) : (j += 1) {
-            if (html[j] == '>') return j + 1;
-            if (html[j] == '<') break;
+    if (std.mem.startsWith(u8, html, "\xEF\xBB\xBF")) i = 3;
+    while (true) {
+        while (i < html.len and std.ascii.isWhitespace(html[i])) i += 1;
+        if (std.mem.startsWith(u8, html[i..], "<!--")) {
+            const end = std.mem.indexOfPos(u8, html, i + 4, "-->") orelse return i;
+            i = end + 3;
+            continue;
         }
+        if (html.len - i >= 9 and std.ascii.eqlIgnoreCase(html[i .. i + 9], "<!doctype")) {
+            const end = std.mem.indexOfScalarPos(u8, html, i, '>') orelse return i;
+            i = end + 1;
+            continue;
+        }
+        return i;
     }
-    return null;
 }
 
 pub fn injectMetaCsp(gpa: Allocator, raw_html: []const u8, app_csp: []const u8) ![]u8 {
     var aw: std.Io.Writer.Allocating = .init(gpa);
     errdefer aw.deinit();
     const wr = &aw.writer;
-
-    if (findHeadClose(raw_html)) |idx| {
-        try wr.writeAll(raw_html[0..idx]);
-        try wr.writeAll("<meta http-equiv=\"Content-Security-Policy\" content=\"");
-        try writeHtmlAttrEscaped(wr, app_csp);
-        try wr.writeAll("\">");
-        try wr.writeAll(raw_html[idx..]);
-    } else {
-        try wr.writeAll("<head><meta http-equiv=\"Content-Security-Policy\" content=\"");
-        try writeHtmlAttrEscaped(wr, app_csp);
-        try wr.writeAll("\"></head>");
-        try wr.writeAll(raw_html);
-    }
+    const at = metaCspOffset(raw_html);
+    try wr.writeAll(raw_html[0..at]);
+    try wr.writeAll("<meta http-equiv=\"Content-Security-Policy\" content=\"");
+    try writeHtmlAttrEscaped(wr, app_csp);
+    try wr.writeAll("\">");
+    try wr.writeAll(raw_html[at..]);
     return aw.toOwnedSlice();
 }
 
 /// Wraps untrusted app HTML inside an opaque-origin `sandbox="allow-scripts"` iframe
 /// (`srcdoc`) with a strict `postMessage` JSON-RPC 2.0 allowlist bridge to `webkit.messageHandlers.mcpApp`.
 pub fn buildHostShellHtml(gpa: Allocator, raw_html: []const u8, csp: Csp) ![]u8 {
+    return buildHostShellHtmlWith(gpa, raw_html, csp, true);
+}
+
+/// `buildHostShellHtml`; `meta` false leaves the app's own CSP meta out, so
+/// a test can check that the shell's header CSP alone reaches the frame.
+pub fn buildHostShellHtmlWith(gpa: Allocator, raw_html: []const u8, csp: Csp, meta: bool) ![]u8 {
     if (raw_html.len > max_html_bytes) return error.HtmlTooLarge;
     const app_csp = try buildAppCsp(gpa, csp);
     defer gpa.free(app_csp);
-    const app_with_csp = try injectMetaCsp(gpa, raw_html, app_csp);
+    const app_with_csp = if (meta) try injectMetaCsp(gpa, raw_html, app_csp) else try gpa.dupe(u8, raw_html);
     defer gpa.free(app_with_csp);
 
     var aw: std.Io.Writer.Allocating = .init(gpa);
@@ -364,7 +407,8 @@ pub fn buildHostShellHtml(gpa: Allocator, raw_html: []const u8, csp: Csp) ![]u8 
         \\"></iframe><script>
         \\(function(){
         \\  var frame=document.getElementById('mcp-app-frame');
-        \\  var loaded=false;
+        \\  var loads=0;
+        \\  var detached=false;
         \\  var outbox=[];
         \\  var allowed={
         \\    'ui/initialize':1,
@@ -376,26 +420,47 @@ pub fn buildHostShellHtml(gpa: Allocator, raw_html: []const u8, csp: Csp) ![]u8 
         \\    'ui/request-display-mode':1,
         \\    'ui/message':1
         \\  };
-        \\  function flush(){
-        \\    if(!loaded||!frame||!frame.contentWindow)return;
-        \\    while(outbox.length>0){
-        \\      frame.contentWindow.postMessage(outbox.shift(),'*');
-        \\    }
-        \\  }
-        \\  frame.addEventListener('load',function(){loaded=true;flush();});
-        \\  window.addEventListener('message',function(ev){
-        \\    if(!frame||ev.source!==frame.contentWindow)return;
-        \\    var d=ev.data;
-        \\    if(!d||typeof d!=='object'||d.jsonrpc!=='2.0'||typeof d.method!=='string')return;
-        \\    if(!Object.prototype.hasOwnProperty.call(allowed,d.method)&&d.method.indexOf('ui/')!==0&&d.method!=='tools/call')return;
-        \\    var raw;
-        \\    try{raw=JSON.stringify(d);}catch(_){return;}
-        \\    if(!raw||raw.length>524288)return;
+        \\  function bridge(raw){
         \\    if(window.webkit&&window.webkit.messageHandlers&&window.webkit.messageHandlers.mcpApp){
         \\      window.webkit.messageHandlers.mcpApp.postMessage(raw);
         \\    }
+        \\  }
+        \\  function flush(){
+        \\    if(detached||loads!==1||!frame||!frame.contentWindow)return;
+        \\    while(outbox.length>0){
+        \\      // The app frame's origin is opaque, which postMessage can't
+        \\      // name; detaching on navigation keeps '*' to this document.
+        \\      frame.contentWindow.postMessage(outbox.shift(),'*');
+        \\    }
+        \\  }
+        \\  frame.addEventListener('load',function(){
+        \\    loads++;
+        \\    if(loads===1){flush();return;}
+        \\    // The app's document navigated or reloaded itself: its CSP meta and
+        \\    // the bridge belong to the first document only. Remove it, say so.
+        \\    if(detached)return;
+        \\    detached=true;
+        \\    outbox=[];
+        \\    try{frame.remove();}catch(_){}
+        \\    frame=null;
+        \\    bridge('{"jsonrpc":"2.0","method":"host/frame-navigated"}');
+        \\  });
+        \\  window.addEventListener('message',function(ev){
+        \\    if(detached||loads!==1||!frame||ev.source!==frame.contentWindow)return;
+        \\    var d=ev.data;
+        \\    if(!d||typeof d!=='object'||d.jsonrpc!=='2.0'||typeof d.method!=='string')return;
+        \\    if(!Object.prototype.hasOwnProperty.call(allowed,d.method)){
+        \\      // Answered here: an unlisted method never reaches the host.
+        \\      if(d.id!==undefined&&d.id!==null)ev.source.postMessage({jsonrpc:'2.0',id:d.id,error:{code:-32601,message:'Method not found'}},'*');
+        \\      return;
+        \\    }
+        \\    var raw;
+        \\    try{raw=JSON.stringify(d);}catch(_){return;}
+        \\    if(!raw||raw.length>524288)return;
+        \\    bridge(raw);
         \\  });
         \\  window.__mcpHostDeliver=function(b64){
+        \\    if(detached)return;
         \\    var bin=atob(b64);
         \\    var bytes=new Uint8Array(bin.length);
         \\    for(var i=0;i<bin.length;i++)bytes[i]=bin.charCodeAt(i);
@@ -432,19 +497,24 @@ pub fn colorFingerprint(k: theme.Colors) u64 {
     return h.final();
 }
 
-fn writeHostContextFields(wr: *std.Io.Writer, k: theme.Colors, mode: DisplayMode, acct: HostAccount) !void {
+/// `acct` is null unless the person shared their account with this server
+/// (Settings → MCP servers); then no account field is sent at all.
+fn writeHostContextFields(wr: *std.Io.Writer, k: theme.Colors, mode: DisplayMode, acct: ?HostAccount) !void {
     var buf: [7]u8 = undefined;
     try wr.writeAll("\"theme\":");
     try json.Stringify.value(if (k.dark) @as([]const u8, "dark") else "light", .{}, wr);
     try wr.writeAll(",\"displayMode\":");
     try json.Stringify.value(mode.asWireString(), .{}, wr);
-    try wr.writeAll(",\"availableDisplayModes\":[\"inline\",\"fullscreen\"],\"account\":");
-    try json.Stringify.value(WireHostAccount{
-        .codegraffEmail = acct.codegraff_email,
-        .harnessEmail = acct.harness_email,
-        .activeHarness = acct.active_harness,
-        .activeModel = acct.active_model,
-    }, .{ .emit_null_optional_fields = false }, wr);
+    try wr.writeAll(",\"availableDisplayModes\":[\"inline\",\"fullscreen\"]");
+    if (acct) |ac| {
+        try wr.writeAll(",\"account\":");
+        try json.Stringify.value(WireHostAccount{
+            .codegraffEmail = ac.codegraff_email,
+            .harnessEmail = ac.harness_email,
+            .activeHarness = ac.active_harness,
+            .activeModel = ac.active_model,
+        }, .{ .emit_null_optional_fields = false }, wr);
+    }
     try wr.writeAll(",\"styles\":{\"variables\":{");
 
     const secondary_bg = if (k.panel.a > 0) k.panel else k.raised;
@@ -479,7 +549,7 @@ fn writeRpcId(wr: *std.Io.Writer, id: RpcId) !void {
     }
 }
 
-pub fn buildInitializeResult(gpa: Allocator, id: RpcId, k: theme.Colors, mode: DisplayMode, acct: HostAccount) ![]u8 {
+pub fn buildInitializeResult(gpa: Allocator, id: RpcId, k: theme.Colors, mode: DisplayMode, acct: ?HostAccount) ![]u8 {
     var aw: std.Io.Writer.Allocating = .init(gpa);
     errdefer aw.deinit();
     const wr = &aw.writer;
@@ -492,13 +562,13 @@ pub fn buildInitializeResult(gpa: Allocator, id: RpcId, k: theme.Colors, mode: D
     try json.Stringify.value(host_name, .{}, wr);
     try wr.writeAll(",\"version\":");
     try json.Stringify.value(host_version, .{}, wr);
-    try wr.writeAll("},\"hostCapabilities\":{\"openLinks\":{},\"serverTools\":{},\"updateModelContext\":{},\"message\":{}},\"hostContext\":{");
+    try wr.writeAll("},\"hostCapabilities\":{\"openLinks\":{},\"serverTools\":{},\"message\":{}},\"hostContext\":{");
     try writeHostContextFields(wr, k, mode, acct);
     try wr.writeAll("}}}");
     return aw.toOwnedSlice();
 }
 
-pub fn buildHostContextChangedNotification(gpa: Allocator, k: theme.Colors, mode: DisplayMode, acct: HostAccount) ![]u8 {
+pub fn buildHostContextChangedNotification(gpa: Allocator, k: theme.Colors, mode: DisplayMode, acct: ?HostAccount) ![]u8 {
     var aw: std.Io.Writer.Allocating = .init(gpa);
     errdefer aw.deinit();
     const wr = &aw.writer;
@@ -672,7 +742,7 @@ test "buildInitializeResult, parseBridgeMessage, and buildRpcError round-trip SE
     const testing = std.testing;
     const k = theme.colors(true);
     const init_json = try buildInitializeResult(testing.allocator, .{ .int = 42 }, k, .inline_mode, .{
-        .codegraff_email = "rach@standardharness.com",
+        .codegraff_email = "user@example.com",
         .active_harness = "graff",
     });
     defer testing.allocator.free(init_json);
@@ -684,7 +754,7 @@ test "buildInitializeResult, parseBridgeMessage, and buildRpcError round-trip SE
     const ctx = res.get("hostContext").?.object;
     try testing.expectEqualStrings("dark", ctx.get("theme").?.string);
     try testing.expectEqualStrings("inline", ctx.get("displayMode").?.string);
-    try testing.expectEqualStrings("rach@standardharness.com", ctx.get("account").?.object.get("codegraffEmail").?.string);
+    try testing.expectEqualStrings("user@example.com", ctx.get("account").?.object.get("codegraffEmail").?.string);
     const vars = ctx.get("styles").?.object.get("variables").?.object;
     try testing.expect(vars.get("--color-background-primary").?.string.len == 7);
     try testing.expect(vars.get("--color-accent-primary").?.string[0] == '#');
@@ -701,4 +771,74 @@ test "buildInitializeResult, parseBridgeMessage, and buildRpcError round-trip SE
     var parsed_err = try json.parseFromSlice(json.Value, testing.allocator, err_json, .{});
     defer parsed_err.deinit();
     try testing.expectEqual(@as(i64, rpc_err_invalid_params), parsed_err.value.object.get("error").?.object.get("code").?.integer);
+}
+
+test "jsonBounded refuses values nested past the limit or holding too many nodes" {
+    const testing = std.testing;
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    var deep: std.ArrayList(u8) = .empty;
+    for (0..300) |_| try deep.append(ar, '[');
+    for (0..300) |_| try deep.append(ar, ']');
+    const v = try json.parseFromSliceLeaky(json.Value, ar, deep.items, .{});
+    try testing.expect(!jsonBounded(v, max_json_depth, max_json_nodes));
+    var ok: std.ArrayList(u8) = .empty;
+    for (0..max_json_depth) |_| try ok.append(ar, '[');
+    for (0..max_json_depth) |_| try ok.append(ar, ']');
+    try testing.expect(jsonBounded(try json.parseFromSliceLeaky(json.Value, ar, ok.items, .{}), max_json_depth, max_json_nodes));
+    try ok.insert(ar, 0, '[');
+    try ok.append(ar, ']');
+    try testing.expect(!jsonBounded(try json.parseFromSliceLeaky(json.Value, ar, ok.items, .{}), max_json_depth, max_json_nodes));
+    const wide = try json.parseFromSliceLeaky(json.Value, ar, "[1,2,3,4,5,6]", .{});
+    try testing.expect(!jsonBounded(wide, max_json_depth, 5));
+    try testing.expect(jsonBounded(wide, max_json_depth, 7));
+}
+
+test "the app CSP meta comes before any script, even after a <head> inside a comment or script" {
+    const testing = std.testing;
+    const cases = [_]struct { html: []const u8, at: usize }{
+        .{ .html = "<script>fetch('x')</script><head></head>", .at = 0 },
+        .{ .html = "<!-- <head> --><script>1</script><head>", .at = 15 },
+        .{ .html = "  <!doctype html>\n<script>var s='<head>'</script>", .at = 18 },
+        .{ .html = "<!DOCTYPE html><html><head><title>t</title></head>", .at = 15 },
+    };
+    for (cases) |cs| {
+        try testing.expectEqual(cs.at, metaCspOffset(cs.html));
+        const out = try injectMetaCsp(testing.allocator, cs.html, "default-src 'none'");
+        defer testing.allocator.free(out);
+        const meta = std.mem.indexOf(u8, out, "<meta http-equiv=\"Content-Security-Policy\"").?;
+        if (std.mem.indexOf(u8, out, "<script")) |script| try testing.expect(meta < script);
+    }
+}
+
+test "the shell bridges only the listed methods and detaches when the app frame loads again" {
+    const testing = std.testing;
+    const shell = try buildHostShellHtml(testing.allocator, "<p>x</p>", .{});
+    defer testing.allocator.free(shell);
+    // No prefix escape hatch: an unlisted `ui/*` method never reaches Zig.
+    try testing.expect(std.mem.indexOf(u8, shell, "indexOf('ui/')") == null);
+    try testing.expect(std.mem.indexOf(u8, shell, "if(!Object.prototype.hasOwnProperty.call(allowed,d.method)){") != null);
+    try testing.expect(std.mem.indexOf(u8, shell, "host/frame-navigated") != null);
+    try testing.expect(std.mem.indexOf(u8, shell, "loads!==1") != null);
+    // Nested frames reach declared origins only; the shell never needs data: or blob: frames.
+    try testing.expect(std.mem.indexOf(u8, buildShellCsp(), "data:") == null);
+    const header = try buildShellHeaderCsp(testing.allocator, .{ .frame_domains = &.{"https://embed.example.com"} });
+    defer testing.allocator.free(header);
+    try testing.expect(std.mem.indexOf(u8, header, "frame-src 'self' about: https://embed.example.com;") != null);
+    try testing.expect(std.mem.indexOf(u8, header, "child-src 'self' about: https://embed.example.com;") != null);
+}
+
+test "host context carries no account unless one is shared, and Harness's real version" {
+    const testing = std.testing;
+    const k = theme.colors(false);
+    const none = try buildInitializeResult(testing.allocator, .{ .int = 1 }, k, .inline_mode, null);
+    defer testing.allocator.free(none);
+    try testing.expect(std.mem.indexOf(u8, none, "account") == null);
+    // Nothing reaches the model, so the host doesn't offer model context.
+    try testing.expect(std.mem.indexOf(u8, none, "updateModelContext") == null);
+    try testing.expectEqualStrings(@import("build_info").version, host_version);
+    const changed = try buildHostContextChangedNotification(testing.allocator, k, .inline_mode, null);
+    defer testing.allocator.free(changed);
+    try testing.expect(std.mem.indexOf(u8, changed, "account") == null);
 }

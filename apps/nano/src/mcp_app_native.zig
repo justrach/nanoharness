@@ -10,7 +10,47 @@ pub const Events = struct {
     ctx: *anyopaque,
     on_message: *const fn (*anyopaque, []const u8) void,
     on_state: *const fn (*anyopaque) void,
+    /// A press or key in the app's own web view: the user gesture that
+    /// `ui/open-link` and `ui/request-display-mode` need.
+    on_gesture: ?*const fn (*anyopaque) void = null,
 };
+
+/// Whether the app's web view may load `address` (`decide`). The main frame
+/// is the shell at exactly `host_url`; a subframe is the app's own `srcdoc`
+/// document, a blank one, or an `https://` page on an origin the server
+/// declared in `frameDomains`. The shell removes the app frame if it ever
+/// loads a second document (`host/frame-navigated`), so a declared origin
+/// only ever fills a frame nested inside the app.
+pub fn navigationAllowed(main: bool, address: []const u8, host_url: ?[]const u8, frame_domains: []const []const u8) bool {
+    if (main) {
+        const expected = host_url orelse return false;
+        return std.mem.eql(u8, address, expected);
+    }
+    if (std.mem.eql(u8, address, "about:srcdoc") or std.mem.eql(u8, address, "about:blank")) return true;
+    if (!std.mem.startsWith(u8, address, "https://")) return false;
+    for (frame_domains) |origin| {
+        if (host.urlMatchesOrigin(address, origin)) return true;
+    }
+    return false;
+}
+
+test "the app's web view loads only its shell, its own document and declared https frames" {
+    const t = std.testing;
+    const shell = "mcp-app://host/7";
+    const domains = [_][]const u8{"https://embed.example.com"};
+    try t.expect(navigationAllowed(true, shell, shell, &domains));
+    try t.expect(!navigationAllowed(true, "mcp-app://host/8", shell, &domains));
+    try t.expect(!navigationAllowed(true, shell, null, &domains));
+    try t.expect(!navigationAllowed(true, "https://embed.example.com/", shell, &domains));
+    try t.expect(navigationAllowed(false, "about:srcdoc", shell, &domains));
+    try t.expect(navigationAllowed(false, "about:blank", shell, &domains));
+    try t.expect(navigationAllowed(false, "https://embed.example.com/player?id=1", shell, &domains));
+    try t.expect(!navigationAllowed(false, "https://embed.example.com.evil.test/", shell, &domains));
+    try t.expect(!navigationAllowed(false, "http://embed.example.com/", shell, &domains));
+    try t.expect(!navigationAllowed(false, "data:text/html,<p>x", shell, &domains));
+    try t.expect(!navigationAllowed(false, "javascript:alert(1)", shell, &domains));
+    try t.expect(!navigationAllowed(false, "https://other.example.com/", shell, &domains));
+}
 
 pub const McpAppNative = if (builtin.os.tag != .macos)
     struct {
@@ -93,7 +133,22 @@ const MacOsMcpAppNative = struct {
         const ucc = objc.msg(objc.Object, config, "userContentController", .{});
         objc.msg(void, ucc, "addScriptMessageHandler:name:", .{ delegate, objc.nsString(handler_name) });
 
-        const view = objc.msg(objc.Object, objc.alloc("WKWebView"), "initWithFrame:configuration:", .{ objc.CGRect{}, config });
+        // A WKWebView that notes presses and keys in it, the gesture an app
+        // needs before it may open a link or change the panel's size.
+        const view_cls = objc.defineClass(.{
+            .name = "HarnessNanoMcpAppWebView",
+            .superclass = "WKWebView",
+            .methods = &.{
+                .{ .name = "mouseDown:", .imp = &viewMouseDown, .types = "v@:@" },
+                .{ .name = "keyDown:", .imp = &viewKeyDown, .types = "v@:@" },
+            },
+        });
+        const view = objc.msg(objc.Object, objc.msg(objc.Object, view_cls, "alloc", .{}), "initWithFrame:configuration:", .{ objc.CGRect{}, config });
+        // No white slab: until the app paints, the panel's own background shows.
+        objc.msg(void, view, "setValue:forKey:", .{ objc.msg(objc.Object, objc.class("NSNumber"), "numberWithBool:", .{objc.NO}), objc.nsString("drawsBackground") });
+        if (objc.msg(objc.BOOL, view, "respondsToSelector:", .{objc.sel("setUnderPageBackgroundColor:")})) {
+            objc.msg(void, view, "setUnderPageBackgroundColor:", .{objc.msg(objc.Object, objc.class("NSColor"), "clearColor", .{})});
+        }
         self.* = .{
             .gpa = gpa,
             .view = view,
@@ -101,6 +156,7 @@ const MacOsMcpAppNative = struct {
             .events = events,
         };
         objc.setZig(delegate, self);
+        objc.setZig(view, self);
         objc.msg(void, view, "setNavigationDelegate:", .{delegate});
         objc.msg(void, view, "setUIDelegate:", .{delegate});
         objc.msg(void, view, "setAllowsBackForwardNavigationGestures:", .{objc.NO});
@@ -114,6 +170,7 @@ const MacOsMcpAppNative = struct {
 
         // Break WKUserContentController's strong retain on delegate and ignore late callbacks.
         objc.setZig(s.delegate, null);
+        objc.setZig(s.view, null);
         const cfg = objc.msg(objc.Object, s.view, "configuration", .{});
         const ucc = objc.msg(objc.Object, cfg, "userContentController", .{});
         objc.msg(void, ucc, "removeScriptMessageHandlerForName:", .{objc.nsString(handler_name)});
@@ -238,13 +295,10 @@ const MacOsMcpAppNative = struct {
         }
     }
 
-    fn isSubframeAllowed(s: *const MacOsMcpAppNative, address: []const u8) bool {
-        if (std.mem.eql(u8, address, "about:srcdoc") or std.mem.eql(u8, address, "about:blank")) return true;
-        if (!std.mem.startsWith(u8, address, "https://")) return false;
-        for (s.frame_domains) |origin| {
-            if (host.urlMatchesOrigin(address, origin)) return true;
-        }
-        return false;
+    fn frameDomainRefs(s: *const MacOsMcpAppNative, buf: [][]const u8) []const []const u8 {
+        const n = @min(buf.len, s.frame_domains.len);
+        for (s.frame_domains[0..n], 0..) |d, i| buf[i] = d;
+        return buf[0..n];
     }
 
     fn notifyState(s: *MacOsMcpAppNative) void {
@@ -268,13 +322,24 @@ fn decide(delegate: objc.Object, _: objc.SEL, _: objc.Object, action: objc.Objec
     const address = objc.fromNSString(objc.msg(?objc.Object, url, "absoluteString", .{}));
     const frame = objc.msg(?objc.Object, action, "targetFrame", .{});
     const main = if (frame) |f| objc.msg(objc.BOOL, f, "isMainFrame", .{}) else true;
-
-    const allowed = if (main) blk: {
-        const expected = s.host_url orelse break :blk false;
-        break :blk std.mem.eql(u8, address, expected);
-    } else s.isSubframeAllowed(address);
-
+    var refs: [32][]const u8 = undefined;
+    const allowed = navigationAllowed(main, address, s.host_url, s.frameDomainRefs(&refs));
     handler.invoke(handler, if (allowed) 1 else 0);
+}
+
+fn noteGesture(view: objc.Object) void {
+    const s = objc.getZig(MacOsMcpAppNative, view) orelse return;
+    if (s.events.on_gesture) |f| f(s.events.ctx);
+}
+
+fn viewMouseDown(self_obj: objc.Object, _: objc.SEL, event: objc.Object) callconv(.c) void {
+    noteGesture(self_obj);
+    objc.msgSuper(void, self_obj, objc.class("WKWebView"), "mouseDown:", .{event});
+}
+
+fn viewKeyDown(self_obj: objc.Object, _: objc.SEL, event: objc.Object) callconv(.c) void {
+    noteGesture(self_obj);
+    objc.msgSuper(void, self_obj, objc.class("WKWebView"), "keyDown:", .{event});
 }
 
 fn createPopup(_: objc.Object, _: objc.SEL, _: objc.Object, _: objc.Object, _: objc.Object, _: objc.Object) callconv(.c) ?objc.Object {
