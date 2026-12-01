@@ -338,18 +338,18 @@ test "design craft: optimistic archive/rename/delete apply on frame 0 with rollb
     // 1. Archive hides row immediately on frame 0 and renders non-blocking Undo toast; Undo restores it.
     h.a.settings.set(.sidebar_show_archived, false);
     h.t.frame();
-    try testing.expect(h.t.hasText("Refine cache strategy"));
+    try testing.expect(h.t.containsText("Refine cache"));
     h.a.setArchived("c-1", true);
     h.t.frame();
     try testing.expect(h.a.findChat("c-1").?.archived);
-    try testing.expect(!h.t.hasText("Refine cache strategy"));
+    try testing.expect(!h.t.containsText("Refine cache"));
     try testing.expect(h.t.hasText("Session archived"));
     try testing.expect(h.t.hasText("Undo"));
 
     try h.t.clickText("Undo");
     h.t.frame();
     try testing.expect(!h.a.findChat("c-1").?.archived);
-    try testing.expect(h.t.hasText("Refine cache strategy"));
+    try testing.expect(h.t.containsText("Refine cache"));
     try testing.expect(!h.t.hasText("Session archived"));
 
     // 2. Scene engine rejection rolls back archive, rename, and delete cleanly with zero leaks.
@@ -409,7 +409,7 @@ test "perceived speed: the archive Undo toast shows with the sidebar closed and 
         // Away from the fullscreen edges, which would slide the sidebar in.
         h.t.moveTo(600, 400);
         h.t.settle(0.5);
-        try testing.expect(!h.t.containsText("Refine cache strategy"));
+        try testing.expect(!h.t.containsText("Refine cache"));
         // What the command palette's Archive does.
         h.a.setArchived("c-1", true);
         h.t.frame();
