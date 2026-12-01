@@ -2522,6 +2522,7 @@ mod watch_budget_tests {
         std::fs::write(root.join("src/a.txt"), &initial_a).unwrap();
         std::fs::write(root.join("src/b.txt"), "base b\n").unwrap();
         run_git(&["init", "-q"]);
+        run_git(&["config", "core.autocrlf", "false"]);
         run_git(&["config", "user.name", "Fixture"]);
         run_git(&["config", "user.email", "fixture@example.com"]);
         run_git(&["add", "-A"]);
@@ -2564,7 +2565,9 @@ mod watch_budget_tests {
         )
         .await
         .unwrap();
-        let after_hunk = std::fs::read_to_string(root.join("src/a.txt")).unwrap();
+        let after_hunk = std::fs::read_to_string(root.join("src/a.txt"))
+            .unwrap()
+            .replace("\r\n", "\n");
         assert!(after_hunk.contains("line_02\n"));
         assert!(!after_hunk.contains("line_02_edited"));
         assert!(after_hunk.contains("line_28_edited"));
@@ -2575,7 +2578,9 @@ mod watch_budget_tests {
                 .await
                 .unwrap();
         assert_eq!(
-            std::fs::read_to_string(root.join("src/b.txt")).unwrap(),
+            std::fs::read_to_string(root.join("src/b.txt"))
+                .unwrap()
+                .replace("\r\n", "\n"),
             "base b\n"
         );
         assert_eq!(snap3.files.len(), 2);
