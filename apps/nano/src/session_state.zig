@@ -69,6 +69,22 @@ pub fn wantsYou(s: State) bool {
     return s == .needs_you or s == .failed;
 }
 
+/// ⇧⌘J: the next session after `current` in the sidebar's order, wrapping
+/// at the end, that wants the person (a question or a failure). Null when
+/// no other one does; `current` is null when the open chat isn't listed.
+pub fn nextNeedingYou(states: []const State, current: ?usize) ?usize {
+    const n = states.len;
+    if (n == 0) return null;
+    const start = if (current) |at| at + 1 else 0;
+    // Every other session once, the current one last of all and not at all.
+    const span = if (current != null) n - 1 else n;
+    for (0..span) |offset| {
+        const i = (start + offset) % n;
+        if (wantsYou(states[i])) return i;
+    }
+    return null;
+}
+
 /// How the last settle of a run ended, as far as this client saw it.
 pub const Outcome = enum { unknown, succeeded, stopped };
 
@@ -297,6 +313,26 @@ test "session state: needs you outranks every other state" {
     try testing.expectEqual(State.finished, louder(.unread, .finished));
     try testing.expect(wantsYou(.needs_you) and wantsYou(.failed));
     for ([_]State{ .working, .stale, .finished, .unread, .idle }) |s| try testing.expect(!wantsYou(s));
+}
+
+test "session state: the next session that needs you follows the list and wraps" {
+    const S = State;
+    const list = [_]State{ S.idle, S.needs_you, S.working, S.failed, S.finished, S.needs_you };
+    try testing.expectEqual(@as(?usize, 1), nextNeedingYou(&list, 0));
+    try testing.expectEqual(@as(?usize, 3), nextNeedingYou(&list, 1));
+    try testing.expectEqual(@as(?usize, 5), nextNeedingYou(&list, 3));
+    // Past the end it wraps to the top.
+    try testing.expectEqual(@as(?usize, 1), nextNeedingYou(&list, 5));
+    // Not listed: the first one from the top.
+    try testing.expectEqual(@as(?usize, 1), nextNeedingYou(&list, null));
+    // The only one is the current one: nowhere to go.
+    const one = [_]State{ S.working, S.needs_you, S.unread };
+    try testing.expectEqual(@as(?usize, null), nextNeedingYou(&one, 1));
+    try testing.expectEqual(@as(?usize, 1), nextNeedingYou(&one, 2));
+    const none = [_]State{ S.working, S.stale, S.finished, S.unread, S.idle };
+    try testing.expectEqual(@as(?usize, null), nextNeedingYou(&none, 0));
+    try testing.expectEqual(@as(?usize, null), nextNeedingYou(&none, null));
+    try testing.expectEqual(@as(?usize, null), nextNeedingYou(&.{}, null));
 }
 
 test "session state: a question waits however long it takes" {

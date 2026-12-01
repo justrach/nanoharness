@@ -1288,6 +1288,44 @@ pub fn visibleSessionIds(c: *ui.Context, a: *App) []const []const u8 {
     return out.items;
 }
 
+/// Every listed session in the order the sidebar shows them, pins first,
+/// whether or not its group is collapsed. Archived sessions are left out.
+fn displayOrder(c: *ui.Context, a: *App) []const []const u8 {
+    const gpa = c.alloc();
+    var out: std.ArrayList([]const u8) = .empty;
+    const prep = a.sidebar_cache.get(a, gpa, Grouping.of(a)) orelse return &.{};
+    out.appendSlice(gpa, prep.pins) catch {};
+    if (prep.groups) |index| {
+        for (index.groups.items) |group| {
+            var member: ?usize = group.first;
+            while (member) |i| : (member = index.next[i]) out.append(gpa, a.chats.items[i].id) catch {};
+        }
+    } else {
+        for (a.chats.items, prep.items) |ch, it| if (it.listed and !ch.archived and !it.pinned) {
+            out.append(gpa, ch.id) catch {};
+        };
+    }
+    return out.items;
+}
+
+/// ⇧⌘J: open the next session after the open one, in the sidebar's order
+/// and wrapping, that needs you (session_state.nextNeedingYou). False
+/// when no other listed session does.
+pub fn goNextNeedingYou(c: *ui.Context, a: *App) bool {
+    const ids = displayOrder(c, a);
+    const states = c.alloc().alloc(session_state.State, ids.len) catch return false;
+    var current: ?usize = null;
+    for (ids, states, 0..) |id, *s, i| {
+        s.* = status_view.ofId(a, id);
+        if (a.selected) |sel| if (std.mem.eql(u8, sel, id)) {
+            current = i;
+        };
+    }
+    const next = session_state.nextNeedingYou(states, current) orelse return false;
+    a.openChatInTab(ids[next]);
+    return true;
+}
+
 /// How the lists group this frame: the organization, and for "By status"
 /// the clock and the local zone it reads "Today" by.
 const Grouping = struct {

@@ -937,7 +937,11 @@ fn keys(c: *ui.Context, a: *App) void {
     if (boundShortcut(c, a, "archiveSession")) {
         if (a.selected) |sel| a.setArchived(sel, true);
     }
-    if (c.shortcut(.{ .key = 'j', .cmd = true, .shift = true })) strip.nextAttention(a);
+    // ⇧⌘J: the sidebar's next session that needs you, split or not; a tab
+    // whose chat the list doesn't show (filtered out) is still reached.
+    if (c.shortcut(@import("shortcuts.zig").next_needing_you)) {
+        if (!sidebar.goNextNeedingYou(c, a)) strip.nextAttention(a);
+    }
     if (c.shortcut(@import("shortcuts.zig").cycle_ui_mode)) {
         const was_design = a.settings.uiMode() == .design;
         a.settings.toggleUiMode();

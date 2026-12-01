@@ -2024,6 +2024,32 @@ test "opening a chat marks it seen here at once: its Done gives way to its time 
     try testing.expect(!ws.unseen(h.a.findChat("b").?));
 }
 
+test "next session that needs you: Cmd+Shift+J goes there without a split" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    try testing.expectEqualStrings("a", h.a.selected.?);
+    // Nothing wants you: the shortcut leaves the open chat alone.
+    h.press(.{ .key = 'j', .cmd = true, .shift = true });
+    try testing.expectEqualStrings("a", h.a.selected.?);
+    var parsed = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\[{"chatId":"b","status":"awaitingInput"}]
+    , .{});
+    defer parsed.deinit();
+    try h.a.sessions.replace(parsed.value);
+    h.press(.{ .key = 'j', .cmd = true, .shift = true });
+    try testing.expectEqualStrings("b", h.a.selected.?);
+    // It is the only one: pressing again stays put.
+    h.press(.{ .key = 'j', .cmd = true, .shift = true });
+    try testing.expectEqualStrings("b", h.a.selected.?);
+    // Settings lists it with the window's fixed keys.
+    var listed = false;
+    for (@import("shortcuts.zig").fixed) |f| if (f.chord) |chord| {
+        if (std.meta.eql(chord, ui.Shortcut{ .key = 'j', .cmd = true, .shift = true })) listed = true;
+    };
+    try testing.expect(listed);
+}
+
 test "visible chat completion clears Done without reopening the chat" {
     var h: Harness = undefined;
     try h.init();
