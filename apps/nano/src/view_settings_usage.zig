@@ -38,6 +38,11 @@ pub const Page = struct {
         p.clear();
     }
 
+    /// Reloading over a summary already shown: it stays, dimmed.
+    pub fn refreshing(p: *const Page) bool {
+        return shownPhase(p.phase, p.arena != null) == .ready and p.phase == .loading;
+    }
+
     fn clear(p: *Page) void {
         if (p.arena) |*arena| arena.deinit();
         p.arena = null;
@@ -48,6 +53,12 @@ pub const Page = struct {
         p.partial = false;
     }
 };
+
+/// The phase the page draws: a reload over a loaded summary draws that
+/// summary, not the loading line.
+pub fn shownPhase(phase: Phase, has_summary: bool) Phase {
+    return if (phase == .loading and has_summary) .ready else phase;
+}
 
 fn parseNumber(value: ?json.Value) ?u64 {
     const v = value orelse return null;
@@ -334,7 +345,9 @@ pub fn pageView(c: *ui.Context, a: *App, k: theme.Colors) void {
         refresh.end();
     }
     set.space(c, 15);
-    switch (page.phase) {
+    const body = ui.div(c).column().wFull().opacity(if (page.refreshing()) set.refreshing_opacity else 1);
+    defer body.end();
+    switch (shownPhase(page.phase, page.arena != null)) {
         .idle, .loading => ui.text(c, "Reading this device’s local usage records…", set.st(c, 13, .{ .color = k.muted })),
         .failed => {
             const failure = ui.div(c).column().w(set.inner_w).gap(8);
