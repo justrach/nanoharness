@@ -118,7 +118,7 @@
   {
    "id": "k",
    "deviceId": "local",
-   "title": "Triage crash reports",
+   "title": "Crash triage",
    "archived": false,
    "spaceId": "s",
    "lastMessageAt": "2026-10-10T00:00:00Z"
@@ -207,7 +207,7 @@
    "press": "cmd+t"
   },
   {
-   "click": "Triage crash reports"
+   "click": "Crash triage"
   },
   {
    "press": "cmd+t"

@@ -10,7 +10,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 TITLES = [
     "Release notes", "Onboarding flow", "Flaky sync test", "Profile cold start",
     "Pricing page copy", "Audit icon sizes", "Port parser to Zig", "Queue retry logic",
-    "Migration guide", "Scroll physics", "Triage crash reports", "Roadmap review",
+    "Migration guide", "Scroll physics", "Crash triage", "Roadmap review",
 ]
 IDS = "abcdefghijkl"
 
