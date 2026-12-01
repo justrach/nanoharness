@@ -572,12 +572,22 @@ test "walkthrough steps open tabs, pane tabs and change a session's state" {
             return handled;
         }
     }.run;
+    // A third chat, open nowhere, for the pane tab.
+    {
+        const chats = try json.parseFromSlice(json.Value, std.testing.allocator,
+            \\[{"id":"a","deviceId":"local","title":"Alpha","spaceId":"local-project","archived":false},
+            \\ {"id":"b","deviceId":"remote","title":"Beta","spaceId":"remote-project","archived":false},
+            \\ {"id":"c","deviceId":"local","title":"Gamma","spaceId":"local-project","archived":false}]
+        , .{});
+        defer chats.deinit();
+        try h.a.chats.replace(chats.value);
+    }
     try std.testing.expect(!try step(&h, "{\"wait\": 1}"));
     try std.testing.expect(try step(&h, "{\"newTabChat\": \"b\"}"));
     try std.testing.expectEqual(@as(usize, 2), h.a.tabs.items.items.len);
     try std.testing.expectEqualStrings("b", h.a.selected.?);
     h.a.splitPane(.horizontal);
-    try std.testing.expect(try step(&h, "{\"paneTab\": \"a\"}"));
+    try std.testing.expect(try step(&h, "{\"paneTab\": \"c\"}"));
     try std.testing.expectEqual(@as(usize, 2), h.a.tabs.layout().?.groups[h.a.tabs.layout().?.focus].count());
     try std.testing.expect(try step(&h, "{\"sessionsNow\": [{\"chatId\": \"b\", \"status\": \"awaitingInput\"}]}"));
     try std.testing.expectEqual(@import("session_state.zig").State.needs_you, @import("view_status.zig").ofId(&h.a, "b"));
