@@ -685,6 +685,7 @@ async fn cold_transcript_watch_starts_with_the_full_reset() {
                 status: None,
                 continuation_of: None,
                 duration_ms: None,
+                prompt_quotes: Vec::new(),
             })
             .unwrap();
     }
