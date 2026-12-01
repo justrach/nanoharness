@@ -110,6 +110,14 @@ fn onQueue(a: *App, id: u64, r: rpc.Reply) void {
     a.redraw();
 }
 
+/// How many follow-ups wait in `chat`'s queue, where this client watches
+/// it: the open chat, or a chat in a visible pane. Null for any other chat;
+/// the engine sends a chat's queue only to a watcher.
+pub fn queuedFor(a: *const App, chat: []const u8) ?usize {
+    if (a.selected) |id| if (std.mem.eql(u8, id, chat)) return a.queue.items.len;
+    return @import("app_progress.zig").queuedFor(a, chat);
+}
+
 /// Whether a message sent now waits in the queue: the agent is working
 /// (or waiting on a question) and the engine queues.
 pub fn queues(a: *const App) bool {

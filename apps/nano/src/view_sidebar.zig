@@ -10,6 +10,8 @@ const kit = @import("view_kit.zig");
 const tip = @import("view_tooltip.zig");
 const rules = @import("rules.zig");
 const workspace = @import("workspace.zig");
+const session_state = @import("session_state.zig");
+const status_view = @import("view_status.zig");
 const App = @import("app.zig").App;
 const settings = @import("settings.zig");
 const GroupIndex = @import("sidebar_groups.zig").Index;
@@ -20,6 +22,20 @@ pub const star_github_url = "https://github.com/justrach/codegraff";
 
 /// "No sessions yet": GPUI's default line (φ), up to a device pixel.
 const empty_line = kit.measured(12 * 1.618);
+
+/// What an empty session list says: nothing until the first chat sync has
+/// landed, since before then an empty list only means nothing has arrived.
+pub fn emptyListCopy(chats_synced: bool, shown: usize) ?[]const u8 {
+    if (!chats_synced or shown != 0) return null;
+    return "No sessions yet";
+}
+
+test "perceived speed: an empty list says so only after the first sync" {
+    try std.testing.expect(emptyListCopy(false, 0) == null);
+    try std.testing.expectEqualStrings("No sessions yet", emptyListCopy(true, 0).?);
+    try std.testing.expect(emptyListCopy(true, 2) == null);
+    try std.testing.expect(emptyListCopy(false, 2) == null);
+}
 
 pub const width: f32 = @import("settings.zig").sidebar_default;
 
@@ -86,10 +102,10 @@ pub fn navHistoryControls(c: *ui.Context, a: *App, k: theme.Colors) void {
     {
         ui.key(c, "sidebar-nav-back");
         if (a.canGoBack()) {
-            if (kit.iconButton(c, k, .@"arrow-left", .{ .size = 24, .radius = 6, .icon = 15, .color = k.muted, .tip = .{ .text = "Go back", .delay = tip.quick } }))
+            if (kit.iconButton(c, k, .@"arrow-left", .{ .size = 24, .radius = 6, .icon = 15, .color = k.muted, .tip = .{ .text = "Go back", .delay = tip.delayFor(.sidebar) } }))
                 a.goBack();
         } else {
-            const disabled = tip.on(ui.div(c).row().size(24, 24).center().rounded(6), k, .{ .text = "Go back", .delay = tip.quick });
+            const disabled = tip.on(ui.div(c).row().size(24, 24).center().rounded(6), k, .{ .text = "Go back", .delay = tip.delayFor(.sidebar) });
             icons.icon(c, .@"arrow-left", 15, k.muted.alpha(0.32), 0);
             disabled.end();
         }
@@ -98,10 +114,10 @@ pub fn navHistoryControls(c: *ui.Context, a: *App, k: theme.Colors) void {
     {
         ui.key(c, "sidebar-nav-forward");
         if (a.canGoForward()) {
-            if (kit.iconButton(c, k, .@"arrow-right", .{ .size = 24, .radius = 6, .icon = 15, .color = k.muted, .tip = .{ .text = "Go forward", .delay = tip.quick } }))
+            if (kit.iconButton(c, k, .@"arrow-right", .{ .size = 24, .radius = 6, .icon = 15, .color = k.muted, .tip = .{ .text = "Go forward", .delay = tip.delayFor(.sidebar) } }))
                 a.goForward();
         } else {
-            const disabled = tip.on(ui.div(c).row().size(24, 24).center().rounded(6), k, .{ .text = "Go forward", .delay = tip.quick });
+            const disabled = tip.on(ui.div(c).row().size(24, 24).center().rounded(6), k, .{ .text = "Go forward", .delay = tip.delayFor(.sidebar) });
             icons.icon(c, .@"arrow-right", 15, k.muted.alpha(0.32), 0);
             disabled.end();
         }
@@ -129,7 +145,8 @@ fn sidebarTitlebar(c: *ui.Context, a: *App, k: theme.Colors) void {
             .radius = 6,
             .icon = 16,
             .color = bar_k.muted,
-            .tip = .{ .text = if (peeking) "Dock sidebar (\u{2318}B)" else "Hide sidebar (\u{2318}B)", .delay = tip.quick },
+            .label = if (peeking) "Dock sidebar" else "Hide sidebar",
+            .tip = .{ .text = tip.withKey(c, &a.settings, if (peeking) "Dock sidebar" else "Hide sidebar", "toggleSidebar"), .delay = tip.delayFor(.full_screen) },
         })) {
             fs_chrome.togglingSidebar(a);
             if (peeking) {
@@ -148,15 +165,24 @@ fn sidebarTitlebar(c: *ui.Context, a: *App, k: theme.Colors) void {
     ui.div(c).w(group_gap).end();
     if (!zen) {
         ui.key(c, "sidebar-titlebar-new-session");
-        if (kit.iconButton(c, bar_k, .plus, .{ .size = 24, .radius = 6, .icon = 16, .color = bar_k.muted, .tip = .{ .text = "New session", .delay = tip.quick } }))
+        if (kit.iconButton(c, bar_k, .plus, .{ .size = 24, .radius = 6, .icon = 16, .color = bar_k.muted, .tip = .{ .text = "New session", .delay = tip.delayFor(.sidebar) } }))
             a.newWorkspaceSession();
     }
     ui.spacer(c);
     {
         ui.key(c, "sidebar-view-options");
-        const more = tip.on(ui.div(c).row(), bar_k, .{ .text = if (a.view.more_menu) "" else "Sidebar view options", .delay = tip.quick });
+        const more = ui.div(c).row();
         defer more.end();
-        if (kit.iconButton(c, bar_k, .@"more-horizontal", .{ .size = 24, .radius = 6, .icon = 16, .color = bar_k.muted, .on = a.view.more_menu }))
+        if (kit.iconButton(c, bar_k, .@"more-horizontal", .{
+            .size = 24,
+            .radius = 6,
+            .icon = 16,
+            .color = bar_k.muted,
+            .on = a.view.more_menu,
+            .label = "Sidebar view options",
+            // None over its own open menu.
+            .tip = .{ .text = if (a.view.more_menu) "" else "Sidebar view options", .delay = tip.delayFor(.sidebar) },
+        }))
             if (a.view.more_menu) menus.close(a) else menus.openView(a);
         if (c.rects.get(c.node(more.index).id)) |r| a.view.more_anchor = r;
     }
@@ -269,7 +295,7 @@ pub fn openWorkspaces(c: *ui.Context, a: *App, k: theme.Colors) void {
                 const mark = ui.div(c).row().size(20, 20).center();
                 defer mark.end();
                 if (hovered and !multi_tabs and sessions.items.len > 1) {
-                    const close_btn = ui.div(c).row().size(18, 18).center().rounded(4).hover(k.wash(0.12));
+                    const close_btn = tip.on(ui.div(c).row().size(18, 18).center().rounded(4).hover(k.wash(0.12)), k, .{ .text = "Close tab", .delay = tip.delayFor(.sidebar) });
                     defer close_btn.end();
                     if (close_btn.clicked()) {
                         closed = true;
@@ -323,7 +349,7 @@ pub fn openWorkspaces(c: *ui.Context, a: *App, k: theme.Colors) void {
                     const tmark = ui.div(c).row().size(18, 18).center();
                     defer tmark.end();
                     if (thovered) {
-                        const close_btn = ui.div(c).row().size(16, 16).center().rounded(4).hover(k.wash(0.12));
+                        const close_btn = tip.on(ui.div(c).row().size(16, 16).center().rounded(4).hover(k.wash(0.12)), k, .{ .text = "Close tab", .delay = tip.delayFor(.sidebar) });
                         defer close_btn.end();
                         if (close_btn.clicked()) {
                             tclosed = true;
@@ -565,9 +591,8 @@ const RowLookup = struct {
         return null;
     }
 
-    fn markOf(l: *const RowLookup, a: *const App, ch: workspace.Chat, now: i64) workspace.Mark {
-        if (@import("app_question.zig").needsInput(a, ch.id)) return .awaiting_input;
-        return workspace.markOf(ch, l.sessionOf(a, ch.id), now);
+    fn markOf(l: *const RowLookup, a: *const App, ch: workspace.Chat, now: i64) session_state.State {
+        return session_state.of(ch, l.sessionOf(a, ch.id), a.sessions.outcomes.evidence(ch.id), @import("app_question.zig").needsInput(a, ch.id), a.optimistic.isStopping(ch.id), now);
     }
 };
 
@@ -694,27 +719,28 @@ fn prepareItems(
         const row_h = if (zen) @as(f32, 30) else contextHeight(l.label, l.branch and ch.branch != null, show_updated, l.harness or l.icon);
         const is_pinned = !ch.archived and (if (pins.len > 4) pin_set.contains(ch.id) else pinned(pins, ch.id) != null);
         const sess = if (!ch.archived and (grouped or last_activity != .all)) lk.sessionOf(a, ch.id) else null;
-        const mark = workspace.markOf(ch, sess, by.now);
+        const mark = session_state.of(ch, sess, a.sessions.outcomes.evidence(ch.id), false, a.optimistic.isStopping(ch.id), by.now);
         if (!ch.archived) {
             if (last_activity.windowMs()) |ms| if (ch.timeMs() > 0) {
                 deadline(next_change, by.now, (ch.timeMs() +| ms) +| 1);
             };
-            if (!is_pinned and (mark == .awaiting_input or (mark == .working and last_activity != .all))) {
+            // A working run turns stale when it goes quiet; a question never expires.
+            if (!is_pinned and (mark == .working or mark == .stopping) and last_activity != .all) {
                 deadline(next_change, by.now, (sess.?.updated_ms +| workspace.stale_ms) +| 1);
             }
         }
         if (!ch.archived and !is_pinned and last_activity != .all) {
-            if (mark != .working and mark != .awaiting_input and !last_activity.matches(ch.timeMs(), by.now)) {
+            if (mark != .working and mark != .stopping and mark != .needs_you and !last_activity.matches(ch.timeMs(), by.now)) {
                 out[idx] = .{};
                 continue;
             }
         }
         var gkey: []const u8 = "";
         if (grouped and !ch.archived and !is_pinned) {
-            gkey = if (mark == .awaiting_input or mark == .errored)
+            gkey = if (mark == .needs_you or mark == .failed)
                 "needs"
             else switch (by.org) {
-                .by_status => workspace.statusGroup(mark, ch.timeMs(), by.now, by.offset).key(),
+                .by_status => workspace.statusGroup(.idle, ch.timeMs(), by.now, by.offset).key(),
                 .by_project => ch.space_id orelse (try std.fmt.allocPrint(gpa, "home:{s}", .{ch.device_id orelse ""})),
                 else => ch.device_id orelse "",
             };
@@ -1064,10 +1090,12 @@ fn lists(c: *ui.Context, a: *App, k: theme.Colors) usize {
         if (active == 0 and pins.len == 0 and moving == null) {
             a.view.sessions_header = null;
             a.view.session_rows = null;
-            const empty = ui.div(c).row().px(8).pb(8);
-            defer empty.end();
-            ui.text(c, "No sessions yet", .{ .size = 12, .line_height = empty_line, .color = k.faint });
-            window.y += 8 + empty_line;
+            if (emptyListCopy(a.chats_synced, 0)) |copy| {
+                const empty = ui.div(c).row().px(8).pb(8);
+                defer empty.end();
+                ui.text(c, copy, .{ .size = 12, .line_height = empty_line, .color = k.faint });
+                window.y += 8 + empty_line;
+            }
         } else groups(c, a, k, prep, by, moving, &window);
     } else regular: {
         // GPUI has no Sessions disclosure when the regular list is empty.
@@ -1075,10 +1103,10 @@ fn lists(c: *ui.Context, a: *App, k: theme.Colors) usize {
         if (active == 0 and moving == null) {
             a.view.sessions_header = null;
             a.view.session_rows = null;
-            if (pins.len == 0) {
+            if (emptyListCopy(a.chats_synced, pins.len)) |copy| {
                 const empty = ui.div(c).row().px(8).pb(8);
                 defer empty.end();
-                ui.text(c, "No sessions yet", .{ .size = 12, .line_height = empty_line, .color = k.faint });
+                ui.text(c, copy, .{ .size = 12, .line_height = empty_line, .color = k.faint });
                 window.y += 8 + empty_line;
             }
             break :regular;
@@ -1121,10 +1149,12 @@ fn lists(c: *ui.Context, a: *App, k: theme.Colors) usize {
             const e = ui.div(c).row().wFull().h(48).px(10).itemsCenter();
             defer e.end();
             ui.text(c, "Drop here to unpin", .{ .size = 12, .line_height = 12 * 1.618, .color = k.muted });
-        } else if (active == 0 and pins.len == 0) {
-            const e = ui.div(c).row().px(8).py(6);
-            defer e.end();
-            ui.text(c, "No sessions yet", .{ .size = 12, .line_height = empty_line, .color = k.faint });
+        } else if (active == 0) {
+            if (emptyListCopy(a.chats_synced, pins.len)) |copy| {
+                const e = ui.div(c).row().px(8).py(6);
+                defer e.end();
+                ui.text(c, copy, .{ .size = 12, .line_height = empty_line, .color = k.faint });
+            }
         }
     }
     // Show › Archived off, or Zen keeps Archived pinned to the bottom until opened.
@@ -1277,6 +1307,44 @@ pub fn visibleSessionIds(c: *ui.Context, a: *App) []const []const u8 {
     return out.items;
 }
 
+/// Every listed session in the order the sidebar shows them, pins first,
+/// whether or not its group is collapsed. Archived sessions are left out.
+fn displayOrder(c: *ui.Context, a: *App) []const []const u8 {
+    const gpa = c.alloc();
+    var out: std.ArrayList([]const u8) = .empty;
+    const prep = a.sidebar_cache.get(a, gpa, Grouping.of(a)) orelse return &.{};
+    out.appendSlice(gpa, prep.pins) catch {};
+    if (prep.groups) |index| {
+        for (index.groups.items) |group| {
+            var member: ?usize = group.first;
+            while (member) |i| : (member = index.next[i]) out.append(gpa, a.chats.items[i].id) catch {};
+        }
+    } else {
+        for (a.chats.items, prep.items) |ch, it| if (it.listed and !ch.archived and !it.pinned) {
+            out.append(gpa, ch.id) catch {};
+        };
+    }
+    return out.items;
+}
+
+/// ⇧⌘J: open the next session after the open one, in the sidebar's order
+/// and wrapping, that needs you (session_state.nextNeedingYou). False
+/// when no other listed session does.
+pub fn goNextNeedingYou(c: *ui.Context, a: *App) bool {
+    const ids = displayOrder(c, a);
+    const states = c.alloc().alloc(session_state.State, ids.len) catch return false;
+    var current: ?usize = null;
+    for (ids, states, 0..) |id, *s, i| {
+        s.* = status_view.ofId(a, id);
+        if (a.selected) |sel| if (std.mem.eql(u8, sel, id)) {
+            current = i;
+        };
+    }
+    const next = session_state.nextNeedingYou(states, current) orelse return false;
+    a.openChatInTab(ids[next]);
+    return true;
+}
+
 /// How the lists group this frame: the organization, and for "By status"
 /// the clock and the local zone it reads "Today" by.
 const Grouping = struct {
@@ -1424,7 +1492,7 @@ pub fn rowPreview(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat) 
     const r = ui.div(c).row().wFull().h(rowHeight(a, ch)).px(8).pt(6).pb(5).gap(4).itemsCenter();
     defer r.end();
     const now = a.nowMs();
-    statusSlot(c, k, rowMark(a, ch));
+    statusSlot(c, k, rowMark(a, ch), ch.id);
     marks(c, a, k, ch, l, false);
     const time = rules.relativeTime(c.alloc().alloc(u8, 16) catch &.{}, now, ch.timeMs());
     const title_w = widthOf(a) - 16 - 16 - l.marksW() - 4 - 6 - c.text.width(time, .{ .size = 11 });
@@ -1480,7 +1548,7 @@ fn expandedLines(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, l
     expandedLinesWith(c, a, k, ch, l, lit, hovered, rowMark(a, ch), a.findSpace(ch.space_id), null);
 }
 
-fn expandedLinesWith(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, l: Look, lit: bool, hovered: bool, mark_state: workspace.Mark, space: ?workspace.Space, time: ?[]const u8) void {
+fn expandedLinesWith(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, l: Look, lit: bool, hovered: bool, mark_state: session_state.State, space: ?workspace.Space, time: ?[]const u8) void {
     const inner = widthOf(a) - 16 - 16;
     const subline = k.subline;
     var archive = false;
@@ -1522,30 +1590,21 @@ fn cornerWidth(c: *ui.Context, a: *const App, ch: workspace.Chat, hovered: bool)
     return cornerWidthWith(c, a, ch, hovered, rowMark(a, ch), null);
 }
 
-fn cornerWidthWith(c: *ui.Context, a: *const App, ch: workspace.Chat, hovered: bool, mark_state: workspace.Mark, time: ?[]const u8) f32 {
+fn cornerWidthWith(c: *ui.Context, a: *const App, ch: workspace.Chat, hovered: bool, mark_state: session_state.State, time: ?[]const u8) f32 {
     const st: ui.TextStyle = .{ .size = 10, .weight = theme.ui_medium_weight };
     if (hovered) return 4 + 11 + 4 + c.text.width(if (ch.archived) "Unarchive" else "Archive", st);
-    const word = statusWord(mark_state);
-    if (word) |w| return 6 + 4 + c.text.width(w, st);
+    if (session_state.look(mark_state).label) |w| return corner_glyph + 4 + c.text.width(w, st);
     return c.text.width(time orelse rules.relativeTime(c.alloc().alloc(u8, 16) catch &.{}, a.nowMs(), ch.timeMs()), st);
 }
 
 /// A transcript-owned question remains visible after the live session's
 /// 45-second status expires, including while a different pane is active.
-pub fn rowMark(a: *const App, ch: workspace.Chat) workspace.Mark {
-    if (@import("app_question.zig").needsInput(a, ch.id)) return .awaiting_input;
-    return workspace.markOf(ch, workspace.sessionOf(a.sessions.items, ch.id), a.nowMs());
+pub fn rowMark(a: *const App, ch: workspace.Chat) session_state.State {
+    return session_state.of(ch, workspace.sessionOf(a.sessions.items, ch.id), a.sessions.outcomes.evidence(ch.id), @import("app_question.zig").needsInput(a, ch.id), a.optimistic.isStopping(ch.id), a.nowMs());
 }
 
-fn statusWord(mark: workspace.Mark) ?[]const u8 {
-    return switch (mark) {
-        .working => "Working",
-        .awaiting_input => "Input",
-        .errored => "Failed",
-        .completed => "Done",
-        .idle => null,
-    };
-}
+/// The expanded row's corner glyph slot.
+const corner_glyph: f32 = 11;
 
 /// The expanded row's corner: its status in words, or how long ago;
 /// Archive under the pointer (true when clicked).
@@ -1559,7 +1618,7 @@ fn cornerIn(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, hovere
     return cornerWith(c, a, k, ch, hovered, subline, rowMark(a, ch), null);
 }
 
-fn cornerWith(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, hovered: bool, subline: ui.Color, mark: workspace.Mark, time: ?[]const u8) bool {
+fn cornerWith(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, hovered: bool, subline: ui.Color, mark: session_state.State, time: ?[]const u8) bool {
     const box = ui.div(c).row().h(14).itemsCenter();
     defer box.end();
     if (hovered) {
@@ -1569,20 +1628,12 @@ fn cornerWith(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, hove
         ui.text(c, if (ch.archived) "Unarchive" else "Archive", .{ .size = 10, .color = k.muted });
         return b.clicked();
     }
-    if (statusWord(mark)) |word| {
-        const color = switch (mark) {
-            .completed => k.success.alpha(0.9),
-            .awaiting_input => k.accent,
-            .errored => k.danger,
-            else => k.muted,
-        };
+    const look = session_state.look(mark);
+    if (look.label) |word| {
+        const color = status_view.color(k, look.role);
         const g = ui.div(c).row().gap(4).itemsCenter();
         defer g.end();
-        switch (mark) {
-            .working => kit.snake(c, k),
-            .completed => icons.icon(c, .check, 11, color, 0),
-            else => kit.dot(c, 6, color),
-        }
+        _ = status_view.glyph(c, k, mark, .{ .box = corner_glyph, .dot = 6, .surface = .sidebar, .chat = ch.id });
         ui.text(c, word, .{ .size = 10, .weight = theme.ui_medium_weight, .color = color });
         return false;
     }
@@ -1606,6 +1657,9 @@ pub const SearchRow = struct {
     /// The sidebar search follows the lists' compact setting; the command
     /// palette always shows the two-line row.
     follow_compact: bool = false,
+    /// A wash under the pointer. The command palette's pointer moves its
+    /// keyboard row instead, so only `lit` fills a row there.
+    hover_fill: bool = true,
 };
 
 pub const SearchHit = struct { clicked: bool = false, pressed: bool = false };
@@ -1617,7 +1671,7 @@ pub fn searchRow(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, o
     const meta: f32 = if (o.pr != null) 16 else if (o.branch != null) 14 else 0;
     const h: f32 = if (meta == 0) 45 else 47 + meta;
     var r = ui.div(c).column().wFull().h(h).px(8).py(6).gap(2).rounded(10).clip();
-    r = if (o.lit) r.bg(k.selected) else r.hover(k.hover);
+    r = if (o.lit) r.bg(k.selected) else if (o.hover_fill) r.hover(k.hover) else r;
     defer r.end();
     const hovered = r.hovered() and !@import("view_drag.zig").dragging(a);
     const subline = k.muted;
@@ -1672,11 +1726,11 @@ pub fn searchRow(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, o
 fn compactSearchRow(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, o: SearchRow) SearchHit {
     const l = Look.of(a);
     var r = ui.div(c).row().wFull().h(rowHeight(a, ch)).px(8).pt(6).pb(5).gap(4).itemsCenter().rounded(8).clip();
-    r = if (o.lit) r.bg(k.selected) else r.hover(k.hover);
+    r = if (o.lit) r.bg(k.selected) else if (o.hover_fill) r.hover(k.hover) else r;
     defer r.end();
     const hovered = r.hovered() and !@import("view_drag.zig").dragging(a);
     const now = a.nowMs();
-    statusSlot(c, k, rowMark(a, ch));
+    statusSlot(c, k, rowMark(a, ch), ch.id);
     marks(c, a, k, ch, l, o.lit or hovered);
     const time = rules.relativeTime(c.alloc().alloc(u8, 16) catch &.{}, now, ch.timeMs());
     const far = remote(a, ch);
@@ -1694,7 +1748,7 @@ fn compactSearchRow(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat
         const trail = ui.div(c).row().w(trailing_w).gap(4).itemsCenter().justifyEnd();
         defer trail.end();
         if (hovered) {
-            const b = ui.div(c).row().size(18, 18).center().rounded(4).hover(k.wash(0.10));
+            const b = tip.on(ui.div(c).row().size(18, 18).center().rounded(4).hover(k.wash(0.10)), k, .{ .text = rowArchiveTip(c, a, ch), .delay = tip.delayFor(.session_row) });
             defer b.end();
             if (b.clicked()) archive = true;
             icons.icon(c, if (ch.archived) .@"archive-up-minimalistic" else .@"archive-minimalistic", 13, k.muted, 0);
@@ -1715,34 +1769,9 @@ fn compactSearchRow(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat
     return .{ .clicked = r.clicked(), .pressed = it.pressed and c.input.pressed };
 }
 
-/// Non-blocking Undo toast (`sidebar-undo-toast`) and inline danger note (`sidebar-notice`).
+/// The inline danger note (`sidebar-notice`). The archive Undo toast is the
+/// window's (`undoToast` in view.zig), so it shows with the sidebar closed.
 fn notice(c: *ui.Context, a: *App, k: theme.Colors) void {
-    const optimistic = @import("app_optimistic.zig");
-    if (a.optimistic.undo) |u| {
-        if (c.time >= u.expires_at) {
-            a.optimistic.clearUndo(a.gpa);
-        } else {
-            c.frameIn(@floatCast(u.expires_at - c.time));
-            ui.key(c, "sidebar-undo-toast");
-            const wrap = ui.div(c).column().wFull().px(8).pb(6);
-            defer wrap.end();
-            const card = ui.div(c).row().wFull().px(10).py(6).gap(8).itemsCenter().rounded(8)
-                .bg(k.composer).border(k.border).borderW(1);
-            defer card.end();
-            {
-                const tbox = ui.div(c).row().grow().w(0).clip();
-                defer tbox.end();
-                ui.text(c, u.label[0..u.label_len], .{ .size = 11.5, .color = k.text.alpha(0.9) });
-            }
-            ui.key(c, "sidebar-undo-btn");
-            const btn = ui.div(c).row().px(8).py(3).rounded(6).bg(k.ink(if (k.dark) 0.10 else 0.07)).hover(k.selected);
-            defer btn.end();
-            ui.text(c, "Undo", .{ .size = 11.5, .weight = theme.ui_medium_weight, .color = k.accent });
-            if (@import("control_behavior.zig").activate(c, btn.control(), k, "Undo", true, false)) {
-                optimistic.undoArchive(a);
-            }
-        }
-    }
     const v = &a.view;
     if (v.sidebar_notice_len == 0) return;
     if (v.sidebar_notice_until) |t| {
@@ -1781,7 +1810,7 @@ fn sessionRowWith(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, 
     const mark_state = prep.lookup.markOf(a, ch, now);
     const sp = prep.lookup.findSpace(a, ch.space_id);
     const time = if (zen or l.compact or mark_state == .idle) prep.rowTime(c.alloc(), i, now, ch.timeMs()) else "";
-    const waiting = mark_state == .awaiting_input;
+    const waiting = mark_state == .needs_you;
     if (waiting) r = r.border(k.accent.alpha(0.5)).borderW(1).bg(k.accent.alpha(0.08));
     const lh = kit.listenerHover(&a.view.hovers, if (selected) r.bg(k.selected) else r, if (selected) k.selected else if (waiting) k.accent.alpha(0.13) else k.hover);
     r = lh.div;
@@ -1790,42 +1819,47 @@ fn sessionRowWith(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, 
     const hovered = lh.hovered and !@import("view_drag.zig").dragging(a);
     var archive = false;
     var menu = false;
+    // The "…" pressed: its rect, so the menu it opened doesn't close at its
+    // press and reopen at its release; a second click closes it.
+    var menu_button: ?ui.Rect = null;
     if (zen) {
         const line = ui.div(c).row().wFull().h(20).gap(6).itemsCenter();
         defer line.end();
         {
             const lead = ui.div(c).row().size(14, 14).center();
             defer lead.end();
-            switch (mark_state) {
-                .working => kit.snake(c, k),
-                .awaiting_input => kit.dot(c, 7, k.accent),
-                .errored => kit.dot(c, 7, k.danger),
-                else => {
-                    const hm = icons.harnessMark(ch.harness orelse "graff");
-                    icons.icon(c, hm.name, 13, (hm.brand orelse k.muted).alpha(if (ch.archived and !selected and !hovered) 0.45 else 0.88), 0);
-                },
+            if (!status_view.glyph(c, k, mark_state, .{ .box = 14, .dot = 7, .surface = .sidebar, .chat = ch.id })) {
+                const hm = icons.harnessMark(ch.harness orelse "graff");
+                icons.icon(c, hm.name, 13, (hm.brand orelse k.muted).alpha(if (ch.archived and !selected and !hovered) 0.45 else 0.88), 0);
             }
         }
         zenMonogramWith(c, k, ch, sp, 16);
         const time_w = if (hovered) @as(f32, 40) else c.text.width(time, .{ .size = 11 }) + 4;
         const far = remote(a, ch);
-        const title_w = @max(24, cardInnerW(a) - 8 - 16 - 16 - 14 - 16 - 12 - time_w - (if (!hovered and far) @as(f32, 18) else 0));
         const tc = if (selected or hovered) k.text else if (ch.archived) k.text.alpha(0.55) else k.text.alpha(0.84);
+        const title_st = kit.style(c, 13, 17, .{ .color = tc });
+        // The hover's controls take the chip's place.
+        const q = queuedFit(c, a, ch, title_st, cardInnerW(a) - 8 - 16 - 16 - 14 - 16 - 12 - time_w - (if (!hovered and far) @as(f32, 18) else 0), 6, !hovered);
         {
-            const t = ui.div(c).row().grow().w(0).clip();
+            var t = ui.div(c).row().grow().w(0).clip();
+            if (q.tip) |s| t = tip.on(t, k, .{ .text = s, .delay = tip.delayFor(.session_row) });
             defer t.end();
-            kit.fadeText(c, chatLabel(ch), kit.style(c, 13, 17, .{ .color = tc }), title_w);
+            kit.ellipsisText(c, chatLabel(ch), title_st, q.fit.title_w);
         }
         if (hovered) {
-            const b = ui.div(c).row().size(18, 18).center().rounded(4).hover(k.wash(0.10));
+            const b = tip.on(ui.div(c).row().size(18, 18).center().rounded(4).hover(k.wash(0.10)), k, .{ .text = rowArchiveTip(c, a, ch), .delay = tip.delayFor(.session_row) });
             defer b.end();
             if (b.clicked()) archive = true;
             icons.icon(c, if (ch.archived) .@"archive-up-minimalistic" else .@"archive-minimalistic", 13, k.muted, 0);
-            const m = ui.div(c).row().size(18, 18).center().rounded(4).hover(k.wash(0.10));
+            const m = tip.on(ui.div(c).row().size(18, 18).center().rounded(4).hover(k.wash(0.10)), k, .{ .text = "More actions", .delay = tip.delayFor(.session_row) });
             defer m.end();
-            if (m.clicked()) menu = true;
+            if (m.clicked()) {
+                menu = true;
+                menu_button = c.rects.get(c.node(m.index).id);
+            }
             icons.icon(c, .@"more-horizontal", 13, k.muted, 0);
         } else {
+            queueChip(c, k, q);
             if (far) {
                 const b = ui.div(c).row().size(14, 14).center();
                 defer b.end();
@@ -1840,21 +1874,24 @@ fn sessionRowWith(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, 
     } else {
         const line = ui.div(c).row().wFull().h(18).gap(4).itemsCenter();
         defer line.end();
-        statusSlot(c, k, mark_state);
+        statusSlot(c, k, mark_state, ch.id);
         marksWith(c, a, k, ch, l, selected or hovered, sp);
         // In the frame's memory: the text is drawn after this returns.
-        const time_w = if (hovered) 18 else c.text.width(time, .{ .size = 11 });
+        const time_w = if (hovered) 18 else c.text.width(time, .{ .size = 11, .tabular = true });
         const far = remote(a, ch);
-        const title_w = widthOf(a) - 16 - 16 - l.marksW() - 4 - 6 - time_w - (if (hovered or far) @as(f32, 22) else 0);
         const tc = if (selected or hovered) k.text else if (ch.archived) k.text.alpha(0.55) else k.text.alpha(0.8);
+        const title_st = kit.style(c, 13, 17, .{ .color = tc });
+        // The card's inside, less the row's 8 a side and the list's inset.
+        const q = queuedFit(c, a, ch, title_st, cardInnerW(a) - 16 - 16 - l.marksW() - 4 - 6 - time_w - (if (hovered or far) @as(f32, 22) else 0), 4, true);
         {
-            const t = ui.div(c).row().grow().w(0).clip();
+            var t = ui.div(c).row().grow().w(0).clip();
+            if (q.tip) |s| t = tip.on(t, k, .{ .text = s, .delay = tip.delayFor(.session_row) });
             defer t.end();
-            kit.fadeText(c, chatLabel(ch), kit.style(c, 13, 17, .{ .color = tc }), title_w);
+            kit.ellipsisText(c, chatLabel(ch), title_st, q.fit.title_w);
         }
         if (hovered) {
             // The archive control takes the remote slot while the pointer is here.
-            const b = ui.div(c).row().size(18, 18).center().rounded(4).hover(k.wash(0.10));
+            const b = tip.on(ui.div(c).row().size(18, 18).center().rounded(4).hover(k.wash(0.10)), k, .{ .text = rowArchiveTip(c, a, ch), .delay = tip.delayFor(.session_row) });
             defer b.end();
             if (b.clicked()) archive = true;
             icons.icon(c, if (ch.archived) .@"archive-up-minimalistic" else .@"archive-minimalistic", 13, k.muted, 0);
@@ -1863,14 +1900,18 @@ fn sessionRowWith(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, 
             defer b.end();
             icons.icon(c, .@"remote-server", 13, k.muted.alpha(0.5), 0);
         }
+        queueChip(c, k, q);
         {
             const tm = ui.div(c).row().pl(6);
             defer tm.end();
             if (hovered) {
                 // The session menu (`{row}-menu`): opens where it's clicked.
-                const m = ui.div(c).row().size(18, 18).center().rounded(4).hover(k.wash(0.10));
+                const m = tip.on(ui.div(c).row().size(18, 18).center().rounded(4).hover(k.wash(0.10)), k, .{ .text = "More actions", .delay = tip.delayFor(.session_row) });
                 defer m.end();
-                if (m.clicked()) menu = true;
+                if (m.clicked()) {
+                    menu = true;
+                    menu_button = c.rects.get(c.node(m.index).id);
+                }
                 icons.icon(c, .@"more-horizontal", 13, k.muted, 0);
             } else {
                 ui.text(c, time, .{ .size = 11, .tabular = true, .color = k.subline });
@@ -1880,7 +1921,11 @@ fn sessionRowWith(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, 
     // A right-click opens the same menu where it's clicked.
     if (kit.secondaryClicked(r)) menu = true;
     if (archive) return a.setArchived(ch.id, !ch.archived);
-    if (menu) return @import("view_chat_menu.zig").open(a, ch.id, c.input.mouse);
+    if (menu) {
+        const chat_menu = @import("view_chat_menu.zig");
+        if (menu_button) |b| return chat_menu.toggleFrom(a, ch.id, b);
+        return chat_menu.open(a, ch.id, c.input.mouse);
+    }
     // Pressed, it may be dragged onto the chat to split it; a release that
     // ends a drag isn't a click.
     const drag = @import("view_drag.zig");
@@ -1889,16 +1934,65 @@ fn sessionRowWith(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, 
     if (r.clicked() and !drag.dragging(a)) a.openChatInTab(ch.id);
 }
 
-fn statusSlot(c: *ui.Context, k: theme.Colors, mark: workspace.Mark) void {
+/// "2 queued" when follow-ups wait in a chat whose queue this client
+/// watches (app_queue.zig `queuedFor`); null otherwise.
+fn queuedLabel(c: *ui.Context, a: *const App, chat: []const u8) ?[]const u8 {
+    const n = @import("app_queue.zig").queuedFor(a, chat) orelse return null;
+    return @import("queue.zig").countLabel(c.alloc().alloc(u8, 24) catch return null, n);
+}
+
+const queue_chip_text: ui.TextStyle = .{ .size = 10, .line_height = 12, .weight = .medium, .tabular = true };
+
+/// A row's queued chip as it fits beside the title
+/// (session_state.zig `queueFit`): "2 queued", "2" or nothing, and the
+/// row's tooltip with the words whenever the chip doesn't show them.
+const Queued = struct {
+    fit: session_state.QueueFit,
+    full: []const u8 = "",
+    count: []const u8 = "",
+    tip: ?[]const u8 = null,
+};
+
+/// `room`: what the title and chip share; `gap`: the line's gap before the
+/// chip; `chip`: false while something else takes the chip's place.
+fn queuedFit(c: *ui.Context, a: *const App, ch: workspace.Chat, title_st: ui.TextStyle, room: f32, gap: f32, chip: bool) Queued {
+    const full = queuedLabel(c, a, ch.id) orelse return .{ .fit = .{ .chip = .hidden, .title_w = @max(0, room) } };
+    // "2 queued" → "2".
+    const count = full[0 .. std.mem.indexOfScalar(u8, full, ' ') orelse full.len];
+    const label = chatLabel(ch);
+    const fit = if (chip)
+        session_state.queueFit(room, c.text.width(label, title_st), queueChipW(c, full, gap), queueChipW(c, count, gap))
+    else
+        session_state.QueueFit{ .chip = .hidden, .title_w = @max(0, room) };
+    return .{ .fit = fit, .full = full, .count = count, .tip = if (fit.chip == .full) null else c.print("{s} · {s}", .{ label, full }) };
+}
+
+/// A chip's width with `text` and the line's gap before it.
+fn queueChipW(c: *ui.Context, text: []const u8, gap: f32) f32 {
+    return c.text.width(text, queue_chip_text) + 10 + gap;
+}
+
+/// Queued follow-ups as a quiet chip: a soft neutral tint behind muted
+/// text, never louder than the state glyph.
+fn queueChip(c: *ui.Context, k: theme.Colors, q: Queued) void {
+    const text = switch (q.fit.chip) {
+        .full => q.full,
+        .count => q.count,
+        .hidden => return,
+    };
+    const chip = ui.div(c).row().h(16).px(5).center().rounded(4).bg(k.ink(if (k.dark) 0.10 else 0.07));
+    defer chip.end();
+    var st = queue_chip_text;
+    st.color = k.muted;
+    ui.text(c, text, st);
+}
+
+/// A compact row's leading slot: the session's state, or a faint dot.
+fn statusSlot(c: *ui.Context, k: theme.Colors, mark: session_state.State, chat: []const u8) void {
+    if (status_view.glyph(c, k, mark, .{ .box = 13, .dot = 6, .surface = .sidebar, .chat = chat })) return;
     const s = ui.div(c).row().size(13, 13).center();
     defer s.end();
-    switch (mark) {
-        .working => kit.snake(c, k),
-        .completed => icons.icon(c, .check, 11, k.success.alpha(0.9), 0),
-        .awaiting_input => kit.dot(c, 6, k.accent.alpha(0.6)),
-        .errored => kit.dot(c, 6, k.danger.alpha(0.65)),
-        .idle => kit.dot(c, 6, k.ink(0.14)),
-    }
+    kit.dot(c, 6, k.ink(0.14));
 }
 
 pub fn zenMonogram(c: *ui.Context, a: *const App, k: theme.Colors, ch: workspace.Chat, size: f32) void {
@@ -1994,7 +2088,7 @@ fn zenFooter(c: *ui.Context, a: *App, k: theme.Colors, archived_count: usize, ap
                 ui.key(c, "star-banner-open");
                 const open_btn = tip.on(ui.div(c).row().grow().w(0).hFull().gap(7).itemsCenter().control(), k, .{
                     .text = "Star justrach/codegraff on GitHub",
-                    .delay = tip.quick,
+                    .delay = tip.delayFor(.sidebar),
                 });
                 open_clicked = open_btn.clicked();
                 defer open_btn.end();
@@ -2005,7 +2099,7 @@ fn zenFooter(c: *ui.Context, a: *App, k: theme.Colors, archived_count: usize, ap
                 ui.key(c, "star-banner-dismiss");
                 const close_btn = tip.on(ui.div(c).row().size(20, 20).center().rounded(5).hover(k.ink(0.10)).control(), k, .{
                     .text = "Dismiss",
-                    .delay = tip.quick,
+                    .delay = tip.delayFor(.sidebar),
                 });
                 dismiss_clicked = close_btn.clicked();
                 defer close_btn.end();
@@ -2049,7 +2143,7 @@ fn zenFooter(c: *ui.Context, a: *App, k: theme.Colors, archived_count: usize, ap
         const btn = tip.on(
             ui.div(c).row().grow().w(0).h(32).px(5).gap(8).itemsCenter().rounded(7).hover(k.hover).control(),
             k,
-            .{ .text = c.print("Account: {s} (click for settings, right-click for menu)", .{label}), .delay = tip.quick },
+            .{ .text = c.print("Account settings: {s}", .{label}), .delay = tip.delayFor(.sidebar) },
         );
         const clicked = @import("control_behavior.zig").activate(c, btn, k, label, true, a.view.account_menu);
         const rclick = kit.secondaryClicked(btn);
@@ -2099,7 +2193,7 @@ fn zenFooter(c: *ui.Context, a: *App, k: theme.Colors, archived_count: usize, ap
                 .border(if (dev or des) k.muted.alpha(0.35) else k.muted.alpha(0.22)).borderW(1)
                 .hover(k.hover),
             k,
-            .{ .text = "Click to toggle mode (⇧⌘M cycles Zen/Dev) · Right-click for Zen / Dev / Design", .delay = tip.quick },
+            .{ .text = modeTip(c, mode), .delay = tip.delayFor(.sidebar) },
         );
         const pill_clicked = pill.clicked();
         const pill_rclick = kit.secondaryClicked(pill);
@@ -2121,7 +2215,7 @@ fn zenFooter(c: *ui.Context, a: *App, k: theme.Colors, archived_count: usize, ap
         const gear = tip.on(
             ui.div(c).row().size(26, 26).center().rounded(7).hover(k.hover).control(),
             k,
-            .{ .text = "Settings (⌘,)", .delay = tip.quick },
+            .{ .text = tip.withChord(c, "Settings", @import("shortcuts.zig").open_settings), .delay = tip.delayFor(.sidebar) },
         );
         const clicked = gear.clicked();
         const rclick = kit.secondaryClicked(gear);
@@ -2148,7 +2242,7 @@ fn sidebarThemeButton(c: *ui.Context, a: *App, k: theme.Colors, app_dark: bool) 
     const btn = tip.on(
         ui.div(c).row().size(24, 24).center().rounded(6).hover(k.hover).control(),
         k,
-        .{ .text = "Click to switch theme · Right-click for Default system theme", .delay = tip.quick },
+        .{ .text = themeTip(app_dark), .delay = tip.delayFor(.sidebar) },
     );
     const clicked = btn.clicked();
     const rclick = kit.secondaryClicked(btn);
@@ -2162,6 +2256,40 @@ fn sidebarThemeButton(c: *ui.Context, a: *App, k: theme.Colors, app_dark: bool) 
     } else if (rclick) {
         appearance.applySystemDefault(a);
     }
+}
+
+/// The footer's mode pill does what the title bar's does: the same words
+/// (`view.modePillTip`) and the same fixed key.
+fn modeTip(c: *ui.Context, mode: @import("motion_rules.zig").UiMode) []const u8 {
+    return tip.withChord(c, @import("view.zig").modePillTip(mode), @import("shortcuts.zig").cycle_ui_mode);
+}
+
+/// The theme button names what a click does, as the palette does.
+pub fn themeTip(app_dark: bool) []const u8 {
+    return if (app_dark) "Switch to light theme" else "Switch to dark theme";
+}
+
+/// A row's archive button: Archive or Unarchive, with the archive key
+/// only on the open chat's row, the one chat that key acts on.
+pub fn archiveTip(buf: []u8, archived: bool, open: bool, key_badge: []const u8) []const u8 {
+    if (archived) return "Unarchive";
+    return tip.labelWithBadge(buf, "Archive", if (open) key_badge else "");
+}
+
+fn rowArchiveTip(c: *ui.Context, a: *const App, ch: workspace.Chat) []const u8 {
+    var badge_buf: [64]u8 = undefined;
+    const open = a.selected != null and std.mem.eql(u8, a.selected.?, ch.id);
+    const key_badge = tip.boundBadge(&badge_buf, &a.settings, "archiveSession");
+    return archiveTip(c.alloc().alloc(u8, 96) catch &.{}, ch.archived, open, key_badge);
+}
+
+test "sidebar tooltips name the action: theme, archive" {
+    var buf: [64]u8 = undefined;
+    try std.testing.expectEqualStrings("Switch to light theme", themeTip(true));
+    try std.testing.expectEqualStrings("Switch to dark theme", themeTip(false));
+    try std.testing.expectEqualStrings("Archive (⇧⌘A)", archiveTip(&buf, false, true, "⇧⌘A"));
+    try std.testing.expectEqualStrings("Archive", archiveTip(&buf, false, false, "⇧⌘A"));
+    try std.testing.expectEqualStrings("Unarchive", archiveTip(&buf, true, true, "⇧⌘A"));
 }
 
 fn renderFallbackAvatar(c: *ui.Context, k: theme.Colors, label: []const u8, has_identity: bool) void {
@@ -2202,7 +2330,7 @@ fn footer(c: *ui.Context, a: *App, k: theme.Colors, app_dark: bool) void {
         ui.key(c, "user-menu");
         var b = ui.div(c).row().size(32, 32).center().rounded(8).control();
         b = if (a.view.account_menu) b.bg(k.hover) else b.hover(k.hover);
-        b = tip.on(b, k, .{ .text = c.print("Account menu: {s}", .{display}) });
+        b = tip.on(b, k, .{ .text = c.print("Account menu: {s}", .{display}), .delay = tip.delayFor(.sidebar) });
         defer b.end();
         if (b.clicked()) {
             const was_open = a.view.account_menu;
@@ -2226,9 +2354,17 @@ fn footer(c: *ui.Context, a: *App, k: theme.Colors, app_dark: bool) void {
     {
         const searching = a.view.search.open;
         ui.key(c, "sidebar-search-trigger");
-        const search_wrap = tip.on(ui.div(c).row(), k, .{ .text = "Search sessions", .delay = tip.quick });
+        const search_wrap = ui.div(c).row();
         defer search_wrap.end();
-        if (kit.iconButton(c, k, .magnifer, .{ .size = 24, .radius = 6, .icon = 15, .color = k.muted, .on = searching }))
+        if (kit.iconButton(c, k, .magnifer, .{
+            .size = 24,
+            .radius = 6,
+            .icon = 15,
+            .color = k.muted,
+            .on = searching,
+            .label = "Search sessions",
+            .tip = .{ .text = tip.withChord(c, "Search sessions", @import("shortcuts.zig").search_sessions), .delay = tip.delayFor(.sidebar) },
+        }))
             @import("view_sidebar_search.zig").toggle(a);
         if (c.rects.get(c.node(search_wrap.index).id)) |r| a.view.search_anchor = r;
     }
@@ -2246,7 +2382,7 @@ fn footer(c: *ui.Context, a: *App, k: theme.Colors, app_dark: bool) void {
                 .border(k.border.alpha(0.55)).borderW(1)
                 .hover(k.hover),
             k,
-            .{ .text = "Click to toggle mode (⇧⌘M) · Right-click for Zen / Dev / Design", .delay = tip.quick },
+            .{ .text = modeTip(c, mode), .delay = tip.delayFor(.sidebar) },
         );
         defer pill.end();
         icons.icon(c, icon_name, 12, if (dev or des) k.text else k.muted, 0);
@@ -2261,7 +2397,7 @@ fn footer(c: *ui.Context, a: *App, k: theme.Colors, app_dark: bool) void {
     }
     {
         ui.key(c, "chat-history");
-        const history = tip.on(ui.div(c).row().size(26, 26).center().rounded(7).hover(k.hover).control(), k, .{ .text = "Chat history", .delay = tip.quick });
+        const history = tip.on(ui.div(c).row().size(26, 26).center().rounded(7).hover(k.hover).control(), k, .{ .text = "Chat history", .delay = tip.delayFor(.sidebar) });
         defer history.end();
         icons.icon(c, .@"clock-circle", 15, k.muted, 0);
         if (history.clicked()) @import("view_palette.zig").toggle(a, .chat_history);
@@ -2340,7 +2476,7 @@ test "render cache refreshes sidebar membership, ordering, settings and exact cl
     chats[1].device_id = "local";
     chats[1].created_ms -= day - 10_000;
     var spaces = [_]workspace.Space{.{ .id = "p", .name = "Synthetic", .path = "/synthetic" }};
-    var sessions = [_]workspace.Session{.{ .chat_id = "a", .status = .awaiting_input, .updated_ms = by.now - workspace.stale_ms }};
+    var sessions = [_]workspace.Session{.{ .chat_id = "a", .status = .awaiting_input, .updated_ms = by.now - workspace.stale_ms - 1 }};
     a.chats.items = &chats;
     a.spaces.items = &spaces;
     a.sessions.items = &sessions;
@@ -2358,7 +2494,8 @@ test "render cache refreshes sidebar membership, ordering, settings and exact cl
     by.now += 1;
     const expired = a.sidebar_cache.get(&a, tmp, by) orelse return error.MissingSnapshot;
     try testing.expect(expired != first); // within the very same wall-clock minute
-    try testing.expectEqualStrings("today", expired.groups.?.groups.items[0].key);
+    // The question still waits: it never expires into "Today".
+    try testing.expectEqualStrings("needs", expired.groups.?.groups.items[0].key);
     try testing.expectEqual(@as(usize, 0), expired.pins.len);
     try testing.expect(!expired.items[1].listed);
     try testing.expectEqualStrings("needs", first.groups.?.groups.items[0].key);
@@ -2368,6 +2505,9 @@ test "render cache refreshes sidebar membership, ordering, settings and exact cl
 
     a.settings.setText("sidebarLastActivity", "all");
     a.settings.setPins(&.{});
+    // Answered: the session settles and leaves "Needs you".
+    sessions[0].status = .idle;
+    a.sessions.revision +%= 1;
     by.org = .by_device;
     const devices = a.sidebar_cache.get(&a, tmp, by) orelse return error.MissingSnapshot;
     try testing.expectEqualStrings("remote", devices.groups.?.groups.items[0].key);

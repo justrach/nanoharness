@@ -18,7 +18,7 @@ are shown only in an existing chat.
 | `/design` | Toggle Design mode (Paper canvas) |
 | `/diff` | Open changes (in a chat) |
 | `/files` | Open files (in a chat) |
-| `/terminal` | Open terminal (in a chat) |
+| `/terminal` | Toggle terminal (in a chat) |
 | `/rename` | Rename this session (in a chat) |
 | `/stop` | Stop the current run (in a chat) |
 

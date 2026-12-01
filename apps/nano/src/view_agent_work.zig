@@ -492,7 +492,9 @@ fn paintSpinnerOnCanvas(
     track: ui.Color,
 ) void {
     cv.ring(center, radius, stroke, track);
-    const phase: f32 = if (c.reduced_motion) 0 else @floatCast(@mod(c.time, 1.0));
+    // Smooth while other drawing drives frames, one 60° step per loader
+    // redraw when it alone does (`kit.SpinnerClock`).
+    const phase = kit.spinnerPhase(c);
     const start_angle = -std.math.pi / 2.0 + phase * std.math.tau;
     const sweep = std.math.tau * (306.0 / 360.0); // 54° gap, as GPUI's SPINNER_SWEEP
     const segs: usize = 24;

@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -341,8 +341,20 @@ struct Inner {
     checked_binaries: Mutex<HashMap<HarnessId, BinaryFingerprint>>,
     shutdown: CancellationToken,
     worker: Mutex<Option<tokio::task::JoinHandle<()>>>,
-    client: reqwest::Client,
+    client: OnceLock<reqwest::Client>,
     resolver: ResolverFn,
+}
+
+impl Inner {
+    fn client(&self) -> &reqwest::Client {
+        self.client.get_or_init(|| {
+            reqwest::Client::builder()
+                .user_agent("harness-engine")
+                .timeout(COMMAND_TIMEOUT)
+                .build()
+                .unwrap_or_default()
+        })
+    }
 }
 
 #[derive(Clone)]
@@ -412,11 +424,6 @@ impl HarnessUpdateCoordinator {
             .collect();
         let ordered = ordered_statuses(&order, &statuses, &prefs);
         let (status_tx, _) = watch::channel(ordered);
-        let client = reqwest::Client::builder()
-            .user_agent("harness-engine")
-            .timeout(COMMAND_TIMEOUT)
-            .build()
-            .unwrap_or_default();
         Self {
             inner: Arc::new(Inner {
                 registry,
@@ -430,10 +437,15 @@ impl HarnessUpdateCoordinator {
                 checked_binaries: Mutex::new(HashMap::new()),
                 shutdown: CancellationToken::new(),
                 worker: Mutex::new(None),
-                client,
+                client: OnceLock::new(),
                 resolver,
             }),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn http_initialized(&self) -> bool {
+        self.inner.client.get().is_some()
     }
 
     pub fn start(&self) {
@@ -874,7 +886,7 @@ impl HarnessUpdateCoordinator {
                 let url = format!("https://registry.npmjs.org/{encoded}/latest");
                 let resp = self
                     .inner
-                    .client
+                    .client()
                     .get(url)
                     .send()
                     .await
@@ -898,7 +910,7 @@ impl HarnessUpdateCoordinator {
                 let url = format!("https://api.github.com/repos/{repository}/releases/latest");
                 let resp = self
                     .inner
-                    .client
+                    .client()
                     .get(url)
                     .header("Accept", "application/vnd.github+json")
                     .send()

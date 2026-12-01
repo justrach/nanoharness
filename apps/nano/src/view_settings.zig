@@ -183,15 +183,20 @@ fn navRow(c: *ui.Context, k: theme.Colors, s: Section, selected: bool, searching
     } else {
         r = r.hover(k.hover);
     }
-    r = r.control();
+    r = kit.pressFeedback(r.control());
     c.node(r.index).style.min_height = 32;
     defer r.end();
     const activated = @import("control_behavior.zig").activate(c, r, k, s.label(), true, selected);
+    _ = kit.focusRing(c, r, k.accent, 2);
+    const bar_h = ui.motion.springNumber(c, "nav-bar-h", if (selected) @as(f32, 14) else 0, .spatial, .fast);
+    if (bar_h > 0.5) {
+        _ = c.leaf(.{ .width = .{ .px = 2.5 }, .height = .{ .px = bar_h }, .radius = 1.25, .background = k.accent.alpha(@min(bar_h / 14.0, 1.0)) }, .none, null);
+    }
     const hot = r.hovered();
     icons.icon(c, s.icon(), 16, if (selected) k.text else k.muted, 0);
     // Give wrapped descriptions their actual width before intrinsic height
     // measurement; a zero-width grow column overestimates the scroll row.
-    const text = ui.div(c).column().w(@max(80, width - 56)).gap(2).pt(kit.capNudge(13));
+    const text = ui.div(c).column().w(@max(80, width - 64)).gap(2).pt(kit.capNudge(13));
     defer text.end();
     ui.text(c, s.label(), st(c, 13, .{ .weight = if (selected) .medium else .regular, .color = if (selected or hot) k.text else k.muted }));
     if (searching) ui.text(c, catalog.description(s), st(c, 11, .{ .color = k.muted, .wrap = true }));
@@ -271,6 +276,10 @@ pub fn page(c: *ui.Context, a: *App, k: theme.Colors) void {
 /// The page column's inside width, this frame.
 pub var inner_w: f32 = 720;
 
+/// A value on screen while its reload is in flight: still readable, a
+/// little dimmed, never replaced by skeletons.
+pub const refreshing_opacity: f32 = 0.6;
+
 /// A card row's words: the row less its insets, tile, gaps and switch.
 fn wordsWidth(trailing: f32) f32 {
     return @max(inner_w - 2 - 2 * 20 - 36 - 14 - 14 - trailing, 80);
@@ -306,12 +315,22 @@ pub fn card(c: *ui.Context, k: theme.Colors) ui.Div {
     return ui.div(c).column().wFull().p(1).rounded(12).border(edge_col).borderW(1).bg(fill);
 }
 
-/// `card_row`: 20 by 14 inside, a line above all but the first.
+/// `card_row`: 20 by 14 inside, a line above all but the first. The line
+/// needs something above it in its card: drawn as a card's first child, it
+/// ran straight across the card's rounded top edge.
 pub fn row(c: *ui.Context, k: theme.Colors, first: bool, dim: bool) ui.Div {
-    if (!first) _ = c.leaf(.{ .width = .fill, .height = .{ .px = 1 }, .background = k.border }, .none, null);
+    if (!first and dividerFits(c)) _ = c.leaf(.{ .width = .fill, .height = .{ .px = 1 }, .background = k.border }, .none, null);
     var r = ui.div(c).row().wFull().px(20).py(14).gap(14).itemsCenter().hover(k.hover);
     if (dim) r = r.opacity(0.55);
     return r;
+}
+
+/// Whether the box a row opens in already holds something a divider can
+/// separate it from.
+fn dividerFits(c: *ui.Context) bool {
+    const stack = c.stack.items;
+    if (stack.len == 0) return true;
+    return c.node(stack[stack.len - 1]).first_child != std.math.maxInt(u32);
 }
 
 /// `row_tile`: a 36-point tile around a 16-point icon.

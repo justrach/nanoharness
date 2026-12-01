@@ -216,6 +216,13 @@ pub const View = struct {
     ref_loading: bool = false,
     ref_space: ?[]u8 = null,
     refs: std.ArrayList([]u8) = .empty,
+    /// The branch menu's search, whether it was open last frame, and the
+    /// keys' row waiting to be scrolled into view.
+    ref_query: nanoui.ui.TextBuffer = .{},
+    ref_was_open: bool = false,
+    ref_reveal: bool = false,
+    /// Its list's height since it opened, which typing never shrinks.
+    ref_list_h: f32 = 0,
     account_menu: bool = false,
     /// Where the controls that open popovers were, as last laid out.
     filter_anchor: ?nanoui.ui.Rect = null,
@@ -248,6 +255,10 @@ pub const View = struct {
     space_anchor: ?nanoui.ui.Rect = null,
     chip_anchor: ?nanoui.ui.Rect = null,
     model_picker: @import("model_picker.zig").State = .{},
+    /// The composer's model label rolls its next change: the user just
+    /// picked a model, agent or level. Other changes (a chat or tab
+    /// switch) show at once.
+    roll_model_label: bool = false,
     /// The context ring's hover card (view_context.zig).
     context: @import("view_context.zig").State = .{},
     agent_work: @import("view_agent_work.zig").State = .{},
@@ -366,12 +377,16 @@ pub const View = struct {
     header_menu_cursor: usize = 0,
     header_menu_rows: usize = 0,
     header_menu_activate: bool = false,
+    /// The keyboard row of the one small popup menu open, for those without
+    /// a cursor of their own (`view.popupOpen`, view_menu_kit.zig).
+    popup: @import("view_menu_kit.zig").MenuCursor = .{},
     chat_menu_cursor: usize = 0,
     chat_menu_rows: usize = 0,
     chat_menu_activate: bool = false,
 
     pub fn deinit(v: *View, gpa: Allocator) void {
         @import("text_buffer.zig").deinit(&v.settings_search);
+        @import("text_buffer.zig").deinit(&v.ref_query);
         @import("text_buffer.zig").deinit(&v.subagent_steer);
         v.project_setup.deinit();
         v.open_chooser.deinit();
@@ -525,6 +540,8 @@ pub const App = struct {
     space: ?[]u8 = null,
     transcript: Transcript,
     markdown_cache: @import("markdown_cache.zig").Cache = .{},
+    /// Live replies' last parses, kept while their text is unchanged.
+    markdown_stream: @import("markdown_cache.zig").Stream = .{},
     sidebar_cache: @import("view_sidebar.zig").Cache = .{},
     visuals: @import("app_visuals.zig").Cache = .{},
     /// UI-only feedback until the engine echoes a locally submitted message.
@@ -728,6 +745,7 @@ pub const App = struct {
         a.stopWorkers();
         a.performance.deinit();
         a.markdown_cache.deinit();
+        a.markdown_stream.deinit();
         a.sidebar_cache.deinit();
         a.visuals.deinit(a.gpa);
         @import("text_buffer.zig").deinit(&a.composer);
@@ -895,6 +913,16 @@ pub const App = struct {
         a.ensureModels(a.target().harness);
     }
 
+    /// Settings pages that failed to load, offline for instance, load again
+    /// once the engine connects, rather than keep "Engine not connected".
+    /// Agents does this itself: offline it stays idle until `live`.
+    fn settingsReconnected(a: *App) void {
+        @import("view_settings_usage.zig").reconnected(a);
+        @import("view_settings_accounts.zig").reconnected(a);
+        // MCP servers reload from idle when their page is drawn.
+        if (a.mcp.phase == .failed) a.mcp.phase = .idle;
+    }
+
     pub fn stateChanged(ctx: ?*anyopaque, s: engine_mod.State) void {
         const a: *App = @ptrCast(@alignCast(ctx.?));
         switch (s) {
@@ -916,6 +944,7 @@ pub const App = struct {
                     @import("app_panels.zig").chatChanged(a);
                 }
                 @import("app_actions.zig").reconnected(a);
+                settingsReconnected(a);
                 @import("engine_start.zig").connected(a);
             },
             .disconnected, .connecting => {
@@ -1134,19 +1163,25 @@ pub const App = struct {
     /// the current tabs.
     pub fn restoreTabs(a: *App) void {
         if (a.tabs_ready) return;
-        const dirty_boot_draft = a.composer.text().len > 0 or
+        // A prompt sent during the wait opened a chat: it stays.
+        if (!@import("motion_rules.zig").shouldRestoreSavedTabs(a.tabs_ready, a.selected != null, a.tabs.items.items.len == 1 and a.tabs.current() == null)) {
+            a.tabs_ready = true;
+            return;
+        }
+        // Typed text, attachments, picks or a mode chosen during the wait
+        // (#797) keep the boot tab, focused, after the restored ones
+        // (`ux_rules.BootRestore`): nothing typed is lost and no saved
+        // tab's parked draft is written over.
+        const keep_boot = a.composer.text().len > 0 or
             @import("app_attachments.zig").count(a) > 0 or
             a.space != null or
             a.new_no_project or
             a.new_device != null or
             a.new_chat_mode;
-        if (a.selected != null or a.tabs.items.items.len != 1 or a.tabs.current() != null or dirty_boot_draft) {
-            a.tabs_ready = true;
-            return;
-        }
-        if (@import("app_tab_layout.zig").restore(a)) return;
+        if (@import("app_tab_layout.zig").restore(a, keep_boot)) return;
         a.tabs_ready = true;
         const active = a.settings.text("lastChatId");
+        if (keep_boot) return a.restoreBesideBoot(active);
         // A pre-tabs GPUI file has only the last chat. Reopen that one rather
         // than starting blank; an explicitly empty `openTabs` has no active
         // chat and stays empty.
@@ -1178,6 +1213,39 @@ pub const App = struct {
         a.tabs.clearShown();
         for (a.tabs.items.items) |id| if (id) |chat| a.seedTranscriptPosition(chat, null, 0, 0, true, true);
         a.select(a.tabs.current(), null);
+    }
+
+    /// `restoreTabs` with a boot draft: the saved chats open as tabs before
+    /// the boot tab, which keeps its composer, attachments and picks as they
+    /// are, and the focus. Nothing is selected, so nothing is parked or
+    /// replaced. A pre-tabs file's last chat opens the same way.
+    fn restoreBesideBoot(a: *App, active: ?[]const u8) void {
+        var ids: std.ArrayList([]const u8) = .empty;
+        defer ids.deinit(a.gpa);
+        if (a.settings.open_tabs.items.len == 0) {
+            if (active) |only| ids.append(a.gpa, only) catch return;
+        } else ids.appendSlice(a.gpa, a.settings.open_tabs.items) catch return;
+        var at: usize = 0;
+        for (ids.items) |id| {
+            _ = a.findChat(id) orelse continue;
+            if (a.tabs.find(id) != null) continue;
+            const copy = a.gpa.dupe(u8, id) catch continue;
+            a.tabs.insertEmpty(at) catch {
+                a.gpa.free(copy);
+                continue;
+            };
+            a.tabs.items.items[at] = copy;
+            at += 1;
+            // The boot tab moves right with each tab before it.
+            a.tabs.active += 1;
+        }
+        if (at == 0) return;
+        const plan = @import("ux_rules.zig").BootRestore.plan(at, 0, true, false);
+        std.debug.assert(plan.focus == a.tabs.active);
+        a.tabs.clearShown();
+        for (a.tabs.items.items) |id| if (id) |chat| a.seedTranscriptPosition(chat, null, 0, 0, true, true);
+        a.view.focus_composer = true;
+        a.redraw();
     }
 
     pub fn transcriptPosition(a: *App, chat: []const u8) ?*TranscriptPosition {
@@ -2113,6 +2181,8 @@ pub const App = struct {
             a.view.subagent_steer.clear();
             a.view.model_picker.chip_width = null;
         }
+        // Another chat's model is not a pick: its label changes at once.
+        a.view.roll_model_label = false;
         if (!same and !a.nav_restoring) a.recordNav(a.selected, chat_id);
         if (!same) if (a.selected) |s| a.retireSlice(s);
         if (!same) a.selected = if (chat_id) |c| a.gpa.dupe(u8, c) catch null else null;

@@ -720,12 +720,15 @@ pub fn overlays(c: *ui.Context, a: *App, k: theme.Colors) void {
         }
         const m = menu_surface.panel(c, k, .{ .x = r.x, .y = r.y + r.h + 4, .w = 180, .gap = 1 });
         defer m.end();
+        a.view.popup.begin(.diff_scope);
+        defer a.view.popup.end();
         for (std.enums.values(panels.Scope)) |s| {
             ui.key(c, @tagName(s));
-            const row = menu_surface.beginRow(c, k, .{ .selected = s == p.scope, .height = 30, .px = 8 });
+            const row = ui.div(c).row().wFull().h(30).px(8).itemsCenter().rounded(menu_surface.inner_radius);
             defer row.end();
-            if (row.clicked()) panels.setScope(a, s);
+            if (a.view.popup.row(row, k.selected, s == p.scope).picked) panels.setScope(a, s);
             ui.text(c, s.label(), .{ .size = 13, .color = k.text });
+            if (s == p.scope) @import("view_menu_kit.zig").check(c, k);
         }
     };
     const target: ?panels.RevertTarget = p.revert_target orelse if (p.discard_confirm) .all else null;

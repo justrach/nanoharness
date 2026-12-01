@@ -119,8 +119,11 @@ pub const State = struct {
         return false;
     }
 
+    /// The window has one Undo toast (`undoToast` in view.zig): a newer
+    /// Undo, of either kind, replaces the one showing.
     pub fn setUndo(s: *State, gpa: std.mem.Allocator, chat_id: []const u8, msg: []const u8, prev_archived: bool, expires_at: f64) void {
         s.clearUndo(gpa);
+        s.clearQueueUndo(gpa);
         const dup_id = gpa.dupe(u8, chat_id) catch return;
         var toast: UndoToast = .{
             .chat_id = dup_id,
@@ -135,6 +138,7 @@ pub const State = struct {
 
     pub fn setQueueUndo(s: *State, gpa: std.mem.Allocator, chat_id: []const u8, text: []const u8, msg: []const u8, expires_at: f64) void {
         s.clearQueueUndo(gpa);
+        s.clearUndo(gpa);
         const dup_id = gpa.dupe(u8, chat_id) catch return;
         const dup_text = gpa.dupe(u8, text) catch {
             gpa.free(dup_id);

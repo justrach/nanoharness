@@ -36,7 +36,7 @@
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::Duration;
 
 use serde::Serialize;
@@ -156,7 +156,7 @@ struct DiffSyncInner {
     workspace: WorkspaceHost,
     device_id: String,
     edge: Option<EdgeConfig>,
-    http: reqwest::Client,
+    http: OnceLock<reqwest::Client>,
     entries: Mutex<HashMap<String, Arc<CheckoutEntry>>>,
     /// Serializes [`reconcile`] passes. Concurrent passes (chat-watch task vs.
     /// `reconcile_now`) can both observe a checkout as missing and both
@@ -189,6 +189,11 @@ pub struct CheckoutDiffSync {
 }
 
 impl CheckoutDiffSync {
+    #[cfg(test)]
+    pub(crate) fn http_initialized(&self) -> bool {
+        self.inner.http.get().is_some()
+    }
+
     /// Build and start the sync loop: follows the workspace chat watch and runs the
     /// 2-minute repair tick. Requires a tokio runtime.
     pub fn start(
@@ -219,7 +224,7 @@ impl CheckoutDiffSync {
                 workspace: workspace.clone(),
                 device_id: device_id.to_string(),
                 edge,
-                http: reqwest::Client::new(),
+                http: OnceLock::new(),
                 entries: Mutex::new(HashMap::new()),
                 reconcile_gate: tokio::sync::Mutex::new(()),
                 capture_gate: tokio::sync::Semaphore::new(4),
@@ -781,6 +786,7 @@ async fn sync_entry(inner: &Arc<DiffSyncInner>, entry: &Arc<CheckoutEntry>) {
             };
             let result = inner
                 .http
+                .get_or_init(reqwest::Client::new)
                 .post(&url)
                 .bearer_auth(&bearer)
                 .json(&sidecar)

@@ -56,8 +56,9 @@ pub const State = struct {
 pub const max_failed = 3;
 /// A start, then this long before the next.
 pub const retry_ms = 10_000;
-/// How often it looks while there's no engine.
+/// How often it looks while there's no engine, and while waiting for one we just spawned.
 const tick_ms = 2_000;
+const starting_tick_ms = 400;
 
 /// What to do on a tick, from what's known (a pure rule, so a test can
 /// drive it).
@@ -111,15 +112,49 @@ fn candidatesFor(gpa: Allocator, env: *const Map, self_exe: ?[]const u8, os: @Ty
     return out.toOwnedSlice(gpa);
 }
 
-/// The first candidate this user can run (owned), or null.
-pub fn find(gpa: Allocator, io: std.Io, env: *const Map) ?[]u8 {
-    const list = candidates(gpa, io, env) catch return null;
+/// Direct `harness-engine` binary paths (skips the `harness` CLI wrapper exec hop).
+fn directEngineCandidatesFor(gpa: Allocator, env: *const Map, self_exe: ?[]const u8, os: @TypeOf(builtin.os.tag)) ![][]u8 {
+    const engine_name = if (os == .windows) "harness-engine.exe" else "harness-engine";
+    var out: std.ArrayList([]u8) = .empty;
+    errdefer {
+        for (out.items) |p| gpa.free(p);
+        out.deinit(gpa);
+    }
+    if (env.get("HARNESS_ENGINE_BIN")) |p| if (p.len > 0) try out.append(gpa, try gpa.dupe(u8, p));
+    if (self_exe) |exe| if (std.fs.path.dirname(exe)) |dir| {
+        try out.append(gpa, try std.fs.path.join(gpa, &.{ dir, engine_name }));
+    };
+    const in_app = "Applications/Harness.app/Contents/MacOS/harness-engine";
+    try out.append(gpa, try gpa.dupe(u8, "/" ++ in_app));
+    if (env.get("HOME")) |home| if (home.len > 0) try out.append(gpa, try std.fs.path.join(gpa, &.{ home, in_app }));
+    if (env.get("PATH")) |path| {
+        var dirs = std.mem.tokenizeScalar(u8, path, if (os == .windows) ';' else ':');
+        while (dirs.next()) |dir| try out.append(gpa, try std.fs.path.join(gpa, &.{ dir, engine_name }));
+    }
+    return out.toOwnedSlice(gpa);
+}
+
+fn findFirstExecutable(gpa: Allocator, list: [][]u8) ?[]u8 {
     defer gpa.free(list);
     var found: ?[]u8 = null;
     for (list) |p| {
         if (found == null and executable(gpa, p)) found = p else gpa.free(p);
     }
     return found;
+}
+
+/// The first candidate this user can run (owned), or null. Prefers the
+/// direct `harness-engine` binary when `HARNESS_NANO_ENGINE_BIN` is unset.
+pub fn find(gpa: Allocator, io: std.Io, env: *const Map) ?[]u8 {
+    if (env.get("HARNESS_NANO_ENGINE_BIN") == null) {
+        const self_exe = std.process.executablePathAlloc(io, gpa) catch null;
+        defer if (self_exe) |path| gpa.free(path);
+        if (directEngineCandidatesFor(gpa, env, self_exe, builtin.os.tag)) |direct| {
+            if (findFirstExecutable(gpa, direct)) |p| return p;
+        } else |_| {}
+    }
+    const list = candidates(gpa, io, env) catch return null;
+    return findFirstExecutable(gpa, list);
 }
 
 fn executable(gpa: Allocator, path: []const u8) bool {
@@ -141,7 +176,7 @@ pub fn disconnected(a: *App) void {
     tick(a);
     if (builtin.is_test or a.engine_start.ticking) return;
     a.engine_start.ticking = true;
-    nanoui.App.after(tick_ms, a, onTick);
+    nanoui.App.after(if (a.engine_start.status == .starting) starting_tick_ms else tick_ms, a, onTick);
 }
 
 /// An engine answered: whichever one it is, nothing more to start.
@@ -223,7 +258,7 @@ fn onTick(ctx: ?*anyopaque) callconv(.c) void {
         return;
     }
     tick(a);
-    nanoui.App.after(tick_ms, a, onTick);
+    nanoui.App.after(if (a.engine_start.status == .starting) starting_tick_ms else tick_ms, a, onTick);
 }
 
 pub fn tick(a: *App) void {
@@ -251,6 +286,7 @@ pub fn tick(a: *App) void {
                 s.failed += 1;
                 return;
             };
+            a.engine.wakeReconnect();
             setStatus(a, .starting);
         },
     }
@@ -393,6 +429,20 @@ test "Windows portable Nano finds its sibling and PATH harness executables" {
     try testing.expectEqualStrings(sibling, got[0]);
     try testing.expectEqualStrings(path_first, got[3]);
     try testing.expectEqualStrings(path_second, got[4]);
+}
+
+test "direct engine candidates prefer sibling harness-engine binary" {
+    var env = Map.init(testing.allocator);
+    defer env.deinit();
+    try env.put("HOME", "/Users/synthetic");
+    try env.put("PATH", "/usr/local/bin");
+    const got = try directEngineCandidatesFor(testing.allocator, &env, "/Applications/Harness.app/Contents/MacOS/harness-nano", .macos);
+    defer {
+        for (got) |p| testing.allocator.free(p);
+        testing.allocator.free(got);
+    }
+    try testing.expectEqualStrings("/Applications/Harness.app/Contents/MacOS" ++ std.fs.path.sep_str ++ "harness-engine", got[0]);
+    try testing.expectEqualStrings("/usr/local/bin" ++ std.fs.path.sep_str ++ "harness-engine", got[got.len - 1]);
 }
 
 test "engine update ignores a stale stamp and only a matching engine reply arms reconnect" {

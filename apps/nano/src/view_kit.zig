@@ -58,9 +58,27 @@ pub const IconButton = struct {
     disabled: bool = false,
     /// Explicit accessible name; otherwise use the tooltip or icon name.
     label: ?[]const u8 = null,
-    /// Its tooltip, where the GPUI app has one.
+    /// Its tooltip. Without one an icon button still says what it does: its
+    /// accessible name (`iconButtonTip`). An empty text means none, for a
+    /// button whose purpose another tooltip or visible text already gives.
     tip: ?@import("view_tooltip.zig").Tip = null,
 };
+
+/// The tooltip an icon button shows: its own, else its label, else the
+/// name its icon stands for (`fallback`). Never missing by omission.
+pub fn iconButtonTip(o: IconButton, fallback: []const u8) @import("view_tooltip.zig").Tip {
+    if (o.tip) |t| return t;
+    return .{ .text = o.label orelse fallback };
+}
+
+test "an icon button's tooltip falls back to its label, then its icon's name" {
+    const t = std.testing;
+    try t.expectEqualStrings("Copy code", iconButtonTip(.{ .tip = .{ .text = "Copy code" }, .label = "Copy" }, "Copy").text);
+    try t.expectEqualStrings("Remove quote", iconButtonTip(.{ .label = "Remove quote" }, "Close").text);
+    try t.expectEqualStrings("Close", iconButtonTip(.{}, "Close").text);
+    // An explicit empty text keeps it bare.
+    try t.expectEqualStrings("", iconButtonTip(.{ .tip = .{ .text = "" }, .label = "New tab" }, "Add").text);
+}
 
 /// The last successful copy belongs to one mounted control, never a borrowed
 /// message or frame-arena string. All copy icons keep the same 1.2-second tick.
@@ -100,7 +118,7 @@ fn iconButtonInner(c: *ui.Context, k: theme.Colors, name: icons.Name, o: IconBut
     var b = ui.div(c).row().size(o.size, o.size).center().rounded(o.radius);
     if (o.radius * 2 >= o.size) b = b.circular();
     if (o.on) b = b.bg(k.hover) else if (!o.disabled) b = b.hover(k.hover);
-    if (o.tip) |t| b = @import("view_tooltip.zig").on(b, k, t);
+    b = @import("view_tooltip.zig").on(b, k, iconButtonTip(o, if (o.tip == null and o.label == null) iconButtonLabel(c, name) else ""));
     if (!o.disabled) b = pressFeedback(b.control());
     const label = o.label orelse if (o.tip) |t| (if (t.text.len > 0) t.text else iconButtonLabel(c, name)) else iconButtonLabel(c, name);
     // Keep the focusable interaction last: pointer-only feedback must not
@@ -461,11 +479,69 @@ pub fn snake(c: *ui.Context, k: theme.Colors) void {
 pub const background_tick_divisor: f32 = 3;
 
 pub fn loaderFrame(c: *ui.Context, seconds: f32) void {
-    if (!loaderOnScreen(c)) return;
-    // nanoui invalidates the window, not an individual spinner. Keep
-    // quiet working sessions at 2 Hz; input and streaming still draw immediately.
+    // `Nano.SpinnerMotion.requestsFrame`: none off screen or under reduced motion.
+    if (!@import("ux_rules.zig").SpinnerMotion.requestsFrame(loaderOnScreen(c), c.reduced_motion)) return;
+    c.frameIn(loaderInterval(seconds, c.input.window_active));
+}
+
+/// The redraw interval `loaderFrame` asks for. nanoui invalidates the
+/// window, not an individual spinner: keep quiet working sessions at 2 Hz
+/// (#814), and a background window at a third of that; input and streaming
+/// still draw immediately.
+pub fn loaderInterval(seconds: f32, window_active: bool) f32 {
     const interval = @max(seconds, 0.5);
-    c.frameIn(if (c.input.window_active) interval else interval * background_tick_divisor);
+    return if (window_active) interval else interval * background_tick_divisor;
+}
+
+/// The loaders' turning angle (`Nano.SpinnerMotion`, run by
+/// `ux_rules.SpinnerMotion`): advanced once per frame by the time since the
+/// frame that last drew a loader. Frames drawn for something else (streaming,
+/// an animation, scrolling) are close together and the angle follows time,
+/// one turn a second; frames the loader asked for alone come at the loader
+/// cadence and each turns it one 60° step. Never backwards, never more than a
+/// step; still under reduced motion. It never asks for a frame itself.
+pub const SpinnerClock = struct {
+    ctx: usize = 0,
+    frame: u64 = 0,
+    time_ms: u64 = 0,
+    /// Millidegrees.
+    phase: u64 = 0,
+    started: bool = false,
+
+    /// The angle in turns for frame `frame` at `time_s`.
+    pub fn at(s: *SpinnerClock, time_s: f64, frame: u64, reduced: bool) f32 {
+        const SM = @import("ux_rules.zig").SpinnerMotion;
+        const now: u64 = @intFromFloat(@max(0, @round(time_s * 1000)));
+        if (!s.started) {
+            s.started = true;
+            s.time_ms = now;
+            s.frame = frame;
+        } else if (frame != s.frame) {
+            s.phase = SM.nextPhase(s.phase, now -| s.time_ms, reduced);
+            s.time_ms = now;
+            s.frame = frame;
+        }
+        return @as(f32, @floatFromInt(s.phase)) / @as(f32, @floatFromInt(SM.turn));
+    }
+};
+
+var spinner_clocks: [4]SpinnerClock = @splat(.{});
+
+/// This window's loader angle for the frame being built, in turns.
+pub fn spinnerPhase(c: *ui.Context) f32 {
+    const id = @intFromPtr(c);
+    var slot: *SpinnerClock = &spinner_clocks[0];
+    for (&spinner_clocks) |*s| {
+        if (s.started and s.ctx == id) {
+            slot = s;
+            break;
+        }
+        if (!s.started) slot = s;
+    } else {
+        if (slot.started and slot.ctx != id) slot.* = .{};
+    }
+    slot.ctx = id;
+    return slot.at(c.time, c.frame, c.reduced_motion);
 }
 
 pub fn loaderOnScreen(c: *ui.Context) bool {
@@ -548,6 +624,12 @@ pub fn beginFrame(c: *ui.Context, k: theme.Colors) void {
 
 var last_mouse: ui.Point = .{ .x = -1e6, .y = -1e6 };
 var pointer_moved = false;
+
+/// Whether the pointer moved (or pressed) since the last frame: a menu's
+/// hover moves its keyboard row only then (view_menu_kit.zig).
+pub fn pointerMoved() bool {
+    return pointer_moved;
+}
 /// GPUI's `on_hover` listener (`motion::hover_listener`): the box's hover
 /// flips only when the pointer moves or presses, so a menu or dialog that
 /// opens under a still pointer leaves it hovered, and one that closes
@@ -624,7 +706,8 @@ pub fn gradientSpinner(c: *ui.Context) void {
         _ = c.leaf(.{ .width = .{ .px = spinner_w }, .height = .{ .px = spinner_w } }, .none, null);
         return;
     }
-    const delta: f32 = @floatCast(@mod(c.time / 0.75, 1.0));
+    // Reduced motion: the grid at rest, and no frames for it.
+    const delta: f32 = if (c.reduced_motion) 0 else @floatCast(@mod(c.time / 0.75, 1.0));
     for (0..3) |row| {
         const r = ui.div(c).row().gap(cell / 2);
         defer r.end();
@@ -634,7 +717,7 @@ pub fn gradientSpinner(c: *ui.Context) void {
             _ = c.leaf(.{ .width = .{ .px = cell }, .height = .{ .px = cell }, .radius = cell / 2, .background = tint.alpha(gspinOpacity(delta + d / 4, 0.1)) }, .none, null);
         }
     }
-    loaderFrame(c, 1.0 / 30.0);
+    if (!c.reduced_motion) loaderFrame(c, 1.0 / 30.0);
 }
 
 pub const mini_spinner_w: f32 = 2 * 1.5 + 1;
@@ -642,7 +725,11 @@ pub const mini_spinner_w: f32 = 2 * 1.5 + 1;
 /// `mini_mono_spinner`: compact 2x3 monochrome snake shared by agent install/status rows.
 pub fn miniSpinner(c: *ui.Context, color: ui.Color) void {
     const order = [_][2]u8{ .{ 0, 0 }, .{ 1, 0 }, .{ 1, 1 }, .{ 1, 2 }, .{ 0, 2 }, .{ 0, 1 } };
-    const step: usize = @intFromFloat(@mod(@floor(c.time * 15), 6));
+    // The ring's clock: its six cells are the ring's six 60° steps, so a
+    // 2 Hz redraw moves one cell (at 15 Hz it skipped seven), other drawing
+    // moves it smoothly, and reduced motion holds it.
+    const turn = spinnerPhase(c);
+    const step: usize = @min(order.len - 1, @as(usize, @intFromFloat(@floor(turn * @as(f32, @floatFromInt(order.len))))));
     const box = ui.div(c).column().gap(1);
     defer box.end();
     for (0..3) |rw| {
@@ -657,7 +744,7 @@ pub fn miniSpinner(c: *ui.Context, color: ui.Color) void {
             _ = c.leaf(.{ .width = .{ .px = 1.5 }, .height = .{ .px = 1.5 }, .background = color.alpha(lit) }, .none, null);
         }
     }
-    loaderFrame(c, 1.0 / 15.0);
+    if (!c.reduced_motion) loaderFrame(c, 1.0 / 15.0);
 }
 
 /// `gspin_opacity`: full, down to `dim` over 45% of the period, resting,
@@ -692,6 +779,13 @@ const RollSlot = struct {
 var roll_slots: [32]RollSlot = @splat(.{});
 var roll_clock: usize = 0;
 
+/// Whether the rolling label `key` is mid-roll.
+pub fn rollActive(key: []const u8) bool {
+    const id = std.hash.Wyhash.hash(0x726f6c6c, key);
+    for (&roll_slots) |*s| if (s.used and s.key == id) return s.active;
+    return false;
+}
+
 /// Byte lengths of the shared leading and trailing character runs, never
 /// overlapping in either string (`crates/ui/src/roll_text.rs` `shared_ends`).
 pub fn sharedEnds(from: []const u8, to: []const u8) struct { prefix: usize, suffix: usize } {
@@ -722,9 +816,24 @@ pub fn sharedEnds(from: []const u8, to: []const u8) struct { prefix: usize, suff
 /// when a keyed label changes, shared prefix/suffix runs stay put (the
 /// trailing run glides with the 200ms resize curve) while changed middle
 /// glyphs roll vertically with `ease_out_quint`, 0.35em travel, 0.6 scale,
-/// and 2° tilt over 550ms + 30% left-to-right stagger.
+/// and 2° tilt, the whole roll, stagger included, within `roll_total_s`.
 pub fn rollText(c: *ui.Context, key: []const u8, text: []const u8, st: ui.TextStyle) void {
-    if (text.len == 0 or text.len > 64) return ui.text(c, text, st);
+    _ = rollTextWhen(c, key, text, st, true);
+}
+
+/// A whole roll, its 30% left-to-right stagger included: DESIGN.md's 250 ms
+/// ceiling for enters and fades.
+pub const roll_total_s: f32 = 0.25;
+
+/// `rollText` that rolls a change only when `roll` (a change the user just
+/// made, such as picking a model). Any other change, such as switching to a
+/// chat with another model, shows at once. True when the label changed in
+/// this frame.
+pub fn rollTextWhen(c: *ui.Context, key: []const u8, text: []const u8, st: ui.TextStyle, roll: bool) bool {
+    if (text.len == 0 or text.len > 64) {
+        ui.text(c, text, st);
+        return false;
+    }
     const id = std.hash.Wyhash.hash(0x726f6c6c, key);
     var slot: ?*RollSlot = null;
     for (&roll_slots) |*s| {
@@ -747,7 +856,8 @@ pub fn rollText(c: *ui.Context, key: []const u8, text: []const u8, st: ui.TextSt
         const s = slot.?;
         s.* = .{ .key = id, .ctx_ptr = @intFromPtr(c), .last_frame = c.frame, .used = true, .current_len = text.len };
         @memcpy(s.current_buf[0..text.len], text);
-        return ui.text(c, text, st);
+        ui.text(c, text, st);
+        return false;
     }
     const s = slot.?;
     const mounted_continuously = s.ctx_ptr == @intFromPtr(c) and c.frame > 1 and (s.last_frame == c.frame or s.last_frame + 1 == c.frame);
@@ -757,29 +867,35 @@ pub fn rollText(c: *ui.Context, key: []const u8, text: []const u8, st: ui.TextSt
         @memcpy(s.current_buf[0..text.len], text);
         s.current_len = text.len;
         s.active = false;
-        return ui.text(c, text, st);
+        ui.text(c, text, st);
+        return false;
     }
     const current = s.current_buf[0..s.current_len];
-    if (!std.mem.eql(u8, current, text)) {
+    const changed = !std.mem.eql(u8, current, text);
+    if (changed) {
         @memcpy(s.from_buf[0..s.current_len], current);
         s.from_len = s.current_len;
         @memcpy(s.current_buf[0..text.len], text);
         s.current_len = text.len;
         s.started = c.time;
-        s.active = !c.reduced_motion;
+        s.active = roll and !c.reduced_motion;
     }
-    const duration: f32 = 0.55;
     const stagger_frac: f32 = 0.3;
-    const total_span: f64 = @as(f64, duration * (1.0 + stagger_frac));
+    const duration: f32 = roll_total_s / (1.0 + stagger_frac);
+    const total_span: f64 = @as(f64, roll_total_s);
     const elapsed_f64 = @max(0.0, c.time - s.started);
     if (!s.active or c.reduced_motion or elapsed_f64 >= total_span) {
         s.active = false;
-        return ui.text(c, text, st);
+        ui.text(c, text, st);
+        return changed;
     }
     c.frameIn(1.0 / 120.0);
     c.animationFrame();
     const elapsed: f32 = @floatCast(elapsed_f64);
-    const from = c.alloc().dupe(u8, s.from_buf[0..s.from_len]) catch return ui.text(c, text, st);
+    const from = c.alloc().dupe(u8, s.from_buf[0..s.from_len]) catch {
+        ui.text(c, text, st);
+        return changed;
+    };
     const to = text;
     const ends = sharedEnds(from, to);
     const resize_p = ui.motion.catalog.resize.progress(@floatCast(elapsed_f64 / ui.motion.catalog.resize.total()));
@@ -815,6 +931,7 @@ pub fn rollText(c: *ui.Context, key: []const u8, text: []const u8, st: ui.TextSt
         defer s_div.end();
         ui.text(c, to[to.len - ends.suffix ..], st);
     }
+    return changed;
 }
 
 fn paintRollRun(

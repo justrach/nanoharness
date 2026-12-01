@@ -910,9 +910,10 @@ pub fn errorStrip(c: *ui.Context, k: theme.Colors, message: []const u8, w: f32) 
 }
 
 /// `skeleton_rows`: bars whose washes breathe one after another.
-fn skeleton(c: *ui.Context, k: theme.Colors, count: usize) void {
-    const delta: f32 = @floatCast(@mod(c.time / 2.4, 1.0));
-    kit.loaderFrame(c, 1.0 / 30.0);
+pub fn skeleton(c: *ui.Context, k: theme.Colors, count: usize) void {
+    // Reduced motion: still bars, and no frames for them.
+    const delta: f32 = if (c.reduced_motion) 0 else @floatCast(@mod(c.time / 2.4, 1.0));
+    if (!c.reduced_motion) kit.loaderFrame(c, 1.0 / 30.0);
     const col = ui.div(c).column().wFull().gap(6).py(4);
     defer col.end();
     for (0..count) |i| {

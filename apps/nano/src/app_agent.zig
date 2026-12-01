@@ -164,6 +164,7 @@ pub fn togglePickerCompact(a: *App) void {
 
 /// The agent a new chat starts with.
 pub fn setHarness(a: *App, id: []const u8) void {
+    a.view.roll_model_label = true;
     const copy = a.gpa.dupe(u8, id) catch return;
     a.retireSlice(a.new_harness);
     a.new_harness = copy;
@@ -181,6 +182,7 @@ pub fn setHarness(a: *App, id: []const u8) void {
 
 /// The model a new chat starts with; null is the agent's default.
 pub fn setModel(a: *App, id: ?[]const u8) void {
+    a.view.roll_model_label = true;
     const changed = if (id) |want| !sameModel(a.new_model, want) else a.new_model != null;
     setNew(a, &a.new_model, id);
     if (changed) {
@@ -226,6 +228,7 @@ fn setNew(a: *App, field: *?[]u8, value: ?[]const u8) void {
 }
 
 pub fn pickModel(a: *App, id: []const u8) void {
+    a.view.roll_model_label = true;
     if (a.selected == null) {
         setNew(a, &a.new_reasoning, null);
         return setModel(a, id);
@@ -234,6 +237,7 @@ pub fn pickModel(a: *App, id: []const u8) void {
 }
 
 pub fn pickReasoning(a: *App, level: []const u8) void {
+    a.view.roll_model_label = true;
     a.picker = .none;
     if (a.selected == null) {
         setNew(a, &a.new_reasoning, level);
@@ -247,6 +251,7 @@ pub fn pickReasoning(a: *App, level: []const u8) void {
 /// SetChatConfig calls raced: the level call still named the old model and
 /// could turn a just-picked Max back into that model's default.
 pub fn pickModelAndReasoning(a: *App, id: []const u8, level: []const u8) void {
+    a.view.roll_model_label = true;
     a.picker = .none;
     if (a.selected == null) {
         const changed = !sameModel(a.new_model, id);
@@ -266,6 +271,7 @@ pub fn pickModelAndReasoning(a: *App, id: []const u8, level: []const u8) void {
 /// Applies model and reasoning changes live from the compact thinking tier
 /// panel without closing the popover (`compact.rs` `pick_compact_effort`).
 pub fn applyLiveModelAndReasoning(a: *App, id: []const u8, level: ?[]const u8) void {
+    a.view.roll_model_label = true;
     if (a.selected == null) {
         const changed = !sameModel(a.new_model, id);
         setNew(a, &a.new_model, id);

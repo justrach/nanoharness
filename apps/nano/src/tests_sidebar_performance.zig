@@ -212,7 +212,7 @@ test "Cmd+B Zen row and footer indexing is at least 5x faster than repeated scan
             if (!sidebar.listed(&a, ch)) continue;
             if (ch.archived) arch_n += 1;
             if (idx < 32 and !ch.archived) {
-                if (sidebar.rowMark(&a, ch) == .awaiting_input) vis_marks += 1;
+                if (sidebar.rowMark(&a, ch) == .needs_you) vis_marks += 1;
                 if (sidebar.rowMark(&a, ch) != .idle) vis_marks += 1;
             }
         }

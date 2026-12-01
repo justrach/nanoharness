@@ -234,7 +234,7 @@ test "desktop parity composer alignment matches the reference and compact width 
     try testing.expect(h.a.view.composer_anchor.?.h >= composer.expanded_min);
 }
 
-test "desktop parity sidebar history is the footer's last control and has a 350ms tooltip" {
+test "desktop parity sidebar history is the footer's last control and has the sidebar's 700ms tooltip" {
     var h: Harness = undefined;
     try h.init(true);
     defer h.deinit();
@@ -251,9 +251,9 @@ test "desktop parity sidebar history is the footer's last control and has a 350m
     // The title row's "New session" is the only "+"; none repeats it here.
     try testing.expectEqual(@as(usize, 1), count);
     h.t.moveTo(controls[0].x + 13, controls[0].y + 13);
-    h.t.advance(0.3);
+    h.t.advance(0.6);
     try testing.expect(h.t.tooltipText() == null);
-    h.t.advance(0.06);
+    h.t.advance(0.15);
     try testing.expectEqualStrings("Chat history", h.t.tooltipText() orelse return error.MissingHistoryTooltip);
 }
 
@@ -314,7 +314,7 @@ test "sidebar avatar keeps signed-in identity in its tooltip and menu" {
     try testing.expect(!h.a.view.account_menu);
     const avatar = h.a.view.account_anchor orelse return error.NoAvatar;
     h.t.moveTo(avatar.x + avatar.w / 2, avatar.y + avatar.h / 2);
-    h.t.advance(0.5);
+    h.t.advance(0.75);
     try testing.expect(h.t.hasText("Account menu: Synthetic User"));
     h.t.click(avatar.x + avatar.w / 2, avatar.y + avatar.h / 2);
     h.t.settle(1);
@@ -634,7 +634,8 @@ test "retention 794 New workspace remains distinct from the pane New tab action"
     }
     const button = create orelse return error.NoWorkspaceCreate;
     h.t.moveTo(button.x + button.w / 2, button.y + button.h / 2);
-    h.t.advance(0.4);
+    // The sidebar's help waits its 700 ms.
+    h.t.advance(0.75);
     try testing.expectEqualStrings("New session", h.t.tooltipText() orelse return error.NoWorkspaceTooltip);
     h.snap("retention-794-new-workspace-label");
     h.t.click(button.x + button.w / 2, button.y + button.h / 2);

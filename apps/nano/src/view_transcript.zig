@@ -966,7 +966,7 @@ fn lane(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, hovered: b
         const buf = c.alloc().alloc(u8, 32) catch return;
         ui.text(c, formatTimestamp(buf, e.created_ms, @import("accounts.zig").localOffset(e.created_ms)), .{ .size = 12, .line_height = 12 * 1.618, .color = k.muted.alpha(0.55) });
     }
-    if (kit.copyButton(c, k, &a.view.copy_feedback, .{ .size = 24, .radius = 6, .icon = 14 })) {
+    if (kit.copyButton(c, k, &a.view.copy_feedback, .{ .size = 24, .radius = 6, .icon = 14, .label = "Copy message" })) {
         var text: std.ArrayList(u8) = .empty;
         for (e.parts.items) |*p| if (p.kind == .text) {
             if (text.items.len > 0) text.appendSlice(c.alloc(), "\n\n") catch {};
@@ -1012,7 +1012,11 @@ fn assistant(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, at: A
         partRows(c, a, k, e, e.parts.items, at, last, answer);
     if (e.status == .streaming and e.parts.items.len == 0) ui.text(c, "Working…", .{ .size = 12, .color = k.muted });
     parts_box.end();
-    if (e.status != .streaming and at.closes) lane(c, a, k, e, hovered, false);
+    if (e.status != .streaming and at.closes) {
+        // What the turn changed, once, under its last reply.
+        @import("view_turn_work.zig").line(c, a, k, at.entries, at.index, at.chat_id);
+        lane(c, a, k, e, hovered, false);
+    }
 }
 
 /// The part a finished reply's answer starts at, which a divider heads,
@@ -1103,7 +1107,7 @@ pub fn streamMarkdown(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Ent
     if (e.role == .assistant and e.status == .complete and p.kind == .text) {
         markdown.withCommandBlocks(c, k, p.text.items, a, chat_id, row_veil);
     } else {
-        markdown.withLinksVeil(c, k, p.text.items, a, chat_id, row_veil, live);
+        markdown.withStreamKey(c, k, p.text.items, a, chat_id, row_veil, live, part_id);
     }
     if (!live and row_veil != null) {
         a.view.tool_ui.veils.pruneSettled(a.gpa, part_id);
@@ -1496,7 +1500,7 @@ fn messageChip(c: *ui.Context, feedback: *kit.CopyFeedback, k: theme.Colors, lab
         ui.spacer(c);
         var copy_colors = k;
         copy_colors.hover = tone.alpha(0.12);
-        if (kit.copyButton(c, copy_colors, feedback, .{ .size = 20, .icon = 12, .color = ink.alpha(0.8) })) c.clipboard.write(c.clipboard.ctx, message);
+        if (kit.copyButton(c, copy_colors, feedback, .{ .size = 20, .icon = 12, .color = ink.alpha(0.8), .label = "Copy message" })) c.clipboard.write(c.clipboard.ctx, message);
     }
     // GPUI's line height (phi), as the GPUI renderer draws the chip.
     ui.text(c, message, rows_st(c, 12, .{ .wrap = true, .color = k.text.alpha(0.8) }));

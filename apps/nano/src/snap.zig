@@ -6,6 +6,10 @@
 //!     {"width": 1200, "height": 780, "dark": false, "scale": 2,
 //!      "spaces": [...], "chats": [...], "devices": [...], "sessions": [...],
 //!      "open": "chat id", "surface": "frosted", // optional surface treatment
+//!      "sessionsBefore": [[...], ...], // earlier session snapshots, in order
+//!      "openTabs": ["chat id", ...], "queue": [...], // the open chat's queue
+//!      "chatsAfterOpen": [...], // the chats once more, after the opens
+//!      "transcriptCompactMode": false,          // optional; default on
 //!      "workspaceScope": "local", "auth": {...}, "codegraff": {...},
 //!      "transcripts": {"chat id": [entry, ...]},  // as a doc reset's
 //!      "steps": [{"press": "cmd+d"}, {"composer": "hey"}, {"type": "x"},
@@ -55,6 +59,9 @@ pub fn main(init: std.process.Init) !void {
     a.dark = dark;
     a.offscreen = true;
     if (str(scene, "surface")) |s| a.settings.setText("surface", s);
+    // Earlier session snapshots, as the engine's watch would have sent them
+    // before the scene's own: the history a row's state is read from.
+    if (scene.get("sessionsBefore")) |v| if (v == .array) for (v.array.items) |snapshot| try a.sessions.replace(snapshot);
     inline for (.{ .{ "spaces", &a.spaces }, .{ "chats", &a.chats }, .{ "devices", &a.devices }, .{ "sessions", &a.sessions } }) |l| {
         if (scene.get(l[0])) |v| try l[1].replace(v);
     }
@@ -76,8 +83,16 @@ pub fn main(init: std.process.Init) !void {
     if (str(scene, "selectedSpace") orelse first(scene, "spaces", "id")) |sp| {
         if (a.space == null) a.space = try gpa.dupe(u8, sp);
     }
+    if (scene.get("openTabs")) |v| if (v == .array) for (v.array.items) |id| if (id == .string) a.openChatInTab(id.string);
     if (str(scene, "open")) |id| {
-        a.openChat(id, null);
+        if (scene.get("openTabs") != null) a.openChatInTab(id) else a.openChat(id, null);
+        if (scene.get("queue")) |v| try a.queue.replace(v);
+        // The chats again, as the engine's watch sends them after the opens:
+        // tabs restored at launch hold chats not seen since.
+        if (scene.get("chatsAfterOpen")) |v| {
+            try a.chats.replace(v);
+            @import("workspace.zig").sortChats(a.chats.items);
+        }
         if (scene.get("toolProgress")) |v| try @import("app_progress.zig").apply(&a, id, v);
     }
     applyPostOpenExtras(&a, scene);
@@ -389,6 +404,8 @@ fn applySceneExtras(a: *App, arena: std.mem.Allocator, scene: json.ObjectMap) !v
     if (str(scene, "uiMode")) |m| {
         if (std.mem.eql(u8, m, "zen")) a.settings.applyUiMode(.zen) else if (std.mem.eql(u8, m, "developer")) a.settings.applyUiMode(.developer) else if (std.mem.eql(u8, m, "design")) a.settings.applyUiMode(.design);
     }
+    // "transcriptCompactMode": false draws the transcript expanded.
+    if (scene.get("transcriptCompactMode")) |v| if (v == .bool) a.settings.set(.transcript_compact_mode, v.bool);
     if (str(scene, "uiFontFamily")) |f| {
         a.settings.setUiFontFamily(@import("settings.zig").UiFontFamily.fromKey(f));
     }

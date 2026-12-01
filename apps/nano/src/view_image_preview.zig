@@ -276,7 +276,7 @@ fn drawPinNotes(c: *ui.Context, a: *App, k: theme.Colors, state: *annotate.State
         field_box.end();
 
         ui.key(c, c.print("pin-del-{d}", .{idx}));
-        const del = ui.div(c).row().size(22, 22).center().rounded(5).hover(k.hover).control();
+        const del = @import("view_tooltip.zig").on(ui.div(c).row().size(22, 22).center().rounded(5).hover(k.hover).control(), k, .{ .text = "Remove pin" });
         ui.text(c, "×", .{ .size = 12, .color = k.muted });
         if (del.clicked()) remove_idx = idx;
         del.end();

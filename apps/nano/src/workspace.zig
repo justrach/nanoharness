@@ -6,6 +6,7 @@ const std = @import("std");
 const json = std.json;
 const Allocator = std.mem.Allocator;
 const rules = @import("rules.zig");
+const session_state = @import("session_state.zig");
 const alerts = @import("session_alert.zig");
 
 pub const Space = struct {
@@ -118,6 +119,9 @@ pub fn List(comptime T: type, comptime parse: fn (Allocator, json.ObjectMap) ?T)
         /// Session notification state must outlive whole-list arena replacement,
         /// and die with this App rather than leak into other windows/accounts.
         notification_baselines: if (T == Session) alerts.Observer else void = if (T == Session) .{} else {},
+        /// How each session's last settle ended, as this client saw it
+        /// (session_state.zig): the evidence a row needs to say "Done".
+        outcomes: if (T == Session) session_state.Tracker else void = if (T == Session) .{} else {},
 
         pub fn init(gpa: Allocator) Self {
             return .{ .arena = .init(gpa) };
@@ -139,6 +143,7 @@ pub fn List(comptime T: type, comptime parse: fn (Allocator, json.ObjectMap) ?T)
 
         pub fn deinit(l: *Self) void {
             if (T == Session) l.notification_baselines.deinit(l.arena.child_allocator);
+            if (T == Session) l.outcomes.deinit(l.arena.child_allocator);
             l.reap();
             l.retired.deinit(l.arena.child_allocator);
             l.arena.deinit();
@@ -157,6 +162,7 @@ pub fn List(comptime T: type, comptime parse: fn (Allocator, json.ObjectMap) ?T)
             l.retireArena(l.arena);
             l.arena = next;
             l.items = out.items;
+            if (T == Session) l.outcomes.observe(l.arena.child_allocator, l.items);
             l.revision +%= 1;
         }
     };

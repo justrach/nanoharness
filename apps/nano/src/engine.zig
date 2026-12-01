@@ -61,6 +61,7 @@ pub const Engine = struct {
     thread: ?std.Thread = null,
     stopping: std.atomic.Value(bool) = .init(false),
     reconnect_fast: std.atomic.Value(bool) = .init(false),
+    wake_epoch: std.atomic.Value(u32) = .init(0),
     /// A headless scene's made-up replies, by method (snap.zig; the GPUI
     /// renderer's `replies`): calls are answered from them, a frame later.
     scene: ?std.json.Parsed(std.json.Value) = null,
@@ -184,6 +185,13 @@ pub const Engine = struct {
         return true;
     }
 
+    /// Wakes the dialer thread out of its backoff pause immediately (for
+    /// example right after spawning `harness-engine headless`).
+    pub fn wakeReconnect(e: *Engine) void {
+        e.reconnect_fast.store(true, .release);
+        _ = e.wake_epoch.fetchAdd(1, .acq_rel);
+    }
+
     pub fn cancel(e: *Engine, id: u64) void {
         const frame = e.mux.cancel(id) catch return;
         defer e.gpa.free(frame);
@@ -195,12 +203,13 @@ pub const Engine = struct {
         defer buf.deinit(e.gpa);
         var retry: Retry = .{};
         while (!e.stopping.load(.acquire)) {
+            const epoch = e.wake_epoch.load(.acquire);
             const tok = ws.resolveIpcToken(e.gpa, e.io, e.explicit_token, e.data_dir, e.port, false);
             defer if (tok) |t| e.gpa.free(t);
             const c = ws.Client.connectWithBearer(e.gpa, e.io, e.port, "/", tok) catch {
                 const delay_ms = retry.delayMs(e.reconnect_fast.swap(false, .acq_rel));
                 e.post(.{ .state = .disconnected });
-                e.pauseMs(delay_ms);
+                e.pauseMs(delay_ms, epoch);
                 continue;
             };
             retry.connected();
@@ -214,13 +223,14 @@ pub const Engine = struct {
             if (e.stopping.load(.acquire)) return;
             e.live.store(null, .release);
             e.post(.{ .state = .disconnected, .client = c });
-            e.pauseMs(retry.delayMs(e.reconnect_fast.swap(false, .acq_rel)));
+            e.pauseMs(retry.delayMs(e.reconnect_fast.swap(false, .acq_rel)), epoch);
         }
     }
 
-    fn pauseMs(e: *Engine, total_ms: u32) void {
+    fn pauseMs(e: *Engine, total_ms: u32, epoch: u32) void {
         var remaining: u32 = total_ms;
         while (remaining > 0 and !e.stopping.load(.acquire)) {
+            if (e.wake_epoch.load(.acquire) != epoch) break;
             const step = @min(remaining, cold_retry_ms);
             std.Io.sleep(e.io, .fromMilliseconds(step), .awake) catch return;
             remaining -= step;

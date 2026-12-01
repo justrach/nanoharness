@@ -47,26 +47,11 @@ pub fn docked(c: *ui.Context, a: *App, k: theme.Colors) void {
     // the queue's scroll viewport or use decorative padding as scroll content.
     const outer = ui.div(c).column().wFull().px(16).pb(if (a.selected == null and @import("view_newchat.zig").needsTargetRow(c, a, w)) @as(f32, 64) else 40).gap(if (queued) queue_view.gap else 0).itemsCenter();
     defer outer.end();
-    // Anchor the work cue to the whole dock so it clears queued rows.
-    {
-        const work = @import("view_turn_work.zig");
-        if (work.changes(c, a)) |t| {
-            ui.key(c, "dock-overlays");
-            const top = ui.div(c).column().w(w).h(0);
-            defer top.end();
-            ui.key(c, "turn-work-cue");
-            const cue = ui.div(c).row().absolute().offset(-8, -(work.cardHeight(c, a, t, w + 16) + work.gap));
-            defer cue.end();
-            work.card(c, a, k, t, w + 16);
-        }
-    }
     // Keyed: the tray coming and going must not change the input's id
     // (which would take its focus).
     dictationStatus(c, a, k, w);
     ui.key(c, "queue-tray");
     _ = queue_view.tray(c, a, k, w);
-    ui.key(c, "queue-undo-toast");
-    queueUndoBanner(c, a, k, w);
     ui.key(c, "composer-stopping");
     stoppingBanner(c, a, k, w);
     ui.key(c, "composer-notice");
@@ -319,51 +304,8 @@ pub fn dictationStatus(c: *ui.Context, a: *App, k: theme.Colors, w: f32) void {
     kit.ellipsisText(c, text, .{ .size = 11, .line_height = 14, .color = k.faint }, w - 16 - 11);
 }
 
-/// Separate, width-bounded composer status region (#44). Lives above the keyed
-/// composer surface so long notices wrap cleanly without taking horizontal
-/// space from the editable field or resetting caret, focus, selection, or undo.
-fn queueUndoBanner(c: *ui.Context, a: *App, k: theme.Colors, w: f32) void {
-    const opt = @import("app_optimistic.zig");
-    const u = a.optimistic.queue_undo orelse return;
-    const sel = a.selected orelse return;
-    if (!std.mem.eql(u8, u.chat_id, sel)) return;
-    if (c.time >= u.expires_at) {
-        a.optimistic.clearQueueUndo(a.gpa);
-        return;
-    }
-    c.frameIn(@floatCast(u.expires_at - c.time));
-    const wrap = ui.div(c).row().w(w).pb(6);
-    defer wrap.end();
-    const card = ui.div(c).row().wFull().px(10).py(6).gap(8).itemsCenter().rounded(10)
-        .bg(k.composer).border(k.border).borderW(1);
-    defer card.end();
-    {
-        const tbox = ui.div(c).row().grow().w(0).clip();
-        defer tbox.end();
-        ui.text(c, u.label[0..u.label_len], .{ .size = 12, .color = k.text.alpha(0.9) });
-    }
-    var action: enum { none, undo, dismiss } = .none;
-    {
-        ui.key(c, "queue-undo-btn");
-        const btn = ui.div(c).row().px(8).py(3).rounded(6).bg(k.ink(if (k.dark) 0.10 else 0.07)).hover(k.selected);
-        if (@import("control_behavior.zig").activate(c, btn.control(), k, "Undo", true, false)) action = .undo;
-        ui.text(c, "Undo", .{ .size = 12, .weight = theme.ui_medium_weight, .color = k.accent });
-        btn.end();
-    }
-    {
-        ui.key(c, "queue-undo-dismiss");
-        const rm = ui.div(c).row().w(20).h(20).center().rounded(5).hover(k.ink(0.08));
-        if (@import("control_behavior.zig").activate(c, rm.control(), k, "Dismiss", true, false)) action = .dismiss;
-        ui.text(c, "×", .{ .size = 12, .color = k.muted });
-        rm.end();
-    }
-    switch (action) {
-        .none => {},
-        .undo => opt.undoQueueRemove(a),
-        .dismiss => opt.dismissQueueUndo(a),
-    }
-}
-
+/// A stop asked for and not yet landed (app_optimistic.zig): the same small
+/// square the session's row, tab and caption show for Stopping.
 fn stoppingBanner(c: *ui.Context, a: *const App, k: theme.Colors, w: f32) void {
     if (!a.optimistic.isStopping(a.selected)) return;
     const wrap = ui.div(c).row().w(w).pb(6).justifyEnd();
@@ -375,6 +317,9 @@ fn stoppingBanner(c: *ui.Context, a: *const App, k: theme.Colors, w: f32) void {
     ui.text(c, "Stopping…", .{ .size = 12, .color = k.muted });
 }
 
+/// Separate, width-bounded composer status region (#44). Lives above the keyed
+/// composer surface so long notices wrap cleanly without taking horizontal
+/// space from the editable field or resetting caret, focus, selection, or undo.
 fn noticeBanner(c: *ui.Context, a: *App, k: theme.Colors, w: f32, has_gap: bool) void {
     const text = a.noticeText() orelse return;
     const wrap = ui.div(c).row().w(w).pb(if (has_gap) 0 else 6);
@@ -677,8 +622,11 @@ pub fn chipWithMax(c: *ui.Context, a: *App, k: theme.Colors, max_w_override: ?f3
     const live_label_w = @ceil(c.text.width(live_label, chip_measure_style));
     const live_suffix_w: f32 = if (live_suffix) |sfx| 6 + @ceil(c.text.width(sfx, chip_measure_style)) else 0;
     if (live_label_w + live_suffix_w <= text_room) {
-        kit.rollText(c, "composer-model-label", live_label, label_st);
-        if (live_suffix) |sfx| kit.rollText(c, "composer-effort-suffix", sfx, suffix_st);
+        // Only a pick rolls the label; a chat or tab switch changes it at once.
+        const roll = a.view.roll_model_label;
+        var changed = kit.rollTextWhen(c, "composer-model-label", live_label, label_st, roll);
+        if (live_suffix) |sfx| changed = kit.rollTextWhen(c, "composer-effort-suffix", sfx, suffix_st, roll) or changed;
+        if (changed) a.view.roll_model_label = false;
     } else {
         kit.ellipsisText(c, live_label, label_st, text_room);
     }
@@ -736,9 +684,10 @@ fn chipMaker(a: *App) ?icons.Name {
 
 /// A label still loading: a 56 by 11 bar whose opacity breathes between
 /// 0.35 and 0.75 every 2.4 s (popover.rs `skeleton_bar`).
-fn skeleton(c: *ui.Context) void {
-    const phase = @sin(@as(f32, @floatCast(c.time)) * std.math.tau / 2.4) * 0.5 + 0.5;
-    kit.loaderFrame(c, 1.0 / 30.0);
+pub fn skeleton(c: *ui.Context) void {
+    // Reduced motion: a still bar, and no frames for it.
+    const phase: f32 = if (c.reduced_motion) 0.5 else @sin(@as(f32, @floatCast(c.time)) * std.math.tau / 2.4) * 0.5 + 0.5;
+    if (!c.reduced_motion) kit.loaderFrame(c, 1.0 / 30.0);
     _ = c.leaf(.{ .width = .{ .px = 56 }, .height = .{ .px = 11 }, .radius = 5.5, .background = c.theme.text.alpha(0.08 * (0.35 + 0.4 * phase)) }, .none, null);
 }
 
@@ -781,6 +730,16 @@ test "send button dims when it can't send and still explains a disconnected send
     try t.expectEqual(SendButton{ .stop = true, .dimmed = false, .acts = true }, sendButton(.{ .empty = true, .running = true }));
 }
 
+/// What the round button does: the palette's words for stopping.
+pub fn sendTip(stop: bool) []const u8 {
+    return if (stop) "Stop running session" else "Send";
+}
+
+test "the send button says Send, or Stop running session mid-run" {
+    try std.testing.expectEqualStrings("Send", sendTip(false));
+    try std.testing.expectEqualStrings("Stop running session", sendTip(true));
+}
+
 /// Send (or queue, while a run goes); Stop with nothing typed mid-run.
 fn send(c: *ui.Context, a: *App, k: theme.Colors, pad_left: f32) void {
     const empty = std.mem.trim(u8, a.composer.text(), " \n\t").len == 0 and attachments.count(a) == 0 and quotes.count(a) == 0;
@@ -799,6 +758,7 @@ fn send(c: *ui.Context, a: *App, k: theme.Colors, pad_left: f32) void {
     // (`render_send_button`, `on_primary_accent`). `.circular()` renders a
     // true analytical Euclidean circle rather than a squircle polygon.
     var b = ui.div(c).row().size(28, 28).center().roundedFull().circular().bg(k.accent);
+    b = @import("view_tooltip.zig").on(b, k, .{ .text = sendTip(stop) });
     b = b.opacity(if (state.dimmed) 0.35 else if (b.hovered()) 0.85 else 1);
     defer b.end();
     const label: []const u8 = if (state.stopping) "Stopping…" else if (stop) "Stop" else "Send";

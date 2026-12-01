@@ -15,6 +15,7 @@ const settings = @import("settings.zig");
 const workspace = @import("workspace.zig");
 const sidebar = @import("view_sidebar.zig");
 const mg = @import("menu_geometry.zig");
+const mk = @import("view_menu_kit.zig");
 const App = @import("app.zig").App;
 const S = ui.Shortcut;
 
@@ -44,6 +45,8 @@ pub const State = struct {
     ctx_id: std.ArrayList(u8) = .empty,
     ctx_at: ?ui.Point = null,
     ctx_h: ?f32 = null,
+    /// That menu's keyboard row (Rename…, Remove…).
+    ctx_cursor: mk.MenuCursor = .{},
 
     pub fn deinit(s: *State, gpa: std.mem.Allocator) void {
         @import("text_buffer.zig").deinit(&s.query);
@@ -100,9 +103,17 @@ pub fn anyOpen(a: *const App) bool {
 /// The keys an open menu takes first: Escape, arrows, Return.
 pub fn keys(c: *ui.Context, a: *App) void {
     if (a.view.filter_menu) {
+        // A project's own menu over the list takes the keys first; Escape
+        // closes it alone.
+        if (a.view.menus.ctx_at != null) {
+            if (c.shortcut(.{ .key = S.escape })) {
+                a.view.menus.ctx_at = null;
+                return;
+            }
+            _ = a.view.menus.ctx_cursor.keys(c);
+            return;
+        }
         if (c.shortcut(.{ .key = S.escape })) return close(a);
-        // A project's own menu takes no keys (`space_menu`): Escape aside.
-        if (a.view.menus.ctx_at != null) return;
         const rows = projectRows(a, c.alloc()) catch return;
         const m = &a.view.menus;
         if (c.shortcut(.{ .key = S.down })) m.active = rules.menuStep(m.active, rows.len + 1, 1) orelse 0;
@@ -137,25 +148,16 @@ pub fn keys(c: *ui.Context, a: *App) void {
         }
         const zen = a.settings.uiMode() == .zen;
         const compact = a.settings.get(.sidebar_compact);
-        const fields = displayRowsFor(zen, compact);
-        const count = viewItemCountFor(zen, compact);
+        const count = viewKeyCount(zen, compact);
         if (c.shortcut(.{ .key = S.down })) m.group = rules.menuStep(m.group, count, 1);
         if (c.shortcut(.{ .key = S.up })) m.group = rules.menuStep(m.group, count, -1);
-        if (m.group) |g| {
-            if (g >= groups.len) {
-                if (c.shortcut(.{ .key = S.enter }) or c.shortcut(.{ .key = ' ' })) {
-                    if (zen) {
-                        const ix = g - groups.len;
-                        if (ix < fields.len) choose(a, fields[ix]);
-                    } else {
-                        if (g == groups.len) a.settings.toggle(.sidebar_compact) else if (g - groups.len - 1 < fields.len) choose(a, fields[g - groups.len - 1]);
-                    }
-                }
-            } else if (c.shortcut(.{ .key = S.right }) or c.shortcut(.{ .key = S.enter })) {
-                m.open = g;
+        if (m.group) |g| if (viewStop(zen, compact, g)) |stop| switch (stop) {
+            .group => |gi| if (c.shortcut(.{ .key = S.right }) or c.shortcut(.{ .key = S.enter })) {
+                m.open = gi;
                 m.sub_active = 0;
-            }
-        }
+            },
+            else => if (c.shortcut(.{ .key = S.enter }) or c.shortcut(.{ .key = ' ' })) runStop(a, stop),
+        };
     }
 }
 
@@ -314,32 +316,36 @@ fn projects(c: *ui.Context, a: *App, k: theme.Colors, r: ui.Rect) void {
             }
             ui.key(c, c.print("spaces-menu-row-{d}", .{i}));
             const selected = sameFilter(a, row);
-            const it = menuRow(c, k, selected, i == m.active);
+            const it = menuRow(c);
             defer it.end();
+            // One lit row, the one Return picks; the filter in use is checked.
+            const lit = mk.light(it, i, &m.active, k.selected);
             if (it.clicked()) picked = row;
             // A project's own menu, where it's right-clicked.
             if (row == .space and kit.secondaryClicked(it)) {
                 m.ctx_id.clearRetainingCapacity();
                 m.ctx_id.appendSlice(a.gpa, row.space) catch {};
                 m.ctx_at = c.input.mouse;
+                m.ctx_cursor = .{};
             }
             switch (row) {
-                .all => labelWeight(c, k, "All projects", it.hovered() or selected or i == m.active, .medium),
+                .all => labelWeight(c, k, "All projects", lit or selected, .medium),
                 .space => |id| if (a.findSpace(id)) |s| {
                     const tag = c.print("@ {s}", .{a.deviceName(s.device_id)});
                     const tag_w = @min(c.text.width(tag, .{ .size = 10, .weight = .medium }), (w - 2 * (inset + 1) - 16) / 2);
                     const off = !online(a, s.device_id, now);
-                    const name_w = w - 2 * (inset + 1) - 16 - 10 - tag_w - (if (off) @as(f32, 22) else 0);
+                    const name_w = w - 2 * (inset + 1) - 16 - 10 - tag_w - (if (off) @as(f32, 22) else 0) - (if (selected) @as(f32, 22) else 0);
                     {
                         const t = ui.div(c).row().grow().w(0).clip();
                         defer t.end();
-                        kit.ellipsisText(c, s.name, .{ .size = 13, .line_height = 13 * phi, .weight = .medium, .color = if (it.hovered() or selected or i == m.active) k.text else k.text.alpha(0.9) }, name_w);
+                        kit.ellipsisText(c, s.name, .{ .size = 13, .line_height = 13 * phi, .weight = .medium, .color = if (lit or selected) k.text else k.text.alpha(0.9) }, name_w);
                     }
                     kit.ellipsisText(c, tag, .{ .size = 10, .line_height = 10 * phi, .weight = .medium, .color = k.muted }, tag_w + 1);
                     if (off) icons.icon(c, .@"wifi-off", 12, k.warning.alpha(0.8), 0);
                 },
                 .add => {},
             }
+            if (selected) icons.icon(c, .check, 12, k.muted, 0);
         }
         if (use_window and last < rows.len) {
             _ = c.leaf(.{ .width = .fill, .height = .{ .px = @as(f32, @floatFromInt(rows.len - last)) * row_step - 2 } }, .none, null);
@@ -349,11 +355,15 @@ fn projects(c: *ui.Context, a: *App, k: theme.Colors, r: ui.Rect) void {
     menu_surface.separator(c, k, w);
     {
         ui.key(c, "spaces-menu-add");
-        const it = menuRow(c, k, false, m.active == rows.len);
+        const it = menuRow(c);
         defer it.end();
+        const lit = mk.light(it, rows.len, &m.active, k.selected);
         if (it.clicked()) picked = .add;
         icons.icon(c, .plus, 12, k.muted, 0);
-        labelWeight(c, k, "New project", it.hovered() or m.active == rows.len, .medium);
+        labelWeight(c, k, "New project", lit, .medium);
+        // The label already grows to the badge: no second spacer to halve it.
+        var key_buf: [64]u8 = undefined;
+        mk.hintText(c, k, mk.bindingBadge(&key_buf, &a.settings, "newProject"));
     }
     if (picked) |p| activate(a, p);
 }
@@ -384,13 +394,17 @@ fn spaceMenu(c: *ui.Context, a: *App, k: theme.Colors) void {
     defer card.end();
     kit.rememberHeight(c, card, &m.ctx_h);
     const chat_menu = @import("view_chat_menu.zig");
+    const cur = &m.ctx_cursor;
+    cur.begin(.space);
+    defer cur.end();
     {
         ui.key(c, "space-menu-rename");
-        const it = menuRow(c, k, false, false);
+        const it = menuRow(c);
         defer it.end();
+        const r = cur.row(it, k.selected, false);
         icons.icon(c, .pen, 16, k.muted, 0);
-        label(c, k, "Rename…", it.hovered());
-        if (it.clicked()) {
+        label(c, k, "Rename…", r.lit);
+        if (r.picked) {
             m.ctx_at = null;
             return chat_menu.renameSpace(a, space);
         }
@@ -398,15 +412,16 @@ fn spaceMenu(c: *ui.Context, a: *App, k: theme.Colors) void {
     separator(c, k, w);
     {
         ui.key(c, "space-menu-delete");
-        const it = menuRow(c, k, false, false);
+        const it = menuRow(c);
         defer it.end();
+        const r = cur.row(it, k.selected, false);
         icons.icon(c, .@"trash-bin-minimalistic", 16, k.danger, 0);
         {
             const t = ui.div(c).row().grow().w(0).clip();
             defer t.end();
             ui.text(c, "Remove…", .{ .size = 13, .line_height = 13 * phi, .color = k.danger });
         }
-        if (it.clicked()) {
+        if (r.picked) {
             m.ctx_at = null;
             return chat_menu.removeSpace(a, space.id);
         }
@@ -422,13 +437,10 @@ fn card_(c: *ui.Context, k: theme.Colors, x: f32, y: f32, w: f32) ui.Div {
 /// outside closes the menu (`on_mouse_down_out`).
 pub const held = menu_surface.held;
 
-/// `menu_row_nav`: selected or under the keys, the selected wash.
-fn menuRow(c: *ui.Context, k: theme.Colors, selected: bool, highlighted: bool) ui.Div {
-    return menu_surface.beginRow(c, k, .{
-        .selected = selected or highlighted,
-        .hover_bg = k.selected,
-        .control = false,
-    });
+/// `menu_row_nav`, unlit: `mk.light` fills the one row the keys and the
+/// pointer share; the current choice shows a check instead.
+fn menuRow(c: *ui.Context) ui.Div {
+    return ui.div(c).row().wFull().px(8).py(6).gap(10).itemsCenter().rounded(menu_surface.inner_radius);
 }
 
 fn label(c: *ui.Context, k: theme.Colors, text: []const u8, lit: bool) void {
@@ -541,6 +553,77 @@ pub fn viewItemCount(compact: bool) usize {
 
 pub fn viewItemCountFor(zen: bool, compact: bool) usize {
     return if (zen) groups.len + displayRowsFor(true, compact).len else viewItemCount(compact);
+}
+
+const modes = [_]@import("motion_rules.zig").UiMode{ .zen, .developer, .design };
+const parts = [_]@import("motion_rules.zig").MovingPart{ .open_workspaces_tree, .git_checkout_chrome, .prompt_rail, .action_toolbar };
+/// The stops above Sessions: the three mode pills, then the Workspace switches.
+const head_stops = modes.len + parts.len;
+
+/// What the view menu's keyboard row `index` is, top to bottom as drawn.
+pub const Stop = union(enum) {
+    mode: @import("motion_rules.zig").UiMode,
+    part: @import("motion_rules.zig").MovingPart,
+    group: usize,
+    compact,
+    display: Choice,
+    appearance,
+};
+
+/// Every row the keys reach, in the order drawn: Mode, Workspace,
+/// Sessions, Rows, then "Appearance & themes…".
+pub fn viewKeyCount(zen: bool, compact: bool) usize {
+    return head_stops + viewItemCountFor(zen, compact) + 1;
+}
+
+pub fn viewStop(zen: bool, compact: bool, index: usize) ?Stop {
+    if (index < modes.len) return .{ .mode = modes[index] };
+    if (index < head_stops) return .{ .part = parts[index - modes.len] };
+    const i = index - head_stops;
+    if (i < groups.len) return .{ .group = i };
+    const fields = displayRowsFor(zen, compact);
+    const j = i - groups.len;
+    if (!zen and j == 0) return .compact;
+    const f = if (zen) j else j - 1;
+    if (f < fields.len) return .{ .display = fields[f] };
+    if (f == fields.len) return .appearance;
+    return null;
+}
+
+/// Return on a stop: what a click on its row does.
+fn runStop(a: *App, stop: Stop) void {
+    switch (stop) {
+        .mode => |md| applyMode(a, md),
+        .part => |p| {
+            a.view.menus.open = null;
+            a.settings.toggleMovingPart(p);
+            a.redraw();
+        },
+        .group => |g| {
+            a.view.menus.open = g;
+            a.view.menus.sub_active = 0;
+        },
+        .compact => a.settings.toggle(.sidebar_compact),
+        .display => |ch| choose(a, ch),
+        .appearance => {
+            close(a);
+            a.settings.setSection(.appearance);
+            @import("view_settings.zig").open(a);
+        },
+    }
+}
+
+/// Zen, Developer or Design, with Design's canvas opened or closed.
+fn applyMode(a: *App, mode: @import("motion_rules.zig").UiMode) void {
+    a.view.menus.open = null;
+    const was_design = a.settings.uiMode() == .design;
+    a.settings.applyUiMode(mode);
+    if (mode == .design) {
+        @import("app_panels.zig").openDesignCanvas(a);
+    } else if (was_design) {
+        @import("app_panels.zig").closeDesignCanvas(a);
+    }
+    a.redraw();
 }
 
 pub fn activityCounts(gpa: std.mem.Allocator, a: *const App) [5]usize {
@@ -684,6 +767,15 @@ fn view(c: *ui.Context, a: *App, k: theme.Colors, r: ui.Rect) void {
     ui.key(c, "sidebar-view-menu");
     const card = card_(c, k, x, y, w);
     defer card.end();
+    // The pointer aiming at an open group's menu (safe triangle) moves no row.
+    const holding = if (m.open != null and m.sub_rect != null and m.tri_anchor != null) blk: {
+        const h = mg.shouldHoldSubmenu(c.input.mouse, m.tri_anchor.?, m.sub_rect.?, m.sub_side, c.time, m.tri_hold_since, mg.default_grace_s);
+        if (h and !mg.pointInRect(c.input.mouse, m.sub_rect.?, mg.default_margin)) {
+            const rem = @max(0.01, (m.tri_hold_since + mg.default_grace_s) - c.time);
+            c.frameIn(@floatCast(rem));
+        }
+        break :blk h;
+    } else false;
     {
         const motion = @import("motion_rules.zig");
         const mode = a.settings.uiMode();
@@ -695,8 +787,12 @@ fn view(c: *ui.Context, a: *App, k: theme.Colors, r: ui.Rect) void {
             const hdr = ui.div(c).row().wFull().px(8).pt(4).pb(3).gap(6).itemsCenter();
             defer hdr.end();
             ui.text(c, tracked(c, "Mode"), .{ .size = 10, .line_height = 10 * phi, .weight = .semibold, .color = k.muted });
-            ui.spacer(c);
-            ui.text(c, "⇧⌘M", .{ .size = 10, .line_height = 13, .mono = true, .color = k.faint });
+            {
+                var buf: [64]u8 = undefined;
+                const badge = @import("shortcuts.zig").chordBadge(&buf, @import("shortcuts.zig").cycle_ui_mode);
+                ui.spacer(c);
+                kit.glyphText(c, c.alloc().dupe(u8, badge) catch "", .{ .size = 10, .line_height = 13, .color = k.faint });
+            }
             if (customized) {
                 ui.key(c, "sidebar-mode-reset");
                 const reset = ui.div(c).row().h(18).px(6).center().rounded(5).bg(k.ink(0.06)).hover(k.selected).control();
@@ -713,30 +809,22 @@ fn view(c: *ui.Context, a: *App, k: theme.Colors, r: ui.Rect) void {
             const seg = ui.div(c).row().wFull().p(3).gap(3).rounded(8).bg(k.ink(if (k.dark) 0.08 else 0.055));
             defer seg.end();
             inline for (.{
-                .{ motion.UiMode.zen, "sidebar-preset-zen", icons.Name.@"magic-stick-3", "Zen", !dev and !des },
-                .{ motion.UiMode.developer, "sidebar-view-developer-mode", icons.Name.terminal, "Dev", dev },
-                .{ motion.UiMode.design, "sidebar-preset-design", icons.Name.@"palette-search", "Design", des },
+                .{ motion.UiMode.zen, "sidebar-preset-zen", icons.Name.@"magic-stick-3", "Zen", !dev and !des, 0 },
+                .{ motion.UiMode.developer, "sidebar-view-developer-mode", icons.Name.terminal, "Dev", dev, 1 },
+                .{ motion.UiMode.design, "sidebar-preset-design", icons.Name.@"palette-search", "Design", des, 2 },
             }) |item| {
                 ui.key(c, item[1]);
                 var pill = ui.div(c).row().grow().w(0).h(28).gap(4).center().rounded(6).control();
-                pill = if (item[4])
-                    pill.bg(if (k.frosted) k.card else k.background).border(k.border_strong).borderW(1)
-                else
-                    pill.hover(k.selected);
+                if (item[4]) pill = pill.bg(if (k.frosted) k.card else k.background).border(k.border_strong).borderW(1);
                 defer pill.end();
+                // In the keys' order too; the chosen mode keeps its raised pill,
+                // ringed when the keys are on it.
+                if (stopHover(c, m, pill, item[5], holding, x, w)) {
+                    if (item[4]) _ = pill.border(k.accent.alpha(0.6)) else _ = pill.bg(k.selected);
+                }
                 icons.icon(c, item[2], 12, if (item[4]) k.text else k.muted, 0);
                 ui.text(c, item[3], .{ .size = 11.5, .line_height = 14, .weight = if (item[4]) .semibold else .regular, .color = if (item[4]) k.text else k.muted });
-                if (pill.clicked()) {
-                    m.open = null;
-                    const was_design = a.settings.uiMode() == .design;
-                    a.settings.applyUiMode(item[0]);
-                    if (item[0] == .design) {
-                        @import("app_panels.zig").openDesignCanvas(a);
-                    } else if (was_design) {
-                        @import("app_panels.zig").closeDesignCanvas(a);
-                    }
-                    a.redraw();
-                }
+                if (pill.clicked()) applyMode(a, item[0]);
             }
         }
         const desc_box = ui.div(c).row().wFull().px(8).pt(2).pb(4);
@@ -756,50 +844,42 @@ fn view(c: *ui.Context, a: *App, k: theme.Colors, r: ui.Rect) void {
     {
         const motion = @import("motion_rules.zig");
         const profile = a.settings.hierarchyProfile();
-        const parts = [_]struct { part: motion.MovingPart, text: []const u8, icon: icons.Name }{
+        const entries = [_]struct { part: motion.MovingPart, text: []const u8, icon: icons.Name }{
             .{ .part = .open_workspaces_tree, .text = "Open workspaces", .icon = .widget },
             .{ .part = .git_checkout_chrome, .text = "Git & branch footer", .icon = .@"git-branch" },
             .{ .part = .prompt_rail, .text = "Prompt rail", .icon = .list },
             .{ .part = .action_toolbar, .text = "Actions bar", .icon = .@"action-play" },
         };
-        for (parts) |entry| {
+        for (entries, 0..) |entry, pi| {
             ui.key(c, c.print("sidebar-part-{s}", .{@tagName(entry.part)}));
             const on = profile.partEnabled(entry.part);
-            var row = ui.div(c).row().wFull().h(29).px(8).gap(8).itemsCenter().rounded(menu_surface.inner_radius).hover(k.selected).control();
+            var row = ui.div(c).row().wFull().h(29).px(8).gap(8).itemsCenter().rounded(menu_surface.inner_radius).control();
             defer row.end();
-            if (row.clicked()) {
-                m.open = null;
-                a.settings.toggleMovingPart(entry.part);
-                a.redraw();
-            }
+            const lit = stopHover(c, m, row, modes.len + pi, holding, x, w);
+            if (lit) _ = row.bg(k.selected);
+            if (row.clicked()) runStop(a, .{ .part = entry.part });
             icons.icon(c, entry.icon, 14, k.muted, 0);
-            label(c, k, entry.text, row.hovered() or on);
+            label(c, k, entry.text, lit or on);
             toggle(c, k, on);
         }
     }
     separator(c, k, w);
     sectionHeading(c, k, "Sessions");
-    const holding = if (m.open != null and m.sub_rect != null and m.tri_anchor != null) blk: {
-        const h = mg.shouldHoldSubmenu(c.input.mouse, m.tri_anchor.?, m.sub_rect.?, m.sub_side, c.time, m.tri_hold_since, mg.default_grace_s);
-        if (h and !mg.pointInRect(c.input.mouse, m.sub_rect.?, mg.default_margin)) {
-            const rem = @max(0.01, (m.tri_hold_since + mg.default_grace_s) - c.time);
-            c.frameIn(@floatCast(rem));
-        }
-        break :blk h;
-    } else false;
     for (groups, 0..) |g, gi| {
         ui.key(c, c.print("sidebar-view-group-{d}", .{gi}));
         const open = m.open == gi;
+        const at = head_stops + gi;
         var row = ui.div(c).row().wFull().h(30).px(8).gap(8).itemsCenter().rounded(menu_surface.inner_radius);
-        row = if (open or m.group == gi) row.bg(k.selected) else if (!holding) row.hover(k.selected) else row;
+        // The open group stays lit as the path to its menu.
+        if (open or m.group == at) row = row.bg(k.selected);
         defer row.end();
         if (row.hovered() and m.open == gi) {
             m.tri_anchor = c.input.mouse;
             m.tri_hold_since = c.time;
         }
         // Coming onto a group opens its menu; a click on the group toggles it.
-        if (row.hovered() and m.group != gi and !holding) {
-            m.group = gi;
+        if (row.hovered() and m.group != at and !holding) {
+            m.group = at;
             m.open = gi;
             m.sub_active = null;
             m.sub_rect = null;
@@ -807,7 +887,7 @@ fn view(c: *ui.Context, a: *App, k: theme.Colors, r: ui.Rect) void {
             m.tri_hold_since = c.time;
         }
         if (row.clicked()) {
-            m.group = gi;
+            m.group = at;
             m.open = if (m.open == gi) null else gi;
             if (m.open == null) {
                 m.sub_rect = null;
@@ -820,7 +900,7 @@ fn view(c: *ui.Context, a: *App, k: theme.Colors, r: ui.Rect) void {
             }
         }
         icons.icon(c, groupIcon(gi), 14, k.muted, 0);
-        label(c, k, g.label, row.hovered() or open);
+        label(c, k, g.label, m.group == at or open);
         if (gi < groups.len) {
             var value: []const u8 = g.rows[0].label();
             for (g.rows) |ch| if (chosen(a, ch)) {
@@ -836,40 +916,31 @@ fn view(c: *ui.Context, a: *App, k: theme.Colors, r: ui.Rect) void {
     sectionHeading(c, k, "Rows");
     if (!zen) {
         ui.key(c, "sidebar-view-compact");
+        const at = head_stops + groups.len;
         var row = ui.div(c).row().wFull().h(29).px(8).gap(8).itemsCenter().rounded(menu_surface.inner_radius);
-        row = if (m.group == groups.len) row.bg(k.selected) else if (!holding) row.hover(k.selected) else row;
         defer row.end();
-        if (row.hovered() and !holding and (m.open == null or c.input.mouse.x <= x + w - 28)) {
-            m.group = groups.len;
-            m.open = null;
-            m.sub_rect = null;
-            m.tri_anchor = null;
-        }
+        const lit = stopHover(c, m, row, at, holding, x, w);
+        if (lit) _ = row.bg(k.selected);
         if (row.clicked()) {
-            m.group = groups.len;
+            m.group = at;
             m.open = null;
             m.sub_rect = null;
             m.tri_anchor = null;
             a.settings.toggle(.sidebar_compact);
         }
         icons.icon(c, .@"fold-vertical", 14, k.muted, 0);
-        label(c, k, "Compact", row.hovered());
+        label(c, k, "Compact", lit);
         toggle(c, k, compact);
     }
-    const row_base: usize = if (zen) groups.len else groups.len + 1;
+    const row_base: usize = head_stops + (if (zen) groups.len else groups.len + 1);
     for (displayRowsFor(zen, compact), 0..) |ch, ix| {
         const index = row_base + ix;
         ui.key(c, c.print("sidebar-display-{s}", .{@tagName(ch)}));
         const on = chosen(a, ch);
         var row = ui.div(c).row().wFull().h(29).px(8).gap(8).itemsCenter().rounded(menu_surface.inner_radius);
-        row = if (m.group == index) row.bg(k.selected) else if (!holding) row.hover(k.selected) else row;
         defer row.end();
-        if (row.hovered() and !holding and (m.open == null or c.input.mouse.x <= x + w - 28)) {
-            m.group = index;
-            m.open = null;
-            m.sub_rect = null;
-            m.tri_anchor = null;
-        }
+        const lit = stopHover(c, m, row, index, holding, x, w);
+        if (lit) _ = row.bg(k.selected);
         if (row.clicked()) {
             m.group = index;
             m.open = null;
@@ -878,26 +949,38 @@ fn view(c: *ui.Context, a: *App, k: theme.Colors, r: ui.Rect) void {
             choose(a, ch);
         }
         icons.icon(c, ch.icon(), 14, k.muted, 0);
-        label(c, k, ch.label(), row.hovered() or on);
+        label(c, k, ch.label(), lit or on);
         toggle(c, k, on);
     }
     separator(c, k, w);
     {
         ui.key(c, "sidebar-open-appearance");
-        const row = ui.div(c).row().wFull().h(29).px(8).gap(8).itemsCenter().rounded(menu_surface.inner_radius).hover(k.selected).control();
+        const row = ui.div(c).row().wFull().h(29).px(8).gap(8).itemsCenter().rounded(menu_surface.inner_radius).control();
         defer row.end();
-        const hot = row.hovered();
+        const hot = stopHover(c, m, row, viewKeyCount(zen, compact) - 1, holding, x, w);
+        if (hot) _ = row.bg(k.selected);
         icons.icon(c, .tuning, 14, if (hot) k.text else k.muted, 0);
         const t = ui.div(c).row().grow().w(0).clip();
         ui.text(c, "Appearance & themes…", .{ .size = 12.5, .line_height = 12.5 * phi, .color = if (hot) k.text else k.muted });
         t.end();
         icons.icon(c, .@"arrow-up-right", 12, if (hot) k.text else k.muted, 0);
-        if (row.clicked()) {
-            close(a);
-            a.settings.setSection(.appearance);
-            @import("view_settings.zig").open(a);
-        }
+        if (row.clicked()) runStop(a, .appearance);
     }
+}
+
+/// A view-menu row the keys reach at `index`: a moved pointer over it
+/// takes the keyboard row there (closing an open group's menu, unless the
+/// pointer is aiming at it); true when it's the lit row.
+fn stopHover(c: *ui.Context, m: *State, row: ui.Div, index: usize, holding: bool, x: f32, w: f32) bool {
+    if (row.hovered() and kit.pointerMoved() and !holding and m.group != index and (m.open == null or c.input.mouse.x <= x + w - 28)) {
+        m.group = index;
+        m.open = null;
+        m.sub_active = null;
+        m.sub_rect = null;
+        m.tri_anchor = null;
+        c.changed = true;
+    }
+    return m.group == index;
 }
 
 /// A group's menu beside its row, 10 right of it (`nested_menu`), or left
@@ -924,11 +1007,14 @@ fn submenu(c: *ui.Context, a: *App, k: theme.Colors, g: Group, row: ui.Rect) voi
     for (g.rows, 0..) |ch, i| {
         ui.key(c, c.print("sidebar-view-row-{s}", .{@tagName(ch)}));
         const on = chosen(a, ch);
-        const it = menuRow(c, k, on, m.sub_active == i);
+        const it = menuRow(c);
         defer it.end();
+        // Hover moves the submenu's keyboard row; the current choice is
+        // checked, not lit.
+        const lit = mk.light(it, i, &m.sub_active, k.selected);
         if (it.clicked()) choose(a, ch);
         if (!is_activity) icons.icon(c, ch.icon(), 15, k.muted, 0);
-        label(c, k, ch.label(), it.hovered() or on);
+        label(c, k, ch.label(), lit or on);
         if (ch.activity() != null) {
             ui.text(c, c.print("{d}", .{counts[i]}), .{ .size = 12, .line_height = 12 * phi, .tabular = true, .color = k.muted.alpha(0.75) });
         }

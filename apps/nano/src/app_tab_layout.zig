@@ -110,7 +110,9 @@ pub fn rememberInMemory(a: *App) bool {
 
 /// Replaces the live Tabs with the saved arrangement. False when there is no
 /// usable Nano layout, leaving the caller's `openTabs` fallback untouched.
-pub fn restore(a: *App) bool {
+/// With `keep_boot`, the boot tab (its draft, attachments and picks) stays,
+/// after the saved tabs and focused (`ux_rules.BootRestore`).
+pub fn restore(a: *App, keep_boot: bool) bool {
     const body = a.settings.tabLayout() orelse return false;
     var parsed = std.json.parseFromSlice(SavedLayout, a.gpa, body, .{
         .ignore_unknown_fields = true,
@@ -138,6 +140,16 @@ pub fn restore(a: *App) bool {
         }
     }
     next.active = @min(saved.active, next.items.items.len - 1);
+    if (keep_boot) {
+        // The boot tab follows the saved ones with its own identity, which
+        // its staged attachments are filed under; the saved tabs' are
+        // renumbered past it so none collide.
+        const boot = a.tabs.identities.items[a.tabs.active];
+        next.renumberAfter(a.tabs.next_identity);
+        next.appendTab();
+        if (next.items.items.len != saved.tabs.len + 1) return false;
+        next.identities.items[next.items.items.len - 1] = boot;
+    }
 
     var previous = a.tabs;
     a.tabs = next;

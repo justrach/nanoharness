@@ -105,7 +105,7 @@ fn actionRect(tester: *ui.Tester, tray: ui.Rect, label: []const u8) !ui.Rect {
     }
     for (candidates.items) |r| {
         tester.moveTo(r.x + r.w / 2, r.y + r.h / 2);
-        tester.advance(0.4);
+        tester.advance(0.55);
         if (tester.ctx.tooltip.shown) |shown| {
             if (std.mem.eql(u8, shown.text, label)) return r;
         }

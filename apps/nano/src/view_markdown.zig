@@ -12,6 +12,8 @@ const theme = @import("theme.zig");
 const md = @import("markdown.zig");
 const cache_mod = @import("markdown_cache.zig");
 var active_cache: ?*cache_mod.Cache = null;
+/// The live part being drawn, whose parse lasts while its text is unchanged.
+var active_stream: ?*cache_mod.Stream.Slot = null;
 const kit = @import("view_kit.zig");
 const icons = @import("icons.zig");
 const veil_mod = @import("veil.zig");
@@ -76,7 +78,8 @@ pub fn withCommandBlocks(
 }
 
 /// Draws Markdown `src` with optional streaming fade-in veil and live
-/// inline-mark balancing.
+/// inline-mark balancing. A streaming part is told apart from others by its
+/// chat and its text buffer; `withStreamKey` names it exactly.
 pub fn withLinksVeil(
     c: *ui.Context,
     colors: theme.Colors,
@@ -86,10 +89,31 @@ pub fn withLinksVeil(
     row_veil: ?*veil_mod.RowVeil,
     streaming: bool,
 ) void {
+    var h = std.hash.Wyhash.init(0x5354_5245_414d);
+    h.update(parent orelse "");
+    h.update(std.mem.asBytes(&@intFromPtr(src.ptr)));
+    withStreamKey(c, colors, src, a, parent, row_veil, streaming, h.final());
+}
+
+/// `withLinksVeil` for the live part `stream_key` (`tool_ui_state.key`).
+pub fn withStreamKey(
+    c: *ui.Context,
+    colors: theme.Colors,
+    src: []const u8,
+    a: *@import("app.zig").App,
+    parent: ?[]const u8,
+    row_veil: ?*veil_mod.RowVeil,
+    streaming: bool,
+    stream_key: u64,
+) void {
     const old_cache = active_cache;
-    // Prefixes (including code fences) belong to this frame, not the settled cache.
-    active_cache = if (streaming) null else &a.markdown_cache;
+    const old_stream = active_stream;
+    // Prefixes (including code fences) never enter the settled cache: a live
+    // part keeps its own last parse while its text is unchanged.
+    active_stream = if (streaming) a.markdown_stream.slot(a.gpa, stream_key, src) else null;
+    active_cache = if (active_stream) |s| &s.cache else if (streaming) null else &a.markdown_cache;
     defer active_cache = old_cache;
+    defer active_stream = old_stream;
     const old_owner = link_owner;
     const old_veil = active_veil;
     const old_streaming = active_streaming;
@@ -107,8 +131,24 @@ pub fn withLinksVeil(
     active_streaming = streaming and !a.offscreen;
     veil_now_ms = c.time * 1000.0;
     current_elem_ix = 0;
-    const frame_src = if (streaming) c.alloc().dupe(u8, src) catch return else src;
+    // A live part's text can grow before this frame is painted: parse a copy
+    // (a stream slot copies it only when it changed).
+    const frame_src = if (streaming and active_stream == null) c.alloc().dupe(u8, src) catch return else src;
     markdown(c, colors, frame_src, &a.view.copy_feedback);
+}
+
+/// A live part's blocks: the slot's while its text is unchanged, else parsed
+/// once from a copy of this frame's text and kept for the next frames.
+fn streamBlocks(c: *ui.Context, s: *cache_mod.Stream.Slot, src: []const u8, palette: md.Palette) []const md.Block {
+    if (s.blocks) |b| if (std.meta.eql(s.palette, palette)) return b;
+    const owned = c.alloc().dupe(u8, src) catch return &.{};
+    const src_in = if (active_streaming) veil_mod.balanceStreamingMarkdown(c.alloc(), owned) else owned;
+    const blocks = s.cache.parse(c.gpa, c.alloc(), src_in, palette);
+    if (s.cache.holds(blocks)) {
+        s.blocks = blocks;
+        s.palette = palette;
+    }
+    return blocks;
 }
 
 /// Native provider prose, without transcript or navigation capabilities.
@@ -117,6 +157,9 @@ pub fn withLinksVeil(
 /// Opening the canonical provider page belongs to the caller's explicit action.
 pub fn providerMarkdown(c: *ui.Context, colors: theme.Colors, src: []const u8, a: *@import("app.zig").App) void {
     const old_cache = active_cache;
+    const old_stream = active_stream;
+    defer active_stream = old_stream;
+    active_stream = null;
     const old_owner = link_owner;
     const old_veil = active_veil;
     const old_streaming = active_streaming;
@@ -170,9 +213,11 @@ fn veilElemId(block_ix: usize, kind: u8, row_ix: usize, col_ix: usize) usize {
 pub fn markdown(c: *ui.Context, colors: theme.Colors, src: []const u8, feedback: *kit.CopyFeedback) void {
     k = colors;
     body = kit.style(c, 15, 22.5, .{ .wrap = true });
-    const src_in = if (active_streaming) veil_mod.balanceStreamingMarkdown(c.alloc(), src) else src;
     const palette: md.Palette = .{ .code = k.accent, .code_bg = k.accent_wash, .link = k.text, .muted = k.muted };
-    const blocks = if (active_cache) |cache| cache.parse(c.gpa, c.alloc(), src_in, palette) else md.parse(c.alloc(), src_in, palette);
+    const blocks = if (active_stream) |s| streamBlocks(c, s, src, palette) else blk: {
+        const src_in = if (active_streaming) veil_mod.balanceStreamingMarkdown(c.alloc(), src) else src;
+        break :blk if (active_cache) |cache| cache.parse(c.gpa, c.alloc(), src_in, palette) else md.parse(c.alloc(), src_in, palette);
+    };
     const col = ui.div(c).column().wFull();
     c.node(col.index).style.selectable = true;
     defer col.end();
@@ -461,7 +506,7 @@ fn codeBlock(c: *ui.Context, lang: []const u8, src: []const u8, feedback: *kit.C
             }
         };
         ui.key(c, "code-copy");
-        if (kit.copyButton(c, k, feedback, .{ .size = 22, .radius = 5, .icon = 12 })) c.clipboard.write(c.clipboard.ctx, src);
+        if (kit.copyButton(c, k, feedback, .{ .size = 22, .radius = 5, .icon = 12, .label = "Copy code" })) c.clipboard.write(c.clipboard.ctx, src);
     }
     _ = c.leaf(.{ .width = .fill, .height = .{ .px = 1 }, .background = k.border }, .none, null);
     if (can_draw_mermaid and !show_source) {

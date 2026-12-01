@@ -9,10 +9,12 @@ const ui = nanoui.ui;
 const theme = @import("theme.zig");
 const icons = @import("icons.zig");
 const kit = @import("view_kit.zig");
+const status_view = @import("view_status.zig");
 const tip = @import("view_tooltip.zig");
 const chrome = @import("panel_chrome.zig");
 const tabs = @import("tabs.zig");
 const strip = @import("view_tab_strip.zig");
+const shortcuts = @import("shortcuts.zig");
 const footer_view = @import("view_session_footer.zig");
 const header_view = @import("view_chat_header.zig");
 const sidebar = @import("view_sidebar.zig");
@@ -175,7 +177,8 @@ fn drawBezelPill(c: *ui.Context, dk: theme.Colors, key_str: []const u8, tip_text
     const hit = tip.on(
         ui.div(c).row().size(if (vertical) @as(f32, 10) else 96, if (vertical) @as(f32, 96) else chrome.fs_handle_h).center().control(),
         dk,
-        .{ .text = tip_text, .look = .tab },
+        // The left handle is tall and thin: its tooltip sits beside it.
+        .{ .text = tip_text, .look = .tab, .delay = tip.delayFor(.full_screen), .beside = vertical },
     );
     defer hit.end();
     const hot = hit.hovered();
@@ -197,7 +200,7 @@ pub fn drawTopHandle(c: *ui.Context, a: *App) void {
     ui.key(c, "fullscreen-top-handle-bar");
     const bar = ui.div(c).fixed().offset(x, 0).size(w, chrome.fs_handle_h).row().justifyCenter().itemsCenter().layer(3);
     defer bar.end();
-    if (drawBezelPill(c, dk, "fullscreen-top-handle", "Click or move to top edge for tabs & controls", false)) {
+    if (drawBezelPill(c, dk, "fullscreen-top-handle", "Show tabs and controls", false)) {
         a.view.fs_top_peek = true;
         a.redraw();
     }
@@ -211,7 +214,7 @@ pub fn drawLeftHandle(c: *ui.Context, a: *App) void {
     ui.key(c, "fullscreen-left-handle-bar");
     const bar = ui.div(c).fixed().offset(0, y).size(10, 96).row().itemsCenter().layer(3);
     defer bar.end();
-    if (drawBezelPill(c, dk, "fullscreen-left-handle", "Hover to peek or click to dock sidebar (\u{2318}B)", true)) {
+    if (drawBezelPill(c, dk, "fullscreen-left-handle", tip.withKey(c, &a.settings, "Show sidebar", "toggleSidebar"), true)) {
         clearLeftPeek(a);
         a.view.sidebar_open = true;
         a.redraw();
@@ -314,7 +317,7 @@ pub fn drawTopPeek(c: *ui.Context, a: *App, strip_layout: strip.rendering.Layout
         ui.key(c, "fullscreen-peek-sidebar-toggle");
         const lead = ui.div(c).fixed().offset(12, 4 + (34 - 24) / 2).row().itemsCenter().gap(4).layer(3);
         defer lead.end();
-        if (darkIconButton(c, dk, .@"sidebar-minimalistic-left", 24, 15, "Show sidebar (\u{2318}B)", false)) {
+        if (darkIconButton(c, dk, .@"sidebar-minimalistic-left", 24, 15, tip.withKey(c, &a.settings, "Show sidebar", "toggleSidebar"), false)) {
             a.view.sidebar_open = true;
             a.view.fs_top_peek = false;
             a.redraw();
@@ -328,7 +331,7 @@ pub fn drawTopPeek(c: *ui.Context, a: *App, strip_layout: strip.rendering.Layout
     var exit_btn = tip.on(
         ui.div(c).row().h(24).px(8).gap(4).center().rounded(6).bg(ui.Color.white.alpha(0.08)).hover(ui.Color.white.alpha(0.16)).control(),
         dk,
-        .{ .text = "Exit full screen", .look = .tab },
+        .{ .text = tip.withChord(c, "Exit full screen", shortcuts.full_screen), .look = .tab },
     );
     defer exit_btn.end();
     icons.icon(c, .@"expand-arrows", 11, ui.Color.white.alpha(0.75), 0);
@@ -407,7 +410,11 @@ pub fn chatHeader(
         const device_max: f32 = if (show_device) @min(@min(120, pane_w * 0.18), @ceil(c.text.width(device_name.?, meta_style))) else 0;
         const device_w: f32 = if (device_max > 0) device_max + 24 else 0;
         const lead_icon_w: f32 = (if (focused) @as(f32, 11) else 0) + 18;
-        const title_max = @max(72, pane_w - 12 - trailing_w - lead_icon_w - proj_w - branch_w - device_w - 12);
+        // The session's state after its title, as a tab and its row show it;
+        // apart from the focus dot, so the two never read as one.
+        const state = status_view.ofId(a, cid);
+        const state_w: f32 = if (state == .idle) 0 else 13 + 6;
+        const title_max = @max(72, pane_w - 12 - trailing_w - lead_icon_w - state_w - proj_w - branch_w - device_w - 12);
 
         {
             const lead = ui.div(c).row().grow().w(0).gap(6).itemsCenter().clip().control();
@@ -429,6 +436,8 @@ pub fn chatHeader(
             {
                 defer title_wrap.end();
                 kit.ellipsisText(c, title, title_style, title_max);
+                if (state != .idle) ui.div(c).w(6).end();
+                _ = status_view.glyph(c, k, state, .{ .box = 13, .dot = 6, .surface = .caption, .chat = cid });
             }
             if (proj_max > 0) if (proj_name) |pn| {
                 var pchip = ui.div(c).row().h(18).px(5).gap(4).itemsCenter().rounded(4)
@@ -585,13 +594,13 @@ fn trailingControls(
             .@"expand-arrows",
             22,
             10.5,
-            if (a.view.strip.expanded != null) "Restore panes" else "Just this pane",
+            tip.withChord(c, if (a.view.strip.expanded != null) "Restore panes" else "Just this pane", shortcuts.zoom_pane),
             a.view.strip.expanded != null,
         )) {
             strip.queue(a, .{ .zoom = target });
         }
         ui.key(c, c.print("fs-pane-close-{d}", .{pane_ix}));
-        if (darkIconButton(c, dk, .close, 22, 10.5, "Close this pane", false)) {
+        if (darkIconButton(c, dk, .close, 22, 10.5, tip.withChord(c, "Close this pane", shortcuts.close_pane), false)) {
             strip.queue(a, .{ .close = target });
         }
         return;
@@ -601,7 +610,8 @@ fn trailingControls(
     defer actions.end();
     {
         ui.key(c, "fullscreen-header-palette-trigger");
-        const kbd = if (comptime builtin.os.tag == .macos) "\u{2318}K" else "Ctrl+K";
+        var kbd_buf: [32]u8 = undefined;
+        const kbd = shortcuts.chordBadge(&kbd_buf, shortcuts.command_palette);
         var btn = tip.on(
             ui.div(c).row().h(20).px(6).center().rounded(5).bg(ui.Color.white.alpha(0.10)).hover(ui.Color.white.alpha(0.18)).control(),
             dk,
@@ -612,15 +622,15 @@ fn trailingControls(
         if (btn.clicked()) palette_view.toggle(a, .preserve_tabs);
     }
     ui.key(c, "fullscreen-header-overview");
-    if (darkIconButton(c, dk, .widget, 22, 11.5, "Tab overview (\u{21e7}\u{2318}\\)", false)) {
+    if (darkIconButton(c, dk, .widget, 22, 11.5, tip.withChord(c, "Tab overview", shortcuts.tab_overview), false)) {
         @import("view_tab_overview.zig").toggle(a);
     }
     ui.key(c, "fullscreen-header-split");
-    if (darkIconButton(c, dk, .@"split-columns", 22, 11.5, "Split pane right (\u{2318}D)", false)) {
+    if (darkIconButton(c, dk, .@"split-columns", 22, 11.5, tip.withKey(c, &a.settings, "Split pane right", "splitTerminal"), false)) {
         strip.splitChoosingFolder(a, .horizontal);
     }
     ui.key(c, "fullscreen-header-exit");
-    if (darkIconButton(c, dk, .@"expand-arrows", 22, 11, "Exit full screen", false)) {
+    if (darkIconButton(c, dk, .@"expand-arrows", 22, 11, tip.withChord(c, "Exit full screen", shortcuts.full_screen), false)) {
         a.setFullScreen(false);
     }
 }
@@ -644,7 +654,7 @@ pub fn hostHeader(c: *ui.Context, a: *App, k: theme.Colors, focused: bool) void 
         if (!focused and lead.clicked()) strip.queue(a, .{ .focus = .host });
     }
     ui.key(c, "fs-host-close");
-    if (darkIconButton(c, dk, .close, 22, 10.5, "Close panel", false)) {
+    if (darkIconButton(c, dk, .close, 22, 10.5, tip.withKey(c, &a.settings, "Close panel", "toggleChanges"), false)) {
         strip.queue(a, .{ .close = .host });
     }
 }
@@ -668,7 +678,7 @@ pub fn filesHeader(c: *ui.Context, a: *App, k: theme.Colors, focused: bool) void
         if (!focused and lead.clicked()) strip.queue(a, .{ .focus = .files });
     }
     ui.key(c, "fs-files-close");
-    if (darkIconButton(c, dk, .close, 22, 10.5, "Close files panel", false)) {
+    if (darkIconButton(c, dk, .close, 22, 10.5, tip.withKey(c, &a.settings, "Close files panel", "toggleFiles"), false)) {
         strip.queue(a, .{ .close = .files });
     }
 }
@@ -699,7 +709,7 @@ fn darkIconButton(
             .hover(ui.Color.white.alpha(0.12))
             .control(),
         dk,
-        .{ .text = help, .look = .tab },
+        .{ .text = help, .look = .tab, .delay = tip.delayFor(.full_screen) },
     );
     defer b.end();
     const hot = b.hovered();

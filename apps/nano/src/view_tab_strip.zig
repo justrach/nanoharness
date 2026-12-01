@@ -5,6 +5,7 @@ const App = @import("app.zig").App;
 const theme = @import("theme.zig");
 const icons = @import("icons.zig");
 const kit = @import("view_kit.zig");
+const status_view = @import("view_status.zig");
 const chrome = @import("panel_chrome.zig");
 const tabs = @import("tabs.zig");
 const workspace = @import("workspace.zig");
@@ -628,28 +629,18 @@ fn parkedSpace(a: *const App, draft: tabs.Draft) ?workspace.Space {
     return null;
 }
 
-pub fn attention(a: *const App, panel: Panel, k: theme.Colors) ?ui.Color {
+/// The loudest session state among a pane's tabs (session_state.zig), so a
+/// tab says what the sidebar row of its session says.
+pub fn attention(a: *const App, panel: Panel) status_view.Loudest {
     const pane = switch (panel) {
         .chat => |ix| ix,
-        else => return null,
+        else => return .{},
     };
-    var input = if (chatId(a, pane)) |id| @import("app_question.zig").needsInput(a, id) else false;
-    if (chatId(a, pane)) |id| switch (workspace.statusOf(a.sessions.items, id)) {
-        .errored => return k.danger,
-        .awaiting_input => input = true,
-        .idle, .working => {},
-    };
+    var out: status_view.Loudest = .one(a, chatId(a, pane));
     if (a.tabs.layout()) |s| {
-        if (pane < s.panes.items.len) for (s.groups[pane].items.items) |tab| if (tab.chat) |id| {
-            if (@import("app_question.zig").needsInput(a, id)) input = true;
-            switch (workspace.statusOf(a.sessions.items, id)) {
-                .errored => return k.danger,
-                .awaiting_input => input = true,
-                .idle, .working => {},
-            }
-        };
+        if (pane < s.panes.items.len) for (s.groups[pane].items.items) |tab| out.take(a, tab.chat);
     }
-    return if (input) k.warning else null;
+    return out;
 }
 /// The explicit attention shortcut visits requesting tabs in panel order;
 /// streaming alone never changes focus or creates an attention marker.
@@ -663,8 +654,7 @@ pub fn nextAttention(a: *App) void {
         for (0..group.count()) |ix| {
             const chat = if (ix == group.active) chatId(a, pane) else group.items.items[ix].chat;
             const id = chat orelse continue;
-            const status = workspace.statusOf(a.sessions.items, id);
-            if (status != .awaiting_input and status != .errored) continue;
+            if (!@import("session_state.zig").wantsYou(status_view.ofId(a, id))) continue;
             focus(a, .{ .chat = pane });
             if (ix != group.active) a.showPaneTab(ix);
             return;

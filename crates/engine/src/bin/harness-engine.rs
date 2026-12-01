@@ -249,7 +249,11 @@ fn open_log_file_in(dir: &Path, mode: &str) -> Option<std::fs::File> {
         }
         let file = std::fs::File::create(&path).ok()?;
         unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
-        sweep_stale_pid_logs(dir, mode);
+        let sweep_dir = dir.to_path_buf();
+        let sweep_mode = mode.to_string();
+        let _ = std::thread::Builder::new()
+            .name("sweep-stale-logs".into())
+            .spawn(move || sweep_stale_pid_logs(&sweep_dir, &sweep_mode));
         Some(file)
     }
     #[cfg(not(unix))]
@@ -357,7 +361,6 @@ fn main() -> anyhow::Result<()> {
             apply_cli_opt_ins(&opt_in);
             let runtime = tokio::runtime::Runtime::new()?;
             runtime.block_on(async {
-                tokio::spawn(harness_adapters::codedb_bundle::keep_current());
                 let engine = Engine::new(engine_config_from_env());
                 engine.run().await
             })?;
