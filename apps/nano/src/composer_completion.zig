@@ -291,7 +291,7 @@ const native = [_]Native{
     .{ .action = .design_mode, .name = "design", .description = "Toggle Design mode (Paper canvas)" },
     .{ .action = .diff, .name = "diff", .description = "Open changes", .chat = true },
     .{ .action = .files, .name = "files", .description = "Open files", .chat = true },
-    .{ .action = .terminal, .name = "terminal", .description = "Open terminal", .chat = true },
+    .{ .action = .terminal, .name = "terminal", .description = "Toggle terminal", .chat = true },
     .{ .action = .rename, .name = "rename", .description = "Rename this session", .chat = true },
     .{ .action = .stop, .name = "stop", .description = "Stop the current run", .chat = true, .run = true },
 };
@@ -466,7 +466,8 @@ pub fn activate(a: *App, action: Action) void {
         },
         .diff => @import("app_panels.zig").addDiffsTab(a),
         .files => @import("app_files.zig").open(a),
-        .terminal => @import("app_panels.zig").toggleHost(a),
+        // The same action as the palette's "Toggle terminal" and its shortcut.
+        .terminal => @import("app_actions.zig").toggleDock(a),
         .stop => a.interrupt(),
         .custom_theme => @import("view_custom_theme_studio.zig").open(a),
         .zen_mode => {
