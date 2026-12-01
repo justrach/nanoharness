@@ -10,6 +10,7 @@ const theme = @import("theme.zig");
 const icons = @import("icons.zig");
 const kit = @import("view_kit.zig");
 const rules = @import("rules.zig");
+const mk = @import("view_menu_kit.zig");
 const models = @import("model_picker.zig");
 const workspace = @import("workspace.zig");
 const accounts_view = @import("view_settings_accounts.zig");
@@ -62,6 +63,7 @@ pub fn opened(a: *App) void {
     p.detail = null;
     p.hover_target = null;
     p.detail_rect = null;
+    p.aim = .{};
     p.starred = showsTabs(a) and a.selected == null and p.favorites.items.len > 0;
     p.reveal = true;
     p.height = list_height;
@@ -377,6 +379,7 @@ pub fn keys(c: *ui.Context, a: *App) void {
         if (p.detail != null) {
             p.detail = null;
             p.hover_target = null;
+            p.aim.keyed();
             c.changed = true;
         } else if (p.can_return_compact) {
             p.can_return_compact = false;
@@ -430,9 +433,11 @@ pub fn keys(c: *ui.Context, a: *App) void {
         p.active = if (down) (p.active + 1) % list.len else (p.active + list.len - 1) % list.len;
         if (list[p.active].header == null) break;
     }
-    // Keyboard navigation is an explicit preview: the card shows at once.
+    // Keyboard navigation is an explicit preview: the card shows at once,
+    // and the keys win over a pointer on its way to the old one.
     p.detail = p.active;
     p.hover_target = null;
+    p.aim.keyed();
     p.reveal = true;
     c.changed = true;
 }
@@ -533,6 +538,7 @@ pub fn popover(c: *ui.Context, a: *App, k: theme.Colors) void {
     if (is_compact and p.account_submenu and open) {
         compactAccountMenu(c, a, k, .{ .x = x, .y = y, .w = w, .h = h }, motion);
     }
+    if (open) p.aim.overlay(c, "picker-menu-aim-debug", if (p.detail != null) p.detail_rect else null);
 }
 
 fn keycap(c: *ui.Context, k: theme.Colors, text: []const u8) void {
@@ -604,6 +610,8 @@ fn modelList(c: *ui.Context, a: *App, k: theme.Colors, w: f32, available_h: f32,
         const first = @min(rows.len, @as(usize, @intFromFloat(@floor(@max(0, offset - row_h) / row_h))));
         const last = @min(rows.len, first + @as(usize, @intFromFloat(@ceil(list_h / row_h))) + 3);
         space(c, @as(f32, @floatFromInt(first)) * row_h);
+        // The pointer on its way to the detail card lights no row it crosses.
+        if (open) _ = p.aim.update(c, if (p.detail != null) p.detail_rect else null, p.detail_side);
         for (rows[first..last], first..) |r, i| {
             ui.key(c, c.print("model-result-{s}-{s}-{d}-{any}", .{ r.harness, r.model.id, i, r.header != null }));
             const got = modelRow(c, a, k, r, i, grouped, w - 12, open);
@@ -630,8 +638,15 @@ fn modelList(c: *ui.Context, a: *App, k: theme.Colors, w: f32, available_h: f32,
 fn hoverDetail(c: *ui.Context, a: *App, hovered: ?usize) void {
     const p = &a.view.model_picker;
     const m = c.input.mouse;
-    const over_card = if (p.detail_rect) |r| m.x >= r.x and m.x < r.x + r.w and m.y >= r.y and m.y < r.y + r.h else false;
+    const over_card = if (p.detail_rect) |r| r.contains(m) else false;
     if (hovered) |i| {
+        // The card follows the lit row. A row the light didn't follow the
+        // pointer onto (the pointer heading for the card, the safe triangle,
+        // or still since the keys moved) keeps the card and starts no wait.
+        if (i != p.active) {
+            p.hover_target = p.detail;
+            return;
+        }
         if (p.hover_target != i) {
             p.hover_target = i;
             p.hover_since = c.time;
@@ -653,6 +668,7 @@ fn hoverDetail(c: *ui.Context, a: *App, hovered: ?usize) void {
     const waited = c.time - p.hover_since;
     if (waited >= 0.16) {
         p.detail = null;
+        p.detail_rect = null;
         c.changed = true;
     } else c.frameIn(@floatCast(0.16 - waited));
 }
@@ -682,7 +698,7 @@ fn modelRow(c: *ui.Context, a: *App, k: theme.Colors, r: models.Row, at: usize, 
     const row = ui.div(c).row().wFull().h(34).px(8).gap(9).itemsCenter().rounded(8);
     defer row.end();
     const hovered = row.hovered();
-    const hot = if (open) @import("view_menu_kit.zig").track(row, at, &p.active) else at == p.active;
+    const hot = if (open) mk.trackAiming(row, at, &p.active, &p.aim) else at == p.active;
     if (hot) _ = row.bg(k.selected);
     const pick = row.clicked();
     const icon_sz: f32 = if (grouped) 14 else 15;
@@ -745,6 +761,7 @@ fn detail(c: *ui.Context, a: *App, k: theme.Colors, r: models.Row, row: ui.Rect,
     const chrome = @import("panel_chrome.zig");
     const top_margin: f32 = (if (a.view.full_screen) chrome.fs_top_inset else chrome.header_height) + 6;
     const y = std.math.clamp(row.y, top_margin, @max(top_margin, c.size.h - est - 8));
+    p.detail_side = if (left) .left else .right;
     ui.key(c, "model-detail-card");
     const card = kit.shadowLg(ui.div(c).fixed().offset(x, y).motion(exit).w(detail_width).layer(7).column().p(16 + 1).gap(11)
         .bg(k.composer).border(k.border).borderW(1).rounded(12));
