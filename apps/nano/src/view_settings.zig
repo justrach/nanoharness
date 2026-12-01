@@ -312,12 +312,22 @@ pub fn card(c: *ui.Context, k: theme.Colors) ui.Div {
     return ui.div(c).column().wFull().p(1).rounded(12).border(edge_col).borderW(1).bg(fill);
 }
 
-/// `card_row`: 20 by 14 inside, a line above all but the first.
+/// `card_row`: 20 by 14 inside, a line above all but the first. The line
+/// needs something above it in its card: drawn as a card's first child, it
+/// ran straight across the card's rounded top edge.
 pub fn row(c: *ui.Context, k: theme.Colors, first: bool, dim: bool) ui.Div {
-    if (!first) _ = c.leaf(.{ .width = .fill, .height = .{ .px = 1 }, .background = k.border }, .none, null);
+    if (!first and dividerFits(c)) _ = c.leaf(.{ .width = .fill, .height = .{ .px = 1 }, .background = k.border }, .none, null);
     var r = ui.div(c).row().wFull().px(20).py(14).gap(14).itemsCenter().hover(k.hover);
     if (dim) r = r.opacity(0.55);
     return r;
+}
+
+/// Whether the box a row opens in already holds something a divider can
+/// separate it from.
+fn dividerFits(c: *ui.Context) bool {
+    const stack = c.stack.items;
+    if (stack.len == 0) return true;
+    return c.node(stack[stack.len - 1]).first_child != std.math.maxInt(u32);
 }
 
 /// `row_tile`: a 36-point tile around a 16-point icon.

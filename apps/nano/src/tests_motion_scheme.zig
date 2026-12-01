@@ -53,7 +53,8 @@ const UiHarness = struct {
         var step: usize = 0;
         while (step < 80) : (step += 1) {
             if (h.t.findText("Motion")) |mr| {
-                const next_y = if (h.t.findText("Interface font")) |ir| ir.y else std.math.inf(f32);
+                // Motion is the page's last card: nothing below bounds it.
+                const next_y = std.math.inf(f32);
                 const sys = motionButtonInRange(&h.t.ctx, "System", mr.y, next_y) catch null;
                 const preview = motionButtonInRange(&h.t.ctx, "Preview motion", mr.y, next_y) catch null;
                 if (sys) |s| if (preview) |p| {
@@ -73,7 +74,9 @@ const UiHarness = struct {
 
 fn motionButtonInRange(c: *ui.Context, label: []const u8, min_y: f32, max_y: f32) !struct { id: u64, rect: ui.Rect } {
     for (c.a11y_items.items) |item| {
-        if (item.role != .button or !std.mem.eql(u8, item.label, label)) continue;
+        // Scheme and Reduce motion choices are segments (radio buttons);
+        // Test is a button.
+        if ((item.role != .button and item.role != .radio_button) or !std.mem.eql(u8, item.label, label)) continue;
         const rect = c.rects.get(item.id) orelse continue;
         if (rect.y < min_y or rect.y + rect.h > max_y) continue;
         return .{ .id = item.id, .rect = rect };
@@ -237,11 +240,11 @@ test "motion physics card renders accessible scheme selector and live preview" {
     h.scrollToMotion();
 
     const m_heading = h.t.findText("Motion") orelse return error.MissingMotionHeading;
-    const max_y = if (h.t.findText("Interface font")) |ir| ir.y else h.t.size.h;
+    const max_y = h.t.size.h;
     try testing.expect(h.t.hasText("Reduce motion"));
     try testing.expect(h.t.hasText("Motion physics"));
     try testing.expect(h.t.hasText("Live preview"));
-    try testing.expect(h.t.containsText("k 700"));
+    try testing.expect(h.t.hasText("Test moves the dot with the Standard springs."));
 
     for ([_][]const u8{ "System", "On", "Off", "Standard", "Expressive", "Crisp", "Preview motion" }) |label| {
         const btn = try motionButtonInRange(&h.t.ctx, label, m_heading.y, max_y);
@@ -252,7 +255,7 @@ test "motion physics card renders accessible scheme selector and live preview" {
     h.t.click(on_btn.rect.x + on_btn.rect.w / 2, on_btn.rect.y + on_btn.rect.h / 2);
     h.t.settle(0.2);
     try testing.expect(h.t.ctx.reduced_motion);
-    try testing.expect(h.t.containsText("Animations snap straight to rest"));
+    try testing.expect(h.t.hasText("Reduce motion is on, so the dot jumps straight to its end."));
 }
 
 test "motion physics chips switch scheme live and animate preview pill" {
@@ -262,7 +265,7 @@ test "motion physics chips switch scheme live and animate preview pill" {
     h.scrollToMotion();
 
     const m_heading = h.t.findText("Motion") orelse return error.MissingMotionHeading;
-    const max_y = if (h.t.findText("Interface font")) |ir| ir.y else h.t.size.h;
+    const max_y = h.t.size.h;
     const before_preview = h.a.view.motion_preview_on;
 
     const exp_btn = try motionButtonInRange(&h.t.ctx, "Expressive", m_heading.y, max_y);
@@ -271,7 +274,7 @@ test "motion physics chips switch scheme live and animate preview pill" {
     try testing.expectEqual(settings.MotionScheme.expressive, h.a.settings.motionScheme());
     try testing.expectEqual(ui.motion.Scheme.expressive, h.t.ctx.motion_scheme);
     try testing.expectEqual(!before_preview, h.a.view.motion_preview_on);
-    try testing.expect(h.t.containsText("k 380"));
+    try testing.expect(h.t.hasText("Test moves the dot with the Expressive springs."));
     try testing.expect(h.t.ctx.animating);
     h.t.settle(2.0);
     try testing.expect(!h.t.ctx.animating);
@@ -281,7 +284,7 @@ test "motion physics chips switch scheme live and animate preview pill" {
     h.t.settle(1.0);
     try testing.expectEqual(settings.MotionScheme.crisp, h.a.settings.motionScheme());
     try testing.expectEqual(ui.motion.Scheme.crisp, h.t.ctx.motion_scheme);
-    try testing.expect(h.t.containsText("k 1100"));
+    try testing.expect(h.t.hasText("Test moves the dot with the Crisp springs."));
 
     const prev_state = h.a.view.motion_preview_on;
     const prev_btn = try motionButtonInRange(&h.t.ctx, "Preview motion", m_heading.y, max_y);
@@ -305,7 +308,7 @@ test "motion physics controls activate with keyboard Enter and Space" {
     h.scrollToMotion();
 
     const m_heading = h.t.findText("Motion") orelse return error.MissingMotionHeading;
-    const max_y = if (h.t.findText("Interface font")) |ir| ir.y else h.t.size.h;
+    const max_y = h.t.size.h;
 
     const exp_btn = try motionButtonInRange(&h.t.ctx, "Expressive", m_heading.y, max_y);
     h.t.ctx.focus = exp_btn.id;
@@ -513,7 +516,7 @@ test "motion physics ignores repeated clicks on already selected chip" {
 
     h.scrollToMotion();
     const m_heading = h.t.findText("Motion") orelse return error.MissingMotionHeading;
-    const max_y = if (h.t.findText("Interface font")) |ir| ir.y else h.t.size.h;
+    const max_y = h.t.size.h;
     try testing.expectError(error.FileNotFound, std.Io.Dir.cwd().access(testing.io, rel, .{}));
 
     const std_btn = try motionButtonInRange(&h.t.ctx, "Standard", m_heading.y, max_y);
@@ -547,16 +550,14 @@ fn assertOrderedRowBounds(buttons: []const ui.Rect, max_w: f32, max_h: f32) !voi
 
 fn assertMotionCardBounds(c: *ui.Context, max_w: f32, max_h: f32) !void {
     var m_y: ?f32 = null;
-    var if_y: ?f32 = null;
     for (c.nodes.items) |n| switch (n.content) {
         .text => |tx| {
             if (m_y == null and std.mem.eql(u8, tx.str, "Motion")) m_y = n.rect.y;
-            if (if_y == null and std.mem.eql(u8, tx.str, "Interface font")) if_y = n.rect.y;
         },
         else => {},
     };
     const min_y = m_y orelse return error.MissingMotionHeading;
-    const max_y = if_y orelse max_h;
+    const max_y = max_h;
 
     const sys_btn = try motionButtonInRange(c, "System", min_y, max_y);
     const on_btn = try motionButtonInRange(c, "On", min_y, max_y);
@@ -595,7 +596,7 @@ test "motion physics handles mid-flight preview reversal, Reduce Motion snap, an
     h.scrollToMotion();
 
     const m_heading = h.t.findText("Motion") orelse return error.MissingMotionHeading;
-    const max_y = if (h.t.findText("Interface font")) |ir| ir.y else h.t.size.h;
+    const max_y = h.t.size.h;
 
     const exp_btn = try motionButtonInRange(&h.t.ctx, "Expressive", m_heading.y, max_y);
     h.t.click(exp_btn.rect.x + exp_btn.rect.w / 2, exp_btn.rect.y + exp_btn.rect.h / 2);
@@ -607,7 +608,7 @@ test "motion physics handles mid-flight preview reversal, Reduce Motion snap, an
     h.t.click(on_btn.rect.x + on_btn.rect.w / 2, on_btn.rect.y + on_btn.rect.h / 2);
     h.t.frame();
     try testing.expect(h.t.ctx.reduced_motion);
-    try testing.expect(h.t.containsText("Animations snap straight to rest"));
+    try testing.expect(h.t.hasText("Reduce motion is on, so the dot jumps straight to its end."));
     {
         var it = h.t.ctx.motion_store.map.iterator();
         while (it.next()) |e| {

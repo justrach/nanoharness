@@ -10,10 +10,6 @@
   "spaces": [{"id": "s", "deviceId": "dev-syn", "path": "/work/fieldnotes", "gitDetected": true}],
   "chats": [{"id": "a", "deviceId": "dev-syn", "title": "Tidy the release notes", "archived": false, "spaceId": "s"}],
   "steps": [
-    {"scroll": [700, 400, -1600]},
-    {"scroll": [700, 400, -1600]},
-    {"scroll": [700, 400, -1600]},
-    {"scroll": [700, 400, -1600]},
     {"expect": "Interface font"},
     {"expect": "Nanosans"},
     {"expect": "Geist"},
@@ -23,7 +19,6 @@
     {"wait": 0.2},
     {"snap": "geist-normal"},
     {"press": "ctrl+cmd+f"},
-    {"scroll": [700, 400, -1600]},
     {"click": "Nanosans"},
     {"wait": 0.2},
     {"snap": "nanosans-fullscreen"}

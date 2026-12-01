@@ -794,6 +794,7 @@ test "Settings › Appearance: the dark theme's picker lists the dark themes, an
     @import("view_settings.zig").open(&h.a);
     h.a.settings.section = .appearance;
     h.t.settle(1);
+    @import("tests_settings_reveal.zig").reveal(&h.t, "Codegraff Dark");
     try h.t.clickText("Codegraff Dark");
     h.t.settle(1);
     try testing.expectEqual(@as(?bool, true), h.a.view.theme_menu);
