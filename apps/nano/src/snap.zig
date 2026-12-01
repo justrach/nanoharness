@@ -12,6 +12,7 @@
 //!      "transcriptCompactMode": false,          // optional; default on
 //!      "workspaceScope": "local", "auth": {...}, "codegraff": {...},
 //!      "transcripts": {"chat id": [entry, ...]},  // as a doc reset's
+//!      "openGitHub": true, "openGitHubRepository": true, // with "replies"
 //!      "steps": [{"press": "cmd+d"}, {"composer": "hey"}, {"type": "x"},
 //!                {"click": "visible text"}, {"clickAt": [x, y]},
 //!                {"hover": [x, y]}, {"drag": [x1, y1, x2, y2]},
@@ -489,6 +490,13 @@ fn applyPostOpenExtras(a: *App, scene: json.ObjectMap) void {
             if (a.view.design.addPinNorm(0.28, 0.24)) |ix| a.view.design.pins[ix].note.set("Tighten card spacing to 12px");
             if (a.view.design.addPinNorm(0.64, 0.56)) |ix| a.view.design.pins[ix].note.set("Check WCAG contrast on mute badge");
         }
+    }
+    // The open chat's GitHub pane; its pages come from the scene's
+    // "replies" (`BrowseCheckoutGitHub`, a `$seq` of made-up pages), and
+    // "openGitHubRepository" goes straight to the repository list.
+    if (flag(scene, "openGitHub")) {
+        @import("app_git.zig").open(a, .github);
+        if (flag(scene, "openGitHubRepository")) @import("app_github_repository.zig").show(a);
     }
     if (str(scene, "openBrowserUrl")) |url| {
         @import("app_browser.zig").openLink(a, a.selected orelse "default", url);
