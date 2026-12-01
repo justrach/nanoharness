@@ -75,10 +75,12 @@ when changing collection or providers.
 iOS performance sharing is on by default (`PerfSharing.defaultEnabled`) and can
 be turned off in Settings → Diagnostics → Performance. The latest explicit
 choice wins, under `share-performance-consent-v2`, `share-performance-consent-v1`
-or the older `share-performance`, so earlier opt-outs hold. Reports contain
-histograms, app/OS versions, hardware model, refresh rate, and a per-launch random
-ID, and the statistics service retains them for 90 days. See
-[the performance monitor](../parity/PERFORMANCE.md).
+or the older `share-performance`, so earlier opt-outs hold. `DO_NOT_TRACK=1` and
+`HARNESS_OFFLINE=1` in the app's launch environment stop uploads even when the
+toggle is on. Reports contain histograms, app/OS versions, refresh rate, and a
+per-launch random ID minted only while sharing is allowed; they do not include a
+hardware model. The statistics service retains them for 90 days. See
+[the performance monitor](../parity/PERFORMANCE.md) and [privacy](../../PRIVACY.md).
 
 Before submitting a build, check TestFlight's beta description, feedback email,
 privacy URL, review contact, review notes, and build-specific What to Test. Live

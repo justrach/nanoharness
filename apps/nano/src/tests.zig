@@ -27,6 +27,8 @@ test {
     _ = @import("tests_git_workflow.zig");
     _ = @import("tests_github_repository.zig");
     _ = @import("tests_github_responsive.zig");
+    _ = @import("tests_github_polish.zig");
+    _ = @import("github_display.zig");
     _ = @import("tests_control_behavior.zig");
     _ = @import("tests_control_navigation.zig");
     _ = @import("tests_composer_dock_layout.zig");
@@ -75,6 +77,8 @@ test {
     _ = @import("snap.zig");
     _ = @import("app_account.zig");
     _ = @import("settings.zig");
+    _ = @import("menu_geometry.zig");
+    _ = @import("tests_ui_menu_aim.zig");
     _ = @import("shortcuts.zig");
     _ = @import("view_settings.zig");
     _ = @import("tests_settings_navigation.zig");
@@ -132,15 +136,19 @@ test {
     _ = @import("release.zig");
     _ = @import("perf_stats.zig");
     _ = @import("perf_transport.zig");
+    _ = @import("privacy.zig");
     _ = @import("tests_performance.zig");
     _ = @import("view.zig");
     _ = @import("native_menu.zig");
     _ = @import("tests_ui_split.zig");
     _ = @import("tests_ui_tab_strip.zig");
+    _ = @import("tests_ui_top_bar_density.zig");
+    _ = @import("tests_ui_windowed_chrome.zig");
     _ = @import("tests_streaming.zig");
     _ = @import("tests_ui_streaming_visibility.zig");
     _ = @import("tests_ui_redraw.zig");
     _ = @import("tests_ui_sidebar_motion.zig");
+    _ = @import("tests_ui_sidebar_streaming.zig");
     _ = @import("tests_ui_sidebar_scrollbars.zig");
     _ = @import("markdown.zig");
     _ = @import("markdown_html.zig");
@@ -156,6 +164,7 @@ test {
     _ = @import("tests_ui_tooltips.zig");
     _ = @import("tests_ui_tooltip_craft.zig");
     _ = @import("tests_ui_control_audit.zig");
+    _ = @import("tests_model_picker_entry.zig");
     _ = @import("change_requests.zig");
     _ = @import("agent_updates.zig");
     _ = @import("tests_ui_change_requests.zig");
@@ -248,6 +257,7 @@ test {
     _ = @import("tests_ux_e2e.zig");
     _ = @import("tests_design_craft.zig");
     _ = @import("tests_craft_shots.zig");
+    _ = @import("tests_craft_shots_menu_aim.zig");
     _ = @import("design_canvas.zig");
     _ = @import("browse_connect.zig");
     if (@import("builtin").os.tag != .windows) {

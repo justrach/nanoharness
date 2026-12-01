@@ -98,9 +98,9 @@ NanoHarness supports **CodeGraff (`graff`)**, Claude Code, Codex, Cursor, Devin,
   <br><sub>Installed agents appear in <strong>Settings → Agents</strong>, including Graff's context compaction threshold and one-click CLI updates.</sub>
 </p>
 
-### Native Flint
+### Native Flint & Inkling 2 Mini
 
-Run **Flint INT4** locally on Apple Silicon alongside NanoHarness and a compatible Graff build. Licensed weights, resumable downloads, and SHA-256 checksums are available at **[codegraff.com/flint](https://codegraff.com/flint)** (also linked directly from **Settings → Agents**).
+Run **Flint INT4** (`nanoattention/flint`) or **Inkling 2 Mini** (`nanoattention/inkling-2-mini`) locally on Apple Silicon powered by [justrach/nanoattention](https://github.com/justrach/nanoattention) inside **Settings → Agents**. Licensed Flint weights and SHA-256 checksums are at **[codegraff.com/flint](https://codegraff.com/flint)**, and Inkling 2 Mini weights are on **[Hugging Face](https://huggingface.co/thinkingmachines/Inkling-2-Mini)**.
 
 ## Build from source
 
@@ -158,7 +158,7 @@ harness daemon start
 
 Harness sync uses CodeGraff OAuth; signing in to the `graff` agent is a separate step. Coding agents keep their own provider credentials on the host device. Synced chat content and workspace metadata go to the Harness edge service. A trusted remote device can ask an online host to read and write workspace files; **Show ignored files** also exposes ignored files such as `.env`. Sign in only devices you trust with those files. To return to the local profile on a headless device, stop the daemon, run `harness logout`, and restart it.
 
-For the internals, see [architecture](ARCHITECTURE.md). For appearance and theme import, see [the theme guide](docs/theme-system.md).
+For the internals, see [architecture](ARCHITECTURE.md). For appearance and theme import, see [the theme guide](docs/theme-system.md). For every outbound network call, see [privacy](PRIVACY.md). Set `DO_NOT_TRACK=1` or `HARNESS_OFFLINE=1` to stop product telemetry, crash uploads, and background update/catalog pings.
 
 ## License
 

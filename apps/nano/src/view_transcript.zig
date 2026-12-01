@@ -190,6 +190,10 @@ fn topFade(c: *ui.Context, a: *const App, k: theme.Colors, scroll_box: u64) void
     }
 }
 
+/// The live reply's glide to its end, under the scroll box's id: the
+/// `scroll_cap` a following box may scroll to this frame.
+const glide_salt: u32 = 0x7363_6361;
+
 /// A live turn is positioned once, not chased as its content grows. Only an
 /// explicit send starts another anchor; manual scrolling always remains free.
 pub const TurnAnchor = struct { turn: u64, pending: bool = true };
@@ -301,6 +305,22 @@ fn rows(c: *ui.Context, a: *App, k: theme.Colors, t: *const tr.Transcript, w: f3
         c.scroll_seen.put(c.gpa, drawn.box, offset) catch {};
         c.scroll_follow.put(c.gpa, drawn.box, false) catch {};
     };
+    // A new column re-breaks the rows: what the reader looked at stays.
+    const hold = blk: {
+        const was = a.view.wrap_cols.get(drawn.box) orelse 0;
+        a.view.wrap_cols.put(a.gpa, drawn.box, col) catch {};
+        const viewport = c.rects.get(drawn.box);
+        const turn_rect = if (anchor) |x| (if (x.pending) null else c.rects.get(x.turn)) else null;
+        const in_view = if (viewport) |v| (if (turn_rect) |r| r.y < v.y + v.h and r.y + r.h > v.y else false) else false;
+        const following = c.scroll_follow.get(drawn.box) orelse true;
+        const h = @import("motion_rules.zig").rewrapHold(was, col, following, in_view);
+        if (h == .turn) {
+            // Where the last layout showed it, with this frame's wheel.
+            const moved = (c.scroll.get(drawn.box) orelse 0) - (c.scroll_seen.get(drawn.box) orelse 0);
+            c.node(scroll).style.scroll_anchor = .{ .id = anchor.?.turn, .y = turn_rect.?.y - viewport.?.y - moved };
+        }
+        break :blk h;
+    };
     if (subagent == null and t == &a.transcript) {
         if (streaming and !a.offscreen and !c.reduced_motion and !just_stuck and a.view.rail.glide == null) {
             const last_e = &entries_[entries_.len - 1];
@@ -311,20 +331,28 @@ fn rows(c: *ui.Context, a: *App, k: theme.Colors, t: *const tr.Transcript, w: f3
                 a.view.stream_glide_until = c.time + 0.32;
             }
             const follow = c.scroll_follow.get(drawn.box) orelse true;
-            if (follow) {
+            if (follow and hold == .end) {
+                // Uncapped, this layout pins the re-broken end; the glide
+                // starts from there in the next.
+                _ = c.scroll_cap.remove(drawn.box);
+                a.view.stream_repin = true;
+                c.animationFrame();
+            } else if (follow) {
                 const max_s = c.scroll_max.get(drawn.box) orelse 0;
-                const cap = ui.spring(c, drawn.box, 0x7363_6361, max_s, .{ .response = 0.20, .damping = 1.0 });
+                if (a.view.stream_repin) ui.jump(c, drawn.box, glide_salt, max_s);
+                a.view.stream_repin = false;
+                const cap = ui.spring(c, drawn.box, glide_salt, max_s, .{ .response = 0.20, .damping = 1.0 });
                 c.scroll_cap.put(c.gpa, drawn.box, @max(0, cap)) catch {};
                 if (@abs(cap - max_s) > 0.25 or c.time < a.view.stream_glide_until) {
                     c.animationFrame();
                 }
             } else {
-                ui.jump(c, drawn.box, 0x7363_6361, c.scroll.get(drawn.box) orelse 0);
+                ui.jump(c, drawn.box, glide_salt, c.scroll.get(drawn.box) orelse 0);
                 _ = c.scroll_cap.remove(drawn.box);
             }
         } else {
             a.view.stream_sig = 0;
-            ui.jump(c, drawn.box, 0x7363_6361, c.scroll_max.get(drawn.box) orelse 0);
+            ui.jump(c, drawn.box, glide_salt, c.scroll_max.get(drawn.box) orelse 0);
             _ = c.scroll_cap.remove(drawn.box);
         }
     }
@@ -722,7 +750,15 @@ const Remeasure = struct {
         if (self.pending) c.animationFrame();
         if (self.total == 0 and self.above == 0) return;
         if (c.scroll_max.getPtr(box)) |max| max.* = @max(0, max.* + self.total);
-        if (c.scroll_follow.get(box) orelse true) return;
+        if (c.scroll_follow.get(box) orelse true) {
+            // Rows measured again are not text arrived: a live reply's
+            // glide moves by as much at once, so the end stays in view.
+            if (c.scroll_cap.getPtr(box)) |cap| {
+                cap.* = @max(0, cap.* + self.total);
+                ui.jump(c, box, glide_salt, cap.*);
+            }
+            return;
+        }
         if (c.scroll.getPtr(box)) |at| at.* = @max(0, at.* + self.above);
         if (c.scroll_seen.getPtr(box)) |seen| seen.* = @max(0, seen.* + self.above);
     }
@@ -865,12 +901,23 @@ fn user(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, col: f32, 
         const bubble = ui.div(c).column().maxW(col * 0.8).bg(k.user_bubble).rounded(16).px(16).py(10).gap(6);
         defer bubble.end();
         const st = kit.style(c, 14, 22, .{ .wrap = true, .color = k.text });
+        var sent_quotes_drawn = false;
         for (e.parts.items) |*p| switch (p.kind) {
             .text => {
                 const parsed = attachment_refs.parse(c.alloc(), p.text.items) catch attachment_refs.Parsed{ .text = p.text.items };
-                if (parsed.text.len > 0) {
-                    ui.key(c, c.print("user-text-{s}-{s}-{x}", .{ chat_id orelse "", p.id, std.hash.Wyhash.hash(0, parsed.text) }));
-                    ui.text(c, parsed.text, st);
+                var shown_text = parsed.text;
+                var projected: ?[]u8 = null;
+                if (!sent_quotes_drawn and e.prompt_quotes.len > 0) {
+                    projected = (@import("app_quotes.zig").displayText(c.alloc(), parsed.text, e.prompt_quotes) catch null) orelse null;
+                    if (projected) |value| {
+                        shown_text = value;
+                        sent_quotes_drawn = true;
+                        sentQuoteChips(c, a, k, e.prompt_quotes, chat_id);
+                    }
+                }
+                if (shown_text.len > 0) {
+                    ui.key(c, c.print("user-text-{s}-{s}-{x}", .{ chat_id orelse "", p.id, std.hash.Wyhash.hash(0, shown_text) }));
+                    ui.text(c, shown_text, st);
                 }
                 for (parsed.paths, 0..) |path, index| {
                     ui.key(c, c.print("user-attachment-{s}-{d}", .{ p.id, index }));
@@ -896,6 +943,28 @@ fn peerMessage(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, mes
     @import("view_markdown.zig").markdown(c, k, message.body, &a.view.copy_feedback);
     lane(c, a, k, e, box.hovered(), false);
     return c.rects.get(c.node(box.index).id);
+}
+
+fn sentQuoteChips(c: *ui.Context, a: *App, k: theme.Colors, refs: []const @import("requests.zig").PromptQuote, chat_id: ?[]const u8) void {
+    const chat = chat_id orelse return;
+    const st = kit.style(c, 12, 16, .{ .color = k.muted });
+    const row = ui.div(c).column().wFull().gap(4).itemsStart();
+    defer row.end();
+    for (refs, 0..) |ref, i| {
+        ui.key(c, c.print("sent-quote-{s}-{d}", .{ ref.entry, i }));
+        // One line, as the draft's chip shows it (view_quotes.strip).
+        const text = @import("view_rail.zig").truncatePreview(c.alloc(), ref.text, 240);
+        const label = c.print("Show quoted passage: {s}", .{text});
+        const chip = ui.div(c).row().h(28).maxW(280).pr(8).gap(6).itemsCenter().rounded(8).border(k.border).borderW(1).bg(k.hover).control();
+        defer chip.end();
+        const body = @import("view_tooltip.zig").on(ui.div(c).row().h(26).pl(8).gap(6).itemsCenter().rounded(7), k, .{ .text = "Go to the quoted passage" });
+        defer body.end();
+        if (@import("control_behavior.zig").activate(c, body, k, label, true, false)) {
+            @import("view_quotes.zig").showSource(c, a, chat, .{ .entry = ref.entry, .part = ref.part, .nth = ref.nth }, ref.text, false, 0);
+        }
+        icons.icon(c, .@"chat-round-line", 12, k.muted, 0);
+        kit.ellipsisText(c, text, if (c.hot == c.node(body.index).id) kit.style(c, 12, 16, .{ .color = k.text }) else st, 240);
+    }
 }
 
 fn sentAttachment(c: *ui.Context, a: *App, k: theme.Colors, chat_id: ?[]const u8, path: []const u8) void {

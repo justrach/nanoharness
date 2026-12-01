@@ -164,6 +164,197 @@ const Harness = struct {
     }
 };
 
+test "sent quote chip above the prompt jumps to the exact repeated passage after reload" {
+    var h: Harness = undefined;
+    const frame = try std.json.Stringify.valueAlloc(testing.allocator, .{ .reset = &.{
+        .{ .id = "source", .role = "assistant", .status = "complete", .parts = &.{.{ .id = "source-part", .kind = "text", .text = "Repeated passage.\n\nIntervening text.\n\nRepeated passage." }} },
+        .{ .id = "follow-up", .role = "user", .parts = &.{.{ .id = "follow-up-part", .kind = "text", .text = "> Repeated passage.\n\nFollow up" }}, .promptQuotes = &.{.{ .entry = "source", .part = "source-part", .nth = 1, .text = "Repeated passage.", .start = 0, .end = 19 }} },
+    } }, .{});
+    defer testing.allocator.free(frame);
+    try h.open(frame, true);
+    defer h.deinit();
+    try testing.expectEqual(@as(usize, 1), h.a.transcript.entries.items[1].prompt_quotes.len);
+    var chip: ?ui.Rect = null;
+    for (h.t.ctx.a11y_items.items) |item| if (std.mem.eql(u8, item.label, "Show quoted passage: Repeated passage.")) {
+        chip = h.t.ctx.rects.get(item.id);
+    };
+    const chip_rect = chip orelse return error.SentQuoteChipMissing;
+    h.t.click(chip_rect.x + chip_rect.w / 2, chip_rect.y + chip_rect.h / 2);
+    h.t.advance(1);
+    try h.expectHighlighted("Repeated passage.");
+    const chosen = h.t.ctx.selection.start_rect orelse return error.HighlightNotDrawn;
+    var occurrences: usize = 0;
+    for (h.t.ctx.nodes.items) |node| if (node.content == .text and std.mem.eql(u8, node.content.text.str, "Repeated passage.")) {
+        if (occurrences == 1) try testing.expectApproxEqAbs(node.rect.y, chosen.y, 4);
+        occurrences += 1;
+        if (occurrences == 2) break;
+    };
+    try testing.expectEqual(@as(usize, 2), occurrences);
+}
+
+const SentQuote = struct { entry: []const u8 = "source", part: []const u8 = "source-part", nth: usize = 0, text: []const u8 = option_b, start: usize = 0, end: usize = option_b.len + 2 };
+
+/// The reading chat after a follow-up that quoted `quoted` from the reply
+/// `source` (text `source_text`), as the engine sends it back.
+fn sentFrame(source_text: []const u8, quoted: []const SentQuote, prompt_text: []const u8) ![]u8 {
+    return std.json.Stringify.valueAlloc(testing.allocator, .{ .reset = &.{
+        .{ .id = "source", .role = "assistant", .status = "complete", .parts = &.{.{ .id = "source-part", .kind = "text", .text = source_text }} },
+        .{ .id = "follow-up", .role = "user", .parts = &.{.{ .id = "follow-up-part", .kind = "text", .text = prompt_text }}, .promptQuotes = quoted },
+    } }, .{});
+}
+
+const sent_prompt = "> " ++ option_b ++ "\n\n" ++ draft;
+const sent_label = "Show quoted passage: " ++ option_b;
+const gone_notice = "The quoted passage is no longer available in this conversation.";
+
+/// The rect of the sent quote chip labelled `label`, if one is drawn.
+fn sentChip(h: *Harness, label: []const u8) ?ui.Rect {
+    for (h.t.ctx.a11y_items.items) |item| if (std.mem.eql(u8, item.label, label)) return h.t.ctx.rects.get(item.id);
+    return null;
+}
+
+fn sentChipId(h: *Harness, label: []const u8) ?u64 {
+    for (h.t.ctx.a11y_items.items) |item| if (std.mem.eql(u8, item.label, label)) return item.id;
+    return null;
+}
+
+fn clickSentChip(h: *Harness, label: []const u8) !void {
+    const r = sentChip(h, label) orelse return error.SentQuoteChipMissing;
+    h.t.click(r.x + r.w / 2, r.y + r.h / 2);
+    h.t.advance(1);
+}
+
+test "sent quote chip says so when the reply it came from is gone" {
+    var h: Harness = undefined;
+    const frame = try sentFrame(option_b, &.{.{ .entry = "deleted-reply" }}, sent_prompt);
+    defer testing.allocator.free(frame);
+    try h.open(frame, true);
+    defer h.deinit();
+    const before = h.offset();
+    try clickSentChip(&h, sent_label);
+    try testing.expectEqualStrings(gone_notice, h.a.noticeText() orelse return error.SilentClick);
+    try testing.expectEqual(before, h.offset());
+    try testing.expect(h.t.ctx.selection.anchor == null);
+    try testing.expect(h.a.quotes.reveal == null);
+}
+
+test "sent quote chip says so when its passage is no longer in the reply" {
+    var h: Harness = undefined;
+    const frame = try sentFrame("A regenerated synthetic reply without the passage.", &.{.{}}, sent_prompt);
+    defer testing.allocator.free(frame);
+    try h.open(frame, true);
+    defer h.deinit();
+    try clickSentChip(&h, sent_label);
+    try testing.expectEqualStrings(gone_notice, h.a.noticeText() orelse return error.SilentClick);
+    try testing.expect(h.t.ctx.selection.anchor == null);
+    try testing.expect(h.a.quotes.reveal == null);
+}
+
+test "sent quote chip waits for the whole history before calling a passage gone" {
+    var h: Harness = undefined;
+    // Only the opening tail: the follow-up, not the older reply it quoted.
+    const tail = try std.json.Stringify.valueAlloc(testing.allocator, .{ .historyPending = true, .reset = &.{
+        .{ .id = "follow-up", .role = "user", .parts = &.{.{ .id = "follow-up-part", .kind = "text", .text = sent_prompt }}, .promptQuotes = &[_]SentQuote{.{}} },
+    } }, .{});
+    defer testing.allocator.free(tail);
+    try h.open(tail, true);
+    defer h.deinit();
+    try testing.expect(!h.a.transcript.complete);
+    const r = sentChip(&h, sent_label) orelse return error.SentQuoteChipMissing;
+    h.t.click(r.x + r.w / 2, r.y + r.h / 2);
+    h.t.advance(0.1);
+    try testing.expect(h.a.noticeText() == null);
+    // The whole history arrives within the moment the chip waits.
+    const full = try sentFrame(reply_text, &.{.{}}, sent_prompt);
+    defer testing.allocator.free(full);
+    try h.apply(full);
+    h.t.advance(1);
+    try testing.expect(h.a.noticeText() == null);
+    try h.expectHighlighted(option_b);
+}
+
+const reply_text = intro ++ "\n\n" ++ option_a ++ "\n\n" ++ option_b;
+
+test "sent quote chip on a tail that never completes says the passage hasn't loaded" {
+    var h: Harness = undefined;
+    const tail = try std.json.Stringify.valueAlloc(testing.allocator, .{ .historyPending = true, .reset = &.{
+        .{ .id = "follow-up", .role = "user", .parts = &.{.{ .id = "follow-up-part", .kind = "text", .text = sent_prompt }}, .promptQuotes = &[_]SentQuote{.{}} },
+    } }, .{});
+    defer testing.allocator.free(tail);
+    try h.open(tail, true);
+    defer h.deinit();
+    try clickSentChip(&h, sent_label);
+    const notice = h.a.noticeText() orelse return error.SilentClick;
+    try testing.expect(std.mem.indexOf(u8, notice, "hasn't loaded") != null);
+}
+
+test "sent quote chip prompts saved before quote links show their blockquote as text" {
+    var h: Harness = undefined;
+    // No `promptQuotes` (a chat saved by an older build), then links whose
+    // range doesn't hold the blockquote (a prompt edited in the queue).
+    const frame = try std.json.Stringify.valueAlloc(testing.allocator, .{ .reset = &.{
+        .{ .id = "source", .role = "assistant", .status = "complete", .parts = &.{.{ .id = "source-part", .kind = "text", .text = reply_text }} },
+        .{ .id = "legacy", .role = "user", .parts = &.{.{ .id = "p", .kind = "text", .text = sent_prompt }} },
+        .{ .id = "edited", .role = "user", .parts = &.{.{ .id = "p", .kind = "text", .text = "Edited: " ++ sent_prompt }}, .promptQuotes = &[_]SentQuote{.{}} },
+        .{ .id = "malformed", .role = "user", .parts = &.{.{ .id = "p", .kind = "text", .text = "Malformed links" }}, .promptQuotes = "not a list" },
+    } }, .{});
+    defer testing.allocator.free(frame);
+    try h.open(frame, true);
+    defer h.deinit();
+    try testing.expectEqual(@as(usize, 4), h.a.transcript.entries.items.len);
+    try testing.expect(sentChip(&h, sent_label) == null);
+    try testing.expect(h.node(sent_prompt) != null);
+    try testing.expect(h.node("Edited: " ++ sent_prompt) != null);
+    try testing.expect(h.node("Malformed links") != null);
+}
+
+test "sent quote chip shows the prompt without its blockquote, and a tooltip" {
+    var h: Harness = undefined;
+    const frame = try sentFrame(reply_text, &.{.{}}, sent_prompt);
+    defer testing.allocator.free(frame);
+    try h.open(frame, true);
+    defer h.deinit();
+    try testing.expect(h.node(draft) != null);
+    try testing.expect(h.node(sent_prompt) == null);
+    const r = sentChip(&h, sent_label) orelse return error.SentQuoteChipMissing;
+    h.t.moveTo(r.x + r.w / 2, r.y + r.h / 2);
+    h.t.advance(2);
+    try testing.expectEqualStrings("Go to the quoted passage", h.t.tooltipText() orelse return error.NoTooltip);
+}
+
+test "sent quote chip goes to its passage from the keyboard" {
+    var h: Harness = undefined;
+    const frame = try sentFrame(reply_text, &.{.{}}, sent_prompt);
+    defer testing.allocator.free(frame);
+    try h.open(frame, true);
+    defer h.deinit();
+    h.t.ctx.focus = sentChipId(&h, sent_label) orelse return error.SentQuoteChipMissing;
+    h.t.ctx.keyboard_modality = true;
+    h.t.key(.enter);
+    h.t.advance(1);
+    try h.expectHighlighted(option_b);
+}
+
+test "sent quote chip in a neighbouring pane goes to its passage there" {
+    var h: Harness = undefined;
+    const frame = try sentFrame(reply_text, &.{.{}}, sent_prompt);
+    defer testing.allocator.free(frame);
+    try h.open(frame, true);
+    defer h.deinit();
+    h.a.splitPane(.horizontal);
+    h.t.settle(1);
+    h.a.select("garden", null);
+    h.t.settle(0.5);
+    // The reading chat is the peer pane now.
+    try testing.expectEqualStrings("garden", h.a.selected.?);
+    try clickSentChip(&h, sent_label);
+    try testing.expectEqualStrings("reading", h.a.selected.?);
+    // The scene answers sends only (its notices are not the test's); none
+    // of the chip's own.
+    if (h.a.noticeText()) |n| try testing.expect(std.mem.indexOf(u8, n, "quoted passage") == null);
+    try h.expectHighlighted(option_b);
+}
+
 test "quote selection Add to chat shows beside a selection inside one reply" {
     var h: Harness = undefined;
     try h.init();

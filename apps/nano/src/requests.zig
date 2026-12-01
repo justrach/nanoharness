@@ -229,8 +229,18 @@ pub fn listSkills(scope: CatalogScope) Request(CatalogScope) {
 
 // ── commands ─────────────────────────────────────────────────────────
 
+pub const PromptQuote = struct {
+    entry: []const u8,
+    part: []const u8,
+    nth: usize,
+    text: []const u8,
+    start: usize,
+    end: usize,
+};
+
 pub const RunRequest = struct {
     prompt: []const u8,
+    promptQuotes: ?[]const PromptQuote = null,
     turnOrigin: []const u8 = "human",
     harness: ?[]const u8 = null,
     model: ?[]const u8 = null,
@@ -281,8 +291,8 @@ pub fn watchToolProgress(chat_id: []const u8) Request(struct { chatId: []const u
     return .{ .method = "WatchToolProgress", .params = .{ .chatId = chat_id } };
 }
 
-pub fn queueMessage(chat_id: []const u8, text: []const u8) Request(struct { chatId: []const u8, text: []const u8, holdForTurnEnd: bool }) {
-    return .{ .method = "QueueMessage", .params = .{ .chatId = chat_id, .text = text, .holdForTurnEnd = true } };
+pub fn queueMessage(chat_id: []const u8, text: []const u8, prompt_quotes: []const PromptQuote) Request(struct { chatId: []const u8, text: []const u8, holdForTurnEnd: bool, promptQuotes: ?[]const PromptQuote }) {
+    return .{ .method = "QueueMessage", .params = .{ .chatId = chat_id, .text = text, .holdForTurnEnd = true, .promptQuotes = if (prompt_quotes.len == 0) null else prompt_quotes } };
 }
 
 const Row = struct { chatId: []const u8, id: []const u8, targetDeviceId: ?[]const u8 };
@@ -483,6 +493,7 @@ pub const NativeFlintTarget = struct {
 pub const StartNativeFlint = struct {
     checkpointDir: ?[]const u8 = null,
     context: ?u32 = null,
+    modelKind: ?[]const u8 = null,
     targetDeviceId: ?[]const u8 = null,
 };
 
@@ -490,12 +501,22 @@ pub fn nativeFlintStatus(target_device_id: ?[]const u8) Request(NativeFlintTarge
     return .{ .method = "GetNativeFlintStatus", .params = .{ .targetDeviceId = target_device_id } };
 }
 
-pub fn startNativeFlint(checkpoint_dir: ?[]const u8, context: ?u32, target_device_id: ?[]const u8) Request(StartNativeFlint) {
+pub fn startNativeModel(
+    checkpoint_dir: ?[]const u8,
+    context: ?u32,
+    model_kind: ?[]const u8,
+    target_device_id: ?[]const u8,
+) Request(StartNativeFlint) {
     return .{ .method = "StartNativeFlint", .params = .{
         .checkpointDir = checkpoint_dir,
         .context = context,
+        .modelKind = model_kind,
         .targetDeviceId = target_device_id,
     } };
+}
+
+pub fn startNativeFlint(checkpoint_dir: ?[]const u8, context: ?u32, target_device_id: ?[]const u8) Request(StartNativeFlint) {
+    return startNativeModel(checkpoint_dir, context, null, target_device_id);
 }
 
 pub fn stopNativeFlint(target_device_id: ?[]const u8) Request(NativeFlintTarget) {

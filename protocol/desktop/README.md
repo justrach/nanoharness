@@ -7,7 +7,7 @@ can drift without a test failing.
 | File | What it pins | Rust runner | Zig runner |
 | --- | --- | --- | --- |
 | `rules.json` | session times ("now", "5m", "3d"), tool chips and their detail, tool group summaries ("Ran 2 commands · 1 failed"), a session row's status, the sidebar's order | `crates/proto/tests/desktop_vectors.rs` | `apps/nano/src/parity.zig` |
-| `transcript.json` | how `WatchDocMessages` frames apply (reset, upsert after an anchor, append with its length, remove, count), and which ones must be refused | `crates/doc/tests/desktop_transcript_vectors.rs` | `apps/nano/src/parity.zig` |
+| `transcript.json` | how `WatchDocMessages` frames apply (reset, upsert after an anchor, append with its length, remove, count), which ones must be refused, and the source links (`promptQuotes`) a sent prompt's quoted passages keep | `crates/doc/tests/desktop_transcript_vectors.rs` | `apps/nano/src/parity.zig` |
 | `theme.json` | the Codegraff Dark and Light roles (surfaces, text, accent and its glyph tones, status, borders, hover, diff, terminal colours) that `apps/nano/themes.json` resolves to | none | `apps/nano/src/parity.zig` |
 | `requests.json` | every request harness-nano sends the engine, as exact JSON | `crates/engine/tests/desktop_requests.rs` | `apps/nano/src/parity.zig` |
 | `agent-updates.json` | which agent-update phases appear in the checklist, including actionable manual checks with an unknown latest version | `crates/proto/src/agent.rs` | `apps/nano/src/agent_updates.zig` |

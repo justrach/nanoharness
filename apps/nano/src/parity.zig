@@ -183,6 +183,17 @@ test "transcript: frames apply as the desktop applies them" {
             const wt = items(w, "texts");
             try testing.expectEqual(wt.len, texts.items.len);
             for (wt, texts.items) |x, y| try testing.expectEqualStrings(x.string, y);
+            // Where a sent prompt's quotes came from; none when it doesn't say.
+            const wq: []const json.Value = if (w.object.get("promptQuotes")) |q| q.array.items else &.{};
+            try testing.expectEqual(wq.len, e.prompt_quotes.len);
+            for (wq, e.prompt_quotes) |x, q| {
+                try testing.expectEqualStrings(str(x, "entry"), q.entry);
+                try testing.expectEqualStrings(str(x, "part"), q.part);
+                try testing.expectEqualStrings(str(x, "text"), q.text);
+                try testing.expectEqual(int(x, "nth"), @as(i64, @intCast(q.nth)));
+                try testing.expectEqual(int(x, "start"), @as(i64, @intCast(q.start)));
+                try testing.expectEqual(int(x, "end"), @as(i64, @intCast(q.end)));
+            }
         }
     }
 }

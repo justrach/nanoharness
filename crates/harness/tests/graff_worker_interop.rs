@@ -76,6 +76,7 @@ fn request(work: &Path, prompt: &str, resume: Option<String>) -> RunRequest {
         attachments: Vec::new(),
         worktree: None,
         resume,
+        prompt_quotes: Vec::new(),
     }
 }
 

@@ -29,7 +29,7 @@ fn keywords(section: Section) []const u8 {
         .shortcuts => "keys hotkey enter return slash commands suggestions stop escape",
         .files => "hidden ignored directory starting folder editor save wrap",
         .browsing => "browser native internal external GitHub pull request PR issue transcript URL link opening",
-        .harnesses => "models context compaction titles installed agent",
+        .harnesses => "models context compaction titles installed agent nanoattention flint inkling local metal",
         .agents => "login authentication credentials account token subscription billing",
         .mcp => "integration tools protocol server",
         .extensions => "plugins extensions native panels controls callbacks github runners workers",
@@ -65,6 +65,7 @@ test "settings discovery searches task words across section metadata" {
     try t.expect(matches(.devices, "remote control"));
     try t.expect(matches(.appearance, "font motion"));
     try t.expect(matches(.appearance, "before after design"));
+    try t.expect(!matches(.appearance, "menu aim"));
     // Typography, the first section of Appearance.
     try t.expect(matches(.appearance, "font"));
     try t.expect(matches(.appearance, "text size"));

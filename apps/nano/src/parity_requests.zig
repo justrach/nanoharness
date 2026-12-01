@@ -25,6 +25,9 @@ fn case(gpa: std.mem.Allocator, name: []const u8, req: anytype, stream: bool) !C
 /// Every request, in the order a runner sends them (a project and a chat
 /// first, so later requests name ones that exist).
 pub fn cases(gpa: std.mem.Allocator) ![]Case {
+    // A follow-up quoting a passage of reply `a1` (app_quotes.promptWithQuotes).
+    const quoted = [_]r.PromptQuote{.{ .entry = "a1", .part = "t1", .nth = 0, .text = "Use a token bucket.", .start = 0, .end = 21 }};
+    const quoted_prompt = "> Use a token bucket.\n\nWhy that one?";
     const answers = [_]r.Answer{ .{ .questionId = "q1", .labels = &.{"Event-driven"} }, .{ .questionId = "q2", .labels = &.{ "Unit", "E2E" } } };
     const list = [_]Case{
         try case(gpa, "create a project", r.createSpace(space, device, dir, false), false),
@@ -52,12 +55,14 @@ pub fn cases(gpa: std.mem.Allocator) ![]Case {
         try case(gpa, "archive a chat", r.setChatArchived(chat, true), false),
         try case(gpa, "unarchive a chat", r.setChatArchived(chat, false), false),
         try case(gpa, "run a prompt", r.run(chat, "11111111-0000-4000-8000-000000000001", .{ .prompt = "Add rate limiting", .harness = "mock", .cwd = dir }), false),
+        try case(gpa, "run a prompt with a quoted passage", r.run(chat, "11111111-0000-4000-8000-000000000003", .{ .prompt = quoted_prompt, .promptQuotes = &quoted, .harness = "mock", .cwd = dir }), false),
         try case(gpa, "stop the run", r.interrupt(chat), false),
         try case(gpa, "answer a question", r.respondInput(chat, "req-parity", &answers), false),
         try case(gpa, "dismiss a question", r.dismissInput(chat, "req-parity"), false),
         try case(gpa, "watch the queue", r.watchQueue(chat), true),
         try case(gpa, "watch live tool progress", r.watchToolProgress(chat), true),
-        try case(gpa, "queue a message", r.queueMessage(chat, "Then update the changelog"), false),
+        try case(gpa, "queue a message", r.queueMessage(chat, "Then update the changelog", &.{}), false),
+        try case(gpa, "queue a message with a quoted passage", r.queueMessage(chat, quoted_prompt, &quoted), false),
         try case(gpa, "remove a queued message", r.removeQueued(chat, "row-parity", null), false),
         try case(gpa, "send a queued message now", r.sendQueuedNow(chat, "row-parity", null), false),
         try case(gpa, "steer a queued message now", r.steerQueuedNow(chat, "row-parity", null), false),
@@ -123,9 +128,10 @@ pub fn cases(gpa: std.mem.Allocator) ![]Case {
         try case(gpa, "dismiss an agent CLI update", r.dismissHarnessUpdate("claude-code", "2.1.322", "host-parity"), false),
         try case(gpa, "set agent CLI auto-update policy", r.setHarnessUpdatePolicy("claude-code", true, "host-parity"), false),
         try case(gpa, "generate custom theme and animated backdrop", r.generateCustomTheme("kyoto rain at midnight", true, null), false),
-        // Native Flint managed local server (macOS Apple Silicon).
+        // Native Flint / Inkling managed local server (macOS Apple Silicon).
         try case(gpa, "inspect Native Flint status and RAM tier", r.nativeFlintStatus(null), false),
         try case(gpa, "start Native Flint with nonexistent synthetic checkpoint", r.startNativeFlint("$DIR/no-flint-weights", 8192, null), false),
+        try case(gpa, "start Native Inkling with nonexistent synthetic checkpoint", r.startNativeModel("$DIR/no-inkling-weights", 8192, "inkling", null), false),
         try case(gpa, "stop Native Flint server", r.stopNativeFlint(null), false),
         // MCP apps: an unconfigured server is refused by name, never as bad params.
         try case(gpa, "list an MCP server's apps", r.mcpAppList("parity-apps", dir), false),

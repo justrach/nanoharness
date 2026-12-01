@@ -145,6 +145,10 @@ pub fn choose(a: *App, space_id: ?[]const u8) void {
     // The layout may have changed while the destination sheet was open.
     // A refused split must not turn the source into a new-chat canvas.
     if (axis) |direction| if (!a.tabs.canSplit(direction)) return close(a);
+    if (axis) |direction| if (!a.splitHasRoom(direction)) {
+        a.refuseSplit();
+        return close(a);
+    };
     const device = s.device;
     s.open = false;
     // Creating a tab or pane copies the outgoing chat's destination, so the

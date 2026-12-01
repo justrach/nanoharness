@@ -542,6 +542,11 @@ impl DocHost {
             attachments.extend(held.request.attachments);
             message_id = message_id.or(held.message_id);
         }
+        if !prompts.is_empty() {
+            // The quotes' byte ranges were the last prompt's alone; each held
+            // send's transcript row already carries its own.
+            request.prompt_quotes.clear();
+        }
         prompts.push(std::mem::take(&mut request.prompt));
         attachments.append(&mut request.attachments);
         request.prompt = prompts.join("\n\n");
@@ -560,8 +565,12 @@ impl DocHost {
         message_id: Option<String>,
     ) -> Result<String, EngineError> {
         let id = message_id.unwrap_or_else(new_id);
-        self.open(chat_id)?
-            .write_user_message(&id, &request.prompt, now_ms())?;
+        self.open(chat_id)?.write_user_message_with_quotes(
+            &id,
+            &request.prompt,
+            now_ms(),
+            &request.prompt_quotes,
+        )?;
         request.prompt = with_continue_note(drift, &request.prompt);
         tracing::info!(chat = %chat_id, from = %drift.from_branch, to = %drift.to_branch,
             replaced = drift.checkout_replaced, "continuing on a changed checkout");
@@ -855,6 +864,9 @@ fn merge_held(mut held: Vec<HeldDispatch>) -> Option<HeldDispatch> {
     let mut prompts: Vec<String> = held.iter().map(|h| h.request.prompt.clone()).collect();
     prompts.push(std::mem::take(&mut last.request.prompt));
     last.request.prompt = prompts.join("\n\n");
+    // The quotes' byte ranges were the last prompt's alone; each held send's
+    // transcript row already carries its own.
+    last.request.prompt_quotes.clear();
     let mut attachments: Vec<String> = held
         .into_iter()
         .flat_map(|h| h.request.attachments)

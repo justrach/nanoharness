@@ -715,7 +715,7 @@ fn appsSection(c: *ui.Context, a: *App, k: theme.Colors, s: Server, actionable: 
 /// A server's logo (main's `mcp_logos` cache) or its tinted monogram,
 /// `size` points square: the MCP app panel's header names its server so.
 pub fn serverMark(c: *ui.Context, a: *App, k: theme.Colors, name: []const u8, size: f32) void {
-    const live_net = !a.offscreen and !builtin.is_test;
+    const live_net = logoNetwork(a.offscreen, builtin.is_test, a.env);
     for (a.mcp.servers.items) |s| if (std.mem.eql(u8, s.name, name) and s.origin.len > 0) {
         if (a.mcp.logos.get(a.io, s.origin, live_net)) |entry| if (entry.status.load(.acquire) == .ready) {
             const box = ui.div(c).row().size(size, size).center().rounded(size / 4).bg(k.ink(if (k.dark) 0.055 else 0.03));
@@ -737,8 +737,15 @@ pub fn serverMark(c: *ui.Context, a: *App, k: theme.Colors, name: []const u8, si
     if (initial.len > 0) ui.text(c, initial, .{ .size = size * 0.55, .weight = .semibold, .color = hue });
 }
 
+/// Whether a server's logo may be fetched. The candidates include the server's
+/// own origin and a third-party favicon service, so DO_NOT_TRACK and
+/// HARNESS_OFFLINE keep the monogram (and any logo already cached on disk).
+pub fn logoNetwork(offscreen: bool, is_test: bool, env: ?*const std.process.Environ.Map) bool {
+    return !offscreen and !is_test and @import("privacy.zig").backgroundNetworkAllowed(env);
+}
+
 fn logoTile(c: *ui.Context, a: *App, k: theme.Colors, s: Server) void {
-    const live_net = !a.offscreen and !builtin.is_test;
+    const live_net = logoNetwork(a.offscreen, builtin.is_test, a.env);
     if (s.origin.len > 0) {
         if (a.mcp.logos.get(a.io, s.origin, live_net)) |entry| {
             switch (entry.status.load(.acquire)) {

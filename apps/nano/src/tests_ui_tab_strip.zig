@@ -556,6 +556,9 @@ test "unified strip: split slots own both titles without a second peer header" {
     for (h.t.ctx.nodes.items) |node| switch (node.content) {
         .text => |tx| {
             if (node.rect.x < h.a.view.sidebar_width) continue;
+            // The top row's split tab keeps Alpha's name while the focused
+            // pane is a new chat (`top_bar_rules.splitTabTitle`): not a header.
+            if (node.rect.y < chrome.header_height) continue;
             if (std.mem.eql(u8, tx.str, "Alpha")) {
                 try testing.expect(alpha == null);
                 try testing.expect(node.rect.y >= chrome.header_height and node.rect.y < h.a.view.chrome.y);
@@ -1154,9 +1157,11 @@ test "session hierarchy nests all tabs under the session in sidebar and shows si
     try testing.expect(!h.a.view.open_chooser.open);
     try testing.expect(h.a.tabs.layout() == null);
     try testing.expectEqual(@as(usize, 2), h.a.tabs.items.items.len);
-    // Top strip on the new canvas shows the split session ("Beta", "2 split panes") AND the new tab ("New tab")!
+    // Top strip on the new canvas shows the split session ("Beta" and a "2"
+    // pane badge) AND the new tab ("New tab")!
     try testing.expect(h.topText("Beta") != null);
-    try testing.expect(h.topText("2 split panes") != null);
+    try testing.expect(h.topText("2") != null);
+    try testing.expect(h.topText("2 split panes") == null);
     try testing.expect(h.topText("New tab") != null);
     // Sidebar shows Session 0 with its 2 split panes ("Alpha", "Beta") nested underneath it, plus Session 1 ("New session").
     var side_alpha = false;
@@ -1677,7 +1682,12 @@ test "zen top tab bar avoids false overflow, keeps single-line split badges, and
     h.a.newWorkspaceSession();
     h.a.newWorkspaceSession();
     h.a.openChat("c4", "p1");
+    // Six panes need a window that holds six at the minimum pane width; the
+    // split then survives the narrower window below.
+    h.t.resize(1700, 620);
+    h.t.settle(1);
     for (0..5) |_| h.a.splitPane(.horizontal);
+    try testing.expectEqual(@as(usize, 6), h.a.tabs.layout().?.panes.items.len);
     h.a.newWorkspaceSession();
     h.a.openChat("c5", "p1");
     h.a.showTab(3); // Active single-chat tab ("Willow Review Notes")
@@ -1960,6 +1970,19 @@ test "tabStyle gives only active tabs an elevated surface and keeps inactive tab
 }
 
 test "browse-style top tab bar highlights only the active tab in stable index order across split and single workspaces" {
+    try browseTabBar();
+}
+
+test "browse-style top tab bar keeps its order and highlight with Windows caption buttons" {
+    // Windows keeps 138 pt of caption buttons on the right and no traffic
+    // lights on the left: the same rules, checked on any host.
+    const caption = @import("window_chrome.zig");
+    caption.useMetricsOf(.windows);
+    defer caption.useMetricsOf(@import("builtin").os.tag);
+    try browseTabBar();
+}
+
+fn browseTabBar() !void {
     var h: Harness = undefined;
     try h.init(false);
     defer h.deinit();
@@ -2022,12 +2045,17 @@ test "browse-style top tab bar highlights only the active tab in stable index or
     }
 
     // 1. Active split workspace stays in its true slot (index 2) rather than jumping to slot 0.
-    const t0 = topPrefix(&h.t.ctx, h.a.view.sidebar_width, "Maple Cache") orelse return error.MissingWorkspace0;
-    const t1 = topPrefix(&h.t.ctx, h.a.view.sidebar_width, "Alder Stream") orelse return error.MissingWorkspace1;
-    const t2 = h.topText("Split · 2 panes") orelse return error.MissingActiveSplitTab;
-    const t3 = topPrefix(&h.t.ctx, h.a.view.sidebar_width, "Spruce Build") orelse return error.MissingWorkspace3;
-    const t4 = topPrefix(&h.t.ctx, h.a.view.sidebar_width, "Juniper Design") orelse return error.MissingWorkspace4;
-    const t5 = topPrefix(&h.t.ctx, h.a.view.sidebar_width, "Linden Sync") orelse return error.MissingWorkspace5;
+    // Tabs are found by their titles' first word, as the single row's are
+    // below: the split row has the single row's room (`topRowLane`), and with
+    // Windows' caption buttons a 6-tab row cuts titles near nine characters.
+    const t0 = topPrefix(&h.t.ctx, h.a.view.sidebar_width, "Maple") orelse return error.MissingWorkspace0;
+    const t1 = topPrefix(&h.t.ctx, h.a.view.sidebar_width, "Alder") orelse return error.MissingWorkspace1;
+    // The active split tab keeps a titled pane's name while its focused pane
+    // is a new chat.
+    const t2 = topPrefix(&h.t.ctx, h.a.view.sidebar_width, "Willow") orelse return error.MissingActiveSplitTab;
+    const t3 = topPrefix(&h.t.ctx, h.a.view.sidebar_width, "Spruce") orelse return error.MissingWorkspace3;
+    const t4 = topPrefix(&h.t.ctx, h.a.view.sidebar_width, "Juniper") orelse return error.MissingWorkspace4;
+    const t5 = topPrefix(&h.t.ctx, h.a.view.sidebar_width, "Linden") orelse return error.MissingWorkspace5;
     try testing.expect(t0.x < t1.x and t1.x < t2.x and t2.x < t3.x and t3.x < t4.x and t4.x < t5.x);
 
     // 2. Only the active top workspace tab has a filled surface + border + shadow; the other 5 stay transparent.

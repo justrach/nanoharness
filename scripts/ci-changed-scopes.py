@@ -32,6 +32,18 @@ SCOPE_KEYS = (
     "preview_rust",
     "preview_edge",
     "android",
+    "lean_proofs",
+)
+
+
+# Parts of apps/nano that neither the Lean checks nor `zig build test` read:
+# docs, Python benchmarks and parity budgets, snap scenes, bundling scripts.
+LEAN_PROOFS_NANO_UNREAD = (
+    "apps/nano/README.md",
+    "apps/nano/bench/",
+    "apps/nano/parity/",
+    "apps/nano/scenes/",
+    "apps/nano/scripts/",
 )
 
 
@@ -180,6 +192,29 @@ def classify_scopes(changed_files: list[str], cargo_meaningful: bool) -> dict[st
         )
     )
 
+    # lean-proofs.yml: the Lean kernels and witness vectors, and the Zig steps
+    # it runs. `zig build test` compiles every apps/nano source the build graph
+    # reads (src, nanoui, assets, themes.json, the *_build.zig helpers) and runs
+    # `cargo test` on apps/nano/native_math, so anything under apps/nano counts
+    # except the parts no build step reads.
+    lean_proofs = (
+        any(
+            p.startswith("apps/nano/") and not p.startswith(LEAN_PROOFS_NANO_UNREAD)
+            for p in paths
+        )
+        or any_prefix((".cargo/",))
+        or any_exact(
+            {
+                ".github/workflows/lean-proofs.yml",
+                "protocol/mcp-tools.json",
+                "rust-toolchain.toml",
+                "scripts/heavy-build.sh",
+                *scope_scripts,
+            }
+        )
+        or any(fnmatch(p, "scripts/check-nano-*.py") for p in paths)
+    )
+
     return {
         "rust_core": rust_core,
         "nano_ui": nano_ui,
@@ -192,6 +227,7 @@ def classify_scopes(changed_files: list[str], cargo_meaningful: bool) -> dict[st
         "preview_rust": preview_rust,
         "preview_edge": preview_edge,
         "android": android,
+        "lean_proofs": lean_proofs,
     }
 
 

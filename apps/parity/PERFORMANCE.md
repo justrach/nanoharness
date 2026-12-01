@@ -40,10 +40,10 @@ link stops while idle/backgrounded or sharing is disabled. Existing operation an
 
 The receiver accepts only the fixed iOS meter, metric names, units, histogram bounds and coarse resource attributes;
 it rejects extra attributes/exemplars or cumulative histograms before storing anything. Metadata is app/OS version,
-architecture, hardware model and maximum refresh rate, plus a random per-launch `service.instance.id`. No account,
+architecture and maximum refresh rate, plus a random per-launch `service.instance.id` while sharing is allowed. No account,
 persistent device/session identifier, process ID, raw uptime, chat content or paths are exported. Aggregates retain
 90 days. Uploads happen periodically in the foreground and on backgrounding, no more than once per ten minutes,
-subject to the sharing setting, power, thermal and network restrictions.
+subject to the sharing setting, `DO_NOT_TRACK` / `HARNESS_OFFLINE`, power, thermal and network restrictions.
 
 The older `harness.mobile.stats.v1` JSON body is still pinned, as a compatibility contract, in
 `vectors/perf-stats.json` and tested by `ParityTests.swift`; iOS does not send it.
@@ -53,8 +53,10 @@ The older `harness.mobile.stats.v1` JSON body is still pinned, as a compatibilit
   outside the list are dropped before sending, each sample is clamped to 0..60000 ms, and values are made to fit
   what the server accepts (the version is limited to letters, digits and `.+-`, and a window never reaches back more
   than six days), so one odd value cannot get every batch of a launch refused.
-- **Identity:** `install_id` is a random v4 UUID made fresh for every launch, so one launch's batches can be joined
-  but never linked to a person or to the next launch. No account, device or session identifier, and no chat content.
+- **Identity:** `install_id` is a random v4 UUID made fresh for every launch while sharing is allowed, so one
+  launch's batches can be joined but never linked to a person or to the next launch. Opt-out, `DO_NOT_TRACK` and
+  `HARNESS_OFFLINE` do not create one. The desktop app keeps no install-id file. No account, device or session
+  identifier, and no chat content.
 - **Rules:** an endpoint exists, sharing is on, the window has samples, at most one attempt per 10 minutes. Samples
   that could not go stay and merge into the next window; samples recorded while sharing is off are dropped and never
   sent later.
@@ -64,6 +66,9 @@ The older `harness.mobile.stats.v1` JSON body is still pinned, as a compatibilit
 - **Store listings and disclosure:** declare diagnostics (performance data, not linked to the user) in store privacy
   answers and the privacy policy. The iOS privacy manifest already declares Performance Data and the elapsed-time API
   reason; absolute system uptime is never exported.
+
+iOS OTLP does not export `device.model.identifier`. `DO_NOT_TRACK=1` and `HARNESS_OFFLINE=1` stop collection
+and never mint `service.instance.id`.
 
 How the app treats the server's answer:
 
