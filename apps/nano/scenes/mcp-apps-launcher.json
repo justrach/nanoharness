@@ -43,7 +43,7 @@
     "McpAppFetchResource": {
       "$seq": [
         {
-          "$err": "MCP 'resources/read' timed out after 20s"
+          "$err": "mcp_app_upstream_error: The server did not answer in time."
         },
         {
           "html": "<main>Synthetic board</main>",
@@ -52,7 +52,19 @@
           "csp": {},
           "allowedAppTools": [
             "move_card"
-          ]
+          ],
+          "appSessionId": "synthetic-session",
+          "toolInput": {
+            "lane": "next"
+          },
+          "toolResult": {
+            "content": [
+              {
+                "type": "text",
+                "text": "Three cards in the next lane."
+              }
+            ]
+          }
         }
       ]
     }
@@ -93,27 +105,16 @@
             "id": "board",
             "kind": "tool",
             "resolved": true,
-            "output": "Three cards in the next lane.",
+            "output": "Three cards in the next lane: tidy the changelog, check the installer, write the notes.",
             "call": {
               "kind": "unknown",
-              "name": "show_board"
+              "name": "mcp__demo-board__show_board"
             },
             "mcpApp": {
               "serverName": "demo-board",
               "resourceUri": "ui://demo-board/board.html",
               "toolName": "show_board",
-              "title": "Release board",
-              "toolInput": {
-                "lane": "next"
-              },
-              "toolResult": {
-                "content": [
-                  {
-                    "type": "text",
-                    "text": "Three cards in the next lane: tidy the changelog, check the installer, write the notes."
-                  }
-                ]
-              }
+              "title": "Release board"
             }
           },
           {
@@ -151,7 +152,7 @@
       "wait": 0.6
     },
     {
-      "expect": "The server didn't answer in time."
+      "expect": "The server returned an error."
     },
     {
       "snap": "app-error"
@@ -163,7 +164,7 @@
       "wait": 0.6
     },
     {
-      "expectNot": "The server didn't answer in time."
+      "expectNot": "The server returned an error."
     },
     {
       "snap": "app-loaded"

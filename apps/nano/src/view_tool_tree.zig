@@ -117,7 +117,7 @@ fn openAppButton(c: *ui.Context, a: *App, k: theme.Colors, p: *const tr.Part, pa
     defer pill.end();
     icons.icon(c, .widget, 12, if (hit.hovered()) k.text else k.muted, 0);
     ui.text(c, "Open app", kit.style(c, 12, 16, .{ .color = if (hit.hovered()) k.text else k.muted }));
-    if (clicked) @import("app_mcp_apps.zig").openFromPart(a, owner, m, p.saved_view);
+    if (clicked) @import("app_mcp_apps.zig").openFromPart(a, owner, p.id, m, p.output, p.saved_view);
 }
 
 fn rowImpl(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, p: *const tr.Part, parent: ?[]const u8, arrival: Arrival) void {

@@ -24,7 +24,7 @@ key in the app's own web view within 5 s.
 | MA-5 | App on screen without a recent click asks to open a link or zoom | Refused | L2, L3 | rule | `an app on screen without a recent click can't open a link or zoom the panel` |
 | MA-6 | App proposes a message while the person has a draft; the person inserts it | Draft kept, message appended after a blank line, composer notes "Inserted a message from studio"; a second message within 2 s gets `-32002` | M2, design 2 | rule | `an inserted app message joins the draft instead of replacing it, and is attributed` |
 | MA-7 | App calls a read-only tool, then a non-read-only one; second call while the first question is open; Deny; then Always | Read-only runs; the other waits; second question `-32002`; Deny `-32001` and "Blocked" activity; Always runs it and stops asking | M3 | rule | `a tool not marked read-only waits for the person; Always stops asking; Deny refuses` |
-| MA-8 | App exceeds 4 calls in flight, then 20 calls in 10 s | `-32002` "Too many…" / "slow down", no extra calls | M3 | rule | same as MA-1 |
+| MA-8 | App exceeds 4 calls in flight, then the engine's bucket (8 at once, 2 a second) | `-32002` "Too many…" / "slow down", no extra calls; one more after half a second | M3 | rule | same as MA-1 |
 | MA-9 | App initializes before and after the person shares their account with `studio` | No `account` field before; the email after; a server named `stud` stays unshared | M6 | rule | `an app sees the account only for a server it was shared with` |
 | MA-10 | Host context and initialize carry no account by default, no `updateModelContext`, and Harness's real version | As stated | M6, design 1, low | rule | `host context carries no account unless one is shared, and Harness's real version` |
 | MA-11 | App sends `ui/update-model-context` | Kept on the session only; the app is told nothing reached the model; no "synced" pill | design 1, L5 | rule | `Session bridge handles SEP-1865 allowlists, …` |
@@ -42,6 +42,14 @@ key in the app's own web view within 5 s.
 | MA-23 | Settings: keyboard Apps, list arrives, keyboard Open | Settings stays open until Open; then the app opens beside the chat with the page's `cwd` | design 6 | UI keyboard | `settings audit MCP an app opens from its drawer row by keyboard; …` |
 | MA-24 | Settings: account sharing switch | Off by default; on for that server only | M6 | UI pointer | `settings audit MCP account sharing with a server's apps is off until switched on` |
 | MA-25 | A tool row with an app, finished or failed | Keeps its result trail and expandable output; "Open app" control names what it opens, opens by keyboard | design 7, 11, 12 | UI tree | `a tool row with an app keeps its output and opens the app from its own control` |
+| MA-27 | Opens from a tool row, then from Settings | Row fetch sends `chatId` + `toolCallId` (+ its `cwd`); Settings' sends neither; a row reply without payload marks it missing | engine contract | rule | `a fetch from a tool row names the row; from Settings it doesn't; the payload is the reply's` |
+| MA-28 | The fetch reply carries `toolInput` 300 deep, then a normal payload | Deep one dropped (marked missing); the normal one is what `tool-input` sends; the synced part's payload is never read | M4 | rule | `the app's tool input and result come from the fetch reply and are bounded`, `PartData.parse keeps a synced part's identifiers and never reads its payload` |
+| MA-29 | A tool call fails `mcp_app_busy` | Call carries `appSessionId`, no `cwd`; app gets `-32000` `mcp_app_busy` only; the sentence is in the activity line; the app stays | engine contract, L1 | rule | `a tool call carries the fetch's appSessionId, and a failed one gives the app only the code` |
+| MA-30 | `mcp_app_arguments_rejected`, then `mcp_app_server_changed` | `-32602`; then the panel asks to reopen | engine contract | rule | `rejected arguments fail the call -32602; a changed server asks for a reopen` |
+| MA-31 | `mcp_app_unknown_session` twice | One automatic fetch (new `appSessionId` used), then shown, no second fetch | engine contract | rule | `an unknown app session fetches the app again by itself, once` |
+| MA-32 | Fetch fails `mcp_app_server_shadowed`, then `mcp_app_payload_mismatch` | Nothing loaded; the sentence shown | engine contract | rule | `a fetch refused for a shadowed server or a mismatched row loads nothing and says why` |
+| MA-33 | A part's `mcpApp` names a server its own call doesn't (or the call has no MCP identity) | No app on the part; no "Open app" | server identity | rule, UI tree | `an mcpApp part counts only for the server its own tool call names`, `a tool row whose mcp app names another server than its call offers no app` |
+| MA-34 | The engine's code table | Each code's kind and remedy; code-only text for the app | engine contract | rule | `engine error codes become a kind with a remedy; …` |
 | MA-26 | Renders the panel loading, loaded and failed; Settings with Apps; the row | Light and Dark, window and fullscreen | design 5 | scene | `scenes/mcp-apps-*.json` |
 
 ## Mutation pass
@@ -66,9 +74,10 @@ gate in `syncNative` (offscreen tests have no web view; the scenes show it).
 
 ## Not covered here, and why
 
-- The engine side: H1 (Codegraff key host restriction), M4 (payloads out
-  of synced docs), M5 (streamed body cap), the engine's in-flight cap and its
-  session/tool-list cache. They are in the Rust change.
+- The engine side: H1, M4, M5, the engine's caps and codes. They are in
+  `docs/test-plans/mcp-apps-security.md`; this plan covers the desktop's half
+  of that contract (MA-27 to MA-34). The engine's session/tool-list cache is
+  a follow-up.
 - `readOnlyAppTools` and `hasApps` come from the engine. Until an engine sends
   them, every app tool call asks and every enabled, signed-in HTTP server
   offers Apps.

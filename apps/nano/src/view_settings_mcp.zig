@@ -1131,6 +1131,14 @@ test "settings audit MCP an app opens from its drawer row by keyboard; a late re
     } else return error.McpAppTabNotOpened;
     try testing.expectEqualStrings("Demo board", opened.title);
     try testing.expectEqualStrings("/synthetic/fieldnotes", opened.cwd orelse return error.AppHasNoFolder);
+    // Opened from Settings, not a tool row: the fetch names no row.
+    var fetched = false;
+    for (h.a.engine.sent.items) |frame| if (std.mem.indexOf(u8, frame, "McpAppFetchResource") != null) {
+        fetched = true;
+        try testing.expect(std.mem.indexOf(u8, frame, "chatId") == null);
+        try testing.expect(std.mem.indexOf(u8, frame, "toolCallId") == null);
+    };
+    try testing.expect(fetched);
 }
 
 test "settings audit MCP account sharing with a server's apps is off until switched on" {

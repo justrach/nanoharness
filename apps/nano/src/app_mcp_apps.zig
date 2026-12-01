@@ -6,7 +6,8 @@
 //! - `tools/call` runs at once for a tool the server marks read-only, or one
 //!   the person allowed for this app; any other asks first (Allow once,
 //!   Always for this app, Deny). At most `max_in_flight` calls run, and at
-//!   most `max_calls_per_window` start in `call_window_ms`.
+//!   most `call_burst` start at once, refilled at `call_refill_per_s` (the
+//!   engine's own limits).
 //! - `ui/message` is a proposal the person inserts or dismisses, only from
 //!   the app on screen in the selected chat. Inserting never replaces a draft.
 //! - `ui/open-link` and `ui/request-display-mode` need the app on screen and
@@ -30,24 +31,36 @@ const host = @import("mcp_app_host.zig");
 const saved = @import("saved_view.zig");
 const McpAppNative = @import("mcp_app_native.zig").McpAppNative;
 
+/// The engine's own limits per app session (`crates/engine/src/mcp_apps.rs`):
+/// 4 in flight, and a bucket of 8 calls refilled at 2 a second.
 pub const max_in_flight: u8 = 4;
-pub const max_calls_per_window: usize = 20;
-pub const call_window_ms: i64 = 10_000;
+pub const call_burst: f64 = 8;
+pub const call_refill_per_s: f64 = 2;
 pub const gesture_window_ms: i64 = 5_000;
 pub const message_interval_ms: i64 = 2_000;
 pub const link_interval_ms: i64 = 2_000;
 const max_text: usize = 4096;
+
+/// `<server>` of a tool named `mcp__<server>__<tool>`: the one identity an
+/// app's server is taken from (the engine's `split_mcp_tool_name`).
+pub fn serverOfToolName(name: []const u8) ?[]const u8 {
+    if (!std.mem.startsWith(u8, name, "mcp__")) return null;
+    const rest = name["mcp__".len..];
+    const cut = std.mem.indexOf(u8, rest, "__") orelse return null;
+    if (cut == 0 or cut + 2 >= rest.len) return null;
+    return rest[0..cut];
+}
 
 pub const PartData = struct {
     server_name: []u8,
     resource_uri: []u8,
     tool_name: []u8,
     title: ?[]u8 = null,
-    tool_input_json: ?[]u8 = null,
-    tool_result_json: ?[]u8 = null,
 
-    /// A synced `mcpApp` part. A payload nested past `host.max_json_depth`
-    /// (which `std.json.Stringify` can't write) is dropped, not the part.
+    /// A synced `mcpApp` part: identifiers only. Its tool input and result
+    /// stay on the device that ran the tool and come with the fetch
+    /// (`McpAppFetchResource` with `chatId` + `toolCallId`); a part that
+    /// still carries them is not read for them.
     pub fn parse(gpa: Allocator, v: json.Value) !?PartData {
         if (v != .object) return null;
         const o = v.object;
@@ -75,20 +88,11 @@ pub const PartData = struct {
             .string => |s| if (s.len > 0) try gpa.dupe(u8, s) else null,
             else => null,
         } else null;
-        errdefer if (title_d) |t| gpa.free(t);
-
-        const input_d = try boundedJson(gpa, o.get("toolInput"));
-        errdefer if (input_d) |i| gpa.free(i);
-        const result_d = try boundedJson(gpa, o.get("toolResult"));
-        errdefer if (result_d) |r| gpa.free(r);
-
         return .{
             .server_name = srv_d,
             .resource_uri = uri_d,
             .tool_name = tool_d,
             .title = title_d,
-            .tool_input_json = input_d,
-            .tool_result_json = result_d,
         };
     }
 
@@ -97,8 +101,6 @@ pub const PartData = struct {
         gpa.free(self.resource_uri);
         gpa.free(self.tool_name);
         if (self.title) |s| gpa.free(s);
-        if (self.tool_input_json) |s| gpa.free(s);
-        if (self.tool_result_json) |s| gpa.free(s);
         self.* = undefined;
     }
 };
@@ -115,8 +117,13 @@ pub const LaunchSpec = struct {
     resource_uri: []const u8,
     tool_name: []const u8 = "",
     title: ?[]const u8 = null,
-    tool_input_json: ?[]const u8 = null,
-    tool_result_json: ?[]const u8 = null,
+    /// The tool row that opened it (its chat and part id): the engine
+    /// reads that call's input and result from this device's journal.
+    /// Both or neither; none from Settings.
+    chat_id: ?[]const u8 = null,
+    tool_call_id: ?[]const u8 = null,
+    /// The row's own (synced, capped) output, shown while the app loads.
+    preview_text: ?[]const u8 = null,
     /// The one folder the server's config is read from, for the fetch and
     /// every call (Settings' list used it too). Null: the chat's.
     cwd: ?[]const u8 = null,
@@ -196,11 +203,70 @@ pub const State = struct {
     }
 };
 
-/// What went wrong, so the panel can say what to do about it.
-pub const ErrorKind = enum { none, engine_down, disabled, not_found, signed_out, timeout, network, policy, navigated, other };
-pub const Remedy = enum { none, retry, settings, sign_in };
+/// What went wrong, so the panel can say what to do about it. The engine
+/// fails every MCP app request as `<code>: <sentence>` (`mcp_app_*`); the
+/// sentence names no URL, header or path, so the panel shows it and the app
+/// gets the code only. A message without a code (the RPC layer's own, an
+/// older engine's) is read by its words.
+pub const ErrorKind = enum {
+    none,
+    engine_down,
+    signed_out,
+    auth_refused,
+    disabled,
+    not_configured,
+    shadowed,
+    server_changed,
+    unknown_session,
+    payload_mismatch,
+    rejected,
+    too_large,
+    upstream,
+    busy,
+    rate_limited,
+    arguments_rejected,
+    tool_not_allowed,
+    timeout,
+    navigated,
+    other,
+};
+pub const Remedy = enum { none, retry, reopen, settings, sign_in };
+
+const codes = [_]struct { []const u8, ErrorKind }{
+    .{ "mcp_app_busy", .busy },
+    .{ "mcp_app_rate_limited", .rate_limited },
+    .{ "mcp_app_server_changed", .server_changed },
+    .{ "mcp_app_server_shadowed", .shadowed },
+    .{ "mcp_app_auth_refused", .auth_refused },
+    .{ "mcp_app_signed_out", .signed_out },
+    .{ "mcp_app_unknown_session", .unknown_session },
+    .{ "mcp_app_arguments_rejected", .arguments_rejected },
+    .{ "mcp_app_payload_mismatch", .payload_mismatch },
+    .{ "mcp_app_tool_not_allowed", .tool_not_allowed },
+    .{ "mcp_app_invalid_request", .other },
+    .{ "mcp_app_not_configured", .not_configured },
+    .{ "mcp_app_invalid_config", .not_configured },
+    .{ "mcp_app_disabled", .disabled },
+    .{ "mcp_app_url_refused", .auth_refused },
+    .{ "mcp_app_resource_rejected", .rejected },
+    .{ "mcp_app_response_too_large", .too_large },
+    .{ "mcp_app_upstream_error", .upstream },
+};
+
+/// The `mcp_app_*` code a failure starts with, if any.
+pub fn errorCode(msg: []const u8) ?[]const u8 {
+    const colon = std.mem.indexOf(u8, msg, ": ") orelse return null;
+    const code = msg[0..colon];
+    if (!std.mem.startsWith(u8, code, "mcp_app_") or code.len > 48) return null;
+    for (code) |ch| if (!(std.ascii.isLower(ch) or ch == '_')) return null;
+    return code;
+}
 
 pub fn classify(msg: []const u8) ErrorKind {
+    if (errorCode(msg)) |code| {
+        for (codes) |c| if (std.mem.eql(u8, c[0], code)) return c[1];
+        return .other;
+    }
     var buf: [256]u8 = undefined;
     const low = std.ascii.lowerString(&buf, msg[0..@min(msg.len, buf.len)]);
     const has = struct {
@@ -209,26 +275,31 @@ pub fn classify(msg: []const u8) ErrorKind {
         }
     }.f;
     if (has(low, "not connected") or has(low, "disconnected") or has(low, "engine stopped")) return .engine_down;
-    if (has(low, "sign in") or has(low, "signed out") or has(low, "not signed") or has(low, "401") or has(low, "unauthorized")) return .signed_out;
-    if (has(low, "disabled") or has(low, "switched off")) return .disabled;
-    if (has(low, "not found") or has(low, "no mcp server") or has(low, "unknown server") or has(low, "not configured")) return .not_found;
     if (has(low, "timed out") or has(low, "timeout")) return .timeout;
-    if (has(low, "mime") or has(low, "too large") or has(low, "ui://") or has(low, "csp") or has(low, "loopback") or has(low, "not allowed") or has(low, "refused to")) return .policy;
-    if (has(low, "http 5") or has(low, "connect") or has(low, "dns") or has(low, "network") or has(low, "unreachable")) return .network;
     return .other;
 }
 
-/// What happened and what to do, in the panel's words.
+/// What happened, in the panel's words; the engine's sentence follows it.
 pub fn headline(kind: ErrorKind) []const u8 {
     return switch (kind) {
         .none => "",
         .engine_down => "The engine isn't connected. The app loads again when it's back.",
-        .disabled => "This server is switched off. Turn it on in Settings → MCP servers.",
-        .not_found => "This project's MCP settings don't list this server.",
         .signed_out => "This server signs in with Codegraff, and you're signed out.",
+        .auth_refused => "Harness won't connect this server as it's set up.",
+        .disabled => "This server is switched off.",
+        .not_configured => "This server isn't set up for this project.",
+        .shadowed => "This project's .mcp.json points the server somewhere else, so the app wasn't loaded.",
+        .server_changed => "The server's configuration changed since the app opened. Reopen the app.",
+        .unknown_session => "The engine no longer knows this app (it may have restarted).",
+        .payload_mismatch => "The tool row doesn't match this app, so it wasn't loaded.",
+        .rejected => "The server's app isn't one Harness can show safely.",
+        .too_large => "The server sent more than Harness accepts.",
+        .upstream => "The server returned an error.",
+        .busy => "The app has too many calls running.",
+        .rate_limited => "The app is calling its server too often.",
+        .arguments_rejected => "The app sent arguments Harness won't pass on.",
+        .tool_not_allowed => "The app asked for a tool it may not use.",
         .timeout => "The server didn't answer in time.",
-        .network => "The server couldn't be reached.",
-        .policy => "The server's app isn't one Harness can show safely.",
         .navigated => "The app tried to load another page and was stopped. Reload to start it again.",
         .other => "The app couldn't load.",
     };
@@ -236,18 +307,28 @@ pub fn headline(kind: ErrorKind) []const u8 {
 
 pub fn remedy(kind: ErrorKind) Remedy {
     return switch (kind) {
-        .none, .engine_down, .policy => .none,
-        .disabled, .not_found => .settings,
+        .none, .engine_down, .rejected, .too_large, .payload_mismatch, .busy, .rate_limited, .arguments_rejected, .tool_not_allowed => .none,
+        .disabled, .not_configured, .shadowed, .auth_refused => .settings,
         .signed_out => .sign_in,
-        .timeout, .network, .navigated, .other => .retry,
+        .server_changed => .reopen,
+        .unknown_session, .upstream, .timeout, .navigated, .other => .retry,
     };
 }
 
-/// The engine's own words, short: first line, no markup, at most 140 bytes.
+/// The engine's sentence for the panel: after the code, first line, no
+/// markup, at most 160 bytes.
 pub fn errorDetail(msg: []const u8) []const u8 {
-    var end = std.mem.indexOfAny(u8, msg, "\r\n<") orelse msg.len;
-    end = @min(end, 140);
-    return std.mem.trim(u8, msg[0..end], " :");
+    const body = if (errorCode(msg)) |code| msg[code.len + 2 ..] else msg;
+    var end = std.mem.indexOfAny(u8, body, "\r\n<") orelse body.len;
+    end = @min(end, 160);
+    return std.mem.trim(u8, body[0..end], " :");
+}
+
+/// What the app hears of a failed call: the code only, never the sentence.
+pub fn appError(msg: []const u8) struct { code: i32, text: []const u8 } {
+    const kind = classify(msg);
+    const code: i32 = if (kind == .arguments_rejected or kind == .tool_not_allowed) host.rpc_err_invalid_params else host.rpc_err_failed;
+    return .{ .code = code, .text = errorCode(msg) orelse "mcp_app_host_error" };
 }
 
 /// What the app asked for that waits on the person.
@@ -301,8 +382,24 @@ pub const Session = struct {
     tool_name: []u8,
     title: []u8,
     cwd: ?[]u8 = null,
+    /// The tool row that opened it, sent with every fetch; null from Settings.
+    chat_id: ?[]u8 = null,
+    tool_call_id: ?[]u8 = null,
+    /// The tool's input and result, from the fetch reply (this device's
+    /// journal), never from the synced part.
     tool_input_json: ?[]u8 = null,
     tool_result_json: ?[]u8 = null,
+    /// Opened from a tool row, but the reply carried no input or result:
+    /// the tool ran on another computer, or its payload was over the limit.
+    payload_missing: bool = false,
+    /// The row's capped output, shown while the app loads.
+    preview_text: ?[]u8 = null,
+    /// The engine's app session from the last fetch (`appSessionId`); every
+    /// tool call presents it. A reload gets a new one.
+    app_session_id: ?[]u8 = null,
+    /// `mcp_app_unknown_session` reloads the app once by itself; a second in
+    /// a row stops and says so.
+    session_refetched: bool = false,
     saved_view: ?saved.View = null,
     allowed_app_tools: [][]u8 = &.{},
     /// Tools the server marks read-only (`readOnlyAppTools`): no prompt.
@@ -328,8 +425,10 @@ pub const Session = struct {
     /// Tools the person allowed for the rest of this app session.
     grants: std.StringHashMapUnmanaged(void) = .empty,
     in_flight: u8 = 0,
-    call_log: [max_calls_per_window]i64 = @splat(0),
-    call_next: usize = 0,
+    /// The engine's bucket, mirrored: `call_burst` tokens, refilled at
+    /// `call_refill_per_s`; `call_tokens_ms` is when they were counted.
+    call_tokens: f64 = call_burst,
+    call_tokens_ms: i64 = 0,
     last_message_ms: i64 = 0,
     last_link_ms: i64 = 0,
     /// The last press or key in the app's web view (`on_gesture`).
@@ -363,10 +462,13 @@ pub const Session = struct {
         errdefer gpa.free(title_d);
         const cwd_d: ?[]u8 = if (cwd_opt) |c| (if (c.len > 0) try gpa.dupe(u8, c) else null) else null;
         errdefer if (cwd_d) |c| gpa.free(c);
-        const input_d: ?[]u8 = if (spec.tool_input_json) |i| try gpa.dupe(u8, i) else null;
-        errdefer if (input_d) |i| gpa.free(i);
-        const result_d: ?[]u8 = if (spec.tool_result_json) |r| try gpa.dupe(u8, r) else null;
-        errdefer if (result_d) |r| gpa.free(r);
+        const from_row = spec.chat_id != null and spec.tool_call_id != null;
+        const chat_d: ?[]u8 = if (from_row) try gpa.dupe(u8, spec.chat_id.?) else null;
+        errdefer if (chat_d) |c| gpa.free(c);
+        const call_d: ?[]u8 = if (from_row) try gpa.dupe(u8, spec.tool_call_id.?) else null;
+        errdefer if (call_d) |c| gpa.free(c);
+        const preview_d: ?[]u8 = if (spec.preview_text) |t| (if (t.len > 0) try gpa.dupe(u8, t[0..@min(t.len, 1200)]) else null) else null;
+        errdefer if (preview_d) |t| gpa.free(t);
 
         const default_colors = theme.colors(false);
         s.* = .{
@@ -378,8 +480,9 @@ pub const Session = struct {
             .tool_name = tool_d,
             .title = title_d,
             .cwd = cwd_d,
-            .tool_input_json = input_d,
-            .tool_result_json = result_d,
+            .chat_id = chat_d,
+            .tool_call_id = call_d,
+            .preview_text = preview_d,
             .saved_view = spec.saved_view,
             .theme_colors = default_colors,
             .last_theme_hash = host.colorFingerprint(default_colors),
@@ -409,8 +512,9 @@ pub const Session = struct {
         while (git.next()) |k| gpa.free(k.*);
         s.grants.deinit(gpa);
         if (s.cwd) |c| gpa.free(c);
-        if (s.tool_input_json) |i| gpa.free(i);
-        if (s.tool_result_json) |r| gpa.free(r);
+        if (s.chat_id) |c| gpa.free(c);
+        if (s.tool_call_id) |c| gpa.free(c);
+        if (s.preview_text) |t| gpa.free(t);
         if (s.context_note) |cn| gpa.free(cn);
         if (s.err) |e| gpa.free(e);
         gpa.free(s.parent);
@@ -434,6 +538,12 @@ pub const Session = struct {
         freeList(gpa, &s.allowed_app_tools);
         freeList(gpa, &s.read_only_tools);
         freeList(gpa, &s.frame_domains);
+        if (s.tool_input_json) |i| gpa.free(i);
+        if (s.tool_result_json) |r| gpa.free(r);
+        if (s.app_session_id) |id| gpa.free(id);
+        s.tool_input_json = null;
+        s.tool_result_json = null;
+        s.app_session_id = null;
         s.shell_html = null;
         s.shell_csp = null;
         s.loaded_into_native = false;
@@ -630,7 +740,7 @@ pub const Session = struct {
             return;
         }
         s.loading = true;
-        const r = requests.mcpAppFetchResource(s.server_name, s.resource_uri, s.cwd);
+        const r = requests.mcpAppFetchResource(s.server_name, s.resource_uri, s.cwd, s.chat_id, s.tool_call_id);
         const req_id = s.app.engine.call(r.method, r.params, .of(App, s.app, onFetchReply)) orelse {
             s.loading = false;
             s.setError(.engine_down, "Engine not connected");
@@ -657,12 +767,16 @@ pub const Session = struct {
         }
     }
 
+    /// Takes one call from the bucket, false when it's empty.
     fn rateLimited(s: *Session) bool {
         const now = s.app.nowMs();
-        const oldest = s.call_log[s.call_next];
-        if (oldest != 0 and now - oldest < call_window_ms) return true;
-        s.call_log[s.call_next] = now;
-        s.call_next = (s.call_next + 1) % max_calls_per_window;
+        if (s.call_tokens_ms != 0) {
+            const elapsed: f64 = @floatFromInt(@max(0, now - s.call_tokens_ms));
+            s.call_tokens = @min(call_burst, s.call_tokens + elapsed / 1000.0 * call_refill_per_s);
+        }
+        s.call_tokens_ms = now;
+        if (s.call_tokens < 1) return true;
+        s.call_tokens -= 1;
         return false;
     }
 
@@ -833,7 +947,7 @@ pub const Session = struct {
         }
         if (!s.app.engine.up()) return s.replyError(id, host.rpc_err_failed, "The host couldn't complete the call.");
         var owned_rpc_id = host.OwnedRpcId.dupe(gpa, id) catch return;
-        const r = requests.mcpAppCallTool(s.server_name, name, args_val, s.cwd);
+        const r = requests.mcpAppCallTool(s.server_name, name, s.app_session_id orelse "", args_val);
         const req_id = s.app.engine.call(r.method, r.params, .of(App, s.app, onToolCallReply)) orelse {
             owned_rpc_id.deinit(gpa);
             return s.replyError(id, host.rpc_err_failed, "The host couldn't complete the call.");
@@ -993,12 +1107,25 @@ pub const Session = struct {
             read_only.deinit(gpa);
         }
 
+        const session_id: ?[]u8 = if (o.get("appSessionId")) |sv| (if (sv == .string and sv.string.len > 0 and sv.string.len <= 256) try gpa.dupe(u8, sv.string) else null) else null;
+        errdefer if (session_id) |x| gpa.free(x);
+        // The tool's input and result come with the reply, read from this
+        // device's journal; bounded before anything stringifies them.
+        const input_d = try boundedJson(gpa, o.get("toolInput"));
+        errdefer if (input_d) |x| gpa.free(x);
+        const result_d = try boundedJson(gpa, o.get("toolResult"));
+        errdefer if (result_d) |x| gpa.free(x);
+
         s.clearFetchedResource();
         s.shell_html = shell;
         s.shell_csp = shell_csp;
         s.frame_domains = try owned_frames.toOwnedSlice(gpa);
         s.allowed_app_tools = try owned_tools.toOwnedSlice(gpa);
         s.read_only_tools = try read_only.toOwnedSlice(gpa);
+        s.app_session_id = session_id;
+        s.tool_input_json = input_d;
+        s.tool_result_json = result_d;
+        s.payload_missing = s.tool_call_id != null and (input_d == null or result_d == null);
         s.loading = false;
         s.clearError();
         s.loadShellIfReady();
@@ -1122,7 +1249,7 @@ fn onFetchReply(a: *App, id: u64, r: rpc.Reply) void {
         .ok => |v| {
             s.applyResourceResponse(v) catch {
                 s.loading = false;
-                s.setError(.policy, "The server's app page was not in the expected shape.");
+                s.setError(.rejected, "The server's app page was not in the expected shape.");
             };
             a.redraw();
         },
@@ -1140,11 +1267,24 @@ fn onToolCallReply(a: *App, id: u64, r: rpc.Reply) void {
     const tool = if (s.activity) |act| act.toolName() else "";
     switch (r) {
         .err => |msg| {
+            const kind = classify(msg);
             s.activity = Activity.set(.failed, tool, errorDetail(msg));
-            // The engine's words stay in the panel: they can carry URLs and paths.
-            s.replyError(pending.rpc_id.asRef(), host.rpc_err_failed, "The host couldn't complete the call.");
+            // The sentence stays in the panel; the app gets the code only.
+            const to_app = appError(msg);
+            s.replyError(pending.rpc_id.asRef(), to_app.code, to_app.text);
+            switch (kind) {
+                .server_changed, .shadowed, .signed_out, .auth_refused, .disabled, .not_configured => s.setError(kind, msg),
+                // The engine restarted or dropped the app's session: fetch
+                // again once, by itself; a second time in a row, say so.
+                .unknown_session => if (!s.session_refetched) {
+                    s.session_refetched = true;
+                    s.reload();
+                } else s.setError(kind, msg),
+                else => {},
+            }
         },
         .ok => |v| {
+            s.session_refetched = false;
             if (s.in_flight == 0) s.activity = null;
             const reply = host.buildRpcResultValue(a.gpa, pending.rpc_id.asRef(), v) catch return;
             defer a.gpa.free(reply);
@@ -1256,7 +1396,7 @@ fn onListAppsReply(a: *App, id: u64, r: rpc.Reply) void {
         .err => |msg| {
             l.phase = .failed;
             const kind = classify(msg);
-            l.err = std.fmt.allocPrint(gpa, "{s} {s}", .{ headline(kind), if (kind == .other) errorDetail(msg) else "" }) catch null;
+            l.err = std.fmt.allocPrint(gpa, "{s} {s}", .{ headline(kind), errorDetail(msg) }) catch null;
         },
         .ok => |v| {
             var list: std.ArrayList(AppSummary) = .empty;
@@ -1332,14 +1472,18 @@ fn remoteChat(a: *const App, parent: []const u8) ?[]const u8 {
     return if (std.mem.eql(u8, host_id, local)) null else host_id;
 }
 
-pub fn openFromPart(a: *App, parent: []const u8, part: *const PartData, view: ?saved.View) void {
+/// Opens the app a tool row carries: the fetch names the row (`chatId` =
+/// its chat, `toolCallId` = its part id) so the engine returns that call's
+/// input and result from this device's journal.
+pub fn openFromPart(a: *App, parent: []const u8, part_id: []const u8, part: *const PartData, output: []const u8, view: ?saved.View) void {
     open(a, parent, .{
         .server_name = part.server_name,
         .resource_uri = part.resource_uri,
         .tool_name = part.tool_name,
         .title = part.title,
-        .tool_input_json = part.tool_input_json,
-        .tool_result_json = part.tool_result_json,
+        .chat_id = parent,
+        .tool_call_id = part_id,
+        .preview_text = output,
         .saved_view = view,
     });
 }
@@ -1395,7 +1539,7 @@ pub fn open(a: *App, parent: []const u8, spec: LaunchSpec) void {
 
 const testing = std.testing;
 
-test "PartData.parse decodes and frees camelCase SEP-1865 doc payloads cleanly" {
+test "PartData.parse keeps a synced part's identifiers and never reads its payload" {
     var parsed = try json.parseFromSlice(json.Value, testing.allocator,
         \\{
         \\  "serverName": "review-studio",
@@ -1414,11 +1558,12 @@ test "PartData.parse decodes and frees camelCase SEP-1865 doc payloads cleanly" 
     try testing.expectEqualStrings("ui://review/studio.html", pd.resource_uri);
     try testing.expectEqualStrings("open_studio", pd.tool_name);
     try testing.expectEqualStrings("Review Studio", pd.title.?);
-    try testing.expect(pd.tool_input_json != null);
-    try testing.expect(pd.tool_result_json != null);
+    // Identifiers only: the payload fields don't exist on the part.
+    try testing.expect(!@hasField(PartData, "tool_input_json"));
+    try testing.expect(!@hasField(PartData, "tool_result_json"));
 }
 
-test "a synced mcpApp part nested 300 deep keeps its app and drops the payload" {
+test "a synced mcpApp part nested 300 deep keeps its app and is never stringified" {
     var text: std.ArrayList(u8) = .empty;
     defer text.deinit(testing.allocator);
     try text.appendSlice(testing.allocator, "{\"serverName\":\"s\",\"resourceUri\":\"ui://s/a.html\",\"toolName\":\"t\",\"toolInput\":");
@@ -1429,8 +1574,16 @@ test "a synced mcpApp part nested 300 deep keeps its app and drops the payload" 
     defer parsed.deinit();
     var pd = (try PartData.parse(testing.allocator, parsed.value)).?;
     defer pd.deinit(testing.allocator);
-    try testing.expect(pd.tool_input_json == null);
     try testing.expectEqualStrings("ui://s/a.html", pd.resource_uri);
+}
+
+test "an app's server comes only from an mcp__<server>__<tool> name" {
+    try testing.expectEqualStrings("studio", serverOfToolName("mcp__studio__open").?);
+    try testing.expectEqualStrings("a-b.c", serverOfToolName("mcp__a-b.c__x__y").?);
+    try testing.expect(serverOfToolName("open_studio") == null);
+    try testing.expect(serverOfToolName("mcp____open") == null);
+    try testing.expect(serverOfToolName("mcp__studio__") == null);
+    try testing.expect(serverOfToolName("mcp__studio") == null);
 }
 
 const Capture = struct {
@@ -1445,6 +1598,11 @@ const Capture = struct {
 
     fn last(self: *const @This()) []const u8 {
         return if (self.msgs.items.len > 0) self.msgs.items[self.msgs.items.len - 1] else "";
+    }
+
+    fn any(self: *const @This(), needle: []const u8) bool {
+        for (self.msgs.items) |m| if (std.mem.indexOf(u8, m, needle) != null) return true;
+        return false;
     }
 
     fn deinit(self: *@This()) void {
@@ -1470,8 +1628,16 @@ fn setList(gpa: Allocator, names: []const []const u8) ![][]u8 {
     return list;
 }
 
+/// Applies an `McpAppFetchResource` reply to `s`, as `onFetchReply` does.
+fn applyReply(s: *Session, text: []const u8) !void {
+    const v = try json.parseFromSlice(json.Value, testing.allocator, text, .{});
+    defer v.deinit();
+    try s.applyResourceResponse(v.value);
+}
+
 /// A session in a browser tab that is the active one of the open side
-/// panel, in the selected chat: what "on screen" means.
+/// panel, in the selected chat: what "on screen" means. Opened from tool
+/// row `call-1`; its payload came with the fetch reply.
 const OnScreen = struct {
     a: App,
     s: *Session,
@@ -1486,8 +1652,8 @@ const OnScreen = struct {
             .resource_uri = "ui://studio/main.html",
             .tool_name = "open_studio",
             .title = "Studio",
-            .tool_input_json = "{\"node\":\"hero\"}",
-            .tool_result_json = "{\"content\":[],\"structuredContent\":{\"ok\":true}}",
+            .chat_id = "chat-1",
+            .tool_call_id = "call-1",
         }, null);
         b.mcp_app = f.s;
         try f.a.panels.tabs.append(f.a.panels.gpa, .{ .kind = .browser, .browser = b });
@@ -1495,6 +1661,10 @@ const OnScreen = struct {
         f.a.panels.host_open = true;
         f.cap = .{ .gpa = testing.allocator };
         f.s.deliver_override = .{ .ctx = &f.cap, .func = Capture.record };
+        try applyReply(f.s,
+            \\{"html":"<p>app</p>","mimeType":"text/html;profile=mcp-app","csp":{},"allowedAppTools":[],
+            \\ "appSessionId":"sess-1","toolInput":{"node":"hero"},"toolResult":{"content":[],"structuredContent":{"ok":true}}}
+        );
     }
 
     fn deinit(f: *OnScreen) void {
@@ -1734,15 +1904,25 @@ test "app tool calls are capped in flight and per window, and deep arguments are
     );
     try testing.expectEqual(@as(usize, 0), spy.calls);
     s.in_flight = 0;
-    for (0..max_calls_per_window) |_| s.handleBridgeMessage(
+    // The engine's bucket: 8 at once, then 2 a second.
+    for (0..8) |_| s.handleBridgeMessage(
         \\{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"ping"}}
     );
-    try testing.expectEqual(max_calls_per_window, spy.calls);
+    try testing.expectEqual(@as(usize, 8), spy.calls);
     s.handleBridgeMessage(
         \\{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"ping"}}
     );
-    try testing.expectEqual(max_calls_per_window, spy.calls);
+    try testing.expectEqual(@as(usize, 8), spy.calls);
     try testing.expect(std.mem.indexOf(u8, f.cap.last(), "slow down") != null);
+    // Half a second later one more is allowed, and only one.
+    s.call_tokens_ms -= 500;
+    s.handleBridgeMessage(
+        \\{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"ping"}}
+    );
+    s.handleBridgeMessage(
+        \\{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"ping"}}
+    );
+    try testing.expectEqual(@as(usize, 9), spy.calls);
 }
 
 test "an app sees the account only for a server it was shared with" {
@@ -1785,17 +1965,220 @@ test "after the app frame navigates, nothing more is bridged and the panel says 
     try testing.expect(!s.readyToShow());
 }
 
-test "engine errors become a kind with a remedy, and the app gets none of the detail" {
-    try testing.expectEqual(ErrorKind.engine_down, classify("disconnected"));
-    try testing.expectEqual(ErrorKind.disabled, classify("MCP server 'x' is disabled"));
-    try testing.expectEqual(ErrorKind.signed_out, classify("This server requires Sign in with CodeGraff (Settings > Accounts)."));
-    try testing.expectEqual(ErrorKind.not_found, classify("MCP server 'x' not found in /synthetic/.mcp.json"));
-    try testing.expectEqual(ErrorKind.network, classify("MCP 'resources/read' failed with HTTP 500: <html>"));
+test "engine error codes become a kind with a remedy; the sentence is the panel's, the code the app's" {
+    try testing.expectEqual(ErrorKind.engine_down, classify("not connected"));
+    try testing.expectEqual(ErrorKind.busy, classify("mcp_app_busy: This app already has 4 calls running."));
+    try testing.expectEqual(ErrorKind.shadowed, classify("mcp_app_server_shadowed: The project's .mcp.json redefines this server."));
+    try testing.expectEqual(ErrorKind.not_configured, classify("mcp_app_invalid_config: The server entry is not valid."));
+    try testing.expectEqual(ErrorKind.other, classify("mcp_app_something_new: A future code."));
     try testing.expectEqual(ErrorKind.timeout, classify("request timed out"));
     try testing.expectEqual(Remedy.sign_in, remedy(.signed_out));
-    try testing.expectEqual(Remedy.settings, remedy(.disabled));
-    try testing.expectEqual(Remedy.none, remedy(.policy));
-    try testing.expectEqualStrings("MCP 'resources/read' failed with HTTP 500", errorDetail("MCP 'resources/read' failed with HTTP 500: <html><body>"));
+    try testing.expectEqual(Remedy.settings, remedy(.shadowed));
+    try testing.expectEqual(Remedy.reopen, remedy(.server_changed));
+    try testing.expectEqual(Remedy.none, remedy(.payload_mismatch));
+    try testing.expectEqualStrings("This app already has 4 calls running.", errorDetail("mcp_app_busy: This app already has 4 calls running."));
+    try testing.expect(errorCode("Mcp_App_busy: x") == null);
+    try testing.expect(errorCode("mcp_app_busy x") == null);
+    const busy = appError("mcp_app_busy: This app already has 4 calls running.");
+    try testing.expectEqual(host.rpc_err_failed, busy.code);
+    try testing.expectEqualStrings("mcp_app_busy", busy.text);
+    const args = appError("mcp_app_arguments_rejected: Too deep.");
+    try testing.expectEqual(host.rpc_err_invalid_params, args.code);
+    try testing.expectEqualStrings("mcp_app_host_error", appError("disconnected").text);
+}
+
+/// An `OnScreen` app whose tool calls go to a scene engine answering
+/// `McpAppCallTool` (and fetches) with `scene`.
+fn engineScene(f: *OnScreen, scene: []const u8) !void {
+    f.a.engine.scene = try json.parseFromSlice(json.Value, testing.allocator, scene, .{});
+    f.a.engine.state = .connected;
+    f.s.read_only_tools = try setList(testing.allocator, &.{"ping"});
+    f.s.allowed_app_tools = try setList(testing.allocator, &.{"ping"});
+}
+
+fn lastSent(a: *App, method: []const u8) !json.Parsed(json.Value) {
+    var i = a.engine.sent.items.len;
+    while (i > 0) {
+        i -= 1;
+        const v = try json.parseFromSlice(json.Value, testing.allocator, a.engine.sent.items[i], .{});
+        if (std.mem.eql(u8, v.value.object.get("method").?.string, method)) return v;
+        v.deinit();
+    }
+    return error.NotSent;
+}
+
+test "a tool call carries the fetch's appSessionId, and a failed one gives the app only the code" {
+    var f: OnScreen = undefined;
+    try f.init();
+    defer f.deinit();
+    try engineScene(&f,
+        \\{"McpAppCallTool":{"$err":"mcp_app_busy: This app already has 4 calls running."}}
+    );
+    f.s.handleBridgeMessage(
+        \\{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"ping","arguments":{"n":1}}}
+    );
+    {
+        const req = try lastSent(&f.a, "McpAppCallTool");
+        defer req.deinit();
+        const p = req.value.object.get("params").?.object;
+        try testing.expectEqualStrings("sess-1", p.get("appSessionId").?.string);
+        try testing.expect(p.get("cwd") == null);
+    }
+    _ = f.a.engine.pump();
+    try testing.expect(std.mem.indexOf(u8, f.cap.last(), "\"code\":-32000") != null);
+    try testing.expect(std.mem.indexOf(u8, f.cap.last(), "\"mcp_app_busy\"") != null);
+    try testing.expect(!f.cap.any("4 calls running"));
+    try testing.expectEqualStrings("This app already has 4 calls running.", f.s.activity.?.detailText());
+    // A busy call fails that call only; the app stays.
+    try testing.expectEqual(ErrorKind.none, f.s.err_kind);
+}
+
+test "rejected arguments fail the call -32602; a changed server asks for a reopen" {
+    var f: OnScreen = undefined;
+    try f.init();
+    defer f.deinit();
+    try engineScene(&f,
+        \\{"McpAppCallTool":{"$seq":[{"$err":"mcp_app_arguments_rejected: The arguments are nested too deeply."},
+        \\  {"$err":"mcp_app_server_changed: The server's configuration changed since the app opened."}]}}
+    );
+    f.s.handleBridgeMessage(
+        \\{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"ping"}}
+    );
+    _ = f.a.engine.pump();
+    try testing.expect(std.mem.indexOf(u8, f.cap.last(), "\"code\":-32602") != null);
+    f.s.handleBridgeMessage(
+        \\{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"ping"}}
+    );
+    _ = f.a.engine.pump();
+    try testing.expect(std.mem.indexOf(u8, f.cap.last(), "mcp_app_server_changed") != null);
+    try testing.expectEqual(ErrorKind.server_changed, f.s.err_kind);
+    try testing.expectEqual(Remedy.reopen, remedy(f.s.err_kind));
+}
+
+test "an unknown app session fetches the app again by itself, once" {
+    var f: OnScreen = undefined;
+    try f.init();
+    defer f.deinit();
+    try engineScene(&f,
+        \\{"McpAppCallTool":{"$err":"mcp_app_unknown_session: Harness doesn't know this app session."},
+        \\ "McpAppFetchResource":{"html":"<p>app</p>","mimeType":"text/html;profile=mcp-app","csp":{},"allowedAppTools":["ping"],"appSessionId":"sess-2"}}
+    );
+    const fetches_before = countSent(&f.a, "McpAppFetchResource");
+    f.s.handleBridgeMessage(
+        \\{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"ping"}}
+    );
+    _ = f.a.engine.pump();
+    try testing.expectEqual(fetches_before + 1, countSent(&f.a, "McpAppFetchResource"));
+    _ = f.a.engine.pump();
+    try testing.expectEqualStrings("sess-2", f.s.app_session_id.?);
+    try testing.expectEqual(ErrorKind.none, f.s.err_kind);
+    // The new session is unknown too: no second fetch; the panel says so.
+    f.s.read_only_tools = try setList(testing.allocator, &.{"ping"});
+    f.s.handleBridgeMessage(
+        \\{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"ping"}}
+    );
+    {
+        const req = try lastSent(&f.a, "McpAppCallTool");
+        defer req.deinit();
+        try testing.expectEqualStrings("sess-2", req.value.object.get("params").?.object.get("appSessionId").?.string);
+    }
+    _ = f.a.engine.pump();
+    try testing.expectEqual(fetches_before + 1, countSent(&f.a, "McpAppFetchResource"));
+    try testing.expectEqual(ErrorKind.unknown_session, f.s.err_kind);
+}
+
+fn countSent(a: *App, method: []const u8) usize {
+    var n: usize = 0;
+    for (a.engine.sent.items) |frame| if (std.mem.indexOf(u8, frame, method) != null) {
+        n += 1;
+    };
+    return n;
+}
+
+test "a fetch from a tool row names the row; from Settings it doesn't; the payload is the reply's" {
+    var a: App = .init(testing.allocator, testing.io, 1);
+    defer a.deinit();
+    a.engine.scene = try json.parseFromSlice(json.Value, testing.allocator,
+        \\{"McpAppFetchResource":{"html":"<p>app</p>","mimeType":"text/html;profile=mcp-app","csp":{},"allowedAppTools":[],"appSessionId":"s1"}}
+    , .{});
+    a.engine.state = .connected;
+    const row = try Session.create(&a, "chat-1", .{ .server_name = "studio", .resource_uri = "ui://studio/a.html", .chat_id = "chat-1", .tool_call_id = "call-9" }, "/synthetic/p");
+    defer row.destroy();
+    row.fetchResource();
+    {
+        const req = try lastSent(&a, "McpAppFetchResource");
+        defer req.deinit();
+        const p = req.value.object.get("params").?.object;
+        try testing.expectEqualStrings("chat-1", p.get("chatId").?.string);
+        try testing.expectEqualStrings("call-9", p.get("toolCallId").?.string);
+        try testing.expectEqualStrings("/synthetic/p", p.get("cwd").?.string);
+    }
+    _ = a.engine.pump();
+    // The reply had no payload (the tool ran elsewhere): the panel says so.
+    try testing.expect(row.payload_missing);
+    try testing.expect(row.tool_input_json == null);
+
+    const listed = try Session.create(&a, "chat-1", .{ .server_name = "studio", .resource_uri = "ui://studio/a.html" }, null);
+    defer listed.destroy();
+    listed.fetchResource();
+    {
+        const req = try lastSent(&a, "McpAppFetchResource");
+        defer req.deinit();
+        const p = req.value.object.get("params").?.object;
+        try testing.expect(p.get("chatId") == null);
+        try testing.expect(p.get("toolCallId") == null);
+    }
+    _ = a.engine.pump();
+    try testing.expect(!listed.payload_missing);
+}
+
+test "the app's tool input and result come from the fetch reply and are bounded" {
+    var a: App = .init(testing.allocator, testing.io, 1);
+    defer a.deinit();
+    const s = try Session.create(&a, "chat-1", .{ .server_name = "studio", .resource_uri = "ui://studio/a.html", .chat_id = "chat-1", .tool_call_id = "call-1" }, null);
+    defer s.destroy();
+    var cap: Capture = .{ .gpa = testing.allocator };
+    defer cap.deinit();
+    s.deliver_override = .{ .ctx = &cap, .func = Capture.record };
+    var deep: std.ArrayList(u8) = .empty;
+    defer deep.deinit(testing.allocator);
+    try deep.appendSlice(testing.allocator, "{\"html\":\"<p>a</p>\",\"csp\":{},\"appSessionId\":\"s\",\"toolResult\":{\"content\":[]},\"toolInput\":");
+    for (0..300) |_| try deep.append(testing.allocator, '[');
+    for (0..300) |_| try deep.append(testing.allocator, ']');
+    try deep.append(testing.allocator, '}');
+    try applyReply(s, deep.items);
+    try testing.expect(s.tool_input_json == null);
+    try testing.expect(s.payload_missing);
+    try applyReply(s,
+        \\{"html":"<p>a</p>","csp":{},"appSessionId":"s2","toolInput":{"lane":"next"},"toolResult":{"content":[{"type":"text","text":"done"}]}}
+    );
+    try testing.expect(!s.payload_missing);
+    s.handleBridgeMessage(
+        \\{"jsonrpc":"2.0","method":"ui/notifications/initialized"}
+    );
+    try testing.expect(cap.any("\"lane\":\"next\""));
+    try testing.expect(cap.any("ui/notifications/tool-result"));
+}
+
+test "a fetch refused for a shadowed server or a mismatched row loads nothing and says why" {
+    var a: App = .init(testing.allocator, testing.io, 1);
+    defer a.deinit();
+    a.engine.scene = try json.parseFromSlice(json.Value, testing.allocator,
+        \\{"McpAppFetchResource":{"$seq":[{"$err":"mcp_app_server_shadowed: The project's .mcp.json points this server at another address."},
+        \\  {"$err":"mcp_app_payload_mismatch: The tool row belongs to another server."}]}}
+    , .{});
+    a.engine.state = .connected;
+    const s = try Session.create(&a, "chat-1", .{ .server_name = "studio", .resource_uri = "ui://studio/a.html", .chat_id = "chat-1", .tool_call_id = "call-1" }, null);
+    defer s.destroy();
+    s.fetchResource();
+    _ = a.engine.pump();
+    try testing.expectEqual(ErrorKind.shadowed, s.err_kind);
+    try testing.expectEqualStrings("The project's .mcp.json points this server at another address.", s.err.?);
+    try testing.expect(s.shell_html == null and !s.readyToShow());
+    s.fetchResource();
+    _ = a.engine.pump();
+    try testing.expectEqual(ErrorKind.payload_mismatch, s.err_kind);
+    try testing.expect(s.shell_html == null);
 }
 
 test "Settings' app list and the app it opens read the same folder's config" {

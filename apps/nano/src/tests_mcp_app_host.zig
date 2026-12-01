@@ -219,11 +219,12 @@ test "isolated WKWebView enforces double sandbox and completes full SEP-1865 rou
         .resource_uri = "ui://studio/card.html",
         .tool_name = "open_studio",
         .title = "Studio E2E",
-        .tool_input_json = "{\"node\":\"hero\"}",
-        .tool_result_json = "{\"content\":[],\"structuredContent\":{\"ready\":true}}",
     });
     defer r.deinit();
     const s = r.s;
+    // As the fetch reply brings them (`toolInput` / `toolResult`).
+    s.tool_input_json = try testing.allocator.dupe(u8, "{\"node\":\"hero\"}");
+    s.tool_result_json = try testing.allocator.dupe(u8, "{\"content\":[],\"structuredContent\":{\"ready\":true}}");
     r.a.account.codegraff.signed_in = true;
     r.a.account.codegraff.who = try testing.allocator.dupe(u8, "user@example.com");
     // The account reaches an app only for a server it was shared with.

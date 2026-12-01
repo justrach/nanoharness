@@ -127,6 +127,16 @@ fn drawMcpApp(c: *ui.Context, a: *App, k: theme.Colors, b: *Browser, s: *mcp_app
     if (s.activity) |act| mcpActivity(c, k, act);
     if (s.prompt) |p| mcpPrompt(c, k, s, p);
     if (s.err) |detail| mcpError(c, a, k, b, s, detail);
+    if (s.payload_missing and s.err == null) {
+        // Said, not left as an app that silently shows nothing.
+        ui.key(c, "mcp-app-payload-missing");
+        const line = ui.div(c).row().wFull().px(12).py(6).gap(6).itemsCenter().bg(k.ink(if (k.dark) 0.035 else 0.025));
+        defer line.end();
+        const room = if (c.rects.get(c.node(line.index).id)) |r| r.w - 24 else 360;
+        const words = ui.div(c).column().w(@max(120, room));
+        defer words.end();
+        ui.text(c, "The app opened without its tool's input and result: they stay on the computer that ran the tool, or were too large to pass on.", .{ .size = 11.5, .line_height = 17, .wrap = true, .color = k.muted });
+    }
     const body = ui.div(c).column().wFull().grow().h(0).px(16).center().gap(8);
     defer body.end();
     b.body_node = c.node(body.index).id;
@@ -139,8 +149,8 @@ fn drawMcpApp(c: *ui.Context, a: *App, k: theme.Colors, b: *Browser, s: *mcp_app
         ui.key(c, "mcp-app-loading");
         ui.text(c, c.print("Loading {s}…", .{s.title}), .{ .size = 12, .color = k.muted });
     }
-    // The tool's own result while the app loads, or when it can't.
-    if (s.loading or s.err != null) if (mcp_apps.resultText(c.alloc(), s.tool_result_json)) |text| {
+    // The tool's own output while the app loads, or when it can't.
+    if (s.loading or s.err != null) if (s.preview_text orelse mcp_apps.resultText(c.alloc(), s.tool_result_json)) |text| {
         const room = @max(120, if (c.rects.get(b.body_node)) |r| r.w - 32 else 320);
         const col = ui.div(c).column().w(@min(room, 520)).gap(4);
         defer col.end();
@@ -279,6 +289,7 @@ fn mcpError(c: *ui.Context, a: *App, k: theme.Colors, b: *Browser, s: *mcp_apps.
     switch (mcp_apps.remedy(s.err_kind)) {
         .none => {},
         .retry => if (panelButton(c, k, "Try again", false)) b.reload(),
+        .reopen => if (panelButton(c, k, "Reopen app", true)) b.reload(),
         .settings => if (panelButton(c, k, "Open MCP settings", false)) {
             a.settings.setSection(.mcp);
             @import("view_settings.zig").open(a);

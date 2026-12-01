@@ -103,6 +103,10 @@ pub const Part = struct {
     subagent_tail: []u8 = &.{},
     saved_view: ?@import("saved_view.zig").View = null,
     mcp_app: ?@import("app_mcp_apps.zig").PartData = null,
+    /// The MCP server the call itself names (`{kind: "mcp", server}` or a
+    /// tool called `mcp__<server>__<tool>`); empty for any other call. An
+    /// `mcpApp` naming another server is dropped (the engine's rule too).
+    mcp_server: []u8 = &.{},
     /// An edit's lines added and removed (`diffStats`, or its inline
     /// `diff`), and the stats' paths one to a line when they name any.
     additions: u64 = 0,
@@ -157,6 +161,7 @@ pub const Part = struct {
         gpa.free(p.artifact_visibility);
         gpa.free(p.artifact_url);
         if (p.mcp_app) |*m| m.deinit(gpa);
+        gpa.free(p.mcp_server);
         p.text.deinit(gpa);
         if (p.arena) |a| {
             a.deinit();
@@ -428,6 +433,12 @@ fn parsePart(gpa: Allocator, o: json.ObjectMap) !Part {
             if (string(o.get("subagentTail"))) |s| p.subagent_tail = try gpa.dupe(u8, s);
             if (o.get("view")) |v| p.saved_view = @import("saved_view.zig").View.parse(v);
             if (o.get("mcpApp")) |v| p.mcp_app = try @import("app_mcp_apps.zig").PartData.parse(gpa, v);
+            // An app belongs to the server the call itself ran on, never to
+            // whatever server another field names.
+            if (p.mcp_app) |*m| if (!std.mem.eql(u8, m.server_name, p.mcp_server)) {
+                m.deinit(gpa);
+                p.mcp_app = null;
+            };
             try diffStats(gpa, &p, o);
         },
         .input => {
@@ -549,6 +560,12 @@ fn toolCall(gpa: Allocator, p: *Part, call: ?json.Value) !void {
             m.item_tokens = uint(i.object.get("itemTokens"));
         };
         p.compaction = m;
+    }
+    const call_kind = string(o.get("kind")) orelse "";
+    if (std.mem.eql(u8, call_kind, "mcp")) {
+        if (string(o.get("server"))) |s| p.mcp_server = try gpa.dupe(u8, s);
+    } else if (std.mem.eql(u8, call_kind, "unknown")) {
+        if (@import("app_mcp_apps.zig").serverOfToolName(string(o.get("name")) orelse "")) |s| p.mcp_server = try gpa.dupe(u8, s);
     }
     p.agent = @import("agent_link.zig").isAgent(o);
     if (@import("agent_link.zig").communication(o)) |outgoing| {
@@ -709,12 +726,34 @@ test "a tool part with mcpApp metadata decodes cleanly" {
     defer t.deinit();
     try applyText(&t,
         \\{"reset":[{"id":"a","role":"assistant","parts":[{"kind":"tool","id":"m1","resolved":true,"isError":false,
-        \\  "call":{"kind":"exec","command":"mcp__studio__open_studio"},
-        \\  "mcpApp":{"serverName":"studio","resourceUri":"ui://studio/main.html","toolName":"open_studio","title":"Review Studio","toolInput":{"node":"root"}}}]}]}
+        \\  "call":{"kind":"mcp","server":"studio","tool":"open_studio"},
+        \\  "mcpApp":{"serverName":"studio","resourceUri":"ui://studio/main.html","toolName":"open_studio","title":"Review Studio","toolInput":{"node":"root"}}},
+        \\ {"kind":"tool","id":"m2","resolved":true,"call":{"kind":"unknown","name":"mcp__studio__open_studio"},
+        \\  "mcpApp":{"serverName":"studio","resourceUri":"ui://studio/main.html","toolName":"open_studio"}},
+        \\ {"kind":"tool","id":"m3","resolved":true,"call":{"kind":"unknown","name":"mcp__other__open_studio"},
+        \\  "mcpApp":{"serverName":"studio","resourceUri":"ui://studio/main.html","toolName":"open_studio"}},
+        \\ {"kind":"tool","id":"m4","resolved":true,"call":{"kind":"exec","command":"mcp__studio__open_studio"},
+        \\  "mcpApp":{"serverName":"studio","resourceUri":"ui://studio/main.html","toolName":"open_studio"}}]}]}
     );
     const p = &t.entries.items[0].parts.items[0];
     try testing.expect(p.mcp_app != null);
     try testing.expectEqualStrings("studio", p.mcp_app.?.server_name);
     try testing.expectEqualStrings("ui://studio/main.html", p.mcp_app.?.resource_uri);
     try testing.expectEqualStrings("Review Studio", p.mcp_app.?.title.?);
+    try testing.expect(t.entries.items[0].parts.items[1].mcp_app != null);
+}
+
+test "an mcpApp part counts only for the server its own tool call names" {
+    var t: Transcript = .{ .gpa = testing.allocator };
+    defer t.deinit();
+    try applyText(&t,
+        \\{"reset":[{"id":"a","role":"assistant","parts":[
+        \\ {"kind":"tool","id":"other","resolved":true,"call":{"kind":"unknown","name":"mcp__other__open_studio"},
+        \\  "mcpApp":{"serverName":"studio","resourceUri":"ui://studio/main.html","toolName":"open_studio"}},
+        \\ {"kind":"tool","id":"plain","resolved":true,"call":{"kind":"exec","command":"mcp__studio__open_studio"},
+        \\  "mcpApp":{"serverName":"studio","resourceUri":"ui://studio/main.html","toolName":"open_studio"}}]}]}
+    );
+    // Another server's call, and a call with no MCP identity at all.
+    try testing.expect(t.entries.items[0].parts.items[0].mcp_app == null);
+    try testing.expect(t.entries.items[0].parts.items[1].mcp_app == null);
 }

@@ -347,9 +347,15 @@ test "a tool row with an mcp app keeps its output and opens the app from its own
     try h.transcript(
         \\{"reset":[{"id":"answer","role":"assistant","parts":[
         \\ {"id":"board","kind":"tool","resolved":true,"isError":true,"output":"synthetic board error: lane not found",
-        \\  "call":{"kind":"unknown","name":"show_board"},
-        \\  "mcpApp":{"serverName":"demo-board","resourceUri":"ui://demo-board/board.html","toolName":"show_board","title":"Demo board","toolInput":{"lane":"synthetic"}}}]}]}
+        \\  "call":{"kind":"unknown","name":"mcp__demo-board__show_board"},
+        \\  "mcpApp":{"serverName":"demo-board","resourceUri":"ui://demo-board/board.html","toolName":"show_board","title":"Demo board","toolInput":{"lane":"from-the-doc"}}}]}]}
     );
+    h.a.engine.scene = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\{"McpAppFetchResource":{"html":"<p>board</p>","mimeType":"text/html;profile=mcp-app","csp":{},"allowedAppTools":[],
+        \\  "appSessionId":"synthetic-session","toolInput":{"lane":"from-the-journal"},"toolResult":{"content":[]}},
+        \\ "FocusChat":{},"WatchDocMessages":[]}
+    , .{});
+    h.a.engine.state = .connected;
     // A finished turn folds its tools into a group; open it.
     try h.t.clickText("Called 1 tool · 1 failed");
     h.t.settle(0.3);
@@ -381,7 +387,30 @@ test "a tool row with an mcp app keeps its output and opens the app from its own
     try testing.expectEqual(@as(usize, 1), h.a.panels.tabs.items.len);
     const s = h.a.panels.tabs.items[0].browser.?.mcp_app orelse return error.NotAnMcpAppTab;
     try testing.expectEqualStrings("Demo board", s.title);
-    try testing.expect(std.mem.indexOf(u8, s.tool_input_json orelse "", "synthetic") != null);
+    // The fetch names the row, and the app's input is the reply's, not the doc's.
+    var named = false;
+    for (h.a.engine.sent.items) |frame| if (std.mem.indexOf(u8, frame, "McpAppFetchResource") != null) {
+        named = std.mem.indexOf(u8, frame, "\"chatId\":\"synthetic-parent\"") != null and std.mem.indexOf(u8, frame, "\"toolCallId\":\"board\"") != null;
+    };
+    try testing.expect(named);
+    h.t.settle(0.2);
+    try testing.expect(std.mem.indexOf(u8, s.tool_input_json orelse "", "from-the-journal") != null);
+    try testing.expectEqualStrings("synthetic-session", s.app_session_id.?);
+}
+
+test "a tool row whose mcp app names another server than its call offers no app" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    try h.transcript(
+        \\{"reset":[{"id":"answer","role":"assistant","parts":[
+        \\ {"id":"board","kind":"tool","resolved":true,"output":"ok",
+        \\  "call":{"kind":"unknown","name":"mcp__other-server__show_board"},
+        \\  "mcpApp":{"serverName":"demo-board","resourceUri":"ui://demo-board/board.html","toolName":"show_board","title":"Demo board"}}]}]}
+    );
+    try h.t.clickText("Called 1 tool");
+    h.t.settle(0.3);
+    try testing.expect(!h.t.hasText("Open app"));
 }
 
 test "a link opens beside the chat at the side pane's width" {
