@@ -22,8 +22,8 @@ All data is synthetic.
 
 | Id | Behaviour | Test | Status |
 |---|---|---|---|
-| PF-1 | The decision table (truthy values, `0`/`false` not set, both set, consent off) matches the shared vector | Rust `privacy::tests::killswitch_matches_protocol_vectors` (proto and engine); Zig `privacy killswitch matches protocol vectors`; Swift `ParityTests.testPrivacyKillswitchMatchesTheSharedVector` | pass (Rust, Zig); Swift see below |
-| PF-2 | No telemetry ID is written under `DO_NOT_TRACK` or opt-out | Rust `privacy::tests::do_not_track_does_not_write_a_telemetry_id_file`, `do_not_track_writes_no_telemetry_id_file`; Zig `DO_NOT_TRACK=1 does not write a telemetry ID file`; Swift `PerfOTLPTests.testDoNotTrackBlocksSharingAndSkipsAnInstallId` | pass (Rust, Zig) |
+| PF-1 | The decision table (truthy values, `0`/`false` not set, both set, consent off) matches the shared vector | Rust `privacy::tests::killswitch_matches_protocol_vectors` (proto and engine); Zig `privacy killswitch matches protocol vectors`; Swift `ParityTests.testPrivacyKillswitchMatchesTheSharedVector` | pass (Rust, Zig, Swift) |
+| PF-2 | No telemetry ID is written under `DO_NOT_TRACK` or opt-out | Rust `privacy::tests::do_not_track_does_not_write_a_telemetry_id_file`, `do_not_track_writes_no_telemetry_id_file`; Zig `DO_NOT_TRACK=1 does not write a telemetry ID file`; Swift `PerfOTLPTests.testDoNotTrackBlocksSharingAndSkipsAnInstallId` | pass (Rust, Zig, Swift) |
 | PF-3 | Desktop responsiveness stats stay off under `DO_NOT_TRACK` though the user opted in | Zig `DO_NOT_TRACK=1 blocks desktop performance even when the user opted in` (fails on `main`) | pass |
 | PF-4 | Same under `HARNESS_OFFLINE` | Zig `HARNESS_OFFLINE=1 blocks desktop performance even when the user opted in` (fails on `main`) | pass |
 | PF-5 | Neither variable set (or set to `0` / `false`): opted-in stats run, opted-out stay off, as on `main` | Zig `neither privacy variable set: opted-in desktop performance runs as on main` | pass |
@@ -34,7 +34,7 @@ All data is synthetic.
 | PF-10 | Every background entry point consults the killswitch: engine background services and release checker, agent update `start` and the recheck on watch, commit avatar lookup, `CheckForUpdates` / `CheckHarnessUpdates` messages, adapter prewarm, codedb and graff checks | Rust `privacy::tests::every_background_entry_point_consults_the_killswitch` | pass |
 | PF-11 | Same in the desktop app: stats consent (frame and toggle), scheduled and clicked update checks, graff check, engine updater, daemon and CLI, logo fetches | Zig `privacy killswitch: every background network entry point consults it` | pass |
 | PF-12 | A new HTTP or WebSocket client in `crates/engine`, `crates/harness` or `crates/sync` must be gated or listed as product network with a reason | Rust `privacy::tests::every_http_client_is_classified` | pass |
-| PF-13 | iOS crash uploads stop under either variable even with the toggle on | Swift `CrashReportsTests.testDoNotTrackAndOfflineStopUploadsEvenWhenTheToggleIsOn` | see below |
+| PF-13 | iOS crash uploads stop under either variable even with the toggle on | Swift `CrashReportsTests.testDoNotTrackAndOfflineStopUploadsEvenWhenTheToggleIsOn` | pass |
 
 ## Mutation pass
 
@@ -59,7 +59,8 @@ fail with a named error instead, and `handle` was added to PF-11's list.
 M1 and M2 are `main`'s code for those functions, so PF-3, PF-4 and PF-6 fail
 on `main`.
 
-## Not run here
+## iOS
 
-PF-1 (Swift), PF-2 (Swift) and PF-13 are the pull request's iOS tests; their
-results are reported with the pull request.
+PF-1 (Swift), PF-2 (Swift) and PF-13 ran locally on an iOS 27.2 simulator:
+`ParityTests`, `CrashReportsTests` and `PerfOTLPTests`, 51 passed, 0 failed.
+No mutants were run on the Swift side.
