@@ -12,7 +12,8 @@ fn vectors() -> Value {
     serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
 }
 
-/// An entry as the vectors describe it: id, role, and its streamable texts.
+/// An entry as the vectors describe it: id, role, its streamable texts, and
+/// where a sent prompt's quotes came from when it has any.
 fn summary(e: &SessionMessageEntry) -> Value {
     let texts: Vec<&str> = e
         .parts
@@ -25,7 +26,11 @@ fn summary(e: &SessionMessageEntry) -> Value {
         })
         .collect();
     let role = serde_json::to_value(e.role).unwrap();
-    json!({ "id": e.id, "role": role, "texts": texts })
+    let mut summary = json!({ "id": e.id, "role": role, "texts": texts });
+    if !e.prompt_quotes.is_empty() {
+        summary["promptQuotes"] = serde_json::to_value(&e.prompt_quotes).unwrap();
+    }
+    summary
 }
 
 #[test]
