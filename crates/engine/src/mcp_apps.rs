@@ -629,6 +629,24 @@ fn parse_sse_jsonrpc(body: &str, expected_id: u64) -> Option<Value> {
     last_match
 }
 
+/// Read a response body chunk by chunk and give up as soon as it passes
+/// `cap`, whether or not the server declared a `Content-Length`: a chunked
+/// body is never buffered whole. Dropping the response closes the connection.
+async fn read_body_capped(mut resp: reqwest::Response, cap: usize) -> Result<Vec<u8>, McpAppError> {
+    let mut body = Vec::new();
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|e| transport_error("MCP HTTP body read failed", e))?
+    {
+        if body.len() + chunk.len() > cap {
+            return Err(McpAppError::ResponseTooLarge);
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
+}
+
 struct McpHttpSession {
     client: reqwest::Client,
     config: ResolvedServerConfig,
@@ -707,14 +725,8 @@ impl McpHttpSession {
             return Err(McpAppError::ResponseTooLarge);
         }
 
-        let bytes = resp
-            .bytes()
-            .await
-            .map_err(|e| transport_error("MCP HTTP body read failed", e))?;
-        if bytes.len() > MAX_HTTP_BODY_BYTES {
-            return Err(McpAppError::ResponseTooLarge);
-        }
-        let text = String::from_utf8(bytes.to_vec())
+        let bytes = read_body_capped(resp, MAX_HTTP_BODY_BYTES).await?;
+        let text = String::from_utf8(bytes)
             .map_err(|_| McpAppError::Upstream("MCP HTTP response was not valid UTF-8".into()))?;
         Ok((status, content_type, text))
     }
@@ -1439,6 +1451,12 @@ mod tests {
         Normal,
         /// Answer every request with a 307 to the given URL.
         Redirect(String),
+        /// Answer every request with a chunked body (no `Content-Length`) of
+        /// `total` bytes, recording how much the client accepted.
+        ChunkedFlood {
+            total: usize,
+            written: Arc<std::sync::atomic::AtomicUsize>,
+        },
     }
 
     /// A Streamable HTTP MCP server on loopback that records every raw
@@ -1502,6 +1520,26 @@ mod tests {
                             "HTTP/1.1 307 Temporary Redirect\r\nLocation: {target}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
                         );
                         let _ = stream.write_all(reply.as_bytes()).await;
+                        return;
+                    }
+                    if let MockMode::ChunkedFlood { total, written } = &mode {
+                        let head = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
+                        if stream.write_all(head.as_bytes()).await.is_err() {
+                            return;
+                        }
+                        let chunk = vec![b' '; 64 * 1024];
+                        let mut frame = format!("{:x}\r\n", chunk.len()).into_bytes();
+                        frame.extend_from_slice(&chunk);
+                        frame.extend_from_slice(b"\r\n");
+                        let mut sent = 0usize;
+                        while sent < *total {
+                            if stream.write_all(&frame).await.is_err() {
+                                return;
+                            }
+                            sent += chunk.len();
+                            written.store(sent, std::sync::atomic::Ordering::SeqCst);
+                        }
+                        let _ = stream.write_all(b"0\r\n\r\n").await;
                         return;
                     }
                     let result = match method {
@@ -1856,6 +1894,43 @@ mod tests {
         .unwrap_err();
         assert_eq!(err.code(), "mcp_app_upstream_error");
         assert!(requests(&target_log).is_empty());
+    }
+
+    /// M5: a chunked body with no `Content-Length` is abandoned at the 8 MiB
+    /// cap instead of being buffered whole. On the PR head the client read
+    /// all 256 MiB before rejecting it.
+    #[tokio::test]
+    async fn a_chunked_body_is_cut_off_at_the_cap() {
+        let written = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let total = 256 * 1024 * 1024;
+        let (url, _log) = spawn_mock(MockMode::ChunkedFlood {
+            total,
+            written: written.clone(),
+        })
+        .await;
+        let home = tempfile::tempdir().unwrap();
+        write_user_config(home.path(), json!({"x": {"url": url}}));
+        let err = fetch_resource(
+            &McpAppSessions::default(),
+            home.path(),
+            None,
+            "x",
+            "ui://mock/studio.html",
+            None,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code(), "mcp_app_response_too_large", "{err}");
+        // Let the server notice the closed connection.
+        for _ in 0..50 {
+            tokio::task::yield_now().await;
+        }
+        let accepted = written.load(std::sync::atomic::Ordering::SeqCst);
+        // The cap plus whatever the kernel's socket buffers held.
+        assert!(
+            accepted < 64 * 1024 * 1024,
+            "the client accepted {accepted} of {total} bytes"
+        );
     }
 
     #[test]
