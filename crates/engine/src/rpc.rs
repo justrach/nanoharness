@@ -4784,7 +4784,7 @@ impl RpcService for EngineRpc {
                     cg_key.as_deref(),
                 )
                 .await
-                .map_err(|e| RpcError::Failed(e.to_string()))?;
+                .map_err(|e| RpcError::Failed(e.log_and_describe(methods::MCP_APP_LIST)))?;
                 RpcReply::value(&apps)
             }
             methods::MCP_APP_FETCH_RESOURCE => {
@@ -4800,7 +4800,9 @@ impl RpcService for EngineRpc {
                     cg_key.as_deref(),
                 )
                 .await
-                .map_err(|e| RpcError::Failed(e.to_string()))?;
+                .map_err(|e| {
+                    RpcError::Failed(e.log_and_describe(methods::MCP_APP_FETCH_RESOURCE))
+                })?;
                 RpcReply::value(&resource)
             }
             methods::MCP_APP_CALL_TOOL => {
@@ -4817,7 +4819,7 @@ impl RpcService for EngineRpc {
                     cg_key.as_deref(),
                 )
                 .await
-                .map_err(|e| RpcError::Failed(e.to_string()))?;
+                .map_err(|e| RpcError::Failed(e.log_and_describe(methods::MCP_APP_CALL_TOOL)))?;
                 RpcReply::value(&result)
             }
             methods::BOTS_STATE => {

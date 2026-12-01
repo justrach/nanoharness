@@ -14,7 +14,97 @@ use harness_proto::{
 };
 use serde_json::{Value, json};
 
-use crate::EngineError;
+/// A failed MCP Apps relay request.
+///
+/// `Display` is what leaves the engine (and may reach the app's WebKit
+/// frame): `<code>: <generic sentence>`. It never carries a URL, query
+/// string, header, server-supplied text or local path. [`Self::detail`]
+/// keeps the specifics for the engine's local log only, and never includes
+/// request headers (so never the bearer).
+#[derive(Debug)]
+pub enum McpAppError {
+    /// The request itself was malformed (static reason, safe to show).
+    InvalidRequest(&'static str),
+    /// No usable entry for the server name in either config file.
+    NotConfigured(String),
+    /// A config file could not be read or parsed.
+    InvalidConfig(String),
+    Disabled,
+    /// The server URL is not `https://` or loopback `http://`.
+    UrlRefused,
+    /// `useCodegraffAuth` with no CodeGraff key.
+    SignedOut,
+    ToolNotAllowed,
+    /// The `ui://` resource failed validation (static reason, safe to show).
+    ResourceRejected(&'static str),
+    ResponseTooLarge,
+    /// Transport, HTTP status or JSON-RPC failure.
+    Upstream(String),
+}
+
+impl McpAppError {
+    /// Stable machine-readable code; the desktop maps these to UI copy.
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::InvalidRequest(_) => "mcp_app_invalid_request",
+            Self::NotConfigured(_) => "mcp_app_not_configured",
+            Self::InvalidConfig(_) => "mcp_app_invalid_config",
+            Self::Disabled => "mcp_app_disabled",
+            Self::UrlRefused => "mcp_app_url_refused",
+            Self::SignedOut => "mcp_app_signed_out",
+            Self::ToolNotAllowed => "mcp_app_tool_not_allowed",
+            Self::ResourceRejected(_) => "mcp_app_resource_rejected",
+            Self::ResponseTooLarge => "mcp_app_response_too_large",
+            Self::Upstream(_) => "mcp_app_upstream_error",
+        }
+    }
+
+    fn message(&self) -> &'static str {
+        match self {
+            Self::InvalidRequest(reason) | Self::ResourceRejected(reason) => reason,
+            Self::NotConfigured(_) => "this MCP server is not configured",
+            Self::InvalidConfig(_) => "the MCP server configuration could not be read",
+            Self::Disabled => "this MCP server is disabled",
+            Self::UrlRefused => "the MCP server URL must use https:// or loopback http://",
+            Self::SignedOut => "this server requires Sign in with CodeGraff (Settings > Accounts)",
+            Self::ToolNotAllowed => "this tool is not available to the app",
+            Self::ResponseTooLarge => "the MCP server response exceeded the size limit",
+            Self::Upstream(_) => "the MCP server request failed",
+        }
+    }
+
+    /// Local-log detail. Never sent to the desktop or the app.
+    pub fn detail(&self) -> String {
+        match self {
+            Self::NotConfigured(d) | Self::InvalidConfig(d) | Self::Upstream(d) => d.clone(),
+            other => other.message().to_owned(),
+        }
+    }
+
+    /// Log the detail locally and return the app-safe text.
+    pub fn log_and_describe(&self, rpc_method: &str) -> String {
+        tracing::warn!(
+            method = rpc_method,
+            code = self.code(),
+            detail = %self.detail(),
+            "MCP App relay request failed"
+        );
+        self.to_string()
+    }
+}
+
+impl std::fmt::Display for McpAppError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.code(), self.message())
+    }
+}
+
+impl std::error::Error for McpAppError {}
+
+/// A `reqwest` error with its URL removed: the URL can hold a query-string token.
+fn transport_error(context: &str, err: reqwest::Error) -> McpAppError {
+    McpAppError::Upstream(format!("{context}: {}", err.without_url()))
+}
 
 pub const MCP_PROTOCOL_VERSION: &str = "2025-03-26";
 pub const MAX_HTML_BYTES: usize = 4 * 1024 * 1024;
@@ -156,18 +246,16 @@ fn parse_server_entry(
     server_name: &str,
     entry: &Value,
     codegraff_key: Option<&str>,
-) -> Result<ResolvedServerConfig, EngineError> {
+) -> Result<ResolvedServerConfig, McpAppError> {
     let obj = entry.as_object().ok_or_else(|| {
-        EngineError::Other(format!(
+        McpAppError::InvalidConfig(format!(
             "MCP server '{server_name}' configuration must be a JSON object"
         ))
     })?;
     if obj.get("enabled").and_then(Value::as_bool) == Some(false)
         || obj.get("disabled").and_then(Value::as_bool) == Some(true)
     {
-        return Err(EngineError::Other(format!(
-            "MCP server '{server_name}' is disabled"
-        )));
+        return Err(McpAppError::Disabled);
     }
     let raw_url = ["url", "httpUrl", "serverUrl"]
         .iter()
@@ -175,14 +263,12 @@ fn parse_server_entry(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .ok_or_else(|| {
-            EngineError::Other(format!(
+            McpAppError::NotConfigured(format!(
                 "MCP server '{server_name}' does not declare a Streamable HTTP URL"
             ))
         })?;
     if !is_allowed_server_url(raw_url) {
-        return Err(EngineError::Other(format!(
-            "MCP server '{server_name}' URL must use https:// or loopback http://"
-        )));
+        return Err(McpAppError::UrlRefused);
     }
     let mut headers = BTreeMap::new();
     if let Some(hdr_obj) = obj.get("headers").and_then(Value::as_object) {
@@ -215,11 +301,7 @@ fn parse_server_entry(
         let key = codegraff_key
             .map(str::trim)
             .filter(|k| k.starts_with("cg_sk_"))
-            .ok_or_else(|| {
-                EngineError::Other(format!(
-                    "MCP server '{server_name}' requires Sign in with CodeGraff (Settings > Accounts)."
-                ))
-            })?;
+            .ok_or(McpAppError::SignedOut)?;
         headers.insert("Authorization".into(), format!("Bearer {key}"));
     }
     Ok(ResolvedServerConfig {
@@ -233,11 +315,9 @@ pub(crate) fn resolve_server_config_with_key(
     cwd: Option<&Path>,
     server_name: &str,
     codegraff_key: Option<&str>,
-) -> Result<ResolvedServerConfig, EngineError> {
+) -> Result<ResolvedServerConfig, McpAppError> {
     if !is_valid_mcp_identifier(server_name) {
-        return Err(EngineError::Other(format!(
-            "Invalid MCP server identifier: {server_name}"
-        )));
+        return Err(McpAppError::InvalidRequest("invalid MCP server name"));
     }
     let mut candidates = Vec::new();
     if let Some(dir) = cwd.filter(|d| !d.as_os_str().is_empty()) {
@@ -245,7 +325,7 @@ pub(crate) fn resolve_server_config_with_key(
     }
     candidates.push(graff_home.join(".codegraff").join("mcp.json"));
 
-    let mut last_err: Option<EngineError> = None;
+    let mut last_err: Option<McpAppError> = None;
     for path in candidates {
         let Ok(raw) = std::fs::read_to_string(&path) else {
             continue;
@@ -253,7 +333,7 @@ pub(crate) fn resolve_server_config_with_key(
         let parsed: Value = match serde_json::from_str(&raw) {
             Ok(v) => v,
             Err(err) => {
-                last_err = Some(EngineError::Other(format!(
+                last_err = Some(McpAppError::InvalidConfig(format!(
                     "Invalid JSON in {}: {err}",
                     path.display()
                 )));
@@ -265,7 +345,7 @@ pub(crate) fn resolve_server_config_with_key(
         }
     }
     Err(last_err.unwrap_or_else(|| {
-        EngineError::Other(format!(
+        McpAppError::NotConfigured(format!(
             "MCP server '{server_name}' was not found in .mcp.json or ~/.codegraff/mcp.json"
         ))
     }))
@@ -276,7 +356,7 @@ pub(crate) fn resolve_server_config(
     graff_home: &Path,
     cwd: Option<&Path>,
     server_name: &str,
-) -> Result<ResolvedServerConfig, EngineError> {
+) -> Result<ResolvedServerConfig, McpAppError> {
     resolve_server_config_with_key(graff_home, cwd, server_name, None)
 }
 
@@ -323,12 +403,12 @@ struct McpHttpSession {
 }
 
 impl McpHttpSession {
-    fn new(config: ResolvedServerConfig) -> Result<Self, EngineError> {
+    fn new(config: ResolvedServerConfig) -> Result<Self, McpAppError> {
         let client = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .timeout(REQUEST_TIMEOUT)
             .build()
-            .map_err(|e| EngineError::Other(format!("Failed to create HTTP client: {e}")))?;
+            .map_err(|e| transport_error("failed to create HTTP client", e))?;
         Ok(Self {
             client,
             config,
@@ -340,7 +420,7 @@ impl McpHttpSession {
     async fn send_post(
         &mut self,
         payload: Value,
-    ) -> Result<(reqwest::StatusCode, String, String), EngineError> {
+    ) -> Result<(reqwest::StatusCode, String, String), McpAppError> {
         let mut req = self
             .client
             .post(&self.config.url)
@@ -368,7 +448,7 @@ impl McpHttpSession {
             .json(&payload)
             .send()
             .await
-            .map_err(|e| EngineError::Other(format!("MCP HTTP request failed: {e}")))?;
+            .map_err(|e| transport_error("MCP HTTP request failed", e))?;
 
         if let Some(sid) = resp
             .headers()
@@ -390,26 +470,22 @@ impl McpHttpSession {
         if let Some(len) = resp.content_length()
             && len as usize > MAX_HTTP_BODY_BYTES
         {
-            return Err(EngineError::Other(
-                "MCP HTTP response exceeded 8 MiB limit".into(),
-            ));
+            return Err(McpAppError::ResponseTooLarge);
         }
 
         let bytes = resp
             .bytes()
             .await
-            .map_err(|e| EngineError::Other(format!("MCP HTTP body read failed: {e}")))?;
+            .map_err(|e| transport_error("MCP HTTP body read failed", e))?;
         if bytes.len() > MAX_HTTP_BODY_BYTES {
-            return Err(EngineError::Other(
-                "MCP HTTP response exceeded 8 MiB limit".into(),
-            ));
+            return Err(McpAppError::ResponseTooLarge);
         }
         let text = String::from_utf8(bytes.to_vec())
-            .map_err(|_| EngineError::Other("MCP HTTP response was not valid UTF-8".into()))?;
+            .map_err(|_| McpAppError::Upstream("MCP HTTP response was not valid UTF-8".into()))?;
         Ok((status, content_type, text))
     }
 
-    async fn rpc(&mut self, method: &str, params: Value) -> Result<Value, EngineError> {
+    async fn rpc(&mut self, method: &str, params: Value) -> Result<Value, McpAppError> {
         let id = self.next_id;
         self.next_id += 1;
         let payload = json!({
@@ -419,37 +495,37 @@ impl McpHttpSession {
             "params": params,
         });
         let (status, content_type, text) = self.send_post(payload).await?;
+        // The body is server-controlled (it could echo request headers), so
+        // neither it nor a JSON-RPC error message is kept, even for the log.
         if !status.is_success() {
-            let preview: String = text.chars().take(200).collect();
-            return Err(EngineError::Other(format!(
-                "MCP '{method}' failed with HTTP {}: {preview}",
+            return Err(McpAppError::Upstream(format!(
+                "MCP '{method}' failed with HTTP {}",
                 status.as_u16()
             )));
         }
 
         let rpc_obj = if content_type.contains("text/event-stream") {
             parse_sse_jsonrpc(&text, id).ok_or_else(|| {
-                EngineError::Other(format!(
+                McpAppError::Upstream(format!(
                     "MCP '{method}' SSE response contained no matching JSON-RPC frame"
                 ))
             })?
         } else {
             serde_json::from_str::<Value>(&text).map_err(|e| {
-                EngineError::Other(format!("MCP '{method}' returned invalid JSON: {e}"))
+                McpAppError::Upstream(format!("MCP '{method}' returned invalid JSON: {e}"))
             })?
         };
 
         if let Some(err) = rpc_obj.get("error") {
-            let msg = err
-                .get("message")
-                .and_then(Value::as_str)
-                .unwrap_or("MCP JSON-RPC error");
-            return Err(EngineError::Other(format!("MCP '{method}': {msg}")));
+            let code = err.get("code").and_then(Value::as_i64).unwrap_or(0);
+            return Err(McpAppError::Upstream(format!(
+                "MCP '{method}' returned JSON-RPC error {code}"
+            )));
         }
         Ok(rpc_obj.get("result").cloned().unwrap_or(Value::Null))
     }
 
-    async fn notify(&mut self, method: &str, params: Value) -> Result<(), EngineError> {
+    async fn notify(&mut self, method: &str, params: Value) -> Result<(), McpAppError> {
         let payload = json!({
             "jsonrpc": "2.0",
             "method": method,
@@ -459,7 +535,7 @@ impl McpHttpSession {
         Ok(())
     }
 
-    async fn initialize(&mut self) -> Result<(), EngineError> {
+    async fn initialize(&mut self) -> Result<(), McpAppError> {
         let _ = self
             .rpc(
                 "initialize",
@@ -483,7 +559,7 @@ impl McpHttpSession {
         Ok(())
     }
 
-    async fn list_all_tools(&mut self) -> Result<Vec<Value>, EngineError> {
+    async fn list_all_tools(&mut self) -> Result<Vec<Value>, McpAppError> {
         let mut all = Vec::new();
         let mut cursor: Option<String> = None;
         for _ in 0..MAX_LIST_PAGES {
@@ -507,7 +583,7 @@ impl McpHttpSession {
         Ok(all)
     }
 
-    async fn list_all_resources(&mut self) -> Result<Vec<Value>, EngineError> {
+    async fn list_all_resources(&mut self) -> Result<Vec<Value>, McpAppError> {
         let mut all = Vec::new();
         let mut cursor: Option<String> = None;
         for _ in 0..MAX_LIST_PAGES {
@@ -576,7 +652,7 @@ pub async fn list_apps(
     cwd: Option<&Path>,
     server_name: &str,
     codegraff_key: Option<&str>,
-) -> Result<Vec<McpAppSummary>, EngineError> {
+) -> Result<Vec<McpAppSummary>, McpAppError> {
     let cfg = resolve_server_config_with_key(graff_home, cwd, server_name, codegraff_key)?;
     let mut session = McpHttpSession::new(cfg)?;
     session.initialize().await?;
@@ -633,11 +709,9 @@ pub async fn fetch_resource(
     server_name: &str,
     resource_uri: &str,
     codegraff_key: Option<&str>,
-) -> Result<McpAppResource, EngineError> {
+) -> Result<McpAppResource, McpAppError> {
     if !is_valid_mcp_ui_uri(resource_uri) {
-        return Err(EngineError::Other(format!(
-            "Invalid MCP App resource URI: {resource_uri}"
-        )));
+        return Err(McpAppError::InvalidRequest("invalid MCP App resource URI"));
     }
     let cfg = resolve_server_config_with_key(graff_home, cwd, server_name, codegraff_key)?;
     let mut session = McpHttpSession::new(cfg)?;
@@ -650,39 +724,37 @@ pub async fn fetch_resource(
         .get("contents")
         .and_then(Value::as_array)
         .filter(|arr| !arr.is_empty())
-        .ok_or_else(|| {
-            EngineError::Other(format!(
-                "MCP resource '{resource_uri}' returned empty contents"
-            ))
-        })?;
+        .ok_or(McpAppError::ResourceRejected(
+            "the app resource returned empty contents",
+        ))?;
     let item = contents
         .iter()
         .find(|entry| entry.get("uri").and_then(Value::as_str) == Some(resource_uri))
         .unwrap_or(&contents[0]);
 
-    let mime_type = item
-        .get("mimeType")
-        .and_then(Value::as_str)
-        .ok_or_else(|| {
-            EngineError::Other(format!("MCP resource '{resource_uri}' omitted mimeType"))
-        })?;
+    let mime_type =
+        item.get("mimeType")
+            .and_then(Value::as_str)
+            .ok_or(McpAppError::ResourceRejected(
+                "the app resource omitted its MIME type",
+            ))?;
     if !is_mcp_app_mime(mime_type) {
-        return Err(EngineError::Other(format!(
-            "MCP resource '{resource_uri}' has unsupported mimeType '{mime_type}'"
-        )));
+        return Err(McpAppError::ResourceRejected(
+            "the app resource is not text/html;profile=mcp-app",
+        ));
     }
 
     let html = item
         .get("text")
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
-        .ok_or_else(|| {
-            EngineError::Other(format!("MCP resource '{resource_uri}' omitted text HTML"))
-        })?;
+        .ok_or(McpAppError::ResourceRejected(
+            "the app resource omitted its HTML",
+        ))?;
     if html.len() > MAX_HTML_BYTES {
-        return Err(EngineError::Other(format!(
-            "MCP resource '{resource_uri}' exceeded 4 MiB HTML limit"
-        )));
+        return Err(McpAppError::ResourceRejected(
+            "the app resource exceeded the 4 MiB HTML limit",
+        ));
     }
 
     let tools = session.list_all_tools().await?;
@@ -713,29 +785,23 @@ pub async fn call_tool(
     tool_name: &str,
     arguments: Option<Value>,
     codegraff_key: Option<&str>,
-) -> Result<Value, EngineError> {
+) -> Result<Value, McpAppError> {
     if !is_valid_mcp_tool_name(tool_name) {
-        return Err(EngineError::Other(format!(
-            "Invalid MCP tool name: {tool_name}"
-        )));
+        return Err(McpAppError::InvalidRequest("invalid MCP tool name"));
     }
     let cfg = resolve_server_config_with_key(graff_home, cwd, server_name, codegraff_key)?;
     let mut session = McpHttpSession::new(cfg)?;
     session.initialize().await?;
 
     let tools = session.list_all_tools().await?;
+    // Undeclared and model-only tools get the same answer: the app learns
+    // nothing about tools it may not call.
     let tool_entry = tools
         .iter()
         .find(|t| t.get("name").and_then(Value::as_str) == Some(tool_name))
-        .ok_or_else(|| {
-            EngineError::Other(format!(
-                "MCP tool '{tool_name}' is not declared by server '{server_name}'"
-            ))
-        })?;
+        .ok_or(McpAppError::ToolNotAllowed)?;
     if !tool_is_app_visible(tool_entry) {
-        return Err(EngineError::Other(format!(
-            "MCP tool '{tool_name}' is restricted to model calls (_meta.ui.visibility)"
-        )));
+        return Err(McpAppError::ToolNotAllowed);
     }
 
     session
@@ -1067,15 +1133,17 @@ mod tests {
             None,
         )
         .await
-        .unwrap_err()
-        .to_string();
-        assert!(err_model.contains("model calls"), "{err_model}");
+        .unwrap_err();
+        assert_eq!(err_model.code(), "mcp_app_tool_not_allowed", "{err_model}");
 
         let err_unknown = call_tool(home.path(), None, "mockapp", "nonexistent", None, None)
             .await
-            .unwrap_err()
-            .to_string();
-        assert!(err_unknown.contains("not declared"), "{err_unknown}");
+            .unwrap_err();
+        assert_eq!(
+            err_unknown.code(),
+            "mcp_app_tool_not_allowed",
+            "{err_unknown}"
+        );
 
         // Bad MIME & oversized HTML are rejected.
         assert!(
@@ -1106,16 +1174,62 @@ mod tests {
         )
         .unwrap();
 
-        let err = resolve_server_config_with_key(home.path(), None, "rle", None)
-            .unwrap_err()
-            .to_string();
-        assert!(err.contains("Sign in with CodeGraff"), "{err}");
+        let err = resolve_server_config_with_key(home.path(), None, "rle", None).unwrap_err();
+        assert_eq!(err.code(), "mcp_app_signed_out");
+        assert!(err.to_string().contains("Sign in with CodeGraff"), "{err}");
 
         let cfg = resolve_server_config_with_key(home.path(), None, "rle", Some("cg_sk_test_1234"))
             .unwrap();
         assert_eq!(
             cfg.headers.get("Authorization").map(String::as_str),
             Some("Bearer cg_sk_test_1234")
+        );
+    }
+
+    fn write_user_config(home: &Path, servers: Value) {
+        std::fs::create_dir_all(home.join(".codegraff")).unwrap();
+        std::fs::write(
+            home.join(".codegraff/mcp.json"),
+            json!({ "mcpServers": servers }).to_string(),
+        )
+        .unwrap();
+    }
+
+    /// L1: what reaches the app names no URL, query string or local path,
+    /// even though the local-log detail still does.
+    #[tokio::test]
+    async fn app_facing_errors_carry_no_url_query_or_local_path() {
+        let home = tempfile::tempdir().unwrap();
+        // Port 9 (discard) on loopback: the connection is refused.
+        write_user_config(
+            home.path(),
+            json!({"x": {"url": "http://127.0.0.1:9/mcp?token=synthetic-secret"}}),
+        );
+        let err = call_tool(home.path(), None, "x", "list_screens", None, None)
+            .await
+            .unwrap_err();
+        let shown = err.to_string();
+        assert_eq!(err.code(), "mcp_app_upstream_error");
+        assert!(
+            !shown.contains("synthetic-secret") && !shown.contains("127.0.0.1"),
+            "{shown}"
+        );
+        assert!(
+            !err.detail().contains("synthetic-secret"),
+            "{}",
+            err.detail()
+        );
+
+        std::fs::write(home.path().join(".codegraff/mcp.json"), "{not json").unwrap();
+        let err = call_tool(home.path(), None, "x", "list_screens", None, None)
+            .await
+            .unwrap_err();
+        let home_str = home.path().to_string_lossy().into_owned();
+        assert_eq!(err.code(), "mcp_app_invalid_config");
+        assert!(!err.to_string().contains(&home_str), "{err}");
+        assert!(
+            err.detail().contains(&home_str),
+            "the local log keeps the path"
         );
     }
 }
