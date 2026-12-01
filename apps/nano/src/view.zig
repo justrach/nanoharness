@@ -51,7 +51,9 @@ test "retention selection fully masked horizontal text cannot capture a gutter d
 }
 
 /// Where the title bar's buttons start: right of the traffic lights.
-const cluster_x: f32 = @import("window_chrome.zig").leading;
+fn clusterX() f32 {
+    return @import("window_chrome.zig").leading;
+}
 /// Three 24-point buttons, 8 then 2 points apart.
 const cluster_w: f32 = 24 * 3 + 8 + 2;
 
@@ -1400,7 +1402,7 @@ fn titlebar(c: *ui.Context, a: *App, k: theme.Colors) void {
     // In Settings the navigation column sits in a non-collapsible card under
     // traffic lights, so avoid floating an orphaned sidebar toggle above it.
     if (a.view.settings_open or strip.rendering.usesWindowedChatCaption(a)) return;
-    const bar = ui.div(c).fixed().offset(cluster_x, 4 + (34 - 24) / 2).row().itemsCenter().layer(3);
+    const bar = ui.div(c).fixed().offset(clusterX(), 4 + (34 - 24) / 2).row().itemsCenter().layer(3);
     defer bar.end();
     sidebarToggle(c, a, k);
     // The history control arrives when the seam finishes collapsing rather
@@ -1555,7 +1557,7 @@ fn header(c: *ui.Context, a: *App, k: theme.Colors) void {
     // Clear of the title bar's buttons, and 16 points into the main column.
     // The header is the title bar's (GPUI draws it there), not inside the
     // seam's border the column's content is.
-    const left = @max(side + 16, cluster_x + cluster_w + 12 + 32) - side - a.view.seam_inset;
+    const left = @max(side + 16, clusterX() + cluster_w + 12 + 32) - side - a.view.seam_inset;
     const bar = ui.div(c).row().wFull().h(sidebar.titlebar_h).pt(4).pl(left).pr(6).gap(6).itemsCenter().clip();
     defer bar.end();
     const id = a.selected orelse return;

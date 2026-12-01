@@ -1970,6 +1970,19 @@ test "tabStyle gives only active tabs an elevated surface and keeps inactive tab
 }
 
 test "browse-style top tab bar highlights only the active tab in stable index order across split and single workspaces" {
+    try browseTabBar();
+}
+
+test "browse-style top tab bar keeps its order and highlight with Windows caption buttons" {
+    // Windows keeps 138 pt of caption buttons on the right and no traffic
+    // lights on the left: the same rules, checked on any host.
+    const caption = @import("window_chrome.zig");
+    caption.useMetricsOf(.windows);
+    defer caption.useMetricsOf(@import("builtin").os.tag);
+    try browseTabBar();
+}
+
+fn browseTabBar() !void {
     var h: Harness = undefined;
     try h.init(false);
     defer h.deinit();
@@ -2032,14 +2045,17 @@ test "browse-style top tab bar highlights only the active tab in stable index or
     }
 
     // 1. Active split workspace stays in its true slot (index 2) rather than jumping to slot 0.
-    const t0 = topPrefix(&h.t.ctx, h.a.view.sidebar_width, "Maple Cache") orelse return error.MissingWorkspace0;
-    const t1 = topPrefix(&h.t.ctx, h.a.view.sidebar_width, "Alder Stream") orelse return error.MissingWorkspace1;
+    // Tabs are found by their titles' first word, as the single row's are
+    // below: the split row has the single row's room (`topRowLane`), and with
+    // Windows' caption buttons a 6-tab row cuts titles near nine characters.
+    const t0 = topPrefix(&h.t.ctx, h.a.view.sidebar_width, "Maple") orelse return error.MissingWorkspace0;
+    const t1 = topPrefix(&h.t.ctx, h.a.view.sidebar_width, "Alder") orelse return error.MissingWorkspace1;
     // The active split tab keeps a titled pane's name while its focused pane
     // is a new chat.
-    const t2 = topPrefix(&h.t.ctx, h.a.view.sidebar_width, "Willow Table") orelse return error.MissingActiveSplitTab;
-    const t3 = topPrefix(&h.t.ctx, h.a.view.sidebar_width, "Spruce Build") orelse return error.MissingWorkspace3;
-    const t4 = topPrefix(&h.t.ctx, h.a.view.sidebar_width, "Juniper Design") orelse return error.MissingWorkspace4;
-    const t5 = topPrefix(&h.t.ctx, h.a.view.sidebar_width, "Linden Sync") orelse return error.MissingWorkspace5;
+    const t2 = topPrefix(&h.t.ctx, h.a.view.sidebar_width, "Willow") orelse return error.MissingActiveSplitTab;
+    const t3 = topPrefix(&h.t.ctx, h.a.view.sidebar_width, "Spruce") orelse return error.MissingWorkspace3;
+    const t4 = topPrefix(&h.t.ctx, h.a.view.sidebar_width, "Juniper") orelse return error.MissingWorkspace4;
+    const t5 = topPrefix(&h.t.ctx, h.a.view.sidebar_width, "Linden") orelse return error.MissingWorkspace5;
     try testing.expect(t0.x < t1.x and t1.x < t2.x and t2.x < t3.x and t3.x < t4.x and t4.x < t5.x);
 
     // 2. Only the active top workspace tab has a filled surface + border + shadow; the other 5 stay transparent.

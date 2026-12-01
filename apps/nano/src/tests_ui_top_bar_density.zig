@@ -227,25 +227,61 @@ test "top bar density TBD-10: the Cmd+D pane reveal keeps its 240 ms ease-out qu
     }
 }
 
-test "top bar density TBD-21: the tokens' tween matches the Lean witness rows" {
+const TweenRow = struct { token: mr.MotionToken, ms: u32, milli: u32, frame: bool };
+
+/// One `density_tween` row of the Lean witness file, or null for another
+/// row. A Windows checkout writes the file with CRLF line ends: the line is
+/// trimmed as `tests_ux_proofs.zig` trims it, and the frame field is read as
+/// exactly "0" or "1", never as "anything but 1".
+fn tweenRow(raw: []const u8) !?TweenRow {
+    const line = std.mem.trim(u8, raw, "\r\t ");
+    if (!std.mem.startsWith(u8, line, "density_tween,")) return null;
+    var it = std.mem.splitScalar(u8, line["density_tween,".len..], ',');
+    const token: mr.MotionToken = @fromBackingInt(@intCast(try std.fmt.parseInt(u8, it.next() orelse return error.ShortRow, 10)));
+    const ms = try std.fmt.parseInt(u32, it.next() orelse return error.ShortRow, 10);
+    const milli = try std.fmt.parseInt(u32, it.next() orelse return error.ShortRow, 10);
+    const flag = it.next() orelse return error.ShortRow;
+    const frame = if (std.mem.eql(u8, flag, "1")) true else if (std.mem.eql(u8, flag, "0")) false else return error.BadFlag;
+    return .{ .token = token, .ms = ms, .milli = milli, .frame = frame };
+}
+
+test "top bar density TBD-21b: a witness row reads the same with CRLF line ends" {
+    const lf = (try tweenRow("density_tween,0,120,968,1")).?;
+    const crlf = (try tweenRow("density_tween,0,120,968,1\r")).?;
+    try testing.expectEqual(lf, crlf);
+    try testing.expect(crlf.frame);
+    try testing.expectEqual(@as(?TweenRow, null), try tweenRow("hover,12,0,0,0\r"));
+    try testing.expectError(error.BadFlag, tweenRow("density_tween,0,120,968,yes"));
+    // The whole file as a Windows checkout has it.
+    var crlf_file: std.ArrayList(u8) = .empty;
+    defer crlf_file.deinit(testing.allocator);
     var lines = std.mem.tokenizeScalar(u8, @embedFile("ux_proof_vectors.csv"), '\n');
+    while (lines.next()) |line| {
+        try crlf_file.appendSlice(testing.allocator, std.mem.trimEnd(u8, line, "\r"));
+        try crlf_file.appendSlice(testing.allocator, "\r\n");
+    }
+    try expectTweenRows(crlf_file.items);
+}
+
+/// Every `density_tween` row of `file` against `Tween`: 27 of them.
+fn expectTweenRows(file: []const u8) !void {
+    var lines = std.mem.tokenizeScalar(u8, file, '\n');
     var rows: usize = 0;
     while (lines.next()) |line| {
-        if (!std.mem.startsWith(u8, line, "density_tween,")) continue;
-        var it = std.mem.splitScalar(u8, line["density_tween,".len..], ',');
-        const token: mr.MotionToken = @fromBackingInt(@intCast(try std.fmt.parseInt(u8, it.next().?, 10)));
-        const e = try std.fmt.parseInt(u32, it.next().?, 10);
-        const milli = try std.fmt.parseInt(u32, it.next().?, 10);
-        const frame = std.mem.eql(u8, it.next().?, "1");
-        var tw: mr.Tween = .at(0, token);
+        const row = (try tweenRow(line)) orelse continue;
+        var tw: mr.Tween = .at(0, row.token);
         tw.retarget(1, 0);
-        const now = @as(f64, @floatFromInt(e)) / 1000;
+        const now = @as(f64, @floatFromInt(row.ms)) / 1000;
         // Lean rounds down in thousandths; f32 lands a hair either side.
-        try testing.expectApproxEqAbs(@as(f32, @floatFromInt(milli)), tw.sample(now) * 1000, 1.01);
-        try testing.expectEqual(frame, !tw.settled(now));
+        try testing.expectApproxEqAbs(@as(f32, @floatFromInt(row.milli)), tw.sample(now) * 1000, 1.01);
+        try testing.expectEqual(row.frame, !tw.settled(now));
         rows += 1;
     }
     try testing.expectEqual(@as(usize, 27), rows);
+}
+
+test "top bar density TBD-21: the tokens' tween matches the Lean witness rows" {
+    try expectTweenRows(@embedFile("ux_proof_vectors.csv"));
 }
 
 // ---------------------------------------------------------------------------
@@ -689,6 +725,17 @@ fn topRow(h: *Harness) !Row {
 }
 
 test "top bar density TBD-31: opening or closing a split moves no top-row tab and changes no +N" {
+    try splitKeepsTopRow();
+}
+
+test "top bar density TBD-31w: with Windows caption buttons too, a split moves no top-row tab and changes no +N" {
+    const caption = @import("window_chrome.zig");
+    caption.useMetricsOf(.windows);
+    defer caption.useMetricsOf(@import("builtin").os.tag);
+    try splitKeepsTopRow();
+}
+
+fn splitKeepsTopRow() !void {
     const many =
         \\[{"id":"a","deviceId":"local","title":"Alpha","spaceId":"local-project","archived":false},
         \\ {"id":"b","deviceId":"local","title":"Beta","spaceId":"local-project","archived":false},
