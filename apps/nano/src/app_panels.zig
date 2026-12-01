@@ -118,6 +118,8 @@ pub const Panels = struct {
     searching: bool = false,
     results: []Entry = &.{},
     search_id: ?u64 = null,
+    /// When the search box's latest text goes out: after a pause in typing.
+    search_due: ?f64 = null,
     base_ref: []const u8 = "main",
     /// Folded files in the diff, by path.
     folded: std.StringHashMapUnmanaged(void) = .empty,
@@ -935,7 +937,10 @@ fn intOf(o: std.json.ObjectMap, k: []const u8) u32 {
 /// autosave deadline, if any, for the app's existing frame scheduler.
 pub fn tickFiles(a: *App, now: f64) ?f64 {
     files.syncVisibility(a);
-    return @import("app_file_editor.zig").tick(a, now);
+    const search_at = files.tickSearch(a, now);
+    const editor_at = @import("app_file_editor.zig").tick(a, now);
+    if (search_at) |t| return if (editor_at) |e| @min(t, e) else t;
+    return editor_at;
 }
 
 pub const files = @import("app_files.zig");

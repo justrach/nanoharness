@@ -469,6 +469,21 @@ pub const Tabs = struct {
         return false;
     }
 
+    /// Moves every identity past `floor`, so tabs built apart from another
+    /// set (a restored layout beside the boot tab) never share one with it.
+    pub fn renumberAfter(t: *Tabs, floor: u64) void {
+        for (t.identities.items) |*key| {
+            if (key.workspace != 0) key.workspace += floor;
+            if (key.pane != 0) key.pane += floor;
+        }
+        for (t.splits.items) |*slot| if (slot.*) |*s| {
+            for (&s.identities) |*key| if (key.* != 0) {
+                key.* += floor;
+            };
+        };
+        t.next_identity += floor;
+    }
+
     pub fn ensurePaneIdentities(t: *Tabs) void {
         for (t.splits.items) |*slot| if (slot.*) |*s| {
             for (s.identities[0..s.panes.items.len]) |*key| if (key.* == 0) {

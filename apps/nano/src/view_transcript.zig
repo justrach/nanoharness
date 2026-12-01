@@ -1103,7 +1103,7 @@ pub fn streamMarkdown(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Ent
     if (e.role == .assistant and e.status == .complete and p.kind == .text) {
         markdown.withCommandBlocks(c, k, p.text.items, a, chat_id, row_veil);
     } else {
-        markdown.withLinksVeil(c, k, p.text.items, a, chat_id, row_veil, live);
+        markdown.withStreamKey(c, k, p.text.items, a, chat_id, row_veil, live, part_id);
     }
     if (!live and row_veil != null) {
         a.view.tool_ui.veils.pruneSettled(a.gpa, part_id);

@@ -60,6 +60,7 @@ pub fn view(a: *App, c: *ui.Context) void {
     @import("view_settings_appearance.zig").applyReduceMotion(c, a);
     @import("performance.zig").begin(a, c);
     a.markdown_cache.beginFrame();
+    a.markdown_stream.beginFrame();
     @import("frame_profile.zig").beginPass();
     a.view.in_pre_tree = true;
     defer a.view.in_pre_tree = false;
@@ -341,6 +342,7 @@ pub fn view(a: *App, c: *ui.Context) void {
     @import("app_file_editor.zig").dialog(c, a, popup);
     @import("view_updates.zig").overlayCard(c, a, popup);
     @import("view_updates.zig").updatesPopover(c, a, popup);
+    undoToast(c, a, popup);
     // Over everything, as the GPUI app's deferred palette (priority 2).
     @import("view_tab_cycle.zig").overlay(c, a, popup);
     @import("view_palette.zig").overlay(c, a, popup);
@@ -481,6 +483,54 @@ fn chatPanel(c: *ui.Context, a: *App, k: theme.Colors) void {
     const content = ui.div(c).column().grow().wFull().h(0).rounded(chrome.zen_radius - 1).clip();
     defer content.end();
     focused(c, a, k);
+}
+
+pub const undo_toast_h: f32 = 36;
+
+/// Where the archive Undo toast sits: centred across the window, 8 below
+/// the top of the panes, in a normal window and in fullscreen alike, and
+/// never wider than the window less 16.
+pub fn undoToastRect(window_w: f32, panes_top: f32, content_w: f32) ui.Rect {
+    const w = @min(content_w, @max(0, window_w - 16));
+    return .{ .x = @round((window_w - w) / 2), .y = panes_top + 8, .w = w, .h = undo_toast_h };
+}
+
+test "perceived speed: the Undo toast is centred under the top of the panes and fits the window" {
+    const r = undoToastRect(1200, 42, 240);
+    try std.testing.expectEqual(@as(f32, 480), r.x);
+    try std.testing.expectEqual(@as(f32, 50), r.y);
+    const narrow = undoToastRect(200, 42, 240);
+    try std.testing.expectEqual(@as(f32, 184), narrow.w);
+    try std.testing.expectEqual(@as(f32, 8), narrow.x);
+}
+
+/// The archive Undo toast, over every layout: an archive from the palette
+/// or a shortcut offers Undo with the sidebar closed or in fullscreen too.
+fn undoToast(c: *ui.Context, a: *App, k: theme.Colors) void {
+    const u = a.optimistic.undo orelse return;
+    if (c.time >= u.expires_at) return a.optimistic.clearUndo(a.gpa);
+    c.frameIn(@floatCast(u.expires_at - c.time));
+    const label = u.label[0..u.label_len];
+    const text_st: ui.TextStyle = .{ .size = 11.5, .color = k.text.alpha(0.9) };
+    const undo_st: ui.TextStyle = .{ .size = 11.5, .weight = theme.ui_medium_weight, .color = k.accent };
+    const content_w = 1 + 10 + @ceil(c.text.width(label, text_st)) + 8 + 8 + @ceil(c.text.width("Undo", undo_st)) + 8 + 10 + 1;
+    const r = undoToastRect(c.size.w, a.view.chrome.y, content_w);
+    ui.key(c, "undo-toast");
+    const card = kit.shadowLg(ui.div(c).fixed().offset(r.x, r.y).size(r.w, r.h).row().px(10).gap(8).itemsCenter().rounded(8)
+        .bg(k.composer).border(k.border).borderW(1).layer(4));
+    defer card.end();
+    {
+        const tbox = ui.div(c).row().grow().w(0).clip();
+        defer tbox.end();
+        ui.text(c, label, text_st);
+    }
+    ui.key(c, "undo-toast-btn");
+    const btn = ui.div(c).row().px(8).py(3).rounded(6).bg(k.ink(if (k.dark) 0.10 else 0.07)).hover(k.selected);
+    defer btn.end();
+    ui.text(c, "Undo", undo_st);
+    if (@import("control_behavior.zig").activate(c, btn.control(), k, "Undo", true, false)) {
+        @import("app_optimistic.zig").undoArchive(a);
+    }
 }
 
 fn selectedChatVisible(a: *const App) bool {

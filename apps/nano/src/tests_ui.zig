@@ -135,9 +135,30 @@ test "an empty sidebar matches GPUI without a Sessions disclosure" {
         const parsed = try std.json.parseFromSlice(std.json.Value, testing.allocator, "[]", .{});
         defer parsed.deinit();
         try h.a.chats.replace(parsed.value);
+        h.a.chats_synced = true;
         h.t.settle(1);
         try testing.expect(h.t.hasText("No sessions yet"));
         try testing.expect(!h.t.hasText("Sessions"));
+    }
+}
+
+test "perceived speed: the sidebar claims no empty list before the first chat sync lands" {
+    for ([_][]const u8{ "inOneList", "byStatus" }) |organization| {
+        var h: Harness = undefined;
+        try h.init();
+        defer h.deinit();
+        h.a.settings.setText("sidebarOrganization", organization);
+        const parsed = try std.json.parseFromSlice(std.json.Value, testing.allocator, "[]", .{});
+        defer parsed.deinit();
+        try h.a.chats.replace(parsed.value);
+        // Launch: nothing listed yet because nothing has arrived yet.
+        h.a.chats_synced = false;
+        h.t.settle(1);
+        try testing.expect(!h.t.hasText("No sessions yet"));
+        // The first sync says the list really is empty.
+        h.a.chats_synced = true;
+        h.t.settle(1);
+        try testing.expect(h.t.hasText("No sessions yet"));
     }
 }
 

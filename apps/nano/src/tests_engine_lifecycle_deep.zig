@@ -271,7 +271,7 @@ test "deep lifecycle archived saved selections and split peers restore as refere
     a.settings.setTabLayout(
         \\{"version":1,"tabs":[{"chat":"a","split":{"focus":0,"shares":[1,1],"panes":[{}, {"chat":"b"}]}}]}
     );
-    try testing.expect(layout.restore(&a));
+    try testing.expect(layout.restore(&a, false));
     try testing.expect(a.selected != null);
     try testing.expectEqualStrings("a", a.selected.?);
     try testing.expect(a.findChat("a").?.archived);
@@ -298,7 +298,7 @@ test "deep lifecycle restored geometry normalizes large shares and rejects invis
         const json = try std.fmt.allocPrint(testing.allocator, "{{\"version\":1,\"tabs\":[{{\"chat\":\"b\",\"split\":{{\"focus\":0,\"shares\":{s},\"panes\":[{{}},{{\"chat\":\"a\"}}]}}}}]}}", .{shares});
         defer testing.allocator.free(json);
         a.settings.setTabLayout(json);
-        try testing.expect(layout.restore(&a));
+        try testing.expect(layout.restore(&a, false));
         if (a.tabs.layout()) |split| {
             var sum: f64 = 0;
             for (split.shares.items) |share| {
@@ -394,7 +394,7 @@ test "deep lifecycle duplicate saved chat identities are restored only once" {
     a.settings.setTabLayout(
         \\{"version":1,"tabs":[{"chat":"b","split":{"focus":0,"shares":[1,1],"panes":[{"tabs":[{}, {"chat":"a"}]},{"chat":"b"}]}},{"chat":"a"}]}
     );
-    try testing.expect(layout.restore(&a));
+    try testing.expect(layout.restore(&a, false));
     var b: usize = 0;
     var archived: usize = 0;
     for (a.tabs.items.items, 0..) |id, ix| {

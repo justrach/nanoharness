@@ -677,8 +677,11 @@ pub fn chipWithMax(c: *ui.Context, a: *App, k: theme.Colors, max_w_override: ?f3
     const live_label_w = @ceil(c.text.width(live_label, chip_measure_style));
     const live_suffix_w: f32 = if (live_suffix) |sfx| 6 + @ceil(c.text.width(sfx, chip_measure_style)) else 0;
     if (live_label_w + live_suffix_w <= text_room) {
-        kit.rollText(c, "composer-model-label", live_label, label_st);
-        if (live_suffix) |sfx| kit.rollText(c, "composer-effort-suffix", sfx, suffix_st);
+        // Only a pick rolls the label; a chat or tab switch changes it at once.
+        const roll = a.view.roll_model_label;
+        var changed = kit.rollTextWhen(c, "composer-model-label", live_label, label_st, roll);
+        if (live_suffix) |sfx| changed = kit.rollTextWhen(c, "composer-effort-suffix", sfx, suffix_st, roll) or changed;
+        if (changed) a.view.roll_model_label = false;
     } else {
         kit.ellipsisText(c, live_label, label_st, text_room);
     }
@@ -736,9 +739,10 @@ fn chipMaker(a: *App) ?icons.Name {
 
 /// A label still loading: a 56 by 11 bar whose opacity breathes between
 /// 0.35 and 0.75 every 2.4 s (popover.rs `skeleton_bar`).
-fn skeleton(c: *ui.Context) void {
-    const phase = @sin(@as(f32, @floatCast(c.time)) * std.math.tau / 2.4) * 0.5 + 0.5;
-    kit.loaderFrame(c, 1.0 / 30.0);
+pub fn skeleton(c: *ui.Context) void {
+    // Reduced motion: a still bar, and no frames for it.
+    const phase: f32 = if (c.reduced_motion) 0.5 else @sin(@as(f32, @floatCast(c.time)) * std.math.tau / 2.4) * 0.5 + 0.5;
+    if (!c.reduced_motion) kit.loaderFrame(c, 1.0 / 30.0);
     _ = c.leaf(.{ .width = .{ .px = 56 }, .height = .{ .px = 11 }, .radius = 5.5, .background = c.theme.text.alpha(0.08 * (0.35 + 0.4 * phase)) }, .none, null);
 }
 

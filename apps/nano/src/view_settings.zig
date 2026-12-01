@@ -273,6 +273,10 @@ pub fn page(c: *ui.Context, a: *App, k: theme.Colors) void {
 /// The page column's inside width, this frame.
 pub var inner_w: f32 = 720;
 
+/// A value on screen while its reload is in flight: still readable, a
+/// little dimmed, never replaced by skeletons.
+pub const refreshing_opacity: f32 = 0.6;
+
 /// A card row's words: the row less its insets, tile, gaps and switch.
 fn wordsWidth(trailing: f32) f32 {
     return @max(inner_w - 2 - 2 * 20 - 36 - 14 - 14 - trailing, 80);

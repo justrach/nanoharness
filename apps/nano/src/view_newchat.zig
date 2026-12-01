@@ -32,6 +32,34 @@ pub const suggestion_gap: f32 = 14;
 pub const chip_h: f32 = 28;
 pub const chip_gap: f32 = 6;
 
+/// How long, from launch, the pane waits for saved tabs before the new-chat
+/// greeting and starters show anyway (an engine that never connects).
+pub const boot_hold_s: f64 = 3;
+
+/// At launch, before the first sync restores the saved tabs, the pane
+/// behind the composer stays empty rather than flash the greeting, starters
+/// and their entrance for a chat that is about to reopen. The composer is
+/// drawn and takes typing from the first frame throughout: what is typed
+/// keeps its own tab when the saved tabs come back (`ux_rules.BootRestore`).
+/// Nothing waits without saved tabs, once a chat is open, or after
+/// `boot_hold_s`.
+pub fn holdsForSavedTabs(tabs_ready: bool, has_saved_tabs: bool, has_selected_chat: bool, since_launch_s: f64) bool {
+    return !tabs_ready and has_saved_tabs and !has_selected_chat and since_launch_s < boot_hold_s;
+}
+
+/// Whether the app has tabs saved from the last run to reopen.
+pub fn hasSavedTabs(a: *const App) bool {
+    return a.settings.open_tabs.items.len > 0 or a.settings.text("lastChatId") != null or a.settings.tabLayout() != null;
+}
+
+test "perceived speed: the new-chat screen waits only for saved tabs, and not forever" {
+    try std.testing.expect(holdsForSavedTabs(false, true, false, 0));
+    try std.testing.expect(!holdsForSavedTabs(true, true, false, 0));
+    try std.testing.expect(!holdsForSavedTabs(false, false, false, 0));
+    try std.testing.expect(!holdsForSavedTabs(false, true, true, 0));
+    try std.testing.expect(!holdsForSavedTabs(false, true, false, boot_hold_s));
+}
+
 /// The greeting over the composer (`starters::greeting`): "Hi Rach. What
 /// should Graff do?", by the first name only and never by an email; else
 /// just the question.
@@ -62,6 +90,8 @@ pub fn canvas(c: *ui.Context, a: *App, k: theme.Colors) void {
     // keeping bottom-aligned flow in short or expanded panes so chips never
     // overlap the composer dock.
     const center_hero = pane_h >= 520 and !a.view.composer_expanded;
+    const holding = !a.tabs_ready and holdsForSavedTabs(a.tabs_ready, hasSavedTabs(a), a.selected != null, c.time);
+    if (holding) c.frameIn(@floatCast(@max(0.05, boot_hold_s - c.time)));
     {
         ui.scroll(c, .{
             .width = .fill,
@@ -72,8 +102,10 @@ pub fn canvas(c: *ui.Context, a: *App, k: theme.Colors) void {
             .follow_end = !center_hero,
         });
         defer ui.end(c);
-        if (center_hero) _ = c.leaf(.{ .height = .{ .px = @min(72, (pane_h - 460) * 0.28) } }, .none, null);
-        suggestions(c, a, k, w);
+        if (!holding) {
+            if (center_hero) _ = c.leaf(.{ .height = .{ .px = @min(72, (pane_h - 460) * 0.28) } }, .none, null);
+            suggestions(c, a, k, w);
+        }
     }
     _ = c.leaf(.{ .height = .{ .px = 24 } }, .none, null);
     composer.docked(c, a, k);

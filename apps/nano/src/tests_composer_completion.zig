@@ -829,3 +829,22 @@ test "completion bare workspace commands stay the workspace's" {
     try testing.expect(h.a.view.palette.open);
     try testing.expectEqualStrings("", h.a.composer.text());
 }
+
+test "completion /terminal toggles the terminal dock like the palette and Cmd J, not the side panel" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    try h.a.actions.runs.append(testing.allocator, .{
+        .name = try testing.allocator.dupe(u8, "Synthetic build"),
+        .log = .{ .gpa = testing.allocator, .palette = h.a.ansi },
+    });
+    const host_before = h.a.panels.host_open;
+    h.draft("/terminal", 9);
+    _ = h.t.shortcut(.{ .key = ui.Shortcut.tab });
+    h.draw();
+    try testing.expect(h.a.actions.dock_open);
+    try testing.expectEqual(host_before, h.a.panels.host_open);
+    @import("composer_completion.zig").activate(&h.a, .terminal);
+    try testing.expect(!h.a.actions.dock_open);
+    try testing.expectEqual(host_before, h.a.panels.host_open);
+}
