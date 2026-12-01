@@ -622,10 +622,14 @@ fn concurrencyRow(c: *ui.Context, a: *App, k: theme.Colors, inst: *const runners
         const next = runners.stepConcurrent(current, delta);
         const enabled = next != current and !busy;
         // The panes' 32-point target, edged like a secondary button.
+        const label = if (delta < 0) "Fewer concurrent jobs" else "More concurrent jobs";
         var b = ui.div(c).row().size(kit.hit_target, kit.hit_target).center().rounded(kit.radius_control).border(k.border).borderW(1);
+        // A bare "−" or "+" says what it does in its tooltip, as every
+        // glyph-only control does.
+        b = @import("view_tooltip.zig").on(b, k, .{ .text = label });
         if (enabled) b = kit.pressFeedback(b.hover(k.hover).control());
         defer b.end();
-        const clicked = @import("control_behavior.zig").activate(c, b, k, if (delta < 0) "Fewer concurrent jobs" else "More concurrent jobs", enabled, false);
+        const clicked = @import("control_behavior.zig").activate(c, b, k, label, enabled, false);
         ui.text(c, if (delta < 0) "−" else "+", set.st(c, 13, .{ .color = if (enabled) k.text else k.muted.alpha(0.4) }));
         if (clicked) setConcurrent(a, id, next);
     }
