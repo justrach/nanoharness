@@ -12,11 +12,15 @@ const mock_harnesses =
 ;
 
 const status_stopped_128gb =
-    \\{"platformSupported":true,"ramSupported":true,"ramTier":"optimal","totalRamGb":128,"minRamGb":32,"recommendedContext":65536,"maxContext":131072,"estimatedFootprintGb":37,"binaryAvailable":true,"checkpointDir":"/Users/demo/models/flint-int4","checkpointValid":true,"state":"stopped","context":65536}
+    \\{"platformSupported":true,"ramSupported":true,"ramTier":"optimal","totalRamGb":128,"minRamGb":32,"recommendedContext":65536,"maxContext":131072,"estimatedFootprintGb":37,"modelKind":"flint","binaryAvailable":true,"flintBinaryAvailable":true,"nanoBinaryAvailable":true,"checkpointDir":"/Users/demo/models/flint-int4","checkpointValid":true,"flintCheckpointDir":"/Users/demo/models/flint-int4","flintCheckpointValid":true,"inklingCheckpointDir":"/Users/demo/models/inkling-2-mini","inklingCheckpointValid":true,"state":"stopped","context":65536}
 ;
 
 const status_running_128gb =
-    \\{"platformSupported":true,"ramSupported":true,"ramTier":"optimal","totalRamGb":128,"minRamGb":32,"recommendedContext":65536,"maxContext":131072,"estimatedFootprintGb":37,"binaryAvailable":true,"checkpointDir":"/Users/demo/models/flint-int4","checkpointValid":true,"state":"running","context":65536,"endpointUrl":"http://127.0.0.1:41234/v1/chat/completions"}
+    \\{"platformSupported":true,"ramSupported":true,"ramTier":"optimal","totalRamGb":128,"minRamGb":32,"recommendedContext":65536,"maxContext":131072,"estimatedFootprintGb":37,"modelKind":"flint","binaryAvailable":true,"flintBinaryAvailable":true,"nanoBinaryAvailable":true,"checkpointDir":"/Users/demo/models/flint-int4","checkpointValid":true,"flintCheckpointDir":"/Users/demo/models/flint-int4","flintCheckpointValid":true,"inklingCheckpointDir":"/Users/demo/models/inkling-2-mini","inklingCheckpointValid":true,"state":"running","context":65536,"endpointUrl":"http://127.0.0.1:41234/v1/chat/completions"}
+;
+
+const status_running_inkling =
+    \\{"platformSupported":true,"ramSupported":true,"ramTier":"optimal","totalRamGb":128,"minRamGb":32,"recommendedContext":65536,"maxContext":131072,"estimatedFootprintGb":27,"modelKind":"inkling","modelId":"inkling-2-mini","binaryAvailable":true,"flintBinaryAvailable":true,"nanoBinaryAvailable":true,"checkpointDir":"/Users/demo/models/inkling-2-mini","checkpointValid":true,"flintCheckpointDir":"/Users/demo/models/flint-int4","flintCheckpointValid":true,"inklingCheckpointDir":"/Users/demo/models/inkling-2-mini","inklingCheckpointValid":true,"state":"running","context":32768,"endpointUrl":"http://127.0.0.1:41235/v1/chat/completions"}
 ;
 
 const status_low_ram_16gb =
@@ -59,7 +63,9 @@ test "Native Flint card shows RAM headroom, context pills, and running route on 
         t.deinit();
         a.deinit();
     }
-    try testing.expect(t.hasText("Native Flint"));
+    try testing.expect(t.hasText("NanoAttention"));
+    try testing.expect(t.hasText("Flint INT4"));
+    try testing.expect(t.hasText("Inkling 2 Mini"));
     try testing.expect(t.hasText("Off"));
     try testing.expect(t.containsText("128 GB unified memory"));
     try testing.expect(t.hasText("64K"));
@@ -72,7 +78,16 @@ test "Native Flint card shows RAM headroom, context pills, and running route on 
     t.settle(1);
     try testing.expect(t.containsText("~31 GB estimated for 32K context"));
 
-    // Simulate running state.
+    // Switching to Inkling 2 Mini updates RAM footprint, weights path, and route label.
+    try t.clickText("Inkling 2 Mini");
+    t.settle(1);
+    try testing.expect(t.containsText("~27 GB estimated for 32K context"));
+    try testing.expect(t.containsText("Weights: /Users/demo/models/inkling-2-mini"));
+    snap(&t, "native-inkling-stopped-light");
+
+    // Switch back to Flint and simulate running state.
+    try t.clickText("Flint INT4");
+    t.settle(1);
     const running = try std.json.parseFromSlice(std.json.Value, testing.allocator, status_running_128gb, .{});
     defer running.deinit();
     agents_view.setFlintStatus(&a, running.value);
@@ -80,6 +95,15 @@ test "Native Flint card shows RAM headroom, context pills, and running route on 
     try testing.expect(t.hasText("Running"));
     try testing.expect(t.containsText("Active in Graff as nanoattention/flint"));
     snap(&t, "native-flint-running-light");
+
+    // Simulate running Inkling 2 Mini state.
+    const running_inkling = try std.json.parseFromSlice(std.json.Value, testing.allocator, status_running_inkling, .{});
+    defer running_inkling.deinit();
+    agents_view.setFlintStatus(&a, running_inkling.value);
+    t.settle(1);
+    try testing.expect(t.hasText("Running"));
+    try testing.expect(t.containsText("Active in Graff as nanoattention/inkling-2-mini"));
+    snap(&t, "native-inkling-running-light");
 }
 
 test "Native Flint card blocks low-RAM Macs and caps 32 GB Macs cleanly" {
@@ -111,5 +135,141 @@ test "Native Flint card blocks low-RAM Macs and caps 32 GB Macs cleanly" {
         t.settle(1);
         try testing.expect(t.containsText("~25 GB estimated for 8K context"));
         snap(&t, "native-flint-tight-dark");
+    }
+}
+
+fn named(c: *ui.Context, label: []const u8) ?ui.A11yItem {
+    for (c.a11y_items.items) |item| if (std.mem.eql(u8, item.label, label)) return item;
+    return null;
+}
+
+const Kind = @import("native_flint.zig").ModelKind;
+
+test "NanoAttention model choice and buttons are 32-point keyboard controls" {
+    if (comptime builtin.os.tag != .macos) return;
+    var a: App = undefined;
+    var t: ui.Tester = undefined;
+    try openSettingsAgents(&a, &t, false, status_stopped_128gb);
+    defer {
+        t.deinit();
+        a.deinit();
+    }
+    for ([_][]const u8{ "Flint INT4", "Inkling 2 Mini", "Download weights", "Choose weights folder…" }) |label| {
+        const item = named(&t.ctx, label) orelse return error.MissingControl;
+        const rect = t.ctx.rects.get(item.id) orelse return error.MissingControlRect;
+        try testing.expect(rect.h >= 32);
+    }
+    try testing.expect(t.containsText("~37 GB estimated for 64K context"));
+    // Arrow keys move focus without choosing; Enter chooses.
+    t.ctx.focus = named(&t.ctx, "Flint INT4").?.id;
+    t.ctx.keyboard_modality = true;
+    t.key(.right);
+    try testing.expectEqual(named(&t.ctx, "Inkling 2 Mini").?.id, t.ctx.focus);
+    try testing.expectEqual(@as(?Kind, .flint), a.view.agents.flint_model);
+    t.key(.enter);
+    t.settle(0.1);
+    try testing.expectEqual(@as(?Kind, .inkling), a.view.agents.flint_model);
+    try testing.expect(t.containsText("~31 GB estimated for 64K context"));
+    try testing.expect(t.containsText("Weights: /Users/demo/models/inkling-2-mini"));
+    // The download says where it leads and how big it is before it opens.
+    try t.hoverText("Download weights");
+    t.advance(1);
+    t.frame();
+    const tip = t.tooltipText() orelse return error.MissingTooltip;
+    try testing.expect(std.mem.indexOf(u8, tip, "about 20 GB") != null);
+    try testing.expect(std.mem.indexOf(u8, tip, "32 GB of unified memory") != null);
+}
+
+const status_inkling_runtime_missing =
+    \\{"platformSupported":true,"ramSupported":true,"ramTier":"optimal","totalRamGb":128,"minRamGb":32,"recommendedContext":65536,"maxContext":131072,"estimatedFootprintGb":37,"modelKind":"flint","binaryAvailable":true,"flintBinaryAvailable":true,"nanoBinaryAvailable":false,"checkpointDir":"/Users/demo/models/flint-int4","checkpointValid":true,"flintCheckpointDir":"/Users/demo/models/flint-int4","flintCheckpointValid":true,"inklingCheckpointDir":"/Users/demo/models/inkling-2-mini","inklingCheckpointValid":false,"inklingCheckpointHint":"Checkpoint folder not found: /Users/demo/models/inkling-2-mini","state":"stopped","context":32768}
+;
+
+const status_inkling_weights_needed =
+    \\{"platformSupported":true,"ramSupported":true,"ramTier":"good","totalRamGb":64,"minRamGb":32,"recommendedContext":32768,"maxContext":65536,"estimatedFootprintGb":27,"modelKind":"inkling","binaryAvailable":true,"flintBinaryAvailable":true,"nanoBinaryAvailable":true,"checkpointDir":"/Users/demo/models/flint-int4","checkpointValid":false,"checkpointHint":"/Users/demo/models/flint-int4 holds Flint INT4 weights, not Inkling 2 Mini. Choose a folder of Inkling 2 Mini weights or switch the model.","flintCheckpointDir":"/Users/demo/models/flint-int4","flintCheckpointValid":true,"inklingCheckpointDir":"/Users/demo/models/flint-int4","inklingCheckpointValid":false,"inklingCheckpointHint":"/Users/demo/models/flint-int4 holds Flint INT4 weights, not Inkling 2 Mini. Choose a folder of Inkling 2 Mini weights or switch the model.","state":"stopped","context":32768}
+;
+
+const status_inkling_failed =
+    \\{"platformSupported":true,"ramSupported":true,"ramTier":"good","totalRamGb":64,"minRamGb":32,"recommendedContext":32768,"maxContext":65536,"estimatedFootprintGb":27,"modelKind":"inkling","binaryAvailable":true,"flintBinaryAvailable":true,"nanoBinaryAvailable":true,"checkpointDir":"/Users/demo/models/inkling-2-mini","checkpointValid":true,"flintCheckpointValid":false,"inklingCheckpointDir":"/Users/demo/models/inkling-2-mini","inklingCheckpointValid":true,"state":"error","context":32768,"error":"The nano worker exited while loading /Users/demo/models/inkling-2-mini. Turn the server on again to retry."}
+;
+
+const status_unsupported =
+    \\{"platformSupported":false,"ramSupported":false,"ramTier":"unsupported_platform","totalRamGb":16,"minRamGb":32,"recommendedContext":0,"maxContext":0,"estimatedFootprintGb":25,"modelKind":"flint","binaryAvailable":false,"state":"stopped","context":0}
+;
+
+test "NanoAttention card states each model's setup honestly" {
+    if (comptime builtin.os.tag != .macos) return;
+    {
+        // Not installed: no `nano` runtime; Inkling can't be turned on.
+        var a: App = undefined;
+        var t: ui.Tester = undefined;
+        try openSettingsAgents(&a, &t, false, status_inkling_runtime_missing);
+        defer {
+            t.deinit();
+            a.deinit();
+        }
+        try testing.expect(!t.hasText("Runtime missing"));
+        try t.clickText("Inkling 2 Mini");
+        t.settle(0.1);
+        try testing.expect(t.hasText("Runtime missing"));
+        try testing.expect(t.containsText("Bundled `nano` runtime was not found"));
+        try testing.expect(!@import("native_flint.zig").canStartFor(&a.view.agents.flint_status, .inkling, 32_768, false));
+    }
+    {
+        // Weights needed: the engine's reason, then what to fetch and its size.
+        var a: App = undefined;
+        var t: ui.Tester = undefined;
+        try openSettingsAgents(&a, &t, true, status_inkling_weights_needed);
+        defer {
+            t.deinit();
+            a.deinit();
+        }
+        try testing.expect(t.hasText("Weights needed"));
+        try testing.expect(t.containsText("holds Flint INT4 weights, not Inkling 2 Mini"));
+        try testing.expect(t.containsText("about 20 GB"));
+        // The other model's weights are fine, and its pill says so.
+        try t.clickText("Flint INT4");
+        t.settle(0.1);
+        try testing.expect(!t.hasText("Weights needed"));
+        try testing.expect(!t.containsText("holds Flint INT4 weights"));
+    }
+    {
+        // Failed: the engine's reason, never a quiet "Off".
+        var a: App = undefined;
+        var t: ui.Tester = undefined;
+        try openSettingsAgents(&a, &t, false, status_inkling_failed);
+        defer {
+            t.deinit();
+            a.deinit();
+        }
+        try testing.expect(t.hasText("Error"));
+        try testing.expect(t.containsText("The nano worker exited while loading"));
+    }
+    {
+        // Unsupported on this machine: no model choice to make.
+        var a: App = undefined;
+        var t: ui.Tester = undefined;
+        try openSettingsAgents(&a, &t, false, status_unsupported);
+        defer {
+            t.deinit();
+            a.deinit();
+        }
+        try testing.expect(t.hasText("Apple Silicon only"));
+        try testing.expect(named(&t.ctx, "Inkling 2 Mini") == null);
+        try testing.expect(t.containsText("Requires macOS on Apple Silicon"));
+    }
+    {
+        // Running: the model can't change under the server.
+        var a: App = undefined;
+        var t: ui.Tester = undefined;
+        try openSettingsAgents(&a, &t, false, status_running_inkling);
+        defer {
+            t.deinit();
+            a.deinit();
+        }
+        try testing.expect(t.containsText("Active in Graff as nanoattention/inkling-2-mini"));
+        try t.clickText("Flint INT4");
+        t.settle(0.1);
+        try testing.expectEqual(@as(?Kind, .inkling), a.view.agents.flint_model);
+        try testing.expect(t.containsText("Active in Graff as nanoattention/inkling-2-mini"));
     }
 }

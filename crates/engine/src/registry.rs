@@ -154,6 +154,12 @@ struct HarnessPrefsFile {
     /// Native Flint checkpoint directory preference (macOS Apple Silicon).
     #[serde(skip_serializing_if = "Option::is_none")]
     native_flint_checkpoint_dir: Option<String>,
+    /// Native Inkling 2 Mini checkpoint directory preference (macOS Apple Silicon).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    native_inkling_checkpoint_dir: Option<String>,
+    /// Selected NanoAttention local model kind (`flint` or `inkling`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    native_model_kind: Option<String>,
     /// Native Flint context window preference (macOS Apple Silicon).
     #[serde(skip_serializing_if = "Option::is_none")]
     native_flint_context: Option<u32>,
@@ -914,21 +920,53 @@ impl HarnessRegistry {
         self.prefs().native_flint_checkpoint_dir.clone()
     }
 
+    pub fn native_inkling_checkpoint_dir(&self) -> Option<String> {
+        self.prefs().native_inkling_checkpoint_dir.clone()
+    }
+
+    pub fn native_model_kind(&self) -> Option<crate::flint_policy::NativeModelKind> {
+        self.prefs()
+            .native_model_kind
+            .as_deref()
+            .and_then(crate::flint_policy::NativeModelKind::parse)
+    }
+
     pub fn native_flint_context(&self) -> Option<u32> {
         self.prefs().native_flint_context
     }
 
-    pub fn set_native_flint_prefs(&self, checkpoint_dir: Option<String>, context: Option<u32>) {
+    pub fn set_native_model_prefs(
+        &self,
+        kind: crate::flint_policy::NativeModelKind,
+        checkpoint_dir: Option<String>,
+        context: Option<u32>,
+    ) {
         {
             let mut prefs = self.prefs();
+            prefs.native_model_kind = Some(kind.as_str().to_string());
             if let Some(dir) = checkpoint_dir {
-                prefs.native_flint_checkpoint_dir = Some(dir);
+                match kind {
+                    crate::flint_policy::NativeModelKind::Flint => {
+                        prefs.native_flint_checkpoint_dir = Some(dir);
+                    }
+                    crate::flint_policy::NativeModelKind::Inkling => {
+                        prefs.native_inkling_checkpoint_dir = Some(dir);
+                    }
+                }
             }
             if let Some(ctx) = context {
                 prefs.native_flint_context = Some(ctx);
             }
         }
         self.persist_prefs();
+    }
+
+    pub fn set_native_flint_prefs(&self, checkpoint_dir: Option<String>, context: Option<u32>) {
+        self.set_native_model_prefs(
+            crate::flint_policy::NativeModelKind::Flint,
+            checkpoint_dir,
+            context,
+        );
     }
 
     pub fn set_graff_native_flint(&self, env: Option<harness_adapters::NativeFlintEnv>) {
@@ -2442,5 +2480,58 @@ mod title_tests {
         let remaining = registry.pending_remote_approvals();
         assert_eq!(remaining.len(), 1);
         assert_eq!(remaining[0].id, "a3");
+    }
+
+    /// Prefs a desktop from before Inkling wrote still load as Flint, and
+    /// picking Inkling keeps the Flint keys that desktop reads untouched.
+    #[test]
+    fn native_model_prefs_load_from_flint_only_files_and_keep_flint_keys() {
+        use crate::flint_policy::NativeModelKind;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("harness-prefs.json");
+        std::fs::write(
+            &path,
+            r#"{"nativeFlintCheckpointDir":"/synthetic/flint-int4","nativeFlintContext":16384}"#,
+        )
+        .unwrap();
+        let registry = HarnessRegistry::new();
+        registry.load_prefs(dir.path());
+        assert_eq!(registry.native_model_kind(), None);
+        assert_eq!(registry.native_inkling_checkpoint_dir(), None);
+        assert_eq!(
+            registry.native_flint_checkpoint_dir().as_deref(),
+            Some("/synthetic/flint-int4")
+        );
+        assert_eq!(registry.native_flint_context(), Some(16_384));
+
+        registry.set_native_model_prefs(
+            NativeModelKind::Inkling,
+            Some("/synthetic/inkling-2-mini".into()),
+            None,
+        );
+        let saved: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(saved["nativeFlintCheckpointDir"], "/synthetic/flint-int4");
+        assert_eq!(saved["nativeFlintContext"], 16_384);
+        assert_eq!(
+            saved["nativeInklingCheckpointDir"],
+            "/synthetic/inkling-2-mini"
+        );
+        assert_eq!(saved["nativeModelKind"], "inkling");
+
+        // A kind this build doesn't know (a later one's) reads as Flint
+        // instead of failing the whole file.
+        std::fs::write(
+            &path,
+            r#"{"nativeModelKind":"future-model","nativeFlintCheckpointDir":"/synthetic/flint-int4"}"#,
+        )
+        .unwrap();
+        let later = HarnessRegistry::new();
+        later.load_prefs(dir.path());
+        assert_eq!(later.native_model_kind(), None);
+        assert_eq!(
+            later.native_flint_checkpoint_dir().as_deref(),
+            Some("/synthetic/flint-int4")
+        );
     }
 }

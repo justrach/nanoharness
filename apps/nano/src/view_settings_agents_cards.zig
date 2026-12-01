@@ -10,6 +10,7 @@ const icons = @import("icons.zig");
 const kit = @import("view_kit.zig");
 const set = @import("view_settings.zig");
 const shots = @import("view_settings_appshots.zig");
+const groups = @import("control_group.zig");
 const workspace = @import("workspace.zig");
 const agents = @import("agents.zig");
 const page = @import("view_settings_agents.zig");
@@ -188,7 +189,7 @@ pub fn screenAccessFor(c: *ui.Context, a: *App, k: theme.Colors, granted: bool) 
     set.space(c, 4);
 }
 
-/// Managed local Native Flint server with unified-memory guard (macOS only).
+/// Managed local NanoAttention server (Flint INT4 & Inkling 2 Mini) with unified-memory guard (macOS only).
 pub fn nativeFlintCard(c: *ui.Context, a: *App, k: theme.Colors) void {
     if (comptime @import("builtin").os.tag != .macos) return;
     const flint = @import("native_flint.zig");
@@ -202,11 +203,12 @@ pub fn nativeFlintCard(c: *ui.Context, a: *App, k: theme.Colors) void {
 
     const ready = p.flint == .ready;
     const running = ready and st.state == .running;
+    const model = flint.effectiveModel(st, p.flint_model);
     const ctx = flint.effectiveContext(st, p.flint_context);
     const has_custom = p.flint_custom_dir.items.len > 0;
-    const can_start = ready and flint.canStart(st, ctx, has_custom);
+    const can_start = ready and flint.canStartFor(st, model, ctx, has_custom);
     const can_toggle = ready and !p.flint_busy and (running or can_start);
-    const pill_label = if (ready) flint.statusBadge(st, p.flint_busy) else if (p.flint == .failed) "Unavailable" else "Checking…";
+    const pill_label = if (ready) flint.statusBadgeFor(st, model, p.flint_busy, has_custom) else if (p.flint == .failed) "Unavailable" else "Checking…";
 
     // Header row: title + live status pill + explicit On/Off server switch.
     {
@@ -253,10 +255,10 @@ pub fn nativeFlintCard(c: *ui.Context, a: *App, k: theme.Colors) void {
         defer mem_box.end();
         const inner_w = @max(w - 26, 120);
         const summary_buf = c.alloc().alloc(u8, 128) catch return;
-        const summary = flint.ramSummary(summary_buf, st, ctx);
+        const summary = flint.ramSummaryFor(summary_buf, st, model, ctx);
         ui.text(c, summary, set.st(c, 12, .{ .weight = .medium, .wrap = true, .color = k.text }));
         if (st.platform_supported and st.total_ram_gb > 0) {
-            const frac = flint.ramFraction(st, ctx);
+            const frac = flint.ramFractionFor(st, model, ctx);
             const bar_color = if (!st.ram_supported or frac >= 0.88)
                 k.danger
             else if (st.ram_tier == .tight or frac >= 0.68)
@@ -274,12 +276,35 @@ pub fn nativeFlintCard(c: *ui.Context, a: *App, k: theme.Colors) void {
         }
         const adv = ui.div(c).column().w(inner_w);
         defer adv.end();
-        ui.text(c, flint.ramAdvice(st), set.st(c, 11.5, .{ .wrap = true, .color = k.muted }));
+        ui.text(c, flint.ramAdviceFor(st, model), set.st(c, 11.5, .{ .wrap = true, .color = k.muted }));
+    }
+
+    // Model: the shared segmented control (32-point segments, arrow keys
+    // move focus, Enter or Space picks). Fixed while the server runs, as
+    // the context row's "Stop to change" says.
+    if (ready and st.platform_supported) {
+        set.space(c, 12);
+        const mod_row = ui.div(c).row().wFull().gap(10).itemsCenter();
+        defer mod_row.end();
+        ui.text(c, "Model", set.st(c, 12, .{ .weight = .medium, .color = k.text }));
+        var opts: [flint.ModelKind.all.len]groups.Option = undefined;
+        for (flint.ModelKind.all, 0..) |kind, i| opts[i] = .{ .label = kind.label() };
+        const at = std.mem.indexOfScalar(flint.ModelKind, &flint.ModelKind.all, model) orelse 0;
+        const can_switch = !running and !p.flint_busy;
+        if (groups.pick(c, k, "NanoAttention model", &opts, at, can_switch, .radio_button, .settings)) |i| {
+            const kind = flint.ModelKind.all[i];
+            if (kind != model) {
+                p.flint_model = kind;
+                p.flint_custom_dir.clearRetainingCapacity();
+                p.flint_err.clearRetainingCapacity();
+                a.redraw();
+            }
+        }
     }
 
     // RAM-gated context window selector.
     if (ready and st.platform_supported and st.ram_supported) {
-        set.space(c, 12);
+        set.space(c, 10);
         const ctx_row = ui.div(c).row().wFull().gap(6).itemsCenter();
         defer ctx_row.end();
         ui.text(c, "Context", set.st(c, 12, .{ .weight = .medium, .color = k.text }));
@@ -316,41 +341,49 @@ pub fn nativeFlintCard(c: *ui.Context, a: *App, k: theme.Colors) void {
 
     // Checkpoint folder status & actions.
     set.space(c, 12);
+    const model_bin_ok = flint.binaryAvailableFor(st, model);
+    const model_ckpt_ok = flint.checkpointValidFor(st, model);
     if (ready and st.platform_supported) {
-        const shown_dir = if (has_custom) p.flint_custom_dir.items else st.checkpoint_dir.items;
+        const shown_dir = if (has_custom) p.flint_custom_dir.items else flint.checkpointDirFor(st, model);
         const dir_row = ui.div(c).row().wFull().gap(8).itemsCenter();
         defer dir_row.end();
-        kit.dot(c, 6, if (st.checkpoint_valid or has_custom) k.success else k.ink(0.22));
+        kit.dot(c, 6, if (model_ckpt_ok or has_custom) k.success else k.ink(0.22));
         const label_w = @max(w - 14, 120);
         const dir_text = if (shown_dir.len > 0)
             c.print("Weights: {s}", .{shown_dir})
         else
             "Weights folder not configured";
-        kit.ellipsisText(c, dir_text, set.st(c, 12, .{ .color = if (st.checkpoint_valid or has_custom) k.text else k.muted }), label_w);
+        kit.ellipsisText(c, dir_text, set.st(c, 12, .{ .color = if (model_ckpt_ok or has_custom) k.text else k.muted }), label_w);
     }
 
-    if (ready and !st.binary_available and st.platform_supported) {
+    if (ready and !model_bin_ok and st.platform_supported) {
         set.space(c, 6);
         const warn = ui.div(c).column().w(w);
         defer warn.end();
-        ui.text(c, "Bundled `flint` runtime was not found. Use a release build or set FLINT_BINARY.", set.st(c, 11.5, .{ .wrap = true, .color = k.warning.alpha(0.95) }));
+        ui.text(c, c.print("Bundled `{s}` runtime was not found. Use a release build or set {s}.", .{ model.binaryName(), model.envVar() }), set.st(c, 11.5, .{ .wrap = true, .color = k.warning.alpha(0.95) }));
     } else if (running) {
         set.space(c, 6);
         const live_note = ui.div(c).column().w(w);
         defer live_note.end();
-        ui.text(c, "Active in Graff as " ++ flint.model ++ " · single request at a time.", set.st(c, 11.5, .{ .wrap = true, .color = k.success_muted.alpha(0.9) }));
-    } else if (ready and st.platform_supported and st.ram_supported and !st.checkpoint_valid and !has_custom) {
+        ui.text(c, c.print("Active in Graff as {s} · single request at a time.", .{model.modelId()}), set.st(c, 11.5, .{ .wrap = true, .color = k.success_muted.alpha(0.9) }));
+    } else if (ready and st.platform_supported and st.ram_supported and !model_ckpt_ok and !has_custom) {
         set.space(c, 6);
         const hint_box = ui.div(c).column().w(w);
         defer hint_box.end();
-        ui.text(c, if (st.checkpoint_hint.items.len > 0) st.checkpoint_hint.items else flint.setup, set.st(c, 11.5, .{ .wrap = true, .color = k.muted }));
+        // Why the engine didn't take the folder it has, then what to fetch
+        // and how big it is, before the download button is reached.
+        const hint = flint.checkpointHintFor(st, model);
+        if (hint.len > 0) ui.text(c, hint, set.st(c, 11.5, .{ .wrap = true, .color = k.warning.alpha(0.95) }));
+        ui.text(c, model.setupText(), set.st(c, 11.5, .{ .wrap = true, .color = k.muted }));
     }
 
-    if (p.flint_err.items.len > 0) {
+    // A failed request from here first; else why the server itself failed.
+    const failure = if (p.flint_err.items.len > 0) p.flint_err.items else if (ready) flint.failureText(st) else "";
+    if (failure.len > 0) {
         set.space(c, 8);
         const eb = ui.div(c).column().w(w);
         defer eb.end();
-        ui.text(c, p.flint_err.items, set.st(c, 12, .{ .wrap = true, .color = k.danger_muted.alpha(0.9) }));
+        ui.text(c, failure, set.st(c, 12, .{ .wrap = true, .color = k.danger_muted.alpha(0.9) }));
     }
 
     set.space(c, 12);
@@ -359,11 +392,20 @@ pub fn nativeFlintCard(c: *ui.Context, a: *App, k: theme.Colors) void {
         defer actions.end();
         if (ready and st.platform_supported and st.ram_supported and p.target == null and !running) {
             ui.key(c, "native-flint-choose-folder");
-            if (shots.action(c, k, "Choose weights folder…")) page.pickFlintFolder(a);
+            if (cardAction(c, k, "Choose weights folder…", model.dialogTitle())) page.pickFlintFolder(a);
         }
         ui.key(c, "native-flint-download");
-        if (shots.action(c, k, flint.download_label)) _ = nanoui.shell.openUrl(flint.download_url);
+        if (cardAction(c, k, flint.download_label, model.downloadNote())) _ = nanoui.shell.openUrl(model.downloadUrl());
     }
+}
+
+/// A card's text button: 32 points tall, Enter or Space activates it as a
+/// click does, and `tip` says where it leads before it is pressed.
+fn cardAction(c: *ui.Context, k: theme.Colors, label: []const u8, tip: []const u8) bool {
+    const b = @import("view_tooltip.zig").on(ui.div(c).row().h(32).px(10).gap(6).rounded(8).itemsCenter().hover(k.ink(0.06)).control(), k, .{ .text = tip });
+    defer b.end();
+    ui.text(c, label, set.st(c, 12, .{ .color = if (b.hovered()) k.text else k.muted }));
+    return @import("control_behavior.zig").activate(c, b, k, label, true, false);
 }
 
 /// graff's child agents (`render_graff_draft_subagents`).

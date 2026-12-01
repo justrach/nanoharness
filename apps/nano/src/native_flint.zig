@@ -1,18 +1,99 @@
-//! Managed Native Flint (`justrach/nanoattention`) status model and pure
-//! unified-memory rules for Settings › Agents (macOS Apple Silicon only).
+//! Managed NanoAttention (`justrach/nanoattention`: Flint INT4 & Inkling 2 Mini)
+//! status model and pure unified-memory rules for Settings › Agents (macOS Apple Silicon only).
 const std = @import("std");
 const json = std.json;
 const Allocator = std.mem.Allocator;
 
-pub const name = "Native Flint";
+pub const name = "NanoAttention";
 pub const provider = "nanoattention";
 pub const model = provider ++ "/flint";
+pub const inkling_model = provider ++ "/inkling-2-mini";
 pub const download_label = "Download weights";
 pub const download_url = "https://codegraff.com/flint";
-pub const description = "Run Flint INT4 locally on Apple Silicon Metal with managed start and stop. Exposed to Graff as " ++ model ++ " while running.";
-pub const setup = "Download the INT4 weights, pick a context window that fits your Mac's unified memory, then turn the local server on. Choose " ++ model ++ " from Graff's model picker.";
+pub const inkling_download_url = "https://huggingface.co/thinkingmachines/Inkling-2-Mini";
+pub const description = "Run Flint INT4 or Inkling 2 Mini locally on Apple Silicon Metal with managed start and stop.";
+pub const setup = "Download the model weights, pick a context window that fits your Mac's unified memory, then turn the local server on. Choose " ++ model ++ " or " ++ inkling_model ++ " from Graff's model picker.";
 
 pub const context_presets = [_]u32{ 8_192, 16_384, 32_768, 65_536, 131_072 };
+
+pub const ModelKind = enum {
+    flint,
+    inkling,
+
+    pub const all = [_]ModelKind{ .flint, .inkling };
+
+    pub fn parse(raw: []const u8) ModelKind {
+        if (std.mem.eql(u8, raw, "inkling") or std.mem.eql(u8, raw, "inkling-2-mini") or std.mem.eql(u8, raw, "inkling2_loop")) {
+            return .inkling;
+        }
+        return .flint;
+    }
+
+    pub fn wire(self: ModelKind) []const u8 {
+        return switch (self) {
+            .flint => "flint",
+            .inkling => "inkling",
+        };
+    }
+
+    pub fn label(self: ModelKind) []const u8 {
+        return switch (self) {
+            .flint => "Flint INT4",
+            .inkling => "Inkling 2 Mini",
+        };
+    }
+
+    pub fn modelId(self: ModelKind) []const u8 {
+        return switch (self) {
+            .flint => model,
+            .inkling => inkling_model,
+        };
+    }
+
+    pub fn binaryName(self: ModelKind) []const u8 {
+        return switch (self) {
+            .flint => "flint",
+            .inkling => "nano",
+        };
+    }
+
+    pub fn envVar(self: ModelKind) []const u8 {
+        return switch (self) {
+            .flint => "FLINT_BINARY",
+            .inkling => "NANO_BINARY",
+        };
+    }
+
+    pub fn downloadUrl(self: ModelKind) []const u8 {
+        return switch (self) {
+            .flint => download_url,
+            .inkling => inkling_download_url,
+        };
+    }
+
+    pub fn setupText(self: ModelKind) []const u8 {
+        return switch (self) {
+            .flint => "Download the INT4 weights (about 23 GB), pick a context window that fits your Mac's unified memory, then turn the local server on. Choose " ++ model ++ " from Graff's model picker.",
+            .inkling => "Download the Inkling 2 Mini weights (about 20 GB), pick a context window, then turn the local server on. Choose " ++ inkling_model ++ " from Graff's model picker.",
+        };
+    }
+
+    /// What the download button leads to, said before anyone follows it:
+    /// where it opens, how much it is, and what running it needs.
+    pub fn downloadNote(self: ModelKind) []const u8 {
+        return switch (self) {
+            .flint => "Opens " ++ download_url ++ " in your browser. The weights are about 23 GB; running them needs 32 GB of unified memory or more.",
+            .inkling => "Opens " ++ inkling_download_url ++ " in your browser. The weights are about 20 GB; running them needs 32 GB of unified memory or more.",
+        };
+    }
+
+    pub fn dialogTitle(self: ModelKind) []const u8 {
+        return switch (self) {
+            .flint => "Choose Flint INT4 weights folder",
+            .inkling => "Choose Inkling 2 Mini weights folder",
+        };
+    }
+};
 
 pub const State = enum {
     stopped,
@@ -53,18 +134,31 @@ pub const Status = struct {
     recommended_context: u32 = 0,
     max_context: u32 = 0,
     estimated_footprint_gb: u32 = 25,
+    model_kind: ModelKind = .flint,
     binary_available: bool = false,
+    flint_binary_available: bool = false,
+    nano_binary_available: bool = false,
     checkpoint_valid: bool = false,
+    flint_checkpoint_valid: bool = false,
+    inkling_checkpoint_valid: bool = false,
     state: State = .stopped,
     context: u32 = 32_768,
     checkpoint_dir: std.ArrayList(u8) = .empty,
     checkpoint_hint: std.ArrayList(u8) = .empty,
+    flint_checkpoint_dir: std.ArrayList(u8) = .empty,
+    flint_checkpoint_hint: std.ArrayList(u8) = .empty,
+    inkling_checkpoint_dir: std.ArrayList(u8) = .empty,
+    inkling_checkpoint_hint: std.ArrayList(u8) = .empty,
     endpoint_url: std.ArrayList(u8) = .empty,
     err: std.ArrayList(u8) = .empty,
 
     pub fn deinit(self: *Status, gpa: Allocator) void {
         self.checkpoint_dir.deinit(gpa);
         self.checkpoint_hint.deinit(gpa);
+        self.flint_checkpoint_dir.deinit(gpa);
+        self.flint_checkpoint_hint.deinit(gpa);
+        self.inkling_checkpoint_dir.deinit(gpa);
+        self.inkling_checkpoint_hint.deinit(gpa);
         self.endpoint_url.deinit(gpa);
         self.err.deinit(gpa);
     }
@@ -80,12 +174,23 @@ pub const Status = struct {
         self.recommended_context = u32Field(o, "recommendedContext", 0);
         self.max_context = u32Field(o, "maxContext", 0);
         self.estimated_footprint_gb = u32Field(o, "estimatedFootprintGb", 25);
+        self.model_kind = ModelKind.parse(strField(o, "modelKind") orelse "flint");
         self.binary_available = boolField(o, "binaryAvailable", false);
+        self.flint_binary_available = boolField(o, "flintBinaryAvailable", if (self.model_kind == .flint) self.binary_available else false);
+        self.nano_binary_available = boolField(o, "nanoBinaryAvailable", if (self.model_kind == .inkling) self.binary_available else false);
         self.checkpoint_valid = boolField(o, "checkpointValid", false);
+        self.flint_checkpoint_valid = boolField(o, "flintCheckpointValid", if (self.model_kind == .flint) self.checkpoint_valid else false);
+        self.inkling_checkpoint_valid = boolField(o, "inklingCheckpointValid", if (self.model_kind == .inkling) self.checkpoint_valid else false);
         self.state = State.parse(strField(o, "state") orelse "stopped");
         self.context = u32Field(o, "context", self.recommended_context);
-        try setSlice(gpa, &self.checkpoint_dir, strField(o, "checkpointDir") orelse "");
-        try setSlice(gpa, &self.checkpoint_hint, strField(o, "checkpointHint") orelse "");
+        const dir = strField(o, "checkpointDir") orelse "";
+        const hint = strField(o, "checkpointHint") orelse "";
+        try setSlice(gpa, &self.checkpoint_dir, dir);
+        try setSlice(gpa, &self.checkpoint_hint, hint);
+        try setSlice(gpa, &self.flint_checkpoint_dir, strField(o, "flintCheckpointDir") orelse if (self.model_kind == .flint) dir else "");
+        try setSlice(gpa, &self.flint_checkpoint_hint, strField(o, "flintCheckpointHint") orelse if (self.model_kind == .flint) hint else "");
+        try setSlice(gpa, &self.inkling_checkpoint_dir, strField(o, "inklingCheckpointDir") orelse if (self.model_kind == .inkling) dir else "");
+        try setSlice(gpa, &self.inkling_checkpoint_hint, strField(o, "inklingCheckpointHint") orelse if (self.model_kind == .inkling) hint else "");
         try setSlice(gpa, &self.endpoint_url, strField(o, "endpointUrl") orelse "");
         try setSlice(gpa, &self.err, strField(o, "error") orelse "");
     }
@@ -112,15 +217,35 @@ fn setSlice(gpa: Allocator, dst: *std.ArrayList(u8), src: []const u8) !void {
     try dst.appendSlice(gpa, src);
 }
 
-/// Estimated Apple Silicon unified memory footprint (GB) for Flint INT4
-/// (~22.6 GB weights + FP32 KV cache + runtime buffers). Mirrors
-/// `crates/engine/src/flint_policy.rs`.
+/// Estimated Apple Silicon unified memory footprint (GB) for Flint INT4 or
+/// Inkling 2 Mini. Mirrors `crates/engine/src/flint_policy.rs`.
+pub fn estimatedFootprintGbFor(kind: ModelKind, context: u32) u32 {
+    return switch (kind) {
+        .flint => if (context <= 8_192)
+            25
+        else if (context <= 16_384)
+            27
+        else if (context <= 32_768)
+            31
+        else if (context <= 65_536)
+            37
+        else
+            49,
+        .inkling => if (context <= 8_192)
+            24
+        else if (context <= 16_384)
+            25
+        else if (context <= 32_768)
+            27
+        else if (context <= 65_536)
+            31
+        else
+            39,
+    };
+}
+
 pub fn estimatedFootprintGb(context: u32) u32 {
-    if (context <= 8_192) return 25;
-    if (context <= 16_384) return 27;
-    if (context <= 32_768) return 31;
-    if (context <= 65_536) return 37;
-    return 49;
+    return estimatedFootprintGbFor(.flint, context);
 }
 
 pub fn contextLabel(context: u32) []const u8 {
@@ -134,6 +259,39 @@ pub fn contextLabel(context: u32) []const u8 {
     };
 }
 
+pub fn effectiveModel(st: *const Status, chosen: ?ModelKind) ModelKind {
+    if (st.state == .running) return st.model_kind;
+    return chosen orelse st.model_kind;
+}
+
+pub fn binaryAvailableFor(st: *const Status, kind: ModelKind) bool {
+    return switch (kind) {
+        .flint => st.flint_binary_available or (st.model_kind == .flint and st.binary_available),
+        .inkling => st.nano_binary_available or (st.model_kind == .inkling and st.binary_available),
+    };
+}
+
+pub fn checkpointDirFor(st: *const Status, kind: ModelKind) []const u8 {
+    return switch (kind) {
+        .flint => if (st.flint_checkpoint_dir.items.len > 0) st.flint_checkpoint_dir.items else st.checkpoint_dir.items,
+        .inkling => st.inkling_checkpoint_dir.items,
+    };
+}
+
+pub fn checkpointValidFor(st: *const Status, kind: ModelKind) bool {
+    return switch (kind) {
+        .flint => st.flint_checkpoint_valid or (st.model_kind == .flint and st.checkpoint_valid),
+        .inkling => st.inkling_checkpoint_valid or (st.model_kind == .inkling and st.checkpoint_valid),
+    };
+}
+
+pub fn checkpointHintFor(st: *const Status, kind: ModelKind) []const u8 {
+    return switch (kind) {
+        .flint => if (st.flint_checkpoint_hint.items.len > 0) st.flint_checkpoint_hint.items else st.checkpoint_hint.items,
+        .inkling => st.inkling_checkpoint_hint.items,
+    };
+}
+
 pub fn effectiveContext(st: *const Status, chosen: ?u32) u32 {
     if (st.state == .running and st.context > 0) return st.context;
     if (chosen) |c| {
@@ -144,20 +302,31 @@ pub fn effectiveContext(st: *const Status, chosen: ?u32) u32 {
     return 8_192;
 }
 
-pub fn canStart(st: *const Status, selected_context: u32, has_custom_dir: bool) bool {
-    if (!st.platform_supported or !st.ram_supported or !st.binary_available) return false;
-    if (!st.checkpoint_valid and !has_custom_dir) return false;
+pub fn canStartFor(st: *const Status, kind: ModelKind, selected_context: u32, has_custom_dir: bool) bool {
+    if (!st.platform_supported or !st.ram_supported or !binaryAvailableFor(st, kind)) return false;
+    if (!checkpointValidFor(st, kind) and !has_custom_dir) return false;
     return selected_context > 0 and selected_context <= st.max_context;
 }
 
-pub fn ramFraction(st: *const Status, selected_context: u32) f32 {
+pub fn canStart(st: *const Status, selected_context: u32, has_custom_dir: bool) bool {
+    return canStartFor(st, st.model_kind, selected_context, has_custom_dir);
+}
+
+pub fn ramFractionFor(st: *const Status, kind: ModelKind, selected_context: u32) f32 {
     if (st.total_ram_gb == 0) return 0;
-    const est: f32 = @floatFromInt(estimatedFootprintGb(selected_context));
+    const est: f32 = @floatFromInt(estimatedFootprintGbFor(kind, selected_context));
     const total: f32 = @floatFromInt(st.total_ram_gb);
     return std.math.clamp(est / total, 0.0, 1.0);
 }
 
-pub fn statusBadge(st: *const Status, busy: bool) []const u8 {
+pub fn ramFraction(st: *const Status, selected_context: u32) f32 {
+    return ramFractionFor(st, st.model_kind, selected_context);
+}
+
+/// The card's status pill for `kind`. A model whose weights the engine
+/// hasn't found says so instead of a plain "Off", unless a folder was just
+/// picked here (the engine checks that one when the server starts).
+pub fn statusBadgeFor(st: *const Status, kind: ModelKind, busy: bool, has_custom_dir: bool) []const u8 {
     if (busy) return if (st.state == .running) "Stopping…" else "Starting…";
     return switch (st.state) {
         .running => "Running",
@@ -167,21 +336,34 @@ pub fn statusBadge(st: *const Status, busy: bool) []const u8 {
             "Apple Silicon only"
         else if (!st.ram_supported)
             "Needs 32 GB RAM"
-        else if (!st.binary_available)
+        else if (!binaryAvailableFor(st, kind))
             "Runtime missing"
+        else if (!checkpointValidFor(st, kind) and !has_custom_dir)
+            "Weights needed"
         else
             "Off",
     };
 }
 
-pub fn ramSummary(buf: []u8, st: *const Status, selected_context: u32) []const u8 {
+pub fn statusBadge(st: *const Status, busy: bool) []const u8 {
+    return statusBadgeFor(st, st.model_kind, busy, false);
+}
+
+/// Why the server last failed, from the engine's status, with what to do
+/// about it; empty while nothing has failed.
+pub fn failureText(st: *const Status) []const u8 {
+    if (st.state != .@"error") return "";
+    return if (st.err.items.len > 0) st.err.items else "The local server stopped unexpectedly. Turn it on again to retry.";
+}
+
+pub fn ramSummaryFor(buf: []u8, st: *const Status, kind: ModelKind, selected_context: u32) []const u8 {
     if (!st.platform_supported) return "Requires macOS on Apple Silicon (arm64)";
-    const est = estimatedFootprintGb(selected_context);
+    const est = estimatedFootprintGbFor(kind, selected_context);
     if (!st.ram_supported) {
         return std.fmt.bufPrint(buf, "{d} GB unified memory · needs at least {d} GB (~{d} GB minimum)", .{
             st.total_ram_gb,
             st.min_ram_gb,
-            estimatedFootprintGb(8_192),
+            estimatedFootprintGbFor(kind, 8_192),
         }) catch "Insufficient unified memory";
     }
     return std.fmt.bufPrint(buf, "{d} GB unified memory · ~{d} GB estimated for {s} context", .{
@@ -191,14 +373,28 @@ pub fn ramSummary(buf: []u8, st: *const Status, selected_context: u32) []const u
     }) catch "Unified memory ready";
 }
 
-pub fn ramAdvice(st: *const Status) []const u8 {
+pub fn ramSummary(buf: []u8, st: *const Status, selected_context: u32) []const u8 {
+    return ramSummaryFor(buf, st, st.model_kind, selected_context);
+}
+
+pub fn ramAdviceFor(st: *const Status, kind: ModelKind) []const u8 {
     return switch (st.ram_tier) {
-        .unsupported_platform => "Native Flint runs locally on Apple Silicon Macs only for now.",
-        .insufficient_ram => "Flint INT4 loads ~22.6 GB of weights plus KV cache. At least 32 GB of unified memory is required.",
+        .unsupported_platform => "NanoAttention local models run on Apple Silicon Macs only for now.",
+        .insufficient_ram => "Local Flint INT4 / Inkling 2 Mini need at least 32 GB of unified memory.",
         .tight => "Tight fit on 32 GB Macs — close memory-heavy apps before starting. Context is capped at 16K.",
-        .good => "Fits comfortably in unified memory up to 64K context (32K recommended).",
-        .optimal => "Full unified memory headroom for Flint INT4 across 8K–128K context.",
+        .good => switch (kind) {
+            .flint => "Fits comfortably in unified memory up to 64K context (32K recommended).",
+            .inkling => "Inkling 2 Mini (~19.5 GB) fits comfortably up to 64K context.",
+        },
+        .optimal => switch (kind) {
+            .flint => "Full unified memory headroom for Flint INT4 across 8K–128K context.",
+            .inkling => "Full unified memory headroom for Inkling 2 Mini across 8K–128K context.",
+        },
     };
+}
+
+pub fn ramAdvice(st: *const Status) []const u8 {
+    return ramAdviceFor(st, st.model_kind);
 }
 
 test "Native Flint setup links to public weights and names the live route" {
@@ -257,4 +453,81 @@ test "Native Flint parses engine status JSON payload" {
     try testing.expectEqual(@as(u32, 65_536), st.context);
     try testing.expectEqualStrings("/tmp/flint", st.checkpoint_dir.items);
     try testing.expectEqualStrings("Running", statusBadge(&st, false));
+}
+
+test "NanoAttention states each model's setup honestly" {
+    const testing = std.testing;
+    var st: Status = .{
+        .platform_supported = true,
+        .ram_supported = true,
+        .ram_tier = .optimal,
+        .total_ram_gb = 64,
+        .max_context = 131_072,
+        .model_kind = .flint,
+        .binary_available = true,
+        .flint_binary_available = true,
+        .nano_binary_available = false,
+        .checkpoint_valid = true,
+        .flint_checkpoint_valid = true,
+        .inkling_checkpoint_valid = false,
+    };
+    // Installed: Flint's runtime and weights are there; the server is off.
+    try testing.expectEqualStrings("Off", statusBadgeFor(&st, .flint, false, false));
+    try testing.expect(canStartFor(&st, .flint, 32_768, false));
+    // Not installed: no `nano` runtime, so Inkling can't start whatever is picked.
+    try testing.expectEqualStrings("Runtime missing", statusBadgeFor(&st, .inkling, false, false));
+    try testing.expect(!canStartFor(&st, .inkling, 32_768, true));
+    // Runtime there, weights not: says so, and a picked folder lets it try.
+    st.nano_binary_available = true;
+    try testing.expectEqualStrings("Weights needed", statusBadgeFor(&st, .inkling, false, false));
+    try testing.expect(!canStartFor(&st, .inkling, 32_768, false));
+    try testing.expectEqualStrings("Off", statusBadgeFor(&st, .inkling, false, true));
+    try testing.expect(canStartFor(&st, .inkling, 32_768, true));
+    // Failed: the engine's reason, or a remedy when it gave none.
+    st.state = .@"error";
+    try testing.expectEqualStrings("Error", statusBadgeFor(&st, .inkling, false, false));
+    try testing.expect(std.mem.indexOf(u8, failureText(&st), "Turn it on again") != null);
+    try st.err.appendSlice(testing.allocator, "Native Inkling runtime (`nano`) was not found (set NANO_BINARY).");
+    defer st.err.deinit(testing.allocator);
+    try testing.expectEqualStrings(st.err.items, failureText(&st));
+    st.state = .stopped;
+    try testing.expectEqualStrings("", failureText(&st));
+    // Unsupported on this machine: both models, before anything else.
+    st.platform_supported = false;
+    for (ModelKind.all) |kind| try testing.expectEqualStrings("Apple Silicon only", statusBadgeFor(&st, kind, false, true));
+    st.platform_supported = true;
+    st.ram_supported = false;
+    for (ModelKind.all) |kind| try testing.expectEqualStrings("Needs 32 GB RAM", statusBadgeFor(&st, kind, false, true));
+}
+
+test "NanoAttention states the download's size and needs before it opens" {
+    const testing = std.testing;
+    for (ModelKind.all) |kind| {
+        const note = kind.downloadNote();
+        try testing.expect(std.mem.indexOf(u8, note, kind.downloadUrl()) != null);
+        try testing.expect(std.mem.startsWith(u8, kind.downloadUrl(), "https://"));
+        try testing.expect(std.mem.indexOf(u8, note, "GB") != null);
+        try testing.expect(std.mem.indexOf(u8, note, "32 GB of unified memory") != null);
+        try testing.expect(std.mem.indexOf(u8, kind.setupText(), "GB)") != null);
+        try testing.expect(std.mem.indexOf(u8, kind.setupText(), kind.modelId()) != null);
+    }
+}
+
+test "NanoAttention reads an engine without Inkling as Flint only" {
+    // What an engine from before Inkling sends: no modelKind, no per-model fields.
+    const testing = std.testing;
+    const raw =
+        \\{"platformSupported":true,"ramSupported":true,"ramTier":"good","totalRamGb":64,"minRamGb":32,"recommendedContext":32768,"maxContext":65536,"estimatedFootprintGb":31,"binaryAvailable":true,"checkpointDir":"/tmp/flint","checkpointValid":true,"state":"stopped","context":32768}
+    ;
+    const parsed = try json.parseFromSlice(json.Value, testing.allocator, raw, .{});
+    defer parsed.deinit();
+    var st: Status = .{};
+    defer st.deinit(testing.allocator);
+    try st.replaceFromJson(testing.allocator, parsed.value);
+    try testing.expectEqual(ModelKind.flint, st.model_kind);
+    try testing.expectEqualStrings("/tmp/flint", checkpointDirFor(&st, .flint));
+    try testing.expect(canStartFor(&st, .flint, 32_768, false));
+    try testing.expectEqualStrings("", checkpointDirFor(&st, .inkling));
+    try testing.expectEqualStrings("Runtime missing", statusBadgeFor(&st, .inkling, false, true));
+    try testing.expect(!canStartFor(&st, .inkling, 32_768, true));
 }
