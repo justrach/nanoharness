@@ -17,6 +17,9 @@ pub const State = enum {
     /// The run failed, and the chat hasn't been seen since.
     failed,
     working,
+    /// The run was working when the app last heard from it, longer ago than
+    /// its heartbeat allows (`quiet_ms`): its outcome is unknown.
+    stale,
     /// A successful turn finished since the chat was last seen.
     finished,
     /// Something new to read whose outcome isn't known to be a success.
@@ -60,14 +63,21 @@ pub fn succeededUnseen(chat: workspace.Chat, evidence: Evidence) bool {
     return evidence.outcome == .succeeded and evidence.at_ms > chat.last_seen_ms;
 }
 
+/// How long a working run may go unheard before it reads as stale. The
+/// engine restamps a live run's row every 15 s whatever the run is doing
+/// (`touch_session` on the liveness heartbeat, crates/engine/src/sessions.rs),
+/// so this is three missed beats: the engine or the link to it is gone.
+pub const quiet_ms = workspace.stale_ms;
+
 /// The state of one session. `question` is a question the transcript still
 /// holds open (app_question.zig `needsInput`).
 pub fn of(chat: workspace.Chat, session: ?workspace.Session, evidence: Evidence, question: bool, now_ms: i64) State {
     if (question) return .needs_you;
     const row = session orelse return .idle;
     return switch (row.status) {
-        .awaiting_input => if (now_ms - row.updated_ms > workspace.stale_ms) .idle else .needs_you,
-        .working => if (now_ms - row.updated_ms > workspace.stale_ms) .idle else .working,
+        // A question waits on the person however long that takes.
+        .awaiting_input => .needs_you,
+        .working => if (now_ms - row.updated_ms > quiet_ms) .stale else .working,
         .errored => if (workspace.unseen(chat)) .failed else .idle,
         .idle => if (!workspace.unseen(chat)) .idle else if (succeededUnseen(chat, evidence)) .finished else .unread,
     };
@@ -207,6 +217,23 @@ test "session state: a queued follow-up that is stopped undoes the earlier succe
     // with marker 2), then it was stopped.
     const ev = try track(&.{ sessionRow(.working, now - 90_000, "turn-1"), sessionRow(.working, now - 30_000, "turn-2"), sessionRow(.idle, now - 1_000, "turn-2") });
     try testing.expectEqual(Outcome.stopped, ev.outcome);
+}
+
+test "session state: a question waits however long it takes" {
+    try testing.expectEqual(State.needs_you, of(chatAt(0, 0), sessionRow(.awaiting_input, now - 1_000, null), .{}, false, now));
+    try testing.expectEqual(State.needs_you, of(chatAt(0, 0), sessionRow(.awaiting_input, now - quiet_ms - 1, null), .{}, false, now));
+    try testing.expectEqual(State.needs_you, of(chatAt(now - 9_000, 0), sessionRow(.awaiting_input, now - 3 * std.time.ms_per_hour, null), .{}, false, now));
+}
+
+test "session state: a working run the app has not heard from is stale, never idle or done" {
+    const quiet = sessionRow(.working, now - quiet_ms - 1, "turn-1");
+    const ev: Evidence = .{ .outcome = .succeeded, .at_ms = now - 120_000 };
+    // An unseen reply and an earlier success change nothing.
+    try testing.expectEqual(State.stale, of(chatAt(now - 50_000, now - 200_000), quiet, ev, false, now));
+    try testing.expectEqual(State.stale, of(chatAt(0, 0), quiet, .{}, false, now));
+    try testing.expectEqual(State.working, of(chatAt(0, 0), sessionRow(.working, now - quiet_ms, null), .{}, false, now));
+    // The engine's heartbeat is 15 s; three missed beats is quiet.
+    try testing.expect(quiet_ms >= 3 * 15_000);
 }
 
 test "session state: the session list feeds the tracker on each update" {

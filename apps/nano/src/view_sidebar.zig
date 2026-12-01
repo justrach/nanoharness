@@ -708,7 +708,8 @@ fn prepareItems(
             if (last_activity.windowMs()) |ms| if (ch.timeMs() > 0) {
                 deadline(next_change, by.now, (ch.timeMs() +| ms) +| 1);
             };
-            if (!is_pinned and (mark == .needs_you or (mark == .working and last_activity != .all))) {
+            // A working run turns stale when it goes quiet; a question never expires.
+            if (!is_pinned and mark == .working and last_activity != .all) {
                 deadline(next_change, by.now, (sess.?.updated_ms +| workspace.stale_ms) +| 1);
             }
         }
@@ -1552,6 +1553,7 @@ fn statusWord(mark: session_state.State) ?[]const u8 {
         .failed => "Failed",
         .finished => "Done",
         .unread => "Unread",
+        .stale => "No update",
         .idle => null,
     };
 }
@@ -1812,6 +1814,7 @@ fn sessionRowWith(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, 
                 .failed => kit.dot(c, 7, k.danger),
                 .finished => icons.icon(c, .check, 11, k.success.alpha(0.9), 0),
                 .unread => ring(c, 7, k.accent),
+                .stale => kit.dot(c, 7, k.muted.alpha(0.6)),
                 .idle => {
                     const hm = icons.harnessMark(ch.harness orelse "graff");
                     icons.icon(c, hm.name, 13, (hm.brand orelse k.muted).alpha(if (ch.archived and !selected and !hovered) 0.45 else 0.88), 0);
@@ -1910,6 +1913,7 @@ fn statusSlot(c: *ui.Context, k: theme.Colors, mark: session_state.State) void {
         .needs_you => kit.dot(c, 6, k.accent.alpha(0.6)),
         .failed => kit.dot(c, 6, k.danger.alpha(0.65)),
         .unread => ring(c, 6, k.accent),
+        .stale => kit.dot(c, 6, k.muted.alpha(0.6)),
         .idle => kit.dot(c, 6, k.ink(0.14)),
     }
 }
@@ -2400,7 +2404,7 @@ test "render cache refreshes sidebar membership, ordering, settings and exact cl
     chats[1].device_id = "local";
     chats[1].created_ms -= day - 10_000;
     var spaces = [_]workspace.Space{.{ .id = "p", .name = "Synthetic", .path = "/synthetic" }};
-    var sessions = [_]workspace.Session{.{ .chat_id = "a", .status = .awaiting_input, .updated_ms = by.now - workspace.stale_ms }};
+    var sessions = [_]workspace.Session{.{ .chat_id = "a", .status = .awaiting_input, .updated_ms = by.now - workspace.stale_ms - 1 }};
     a.chats.items = &chats;
     a.spaces.items = &spaces;
     a.sessions.items = &sessions;
@@ -2418,7 +2422,8 @@ test "render cache refreshes sidebar membership, ordering, settings and exact cl
     by.now += 1;
     const expired = a.sidebar_cache.get(&a, tmp, by) orelse return error.MissingSnapshot;
     try testing.expect(expired != first); // within the very same wall-clock minute
-    try testing.expectEqualStrings("today", expired.groups.?.groups.items[0].key);
+    // The question still waits: it never expires into "Today".
+    try testing.expectEqualStrings("needs", expired.groups.?.groups.items[0].key);
     try testing.expectEqual(@as(usize, 0), expired.pins.len);
     try testing.expect(!expired.items[1].listed);
     try testing.expectEqualStrings("needs", first.groups.?.groups.items[0].key);
@@ -2428,6 +2433,9 @@ test "render cache refreshes sidebar membership, ordering, settings and exact cl
 
     a.settings.setText("sidebarLastActivity", "all");
     a.settings.setPins(&.{});
+    // Answered: the session settles and leaves "Needs you".
+    sessions[0].status = .idle;
+    a.sessions.revision +%= 1;
     by.org = .by_device;
     const devices = a.sidebar_cache.get(&a, tmp, by) orelse return error.MissingSnapshot;
     try testing.expectEqualStrings("remote", devices.groups.?.groups.items[0].key);
