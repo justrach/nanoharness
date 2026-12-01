@@ -916,16 +916,18 @@ fn sentQuoteChips(c: *ui.Context, a: *App, k: theme.Colors, refs: []const @impor
     defer row.end();
     for (refs, 0..) |ref, i| {
         ui.key(c, c.print("sent-quote-{s}-{d}", .{ ref.entry, i }));
-        const label = c.print("Show quoted passage: {s}", .{ref.text});
+        // One line, as the draft's chip shows it (view_quotes.strip).
+        const text = @import("view_rail.zig").truncatePreview(c.alloc(), ref.text, 240);
+        const label = c.print("Show quoted passage: {s}", .{text});
         const chip = ui.div(c).row().h(28).maxW(280).pr(8).gap(6).itemsCenter().rounded(8).border(k.border).borderW(1).bg(k.hover).control();
         defer chip.end();
-        const body = ui.div(c).row().h(26).pl(8).gap(6).itemsCenter().rounded(7);
+        const body = @import("view_tooltip.zig").on(ui.div(c).row().h(26).pl(8).gap(6).itemsCenter().rounded(7), k, .{ .text = "Go to the quoted passage" });
         defer body.end();
         if (@import("control_behavior.zig").activate(c, body, k, label, true, false)) {
             @import("view_quotes.zig").showSource(c, a, chat, .{ .entry = ref.entry, .part = ref.part, .nth = ref.nth }, ref.text, false, 0);
         }
         icons.icon(c, .@"chat-round-line", 12, k.muted, 0);
-        kit.ellipsisText(c, ref.text, if (c.hot == c.node(body.index).id) kit.style(c, 12, 16, .{ .color = k.text }) else st, 240);
+        kit.ellipsisText(c, text, if (c.hot == c.node(body.index).id) kit.style(c, 12, 16, .{ .color = k.text }) else st, 240);
     }
 }
 

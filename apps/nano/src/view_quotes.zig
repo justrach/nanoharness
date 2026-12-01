@@ -272,6 +272,9 @@ pub fn showSource(c: *ui.Context, a: *App, chat: []const u8, source: quotes.Sour
         return;
     };
     if (focus_composer) a.view.focus_composer = true;
+    // A chip in a neighbouring pane: its click focuses that pane, and the
+    // highlight goes with the chat as a selection made there does (view.zig).
+    if (a.selected == null or !std.mem.eql(u8, a.selected.?, chat)) selection_owner.state(c).promoted_chat = std.hash.Wyhash.hash(0, chat);
     c.changed = true;
     a.redraw();
 }
@@ -298,12 +301,23 @@ pub fn opens(a: *App, entry: []const u8, work: []const tr.Part) bool {
 
 fn reveal(c: *ui.Context, a: *App, rows: *const Rows, t: *const tr.Transcript, box: u64) void {
     const r = if (a.quotes.reveal) |*r| r else return;
+    const late = c.time - r.started > reveal_s;
+    // A chip in a neighbouring pane: the click focuses that pane, whose
+    // chat becomes the selected one a frame later. Anywhere else, the
+    // reader has moved on.
+    if (a.selected == null or !std.mem.eql(u8, r.chat, a.selected.?)) {
+        if (late) done(a);
+        return;
+    }
     const here = for (t.entries.items) |*e| {
         if (std.mem.eql(u8, e.id, r.entry)) break true;
     } else false;
-    if (a.selected == null or !std.mem.eql(u8, r.chat, a.selected.?)) return done(a);
-    if (!here) return unavailable(a);
-    if (c.time - r.started > reveal_s) return if (r.shown) done(a) else unavailable(a);
+    if (!here) {
+        // Only the opening tail has come: the reply may be older than it.
+        if (!t.complete and !late) return;
+        return if (t.complete) unavailable(a) else notLoaded(a);
+    }
+    if (late) return if (r.shown) done(a) else unavailable(a);
     const seen = c.scroll_seen.get(box) orelse (c.scroll.get(box) orelse 0);
     const at = c.scroll.get(box) orelse seen;
     if (at != seen and r.frame != c.frame) return done(a);
@@ -347,6 +361,11 @@ fn reveal(c: *ui.Context, a: *App, rows: *const Rows, t: *const tr.Transcript, b
 
 fn unavailable(a: *App) void {
     a.setNotice("The quoted passage is no longer available in this conversation.");
+    done(a);
+}
+
+fn notLoaded(a: *App) void {
+    a.setNotice("The quoted passage hasn't loaded yet. Try again once the conversation has loaded.");
     done(a);
 }
 
