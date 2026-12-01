@@ -2150,8 +2150,9 @@ test "a finished turn keeps edit results in its tree while Changes retains revie
     try h.a.transcript.apply(parsed.value);
     h.t.settle(1);
     h.snap("turn-edit-summary");
-    try testing.expect(!h.t.hasText("2 files changed"));
-    try testing.expect(!h.t.hasText("Review"));
+    // The turn's changes are one quiet line under the reply, in the
+    // transcript's flow: never the retired card over the composer.
+    try expectOneChangesLine(&h, "Done.");
     try h.t.clickText("Ran 1 command · edited 2 files");
     h.t.settle(1);
     try testing.expect(h.t.hasText("parser.rs"));
@@ -2198,8 +2199,31 @@ test "a finished turn keeps edit results in its tree while Changes retains revie
     try h.t.clickText("Keep changes");
     h.t.settle(1);
     try testing.expect(!h.a.panels.host_open);
-    try testing.expect(!h.t.hasText("Review"));
+    // Closing Changes leaves the line where it was, still the only one.
+    try expectOneChangesLine(&h, "Done.");
     try testing.expect(h.t.hasText("Ran 1 command · edited 2 files"));
+}
+
+/// One "2 files changed … · Review" line, under `answer` and above the
+/// composer: in the transcript, not floating over the dock.
+fn expectOneChangesLine(h: *Harness, answer_text: []const u8) !void {
+    var titles: usize = 0;
+    var reviews: usize = 0;
+    for (h.t.ctx.nodes.items) |n| switch (n.content) {
+        .text => |tx| {
+            if (std.mem.eql(u8, tx.str, "2 files changed")) titles += 1;
+            if (std.mem.eql(u8, tx.str, "Review")) reviews += 1;
+        },
+        else => {},
+    };
+    try testing.expectEqual(@as(usize, 1), titles);
+    try testing.expectEqual(@as(usize, 1), reviews);
+    try testing.expect(!h.t.hasText("Showing"));
+    const review = h.t.findText("Review").?;
+    const answer = h.t.findText(answer_text) orelse return error.AnswerMissing;
+    const composer = h.a.view.composer_anchor orelse return error.ComposerMissing;
+    try testing.expect(review.y > answer.y + answer.h);
+    try testing.expect(review.y + review.h < composer.y);
 }
 
 test "an opened edit step shows its code as a diff, and a thinned one its files" {

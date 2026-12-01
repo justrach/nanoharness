@@ -9,6 +9,7 @@
 //!      "sessionsBefore": [[...], ...], // earlier session snapshots, in order
 //!      "openTabs": ["chat id", ...], "queue": [...], // the open chat's queue
 //!      "chatsAfterOpen": [...], // the chats once more, after the opens
+//!      "transcriptCompactMode": false,          // optional; default on
 //!      "workspaceScope": "local", "auth": {...}, "codegraff": {...},
 //!      "transcripts": {"chat id": [entry, ...]},  // as a doc reset's
 //!      "steps": [{"press": "cmd+d"}, {"composer": "hey"}, {"type": "x"},
@@ -403,6 +404,8 @@ fn applySceneExtras(a: *App, arena: std.mem.Allocator, scene: json.ObjectMap) !v
     if (str(scene, "uiMode")) |m| {
         if (std.mem.eql(u8, m, "zen")) a.settings.applyUiMode(.zen) else if (std.mem.eql(u8, m, "developer")) a.settings.applyUiMode(.developer) else if (std.mem.eql(u8, m, "design")) a.settings.applyUiMode(.design);
     }
+    // "transcriptCompactMode": false draws the transcript expanded.
+    if (scene.get("transcriptCompactMode")) |v| if (v == .bool) a.settings.set(.transcript_compact_mode, v.bool);
     if (str(scene, "uiFontFamily")) |f| {
         a.settings.setUiFontFamily(@import("settings.zig").UiFontFamily.fromKey(f));
     }

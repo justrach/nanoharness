@@ -1012,7 +1012,11 @@ fn assistant(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, at: A
         partRows(c, a, k, e, e.parts.items, at, last, answer);
     if (e.status == .streaming and e.parts.items.len == 0) ui.text(c, "Working…", .{ .size = 12, .color = k.muted });
     parts_box.end();
-    if (e.status != .streaming and at.closes) lane(c, a, k, e, hovered, false);
+    if (e.status != .streaming and at.closes) {
+        // What the turn changed, once, under its last reply.
+        @import("view_turn_work.zig").line(c, a, k, at.entries, at.index, at.chat_id);
+        lane(c, a, k, e, hovered, false);
+    }
 }
 
 /// The part a finished reply's answer starts at, which a divider heads,

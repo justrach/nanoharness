@@ -249,8 +249,22 @@ test "expanded tree results live beside the command, not in a duplicate list" {
     try testing.expect(h.t.hasText("+8"));
     try testing.expect(h.t.hasText("−3"));
     try testing.expect(h.t.hasText("Tool access"));
-    try testing.expect(!h.t.hasText("Review"));
-    try testing.expect(@import("view_turn_work.zig").changes(&h.t.ctx, &h.a) == null);
+    // The turn's changes are one line in the transcript, under the answer,
+    // never a card floating over the composer (the retired cue).
+    const review = h.t.findText("Review") orelse return error.TurnChangesLineMissing;
+    const answer = h.t.findText("The synthetic parser is ready.") orelse return error.AnswerMissing;
+    const composer = h.a.view.composer_anchor orelse return error.ComposerMissing;
+    try testing.expect(review.y > answer.y + answer.h);
+    try testing.expect(review.y + review.h < composer.y);
+    try testing.expect(h.t.hasText("1 file changed"));
+    var reviews: usize = 0;
+    for (h.t.ctx.nodes.items) |node| switch (node.content) {
+        .text => |text| if (std.mem.eql(u8, text.str, "Review")) {
+            reviews += 1;
+        },
+        else => {},
+    };
+    try testing.expectEqual(@as(usize, 1), reviews);
     const command = try textRect(&h.t, "zig build test");
     const result = try textRect(&h.t, "48 passed");
     try testing.expect(@abs((command.y + command.h / 2) - (result.y + result.h / 2)) < 5);
