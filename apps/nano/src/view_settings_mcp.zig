@@ -13,6 +13,7 @@ const set = @import("view_settings.zig");
 const rpc = @import("rpc.zig");
 const workspace = @import("workspace.zig");
 const mcp_logos = @import("mcp_logos.zig");
+const mcp_apps = @import("app_mcp_apps.zig");
 const App = @import("app.zig").App;
 const Allocator = std.mem.Allocator;
 
@@ -518,8 +519,9 @@ fn server(c: *ui.Context, a: *App, k: theme.Colors, s: Server, ix: usize) void {
         // insets, tile, trailing buttons, toggle, chevron, and gaps.
         const sign_in = std.mem.eql(u8, s.state, "needs_login");
         const can_open_app = s.enabled and std.mem.eql(u8, s.transport, "http");
+        const opening = can_open_app and mcp_apps.listPending(a, s.name);
         var trailing: f32 = 14 + 40 + 10 + 18;
-        if (can_open_app) trailing += 14 + buttonW(c, "Open App");
+        if (can_open_app) trailing += 14 + buttonW(c, if (opening) "Opening…" else "Open App");
         if (sign_in) trailing += 14 + buttonW(c, if (busy) "Signing in…" else "Sign in");
         if (s.enabled) trailing += 14 + buttonW(c, if (busy) "Connecting…" else "Reconnect");
         const words_w = @max(set.inner_w - 2 - 2 * 18 - 36 - 14 - trailing, 80);
@@ -559,8 +561,9 @@ fn server(c: *ui.Context, a: *App, k: theme.Colors, s: Server, ix: usize) void {
         }
         if (can_open_app) {
             ui.key(c, "mcp-open-app");
-            if (button(c, k, .widget, "Open App", !actionable) and actionable) {
-                @import("app_mcp_apps.zig").openServerApp(a, s.name, if (project(a)) |p| p.path else null);
+            const tip = c.print("Open {s}'s interactive app in a tab beside the chat", .{s.name});
+            if (buttonTip(c, k, .widget, if (opening) "Opening…" else "Open App", !actionable or opening, tip) and actionable) {
+                mcp_apps.openServerApp(a, s.name, if (project(a)) |p| p.path else null);
             }
         }
         if (sign_in) {
@@ -747,12 +750,20 @@ fn buttonW(c: *ui.Context, label: []const u8) f32 {
 }
 
 fn button(c: *ui.Context, k: theme.Colors, icon: icons.Name, label: []const u8, busy: bool) bool {
+    return buttonTip(c, k, icon, label, busy, null);
+}
+
+/// `button` with a tooltip. Pointer, keyboard (focus, then Space or Return)
+/// and assistive presses all activate it (`control_behavior.activate`).
+fn buttonTip(c: *ui.Context, k: theme.Colors, icon: icons.Name, label: []const u8, busy: bool, tip: ?[]const u8) bool {
     var b = kit.pressFeedback(ui.div(c).row().px(11).py(7).gap(6).itemsCenter().rounded(8).border(k.border).borderW(1).hover(k.ink(0.06)).control());
     if (busy) b = b.opacity(0.5);
+    if (tip) |t| b = @import("view_tooltip.zig").on(b, k, .{ .text = t });
+    const clicked = @import("control_behavior.zig").activate(c, b, k, label, !busy, false);
     defer b.end();
     icons.icon(c, icon, 14, k.muted, 0);
     ui.text(c, label, .{ .size = 12, .line_height = 12 * phi, .color = if (b.hovered()) k.text else k.muted });
-    return b.clicked();
+    return clicked;
 }
 
 fn accentButton(c: *ui.Context, k: theme.Colors, icon: icons.Name, label: []const u8, busy: bool) bool {
@@ -762,10 +773,11 @@ fn accentButton(c: *ui.Context, k: theme.Colors, icon: icons.Name, label: []cons
         .hover(k.accent.alpha(if (k.dark) 0.24 else 0.18))
         .control());
     if (busy) b = b.opacity(0.5);
+    const clicked = @import("control_behavior.zig").activate(c, b, k, label, !busy, false);
     defer b.end();
     icons.icon(c, icon, 14, k.accent, 0);
     ui.text(c, label, .{ .size = 12, .line_height = 12 * phi, .weight = .medium, .color = k.accent });
-    return b.clicked();
+    return clicked;
 }
 
 const testing = std.testing;
@@ -900,6 +912,97 @@ test "settings audit MCP ignores Check all replies from the previous project" {
     h.t.advance(0.2);
     try testing.expect(h.t.hasText("remote-tools"));
     try testing.expect(!h.t.hasText("local-action-result"));
+}
+
+fn openAppScene(h: anytype, list_reply: []const u8) !void {
+    const scene = try std.fmt.allocPrint(testing.allocator,
+        \\{{"ListMcpServers":[{{"name":"demo-board","transport":"http","origin":"https://board.example.test","state":"ready"}},
+        \\  {{"name":"demo-local","transport":"stdio","state":"ready"}}],
+        \\ "McpAppList":{s}}}
+    , .{list_reply});
+    defer testing.allocator.free(scene);
+    h.a.engine.scene = try json.parseFromSlice(json.Value, testing.allocator, scene, .{});
+    h.a.engine.state = .connected;
+    h.a.settings.section = .mcp;
+    set.open(&h.a);
+    h.t.advance(0.2);
+}
+
+fn a11yItem(c: *ui.Context, label: []const u8) ?ui.A11yItem {
+    for (c.a11y_items.items) |item| if (std.mem.eql(u8, item.label, label)) return item;
+    return null;
+}
+
+test "settings audit MCP Open App shows only on enabled HTTP servers, with a tooltip and a 32pt target" {
+    const Harness = @import("tests_ui_tab_strip.zig").Harness;
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    try openAppScene(&h, "[]");
+    var open_app: usize = 0;
+    for (h.t.ctx.nodes.items) |node| switch (node.content) {
+        .text => |tx| if (std.mem.eql(u8, tx.str, "Open App")) {
+            open_app += 1;
+        },
+        else => {},
+    };
+    // demo-board (http) has one; demo-local (stdio) has none.
+    try testing.expectEqual(@as(usize, 1), open_app);
+    const item = a11yItem(&h.t.ctx, "Open App") orelse return error.MissingOpenAppControl;
+    const rect = h.t.ctx.rects.get(item.id) orelse return error.MissingControlRect;
+    try testing.expect(rect.h >= 32);
+    if (@import("view_tooltip.zig").has) {
+        h.t.moveTo(rect.x + rect.w / 2, rect.y + rect.h / 2);
+        h.t.advance(0.75);
+        const tip = h.t.tooltipText() orelse return error.MissingOpenAppTooltip;
+        try testing.expectEqualStrings("Open demo-board's interactive app in a tab beside the chat", tip);
+    }
+}
+
+test "settings audit MCP Open App failures read on the MCP page, not behind it" {
+    const Harness = @import("tests_ui_tab_strip.zig").Harness;
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    try openAppScene(&h, "{\"$seq\":[{\"$err\":\"Synthetic MCP App list failure\"},[]]}");
+    try h.t.clickText("Open App");
+    h.t.advance(0.2);
+    try testing.expect(h.a.view.settings_open);
+    try testing.expect(h.t.containsText("Synthetic MCP App list failure"));
+    // The row's own click target is not the disclosure.
+    try testing.expect(!h.a.mcp.open.contains("demo-board"));
+
+    try h.t.clickText("Open App");
+    h.t.advance(0.2);
+    try testing.expect(!h.t.containsText("Synthetic MCP App list failure"));
+    try testing.expect(h.t.containsText("This MCP server has no interactive ui:// apps."));
+}
+
+test "settings audit MCP Open App activates from the keyboard and opens the app beside the chat" {
+    const Harness = @import("tests_ui_tab_strip.zig").Harness;
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    try openAppScene(&h,
+        \\[{"resourceUri":"ui://demo-board/board.html","title":"Demo board","toolNames":["show_board"]}]
+    );
+    const item = a11yItem(&h.t.ctx, "Open App") orelse return error.MissingOpenAppControl;
+    const before = h.a.engine.sent.items.len;
+    h.t.ctx.focus = item.id;
+    h.t.ctx.keyboard_modality = true;
+    h.t.key(.enter);
+    try testing.expect(h.a.engine.sent.items.len > before);
+    const req = try json.parseFromSlice(json.Value, testing.allocator, h.a.engine.sent.items[before], .{});
+    defer req.deinit();
+    try testing.expectEqualStrings("McpAppList", req.value.object.get("method").?.string);
+    try testing.expectEqualStrings("demo-board", req.value.object.get("params").?.object.get("serverName").?.string);
+    h.t.advance(0.3);
+    try testing.expect(!h.a.view.settings_open);
+    const opened = for (h.a.panels.tabs.items) |tab| {
+        if (tab.browser) |b| if (b.mcp_app) |s| break s;
+    } else return error.McpAppTabNotOpened;
+    try testing.expectEqualStrings("Demo board", opened.title);
+    try testing.expectEqualStrings("demo-board", opened.server_name);
 }
 
 test "servers read as the engine sends them, and state names as the GPUI app's" {

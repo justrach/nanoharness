@@ -809,18 +809,29 @@ pub fn resolveHostAccount(a: *const App, parent: []const u8) host.HostAccount {
     };
 }
 
+/// Why an Open App request failed, where the person can read it. Settings
+/// replaces the workspace, composer notice line included, so while it is open
+/// the MCP page's own error strip says it.
+fn listFailed(a: *App, msg: []const u8) void {
+    if (a.view.settings_open) {
+        a.mcp.notice.clearRetainingCapacity();
+        a.mcp.notice.appendSlice(a.gpa, msg) catch {};
+    } else a.setNotice(msg);
+    a.redraw();
+}
+
+/// Whether an Open App request for `server_name` is waiting on `McpAppList`.
+pub fn listPending(a: *const App, server_name: []const u8) bool {
+    var it = a.mcp_apps.pending_lists.valueIterator();
+    while (it.next()) |p| if (std.mem.eql(u8, p.server_name, server_name)) return true;
+    return false;
+}
+
 /// Discovers an MCP server's interactive `ui://` apps via `McpAppList` and opens the first one.
 pub fn openServerApp(a: *App, server_name: []const u8, cwd: ?[]const u8) void {
-    const parent = a.selected orelse {
-        a.setNotice("Open or select a chat first to launch an MCP App.");
-        a.redraw();
-        return;
-    };
-    if (!a.engine.up()) {
-        a.setNotice("Sign in or start Harness engine to launch MCP Apps.");
-        a.redraw();
-        return;
-    }
+    if (listPending(a, server_name)) return;
+    const parent = a.selected orelse return listFailed(a, "Open or select a chat first to launch an MCP App.");
+    if (!a.engine.up()) return listFailed(a, "Sign in or start Harness engine to launch MCP Apps.");
     const ListParams = struct {
         serverName: []const u8,
         cwd: ?[]const u8 = null,
@@ -829,11 +840,7 @@ pub fn openServerApp(a: *App, server_name: []const u8, cwd: ?[]const u8) void {
         "McpAppList",
         ListParams{ .serverName = server_name, .cwd = cwd },
         .of(App, a, onListAppsReply),
-    ) orelse {
-        a.setNotice("Could not query MCP App list from engine.");
-        a.redraw();
-        return;
-    };
+    ) orelse return listFailed(a, "Could not query MCP App list from engine.");
     const parent_d = a.gpa.dupe(u8, parent) catch return;
     const server_d = a.gpa.dupe(u8, server_name) catch {
         a.gpa.free(parent_d);
@@ -855,22 +862,16 @@ fn onListAppsReply(a: *App, id: u64, r: rpc.Reply) void {
         a.gpa.free(kv.value.server_name);
     }
     switch (r) {
-        .err => |msg| {
-            a.setNotice(msg);
-            a.redraw();
-        },
+        .err => |msg| listFailed(a, if (std.mem.eql(u8, msg, "not connected")) "Engine not connected" else msg),
         .ok => |v| {
-            if (v != .array or v.array.items.len == 0) {
-                a.setNotice("This MCP server has no interactive ui:// apps.");
-                a.redraw();
-                return;
-            }
+            if (v != .array or v.array.items.len == 0) return listFailed(a, "This MCP server has no interactive ui:// apps.");
+            const invalid = "The engine's MCP App list was not in the expected shape.";
             const first = v.array.items[0];
-            if (first != .object) return;
+            if (first != .object) return listFailed(a, invalid);
             const o = first.object;
-            const uri = switch (o.get("resourceUri") orelse return) {
+            const uri = switch (o.get("resourceUri") orelse return listFailed(a, invalid)) {
                 .string => |s| s,
-                else => return,
+                else => return listFailed(a, invalid),
             };
             const title_opt: ?[]const u8 = if (o.get("title")) |tv| switch (tv) {
                 .string => |s| s,
@@ -880,7 +881,7 @@ fn onListAppsReply(a: *App, id: u64, r: rpc.Reply) void {
             if (o.get("toolNames")) |tnv| if (tnv == .array and tnv.array.items.len > 0) {
                 if (tnv.array.items[0] == .string) tool_name = tnv.array.items[0].string;
             };
-            a.view.settings_open = false;
+            if (a.view.settings_open) @import("view_settings.zig").close(a);
             open(a, kv.value.parent, .{
                 .server_name = kv.value.server_name,
                 .resource_uri = uri,

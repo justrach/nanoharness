@@ -133,7 +133,8 @@ fn drawMcpApp(c: *ui.Context, a: *App, k: theme.Colors, b: *Browser, s: *@import
             else if (acct.harness_email) |em|
                 c.print("Harness · {s}", .{em})
             else
-                "Sign in with CodeGraff";
+                // A state, not a call to action: the pill isn't a control.
+                "Not signed in";
             const signed_in = acct.codegraff_email != null or acct.harness_email != null;
             const acct_pill = ui.div(c).row().h(20).px(6).itemsCenter().rounded(5).bg(if (signed_in) k.accent.alpha(0.14) else k.warning.alpha(0.14));
             defer acct_pill.end();
@@ -151,11 +152,13 @@ fn drawMcpApp(c: *ui.Context, a: *App, k: theme.Colors, b: *Browser, s: *@import
             .icon = 13,
             .tip = .{ .text = if (fullscreen) "Restore inline view" else "Expand fullscreen" },
         })) s.toggleDisplayMode();
+        // The same Reload as the browser bar's, and the same key (`browserReload`).
         if (kit.iconButton(c, k, .refresh, .{
             .size = 24,
             .icon = 13,
-            .tip = .{ .text = "Reload MCP App" },
-        })) s.reload();
+            .label = "Reload",
+            .tip = .{ .text = @import("view_tooltip.zig").withKey(c, &a.settings, "Reload MCP App", "browserReload") },
+        })) b.reload();
     }
     const err_msg = s.err orelse if (b.notice.text().len > 0) b.notice.text() else null;
     if (err_msg) |msg| {
