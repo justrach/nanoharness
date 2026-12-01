@@ -177,7 +177,7 @@ fn navBody(c: *ui.Context, a: *App, k: theme.Colors, zen: bool) void {
 
 fn navRow(c: *ui.Context, k: theme.Colors, s: Section, selected: bool, searching: bool, width: f32) bool {
     ui.key(c, s.key());
-    var r = ui.div(c).row().wFull().px(8).py(7).gap(8).itemsCenter().rounded(8).control();
+    var r = kit.pressFeedback(ui.div(c).row().wFull().px(8).py(7).gap(8).itemsCenter().rounded(8).control());
     if (selected) {
         r = r.bg(k.selected);
     } else {
@@ -185,11 +185,15 @@ fn navRow(c: *ui.Context, k: theme.Colors, s: Section, selected: bool, searching
     }
     defer r.end();
     _ = kit.focusRing(c, r, k.accent, 2);
+    const bar_h = ui.motion.springNumber(c, "nav-bar-h", if (selected) @as(f32, 14) else 0, .spatial, .fast);
+    if (bar_h > 0.5) {
+        _ = c.leaf(.{ .width = .{ .px = 2.5 }, .height = .{ .px = bar_h }, .radius = 1.25, .background = k.accent.alpha(@min(bar_h / 14.0, 1.0)) }, .none, null);
+    }
     const hot = r.hovered();
     icons.icon(c, s.icon(), 16, if (selected) k.text else k.muted, 0);
     // Give wrapped descriptions their actual width before intrinsic height
     // measurement; a zero-width grow column overestimates the scroll row.
-    const text = ui.div(c).column().w(@max(80, width - 56)).gap(2);
+    const text = ui.div(c).column().w(@max(80, width - 64)).gap(2);
     defer text.end();
     ui.text(c, s.label(), st(c, 13, .{ .weight = if (selected) .medium else .regular, .color = if (selected or hot) k.text else k.muted }));
     if (searching) ui.text(c, catalog.description(s), st(c, 11, .{ .color = k.muted, .wrap = true }));

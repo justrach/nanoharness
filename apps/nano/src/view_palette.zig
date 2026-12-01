@@ -584,8 +584,13 @@ pub fn overlay(c: *ui.Context, a: *App, k: theme.Colors) void {
     if (scrim.clicked()) return close(a);
     // Its children inside its 1-point border, as GPUI lays them out.
     const card_border = if (a.view.full_screen and k.dark) ui.Color.white.alpha(0.14) else k.border;
+    ui.key(c, "command-palette-card");
+    const enter = ui.motion.springFrame(c, .fast, .{
+        .initial = .{ .opacity = 0, .y = -6 },
+        .target = .{ .opacity = 1, .y = 0 },
+    });
     var card = @import("view_sidebar_menus.zig").held(ui.div(c).w(w).column().p(1).rounded(16)
-        .bg(if (k.frosted) .transparent else k.composer).border(card_border).borderW(1).clip());
+        .bg(if (k.frosted) .transparent else k.composer).border(card_border).borderW(1).clip().motion(enter));
     if (!k.frosted) card = kit.shadowLg(card);
     defer card.end();
     if (k.frosted) frostedBackdrop(c, k);

@@ -253,8 +253,13 @@ fn accountMenu(c: *ui.Context, a: *App, k: theme.Colors, r: ui.Rect, cursor_node
     const x = rules.snapToWindow(r.x + r.w + 6, w, c.size.w, 8);
     const y = rules.snapToWindow(r.y, h, c.size.h, 8);
     // The inset, and the 1-point border GPUI insets by too.
+    ui.key(c, "account-menu-card");
+    const enter = ui.motion.springFrame(c, .fast, .{
+        .initial = .{ .opacity = 0, .y = -4 },
+        .target = .{ .opacity = 1, .y = 0 },
+    });
     const card = @import("view_sidebar_menus.zig").held(kit.shadowLg(ui.div(c).fixed().offset(x, y).w(w).layer(5).column().p(card_inset + 1).gap(2)
-        .bg(k.composer).border(k.border).borderW(1).rounded(12)));
+        .bg(k.composer).border(k.border).borderW(1).rounded(12).motion(enter)));
     defer card.end();
     kit.rememberHeight(c, card, &a.view.account_h);
     {
@@ -331,8 +336,13 @@ fn separator(c: *ui.Context, a: *App, w: f32) void {
 }
 
 fn panel(c: *ui.Context, k: theme.Colors, x: f32, y: f32, w: f32) ui.Div {
+    ui.key(c, "popup-menu-panel");
+    const enter = ui.motion.springFrame(c, .fast, .{
+        .initial = .{ .opacity = 0, .y = -4 },
+        .target = .{ .opacity = 1, .y = 0 },
+    });
     return @import("view_sidebar_menus.zig").held(kit.shadowLg(ui.div(c).fixed().offset(x, y).w(w).layer(5).column().p(card_inset + 1).gap(2)
-        .bg(k.composer).border(k.border).borderW(1).rounded(12)));
+        .bg(k.composer).border(k.border).borderW(1).rounded(12).motion(enter)));
 }
 
 fn item(c: *ui.Context, a: *App, k: theme.Colors, icon: icons.Name, label: []const u8, on: bool, cursor_node: *?u32) bool {

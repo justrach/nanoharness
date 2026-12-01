@@ -333,7 +333,22 @@ struct DocHostInner {
     branch_drift_holds: Mutex<HashMap<String, Vec<branch_drift::HeldDispatch>>>,
     /// Shared client for sidecar blob PUT/GET (30s timeout, uploads.rs
     /// discipline — diff_sync's untimed client hung on dead links).
-    http: reqwest::Client,
+    http: OnceLock<reqwest::Client>,
+}
+
+impl DocHostInner {
+    fn http(&self) -> &reqwest::Client {
+        self.http.get_or_init(|| {
+            reqwest::Client::builder()
+                .pool_max_idle_per_host(2)
+                .pool_idle_timeout(std::time::Duration::from_secs(10))
+                .connect_timeout(std::time::Duration::from_secs(15))
+                .read_timeout(std::time::Duration::from_secs(30))
+                .timeout(std::time::Duration::from_secs(30))
+                .build()
+                .unwrap_or_else(|_| reqwest::Client::new())
+        })
+    }
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -1053,20 +1068,18 @@ impl DocHost {
                 executing: Mutex::new(HashSet::new()),
                 links: OnceLock::new(),
                 branch_drift_holds: Mutex::new(HashMap::new()),
-                http: reqwest::Client::builder()
-                    .pool_max_idle_per_host(2)
-                    .pool_idle_timeout(std::time::Duration::from_secs(10))
-                    .connect_timeout(std::time::Duration::from_secs(15))
-                    .read_timeout(std::time::Duration::from_secs(30))
-                    .timeout(std::time::Duration::from_secs(30))
-                    .build()
-                    .unwrap_or_else(|_| reqwest::Client::new()),
+                http: OnceLock::new(),
             }),
         };
         if tokio::runtime::Handle::try_current().is_ok() {
             host.spawn_sync_scheduler();
         }
         host
+    }
+
+    #[cfg(test)]
+    pub(crate) fn http_initialized(&self) -> bool {
+        self.inner.http.get().is_some()
     }
 
     /// Every background task rides the tracker, raced against the shutdown
@@ -2442,7 +2455,7 @@ impl DocHost {
         let chat = handle.chat_id.clone();
         let doc = handle.doc.clone();
         let store = self.inner.store.clone();
-        let http = self.inner.http.clone();
+        let http = self.inner.http().clone();
         let device = self.inner.config.device_id.clone();
         let weak = Arc::downgrade(handle);
         let host = self.clone();
@@ -2480,7 +2493,7 @@ impl DocHost {
                 // cadence on networks that never pass the WS upgrade. With
                 // the transport, connect resolves immediately (local-first).
                 let transport = Arc::new(crate::chat2_host::EdgeChatTransport::new(
-                    host.inner.http.clone(),
+                    host.inner.http().clone(),
                     edge.clone(),
                     chat.clone(),
                     device.clone(),
@@ -2799,7 +2812,7 @@ impl DocHost {
             .map_err(|e| e.to_string())?;
         let res = self
             .inner
-            .http
+            .http()
             .post(&url)
             .bearer_auth(&bearer)
             .header(
@@ -3097,7 +3110,7 @@ impl DocHost {
         .ok()
         .flatten();
         if let Some(body) = body {
-            let http = self.inner.http.clone();
+            let http = self.inner.http().clone();
             let edge_tail = edge.clone();
             let chat = chat_id.clone();
             self.spawn_worker(async move {
@@ -3161,7 +3174,7 @@ impl DocHost {
         let publication_store = self.inner.store.clone();
         let snapshot_doc = handle.doc.clone();
         let seq_covered = stats.cursor;
-        let http = self.inner.http.clone();
+        let http = self.inner.http().clone();
         let weak_note = Arc::downgrade(handle);
         let reset = ResetFlag(in_flight);
         self.spawn_worker(async move {
@@ -3367,7 +3380,7 @@ impl DocHost {
             return;
         };
         let url = format!("{}/health", edge.url.trim_end_matches('/'));
-        let http = self.inner.http.clone();
+        let http = self.inner.http().clone();
         self.spawn_worker_on(&runtime, async move {
             let res = http
                 .get(&url)
@@ -3413,10 +3426,10 @@ impl DocHost {
         let bearer = edge.bearer().await.map_err(|e| e.to_string())?;
         let url = format!("{}/{path}", edge.url.trim_end_matches('/'));
         let request = match method {
-            "GET" => self.inner.http.get(&url),
+            "GET" => self.inner.http().get(&url),
             "POST" => self
                 .inner
-                .http
+                .http()
                 .post(&url)
                 .json(&body.unwrap_or_else(|| serde_json::json!({}))),
             other => return Err(format!("unsupported method {other}")),
@@ -5343,7 +5356,7 @@ impl DocHost {
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
             return; // bare sync callers (unit tests) skip rather than panic
         };
-        let http = self.inner.http.clone();
+        let http = self.inner.http().clone();
         let base = format!(
             "{}/blob/{}/{}",
             edge.url.trim_end_matches('/'),
@@ -5424,7 +5437,7 @@ impl DocHost {
         );
         let res = self
             .inner
-            .http
+            .http()
             .get(&url)
             .bearer_auth(&bearer)
             .send()

@@ -86,6 +86,7 @@ test {
     _ = @import("tests_ui_font.zig");
     _ = @import("tests_motion_scheme.zig");
     _ = @import("view_drag.zig");
+    _ = @import("mcp_logos.zig");
     _ = @import("view_settings_mcp.zig");
     _ = @import("extension_panel.zig");
     _ = @import("view_settings_extensions.zig");
