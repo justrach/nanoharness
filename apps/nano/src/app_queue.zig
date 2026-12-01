@@ -73,6 +73,7 @@ pub fn stop(a: *App) void {
     if (a.queue_begin) |row| a.gpa.free(row);
     a.queue_begin = null;
     a.queue.replace(.{ .array = .init(a.gpa) }) catch {};
+    a.optimistic.clearQueueUndo(a.gpa);
     if (a.queue_edit) |*e| {
         // Replies still in flight belong to this editor, never the next
         // chat's editor. Release the host lease without a global notice.
@@ -100,6 +101,7 @@ fn onQueue(a: *App, id: u64, r: rpc.Reply) void {
     switch (r) {
         .item => |v| {
             a.queue.replace(@import("queue.zig").items(v)) catch {};
+            @import("app_optimistic.zig").reconcileQueue(a);
             if (a.selected) |chat| @import("app_send_feedback.zig").syncRemote(a, chat, v);
         },
         .done, .err => a.w_queue = .{ .retry_at = a.now + 2 },
@@ -358,17 +360,7 @@ fn onSteered(a: *App, _: u64, r: rpc.Reply) void {
 }
 
 pub fn remove(a: *App, row: []const u8) void {
-    const chat = a.selected orelse return;
-    a.request(requests.removeQueued(chat, row, host(a)), .of(App, a, onRemoved));
-}
-
-fn onRemoved(a: *App, _: u64, r: rpc.Reply) void {
-    switch (r) {
-        .ok => |v| if (!acked(v, "removed")) a.setNotice("That message had already left the queue"),
-        .err => a.setNotice("Couldn't remove the message"),
-        else => {},
-    }
-    a.redraw();
+    @import("app_optimistic.zig").removeQueued(a, row, host(a));
 }
 
 /// "Send now": interrupts the turn and sends the row.

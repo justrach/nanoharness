@@ -1956,7 +1956,10 @@ pub const App = struct {
 
     fn onSessions(a: *App, _: u64, r: rpc.Reply) void {
         switch (r) {
-            .item => |v| a.sessions.replace(v) catch {},
+            .item => |v| {
+                a.sessions.replace(v) catch {};
+                @import("app_optimistic.zig").reconcileSessions(a);
+            },
             .done, .err => a.ended(&a.w_sessions),
             .ok => {},
         }
@@ -2463,7 +2466,7 @@ pub const App = struct {
     /// Stops the open chat's turn.
     pub fn interrupt(a: *App) void {
         const chat = a.selected orelse return;
-        a.request(requests.interrupt(chat), .of(App, a, onNotice));
+        @import("app_optimistic.zig").interruptChat(a, chat);
     }
 
     /// Updates UI layout state for macOS/desktop minimal fullscreen mode.

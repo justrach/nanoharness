@@ -79,9 +79,9 @@ pub fn beginRow(c: *ui.Context, k: theme.Colors, opts: RowOpts) ui.Div {
 /// Hairline menu separator: full-bleed across card padding when `w` is known,
 /// or contained when `w` is null.
 pub fn separator(c: *ui.Context, k: theme.Colors, w: ?f32) void {
-    const box = ui.div(c).column().wFull().py(2);
-    defer box.end();
     if (w) |width| {
+        const box = ui.div(c).column().wFull().py(2);
+        defer box.end();
         const line: ui.Color = if (k.dark) .{ .r = 1, .g = 1, .b = 1, .a = 0.07 } else .{ .a = @min(0.07 * 1.35, 0.5) };
         _ = c.leaf(.{ .width = .{ .px = width - 2 }, .height = .{ .px = 1 }, .background = line, .offset = .{ .x = -padding } }, .none, null);
     } else {

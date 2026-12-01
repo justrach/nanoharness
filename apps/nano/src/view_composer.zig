@@ -65,6 +65,10 @@ pub fn docked(c: *ui.Context, a: *App, k: theme.Colors) void {
     dictationStatus(c, a, k, w);
     ui.key(c, "queue-tray");
     _ = queue_view.tray(c, a, k, w);
+    ui.key(c, "queue-undo-toast");
+    queueUndoBanner(c, a, k, w);
+    ui.key(c, "composer-stopping");
+    stoppingBanner(c, a, k, w);
     ui.key(c, "composer-notice");
     noticeBanner(c, a, k, w, queued);
     ui.key(c, "composer");
@@ -318,6 +322,59 @@ pub fn dictationStatus(c: *ui.Context, a: *App, k: theme.Colors, w: f32) void {
 /// Separate, width-bounded composer status region (#44). Lives above the keyed
 /// composer surface so long notices wrap cleanly without taking horizontal
 /// space from the editable field or resetting caret, focus, selection, or undo.
+fn queueUndoBanner(c: *ui.Context, a: *App, k: theme.Colors, w: f32) void {
+    const opt = @import("app_optimistic.zig");
+    const u = a.optimistic.queue_undo orelse return;
+    const sel = a.selected orelse return;
+    if (!std.mem.eql(u8, u.chat_id, sel)) return;
+    if (c.time >= u.expires_at) {
+        a.optimistic.clearQueueUndo(a.gpa);
+        return;
+    }
+    c.frameIn(@floatCast(u.expires_at - c.time));
+    const wrap = ui.div(c).row().w(w).pb(6);
+    defer wrap.end();
+    const card = ui.div(c).row().wFull().px(10).py(6).gap(8).itemsCenter().rounded(10)
+        .bg(k.composer).border(k.border).borderW(1);
+    defer card.end();
+    {
+        const tbox = ui.div(c).row().grow().w(0).clip();
+        defer tbox.end();
+        ui.text(c, u.label[0..u.label_len], .{ .size = 12, .color = k.text.alpha(0.9) });
+    }
+    var action: enum { none, undo, dismiss } = .none;
+    {
+        ui.key(c, "queue-undo-btn");
+        const btn = ui.div(c).row().px(8).py(3).rounded(6).bg(k.ink(if (k.dark) 0.10 else 0.07)).hover(k.selected);
+        if (@import("control_behavior.zig").activate(c, btn.control(), k, "Undo", true, false)) action = .undo;
+        ui.text(c, "Undo", .{ .size = 12, .weight = theme.ui_medium_weight, .color = k.accent });
+        btn.end();
+    }
+    {
+        ui.key(c, "queue-undo-dismiss");
+        const rm = ui.div(c).row().w(20).h(20).center().rounded(5).hover(k.ink(0.08));
+        if (@import("control_behavior.zig").activate(c, rm.control(), k, "Dismiss", true, false)) action = .dismiss;
+        ui.text(c, "×", .{ .size = 12, .color = k.muted });
+        rm.end();
+    }
+    switch (action) {
+        .none => {},
+        .undo => opt.undoQueueRemove(a),
+        .dismiss => opt.dismissQueueUndo(a),
+    }
+}
+
+fn stoppingBanner(c: *ui.Context, a: *const App, k: theme.Colors, w: f32) void {
+    if (!a.optimistic.isStopping(a.selected)) return;
+    const wrap = ui.div(c).row().w(w).pb(6).justifyEnd();
+    defer wrap.end();
+    const badge = ui.div(c).row().px(10).py(4).gap(6).itemsCenter().rounded(8)
+        .bg(k.ink(if (k.dark) 0.08 else 0.05)).border(k.border).borderW(1);
+    defer badge.end();
+    _ = c.leaf(.{ .width = .{ .px = 8 }, .height = .{ .px = 8 }, .radius = 2, .background = k.muted }, .none, null);
+    ui.text(c, "Stopping…", .{ .size = 12, .color = k.muted });
+}
+
 fn noticeBanner(c: *ui.Context, a: *App, k: theme.Colors, w: f32, has_gap: bool) void {
     const text = a.noticeText() orelse return;
     const wrap = ui.div(c).row().w(w).pb(if (has_gap) 0 else 6);
@@ -688,6 +745,7 @@ fn skeleton(c: *ui.Context) void {
 pub const SendFacts = struct {
     empty: bool,
     running: bool,
+    stopping: bool = false,
     chat_blocked: bool = false,
     uploads_ready: bool = true,
     connected: bool = true,
@@ -695,6 +753,7 @@ pub const SendFacts = struct {
 
 pub const SendButton = struct {
     stop: bool,
+    stopping: bool = false,
     /// Drawn faint: a click would not send now.
     dimmed: bool,
     /// A click does something: sends, stops, or says why it can't send.
@@ -707,9 +766,10 @@ pub const SendButton = struct {
 /// `App.send`, which says so instead of failing silently.
 pub fn sendButton(f: SendFacts) SendButton {
     const stop = f.running and f.empty;
-    if (stop) return .{ .stop = true, .dimmed = false, .acts = true };
+    if (stop and f.stopping) return .{ .stop = true, .stopping = true, .dimmed = true, .acts = false };
+    if (stop) return .{ .stop = true, .stopping = false, .dimmed = false, .acts = true };
     const sendable = !f.empty and !f.chat_blocked and f.uploads_ready;
-    return .{ .stop = false, .dimmed = !sendable or !f.connected, .acts = sendable };
+    return .{ .stop = false, .stopping = false, .dimmed = !sendable or !f.connected, .acts = sendable };
 }
 
 test "send button dims when it can't send and still explains a disconnected send" {
@@ -727,6 +787,7 @@ fn send(c: *ui.Context, a: *App, k: theme.Colors, pad_left: f32) void {
     const state = sendButton(.{
         .empty = empty,
         .running = a.selectedStatus() == .working,
+        .stopping = a.optimistic.isStopping(a.selected),
         .chat_blocked = @import("app_agent.zig").chatSendBlocked(a),
         .uploads_ready = attachments.ready(a),
         .connected = a.engine.state == .connected,
@@ -740,7 +801,8 @@ fn send(c: *ui.Context, a: *App, k: theme.Colors, pad_left: f32) void {
     var b = ui.div(c).row().size(28, 28).center().roundedFull().circular().bg(k.accent);
     b = b.opacity(if (state.dimmed) 0.35 else if (b.hovered()) 0.85 else 1);
     defer b.end();
-    if (b.clicked() and state.acts) {
+    const label: []const u8 = if (state.stopping) "Stopping…" else if (stop) "Stop" else "Send";
+    if (@import("control_behavior.zig").activate(c, b.control(), k, label, state.acts, false)) {
         if (stop) a.interrupt() else a.send();
     }
     if (stop) {
