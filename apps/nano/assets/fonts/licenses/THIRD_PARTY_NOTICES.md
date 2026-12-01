@@ -3,7 +3,7 @@
 Comet embeds the following font software in its desktop binary:
 
 - Nanosans, copyright The Nanosans Project Authors, sourced from
-  `justrach/nanofont` (derived from Geist with softened corners).
+  `justrach/nanofont` release `v0.0.2` (derived from Geist with softened corners).
 - Geist and Geist Mono, copyright The Geist Project Authors, sourced from
   `vercel/geist-font` release `v1.7.2`.
 
