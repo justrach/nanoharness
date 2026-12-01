@@ -477,7 +477,9 @@ pub fn tick(a: *App) ?f32 {
 
 pub fn checkForUpdates(a: *App) void {
     a.updates.app_failed_len = 0;
-    if (!@import("privacy.zig").backgroundNetworkAllowed(a.env)) {
+    if (@import("privacy.zig").updateChecksOffIn(a.env)) |off| {
+        // A click must answer: say which variable stopped it.
+        a.updates.setAppFailed(off);
         a.redraw();
         return;
     }

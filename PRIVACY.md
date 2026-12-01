@@ -9,7 +9,11 @@ Killswitches, honored everywhere below:
 | `DO_NOT_TRACK=1` (`true` / `yes` also work) | No product telemetry, no crash uploads, no telemetry IDs, no background update/catalog/npm pings |
 | `HARNESS_OFFLINE=1` | Same as `DO_NOT_TRACK`, a no-network killswitch for product-initiated background calls |
 
-User-initiated agent turns, signed-in workspace sync, and GitHub review are **not** blocked by these variables. They are the product. Set them in the process environment (`~/.harness/env` on a managed install, or the shell that launches Harness).
+User-initiated agent turns, signed-in workspace sync, and GitHub review are **not** blocked by these variables. They are the product. Set them in the process environment (`~/.harness/env` on a managed install, or the shell that launches Harness). An iPhone app has no user-editable environment, so on iOS they apply only to builds launched with them (Xcode schemes, tests).
+
+Update checks are blocked whether they are scheduled or started by hand. A check someone starts (Settings → Check for updates, the `CheckForUpdates` and `CheckHarnessUpdates` calls, `harness update`) fails with "Update checks are off because DO_NOT_TRACK is on." (or `HARNESS_OFFLINE`) instead of doing nothing.
+
+Neither variable set, or set to anything other than `1` / `true` / `yes`, behaves exactly as before.
 
 The shared rules live in [`protocol/privacy-killswitch.json`](protocol/privacy-killswitch.json). Rust, Zig, and Swift each run that file.
 
@@ -41,8 +45,17 @@ These are version checks, not usage analytics. `DO_NOT_TRACK` and `HARNESS_OFFLI
 | GitHub `manifest.json` / latest release | Desktop app + `update-daemon` | On for eligible installs | `DO_NOT_TRACK`, `HARNESS_OFFLINE`; `HARNESS_AUTO_UPDATE=0` still disables auto-install |
 | GitHub CodeGraff releases | Managed `graff` updater | Auto-install on | `DO_NOT_TRACK`, `HARNESS_OFFLINE`, `HARNESS_GRAFF_AUTO_UPDATE=0`, `GRAFF_EXECUTABLE` |
 | GitHub codedb releases | Managed codedb | On | `DO_NOT_TRACK`, `HARNESS_OFFLINE`, `HARNESS_CODEDB_AUTO_INSTALL=0` |
-| npm registry / GitHub for agent CLIs | `harness_updates` | On, every 6h | `DO_NOT_TRACK`, `HARNESS_OFFLINE` |
+| npm registry / GitHub for agent CLIs | `harness_updates` (`start`, and the recheck when a client opens the agent updates list) | On, every 6h | `DO_NOT_TRACK`, `HARNESS_OFFLINE` |
 | npm adapter prewarm | `prewarm_managed_adapters` | On at engine start | `DO_NOT_TRACK`, `HARNESS_OFFLINE` |
+
+## Decorative fetches
+
+| Call | Where | Default | Stopped by |
+| --- | --- | --- | --- |
+| MCP server logos: the server's own origin, its registrable domain, then a third-party favicon service | Desktop Settings → MCP (`view_settings_mcp.zig` `logoNetwork`, `mcp_logos.zig`) | On while the list is shown | `DO_NOT_TRACK`, `HARNESS_OFFLINE` (a logo already cached on disk still shows; otherwise the monogram) |
+| GitHub commit list for author avatars (names the repository; sends `GITHUB_TOKEN` / `GH_TOKEN` when set) | Engine `Repos::history_avatar_urls` | On while history is shown | `DO_NOT_TRACK`, `HARNESS_OFFLINE` (initials instead) |
+
+A new HTTP or WebSocket client in `crates/engine`, `crates/harness` or `crates/sync` fails `privacy::tests::every_http_client_is_classified` until it is gated or listed as product network; the background entry points above are pinned by `privacy::tests::every_background_entry_point_consults_the_killswitch` (Rust) and `privacy killswitch: every background network entry point consults it` (Zig).
 
 ## Signed-in product network (not telemetry)
 
@@ -50,8 +63,9 @@ These run only after the user signs in or otherwise asks:
 
 - CodeGraff OAuth and `edge.codegraff.com` sync (chats, devices, vault)
 - iOS APNs token registration (push)
-- Provider APIs the user configured (Claude, Codex, OpenAI, …)
-- GitHub API for the in-app review pane
+- Agent and model provider APIs the user configured, including automatic chat titles (they go to the title model chosen in Settings, after the first prompt of a turn the user sent) and model lists in the picker
+- Agent account usage the accounts screen asks for
+- GitHub API for the in-app review pane, and GitHub images in issues and pull requests it shows
 - Flint weight downloads the user starts from Settings
 - `edge/src/install.sh` and packaging scripts fetching GitHub release assets when the user (or a maintainer) installs or builds
 
@@ -65,7 +79,7 @@ Product telemetry never includes prompts, replies, diffs, file paths, emails, MA
 
 - `apps/ios/README.md` previously said performance sharing “starts off”. Release iOS builds default **on**; this file and the Settings copy match the code.
 - `apps/parity/PERFORMANCE.md` previously said desktop kept a per-install `install_id` file. Desktop OTLP has **no** install ID.
-- `docs/releases/v0.2.87.md` described desktop stats as opt-out. Current desktop stats are opt-in (`docs/desktop-responsiveness.md`).
+- `docs/releases/v0.2.87.md` described desktop stats as opt-out. Release notes are left as published; current desktop stats are opt-in (`docs/desktop-responsiveness.md`).
 
 ## Defaults awaiting a maintainer decision
 

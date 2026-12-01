@@ -317,6 +317,10 @@ pub const Updater = struct {
     /// Refuse ApplyUpdate unless the manifest carries a valid Ed25519 `sig`.
     /// Tests that predate signing set this false; production stays true.
     require_manifest_sig: bool = true,
+    /// Set when DO_NOT_TRACK / HARNESS_OFFLINE turn update checks off
+    /// (`privacy.updateChecksOff`): every check fails with this message
+    /// instead of reaching the network or staying silent.
+    network_block: ?[]const u8 = null,
     http: Http,
     runner: proc.Runner,
     restarter: Restarter,
@@ -447,6 +451,7 @@ pub const Updater = struct {
 
     /// `manifest.json`, falling back to `latest.txt`. Error → message (arena).
     pub fn fetchLatest(self: *Updater, arena: Allocator) !union(enum) { ok: Manifest, err: []const u8 } {
+        if (self.network_block) |off| return .{ .err = off };
         const base = try self.releaseBase(arena);
         const murl = try std.fmt.allocPrint(arena, "{s}/manifest.json", .{base});
         if (self.http.get(arena, murl)) |r| {
@@ -844,6 +849,8 @@ pub fn handle(u: *Updater, reply_gpa: Allocator, method: Method) !Reply {
     switch (method) {
         .status => return .{ .ok = try u.statusJson(reply_gpa) },
         .check => {
+            // No check thread runs while a killswitch is on; answer, don't hang.
+            if (u.network_block) |off| return .{ .failed = off };
             u.checkNow();
             return .{ .ok = try reply_gpa.dupe(u8, "{\"ok\":true}") };
         },
@@ -1221,6 +1228,7 @@ pub fn runUpdateCli(gpa: Allocator, io: std.Io, edge_url: []const u8, data_dir: 
         .http = .{ .ctx = &io_slot, .get_fn = stdGet, .download_fn = stdDownload },
         .runner = sys.runner(),
         .restarter = .{ .restart_fn = noRestart },
+        .network_block = @import("privacy.zig").updateChecksOff(.fromGet(proc.getenv("DO_NOT_TRACK"), proc.getenv("HARNESS_OFFLINE"))),
     };
     defer u.deinit();
     return updateCommandOpts(&u, arena, data_dir, check_only, out, err_w);
@@ -1438,7 +1446,8 @@ pub fn runUpdateDaemon(gpa: Allocator, io: std.Io, edge_url: []const u8) !void {
 
     ctx.emitStatusIfChanged();
 
-    const should_run = @import("privacy.zig").backgroundNetworkAllowedGet(proc.getenv("DO_NOT_TRACK"), proc.getenv("HARNESS_OFFLINE")) and (install.checksReleases() or override != null or edge_url.len > 0);
+    ctx.updater.network_block = @import("privacy.zig").updateChecksOff(.fromGet(proc.getenv("DO_NOT_TRACK"), proc.getenv("HARNESS_OFFLINE")));
+    const should_run = ctx.updater.network_block == null and (install.checksReleases() or override != null or edge_url.len > 0);
     const check_thread = if (should_run) try std.Thread.spawn(.{}, DaemonCtx.checkLoop, .{ctx}) else null;
     defer {
         ctx.stop_flag.store(true, .release);
@@ -1549,7 +1558,8 @@ pub fn forEngine(comptime Host: type, host: *Host) !*Updater {
         // No I/O, no network: a check fails instead of reading an unset `Io`.
         e.updater.http = .{ .get_fn = noNetwork };
     }
-    if (host.io != null and install.checksReleases() and @import("privacy.zig").backgroundNetworkAllowedGet(proc.getenv("DO_NOT_TRACK"), proc.getenv("HARNESS_OFFLINE"))) {
+    e.updater.network_block = @import("privacy.zig").updateChecksOff(.fromGet(proc.getenv("DO_NOT_TRACK"), proc.getenv("HARNESS_OFFLINE")));
+    if (host.io != null and install.checksReleases() and e.updater.network_block == null) {
         _ = host.bg_workers_active.fetchAdd(1, .acq_rel);
         if (std.Thread.spawn(.{}, Wiring(Host).loop, .{host})) |th| {
             th.detach();
@@ -1932,6 +1942,30 @@ test "updates: the feed falls back to latest.txt and refuses an empty version" {
     var empty: FakeHttp = .{ .routes = &.{.{ .suffix = "/manifest.json", .status = 200, .body = "{\"version\":\" \"}" }} };
     u.http = empty.http();
     try testing.expectEqualStrings("manifest.json has an empty version", (try u.fetchLatest(arena.allocator())).err);
+}
+
+test "updates: DO_NOT_TRACK or HARNESS_OFFLINE fail a check with the reason and never fetch" {
+    var fh: FakeHttp = .{ .routes = &.{.{ .suffix = "/manifest.json", .status = 200, .body = "{\"version\":\"9.9.9\"}" }} };
+    var fr: FakeRestart = .{};
+    var noop = proc.FakeRunner.init(testing.allocator, &.{});
+    defer noop.deinit();
+    var u = testUpdater(.managed, "/opt/harness", fh.http(), noop.runner(), fr.restarter(), null);
+    defer u.deinit();
+    // Neither variable set: the updater is exactly main's (no block, a check is accepted).
+    u.network_block = @import("privacy.zig").updateChecksOff(.{});
+    try testing.expect(u.network_block == null);
+    const ok = (try handle(&u, testing.allocator, .check)).ok;
+    defer testing.allocator.free(ok);
+    try testing.expectEqualStrings("{\"ok\":true}", ok);
+
+    u.network_block = @import("privacy.zig").updateChecksOff(.fromGet(null, "1"));
+    try testing.expectEqualStrings("Update checks are off because HARNESS_OFFLINE is on.", (try handle(&u, testing.allocator, .check)).failed);
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    try testing.expectEqualStrings("Update checks are off because HARNESS_OFFLINE is on.", (try u.fetchLatest(arena.allocator())).err);
+    u.network_block = @import("privacy.zig").updateChecksOff(.fromGet("1", null));
+    try testing.expectEqualStrings("Update checks are off because DO_NOT_TRACK is on.", (try handle(&u, testing.allocator, .check)).failed);
+    try testing.expectEqual(@as(usize, 0), fh.calls);
 }
 
 test "updates: QueueUpdate and ApplyUpdate refuse installs that aren't managed" {

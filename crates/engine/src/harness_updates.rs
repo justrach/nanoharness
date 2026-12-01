@@ -516,6 +516,11 @@ impl HarnessUpdateCoordinator {
     }
 
     pub fn recheck_changed_binaries_soon(&self) {
+        // Runs when a client starts watching, not when someone asks, so it is
+        // background network like `start`.
+        if !crate::privacy::background_network_from_os() {
+            return;
+        }
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
             return;
         };

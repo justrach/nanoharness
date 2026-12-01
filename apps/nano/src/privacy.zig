@@ -61,6 +61,69 @@ pub fn backgroundNetworkAllowedGet(dnt: ?[]const u8, offline: ?[]const u8) bool 
     return decide(true, true, .fromGet(dnt, offline)).background_network;
 }
 
+/// The message a check the user started shows when a killswitch stops it,
+/// so it never fails silently. `HARNESS_OFFLINE` wins when both are set.
+/// Null when the check may run. Same wording as the engine's
+/// `harness_proto::privacy::blocked_message("Update checks", ..)`.
+pub fn updateChecksOff(env: Env) ?[]const u8 {
+    if (flagOn(env.offline)) return "Update checks are off because HARNESS_OFFLINE is on.";
+    if (flagOn(env.dnt)) return "Update checks are off because DO_NOT_TRACK is on.";
+    return null;
+}
+
+pub fn updateChecksOffIn(map: ?*const std.process.Environ.Map) ?[]const u8 {
+    return updateChecksOff(.fromMap(map));
+}
+
+test "update checks off message names the variable and is null by default" {
+    try std.testing.expect(updateChecksOff(.{}) == null);
+    try std.testing.expect(updateChecksOff(.fromGet("0", "false")) == null);
+    try std.testing.expectEqualStrings("Update checks are off because DO_NOT_TRACK is on.", updateChecksOff(.fromGet("1", null)).?);
+    try std.testing.expectEqualStrings("Update checks are off because HARNESS_OFFLINE is on.", updateChecksOff(.fromGet(null, "yes")).?);
+    try std.testing.expectEqualStrings("Update checks are off because HARNESS_OFFLINE is on.", updateChecksOff(.fromGet("1", "1")).?);
+}
+
+/// Background network entry points in this app and the killswitch call
+/// each must make: (file, where the entry starts, the token it must hold).
+/// The entry runs to the next top-level or member `fn`. Removing a gate, or
+/// moving an entry without updating this list, fails the test below.
+const gated = [_]struct { file: []const u8, text: []const u8, start: []const u8, token: []const u8 }{
+    .{ .file = "performance.zig", .text = @embedFile("performance.zig"), .start = "fn reconcile(", .token = "privacy.zig\").productTelemetryAllowed(" },
+    .{ .file = "view_settings.zig", .text = @embedFile("view_settings.zig"), .start = "fn switchRow(", .token = "privacy.zig\").productTelemetryAllowed(" },
+    .{ .file = "view_updates.zig", .text = @embedFile("view_updates.zig"), .start = "pub fn tick(", .token = "privacy.zig\").backgroundNetworkAllowed(" },
+    .{ .file = "view_updates.zig", .text = @embedFile("view_updates.zig"), .start = "pub fn checkForUpdates(", .token = "privacy.zig\").updateChecksOffIn(" },
+    .{ .file = "graff_update.zig", .text = @embedFile("graff_update.zig"), .start = "fn check(", .token = "privacy.zig\").updateChecksOffIn(" },
+    .{ .file = "updates_host.zig", .text = @embedFile("updates_host.zig"), .start = "pub fn runUpdateDaemon(", .token = "privacy.zig\").updateChecksOff(" },
+    .{ .file = "updates_host.zig", .text = @embedFile("updates_host.zig"), .start = "pub fn forEngine(", .token = "privacy.zig\").updateChecksOff(" },
+    .{ .file = "updates_host.zig", .text = @embedFile("updates_host.zig"), .start = "pub fn runUpdateCli(", .token = "privacy.zig\").updateChecksOff(" },
+    .{ .file = "updates_host.zig", .text = @embedFile("updates_host.zig"), .start = "pub fn fetchLatest(", .token = "self.network_block" },
+    .{ .file = "view_settings_mcp.zig", .text = @embedFile("view_settings_mcp.zig"), .start = "pub fn logoNetwork(", .token = "backgroundNetworkAllowed(" },
+    .{ .file = "view_settings_mcp.zig", .text = @embedFile("view_settings_mcp.zig"), .start = "fn logoTile(", .token = "logoNetwork(" },
+};
+
+fn entryBody(text: []const u8, start: []const u8) ?[]const u8 {
+    const at = std.mem.indexOf(u8, text, start) orelse return null;
+    const rest = text[at + start.len ..];
+    var end = rest.len;
+    for ([_][]const u8{ "\npub fn ", "\nfn ", "\n    pub fn ", "\n    fn " }) |marker| {
+        if (std.mem.indexOf(u8, rest, marker)) |i| end = @min(end, i);
+    }
+    return rest[0..end];
+}
+
+test "privacy killswitch: every background network entry point consults it" {
+    for (gated) |g| {
+        const body = entryBody(g.text, g.start) orelse {
+            std.debug.print("{s}: `{s}` moved; update privacy.zig's gated list\n", .{ g.file, g.start });
+            return error.EntryMoved;
+        };
+        if (std.mem.indexOf(u8, body, g.token) == null) {
+            std.debug.print("{s}: `{s}` no longer consults `{s}`\n", .{ g.file, g.start, g.token });
+            return error.KillswitchBypassed;
+        }
+    }
+}
+
 test "privacy killswitch matches protocol vectors" {
     const path = @import("parity_options").privacy_killswitch;
     const text = try std.Io.Dir.cwd().readFileAlloc(std.testing.io, path, std.testing.allocator, .limited(1 << 20));

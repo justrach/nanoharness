@@ -55,6 +55,33 @@ pub fn background_network_from_os() -> bool {
     decide_from_os(true, true).background_network
 }
 
+impl Decision {
+    /// Which variable stopped background network, for a message a person
+    /// reads. `HARNESS_OFFLINE` wins when both are set. None when allowed.
+    pub fn block_reason(&self) -> Option<&'static str> {
+        if self.offline {
+            Some("HARNESS_OFFLINE is on")
+        } else if self.do_not_track {
+            Some("DO_NOT_TRACK is on")
+        } else {
+            None
+        }
+    }
+}
+
+/// The error a user-started check shows when a killswitch stops it, such as
+/// "Update checks are off because HARNESS_OFFLINE is on." `what` starts the
+/// sentence. None when the check may run, so callers never fail silently.
+pub fn blocked_message(what: &str, get: impl FnMut(&str) -> Option<String>) -> Option<String> {
+    decide(true, true, get)
+        .block_reason()
+        .map(|reason| format!("{what} are off because {reason}."))
+}
+
+pub fn blocked_message_from_os(what: &str) -> Option<String> {
+    blocked_message(what, |key| std::env::var(key).ok())
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Vectors {
@@ -146,6 +173,39 @@ mod tests {
             "opt-out must not create a telemetry ID file"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn blocked_message_names_the_variable_and_is_none_by_default() {
+        let env = |pairs: &'static [(&'static str, &'static str)]| {
+            move |key: &str| {
+                pairs
+                    .iter()
+                    .find(|(k, _)| *k == key)
+                    .map(|(_, v)| (*v).to_string())
+            }
+        };
+        assert_eq!(blocked_message("Update checks", env(&[])), None);
+        assert_eq!(
+            blocked_message("Update checks", env(&[("DO_NOT_TRACK", "0")])),
+            None
+        );
+        assert_eq!(
+            blocked_message("Update checks", env(&[("DO_NOT_TRACK", "1")])).as_deref(),
+            Some("Update checks are off because DO_NOT_TRACK is on.")
+        );
+        assert_eq!(
+            blocked_message("Update checks", env(&[("HARNESS_OFFLINE", "yes")])).as_deref(),
+            Some("Update checks are off because HARNESS_OFFLINE is on.")
+        );
+        assert_eq!(
+            blocked_message(
+                "Update checks",
+                env(&[("DO_NOT_TRACK", "1"), ("HARNESS_OFFLINE", "1")])
+            )
+            .as_deref(),
+            Some("Update checks are off because HARNESS_OFFLINE is on.")
+        );
     }
 
     fn write_telemetry_id_if_allowed(

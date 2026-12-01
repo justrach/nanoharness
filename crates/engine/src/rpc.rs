@@ -1292,9 +1292,13 @@ impl EngineRpc {
     }
 
     fn updater(&self) -> Result<&crate::update_bridge::Updater, RpcError> {
-        self.updater
-            .as_ref()
-            .ok_or_else(|| RpcError::Failed("updates unavailable".into()))
+        self.updater.as_ref().ok_or_else(|| {
+            // The killswitch is why there is no updater: say so, not "unavailable".
+            RpcError::Failed(
+                crate::privacy::blocked_message_from_os("Update checks")
+                    .unwrap_or_else(|| "updates unavailable".into()),
+            )
+        })
     }
 
     fn harness_updates(
@@ -3902,6 +3906,11 @@ impl RpcService for EngineRpc {
             }
             methods::CHECK_HARNESS_UPDATES => {
                 let p: HarnessUpdateParams = parse_params(params)?;
+                if let Some(message) =
+                    crate::privacy::blocked_message_from_os("Agent update checks")
+                {
+                    return Err(RpcError::Failed(message));
+                }
                 let coordinator = self.harness_updates()?.clone();
                 let statuses = tokio::spawn(async move {
                     if let Some(harness) = p.harness {
