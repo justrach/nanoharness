@@ -1,0 +1,229 @@
+//! What a session's row, tab and pane caption say about its run, as one
+//! rule (DESIGN.md "Status is honest"). `workspace.markOf` is the rule the
+//! Rust crates share (`display_status`, protocol/desktop/rules.json); this
+//! one is stricter about success: a settled run reads as finished only
+//! when this client saw a new successful-turn marker (`lastCompletedTurn`)
+//! arrive since the chat was last seen, the same evidence the completion
+//! notification needs (session_alert.zig). A stop, cancel or expiry moves
+//! the run to idle without a new marker, so its unseen partial reply reads
+//! as unread, never as done.
+const std = @import("std");
+const Allocator = std.mem.Allocator;
+const workspace = @import("workspace.zig");
+
+pub const State = enum {
+    /// A question waits on the person.
+    needs_you,
+    /// The run failed, and the chat hasn't been seen since.
+    failed,
+    working,
+    /// A successful turn finished since the chat was last seen.
+    finished,
+    /// Something new to read whose outcome isn't known to be a success.
+    unread,
+    idle,
+};
+
+/// How the last settle of a run ended, as far as this client saw it.
+pub const Outcome = enum { unknown, succeeded, stopped };
+
+pub const Evidence = struct {
+    outcome: Outcome = .unknown,
+    /// The session row's `updatedAt` when the outcome was seen.
+    at_ms: i64 = 0,
+};
+
+/// A session row as the tracker remembers it.
+pub const Seen = struct {
+    status: workspace.Status,
+    marker: ?[]const u8 = null,
+};
+
+/// One step of the tracker: what `current` says about the last settle,
+/// given the row seen before it. A first sighting proves nothing (a boot
+/// or a replay); a new marker is a successful turn; an active run that
+/// settles without one was stopped, cancelled, expired or failed.
+pub fn advance(previous: ?Seen, evidence: Evidence, current: Seen, updated_ms: i64) Evidence {
+    const before = previous orelse return .{};
+    if (current.marker) |turn| {
+        if (before.marker == null or !std.mem.eql(u8, turn, before.marker.?)) return .{ .outcome = .succeeded, .at_ms = updated_ms };
+    }
+    const was_active = before.status == .working or before.status == .awaiting_input;
+    const settled = current.status == .idle or current.status == .errored;
+    if (was_active and settled) return .{ .outcome = .stopped, .at_ms = updated_ms };
+    return evidence;
+}
+
+/// A settled, unseen run reads as finished only on evidence of a success
+/// that came after the chat was last seen.
+pub fn succeededUnseen(chat: workspace.Chat, evidence: Evidence) bool {
+    return evidence.outcome == .succeeded and evidence.at_ms > chat.last_seen_ms;
+}
+
+/// The state of one session. `question` is a question the transcript still
+/// holds open (app_question.zig `needsInput`).
+pub fn of(chat: workspace.Chat, session: ?workspace.Session, evidence: Evidence, question: bool, now_ms: i64) State {
+    if (question) return .needs_you;
+    const row = session orelse return .idle;
+    return switch (row.status) {
+        .awaiting_input => if (now_ms - row.updated_ms > workspace.stale_ms) .idle else .needs_you,
+        .working => if (now_ms - row.updated_ms > workspace.stale_ms) .idle else .working,
+        .errored => if (workspace.unseen(chat)) .failed else .idle,
+        .idle => if (!workspace.unseen(chat)) .idle else if (succeededUnseen(chat, evidence)) .finished else .unread,
+    };
+}
+
+/// Every session row's last sighting and evidence, owned apart from the
+/// session list's arena (which each update replaces).
+pub const Tracker = struct {
+    rows: std.StringHashMapUnmanaged(Entry) = .empty,
+
+    const Entry = struct {
+        status: workspace.Status,
+        marker: ?[]u8,
+        evidence: Evidence,
+    };
+
+    pub fn deinit(t: *Tracker, gpa: Allocator) void {
+        var it = t.rows.iterator();
+        while (it.next()) |e| {
+            gpa.free(e.key_ptr.*);
+            if (e.value_ptr.marker) |m| gpa.free(m);
+        }
+        t.rows.deinit(gpa);
+    }
+
+    pub fn evidence(t: *const Tracker, chat_id: []const u8) Evidence {
+        return if (t.rows.get(chat_id)) |e| e.evidence else .{};
+    }
+
+    /// Take in one snapshot of the session list.
+    pub fn observe(t: *Tracker, gpa: Allocator, sessions: []const workspace.Session) void {
+        for (sessions) |s| t.observeOne(gpa, s) catch {};
+    }
+
+    fn observeOne(t: *Tracker, gpa: Allocator, s: workspace.Session) !void {
+        const current: Seen = .{ .status = s.status, .marker = s.last_completed_turn };
+        if (t.rows.getPtr(s.chat_id)) |e| {
+            const next = advance(.{ .status = e.status, .marker = e.marker }, e.evidence, current, s.updated_ms);
+            const changed = if (current.marker) |m| e.marker == null or !std.mem.eql(u8, m, e.marker.?) else e.marker != null;
+            if (changed) {
+                const owned: ?[]u8 = if (current.marker) |m| try gpa.dupe(u8, m) else null;
+                if (e.marker) |old| gpa.free(old);
+                e.marker = owned;
+            }
+            e.status = s.status;
+            e.evidence = next;
+            return;
+        }
+        const key = try gpa.dupe(u8, s.chat_id);
+        errdefer gpa.free(key);
+        const marker: ?[]u8 = if (current.marker) |m| try gpa.dupe(u8, m) else null;
+        errdefer if (marker) |m| gpa.free(m);
+        try t.rows.put(gpa, key, .{ .status = s.status, .marker = marker, .evidence = advance(null, .{}, current, s.updated_ms) });
+    }
+};
+
+const testing = std.testing;
+
+const now: i64 = 1_800_000_000_000;
+
+fn chatAt(last_message_ms: i64, last_seen_ms: i64) workspace.Chat {
+    return .{ .id = "synthetic", .title = null, .space_id = null, .archived = false, .preview = null, .harness = null, .model = null, .cwd = null, .last_message_ms = last_message_ms, .last_seen_ms = last_seen_ms };
+}
+
+fn sessionRow(status: workspace.Status, updated_ms: i64, marker: ?[]const u8) workspace.Session {
+    return .{ .chat_id = "synthetic", .status = status, .updated_ms = updated_ms, .last_completed_turn = marker };
+}
+
+/// Feed the tracker a run of snapshots of one synthetic session.
+fn track(steps: []const workspace.Session) !Evidence {
+    var t: Tracker = .{};
+    defer t.deinit(testing.allocator);
+    for (steps) |s| t.observe(testing.allocator, &.{s});
+    return t.evidence("synthetic");
+}
+
+test "session state: a successful turn finished unseen reads as finished" {
+    const ev = try track(&.{ sessionRow(.working, now - 9_000, "turn-1"), sessionRow(.idle, now - 1_000, "turn-2") });
+    try testing.expectEqual(Outcome.succeeded, ev.outcome);
+    try testing.expectEqual(State.finished, of(chatAt(now - 1_500, now - 60_000), sessionRow(.idle, now - 1_000, "turn-2"), ev, false, now));
+}
+
+test "session state: a stopped run with an unseen partial reply is unread, not finished" {
+    // Working on a later turn, then settled with the earlier marker: a stop.
+    const ev = try track(&.{ sessionRow(.idle, now - 90_000, "turn-1"), sessionRow(.working, now - 9_000, "turn-1"), sessionRow(.idle, now - 1_000, "turn-1") });
+    try testing.expectEqual(Outcome.stopped, ev.outcome);
+    try testing.expectEqual(State.unread, of(chatAt(now - 1_500, now - 60_000), sessionRow(.idle, now - 1_000, "turn-1"), ev, false, now));
+}
+
+test "session state: a settled run first seen at boot proves nothing" {
+    const ev = try track(&.{sessionRow(.idle, now - 1_000, "turn-1")});
+    try testing.expectEqual(Outcome.unknown, ev.outcome);
+    try testing.expectEqual(State.unread, of(chatAt(now - 1_500, now - 60_000), sessionRow(.idle, now - 1_000, "turn-1"), ev, false, now));
+}
+
+test "session state: a success from before the chat was last seen does not mark a later message" {
+    const ev: Evidence = .{ .outcome = .succeeded, .at_ms = now - 50_000 };
+    // Seen after the success; a message arrived after that without a run.
+    try testing.expectEqual(State.unread, of(chatAt(now - 1_000, now - 40_000), sessionRow(.idle, now - 50_000, "turn-1"), ev, false, now));
+    try testing.expect(!succeededUnseen(chatAt(now - 1_000, now - 40_000), ev));
+    try testing.expect(succeededUnseen(chatAt(now - 1_000, now - 60_000), ev));
+}
+
+test "session state: only a known success after the last look reads as finished" {
+    const chat = chatAt(now - 1_000, now - 50_000);
+    const settled = sessionRow(.idle, now - 1_000, "turn-1");
+    // A success at the very moment the chat was last seen was seen.
+    try testing.expectEqual(State.unread, of(chat, settled, .{ .outcome = .succeeded, .at_ms = now - 50_000 }, false, now));
+    try testing.expectEqual(State.finished, of(chat, settled, .{ .outcome = .succeeded, .at_ms = now - 49_999 }, false, now));
+    try testing.expectEqual(State.unread, of(chat, settled, .{ .outcome = .unknown, .at_ms = now - 1_000 }, false, now));
+    try testing.expectEqual(State.unread, of(chat, settled, .{ .outcome = .stopped, .at_ms = now - 1_000 }, false, now));
+}
+
+test "session state: a failed run is failed until seen, then idle" {
+    const ev = try track(&.{ sessionRow(.working, now - 9_000, null), sessionRow(.errored, now - 1_000, null) });
+    try testing.expectEqual(Outcome.stopped, ev.outcome);
+    try testing.expectEqual(State.failed, of(chatAt(now - 1_500, now - 60_000), sessionRow(.errored, now - 1_000, null), ev, false, now));
+    try testing.expectEqual(State.idle, of(chatAt(now - 1_500, now - 500), sessionRow(.errored, now - 1_000, null), ev, false, now));
+}
+
+test "session state: a seen chat is idle whatever the evidence" {
+    const ev: Evidence = .{ .outcome = .succeeded, .at_ms = now - 1_000 };
+    try testing.expectEqual(State.idle, of(chatAt(now - 1_500, now - 500), sessionRow(.idle, now - 1_000, "turn-2"), ev, false, now));
+    try testing.expectEqual(State.idle, of(chatAt(0, 0), null, .{}, false, now));
+}
+
+test "session state: heartbeats and the idle reaper keep the evidence" {
+    // A parked run's heartbeats restamp the idle row; the reaper ends it as
+    // idle again. Neither is a new settle.
+    const ev = try track(&.{ sessionRow(.working, now - 90_000, null), sessionRow(.idle, now - 60_000, "turn-1"), sessionRow(.idle, now - 45_000, "turn-1"), sessionRow(.idle, now - 1_000, "turn-1") });
+    try testing.expectEqual(Outcome.succeeded, ev.outcome);
+    try testing.expectEqual(now - 60_000, ev.at_ms);
+}
+
+test "session state: a queued follow-up that is stopped undoes the earlier success" {
+    // Turn 2 succeeded, the queued follow-up started at once (seen working
+    // with marker 2), then it was stopped.
+    const ev = try track(&.{ sessionRow(.working, now - 90_000, "turn-1"), sessionRow(.working, now - 30_000, "turn-2"), sessionRow(.idle, now - 1_000, "turn-2") });
+    try testing.expectEqual(Outcome.stopped, ev.outcome);
+}
+
+test "session state: the session list feeds the tracker on each update" {
+    var sessions: workspace.Sessions = .init(testing.allocator);
+    defer sessions.deinit();
+    const steps = [_][]const u8{
+        \\[{"chatId":"synthetic","status":"working","updatedAt":"2026-12-01T00:00:00Z"}]
+        ,
+        \\[{"chatId":"synthetic","status":"idle","lastCompletedTurn":"turn-1","updatedAt":"2026-12-01T00:00:09Z"}]
+        ,
+    };
+    for (steps) |text| {
+        const parsed = try std.json.parseFromSlice(std.json.Value, testing.allocator, text, .{});
+        defer parsed.deinit();
+        try sessions.replace(parsed.value);
+    }
+    const ev = sessions.outcomes.evidence("synthetic");
+    try testing.expectEqual(Outcome.succeeded, ev.outcome);
+    try testing.expectEqual(sessions.items[0].updated_ms, ev.at_ms);
+}

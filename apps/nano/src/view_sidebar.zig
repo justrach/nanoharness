@@ -10,6 +10,7 @@ const kit = @import("view_kit.zig");
 const tip = @import("view_tooltip.zig");
 const rules = @import("rules.zig");
 const workspace = @import("workspace.zig");
+const session_state = @import("session_state.zig");
 const App = @import("app.zig").App;
 const settings = @import("settings.zig");
 const GroupIndex = @import("sidebar_groups.zig").Index;
@@ -574,9 +575,8 @@ const RowLookup = struct {
         return null;
     }
 
-    fn markOf(l: *const RowLookup, a: *const App, ch: workspace.Chat, now: i64) workspace.Mark {
-        if (@import("app_question.zig").needsInput(a, ch.id)) return .awaiting_input;
-        return workspace.markOf(ch, l.sessionOf(a, ch.id), now);
+    fn markOf(l: *const RowLookup, a: *const App, ch: workspace.Chat, now: i64) session_state.State {
+        return session_state.of(ch, l.sessionOf(a, ch.id), a.sessions.outcomes.evidence(ch.id), @import("app_question.zig").needsInput(a, ch.id), now);
     }
 };
 
@@ -703,27 +703,27 @@ fn prepareItems(
         const row_h = if (zen) @as(f32, 30) else contextHeight(l.label, l.branch and ch.branch != null, show_updated, l.harness or l.icon);
         const is_pinned = !ch.archived and (if (pins.len > 4) pin_set.contains(ch.id) else pinned(pins, ch.id) != null);
         const sess = if (!ch.archived and (grouped or last_activity != .all)) lk.sessionOf(a, ch.id) else null;
-        const mark = workspace.markOf(ch, sess, by.now);
+        const mark = session_state.of(ch, sess, a.sessions.outcomes.evidence(ch.id), false, by.now);
         if (!ch.archived) {
             if (last_activity.windowMs()) |ms| if (ch.timeMs() > 0) {
                 deadline(next_change, by.now, (ch.timeMs() +| ms) +| 1);
             };
-            if (!is_pinned and (mark == .awaiting_input or (mark == .working and last_activity != .all))) {
+            if (!is_pinned and (mark == .needs_you or (mark == .working and last_activity != .all))) {
                 deadline(next_change, by.now, (sess.?.updated_ms +| workspace.stale_ms) +| 1);
             }
         }
         if (!ch.archived and !is_pinned and last_activity != .all) {
-            if (mark != .working and mark != .awaiting_input and !last_activity.matches(ch.timeMs(), by.now)) {
+            if (mark != .working and mark != .needs_you and !last_activity.matches(ch.timeMs(), by.now)) {
                 out[idx] = .{};
                 continue;
             }
         }
         var gkey: []const u8 = "";
         if (grouped and !ch.archived and !is_pinned) {
-            gkey = if (mark == .awaiting_input or mark == .errored)
+            gkey = if (mark == .needs_you or mark == .failed)
                 "needs"
             else switch (by.org) {
-                .by_status => workspace.statusGroup(mark, ch.timeMs(), by.now, by.offset).key(),
+                .by_status => workspace.statusGroup(.idle, ch.timeMs(), by.now, by.offset).key(),
                 .by_project => ch.space_id orelse (try std.fmt.allocPrint(gpa, "home:{s}", .{ch.device_id orelse ""})),
                 else => ch.device_id orelse "",
             };
@@ -1489,7 +1489,7 @@ fn expandedLines(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, l
     expandedLinesWith(c, a, k, ch, l, lit, hovered, rowMark(a, ch), a.findSpace(ch.space_id), null);
 }
 
-fn expandedLinesWith(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, l: Look, lit: bool, hovered: bool, mark_state: workspace.Mark, space: ?workspace.Space, time: ?[]const u8) void {
+fn expandedLinesWith(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, l: Look, lit: bool, hovered: bool, mark_state: session_state.State, space: ?workspace.Space, time: ?[]const u8) void {
     const inner = widthOf(a) - 16 - 16;
     const subline = k.subline;
     var archive = false;
@@ -1531,7 +1531,7 @@ fn cornerWidth(c: *ui.Context, a: *const App, ch: workspace.Chat, hovered: bool)
     return cornerWidthWith(c, a, ch, hovered, rowMark(a, ch), null);
 }
 
-fn cornerWidthWith(c: *ui.Context, a: *const App, ch: workspace.Chat, hovered: bool, mark_state: workspace.Mark, time: ?[]const u8) f32 {
+fn cornerWidthWith(c: *ui.Context, a: *const App, ch: workspace.Chat, hovered: bool, mark_state: session_state.State, time: ?[]const u8) f32 {
     const st: ui.TextStyle = .{ .size = 10, .weight = theme.ui_medium_weight };
     if (hovered) return 4 + 11 + 4 + c.text.width(if (ch.archived) "Unarchive" else "Archive", st);
     const word = statusWord(mark_state);
@@ -1541,17 +1541,17 @@ fn cornerWidthWith(c: *ui.Context, a: *const App, ch: workspace.Chat, hovered: b
 
 /// A transcript-owned question remains visible after the live session's
 /// 45-second status expires, including while a different pane is active.
-pub fn rowMark(a: *const App, ch: workspace.Chat) workspace.Mark {
-    if (@import("app_question.zig").needsInput(a, ch.id)) return .awaiting_input;
-    return workspace.markOf(ch, workspace.sessionOf(a.sessions.items, ch.id), a.nowMs());
+pub fn rowMark(a: *const App, ch: workspace.Chat) session_state.State {
+    return session_state.of(ch, workspace.sessionOf(a.sessions.items, ch.id), a.sessions.outcomes.evidence(ch.id), @import("app_question.zig").needsInput(a, ch.id), a.nowMs());
 }
 
-fn statusWord(mark: workspace.Mark) ?[]const u8 {
+fn statusWord(mark: session_state.State) ?[]const u8 {
     return switch (mark) {
         .working => "Working",
-        .awaiting_input => "Input",
-        .errored => "Failed",
-        .completed => "Done",
+        .needs_you => "Input",
+        .failed => "Failed",
+        .finished => "Done",
+        .unread => "Unread",
         .idle => null,
     };
 }
@@ -1568,7 +1568,7 @@ fn cornerIn(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, hovere
     return cornerWith(c, a, k, ch, hovered, subline, rowMark(a, ch), null);
 }
 
-fn cornerWith(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, hovered: bool, subline: ui.Color, mark: workspace.Mark, time: ?[]const u8) bool {
+fn cornerWith(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, hovered: bool, subline: ui.Color, mark: session_state.State, time: ?[]const u8) bool {
     const box = ui.div(c).row().h(14).itemsCenter();
     defer box.end();
     if (hovered) {
@@ -1580,16 +1580,17 @@ fn cornerWith(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, hove
     }
     if (statusWord(mark)) |word| {
         const color = switch (mark) {
-            .completed => k.success.alpha(0.9),
-            .awaiting_input => k.accent,
-            .errored => k.danger,
+            .finished => k.success.alpha(0.9),
+            .needs_you, .unread => k.accent,
+            .failed => k.danger,
             else => k.muted,
         };
         const g = ui.div(c).row().gap(4).itemsCenter();
         defer g.end();
         switch (mark) {
             .working => kit.snake(c, k),
-            .completed => icons.icon(c, .check, 11, color, 0),
+            .finished => icons.icon(c, .check, 11, color, 0),
+            .unread => ring(c, 6, color),
             else => kit.dot(c, 6, color),
         }
         ui.text(c, word, .{ .size = 10, .weight = theme.ui_medium_weight, .color = color });
@@ -1790,7 +1791,7 @@ fn sessionRowWith(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, 
     const mark_state = prep.lookup.markOf(a, ch, now);
     const sp = prep.lookup.findSpace(a, ch.space_id);
     const time = if (zen or l.compact or mark_state == .idle) prep.rowTime(c.alloc(), i, now, ch.timeMs()) else "";
-    const waiting = mark_state == .awaiting_input;
+    const waiting = mark_state == .needs_you;
     if (waiting) r = r.border(k.accent.alpha(0.5)).borderW(1).bg(k.accent.alpha(0.08));
     const lh = kit.listenerHover(&a.view.hovers, if (selected) r.bg(k.selected) else r, if (selected) k.selected else if (waiting) k.accent.alpha(0.13) else k.hover);
     r = lh.div;
@@ -1807,9 +1808,11 @@ fn sessionRowWith(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, 
             defer lead.end();
             switch (mark_state) {
                 .working => kit.snake(c, k),
-                .awaiting_input => kit.dot(c, 7, k.accent),
-                .errored => kit.dot(c, 7, k.danger),
-                else => {
+                .needs_you => kit.dot(c, 7, k.accent),
+                .failed => kit.dot(c, 7, k.danger),
+                .finished => icons.icon(c, .check, 11, k.success.alpha(0.9), 0),
+                .unread => ring(c, 7, k.accent),
+                .idle => {
                     const hm = icons.harnessMark(ch.harness orelse "graff");
                     icons.icon(c, hm.name, 13, (hm.brand orelse k.muted).alpha(if (ch.archived and !selected and !hovered) 0.45 else 0.88), 0);
                 },
@@ -1898,16 +1901,22 @@ fn sessionRowWith(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, 
     if (r.clicked() and !drag.dragging(a)) a.openChatInTab(ch.id);
 }
 
-fn statusSlot(c: *ui.Context, k: theme.Colors, mark: workspace.Mark) void {
+fn statusSlot(c: *ui.Context, k: theme.Colors, mark: session_state.State) void {
     const s = ui.div(c).row().size(13, 13).center();
     defer s.end();
     switch (mark) {
         .working => kit.snake(c, k),
-        .completed => icons.icon(c, .check, 11, k.success.alpha(0.9), 0),
-        .awaiting_input => kit.dot(c, 6, k.accent.alpha(0.6)),
-        .errored => kit.dot(c, 6, k.danger.alpha(0.65)),
+        .finished => icons.icon(c, .check, 11, k.success.alpha(0.9), 0),
+        .needs_you => kit.dot(c, 6, k.accent.alpha(0.6)),
+        .failed => kit.dot(c, 6, k.danger.alpha(0.65)),
+        .unread => ring(c, 6, k.accent),
         .idle => kit.dot(c, 6, k.ink(0.14)),
     }
+}
+
+/// A hollow dot: something to read whose outcome isn't a known success.
+fn ring(c: *ui.Context, size: f32, color: ui.Color) void {
+    ui.div(c).size(size, size).rounded(size / 2).border(color).borderW(1.5).end();
 }
 
 pub fn zenMonogram(c: *ui.Context, a: *const App, k: theme.Colors, ch: workspace.Chat, size: f32) void {
