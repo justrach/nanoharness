@@ -47,19 +47,6 @@ pub fn docked(c: *ui.Context, a: *App, k: theme.Colors) void {
     // the queue's scroll viewport or use decorative padding as scroll content.
     const outer = ui.div(c).column().wFull().px(16).pb(if (a.selected == null and @import("view_newchat.zig").needsTargetRow(c, a, w)) @as(f32, 64) else 40).gap(if (queued) queue_view.gap else 0).itemsCenter();
     defer outer.end();
-    // Anchor the work cue to the whole dock so it clears queued rows.
-    {
-        const work = @import("view_turn_work.zig");
-        if (work.changes(c, a)) |t| {
-            ui.key(c, "dock-overlays");
-            const top = ui.div(c).column().w(w).h(0);
-            defer top.end();
-            ui.key(c, "turn-work-cue");
-            const cue = ui.div(c).row().absolute().offset(-8, -(work.cardHeight(c, a, t, w + 16) + work.gap));
-            defer cue.end();
-            work.card(c, a, k, t, w + 16);
-        }
-    }
     // Keyed: the tray coming and going must not change the input's id
     // (which would take its focus).
     dictationStatus(c, a, k, w);

@@ -84,7 +84,10 @@ pub fn group(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, parts
     {
         const summary = ui.div(c).row().grow().w(0).clip();
         defer summary.end();
-        if (e.status != .streaming or !rules.live(parts)) chrome.summary(c, k, rules.diffs(c.alloc(), parts));
+        // Finished groups summarise their files while the turn runs; once
+        // it is done the turn's line under the reply says it, once
+        // (view_turn_work.zig), so the footer doesn't repeat it.
+        if (e.status == .streaming and !rules.live(parts)) chrome.summary(c, k, rules.diffs(c.alloc(), parts));
     }
     if (parent) |chat| {
         const access = kit.pressFeedback(ui.div(c).row().h(rules.footer_height).px(6).gap(5).itemsCenter().rounded(6).control().hover(k.ink(0.06)));
