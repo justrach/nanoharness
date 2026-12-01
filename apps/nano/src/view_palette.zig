@@ -496,8 +496,8 @@ pub fn closeEntry(a: *App, e: Entry) void {
             var buf: [256]u8 = undefined;
             const own = buf[0..@min(id.len, buf.len)];
             @memcpy(own, id[0..own.len]);
+            // The window's Undo toast says so, and offers Undo.
             a.setArchived(own, true);
-            a.setNotice("Session archived");
             a.redraw();
         },
         else => {},

@@ -486,6 +486,30 @@ test "perceived speed: a queued prompt's removal and an archive share one window
     }
 }
 
+test "perceived speed: archiving from the palette says so once, in the Undo toast" {
+    const S = ui.Shortcut;
+    for ([_]bool{ false, true }) |fullscreen| {
+        var h: Harness = undefined;
+        try h.init(true);
+        defer h.deinit();
+        h.a.openChat("c-1", null);
+        h.a.view.sidebar_open = false;
+        if (fullscreen) h.a.setFullScreen(true);
+        h.t.moveTo(600, 400);
+        h.t.settle(0.5);
+        @import("view_palette.zig").toggle(&h.a, .preserve_tabs);
+        h.t.settle(0.3);
+        h.t.typeText("Inspect build");
+        h.t.settle(0.3);
+        _ = h.t.shortcut(S.native(.{ .cmd = true, .key = S.backspace }));
+        h.t.settle(0.3);
+        try testing.expect(h.a.findChat("c-2").?.archived);
+        // The toast, not the toast and a composer notice repeating it.
+        try testing.expectEqual(@as(usize, 1), countText(&h.t, "Session archived"));
+        try testing.expectEqual(@as(usize, 1), countText(&h.t, "Undo"));
+    }
+}
+
 test "design craft: diff review tracks hunk signatures, comments, shortcuts, and culls offscreen files" {
     const panels = @import("app_panels.zig");
     const diff_mod = @import("diff.zig");
