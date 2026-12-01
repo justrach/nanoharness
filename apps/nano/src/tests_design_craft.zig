@@ -399,6 +399,29 @@ test "design craft: optimistic archive/rename/delete apply on frame 0 with rollb
     try testing.expect(h.t.hasText("Renamed chat"));
 }
 
+test "perceived speed: the archive Undo toast shows with the sidebar closed and in fullscreen" {
+    for ([_]bool{ false, true }) |fullscreen| {
+        var h: Harness = undefined;
+        try h.init(true);
+        defer h.deinit();
+        h.a.view.sidebar_open = false;
+        if (fullscreen) h.a.setFullScreen(true);
+        // Away from the fullscreen edges, which would slide the sidebar in.
+        h.t.moveTo(600, 400);
+        h.t.settle(0.5);
+        try testing.expect(!h.t.containsText("Refine cache strategy"));
+        // What the command palette's Archive does.
+        h.a.setArchived("c-1", true);
+        h.t.frame();
+        try testing.expect(h.a.findChat("c-1").?.archived);
+        try testing.expect(h.t.hasText("Session archived"));
+        try h.t.clickText("Undo");
+        h.t.frame();
+        try testing.expect(!h.a.findChat("c-1").?.archived);
+        try testing.expect(!h.t.hasText("Session archived"));
+    }
+}
+
 test "design craft: diff review tracks hunk signatures, comments, shortcuts, and culls offscreen files" {
     const panels = @import("app_panels.zig");
     const diff_mod = @import("diff.zig");

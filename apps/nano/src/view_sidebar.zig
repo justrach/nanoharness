@@ -1732,34 +1732,9 @@ fn compactSearchRow(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat
     return .{ .clicked = r.clicked(), .pressed = it.pressed and c.input.pressed };
 }
 
-/// Non-blocking Undo toast (`sidebar-undo-toast`) and inline danger note (`sidebar-notice`).
+/// The inline danger note (`sidebar-notice`). The archive Undo toast is the
+/// window's (`undoToast` in view.zig), so it shows with the sidebar closed.
 fn notice(c: *ui.Context, a: *App, k: theme.Colors) void {
-    const optimistic = @import("app_optimistic.zig");
-    if (a.optimistic.undo) |u| {
-        if (c.time >= u.expires_at) {
-            a.optimistic.clearUndo(a.gpa);
-        } else {
-            c.frameIn(@floatCast(u.expires_at - c.time));
-            ui.key(c, "sidebar-undo-toast");
-            const wrap = ui.div(c).column().wFull().px(8).pb(6);
-            defer wrap.end();
-            const card = ui.div(c).row().wFull().px(10).py(6).gap(8).itemsCenter().rounded(8)
-                .bg(k.composer).border(k.border).borderW(1);
-            defer card.end();
-            {
-                const tbox = ui.div(c).row().grow().w(0).clip();
-                defer tbox.end();
-                ui.text(c, u.label[0..u.label_len], .{ .size = 11.5, .color = k.text.alpha(0.9) });
-            }
-            ui.key(c, "sidebar-undo-btn");
-            const btn = ui.div(c).row().px(8).py(3).rounded(6).bg(k.ink(if (k.dark) 0.10 else 0.07)).hover(k.selected);
-            defer btn.end();
-            ui.text(c, "Undo", .{ .size = 11.5, .weight = theme.ui_medium_weight, .color = k.accent });
-            if (@import("control_behavior.zig").activate(c, btn.control(), k, "Undo", true, false)) {
-                optimistic.undoArchive(a);
-            }
-        }
-    }
     const v = &a.view;
     if (v.sidebar_notice_len == 0) return;
     if (v.sidebar_notice_until) |t| {
