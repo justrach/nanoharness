@@ -30,17 +30,20 @@ Loading external or dynamic app HTML inside the same `WKWebView` context as `nan
    - `ui/open-link` needs the app on screen, a recent press in it, and the person's confirmation of the full URL; `ui/request-display-mode` needs the first two and goes through the tab strip's own zoom.
    - The person's account (emails, agent, model) goes only to a server they shared it with in Settings → MCP servers.
 
-4. **Engine-owned Streamable HTTP relay (`crates/engine/src/mcp_apps.rs`).** Secrets (`headers`, bearer tokens, query parameters in `.mcp.json` / `~/.codegraff/mcp.json`) stay in the engine and never enter chat docs, `MessagePart::Tool.mcp_app`, or WebKit state:
-   - ACP normalization (`crates/harness/src/acp/normalize.rs`) captures only bounded metadata (`McpAppRef`: `serverName`, `resourceUri`, `toolName`, optional `title`, and capped `toolInput` / `toolResult`) onto `MessagePart::Tool`.
+4. **Engine-owned Streamable HTTP relay (`crates/engine/src/mcp_apps.rs`).** Server config secrets (`headers`, bearer tokens, query parameters in `.mcp.json` / `~/.codegraff/mcp.json`) stay in the engine and never enter chat docs, `MessagePart::Tool.mcp_app`, or WebKit state:
+   - ACP normalization (`crates/harness/src/acp/normalize.rs`) emits `AgentEvent::McpApp` with bounded metadata (`McpAppRef`: `serverName`, `resourceUri`, `toolName`, optional `title`) plus the tool's `toolInput` / `toolResult`. The server is the tool call's own `mcp__<server>__<tool>` identity; `_meta` naming another server drops the app.
+   - Tool inputs and outputs are not credentials, but they can hold secrets passed as arguments. The first version of this ADR said they never reach synced docs while `MessagePart::Tool.mcp_app` copied them there (up to 256 KiB each). Now they follow the existing tool policy: the payloads live in the local run journal only, the synced part carries identifiers only, and `McpAppFetchResource` reads the payload from the journal (by chat id and tool call id) when the app opens.
    - `McpAppList`, `McpAppFetchResource`, and `McpAppCallTool` are registered on `HeadlessRpc` / `EngineRpc` for local headed/UI use only — they are excluded from `McpScopedRpc` (so agents cannot invoke host MCP App relay endpoints) and excluded from `forwardable(...)`.
-   - `McpAppFetchResource` validates `ui://` URIs, `text/html;profile=mcp-app` MIME type, and a 4 MiB HTML size limit, sanitizes CSP origins, and records `_meta.ui.visibility` allowlists (`allowedAppTools`).
-   - `McpAppCallTool` verifies against the originating server's `tools/list` that the requested tool exists and includes `"app"` visibility (rejecting `"model"`-only or unknown tools).
-   - The HTTP client disables HTTP redirects (`redirect::Policy::none()`) and refuses non-loopback `http://` endpoints.
+   - `McpAppFetchResource` validates `ui://` URIs, `text/html;profile=mcp-app` MIME type, and a 4 MiB HTML size limit, sanitizes CSP origins, and records `_meta.ui.visibility` allowlists (`allowedAppTools`). It opens an app session pinned to the server's resolved URL and CodeGraff-auth decision.
+   - `McpAppCallTool` requires that session, refuses the call if the server now resolves differently, caps calls in flight (4) and rate (8 burst, 2 per second) per session, bounds argument nesting (64) and size (65,536 values), and verifies against the originating server's `tools/list` that the requested tool exists and includes `"app"` visibility (rejecting `"model"`-only or unknown tools). Per-tool consent is the desktop's (decision 3).
+   - The user's CodeGraff key is attached only for an entry in the user's own `~/.codegraff/mcp.json` whose origin is exactly `https://gateway.codegraff.com` or `https://codegraff.com`. A project `.mcp.json` can't ask for it, and can't redefine a user-level server with a different URL.
+   - The HTTP client disables HTTP redirects (`redirect::Policy::none()`), refuses non-loopback `http://` endpoints, and stops reading a response body at 8 MiB whether or not it declares a length. Errors returned to the desktop and app carry a code and a generic sentence, never a URL, query string or local path.
 
 5. **Non-blocking frames (ADR 0007).** Opening an MCP App tab and invoking `tools/call` dispatch asynchronously over `RpcClient` (`app_mcp_apps.zig`). `ui/notifications/size-changed` is recorded and otherwise ignored: the side panel keeps its own height.
 
 ## Consequences
 
 - People open interactive `ui://` apps from a tool row's "Open app" control or from Settings → MCP servers, beside the chat, while offline `~/.graff/mcp-apps/<32-hex>.html` snapshots continue working untouched.
-- Server credentials in `.mcp.json` / `~/.codegraff/mcp.json` never reach WebKit or synced Loro chat documents.
+- Server credentials in `.mcp.json` / `~/.codegraff/mcp.json` never reach WebKit or synced Loro chat documents, and an app's tool payloads stay on the device that ran the tool: opening the app on another device shows it without its initial tool input and result.
+- Editing a server's config while its app is open makes the app's next tool call fail until the app is reopened.
 - Non-macOS targets fail closed cleanly in the native pane without exposing external system-browser privileges to untrusted app HTML.

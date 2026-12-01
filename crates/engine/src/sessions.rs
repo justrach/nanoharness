@@ -562,6 +562,13 @@ impl SessionsEngine {
         lock(&self.inner.last_requests).get(chat_id).cloned()
     }
 
+    /// Every event in this device's run journal for `chat_id` (empty when the
+    /// chat never ran here). Local only: the MCP Apps relay reads an app's
+    /// tool payloads from it.
+    pub fn journal_events(&self, chat_id: &str) -> Result<Vec<(u64, AgentEvent)>, EngineError> {
+        Ok(self.inner.journal.replay(chat_id, 0)?)
+    }
+
     /// Subscribe to a chat's live event stream: returns the journal replay after
     /// `after_seq` plus a live receiver. Subscribe-then-replay ordering means overlap
     /// (dedupe by seq) rather than gaps.
@@ -2646,7 +2653,11 @@ fn render_parts(parts: &[MessagePart]) -> Vec<std::borrow::Cow<'_, MessagePart>>
                 subagent_tail: subagent_tail.clone(),
                 // Kind + id only: the host resolves them to its own files.
                 view: view.clone(),
-                mcp_app: mcp_app.clone(),
+                // Identifiers only; the app's tool payloads stay in the
+                // journal and `McpAppFetchResource` reads them from there.
+                mcp_app: mcp_app
+                    .as_ref()
+                    .map(harness_proto::McpAppRef::identifiers_only),
             }),
             other => std::borrow::Cow::Borrowed(other),
         })
@@ -5042,6 +5053,48 @@ mod tests {
         assert!(!super::same_dir(&real_resolved, &s(&other)));
         assert!(super::same_dir("/no/such/dir", "/no/such/dir"));
         assert!(!super::same_dir("/no/such/dir", "/no/such/other"));
+    }
+
+    /// M4: the render-parts privacy policy drops an MCP App's tool payloads
+    /// before the doc, keeping its identifiers.
+    #[test]
+    fn render_parts_keeps_mcp_app_identifiers_only() {
+        let app = harness_proto::McpAppRef::new(
+            "standardharness",
+            "ui://standardharness/review-studio.html",
+            "list_screens",
+            None,
+            Some(serde_json::json!({ "apiKey": "synthetic-secret" })),
+            Some(serde_json::json!({ "count": 1 })),
+        )
+        .unwrap();
+        let part = harness_doc::MessagePart::Tool {
+            id: "t1".into(),
+            call: harness_proto::ToolCall::Unknown {
+                name: "mcp__standardharness__list_screens".into(),
+                input: Some(serde_json::json!({ "apiKey": "synthetic-secret" })),
+            },
+            is_error: false,
+            resolved: true,
+            output: None,
+            diff: None,
+            output_ref: None,
+            output_bytes: None,
+            diff_ref: None,
+            diff_stats: None,
+            subagent_ref: None,
+            subagent_status: None,
+            subagent_tail: None,
+            view: None,
+            mcp_app: Some(app.clone()),
+        };
+        let rendered = super::render_parts(std::slice::from_ref(&part));
+        let harness_doc::MessagePart::Tool { mcp_app, .. } = rendered[0].as_ref() else {
+            panic!("tool part");
+        };
+        assert_eq!(mcp_app.as_ref(), Some(&app.identifiers_only()));
+        let json = serde_json::to_string(rendered[0].as_ref()).unwrap();
+        assert!(!json.contains("synthetic-secret"), "{json}");
     }
 
     #[test]

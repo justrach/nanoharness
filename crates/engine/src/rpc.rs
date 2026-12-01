@@ -857,6 +857,12 @@ struct McpAppFetchResourceParams {
     resource_uri: String,
     #[serde(default)]
     cwd: Option<String>,
+    /// With `tool_call_id`: the chip that opened the app. Its tool payloads
+    /// are read from this device's run journal into the reply.
+    #[serde(default)]
+    chat_id: Option<String>,
+    #[serde(default)]
+    tool_call_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -864,9 +870,15 @@ struct McpAppFetchResourceParams {
 struct McpAppCallToolParams {
     server_name: String,
     tool_name: String,
+    /// From the `McpAppFetchResource` reply; the call runs against what that
+    /// fetch pinned.
+    app_session_id: String,
     #[serde(default)]
     arguments: Option<serde_json::Value>,
+    /// Accepted for older desktops and ignored: the session's pinned working
+    /// directory is used, so a call can't re-point the app at another config.
     #[serde(default)]
+    #[allow(dead_code)]
     cwd: Option<String>,
 }
 
@@ -5106,15 +5118,43 @@ impl RpcService for EngineRpc {
                     cg_key.as_deref(),
                 )
                 .await
-                .map_err(|e| RpcError::Failed(e.to_string()))?;
+                .map_err(|e| RpcError::Failed(e.log_and_describe(methods::MCP_APP_LIST)))?;
                 RpcReply::value(&apps)
             }
             methods::MCP_APP_FETCH_RESOURCE => {
                 let p: McpAppFetchResourceParams = parse_params(params)?;
+                let failed = |e: crate::mcp_apps::McpAppError| {
+                    RpcError::Failed(e.log_and_describe(methods::MCP_APP_FETCH_RESOURCE))
+                };
+                // The chip's payload comes from this device's journal, checked
+                // against the requested server and resource before any fetch.
+                let payload = match (&p.chat_id, &p.tool_call_id) {
+                    (Some(chat_id), Some(tool_call_id)) => {
+                        crate::mcp_apps::check_chat_id(chat_id).map_err(failed)?;
+                        let events = self.sessions.journal_events(chat_id).unwrap_or_else(|e| {
+                            tracing::warn!(error = %e, "MCP App payload: journal unreadable");
+                            Vec::new()
+                        });
+                        crate::mcp_apps::find_app_payload(
+                            &events,
+                            tool_call_id,
+                            &p.server_name,
+                            &p.resource_uri,
+                        )
+                        .map_err(failed)?
+                    }
+                    (None, None) => None,
+                    _ => {
+                        return Err(RpcError::BadParams(
+                            "chatId and toolCallId must be sent together".into(),
+                        ));
+                    }
+                };
                 let home = self.agent_accounts.graff_home();
                 let cg_key = crate::codegraff_auth::CodegraffAuth::shared(self.repos.data_dir())
                     .current_key();
-                let resource = crate::mcp_apps::fetch_resource(
+                let mut resource = crate::mcp_apps::fetch_resource(
+                    crate::mcp_apps::McpAppSessions::global(),
                     &home,
                     p.cwd.as_deref().map(std::path::Path::new),
                     &p.server_name,
@@ -5122,7 +5162,11 @@ impl RpcService for EngineRpc {
                     cg_key.as_deref(),
                 )
                 .await
-                .map_err(|e| RpcError::Failed(e.to_string()))?;
+                .map_err(failed)?;
+                if let Some(payload) = payload {
+                    resource.tool_input = payload.tool_input;
+                    resource.tool_result = payload.tool_result;
+                }
                 RpcReply::value(&resource)
             }
             methods::MCP_APP_CALL_TOOL => {
@@ -5131,15 +5175,16 @@ impl RpcService for EngineRpc {
                 let cg_key = crate::codegraff_auth::CodegraffAuth::shared(self.repos.data_dir())
                     .current_key();
                 let result = crate::mcp_apps::call_tool(
+                    crate::mcp_apps::McpAppSessions::global(),
                     &home,
-                    p.cwd.as_deref().map(std::path::Path::new),
+                    &p.app_session_id,
                     &p.server_name,
                     &p.tool_name,
                     p.arguments,
                     cg_key.as_deref(),
                 )
                 .await
-                .map_err(|e| RpcError::Failed(e.to_string()))?;
+                .map_err(|e| RpcError::Failed(e.log_and_describe(methods::MCP_APP_CALL_TOOL)))?;
                 RpcReply::value(&result)
             }
             methods::BOTS_STATE => {
@@ -6626,6 +6671,40 @@ mod context_usage_tests {
             params: serde_json::Value,
         ) -> Result<RpcReply, RpcError> {
             RpcReply::value(&serde_json::json!({ "method": method, "params": params }))
+        }
+    }
+
+    /// M4: `McpAppFetchResource` now returns tool payloads read from the
+    /// local journal, so it must stay off the agent-scoped and remote-relay
+    /// surfaces whatever it is asked: the inner service never sees the call.
+    #[tokio::test]
+    async fn mcp_app_payload_reads_stay_off_scoped_and_relay_surfaces() {
+        let params = serde_json::json!({
+            "serverName": "standardharness",
+            "resourceUri": "ui://standardharness/review-studio.html",
+            "chatId": "chat-1",
+            "toolCallId": "t1",
+            "targetDeviceId": "dev-local",
+        });
+        let scoped = McpScopedRpc::new(std::sync::Arc::new(EchoMethodService));
+        let relay = RemoteRelayRpc::new(std::sync::Arc::new(EchoMethodService), "dev-local");
+        for method in [
+            methods::MCP_APP_FETCH_RESOURCE,
+            methods::MCP_APP_CALL_TOOL,
+            methods::MCP_APP_LIST,
+        ] {
+            let err = scoped.handle(method, params.clone()).await.err();
+            assert!(
+                err.as_ref()
+                    .is_some_and(|e| e.to_string().contains("not permitted")),
+                "{method}: {err:?}"
+            );
+            let err = relay.handle(method, params.clone()).await.err();
+            assert!(
+                err.as_ref()
+                    .is_some_and(|e| e.to_string().contains("not forwardable")),
+                "{method}: {err:?}"
+            );
         }
     }
 
