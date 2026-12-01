@@ -33,7 +33,7 @@ fn tipAt(h: *Harness, r: ui.Rect) ?[]const u8 {
     h.t.advance(0.1);
     const p = center(r);
     h.t.moveTo(p[0], p[1]);
-    h.t.advance(0.7);
+    h.t.advance(0.8);
     return h.t.tooltipText();
 }
 
@@ -291,7 +291,7 @@ test "control audit: Zen's New chat hint shows the rebindable new-session key" {
     try testing.expect(!h.t.hasText(if (mac) "⌘N" else "Ctrl+N"));
 }
 
-test "control audit: Zen's account row tooltip says a click opens settings" {
+test "control audit: Zen's account row tooltip names its action, account settings, not the mouse" {
     var h: Harness = undefined;
     try h.init(true);
     defer h.deinit();
@@ -300,8 +300,8 @@ test "control audit: Zen's account row tooltip says a click opens settings" {
     h.t.settle(1);
     const r = h.a.view.account_anchor orelse return error.MissingAccountRow;
     const tip = tipAt(&h, r) orelse return error.MissingAccountTooltip;
-    try testing.expect(std.mem.indexOf(u8, tip, "click for card") == null);
-    try testing.expect(std.mem.indexOf(u8, tip, "click for settings") != null);
+    try testing.expect(std.mem.indexOf(u8, tip, "click") == null);
+    try testing.expect(std.mem.startsWith(u8, tip, "Account settings"));
     h.t.click(center(r)[0], center(r)[1]);
     h.t.settle(1);
     try testing.expect(h.a.view.settings_open);
@@ -554,4 +554,51 @@ test "control audit: a generated visual button with no handler is not drawn as a
     };
     try testing.expectEqual(@as(?bool, true), live);
     try testing.expectEqual(@as(?bool, false), inert);
+}
+
+// ---- Tooltips ----
+
+/// Whether any text is drawn under the node at `root`.
+fn textUnder(h: *Harness, root: u32) bool {
+    for (h.t.ctx.nodes.items, 0..) |node, i| {
+        if (node.content != .text) continue;
+        var at: u32 = @intCast(i);
+        while (at != none) : (at = h.t.ctx.nodes.items[at].parent) if (at == root) return true;
+    }
+    return false;
+}
+
+test "control audit: every icon-only button in the title bar and sidebar names itself in a tooltip" {
+    for ([_]bool{ false, true }) |dev| {
+        var h: Harness = undefined;
+        try h.init(true);
+        defer h.deinit();
+        if (dev) h.a.settings.applyUiMode(.developer);
+        h.a.view.sidebar_open = true;
+        h.t.settle(1);
+        const header_h = @import("panel_chrome.zig").header_height;
+        const side = h.a.view.sidebar_width;
+        var rects: [64]ui.Rect = undefined;
+        var n: usize = 0;
+        for (h.t.ctx.a11y_items.items) |item| {
+            if (item.hidden or !item.enabled or item.role != .button) continue;
+            const r = rectOf(&h, item);
+            if (r.w == 0 or r.w > 40 or r.h > 40) continue;
+            if (!(r.y < header_h or r.x < side)) continue;
+            if (textUnder(&h, item.node_index)) continue;
+            // The tab strip's "+" stays bare by design (see the tab strip's
+            // "keeps New tab accessible without a bubble").
+            if (std.mem.eql(u8, item.label, "New tab")) continue;
+            if (n < rects.len) rects[n] = r;
+            n += 1;
+        }
+        try testing.expect(n >= 3);
+        for (rects[0..@min(n, rects.len)]) |r| {
+            const text = tipAt(&h, r) orelse {
+                std.debug.print("no tooltip on the icon button at {d},{d} ({s})\n", .{ r.x, r.y, if (dev) "developer" else "zen" });
+                return error.IconButtonWithoutTooltip;
+            };
+            try testing.expect(text.len > 0);
+        }
+    }
 }

@@ -33,9 +33,9 @@
 	</array>
 	<key>UIAppFonts</key>
 	<array>
-		<string>Geist.ttf</string>
-		<string>Geist-Medium.ttf</string>
-		<string>Geist-SemiBold.ttf</string>
+		<string>Nanosans-Regular.ttf</string>
+		<string>Nanosans-Medium.ttf</string>
+		<string>Nanosans-SemiBold.ttf</string>
 		<string>GeistMono.ttf</string>
 	</array>
 	<key>NSMicrophoneUsageDescription</key>

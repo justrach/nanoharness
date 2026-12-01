@@ -16,6 +16,55 @@ pub(crate) fn configure(command: &mut Command) {
     }
 }
 
+/// Spawn with ownership configured before exec, so even early exits and
+/// cancellation paths retain the private group (or Windows Job).
+pub(crate) fn spawn(command: &mut Command) -> std::io::Result<Child> {
+    configure(command);
+    command.kill_on_drop(true);
+    crate::process::retry_busy(|| command.spawn()).map(Child::new)
+}
+
+pub(crate) async fn output(command: &mut Command) -> std::io::Result<std::process::Output> {
+    use crate::process::Stdio;
+    use tokio::io::AsyncReadExt;
+    const MAX_OUTPUT: u64 = 8 * 1024 * 1024;
+
+    let mut child = spawn(command.stdout(Stdio::piped()).stderr(Stdio::piped()))?;
+    let mut stdout = child
+        .stdout
+        .take()
+        .expect("piped stdout")
+        .take(MAX_OUTPUT + 1);
+    let mut stderr = child
+        .stderr
+        .take()
+        .expect("piped stderr")
+        .take(MAX_OUTPUT + 1);
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let (status, _, _) = tokio::try_join!(
+        child.wait(),
+        async {
+            stdout.read_to_end(&mut out).await?;
+            if out.len() as u64 > MAX_OUTPUT {
+                return Err(std::io::Error::other("probe stdout exceeds byte limit"));
+            }
+            Ok(())
+        },
+        async {
+            stderr.read_to_end(&mut err).await?;
+            if err.len() as u64 > MAX_OUTPUT {
+                return Err(std::io::Error::other("probe stderr exceeds byte limit"));
+            }
+            Ok(())
+        },
+    )?;
+    Ok(std::process::Output {
+        status,
+        stdout: out,
+        stderr: err,
+    })
+}
+
 pub(crate) struct Child {
     inner: ProcessChild,
     #[cfg(unix)]
@@ -33,7 +82,7 @@ impl Child {
 
     pub(crate) async fn shutdown(&mut self, grace: std::time::Duration) {
         #[cfg(unix)]
-        if let Some(group) = self.group.take() {
+        if let Some(group) = self.group {
             crate::send_signal(&group, crate::Signal::Term);
             // Pi uses detached bash groups and cleans them in its TERM handler.
             // Give descendants their grace even when the adapter exited first.
@@ -48,10 +97,33 @@ impl Child {
                     crate::send_signal(&group, crate::Signal::Kill);
                     break;
                 }
-                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                tokio::time::sleep_until(
+                    deadline
+                        .min(tokio::time::Instant::now() + std::time::Duration::from_millis(10)),
+                )
+                .await;
             }
+            // Keep ownership armed across every await above: dropping a
+            // cancelled shutdown must still kill the group.
+            self.group = None;
         }
-        crate::shutdown_child(&mut self.inner, grace).await;
+        // Never block a session indefinitely on an OS wait. If this bound is
+        // hit, the direct child remains kill-on-drop and Tokio reaps it.
+        #[cfg(windows)]
+        {
+            let _ = grace;
+            let _ = self.inner.start_kill();
+        }
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(1), self.inner.wait()).await;
+    }
+
+    pub(crate) fn signal(&self, signal: crate::Signal) {
+        #[cfg(unix)]
+        if let Some(group) = self.group {
+            crate::send_signal(&group, signal);
+        }
+        #[cfg(windows)]
+        crate::send_signal(&self.inner.job, signal);
     }
 
     pub(crate) fn request_group_shutdown(&self) {
@@ -87,6 +159,47 @@ impl Drop for Child {
         // Tokio's kill_on_drop covers the direct child. Keep the group id
         // even after wait() has reaped it, so descendants cannot escape cleanup.
         self.terminate_group();
+    }
+}
+
+/// Local to the owning session. Never leave a detached timer with a raw
+/// process-group id after the session goes away.
+pub(crate) struct Escalation(Option<(tokio::time::Instant, crate::Signal)>);
+
+impl Escalation {
+    pub(crate) fn idle() -> Self {
+        Self(None)
+    }
+
+    pub(crate) fn start(&mut self, grace: std::time::Duration) {
+        self.0 = Some((tokio::time::Instant::now() + grace, crate::Signal::Term));
+    }
+
+    pub(crate) fn cancel(&mut self) {
+        self.0 = None;
+    }
+
+    pub(crate) async fn ready(&self) -> crate::Signal {
+        match self.0 {
+            Some((deadline, signal)) => {
+                tokio::time::sleep_until(deadline).await;
+                signal
+            }
+            None => std::future::pending().await,
+        }
+    }
+
+    pub(crate) fn apply(
+        &mut self,
+        child: &Child,
+        signal: crate::Signal,
+        grace: std::time::Duration,
+    ) {
+        child.signal(signal);
+        self.0 = match signal {
+            crate::Signal::Term => Some((tokio::time::Instant::now() + grace, crate::Signal::Kill)),
+            crate::Signal::Kill => None,
+        };
     }
 }
 

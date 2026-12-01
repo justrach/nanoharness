@@ -164,6 +164,7 @@ pub fn togglePickerCompact(a: *App) void {
 
 /// The agent a new chat starts with.
 pub fn setHarness(a: *App, id: []const u8) void {
+    a.view.roll_model_label = true;
     const copy = a.gpa.dupe(u8, id) catch return;
     a.retireSlice(a.new_harness);
     a.new_harness = copy;
@@ -181,6 +182,7 @@ pub fn setHarness(a: *App, id: []const u8) void {
 
 /// The model a new chat starts with; null is the agent's default.
 pub fn setModel(a: *App, id: ?[]const u8) void {
+    a.view.roll_model_label = true;
     const changed = if (id) |want| !sameModel(a.new_model, want) else a.new_model != null;
     setNew(a, &a.new_model, id);
     if (changed) {
@@ -226,6 +228,7 @@ fn setNew(a: *App, field: *?[]u8, value: ?[]const u8) void {
 }
 
 pub fn pickModel(a: *App, id: []const u8) void {
+    a.view.roll_model_label = true;
     if (a.selected == null) {
         setNew(a, &a.new_reasoning, null);
         return setModel(a, id);
@@ -234,6 +237,7 @@ pub fn pickModel(a: *App, id: []const u8) void {
 }
 
 pub fn pickReasoning(a: *App, level: []const u8) void {
+    a.view.roll_model_label = true;
     a.picker = .none;
     if (a.selected == null) {
         setNew(a, &a.new_reasoning, level);
@@ -247,6 +251,7 @@ pub fn pickReasoning(a: *App, level: []const u8) void {
 /// SetChatConfig calls raced: the level call still named the old model and
 /// could turn a just-picked Max back into that model's default.
 pub fn pickModelAndReasoning(a: *App, id: []const u8, level: []const u8) void {
+    a.view.roll_model_label = true;
     a.picker = .none;
     if (a.selected == null) {
         const changed = !sameModel(a.new_model, id);
@@ -266,6 +271,7 @@ pub fn pickModelAndReasoning(a: *App, id: []const u8, level: []const u8) void {
 /// Applies model and reasoning changes live from the compact thinking tier
 /// panel without closing the popover (`compact.rs` `pick_compact_effort`).
 pub fn applyLiveModelAndReasoning(a: *App, id: []const u8, level: ?[]const u8) void {
+    a.view.roll_model_label = true;
     if (a.selected == null) {
         const changed = !sameModel(a.new_model, id);
         setNew(a, &a.new_model, id);
@@ -323,18 +329,35 @@ fn storeChatConfig(a: *App, model: ?[]const u8, reasoning: ?[]const u8, orchestr
 fn storeChatConfigLive(a: *App, model: ?[]const u8, reasoning: ?[]const u8, orchestrator: ?[]const u8, service_tier: ?[]const u8, focus_composer: bool) void {
     const id = a.selected orelse return;
     const ch = a.findChat(id) orelse return;
-    const sent = a.send_(requests.setChatConfig(id, .{
+    if (!sendChatConfig(a, ch, model, reasoning, orchestrator, service_tier, ch.acp_v2_preview)) return;
+    _ = workspace.setChatConfig(&a.chats, id, model, reasoning, orchestrator, service_tier);
+    if (focus_composer) a.view.focus_composer = true;
+    a.redraw();
+}
+
+pub fn toggleChatAcpPreview(a: *App, ch: workspace.Chat) void {
+    if (!std.mem.eql(u8, ch.harness orelse "", "graff")) return;
+    const enabled = !ch.acp_v2_preview;
+    if (!sendChatConfig(a, ch, ch.model, ch.reasoning, ch.orchestrator, ch.service_tier, enabled)) return;
+    workspace.setChatAcpPreview(&a.chats, ch.id, enabled);
+    a.redraw();
+}
+
+fn sendChatConfig(a: *App, ch: workspace.Chat, model: ?[]const u8, reasoning: ?[]const u8, orchestrator: ?[]const u8, service_tier: ?[]const u8, preview: bool) bool {
+    const sent = a.send_(requests.setChatConfig(ch.id, .{
         .harness = ch.harness orelse "graff",
         .model = model,
         .reasoning = reasoning,
-        .modelOptions = .{ .orchestrator = orchestrator, .serviceTier = service_tier },
+        .modelOptions = .{ .orchestrator = orchestrator, .serviceTier = service_tier, .harnessAcpV2Preview = if (preview) true else null },
+        .sandbox = ch.sandbox orelse "workspace-write",
         // The config is replaced whole: a plain chat stays one.
         .chatMode = if (ch.chat_mode) true else null,
     }), .of(App, a, App.onNotice));
-    if (sent == null) return a.setNotice("The config change couldn't be sent. Reconnect and try again.");
-    _ = @import("workspace.zig").setChatConfig(&a.chats, id, model, reasoning, orchestrator, service_tier);
-    if (focus_composer) a.view.focus_composer = true;
-    a.redraw();
+    if (sent == null) {
+        a.setNotice("The config change couldn't be sent. Reconnect and try again.");
+        return false;
+    }
+    return true;
 }
 
 /// The project a new chat starts in: the one picked, else the first;

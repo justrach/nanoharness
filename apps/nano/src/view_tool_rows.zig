@@ -11,7 +11,7 @@ const tr = @import("transcript.zig");
 /// The disclosure rotates over 140ms; both sizes share 17 cached SVGs.
 pub fn chevron(c: *ui.Context, k: theme.Colors, open: bool, size: f32) void {
     const target: f32 = if (open) 1 else 0;
-    const t = if (c.reduced_motion) target else ui.motion.number(c, "tool-disclosure", target, .{ .tween = .{ .duration = 0.140, .ease = ui.motion.Easing.css_ease_out } });
+    const t = if (c.reduced_motion) target else ui.motion.springNumber(c, "tool-disclosure", target, .spatial, .fast);
     const tick: u32 = @intFromFloat(@round(std.math.clamp(t, 0, 1) * 16));
     const angle = -90 * (1 - @as(f32, @floatFromInt(tick)) / 16);
     _ = ui.svg(c, .{ .key = c.print("tool-disclosure-{d}-{d}", .{ @as(u32, @intFromFloat(size)), tick }), .bytes = c.print("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 14 14\"><path fill=\"none\" stroke=\"black\" stroke-width=\"1.1\" stroke-linecap=\"round\" stroke-linejoin=\"round\" transform=\"rotate({d} 7 7)\" d=\"M4 5.5 L7 8.5 L10 5.5\"/></svg>", .{angle}), .size = size, .color = k.muted });

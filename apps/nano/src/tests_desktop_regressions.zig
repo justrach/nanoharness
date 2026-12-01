@@ -297,7 +297,7 @@ test "desktop issues currency-safe math delimiters and native equation formattin
     try testing.expect(display_math[0].math.maths[0].display);
 }
 
-test "desktop issues startup restoreTabs fences dirty boot draft and preserves saved archived references (#797, #523)" {
+test "desktop issues startup restoreTabs keeps a dirty boot draft in its own tab and preserves saved archived references (#797, #523)" {
     var h: Harness = undefined;
     try h.init();
     defer h.deinit();
@@ -314,16 +314,21 @@ test "desktop issues startup restoreTabs fences dirty boot draft and preserves s
     try h.a.chats.replace(chats.value);
     h.a.settings.apply("{\"openTabs\":[\"chat-archived\",\"chat-b\"]}");
 
-    // 1. Typing on the boot canvas before restoreTabs arrives fences restoration.
+    // 1. Typing on the boot canvas before restoreTabs arrives no longer
+    // cancels restoration (#797 did, to keep the draft): the saved tabs come
+    // back and the draft keeps its own tab after them, focused.
     h.a.composer.set("Draft typed before WatchChats arrived");
     h.a.restoreTabs();
     try testing.expect(h.a.tabs_ready);
     try testing.expect(h.a.selected == null);
+    try testing.expectEqual(@as(usize, 3), h.a.tabs.items.items.len);
+    try testing.expectEqual(@as(usize, 2), h.a.tabs.active);
     try testing.expectEqualStrings("Draft typed before WatchChats arrived", h.a.composer.text());
 
     // 2. Explicitly saved references include archived chats (#523), without
     // unarchiving them. Only an automatic recent-chat fallback is live-only.
     h.a.composer.clear();
+    while (h.a.tabs.items.items.len > 1) h.a.tabs.close(0);
     h.a.tabs_ready = false;
     h.a.restoreTabs();
     try testing.expectEqual(@as(usize, 2), h.a.tabs.items.items.len);
@@ -340,8 +345,8 @@ test "desktop issues project picker, model picker, reopenClosedTab shortcuts and
     // "+": the title row's "New session" is the one new-session button.
     const search_btn = h.a.view.search_anchor orelse return error.MissingSearchButton;
     h.t.moveTo(search_btn.x + search_btn.w / 2, search_btn.y + search_btn.h / 2);
-    h.t.advance(0.4);
-    try testing.expectEqualStrings("Search sessions", h.t.tooltipText() orelse return error.MissingSearchTooltip);
+    h.t.advance(0.75);
+    try testing.expectEqualStrings(if (@import("builtin").os.tag == .macos) "Search sessions (⌘F)" else "Search sessions (Ctrl+F)", h.t.tooltipText() orelse return error.MissingSearchTooltip);
     h.t.moveTo(600, 400);
     h.t.advance(0.1);
 

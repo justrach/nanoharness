@@ -67,6 +67,8 @@ pub fn opened(a: *App) void {
     p.height = list_height;
     a.ensureModels(a.target().harness);
     _ = models.ensureCatalog(a, a.target().harness, true);
+    // Starred regroups here, and holds still while the picker is open.
+    p.snapshotStarred(a.gpa);
     if (p.starred) for (a.harnesses.items) |h| {
         if (h.offered) _ = models.ensureCatalog(a, h.id, false);
     };
@@ -491,13 +493,16 @@ pub fn popover(c: *ui.Context, a: *App, k: theme.Colors) void {
     // It no longer owns focus or accepts picks during that short exit.
     var motion = if (open) ui.motion.Frame{} else ui.motion.menuOut(c, ui.motion.catalog.menu_out.progress(@floatCast((c.time - p.closing_since.?) / ui.motion.catalog.menu_out.total())));
     if (open) {
-        if (p.opened_at == null) p.opened_at = c.time;
-        const total = ui.motion.catalog.menu_in.total();
-        const raw: f32 = @floatCast(std.math.clamp((c.time - (p.opened_at orelse c.time)) / total, 0, 1));
-        const entered = ui.motion.Easing.css_ease_out.sample(raw)[0];
-        motion.opacity *= 0.3 + 0.7 * entered;
-        motion.y -= 2 * (1 - entered);
-        if (raw < 1) c.animationFrame();
+        if (p.opened_at == null) {
+            p.opened_at = c.time;
+            _ = c.motion_store.map.remove(c.peekId("model-picker-enter"));
+        }
+        ui.key(c, "model-picker-enter");
+        motion = ui.motion.springFrame(c, .fast, .{
+            .initial = .{ .opacity = 0.3, .y = -3, .scale = 0.985 },
+            .target = .{ .opacity = 1, .y = 0, .scale = 1 },
+        });
+        c.next_key = null;
     } else {
         p.opened_at = null;
     }
@@ -671,13 +676,15 @@ fn modelRow(c: *ui.Context, a: *App, k: theme.Colors, r: models.Row, at: usize, 
     }
     const current = a.target().model orelse if (a.models.items.len > 0) a.models.items[0].id else "";
     const selected = std.mem.eql(u8, r.harness, a.target().harness) and std.mem.eql(u8, current, r.model.id);
-    // `menu_row_nav`: the selected row and the keyboard's lit, a hover wash.
-    var row = ui.div(c).row().wFull().h(34).px(8).gap(9).itemsCenter().rounded(8);
-    row = if (selected or at == p.active or p.detail == at) row.bg(k.selected) else row.hover(k.selected);
+    // `menu_row_nav`: one lit row, the keyboard's, which a moved pointer
+    // takes; the current model shows its check, and the detail card's row
+    // isn't lit on its own.
+    const row = ui.div(c).row().wFull().h(34).px(8).gap(9).itemsCenter().rounded(8);
     defer row.end();
-    const hot = row.hovered();
+    const hovered = row.hovered();
+    const hot = if (open) @import("view_menu_kit.zig").track(row, at, &p.active) else at == p.active;
+    if (hot) _ = row.bg(k.selected);
     const pick = row.clicked();
-    if (open and hot) p.active = at;
     const icon_sz: f32 = if (grouped) 14 else 15;
     icons.icon(c, models.modelIcon(r.model), icon_sz, if (hot or selected) k.text else k.muted.alpha(0.8), icon_sz);
     const ctx_buf = c.alloc().alloc(u8, 24) catch return .{};
@@ -709,7 +716,7 @@ fn modelRow(c: *ui.Context, a: *App, k: theme.Colors, r: models.Row, at: usize, 
         saveFavorites(a);
         c.changed = true;
     } else if (pick and open) stage(c, a, r);
-    return .{ .hovered = hot, .rect = c.rects.get(c.node(row.index).id) };
+    return .{ .hovered = hovered, .rect = c.rects.get(c.node(row.index).id) };
 }
 
 fn rowContextBadge(buf: []u8, m: workspace.Model) ?[]const u8 {
@@ -1379,6 +1386,7 @@ fn tabs(c: *ui.Context, a: *App, k: theme.Colors, width: f32) void {
     if (!showsTabs(a)) return;
     if (tab(c, k, .@"star-bold", null, "Starred", p.starred) and a.picker != .none) {
         p.starred = true;
+        p.snapshotStarred(a.gpa);
         reset(c, a);
         for (a.harnesses.items) |h| {
             if (offered(a, h.id, h.offered)) _ = models.ensureCatalog(a, h.id, false);

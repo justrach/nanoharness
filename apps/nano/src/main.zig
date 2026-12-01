@@ -26,6 +26,7 @@ pub fn main(init: std.process.Init) !void {
     defer app.destroy();
     lifecycle.native = app;
     defer lifecycle.detach();
+    defer a.stopWorkers();
     const harness_override = init.environ_map.get("HARNESS_NANO_HARNESS");
     a.new_harness = try init.gpa.dupe(u8, harness_override orelse "graff");
     a.settings = .open(init.gpa, init.io, init.environ_map);
@@ -33,7 +34,6 @@ pub fn main(init: std.process.Init) !void {
     // pinned its agent for this run.
     if (harness_override == null) @import("composer_defaults.zig").apply(&a);
     a.env = init.environ_map;
-    defer if (comptime @import("builtin").os.tag == .windows) @import("view_updates.zig").cleanupWindowsUpdate(&a);
     const gui = if (comptime @hasField(nanoui.App, "gui")) app.gui else true;
     a.performance.available = !@import("builtin").is_test and @import("builtin").mode != .debug and !app.flags.hidden and app.flags.play == null and app.flags.script.len == 0 and gui;
     if (a.performance.available) a.performance.start(init.gpa, init.io);
@@ -45,8 +45,10 @@ pub fn main(init: std.process.Init) !void {
     @import("frame_profile.zig").start(&a);
     // Panics, fatal signals and hangs leave their stacks in ~/.harness/logs.
     if (a.settings.dataDir()) |dir| crash_log.start(init.io, dir);
-    // Custom themes either app added, for the pickers and a picked one.
-    if (a.settings.dataDir()) |dir| @import("themes.zig").loadLibrary(init.io, dir);
+    // Skip custom theme-library disk reads until post-paint when built-in themes handle launch.
+    const themes_mod = @import("themes.zig");
+    const need_sync_themes = !themes_mod.hasBuiltin(a.settings.themeId(false)) or !themes_mod.hasBuiltin(a.settings.themeId(true));
+    if (need_sync_themes) if (a.settings.dataDir()) |dir| themes_mod.loadLibrary(init.io, dir);
     a.view.setFilter(init.gpa, a.settings.spaceFilter());
     // System, Light or Dark, as Settings › Appearance has it.
     a.dark = switch (@import("view_settings_appearance.zig").mode(&a)) {
@@ -54,13 +56,13 @@ pub fn main(init: std.process.Init) !void {
         .light => false,
         .dark => true,
     };
+    // Start engine discovery/connection before menu bar & window setup so IPC
+    // connection overlaps with AppKit/Metal setup.
+    try a.start();
     try @import("native_menu.zig").install(app, &a);
     // The same window size the desktop reopens with, rather than a one-off
     // Nano size that visibly jumps when moving between the two apps.
     try lifecycle.open();
-    try a.start();
-    // Whether this device can dictate, found off the main thread.
-    @import("app_dictation.zig").probe(&a);
     // A chat to open at launch, for checks that render the window offscreen.
     if (init.environ_map.get("HARNESS_NANO_OPEN_CHAT")) |id| a.openChat(id, null);
     // Panels to open with it: "diffs", "files", "git-history", "github".
@@ -75,7 +77,27 @@ pub fn main(init: std.process.Init) !void {
     // window is up.
     if (init.environ_map.get("HARNESS_NANO_CRASH_TEST")) |what| crash_log.selfTest(what);
     a.release.done = .{ .ctx = &a, .func = App.releaseCame };
-    @import("view_updates.zig").checkForUpdates(&a);
-    @import("graff_update.zig").start(&a);
+    const immediate_probes = app.flags.hidden or init.environ_map.get("HARNESS_DEV_GRAFF_NOTICE") != null;
+    if (immediate_probes) {
+        if (!need_sync_themes) if (a.settings.dataDir()) |dir| themes_mod.loadLibrary(init.io, dir);
+        @import("app_dictation.zig").probe(&a);
+        @import("view_updates.zig").checkForUpdates(&a);
+        @import("graff_update.zig").start(&a);
+    } else {
+        nanoui.App.after(120, &a, deferredStartup);
+    }
     try app.run();
+}
+
+fn deferredStartup(ctx: ?*anyopaque) callconv(.c) void {
+    const a: *App = @ptrCast(@alignCast(ctx orelse return));
+    const themes_mod = @import("themes.zig");
+    if (a.settings.dataDir()) |dir| {
+        if (themes_mod.library.entries.items.len == 0 and themes_mod.load_warning == null) {
+            themes_mod.loadLibrary(a.io, dir);
+        }
+    }
+    @import("app_dictation.zig").probe(a);
+    @import("view_updates.zig").checkForUpdates(a);
+    @import("graff_update.zig").start(a);
 }

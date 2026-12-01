@@ -133,7 +133,7 @@ test "question focus sidebar search owns digits and pending chat stays highlight
     h.a.view.sidebar_open = true;
     h.draw();
     // There is no live session status: the transcript alone keeps attention.
-    try testing.expectEqual(@import("workspace.zig").Mark.awaiting_input, @import("view_sidebar.zig").rowMark(&h.a, h.a.findChat("synthetic-owner").?));
+    try testing.expectEqual(@import("session_state.zig").State.needs_you, @import("view_sidebar.zig").rowMark(&h.a, h.a.findChat("synthetic-owner").?));
     @import("view_sidebar_search.zig").toggle(&h.a);
     h.draw();
     h.t.typeText("1");

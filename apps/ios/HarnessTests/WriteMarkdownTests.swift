@@ -97,15 +97,17 @@ final class WriteMarkdownTests: XCTestCase {
         XCTAssertEqual(rgba(word), rgba(UIColor(Theme.text)))
     }
 
-    /// Geist has no italic cut, so sans italics lean the upright face.
+    /// Nanosans bundles true italic cuts (`Nanosans-Italic`) rather than leaning the upright face.
     @MainActor
     func testSansItalicsLean() {
         let storage = NSTextStorage(string: "a *lean* word")
         WriteStyler.apply(storage, face: WriteTypeface(serif: false, size: 18.5))
-        let leaning = storage.attribute(.font, at: 3, effectiveRange: nil) as? UIFont
-        let upright = storage.attribute(.font, at: 0, effectiveRange: nil) as? UIFont
-        XCTAssertGreaterThan(leaning.map { CTFontGetMatrix($0 as CTFont).c } ?? 0, 0)
-        XCTAssertEqual(upright.map { CTFontGetMatrix($0 as CTFont).c } ?? 1, 0)
+        let italicFont = storage.attribute(.font, at: 3, effectiveRange: nil) as? UIFont
+        let uprightFont = storage.attribute(.font, at: 0, effectiveRange: nil) as? UIFont
+        XCTAssertEqual(italicFont?.fontName, "Nanosans-Italic")
+        XCTAssertTrue(italicFont?.fontDescriptor.symbolicTraits.contains(.traitItalic) ?? false)
+        XCTAssertEqual(uprightFont?.fontName, "Nanosans-Regular")
+        XCTAssertFalse(uprightFont?.fontDescriptor.symbolicTraits.contains(.traitItalic) ?? true)
     }
 
     private func rgba(_ color: UIColor?) -> [Int] {

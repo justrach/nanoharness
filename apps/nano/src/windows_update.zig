@@ -129,7 +129,11 @@ pub fn stage(gpa: Allocator, io: Io, env: *const Map, target: []const u8) !Token
     const token = std.fmt.bytesToHex(random, .lower);
     const dir = try stagePath(arena, root, token);
     try Dir.cwd().createDir(io, dir, .default_dir);
-    errdefer Dir.cwd().deleteTree(io, dir) catch {};
+    errdefer {
+        const protection = io.swapCancelProtection(.blocked);
+        defer _ = io.swapCancelProtection(protection);
+        Dir.cwd().deleteTree(io, dir) catch {};
+    }
     const zip_path = try join(arena, &.{ dir, "release.zip" });
     const asset = try std.fmt.allocPrint(arena, "harness-{s}-windows-x86_64.zip", .{target});
     if (try updater.download(arena, io, manifest, asset, zip_path) != null) return error.UnverifiedWindowsArchive;

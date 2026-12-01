@@ -560,6 +560,10 @@ pub fn ensureChecked(a: *App) void {
     }
 }
 
+pub fn opaqueColor(color: ui.Color) ui.Color {
+    return .{ .r = color.r, .g = color.g, .b = color.b, .a = 1 };
+}
+
 pub fn overlay(c: *ui.Context, a: *App, k: theme.Colors) void {
     ensureChecked(a);
     const s = if (a.view.setup) |*x| x else return;
@@ -567,7 +571,9 @@ pub fn overlay(c: *ui.Context, a: *App, k: theme.Colors) void {
     syncEngine(a, s);
     ui.key(c, "setup-overlay");
     const m = layoutMetrics(c.size.w);
-    const root_base = ui.div(c).fixed().offset(0, 0).size(c.size.w, c.size.h).layer(9).bg(k.shell.alpha(1)).clip();
+    const root_base = ui.div(c).fixed().offset(0, 0).size(c.size.w, c.size.h).layer(9).bg(opaqueColor(k.shell)).clip();
+    // Block pointer hit-testing against any lower layer if setup is drawn over another surface.
+    c.node(root_base.index).interactive = true;
     if (m.stacked) {
         const root = root_base.column();
         defer root.end();
@@ -597,7 +603,7 @@ pub fn overlay(c: *ui.Context, a: *App, k: theme.Colors) void {
         defer root.end();
         questionPane(c, a, k, s, m.left_w, false);
         _ = c.leaf(.{ .width = .{ .px = 1 }, .height = .fill, .background = k.border }, .none, null);
-        const right_bg = ui.div(c).column().grow().w(0).hFull().bg(k.composer.alpha(1)).clip();
+        const right_bg = ui.div(c).column().grow().w(0).hFull().bg(opaqueColor(k.composer)).clip();
         defer right_bg.end();
         ui.scroll(c, .{
             .width = .fill,
@@ -905,7 +911,7 @@ fn effortPane(c: *ui.Context, a: *App, k: theme.Colors, s: *Setup, right_w: f32)
             const r = ui.div(c).row().w(right_w).gap(10).itemsCenter();
             defer r.end();
             ui.key(c, "setup-effort-less");
-            if (kit.iconButton(c, k, .@"alt-arrow-left", .{ .size = 30, .radius = 8, .icon = 14 })) nudge(a, -1);
+            if (kit.iconButton(c, k, .@"alt-arrow-left", .{ .size = 30, .radius = 8, .icon = 14, .label = "Faster" })) nudge(a, -1);
             {
                 const bars = ui.div(c).row().grow().w(0).gap(4);
                 defer bars.end();
@@ -920,7 +926,7 @@ fn effortPane(c: *ui.Context, a: *App, k: theme.Colors, s: *Setup, right_w: f32)
                 }
             }
             ui.key(c, "setup-effort-more");
-            if (kit.iconButton(c, k, .@"alt-arrow-right", .{ .size = 30, .radius = 8, .icon = 14 })) nudge(a, 1);
+            if (kit.iconButton(c, k, .@"alt-arrow-right", .{ .size = 30, .radius = 8, .icon = 14, .label = "Deeper" })) nudge(a, 1);
         }
         ui.text(c, c.print("Level {d} of {d}", .{ at + 1, x.levels.len }), set.st(c, 12, .{ .tabular = true, .color = k.faint }));
     };

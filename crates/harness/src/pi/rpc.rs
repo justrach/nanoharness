@@ -7,12 +7,10 @@ use std::sync::{
     atomic::{AtomicU64, Ordering},
 };
 use tokio::{
-    io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader},
+    io::{AsyncRead, AsyncWrite, AsyncWriteExt},
     sync::mpsc,
     task::JoinHandle,
 };
-
-const MAX_FRAME: usize = 32 * 1024 * 1024;
 
 #[derive(Clone)]
 pub(super) struct Client {
@@ -70,40 +68,21 @@ impl Transport {
             }
         });
         let reader = tokio::spawn(async move {
-            let mut reader = BufReader::new(output);
-            let mut bytes = Vec::new();
+            let mut frames = crate::stdio::Frames::new(output);
             loop {
-                // fill_buf bounds allocation before a hostile/noisy peer sends LF.
-                let chunk = match reader.fill_buf().await {
-                    Ok([]) => {
+                let bytes = match frames.next().await {
+                    Ok(Some(bytes)) => bytes,
+                    Ok(None) => {
                         let _ = tx
                             .send(Err(HarnessError::Protocol("Pi stdout closed".into())))
                             .await;
                         break;
                     }
-                    Ok(chunk) => chunk,
                     Err(e) => {
                         let _ = tx.send(Err(e.into())).await;
                         break;
                     }
                 };
-                let count = chunk
-                    .iter()
-                    .position(|b| *b == b'\n')
-                    .map_or(chunk.len(), |i| i + 1);
-                if bytes.len() + count > MAX_FRAME {
-                    let _ = tx
-                        .send(Err(HarnessError::Protocol(
-                            "Pi RPC frame exceeds 32 MiB".into(),
-                        )))
-                        .await;
-                    break;
-                }
-                bytes.extend_from_slice(&chunk[..count]);
-                reader.consume(count);
-                if bytes.last() != Some(&b'\n') {
-                    continue;
-                }
                 if !bytes.iter().all(u8::is_ascii_whitespace) {
                     let frame = serde_json::from_slice::<Value>(&bytes)
                         .map_err(|e| HarnessError::Protocol(format!("Invalid Pi RPC JSON: {e}")));
@@ -112,7 +91,6 @@ impl Transport {
                         break;
                     }
                 }
-                bytes.clear();
             }
         });
         Self {
@@ -131,6 +109,7 @@ impl Transport {
 mod tests {
     use super::*;
     use serde_json::json;
+    use tokio::io::{AsyncBufReadExt, BufReader};
     #[tokio::test]
     async fn fragmented_utf8_and_responses_preserve_wire_order() {
         let (host, peer) = tokio::io::duplex(8192);

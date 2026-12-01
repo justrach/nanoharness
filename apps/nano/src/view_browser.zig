@@ -23,14 +23,14 @@ pub fn draw(c: *ui.Context, a: *App, k: theme.Colors, b: *Browser) void {
             const conn = bc.status() == .connected;
             if (kit.iconButton(c, k, .@"arrow-left", .{ .size = 24, .icon = 13, .tip = .{ .text = "Back" } }) and conn) bc.spawnOp(.back, "", 0, 0);
             if (kit.iconButton(c, k, .@"arrow-right", .{ .size = 24, .icon = 13, .tip = .{ .text = "Forward" } }) and conn) bc.spawnOp(.forward, "", 0, 0);
-            if (kit.iconButton(c, k, .refresh, .{ .size = 24, .icon = 13, .tip = .{ .text = "Reload" } }) and conn) bc.spawnOp(.reload, "", 0, 0);
+            if (kit.iconButton(c, k, .refresh, .{ .size = 24, .icon = 13, .label = "Reload", .tip = .{ .text = @import("view_tooltip.zig").withKey(c, &a.settings, "Reload", "browserReload") } }) and conn) bc.spawnOp(.reload, "", 0, 0);
         } else if (comptime builtin.os.tag == .macos) {
             const n = b.native;
             if (b.artifact_id == null) {
                 if (kit.iconButton(c, k, .@"arrow-left", .{ .size = 24, .icon = 13, .tip = .{ .text = "Back" } })) if (n) |native| if (native.canBack()) native.back();
                 if (kit.iconButton(c, k, .@"arrow-right", .{ .size = 24, .icon = 13, .tip = .{ .text = "Forward" } })) if (n) |native| if (native.canForward()) native.forward();
             }
-            if (kit.iconButton(c, k, .refresh, .{ .size = 24, .icon = 13, .tip = .{ .text = "Reload" } })) if (n) |native| native.reload();
+            if (kit.iconButton(c, k, .refresh, .{ .size = 24, .icon = 13, .label = "Reload", .tip = .{ .text = @import("view_tooltip.zig").withKey(c, &a.settings, "Reload", "browserReload") } })) if (n) |native| native.reload();
         }
         if (b.artifact_id != null) {
             kit.fadeText(c, b.title.text(), .{ .size = 11.5, .weight = .medium, .color = k.text }, 330);

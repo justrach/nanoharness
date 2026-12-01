@@ -215,9 +215,12 @@ test "desktop parity composer alignment matches the reference and compact width 
     try testing.expectApproxEqAbs(@as(f32, 10), model.x - pill.x, 0.01);
     try testing.expectApproxEqAbs(pill.y + pill.h + 8, model.y, 0.01);
     try testing.expectApproxEqAbs(model.y + 12, mode.y + mode.h / 2, 0.01);
-    // Too narrow for its words, the project chip is drawn once, centred in
-    // the targets' own row under the first (24 + 2 gap + 22 / 2).
-    try testing.expectApproxEqAbs(model.y + 37, project.y + project.h / 2, 0.01);
+    // When narrow for its words, the project chip moves once to row 2
+    // (24 + 2 gap + 22 / 2); when Nanosans fits on row 1, it stays centered
+    // beside the mode chip inside the 10-point inset.
+    const expected_project_center: f32 = if (draft.needsTargetRow(&h.t.ctx, &h.a, pill.w)) model.y + 37 else model.y + 12;
+    try testing.expectApproxEqAbs(expected_project_center, project.y + project.h / 2, 0.01);
+    try testing.expect(project.x + project.w <= pill.x + pill.w - 10 + 0.01);
     const last = textNode(&h.t, "Tour this project") orelse return error.NoStarter;
     const chip = h.t.ctx.node(h.t.ctx.node(last).parent).rect;
     try testing.expectApproxEqAbs(@as(f32, 24), pill.y - chip.y - chip.h, 0.01);
@@ -231,7 +234,7 @@ test "desktop parity composer alignment matches the reference and compact width 
     try testing.expect(h.a.view.composer_anchor.?.h >= composer.expanded_min);
 }
 
-test "desktop parity sidebar history is the footer's last control and has a 350ms tooltip" {
+test "desktop parity sidebar history is the footer's last control and has the sidebar's 700ms tooltip" {
     var h: Harness = undefined;
     try h.init(true);
     defer h.deinit();
@@ -248,9 +251,9 @@ test "desktop parity sidebar history is the footer's last control and has a 350m
     // The title row's "New session" is the only "+"; none repeats it here.
     try testing.expectEqual(@as(usize, 1), count);
     h.t.moveTo(controls[0].x + 13, controls[0].y + 13);
-    h.t.advance(0.3);
+    h.t.advance(0.6);
     try testing.expect(h.t.tooltipText() == null);
-    h.t.advance(0.06);
+    h.t.advance(0.15);
     try testing.expectEqualStrings("Chat history", h.t.tooltipText() orelse return error.MissingHistoryTooltip);
 }
 
@@ -311,7 +314,7 @@ test "sidebar avatar keeps signed-in identity in its tooltip and menu" {
     try testing.expect(!h.a.view.account_menu);
     const avatar = h.a.view.account_anchor orelse return error.NoAvatar;
     h.t.moveTo(avatar.x + avatar.w / 2, avatar.y + avatar.h / 2);
-    h.t.advance(0.5);
+    h.t.advance(0.75);
     try testing.expect(h.t.hasText("Account menu: Synthetic User"));
     h.t.click(avatar.x + avatar.w / 2, avatar.y + avatar.h / 2);
     h.t.settle(1);
@@ -343,7 +346,17 @@ test "desktop parity sidebar starts with project filter and exposes only current
     try testing.expect(h.t.hasText("3d"));
     try testing.expect(h.t.hasText("7d"));
     try testing.expect(h.t.hasText("30d"));
-    try h.t.clickText("7d");
+    const sub_7d = blk: {
+        var found: ?ui.Rect = null;
+        for (h.t.ctx.nodes.items) |node| switch (node.content) {
+            .text => |tx| if (std.mem.eql(u8, tx.str, "7d")) {
+                found = node.rect;
+            },
+            else => {},
+        };
+        break :blk found orelse return error.MissingSubmenu7d;
+    };
+    h.t.click(sub_7d.x + sub_7d.w / 2, sub_7d.y + sub_7d.h / 2);
     h.t.settle(0.3);
     try testing.expectEqual(settings.LastActivity.d7, h.a.settings.lastActivity());
     // Completed (unseen ✓) and pinned sessions older than 7d must be filtered out.
@@ -621,7 +634,8 @@ test "retention 794 New workspace remains distinct from the pane New tab action"
     }
     const button = create orelse return error.NoWorkspaceCreate;
     h.t.moveTo(button.x + button.w / 2, button.y + button.h / 2);
-    h.t.advance(0.4);
+    // The sidebar's help waits its 700 ms.
+    h.t.advance(0.75);
     try testing.expectEqualStrings("New session", h.t.tooltipText() orelse return error.NoWorkspaceTooltip);
     h.snap("retention-794-new-workspace-label");
     h.t.click(button.x + button.w / 2, button.y + button.h / 2);

@@ -102,6 +102,8 @@ pub const Context = struct {
     text: *text.TextSystem,
     theme: Theme = .light,
     theme_chosen: ?Theme = null, // the view's own choice; null: the system's
+    font_override: ?(?[]const u8) = null,
+    mono_font_override: ?(?[]const u8) = null,
     size: types.Size = .{},
     scale: f32 = 2,
     /// Opt in to device-pixel edges after layout (half ties toward zero).
@@ -282,6 +284,8 @@ pub const Context = struct {
     /// frame (and before that frame's scrolling), with the system's value
     /// kept in `system_reduce_motion`.
     reduce_motion_override: ?bool = null,
+    /// Active Spatial vs. Effects motion physics scheme (`Standard`, `Expressive`, `Crisp`).
+    motion_scheme: @import("motion/scheme.zig").Scheme = .standard,
     /// Horizontal offsets of `scroll_x` boxes, by id.
     scroll_x: std.AutoHashMapUnmanaged(u64, f32) = .empty,
     truncates: std.AutoHashMapUnmanaged(u64, text.Cut) = .empty,
@@ -345,6 +349,21 @@ pub const Context = struct {
         @import("access.zig").applyZoom(c);
     }
 
+    fn sameFamily(a: ?[]const u8, b: ?[]const u8) bool {
+        if (a == null or b == null) return a == null and b == null;
+        return std.mem.eql(u8, a.?, b.?);
+    }
+
+    pub fn setFontFamilies(c: *Context, family: ?[]const u8, mono_family: ?[]const u8) void {
+        const changed = !sameFamily(c.text.family, family) or !sameFamily(c.text.mono_family, mono_family);
+        c.font_override = family;
+        c.mono_font_override = mono_family;
+        c.theme.font = family;
+        c.theme.mono_font = mono_family;
+        c.text.setFamilies(family, mono_family);
+        if (changed) c.retain.scroll_scene_ok = false;
+    }
+
     pub fn alloc(c: *Context) std.mem.Allocator {
         if (@import("../rt.zig").enabled) {
             const Ext = struct { extern fn nanoui_rt_ctx_alloc(c: *Context, out: *std.mem.Allocator) callconv(.c) void; };
@@ -368,7 +387,8 @@ pub const Context = struct {
     /// Starts building a frame: the root fills the window.
     pub fn begin(c: *Context) void {
         c.noteModality();
-        c.tooltip = .{};
+        // The tooltip group's warmth outlives the frame.
+        c.tooltip = .{ .warm_until = c.tooltip.warm_until };
         if (c.frame == 0 and c.nodes.capacity == 0) hooks.warmMaps(c);
         // Tab moves the focus on, unless a text field has it (it takes Tab).
         if (c.input.key == .tab and (c.focus == 0 or !c.focus_is_text) and c.last_focusable_ids.items.len > 0) {

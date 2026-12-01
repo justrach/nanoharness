@@ -1,10 +1,14 @@
-//! Tooltips as GPUI shows them (`.tooltip(...)`, `tooltip_show_delay`):
-//! once the pointer has been over a box for the delay (500 ms unless it
-//! says), a small panel at the pointer, 1 point right of and below it,
-//! turned to the pointer's other side where it would leave the window. A
-//! press anywhere hides it until the pointer moves again; leaving the box
-//! hides it. One shows at a time, drawn over everything once the view is
-//! built, so it doesn't move the boxes after it.
+//! Tooltips (`.tooltip(...)`, `tooltip_show_delay`): once the pointer has
+//! been over a box for the delay (500 ms unless it says), a small panel
+//! centred 6 points below the box (above it at the window's bottom, kept
+//! inside the window), or right of a tall edge handle (`Options.side`):
+//! beside the control rather than on it. Tooltips are
+//! one warm group, as in macOS and the browsers: while one shows, and for
+//! `cool_after` once the pointer leaves the last one, the next shows at
+//! once (`effectiveDelay`). A press hides it until the pointer moves
+//! again, and cools the group; leaving the box hides it. One shows at a
+//! time, drawn over everything once the view is built, so it doesn't move
+//! the boxes after it.
 //!
 //!     const b = ui.div(c).size(24, 24).center().tooltip("Sidebar view options", .{ .delay = 0.35 });
 //!     defer b.end();
@@ -20,6 +24,9 @@ pub const Options = struct {
     /// Seconds the pointer is over the box before it shows: GPUI's
     /// `DEFAULT_TOOLTIP_SHOW_DELAY`, or a box's `tooltip_show_delay`.
     delay: f32 = 0.5,
+    /// Which side of its box it hangs on: below (`anchored`), or right of
+    /// a tall, thin box such as a window-edge handle (`anchoredRight`).
+    side: Side = .below,
     /// The box (`text_tooltip`: `surface_raised`, a `border_strong` line);
     /// null: the theme's surface and border. Null `background` and
     /// `border` with `tooltipWith` leave the box to the content.
@@ -53,6 +60,8 @@ pub const Request = struct {
     draw: ?Draw = null,
     /// Where the pointer was when it showed.
     at: types.Point,
+    /// The box it belongs to, as last laid out: it hangs below this.
+    anchor: ?types.Rect = null,
     opts: Options,
 };
 
@@ -63,7 +72,21 @@ pub const Frame = struct {
     /// The text of the tooltip the last build drew ("" for drawn content)
     /// and its box's id; null when none showed.
     shown: ?struct { text: []const u8, id: u64 } = null,
+    /// Until when the next tooltip shows without waiting: infinity while
+    /// one shows, `cool_after` past the frame the last one went, 0 after a
+    /// press. Kept from frame to frame (`Context.begin`).
+    warm_until: f64 = 0,
 };
+
+/// How long the group stays warm after the pointer leaves the last
+/// tooltip's box.
+pub const cool_after: f64 = 0.3;
+
+/// The wait before a tooltip of `delay` shows at `now`: none while the
+/// group is warm (`now < warm_until`), else all of it.
+pub fn effectiveDelay(delay: f32, now: f64, warm_until: f64) f32 {
+    return if (now < warm_until) 0 else delay;
+}
 
 /// What a box's tooltip remembers while the pointer is over it.
 const State = struct {
@@ -143,8 +166,9 @@ fn ask(c: *Context, index: u32, req_in: Request) void {
     }
     if (!st.shown) {
         const waited: f32 = @floatCast(c.time - st.since);
-        if (waited + 1e-4 < req_in.opts.delay) {
-            c.frameIn(req_in.opts.delay - waited);
+        const delay = effectiveDelay(req_in.opts.delay, c.time, c.tooltip.warm_until);
+        if (waited + 1e-4 < delay) {
+            c.frameIn(delay - waited);
             return;
         }
         st.shown = true;
@@ -152,7 +176,43 @@ fn ask(c: *Context, index: u32, req_in: Request) void {
     }
     var req = req_in;
     req.at = st.at;
+    req.anchor = c.rects.get(id);
     c.tooltip.request = req;
+}
+
+/// Space between a tooltip and its box, and its least distance from the
+/// window's sides (`kit.overlay.place` keeps popovers the same).
+pub const gap: f32 = 6;
+
+/// Where a tooltip of `size` for the box `anchor` goes: centred `gap`
+/// below it; above it when it would leave the window's bottom and fits
+/// there; kept `gap` inside the window's sides, and inside its height
+/// when it fits neither way.
+pub fn anchored(anchor: types.Rect, size: types.Size, window: types.Size) types.Point {
+    var y = anchor.y + anchor.h + gap;
+    if (y + size.h > window.h) {
+        const above = anchor.y - gap - size.h;
+        y = if (above >= 0) above else @max(0, window.h - size.h);
+    }
+    const x = anchor.x + (anchor.w - size.w) / 2;
+    return .{ .x = std.math.clamp(x, gap, @max(gap, window.w - size.w - gap)), .y = y };
+}
+
+pub const Side = enum { below, right };
+
+/// Where a tooltip of `size` goes beside the box `anchor`: `gap` right of
+/// it and centred on it; on its left when it would leave the window's
+/// right side and fits there; kept `gap` inside the window's top and
+/// bottom. For a tall, thin box (a window-edge handle), where `anchored`
+/// would put it far below the pointer.
+pub fn anchoredRight(anchor: types.Rect, size: types.Size, window: types.Size) types.Point {
+    var x = anchor.x + anchor.w + gap;
+    if (x + size.w > window.w) {
+        const left = anchor.x - gap - size.w;
+        x = if (left >= 0) left else @max(0, window.w - size.w);
+    }
+    const y = anchor.y + (anchor.h - size.h) / 2;
+    return .{ .x = x, .y = std.math.clamp(y, gap, @max(gap, window.h - size.h - gap)) };
 }
 
 /// Where GPUI puts a tooltip of `size` for the pointer at `mouse`
@@ -177,8 +237,15 @@ pub fn place(mouse: types.Point, size: types.Size, window: types.Size) types.Poi
 pub fn flush(c: *Context) void {
     const req = c.tooltip.request orelse {
         c.tooltip.shown = null;
+        // The last one just went: warm a little longer; a press cools.
+        if (c.input.pressed or c.input.secondary) {
+            c.tooltip.warm_until = 0;
+        } else if (std.math.isInf(c.tooltip.warm_until)) {
+            c.tooltip.warm_until = c.time + cool_after;
+        }
         return;
     };
+    c.tooltip.warm_until = std.math.inf(f64);
     c.tooltip.request = null;
     const o = req.opts;
     c.next_key = key_name;
@@ -206,7 +273,10 @@ pub fn flush(c: *Context) void {
     } else if (c.rects.get(id)) |r| {
         size = .{ .w = r.w, .h = r.h };
     } else c.frameIn(0);
-    const at = place(req.at, size, c.size);
+    const at = if (req.anchor) |r| switch (o.side) {
+        .below => anchored(r, size, c.size),
+        .right => anchoredRight(r, size, c.size),
+    } else place(req.at, size, c.size);
     var st: types.Style = .{
         .absolute = true,
         .fixed = true,

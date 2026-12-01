@@ -19,10 +19,7 @@ use std::{
     path::{Path, PathBuf},
     time::Duration,
 };
-use tokio::{
-    io::{AsyncBufReadExt, BufReader},
-    sync::mpsc,
-};
+use tokio::sync::mpsc;
 
 pub struct PiHarness {
     models_cache: crate::catalog::Catalog,
@@ -144,14 +141,8 @@ impl PiHarness {
             .kill_on_drop(true);
         let mut child = Child::new(cmd.spawn()?);
         let tail = crate::StderrTail::default();
-        let mut lines = BufReader::new(child.stderr.take().expect("piped stderr")).lines();
-        let stderr = tail.clone();
-        let stderr_task = tokio::spawn(async move {
-            while let Ok(Some(line)) = lines.next_line().await {
-                stderr.push(&line);
-            }
-            stderr.close();
-        });
+        let stderr = child.stderr.take().expect("piped stderr");
+        let stderr_task = tokio::spawn(crate::stdio::drain_stderr(stderr, tail.clone()));
         let transport = rpc::Transport::new(
             child.stdin.take().expect("piped stdin"),
             child.stdout.take().expect("piped stdout"),

@@ -74,10 +74,16 @@ pub fn menu(c: *ui.Context, a: *App, k: theme.Colors, width: f32) void {
         ui.text(c, if (!a.completion.commands_done or !a.completion.skills_done) "Loading commands…" else "No matching commands", .{ .size = 12, .color = k.muted });
     }
     const active = if (list.len > 0) @min(a.completion.active, list.len - 1) else 0;
-    const start = if (active >= shown and shown > 0) active - shown + 1 else 0;
+    // The window moves only to keep the keys' row in view: lighting a row the
+    // pointer can see never scrolls the list under it.
+    const mk = @import("view_menu_kit.zig");
+    a.completion.first = mk.windowStart(a.completion.first, active, shown, list.len);
+    const start = a.completion.first;
+    a.completion.active = active;
     for (list[start..@min(list.len, start + shown)], start..) |entry, ix| {
         ui.keyInt(c, ix);
-        const row = ui.div(c).column().wFull().h(46).px(8).justifyCenter().rounded(7).bg(if (ix == active) k.selected else .transparent).hover(k.selected);
+        const row = ui.div(c).column().wFull().h(46).px(8).justifyCenter().rounded(7).bg(.transparent);
+        _ = mk.light(row, ix, &a.completion.active, k.selected);
         {
             defer row.end();
             ui.text(c, c.print("{c}{s}", .{ entry.prefix(), entry.name }), .{ .size = 13, .color = k.text });

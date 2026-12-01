@@ -490,21 +490,24 @@ impl HarnessRegistry {
     /// it to appear in the composer; any other agent also needs a Settings
     /// toggle.
     pub fn enabled_set(&self) -> Vec<HarnessId> {
-        // Both guards drop before the installed probes run: `descriptors()`
-        // takes `slots` then `order`, so holding `order` across a probe (which
-        // takes `slots`) would invert the lock order.
-        let registered: Vec<HarnessId> = self.order().iter().copied().collect();
-        let (disabled, opted_in) = {
-            let prefs = self.prefs();
-            (prefs.disabled.clone(), prefs.opted_in.clone())
-        };
+        self.eligibility_in_order()
+            .into_iter()
+            .filter_map(|(id, eligible)| (eligible && self.installed_for(id)).then_some(id))
+            .collect()
+    }
+
+    /// Registration order and the user's enablement preferences, without
+    /// probing executables. Eligibility alone does not make an agent runnable.
+    pub(crate) fn eligibility_in_order(&self) -> Vec<(HarnessId, bool)> {
+        let registered = self.order().clone();
+        let prefs = self.prefs();
         registered
             .into_iter()
-            .filter(|id| {
-                auto_enabled(*id)
-                    && !disabled.contains(id)
-                    && (default_on(*id) || opted_in.contains(id))
-                    && self.installed_for(*id)
+            .map(|id| {
+                let eligible = auto_enabled(id)
+                    && !prefs.disabled.contains(&id)
+                    && (default_on(id) || prefs.opted_in.contains(&id));
+                (id, eligible)
             })
             .collect()
     }
@@ -1015,12 +1018,12 @@ impl HarnessRegistry {
 
     /// Catalog for `ListHarnesses` — never forces a lazy resolve.
     pub fn descriptors(&self) -> Vec<HarnessDescriptor> {
-        let enabled = self.enabled_set();
+        let eligibility = self.eligibility_in_order();
         let slots = self.slots();
-        self.order()
-            .iter()
-            .filter_map(|id| {
-                let mut descriptor = match slots.get(id) {
+        eligibility
+            .into_iter()
+            .filter_map(|(id, eligible)| {
+                let mut descriptor = match slots.get(&id) {
                     Some(Slot::Ready(harness)) => describe(harness.as_ref()),
                     Some(Slot::Lazy {
                         descriptor,
@@ -1032,8 +1035,8 @@ impl HarnessRegistry {
                     },
                     None => return None,
                 };
-                descriptor.enabled = Some(enabled.contains(id));
-                descriptor.can_install = harness_adapters::install::can_install(*id);
+                descriptor.enabled = Some(eligible && descriptor.installed);
+                descriptor.can_install = harness_adapters::install::can_install(id);
                 Some(descriptor)
             })
             .collect()
@@ -1861,6 +1864,37 @@ mod tests {
         test_slot(&reloaded, HarnessId::Codex, true);
         test_slot(&reloaded, HarnessId::Grok, true);
         assert_eq!(reloaded.enabled_set(), vec![HarnessId::Grok]);
+    }
+
+    #[test]
+    fn descriptors_sample_installation_once_and_refresh_on_the_next_call() {
+        use std::sync::atomic::AtomicUsize;
+
+        let registry = HarnessRegistry::new();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let probe_calls = calls.clone();
+        registry.register_lazy(
+            HarnessDescriptor {
+                id: HarnessId::Graff,
+                name: "Synthetic agent".into(),
+                supports_steering: false,
+                steering_mode: SteeringMode::TurnBoundary,
+                reasoning_levels: vec![],
+                installed: false,
+                can_install: false,
+                enabled: None,
+            },
+            Box::new(move || probe_calls.fetch_add(1, Ordering::Relaxed) == 0),
+            Box::new(|| panic!("a catalog read must not resolve the adapter")),
+        );
+
+        for (index, installed) in [true, false].into_iter().enumerate() {
+            let catalog = registry.descriptors();
+            assert_eq!(calls.load(Ordering::Relaxed), index + 1);
+            assert_eq!(catalog.len(), 1);
+            assert_eq!(catalog[0].installed, installed);
+            assert_eq!(catalog[0].enabled, Some(installed));
+        }
     }
 
     /// A DEFAULT-ON agent installed after the user has already edited

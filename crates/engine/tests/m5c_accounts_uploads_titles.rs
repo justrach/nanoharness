@@ -664,6 +664,129 @@ async fn uploads_chunk_commit_readback_and_jail() {
     assert!(uploads.commit("unknown-upload", "x.png").is_err());
 }
 
+#[tokio::test]
+async fn cold_transcript_watch_starts_with_the_full_reset() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("data");
+    let core = assemble_with_mock(&root, Vec::new());
+    let handle = core.doc_host.open("cold-transcript").unwrap();
+    for i in 0..3 {
+        handle
+            .doc()
+            .push_message(&harness_doc::SessionMessageEntry {
+                id: format!("entry-{i}"),
+                role: harness_doc::MessageRole::User,
+                parts: vec![harness_doc::MessagePart::Text {
+                    id: "text".into(),
+                    text: "fixture".into(),
+                }],
+                created_at: i,
+                device_id: core.device_id.clone(),
+                status: None,
+                continuation_of: None,
+                duration_ms: None,
+            })
+            .unwrap();
+    }
+    drop(handle);
+    core.shutdown().await;
+    drop(core);
+
+    let reopened = assemble_with_mock(&root, Vec::new());
+    let client = harness_rpc::memory_client(reopened.rpc_service());
+    let mut watch = client
+        .subscribe(
+            methods::WATCH_DOC_MESSAGES,
+            serde_json::json!({"chatId": "cold-transcript"}),
+        )
+        .await
+        .unwrap();
+    let first = tokio::time::timeout(Duration::from_secs(5), watch.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    let reset = first["reset"].as_array().expect("full reset");
+    assert_eq!(
+        reset
+            .iter()
+            .map(|row| row["id"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["entry-0", "entry-1", "entry-2"]
+    );
+    assert!(first.get("historyPending").is_none());
+    drop(watch);
+    reopened.shutdown().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn upload_commit_does_not_block_lightweight_rpc() {
+    use std::io::Write;
+    use std::os::unix::{ffi::OsStrExt, fs::OpenOptionsExt};
+    use std::time::Instant;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let core = assemble_with_mock(&tmp.path().join("data"), Vec::new());
+    let rpc = core.rpc_service();
+    let client = harness_rpc::memory_client(rpc.clone());
+    let commit_client = harness_rpc::memory_client(rpc);
+    let stage = core.uploads.dir().join("tmp/slow-commit");
+    std::fs::create_dir_all(&stage).unwrap();
+    let fifo = stage.join("000000.b64");
+    let path = std::ffi::CString::new(fifo.as_os_str().as_bytes()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+
+    // Hold commit inside read_to_string until a different RPC answers. The
+    // watchdog closes the pipe even on the regressed single-worker runtime.
+    let (release, wait) = std::sync::mpsc::channel();
+    let (ready, reading) = tokio::sync::oneshot::channel();
+    let writer = std::thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut pipe = loop {
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(&fifo)
+            {
+                Ok(pipe) => break pipe,
+                Err(e) if e.raw_os_error() == Some(libc::ENXIO) && Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(e) => panic!("cannot open staged fixture: {e}"),
+            }
+        };
+        pipe.write_all(b"aGk=").unwrap();
+        ready.send(()).unwrap();
+        wait.recv_timeout(Duration::from_secs(3)).is_ok()
+    });
+    let commit = tokio::spawn(async move {
+        commit_client
+            .call(
+                methods::UPLOAD_COMMIT,
+                serde_json::json!({ "uploadId": "slow-commit", "fileName": "test.png" }),
+            )
+            .await
+    });
+    reading.await.unwrap();
+    assert_eq!(
+        client
+            .call(methods::LOCAL_DEVICE, serde_json::json!({}))
+            .await
+            .unwrap()["deviceId"],
+        core.device_id,
+    );
+    let _ = release.send(());
+    assert!(
+        writer.join().unwrap(),
+        "UploadCommit stalled the Tokio worker"
+    );
+    let committed = commit.await.unwrap().unwrap();
+    assert_eq!(
+        std::fs::read(committed["path"].as_str().unwrap()).unwrap(),
+        b"hi"
+    );
+}
+
 // ---------------------------------------------------------------------------
 // Titling
 // ---------------------------------------------------------------------------

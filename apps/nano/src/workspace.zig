@@ -6,6 +6,7 @@ const std = @import("std");
 const json = std.json;
 const Allocator = std.mem.Allocator;
 const rules = @import("rules.zig");
+const session_state = @import("session_state.zig");
 const alerts = @import("session_alert.zig");
 
 pub const Space = struct {
@@ -50,6 +51,8 @@ pub const Chat = struct {
     reasoning: ?[]const u8 = null,
     orchestrator: ?[]const u8 = null,
     service_tier: ?[]const u8 = null,
+    acp_v2_preview: bool = false,
+    sandbox: ?[]const u8 = null,
     /// A plain chat, not a coding session (`ChatConfig::chat_mode`).
     chat_mode: bool = false,
     cwd: ?[]const u8,
@@ -111,9 +114,14 @@ pub fn List(comptime T: type, comptime parse: fn (Allocator, json.ObjectMap) ?T)
         arena: std.heap.ArenaAllocator,
         retired: std.ArrayList(std.heap.ArenaAllocator) = .empty,
         items: []T = &.{},
+        /// Changes to snapshot contents or ordering used by derived views.
+        revision: u64 = 0,
         /// Session notification state must outlive whole-list arena replacement,
         /// and die with this App rather than leak into other windows/accounts.
         notification_baselines: if (T == Session) alerts.Observer else void = if (T == Session) .{} else {},
+        /// How each session's last settle ended, as this client saw it
+        /// (session_state.zig): the evidence a row needs to say "Done".
+        outcomes: if (T == Session) session_state.Tracker else void = if (T == Session) .{} else {},
 
         pub fn init(gpa: Allocator) Self {
             return .{ .arena = .init(gpa) };
@@ -135,6 +143,7 @@ pub fn List(comptime T: type, comptime parse: fn (Allocator, json.ObjectMap) ?T)
 
         pub fn deinit(l: *Self) void {
             if (T == Session) l.notification_baselines.deinit(l.arena.child_allocator);
+            if (T == Session) l.outcomes.deinit(l.arena.child_allocator);
             l.reap();
             l.retired.deinit(l.arena.child_allocator);
             l.arena.deinit();
@@ -153,6 +162,8 @@ pub fn List(comptime T: type, comptime parse: fn (Allocator, json.ObjectMap) ?T)
             l.retireArena(l.arena);
             l.arena = next;
             l.items = out.items;
+            if (T == Session) l.outcomes.observe(l.arena.child_allocator, l.items);
+            l.revision +%= 1;
         }
     };
 }
@@ -221,6 +232,13 @@ pub fn setChatConfig(l: *Chats, id: []const u8, model: ?[]const u8, reasoning: ?
     };
     return false;
 }
+pub fn setChatAcpPreview(l: *Chats, id: []const u8, enabled: bool) void {
+    for (l.items) |*chat| if (std.mem.eql(u8, chat.id, id)) {
+        chat.acp_v2_preview = enabled;
+        return;
+    };
+}
+
 pub const Devices = List(Device, parseDevice);
 
 fn ms(a: Allocator, o: json.ObjectMap, k: []const u8) i64 {
@@ -262,6 +280,8 @@ fn parseSpace(a: Allocator, o: json.ObjectMap) ?Space {
 
 fn parseChat(a: Allocator, o: json.ObjectMap) ?Chat {
     const config = if (o.get("config")) |c| (if (c == .object) c.object else null) else null;
+    const options = if (config) |c| c.get("modelOptions") else null;
+    const preview = if (options) |mo| if (mo == .object) mo.object.get("harnessAcpV2Preview") else null else null;
     return .{
         .id = str(a, o, "id") orelse return null,
         .title = str(a, o, "title"),
@@ -279,6 +299,8 @@ fn parseChat(a: Allocator, o: json.ObjectMap) ?Chat {
         .reasoning = if (config) |c| str(a, c, "reasoning") else null,
         .orchestrator = if (config) |c| (if (c.get("modelOptions")) |mo| (if (mo == .object) str(a, mo.object, "orchestrator") else null) else null) else null,
         .service_tier = if (config) |c| (if (c.get("modelOptions")) |mo| (if (mo == .object) str(a, mo.object, "serviceTier") else null) else null) else null,
+        .acp_v2_preview = if (preview) |v| v == .bool and v.bool else false,
+        .sandbox = if (config) |c| str(a, c, "sandbox") else null,
         .chat_mode = if (config) |c| (if (c.get("chatMode")) |v| v == .bool and v.bool else false) else false,
         .cwd = str(a, o, "cwd"),
         .harness_session_id = str(a, o, "harnessSessionId"),

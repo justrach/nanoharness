@@ -5,7 +5,7 @@ const Section = @import("settings.zig").Section;
 pub fn description(section: Section) []const u8 {
     return switch (section) {
         .account => "Harness profile, member card and sync",
-        .appearance => "Themes, text size, sidebar and motion",
+        .appearance => "Fonts, text size, themes and motion",
         .notifications => "Sounds, alerts and anonymous performance sharing",
         .shortcuts => "Keyboard shortcuts, sending and completion",
         .files => "Autosave, word wrap and project folders",
@@ -24,7 +24,7 @@ pub fn description(section: Section) []const u8 {
 fn keywords(section: Section) []const u8 {
     return switch (section) {
         .account => "profile member card join date sign in out cloud sync avatar",
-        .appearance => "font colors dark light compact animation reduce motion before after design preview comparison visual diff switch theme default system auto",
+        .appearance => "font typeface typography text size zoom conversation width reading colors dark light compact animation reduce motion before after design preview comparison visual diff switch theme default system auto",
         .notifications => "privacy telemetry metrics responsiveness scroll statistics consent sound volume banner",
         .shortcuts => "keys hotkey enter return slash commands suggestions stop escape",
         .files => "hidden ignored directory starting folder editor save wrap",
@@ -65,6 +65,11 @@ test "settings discovery searches task words across section metadata" {
     try t.expect(matches(.devices, "remote control"));
     try t.expect(matches(.appearance, "font motion"));
     try t.expect(matches(.appearance, "before after design"));
+    // Typography, the first section of Appearance.
+    try t.expect(matches(.appearance, "font"));
+    try t.expect(matches(.appearance, "text size"));
+    try t.expect(matches(.appearance, "conversation width"));
+    try t.expect(matches(.appearance, "typeface"));
     try t.expect(!matches(.files, "GitHub links"));
     try t.expect(!matches(.browsing, "GitHub nonsense"));
     try t.expect(matches(.browsing, " \t "));
