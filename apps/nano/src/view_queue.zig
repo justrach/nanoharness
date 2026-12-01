@@ -131,7 +131,7 @@ fn row(c: *ui.Context, a: *App, k: theme.Colors, r: queue.Row, newest: bool, com
             if (rowButton(c, k, .@"fast-tier", "Steer into active turn", true)) queue_mod.steerRowNow(a, r.id);
         } else {
             var sb = ui.div(c).row().h(28).px(8).center().rounded(5).opacity(0.72).hover(k.ink(0.07));
-            sb = tip.on(sb, k, .{ .text = "Steer into active turn", .delay = tip.quick, .look = .queue });
+            sb = tip.on(sb, k, .{ .text = "Steer into active turn", .look = .queue });
             defer sb.end();
             if (sb.clicked()) queue_mod.steerRowNow(a, r.id);
             ui.text(c, "Steer", .{ .size = 11.5, .color = k.muted });
@@ -146,7 +146,7 @@ fn row(c: *ui.Context, a: *App, k: theme.Colors, r: queue.Row, newest: bool, com
     } else {
         var b = ui.div(c).row().size(72, 28).center().rounded(5).opacity(if (can_send) 0.72 else 0.45);
         if (can_send) b = b.hover(k.ink(0.07));
-        b = tip.on(b, k, .{ .text = send_tip, .delay = tip.quick, .look = .queue });
+        b = tip.on(b, k, .{ .text = send_tip, .look = .queue });
         defer b.end();
         if (b.clicked() and can_send) a.queueSendNow(r.id);
         ui.text(c, label, .{ .size = 11.5, .color = k.muted });
@@ -213,7 +213,7 @@ fn rowButton(c: *ui.Context, k: theme.Colors, name: icons.Name, label: []const u
 fn rowButtonWidth(c: *ui.Context, k: theme.Colors, name: icons.Name, label: []const u8, enabled: bool, width: f32) bool {
     var b = ui.div(c).row().size(width, 28).center().rounded(5).opacity(if (enabled) 0.72 else 0.45);
     if (enabled) b = b.hover(k.ink(0.07));
-    b = tip.on(b, k, .{ .text = label, .delay = tip.quick, .look = .queue });
+    b = tip.on(b, k, .{ .text = label, .look = .queue });
     defer b.end();
     const hot = b.hovered() and enabled;
     icons.icon(c, name, 13, if (hot) k.text else k.muted.alpha(0.8), 0);
@@ -223,7 +223,7 @@ fn rowButtonWidth(c: *ui.Context, k: theme.Colors, name: icons.Name, label: []co
 fn textButton(c: *ui.Context, k: theme.Colors, name: icons.Name, label: []const u8, enabled: bool) bool {
     var b = ui.div(c).row().h(28).px(8).gap(5).itemsCenter().rounded(5).hover(k.ink(0.07));
     if (!enabled) b = b.opacity(0.45);
-    b = tip.on(b, k, .{ .text = label, .delay = tip.quick, .look = .queue });
+    b = tip.on(b, k, .{ .text = label, .look = .queue });
     defer b.end();
     icons.icon(c, name, 13, k.muted, 0);
     ui.text(c, label, .{ .size = 11.5, .color = k.muted });

@@ -750,7 +750,7 @@ fn keys(c: *ui.Context, a: *App) void {
     const palette = @import("view_palette.zig");
     const tab_overview = @import("view_tab_overview.zig");
     if (c.shortcut(@import("shortcuts.zig").command_palette)) palette.toggle(a, .preserve_tabs);
-    if (c.shortcut(S.native(.{ .cmd = true, .shift = true, .key = '\\' }))) tab_overview.toggle(a);
+    if (c.shortcut(@import("shortcuts.zig").tab_overview)) tab_overview.toggle(a);
     const chat_menu = @import("view_chat_menu.zig");
     if (chat_menu.anyDialog(a)) {
         if (c.shortcut(.{ .key = S.escape })) chat_menu.dismiss(a);
@@ -897,7 +897,7 @@ fn keys(c: *ui.Context, a: *App) void {
     if (c.shortcut(.{ .key = '0', .cmd = true })) {
         a.resetZoom();
     }
-    if (c.shortcut(.{ .key = ',', .cmd = true })) settings_view.open(a);
+    if (c.shortcut(@import("shortcuts.zig").open_settings)) settings_view.open(a);
     if (boundShortcut(c, a, "newProject")) {
         a.addFolder();
         return;
@@ -924,7 +924,7 @@ fn keys(c: *ui.Context, a: *App) void {
     // page takes the same keys back itself.
     if (!a.view.write_open and !a.view.settings_open and a.picker == .none and c.shortcut(@import("view_write.zig").toggle)) @import("view_write.zig").open(a);
     // ⌘F (`open_sidebar_search`): the sidebar, then its search, focused.
-    if (!a.view.settings_open and a.picker == .none and c.shortcut(.{ .key = 'f', .cmd = true })) {
+    if (!a.view.settings_open and a.picker == .none and c.shortcut(@import("shortcuts.zig").search_sessions)) {
         if (!a.view.sidebar_open) toggleSidebar(c, a, false);
         const search = @import("view_sidebar_search.zig");
         if (!a.view.search.open) search.toggle(a) else a.view.search.focus = true;
@@ -962,10 +962,10 @@ fn keys(c: *ui.Context, a: *App) void {
     if (a.view.close_choice and c.shortcut(.{ .key = S.enter })) {
         a.chooseCloseArchiving(false);
     }
-    if (c.shortcut(.{ .key = 'w', .cmd = true })) a.closeByShortcut();
+    if (c.shortcut(@import("shortcuts.zig").close_pane)) a.closeByShortcut();
     if (boundShortcut(c, a, "splitTerminal")) strip.splitChoosingFolder(a, .horizontal);
     if (boundShortcut(c, a, "splitTerminalDown")) strip.splitChoosingFolder(a, .vertical);
-    if (c.shortcut(.{ .key = S.enter, .cmd = true, .shift = true })) strip.queue(a, .{ .zoom = strip.active(a) });
+    if (c.shortcut(@import("shortcuts.zig").zoom_pane)) strip.queue(a, .{ .zoom = strip.active(a) });
     if (c.shortcut(.{ .key = '=', .cmd = true, .ctrl = true })) {
         a.tabs.equalize();
         a.rememberTabs();
@@ -1216,10 +1216,15 @@ fn titlebar(c: *ui.Context, a: *App, k: theme.Colors) void {
 }
 
 fn sidebarToggle(c: *ui.Context, a: *App, k: theme.Colors) void {
+    const tip = @import("view_tooltip.zig");
     ui.key(c, "workspace-sidebar-toggle");
+    var badge_buf: [64]u8 = undefined;
+    const badge = tip.boundBadge(&badge_buf, &a.settings, "toggleSidebar");
+    const text = tip.sidebarToggleTip(c.alloc().alloc(u8, 96) catch &.{}, a.view.sidebar_open, badge);
     if (kit.iconButton(c, k, .@"sidebar-minimalistic-left", .{
         .size = 24,
-        .tip = .{ .text = "Toggle sidebar" },
+        .label = tip.sidebarToggleTip(&.{}, a.view.sidebar_open, ""),
+        .tip = .{ .text = text, .delay = tip.delayFor(.title_bar) },
     })) toggleSidebar(c, a, true);
 }
 
@@ -1229,7 +1234,7 @@ fn historyAndMode(c: *ui.Context, a: *App, k: theme.Colors, left_cluster: bool) 
     // Chat history: its own name and glyph, not the history clock.
     ui.key(c, "titlebar-open-tabs");
     const tabs_label = "Open tabs";
-    const history = @import("view_tooltip.zig").on(ui.div(c).row().size(24, 24).center().rounded(6).hover(k.hover).control(), k, .{ .text = tabs_label });
+    const history = @import("view_tooltip.zig").on(ui.div(c).row().size(24, 24).center().rounded(6).hover(k.hover).control(), k, .{ .text = tabs_label, .delay = @import("view_tooltip.zig").delayFor(.title_bar) });
     const open_tabs = @import("control_behavior.zig").activate(c, history, k, tabs_label, true, false);
     icons.icon(c, .list, 16, k.muted, 0);
     if (open_tabs) strip.open(a, .history, strip.active(a), c.rects.get(c.node(history.index).id));
@@ -1243,7 +1248,7 @@ fn historyAndMode(c: *ui.Context, a: *App, k: theme.Colors, left_cluster: bool) 
     if (kit.iconButton(c, k, if (dev) .terminal else .@"magic-stick-3", .{
         .size = 24,
         .on = dev,
-        .tip = .{ .text = c.print("{s} ({s})", .{ modePillTip(mode), shortcuts.chordBadge(&shortcut_buf, shortcuts.cycle_ui_mode) }) },
+        .tip = .{ .text = c.print("{s} ({s})", .{ modePillTip(mode), shortcuts.chordBadge(&shortcut_buf, shortcuts.cycle_ui_mode) }), .delay = @import("view_tooltip.zig").delayFor(.title_bar) },
     })) {
         const was_design = a.settings.uiMode() == .design;
         a.settings.toggleUiMode();
@@ -1291,13 +1296,12 @@ fn trailing(c: *ui.Context, a: *App, k: theme.Colors) void {
     const sandbox = @import("view_sandbox_strip.zig");
     if (sandbox.toolbarVisible(a)) sandbox.toolbar(c, a, k);
     if (uw > 0) vu.topbarUpdatesButton(c, a, k);
-    const sc = @import("shortcuts.zig");
 
+    const tip = @import("view_tooltip.zig");
+    const glyph_delay = tip.delayFor(.title_bar);
     if (!a.view.settings_open) {
-        var tip_buf: [32]u8 = undefined;
         if (policy.shows_dev_trailing_toggles and eff_cnt >= 3) {
             ui.key(c, "topbar-actions-dock-toggle");
-            const act_k = sc.platformBadge(&tip_buf, a.settings.keymap.get("toggleTerminal") orelse "mod-j");
             const app_actions = @import("app_actions.zig");
             // Nothing to show: disabled, saying why, rather than lit over nothing.
             const runs = app_actions.hasVisibleRun(&a.actions, a.selected);
@@ -1306,15 +1310,14 @@ fn trailing(c: *ui.Context, a: *App, k: theme.Colors) void {
                 .on = runs and a.actions.dock_open,
                 .disabled = !runs,
                 .label = "Toggle terminal & action runs",
-                .tip = .{ .text = if (runs) c.print("Toggle terminal & action runs ({s})", .{act_k}) else app_actions.no_runs_tip },
+                .tip = .{ .text = if (runs) tip.withKey(c, &a.settings, "Toggle terminal & action runs", "toggleTerminal") else app_actions.no_runs_tip, .delay = glyph_delay },
             })) app_actions.toggleDock(a);
             ui.key(c, "topbar-files-toggle");
-            var files_buf: [32]u8 = undefined;
-            const files_k = sc.platformBadge(&files_buf, a.settings.keymap.get("toggleFiles") orelse "mod-e");
             if (kit.iconButton(c, k, .folder, .{
                 .size = 28,
                 .on = a.panels.files_open,
-                .tip = .{ .text = c.print("Toggle files panel ({s})", .{files_k}) },
+                .label = "Toggle files panel",
+                .tip = .{ .text = tip.withKey(c, &a.settings, "Toggle files panel", "toggleFiles"), .delay = glyph_delay },
             })) @import("app_panels.zig").toggleFiles(a);
         } else if (policy.shows_design_canvas_toggle and eff_cnt >= 2) {
             ui.key(c, "topbar-design-canvas-toggle");
@@ -1323,7 +1326,7 @@ fn trailing(c: *ui.Context, a: *App, k: theme.Colors) void {
             if (kit.iconButton(c, k, .@"palette-search", .{
                 .size = 28,
                 .on = canvas_on,
-                .tip = .{ .text = designCanvasTip(canvas_on) },
+                .tip = .{ .text = designCanvasTip(canvas_on), .delay = glyph_delay },
             })) {
                 if (canvas_on) {
                     @import("app_panels.zig").closeDesignCanvas(a);
@@ -1336,13 +1339,11 @@ fn trailing(c: *ui.Context, a: *App, k: theme.Colors) void {
 
     if (strip.rendering.showSidePanelToggle(a)) {
         ui.key(c, "topbar-right-panel-toggle");
-        var pan_buf: [32]u8 = undefined;
-        const pan_k = sc.platformBadge(&pan_buf, a.settings.keymap.get("toggleChanges") orelse "mod-r");
         if (kit.iconButton(c, k, .@"sidebar-minimalistic", .{
             .size = 28,
             .on = strip.hasHost(a),
             .label = "Toggle side panel",
-            .tip = .{ .text = c.print("Toggle side panel ({s})", .{pan_k}) },
+            .tip = .{ .text = tip.withKey(c, &a.settings, "Toggle side panel", "toggleChanges"), .delay = glyph_delay },
         })) @import("app_panels.zig").toggleHost(a);
     }
     if (strip.rendering.usesWindowedChatCaption(a)) {

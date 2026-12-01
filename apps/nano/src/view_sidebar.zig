@@ -86,10 +86,10 @@ pub fn navHistoryControls(c: *ui.Context, a: *App, k: theme.Colors) void {
     {
         ui.key(c, "sidebar-nav-back");
         if (a.canGoBack()) {
-            if (kit.iconButton(c, k, .@"arrow-left", .{ .size = 24, .radius = 6, .icon = 15, .color = k.muted, .tip = .{ .text = "Go back", .delay = tip.quick } }))
+            if (kit.iconButton(c, k, .@"arrow-left", .{ .size = 24, .radius = 6, .icon = 15, .color = k.muted, .tip = .{ .text = "Go back", .delay = tip.delayFor(.sidebar) } }))
                 a.goBack();
         } else {
-            const disabled = tip.on(ui.div(c).row().size(24, 24).center().rounded(6), k, .{ .text = "Go back", .delay = tip.quick });
+            const disabled = tip.on(ui.div(c).row().size(24, 24).center().rounded(6), k, .{ .text = "Go back", .delay = tip.delayFor(.sidebar) });
             icons.icon(c, .@"arrow-left", 15, k.muted.alpha(0.32), 0);
             disabled.end();
         }
@@ -98,10 +98,10 @@ pub fn navHistoryControls(c: *ui.Context, a: *App, k: theme.Colors) void {
     {
         ui.key(c, "sidebar-nav-forward");
         if (a.canGoForward()) {
-            if (kit.iconButton(c, k, .@"arrow-right", .{ .size = 24, .radius = 6, .icon = 15, .color = k.muted, .tip = .{ .text = "Go forward", .delay = tip.quick } }))
+            if (kit.iconButton(c, k, .@"arrow-right", .{ .size = 24, .radius = 6, .icon = 15, .color = k.muted, .tip = .{ .text = "Go forward", .delay = tip.delayFor(.sidebar) } }))
                 a.goForward();
         } else {
-            const disabled = tip.on(ui.div(c).row().size(24, 24).center().rounded(6), k, .{ .text = "Go forward", .delay = tip.quick });
+            const disabled = tip.on(ui.div(c).row().size(24, 24).center().rounded(6), k, .{ .text = "Go forward", .delay = tip.delayFor(.sidebar) });
             icons.icon(c, .@"arrow-right", 15, k.muted.alpha(0.32), 0);
             disabled.end();
         }
@@ -129,7 +129,8 @@ fn sidebarTitlebar(c: *ui.Context, a: *App, k: theme.Colors) void {
             .radius = 6,
             .icon = 16,
             .color = bar_k.muted,
-            .tip = .{ .text = if (peeking) "Dock sidebar (\u{2318}B)" else "Hide sidebar (\u{2318}B)", .delay = tip.quick },
+            .label = if (peeking) "Dock sidebar" else "Hide sidebar",
+            .tip = .{ .text = tip.withKey(c, &a.settings, if (peeking) "Dock sidebar" else "Hide sidebar", "toggleSidebar"), .delay = tip.delayFor(.full_screen) },
         })) {
             fs_chrome.togglingSidebar(a);
             if (peeking) {
@@ -148,15 +149,24 @@ fn sidebarTitlebar(c: *ui.Context, a: *App, k: theme.Colors) void {
     ui.div(c).w(group_gap).end();
     if (!zen) {
         ui.key(c, "sidebar-titlebar-new-session");
-        if (kit.iconButton(c, bar_k, .plus, .{ .size = 24, .radius = 6, .icon = 16, .color = bar_k.muted, .tip = .{ .text = "New session", .delay = tip.quick } }))
+        if (kit.iconButton(c, bar_k, .plus, .{ .size = 24, .radius = 6, .icon = 16, .color = bar_k.muted, .tip = .{ .text = "New session", .delay = tip.delayFor(.sidebar) } }))
             a.newWorkspaceSession();
     }
     ui.spacer(c);
     {
         ui.key(c, "sidebar-view-options");
-        const more = tip.on(ui.div(c).row(), bar_k, .{ .text = if (a.view.more_menu) "" else "Sidebar view options", .delay = tip.quick });
+        const more = ui.div(c).row();
         defer more.end();
-        if (kit.iconButton(c, bar_k, .@"more-horizontal", .{ .size = 24, .radius = 6, .icon = 16, .color = bar_k.muted, .on = a.view.more_menu }))
+        if (kit.iconButton(c, bar_k, .@"more-horizontal", .{
+            .size = 24,
+            .radius = 6,
+            .icon = 16,
+            .color = bar_k.muted,
+            .on = a.view.more_menu,
+            .label = "Sidebar view options",
+            // None over its own open menu.
+            .tip = .{ .text = if (a.view.more_menu) "" else "Sidebar view options", .delay = tip.delayFor(.sidebar) },
+        }))
             if (a.view.more_menu) menus.close(a) else menus.openView(a);
         if (c.rects.get(c.node(more.index).id)) |r| a.view.more_anchor = r;
     }
@@ -269,7 +279,7 @@ pub fn openWorkspaces(c: *ui.Context, a: *App, k: theme.Colors) void {
                 const mark = ui.div(c).row().size(20, 20).center();
                 defer mark.end();
                 if (hovered and !multi_tabs and sessions.items.len > 1) {
-                    const close_btn = ui.div(c).row().size(18, 18).center().rounded(4).hover(k.wash(0.12));
+                    const close_btn = tip.on(ui.div(c).row().size(18, 18).center().rounded(4).hover(k.wash(0.12)), k, .{ .text = "Close tab", .delay = tip.delayFor(.sidebar) });
                     defer close_btn.end();
                     if (close_btn.clicked()) {
                         closed = true;
@@ -323,7 +333,7 @@ pub fn openWorkspaces(c: *ui.Context, a: *App, k: theme.Colors) void {
                     const tmark = ui.div(c).row().size(18, 18).center();
                     defer tmark.end();
                     if (thovered) {
-                        const close_btn = ui.div(c).row().size(16, 16).center().rounded(4).hover(k.wash(0.12));
+                        const close_btn = tip.on(ui.div(c).row().size(16, 16).center().rounded(4).hover(k.wash(0.12)), k, .{ .text = "Close tab", .delay = tip.delayFor(.sidebar) });
                         defer close_btn.end();
                         if (close_btn.clicked()) {
                             tclosed = true;
@@ -1693,7 +1703,7 @@ fn compactSearchRow(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat
         const trail = ui.div(c).row().w(trailing_w).gap(4).itemsCenter().justifyEnd();
         defer trail.end();
         if (hovered) {
-            const b = ui.div(c).row().size(18, 18).center().rounded(4).hover(k.wash(0.10));
+            const b = tip.on(ui.div(c).row().size(18, 18).center().rounded(4).hover(k.wash(0.10)), k, .{ .text = rowArchiveTip(c, a, ch), .delay = tip.delayFor(.session_row) });
             defer b.end();
             if (b.clicked()) archive = true;
             icons.icon(c, if (ch.archived) .@"archive-up-minimalistic" else .@"archive-minimalistic", 13, k.muted, 0);
@@ -1816,11 +1826,11 @@ fn sessionRowWith(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, 
             kit.fadeText(c, chatLabel(ch), kit.style(c, 13, 17, .{ .color = tc }), title_w);
         }
         if (hovered) {
-            const b = ui.div(c).row().size(18, 18).center().rounded(4).hover(k.wash(0.10));
+            const b = tip.on(ui.div(c).row().size(18, 18).center().rounded(4).hover(k.wash(0.10)), k, .{ .text = rowArchiveTip(c, a, ch), .delay = tip.delayFor(.session_row) });
             defer b.end();
             if (b.clicked()) archive = true;
             icons.icon(c, if (ch.archived) .@"archive-up-minimalistic" else .@"archive-minimalistic", 13, k.muted, 0);
-            const m = ui.div(c).row().size(18, 18).center().rounded(4).hover(k.wash(0.10));
+            const m = tip.on(ui.div(c).row().size(18, 18).center().rounded(4).hover(k.wash(0.10)), k, .{ .text = "More actions", .delay = tip.delayFor(.session_row) });
             defer m.end();
             if (m.clicked()) menu = true;
             icons.icon(c, .@"more-horizontal", 13, k.muted, 0);
@@ -1853,7 +1863,7 @@ fn sessionRowWith(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, 
         }
         if (hovered) {
             // The archive control takes the remote slot while the pointer is here.
-            const b = ui.div(c).row().size(18, 18).center().rounded(4).hover(k.wash(0.10));
+            const b = tip.on(ui.div(c).row().size(18, 18).center().rounded(4).hover(k.wash(0.10)), k, .{ .text = rowArchiveTip(c, a, ch), .delay = tip.delayFor(.session_row) });
             defer b.end();
             if (b.clicked()) archive = true;
             icons.icon(c, if (ch.archived) .@"archive-up-minimalistic" else .@"archive-minimalistic", 13, k.muted, 0);
@@ -1867,7 +1877,7 @@ fn sessionRowWith(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, 
             defer tm.end();
             if (hovered) {
                 // The session menu (`{row}-menu`): opens where it's clicked.
-                const m = ui.div(c).row().size(18, 18).center().rounded(4).hover(k.wash(0.10));
+                const m = tip.on(ui.div(c).row().size(18, 18).center().rounded(4).hover(k.wash(0.10)), k, .{ .text = "More actions", .delay = tip.delayFor(.session_row) });
                 defer m.end();
                 if (m.clicked()) menu = true;
                 icons.icon(c, .@"more-horizontal", 13, k.muted, 0);
@@ -1993,7 +2003,7 @@ fn zenFooter(c: *ui.Context, a: *App, k: theme.Colors, archived_count: usize, ap
                 ui.key(c, "star-banner-open");
                 const open_btn = tip.on(ui.div(c).row().grow().w(0).hFull().gap(7).itemsCenter().control(), k, .{
                     .text = "Star justrach/codegraff on GitHub",
-                    .delay = tip.quick,
+                    .delay = tip.delayFor(.sidebar),
                 });
                 open_clicked = open_btn.clicked();
                 defer open_btn.end();
@@ -2004,7 +2014,7 @@ fn zenFooter(c: *ui.Context, a: *App, k: theme.Colors, archived_count: usize, ap
                 ui.key(c, "star-banner-dismiss");
                 const close_btn = tip.on(ui.div(c).row().size(20, 20).center().rounded(5).hover(k.ink(0.10)).control(), k, .{
                     .text = "Dismiss",
-                    .delay = tip.quick,
+                    .delay = tip.delayFor(.sidebar),
                 });
                 dismiss_clicked = close_btn.clicked();
                 defer close_btn.end();
@@ -2048,7 +2058,7 @@ fn zenFooter(c: *ui.Context, a: *App, k: theme.Colors, archived_count: usize, ap
         const btn = tip.on(
             ui.div(c).row().grow().w(0).h(30).px(5).gap(8).itemsCenter().rounded(7).hover(k.hover).control(),
             k,
-            .{ .text = c.print("Account: {s} (click for settings, right-click for menu)", .{label}), .delay = tip.quick },
+            .{ .text = c.print("Account settings: {s}", .{label}), .delay = tip.delayFor(.sidebar) },
         );
         const clicked = btn.clicked();
         const rclick = kit.secondaryClicked(btn);
@@ -2098,7 +2108,7 @@ fn zenFooter(c: *ui.Context, a: *App, k: theme.Colors, archived_count: usize, ap
                 .border(if (dev or des) k.muted.alpha(0.35) else k.muted.alpha(0.22)).borderW(1)
                 .hover(k.hover),
             k,
-            .{ .text = "Click to toggle mode (⇧⌘M cycles Zen/Dev) · Right-click for Zen / Dev / Design", .delay = tip.quick },
+            .{ .text = modeTip(c, mode), .delay = tip.delayFor(.sidebar) },
         );
         const pill_clicked = pill.clicked();
         const pill_rclick = kit.secondaryClicked(pill);
@@ -2120,7 +2130,7 @@ fn zenFooter(c: *ui.Context, a: *App, k: theme.Colors, archived_count: usize, ap
         const gear = tip.on(
             ui.div(c).row().size(26, 26).center().rounded(7).hover(k.hover).control(),
             k,
-            .{ .text = "Settings (⌘,)", .delay = tip.quick },
+            .{ .text = tip.withChord(c, "Settings", @import("shortcuts.zig").open_settings), .delay = tip.delayFor(.sidebar) },
         );
         const clicked = gear.clicked();
         const rclick = kit.secondaryClicked(gear);
@@ -2147,7 +2157,7 @@ fn sidebarThemeButton(c: *ui.Context, a: *App, k: theme.Colors, app_dark: bool) 
     const btn = tip.on(
         ui.div(c).row().size(24, 24).center().rounded(6).hover(k.hover).control(),
         k,
-        .{ .text = "Click to switch theme · Right-click for Default system theme", .delay = tip.quick },
+        .{ .text = themeTip(app_dark), .delay = tip.delayFor(.sidebar) },
     );
     const clicked = btn.clicked();
     const rclick = kit.secondaryClicked(btn);
@@ -2161,6 +2171,40 @@ fn sidebarThemeButton(c: *ui.Context, a: *App, k: theme.Colors, app_dark: bool) 
     } else if (rclick) {
         appearance.applySystemDefault(a);
     }
+}
+
+/// The footer's mode pill does what the title bar's does: the same words
+/// (`view.modePillTip`) and the same fixed key.
+fn modeTip(c: *ui.Context, mode: @import("motion_rules.zig").UiMode) []const u8 {
+    return tip.withChord(c, @import("view.zig").modePillTip(mode), @import("shortcuts.zig").cycle_ui_mode);
+}
+
+/// The theme button names what a click does, as the palette does.
+pub fn themeTip(app_dark: bool) []const u8 {
+    return if (app_dark) "Switch to light theme" else "Switch to dark theme";
+}
+
+/// A row's archive button: Archive or Unarchive, with the archive key
+/// only on the open chat's row, the one chat that key acts on.
+pub fn archiveTip(buf: []u8, archived: bool, open: bool, key_badge: []const u8) []const u8 {
+    if (archived) return "Unarchive";
+    return tip.labelWithBadge(buf, "Archive", if (open) key_badge else "");
+}
+
+fn rowArchiveTip(c: *ui.Context, a: *const App, ch: workspace.Chat) []const u8 {
+    var badge_buf: [64]u8 = undefined;
+    const open = a.selected != null and std.mem.eql(u8, a.selected.?, ch.id);
+    const key_badge = tip.boundBadge(&badge_buf, &a.settings, "archiveSession");
+    return archiveTip(c.alloc().alloc(u8, 96) catch &.{}, ch.archived, open, key_badge);
+}
+
+test "sidebar tooltips name the action: theme, archive" {
+    var buf: [64]u8 = undefined;
+    try std.testing.expectEqualStrings("Switch to light theme", themeTip(true));
+    try std.testing.expectEqualStrings("Switch to dark theme", themeTip(false));
+    try std.testing.expectEqualStrings("Archive (⇧⌘A)", archiveTip(&buf, false, true, "⇧⌘A"));
+    try std.testing.expectEqualStrings("Archive", archiveTip(&buf, false, false, "⇧⌘A"));
+    try std.testing.expectEqualStrings("Unarchive", archiveTip(&buf, true, true, "⇧⌘A"));
 }
 
 fn renderFallbackAvatar(c: *ui.Context, k: theme.Colors, label: []const u8, has_identity: bool) void {
@@ -2201,7 +2245,7 @@ fn footer(c: *ui.Context, a: *App, k: theme.Colors, app_dark: bool) void {
         ui.key(c, "user-menu");
         var b = ui.div(c).row().size(32, 32).center().rounded(8).control();
         b = if (a.view.account_menu) b.bg(k.hover) else b.hover(k.hover);
-        b = tip.on(b, k, .{ .text = c.print("Account menu: {s}", .{display}) });
+        b = tip.on(b, k, .{ .text = c.print("Account menu: {s}", .{display}), .delay = tip.delayFor(.sidebar) });
         defer b.end();
         if (b.clicked()) {
             const was_open = a.view.account_menu;
@@ -2225,9 +2269,17 @@ fn footer(c: *ui.Context, a: *App, k: theme.Colors, app_dark: bool) void {
     {
         const searching = a.view.search.open;
         ui.key(c, "sidebar-search-trigger");
-        const search_wrap = tip.on(ui.div(c).row(), k, .{ .text = "Search sessions", .delay = tip.quick });
+        const search_wrap = ui.div(c).row();
         defer search_wrap.end();
-        if (kit.iconButton(c, k, .magnifer, .{ .size = 24, .radius = 6, .icon = 15, .color = k.muted, .on = searching }))
+        if (kit.iconButton(c, k, .magnifer, .{
+            .size = 24,
+            .radius = 6,
+            .icon = 15,
+            .color = k.muted,
+            .on = searching,
+            .label = "Search sessions",
+            .tip = .{ .text = tip.withChord(c, "Search sessions", @import("shortcuts.zig").search_sessions), .delay = tip.delayFor(.sidebar) },
+        }))
             @import("view_sidebar_search.zig").toggle(a);
         if (c.rects.get(c.node(search_wrap.index).id)) |r| a.view.search_anchor = r;
     }
@@ -2245,7 +2297,7 @@ fn footer(c: *ui.Context, a: *App, k: theme.Colors, app_dark: bool) void {
                 .border(k.border.alpha(0.55)).borderW(1)
                 .hover(k.hover),
             k,
-            .{ .text = "Click to toggle mode (⇧⌘M) · Right-click for Zen / Dev / Design", .delay = tip.quick },
+            .{ .text = modeTip(c, mode), .delay = tip.delayFor(.sidebar) },
         );
         defer pill.end();
         icons.icon(c, icon_name, 12, if (dev or des) k.text else k.muted, 0);
@@ -2260,7 +2312,7 @@ fn footer(c: *ui.Context, a: *App, k: theme.Colors, app_dark: bool) void {
     }
     {
         ui.key(c, "chat-history");
-        const history = tip.on(ui.div(c).row().size(26, 26).center().rounded(7).hover(k.hover).control(), k, .{ .text = "Chat history", .delay = tip.quick });
+        const history = tip.on(ui.div(c).row().size(26, 26).center().rounded(7).hover(k.hover).control(), k, .{ .text = "Chat history", .delay = tip.delayFor(.sidebar) });
         defer history.end();
         icons.icon(c, .@"clock-circle", 15, k.muted, 0);
         if (history.clicked()) @import("view_palette.zig").toggle(a, .chat_history);

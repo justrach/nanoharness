@@ -19,9 +19,6 @@ pub const has = @hasDecl(ui.Div, "tooltip");
 pub const frequent: f32 = 0.7;
 pub const standard: f32 = 0.5;
 pub const obscure: f32 = 0.25;
-/// The old names, until every call site picks a surface.
-pub const default_delay: f32 = standard;
-pub const quick: f32 = 0.35;
 
 /// Where a control lives, for its delay (`delayFor`).
 pub const Surface = enum { sidebar, session_row, title_bar, full_screen, content };
@@ -172,7 +169,7 @@ pub fn project(c: *ui.Context, d: ui.Div, k: theme.Colors, name: []const u8, dev
     // Drawn after the view: kept in the frame's memory till then.
     const p = c.alloc().create(Project) catch return d;
     p.* = .{ .name = name, .device = device, .k = k };
-    var o = options(k, .text, quick);
+    var o = options(k, .text, delayFor(.session_row));
     // Project previews remain rich cards, not compact action labels.
     o.background = k.composer;
     o.border = k.border_strong;
