@@ -334,6 +334,56 @@ test "only a saved MCP App shows the offline browser notice" {
     try testing.expect(label.y + label.h <= body.y);
 }
 
+test "a tool row with an mcp app keeps its output and opens the app from its own control" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    const chats = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\[{"id":"synthetic-parent","deviceId":"synthetic-local","title":"Synthetic browser fixture","archived":false}]
+    , .{});
+    defer chats.deinit();
+    try h.a.chats.replace(chats.value);
+    h.a.device_id = try testing.allocator.dupe(u8, "synthetic-local");
+    try h.transcript(
+        \\{"reset":[{"id":"answer","role":"assistant","parts":[
+        \\ {"id":"board","kind":"tool","resolved":true,"isError":true,"output":"synthetic board error: lane not found",
+        \\  "call":{"kind":"unknown","name":"show_board"},
+        \\  "mcpApp":{"serverName":"demo-board","resourceUri":"ui://demo-board/board.html","toolName":"show_board","title":"Demo board","toolInput":{"lane":"synthetic"}}}]}]}
+    );
+    // A finished turn folds its tools into a group; open it.
+    try h.t.clickText("Called 1 tool · 1 failed");
+    h.t.settle(0.3);
+    var item: ?ui.A11yItem = null;
+    for (h.t.ctx.a11y_items.items) |it| if (std.mem.eql(u8, it.label, "Open Demo board")) {
+        item = it;
+    };
+    const launcher = item orelse return error.MissingOpenAppControl;
+    // The row stays ordinary: a press on it, left of the launcher, opens
+    // its failed result's output, and opens no app.
+    const at = h.t.ctx.rects.get(launcher.id) orelse return error.MissingLauncherRect;
+    try testing.expect(!h.t.containsText("lane not found"));
+    h.t.click(at.x - 120, at.y + at.h / 2);
+    h.t.settle(0.3);
+    try testing.expect(h.t.containsText("lane not found"));
+    try testing.expectEqual(@as(usize, 0), h.a.panels.tabs.items.len);
+    try testing.expect(h.t.hasText("Open app"));
+    if (@import("view_tooltip.zig").has) {
+        const rect = h.t.ctx.rects.get(launcher.id) orelse return error.MissingLauncherRect;
+        h.t.moveTo(rect.x + rect.w / 2, rect.y + rect.h / 2);
+        h.t.advance(0.75);
+        try testing.expectEqualStrings("Open Demo board from demo-board", h.t.tooltipText() orelse return error.MissingLauncherTooltip);
+        h.t.moveTo(10, 10);
+    }
+    h.t.ctx.focus = launcher.id;
+    h.t.ctx.keyboard_modality = true;
+    h.t.key(.enter);
+    h.t.settle(0.1);
+    try testing.expectEqual(@as(usize, 1), h.a.panels.tabs.items.len);
+    const s = h.a.panels.tabs.items[0].browser.?.mcp_app orelse return error.NotAnMcpAppTab;
+    try testing.expectEqualStrings("Demo board", s.title);
+    try testing.expect(std.mem.indexOf(u8, s.tool_input_json orelse "", "synthetic") != null);
+}
+
 test "a link opens beside the chat at the side pane's width" {
     var h: Harness = undefined;
     try h.init();

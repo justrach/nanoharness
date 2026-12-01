@@ -168,6 +168,23 @@ pub fn fetchToolBlob(blob_ref: []const u8) Request(struct { blobRef: []const u8 
     return .{ .method = "FetchToolBlob", .params = .{ .blobRef = blob_ref } };
 }
 
+// ── MCP apps (SEP-1865) ─────────────────────────────────────────────
+// Local engine only: never forwarded to another device. `cwd` is the one
+// folder the server's config is read from, the same for the list, the
+// fetch and every call of one app (app_mcp_apps.zig).
+
+pub fn mcpAppList(server: []const u8, cwd: ?[]const u8) Request(struct { serverName: []const u8, cwd: ?[]const u8 }) {
+    return .{ .method = "McpAppList", .params = .{ .serverName = server, .cwd = cwd } };
+}
+
+pub fn mcpAppFetchResource(server: []const u8, uri: []const u8, cwd: ?[]const u8) Request(struct { serverName: []const u8, resourceUri: []const u8, cwd: ?[]const u8 }) {
+    return .{ .method = "McpAppFetchResource", .params = .{ .serverName = server, .resourceUri = uri, .cwd = cwd } };
+}
+
+pub fn mcpAppCallTool(server: []const u8, tool: []const u8, arguments: ?@import("std").json.Value, cwd: ?[]const u8) Request(struct { serverName: []const u8, toolName: []const u8, arguments: ?@import("std").json.Value, cwd: ?[]const u8 }) {
+    return .{ .method = "McpAppCallTool", .params = .{ .serverName = server, .toolName = tool, .arguments = arguments, .cwd = cwd } };
+}
+
 /// A host's update status, as a stream (settings/devices/updates.rs).
 pub fn updateStatus(target: []const u8) Request(struct { targetDeviceId: []const u8 }) {
     return .{ .method = "UpdateStatus", .params = .{ .targetDeviceId = target } };

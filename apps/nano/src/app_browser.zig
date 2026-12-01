@@ -392,7 +392,9 @@ pub fn syncNative(a: *App, c: *nanoui.ui.Context) void {
         const visible = is_local and active == b and a.panels.host_open and b.belongsTo(a.selected) and !modal;
         if (visible) b.ensureNative();
         if (b.mcp_app) |s| {
-            if (visible) {
+            // Mounted only once its HTML is in: until then the panel draws
+            // the loading text or the error, never an empty web view.
+            if (visible and s.readyToShow()) {
                 if (c.rects.get(b.body_node)) |rect| {
                     if (rect.w > 0 and rect.h > 0 and !overlayCovers(c, rect)) {
                         s.mount(nanoui.objc.msg(nanoui.objc.Object, window.nswindow, "contentView", .{}), rect);

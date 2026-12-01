@@ -1,4 +1,4 @@
-//! Real hidden macOS WKWebView integration test for the SEP-1865 double-sandbox host.
+//! Real hidden macOS WKWebView integration tests for the SEP-1865 double-sandbox host.
 const std = @import("std");
 const builtin = @import("builtin");
 const json = std.json;
@@ -71,7 +71,7 @@ const app_fixture_html =
     \\    if (d.id === 1 && d.result) {
     \\      var ctx = d.result.hostContext || {};
     \\      var vars = (ctx.styles && ctx.styles.variables) || {};
-    \\      if (ctx.account && ctx.account.codegraffEmail === "rach@standardharness.com") gotAccount = true;
+    \\      if (ctx.account && ctx.account.codegraffEmail === "user@example.com") gotAccount = true;
     \\      if (d.result.protocolVersion === "2026-01-26" && typeof vars["--color-background-primary"] === "string") {
     \\        send({ jsonrpc: "2.0", method: "ui/notifications/initialized" });
     \\      }
@@ -135,30 +135,107 @@ const app_fixture_html =
     \\</script></body></html>
 ;
 
+/// Every message the native host bridged to Zig, as it arrived.
+const Seen = struct {
+    msgs: std.ArrayList([]u8) = .empty,
+
+    fn record(s: *Seen, raw: []const u8) void {
+        const copy = testing.allocator.dupe(u8, raw) catch return;
+        s.msgs.append(testing.allocator, copy) catch testing.allocator.free(copy);
+    }
+
+    fn any(s: *const Seen, needle: []const u8) bool {
+        for (s.msgs.items) |m| if (std.mem.indexOf(u8, m, needle) != null) return true;
+        return false;
+    }
+
+    fn deinit(s: *Seen) void {
+        for (s.msgs.items) |m| testing.allocator.free(m);
+        s.msgs.deinit(testing.allocator);
+    }
+};
+
+/// A hidden window, a real `McpAppNative` on a session, every bridged
+/// message recorded in `seen` before the session handles it.
+const Rig = struct {
+    a: App,
+    s: *mcp_apps.Session,
+    seen: Seen = .{},
+    native: *@import("mcp_app_native.zig").McpAppNative,
+    window: nanoui.objc.Object,
+
+    fn init(r: *Rig, spec: mcp_apps.LaunchSpec) !void {
+        const objc = nanoui.objc;
+        _ = objc.msg(objc.Object, objc.class("NSApplication"), "sharedApplication", .{});
+        r.a = .init(testing.allocator, testing.io, 1);
+        r.seen = .{};
+        r.s = try mcp_apps.Session.create(&r.a, "chat-e2e", spec, null);
+        r.native = try @import("mcp_app_native.zig").McpAppNative.create(testing.allocator, .{
+            .ctx = r,
+            .on_message = struct {
+                fn f(ctx: *anyopaque, raw: []const u8) void {
+                    const rig: *Rig = @ptrCast(@alignCast(ctx));
+                    rig.seen.record(raw);
+                    rig.s.handleBridgeMessage(raw);
+                }
+            }.f,
+            .on_state = struct {
+                fn f(_: *anyopaque) void {}
+            }.f,
+        });
+        r.s.native = r.native;
+        r.window = objc.msg(
+            objc.Object,
+            objc.alloc("NSWindow"),
+            "initWithContentRect:styleMask:backing:defer:",
+            .{ objc.CGRect{ .size = .{ .width = 520, .height = 420 } }, @as(objc.NSUInteger, 0), @as(objc.NSUInteger, 2), objc.NO },
+        );
+        r.native.mount(objc.msg(objc.Object, r.window, "contentView", .{}), .{ .x = 0, .y = 0, .w = 520, .h = 420 });
+    }
+
+    fn load(r: *Rig, html: []const u8, meta: bool) !void {
+        const shell = try host.buildHostShellHtmlWith(testing.allocator, html, .{}, meta);
+        defer testing.allocator.free(shell);
+        try r.native.loadShell(r.s.id, shell, host.buildShellCsp(), &.{});
+    }
+
+    fn deinit(r: *Rig) void {
+        r.s.destroy();
+        nanoui.objc.release(r.window);
+        r.seen.deinit();
+        r.a.deinit();
+    }
+};
+
 test "isolated WKWebView enforces double sandbox and completes full SEP-1865 round-trip" {
     if (builtin.os.tag != .macos) return error.SkipZigTest;
     const objc = nanoui.objc;
     const pool = objc.Pool.push();
     defer pool.pop();
 
-    _ = objc.msg(objc.Object, objc.class("NSApplication"), "sharedApplication", .{});
-
-    var a: App = .init(testing.allocator, testing.io, 1);
-    defer a.deinit();
-    a.account.codegraff.signed_in = true;
-    a.account.codegraff.who = try testing.allocator.dupe(u8, "rach@standardharness.com");
-
-    const s = try mcp_apps.Session.create(&a, "chat-e2e", .{
+    var r: Rig = undefined;
+    try r.init(.{
         .server_name = "studio",
         .resource_uri = "ui://studio/card.html",
         .tool_name = "open_studio",
         .title = "Studio E2E",
         .tool_input_json = "{\"node\":\"hero\"}",
         .tool_result_json = "{\"content\":[],\"structuredContent\":{\"ready\":true}}",
-    }, null);
-    defer s.destroy();
+    });
+    defer r.deinit();
+    const s = r.s;
+    r.a.account.codegraff.signed_in = true;
+    r.a.account.codegraff.who = try testing.allocator.dupe(u8, "user@example.com");
+    // The account reaches an app only for a server it was shared with.
+    mcp_apps.setAccountShared(&r.a, "studio", true);
 
     s.allowed_app_tools = blk: {
+        const list = try testing.allocator.alloc([]u8, 1);
+        list[0] = try testing.allocator.dupe(u8, "allowed_ping");
+        break :blk list;
+    };
+    // Read-only, so the call runs without asking the person.
+    s.read_only_tools = blk: {
         const list = try testing.allocator.alloc([]u8, 1);
         list[0] = try testing.allocator.dupe(u8, "allowed_ping");
         break :blk list;
@@ -180,39 +257,14 @@ test "isolated WKWebView enforces double sandbox and completes full SEP-1865 rou
     var mock_tool: MockTool = .{};
     s.tool_call_override = .{ .ctx = &mock_tool, .func = MockTool.invoke };
 
-    const native = try @import("mcp_app_native.zig").McpAppNative.create(testing.allocator, .{
-        .ctx = s,
-        .on_message = struct {
-            fn f(ctx: *anyopaque, raw: []const u8) void {
-                const sess: *mcp_apps.Session = @ptrCast(@alignCast(ctx));
-                sess.handleBridgeMessage(raw);
-            }
-        }.f,
-        .on_state = struct {
-            fn f(_: *anyopaque) void {}
-        }.f,
-    });
-    s.native = native;
-
     // Confirm ephemeral nonPersistentDataStore.
-    const cfg = objc.msg(objc.Object, native.view, "configuration", .{});
+    const cfg = objc.msg(objc.Object, r.native.view, "configuration", .{});
     const store = objc.msg(objc.Object, cfg, "websiteDataStore", .{});
     try testing.expect(!objc.msg(objc.BOOL, store, "isPersistent", .{}));
+    // No white slab behind an app that hasn't painted.
+    try testing.expect(!objc.msg(objc.BOOL, objc.msg(objc.Object, r.native.view, "valueForKey:", .{objc.nsString("drawsBackground")}), "boolValue", .{}));
 
-    const window = objc.msg(
-        objc.Object,
-        objc.alloc("NSWindow"),
-        "initWithContentRect:styleMask:backing:defer:",
-        .{ objc.CGRect{ .size = .{ .width = 520, .height = 420 } }, @as(objc.NSUInteger, 0), @as(objc.NSUInteger, 2), objc.NO },
-    );
-    defer objc.release(window);
-    const parent = objc.msg(objc.Object, window, "contentView", .{});
-    native.mount(parent, .{ .x = 0, .y = 0, .w = 520, .h = 420 });
-
-    const csp: host.Csp = .{};
-    const shell = try host.buildHostShellHtml(testing.allocator, app_fixture_html, csp);
-    defer testing.allocator.free(shell);
-    try native.loadShell(s.id, shell, host.buildShellCsp(), &.{});
+    try r.load(app_fixture_html, true);
 
     // Pump NSRunLoop until initial handshake + calls complete, then trigger live dark theme push.
     var pushed_theme = false;
@@ -233,4 +285,78 @@ test "isolated WKWebView enforces double sandbox and completes full SEP-1865 rou
     try testing.expect(pushed_theme);
     try testing.expect(mock_tool.called);
     try testing.expectEqualStrings("E2E_ALL_GREEN", s.context_note orelse "");
+    // The app frame's direct `messageHandlers` post never reached Zig: the
+    // isMainFrame guard dropped it, not a later message overwriting it.
+    try testing.expect(r.seen.msgs.items.len > 0);
+    try testing.expect(!r.seen.any("SPOOFED_SUBFRAME"));
+    // An unlisted method is answered -32601 by the shell itself (the app saw
+    // it: `unk`), and never reaches Zig.
+    try testing.expect(!r.seen.any("ui/does-not-exist"));
+}
+
+const reload_fixture_html =
+    \\<!doctype html><html><head></head><body><script>
+    \\(function(){
+    \\  function send(o){ window.parent.postMessage(o, "*"); }
+    \\  if (window.name !== "reloaded") {
+    \\    window.name = "reloaded";
+    \\    send({ jsonrpc: "2.0", method: "ui/notifications/size-changed", params: { height: 100 } });
+    \\    setTimeout(function(){ location.reload(); }, 150);
+    \\  } else {
+    \\    // The second document: nothing it sends may reach the host.
+    \\    setInterval(function(){
+    \\      send({ jsonrpc: "2.0", method: "ui/notifications/size-changed", params: { height: 200 } });
+    \\    }, 50);
+    \\  }
+    \\})();
+    \\</script></body></html>
+;
+
+test "an app frame that loads itself again loses the bridge, and the host says so" {
+    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    const pool = nanoui.objc.Pool.push();
+    defer pool.pop();
+    var r: Rig = undefined;
+    try r.init(.{ .server_name = "studio", .resource_uri = "ui://studio/reload.html", .tool_name = "open_studio" });
+    defer r.deinit();
+    try r.load(reload_fixture_html, true);
+    var step: usize = 0;
+    while (step < 40 and !r.s.frame_navigated) : (step += 1) nanoui.runFor(0.1);
+    nanoui.runFor(0.5);
+    try testing.expect(r.s.frame_navigated);
+    try testing.expectEqual(mcp_apps.ErrorKind.navigated, r.s.err_kind);
+    try testing.expect(r.seen.any("\"height\":100"));
+    try testing.expect(!r.seen.any("\"height\":200"));
+}
+
+/// Reports whether a fetch to an origin the app never declared was stopped
+/// by CSP (`securitypolicyviolation`). Its script runs ahead of any `<head>`.
+const csp_fixture_html =
+    \\<script>
+    \\(function(){
+    \\  var blocked = false;
+    \\  document.addEventListener("securitypolicyviolation", function(){ blocked = true; });
+    \\  function report(){
+    \\    window.parent.postMessage({ jsonrpc: "2.0", method: "ui/notifications/size-changed", params: { height: blocked ? 1 : 2 } }, "*");
+    \\  }
+    \\  try { fetch("https://undeclared.example.invalid/x").catch(function(){}).finally(function(){ setTimeout(report, 50); }); }
+    \\  catch (_) { setTimeout(report, 50); }
+    \\})();
+    \\</script><!-- <head> --><head></head><body>csp</body>
+;
+
+test "a script ahead of <head> can't reach an undeclared origin, by the app's meta CSP or the shell's header alone" {
+    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    const pool = nanoui.objc.Pool.push();
+    defer pool.pop();
+    for ([_]bool{ true, false }) |meta| {
+        var r: Rig = undefined;
+        try r.init(.{ .server_name = "studio", .resource_uri = "ui://studio/csp.html", .tool_name = "open_studio" });
+        defer r.deinit();
+        try r.load(csp_fixture_html, meta);
+        var step: usize = 0;
+        while (step < 50 and r.s.preferred_height == null) : (step += 1) nanoui.runFor(0.1);
+        // 1: blocked by CSP. 2: the fetch went out (only a network error stopped it).
+        try testing.expectEqual(@as(?f32, 1), r.s.preferred_height);
+    }
 }

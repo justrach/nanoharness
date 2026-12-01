@@ -115,67 +115,177 @@ pub fn draw(c: *ui.Context, a: *App, k: theme.Colors, b: *Browser) void {
     }
 }
 
-fn drawMcpApp(c: *ui.Context, a: *App, k: theme.Colors, b: *Browser, s: *@import("app_mcp_apps.zig").Session) void {
-    {
-        const bar = ui.div(c).row().wFull().h(38).px(10).gap(6).itemsCenter().border(k.border).borderW(1);
-        defer bar.end();
-        icons.icon(c, .widget, 13, k.accent, 0);
-        kit.fadeText(c, s.title, .{ .size = 12, .weight = .medium, .color = k.text }, 220);
-        {
-            const pill = ui.div(c).row().h(20).px(6).itemsCenter().rounded(5).bg(k.ink(0.06));
-            defer pill.end();
-            ui.text(c, s.server_name, .{ .size = 10.5, .color = k.muted });
-        }
-        {
-            const acct = @import("app_mcp_apps.zig").resolveHostAccount(a, s.parent);
-            const who_label = if (acct.codegraff_email) |em|
-                c.print("CodeGraff · {s}", .{em})
-            else if (acct.harness_email) |em|
-                c.print("Harness · {s}", .{em})
-            else
-                // A state, not a call to action: the pill isn't a control.
-                "Not signed in";
-            const signed_in = acct.codegraff_email != null or acct.harness_email != null;
-            const acct_pill = ui.div(c).row().h(20).px(6).itemsCenter().rounded(5).bg(if (signed_in) k.accent.alpha(0.14) else k.warning.alpha(0.14));
-            defer acct_pill.end();
-            ui.text(c, who_label, .{ .size = 10.5, .weight = .medium, .color = if (signed_in) k.accent else k.warning });
-        }
-        if (s.context_note != null) {
-            const ctx_pill = ui.div(c).row().h(20).px(6).itemsCenter().rounded(5).bg(k.success.alpha(0.14));
-            defer ctx_pill.end();
-            ui.text(c, "Context synced", .{ .size = 10.5, .weight = .medium, .color = k.success });
-        }
-        ui.spacer(c);
-        const fullscreen = s.display_mode == .fullscreen;
-        if (kit.iconButton(c, k, .@"expand-arrows", .{
-            .size = 24,
-            .icon = 13,
-            .tip = .{ .text = if (fullscreen) "Restore inline view" else "Expand fullscreen" },
-        })) s.toggleDisplayMode();
-        // The same Reload as the browser bar's, and the same key (`browserReload`).
-        if (kit.iconButton(c, k, .refresh, .{
-            .size = 24,
-            .icon = 13,
-            .label = "Reload",
-            .tip = .{ .text = @import("view_tooltip.zig").withKey(c, &a.settings, "Reload MCP App", "browserReload") },
-        })) b.reload();
-    }
-    const err_msg = s.err orelse if (b.notice.text().len > 0) b.notice.text() else null;
-    if (err_msg) |msg| {
-        const notice = ui.div(c).column().wFull().px(12).py(8);
-        defer notice.end();
-        ui.text(c, msg, .{ .size = 12, .wrap = true, .color = k.danger });
-    }
-    const body = ui.div(c).column().wFull().grow().h(0).center().gap(8);
+const mcp_apps = @import("app_mcp_apps.zig");
+
+/// An MCP app's panel: who it comes from, what it is doing, what it asks
+/// for, what went wrong and what to do, then the app itself.
+fn drawMcpApp(c: *ui.Context, a: *App, k: theme.Colors, b: *Browser, s: *mcp_apps.Session) void {
+    s.syncDisplay();
+    // After an engine restart the app loads again by itself.
+    if (s.err_kind == .engine_down and !s.loading and a.engine.up()) s.fetchResource();
+    mcpHeader(c, a, k, b, s);
+    if (s.activity) |act| mcpActivity(c, k, act);
+    if (s.prompt) |p| mcpPrompt(c, k, s, p);
+    if (s.err) |detail| mcpError(c, a, k, b, s, detail);
+    const body = ui.div(c).column().wFull().grow().h(0).px(16).center().gap(8);
     defer body.end();
     b.body_node = c.node(body.index).id;
-    if (s.loading) {
-        ui.text(c, "Loading MCP App…", .{ .size = 12, .color = k.muted });
-    } else if (builtin.os.tag != .macos) {
-        ui.text(c, "Interactive MCP Apps require macOS WebKit.", .{ .size = 12, .color = k.muted });
-    } else if (a.window == null) {
-        ui.text(c, "MCP App surface", .{ .size = 12, .color = k.faint });
+    if (s.readyToShow()) return;
+    if (builtin.os.tag != .macos) {
+        ui.text(c, "Apps open on macOS.", .{ .size = 12, .color = k.muted });
+        return;
     }
+    if (s.loading) {
+        ui.key(c, "mcp-app-loading");
+        ui.text(c, c.print("Loading {s}…", .{s.title}), .{ .size = 12, .color = k.muted });
+    }
+    // The tool's own result while the app loads, or when it can't.
+    if (s.loading or s.err != null) if (mcp_apps.resultText(c.alloc(), s.tool_result_json)) |text| {
+        const room = @max(120, if (c.rects.get(b.body_node)) |r| r.w - 32 else 320);
+        const col = ui.div(c).column().w(@min(room, 520)).gap(4);
+        defer col.end();
+        ui.text(c, "Tool result", .{ .size = 11, .weight = .medium, .color = k.faint });
+        ui.text(c, text, .{ .size = 12, .line_height = 18, .wrap = true, .color = k.text.alpha(0.85) });
+    };
+}
+
+fn mcpHeader(c: *ui.Context, a: *App, k: theme.Colors, b: *Browser, s: *mcp_apps.Session) void {
+    const tip = @import("view_tooltip.zig");
+    const bar = ui.div(c).row().wFull().h(40).pl(10).pr(4).gap(8).itemsCenter().border(k.border).borderW(1);
+    defer bar.end();
+    @import("view_settings_mcp.zig").serverMark(c, a, k, s.server_name, 20);
+    {
+        // The name takes what the buttons leave; it shortens, they stay.
+        const names = ui.div(c).row().grow().w(0).gap(6).itemsCenter().clip();
+        defer names.end();
+        const room = if (c.rects.get(c.node(names.index).id)) |r| r.w else 180;
+        const server_w = @min(c.text.width(s.server_name, .{ .size = 11 }), room * 0.4);
+        kit.ellipsisText(c, s.title, .{ .size = 12.5, .weight = .medium, .color = k.text }, @max(40, room - server_w - 12));
+        kit.ellipsisText(c, s.server_name, .{ .size = 11, .color = k.muted }, server_w);
+    }
+    if (mcp_apps.accountShared(a, s.server_name) and s.err == null) {
+        var pill = ui.div(c).row().h(22).px(7).itemsCenter().roundedFull().bg(k.accent.alpha(if (k.dark) 0.16 else 0.12));
+        pill = tip.on(pill, k, .{ .text = c.print("{s} can see your account email, agent and model. Change it in Settings → MCP servers.", .{s.server_name}) });
+        defer pill.end();
+        ui.text(c, "Account shared", .{ .size = 11, .weight = .medium, .color = k.accent.mix(if (k.dark) ui.Color.white else ui.Color.black, if (k.dark) 0.2 else 0.35) });
+    }
+    const zoomed = if (a.view.strip.expanded) |e| e == .host else false;
+    const zoom_label = if (zoomed) "Restore panes" else "Zoom panel";
+    ui.key(c, "mcp-app-zoom");
+    if (kit.iconButton(c, k, .@"expand-arrows", .{
+        .size = 32,
+        .icon = 13,
+        .on = zoomed,
+        .label = zoom_label,
+        .tip = .{ .text = tip.withChord(c, zoom_label, @import("shortcuts.zig").zoom_pane) },
+    })) @import("view_tab_strip.zig").queue(a, .{ .zoom = .host });
+    // The browser bar's Reload, with its key (`browserReload`).
+    ui.key(c, "mcp-app-reload");
+    if (kit.iconButton(c, k, .refresh, .{
+        .size = 32,
+        .icon = 13,
+        .label = "Reload",
+        .tip = .{ .text = tip.withKey(c, &a.settings, "Reload app", "browserReload") },
+    })) b.reload();
+}
+
+/// The app's latest tool call, so nothing it runs goes unseen.
+fn mcpActivity(c: *ui.Context, k: theme.Colors, act: mcp_apps.Activity) void {
+    ui.key(c, "mcp-app-activity");
+    const line = ui.div(c).row().wFull().h(26).px(12).gap(6).itemsCenter().bg(k.ink(if (k.dark) 0.035 else 0.025));
+    defer line.end();
+    const tool = act.toolName();
+    switch (act.state) {
+        .running => {
+            icons.icon(c, .refresh, 12, k.muted, 0);
+            ui.text(c, c.print("Running {s}…", .{tool}), .{ .size = 11.5, .color = k.muted });
+        },
+        .failed => {
+            icons.icon(c, .@"danger-triangle", 12, k.danger, 0);
+            kit.ellipsisText(c, c.print("{s} failed: {s}", .{ tool, act.detailText() }), .{ .size = 11.5, .color = k.danger }, 420);
+        },
+        .blocked => {
+            icons.icon(c, .@"danger-triangle", 12, k.warning, 0);
+            ui.text(c, c.print("Blocked: {s} {s}", .{ tool, act.detailText() }), .{ .size = 11.5, .color = k.muted });
+        },
+    }
+}
+
+fn panelButton(c: *ui.Context, k: theme.Colors, label: []const u8, primary: bool) bool {
+    ui.key(c, c.print("mcp-btn-{s}", .{label}));
+    var d = kit.pressFeedback(ui.div(c).row().h(32).px(12).itemsCenter().rounded(8).control());
+    d = if (primary) d.bg(k.solid).hover(k.solid.alpha(0.88)) else d.border(k.border).borderW(1).hover(k.hover);
+    const clicked = @import("control_behavior.zig").activate(c, d, k, label, true, false);
+    defer d.end();
+    ui.text(c, label, .{ .size = 12, .weight = .medium, .color = if (primary) k.on_solid else k.text });
+    return clicked;
+}
+
+/// What the app asks the person for, answered here.
+fn mcpPrompt(c: *ui.Context, k: theme.Colors, s: *mcp_apps.Session, p: mcp_apps.Prompt) void {
+    ui.key(c, "mcp-app-prompt");
+    const box = ui.div(c).column().wFull().px(12).py(10).gap(8).bg(k.accent.alpha(if (k.dark) 0.08 else 0.05)).border(k.border).borderW(1);
+    defer box.end();
+    const room = if (c.rects.get(c.node(box.index).id)) |r| r.w - 24 else 360;
+    const words = ui.div(c).column().w(@max(120, room)).gap(4);
+    switch (p.kind) {
+        .message => {
+            ui.text(c, c.print("{s} suggests a message for this chat", .{s.server_name}), .{ .size = 12, .weight = .medium, .color = k.text });
+            ui.text(c, p.text, .{ .size = 12, .line_height = 18, .wrap = true, .color = k.text.alpha(0.85) });
+        },
+        .link => {
+            ui.text(c, c.print("{s} wants to open a page in your browser", .{s.server_name}), .{ .size = 12, .weight = .medium, .color = k.text });
+            ui.text(c, p.text, .{ .size = 12, .line_height = 18, .wrap = true, .mono = true, .color = k.text.alpha(0.85) });
+        },
+        .tool => {
+            ui.text(c, c.print("{s} wants to run {s}", .{ s.server_name, p.text }), .{ .size = 12, .weight = .medium, .color = k.text });
+            ui.text(c, "The server doesn't mark this tool read-only, so it may change things there.", .{ .size = 12, .line_height = 18, .wrap = true, .color = k.muted });
+        },
+    }
+    words.end();
+    const row = ui.div(c).row().gap(8).itemsCenter();
+    defer row.end();
+    switch (p.kind) {
+        .message => {
+            if (panelButton(c, k, "Insert into draft", true)) s.answer(.accept);
+            if (panelButton(c, k, "Dismiss", false)) s.answer(.decline);
+        },
+        .link => {
+            if (panelButton(c, k, "Open", true)) s.answer(.accept);
+            if (panelButton(c, k, "Cancel", false)) s.answer(.decline);
+        },
+        .tool => {
+            if (panelButton(c, k, "Allow once", true)) s.answer(.accept);
+            if (panelButton(c, k, "Always for this app", false)) s.answer(.always);
+            if (panelButton(c, k, "Deny", false)) s.answer(.decline);
+        },
+    }
+}
+
+/// What went wrong, why, and the one thing that can fix it.
+fn mcpError(c: *ui.Context, a: *App, k: theme.Colors, b: *Browser, s: *mcp_apps.Session, detail: []const u8) void {
+    ui.key(c, "mcp-app-error");
+    const box = ui.div(c).column().wFull().px(12).py(10).gap(6).bg(k.danger.alpha(if (k.dark) 0.08 else 0.05)).border(k.danger.alpha(0.2)).borderW(1);
+    defer box.end();
+    const room = if (c.rects.get(c.node(box.index).id)) |r| r.w - 24 else 360;
+    {
+        const words = ui.div(c).column().w(@max(120, room)).gap(2);
+        defer words.end();
+        ui.text(c, mcp_apps.headline(s.err_kind), .{ .size = 12, .line_height = 18, .weight = .medium, .wrap = true, .color = k.danger_muted });
+        if (detail.len > 0 and s.err_kind != .navigated) ui.text(c, detail, .{ .size = 11.5, .line_height = 17, .wrap = true, .color = k.muted });
+    }
+    const row = ui.div(c).row().gap(8).itemsCenter();
+    defer row.end();
+    switch (mcp_apps.remedy(s.err_kind)) {
+        .none => {},
+        .retry => if (panelButton(c, k, "Try again", false)) b.reload(),
+        .settings => if (panelButton(c, k, "Open MCP settings", false)) {
+            a.settings.setSection(.mcp);
+            @import("view_settings.zig").open(a);
+        },
+        .sign_in => if (panelButton(c, k, "Sign in to Codegraff", true)) @import("app_account.zig").signIn(a),
+    }
+    if (s.saved_view) |view| if (panelButton(c, k, "Show saved result", false)) @import("app_browser.zig").openSaved(a, s.parent, view);
 }
 
 fn drawBrowseViewport(c: *ui.Context, a: *App, k: theme.Colors, b: *Browser) void {
