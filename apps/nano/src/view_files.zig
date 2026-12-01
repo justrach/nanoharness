@@ -42,7 +42,7 @@ fn toolbar(c: *ui.Context, a: *App, k: theme.Colors) void {
             defer field.end();
             icons.icon(c, .magnifer, 12, k.faint, 0);
             const r = ui.textField(c, &a.panels.search, .{ .placeholder = "Search files", .width = .fill, .bare = true, .size = 11 });
-            if (r.changed) files.search(a);
+            if (r.changed) files.searchTyped(a);
         }
         const on = a.settings.get(.files_show_all);
         if (kit.iconButton(c, k, if (on) .eye else .@"eye-closed", .{ .icon = 14, .on = on, .color = if (on) k.text else k.muted, .tip = .{
@@ -118,8 +118,11 @@ fn status(c: *ui.Context, k: theme.Colors, text: []const u8, depth: u32) void {
 
 fn results(c: *ui.Context, a: *App, k: theme.Colors) void {
     const p = &a.panels;
-    if (p.searching) return status(c, k, "Searching…", 0);
-    if (p.results.len == 0) return status(c, k, "No files found.", 0);
+    switch (files.searchStatus(p.searching or p.search_due != null, p.results.len)) {
+        .searching => return status(c, k, "Searching…", 0),
+        .none_found => return status(c, k, "No files found.", 0),
+        .results => {},
+    }
     if (p.results.len >= 200) status(c, k, "Showing the first 200 matches", 0);
     for (p.results) |e| {
         ui.key(c, c.print("s-{s}", .{e.path}));
