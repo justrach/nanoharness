@@ -2138,7 +2138,8 @@ pub const App = struct {
     pub fn onNotice(a: *App, _: u64, r: rpc.Reply) void {
         switch (r) {
             .err => |e| {
-                if (std.mem.startsWith(u8, e, "unknown method") or std.mem.eql(u8, e, "not connected")) return;
+                // A scene's unanswered call is as an engine without the method.
+                if (std.mem.startsWith(u8, e, "unknown method") or std.mem.eql(u8, e, "not connected") or std.mem.eql(u8, e, "isn't in this scene")) return;
                 a.setNotice(e);
                 a.redraw();
             },
