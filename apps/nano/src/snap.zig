@@ -17,7 +17,9 @@
 //!                {"hover": [x, y]}, {"drag": [x1, y1, x2, y2]},
 //!                {"resize": [w, h]}, {"wait": 0.5},
 //!                {"expect": "text"}, {"expectNot": "text"},
-//!                {"snap": "name"}]}
+//!                {"snap": "name"}],
+//!      "record": false} // true: no settling between steps, to film motion
+//!                       // with {"wait": 0.033}, {"snap": ...} pairs
 //!
 //! Without a `snap` step it saves the last frame as `final.png`.
 //!
@@ -143,6 +145,7 @@ pub fn main(init: std.process.Init) !void {
     settle(&t, &a, transcripts, context_usage, init.arena.allocator());
 
     var snaps: usize = 0;
+    const record = flag(scene, "record");
     const steps = if (scene.get("steps")) |v| (if (v == .array) v.array.items else &.{}) else &.{};
     for (steps, 1..) |step, n| {
         if (step != .object) continue;
@@ -179,6 +182,10 @@ pub fn main(init: std.process.Init) !void {
             try save(&t, out, snaps, name);
             continue;
         }
+        // "record": true films motion: a step takes its own frames and no
+        // more, so `{"wait": 0.033}, {"snap": "f"}` pairs catch a tween
+        // mid-way instead of after it settles.
+        if (record) continue;
         settle(&t, &a, transcripts, context_usage, init.arena.allocator());
     }
     if (snaps == 0) try save(&t, out, 0, "final");
