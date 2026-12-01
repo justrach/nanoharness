@@ -17,6 +17,10 @@ pub const State = enum {
     /// The run failed, and the chat hasn't been seen since.
     failed,
     working,
+    /// The person asked a working run to stop (app_optimistic.zig
+    /// `interruptChat`) and it hasn't settled yet: still running, on its
+    /// way out, neither working on nor finished.
+    stopping,
     /// The run was working when the app last heard from it, longer ago than
     /// its heartbeat allows (`quiet_ms`): its outcome is unknown.
     stale,
@@ -29,7 +33,7 @@ pub const State = enum {
 
 /// What a state looks like wherever it is drawn: the sidebar's rows, the
 /// tab strip and the fullscreen pane captions all read this one table.
-pub const Glyph = enum { none, spinner, dot, ring, check };
+pub const Glyph = enum { none, spinner, square, dot, ring, check };
 pub const Role = enum { none, accent, danger, success, muted };
 pub const Look = struct { glyph: Glyph, role: Role, label: ?[]const u8 };
 
@@ -38,6 +42,8 @@ pub fn look(s: State) Look {
         .needs_you => .{ .glyph = .dot, .role = .accent, .label = "Needs you" },
         .failed => .{ .glyph = .dot, .role = .danger, .label = "Failed" },
         .working => .{ .glyph = .spinner, .role = .muted, .label = "Working" },
+        // The composer's Stopping badge draws the same small square.
+        .stopping => .{ .glyph = .square, .role = .muted, .label = "Stopping" },
         .stale => .{ .glyph = .dot, .role = .muted, .label = "No update" },
         .finished => .{ .glyph = .check, .role = .success, .label = "Done" },
         .unread => .{ .glyph = .ring, .role = .accent, .label = "Unread" },
@@ -50,9 +56,10 @@ pub fn look(s: State) Look {
 /// Needs you outranks everything.
 pub fn rank(s: State) u8 {
     return switch (s) {
-        .needs_you => 6,
-        .failed => 5,
-        .working => 4,
+        .needs_you => 7,
+        .failed => 6,
+        .working => 5,
+        .stopping => 4,
         .stale => 3,
         .finished => 2,
         .unread => 1,
@@ -128,14 +135,16 @@ pub fn succeededUnseen(chat: workspace.Chat, evidence: Evidence) bool {
 pub const quiet_ms = workspace.stale_ms;
 
 /// The state of one session. `question` is a question the transcript still
-/// holds open (app_question.zig `needsInput`).
-pub fn of(chat: workspace.Chat, session: ?workspace.Session, evidence: Evidence, question: bool, now_ms: i64) State {
+/// holds open (app_question.zig `needsInput`); `stopping` is a stop this
+/// client asked for and hasn't seen land (app_optimistic.zig `isStopping`).
+pub fn of(chat: workspace.Chat, session: ?workspace.Session, evidence: Evidence, question: bool, stopping: bool, now_ms: i64) State {
     if (question) return .needs_you;
     const row = session orelse return .idle;
     return switch (row.status) {
         // A question waits on the person however long that takes.
         .awaiting_input => .needs_you,
-        .working => if (now_ms - row.updated_ms > quiet_ms) .stale else .working,
+        // A quiet run's outcome is unknown, stop asked for or not.
+        .working => if (now_ms - row.updated_ms > quiet_ms) .stale else if (stopping) .stopping else .working,
         .errored => if (workspace.unseen(chat)) .failed else .idle,
         .idle => if (!workspace.unseen(chat)) .idle else if (succeededUnseen(chat, evidence)) .finished else .unread,
     };
@@ -215,26 +224,26 @@ fn track(steps: []const workspace.Session) !Evidence {
 test "session state: a successful turn finished unseen reads as finished" {
     const ev = try track(&.{ sessionRow(.working, now - 9_000, "turn-1"), sessionRow(.idle, now - 1_000, "turn-2") });
     try testing.expectEqual(Outcome.succeeded, ev.outcome);
-    try testing.expectEqual(State.finished, of(chatAt(now - 1_500, now - 60_000), sessionRow(.idle, now - 1_000, "turn-2"), ev, false, now));
+    try testing.expectEqual(State.finished, of(chatAt(now - 1_500, now - 60_000), sessionRow(.idle, now - 1_000, "turn-2"), ev, false, false, now));
 }
 
 test "session state: a stopped run with an unseen partial reply is unread, not finished" {
     // Working on a later turn, then settled with the earlier marker: a stop.
     const ev = try track(&.{ sessionRow(.idle, now - 90_000, "turn-1"), sessionRow(.working, now - 9_000, "turn-1"), sessionRow(.idle, now - 1_000, "turn-1") });
     try testing.expectEqual(Outcome.stopped, ev.outcome);
-    try testing.expectEqual(State.unread, of(chatAt(now - 1_500, now - 60_000), sessionRow(.idle, now - 1_000, "turn-1"), ev, false, now));
+    try testing.expectEqual(State.unread, of(chatAt(now - 1_500, now - 60_000), sessionRow(.idle, now - 1_000, "turn-1"), ev, false, false, now));
 }
 
 test "session state: a settled run first seen at boot proves nothing" {
     const ev = try track(&.{sessionRow(.idle, now - 1_000, "turn-1")});
     try testing.expectEqual(Outcome.unknown, ev.outcome);
-    try testing.expectEqual(State.unread, of(chatAt(now - 1_500, now - 60_000), sessionRow(.idle, now - 1_000, "turn-1"), ev, false, now));
+    try testing.expectEqual(State.unread, of(chatAt(now - 1_500, now - 60_000), sessionRow(.idle, now - 1_000, "turn-1"), ev, false, false, now));
 }
 
 test "session state: a success from before the chat was last seen does not mark a later message" {
     const ev: Evidence = .{ .outcome = .succeeded, .at_ms = now - 50_000 };
     // Seen after the success; a message arrived after that without a run.
-    try testing.expectEqual(State.unread, of(chatAt(now - 1_000, now - 40_000), sessionRow(.idle, now - 50_000, "turn-1"), ev, false, now));
+    try testing.expectEqual(State.unread, of(chatAt(now - 1_000, now - 40_000), sessionRow(.idle, now - 50_000, "turn-1"), ev, false, false, now));
     try testing.expect(!succeededUnseen(chatAt(now - 1_000, now - 40_000), ev));
     try testing.expect(succeededUnseen(chatAt(now - 1_000, now - 60_000), ev));
 }
@@ -243,23 +252,23 @@ test "session state: only a known success after the last look reads as finished"
     const chat = chatAt(now - 1_000, now - 50_000);
     const settled = sessionRow(.idle, now - 1_000, "turn-1");
     // A success at the very moment the chat was last seen was seen.
-    try testing.expectEqual(State.unread, of(chat, settled, .{ .outcome = .succeeded, .at_ms = now - 50_000 }, false, now));
-    try testing.expectEqual(State.finished, of(chat, settled, .{ .outcome = .succeeded, .at_ms = now - 49_999 }, false, now));
-    try testing.expectEqual(State.unread, of(chat, settled, .{ .outcome = .unknown, .at_ms = now - 1_000 }, false, now));
-    try testing.expectEqual(State.unread, of(chat, settled, .{ .outcome = .stopped, .at_ms = now - 1_000 }, false, now));
+    try testing.expectEqual(State.unread, of(chat, settled, .{ .outcome = .succeeded, .at_ms = now - 50_000 }, false, false, now));
+    try testing.expectEqual(State.finished, of(chat, settled, .{ .outcome = .succeeded, .at_ms = now - 49_999 }, false, false, now));
+    try testing.expectEqual(State.unread, of(chat, settled, .{ .outcome = .unknown, .at_ms = now - 1_000 }, false, false, now));
+    try testing.expectEqual(State.unread, of(chat, settled, .{ .outcome = .stopped, .at_ms = now - 1_000 }, false, false, now));
 }
 
 test "session state: a failed run is failed until seen, then idle" {
     const ev = try track(&.{ sessionRow(.working, now - 9_000, null), sessionRow(.errored, now - 1_000, null) });
     try testing.expectEqual(Outcome.stopped, ev.outcome);
-    try testing.expectEqual(State.failed, of(chatAt(now - 1_500, now - 60_000), sessionRow(.errored, now - 1_000, null), ev, false, now));
-    try testing.expectEqual(State.idle, of(chatAt(now - 1_500, now - 500), sessionRow(.errored, now - 1_000, null), ev, false, now));
+    try testing.expectEqual(State.failed, of(chatAt(now - 1_500, now - 60_000), sessionRow(.errored, now - 1_000, null), ev, false, false, now));
+    try testing.expectEqual(State.idle, of(chatAt(now - 1_500, now - 500), sessionRow(.errored, now - 1_000, null), ev, false, false, now));
 }
 
 test "session state: a seen chat is idle whatever the evidence" {
     const ev: Evidence = .{ .outcome = .succeeded, .at_ms = now - 1_000 };
-    try testing.expectEqual(State.idle, of(chatAt(now - 1_500, now - 500), sessionRow(.idle, now - 1_000, "turn-2"), ev, false, now));
-    try testing.expectEqual(State.idle, of(chatAt(0, 0), null, .{}, false, now));
+    try testing.expectEqual(State.idle, of(chatAt(now - 1_500, now - 500), sessionRow(.idle, now - 1_000, "turn-2"), ev, false, false, now));
+    try testing.expectEqual(State.idle, of(chatAt(0, 0), null, .{}, false, false, now));
 }
 
 test "session state: heartbeats and the idle reaper keep the evidence" {
@@ -282,6 +291,7 @@ test "session state: one table maps each state to its glyph, colour and words" {
         .{ .needs_you, .dot, .accent, "Needs you" },
         .{ .failed, .dot, .danger, "Failed" },
         .{ .working, .spinner, .muted, "Working" },
+        .{ .stopping, .square, .muted, "Stopping" },
         .{ .stale, .dot, .muted, "No update" },
         .{ .finished, .check, .success, "Done" },
         .{ .unread, .ring, .accent, "Unread" },
@@ -312,7 +322,7 @@ test "session state: needs you outranks every other state" {
     try testing.expectEqual(State.working, louder(.working, .finished));
     try testing.expectEqual(State.finished, louder(.unread, .finished));
     try testing.expect(wantsYou(.needs_you) and wantsYou(.failed));
-    for ([_]State{ .working, .stale, .finished, .unread, .idle }) |s| try testing.expect(!wantsYou(s));
+    for ([_]State{ .working, .stopping, .stale, .finished, .unread, .idle }) |s| try testing.expect(!wantsYou(s));
 }
 
 test "session state: the next session that needs you follows the list and wraps" {
@@ -336,18 +346,18 @@ test "session state: the next session that needs you follows the list and wraps"
 }
 
 test "session state: a question waits however long it takes" {
-    try testing.expectEqual(State.needs_you, of(chatAt(0, 0), sessionRow(.awaiting_input, now - 1_000, null), .{}, false, now));
-    try testing.expectEqual(State.needs_you, of(chatAt(0, 0), sessionRow(.awaiting_input, now - quiet_ms - 1, null), .{}, false, now));
-    try testing.expectEqual(State.needs_you, of(chatAt(now - 9_000, 0), sessionRow(.awaiting_input, now - 3 * std.time.ms_per_hour, null), .{}, false, now));
+    try testing.expectEqual(State.needs_you, of(chatAt(0, 0), sessionRow(.awaiting_input, now - 1_000, null), .{}, false, false, now));
+    try testing.expectEqual(State.needs_you, of(chatAt(0, 0), sessionRow(.awaiting_input, now - quiet_ms - 1, null), .{}, false, false, now));
+    try testing.expectEqual(State.needs_you, of(chatAt(now - 9_000, 0), sessionRow(.awaiting_input, now - 3 * std.time.ms_per_hour, null), .{}, false, false, now));
 }
 
 test "session state: a working run the app has not heard from is stale, never idle or done" {
     const quiet = sessionRow(.working, now - quiet_ms - 1, "turn-1");
     const ev: Evidence = .{ .outcome = .succeeded, .at_ms = now - 120_000 };
     // An unseen reply and an earlier success change nothing.
-    try testing.expectEqual(State.stale, of(chatAt(now - 50_000, now - 200_000), quiet, ev, false, now));
-    try testing.expectEqual(State.stale, of(chatAt(0, 0), quiet, .{}, false, now));
-    try testing.expectEqual(State.working, of(chatAt(0, 0), sessionRow(.working, now - quiet_ms, null), .{}, false, now));
+    try testing.expectEqual(State.stale, of(chatAt(now - 50_000, now - 200_000), quiet, ev, false, false, now));
+    try testing.expectEqual(State.stale, of(chatAt(0, 0), quiet, .{}, false, false, now));
+    try testing.expectEqual(State.working, of(chatAt(0, 0), sessionRow(.working, now - quiet_ms, null), .{}, false, false, now));
     // The engine's heartbeat is 15 s; three missed beats is quiet.
     try testing.expect(quiet_ms >= 3 * 15_000);
 }
@@ -369,4 +379,21 @@ test "session state: the session list feeds the tracker on each update" {
     const ev = sessions.outcomes.evidence("synthetic");
     try testing.expectEqual(Outcome.succeeded, ev.outcome);
     try testing.expectEqual(sessions.items[0].updated_ms, ev.at_ms);
+}
+
+test "session state: a stop asked for reads as stopping until the run settles" {
+    const running = sessionRow(.working, now - 1_000, "turn-1");
+    try testing.expectEqual(State.stopping, of(chatAt(0, 0), running, .{}, false, true, now));
+    try testing.expectEqual(State.working, of(chatAt(0, 0), running, .{}, false, false, now));
+    // Settled: the stop landed, whatever is still pending locally.
+    try testing.expectEqual(State.idle, of(chatAt(0, 0), sessionRow(.idle, now - 1_000, "turn-1"), .{}, false, true, now));
+    // A question still waits on the person; a quiet run is still unknown.
+    try testing.expectEqual(State.needs_you, of(chatAt(0, 0), running, .{}, true, true, now));
+    try testing.expectEqual(State.needs_you, of(chatAt(0, 0), sessionRow(.awaiting_input, now - 1_000, null), .{}, false, true, now));
+    try testing.expectEqual(State.stale, of(chatAt(0, 0), sessionRow(.working, now - quiet_ms - 1, null), .{}, false, true, now));
+    // Quieter than a run at work, louder than an unknown outcome, and
+    // never mistaken for a success or something that needs the person.
+    try testing.expect(rank(.stopping) < rank(.working) and rank(.stopping) > rank(.stale));
+    try testing.expect(!wantsYou(.stopping));
+    try testing.expect(look(.stopping).role != .success and look(.stopping).glyph != .spinner);
 }

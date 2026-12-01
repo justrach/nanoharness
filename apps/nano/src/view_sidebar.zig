@@ -577,7 +577,7 @@ const RowLookup = struct {
     }
 
     fn markOf(l: *const RowLookup, a: *const App, ch: workspace.Chat, now: i64) session_state.State {
-        return session_state.of(ch, l.sessionOf(a, ch.id), a.sessions.outcomes.evidence(ch.id), @import("app_question.zig").needsInput(a, ch.id), now);
+        return session_state.of(ch, l.sessionOf(a, ch.id), a.sessions.outcomes.evidence(ch.id), @import("app_question.zig").needsInput(a, ch.id), a.optimistic.isStopping(ch.id), now);
     }
 };
 
@@ -704,18 +704,18 @@ fn prepareItems(
         const row_h = if (zen) @as(f32, 30) else contextHeight(l.label, l.branch and ch.branch != null, show_updated, l.harness or l.icon);
         const is_pinned = !ch.archived and (if (pins.len > 4) pin_set.contains(ch.id) else pinned(pins, ch.id) != null);
         const sess = if (!ch.archived and (grouped or last_activity != .all)) lk.sessionOf(a, ch.id) else null;
-        const mark = session_state.of(ch, sess, a.sessions.outcomes.evidence(ch.id), false, by.now);
+        const mark = session_state.of(ch, sess, a.sessions.outcomes.evidence(ch.id), false, a.optimistic.isStopping(ch.id), by.now);
         if (!ch.archived) {
             if (last_activity.windowMs()) |ms| if (ch.timeMs() > 0) {
                 deadline(next_change, by.now, (ch.timeMs() +| ms) +| 1);
             };
             // A working run turns stale when it goes quiet; a question never expires.
-            if (!is_pinned and mark == .working and last_activity != .all) {
+            if (!is_pinned and (mark == .working or mark == .stopping) and last_activity != .all) {
                 deadline(next_change, by.now, (sess.?.updated_ms +| workspace.stale_ms) +| 1);
             }
         }
         if (!ch.archived and !is_pinned and last_activity != .all) {
-            if (mark != .working and mark != .needs_you and !last_activity.matches(ch.timeMs(), by.now)) {
+            if (mark != .working and mark != .stopping and mark != .needs_you and !last_activity.matches(ch.timeMs(), by.now)) {
                 out[idx] = .{};
                 continue;
             }
@@ -1581,7 +1581,7 @@ fn cornerWidthWith(c: *ui.Context, a: *const App, ch: workspace.Chat, hovered: b
 /// A transcript-owned question remains visible after the live session's
 /// 45-second status expires, including while a different pane is active.
 pub fn rowMark(a: *const App, ch: workspace.Chat) session_state.State {
-    return session_state.of(ch, workspace.sessionOf(a.sessions.items, ch.id), a.sessions.outcomes.evidence(ch.id), @import("app_question.zig").needsInput(a, ch.id), a.nowMs());
+    return session_state.of(ch, workspace.sessionOf(a.sessions.items, ch.id), a.sessions.outcomes.evidence(ch.id), @import("app_question.zig").needsInput(a, ch.id), a.optimistic.isStopping(ch.id), a.nowMs());
 }
 
 /// The expanded row's corner glyph slot.

@@ -696,6 +696,69 @@ test "queued follow-ups show on the open session's row in Zen and compact rows" 
     }
 }
 
+test "queued follow-ups: the row's chip counts the queue an optimistic removal shows" {
+    const queue = @import("queue.zig");
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    h.a.caps.queue = true;
+    h.a.caps.actions = true;
+    const rows = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\{"items":[{"id":"q1","text":"first synthetic follow-up"},{"id":"q2","text":"second synthetic follow-up"}]}
+    , .{});
+    defer rows.deinit();
+    try h.a.queue.replace(queue.items(rows.value));
+    h.a.engine.scene = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\{"RemoveQueuedMessage":{"removed":true}}
+    , .{});
+    h.t.settle(1);
+    try testing.expect(h.t.hasText("2 queued"));
+    // Removed on this frame, before the engine answers: the chip follows
+    // the tray, and a stale snapshot of the queue doesn't bring it back.
+    h.a.queueRemove("q1");
+    try testing.expectEqual(@as(?usize, 1), @import("app_queue.zig").queuedFor(&h.a, "a"));
+    try h.a.queue.replace(queue.items(rows.value));
+    @import("app_optimistic.zig").reconcileQueue(&h.a);
+    h.t.settle(1);
+    try testing.expect(h.t.hasText("1 queued"));
+    try testing.expect(!h.t.hasText("2 queued"));
+}
+
+test "unified status: a stop asked for reads Stopping on the row and the tab alike" {
+    const view_status = @import("view_status.zig");
+    const State = @import("session_state.zig").State;
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    // "a" sits in an inactive tab; "b" is open.
+    h.a.openChatInTab("b");
+    try replace(&h.a.sessions,
+        \\[{"chatId":"a","status":"working"}]
+    );
+    h.a.sessions.items[0].updated_ms = h.a.nowMs() - 1_000;
+    h.a.engine.scene = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\{"QueueCommand":{"ok":true}}
+    , .{});
+    @import("app_optimistic.zig").interruptChat(&h.a, "a");
+    try testing.expect(h.a.optimistic.isStopping("a"));
+    var drawn: std.ArrayList(view_status.Drawn) = .empty;
+    defer drawn.deinit(testing.allocator);
+    view_status.test_drawn = &drawn;
+    defer view_status.test_drawn = null;
+    h.t.settle(1);
+    try testing.expectEqual(@as(?State, .stopping), drawnFor(drawn.items, .sidebar, "a"));
+    try testing.expectEqual(@as(?State, .stopping), drawnFor(drawn.items, .tab, "a"));
+    // Once the run settles the stop has landed: no glyph is left behind.
+    try replace(&h.a.sessions,
+        \\[{"chatId":"a","status":"idle"}]
+    );
+    @import("app_optimistic.zig").reconcileSessions(&h.a);
+    try testing.expect(!h.a.optimistic.isStopping("a"));
+    drawn.clearRetainingCapacity();
+    h.t.settle(1);
+    try testing.expect(drawnFor(drawn.items, .sidebar, "a") != State.stopping);
+}
+
 test "unified strip: hidden errors take precedence over streaming without stealing focus" {
     var h: Harness = undefined;
     try h.init(true);

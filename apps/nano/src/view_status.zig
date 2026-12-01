@@ -17,7 +17,7 @@ pub const State = session_state.State;
 /// A chat's state, with what only the app knows: a question its transcript
 /// still holds and the outcome the session tracker saw.
 pub fn of(a: *const App, ch: workspace.Chat) State {
-    return session_state.of(ch, workspace.sessionOf(a.sessions.items, ch.id), a.sessions.outcomes.evidence(ch.id), @import("app_question.zig").needsInput(a, ch.id), a.nowMs());
+    return session_state.of(ch, workspace.sessionOf(a.sessions.items, ch.id), a.sessions.outcomes.evidence(ch.id), @import("app_question.zig").needsInput(a, ch.id), a.optimistic.isStopping(ch.id), a.nowMs());
 }
 
 pub fn ofId(a: *const App, id: ?[]const u8) State {
@@ -97,6 +97,8 @@ pub fn glyph(c: *ui.Context, k: theme.Colors, s: State, o: Options) bool {
     switch (l.glyph) {
         .none => {},
         .spinner => kit.snake(c, k),
+        // The composer's Stopping badge's square, at the dot's size.
+        .square => ui.div(c).size(o.dot, o.dot).rounded(1.5).bg(col).end(),
         .dot => kit.dot(c, o.dot, if (s == .stale) col.alpha(0.6) else col),
         .ring => ui.div(c).size(o.dot, o.dot).rounded(o.dot / 2).border(col).borderW(1.5).end(),
         .check => icons.icon(c, .check, @min(11, o.box), col, 0),
