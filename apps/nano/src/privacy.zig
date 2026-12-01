@@ -97,6 +97,7 @@ const gated = [_]struct { file: []const u8, text: []const u8, start: []const u8,
     .{ .file = "updates_host.zig", .text = @embedFile("updates_host.zig"), .start = "pub fn forEngine(", .token = "privacy.zig\").updateChecksOff(" },
     .{ .file = "updates_host.zig", .text = @embedFile("updates_host.zig"), .start = "pub fn runUpdateCli(", .token = "privacy.zig\").updateChecksOff(" },
     .{ .file = "updates_host.zig", .text = @embedFile("updates_host.zig"), .start = "pub fn fetchLatest(", .token = "self.network_block" },
+    .{ .file = "updates_host.zig", .text = @embedFile("updates_host.zig"), .start = "pub fn handle(", .token = "u.network_block" },
     .{ .file = "view_settings_mcp.zig", .text = @embedFile("view_settings_mcp.zig"), .start = "pub fn logoNetwork(", .token = "backgroundNetworkAllowed(" },
     .{ .file = "view_settings_mcp.zig", .text = @embedFile("view_settings_mcp.zig"), .start = "fn logoTile(", .token = "logoNetwork(" },
 };

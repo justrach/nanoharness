@@ -81,14 +81,14 @@ test "DO_NOT_TRACK / HARNESS_OFFLINE: Check for updates says why instead of doin
     try testing.expect(a.updates.appFailed() == null);
     try env.put("DO_NOT_TRACK", "1");
     updates.checkForUpdates(&a);
-    try testing.expectEqualStrings("Update checks are off because DO_NOT_TRACK is on.", a.updates.appFailed().?);
+    try testing.expectEqualStrings("Update checks are off because DO_NOT_TRACK is on.", a.updates.appFailed() orelse return error.CheckFailedSilently);
     a.updates.desktop_update = true;
     var buf: [256]u8 = undefined;
     const summary = updates.updateSummary(&buf, &a, a.nowMs());
     try testing.expect(std.mem.indexOf(u8, summary.line, "DO_NOT_TRACK is on") != null);
     try env.put("HARNESS_OFFLINE", "1");
     updates.checkForUpdates(&a);
-    try testing.expectEqualStrings("Update checks are off because HARNESS_OFFLINE is on.", a.updates.appFailed().?);
+    try testing.expectEqualStrings("Update checks are off because HARNESS_OFFLINE is on.", a.updates.appFailed() orelse return error.CheckFailedSilently);
 }
 
 test "DO_NOT_TRACK / HARNESS_OFFLINE stop MCP server logo fetches; unset fetches as on main" {

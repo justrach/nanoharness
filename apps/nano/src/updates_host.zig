@@ -1944,6 +1944,17 @@ test "updates: the feed falls back to latest.txt and refuses an empty version" {
     try testing.expectEqualStrings("manifest.json has an empty version", (try u.fetchLatest(arena.allocator())).err);
 }
 
+fn expectCheckRefused(u: *Updater, want: []const u8) !void {
+    switch (try handle(u, testing.allocator, .check)) {
+        .failed => |got| try testing.expectEqualStrings(want, got),
+        .ok => |body| {
+            testing.allocator.free(body);
+            return error.CheckAcceptedUnderKillswitch;
+        },
+        .bad_params => return error.UnexpectedBadParams,
+    }
+}
+
 test "updates: DO_NOT_TRACK or HARNESS_OFFLINE fail a check with the reason and never fetch" {
     var fh: FakeHttp = .{ .routes = &.{.{ .suffix = "/manifest.json", .status = 200, .body = "{\"version\":\"9.9.9\"}" }} };
     var fr: FakeRestart = .{};
@@ -1959,12 +1970,12 @@ test "updates: DO_NOT_TRACK or HARNESS_OFFLINE fail a check with the reason and 
     try testing.expectEqualStrings("{\"ok\":true}", ok);
 
     u.network_block = @import("privacy.zig").updateChecksOff(.fromGet(null, "1"));
-    try testing.expectEqualStrings("Update checks are off because HARNESS_OFFLINE is on.", (try handle(&u, testing.allocator, .check)).failed);
+    try expectCheckRefused(&u, "Update checks are off because HARNESS_OFFLINE is on.");
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     try testing.expectEqualStrings("Update checks are off because HARNESS_OFFLINE is on.", (try u.fetchLatest(arena.allocator())).err);
     u.network_block = @import("privacy.zig").updateChecksOff(.fromGet("1", null));
-    try testing.expectEqualStrings("Update checks are off because DO_NOT_TRACK is on.", (try handle(&u, testing.allocator, .check)).failed);
+    try expectCheckRefused(&u, "Update checks are off because DO_NOT_TRACK is on.");
     try testing.expectEqual(@as(usize, 0), fh.calls);
 }
 
