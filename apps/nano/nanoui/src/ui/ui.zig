@@ -64,6 +64,7 @@ pub const Length = types.Length;
 pub const Style = types.Style;
 pub const Pulse = types.Pulse;
 pub const TextStyle = types.TextStyle;
+pub const PositionedTextLine = ctx_mod.Content.PositionedLine;
 pub const WrapRule = types.WrapRule;
 pub const BaselineRule = types.BaselineRule;
 pub const GlyphSnap = types.GlyphSnap;
@@ -222,6 +223,7 @@ pub const div = @import("div.zig").div;
 pub const Div = @import("div.zig").Div;
 /// Delayed, window-contained hints for a control.
 pub const TooltipOptions = @import("tooltip.zig").Options;
+pub const TooltipSide = @import("tooltip.zig").Side;
 pub const tooltip = @import("tooltip.zig").tooltip;
 pub const tooltipWith = @import("tooltip.zig").tooltipWith;
 pub const list = @import("list.zig").list;
@@ -292,6 +294,7 @@ test {
     _ = @import("tests_motion.zig");
     _ = @import("motion/tests_catalog.zig");
     _ = @import("motion/tests_reduced_motion.zig");
+    _ = @import("motion/tests_scheme.zig");
     _ = @import("tests_context_parity.zig");
     _ = @import("tests_tooltip_parity.zig");
     _ = @import("tests_text_parity.zig");

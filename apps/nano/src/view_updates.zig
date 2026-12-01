@@ -17,6 +17,8 @@ const icons = @import("icons.zig");
 const kit = @import("view_kit.zig");
 const tip = @import("view_tooltip.zig");
 const graff_update = @import("graff_update.zig");
+const Message = @import("app_workers.zig").Message;
+const worker_process = @import("worker_process.zig");
 const agent_updates = @import("agent_updates.zig");
 const rules = @import("rules.zig");
 const App = @import("app.zig").App;
@@ -37,7 +39,10 @@ pub const RestartPlace = enum {
 };
 
 // Worker-to-main handoff. The rest of the app-update UI state is main-owned.
+const windows_update = @import("windows_update.zig");
+
 const AppInstallResult = struct {
+    windows_stage: ?windows_update.Token = null,
     installed: [32]u8 = undefined,
     installed_len: usize = 0,
     failure: [160]u8 = undefined,
@@ -66,14 +71,22 @@ pub const State = struct {
     /// True in the desktop app and unit tests; false only in legacy GPUI
     /// parity scenes recorded against an unmanaged binary.
     desktop_update: bool = true,
-    /// Only a production macOS bundle with its own sibling CLI may install.
-    app_install_result: ?AppInstallResult = null,
+    /// Only a production macOS bundle or a managed per-user Windows package may install.
     app_install_checked: bool = false,
     app_can_install: bool = false,
-    /// The CLI has already replaced the bundle on disk; reopening uses it.
+    windows_stage: ?windows_update.Token = null,
+    windows_restart_pending: bool = false,
+    windows_stop_request: ?u64 = null,
+    windows_stop_deadline: i64 = 0,
+    windows_apply_failed: bool = false,
+    /// On macOS the bundle has already been replaced; on Windows it is staged.
     app_installed: [32]u8 = undefined,
     app_installed_len: usize = 0,
     app_downloading: bool = false,
+    restart_after_verify: bool = false,
+    test_relaunch_count: u32 = 0,
+    test_relaunch_version: [32]u8 = undefined,
+    test_relaunch_version_len: usize = 0,
     app_checking: bool = false,
     app_checked_ms: i64 = 0,
     app_failed: [160]u8 = undefined,
@@ -189,8 +202,8 @@ pub fn isOlderEngine(app_ver: []const u8, engine_ver: ?[]const u8) bool {
 
 /// Pure decision rule proved in `Nano/FrameSchedule.lean`
 /// (`decideEngineVersionAction`): when a live desktop session connects to an
-/// older background `harness headless` process after an update, kill and
-/// replace the old engine session once instead of showing a warning banner.
+/// older background engine after an update, request one guarded restart.
+/// Keep the version notice until a current engine actually connects.
 pub fn decideEngineVersionAction(
     app_ver: []const u8,
     engine_ver: ?[]const u8,
@@ -388,17 +401,26 @@ pub fn updateSummary(buf: []u8, a: *const App, now_ms: i64) UpdateSummary {
         };
     }
     if (restart_ver) |ver| {
-        return .{
-            .line = std.fmt.bufPrint(buf, "Harness v{s} is installed. Restart when you're ready to use it.", .{ver}) catch "Update installed. Restart when ready.",
-            .action = .{ .restart = ver },
-        };
+        const line = if (a.updates.appFailed()) |failure| failure else if (builtin.os.tag == .windows)
+            std.fmt.bufPrint(buf, "Harness v{s} is ready. Restart to update.", .{ver}) catch "Restart to update."
+        else
+            std.fmt.bufPrint(buf, "Harness v{s} is installed. Restart when you're ready to use it.", .{ver}) catch "Update installed. Restart when ready.";
+        return .{ .line = line, .action = if (a.updates.windows_restart_pending) .none else .{ .restart = ver } };
     }
     if (a.updates.app_downloading) {
-        const line = if (latest) |ver|
+        const line = if (a.updates.restart_after_verify)
+            "Checking and installing the latest update…"
+        else if (latest) |ver|
             std.fmt.bufPrint(buf, "Downloading v{s}…", .{ver}) catch "Downloading update…"
         else
             "Downloading update…";
         return .{ .line = line, .action = .downloading };
+    }
+    if (a.updates.windows_apply_failed) {
+        return .{
+            .line = "Windows couldn't install the update. The previous version was kept. Close other Harness instances before retrying.",
+            .action = if (latest) |ver| .{ .retry = ver } else .check,
+        };
     }
     if (a.updates.appFailed()) |err| {
         if (latest) |ver| {
@@ -483,7 +505,7 @@ pub fn onReleaseChecked(a: *App) void {
 /// Only a fresh successful check may replace the verified running bundle.
 /// Installation defaults on; the legacy restart preference is unrelated.
 fn automaticallyInstall(a: *App) void {
-    if (!a.settings.get(.automatically_install_updates) or !a.release.succeeded or
+    if (!a.settings.get(.automatically_install_updates) or !a.release.succeeded or a.updates.windows_restart_pending or a.updates.windows_apply_failed or
         a.release.schedule.in_flight or a.release.schedule.failures > 0 or
         appRestartVersion(a) != null or a.updates.app_downloading) return;
     if (a.env) |env| {
@@ -493,7 +515,7 @@ fn automaticallyInstall(a: *App) void {
     if (std.mem.eql(u8, ver, "preview")) return;
     initialize(a);
     if (!a.updates.app_can_install) return;
-    startAppDownload(a);
+    startAppDownload(a, false);
 }
 
 pub fn triggerAppUpdate(a: *App, ver: []const u8) void {
@@ -503,30 +525,39 @@ pub fn triggerAppUpdate(a: *App, ver: []const u8) void {
         openExternalUrl("https://github.com/justrach/nanoharness/releases/latest");
         return;
     }
-    if (a.updates.app_downloading) return;
+    if (a.updates.app_downloading or a.updates.windows_restart_pending) return;
     const latest = appUpdateVersion(a) orelse return;
-    if (appRestartVersion(a) != null and std.mem.eql(u8, latest, ver)) {
-        restartIntoUpdate(a, latest);
-        return;
+    if (appRestartVersion(a)) |ready| {
+        if (std.mem.eql(u8, ready, ver) and std.mem.eql(u8, latest, ver)) {
+            startAppDownload(a, true);
+            return;
+        }
     }
     // A stale click must never restart into an older bundle. If the latest
     // target is already ready, wait for a click on that version's control.
-    if (appRestartVersion(a) == null) startAppDownload(a);
+    if (appRestartVersion(a) == null) startAppDownload(a, false);
 }
 
-fn startAppDownload(a: *App) void {
+fn startAppDownload(a: *App, restart_after_verify: bool) void {
     if (a.updates.app_downloading) return;
+    a.updates.restart_after_verify = restart_after_verify;
     a.updates.app_downloading = true;
+    a.updates.windows_apply_failed = false;
     a.updates.app_failed_len = 0;
     a.redraw();
     if (a.offscreen or builtin.is_test) return;
-    const t = std.Thread.spawn(.{}, appUpdateWorker, .{a}) catch {
-        a.updates.app_downloading = false;
-        a.updates.setAppFailed("couldn't start background installer");
-        a.redraw();
-        return;
+    var target = AppInstallResult{};
+    if (comptime builtin.os.tag == .windows) {
+        const ver = appUpdateVersion(a) orelse "";
+        target.installed_len = @min(ver.len, target.installed.len);
+        @memcpy(target.installed[0..target.installed_len], ver[0..target.installed_len]);
+    }
+    const job = a.gpa.create(InstallJob) catch return appUpdateDelivered(a, installResult("", "couldn't start background installer"));
+    job.* = .{ .app = a, .result = target };
+    a.workers.start(a.io, InstallJob.work, .{job}) catch {
+        a.gpa.destroy(job);
+        appUpdateDelivered(a, installResult("", "couldn't start background installer"));
     };
-    t.detach();
 }
 
 /// Pure install identity. Never search /Applications, PATH or an engine
@@ -553,11 +584,7 @@ fn bundlePlistValue(gpa: std.mem.Allocator, io: std.Io, bundle: []const u8, key:
     const plist = std.fmt.allocPrint(gpa, "{s}/Contents/Info.plist", .{bundle}) catch return null;
     defer gpa.free(plist);
     // Read binary and XML plists alike; fail closed for dev/standalone bundles.
-    const r = std.process.run(gpa, io, .{
-        .argv = &.{ "/usr/bin/plutil", "-extract", key, "raw", "-o", "-", plist },
-        .stdout_limit = .limited(256),
-        .stderr_limit = .limited(1024),
-    }) catch return null;
+    const r = worker_process.capture(gpa, io, &.{ "/usr/bin/plutil", "-extract", key, "raw", "-o", "-", plist }, 256, 1024) catch return null;
     defer gpa.free(r.stdout);
     defer gpa.free(r.stderr);
     return switch (r.term) {
@@ -600,25 +627,70 @@ pub fn initialize(a: *App) void {
     if (a.updates.app_install_checked) return;
     a.updates.app_install_checked = true;
     if (a.offscreen or builtin.is_test) return;
-    const cli = findHarnessCli(a.gpa, a.io) orelse return;
-    a.gpa.free(cli);
+    const path = if (comptime builtin.os.tag == .windows)
+        windows_update.findInstall(a.gpa, a.io, a.env orelse return) catch return
+    else
+        findHarnessCli(a.gpa, a.io) orelse return;
+    a.gpa.free(path);
     a.updates.app_can_install = true;
+    if (comptime builtin.os.tag == .windows) {
+        a.updates.windows_apply_failed = a.env.?.get(windows_update.failure_env) != null;
+    }
 }
 
-fn appUpdateWorker(a: *App) void {
-    const bin = findHarnessCli(a.gpa, a.io) orelse {
-        queueAppInstallResult(a, "", "This installation cannot update itself. Install the latest release manually.");
-        return;
-    };
+pub fn cleanupWindowsUpdate(a: *App) void {
+    if (a.updates.windows_stage) |token| {
+        if (a.env) |env| windows_update.discard(a.gpa, a.io, env, token);
+        a.updates.windows_stage = null;
+    }
+}
+
+const InstallJob = struct {
+    app: *App,
+    result: AppInstallResult,
+    message: Message = .{ .finish = finish },
+
+    fn work(job: *InstallJob) void {
+        const a = job.app;
+        job.result = runAppUpdate(a, job.result);
+        a.workers.post(&job.message);
+    }
+
+    fn finish(message: *Message, apply: bool) void {
+        const job: *InstallJob = @fieldParentPtr("message", message);
+        const a = job.app;
+        defer a.gpa.destroy(job);
+        if (apply) {
+            appUpdateDelivered(a, job.result);
+        } else if (comptime builtin.os.tag == .windows) {
+            if (job.result.windows_stage) |token| {
+                if (a.env) |env| windows_update.discard(a.gpa, a.io, env, token);
+            }
+        }
+    }
+};
+
+fn runAppUpdate(a: *const App, target: AppInstallResult) AppInstallResult {
+    if (comptime builtin.os.tag == .windows) {
+        var result = target;
+        const env = a.env orelse return installResult("", "Couldn't find the managed Windows installation.");
+        result.windows_stage = windows_update.stage(a.gpa, a.io, env, target.installed[0..target.installed_len]) catch |err| {
+            std.log.warn("Windows update staging: {t}", .{err});
+            return installResult("", switch (err) {
+                error.UnverifiedReleaseManifest, error.UnverifiedWindowsArchive => "Couldn't verify the Windows update. Check for updates and try again.",
+                error.ReleaseChanged => "The release changed while checking. Check for updates and try again.",
+                else => "Couldn't prepare the Windows update. Check your connection and disk space, then retry.",
+            });
+        };
+        return result;
+    }
+    if (comptime builtin.os.tag != .macos) return installResult("", "This installation cannot update itself. Install the latest release manually.");
+    const bin = findHarnessCli(a.gpa, a.io) orelse
+        return installResult("", "This installation cannot update itself. Install the latest release manually.");
     defer a.gpa.free(bin);
-    const res = std.process.run(a.gpa, a.io, .{
-        .argv = &.{ bin, "update" },
-        .stdout_limit = .limited(64 << 10),
-        .stderr_limit = .limited(64 << 10),
-    }) catch |err| {
+    const res = worker_process.capture(a.gpa, a.io, &.{ bin, "update" }, 64 << 10, 64 << 10) catch |err| {
         var ebuf: [96]u8 = undefined;
-        queueAppInstallResult(a, "", std.fmt.bufPrint(&ebuf, "{t}", .{err}) catch "update command failed");
-        return;
+        return installResult("", std.fmt.bufPrint(&ebuf, "{t}", .{err}) catch "update command failed");
     };
     defer a.gpa.free(res.stdout);
     defer a.gpa.free(res.stderr);
@@ -638,10 +710,10 @@ fn appUpdateWorker(a: *App) void {
         .up_to_date => "The installer found no matching update. Check for updates and try again.",
         .failed => |line| line,
     };
-    queueAppInstallResult(a, ready orelse "", failure);
+    return installResult(ready orelse "", failure);
 }
 
-fn queueAppInstallResult(a: *App, installed: []const u8, failure: []const u8) void {
+fn installResult(installed: []const u8, failure: []const u8) AppInstallResult {
     var result: AppInstallResult = .{};
     if (installed.len <= result.installed.len) {
         @memcpy(result.installed[0..installed.len], installed);
@@ -649,10 +721,7 @@ fn queueAppInstallResult(a: *App, installed: []const u8, failure: []const u8) vo
     }
     result.failure_len = @min(failure.len, result.failure.len);
     @memcpy(result.failure[0..result.failure_len], failure[0..result.failure_len]);
-    a.updates.acquire();
-    a.updates.app_install_result = result;
-    a.updates.release();
-    _ = nanoui.App.onMain(a, appUpdateDelivered);
+    return result;
 }
 
 pub const UpdateCommandOutcome = union(enum) {
@@ -698,24 +767,46 @@ fn firstLine(s: []const u8) ?[]const u8 {
     return null;
 }
 
-fn appUpdateDelivered(ctx: ?*anyopaque) callconv(.c) void {
-    const a: *App = @ptrCast(@alignCast(ctx.?));
-    a.updates.acquire();
-    const pending = a.updates.app_install_result;
-    a.updates.app_install_result = null;
-    a.updates.release();
-    const result = pending orelse return;
+fn appUpdateDelivered(a: *App, result: AppInstallResult) void {
+    const restart = a.updates.restart_after_verify;
+    a.updates.restart_after_verify = false;
+    if (comptime builtin.os.tag == .windows) {
+        if (a.updates.windows_stage) |old| {
+            if (a.env) |env| windows_update.discard(a.gpa, a.io, env, old);
+        }
+        a.updates.windows_stage = result.windows_stage;
+    }
     a.updates.setAppInstalled(result.installed[0..result.installed_len]);
     a.updates.setAppFailed(result.failure[0..result.failure_len]);
     a.updates.app_downloading = false;
     // Applying an update is not permission to stop agents or close a window.
-    // A separate, explicit Restart click is required after installation.
+    // A separate, explicit Restart click starts a fresh manifest check, and
+    // only that check's verified on-disk target may be relaunched.
+    if (restart and result.installed_len > 0 and result.failure_len == 0) {
+        const installed = result.installed[0..result.installed_len];
+        const superseded = if (a.release.succeeded) (if (a.release.version()) |latest|
+            @import("updates_host.zig").versionNewer(latest, installed)
+        else
+            false) else false;
+        if (!superseded) restartIntoUpdate(a, installed);
+    }
     a.redraw();
 }
 
 fn restartIntoUpdate(a: *App, target: []const u8) void {
-    if (builtin.is_test or a.offscreen) return;
-    if (builtin.os.tag == .macos) {
+    if (builtin.is_test) {
+        a.updates.test_relaunch_count += 1;
+        const n = @min(target.len, a.updates.test_relaunch_version.len);
+        @memcpy(a.updates.test_relaunch_version[0..n], target[0..n]);
+        a.updates.test_relaunch_version_len = n;
+        return;
+    }
+    if (a.offscreen) return;
+    if (comptime builtin.os.tag == .windows) {
+        if (a.updates.windows_restart_pending) return;
+        const editors = @import("app_file_editor.zig");
+        if (editors.requestExit(a, .quit, .{ .ctx = a, .func = restartWindowsAfterEditors })) restartWindowsAfterEditors(a);
+    } else if (builtin.os.tag == .macos) {
         const exe = std.process.executablePathAlloc(a.io, a.gpa) catch return;
         defer a.gpa.free(exe);
         const bundle = currentBundle(exe, builtin.os.tag) orelse return;
@@ -739,6 +830,7 @@ fn restartIntoUpdate(a: *App, target: []const u8) void {
         })) |child| {
             var c = child;
             _ = &c;
+            a.flushRememberedTabs();
             @import("engine_start.zig").stopForUpdate(a);
             std.process.exit(0);
         } else |_| {
@@ -750,6 +842,63 @@ fn restartIntoUpdate(a: *App, target: []const u8) void {
         a.updates.setAppFailed("Quit and reopen Harness manually to use the update.");
         a.redraw();
     }
+}
+
+fn restartWindowsAfterEditors(ctx: *anyopaque) void {
+    const a: *App = @ptrCast(@alignCast(ctx));
+    if (a.updates.windows_stage == null or appRestartVersion(a) == null or a.window == null) return;
+    const env = a.env orelse return;
+    const root = windows_update.findInstall(a.gpa, a.io, env) catch return windowsRestartFailed(a, "This Windows installation can no longer update itself.");
+    defer a.gpa.free(root);
+    const pid = windows_update.localEnginePid(a.gpa, a.io, env, root) catch return windowsRestartFailed(a, "Couldn't identify the bundled engine. Quit other Harness instances and retry.");
+    if (pid) |local_pid| {
+        a.updates.setAppFailed("");
+        a.updates.windows_restart_pending = true;
+        a.updates.windows_stop_request = a.engine.call("StopEngineForUpdate", .{ .pid = local_pid }, .of(App, a, windowsEngineStopped)) orelse
+            return windowsRestartFailed(a, "Couldn't reach the local engine. Try again once it reconnects.");
+        a.updates.windows_stop_deadline = a.nowMs() + 5000;
+        nanoui.App.after(5000, a, windowsStopTimedOut);
+        a.redraw();
+    } else {
+        startWindowsRestart(a, null);
+    }
+}
+
+fn windowsStopTimedOut(ctx: ?*anyopaque) callconv(.c) void {
+    const a: *App = @ptrCast(@alignCast(ctx.?));
+    const id = a.updates.windows_stop_request orelse return;
+    if (a.nowMs() < a.updates.windows_stop_deadline) return;
+    a.engine.cancel(id);
+    windowsRestartFailed(a, "The engine didn't confirm shutdown. Try again once it reconnects.");
+}
+
+fn windowsEngineStopped(a: *App, id: u64, reply: @import("rpc.zig").Reply) void {
+    if (a.updates.windows_stop_request != id) return;
+    a.updates.windows_stop_request = null;
+    a.updates.windows_restart_pending = false;
+    if (reply != .ok or reply.ok != .object) return windowsRestartFailed(a, "The engine isn't ready to restart. Finish active work and close open terminals, then retry.");
+    const pid = reply.ok.object.get("pid") orelse return windowsRestartFailed(a, "Couldn't verify the engine shutdown.");
+    if (pid != .integer or pid.integer <= 1 or pid.integer > std.math.maxInt(u32)) return windowsRestartFailed(a, "Couldn't verify the engine shutdown.");
+    startWindowsRestart(a, @intCast(pid.integer));
+}
+
+fn startWindowsRestart(a: *App, pid: ?u32) void {
+    const env = a.env orelse return;
+    const token = a.updates.windows_stage orelse return;
+    const window = a.window orelse return;
+    const root = windows_update.findInstall(a.gpa, a.io, env) catch return windowsRestartFailed(a, "This Windows installation can no longer update itself.");
+    defer a.gpa.free(root);
+    windows_update.startHelper(a.gpa, a.io, root, token, pid) catch return windowsRestartFailed(a, "Couldn't start the Windows update installer. Try again.");
+    a.updates.windows_stage = null; // The helper now owns it.
+    a.updates.windows_restart_pending = true;
+    window.close();
+}
+
+fn windowsRestartFailed(a: *App, failure: []const u8) void {
+    a.updates.windows_restart_pending = false;
+    a.updates.windows_stop_request = null;
+    a.updates.setAppFailed(failure);
+    a.redraw();
 }
 
 pub fn openExternalUrl(url: []const u8) void {
@@ -872,7 +1021,7 @@ fn sidebarGraffRow(c: *ui.Context, a: *App, k: theme.Colors) void {
             .none => "",
         };
         ui.key(c, "sidebar-graff-update-open");
-        const open_btn = tip.on(ui.div(c).row().grow().w(0).gap(6).itemsCenter(), k, .{ .text = hint, .delay = tip.quick });
+        const open_btn = tip.on(ui.div(c).row().grow().w(0).gap(6).itemsCenter(), k, .{ .text = hint, .delay = tip.delayFor(.sidebar) });
         defer open_btn.end();
         icons.icon(c, .@"graff-mark", 13, k.accent, 0);
         const text_w = @import("view_sidebar.zig").widthOf(a) - 16 - 12 - 13 - 6 - 26;
@@ -886,7 +1035,7 @@ fn sidebarGraffRow(c: *ui.Context, a: *App, k: theme.Colors) void {
         ui.key(c, "sidebar-graff-update-dismiss");
         const close_btn = tip.on(ui.div(c).row().size(18, 18).center().rounded(4).hover(k.ink(0.08)), k, .{
             .text = "Dismiss for this version",
-            .delay = tip.quick,
+            .delay = tip.delayFor(.sidebar),
         });
         defer close_btn.end();
         icons.icon(c, .close, 10, k.muted, 0);
@@ -906,12 +1055,16 @@ fn sidebarAppUpdateRow(c: *ui.Context, a: *App, k: theme.Colors, ver: []const u8
         const failed = !ready and !a.updates.app_downloading and a.updates.appFailed() != null;
         const hint = if (ready)
             c.print("Harness v{s} is ready. Click to restart into it.", .{ver})
+        else if (a.updates.restart_after_verify)
+            "Checking and installing the latest release before restart."
         else if (failed)
             c.print("Updating to v{s} failed: {s}. Click to retry.", .{ ver, a.updates.appFailed().? })
         else
             c.print("Harness v{s} is available. {s}", .{ ver, if (a.updates.app_install_checked and !a.updates.app_can_install) "Click to view the release; install manually." else "Click to update." });
         const label = if (ready)
             "Restart to update"
+        else if (a.updates.restart_after_verify)
+            "Checking latest update…"
         else if (a.updates.app_downloading)
             c.print("Downloading v{s}…", .{ver})
         else if (a.updates.app_install_checked and !a.updates.app_can_install)
@@ -921,7 +1074,7 @@ fn sidebarAppUpdateRow(c: *ui.Context, a: *App, k: theme.Colors, ver: []const u8
         else
             c.print("Update to v{s}", .{ver});
         ui.key(c, "sidebar-update-restart");
-        const btn = tip.on(ui.div(c).row().grow().w(0).gap(6).itemsCenter(), k, .{ .text = hint, .delay = tip.quick });
+        const btn = tip.on(ui.div(c).row().grow().w(0).gap(6).itemsCenter(), k, .{ .text = hint, .delay = tip.delayFor(.sidebar) });
         defer btn.end();
         icons.icon(c, .refresh, 13, k.accent, 0);
         const text_w = @import("view_sidebar.zig").widthOf(a) - 16 - 12 - 13 - 6 - 26;
@@ -932,7 +1085,7 @@ fn sidebarAppUpdateRow(c: *ui.Context, a: *App, k: theme.Colors, ver: []const u8
         ui.key(c, "sidebar-update-dismiss");
         const close_btn = tip.on(ui.div(c).row().size(18, 18).center().rounded(4).hover(k.ink(0.08)), k, .{
             .text = if (ready) "Not now: use the update when you reopen Harness" else "Dismiss for this version",
-            .delay = tip.quick,
+            .delay = tip.delayFor(.sidebar),
         });
         defer close_btn.end();
         icons.icon(c, .close, 10, k.muted, 0);
@@ -967,7 +1120,7 @@ pub fn titlebarControl(c: *ui.Context, a: *App, k: theme.Colors) void {
         c.print("v{s} is ready — click to restart now.", .{ver})
     else
         c.print("Harness v{s} is available. {s}", .{ ver, if (a.updates.app_install_checked and !a.updates.app_can_install) "Click to view the release; install manually." else "Click to update." });
-    const b = tip.on(ui.div(c).row().size(24, 24).center().rounded(6).hover(k.hover).control(), k, .{ .text = label, .delay = tip.quick });
+    const b = tip.on(ui.div(c).row().size(24, 24).center().rounded(6).hover(k.hover).control(), k, .{ .text = label, .delay = tip.delayFor(.title_bar) });
     defer b.end();
     icons.icon(c, .refresh, 15, k.accent, 0);
     if (ready) {
@@ -1083,6 +1236,8 @@ pub fn collectUnifiedRows(a: *const App, alloc: std.mem.Allocator) []const Unifi
             const ready = appRestartVersion(a) != null;
             const detail = if (ready)
                 (std.fmt.allocPrint(alloc, "{s} \u{2192} {s} · Ready", .{ cur, ver }) catch "Ready to restart")
+            else if (a.updates.app_downloading and a.updates.restart_after_verify)
+                "Checking and installing the latest update…"
             else if (a.updates.app_downloading)
                 (std.fmt.allocPrint(alloc, "Downloading v{s}…", .{ver}) catch "Downloading…")
             else if (a.updates.appFailed()) |err|
@@ -1214,7 +1369,7 @@ pub fn collectUnifiedRows(a: *const App, alloc: std.mem.Allocator) []const Unifi
             const action_label: ?[]const u8 = switch (st.phase) {
                 .available => if (st.can_apply) "Update" else "Steps",
                 .manual_action_required => if (st.can_apply) "Check and update" else null,
-                .waiting_for_idle, .preparing, .downloading => "Cancel",
+                .waiting_for_idle, .preparing, .downloading, .installing => "Cancel",
                 .failed => if (st.can_apply and st.error_kind == .install) "Retry" else "Check",
                 .updated => "Done",
                 else => null,
@@ -1229,7 +1384,7 @@ pub fn collectUnifiedRows(a: *const App, alloc: std.mem.Allocator) []const Unifi
                     .{ .agent_rpc = .{ .device_id = w.device_id, .method = "ApplyHarnessUpdate", .harness = st.harness } }
                 else
                     .none,
-                .waiting_for_idle, .preparing, .downloading => .{ .agent_rpc = .{
+                .waiting_for_idle, .preparing, .downloading, .installing => .{ .agent_rpc = .{
                     .device_id = w.device_id,
                     .method = "CancelHarnessUpdate",
                     .harness = st.harness,
@@ -1394,7 +1549,7 @@ pub fn topbarUpdatesButton(c: *ui.Context, a: *App, k: theme.Colors) void {
         ui.div(c).row().h(28).pl(5).pr(8).gap(6).itemsCenter().roundedFull()
             .bg(bg).border(k.border).borderW(1).hover(k.hover).control(),
         k,
-        .{ .text = if (rows.len == 1) "1 update" else c.print("{d} updates", .{rows.len}), .delay = tip.quick },
+        .{ .text = if (rows.len == 1) "1 update" else c.print("{d} updates", .{rows.len}), .delay = tip.delayFor(.title_bar) },
     );
     const clicked = btn.clicked();
     if (c.rects.get(c.node(btn.index).id)) |r| a.view.updates_anchor = r;
@@ -2114,4 +2269,126 @@ test "multi-surface updater never offers Restart before installed target matches
     a.updates.setAppInstalled(ver_c);
     try std.testing.expectEqualStrings(ver_c, appRestartVersion(&a).?);
     try std.testing.expectEqualStrings(ver_c, updateSummary(&sum_buf, &a, a.nowMs()).action.restart);
+}
+
+fn deliverTestAppInstall(a: *App, installed: []const u8, failure: []const u8) void {
+    appUpdateDelivered(a, installResult(installed, failure));
+}
+
+test "worker lifecycle discards a verified installer result without restarting on shutdown" {
+    const t = std.testing;
+    var a: App = .init(t.allocator, t.io, 1);
+    defer a.deinit();
+    const job = try t.allocator.create(InstallJob);
+    job.* = .{ .app = &a, .result = installResult("99.0.0", "") };
+    a.updates.app_downloading = true;
+    a.updates.restart_after_verify = true;
+    a.workers.post(&job.message);
+    a.stopWorkers();
+    try t.expectEqual(@as(usize, 0), a.updates.app_installed_len);
+    try t.expectEqual(@as(u32, 0), a.updates.test_relaunch_count);
+}
+
+test "restart refreshes the feed and relaunches only its verified current result" {
+    const b = "99.0.1";
+    const c = "99.0.2";
+    const d = "99.0.3";
+    var a: App = .init(std.testing.allocator, std.testing.io, 1);
+    defer a.deinit();
+    a.updates.app_install_checked = true;
+    a.updates.app_can_install = true;
+    a.release.succeeded = true;
+    a.updates.setAppInstalled(b);
+    @memcpy(a.release.latest[0..b.len], b);
+    a.release.latest_len = b.len;
+
+    triggerAppUpdate(&a, b);
+    try std.testing.expect(a.updates.app_downloading);
+    try std.testing.expect(a.updates.restart_after_verify);
+    try std.testing.expectEqual(@as(u32, 0), a.updates.test_relaunch_count);
+
+    // The feed changes after the Restart button was rendered. The worker's
+    // fresh updater result is vC, so the single relaunch must use vC.
+    @memcpy(a.release.latest[0..c.len], c);
+    a.release.latest_len = c.len;
+    deliverTestAppInstall(&a, c, "");
+    try std.testing.expect(!a.updates.app_downloading);
+    try std.testing.expect(!a.updates.restart_after_verify);
+    try std.testing.expectEqual(@as(u32, 1), a.updates.test_relaunch_count);
+    try std.testing.expectEqualStrings(c, a.updates.test_relaunch_version[0..a.updates.test_relaunch_version_len]);
+
+    // A confirmed vB no-op remains restartable when the refreshed feed is
+    // still vB; a failed refresh must leave the running app alone.
+    var same: App = .init(std.testing.allocator, std.testing.io, 1);
+    defer same.deinit();
+    same.updates.app_install_checked = true;
+    same.updates.app_can_install = true;
+    same.release.succeeded = true;
+    same.updates.setAppInstalled(b);
+    @memcpy(same.release.latest[0..b.len], b);
+    same.release.latest_len = b.len;
+    triggerAppUpdate(&same, b);
+    deliverTestAppInstall(&same, b, "");
+    try std.testing.expectEqual(@as(u32, 1), same.updates.test_relaunch_count);
+    try std.testing.expectEqualStrings(b, same.updates.test_relaunch_version[0..same.updates.test_relaunch_version_len]);
+
+    var failed: App = .init(std.testing.allocator, std.testing.io, 1);
+    defer failed.deinit();
+    failed.updates.app_install_checked = true;
+    failed.updates.app_can_install = true;
+    failed.release.succeeded = true;
+    failed.updates.setAppInstalled(b);
+    @memcpy(failed.release.latest[0..b.len], b);
+    failed.release.latest_len = b.len;
+    triggerAppUpdate(&failed, b);
+    deliverTestAppInstall(&failed, "", "synthetic download failure");
+    try std.testing.expectEqual(@as(u32, 0), failed.updates.test_relaunch_count);
+    try std.testing.expect(!failed.updates.restart_after_verify);
+    try std.testing.expectEqualStrings("synthetic download failure", failed.updates.appFailed().?);
+
+    // A normal update/Retry can never inherit permission to restart.
+    var normal: App = .init(std.testing.allocator, std.testing.io, 1);
+    defer normal.deinit();
+    normal.updates.app_install_checked = true;
+    normal.updates.app_can_install = true;
+    normal.release.succeeded = true;
+    @memcpy(normal.release.latest[0..c.len], c);
+    normal.release.latest_len = c.len;
+    triggerAppUpdate(&normal, c);
+    try std.testing.expect(!normal.updates.restart_after_verify);
+    deliverTestAppInstall(&normal, c, "");
+    try std.testing.expectEqual(@as(u32, 0), normal.updates.test_relaunch_count);
+
+    // If the UI already knows about a newer release than the worker verified,
+    // keep the app open rather than relaunching into a superseded version.
+    var superseded: App = .init(std.testing.allocator, std.testing.io, 1);
+    defer superseded.deinit();
+    superseded.updates.app_install_checked = true;
+    superseded.updates.app_can_install = true;
+    superseded.release.succeeded = true;
+    superseded.updates.setAppInstalled(b);
+    @memcpy(superseded.release.latest[0..b.len], b);
+    superseded.release.latest_len = b.len;
+    triggerAppUpdate(&superseded, b);
+    @memcpy(superseded.release.latest[0..d.len], d);
+    superseded.release.latest_len = d.len;
+    deliverTestAppInstall(&superseded, c, "");
+    try std.testing.expectEqual(@as(u32, 0), superseded.updates.test_relaunch_count);
+}
+
+test "unified agent update row exposes Cancel during installing" {
+    var a: App = .init(std.testing.allocator, std.testing.io, 1);
+    defer a.deinit();
+    try agent_updates.setTestStatuses(&a, "synthetic-device", true,
+        \\[{"harness":"claude-code","installedVersion":"2.1.319","latestVersion":"2.1.322","phase":"installing","canApply":true}]
+    );
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const rows = collectUnifiedRows(&a, arena.allocator());
+    try std.testing.expectEqual(@as(usize, 1), rows.len);
+    try std.testing.expectEqual(.agent, rows[0].kind);
+    try std.testing.expect(rows[0].busy);
+    try std.testing.expectEqualStrings("Cancel", rows[0].action_label.?);
+    try std.testing.expectEqualStrings("CancelHarnessUpdate", rows[0].action.agent_rpc.method);
+    try std.testing.expectEqualStrings("claude-code", rows[0].action.agent_rpc.harness);
 }

@@ -121,6 +121,30 @@ const Harness = struct {
 
 const cmd_k: S = .{ .key = 'k', .cmd = true };
 
+test "navigation audit palette pane selection returns input from expanded Host" {
+    var h: Harness = undefined;
+    try h.init(two, "a");
+    defer h.deinit();
+    h.a.offscreen = true;
+    h.a.splitOpening(.horizontal, "b");
+    h.a.focusPane(0);
+    h.a.composer.set("Alpha draft");
+    h.a.view.strip.focused = .host;
+    h.a.view.strip.expanded = .host;
+    h.t.settle(2);
+    h.press(cmd_k);
+    try testing.expect(h.a.view.palette.open);
+    h.typed("beta");
+    h.press(.{ .key = S.enter });
+    try testing.expectEqualStrings("b", h.selected());
+    try testing.expectEqual(@as(usize, 1), h.a.tabs.layout().?.focus);
+    try testing.expectEqual(@as(usize, 1), h.a.tabs.items.items.len);
+    try testing.expectEqualStrings("a", h.a.tabs.layout().?.panes.items[0].?);
+    try testing.expect(@import("app_question.zig").ownsActivePane(&h.a));
+    h.a.openChatInTab("a");
+    try testing.expectEqualStrings("Alpha draft", h.a.composer.text());
+}
+
 test "⌘K opens the palette with its actions and chats; typing narrows it; ↓ Return opens the chat in a new tab, the old one kept" {
     var h: Harness = undefined;
     try h.init(two, "a");
@@ -256,6 +280,7 @@ test "⌘K Switch theme toggles repeatedly and Default system theme restores sys
     h.t.settle(1);
     try testing.expect(h.t.hasText("Default system theme"));
     try testing.expect(h.t.hasText("Default System"));
+    @import("tests_settings_reveal.zig").reveal(&h.t, "Use default");
     try h.t.clickText("Use default");
     h.t.settle(1);
     try testing.expect(appearance.isSystemDefault(&h.a));
@@ -264,10 +289,7 @@ test "⌘K Switch theme toggles repeatedly and Default system theme restores sys
     appearance.setMode(&h.a, .light);
     h.t.settle(1);
     try testing.expect(!appearance.isSystemDefault(&h.a));
-    if (h.t.findText("Theme")) |anchor| {
-        h.t.scroll(anchor.x + 20, anchor.y + 40, -640);
-        h.t.settle(1);
-    }
+    @import("tests_settings_reveal.zig").reveal(&h.t, "Default System");
     try h.t.clickText("Default System");
     h.t.settle(1);
     try testing.expect(appearance.isSystemDefault(&h.a));

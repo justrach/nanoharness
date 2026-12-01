@@ -208,6 +208,36 @@ test "ux_proof_vectors CSV matches every Lean 4 UX kernel 100%" {
             try testing.expectEqual(try parseU32(it.next().?), after.current_focus);
             try testing.expectEqual(try parseU32(it.next().?), sw.active_win);
             try testing.expectEqual(try parseU32(it.next().?), sw.current_focus);
+        } else if (std.mem.eql(u8, kind, "spin_step")) {
+            const SM = ux.SpinnerMotion;
+            const dt = try parseU32(it.next().?);
+            const reduced = try parseBool01(it.next().?);
+            const phase = try parseU32(it.next().?);
+            const regime: SM.Regime = if (try parseU32(it.next().?) == 0) .continuous else .stepped;
+            try testing.expectEqual(regime, SM.regimeOf(dt));
+            try testing.expectEqual(@as(u64, try parseU32(it.next().?)), SM.step(dt, reduced));
+            try testing.expectEqual(@as(u64, try parseU32(it.next().?)), SM.nextPhase(phase, dt, reduced));
+        } else if (std.mem.eql(u8, kind, "spin_cadence")) {
+            const SM = ux.SpinnerMotion;
+            const req = try parseU32(it.next().?);
+            const active = try parseBool01(it.next().?);
+            const interval = SM.loaderIntervalMs(req, active);
+            try testing.expectEqual(@as(u64, try parseU32(it.next().?)), interval);
+            try testing.expectEqual(@as(u64, try parseU32(it.next().?)), SM.step(interval, false));
+        } else if (std.mem.eql(u8, kind, "spin_frame")) {
+            const on_screen = try parseBool01(it.next().?);
+            const reduced = try parseBool01(it.next().?);
+            try testing.expectEqual(try parseBool01(it.next().?), ux.SpinnerMotion.requestsFrame(on_screen, reduced));
+        } else if (std.mem.eql(u8, kind, "boot_restore")) {
+            const n = try parseU32(it.next().?);
+            const focus = try parseU32(it.next().?);
+            const dirty = try parseBool01(it.next().?);
+            const sent = try parseBool01(it.next().?);
+            const p = ux.BootRestore.plan(n, focus, dirty, sent);
+            try testing.expectEqual(@as(usize, try parseU32(it.next().?)), p.count);
+            try testing.expectEqual(@as(usize, try parseU32(it.next().?)), p.focus);
+            const boot = try parseU32(it.next().?);
+            try testing.expectEqual(if (boot == 9) null else @as(?usize, boot), p.boot_tab);
         } else {
             return error.UnknownVectorKind;
         }

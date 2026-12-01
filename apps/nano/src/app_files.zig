@@ -77,9 +77,16 @@ fn listExpanded(a: *App) void {
 }
 
 pub fn resetSearch(a: *App) void {
+    cancelSearch(a);
+    a.panels.search_due = null;
+    a.panels.results = &.{};
+}
+
+/// Drops the request in flight: a newer query or a reset supersedes it.
+fn cancelSearch(a: *App) void {
+    if (a.panels.search_id) |id| a.engine.cancel(id);
     a.panels.search_id = null;
     a.panels.searching = false;
-    a.panels.results = &.{};
 }
 
 pub fn resetListings(a: *App) void {
@@ -243,17 +250,68 @@ fn query(a: *const App) []const u8 {
     return std.mem.trim(u8, a.panels.search.text(), " ");
 }
 
-/// Searches the checkout's file names for what the search box holds.
+/// Searches the checkout's file names for what the search box holds, now,
+/// dropping what an earlier query found (the panel opened, or Show all
+/// changed what a search may return).
 pub fn search(a: *App) void {
-    const p = &a.panels;
-    const chat = a.selected orelse return;
-    const q = query(a);
+    if (a.selected == null) return;
     resetSearch(a);
-    if (q.len != 0) {
-        p.search_id = a.send_(requests.searchFiles(chat, q, a.settings.get(.files_show_all), host(a)), .of(App, a, onSearched));
-        p.searching = p.search_id != null;
+    sendSearch(a);
+    a.redraw();
+}
+
+/// How long typing pauses before its query goes out.
+pub const search_debounce_s: f64 = 0.1;
+
+/// The search box changed. The last results stay on screen until the new
+/// answer arrives, and the query goes out once typing pauses, replacing
+/// any request still in flight. An emptied box clears at once.
+pub fn searchTyped(a: *App) void {
+    if (query(a).len == 0) {
+        resetSearch(a);
+    } else {
+        a.panels.search_due = a.now + search_debounce_s;
     }
     a.redraw();
+}
+
+/// Sends the query a pause in typing waited for; the next deadline else.
+pub fn tickSearch(a: *App, now: f64) ?f64 {
+    const due = a.panels.search_due orelse return null;
+    if (now < due) return due;
+    a.panels.search_due = null;
+    sendSearch(a);
+    a.redraw();
+    return null;
+}
+
+fn sendSearch(a: *App) void {
+    const p = &a.panels;
+    const chat = a.selected orelse return;
+    cancelSearch(a);
+    const q = query(a);
+    if (q.len == 0) {
+        p.results = &.{};
+        return;
+    }
+    p.search_id = a.send_(requests.searchFiles(chat, q, a.settings.get(.files_show_all), host(a)), .of(App, a, onSearched));
+    p.searching = p.search_id != null;
+}
+
+pub const SearchStatus = enum { searching, none_found, results };
+
+/// What the results list shows: the results it has, even while a newer
+/// query is pending, "Searching…" only when it has none yet.
+pub fn searchStatus(pending: bool, result_count: usize) SearchStatus {
+    if (result_count > 0) return .results;
+    return if (pending) .searching else .none_found;
+}
+
+test "perceived speed: file search shows what it has while a newer query is pending" {
+    try std.testing.expectEqual(SearchStatus.results, searchStatus(true, 3));
+    try std.testing.expectEqual(SearchStatus.results, searchStatus(false, 3));
+    try std.testing.expectEqual(SearchStatus.searching, searchStatus(true, 0));
+    try std.testing.expectEqual(SearchStatus.none_found, searchStatus(false, 0));
 }
 
 fn onSearched(a: *App, id: u64, r: rpc.Reply) void {

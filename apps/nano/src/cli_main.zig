@@ -28,6 +28,7 @@ pub const usage =
     \\
     \\Commands:
     \\  headless         Run the engine without a UI
+    \\                   (--opt-in AGENT, repeatable; also HARNESS_OPTED_IN)
     \\  login            Sign in and enable sync on the next engine start
     \\  logout           Remove the saved session and return to local-only
     \\  status           Show workspace mode, optional auth, and engine status
@@ -260,6 +261,16 @@ fn run(init: std.process.Init) !u8 {
     const env = init.environ_map;
     const all_args = try init.minimal.args.toSlice(arena);
     const args: []const []const u8 = if (all_args.len > 1) all_args[1..] else &.{};
+    if (comptime builtin.os.tag == .windows) {
+        const update = @import("windows_update.zig");
+        if (args.len > 0 and std.mem.eql(u8, args[0], update.helper_flag)) {
+            update.runHelper(arena, io, env, args[1..]) catch |err| {
+                std.log.err("Windows update: {t}", .{err});
+                return 1;
+            };
+            return 0;
+        }
+    }
 
     var out_buf: [65536]u8 = undefined;
     var err_buf: [8192]u8 = undefined;
@@ -761,6 +772,12 @@ test "cli_main parses subcommands, flags, and unexpected arguments" {
 
     const headed = parseArgs(&.{"/tmp/proj"}).ok;
     try testing.expectEqualStrings("/tmp/proj", headed.headed.open_arg.?);
+
+    const headless_opt_in = parseArgs(&.{ "headless", "--opt-in", "antigravity" }).ok;
+    try testing.expectEqualStrings("headless", headless_opt_in.engine.subcmd);
+    try testing.expectEqual(@as(usize, 2), headless_opt_in.engine.rest.len);
+    try testing.expectEqualStrings("--opt-in", headless_opt_in.engine.rest[0]);
+    try testing.expectEqualStrings("antigravity", headless_opt_in.engine.rest[1]);
 }
 
 test "cli_main packUnixSunPath enforces null-terminated 108-byte AF_UNIX bound" {

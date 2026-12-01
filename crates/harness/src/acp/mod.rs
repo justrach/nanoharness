@@ -48,6 +48,8 @@ pub mod graff_mcp;
 pub mod graff_extensions;
 pub mod graff_worktree;
 mod normalize;
+mod preview;
+pub use preview::cancel::PreviewCancelTarget;
 mod prompt_images;
 mod subagent;
 mod subagent_devin;
@@ -67,7 +69,6 @@ use futures::StreamExt;
 use futures::future::BoxFuture;
 use futures::stream::BoxStream;
 use serde_json::{Value, json};
-use tokio::io::AsyncBufReadExt;
 use tokio::sync::mpsc;
 
 use harness_proto::{
@@ -806,6 +807,47 @@ struct AntigravityAuthSettings {
     method: Option<String>,
 }
 
+/// agy 1.5.17 reads `antigravity-cli/settings.json`; older ACP servers used
+/// `antigravity-acp/settings.json`. Prefer the CLI path when both exist.
+fn antigravity_settings_files(home: &Path) -> [PathBuf; 2] {
+    [
+        home.join("antigravity-cli").join("settings.json"),
+        home.join("antigravity-acp").join("settings.json"),
+    ]
+}
+
+fn configured_auth_method(home: &Path) -> Result<Option<ConfiguredAuthMethod>, HarnessError> {
+    let mut last_err = None;
+    for path in antigravity_settings_files(home) {
+        match configured_auth_method_in(&path) {
+            Ok(Some(method)) => return Ok(Some(method)),
+            Ok(None) => {}
+            Err(err) => last_err = Some(err),
+        }
+    }
+    match last_err {
+        Some(err) => Err(err),
+        None => Ok(None),
+    }
+}
+
+fn antigravity_auth_files(home: &Path) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    for dir in ["antigravity-cli", "antigravity-acp"] {
+        let root = home.join(dir);
+        for name in [
+            "settings.json",
+            "oauth_creds.json",
+            "google_accounts.json",
+            "credentials.json",
+            "auth.json",
+        ] {
+            files.push(root.join(name));
+        }
+    }
+    files
+}
+
 fn configured_auth_method_in(path: &Path) -> Result<Option<ConfiguredAuthMethod>, HarnessError> {
     let settings = match std::fs::read_to_string(path) {
         Ok(settings) => settings,
@@ -933,6 +975,46 @@ fn first_sentence(text: &str) -> String {
 /// root-started server running as the invoking user.
 const ANTIGRAVITY_LINUX_ARGS: &[&str] = &["--uid="];
 
+/// Native `agy` / `antigravity` CLIs. Headless Linux systemd units often have
+/// a minimal PATH, so we look in the same well-known bins as the other agents
+/// instead of PATH alone.
+fn antigravity_cli_paths() -> Vec<PathBuf> {
+    antigravity_named_paths(&["agy", "antigravity"])
+}
+
+/// Legacy ACP server names used when the native CLI is absent.
+fn antigravity_server_paths() -> Vec<PathBuf> {
+    antigravity_named_paths(&["agy_acp_server", "agy_acp_server.par", "agy_acp_server.exe"])
+}
+
+/// Native CLI plus legacy server, so `extra_paths` / `cli_extra_paths` find
+/// `~/.local/bin/agy` on a systemd unit whose PATH is `/usr/bin`.
+fn antigravity_all_extra_paths() -> Vec<PathBuf> {
+    let mut paths = antigravity_cli_paths();
+    paths.extend(antigravity_server_paths());
+    paths
+}
+
+fn antigravity_named_paths(names: &[&str]) -> Vec<PathBuf> {
+    antigravity_named_paths_in(crate::executable::home_dir().as_deref(), names)
+}
+
+fn antigravity_named_paths_in(home: Option<&Path>, names: &[&str]) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Some(home) = home {
+        for name in names {
+            dirs.push(home.join(".local").join("bin").join(name));
+            dirs.push(home.join(".antigravity").join("bin").join(name));
+        }
+    }
+    for name in names {
+        dirs.push(PathBuf::from("/opt/homebrew/bin").join(name));
+        dirs.push(PathBuf::from("/usr/local/bin").join(name));
+        dirs.push(PathBuf::from("/opt/Antigravity/bin").join(name));
+    }
+    dirs
+}
+
 fn antigravity_spec() -> AcpAgentSpec {
     AcpAgentSpec {
         id: HarnessId::Antigravity,
@@ -946,10 +1028,10 @@ fn antigravity_spec() -> AcpAgentSpec {
         },
         npm_package: None,
         archive: antigravity_archive(),
-        extra_paths: Vec::new,
+        extra_paths: antigravity_all_extra_paths,
         cli_executable: "agy_acp_server",
-        cli_extra_paths: Vec::new,
-        install_hint: "Antigravity is not installed: install the agy CLI with ACP support, install the legacy ACP server from Settings, or set ANTIGRAVITY_ACP_EXECUTABLE to either executable",
+        cli_extra_paths: antigravity_all_extra_paths,
+        install_hint: "Antigravity is not installed: install the agy CLI with ACP support (searched PATH, the login shell's PATH, ~/.local/bin, ~/.antigravity/bin, /opt/homebrew/bin, /usr/local/bin, /opt/Antigravity/bin), install the legacy ACP server from Settings, or set ANTIGRAVITY_ACP_EXECUTABLE to either executable",
         models: || {
             use ReasoningLevel::{High, Low, Medium};
             vec![
@@ -1007,6 +1089,13 @@ pub enum SignInProgress {
     /// the server is being downloaded before sign-in can start.
     /// the agent is waiting on the user at this sign-in url.
     OpenBrowser(String),
+}
+
+/// File a recording `$BROWSER` shim writes the authorize URL into (`$0.url`).
+pub fn browser_recorded_url_path(browser: &Path) -> PathBuf {
+    let mut path = browser.as_os_str().to_os_string();
+    path.push(".url");
+    PathBuf::from(path)
 }
 
 fn sign_in_url(line: &str) -> Option<String> {
@@ -1099,6 +1188,8 @@ pub struct NativeFlintEnv {
 /// fake agent with [`AcpHarness::with_executable`].
 pub struct AcpHarness {
     spec: AcpAgentSpec,
+    preview_stdio: bool,
+    preview_targets: preview::cancel::Controls,
     graff_draft_subagents: Option<Arc<AtomicBool>>,
     /// Settings → graff's compaction point (percent; 0 = graff's default).
     graff_compact_at: Option<Arc<AtomicU8>>,
@@ -1128,9 +1219,22 @@ pub struct AcpHarness {
 }
 
 impl AcpHarness {
+    /// Request ACP Preview for run connections only. Discovery remains v1.
+    pub fn with_preview_stdio(mut self, enabled: bool) -> Self {
+        self.preview_stdio = enabled;
+        self
+    }
+
+    /// Cancel a capability-advertised target in this chat's active Preview connection.
+    pub async fn cancel_preview_target(&self, chat: &str, target: PreviewCancelTarget) -> bool {
+        self.preview_targets.cancel(chat, target).await
+    }
+
     fn with_spec(spec: AcpAgentSpec) -> Self {
         Self {
             spec,
+            preview_stdio: false,
+            preview_targets: Default::default(),
             graff_draft_subagents: None,
             graff_compact_at: None,
             graff_native_flint: None,
@@ -1284,9 +1388,7 @@ impl AcpHarness {
             .transpose()?;
         let configured_method = gemini_home
             .as_ref()
-            .map(|home| {
-                configured_auth_method_in(&home.join("antigravity-acp").join("settings.json"))
-            })
+            .map(|home| configured_auth_method(home))
             .transpose()?
             .flatten();
         let mut cmd = Command::new(&exe);
@@ -1300,7 +1402,7 @@ impl AcpHarness {
         if let Some(home) = gemini_home {
             cmd.env("GEMINI_HOME", home);
         }
-        if let Some(browser) = browser {
+        if let Some(browser) = &browser {
             cmd.env("BROWSER", browser);
         }
         let scratch = self.adapter_scratch()?;
@@ -1320,20 +1422,38 @@ impl AcpHarness {
         })?;
         let on_progress = std::sync::Arc::new(on_progress);
         let announced = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        if let Some(stderr) = child.stderr.take() {
+        if let Some(browser) = &browser {
+            let url_path = browser_recorded_url_path(browser);
             let on_progress = on_progress.clone();
             let announced = announced.clone();
             tokio::spawn(async move {
-                let mut lines = tokio::io::BufReader::new(stderr).lines();
-                while let Ok(Some(line)) = lines.next_line().await {
-                    tracing::debug!(target: "harness_adapters::acp", "sign-in stderr: {line}");
-                    if let Some(url) = sign_in_url(&line)
+                let deadline = std::time::Instant::now() + SIGN_IN_TIMEOUT;
+                while std::time::Instant::now() < deadline {
+                    if let Ok(text) = tokio::fs::read_to_string(&url_path).await
+                        && let Some(url) = sign_in_url(text.trim())
+                        && !announced.swap(true, std::sync::atomic::Ordering::AcqRel)
+                    {
+                        on_progress(SignInProgress::OpenBrowser(url));
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            });
+        }
+        if let Some(stderr) = child.stderr.take() {
+            let on_progress = on_progress.clone();
+            let announced = announced.clone();
+            tokio::spawn(crate::stdio::drain_stderr_observing(
+                stderr,
+                crate::StderrTail::default(),
+                move |line| {
+                    if let Some(url) = sign_in_url(line)
                         && !announced.swap(true, std::sync::atomic::Ordering::AcqRel)
                     {
                         on_progress(SignInProgress::OpenBrowser(url));
                     }
-                }
-            });
+                },
+            ));
         }
         let (client, mut incoming) = match (child.stdin.take(), child.stdout.take()) {
             (Some(stdin), Some(stdout)) => RpcClient::with_stdout_observer(
@@ -1378,6 +1498,40 @@ impl AcpHarness {
                 SIGN_IN_TIMEOUT.as_secs() / 60
             ))),
         }
+    }
+
+    /// `agy acp --login`: paste-code sign-in for hosts that cannot reach the
+    /// ACP server's 127.0.0.1 OAuth callback (headless / remote).
+    pub async fn login_command(&self) -> Result<crate::process::Command, HarnessError> {
+        let (exe, _) = self.resolve_program(false).await?;
+        let args = self.login_args(&exe);
+        if self.spec.id == HarnessId::Antigravity && args.first().map(String::as_str) != Some("acp")
+        {
+            return Err(HarnessError::Protocol(
+                "Antigravity paste-code login needs the native agy CLI (`agy acp --login`)".into(),
+            ));
+        }
+        let mut cmd = crate::process::Command::new(&exe);
+        crate::apply_run_environment(&mut cmd, None);
+        cmd.args(args);
+        crate::compose_child_path(&mut cmd, &exe);
+        self.configure_adapter_environment(&mut cmd, &exe);
+        if let Some(home) = std::env::var_os("HOME") {
+            cmd.current_dir(home);
+        }
+        if self.spec.id == HarnessId::Antigravity {
+            cmd.env("GEMINI_HOME", antigravity_paths::home()?);
+        }
+        Ok(cmd)
+    }
+
+    fn login_args(&self, program: &Path) -> Vec<String> {
+        let mut args = self.launch_args(program);
+        if self.spec.id == HarnessId::Antigravity && args.first().map(String::as_str) == Some("acp")
+        {
+            args.push("--login".into());
+        }
+        args
     }
 
     /// Use a fixed agent binary instead of PATH/known-location resolution.
@@ -1441,7 +1595,7 @@ impl AcpHarness {
         if self.spec.id == HarnessId::Antigravity
             && let Some(cli) = ["agy", "antigravity"]
                 .into_iter()
-                .find_map(|name| find_on_paths(name, Vec::new()))
+                .find_map(|name| find_on_paths(name, antigravity_cli_paths()))
         {
             return Some(cli);
         }
@@ -1640,6 +1794,18 @@ impl AcpHarness {
         extra_args: &[String],
         origin: Option<&crate::RunOrigin>,
     ) -> Result<(Option<ScratchDir>, Child, crate::StderrTail), HarnessError> {
+        self.spawn_agent_for_protocol(cwd, block_on_install, extra_args, origin, false)
+            .await
+    }
+
+    async fn spawn_agent_for_protocol(
+        &self,
+        cwd: Option<&str>,
+        block_on_install: bool,
+        extra_args: &[String],
+        origin: Option<&crate::RunOrigin>,
+        preview: bool,
+    ) -> Result<(Option<ScratchDir>, Child, crate::StderrTail), HarnessError> {
         let (exe, args) = self.resolve_program(block_on_install).await?;
         let mut cmd = Command::new(&exe);
         crate::apply_run_environment(&mut cmd, origin);
@@ -1648,6 +1814,14 @@ impl AcpHarness {
         child::configure(&mut cmd);
         crate::compose_child_path(&mut cmd, &exe);
         self.configure_adapter_environment(&mut cmd, &exe);
+        if self.spec.id == HarnessId::Graff {
+            // The protocol choice belongs to this chat, not the engine's environment.
+            if preview {
+                cmd.env("GRAFF_ACP_V2", "1");
+            } else {
+                cmd.env_remove("GRAFF_ACP_V2");
+            }
+        }
         if let Some(cwd) = cwd.filter(|c| !c.is_empty()) {
             cmd.current_dir(cwd);
         }
@@ -1683,15 +1857,7 @@ impl AcpHarness {
         let mut child = Child::new(child);
         let stderr_tail = crate::StderrTail::default();
         if let Some(stderr) = child.stderr.take() {
-            let tail = stderr_tail.clone();
-            tokio::spawn(async move {
-                let mut lines = tokio::io::BufReader::new(stderr).lines();
-                while let Ok(Some(line)) = lines.next_line().await {
-                    tracing::debug!(target: "harness_adapters::acp", "stderr: {line}");
-                    tail.push(&line);
-                }
-                tail.close();
-            });
+            tokio::spawn(crate::stdio::drain_stderr(stderr, stderr_tail.clone()));
         }
         Ok((scratch, child, stderr_tail))
     }
@@ -2155,7 +2321,12 @@ impl Harness for AcpHarness {
     }
 
     fn supports_steering(&self) -> bool {
-        true
+        !self.preview_stdio
+    }
+    fn supports_steering_for(&self, request: &RunRequest) -> bool {
+        !self.preview_stdio
+            && !(self.spec.id == HarnessId::Graff
+                && request.model_options.get(preview::PROTOCOL_OPTION) == Some(&Value::Bool(true)))
     }
     fn steering_mode(&self) -> SteeringMode {
         self.spec.steering_mode
@@ -2219,14 +2390,7 @@ impl Harness for AcpHarness {
                 .unwrap_or_else(|| PathBuf::from(format!("{}@{}", pin.name, pin.version))),
         };
         let extra = if self.id() == HarnessId::Antigravity {
-            let root = antigravity_paths::home()?.join("antigravity-acp");
-            vec![
-                root.join("settings.json"),
-                root.join("oauth_creds.json"),
-                root.join("google_accounts.json"),
-                root.join("credentials.json"),
-                root.join("auth.json"),
-            ]
+            antigravity_auth_files(&antigravity_paths::home()?)
         } else {
             vec![]
         };
@@ -2374,29 +2538,62 @@ impl Harness for AcpHarness {
             graff_worktree::ensure_worktree(&program, &request.cwd, name, &spec.base).await?;
             launch_args.extend(["-w".to_owned(), name.clone()]);
         }
+        let launch_cwd = request.cwd.clone();
+        let preview_enabled = !self.supports_steering_for(&request);
         let (scratch, mut child, stderr_tail) = self
-            .spawn_agent(
-                Some(&request.cwd),
+            .spawn_agent_for_protocol(
+                Some(&launch_cwd),
                 true,
                 &launch_args,
                 controls.origin.as_ref(),
+                preview_enabled,
             )
             .await?;
         if let Some(name) = &graff_worktree {
             // session/load only accepts the checkout Graff runs in: the tree.
             request.cwd = harness_proto::graff_worktree::GraffWorktree::path_in(&request.cwd, name);
         }
-        let stdin = child
-            .stdin
-            .take()
-            .ok_or_else(|| HarnessError::Protocol("agent child has no stdin".into()))?;
-        let stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| HarnessError::Protocol("agent child has no stdout".into()))?;
-        let (client, incoming) = RpcClient::new(stdin, stdout);
+        let (mut client, mut incoming) = preview::connect(&mut child)?;
+        let mut scratch = scratch;
+        let mut stderr_tail = stderr_tail;
+        let mut preview_init = None;
+        if self.spec.id == HarnessId::Graff {
+            request.model_options.remove(preview::PROTOCOL_OPTION);
+        }
+        if preview_enabled {
+            let negotiation = preview::negotiate(&client, &mut incoming);
+            match tokio::select! {
+                result = tokio::time::timeout(self.handshake_timeout, negotiation) => {
+                    result.map_err(|_| HarnessError::Protocol("ACP Preview initialize timed out".into()))??
+                }
+                _ = controls.interrupt.cancelled() => {
+                    return Ok(futures::stream::once(async { Ok(AgentEvent::Done {
+                        status: DoneStatus::Interrupted, result: None, error: None, session_id: None,
+                    }) }).boxed());
+                }
+            } {
+                Some(init) => preview_init = Some(init),
+                None => {
+                    // Legacy agents ignored our v2 capability fields. Never reuse
+                    // that child; send a clean v1 initialize on fresh stdio.
+                    child.shutdown(self.kill_grace).await;
+                    drop(client);
+                    drop(incoming);
+                    drop(scratch);
+                    (scratch, child, stderr_tail) = self
+                        .spawn_agent(
+                            Some(&launch_cwd),
+                            true,
+                            &launch_args,
+                            controls.origin.as_ref(),
+                        )
+                        .await?;
+                    (client, incoming) = preview::connect(&mut child)?;
+                }
+            }
+        }
         let (event_tx, event_rx) = mpsc::channel::<Result<AgentEvent, HarnessError>>(256);
-        tokio::spawn(run_session(Session {
+        let session = Session {
             child,
             scratch,
             client,
@@ -2419,7 +2616,12 @@ impl Harness for AcpHarness {
             kill_grace: self.kill_grace,
             handshake_timeout: self.handshake_timeout,
             stderr_tail,
-        }));
+        };
+        if let Some(init) = preview_init {
+            tokio::spawn(preview::run(session, init, self.preview_targets.clone()));
+        } else {
+            tokio::spawn(run_session(session));
+        }
 
         let events = futures::stream::unfold(event_rx, |mut rx| async move {
             rx.recv().await.map(|ev| (ev, rx))
@@ -2492,6 +2694,10 @@ fn initialize_params_with_subagents(harness: HarnessId, graff_subagents: bool) -
             capabilities["subagents"] = json!({});
             capabilities["_meta"] = json!({ "graff/backgroundSubagents": true });
         }
+    } else if harness == HarnessId::Antigravity {
+        // agy (verified 1.5.14) sends ask_question as a form elicitation, and
+        // writes the questions into its reply as text for clients that don't.
+        capabilities["elicitation"] = elicitation::capability();
     }
     json!({
         "protocolVersion": 1,
@@ -5055,6 +5261,7 @@ async fn run_session(session: Session) {
                     }
                     break 'main;
                 }
+                Some(Incoming::OrderedResponse { .. }) => {},
             },
 
             res = async { steering_call.as_mut().expect("guarded by if").1.as_mut().await },
@@ -5629,6 +5836,77 @@ mod pick_model_value_tests {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
+    #[test]
+    fn graff_bundle_fallback_survives_failed_managed_seed() {
+        use std::os::unix::fs::PermissionsExt;
+
+        const CHILD: &str = "HARNESS_TEST_MAC_BUNDLE_FALLBACK_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+            let bundle = home.parent().unwrap().join("Fixture.app");
+            let bundled = bundle.join("Contents/Resources/bin/graff");
+            let managed = home.join(".harness/bin/graff");
+            assert_eq!(crate::graff_bundle::bundled(), Some(bundled.clone()));
+            // A regular file at .harness makes creation fail without relying
+            // on the effective user's permissions or a timing race.
+            assert!(crate::graff_bundle::seed_managed().is_err());
+            assert_eq!(
+                std::fs::read(home.join(".harness")).unwrap(),
+                b"synthetic blocker"
+            );
+            let candidates = graff_install_paths();
+            assert!(!candidates.contains(&managed));
+            assert!(candidates.contains(&bundled));
+            let resolved = crate::executable::find_on_paths_matching_with(
+                "graff",
+                candidates,
+                &|_| None,
+                None,
+                crate::executable::Platform::Unix,
+                |_| true,
+            );
+            assert_eq!(resolved, Some(bundled));
+            return;
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let home = root.join("home");
+        let macos = root.join("Fixture.app/Contents/MacOS");
+        let bin = root.join("Fixture.app/Contents/Resources/bin");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&macos).unwrap();
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(home.join(".harness"), b"synthetic blocker").unwrap();
+        let graff = bin.join("graff");
+        std::fs::write(&graff, b"#!/bin/sh\nprintf 'graff 0.0.0.1\\n'\n").unwrap();
+        std::fs::set_permissions(&graff, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let engine = macos.join("harness-engine");
+        let current = std::env::current_exe().unwrap();
+        if std::fs::hard_link(&current, &engine).is_err() {
+            std::fs::copy(&current, &engine).unwrap();
+        }
+        let output = std::process::Command::new(engine)
+            .env_clear()
+            .env("HOME", &home)
+            .env("PATH", "/nonexistent")
+            .env(CHILD, "1")
+            .args([
+                "--exact",
+                "acp::tests::graff_bundle_fallback_survives_failed_managed_seed",
+                "--nocapture",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "fixture child failed: {}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
     #[test]
     fn a_resumed_graff_session_resumes_from_the_save_it_reported() {
         let moved: Result<Value, HarnessError> = Ok(json!({
@@ -5949,6 +6227,77 @@ mod tests {
     }
 
     #[test]
+    fn antigravity_search_paths_include_linux_local_bin_without_a_desktop() {
+        let home = Path::new("/home/carsten");
+        let cli = antigravity_named_paths_in(Some(home), &["agy", "antigravity"]);
+        assert!(cli.contains(&home.join(".local").join("bin").join("agy")));
+        assert!(cli.contains(&home.join(".local").join("bin").join("antigravity")));
+        assert!(cli.contains(&home.join(".antigravity").join("bin").join("agy")));
+        assert!(cli.contains(&PathBuf::from("/usr/local/bin/agy")));
+        assert!(cli.contains(&PathBuf::from("/opt/Antigravity/bin/agy")));
+        let server = antigravity_named_paths_in(Some(home), &["agy_acp_server"]);
+        assert!(server.contains(&home.join(".local").join("bin").join("agy_acp_server")));
+        let extra = antigravity_named_paths_in(Some(home), &["agy"]);
+        // extra_paths on the spec must include the native CLI, not only the
+        // legacy ACP server — otherwise enabled_set() stays empty on systemd.
+        assert!(extra.contains(&home.join(".local").join("bin").join("agy")));
+        assert_eq!(
+            AcpHarness::antigravity().login_args(Path::new("/home/u/.local/bin/agy")),
+            vec!["acp".to_string(), "--login".to_string()]
+        );
+        assert!(
+            AcpHarness::antigravity()
+                .login_args(Path::new("/usr/bin/agy_acp_server"))
+                .first()
+                .map(String::as_str)
+                != Some("acp")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn antigravity_detects_agy_in_local_bin_when_path_is_empty() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = tempfile::tempdir().unwrap();
+        let bin = home.path().join(".local").join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let cli = bin.join("agy");
+        std::fs::write(&cli, "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "acp::tests::antigravity_local_bin_detection_subprocess",
+                "--nocapture",
+            ])
+            .env("HOME", home.path())
+            .env("PATH", "/usr/bin")
+            .env_remove("ANTIGRAVITY_ACP_EXECUTABLE")
+            .env("HARNESS_NO_LOGIN_SHELL", "1")
+            .env("HARNESS_TEST_AGY_LOCAL_BIN", "1")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn antigravity_local_bin_detection_subprocess() {
+        if std::env::var_os("HARNESS_TEST_AGY_LOCAL_BIN").is_none() {
+            return;
+        }
+        let harness = AcpHarness::antigravity();
+        assert!(
+            harness.installed(),
+            "agy in ~/.local/bin must count as installed on a headless host"
+        );
+    }
+
+    #[test]
     fn antigravity_home_expands_a_home_relative_gemini_home() {
         let home = tempfile::tempdir().unwrap();
         let expanded =
@@ -5984,12 +6333,42 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(method.canonical, "oauth-business");
+        assert_eq!(
+            configured_auth_method(&gemini_home)
+                .unwrap()
+                .unwrap()
+                .canonical,
+            "oauth-business"
+        );
+    }
+
+    #[test]
+    fn antigravity_cli_settings_win_over_legacy_acp_settings() {
+        let home = tempfile::tempdir().unwrap();
+        let gemini = home.path();
+        std::fs::create_dir_all(gemini.join("antigravity-acp")).unwrap();
+        std::fs::create_dir_all(gemini.join("antigravity-cli")).unwrap();
+        std::fs::write(
+            gemini.join("antigravity-acp").join("settings.json"),
+            r#"{"auth":{"type":"oauth-personal"}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            gemini.join("antigravity-cli").join("settings.json"),
+            r#"{"auth":{"type":"oauth-business"}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            configured_auth_method(gemini).unwrap().unwrap().canonical,
+            "oauth-business"
+        );
+        let files = antigravity_auth_files(gemini);
+        assert!(files.contains(&gemini.join("antigravity-cli").join("settings.json")));
+        assert!(files.contains(&gemini.join("antigravity-acp").join("oauth_creds.json")));
     }
 
     fn selected_auth_in_home(gemini_home: &Path) -> String {
-        let configured =
-            configured_auth_method_in(&gemini_home.join("antigravity-acp").join("settings.json"))
-                .unwrap();
+        let configured = configured_auth_method(gemini_home).unwrap();
         sign_in_auth_method(
             &all_antigravity_auth_methods(),
             "oauth-personal",
@@ -6145,6 +6524,7 @@ mod tests {
         // The run's scoped IPC token passes only into harness MCP server env.
         let origin = crate::RunOrigin {
             chat_id: "c1".into(),
+            submission_id: None,
             build_wait_dir: None,
             ipc_token: Some("mcp-secret-tok".into()),
         };
@@ -6166,7 +6546,7 @@ mod tests {
     }
 
     #[test]
-    fn only_graff_is_offered_form_elicitation() {
+    fn graff_and_antigravity_are_offered_form_elicitation() {
         for subagents in [false, true] {
             let graff = initialize_params_with_subagents(HarnessId::Graff, subagents);
             assert_eq!(
@@ -6174,6 +6554,12 @@ mod tests {
                 json!({ "form": {} })
             );
         }
+        // agy asks ask_question in chat text unless a form is offered.
+        let antigravity = initialize_params(HarnessId::Antigravity);
+        assert_eq!(
+            antigravity["clientCapabilities"]["elicitation"],
+            json!({ "form": {} })
+        );
         for other in [HarnessId::Devin, HarnessId::Grok] {
             let params = initialize_params(other);
             assert!(params["clientCapabilities"].get("elicitation").is_none());

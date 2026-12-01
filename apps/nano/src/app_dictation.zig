@@ -4,7 +4,7 @@
 //! listening it finishes (keeping the last words), clicked while starting
 //! or finishing it cancels. Words go in at the caret as they're finished.
 const std = @import("std");
-const nanoui = @import("nanoui");
+const Message = @import("app_workers.zig").Message;
 const dictation = @import("dictation.zig");
 const App = @import("app.zig").App;
 
@@ -19,11 +19,16 @@ pub const State = struct {
     runtime: dictation.Runtime = .{ .codex = "", .helper = "" },
     probed: std.atomic.Value(u8) = .init(0),
 
-    pub fn deinit(s: *State, gpa: std.mem.Allocator) void {
+    pub fn stopRunning(s: *State) void {
         if (s.running) |r| {
             r.cancel();
             r.destroy();
+            s.running = null;
         }
+    }
+
+    pub fn deinit(s: *State, gpa: std.mem.Allocator) void {
+        s.stopRunning();
         s.partial.deinit(gpa);
         if (s.probed.load(.acquire) == 1) {
             gpa.free(s.runtime.codex);
@@ -36,8 +41,12 @@ pub const State = struct {
 /// (`probe_dictation`).
 pub fn probe(a: *App) void {
     const env = a.env orelse return;
-    const t = std.Thread.spawn(.{}, look, .{ a, env }) catch return;
-    t.detach();
+    const job = a.gpa.create(Probe) catch return;
+    job.* = .{ .app = a };
+    a.workers.start(a.io, Probe.work, .{ job, env }) catch {
+        a.gpa.destroy(job);
+        return;
+    };
 }
 
 /// The same look, now: for scenes drawn offscreen, as the GPUI renderer's
@@ -45,29 +54,55 @@ pub fn probe(a: *App) void {
 pub fn probeNow(a: *App) void {
     const env = a.env orelse return;
     a.offscreen = true;
-    look(a, env);
+    adoptProbe(a, detect(a.gpa, a.io, env));
 }
 
-fn look(a: *App, env: *const std.process.Environ.Map) void {
-    var arena: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
+fn detect(gpa: std.mem.Allocator, io: std.Io, env: *const std.process.Environ.Map) ?dictation.Runtime {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
-    const s = &a.dictation;
-    const found = dictation.detect(arena.allocator(), a.io, env) catch {
-        s.probed.store(2, .release);
-        return;
+    const found = dictation.detect(arena.allocator(), io, env) catch return null;
+    const codex = gpa.dupe(u8, found.codex) catch return null;
+    const helper = gpa.dupe(u8, found.helper) catch {
+        gpa.free(codex);
+        return null;
     };
-    s.runtime = .{
-        .codex = a.gpa.dupe(u8, found.codex) catch return s.probed.store(2, .release),
-        .helper = a.gpa.dupe(u8, found.helper) catch return s.probed.store(2, .release),
-    };
-    s.probed.store(1, .release);
-    if (!a.offscreen) _ = nanoui.App.onMain(a, redraw);
+    return .{ .codex = codex, .helper = helper };
 }
 
-fn redraw(ctx: ?*anyopaque) callconv(.c) void {
-    const a: *App = @ptrCast(@alignCast(ctx.?));
-    a.redraw();
+fn adoptProbe(a: *App, runtime: ?dictation.Runtime) void {
+    const s = &a.dictation;
+    if (s.probed.load(.acquire) == 1) {
+        a.gpa.free(s.runtime.codex);
+        a.gpa.free(s.runtime.helper);
+    }
+    s.runtime = runtime orelse .{ .codex = "", .helper = "" };
+    s.probed.store(if (runtime != null) 1 else 2, .release);
 }
+
+const Probe = struct {
+    app: *App,
+    runtime: ?dictation.Runtime = null,
+    message: Message = .{ .finish = finish },
+
+    fn work(job: *Probe, env: *const std.process.Environ.Map) void {
+        const a = job.app;
+        job.runtime = detect(a.gpa, a.io, env);
+        a.workers.post(&job.message);
+    }
+
+    fn finish(message: *Message, apply_result: bool) void {
+        const job: *Probe = @fieldParentPtr("message", message);
+        const a = job.app;
+        defer a.gpa.destroy(job);
+        if (apply_result) {
+            adoptProbe(a, job.runtime);
+            a.redraw();
+        } else if (job.runtime) |runtime| {
+            a.gpa.free(runtime.codex);
+            a.gpa.free(runtime.helper);
+        }
+    }
+};
 
 /// The mic shows where dictation can run, and while a session is live.
 pub fn shown(a: *const App) bool {
@@ -101,6 +136,7 @@ const Delivery = struct {
     event: std.meta.Tag(dictation.Event),
     level: f32 = 0,
     text: []u8 = &.{},
+    message: Message = .{ .finish = deliver },
 };
 
 fn sink(ctx: *anyopaque, e: dictation.Event) void {
@@ -112,19 +148,16 @@ fn sink(ctx: *anyopaque, e: dictation.Event) void {
         .partial, .segment, .failed => |t| d.text = std.heap.page_allocator.dupe(u8, t) catch &.{},
         else => {},
     }
-    if (!nanoui.App.onMain(d, deliver)) {
-        std.heap.page_allocator.free(d.text);
-        std.heap.page_allocator.destroy(d);
-    }
+    a.workers.post(&d.message);
 }
 
-fn deliver(ctx: ?*anyopaque) callconv(.c) void {
-    const d: *Delivery = @ptrCast(@alignCast(ctx.?));
+fn deliver(message: *Message, apply_result: bool) void {
+    const d: *Delivery = @fieldParentPtr("message", message);
     defer {
         std.heap.page_allocator.free(d.text);
         std.heap.page_allocator.destroy(d);
     }
-    apply(d.a, d.event, d.level, d.text);
+    if (apply_result) apply(d.a, d.event, d.level, d.text);
 }
 
 /// An event on the main thread (`on_dictation_event`).
@@ -170,6 +203,27 @@ pub fn insert(a: *App, words: []const u8) void {
 }
 
 const testing = std.testing;
+
+test "worker lifecycle discards pending dictation probe and session events on shutdown" {
+    var a: App = .init(testing.allocator, testing.io, 1);
+    defer a.deinit();
+    const codex = try testing.allocator.dupe(u8, "synthetic-codex");
+    const helper = testing.allocator.dupe(u8, "synthetic-helper") catch |err| {
+        testing.allocator.free(codex);
+        return err;
+    };
+    const job = testing.allocator.create(Probe) catch |err| {
+        testing.allocator.free(codex);
+        testing.allocator.free(helper);
+        return err;
+    };
+    job.* = .{ .app = &a, .runtime = .{ .codex = codex, .helper = helper } };
+    a.workers.post(&job.message);
+    sink(&a, .{ .segment = "words to discard" });
+    a.stopWorkers();
+    try testing.expect(!shown(&a));
+    try testing.expectEqualStrings("", a.composer.text());
+}
 
 test "dictated words go in at the caret, spaced; the session's events set the mic's state" {
     var a: App = .init(testing.allocator, testing.io, 1);

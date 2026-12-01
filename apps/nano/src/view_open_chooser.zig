@@ -66,9 +66,9 @@ pub fn overlay(c: *ui.Context, a: *App, k: theme.Colors) void {
     defer scrim.end();
 
     ui.key(c, c.print("open-destination-card-{d}", .{s.generation}));
-    const reveal = ui.motion.frame(c, .{
-        .initial = .{ .opacity = 0, .scale = 0.97, .y = 7 },
-        .transition = .{ .tween = .{ .duration = 0.18, .ease = ui.motion.Easing.css_ease_out } },
+    const reveal = ui.motion.springFrame(c, .default, .{
+        .initial = .{ .opacity = 0, .scale = 0.97, .y = 8 },
+        .target = .{ .opacity = 1, .scale = 1, .y = 0 },
     });
     const card = kit.shadowLg(ui.div(c).w(@min(480, @max(0, c.size.w - 32))).maxH(@max(0, c.size.h - 32)).p(20).column().gap(12).rounded(16).bg(k.overlay).border(k.border).borderW(1)).motion(reveal);
     defer card.end();
@@ -80,7 +80,7 @@ pub fn overlay(c: *ui.Context, a: *App, k: theme.Colors) void {
     }
 
     ui.text(c, s.intent.title(), .{ .size = 16, .weight = .semibold, .color = k.text });
-    ui.text(c, if (s.intent == .new_project) "Pick a computer and the folder to work in." else "The new session starts where you choose.", .{ .size = 13, .line_height = 20, .color = k.muted, .wrap = true });
+    ui.text(c, "The new session starts where you choose.", .{ .size = 13, .line_height = 20, .color = k.muted, .wrap = true });
 
     ui.text(c, "Computer", .{ .size = 12, .weight = .medium, .color = k.muted });
     const all_devices = devices(a, c.alloc());

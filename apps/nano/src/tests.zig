@@ -1,13 +1,17 @@
 //! Every test: `zig build test`.
 test {
     _ = @import("tests_ui_agent_work.zig");
+    _ = @import("io_deadline.zig");
     _ = @import("ws.zig");
     _ = @import("rpc.zig");
     _ = @import("workspace.zig");
+    _ = @import("session_state.zig");
     _ = @import("transcript.zig");
     _ = @import("engine.zig");
     _ = @import("window_chrome.zig");
     _ = @import("app.zig");
+    _ = @import("app_workers.zig");
+    _ = @import("worker_process.zig");
     _ = @import("rules.zig");
     _ = @import("motion_rules.zig");
     _ = @import("veil.zig");
@@ -29,6 +33,7 @@ test {
     _ = @import("tests_agent_login_lifecycle.zig");
     _ = @import("tests_github_links.zig");
     _ = @import("tests_remote_markdown.zig");
+    _ = @import("markdown_cache.zig");
     _ = @import("github_image_url.zig");
     _ = @import("github_image_transport.zig");
     _ = @import("github_images.zig");
@@ -36,7 +41,9 @@ test {
     _ = @import("tests_scroll_bounce.zig");
     _ = @import("tests_sidebar_performance.zig");
     _ = @import("sidebar_groups.zig");
+    _ = @import("view_sidebar.zig");
     _ = @import("tests_link_actions.zig");
+    _ = @import("tests_file_references.zig");
     _ = @import("tests_artifact_markdown.zig");
     _ = @import("tests_artifact_links.zig");
     _ = @import("tests_titlebar_clearance.zig");
@@ -63,6 +70,7 @@ test {
     _ = @import("tests_ui_prompt_history.zig");
     _ = @import("tests_ui_caret.zig");
     _ = @import("app_drafts.zig");
+    _ = @import("app_attachment_images.zig");
     _ = @import("composer_defaults.zig");
     _ = @import("snap.zig");
     _ = @import("app_account.zig");
@@ -70,12 +78,17 @@ test {
     _ = @import("shortcuts.zig");
     _ = @import("view_settings.zig");
     _ = @import("tests_settings_navigation.zig");
+    _ = @import("tests_settings_controls.zig");
     _ = @import("tests_ui_usage.zig");
+    _ = @import("tests_settings_reconnect.zig");
     _ = @import("view_settings_devices.zig");
     _ = @import("view_settings_devices_updates.zig");
     _ = @import("view_settings_shortcuts.zig");
     _ = @import("view_settings_appearance.zig");
+    _ = @import("tests_ui_font.zig");
+    _ = @import("tests_motion_scheme.zig");
     _ = @import("view_drag.zig");
+    _ = @import("mcp_logos.zig");
     _ = @import("view_settings_mcp.zig");
     _ = @import("extension_panel.zig");
     _ = @import("view_settings_extensions.zig");
@@ -142,6 +155,8 @@ test {
     _ = @import("view_rail.zig");
     _ = @import("tests_ui_rail.zig");
     _ = @import("tests_ui_tooltips.zig");
+    _ = @import("tests_ui_tooltip_craft.zig");
+    _ = @import("tests_ui_control_audit.zig");
     _ = @import("change_requests.zig");
     _ = @import("agent_updates.zig");
     _ = @import("tests_ui_change_requests.zig");
@@ -152,6 +167,8 @@ test {
     _ = @import("view_tab_cycle.zig");
     _ = @import("tests_ui_tab_cycle.zig");
     _ = @import("tests_ui_fullscreen.zig");
+    _ = @import("app_quotes.zig");
+    _ = @import("tests_ui_quotes.zig");
     _ = @import("view_fullscreen_chrome.zig");
     _ = @import("view_chat_header.zig");
     _ = @import("tests_ui_chat_context.zig");
@@ -180,6 +197,8 @@ test {
     _ = @import("tests_ui_surfaces.zig");
     _ = @import("tests_browser_native.zig");
     _ = @import("tests_browser_ownership_deep.zig");
+    _ = @import("preview_consumers.zig");
+    _ = @import("tests_preview_consumers.zig");
     _ = @import("window_lifecycle.zig");
     _ = @import("theme.zig");
     _ = @import("view_newchat.zig");
@@ -190,6 +209,7 @@ test {
     _ = @import("view_account_usage.zig");
     _ = @import("tests_ui_desktop_sidebar_composer.zig");
     _ = @import("tests_ui_tool_tree.zig");
+    _ = @import("tests_ui_turn_changes.zig");
     _ = @import("tests_ui_actions_toolbar.zig");
     _ = @import("tests_ui_command_terminal.zig");
     _ = @import("tests_ui_sessions.zig");
@@ -207,10 +227,14 @@ test {
     _ = @import("tests_ui_project_shortcuts.zig");
     _ = @import("tests_ui_resize.zig");
     _ = @import("tests_ui_strip_folder_search.zig");
+    _ = @import("view_menu_kit.zig");
+    _ = @import("tests_ui_menu_craft.zig");
     _ = @import("tests_tab_layout.zig");
     _ = @import("project_paths.zig");
     _ = @import("graff_update.zig");
+    _ = @import("mac_bundle.zig");
     _ = @import("view_updates.zig");
+    _ = @import("windows_update.zig");
     _ = @import("sound.zig");
     _ = @import("visual_luau.zig");
     _ = @import("ascii_field.zig");
@@ -220,6 +244,8 @@ test {
     _ = @import("ux_rules.zig");
     _ = @import("tests_ux_proofs.zig");
     _ = @import("tests_ux_e2e.zig");
+    _ = @import("tests_design_craft.zig");
+    _ = @import("tests_craft_shots.zig");
     _ = @import("design_canvas.zig");
     _ = @import("browse_connect.zig");
     if (@import("builtin").os.tag != .windows) {

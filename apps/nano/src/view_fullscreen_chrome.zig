@@ -9,10 +9,12 @@ const ui = nanoui.ui;
 const theme = @import("theme.zig");
 const icons = @import("icons.zig");
 const kit = @import("view_kit.zig");
+const status_view = @import("view_status.zig");
 const tip = @import("view_tooltip.zig");
 const chrome = @import("panel_chrome.zig");
 const tabs = @import("tabs.zig");
 const strip = @import("view_tab_strip.zig");
+const shortcuts = @import("shortcuts.zig");
 const footer_view = @import("view_session_footer.zig");
 const header_view = @import("view_chat_header.zig");
 const sidebar = @import("view_sidebar.zig");
@@ -23,6 +25,35 @@ const phi: f32 = 1.618;
 pub const left_edge_px: f32 = 8.0;
 pub const left_dwell_s: f64 = 0.14;
 pub const left_grace_s: f64 = 0.28;
+
+/// Pure #000000 black bezel palette for borderless attached fullscreen
+/// sidebars and Settings navigation, preserving the user's accent while
+/// keeping opaque neutral foregrounds/fills so `.alpha()` and `.mix()` compose
+/// cleanly without light-mode bleed.
+pub fn sidebarColors(a: *const App, app_k: theme.Colors) theme.Colors {
+    _ = app_k;
+    var sk = @import("view_settings_appearance.zig").withAccent(theme.colors(true), a);
+    sk.dark = true;
+    sk.frosted = false;
+    sk.background = ui.Color.black;
+    sk.shell = ui.Color.black;
+    sk.sidebar = ui.Color.black;
+    sk.card = ui.Color.hex(0x111111);
+    sk.panel = ui.Color.hex(0x111111);
+    sk.raised = ui.Color.hex(0x141414);
+    sk.composer = ui.Color.hex(0x141414);
+    sk.text = ui.Color.hex(0xEDEDED);
+    sk.muted = ui.Color.hex(0x9A9A9A);
+    sk.faint = ui.Color.hex(0x636363);
+    sk.subline = ui.Color.hex(0x737373);
+    sk.border = ui.Color.white.alpha(0.12);
+    sk.border_strong = ui.Color.white.alpha(0.20);
+    sk.hover = ui.Color.white.alpha(0.09);
+    sk.active = ui.Color.white.alpha(0.14);
+    sk.selected = ui.Color.white.alpha(0.12);
+    sk.tone = ui.Color.white;
+    return sk;
+}
 
 fn knownDevice(a: *const App, id: ?[]const u8) ?[]const u8 {
     const want = id orelse return null;
@@ -47,6 +78,8 @@ pub fn dismissLeftPeek(a: *App) void {
 }
 
 pub fn updatePeek(c: *ui.Context, a: *App) void {
+    // After the shortcuts have read it, before this frame's headers are built.
+    a.view.strip.pane_header_anchor = null;
     if (!a.view.full_screen) return;
     if (a.view.fs_left_need_exit and (c.input.mouse.x > left_edge_px + 4 or a.view.sidebar_open)) {
         a.view.fs_left_need_exit = false;
@@ -144,7 +177,8 @@ fn drawBezelPill(c: *ui.Context, dk: theme.Colors, key_str: []const u8, tip_text
     const hit = tip.on(
         ui.div(c).row().size(if (vertical) @as(f32, 10) else 96, if (vertical) @as(f32, 96) else chrome.fs_handle_h).center().control(),
         dk,
-        .{ .text = tip_text, .look = .tab },
+        // The left handle is tall and thin: its tooltip sits beside it.
+        .{ .text = tip_text, .look = .tab, .delay = tip.delayFor(.full_screen), .beside = vertical },
     );
     defer hit.end();
     const hot = hit.hovered();
@@ -166,7 +200,7 @@ pub fn drawTopHandle(c: *ui.Context, a: *App) void {
     ui.key(c, "fullscreen-top-handle-bar");
     const bar = ui.div(c).fixed().offset(x, 0).size(w, chrome.fs_handle_h).row().justifyCenter().itemsCenter().layer(3);
     defer bar.end();
-    if (drawBezelPill(c, dk, "fullscreen-top-handle", "Click or move to top edge for tabs & controls", false)) {
+    if (drawBezelPill(c, dk, "fullscreen-top-handle", "Show tabs and controls", false)) {
         a.view.fs_top_peek = true;
         a.redraw();
     }
@@ -180,53 +214,61 @@ pub fn drawLeftHandle(c: *ui.Context, a: *App) void {
     ui.key(c, "fullscreen-left-handle-bar");
     const bar = ui.div(c).fixed().offset(0, y).size(10, 96).row().itemsCenter().layer(3);
     defer bar.end();
-    if (drawBezelPill(c, dk, "fullscreen-left-handle", "Hover to peek or click to dock sidebar (\u{2318}B)", true)) {
+    if (drawBezelPill(c, dk, "fullscreen-left-handle", tip.withKey(c, &a.settings, "Show sidebar", "toggleSidebar"), true)) {
         clearLeftPeek(a);
         a.view.sidebar_open = true;
         a.redraw();
     }
 }
 
-pub fn drawLeftPeek(c: *ui.Context, a: *App, k: theme.Colors) void {
-    if (!a.view.full_screen or a.view.sidebar_open or a.view.settings_open) {
+/// The peek's own slide, before anything draws it (`view.zig`, after the
+/// seam's). A peek that ⌘B docks stays where it is, and finishes coming in,
+/// while the canvas slides out from under it.
+pub fn stepLeftPeek(c: *ui.Context, a: *App) void {
+    const docking = a.view.sidebar_open and a.view.sidebar_tween != null and a.view.fs_left_peek_w > 0.5;
+    if (!a.view.full_screen or a.view.settings_open or (a.view.sidebar_open and !docking)) {
         if (a.view.fs_left_peek_w > 0 or a.view.fs_left_peek) clearLeftPeek(a);
         return;
     }
     const side_w = a.settings.sidebarWidth();
-    const target_w: f32 = if (a.view.fs_left_peek) side_w else 0;
-    if (c.reduced_motion) {
+    const target_w: f32 = if (a.view.fs_left_peek or docking) side_w else 0;
+    if (c.reduced_motion or c.reduce_motion) {
         a.view.fs_left_peek_w = target_w;
         a.view.fs_left_peek_tween = null;
-    } else {
-        var tween = a.view.fs_left_peek_tween;
-        if (tween == null and @abs(a.view.fs_left_peek_w - target_w) > 0.01) {
-            const start_time = if (a.window != null and !a.offscreen) c.time - (1.0 / 120.0) else c.time;
-            tween = .{ .from = a.view.fs_left_peek_w, .to = target_w, .started = start_time };
-        }
-        if (tween) |*tw| {
-            if (tw.started == null) tw.started = c.time;
-            if (tw.to != target_w) {
-                const prev_raw: f32 = @floatCast(std.math.clamp((c.time - (tw.started orelse c.time)) / 0.18, 0, 1));
-                const prev_eased = ui.motion.Easing.css_ease_out.sample(prev_raw)[0];
-                tw.from = tw.from + (tw.to - tw.from) * prev_eased;
-                tw.to = target_w;
-                tw.started = c.time;
-            }
-            const raw: f32 = @floatCast(std.math.clamp((c.time - (tw.started orelse c.time)) / 0.18, 0, 1));
-            if (raw >= 1) {
-                a.view.fs_left_peek_w = target_w;
-                tween = null;
-            } else {
-                const eased = ui.motion.Easing.css_ease_out.sample(raw)[0];
-                a.view.fs_left_peek_w = tw.from + (tw.to - tw.from) * eased;
-                c.frame_in = null;
-                c.animationFrame();
-            }
-        }
-        a.view.fs_left_peek_tween = tween;
+        return;
     }
-    if (a.view.fs_left_peek_w <= 0.5) return;
+    if (@import("app.zig").SidebarTween.step(
+        &a.view.fs_left_peek_tween,
+        &a.view.fs_left_peek_w,
+        target_w,
+        c.time,
+        a.window != null and !a.offscreen,
+        c.motion_scheme.spatial(.default),
+    )) {
+        c.frame_in = null;
+        c.animationFrame();
+    }
+}
 
+/// Whether the peek is what shows the sidebar. It is drawn once: by the
+/// peek while that reaches further than the docked slot, else by the slot.
+pub fn leftPeekCovers(a: *const App) bool {
+    return a.view.full_screen and a.view.fs_left_peek_w > @max(0.5, a.view.sidebar_width);
+}
+
+/// The sidebar's toggle (⌘B, or the button in the peek) over a peek: shown
+/// whole or partway in, it stays. Hiding one that was docking tucks it away
+/// from where it is, and waits for the pointer to leave the edge.
+pub fn togglingSidebar(a: *App) void {
+    if (!a.view.full_screen or a.view.fs_left_peek_w <= 0.5) return clearLeftPeek(a);
+    if (a.view.sidebar_open) return dismissLeftPeek(a);
+    a.view.fs_left_edge_at = null;
+    a.view.fs_left_leave_at = null;
+}
+
+pub fn drawLeftPeek(c: *ui.Context, a: *App, k: theme.Colors) void {
+    if (!leftPeekCovers(a)) return;
+    const side_w = a.settings.sidebarWidth();
     ui.key(c, "fullscreen-left-peek-panel");
     const panel = kit.shadowLg(
         ui.div(c).fixed().offset(0, 0).size(a.view.fs_left_peek_w, c.size.h)
@@ -234,12 +276,15 @@ pub fn drawLeftPeek(c: *ui.Context, a: *App, k: theme.Colors) void {
     );
     defer panel.end();
     {
-        const content = ui.div(c).absolute().offset(a.view.fs_left_peek_w - side_w, 0).w(side_w).hFull();
+        const content = ui.div(c).absolute()
+            .offset(@min(@as(f32, 0), a.view.fs_left_peek_w - side_w), 0)
+            .w(@max(side_w, a.view.fs_left_peek_w))
+            .hFull();
         defer content.end();
         sidebar.sidebar(c, a, k);
     }
     ui.div(c).absolute().offset(@max(0, a.view.fs_left_peek_w - 1), 0).size(1, c.size.h)
-        .bg(ui.Color.white.alpha(0.10)).end();
+        .bg(ui.Color.white.alpha(0.10 * std.math.clamp(1 - a.view.sidebar_width / @max(@as(f32, 1), a.view.fs_left_peek_w), 0, 1))).end();
 }
 
 pub fn drawTopPeek(c: *ui.Context, a: *App, strip_layout: strip.rendering.Layout, pane_widths: *const [tabs.max_panes]?f32) void {
@@ -272,7 +317,7 @@ pub fn drawTopPeek(c: *ui.Context, a: *App, strip_layout: strip.rendering.Layout
         ui.key(c, "fullscreen-peek-sidebar-toggle");
         const lead = ui.div(c).fixed().offset(12, 4 + (34 - 24) / 2).row().itemsCenter().gap(4).layer(3);
         defer lead.end();
-        if (darkIconButton(c, dk, .@"sidebar-minimalistic-left", 24, 15, "Show sidebar (\u{2318}B)", false)) {
+        if (darkIconButton(c, dk, .@"sidebar-minimalistic-left", 24, 15, tip.withKey(c, &a.settings, "Show sidebar", "toggleSidebar"), false)) {
             a.view.sidebar_open = true;
             a.view.fs_top_peek = false;
             a.redraw();
@@ -286,12 +331,26 @@ pub fn drawTopPeek(c: *ui.Context, a: *App, strip_layout: strip.rendering.Layout
     var exit_btn = tip.on(
         ui.div(c).row().h(24).px(8).gap(4).center().rounded(6).bg(ui.Color.white.alpha(0.08)).hover(ui.Color.white.alpha(0.16)).control(),
         dk,
-        .{ .text = "Exit full screen", .look = .tab },
+        .{ .text = tip.withChord(c, "Exit full screen", shortcuts.full_screen), .look = .tab },
     );
     defer exit_btn.end();
     icons.icon(c, .@"expand-arrows", 11, ui.Color.white.alpha(0.75), 0);
     ui.text(c, "Exit full screen", .{ .size = 11, .line_height = 14, .weight = .medium, .color = ui.Color.white.alpha(0.85) });
     if (exit_btn.clicked()) a.setFullScreen(false);
+}
+
+/// The project picker is open on this pane's header (not a footer chip's).
+fn pickerOpenAt(a: *const App, pane_ix: usize) bool {
+    const state = &a.view.strip;
+    return state.menu == .folder and !state.footer_folder and strip.same(state.target, .{ .chat = pane_ix });
+}
+
+/// Where the project picker opens for the focused chat in full screen. An
+/// open picker follows it through a resize.
+fn projectAnchor(c: *ui.Context, a: *App, pane_ix: usize, id: u64) void {
+    const r = c.rects.get(id) orelse return;
+    a.view.strip.pane_header_anchor = r;
+    if (pickerOpenAt(a, pane_ix)) a.view.strip.anchor = r;
 }
 
 pub fn chatHeader(
@@ -351,12 +410,17 @@ pub fn chatHeader(
         const device_max: f32 = if (show_device) @min(@min(120, pane_w * 0.18), @ceil(c.text.width(device_name.?, meta_style))) else 0;
         const device_w: f32 = if (device_max > 0) device_max + 24 else 0;
         const lead_icon_w: f32 = (if (focused) @as(f32, 11) else 0) + 18;
-        const title_max = @max(72, pane_w - 12 - trailing_w - lead_icon_w - proj_w - branch_w - device_w - 12);
+        // The session's state after its title, as a tab and its row show it;
+        // apart from the focus dot, so the two never read as one.
+        const state = status_view.ofId(a, cid);
+        const state_w: f32 = if (state == .idle) 0 else 13 + 6;
+        const title_max = @max(72, pane_w - 12 - trailing_w - lead_icon_w - state_w - proj_w - branch_w - device_w - 12);
 
         {
             const lead = ui.div(c).row().grow().w(0).gap(6).itemsCenter().clip().control();
             defer lead.end();
             if (focused) {
+                projectAnchor(c, a, pane_ix, c.node(lead.index).id);
                 ui.div(c).size(5, 5).rounded(2.5).bg(k.accent.alpha(0.92)).end();
             }
             icons.icon(c, proj_icon, 12.5, ui.Color.white.alpha(if (focused) 0.78 else 0.45), 0);
@@ -372,12 +436,15 @@ pub fn chatHeader(
             {
                 defer title_wrap.end();
                 kit.ellipsisText(c, title, title_style, title_max);
+                if (state != .idle) ui.div(c).w(6).end();
+                _ = status_view.glyph(c, k, state, .{ .box = 13, .dot = 6, .surface = .caption, .chat = cid });
             }
             if (proj_max > 0) if (proj_name) |pn| {
                 var pchip = ui.div(c).row().h(18).px(5).gap(4).itemsCenter().rounded(4)
                     .bg(ui.Color.white.alpha(if (focused) 0.085 else 0.05)).clip();
                 if (proj_tip) |pt| pchip = tip.on(pchip, dk, .{ .text = pt, .look = .tab });
                 defer pchip.end();
+                if (focused) projectAnchor(c, a, pane_ix, c.node(pchip.index).id);
                 kit.ellipsisText(c, pn, .{
                     .size = 11,
                     .line_height = 14,
@@ -435,6 +502,7 @@ pub fn chatHeader(
             const frect = c.rects.get(c.node(fpill.index).id);
             if (focused) if (frect) |r| {
                 a.view.strip.active_folder_anchor = r;
+                if (pickerOpenAt(a, pane_ix)) a.view.strip.anchor = r;
             };
             icons.icon(c, .folder, 11, ui.Color.white.alpha(if (focused) 0.85 else 0.55), 0);
             kit.ellipsisText(c, proj_name, .{
@@ -526,13 +594,13 @@ fn trailingControls(
             .@"expand-arrows",
             22,
             10.5,
-            if (a.view.strip.expanded != null) "Restore panes" else "Just this pane",
+            tip.withChord(c, if (a.view.strip.expanded != null) "Restore panes" else "Just this pane", shortcuts.zoom_pane),
             a.view.strip.expanded != null,
         )) {
             strip.queue(a, .{ .zoom = target });
         }
         ui.key(c, c.print("fs-pane-close-{d}", .{pane_ix}));
-        if (darkIconButton(c, dk, .close, 22, 10.5, "Close this pane", false)) {
+        if (darkIconButton(c, dk, .close, 22, 10.5, tip.withChord(c, "Close this pane", shortcuts.close_pane), false)) {
             strip.queue(a, .{ .close = target });
         }
         return;
@@ -542,7 +610,8 @@ fn trailingControls(
     defer actions.end();
     {
         ui.key(c, "fullscreen-header-palette-trigger");
-        const kbd = if (comptime builtin.os.tag == .macos) "\u{2318}K" else "Ctrl+K";
+        var kbd_buf: [32]u8 = undefined;
+        const kbd = shortcuts.chordBadge(&kbd_buf, shortcuts.command_palette);
         var btn = tip.on(
             ui.div(c).row().h(20).px(6).center().rounded(5).bg(ui.Color.white.alpha(0.10)).hover(ui.Color.white.alpha(0.18)).control(),
             dk,
@@ -553,15 +622,15 @@ fn trailingControls(
         if (btn.clicked()) palette_view.toggle(a, .preserve_tabs);
     }
     ui.key(c, "fullscreen-header-overview");
-    if (darkIconButton(c, dk, .widget, 22, 11.5, "Tab overview (\u{21e7}\u{2318}\\)", false)) {
+    if (darkIconButton(c, dk, .widget, 22, 11.5, tip.withChord(c, "Tab overview", shortcuts.tab_overview), false)) {
         @import("view_tab_overview.zig").toggle(a);
     }
     ui.key(c, "fullscreen-header-split");
-    if (darkIconButton(c, dk, .@"split-columns", 22, 11.5, "Split pane right (\u{2318}D)", false)) {
+    if (darkIconButton(c, dk, .@"split-columns", 22, 11.5, tip.withKey(c, &a.settings, "Split pane right", "splitTerminal"), false)) {
         strip.splitChoosingFolder(a, .horizontal);
     }
     ui.key(c, "fullscreen-header-exit");
-    if (darkIconButton(c, dk, .@"expand-arrows", 22, 11, "Exit full screen", false)) {
+    if (darkIconButton(c, dk, .@"expand-arrows", 22, 11, tip.withChord(c, "Exit full screen", shortcuts.full_screen), false)) {
         a.setFullScreen(false);
     }
 }
@@ -585,7 +654,7 @@ pub fn hostHeader(c: *ui.Context, a: *App, k: theme.Colors, focused: bool) void 
         if (!focused and lead.clicked()) strip.queue(a, .{ .focus = .host });
     }
     ui.key(c, "fs-host-close");
-    if (darkIconButton(c, dk, .close, 22, 10.5, "Close panel", false)) {
+    if (darkIconButton(c, dk, .close, 22, 10.5, tip.withKey(c, &a.settings, "Close panel", "toggleChanges"), false)) {
         strip.queue(a, .{ .close = .host });
     }
 }
@@ -609,22 +678,20 @@ pub fn filesHeader(c: *ui.Context, a: *App, k: theme.Colors, focused: bool) void
         if (!focused and lead.clicked()) strip.queue(a, .{ .focus = .files });
     }
     ui.key(c, "fs-files-close");
-    if (darkIconButton(c, dk, .close, 22, 10.5, "Close files panel", false)) {
+    if (darkIconButton(c, dk, .close, 22, 10.5, tip.withKey(c, &a.settings, "Close files panel", "toggleFiles"), false)) {
         strip.queue(a, .{ .close = .files });
     }
 }
 
 pub fn settingsHeader(c: *ui.Context, a: *App) void {
-    const dk = theme.colors(true);
+    _ = a;
     ui.key(c, "fs-settings-header");
     const bar = ui.div(c).row().wFull().h(chrome.fs_pane_header_h).px(6).gap(6).itemsCenter().clip();
     defer bar.end();
     icons.icon(c, .@"settings-minimalistic", 12.5, ui.Color.white.alpha(0.75), 0);
     ui.text(c, "Settings", .{ .size = 11.5, .line_height = 15, .weight = .semibold, .color = ui.Color.white.alpha(0.90) });
-    ui.spacer(c);
-    if (darkIconButton(c, dk, .close, 22, 10.5, "Close settings (Esc)", false)) {
-        @import("view_settings.zig").close(a);
-    }
+    // No close button here: the Settings sidebar's Back (or Escape) is the
+    // one way out in every layout, full screen included.
 }
 
 fn darkIconButton(
@@ -642,7 +709,7 @@ fn darkIconButton(
             .hover(ui.Color.white.alpha(0.12))
             .control(),
         dk,
-        .{ .text = help, .look = .tab },
+        .{ .text = help, .look = .tab, .delay = tip.delayFor(.full_screen) },
     );
     defer b.end();
     const hot = b.hovered();

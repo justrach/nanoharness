@@ -14,10 +14,12 @@
 //! (`Http`, `proc_seam.Runner`, `Restarter`, `Processes`) so tests answer from
 //! made-up releases and never install or restart anything.
 const std = @import("std");
+const Io = std.Io;
 const builtin = @import("builtin");
 const json = std.json;
 const Allocator = std.mem.Allocator;
 const proc = @import("proc_seam.zig");
+const io_deadline = @import("io_deadline.zig");
 
 pub const check_interval_ms: i64 = 60 * 60 * 1000;
 pub const check_backoff_ms = [_]i64{ 60_000, 5 * 60_000, 15 * 60_000, 30 * 60_000 };
@@ -88,14 +90,13 @@ pub fn macAppArtifactAlloc(gpa: Allocator, version: []const u8) ![]u8 {
     return std.fmt.allocPrint(gpa, "harness-{s}-macos-{s}-app.tar.gz", .{ version, platformKey().arch });
 }
 
-/// Ed25519 public key baked into the app. Until a production key is generated
-/// (`scripts/gen-release-key.py`, see docs/adr/0009) this is a TEST key and
-/// unsigned GitHub manifests are still accepted only by tests that opt out.
+/// Ed25519 public key baked into the app (`scripts/gen-release-key.py`, see
+/// docs/adr/0009); pairs with the CI `RELEASE_MANIFEST_SIGNING_KEY` secret.
 pub const release_verify_key: [32]u8 = .{
-    0x11, 0x8e, 0x2c, 0x37, 0x6f, 0x9a, 0x4b, 0x51,
-    0xd0, 0x2c, 0x8e, 0x77, 0x14, 0x6a, 0x91, 0x03,
-    0x5e, 0x88, 0x4f, 0x22, 0xb1, 0x70, 0xcd, 0x09,
-    0xa3, 0x56, 0x7d, 0x1e, 0x40, 0x8c, 0x2f, 0x64,
+    0x81, 0x1b, 0x3c, 0x04, 0x21, 0x34, 0x1b, 0x27,
+    0xdf, 0xbd, 0x46, 0xd0, 0x90, 0xc2, 0x99, 0x5d,
+    0x7a, 0xe5, 0x70, 0x76, 0x16, 0x2c, 0xe7, 0x77,
+    0x39, 0x0d, 0x12, 0xb2, 0xa5, 0xe5, 0xa8, 0xe1,
 };
 
 /// `version` plus each `file=sha256` line, sorted. The private key signs this.
@@ -511,7 +512,7 @@ pub const Updater = struct {
     /// the manifest's SHA-256, then renamed into place. A file the manifest
     /// gives no SHA-256 for is never installed (the Rust updater installs a
     /// managed release unverified then; `stage_mac_app` already refuses).
-    fn download(self: *Updater, arena: Allocator, io: std.Io, m: Manifest, file: []const u8, dest: []const u8) !?[]const u8 {
+    pub fn download(self: *Updater, arena: Allocator, io: std.Io, m: Manifest, file: []const u8, dest: []const u8) !?[]const u8 {
         const expected_raw = m.sha256For(file) orelse
             return try std.fmt.allocPrint(arena, "the release has no SHA-256 for {s}; refusing to install it unverified", .{file});
         const expected = std.mem.trim(u8, expected_raw, " \t\r\n");
@@ -713,7 +714,7 @@ pub const Updater = struct {
         return .{ .version = try reply_gpa.dupe(u8, m.version) };
     }
 
-    fn refuseUnsigned(self: *Updater, arena: Allocator, m: Manifest) !?[]const u8 {
+    pub fn refuseUnsigned(self: *Updater, arena: Allocator, m: Manifest) !?[]const u8 {
         if (!self.require_manifest_sig) return null;
         const sig = m.sig orelse return try std.fmt.allocPrint(arena, "unsigned manifest; refusing to install", .{});
         const message = try manifestMessage(arena, m.version, m.files);
@@ -905,7 +906,7 @@ fn downloadErrorText(e: anyerror) []const u8 {
 /// when it hasn't moved for `idle_ms`, shuts the socket down.
 const IdleWatchdog = struct {
     io: std.Io,
-    handle: std.Io.net.Socket.Handle,
+    stream: std.Io.net.Stream,
     idle_ms: u32,
     progress: std.atomic.Value(u64) = .init(0),
     done: std.atomic.Value(bool) = .init(false),
@@ -930,7 +931,7 @@ const IdleWatchdog = struct {
             still_ms += 20;
             if (still_ms >= self.idle_ms) {
                 self.fired.store(true, .release);
-                @import("auth_host.zig").shutdownSocket(self.handle);
+                @import("auth_host.zig").shutdownSocket(self.io, self.stream);
                 return;
             }
         }
@@ -948,6 +949,24 @@ const IdleWatchdog = struct {
         return self.fired.load(.acquire);
     }
 };
+
+const FetchProgress = struct {
+    io: Io,
+    idle_watchdog: ?*IdleWatchdog = null,
+    deadline: ?*io_deadline.Progress = null,
+
+    fn tick(self: *FetchProgress) void {
+        if (self.idle_watchdog) |watchdog| watchdog.tick();
+        if (self.deadline) |progress| progress.tick(self.io);
+    }
+};
+
+fn disposeLateStep(gpa: Allocator, result: anyerror!Step) void {
+    if (result) |step| switch (step) {
+        .done => {},
+        .redirect => |next| gpa.free(next),
+    } else |_| {}
+}
 
 pub const FetchLimits = struct { idle_ms: u32 = read_idle_ms, max_bytes: u64 };
 
@@ -969,11 +988,33 @@ pub fn fetchInto(gpa: Allocator, io: std.Io, url: []const u8, limits: FetchLimit
             .headers = .{ .user_agent = .{ .override = "harness-engine-zig" } },
         });
         defer req.deinit();
-        var dog: IdleWatchdog = .{ .io = io, .handle = req.connection.?.stream_reader.stream.socket.handle, .idle_ms = limits.idle_ms };
-        dog.arm();
-        const step = fetchStep(gpa, &req, limits, sink, hash, &dog);
-        const fired = dog.disarm();
-        if (fired) return error.Timeout;
+        const step = if (comptime builtin.os.tag == .windows) blk: {
+            var deadline = io_deadline.Progress.init(io);
+            var progress: FetchProgress = .{ .io = io, .deadline = &deadline };
+            const outcome = try io_deadline.run(io, limits.idle_ms, &deadline, fetchStep, .{ gpa, &req, limits, sink, hash, &progress });
+            switch (outcome) {
+                .finished => |result| break :blk result,
+                .timed_out => |result| {
+                    disposeLateStep(gpa, result);
+                    return error.Timeout;
+                },
+                .canceled => |result| {
+                    disposeLateStep(gpa, result);
+                    return error.Canceled;
+                },
+            }
+        } else blk: {
+            var dog: IdleWatchdog = .{ .io = io, .stream = req.connection.?.stream_reader.stream, .idle_ms = limits.idle_ms };
+            dog.arm();
+            var progress: FetchProgress = .{ .io = io, .idle_watchdog = &dog };
+            const result = fetchStep(gpa, &req, limits, sink, hash, &progress);
+            const fired = dog.disarm();
+            if (fired) {
+                disposeLateStep(gpa, result);
+                return error.Timeout;
+            }
+            break :blk result;
+        };
         switch (try step) {
             .done => |d| return d,
             .redirect => |next| {
@@ -993,11 +1034,11 @@ pub fn fetchInto(gpa: Allocator, io: std.Io, url: []const u8, limits: FetchLimit
 
 const Step = union(enum) { done: Download, redirect: []u8 };
 
-fn fetchStep(gpa: Allocator, req: *std.http.Client.Request, limits: FetchLimits, sink: *std.Io.Writer, hash: *std.crypto.hash.sha2.Sha256, dog: *IdleWatchdog) !Step {
+fn fetchStep(gpa: Allocator, req: *std.http.Client.Request, limits: FetchLimits, sink: *std.Io.Writer, hash: *std.crypto.hash.sha2.Sha256, progress: *FetchProgress) !Step {
     try req.sendBodiless();
     var redirect_buf: [8 * 1024]u8 = undefined;
     var response = try req.receiveHead(&redirect_buf);
-    dog.tick();
+    progress.tick();
     const status: u16 = @backingInt(response.head.status);
     if (status >= 300 and status < 400) {
         if (response.head.location) |loc| return .{ .redirect = try absoluteLocation(gpa, req.uri, loc) };
@@ -1023,7 +1064,7 @@ fn fetchStep(gpa: Allocator, req: *std.http.Client.Request, limits: FetchLimits,
             if (size > limits.max_bytes) return error.TooLarge;
             hash.update(buf[0..n]);
             try sink.writeAll(buf[0..n]);
-            dog.tick();
+            progress.tick();
         }
         if (n < buf.len) break;
     }
@@ -1050,7 +1091,7 @@ fn engineIo(ctx: ?*anyopaque) std.Io {
     return io.*;
 }
 
-fn stdGet(ctx: ?*anyopaque, gpa: Allocator, url: []const u8) anyerror!HttpReply {
+pub fn stdGet(ctx: ?*anyopaque, gpa: Allocator, url: []const u8) anyerror!HttpReply {
     var aw: std.Io.Writer.Allocating = .init(gpa);
     errdefer aw.deinit();
     var hash = std.crypto.hash.sha2.Sha256.init(.{});
@@ -2396,6 +2437,37 @@ test "updates: ApplyUpdate refuses an unsigned manifest when signatures are requ
     const msg = (try handle(&u, testing.allocator, .apply)).failed;
     try testing.expect(std.mem.indexOf(u8, msg, "unsigned manifest") != null);
     try testing.expectEqual(@as(usize, 0), fr.count);
+}
+
+test "updates: manifestMessage and verifyManifestSig match gen-release-key.py test vector" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var files: json.ObjectMap = .empty;
+    inline for (.{ .{ "b.zip", "2222" }, .{ "a.tar.gz", "1111" } }) |entry| {
+        var obj: json.ObjectMap = .empty;
+        try obj.put(a, "sha256", .{ .string = entry[1] });
+        try files.put(a, entry[0], .{ .object = obj });
+    }
+    const msg = try manifestMessage(a, "0.2.237", files);
+    try testing.expectEqualStrings("0.2.237\na.tar.gz=1111\nb.zip=2222\n", msg);
+
+    var pubkey: [32]u8 = undefined;
+    _ = try std.fmt.hexToBytes(&pubkey, "03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8");
+    var sig: [64]u8 = undefined;
+    _ = try std.fmt.hexToBytes(
+        &sig,
+        "31682043ec7dc3bcf3db6e76618652e92d5b3120032be03d718e9e4f0554aeae" ++
+            "0d7012143d917424c4744bc3a570dd49acbb8194307ee7b34db3723755b1b30f",
+    );
+    try testing.expect(verifyManifestSig(msg, &sig, pubkey));
+
+    var bad_sig = sig;
+    bad_sig[0] ^= 1;
+    try testing.expect(!verifyManifestSig(msg, &bad_sig, pubkey));
+
+    const alt_msg = try manifestMessage(a, "0.2.238", files);
+    try testing.expect(!verifyManifestSig(alt_msg, &sig, pubkey));
 }
 
 /// A made-up `Applications/Harness.app` (an "old release") with made-up

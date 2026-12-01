@@ -73,12 +73,20 @@ pub fn build(b: *std.Build) void {
         math_index = index;
     }
     // Harness's bundled fonts (assets/fonts), in a module that embeds them:
-    // Geist isn't installed on most Macs.
+    // Nanosans (default), Geist, and Geist Mono aren't installed on most Macs.
     const font_files = b.addWriteFiles();
     _ = font_files.addCopyDirectory(b.path("assets/fonts"), "fonts", .{ .include_extensions = &.{".ttf"} });
     const fonts_root = font_files.add("fonts.zig",
-        \\//! Geist and Geist Mono, as the GPUI app bundles them.
+        \\//! Nanosans, Geist, and Geist Mono bundled with Harness.
         \\pub const all = [_][]const u8{
+        \\    @embedFile("fonts/Nanosans-Regular.ttf"),
+        \\    @embedFile("fonts/Nanosans-Italic.ttf"),
+        \\    @embedFile("fonts/Nanosans-Medium.ttf"),
+        \\    @embedFile("fonts/Nanosans-MediumItalic.ttf"),
+        \\    @embedFile("fonts/Nanosans-SemiBold.ttf"),
+        \\    @embedFile("fonts/Nanosans-SemiBoldItalic.ttf"),
+        \\    @embedFile("fonts/Nanosans-Bold.ttf"),
+        \\    @embedFile("fonts/Nanosans-BoldItalic.ttf"),
         \\    @embedFile("fonts/Geist.ttf"),
         \\    @embedFile("fonts/Geist-Italic.ttf"),
         \\    @embedFile("fonts/Geist-Medium.ttf"),
@@ -260,6 +268,10 @@ pub fn build(b: *std.Build) void {
     tests.root_module.addOptions("parity_options", opts);
     const test_step = b.step("test", "Run harness-nano tests");
     test_step.dependOn(&b.addRunArtifact(tests).step);
+    // Everything `test` runs besides the Zig test binary, so CI can run that
+    // binary itself (`test-build`, then zig-out/bin/test) and log each test's
+    // name as it starts. Add new non-Zig checks here and to `test`.
+    const support_step = b.step("test-support", "Run the checks `test` runs besides the Zig test binary");
     if (b.graph.host.result.os.tag == .windows and target.result.os.tag == .windows and target.result.abi == .msvc) {
         // Exercise the actual Windows PowerShell 5.1 -> cmd -> MSVC boundary
         // for every Zig 0.17 mode, not a mocked shell on a different OS.
@@ -270,6 +282,7 @@ pub fn build(b: *std.Build) void {
         luau_build_test.addArg("-OutputDirectory");
         _ = luau_build_test.addOutputDirectoryArg("luau-build-test");
         test_step.dependOn(&luau_build_test.step);
+        support_step.dependOn(&luau_build_test.step);
         b.step("test-luau-windows", "Test the Windows Luau build helper with the installed MSVC toolset").dependOn(&luau_build_test.step);
     }
     // Pure AST/box geometry, safety and native-ABI regressions from the
@@ -280,6 +293,7 @@ pub fn build(b: *std.Build) void {
     math_tests.addArg("--target-dir");
     math_tests.addDirectoryArg(math_target);
     test_step.dependOn(&math_tests.step);
+    support_step.dependOn(&math_tests.step);
     b.step("test-build", "Build tests for a separate Windows or native runner").dependOn(&b.addInstallArtifact(tests, .{}).step);
 
     // `zig build snap -- scene.json out-dir`: the window drawn offscreen

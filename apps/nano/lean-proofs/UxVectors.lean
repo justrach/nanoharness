@@ -9,6 +9,7 @@ import Nano.UiMode3
 import Nano.DesignCanvas
 import Nano.BrowseConnect
 import Nano.WindowA11yFocus
+import Nano.SpinnerMotion
 
 open Nano.FrameSchedule
 open Nano.OverlayMutex
@@ -170,6 +171,34 @@ private def emitWindowA11y : IO Unit := do
         let sw := onSwitchWindow st 2 77
         IO.println s!"winfocus,{b2u modalOpen},{cur},{modalId},{after.currentFocus},{sw.activeWin},{sw.currentFocus}"
 
+private def emitSpinner : IO Unit := do
+  let rgId (r : Nano.SpinnerMotion.Regime) : Nat := match r with
+    | .continuous => 0 | .stepped => 1
+  for dt in [0, 1, 8, 16, 17, 33, 100, 166, 167, 168, 200, 500, 1500, 3000] do
+    for red in [false, true] do
+      for ph in [0, 300000, 359999] do
+        IO.println s!"spin_step,{dt},{b2u red},{ph},{rgId (Nano.SpinnerMotion.regimeOf dt)},{Nano.SpinnerMotion.step dt red},{Nano.SpinnerMotion.nextPhase ph dt red}"
+  for req in [0, 33, 66, 500, 700] do
+    for active in [false, true] do
+      let i := Nano.SpinnerMotion.loaderIntervalMs req active
+      IO.println s!"spin_cadence,{req},{b2u active},{i},{Nano.SpinnerMotion.step i false}"
+  for onScreen in [false, true] do
+    for red in [false, true] do
+      IO.println s!"spin_frame,{b2u onScreen},{b2u red},{b2u (Nano.SpinnerMotion.requestsFrame onScreen red)}"
+
+private def emitBootRestore : IO Unit := do
+  for n in [0, 1, 2, 3] do
+    for f in [0, 1, 2, 5] do
+      for typed in [false, true] do
+        for intent in [false, true] do
+          for sent in [false, true] do
+            let s : BootState := { saved := List.replicate n "parked", savedFocus := f, bootDraft := if typed then "typed" else "", bootIntent := intent, sent := sent }
+            let r := restoreOnSync s
+            let bootIx := match r.panes.findIdx? Pane.isBoot with
+              | some i => i
+              | none => 9
+            IO.println s!"boot_restore,{n},{f},{b2u s.dirty},{b2u sent},{r.panes.length},{r.focus},{bootIx}"
+
 def main : IO Unit := do
   emitFooter
   emitOverlay
@@ -181,3 +210,5 @@ def main : IO Unit := do
   emitDesign
   emitBrowse
   emitWindowA11y
+  emitSpinner
+  emitBootRestore

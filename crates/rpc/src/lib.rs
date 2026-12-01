@@ -40,9 +40,10 @@ pub use harness_sync::device_crypto::{
     wrap_workspace_key,
 };
 pub use remote_control::{
-    RELAY_LOCAL_ONLY, RELAY_NEEDS_APPROVAL, REMOTE_CONTROL_OFF, RelayAdmit, RemoteApproval,
-    RemoteCommandAdmit, admit_relay_action, admit_relay_rpc, admit_remote_command,
-    relay_first_action_method,
+    RELAY_ALLOW_ONCE_TTL, RELAY_DEVICE_FALLBACK, RELAY_HOST_FALLBACK, RELAY_LOCAL_ONLY, RelayAdmit,
+    RelayOnceGrant, RemoteApproval, RemoteCommandAdmit, UNKNOWN_CALLER, admit_relay_action,
+    admit_relay_caller, admit_relay_rpc, admit_remote_command, relay_allow_once_method,
+    relay_caller_identified, relay_first_action_method, relay_refusal_reason, relay_refusal_text,
 };
 pub use server::{IpcAuth, serve_connection, serve_ws_listener, serve_ws_listener_authenticated};
 
@@ -204,6 +205,7 @@ pub mod methods {
     /// Headed IPC owners do not implement this method: closing another app's
     /// engine behind its windows would leave that process unusable.
     pub const STOP_ENGINE: &str = "StopEngine";
+    pub const STOP_ENGINE_FOR_UPDATE: &str = "StopEngineForUpdate";
     pub const AUTH_STATUS: &str = "AuthStatus";
     // AuthRpc mutations (feature-inventory §2 AuthRpc; IPC-only).
     pub const SIGN_IN: &str = "SignIn";
@@ -342,6 +344,9 @@ pub mod methods {
     /// Permanently restore one chat-owned checkout to its current HEAD and
     /// remove only its untracked, non-ignored paths.
     pub const DISCARD_WORKING_TREE: &str = "DiscardWorkingTree";
+    /// Permanently restore one relative path (or single hunk patch) inside a
+    /// chat-owned working tree to its current HEAD.
+    pub const DISCARD_WORKING_TREE_FILE: &str = "DiscardWorkingTreeFile";
     pub const GET_CHECKOUT_GIT_STATE: &str = "GetCheckoutGitState";
     pub const BROWSE_CHECKOUT_GITHUB: &str = "BrowseCheckoutGitHub";
     pub const APPLY_CHECKOUT_GIT_ACTION: &str = "ApplyCheckoutGitAction";
