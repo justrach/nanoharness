@@ -7,6 +7,7 @@ const nanoui = @import("nanoui");
 const ui = nanoui.ui;
 const icons = @import("icons.zig");
 const theme = @import("theme.zig");
+const ux_rules = @import("ux_rules.zig");
 
 pub const type_title: f32 = 15;
 pub const type_body: f32 = 13;
@@ -14,6 +15,15 @@ pub const type_caption: f32 = 11;
 
 pub fn capNudge(size: f32) f32 {
     return @round(size * 0.05);
+}
+
+/// Concentric nested corner radius backed by `ux_rules.DesignCanvas.concentricInner`,
+/// clamped to at least 2 pt so inner controls stay gently rounded.
+pub fn nestedRadius(outer: f32, inset: f32) f32 {
+    const o: u32 = if (outer > 0) @intFromFloat(@round(outer)) else 0;
+    const pad: u32 = if (inset > 0) @intFromFloat(@round(inset)) else 0;
+    const inner = ux_rules.DesignCanvas.concentricInner(o, 0, pad);
+    return @floatFromInt(@max(@as(u32, 2), inner));
 }
 
 pub fn tabular(st: ui.TextStyle) ui.TextStyle {

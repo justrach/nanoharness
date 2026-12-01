@@ -10,6 +10,7 @@ const theme = @import("theme.zig");
 const icons = @import("icons.zig");
 const account = @import("app_account.zig");
 const kit = @import("view_kit.zig");
+const menu_surface = @import("menu_surface.zig");
 const App = @import("app.zig").App;
 
 pub fn anyOpen(a: *const App) bool {
@@ -291,7 +292,7 @@ fn accountMenu(c: *ui.Context, a: *App, k: theme.Colors, r: ui.Rect, cursor_node
 const phi: f32 = 1.618;
 
 /// The popover card's inset (`CARD_INSET`).
-const card_inset: f32 = 4;
+const card_inset: f32 = menu_surface.padding;
 
 /// A menu row (`popover::menu_row`): a 16-point icon, 10 points, the label
 /// at 13 points; a single active cursor wash follows pointer hover or keys.
@@ -299,7 +300,7 @@ fn menuRow(c: *ui.Context, a: *App, k: theme.Colors, cursor_node: *?u32, icon: i
     const v = &a.view;
     const idx = v.header_menu_rows;
     v.header_menu_rows += 1;
-    var row = ui.div(c).row().wFull().px(8).py(5).gap(10).itemsCenter().rounded(12 - 1 - card_inset);
+    var row = ui.div(c).row().wFull().px(8).py(5).gap(10).itemsCenter().rounded(menu_surface.inner_radius);
     if (opacity < 1) row = row.opacity(opacity);
     if (row.hovered() and v.header_menu_cursor != idx) {
         if (cursor_node.*) |previous| c.node(previous).style.background = null;
@@ -323,16 +324,11 @@ fn menuRow(c: *ui.Context, a: *App, k: theme.Colors, cursor_node: *?u32, icon: i
 /// A hairline from border to border, through the card's inset
 /// (`menu_separator`).
 fn separator(c: *ui.Context, a: *App, w: f32) void {
-    const dark = a.dark orelse nanoui.isDark();
-    const line: ui.Color = if (dark) .{ .r = 1, .g = 1, .b = 1, .a = 0.07 } else .{ .r = 0, .g = 0, .b = 0, .a = @min(0.07 * 1.35, 0.5) };
-    const box = ui.div(c).column().wFull().py(2);
-    defer box.end();
-    _ = c.leaf(.{ .width = .{ .px = w - 2 }, .height = .{ .px = 1 }, .background = line, .offset = .{ .x = -card_inset } }, .none, null);
+    menu_surface.separator(c, theme.colors(a.dark orelse nanoui.isDark()), w);
 }
 
 fn panel(c: *ui.Context, k: theme.Colors, x: f32, y: f32, w: f32) ui.Div {
-    return @import("view_sidebar_menus.zig").held(kit.shadowLg(ui.div(c).fixed().offset(x, y).w(w).layer(5).column().p(card_inset + 1).gap(2)
-        .bg(k.composer).border(k.border).borderW(1).rounded(12)));
+    return menu_surface.panel(c, k, .{ .x = x, .y = y, .w = w });
 }
 
 fn item(c: *ui.Context, a: *App, k: theme.Colors, icon: icons.Name, label: []const u8, on: bool, cursor_node: *?u32) bool {
@@ -343,7 +339,7 @@ fn item(c: *ui.Context, a: *App, k: theme.Colors, icon: icons.Name, label: []con
 
 fn itemAt(c: *ui.Context, a: *App, k: theme.Colors, icon: icons.Name, label: []const u8, on: bool, idx: usize, cursor_node: *?u32) bool {
     const v = &a.view;
-    var r = ui.div(c).row().wFull().h(30).px(8).gap(8).itemsCenter().rounded(7);
+    var r = ui.div(c).row().wFull().h(30).px(8).gap(8).itemsCenter().rounded(menu_surface.inner_radius);
     if (r.hovered() and v.header_menu_cursor != idx) {
         if (cursor_node.*) |previous| c.node(previous).style.background = null;
         v.header_menu_cursor = idx;
@@ -364,7 +360,5 @@ fn itemAt(c: *ui.Context, a: *App, k: theme.Colors, icon: icons.Name, label: []c
 }
 
 fn divider(c: *ui.Context, k: theme.Colors) void {
-    const d = ui.div(c).column().wFull().py(3);
-    defer d.end();
-    _ = c.leaf(.{ .width = .fill, .height = .{ .px = 1 }, .background = k.border }, .none, null);
+    menu_surface.separator(c, k, null);
 }

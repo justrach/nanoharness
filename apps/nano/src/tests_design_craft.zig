@@ -513,3 +513,145 @@ test "design craft: unified activity pills and Zen view-menu subtraction" {
     try testing.expect(!h.t.hasText("Agent icon"));
     try testing.expect(h.t.hasText("Archived"));
 }
+
+fn findA11yItem(c: *ui.Context, label: []const u8) ?ui.A11yItem {
+    for (c.a11y_items.items) |item| {
+        if (std.mem.eql(u8, item.label, label)) return item;
+    }
+    return null;
+}
+
+const MenuSurfaceProbe = struct {
+    selected: bool = true,
+
+    fn view(s: *MenuSurfaceProbe, c: *ui.Context) void {
+        const menu_surface = @import("menu_surface.zig");
+        const k = theme.colors(false);
+        const card = menu_surface.panel(c, k, .{ .x = 20, .y = 20, .w = 200, .layer = 5 });
+        defer card.end();
+        {
+            ui.key(c, "probe-row-selected");
+            var row = menu_surface.beginRow(c, k, .{ .selected = s.selected, .height = 32 });
+            defer row.end();
+            ui.text(c, "Selected row", .{ .size = 13, .color = k.text });
+        }
+        menu_surface.separator(c, k, 200);
+        {
+            ui.key(c, "probe-row-second");
+            var row = menu_surface.beginRow(c, k, .{ .selected = false, .height = 32 });
+            defer row.end();
+            ui.text(c, "Second row", .{ .size = 13, .color = k.text });
+        }
+    }
+};
+
+test "design craft: nested radius math and menu_surface single-highlight invariant" {
+    const kit = @import("view_kit.zig");
+    const menu_surface = @import("menu_surface.zig");
+
+    try testing.expectEqual(@as(f32, 6), kit.nestedRadius(10, 4));
+    try testing.expectEqual(@as(f32, 8), kit.nestedRadius(12, 4));
+    try testing.expectEqual(@as(f32, 2), kit.nestedRadius(3, 4));
+
+    try testing.expectEqual(@as(f32, 10), menu_surface.outer_radius);
+    try testing.expectEqual(@as(f32, 4), menu_surface.padding);
+    try testing.expectEqual(@as(f32, 6), menu_surface.inner_radius);
+
+    var probe: MenuSurfaceProbe = .{};
+    var tester: ui.Tester = undefined;
+    try tester.init(testing.allocator, .init(&probe, MenuSurfaceProbe.view), .{ .width = 320, .height = 200 });
+    defer tester.deinit();
+    tester.settle(0.1);
+
+    const k = theme.colors(false);
+    const second = tester.findText("Second row") orelse return error.MissingSecondRow;
+    tester.moveTo(second.x + second.w / 2, second.y + second.h / 2);
+    tester.frame();
+
+    var card_radius: ?f32 = null;
+    var row_radii: usize = 0;
+    var selected_rows: usize = 0;
+    for (tester.ctx.nodes.items) |node| {
+        if (node.rect.w == 200 and node.style.radius == menu_surface.outer_radius) {
+            card_radius = node.style.radius;
+        }
+        if (node.rect.h == 32 and node.style.radius == menu_surface.inner_radius) {
+            row_radii += 1;
+            if (node.style.background) |bg| if (colorApproxEql(bg, k.selected)) {
+                selected_rows += 1;
+            };
+        }
+    }
+    try testing.expectEqual(@as(?f32, menu_surface.outer_radius), card_radius);
+    try testing.expectEqual(@as(usize, 2), row_radii);
+    try testing.expectEqual(@as(usize, 1), selected_rows);
+}
+
+test "design craft: zen sidebar controls meet 32px hit targets and activate via keyboard" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+
+    h.a.settings.applyUiMode(.zen);
+    const workspace = @import("workspace.zig");
+    const ar = h.a.chats.arena.allocator();
+    const list = try ar.alloc(workspace.Chat, h.a.chats.items.len + 1);
+    @memcpy(list[0..h.a.chats.items.len], h.a.chats.items);
+    list[h.a.chats.items.len] = .{
+        .id = "c-arch",
+        .title = "Archived session",
+        .space_id = null,
+        .archived = true,
+        .created_ms = 500,
+        .preview = null,
+        .harness = null,
+        .model = null,
+        .cwd = null,
+    };
+    h.a.chats.items = list;
+    h.a.chats.revision +%= 1;
+    h.t.settle(0.1);
+
+    const labels = [_][]const u8{ "New chat", "Search", "Pull requests", "Archived", "Sign in" };
+    for (labels) |label| {
+        const item = findA11yItem(&h.t.ctx, label) orelse return error.MissingSidebarA11yControl;
+        const rect = h.t.ctx.rects.get(item.id) orelse return error.MissingControlRect;
+        try testing.expect(rect.h >= 32);
+    }
+
+    const archived = findA11yItem(&h.t.ctx, "Archived").?;
+    try testing.expect(!h.a.view.zen_archived_open);
+    h.t.ctx.focus = archived.id;
+    h.t.ctx.keyboard_modality = true;
+    h.t.key(.enter);
+    h.t.settle(0.1);
+    try testing.expect(h.a.view.zen_archived_open);
+}
+
+test "design craft: settings navRow and switchRow meet 32px targets and activate via keyboard" {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+
+    @import("view_settings.zig").open(&h.a);
+    h.t.settle(0.1);
+
+    const notifications = findA11yItem(&h.t.ctx, "Notifications") orelse return error.MissingNotificationsNavRow;
+    const notifications_rect = h.t.ctx.rects.get(notifications.id) orelse return error.MissingControlRect;
+    try testing.expect(notifications_rect.h >= 32);
+    h.t.ctx.focus = notifications.id;
+    h.t.ctx.keyboard_modality = true;
+    h.t.key(.enter);
+    h.t.settle(0.1);
+    try testing.expect(h.a.settings.section == .notifications);
+
+    const sound_before = h.a.settings.get(.sound_enabled);
+    const sound_row = findA11yItem(&h.t.ctx, "Session sounds") orelse return error.MissingSoundSwitchRow;
+    const sound_rect = h.t.ctx.rects.get(sound_row.id) orelse return error.MissingControlRect;
+    try testing.expect(sound_rect.h >= 32);
+    h.t.ctx.focus = sound_row.id;
+    h.t.ctx.keyboard_modality = true;
+    _ = h.t.shortcut(.{ .key = ' ' });
+    h.t.settle(0.1);
+    try testing.expectEqual(!sound_before, h.a.settings.get(.sound_enabled));
+}

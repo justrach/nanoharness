@@ -177,23 +177,25 @@ fn navBody(c: *ui.Context, a: *App, k: theme.Colors, zen: bool) void {
 
 fn navRow(c: *ui.Context, k: theme.Colors, s: Section, selected: bool, searching: bool, width: f32) bool {
     ui.key(c, s.key());
-    var r = ui.div(c).row().wFull().px(8).py(7).gap(8).itemsCenter().rounded(8).control();
+    var r = ui.div(c).row().wFull().px(8).py(7).gap(8).itemsCenter().rounded(8);
     if (selected) {
         r = r.bg(k.selected);
     } else {
         r = r.hover(k.hover);
     }
+    r = r.control();
+    c.node(r.index).style.min_height = 32;
     defer r.end();
-    _ = kit.focusRing(c, r, k.accent, 2);
+    const activated = @import("control_behavior.zig").activate(c, r, k, s.label(), true, selected);
     const hot = r.hovered();
     icons.icon(c, s.icon(), 16, if (selected) k.text else k.muted, 0);
     // Give wrapped descriptions their actual width before intrinsic height
     // measurement; a zero-width grow column overestimates the scroll row.
-    const text = ui.div(c).column().w(@max(80, width - 56)).gap(2);
+    const text = ui.div(c).column().w(@max(80, width - 56)).gap(2).pt(kit.capNudge(13));
     defer text.end();
     ui.text(c, s.label(), st(c, 13, .{ .weight = if (selected) .medium else .regular, .color = if (selected or hot) k.text else k.muted }));
     if (searching) ui.text(c, catalog.description(s), st(c, 11, .{ .color = k.muted, .wrap = true }));
-    return r.clicked();
+    return activated;
 }
 
 /// The open section's page.
@@ -342,15 +344,14 @@ pub fn toggle(c: *ui.Context, k: theme.Colors, on: bool, enabled: bool) bool {
 /// A row: tile, title and line, and its switch.
 fn switchRow(c: *ui.Context, a: *App, k: theme.Colors, comptime flag: settings.Flag, icon: icons.Name, title: []const u8, meta: []const u8, first: bool, enabled: bool) void {
     ui.key(c, @tagName(flag));
-    const r = row(c, k, first, !enabled);
-    if (enabled) {
-        _ = r.control();
-        _ = kit.focusRing(c, r, k.accent, 2);
-    }
+    var r = row(c, k, first, !enabled);
+    if (enabled) r = r.control();
     defer r.end();
+    const activated = @import("control_behavior.zig").activate(c, r, k, title, enabled, a.settings.get(flag));
     tile(c, k, icon);
     words(c, k, title, meta, 40);
-    if (toggle(c, k, a.settings.get(flag), enabled) or (enabled and r.clicked())) {
+    const toggled = toggle(c, k, a.settings.get(flag), enabled);
+    if (toggled or activated) {
         a.settings.toggle(flag);
         if (comptime flag == .share_desktop_responsiveness) a.performance.consent(a.performance.available and a.settings.get(flag), a.nowMs());
         a.redraw();
@@ -362,11 +363,12 @@ fn switchRow(c: *ui.Context, a: *App, k: theme.Colors, comptime flag: settings.F
 fn bareSwitchRow(c: *ui.Context, a: *App, k: theme.Colors, comptime flag: settings.Flag, icon: icons.Name, title: []const u8, meta: []const u8, first: bool) void {
     ui.key(c, @tagName(flag));
     const r = row(c, k, first, false).control();
-    _ = kit.focusRing(c, r, k.accent, 2);
     defer r.end();
+    const activated = @import("control_behavior.zig").activate(c, r, k, title, true, a.settings.get(flag));
     tile(c, k, icon);
     words(c, k, title, meta, 40);
-    if (toggle(c, k, a.settings.get(flag), true) or r.clicked()) {
+    const toggled = toggle(c, k, a.settings.get(flag), true);
+    if (toggled or activated) {
         a.settings.toggle(flag);
         a.redraw();
     }
