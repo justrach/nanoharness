@@ -8,6 +8,7 @@ const ui = nanoui.ui;
 const theme = @import("theme.zig");
 const icons = @import("icons.zig");
 const kit = @import("view_kit.zig");
+const menu_surface = @import("menu_surface.zig");
 const workspace = @import("workspace.zig");
 const App = @import("app.zig").App;
 
@@ -196,8 +197,7 @@ fn menu(c: *ui.Context, a: *App, k: theme.Colors) void {
     const h = a.view.chat_menu_h orelse 200;
     const x = rules.snapToWindow(m.at.x, w, c.size.w, 8);
     const y = rules.snapToWindow(m.at.y, h, c.size.h, 8);
-    const card = @import("view_sidebar_menus.zig").held(kit.shadowLg(ui.div(c).fixed().offset(x, y).w(w).layer(5).column().p(5).gap(2)
-        .bg(k.composer).border(k.border).borderW(1).rounded(12)));
+    const card = menu_surface.panel(c, k, .{ .x = x, .y = y, .w = w });
     defer card.end();
     kit.rememberHeight(c, card, &a.view.chat_menu_h);
     switch (m.page) {
@@ -275,7 +275,7 @@ fn row(c: *ui.Context, a: *App, k: theme.Colors, cursor_node: *?u32, icon: icons
 fn rowHint(c: *ui.Context, a: *App, k: theme.Colors, cursor_node: *?u32, icon: icons.Name, label: []const u8, tint: ui.Color, color: ui.Color, onward: bool, badge: []const u8) bool {
     const idx = a.view.chat_menu_rows;
     a.view.chat_menu_rows += 1;
-    var r = ui.div(c).row().wFull().px(8).py(6).gap(10).itemsCenter().rounded(7);
+    var r = ui.div(c).row().wFull().px(8).py(6).gap(10).itemsCenter().rounded(menu_surface.inner_radius);
     if (r.hovered() and a.view.chat_menu_cursor != idx) {
         if (cursor_node.*) |previous| c.node(previous).style.background = null;
         a.view.chat_menu_cursor = idx;
@@ -300,10 +300,7 @@ fn rowHint(c: *ui.Context, a: *App, k: theme.Colors, cursor_node: *?u32, icon: i
 }
 
 fn separator(c: *ui.Context, k: theme.Colors, w: f32) void {
-    const line: ui.Color = if (k.dark) .{ .r = 1, .g = 1, .b = 1, .a = 0.07 } else .{ .a = @min(0.07 * 1.35, 0.5) };
-    const box = ui.div(c).column().wFull().py(2);
-    defer box.end();
-    _ = c.leaf(.{ .width = .{ .px = w - 2 }, .height = .{ .px = 1 }, .background = line, .offset = .{ .x = -4 } }, .none, null);
+    menu_surface.separator(c, k, w);
 }
 
 pub fn isPinned(a: *const App, id: []const u8) bool {

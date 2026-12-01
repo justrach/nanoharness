@@ -218,7 +218,7 @@ test "release footer project menu: shared search is280px above its trigger with 
     try testing.expect(create.y < none.y and none.y + none.h < 740);
     var wide_card = false;
     for (h.t.ctx.nodes.items) |node| {
-        if (node.rect.w == 280 and node.style.radius == 12 and node.rect.y + node.rect.h <= 740) wide_card = true;
+        if (node.rect.w == 280 and node.style.radius == @import("menu_surface.zig").outer_radius and node.rect.y + node.rect.h <= 740) wide_card = true;
     }
     try testing.expect(wide_card);
     // Other-device project headers remain visible in the sidebar; only
@@ -508,7 +508,7 @@ fn headerProject(h: *Harness, header: ui.Rect, name: []const u8) !ui.Rect {
 fn pickerCard(h: *Harness) !ui.Rect {
     try testing.expectEqual(strip.Menu.folder, h.a.view.strip.menu orelse return error.PickerClosed);
     const want: f32 = if (h.a.view.strip.footer_folder) 280 else folder_search.menu_width;
-    for (h.t.ctx.nodes.items) |node| if (node.style.radius == 12 and @abs(node.rect.w - want) < 0.1 and node.rect.h > 60) return node.rect;
+    for (h.t.ctx.nodes.items) |node| if (node.style.radius == @import("menu_surface.zig").outer_radius and @abs(node.rect.w - want) < 0.1 and node.rect.h > 60) return node.rect;
     return error.MissingPickerCard;
 }
 

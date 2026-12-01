@@ -401,8 +401,8 @@ fn zenNavRows(c: *ui.Context, a: *App, k: theme.Colors) void {
 
     {
         ui.key(c, "zen-nav-new-chat");
-        const row = ui.div(c).row().wFull().h(28).px(8).gap(8).itemsCenter().rounded(7).hover(k.hover).control();
-        const clicked = row.clicked();
+        const row = ui.div(c).row().wFull().h(32).px(8).gap(8).itemsCenter().rounded(7).hover(k.hover).control();
+        const clicked = @import("control_behavior.zig").activate(c, row, k, "New chat", true, false);
         const hot = row.hovered();
         {
             defer row.end();
@@ -420,9 +420,10 @@ fn zenNavRows(c: *ui.Context, a: *App, k: theme.Colors) void {
     {
         const searching = a.view.search.open;
         ui.key(c, "zen-nav-search");
-        var row = ui.div(c).row().wFull().h(28).px(8).gap(8).itemsCenter().rounded(7).hover(k.hover).control();
-        if (searching) row = row.bg(k.selected);
-        const clicked = row.clicked();
+        var row = ui.div(c).row().wFull().h(32).px(8).gap(8).itemsCenter().rounded(7);
+        row = if (searching) row.bg(k.selected) else row.hover(k.hover);
+        row = row.control();
+        const clicked = @import("control_behavior.zig").activate(c, row, k, "Search", true, searching);
         const hot = row.hovered();
         if (c.rects.get(c.node(row.index).id)) |r| a.view.search_anchor = r;
         {
@@ -438,8 +439,8 @@ fn zenNavRows(c: *ui.Context, a: *App, k: theme.Colors) void {
 
     {
         ui.key(c, "zen-nav-pull-requests");
-        const row = ui.div(c).row().wFull().h(28).px(8).gap(8).itemsCenter().rounded(7).hover(k.hover).control();
-        const clicked = row.clicked();
+        const row = ui.div(c).row().wFull().h(32).px(8).gap(8).itemsCenter().rounded(7).hover(k.hover).control();
+        const clicked = @import("control_behavior.zig").activate(c, row, k, "Pull requests", true, false);
         const hot = row.hovered();
         {
             defer row.end();
@@ -2020,8 +2021,8 @@ fn zenFooter(c: *ui.Context, a: *App, k: theme.Colors, archived_count: usize, ap
         const wrap = ui.div(c).column().wFull().px(8).pt(2).pb(2);
         defer wrap.end();
         ui.key(c, "zen-archived-footer");
-        const ar = ui.div(c).row().wFull().h(28).px(8).itemsCenter().rounded(7).hover(k.hover).control();
-        const clicked = ar.clicked();
+        const ar = ui.div(c).row().wFull().h(32).px(8).itemsCenter().rounded(7).hover(k.hover).control();
+        const clicked = @import("control_behavior.zig").activate(c, ar, k, "Archived", true, a.view.zen_archived_open);
         {
             defer ar.end();
             ui.text(c, "Archived", .{ .size = 12, .line_height = 16, .color = k.muted });
@@ -2109,11 +2110,11 @@ fn zenFooter(c: *ui.Context, a: *App, k: theme.Colors, archived_count: usize, ap
             "Sign in";
         ui.key(c, "sidebar-account-row");
         const btn = tip.on(
-            ui.div(c).row().grow().w(0).h(30).px(5).gap(8).itemsCenter().rounded(7).hover(k.hover).control(),
+            ui.div(c).row().grow().w(0).h(32).px(5).gap(8).itemsCenter().rounded(7).hover(k.hover).control(),
             k,
             .{ .text = c.print("Account settings: {s}", .{label}), .delay = tip.delayFor(.sidebar) },
         );
-        const clicked = btn.clicked();
+        const clicked = @import("control_behavior.zig").activate(c, btn, k, label, true, a.view.account_menu);
         const rclick = kit.secondaryClicked(btn);
         if (c.rects.get(c.node(btn.index).id)) |r| a.view.account_anchor = r;
         {

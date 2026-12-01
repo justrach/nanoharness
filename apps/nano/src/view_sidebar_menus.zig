@@ -9,6 +9,7 @@ const ui = nanoui.ui;
 const theme = @import("theme.zig");
 const icons = @import("icons.zig");
 const kit = @import("view_kit.zig");
+const menu_surface = @import("menu_surface.zig");
 const rules = @import("rules.zig");
 const settings = @import("settings.zig");
 const workspace = @import("workspace.zig");
@@ -20,7 +21,7 @@ const S = ui.Shortcut;
 
 const phi: f32 = 1.618;
 /// `popover::CARD_INSET`, and the card's 1-point border inside it.
-const inset: f32 = 4;
+const inset: f32 = menu_surface.padding;
 
 /// What the open menus remember between frames.
 pub const State = struct {
@@ -265,7 +266,7 @@ fn projects(c: *ui.Context, a: *App, k: theme.Colors, r: ui.Rect) void {
         // `search_input_frame`: no icon, no border.
         // 6 above and below, 2 of them the bare field's own; the composer
         // input's own 22.75-point line (`composer.rs`).
-        const f = ui.div(c).row().wFull().px(10).py(4).rounded(7).bg(k.ink(0.04));
+        const f = ui.div(c).row().wFull().px(10).py(4).rounded(menu_surface.inner_radius).bg(k.ink(0.04));
         defer f.end();
         const at = c.nodes.items.len;
         const res = ui.textField(c, &m.query, .{ .placeholder = "Search projects…", .placeholder_color = k.faint, .width = .fill, .bare = true, .size = 13, .line_height = 22.75 });
@@ -351,11 +352,7 @@ fn projects(c: *ui.Context, a: *App, k: theme.Colors, r: ui.Rect) void {
         }
     }
     // Full-bleed through the card's inset.
-    {
-        const d = ui.div(c).column().wFull().py(2);
-        defer d.end();
-        _ = c.leaf(.{ .width = .{ .px = w - 2 }, .height = .{ .px = 1 }, .background = k.border.alpha(0.6), .offset = .{ .x = -inset } }, .none, null);
-    }
+    menu_surface.separator(c, k, w);
     {
         ui.key(c, "spaces-menu-add");
         const it = menuRow(c);
@@ -393,8 +390,7 @@ fn spaceMenu(c: *ui.Context, a: *App, k: theme.Colors) void {
     const x = rules.snapToWindow(at.x, w, c.size.w, 8);
     const y = rules.snapToWindow(at.y, h, c.size.h, 8);
     // No gap between its rows (`.flex_col()` only).
-    const card = held(kit.shadowLg(ui.div(c).fixed().offset(x, y).w(w).layer(7).column().p(inset + 1)
-        .bg(k.composer).border(k.border).borderW(1).rounded(12)));
+    const card = menu_surface.panel(c, k, .{ .x = x, .y = y, .w = w, .layer = 7, .gap = 0 });
     defer card.end();
     kit.rememberHeight(c, card, &m.ctx_h);
     const chat_menu = @import("view_chat_menu.zig");
@@ -432,24 +428,19 @@ fn spaceMenu(c: *ui.Context, a: *App, k: theme.Colors) void {
     }
 }
 
-/// `popover_card`: bordered, 12 round, the inset all round, 2 between rows.
+/// `popover_card`: bordered, unified radius, the inset all round, 2 between rows.
 fn card_(c: *ui.Context, k: theme.Colors, x: f32, y: f32, w: f32) ui.Div {
-    return held(kit.shadowLg(ui.div(c).fixed().offset(x, y).w(w).layer(5).column().p(inset + 1).gap(2)
-        .bg(k.composer).border(k.border).borderW(1).rounded(12)));
+    return menu_surface.panel(c, k, .{ .x = x, .y = y, .w = w });
 }
 
 /// A press on a card (its inset, a separator) stays in it: only one
 /// outside closes the menu (`on_mouse_down_out`).
-pub fn held(d: ui.Div) ui.Div {
-    _ = d.interaction();
-    kit.noteCard(d.c, d);
-    return d;
-}
+pub const held = menu_surface.held;
 
 /// `menu_row_nav`, unlit: `mk.light` fills the one row the keys and the
 /// pointer share; the current choice shows a check instead.
 fn menuRow(c: *ui.Context) ui.Div {
-    return ui.div(c).row().wFull().px(8).py(6).gap(10).itemsCenter().rounded(7);
+    return ui.div(c).row().wFull().px(8).py(6).gap(10).itemsCenter().rounded(menu_surface.inner_radius);
 }
 
 fn label(c: *ui.Context, k: theme.Colors, text: []const u8, lit: bool) void {
@@ -862,7 +853,7 @@ fn view(c: *ui.Context, a: *App, k: theme.Colors, r: ui.Rect) void {
         for (entries, 0..) |entry, pi| {
             ui.key(c, c.print("sidebar-part-{s}", .{@tagName(entry.part)}));
             const on = profile.partEnabled(entry.part);
-            var row = ui.div(c).row().wFull().h(29).px(8).gap(8).itemsCenter().rounded(7).control();
+            var row = ui.div(c).row().wFull().h(29).px(8).gap(8).itemsCenter().rounded(menu_surface.inner_radius).control();
             defer row.end();
             const lit = stopHover(c, m, row, modes.len + pi, holding, x, w);
             if (lit) _ = row.bg(k.selected);
@@ -878,7 +869,7 @@ fn view(c: *ui.Context, a: *App, k: theme.Colors, r: ui.Rect) void {
         ui.key(c, c.print("sidebar-view-group-{d}", .{gi}));
         const open = m.open == gi;
         const at = head_stops + gi;
-        var row = ui.div(c).row().wFull().h(30).px(8).gap(8).itemsCenter().rounded(7);
+        var row = ui.div(c).row().wFull().h(30).px(8).gap(8).itemsCenter().rounded(menu_surface.inner_radius);
         // The open group stays lit as the path to its menu.
         if (open or m.group == at) row = row.bg(k.selected);
         defer row.end();
@@ -926,7 +917,7 @@ fn view(c: *ui.Context, a: *App, k: theme.Colors, r: ui.Rect) void {
     if (!zen) {
         ui.key(c, "sidebar-view-compact");
         const at = head_stops + groups.len;
-        var row = ui.div(c).row().wFull().h(29).px(8).gap(8).itemsCenter().rounded(7);
+        var row = ui.div(c).row().wFull().h(29).px(8).gap(8).itemsCenter().rounded(menu_surface.inner_radius);
         defer row.end();
         const lit = stopHover(c, m, row, at, holding, x, w);
         if (lit) _ = row.bg(k.selected);
@@ -946,7 +937,7 @@ fn view(c: *ui.Context, a: *App, k: theme.Colors, r: ui.Rect) void {
         const index = row_base + ix;
         ui.key(c, c.print("sidebar-display-{s}", .{@tagName(ch)}));
         const on = chosen(a, ch);
-        var row = ui.div(c).row().wFull().h(29).px(8).gap(8).itemsCenter().rounded(7);
+        var row = ui.div(c).row().wFull().h(29).px(8).gap(8).itemsCenter().rounded(menu_surface.inner_radius);
         defer row.end();
         const lit = stopHover(c, m, row, index, holding, x, w);
         if (lit) _ = row.bg(k.selected);
@@ -964,7 +955,7 @@ fn view(c: *ui.Context, a: *App, k: theme.Colors, r: ui.Rect) void {
     separator(c, k, w);
     {
         ui.key(c, "sidebar-open-appearance");
-        const row = ui.div(c).row().wFull().h(29).px(8).gap(8).itemsCenter().rounded(7).control();
+        const row = ui.div(c).row().wFull().h(29).px(8).gap(8).itemsCenter().rounded(menu_surface.inner_radius).control();
         defer row.end();
         const hot = stopHover(c, m, row, viewKeyCount(zen, compact) - 1, holding, x, w);
         if (hot) _ = row.bg(k.selected);
@@ -1003,8 +994,7 @@ fn submenu(c: *ui.Context, a: *App, k: theme.Colors, g: Group, row: ui.Rect) voi
     const x = if (left) row.x - inset - 6 - w else row.x + row.w + inset + 6;
     const est: f32 = (if (is_activity) @as(f32, 12) else 30) + @as(f32, @floatFromInt(g.rows.len)) * 35;
     const y = rules.snapToWindow(row.y, est, c.size.h, 8);
-    const card = held(kit.shadowLg(ui.div(c).fixed().offset(x, y).w(w).layer(6).column().p(inset + 1).gap(2)
-        .bg(k.composer).border(k.border).borderW(1).rounded(12)));
+    const card = menu_surface.panel(c, k, .{ .x = x, .y = y, .w = w, .layer = 6 });
     defer card.end();
     m.sub_side = if (left) .left else .right;
     m.sub_rect = if (c.rects.get(c.node(card.index).id)) |sr| sr else .{ .x = x, .y = y, .w = w, .h = est };
@@ -1045,10 +1035,7 @@ fn tracked(c: *ui.Context, s: []const u8) []const u8 {
 }
 
 fn separator(c: *ui.Context, k: theme.Colors, w: f32) void {
-    const line: ui.Color = if (k.dark) .{ .r = 1, .g = 1, .b = 1, .a = 0.07 } else .{ .a = @min(0.07 * 1.35, 0.5) };
-    const box = ui.div(c).column().wFull().py(2);
-    defer box.end();
-    _ = c.leaf(.{ .width = .{ .px = w - 2 }, .height = .{ .px = 1 }, .background = line, .offset = .{ .x = -inset } }, .none, null);
+    menu_surface.separator(c, k, w);
 }
 
 /// `toggle_switch`, without its own hit box: the row takes the click.
