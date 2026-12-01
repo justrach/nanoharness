@@ -115,8 +115,30 @@ const Harness = struct {
         return error.ChipNotInFocusOrder;
     }
 
+    /// The chip where it is drawn once it has stopped moving, as a person
+    /// aims at it. `chip_anchor` is the rect laid out a frame earlier, and
+    /// the chip's slide and width change run on scheduled frames that
+    /// `settle` doesn't wait for: a split pane's chip moves for about ten
+    /// frames after it opens.
+    fn restingChip(h: *Harness) !ui.Rect {
+        var last: ?ui.Rect = null;
+        var still: usize = 0;
+        for (0..240) |_| {
+            h.t.frame();
+            const now = h.a.view.chip_anchor orelse {
+                last = null;
+                still = 0;
+                continue;
+            };
+            still = if (last != null and std.meta.eql(last.?, now)) still + 1 else 0;
+            last = now;
+            if (still >= 3) return now;
+        }
+        return error.ChipNeverSettled;
+    }
+
     fn clickChip(h: *Harness) !void {
-        const chip_rect = h.a.view.chip_anchor orelse return error.MissingChip;
+        const chip_rect = try h.restingChip();
         h.t.click(chip_rect.x + chip_rect.w / 2, chip_rect.y + chip_rect.h / 2);
         h.t.settle(1);
     }
@@ -321,7 +343,19 @@ test "model picker entry: Tab reaches the chip, it shows its focus, Return opens
 }
 
 test "model picker entry: the chip opens the same card in a window, full screen, one pane and a split's focused pane" {
+    try chipOpensEverywhere();
+}
+
+test "model picker entry: with Windows caption buttons, the chip opens the same card in a window, full screen, one pane and a split's focused pane" {
+    const caption = @import("window_chrome.zig");
+    caption.useMetricsOf(.windows);
+    defer caption.useMetricsOf(@import("builtin").os.tag);
+    try chipOpensEverywhere();
+}
+
+fn chipOpensEverywhere() !void {
     for ([_]bool{ false, true }) |full_screen| for ([_]bool{ false, true }) |split| {
+        errdefer std.debug.print("chip case: full_screen={} split={}\n", .{ full_screen, split });
         var h: Harness = undefined;
         try h.init(no_model_commands);
         defer h.deinit();
@@ -333,10 +367,8 @@ test "model picker entry: the chip opens the same card in a window, full screen,
             h.a.setFullScreen(true);
             h.t.settle(1);
         }
-        // By pointer.
-        const chip = h.a.view.chip_anchor orelse return error.MissingChip;
-        h.t.click(chip.x + chip.w / 2, chip.y + chip.h / 2);
-        h.t.settle(1);
+        // By pointer, once the chip has come to rest where it is drawn.
+        try h.clickChip();
         try testing.expect(h.a.picker == .model);
         try testing.expect(h.a.view.model_picker.stage.?.compact);
         h.press(.{ .key = S.escape });
@@ -355,6 +387,37 @@ test "model picker entry: the chip opens the same card in a window, full screen,
         h.press(.{ .key = S.escape });
         try testing.expectEqual(.none, h.a.picker);
     };
+}
+
+/// A split's new pane slides its composer in, and its chip grows from the
+/// loader to its label, over the first frames: a frame-paced settle can end
+/// while it still moves (it did on the Windows runner). A click on the chip
+/// then still opens its card, in a window and in full screen, with this
+/// host's caption room and with Windows'.
+fn chipOpensWhileSplitSettles() !void {
+    for ([_]bool{ false, true }) |full_screen| for (1..12) |frames| {
+        errdefer std.debug.print("split case: full_screen={} frames={d}\n", .{ full_screen, frames });
+        var h: Harness = undefined;
+        try h.init(no_model_commands);
+        defer h.deinit();
+        if (full_screen) h.a.setFullScreen(true);
+        h.a.splitPane(.horizontal);
+        for (0..frames) |_| h.t.frame();
+        try h.clickChip();
+        try testing.expect(h.a.picker == .model);
+        try testing.expect(h.a.view.model_picker.stage.?.compact);
+    };
+}
+
+test "model picker entry: a click on the chip opens its card while a new split pane is still settling" {
+    try chipOpensWhileSplitSettles();
+}
+
+test "model picker entry: with Windows caption buttons, a click on the chip opens its card while a new split pane is still settling" {
+    const caption = @import("window_chrome.zig");
+    caption.useMetricsOf(.windows);
+    defer caption.useMetricsOf(@import("builtin").os.tag);
+    try chipOpensWhileSplitSettles();
 }
 
 test "model picker entry: picking a model by pointer, the card closes and typing goes into the draft" {
