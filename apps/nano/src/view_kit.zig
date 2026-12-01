@@ -451,7 +451,8 @@ pub fn snake(c: *ui.Context, k: theme.Colors) void {
 pub const background_tick_divisor: f32 = 3;
 
 pub fn loaderFrame(c: *ui.Context, seconds: f32) void {
-    if (!loaderOnScreen(c)) return;
+    // `Nano.SpinnerMotion.requestsFrame`: none off screen or under reduced motion.
+    if (!@import("ux_rules.zig").SpinnerMotion.requestsFrame(loaderOnScreen(c), c.reduced_motion)) return;
     c.frameIn(loaderInterval(seconds, c.input.window_active));
 }
 
@@ -464,12 +465,55 @@ pub fn loaderInterval(seconds: f32, window_active: bool) f32 {
     return if (window_active) interval else interval * background_tick_divisor;
 }
 
-/// Which of `steps` positions a looping loader shows at `time`: one step
-/// per loader redraw, so the 2 Hz redraw never skips positions.
-pub fn loaderStep(time: f64, window_active: bool, steps: usize) usize {
-    const interval: f64 = loaderInterval(0, window_active);
-    const n: u64 = @intFromFloat(@max(0, @floor(time / interval)));
-    return @intCast(n % steps);
+/// The loaders' turning angle (`Nano.SpinnerMotion`, run by
+/// `ux_rules.SpinnerMotion`): advanced once per frame by the time since the
+/// frame that last drew a loader. Frames drawn for something else (streaming,
+/// an animation, scrolling) are close together and the angle follows time,
+/// one turn a second; frames the loader asked for alone come at the loader
+/// cadence and each turns it one 60° step. Never backwards, never more than a
+/// step; still under reduced motion. It never asks for a frame itself.
+pub const SpinnerClock = struct {
+    ctx: usize = 0,
+    frame: u64 = 0,
+    time_ms: u64 = 0,
+    /// Millidegrees.
+    phase: u64 = 0,
+    started: bool = false,
+
+    /// The angle in turns for frame `frame` at `time_s`.
+    pub fn at(s: *SpinnerClock, time_s: f64, frame: u64, reduced: bool) f32 {
+        const SM = @import("ux_rules.zig").SpinnerMotion;
+        const now: u64 = @intFromFloat(@max(0, @round(time_s * 1000)));
+        if (!s.started) {
+            s.started = true;
+            s.time_ms = now;
+            s.frame = frame;
+        } else if (frame != s.frame) {
+            s.phase = SM.nextPhase(s.phase, now -| s.time_ms, reduced);
+            s.time_ms = now;
+            s.frame = frame;
+        }
+        return @as(f32, @floatFromInt(s.phase)) / @as(f32, @floatFromInt(SM.turn));
+    }
+};
+
+var spinner_clocks: [4]SpinnerClock = @splat(.{});
+
+/// This window's loader angle for the frame being built, in turns.
+pub fn spinnerPhase(c: *ui.Context) f32 {
+    const id = @intFromPtr(c);
+    var slot: *SpinnerClock = &spinner_clocks[0];
+    for (&spinner_clocks) |*s| {
+        if (s.started and s.ctx == id) {
+            slot = s;
+            break;
+        }
+        if (!s.started) slot = s;
+    } else {
+        if (slot.started and slot.ctx != id) slot.* = .{};
+    }
+    slot.ctx = id;
+    return slot.at(c.time, c.frame, c.reduced_motion);
 }
 
 pub fn loaderOnScreen(c: *ui.Context) bool {
@@ -647,9 +691,11 @@ pub const mini_spinner_w: f32 = 2 * 1.5 + 1;
 /// `mini_mono_spinner`: compact 2x3 monochrome snake shared by agent install/status rows.
 pub fn miniSpinner(c: *ui.Context, color: ui.Color) void {
     const order = [_][2]u8{ .{ 0, 0 }, .{ 1, 0 }, .{ 1, 1 }, .{ 1, 2 }, .{ 0, 2 }, .{ 0, 1 } };
-    // One cell per loader redraw (at 15 Hz a 2 Hz redraw skipped seven),
-    // and still under reduced motion.
-    const step: usize = if (c.reduced_motion) 0 else loaderStep(c.time, c.input.window_active, order.len);
+    // The ring's clock: its six cells are the ring's six 60° steps, so a
+    // 2 Hz redraw moves one cell (at 15 Hz it skipped seven), other drawing
+    // moves it smoothly, and reduced motion holds it.
+    const turn = spinnerPhase(c);
+    const step: usize = @min(order.len - 1, @as(usize, @intFromFloat(@floor(turn * @as(f32, @floatFromInt(order.len))))));
     const box = ui.div(c).column().gap(1);
     defer box.end();
     for (0..3) |rw| {

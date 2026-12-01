@@ -853,3 +853,50 @@ pub const WindowA11yFocus = struct {
         return next;
     }
 };
+
+/// Loader ring motion (`Nano.SpinnerMotion`): integer milliseconds and
+/// millidegrees, as the Lean model, so both sides agree exactly.
+pub const SpinnerMotion = struct {
+    pub const turn: u64 = 360000;
+    pub const half_turn: u64 = 180000;
+    /// One turn a second, in millidegrees per millisecond.
+    pub const speed: u64 = 360;
+    /// The most one frame turns the ring: 60°.
+    pub const max_step: u64 = 60000;
+
+    pub const Regime = enum { continuous, stepped };
+
+    /// Frames closer together than one step's worth of turning are drawn for
+    /// something else (streaming, an animation); further apart, the ring is
+    /// stepping on its own at the loader cadence.
+    pub fn regimeOf(dt_ms: u64) Regime {
+        return if (speed *| dt_ms < max_step) .continuous else .stepped;
+    }
+
+    pub fn advance(r: Regime, dt_ms: u64, reduced: bool) u64 {
+        if (reduced or dt_ms == 0) return 0;
+        return switch (r) {
+            .continuous => @min(speed *| dt_ms, max_step),
+            .stepped => max_step,
+        };
+    }
+
+    /// The advance in the regime the interval puts the ring in.
+    pub fn step(dt_ms: u64, reduced: bool) u64 {
+        return advance(regimeOf(dt_ms), dt_ms, reduced);
+    }
+
+    pub fn nextPhase(phase: u64, dt_ms: u64, reduced: bool) u64 {
+        return (phase + step(dt_ms, reduced)) % turn;
+    }
+
+    /// `view_kit.loaderInterval` in milliseconds (#814).
+    pub fn loaderIntervalMs(requested_ms: u64, window_active: bool) u64 {
+        const i = @max(requested_ms, 500);
+        return if (window_active) i else i * 3;
+    }
+
+    pub fn requestsFrame(on_screen: bool, reduced: bool) bool {
+        return on_screen and !reduced;
+    }
+};
