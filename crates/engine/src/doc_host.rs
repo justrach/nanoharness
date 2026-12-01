@@ -115,6 +115,20 @@ enum SyncAdmission {
     Seed,
 }
 
+#[derive(Default)]
+struct SyncSchedulerState {
+    turn: u64,
+    disk_cursor: String,
+    restore_cursor: String,
+    // (winner, fairness turn). Keep the released slot reserved during teardown.
+    handoff: Option<(String, bool)>,
+    contention_since: Option<i64>,
+    // Closing clients still own their slots. Join them independently so a
+    // single teardown cannot hold up admission to other slots.
+    stopping: futures::stream::FuturesUnordered<tokio::task::JoinHandle<String>>,
+    stopping_ids: HashSet<String>,
+}
+
 /// Queued-attachment transfer pacing: chunk pushes are bounded per call (a
 /// stalled-but-open relay link never fails on its own) and a timeout marks
 /// the link suspect; attempts retry on this backoff, cut short by the online
@@ -319,7 +333,22 @@ struct DocHostInner {
     branch_drift_holds: Mutex<HashMap<String, Vec<branch_drift::HeldDispatch>>>,
     /// Shared client for sidecar blob PUT/GET (30s timeout, uploads.rs
     /// discipline — diff_sync's untimed client hung on dead links).
-    http: reqwest::Client,
+    http: OnceLock<reqwest::Client>,
+}
+
+impl DocHostInner {
+    fn http(&self) -> &reqwest::Client {
+        self.http.get_or_init(|| {
+            reqwest::Client::builder()
+                .pool_max_idle_per_host(2)
+                .pool_idle_timeout(std::time::Duration::from_secs(10))
+                .connect_timeout(std::time::Duration::from_secs(15))
+                .read_timeout(std::time::Duration::from_secs(30))
+                .timeout(std::time::Duration::from_secs(30))
+                .build()
+                .unwrap_or_else(|_| reqwest::Client::new())
+        })
+    }
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -815,7 +844,7 @@ impl ChatDocHandle {
 
     fn publish_queue(&self) {
         if self.pending_prompts_tx.receiver_count() > 0 {
-            match self.doc.read_commands() {
+            match self.doc.read_pending_commands() {
                 Ok(commands) => {
                     let prompts = pending_prompts(&commands);
                     self.pending_prompts_tx.send_if_modified(|slot| {
@@ -864,7 +893,7 @@ impl ChatDocHandle {
         text: &str,
         created_at: i64,
     ) -> Result<(), DocError> {
-        if self.doc.read_entries()?.iter().any(|e| e.id == message_id) {
+        if self.doc.has_entry_id(message_id) {
             return Ok(());
         }
         self.doc.push_message(&SessionMessageEntry {
@@ -1039,20 +1068,18 @@ impl DocHost {
                 executing: Mutex::new(HashSet::new()),
                 links: OnceLock::new(),
                 branch_drift_holds: Mutex::new(HashMap::new()),
-                http: reqwest::Client::builder()
-                    .pool_max_idle_per_host(2)
-                    .pool_idle_timeout(std::time::Duration::from_secs(10))
-                    .connect_timeout(std::time::Duration::from_secs(15))
-                    .read_timeout(std::time::Duration::from_secs(30))
-                    .timeout(std::time::Duration::from_secs(30))
-                    .build()
-                    .unwrap_or_else(|_| reqwest::Client::new()),
+                http: OnceLock::new(),
             }),
         };
         if tokio::runtime::Handle::try_current().is_ok() {
             host.spawn_sync_scheduler();
         }
         host
+    }
+
+    #[cfg(test)]
+    pub(crate) fn http_initialized(&self) -> bool {
+        self.inner.http.get().is_some()
     }
 
     /// Every background task rides the tracker, raced against the shutdown
@@ -1398,6 +1425,17 @@ impl DocHost {
         &self.inner.config.device_id
     }
 
+    /// A device row's name, for texts a person reads; `None` when unnamed.
+    pub(crate) fn device_name(&self, device_id: &str) -> Option<String> {
+        self.workspace()?
+            .read_devices()
+            .ok()?
+            .into_iter()
+            .find(|device| device.id == device_id)
+            .map(|device| device.name.trim().to_string())
+            .filter(|name| !name.is_empty())
+    }
+
     /// Open (or return) the chat's doc handle: load the local snapshot (or init fresh),
     /// start the change-driven task, and request budgeted sync when configured.
     pub fn open(&self, chat_id: &str) -> Result<Arc<ChatDocHandle>, EngineError> {
@@ -1405,6 +1443,33 @@ impl DocHost {
         Self::note_reopen(&handle);
         self.activate_sync(&handle);
         Ok(handle)
+    }
+
+    /// Import a cold doc (and its durable outbox) off the runtime workers.
+    pub(crate) async fn open_async(
+        &self,
+        chat_id: &str,
+    ) -> Result<Arc<ChatDocHandle>, EngineError> {
+        // A current chat2 handle needs no registry or disk read. Avoid a pool
+        // hop that lets a later delivery overtake an edit at the drain lock.
+        // Legacy and retired handles still go through open_local's cutover checks.
+        let cached = lock(&self.inner.handles)
+            .get(chat_id)
+            .filter(|handle| handle.room_gen >= 2 && !handle.retired.load(Ordering::Acquire))
+            .cloned();
+        if let Some(handle) = cached {
+            handle.touch();
+            Self::note_reopen(&handle);
+            self.activate_sync(&handle);
+            return Ok(handle);
+        }
+        let host = self.clone();
+        let chat_id = chat_id.to_owned();
+        self.inner
+            .tasks
+            .spawn_blocking(move || host.open(&chat_id))
+            .await
+            .map_err(|error| EngineError::Other(error.to_string()))?
     }
 
     /// Explicit viewport navigation; automatic watch retries and MCP reads use
@@ -1611,13 +1676,10 @@ impl DocHost {
                         old.import(&bytes).map(|_| old)
                     } {
                         let old_doc = SessionDoc::from_doc(raw);
-                        if let Ok(commands) = old_doc.read_commands() {
+                        if let Ok(commands) = old_doc.read_pending_commands() {
                             requeue_commands = commands
                                 .into_iter()
-                                .filter(|c| {
-                                    c.status == SessionCommandStatus::Pending
-                                        && c.issued_by == self.inner.config.device_id
-                                })
+                                .filter(|c| c.issued_by == self.inner.config.device_id)
                                 .collect();
                         }
                     }
@@ -1939,383 +2001,392 @@ impl DocHost {
     /// each class, with one background admission every four selections.
     fn spawn_sync_scheduler(&self) {
         let weak = Arc::downgrade(&self.inner);
-        self.spawn_worker(async move {
-            use futures::{StreamExt, stream::FuturesUnordered};
-            let mut turn = 0u64;
-            let mut disk_cursor = String::new();
-            let mut restore_cursor = String::new();
-            // (winner, fairness turn). Reserve a released slot until teardown
-            // ends; a disk-page change must not steal it from the winner.
-            let mut handoff: Option<(String, bool)> = None;
-            let mut contention_since = None;
-            // Closing clients keep their admission slots until teardown ends,
-            // but no individual close can suspend unrelated admissions/work.
-            // Track teardown independently of this cancellable dispatcher:
-            // host shutdown must join these actors before its final snapshot.
-            let mut stopping = FuturesUnordered::<tokio::task::JoinHandle<String>>::new();
-            let mut stopping_ids = HashSet::new();
+        let cancel = self.inner.shutdown.clone();
+        // A blocking tick cannot be cancelled once started. Track this loop
+        // directly so shutdown joins the tick (and any teardown it launches)
+        // before flushing/clearing the handles. Never overlap two ticks.
+        self.inner.tasks.spawn(async move {
+            use futures::StreamExt;
+            let mut state = SyncSchedulerState::default();
             loop {
                 tokio::select! {
+                    _ = cancel.cancelled() => return,
                     _ = tokio::time::sleep(std::time::Duration::from_millis(100)) => {}
-                    Some(result) = stopping.next(), if !stopping.is_empty() => {
+                    Some(result) = state.stopping.next(), if !state.stopping.is_empty() => {
                         match result {
-                            Ok(id) => { stopping_ids.remove(&id); }
+                            Ok(id) => { state.stopping_ids.remove(&id); }
                             Err(error) => tracing::error!(%error, "chat sync teardown failed"),
                         }
                         continue;
                     }
                 }
+                if cancel.is_cancelled() {
+                    return;
+                }
                 let Some(inner) = weak.upgrade() else { return };
                 let host = Self { inner };
-                host.retry_prompt_restores(&mut restore_cursor);
-                host.evict_over_budget();
-                if host.inner.edge_disconnected.load(Ordering::Acquire) {
-                    continue;
-                }
-                let Some(edge) = host.inner.config.edge.clone() else {
-                    continue;
-                };
-                // Overflow reconciliation is metadata-only and resumable. Wait
-                // for registry truth before deciding the hosted set is complete.
-                if let Some(ws) = host.workspace() {
-                    if ws.sync_status().is_some_and(|s| s.synced) {
-                        if let Ok(Some((version, cursor))) =
-                            host.inner.store.reconciliation_progress()
-                        {
-                            let mut ids: Vec<_> = ws
-                                .watch_chats()
-                                .borrow()
-                                .iter()
-                                .filter(|c| {
-                                    c.device_id == host.inner.config.device_id && c.id > cursor
-                                })
-                                .map(|c| c.id.clone())
-                                .collect();
-                            ids.sort();
-                            ids.truncate(32);
-                            let _ = host.inner.store.reconcile_page(version, &ids);
+                let tick = move || {
+                    let SyncSchedulerState {
+                        turn, disk_cursor, restore_cursor, handoff, contention_since, stopping, stopping_ids,
+                    } = &mut state;
+                    host.retry_prompt_restores(restore_cursor);
+                    host.evict_over_budget();
+                    if host.inner.edge_disconnected.load(Ordering::Acquire) {
+                        return state;
+                    }
+                    let Some(edge) = host.inner.config.edge.clone() else {
+                        return state;
+                    };
+                    // Overflow reconciliation is metadata-only and resumable. Wait
+                    // for registry truth before deciding the hosted set is complete.
+                    if let Some(ws) = host.workspace() {
+                        if ws.sync_status().is_some_and(|s| s.synced) {
+                            if let Ok(Some((version, cursor))) =
+                                host.inner.store.reconciliation_progress()
+                            {
+                                let mut ids: Vec<_> = ws
+                                    .watch_chats()
+                                    .borrow()
+                                    .iter()
+                                    .filter(|c| {
+                                        c.device_id == host.inner.config.device_id && c.id > cursor
+                                    })
+                                    .map(|c| c.id.clone())
+                                    .collect();
+                                ids.sort();
+                                ids.truncate(32);
+                                let _ = host.inner.store.reconcile_page(version, &ids);
+                            }
                         }
                     }
-                }
-                let handles: Vec<_> = lock(&host.inner.handles).values().cloned().collect();
-                for handle in &handles {
-                    if !handle.publication_failed.load(Ordering::Acquire) {
-                        continue;
-                    }
-                    let _client = lock(&handle.chat2);
-                    let mut failed = lock(&handle.chat2_pending_local);
-                    failed.retain(|(id, bytes)| {
-                        host.inner
-                            .store
-                            .enqueue_chat_update(&handle.chat_id, id, bytes)
-                            .is_err()
-                    });
-                    if failed.is_empty() {
-                        handle.publication_failed.store(false, Ordering::Release);
-                    }
-                }
-
-                let durable = host
-                    .inner
-                    .store
-                    .pending_sync_docs(&disk_cursor, 4)
-                    .unwrap_or_default();
-                if durable.is_empty() {
-                    disk_cursor.clear();
-                }
-                // Discover actual contenders before deciding whether to retire
-                // a client. A connected chat's outbox is not slot contention.
-                let disk_healthy = !handles.iter()
-                    .any(|h| h.publication_failed.load(Ordering::Acquire));
-                // A None handle is a cold, metadata-only candidate. Discovery
-                // advances at capacity without loading and evicting its history.
-                let mut candidates: Vec<_> = handles.iter()
-                    .filter(|h| h.sync_requested.load(Ordering::Acquire)
-                        && !h.sync_started.load(Ordering::Acquire)
-                        && !stopping_ids.contains(&h.chat_id))
-                    .map(|h| (h.chat_id.clone(), Some(h.clone()))).collect();
-                if disk_healthy {
-                    for id in durable {
-                        disk_cursor = id.clone();
-                        if candidates.iter().any(|(chat, _)| chat == &id)
-                            || stopping_ids.contains(&id)
-                            || handles.iter().any(|h| h.chat_id == id && h.sync_started.load(Ordering::Acquire))
-                        {
+                    let handles: Vec<_> = lock(&host.inner.handles).values().cloned().collect();
+                    for handle in &handles {
+                        if !handle.publication_failed.load(Ordering::Acquire) {
                             continue;
                         }
-                        candidates.push((id, None));
-                    }
-                }
-                if let Some((id, _)) = &handoff {
-                    if !candidates.iter().any(|(chat, _)| chat == id) {
-                        candidates.push((id.clone(), handles.iter().find(|h| &h.chat_id == id).cloned()));
-                    }
-                }
-                let mut waiting = Vec::new();
-                for (id, handle) in candidates {
-                    let wake_version = match host.inner.store.sync_job_version(&id, "wake") {
-                        Ok(version) => version,
-                        Err(error) => {
-                            tracing::warn!(chat = %id, %error, "sync admission deferred: wake read failed");
-                            continue;
-                        }
-                    };
-                    let admission = match &handle {
-                        Some(h) => host.prepare_sync_admission(h, wake_version),
-                        None => host.prepare_stored_sync_admission(&id, wake_version),
-                    };
-                    match admission {
-                        Ok(Some(_)) => waiting.push((id, handle, wake_version)),
-                        Ok(None) => {},
-                        Err(error) => tracing::warn!(chat = %id, %error, "sync admission eligibility deferred"),
-                    }
-                }
-                // Ownership/cutover changes can invalidate a reserved winner.
-                if handoff.as_ref().is_some_and(|(id, _)| !waiting.iter().any(|(chat, _, _)| chat == id)) {
-                    handoff = None;
-                }
-                let budget = harness_sync::budget::shared().stats();
-                let global_contended = !budget.resource_paused && budget.sockets >= budget.socket_limit && budget.socket_waiting > 0;
-                // A woken client yields its linger only to chats that need its
-                // slot. Any open elsewhere used to end it with slots to spare,
-                // and the row its wake announced then landed unheard (#412).
-                let resident = handles.iter().filter(|h|
-                    h.sync_started.load(Ordering::Acquire) || stopping_ids.contains(&h.chat_id)
-                ).count();
-                let slots_needed = global_contended
-                    || waiting.len() > ACTIVE_SYNC_CAP.saturating_sub(resident);
-                for handle in &handles {
-                    if !handle.sync_started.load(Ordering::Acquire)
-                        || stopping_ids.contains(&handle.chat_id)
-                    {
-                        continue;
-                    }
-                    // A focus during teardown remains unserved and can
-                    // reclaim a slot. Only resident, non-closing clients
-                    // acknowledge focus here.
-                    handle.sync_focus_served.fetch_max(handle.last_focus.load(Ordering::Acquire), Ordering::AcqRel);
-                    let reopen_pending = host.serve_reopen(handle);
-                    let mut captured = handle.sync_wake_version.load(Ordering::Acquire);
-                    let pending_wake = host
-                        .inner
-                        .store
-                        .sync_job_version(&handle.chat_id, "wake")
-                        .ok()
-                        .flatten();
-                    if let Some(version) = pending_wake.filter(|v| *v != captured) {
-                        // Keep the healthy transport. Retirement of this wake
-                        // requires a read started after its version was seen.
-                        if let Some(client) = lock(&handle.chat2).as_ref() {
-                            let ticket = client.request_catch_up();
-                            handle.sync_wake_ticket.store(ticket, Ordering::Release);
-                            handle.sync_wake_version.store(version, Ordering::Release);
-                            handle.sync_linger_until.store(now_ms() + WAKE_LINGER_MS, Ordering::Release);
-                            captured = version;
-                        }
-                    }
-                    let wake_read_complete = captured != 0
-                        && lock(&handle.chat2).as_ref().is_some_and(|c|
-                            c.catch_up_completed(handle.sync_wake_ticket.load(Ordering::Acquire)));
-                    if wake_read_complete && host.wakeup_is_durable(handle)
-                    {
-                        let _ =
+                        let _client = lock(&handle.chat2);
+                        let mut failed = lock(&handle.chat2_pending_local);
+                        failed.retain(|(id, bytes)| {
                             host.inner
                                 .store
-                                .complete_sync_job(&handle.chat_id, "wake", captured);
-                    }
-                    let caught_up = lock(&handle.chat2).as_ref().is_some_and(|c| c.caught_up());
-                    if caught_up && !handle.sync_caught_up_logged.swap(true, Ordering::AcqRel) {
-                        tracing::info!(
-                            chat = %handle.chat_id,
-                            elapsed_ms = now_ms() - handle.sync_last_started.load(Ordering::Acquire),
-                            "chat2 client caught up"
-                        );
-                    }
-                    // A quiet document can still be receiving its checkpoint
-                    // or commands. Incomplete catch-up only yields via rotate's
-                    // explicit service deadline, never the short reuse grace.
-                    let lingering = !slots_needed
-                        && now_ms() < handle.sync_linger_until.load(Ordering::Acquire);
-                    let idle = caught_up
-                        && !reopen_pending
-                        && !lingering
-                        && !handle.sync_protected()
-                        && (now_ms() - handle.last_access.load(Ordering::Relaxed) >= SYNC_IDLE_MS
-                            || (handle.sync_background.load(Ordering::Acquire) && caught_up))
-                        && !host
-                            .inner
-                            .store
-                            .has_pending_chat_updates(&handle.chat_id)
-                            .unwrap_or(true);
-                    if idle {
-                        handle.sync_requested.store(false, Ordering::Release);
-                        stopping_ids.insert(handle.chat_id.clone());
-                        stopping.push(host.inner.tasks.spawn(host.stop_sync_owned(handle.clone())));
-                    }
-                }
-                // Closing clients still own capacity until teardown is joined.
-                let running = handles.iter().filter(|h|
-                    h.sync_started.load(Ordering::Acquire) || stopping_ids.contains(&h.chat_id)
-                ).count();
-                let available = ACTIVE_SYNC_CAP.saturating_sub(running);
-                let now = now_ms();
-                let contended = available == 0 && !waiting.is_empty();
-                // A teardown gap or the end of a paged disk scan is not the
-                // end of contention. Resetting there starves cold jobs under
-                // continuous navigation or a full set of active writers.
-                if available > 0 && waiting.is_empty() {
-                    contention_since = None;
-                }
-                let since = if !waiting.is_empty() { *contention_since.get_or_insert(now) } else { now };
-                for (_, h, _) in &waiting {
-                    if let Some(h) = h {
-                        let _ = h.sync_wait_since.compare_exchange(0, now, Ordering::AcqRel, Ordering::Acquire);
-                    }
-                }
-                let newest_focus = waiting.iter().filter_map(|(id, h, _)| {
-                    let h = h.as_ref()?;
-                    let focus = h.last_focus.load(Ordering::Acquire);
-                    (focus > h.sync_focus_served.load(Ordering::Acquire)).then(|| (focus, id.clone()))
-                }).max();
-                let oldest_waiter = waiting.iter().filter(|(_, h, _)| {
-                    now - h.as_ref().map_or(since, |h| h.sync_wait_since.load(Ordering::Acquire)) >= SYNC_QUANTUM_MS
-                }).min_by_key(|(id, h, _)| (
-                    h.as_ref().map_or(0, |h| h.sync_last_started.load(Ordering::Acquire)), id.clone(),
-                ));
-                // Three focus turns, then one overdue service turn. A served
-                // focus cannot immediately take its slot back after rotation.
-                let fair = oldest_waiter.is_some() && (newest_focus.is_none() || (turn + 1) % 4 == 0);
-                let winner = if fair {
-                    oldest_waiter.map(|(id, _, _)| id.clone())
-                } else {
-                    newest_focus.as_ref().map(|(_, id)| id.clone())
-                };
-                let latest_focus = handles.iter().map(|h| h.last_focus.load(Ordering::Acquire)).max().unwrap_or(0);
-                if disk_healthy && (contended || global_contended) && handoff.is_none() && stopping_ids.is_empty() {
-                    let mut victims = Vec::new();
-                    for h in &handles {
-                        if !h.sync_started.load(Ordering::Acquire)
-                            || h.sync_service_until.load(Ordering::Acquire) > now {
-                            continue;
-                        }
-                        let protected = h.sync_protected();
-                        let focus = h.last_focus.load(Ordering::Acquire);
-                        let caught_up = lock(&h.chat2).as_ref().is_some_and(|c| c.caught_up());
-                        if !contended && !caught_up { continue; }
-                        let pending = host.inner.store.has_pending_chat_updates(&h.chat_id).unwrap_or(true);
-                        let age = now - h.sync_last_started.load(Ordering::Acquire);
-                        let service_complete = (caught_up && age >= SYNC_QUANTUM_MS) || age >= SYNC_CATCH_UP_QUANTUM_MS;
-                        let eligible = if !protected {
-                            (caught_up && !pending) || service_complete
-                        } else if fair || !contended {
-                            // Keep the most recently focused thread live while
-                            // the other slots provide bounded service turns.
-                            service_complete && (focus == 0 || focus != latest_focus || running == 1)
-                        } else {
-                            newest_focus.as_ref().is_some_and(|(newest, _)| *newest > focus)
-                        };
-                        if eligible {
-                            victims.push((protected, h.writers.load(Ordering::Acquire) > 0, focus,
-                                h.sync_last_started.load(Ordering::Acquire), h.clone(), caught_up, pending));
-                        }
-                    }
-                    // Reclaim idle work first, then viewed-only docs, then
-                    // writers in least-recent-user-focus order. One handoff
-                    // retires one transport, never a whole batch of agents.
-                    victims.sort_by_key(|(protected, writer, focus, started, h, _, _)|
-                        (*protected, *writer, *focus, *started, h.chat_id.clone()));
-                    if let Some((protected, _, _, _, handle, caught_up, pending)) = victims.into_iter().next() {
-                        let unfinished = protected || !caught_up || pending
-                            || host.inner.store.sync_job_version(&handle.chat_id, "wake").map_or(true, |v| v.is_some());
-                        handle.sync_requested.store(unfinished, Ordering::Release);
-                        handle.sync_wait_since.store(now, Ordering::Release);
-                        handoff = winner.map(|id| (id, fair));
-                        stopping_ids.insert(handle.chat_id.clone());
-                        stopping.push(host.inner.tasks.spawn(host.stop_sync_owned(handle)));
-                    }
-                }
-                let admission_limit = if disk_healthy {
-                    available.min(SYNC_ADMISSION_BATCH)
-                } else {
-                    0
-                };
-                let mut admitted = 0;
-                while admitted < admission_limit && !waiting.is_empty() {
-                    turn += 1;
-                    waiting.sort_by_key(|(id, h, _)| {
-                        let protected = h.as_ref().is_some_and(|h| h.sync_protected());
-                        let focus = h.as_ref().map_or(0, |h| {
-                            let focus = h.last_focus.load(Ordering::Acquire);
-                            if focus > h.sync_focus_served.load(Ordering::Acquire) { focus } else { 0 }
+                                .enqueue_chat_update(&handle.chat_id, id, bytes)
+                                .is_err()
                         });
-                        (
-                            handoff.as_ref().map(|(chat, _)| chat) != Some(id),
-                            if turn % 4 == 0 { protected } else { !protected },
-                            std::cmp::Reverse(if turn % 4 == 0 { 0 } else { focus }),
-                            h.as_ref().map_or(0, |h| h.sync_last_started.load(Ordering::Acquire)),
-                            id.clone(),
-                        )
-                    });
-                    let (id, cached, wake_version) = waiting.remove(0);
-                    let handle = match cached {
-                        Some(h) => h,
-                        None => match host.open_local(&id) {
-                            Ok(h) => {
-                                h.sync_background.store(true, Ordering::Release);
-                                h.sync_requested.store(true, Ordering::Release);
-                                h
-                            }
-                            Err(error) => {
-                                tracing::warn!(chat = %id, %error, "durable sync work deferred");
+                        if failed.is_empty() {
+                            handle.publication_failed.store(false, Ordering::Release);
+                        }
+                    }
+
+                    let durable = host
+                        .inner
+                        .store
+                        .pending_sync_docs(disk_cursor, 4)
+                        .unwrap_or_default();
+                    if durable.is_empty() {
+                        disk_cursor.clear();
+                    }
+                    // Discover actual contenders before deciding whether to retire
+                    // a client. A connected chat's outbox is not slot contention.
+                    let disk_healthy = !handles.iter()
+                        .any(|h| h.publication_failed.load(Ordering::Acquire));
+                    // A None handle is a cold, metadata-only candidate. Discovery
+                    // advances at capacity without loading and evicting its history.
+                    let mut candidates: Vec<_> = handles.iter()
+                        .filter(|h| h.sync_requested.load(Ordering::Acquire)
+                            && !h.sync_started.load(Ordering::Acquire)
+                            && !stopping_ids.contains(&h.chat_id))
+                        .map(|h| (h.chat_id.clone(), Some(h.clone()))).collect();
+                    if disk_healthy {
+                        for id in durable {
+                            *disk_cursor = id.clone();
+                            if candidates.iter().any(|(chat, _)| chat == &id)
+                                || stopping_ids.contains(&id)
+                                || handles.iter().any(|h| h.chat_id == id && h.sync_started.load(Ordering::Acquire))
+                            {
                                 continue;
                             }
-                        },
-                    };
-                    // Opening may observe a newer registry/lineage. Recheck
-                    // ownership before admission, retaining the captured wake.
-                    let action = match host.prepare_sync_admission(&handle, wake_version) {
-                        Ok(Some(action)) => action,
-                        Ok(None) => continue,
-                        Err(error) => {
-                            tracing::warn!(chat = %id, %error, "sync admission recheck failed");
+                            candidates.push((id, None));
+                        }
+                    }
+                    if let Some((id, _)) = handoff.as_ref() {
+                        if !candidates.iter().any(|(chat, _)| chat == id) {
+                            candidates.push((id.clone(), handles.iter().find(|h| &h.chat_id == id).cloned()));
+                        }
+                    }
+                    let mut waiting = Vec::new();
+                    for (id, handle) in candidates {
+                        let wake_version = match host.inner.store.sync_job_version(&id, "wake") {
+                            Ok(version) => version,
+                            Err(error) => {
+                                tracing::warn!(chat = %id, %error, "sync admission deferred: wake read failed");
+                                continue;
+                            }
+                        };
+                        let admission = match &handle {
+                            Some(h) => host.prepare_sync_admission(h, wake_version),
+                            None => host.prepare_stored_sync_admission(&id, wake_version),
+                        };
+                        match admission {
+                            Ok(Some(_)) => waiting.push((id, handle, wake_version)),
+                            Ok(None) => {},
+                            Err(error) => tracing::warn!(chat = %id, %error, "sync admission eligibility deferred"),
+                        }
+                    }
+                    // Ownership/cutover changes can invalidate a reserved winner.
+                    if handoff.as_ref().is_some_and(|(id, _)| !waiting.iter().any(|(chat, _, _)| chat == id)) {
+                        *handoff = None;
+                    }
+                    let budget = harness_sync::budget::shared().stats();
+                    let global_contended = !budget.resource_paused && budget.sockets >= budget.socket_limit && budget.socket_waiting > 0;
+                    // A woken client yields its linger only to chats that need its
+                    // slot. Any open elsewhere used to end it with slots to spare,
+                    // and the row its wake announced then landed unheard (#412).
+                    let resident = handles.iter().filter(|h|
+                        h.sync_started.load(Ordering::Acquire) || stopping_ids.contains(&h.chat_id)
+                    ).count();
+                    let slots_needed = global_contended
+                        || waiting.len() > ACTIVE_SYNC_CAP.saturating_sub(resident);
+                    for handle in &handles {
+                        if !handle.sync_started.load(Ordering::Acquire)
+                            || stopping_ids.contains(&handle.chat_id)
+                        {
                             continue;
                         }
-                    };
-                    if handle.sync_started.swap(true, Ordering::AcqRel) {
-                        continue;
-                    }
-                    admitted += 1;
-                    let fair_turn = handoff.as_ref().is_some_and(|(chat, fair)| chat == &id && *fair);
-                    if handoff.as_ref().is_some_and(|(chat, _)| chat == &id) {
-                        handoff = None;
-                    }
-                    handle.sync_wait_since.store(0, Ordering::Release);
-                    handle.sync_service_until.store(if fair_turn { now_ms() + SYNC_QUANTUM_MS } else { 0 }, Ordering::Release);
-                    handle.sync_focus_served.fetch_max(handle.last_focus.load(Ordering::Acquire), Ordering::AcqRel);
-                    handle.sync_last_started.store(now_ms(), Ordering::Release);
-                    handle.sync_wake_version.store(wake_version.unwrap_or(0), Ordering::Release);
-                    handle.sync_wake_ticket.store(0, Ordering::Release);
-                    handle.sync_caught_up_logged.store(false, Ordering::Release);
-                    *lock(&handle.reopen) = ReopenRefresh {
-                        asked_at: now_ms(),
-                        ..Default::default()
-                    };
-                    handle.sync_linger_until.store(
-                        if wake_version.is_some() { now_ms() + WAKE_LINGER_MS } else { 0 },
-                        Ordering::Release,
-                    );
-                    match action {
-                        SyncAdmission::Join => {
-                            let cursor = handle.persistence.as_ref().map_or(0, |p| p.cursor());
-                            host.spawn_chat2_join(edge.clone(), &handle, cursor);
+                        // A focus during teardown remains unserved and can
+                        // reclaim a slot. Only resident, non-closing clients
+                        // acknowledge focus here.
+                        handle.sync_focus_served.fetch_max(handle.last_focus.load(Ordering::Acquire), Ordering::AcqRel);
+                        let reopen_pending = host.serve_reopen(handle);
+                        let mut captured = handle.sync_wake_version.load(Ordering::Acquire);
+                        let pending_wake = host
+                            .inner
+                            .store
+                            .sync_job_version(&handle.chat_id, "wake")
+                            .ok()
+                            .flatten();
+                        if let Some(version) = pending_wake.filter(|v| *v != captured) {
+                            // Keep the healthy transport. Retirement of this wake
+                            // requires a read started after its version was seen.
+                            if let Some(client) = lock(&handle.chat2).as_ref() {
+                                let ticket = client.request_catch_up();
+                                handle.sync_wake_ticket.store(ticket, Ordering::Release);
+                                handle.sync_wake_version.store(version, Ordering::Release);
+                                handle.sync_linger_until.store(now_ms() + WAKE_LINGER_MS, Ordering::Release);
+                                captured = version;
+                            }
                         }
-                        SyncAdmission::Seed => {
-                            host.spawn_chat2_seed_when_quiet(edge.clone(), &handle.chat_id, &handle);
+                        let wake_read_complete = captured != 0
+                            && lock(&handle.chat2).as_ref().is_some_and(|c|
+                                c.catch_up_completed(handle.sync_wake_ticket.load(Ordering::Acquire)));
+                        if wake_read_complete && host.wakeup_is_durable(handle)
+                        {
+                            let _ =
+                                host.inner
+                                    .store
+                                    .complete_sync_job(&handle.chat_id, "wake", captured);
                         }
+                        let caught_up = lock(&handle.chat2).as_ref().is_some_and(|c| c.caught_up());
+                        if caught_up && !handle.sync_caught_up_logged.swap(true, Ordering::AcqRel) {
+                            tracing::info!(
+                                chat = %handle.chat_id,
+                                elapsed_ms = now_ms() - handle.sync_last_started.load(Ordering::Acquire),
+                                "chat2 client caught up"
+                            );
+                        }
+                        // A quiet document can still be receiving its checkpoint
+                        // or commands. Incomplete catch-up only yields via rotate's
+                        // explicit service deadline, never the short reuse grace.
+                        let lingering = !slots_needed
+                            && now_ms() < handle.sync_linger_until.load(Ordering::Acquire);
+                        let idle = caught_up
+                            && !reopen_pending
+                            && !lingering
+                            && !handle.sync_protected()
+                            && (now_ms() - handle.last_access.load(Ordering::Relaxed) >= SYNC_IDLE_MS
+                                || (handle.sync_background.load(Ordering::Acquire) && caught_up))
+                            && !host
+                                .inner
+                                .store
+                                .has_pending_chat_updates(&handle.chat_id)
+                                .unwrap_or(true);
+                        if idle {
+                            handle.sync_requested.store(false, Ordering::Release);
+                            stopping_ids.insert(handle.chat_id.clone());
+                            stopping.push(host.inner.tasks.spawn(host.stop_sync_owned(handle.clone())));
+                        }
+                    }
+                    // Closing clients still own capacity until teardown is joined.
+                    let running = handles.iter().filter(|h|
+                        h.sync_started.load(Ordering::Acquire) || stopping_ids.contains(&h.chat_id)
+                    ).count();
+                    let available = ACTIVE_SYNC_CAP.saturating_sub(running);
+                    let now = now_ms();
+                    let contended = available == 0 && !waiting.is_empty();
+                    // A teardown gap or the end of a paged disk scan is not the
+                    // end of contention. Resetting there starves cold jobs under
+                    // continuous navigation or a full set of active writers.
+                    if available > 0 && waiting.is_empty() {
+                        *contention_since = None;
+                    }
+                    let since = if !waiting.is_empty() { *contention_since.get_or_insert(now) } else { now };
+                    for (_, h, _) in &waiting {
+                        if let Some(h) = h {
+                            let _ = h.sync_wait_since.compare_exchange(0, now, Ordering::AcqRel, Ordering::Acquire);
+                        }
+                    }
+                    let newest_focus = waiting.iter().filter_map(|(id, h, _)| {
+                        let h = h.as_ref()?;
+                        let focus = h.last_focus.load(Ordering::Acquire);
+                        (focus > h.sync_focus_served.load(Ordering::Acquire)).then(|| (focus, id.clone()))
+                    }).max();
+                    let oldest_waiter = waiting.iter().filter(|(_, h, _)| {
+                        now - h.as_ref().map_or(since, |h| h.sync_wait_since.load(Ordering::Acquire)) >= SYNC_QUANTUM_MS
+                    }).min_by_key(|(id, h, _)| (
+                        h.as_ref().map_or(0, |h| h.sync_last_started.load(Ordering::Acquire)), id.clone(),
+                    ));
+                    // Three focus turns, then one overdue service turn. A served
+                    // focus cannot immediately take its slot back after rotation.
+                    let fair = oldest_waiter.is_some() && (newest_focus.is_none() || (*turn + 1) % 4 == 0);
+                    let winner = if fair {
+                        oldest_waiter.map(|(id, _, _)| id.clone())
+                    } else {
+                        newest_focus.as_ref().map(|(_, id)| id.clone())
+                    };
+                    let latest_focus = handles.iter().map(|h| h.last_focus.load(Ordering::Acquire)).max().unwrap_or(0);
+                    if disk_healthy && (contended || global_contended) && handoff.is_none() && stopping_ids.is_empty() {
+                        let mut victims = Vec::new();
+                        for h in &handles {
+                            if !h.sync_started.load(Ordering::Acquire)
+                                || h.sync_service_until.load(Ordering::Acquire) > now {
+                                continue;
+                            }
+                            let protected = h.sync_protected();
+                            let focus = h.last_focus.load(Ordering::Acquire);
+                            let caught_up = lock(&h.chat2).as_ref().is_some_and(|c| c.caught_up());
+                            if !contended && !caught_up { continue; }
+                            let pending = host.inner.store.has_pending_chat_updates(&h.chat_id).unwrap_or(true);
+                            let age = now - h.sync_last_started.load(Ordering::Acquire);
+                            let service_complete = (caught_up && age >= SYNC_QUANTUM_MS) || age >= SYNC_CATCH_UP_QUANTUM_MS;
+                            let eligible = if !protected {
+                                (caught_up && !pending) || service_complete
+                            } else if fair || !contended {
+                                // Keep the most recently focused thread live while
+                                // the other slots provide bounded service turns.
+                                service_complete && (focus == 0 || focus != latest_focus || running == 1)
+                            } else {
+                                newest_focus.as_ref().is_some_and(|(newest, _)| *newest > focus)
+                            };
+                            if eligible {
+                                victims.push((protected, h.writers.load(Ordering::Acquire) > 0, focus,
+                                    h.sync_last_started.load(Ordering::Acquire), h.clone(), caught_up, pending));
+                            }
+                        }
+                        // Reclaim idle work first, then viewed-only docs, then
+                        // writers in least-recent-user-focus order. One handoff
+                        // retires one transport, never a whole batch of agents.
+                        victims.sort_by_key(|(protected, writer, focus, started, h, _, _)|
+                            (*protected, *writer, *focus, *started, h.chat_id.clone()));
+                        if let Some((protected, _, _, _, handle, caught_up, pending)) = victims.into_iter().next() {
+                            let unfinished = protected || !caught_up || pending
+                                || host.inner.store.sync_job_version(&handle.chat_id, "wake").map_or(true, |v| v.is_some());
+                            handle.sync_requested.store(unfinished, Ordering::Release);
+                            handle.sync_wait_since.store(now, Ordering::Release);
+                            *handoff = winner.map(|id| (id, fair));
+                            stopping_ids.insert(handle.chat_id.clone());
+                            stopping.push(host.inner.tasks.spawn(host.stop_sync_owned(handle)));
+                        }
+                    }
+                    let admission_limit = if disk_healthy {
+                        available.min(SYNC_ADMISSION_BATCH)
+                    } else {
+                        0
+                    };
+                    let mut admitted = 0;
+                    while admitted < admission_limit && !waiting.is_empty() {
+                        *turn += 1;
+                        waiting.sort_by_key(|(id, h, _)| {
+                            let protected = h.as_ref().is_some_and(|h| h.sync_protected());
+                            let focus = h.as_ref().map_or(0, |h| {
+                                let focus = h.last_focus.load(Ordering::Acquire);
+                                if focus > h.sync_focus_served.load(Ordering::Acquire) { focus } else { 0 }
+                            });
+                            (
+                                handoff.as_ref().map(|(chat, _)| chat) != Some(id),
+                                if *turn % 4 == 0 { protected } else { !protected },
+                                std::cmp::Reverse(if *turn % 4 == 0 { 0 } else { focus }),
+                                h.as_ref().map_or(0, |h| h.sync_last_started.load(Ordering::Acquire)),
+                                id.clone(),
+                            )
+                        });
+                        let (id, cached, wake_version) = waiting.remove(0);
+                        let handle = match cached {
+                            Some(h) => h,
+                            None => match host.open_local(&id) {
+                                Ok(h) => {
+                                    h.sync_background.store(true, Ordering::Release);
+                                    h.sync_requested.store(true, Ordering::Release);
+                                    h
+                                }
+                                Err(error) => {
+                                    tracing::warn!(chat = %id, %error, "durable sync work deferred");
+                                    continue;
+                                }
+                            },
+                        };
+                        // Opening may observe a newer registry/lineage. Recheck
+                        // ownership before admission, retaining the captured wake.
+                        let action = match host.prepare_sync_admission(&handle, wake_version) {
+                            Ok(Some(action)) => action,
+                            Ok(None) => continue,
+                            Err(error) => {
+                                tracing::warn!(chat = %id, %error, "sync admission recheck failed");
+                                continue;
+                            }
+                        };
+                        if handle.sync_started.swap(true, Ordering::AcqRel) {
+                            continue;
+                        }
+                        admitted += 1;
+                        let fair_turn = handoff.as_ref().is_some_and(|(chat, fair)| chat == &id && *fair);
+                        if handoff.as_ref().is_some_and(|(chat, _)| chat == &id) {
+                            *handoff = None;
+                        }
+                        handle.sync_wait_since.store(0, Ordering::Release);
+                        handle.sync_service_until.store(if fair_turn { now_ms() + SYNC_QUANTUM_MS } else { 0 }, Ordering::Release);
+                        handle.sync_focus_served.fetch_max(handle.last_focus.load(Ordering::Acquire), Ordering::AcqRel);
+                        handle.sync_last_started.store(now_ms(), Ordering::Release);
+                        handle.sync_wake_version.store(wake_version.unwrap_or(0), Ordering::Release);
+                        handle.sync_wake_ticket.store(0, Ordering::Release);
+                        handle.sync_caught_up_logged.store(false, Ordering::Release);
+                        *lock(&handle.reopen) = ReopenRefresh {
+                            asked_at: now_ms(),
+                            ..Default::default()
+                        };
+                        handle.sync_linger_until.store(
+                            if wake_version.is_some() { now_ms() + WAKE_LINGER_MS } else { 0 },
+                            Ordering::Release,
+                        );
+                        match action {
+                            SyncAdmission::Join => {
+                                let cursor = handle.persistence.as_ref().map_or(0, |p| p.cursor());
+                                host.spawn_chat2_join(edge.clone(), &handle, cursor);
+                            }
+                            SyncAdmission::Seed => {
+                                host.spawn_chat2_seed_when_quiet(edge.clone(), &handle.chat_id, &handle);
+                            }
+                        }
+                    }
+                    drop(waiting);
+                    host.evict_over_budget();
+                    state
+                };
+                match tokio::task::spawn_blocking(tick).await {
+                    Ok(next) => state = next,
+                    Err(error) => {
+                        tracing::error!(%error, "chat sync scheduler tick failed");
+                        return;
                     }
                 }
-                drop(waiting);
-                host.evict_over_budget();
             }
         });
     }
@@ -2347,13 +2418,13 @@ impl DocHost {
             return false;
         }
         if self.is_host(&handle.chat_id) {
-            let Ok(commands) = handle.doc.read_commands() else {
+            let Ok(commands) = handle.doc.read_pending_commands() else {
                 return false;
             };
-            if commands.iter().any(|c| {
-                c.status == SessionCommandStatus::Pending
-                    && !self.inner.store.is_processed(&c.id).unwrap_or(false)
-            }) {
+            if commands
+                .iter()
+                .any(|c| !self.inner.store.is_processed(&c.id).unwrap_or(false))
+            {
                 return false;
             }
         }
@@ -2384,7 +2455,7 @@ impl DocHost {
         let chat = handle.chat_id.clone();
         let doc = handle.doc.clone();
         let store = self.inner.store.clone();
-        let http = self.inner.http.clone();
+        let http = self.inner.http().clone();
         let device = self.inner.config.device_id.clone();
         let weak = Arc::downgrade(handle);
         let host = self.clone();
@@ -2422,7 +2493,7 @@ impl DocHost {
                 // cadence on networks that never pass the WS upgrade. With
                 // the transport, connect resolves immediately (local-first).
                 let transport = Arc::new(crate::chat2_host::EdgeChatTransport::new(
-                    host.inner.http.clone(),
+                    host.inner.http().clone(),
                     edge.clone(),
                     chat.clone(),
                     device.clone(),
@@ -2741,7 +2812,7 @@ impl DocHost {
             .map_err(|e| e.to_string())?;
         let res = self
             .inner
-            .http
+            .http()
             .post(&url)
             .bearer_auth(&bearer)
             .header(
@@ -3039,7 +3110,7 @@ impl DocHost {
         .ok()
         .flatten();
         if let Some(body) = body {
-            let http = self.inner.http.clone();
+            let http = self.inner.http().clone();
             let edge_tail = edge.clone();
             let chat = chat_id.clone();
             self.spawn_worker(async move {
@@ -3103,7 +3174,7 @@ impl DocHost {
         let publication_store = self.inner.store.clone();
         let snapshot_doc = handle.doc.clone();
         let seq_covered = stats.cursor;
-        let http = self.inner.http.clone();
+        let http = self.inner.http().clone();
         let weak_note = Arc::downgrade(handle);
         let reset = ResetFlag(in_flight);
         self.spawn_worker(async move {
@@ -3242,10 +3313,8 @@ impl DocHost {
         }
         if self.is_host(&handle.chat_id) {
             let is_processed = |id: &str| self.inner.store.is_processed(id).unwrap_or(false);
-            match handle.doc.read_commands() {
-                Ok(commands) => commands
-                    .iter()
-                    .any(|c| c.status == SessionCommandStatus::Pending && !is_processed(&c.id)),
+            match handle.doc.read_pending_commands() {
+                Ok(commands) => commands.iter().any(|c| !is_processed(&c.id)),
                 // Unreadable ledger: never flip blind.
                 Err(_) => true,
             }
@@ -3272,10 +3341,8 @@ impl DocHost {
         }
         if self.is_host(&handle.chat_id) {
             let is_processed = |id: &str| self.inner.store.is_processed(id).unwrap_or(false);
-            match handle.doc.read_commands() {
-                Ok(commands) => commands
-                    .iter()
-                    .any(|c| c.status == SessionCommandStatus::Pending && !is_processed(&c.id)),
+            match handle.doc.read_pending_commands() {
+                Ok(commands) => commands.iter().any(|c| !is_processed(&c.id)),
                 // Unreadable ledger: keep the doc, never evict blind.
                 Err(_) => true,
             }
@@ -3313,7 +3380,7 @@ impl DocHost {
             return;
         };
         let url = format!("{}/health", edge.url.trim_end_matches('/'));
-        let http = self.inner.http.clone();
+        let http = self.inner.http().clone();
         self.spawn_worker_on(&runtime, async move {
             let res = http
                 .get(&url)
@@ -3359,10 +3426,10 @@ impl DocHost {
         let bearer = edge.bearer().await.map_err(|e| e.to_string())?;
         let url = format!("{}/{path}", edge.url.trim_end_matches('/'));
         let request = match method {
-            "GET" => self.inner.http.get(&url),
+            "GET" => self.inner.http().get(&url),
             "POST" => self
                 .inner
-                .http
+                .http()
                 .post(&url)
                 .json(&body.unwrap_or_else(|| serde_json::json!({}))),
             other => return Err(format!("unsupported method {other}")),
@@ -3760,8 +3827,8 @@ impl DocHost {
         let handle = self.open(chat_id)?;
         let id = new_id();
         let now = now_ms();
-        let based_on = handle.doc.read_entries()?.last().map(|m| CommandBasedOn {
-            turn_id: Some(m.id.clone()),
+        let based_on = handle.doc.last_entry_id().map(|id| CommandBasedOn {
+            turn_id: Some(id),
             frontier: None,
         });
         let is_message = matches!(
@@ -3991,7 +4058,7 @@ impl DocHost {
                 self.inner.config.device_id
             )));
         }
-        let handle = self.open(chat_id)?;
+        let handle = self.open_async(chat_id).await?;
         let _drain = handle.drain_lock.lock().await;
         let removed = handle.doc.remove_queued(id)?;
         if removed {
@@ -4016,7 +4083,7 @@ impl DocHost {
                 self.inner.config.device_id
             )));
         }
-        let handle = self.open(chat_id)?;
+        let handle = self.open_async(chat_id).await?;
         let _drain = handle.drain_lock.lock().await;
         let now = now_ms();
         let Some(item) = handle
@@ -4082,7 +4149,7 @@ impl DocHost {
                 self.inner.config.device_id
             )));
         }
-        let handle = self.open(chat_id)?;
+        let handle = self.open_async(chat_id).await?;
         let _drain = handle.drain_lock.lock().await;
         let now = now_ms();
         let Some(item) = handle
@@ -4188,7 +4255,7 @@ impl DocHost {
                 "commit requires text and expectedTextHash".into(),
             ));
         }
-        let handle = self.open(chat_id)?;
+        let handle = self.open_async(chat_id).await?;
         let outcome = {
             let _drain = handle.drain_lock.lock().await;
             let Some(item) = handle
@@ -4362,7 +4429,7 @@ impl DocHost {
                 self.inner.config.device_id
             )));
         }
-        let handle = self.open(chat_id)?;
+        let handle = self.open_async(chat_id).await?;
         // Sending one now sends ONE: the lock keeps the flush out of the idle
         // window the interrupt opens, and out of the take itself.
         let _drain = handle.drain_lock.lock().await;
@@ -4411,7 +4478,7 @@ impl DocHost {
                 self.inner.config.device_id
             )));
         }
-        let handle = self.open(chat_id)?;
+        let handle = self.open_async(chat_id).await?;
         let _drain = handle.drain_lock.lock().await;
         let Some(sessions) = self.sessions() else {
             return Err(EngineError::Other("sessions engine not wired".into()));
@@ -4567,10 +4634,9 @@ impl DocHost {
 
     /// A Run still pending in the doc and not yet consumed by this host.
     fn prompt_command_waiting(&self, handle: &ChatDocHandle) -> bool {
-        handle.doc.read_commands().is_ok_and(|commands| {
+        handle.doc.read_pending_commands().is_ok_and(|commands| {
             commands.iter().any(|c| {
-                c.status == SessionCommandStatus::Pending
-                    && matches!(c.payload, SessionCommandPayload::Run { .. })
+                matches!(c.payload, SessionCommandPayload::Run { .. })
                     && !self.inner.store.is_processed(&c.id).unwrap_or(false)
             })
         })
@@ -5004,8 +5070,10 @@ impl DocHost {
         // user-driven retry mints a FRESH attempt: new id, same payload and
         // message id (the executor's user-entry pre-write dedupes by message
         // id). One re-issue per message — the LATEST attempt speaks for it.
-        let messages = handle.doc.read_entries().unwrap_or_default();
-        let message_landed = |mid: &str| messages.iter().any(|m| m.id == mid);
+        let mut ids = handle.doc.entry_ids_rev().peekable();
+        let latest_message_id = ids.peek().cloned();
+        let message_ids: HashSet<_> = ids.collect();
+        let message_landed = |mid: &str| message_ids.contains(mid);
         let mut latest_dead: HashMap<String, &SessionCommandEntry> = HashMap::new();
         for c in &commands {
             let Some(mid) = (match &c.payload {
@@ -5081,8 +5149,8 @@ impl DocHost {
                 payload: old.payload.clone(),
                 issued_by: self.inner.config.device_id.clone(),
                 issued_at: now,
-                based_on: messages.last().map(|m| CommandBasedOn {
-                    turn_id: Some(m.id.clone()),
+                based_on: latest_message_id.clone().map(|id| CommandBasedOn {
+                    turn_id: Some(id),
                     frontier: None,
                 }),
                 expires_at: Some(now + COMMAND_DEFAULT_TTL_MS),
@@ -5115,7 +5183,7 @@ impl DocHost {
         chat_id: &str,
         entry: SessionCommandEntry,
     ) -> Result<&'static str, EngineError> {
-        let handle = self.open(chat_id)?;
+        let handle = self.open_async(chat_id).await?;
         // The sender sequences attachment transfers BEFORE the relay; refuse
         // (retryably) rather than run without the images.
         if !self.missing_attachments(&entry).is_empty() {
@@ -5125,12 +5193,23 @@ impl DocHost {
             .sessions()
             .ok_or_else(|| EngineError::Other("executor unavailable".into()))?;
         if self.park_unapproved_remote(&sessions, &handle, &entry) {
-            return Err(EngineError::Other(harness_rpc::RELAY_NEEDS_APPROVAL.into()));
+            tracing::info!(chat = %chat_id, device = %entry.issued_by, caller = "unapproved",
+                reason = "needs_approval", "relayed command refused");
+            let text = harness_rpc::relay_refusal_text(
+                harness_rpc::RelayAdmit::NeedsApproval,
+                true,
+                self.device_name(self.device_id()).as_deref(),
+                self.device_name(&entry.issued_by).as_deref(),
+            )
+            .unwrap_or_default();
+            return Err(EngineError::Other(text));
         }
-        let commands = handle.doc.read_commands()?;
-        let messages = handle.doc.read_entries().unwrap_or_default();
-        let current_turn_id = messages.last().map(|m| m.id.clone());
-        let turn_is_past = |turn_id: &str| messages.iter().any(|m| m.id == turn_id);
+        let commands = handle.doc.read_pending_commands()?;
+        // Only interrupts use transcript turn history.
+        let current_turn_id = (entry.kind() == SessionCommandKind::Interrupt)
+            .then(|| handle.doc.last_entry_id())
+            .flatten();
+        let turn_is_past = |turn_id: &str| handle.doc.has_entry_id(turn_id);
         let is_processed = |id: &str| self.inner.store.is_processed(id).unwrap_or(false);
         let disposition = evaluate_command(
             &entry,
@@ -5277,7 +5356,7 @@ impl DocHost {
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
             return; // bare sync callers (unit tests) skip rather than panic
         };
-        let http = self.inner.http.clone();
+        let http = self.inner.http().clone();
         let base = format!(
             "{}/blob/{}/{}",
             edge.url.trim_end_matches('/'),
@@ -5358,7 +5437,7 @@ impl DocHost {
         );
         let res = self
             .inner
-            .http
+            .http()
             .get(&url)
             .bearer_auth(&bearer)
             .send()
@@ -5476,6 +5555,8 @@ impl DocHost {
             command_id: Some(entry.id.clone()),
             method: None,
             summary,
+            allow_once: true,
+            request_digest: None,
         });
         true
     }
@@ -5492,7 +5573,7 @@ impl DocHost {
         // Entries this pass decided to leave alone (processed dedupe hits).
         let mut skipped: HashSet<String> = HashSet::new();
         loop {
-            let commands = match handle.doc.read_commands() {
+            let commands = match handle.doc.read_pending_commands() {
                 Ok(commands) => commands,
                 Err(err) => {
                     tracing::warn!(chat = %handle.chat_id, error = %err, "command read failed");
@@ -5507,8 +5588,7 @@ impl DocHost {
             // 2026-08-19); terminalize it so the truth lands in the doc and
             // a user retry can mint a fresh attempt.
             for c in &commands {
-                if c.status == SessionCommandStatus::Pending
-                    && !skipped.contains(&c.id)
+                if !skipped.contains(&c.id)
                     && is_processed(&c.id)
                     && !lock(&self.inner.executing).contains(&c.id)
                 {
@@ -5525,11 +5605,7 @@ impl DocHost {
             }
             let Some(entry) = commands
                 .iter()
-                .find(|c| {
-                    c.status == SessionCommandStatus::Pending
-                        && !skipped.contains(&c.id)
-                        && !is_processed(&c.id)
-                })
+                .find(|c| !skipped.contains(&c.id) && !is_processed(&c.id))
                 .cloned()
             else {
                 return;
@@ -5538,9 +5614,11 @@ impl DocHost {
                 skipped.insert(entry.id.clone());
                 continue;
             }
-            let messages = handle.doc.read_entries().unwrap_or_default();
-            let current_turn_id = messages.last().map(|m| m.id.clone());
-            let turn_is_past = |turn_id: &str| messages.iter().any(|m| m.id == turn_id);
+            // Only interrupts use transcript turn history.
+            let current_turn_id = (entry.kind() == SessionCommandKind::Interrupt)
+                .then(|| handle.doc.last_entry_id())
+                .flatten();
+            let turn_is_past = |turn_id: &str| handle.doc.has_entry_id(turn_id);
             let disposition = evaluate_command(
                 &entry,
                 &EvaluationContext {
@@ -5673,10 +5751,9 @@ impl DocHost {
 
     /// True while some pending, unprocessed command still waits on bytes.
     fn awaiting_attachments(&self, handle: &Arc<ChatDocHandle>) -> bool {
-        let commands = handle.doc.read_commands().unwrap_or_default();
+        let commands = handle.doc.read_pending_commands().unwrap_or_default();
         commands.iter().any(|c| {
-            c.status == SessionCommandStatus::Pending
-                && !self.inner.store.is_processed(&c.id).unwrap_or(false)
+            !self.inner.store.is_processed(&c.id).unwrap_or(false)
                 && !self.missing_attachments(c).is_empty()
         })
     }
@@ -5833,10 +5910,7 @@ impl DocHost {
                                     .map(|tree| tree.name)
                                     .or_else(|| spec.agent_name.clone())
                                     .unwrap_or_else(|| {
-                                        harness_proto::graff_worktree::name_for_task(
-                                            chat_id,
-                                            &request.prompt,
-                                        )
+                                        harness_proto::graff_worktree::default_name(chat_id)
                                     }),
                             ),
                             ..spec.clone()
@@ -6690,6 +6764,36 @@ mod transfer_progress_tests {
             },
         );
         (dir, host)
+    }
+
+    #[tokio::test]
+    async fn sync_scheduler_does_not_block_runtime_or_outlive_shutdown() {
+        use std::time::Duration;
+
+        let (_dir, host) = host();
+        // Hold the cold-open/eviction gate through the first scheduler tick.
+        // An external watchdog releases it even if the only Tokio worker stalls.
+        let (release, wait) = std::sync::mpsc::channel();
+        let (ready, locked) = tokio::sync::oneshot::channel();
+        let gate = host.clone();
+        let holder = std::thread::spawn(move || {
+            let _guard = super::lock(&gate.inner.opening);
+            ready.send(()).unwrap();
+            wait.recv_timeout(Duration::from_secs(3)).is_ok()
+        });
+        locked.await.unwrap();
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        let mut shutdown = std::pin::pin!(host.shutdown_workers());
+        let still_draining = tokio::time::timeout(Duration::from_millis(50), &mut shutdown)
+            .await
+            .is_err();
+        let _ = release.send(());
+        let responsive = holder.join().unwrap();
+        if still_draining {
+            shutdown.await;
+        }
+        assert!(responsive, "scheduler stalled the Tokio worker");
+        assert!(still_draining, "shutdown did not join the in-flight tick");
     }
 
     #[tokio::test]

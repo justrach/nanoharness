@@ -338,7 +338,7 @@ const CURRENT_RESYNC_EPOCH: u32 = 1;
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct PersistedState {
+struct PersistedState<Rows = Vec<RegistryRow>, Pending = Vec<PendingBatch>> {
     v: u32,
     /// Cursor-integrity epoch: bumping [`CURRENT_RESYNC_EPOCH`] forces every
     /// client one full resync on its first load after upgrading (heals
@@ -350,8 +350,8 @@ struct PersistedState {
     server_seq: u64,
     gc_floor: u64,
     clock: HlcClock,
-    rows: Vec<RegistryRow>,
-    pending: Vec<PendingBatch>,
+    rows: Rows,
+    pending: Pending,
 }
 
 /// The local registry replica. Pure data — no I/O, no async; the transport
@@ -448,10 +448,12 @@ impl RegistryDoc {
     // (see PersistedState::resync_epoch)
 
     pub fn to_bytes(&self) -> Result<Vec<u8>, DocError> {
-        let rows = self
+        // Only a list of references is needed to emit the existing flat v1
+        // array. Copying each row (and all pending ops) held up registry reads.
+        let rows: Vec<&RegistryRow> = self
             .authoritative
             .values()
-            .flat_map(|m| m.values().cloned())
+            .flat_map(|m| m.values())
             .collect();
         let state = PersistedState {
             v: 1,
@@ -461,7 +463,7 @@ impl RegistryDoc {
             gc_floor: self.gc_floor,
             clock: self.clock.clone(),
             rows,
-            pending: self.pending.clone(),
+            pending: self.pending.as_slice(),
         };
         Ok(serde_json::to_vec(&state)?)
     }

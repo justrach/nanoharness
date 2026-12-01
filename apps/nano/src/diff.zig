@@ -132,6 +132,38 @@ fn hunkStarts(l: []const u8) [2]u32 {
     return out;
 }
 
+/// Build a minimal single-hunk unified patch for targeted hunk revert.
+pub fn buildSingleHunkPatch(alloc: std.mem.Allocator, file: File, hunk_ix: usize) ![]u8 {
+    if (hunk_ix >= file.hunks.len) return error.InvalidHunkIndex;
+    const h = file.hunks[hunk_ix];
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(alloc);
+    if (file.added) {
+        try out.appendSlice(alloc, "--- /dev/null\n");
+    } else {
+        try out.appendSlice(alloc, "--- a/");
+        try out.appendSlice(alloc, file.old_path orelse file.path);
+        try out.append(alloc, '\n');
+    }
+    try out.appendSlice(alloc, "+++ b/");
+    try out.appendSlice(alloc, file.path);
+    try out.append(alloc, '\n');
+    try out.appendSlice(alloc, h.header);
+    try out.append(alloc, '\n');
+    for (h.lines) |l| {
+        const prefix: []const u8 = switch (l.kind) {
+            .add => "+",
+            .del => "-",
+            .context => " ",
+            .meta => "",
+        };
+        try out.appendSlice(alloc, prefix);
+        try out.appendSlice(alloc, l.text);
+        try out.append(alloc, '\n');
+    }
+    return try out.toOwnedSlice(alloc);
+}
+
 const testing = std.testing;
 
 test "a patch splits into files, hunks and numbered lines" {

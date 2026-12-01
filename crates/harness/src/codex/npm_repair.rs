@@ -11,7 +11,7 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use crate::process::{Command, Stdio};
+use crate::process::{Command, Stdio, owned};
 
 const MISSING: &str = "Missing optional dependency";
 const PACKAGE: &str = "@openai/codex";
@@ -139,7 +139,7 @@ enum Probe {
 async fn probe(codex: &Path) -> Probe {
     let mut cmd = command(codex);
     cmd.arg("--version");
-    match tokio::time::timeout(PROBE_TIMEOUT, cmd.output()).await {
+    match tokio::time::timeout(PROBE_TIMEOUT, owned::output(&mut cmd)).await {
         Ok(Ok(out)) if out.status.success() => Probe::Starts,
         Ok(Ok(out)) => {
             let stderr = String::from_utf8_lossy(&out.stderr);
@@ -174,7 +174,7 @@ fn installed_version(codex: &Path) -> Option<String> {
 async fn run(npm: &Path, args: &[&str]) -> Result<std::process::Output, String> {
     let mut cmd = command(npm);
     cmd.args(args);
-    tokio::time::timeout(INSTALL_TIMEOUT, cmd.output())
+    tokio::time::timeout(INSTALL_TIMEOUT, owned::output(&mut cmd))
         .await
         .map_err(|_| format!("{} timed out", npm.display()))?
         .map_err(|err| format!("{}: {err}", npm.display()))

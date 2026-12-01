@@ -324,6 +324,9 @@ pub struct HarnessRegistry {
     remote_approvals: tokio::sync::watch::Sender<Vec<harness_rpc::RemoteApproval>>,
     /// Command ids the user approved once (not persisted).
     one_shot_commands: Mutex<HashSet<String>>,
+    /// "Allow once" on parked relayed RPCs: each admits one retry of that
+    /// request from that device (not persisted, spent on use, short-lived).
+    relay_once_grants: Mutex<Vec<harness_rpc::RelayOnceGrant>>,
     /// Per-device Ed25519 + X25519, loaded from `{data_dir}/device-keys.json`.
     device_keys: Mutex<Option<harness_sync::DeviceKeypair>>,
     /// Whether this engine runs inside a headless cloud sandbox
@@ -353,6 +356,7 @@ impl HarnessRegistry {
             pending_remote: Mutex::new(Vec::new()),
             remote_approvals: tokio::sync::watch::Sender::new(Vec::new()),
             one_shot_commands: Mutex::new(HashSet::new()),
+            relay_once_grants: Mutex::new(Vec::new()),
             device_keys: Mutex::new(None),
             sandbox_host: AtomicBool::new(false),
             prefs_path: Mutex::new(None),
@@ -486,21 +490,24 @@ impl HarnessRegistry {
     /// it to appear in the composer; any other agent also needs a Settings
     /// toggle.
     pub fn enabled_set(&self) -> Vec<HarnessId> {
-        // Both guards drop before the installed probes run: `descriptors()`
-        // takes `slots` then `order`, so holding `order` across a probe (which
-        // takes `slots`) would invert the lock order.
-        let registered: Vec<HarnessId> = self.order().iter().copied().collect();
-        let (disabled, opted_in) = {
-            let prefs = self.prefs();
-            (prefs.disabled.clone(), prefs.opted_in.clone())
-        };
+        self.eligibility_in_order()
+            .into_iter()
+            .filter_map(|(id, eligible)| (eligible && self.installed_for(id)).then_some(id))
+            .collect()
+    }
+
+    /// Registration order and the user's enablement preferences, without
+    /// probing executables. Eligibility alone does not make an agent runnable.
+    pub(crate) fn eligibility_in_order(&self) -> Vec<(HarnessId, bool)> {
+        let registered = self.order().clone();
+        let prefs = self.prefs();
         registered
             .into_iter()
-            .filter(|id| {
-                auto_enabled(*id)
-                    && !disabled.contains(id)
-                    && (default_on(*id) || opted_in.contains(id))
-                    && self.installed_for(*id)
+            .map(|id| {
+                let eligible = auto_enabled(id)
+                    && !prefs.disabled.contains(&id)
+                    && (default_on(id) || prefs.opted_in.contains(&id));
+                (id, eligible)
             })
             .collect()
     }
@@ -655,6 +662,11 @@ impl HarnessRegistry {
     pub fn set_remote_control(&self, enabled: bool) {
         self.prefs().remote_control = enabled;
         self.persist_prefs();
+        if !enabled {
+            // Turning remote control off withdraws every unspent "Allow
+            // once": turning it back on later must not revive them.
+            self.relay_once_grants().clear();
+        }
     }
 
     pub fn e2ee(&self) -> bool {
@@ -701,7 +713,7 @@ impl HarnessRegistry {
     }
 
     pub fn approve_remote_device(&self, device_id: &str) {
-        if device_id.is_empty() || device_id == "unknown" {
+        if !harness_rpc::relay_caller_identified(device_id) {
             return;
         }
         {
@@ -722,6 +734,37 @@ impl HarnessRegistry {
             .approved_remote_devices
             .retain(|id| id != device_id);
         self.persist_prefs();
+        self.relay_once_grants()
+            .retain(|grant| grant.device_id != device_id);
+    }
+
+    fn relay_once_grants(&self) -> MutexGuard<'_, Vec<harness_rpc::RelayOnceGrant>> {
+        self.relay_once_grants
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Spend the "Allow once" grant that admits this exact request from this
+    /// device at `now`, if there is one. Expired grants are dropped on the
+    /// way. Check and removal happen under one lock, so concurrent retries
+    /// cannot both be admitted.
+    pub fn take_relay_once_grant(
+        &self,
+        device_id: &str,
+        method: &str,
+        request_digest: &str,
+        now: std::time::Instant,
+    ) -> bool {
+        let mut grants = self.relay_once_grants();
+        grants.retain(|grant| !grant.expired(now));
+        let Some(ix) = grants
+            .iter()
+            .position(|grant| grant.admits(device_id, method, request_digest, now))
+        else {
+            return false;
+        };
+        grants.swap_remove(ix);
+        true
     }
 
     pub fn pending_remote_approvals(&self) -> Vec<harness_rpc::RemoteApproval> {
@@ -756,6 +799,18 @@ impl HarnessRegistry {
     }
 
     pub fn resolve_remote_approval(&self, id: &str, allow: bool, always: bool) -> bool {
+        self.resolve_remote_approval_at(id, allow, always, std::time::Instant::now())
+    }
+
+    /// [`Self::resolve_remote_approval`] with the clock a new "Allow once"
+    /// grant starts from.
+    pub fn resolve_remote_approval_at(
+        &self,
+        id: &str,
+        allow: bool,
+        always: bool,
+        now: std::time::Instant,
+    ) -> bool {
         let mut pending = self
             .pending_remote
             .lock()
@@ -770,6 +825,18 @@ impl HarnessRegistry {
         if allow {
             if always {
                 self.approve_remote_device(&item.device_id);
+            } else if item.kind == "rpc"
+                && item.allow_once
+                && let (Some(method), Some(request_digest)) = (&item.method, &item.request_digest)
+                && harness_rpc::relay_allow_once_method(method)
+                && harness_rpc::relay_caller_identified(&item.device_id)
+            {
+                self.relay_once_grants().push(harness_rpc::RelayOnceGrant {
+                    device_id: item.device_id.clone(),
+                    method: method.clone(),
+                    request_digest: request_digest.clone(),
+                    granted_at: now,
+                });
             }
             if let Some(command_id) = item.command_id {
                 self.one_shot_commands
@@ -951,12 +1018,12 @@ impl HarnessRegistry {
 
     /// Catalog for `ListHarnesses` — never forces a lazy resolve.
     pub fn descriptors(&self) -> Vec<HarnessDescriptor> {
-        let enabled = self.enabled_set();
+        let eligibility = self.eligibility_in_order();
         let slots = self.slots();
-        self.order()
-            .iter()
-            .filter_map(|id| {
-                let mut descriptor = match slots.get(id) {
+        eligibility
+            .into_iter()
+            .filter_map(|(id, eligible)| {
+                let mut descriptor = match slots.get(&id) {
                     Some(Slot::Ready(harness)) => describe(harness.as_ref()),
                     Some(Slot::Lazy {
                         descriptor,
@@ -968,8 +1035,8 @@ impl HarnessRegistry {
                     },
                     None => return None,
                 };
-                descriptor.enabled = Some(enabled.contains(id));
-                descriptor.can_install = harness_adapters::install::can_install(*id);
+                descriptor.enabled = Some(eligible && descriptor.installed);
+                descriptor.can_install = harness_adapters::install::can_install(id);
                 Some(descriptor)
             })
             .collect()
@@ -1799,6 +1866,37 @@ mod tests {
         assert_eq!(reloaded.enabled_set(), vec![HarnessId::Grok]);
     }
 
+    #[test]
+    fn descriptors_sample_installation_once_and_refresh_on_the_next_call() {
+        use std::sync::atomic::AtomicUsize;
+
+        let registry = HarnessRegistry::new();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let probe_calls = calls.clone();
+        registry.register_lazy(
+            HarnessDescriptor {
+                id: HarnessId::Graff,
+                name: "Synthetic agent".into(),
+                supports_steering: false,
+                steering_mode: SteeringMode::TurnBoundary,
+                reasoning_levels: vec![],
+                installed: false,
+                can_install: false,
+                enabled: None,
+            },
+            Box::new(move || probe_calls.fetch_add(1, Ordering::Relaxed) == 0),
+            Box::new(|| panic!("a catalog read must not resolve the adapter")),
+        );
+
+        for (index, installed) in [true, false].into_iter().enumerate() {
+            let catalog = registry.descriptors();
+            assert_eq!(calls.load(Ordering::Relaxed), index + 1);
+            assert_eq!(catalog.len(), 1);
+            assert_eq!(catalog[0].installed, installed);
+            assert_eq!(catalog[0].enabled, Some(installed));
+        }
+    }
+
     /// A DEFAULT-ON agent installed after the user has already edited
     /// Settings turns itself on, while the ones they switched off stay off —
     /// and an off-by-default agent that appears stays off until opted in.
@@ -2313,6 +2411,8 @@ mod title_tests {
             command_id: Some("cmd-1".into()),
             method: None,
             summary: "run 1".into(),
+            allow_once: true,
+            request_digest: None,
         });
         registry.park_remote_approval(harness_rpc::RemoteApproval {
             id: "a2".into(),
@@ -2322,6 +2422,8 @@ mod title_tests {
             command_id: Some("cmd-2".into()),
             method: None,
             summary: "run 2".into(),
+            allow_once: true,
+            request_digest: None,
         });
         registry.park_remote_approval(harness_rpc::RemoteApproval {
             id: "a3".into(),
@@ -2331,6 +2433,8 @@ mod title_tests {
             command_id: None,
             method: Some("OpenTerminal".into()),
             summary: "rpc".into(),
+            allow_once: false,
+            request_digest: None,
         });
 
         let chats = registry.take_parked_command_chats();

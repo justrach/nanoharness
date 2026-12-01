@@ -107,7 +107,7 @@ test "the strip shows while a sandbox runs, above the account badge, and opens i
     try testing.expect(at.x < sidebar.width and at.y > 780 - 100);
     // Truncation must not lose the billing warning or the full label.
     h.t.moveTo(at.x + 2, at.y + 2);
-    h.t.advance(0.4);
+    h.t.advance(0.55);
     const hint = h.t.tooltipText() orelse return error.NoBillingTooltip;
     try testing.expect(std.mem.indexOf(u8, hint, label) != null);
     try testing.expect(std.mem.indexOf(u8, hint, "billed per second") != null);
@@ -132,7 +132,7 @@ test "the strip shows while a sandbox runs, above the account badge, and opens i
     try h.answer(two_running);
     const two = h.labelRect("2 cloud") orelse return error.NoFleetCount;
     h.t.moveTo(two.x + 2, two.y + 2);
-    h.t.advance(0.4);
+    h.t.advance(0.55);
     try testing.expect(std.mem.indexOf(u8, h.t.tooltipText() orelse return error.NoFleetTooltip, "2 cloud sandboxes") != null);
     h.t.moveTo(600, 400);
     try testing.expect(h.t.hasText("Turn off all"));

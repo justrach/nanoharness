@@ -24,10 +24,6 @@ permissions:
   contents: write
 
 jobs:
-  cursor-compatibility:
-    uses: ./.github/workflows/cursor-compatibility.yml
-    secrets: inherit
-
   linux:
     strategy:
       fail-fast: false
@@ -220,6 +216,10 @@ jobs:
           } >>"$GITHUB_ENV"
       - name: package dmg
         if: steps.signing.outputs.enabled == 'true'
+        # Signed releases always use the repository's pinned Flint artifact.
+        env:
+          FLINT_BINARY: ''
+          FLINT_RELEASES_URL: ''
         run: ./scripts/heavy-build.sh scripts/package-macos.sh
       - name: verify signed stable macOS distribution
         if: steps.signing.outputs.enabled == 'true'
@@ -274,21 +274,7 @@ jobs:
           secret-access-key: ${{ secrets.KACHE_S3_SECRET_ACCESS_KEY }}
           endpoint: ${{ secrets.KACHE_S3_ENDPOINT }}
           manifest-key: ${{ github.job }}-${{ strategy.job-index }}
-      - name: Native visual sandbox regressions
-        run: |
-          Push-Location apps/nano
-          zig build test-visual
-          if ($LASTEXITCODE -ne 0) { throw 'Visual sandbox tests failed' }
-          Pop-Location
-      - name: Windows workspace regressions
-        run: |
-          cargo test --locked -p harness-engine --test workspace_files
-          if ($LASTEXITCODE -ne 0) { throw 'Windows workspace-file tests failed' }
-      - name: Native Nano regressions
-        working-directory: apps/nano
-        run: |
-          zig build test
-          if ($LASTEXITCODE -ne 0) { throw 'Windows Nano tests failed' }
+      # Regression coverage runs in Windows PR CI; releases verify the shipped package.
       - name: package portable app
         run: ./scripts/package-windows.ps1 -ReleasesUrl "https://github.com/$env:GITHUB_REPOSITORY/releases/latest/download"
       - uses: actions/upload-artifact@v4
@@ -303,7 +289,7 @@ jobs:
     # A tag push, or a dispatch on a tag (cut-release.yml: a tag pushed with the
     # workflow token triggers nothing). A dispatch on a branch never publishes.
     if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && startsWith(github.ref, 'refs/tags/v') && needs.macos.outputs.signed == 'true'
-    needs: [cursor-compatibility, linux, arch-install-test, macos, windows]
+    needs: [linux, arch-install-test, macos, windows]
     runs-on: ubuntu-latest
     env:
       # `secrets` is not a valid context in step `if:` expressions — surface

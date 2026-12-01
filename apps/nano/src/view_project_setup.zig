@@ -131,9 +131,9 @@ pub fn overlay(c: *ui.Context, a: *App, k: theme.Colors) void {
     const scrim = ui.div(c).fixed().offset(0, 0).size(c.size.w, c.size.h).layer(8).bg(.{ .a = if (k.dark) 0.35 else 0.32 }).center();
     defer scrim.end();
     ui.key(c, c.print("new-project-dialog-{d}", .{s.generation}));
-    const reveal = ui.motion.frame(c, .{
-        .initial = .{ .opacity = 0, .scale = 0.97, .y = 7 },
-        .transition = .{ .tween = .{ .duration = 0.18, .ease = ui.motion.Easing.css_ease_out } },
+    const reveal = ui.motion.springFrame(c, .default, .{
+        .initial = .{ .opacity = 0, .scale = 0.97, .y = 8 },
+        .target = .{ .opacity = 1, .scale = 1, .y = 0 },
     });
     const card_w = @min(460, @max(0, c.size.w - 32));
     const card = kit.shadowLg(ui.div(c).w(card_w).maxH(@max(0, c.size.h - 32)).p(22).column().rounded(16).bg(k.overlay).border(k.border).borderW(1).scrollY()).motion(reveal);

@@ -8,7 +8,11 @@ const Section = @import("settings.zig").Section;
 const catalog = @import("settings_catalog.zig");
 
 fn fixture(h: *Harness) !void {
-    h.a.engine.scene = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+    try scene(&h.a);
+}
+
+fn scene(a: *@import("app.zig").App) !void {
+    a.engine.scene = try std.json.parseFromSlice(std.json.Value, testing.allocator,
         \\{"LocalTokenUsage":{"periodStart":"2026-11-01","asOf":"2026-11-23T01:02:03.456789+08:00","partial":false,"rows":[
         \\ {"runtime":"Harness","model":"sample-model-a","inputTokens":1200000,"outputTokens":320000},
         \\ {"runtime":"Harness","model":"sample-model-b","inputTokens":620000,"outputTokens":80000},
@@ -20,7 +24,7 @@ fn fixture(h: *Harness) !void {
         \\ {"runtime":"Codex","model":"sample-model-g","inputTokens":34,"outputTokens":1},
         \\ {"runtime":"AGY","model":"sample-model-h","inputTokens":50000,"outputTokens":10000}]}}
     , .{});
-    h.a.engine.state = .connected;
+    a.engine.state = .connected;
 }
 
 fn screenshot(h: *Harness, filename: []const u8) !void {
@@ -96,6 +100,46 @@ test "settings usage labels partial sources and keeps empty-month copy explicit"
     h.t.settle(0.3);
     try testing.expect(h.t.hasText("No recorded model usage for this month yet."));
     try testing.expect(h.t.hasText("Some local sources were unavailable or had unsupported records; totals may be partial."));
+}
+
+test "perceived speed: refreshing usage keeps the last chart on screen" {
+    const App = @import("app.zig").App;
+    const ui = @import("nanoui").ui;
+    const usage = @import("view_settings_usage.zig");
+    @import("theme.zig").registerFonts();
+    var a: App = .init(testing.allocator, testing.io, 1);
+    defer a.deinit();
+    a.offscreen = true;
+    try scene(&a);
+    // The page alone, so replies land only when the test pumps them.
+    const Page = struct {
+        fn view(app: *App, c: *ui.Context) void {
+            usage.pageView(c, app, @import("theme.zig").colors(true));
+        }
+    };
+    var t: ui.Tester = undefined;
+    try t.init(testing.allocator, .init(&a, Page.view), .{ .width = 900, .height = 900, .dark = true });
+    defer t.deinit();
+    t.frame();
+    try testing.expect(t.containsText("Reading this device"));
+    _ = a.engine.pump();
+    t.frame();
+    try testing.expect(t.containsText("Recorded tokens by model"));
+    // Refresh: until the new reply lands, the last chart stays.
+    usage.load(&a, true);
+    t.frame();
+    try testing.expect(t.containsText("Recorded tokens by model"));
+    try testing.expect(t.containsText("sample-model-a (Harness)"));
+    try testing.expect(!t.containsText("Reading this device"));
+    try testing.expect(t.containsText("Refreshing"));
+    _ = a.engine.pump();
+    t.frame();
+    try testing.expect(t.containsText("Recorded tokens by model"));
+    try testing.expect(!t.containsText("Refreshing"));
+    // The rule: only a first load shows the loading line.
+    try testing.expectEqual(usage.Phase.ready, usage.shownPhase(.loading, true));
+    try testing.expectEqual(usage.Phase.loading, usage.shownPhase(.loading, false));
+    try testing.expectEqual(usage.Phase.failed, usage.shownPhase(.failed, true));
 }
 
 test "settings usage search matches local runtime and token-count terms" {

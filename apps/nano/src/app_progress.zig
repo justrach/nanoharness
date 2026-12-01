@@ -18,6 +18,8 @@ const Feed = struct {
     retry_at: f64 = 0,
     pending_retry_at: f64 = 0,
     since: ?i64 = null,
+    /// How many follow-ups wait in this chat's queue, once its watch says.
+    queued: ?usize = null,
     tails: @import("app_tool_progress.zig").State,
 
     fn progress(f: *Feed, id: u64, reply: rpc.Reply) void {
@@ -41,8 +43,13 @@ const Feed = struct {
     fn pending(f: *Feed, id: u64, reply: rpc.Reply) void {
         if (f.pending_watch != id) return;
         switch (reply) {
-            .item => |value| @import("app_send_feedback.zig").syncRemote(f.app, f.chat, value),
+            .item => |value| {
+                const rows = @import("queue.zig").items(value);
+                f.queued = if (rows == .array) rows.array.items.len else null;
+                @import("app_send_feedback.zig").syncRemote(f.app, f.chat, value);
+            },
             .done, .err => {
+                f.queued = null;
                 f.pending_watch = null;
                 f.pending_retry_at = f.app.now + retry_s;
             },
@@ -59,6 +66,7 @@ const Feed = struct {
         if (f.pending_watch) |id| f.app.engine.cancel(id);
         f.watch = null;
         f.pending_watch = null;
+        f.queued = null;
         f.since = null;
     }
 };
@@ -174,6 +182,8 @@ pub fn tick(a: *App, now: f64) ?f64 {
         }
         const selected = if (a.selected) |id| std.mem.eql(u8, id, f.chat) else false;
         if (selected) {
+            // The open chat's own queue watch counts it now.
+            f.queued = null;
             if (f.pending_watch) |id| a.engine.cancel(id);
             f.pending_watch = null;
         } else if (f.pending_watch == null) {
@@ -218,6 +228,12 @@ test "restore waiting protocol uses the same data vectors as the Rust host (#606
 const empty: @import("app_tool_progress.zig").State = .init(std.heap.page_allocator);
 
 /// Same feed as build-slot waits, keyed by parent chat (including visible peers).
+/// The queue count a visible, unselected pane's watch last gave.
+pub fn queuedFor(a: *const App, chat: []const u8) ?usize {
+    for (a.live_progress.feeds.items) |f| if (std.mem.eql(u8, f.chat, chat)) return f.queued;
+    return null;
+}
+
 pub fn forChat(a: *const App, chat: ?[]const u8) *const @import("app_tool_progress.zig").State {
     const id = chat orelse return &empty;
     for (a.live_progress.feeds.items) |f| if (std.mem.eql(u8, f.chat, id)) return &f.tails;

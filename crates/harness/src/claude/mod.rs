@@ -43,11 +43,12 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::stdio::Frames;
 use async_trait::async_trait;
 use futures::StreamExt;
 use futures::stream::BoxStream;
 use serde_json::Value;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::AsyncWriteExt;
 use tokio::sync::mpsc;
 
 use harness_proto::{
@@ -55,8 +56,11 @@ use harness_proto::{
     SteeringMode, UserInputAnswer, UserInputQuestion,
 };
 
-use crate::process::{Child, ChildStdin, Command, Stdio};
-use crate::{Harness, HarnessError, RunControls, Signal, send_signal, shutdown_child};
+use crate::process::{
+    ChildStdin, Command, Stdio,
+    owned::{self, Child},
+};
+use crate::{Harness, HarnessError, RunControls};
 use catalog::{apply_ultrathink, to_effort};
 use normalize::Normalizer;
 use wire::{ControlRequestFrame, Frame, allow_response, control_response_line};
@@ -295,7 +299,7 @@ impl ClaudeHarness {
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .kill_on_drop(true);
-        let mut child = cmd.spawn().map_err(|e| {
+        let mut child = owned::spawn(&mut cmd).map_err(|e| {
             if e.kind() == std::io::ErrorKind::NotFound {
                 HarnessError::NotInstalled(crate::executable::binary_hint(&exe))
             } else {
@@ -303,7 +307,7 @@ impl ClaudeHarness {
             }
         })?;
         let (Some(mut stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
-            shutdown_child(&mut child, self.kill_grace).await;
+            child.shutdown(self.kill_grace).await;
             return Err(HarnessError::Protocol("claude child has no stdio".into()));
         };
         const PROBE_ID: &str = "harness-command-probe";
@@ -318,7 +322,7 @@ impl ClaudeHarness {
                 .await
                 .map_err(HarnessError::Io)?;
             stdin.flush().await.map_err(HarnessError::Io)?;
-            let mut lines = BufReader::new(stdout).lines();
+            let mut lines = Frames::new(stdout);
             while let Some(line) = lines.next_line().await.map_err(HarnessError::Io)? {
                 let Ok(frame) = serde_json::from_str::<Value>(&line) else {
                     continue;
@@ -344,7 +348,7 @@ impl ClaudeHarness {
             ))
         };
         let result = tokio::time::timeout(Duration::from_secs(10), discovery).await;
-        shutdown_child(&mut child, self.kill_grace).await;
+        child.shutdown(self.kill_grace).await;
         match result {
             Ok(inner) => inner,
             Err(_) => Err(HarnessError::Protocol("Claude initialize timed out".into())),
@@ -567,7 +571,7 @@ impl ClaudeHarness {
                 "",
             ]);
         }
-        let mut child = cmd.spawn().map_err(|e| {
+        let mut child = owned::spawn(&mut cmd).map_err(|e| {
             if e.kind() == std::io::ErrorKind::NotFound {
                 HarnessError::NotInstalled(crate::executable::binary_hint(&exe))
             } else {
@@ -584,19 +588,13 @@ impl ClaudeHarness {
             .take()
             .ok_or_else(|| HarnessError::Protocol("claude child has no stdout".into()))?;
         let stderr_tail = crate::StderrTail::default();
+        let mut tasks = tokio::task::JoinSet::new();
         if let Some(stderr) = child.stderr.take() {
-            let tail = stderr_tail.clone();
-            tokio::spawn(async move {
-                let mut lines = BufReader::new(stderr).lines();
-                while let Ok(Some(line)) = lines.next_line().await {
-                    tracing::debug!(target: "harness_adapters::claude", "stderr: {line}");
-                    tail.push(&line);
-                }
-            });
+            tasks.spawn(crate::stdio::drain_stderr(stderr, stderr_tail.clone()));
         }
 
         let (stdin_tx, stdin_rx) = mpsc::unbounded_channel::<StdinMsg>();
-        tokio::spawn(stdin_writer(stdin, stdin_rx));
+        tasks.spawn(stdin_writer(stdin, stdin_rx));
 
         // The initial prompt as the first stdin user line (streaming-input
         // mode). Ultrathink rides every user message — steers included.
@@ -620,7 +618,8 @@ impl ClaudeHarness {
         tokio::spawn(run_session(Session {
             title_only,
             child,
-            stdout_lines: BufReader::new(stdout).lines(),
+            stdout_lines: Frames::new(stdout),
+            tasks,
             stdin_tx,
             event_tx,
             controls,
@@ -746,7 +745,8 @@ async fn stdin_writer(mut stdin: ChildStdin, mut rx: mpsc::UnboundedReceiver<Std
 struct Session {
     title_only: bool,
     child: Child,
-    stdout_lines: tokio::io::Lines<BufReader<crate::process::ChildStdout>>,
+    stdout_lines: Frames<crate::process::ChildStdout>,
+    tasks: tokio::task::JoinSet<()>,
     stdin_tx: mpsc::UnboundedSender<StdinMsg>,
     event_tx: mpsc::Sender<Result<AgentEvent, HarnessError>>,
     controls: RunControls,
@@ -777,6 +777,7 @@ async fn run_session(session: Session) {
         title_only,
         mut child,
         mut stdout_lines,
+        mut tasks,
         stdin_tx,
         event_tx,
         controls,
@@ -809,7 +810,7 @@ async fn run_session(session: Session) {
     let mut interrupt_sent = false;
     let mut any_done = false;
     let mut done_after_interrupt = false;
-    let mut escalation: Option<tokio::task::JoinHandle<()>> = None;
+    let mut escalation = owned::Escalation::idle();
     // A turn is running: the first prompt went in; each Done ends it and
     // each steer starts the next. Only a running turn can be interrupted.
     let mut turn_active = true;
@@ -821,6 +822,8 @@ async fn run_session(session: Session) {
 
     'main: loop {
         tokio::select! {
+            signal = escalation.ready() => escalation.apply(&child, signal, kill_grace),
+            _ = tasks.join_next(), if !tasks.is_empty() => {},
             line = stdout_lines.next_line() => match line {
                 Ok(Some(line)) => {
                     let line = line.trim();
@@ -846,6 +849,7 @@ async fn run_session(session: Session) {
                                 &request_input,
                                 &stdin_tx,
                                 ask_permission,
+                                &mut tasks,
                             );
                         }
                         continue;
@@ -887,9 +891,7 @@ async fn run_session(session: Session) {
                                 // The CLI ended the turn and kept running:
                                 // its background tasks live on, so no signal.
                                 turn_interrupting = false;
-                                if let Some(handle) = escalation.take() {
-                                    handle.abort();
-                                }
+                                escalation.cancel();
                             }
                         }
                     }
@@ -953,34 +955,18 @@ async fn run_session(session: Session) {
                 // A CLI that doesn't end the turn in time gets the same
                 // SIGTERM/SIGKILL fallback as a whole-run interrupt; the
                 // turn's Done aborts it.
-                if let Some(pid) = crate::process::signal_target(&child) {
-                    escalation = Some(tokio::spawn(async move {
-                        tokio::time::sleep(interrupt_grace).await;
-                        send_signal(&pid, Signal::Term);
-                        tokio::time::sleep(kill_grace).await;
-                        send_signal(&pid, Signal::Kill);
-                    }));
-                }
+                escalation.start(interrupt_grace);
             },
 
             _ = interrupt.cancelled(), if !interrupt_sent => {
                 interrupt_sent = true;
                 interrupted = true;
-                if let Some(handle) = escalation.take() {
-                    handle.abort(); // a pending turn interrupt's fallback
-                }
+                escalation.cancel();
                 let _ = stdin_tx.send(StdinMsg::Line(wire::interrupt_request_line("int_1")));
                 // Escalate if the CLI doesn't wind down within the grace
                 // periods: SIGTERM (kills bash trees, runs SessionEnd hooks),
                 // then SIGKILL. Aborted once the child is reaped.
-                if let Some(pid) = crate::process::signal_target(&child) {
-                    escalation = Some(tokio::spawn(async move {
-                        tokio::time::sleep(interrupt_grace).await;
-                        send_signal(&pid, Signal::Term);
-                        tokio::time::sleep(kill_grace).await;
-                        send_signal(&pid, Signal::Kill);
-                    }));
-                }
+                escalation.start(interrupt_grace);
             },
 
             _ = event_tx.closed() => break 'main,
@@ -1014,6 +1000,7 @@ async fn run_session(session: Session) {
                 .await;
         } else if !interrupted && !any_done {
             let status = child.try_wait().ok().flatten();
+            stderr_tail.wait_closed().await;
             let _ = event_tx
                 .send(Ok(AgentEvent::Done {
                     status: DoneStatus::Errored,
@@ -1025,12 +1012,10 @@ async fn run_session(session: Session) {
         }
     }
 
-    shutdown_child(&mut child, kill_grace).await;
+    child.shutdown(kill_grace).await;
+    tasks.shutdown().await;
     // The child is gone: a resume of this session may start now.
     drop(registration);
-    if let Some(handle) = escalation {
-        handle.abort();
-    }
 }
 
 type RequestInputFn = Box<
@@ -1051,6 +1036,7 @@ fn handle_control_request(
     request_input: &Arc<RequestInputFn>,
     stdin_tx: &mpsc::UnboundedSender<StdinMsg>,
     ask_permission: bool,
+    tasks: &mut tokio::task::JoinSet<()>,
 ) {
     if req.request.subtype != "can_use_tool" {
         tracing::debug!(
@@ -1066,8 +1052,10 @@ fn handle_control_request(
         let question = permission_question(&req.request.tool_name, &req.request.input);
         let request_input = Arc::clone(request_input);
         let stdin_tx = stdin_tx.clone();
-        tokio::spawn(async move {
-            let answers = (request_input)(vec![question.clone()]).await.unwrap_or_default();
+        tasks.spawn(async move {
+            let answers = (request_input)(vec![question.clone()])
+                .await
+                .unwrap_or_default();
             let line = control_response_line(
                 &req.request_id,
                 if approved(&question, &answers) {
@@ -1090,7 +1078,7 @@ fn handle_control_request(
     }
     let request_input = Arc::clone(request_input);
     let stdin_tx = stdin_tx.clone();
-    tokio::spawn(async move {
+    tasks.spawn(async move {
         let request_id = req.request_id;
         let input = req.request.input;
         let questions = parse_questions(&input);
@@ -1242,13 +1230,22 @@ mod tests {
 
     #[test]
     fn restricted_autonomy_picks_a_permission_mode() {
-        assert_eq!(restricted_permission_mode(&autonomy_request("read-only", false)), Some("plan"));
+        assert_eq!(
+            restricted_permission_mode(&autonomy_request("read-only", false)),
+            Some("plan")
+        );
         assert_eq!(
             restricted_permission_mode(&autonomy_request("workspace-write", false)),
             Some("acceptEdits")
         );
-        assert_eq!(restricted_permission_mode(&autonomy_request("danger-full-access", false)), None);
-        assert_eq!(restricted_permission_mode(&autonomy_request("workspace-write", true)), None);
+        assert_eq!(
+            restricted_permission_mode(&autonomy_request("danger-full-access", false)),
+            None
+        );
+        assert_eq!(
+            restricted_permission_mode(&autonomy_request("workspace-write", true)),
+            None
+        );
     }
 
     #[test]
@@ -1256,8 +1253,14 @@ mod tests {
         let q = permission_question("Bash", &json!({"command": "rm -rf build"}));
         assert_eq!(q.options, vec!["Yes".to_string(), "No".to_string()]);
         assert!(q.question.contains("rm -rf build"));
-        let yes = UserInputAnswer { question_id: q.id.clone(), labels: vec!["Yes".into()] };
-        let no = UserInputAnswer { question_id: q.id.clone(), labels: vec!["No".into()] };
+        let yes = UserInputAnswer {
+            question_id: q.id.clone(),
+            labels: vec!["Yes".into()],
+        };
+        let no = UserInputAnswer {
+            question_id: q.id.clone(),
+            labels: vec!["No".into()],
+        };
         assert!(approved(&q, &[yes]));
         assert!(!approved(&q, &[no]));
         assert!(!approved(&q, &[]));

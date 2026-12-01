@@ -123,105 +123,27 @@ test "a start that never answers counts as failed, and three in a row give up" {
     try testing.expect(std.mem.startsWith(u8, engine_start.waiting(&a), "The engine didn't start"));
 }
 
-test "replaces an older background engine session with the updated engine instead of showing a warning banner" {
-    if (comptime builtin.os.tag == .windows) return error.SkipZigTest;
+test "engine update without an identifiable owner keeps the session usable" {
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
-    const data_dir = try tmpBasePath(&tmp);
-    defer testing.allocator.free(data_dir);
-
-    const lock_path = try std.fs.path.join(testing.allocator, &.{ data_dir, "engine.lock" });
-    defer testing.allocator.free(lock_path);
-    const old_script = try std.fs.path.join(testing.allocator, &.{ data_dir, "old-engine.sh" });
-    defer testing.allocator.free(old_script);
-    const old_term = try std.fmt.allocPrint(testing.allocator, "{s}.term", .{old_script});
-    defer testing.allocator.free(old_term);
-    const new_script = try std.fs.path.join(testing.allocator, &.{ data_dir, "new-engine.sh" });
-    defer testing.allocator.free(new_script);
-    const new_args = try std.fmt.allocPrint(testing.allocator, "{s}.args", .{new_script});
-    defer testing.allocator.free(new_args);
-
-    try writeExecutableScript(old_script,
-        \\#!/bin/sh
-        \\printf "%s\n" "$$" > "$HARNESS_DATA_DIR/engine.lock"
-        \\trap 'echo old-stopped > "$0.term"; exit 0' TERM
-        \\while :; do sleep 0.05; done
-        \\
-    );
-    try writeExecutableScript(new_script,
-        \\#!/bin/sh
-        \\echo "new-started $1 $HARNESS_IPC_PORT" > "$0.args"
-        \\trap 'exit 0' TERM
-        \\while :; do sleep 0.05; done
-        \\
-    );
-
+    const dir = try tmpBasePath(&tmp);
+    defer testing.allocator.free(dir);
     var env = Map.init(testing.allocator);
     defer env.deinit();
-    try env.put("HARNESS_DATA_DIR", data_dir);
-    try env.put("HARNESS_NANO_ENGINE_BIN", new_script);
-    try env.put("PATH", "/usr/bin:/bin");
-    try env.put("HARNESS_IPC_PORT", "27992");
-
-    const old_child = try std.process.spawn(testing.io, .{
-        .argv = &.{old_script},
-        .environ_map = &env,
-        .stdin = .ignore,
-        .stdout = .ignore,
-        .stderr = .ignore,
-        .pgid = 0,
-    });
-    const old_pid = old_child.id orelse return error.NoPid;
-    var old_reaped = false;
-    defer if (!old_reaped) {
-        _ = std.c.kill(old_pid, .KILL);
-        _ = std.c.waitpid(old_pid, null, 0);
-    };
-
-    const locked_pid_str = try waitForFile(lock_path);
-    defer testing.allocator.free(locked_pid_str);
-    try testing.expectEqual(@as(?i64, old_pid), engine_start.parseLockPid(locked_pid_str, std.c.getpid()));
-
+    try env.put("HARNESS_DATA_DIR", dir);
     var a: App = .init(testing.allocator, testing.io, 1);
     defer a.deinit();
     a.env = &env;
     a.engine.state = .connected;
-
-    var old_info = try std.json.parseFromSlice(
-        std.json.Value,
-        testing.allocator,
-        "{\"version\":\"0.0.1\",\"deviceId\":\"dev-old\"}",
-        .{},
-    );
-    defer old_info.deinit();
-    a.onEngineInfo(1, .{ .ok = old_info.value });
-
-    try testing.expectEqual(@as(usize, 0), a.view.sidebar_notice_len);
+    // No live socket or process. A version mismatch alone cannot authorize a restart.
+    var info = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\{"version":"0.0.1","deviceId":"fixture-engine"}
+    , .{});
+    defer info.deinit();
+    a.onEngineInfo(1, .{ .ok = info.value });
     try testing.expect(a.engine_start.replaced_once);
-    const term_out = try waitForFile(old_term);
-    defer testing.allocator.free(term_out);
-    try testing.expectEqualStrings("old-stopped\n", term_out);
-    _ = std.c.waitpid(old_pid, null, 0);
-    old_reaped = true;
-
-    const new_pid = a.engine_start.pid orelse return error.NewEngineNotStarted;
-    defer {
-        _ = std.c.kill(new_pid, .KILL);
-        _ = std.c.waitpid(new_pid, null, 0);
-    }
-    try testing.expect(new_pid != old_pid);
-    const started_args = try waitForFile(new_args);
-    defer testing.allocator.free(started_args);
-    try testing.expectEqualStrings("new-started headless 27992\n", started_args);
-
-    const cur_json = try std.fmt.allocPrint(
-        testing.allocator,
-        "{{\"version\":\"{s}\",\"deviceId\":\"dev-new\"}}",
-        .{@import("build_info").version},
-    );
-    defer testing.allocator.free(cur_json);
-    var new_info = try std.json.parseFromSlice(std.json.Value, testing.allocator, cur_json, .{});
-    defer new_info.deinit();
-    a.onEngineInfo(2, .{ .ok = new_info.value });
-    try testing.expectEqual(@as(usize, 0), a.view.sidebar_notice_len);
+    try testing.expect(a.view.sidebar_notice_len > 0);
+    try testing.expectEqualStrings("fixture-engine", a.device_id.?);
+    try testing.expectEqual(.connected, a.engine.state);
+    try testing.expect(a.engine_start.pid == null);
 }

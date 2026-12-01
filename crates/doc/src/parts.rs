@@ -199,6 +199,30 @@ pub enum SubagentStatus {
     Disconnected,
 }
 
+impl From<harness_proto::DoneStatus> for SubagentStatus {
+    fn from(status: harness_proto::DoneStatus) -> Self {
+        use harness_proto::DoneStatus;
+        match status {
+            DoneStatus::Completed => Self::Done,
+            DoneStatus::Interrupted | DoneStatus::Cancelled => Self::Cancelled,
+            DoneStatus::Errored => Self::Failed,
+            DoneStatus::Disconnected => Self::Disconnected,
+        }
+    }
+}
+
+impl SubagentStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Running => "running",
+            Self::Done => "done",
+            Self::Failed => "failed",
+            Self::Cancelled => "cancelled",
+            Self::Disconnected => "disconnected",
+        }
+    }
+}
+
 /// One rendered part of an assistant message.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
@@ -727,12 +751,7 @@ pub fn fold_event_into_parts(out: &mut Vec<MessagePart>, event: &AgentEvent) {
             event,
         } => {
             let status = match event.as_ref() {
-                AgentEvent::Done { status, .. } => Some(match status {
-                    harness_proto::DoneStatus::Errored => SubagentStatus::Failed,
-                    harness_proto::DoneStatus::Cancelled => SubagentStatus::Cancelled,
-                    harness_proto::DoneStatus::Disconnected => SubagentStatus::Disconnected,
-                    _ => SubagentStatus::Done,
-                }),
+                AgentEvent::Done { status, .. } => Some(SubagentStatus::from(*status)),
                 // A new assignment reopens a settled chip. Providers may
                 // announce it with user text or a confirmed turn boundary.
                 AgentEvent::UserMessage { .. } | AgentEvent::Steered { .. } => {
@@ -1738,8 +1757,14 @@ mod tests {
     }
 
     #[test]
-    fn subagent_cancelled_and_disconnected_remain_distinct() {
+    fn subagent_terminal_chip_status_matches_child_outcome() {
         for (outcome, expected) in [
+            (harness_proto::DoneStatus::Completed, SubagentStatus::Done),
+            (harness_proto::DoneStatus::Errored, SubagentStatus::Failed),
+            (
+                harness_proto::DoneStatus::Interrupted,
+                SubagentStatus::Cancelled,
+            ),
             (
                 harness_proto::DoneStatus::Cancelled,
                 SubagentStatus::Cancelled,
@@ -1772,9 +1797,13 @@ mod tests {
                     }),
                 },
             );
-            assert!(
-                matches!(&parts[0], MessagePart::Tool { subagent_status: Some(actual), .. } if *actual == expected)
-            );
+            let MessagePart::Tool {
+                subagent_status, ..
+            } = &parts[0]
+            else {
+                panic!("expected spawn tool part");
+            };
+            assert_eq!(*subagent_status, Some(expected), "{outcome:?}");
         }
     }
 
