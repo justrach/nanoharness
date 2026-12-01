@@ -90,7 +90,7 @@ enum Theme {
 // MARK: - Fonts
 
 extension Theme {
-    static let fontSansName = "Geist"
+    static let fontSansName = "Nanosans"
     static let fontMonoName = "GeistMono-Regular"
 
     static func sans(_ size: CGFloat, weight: Font.Weight = .regular) -> Font {
@@ -105,10 +105,17 @@ extension Theme {
     private static func sansName(_ weight: Font.Weight) -> String {
         // Static weight cuts register as separate families — select by
         // PostScript name so weights actually resolve.
-        if weight == .medium { return "Geist-Medium" }
-        if weight == .semibold { return "Geist-SemiBold" }
-        if weight == .bold { return "Geist-Bold" }
-        return "Geist-Regular"
+        if weight == .medium { return "Nanosans-Medium" }
+        if weight == .semibold { return "Nanosans-SemiBold" }
+        if weight == .bold { return "Nanosans-Bold" }
+        return "Nanosans-Regular"
+    }
+
+    private static func sansUIName(_ weight: UIFont.Weight) -> String {
+        if weight == .medium { return "Nanosans-Medium" }
+        if weight == .semibold { return "Nanosans-SemiBold" }
+        if weight == .bold || weight == .heavy || weight == .black { return "Nanosans-Bold" }
+        return "Nanosans-Regular"
     }
 
     static func mono(_ size: CGFloat, weight: Font.Weight = .regular) -> Font {
@@ -116,12 +123,7 @@ extension Theme {
     }
 
     static func sansUI(_ size: CGFloat, weight: UIFont.Weight = .regular) -> UIFont {
-        let traits: [UIFontDescriptor.TraitKey: Any] = [.weight: weight]
-        let descriptor = UIFontDescriptor(fontAttributes: [
-            .family: "Geist",
-            .traits: traits,
-        ])
-        return UIFont(descriptor: descriptor, size: size)
+        UIFont(name: sansUIName(weight), size: size) ?? .systemFont(ofSize: size, weight: weight)
     }
 
     static func monoUI(_ size: CGFloat) -> UIFont {
