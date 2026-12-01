@@ -131,6 +131,15 @@ test "native word tabs are full 32 point targets with one Tab stop and arrow foc
     const summary = tester.ctx.rects.get(try named(&tester.ctx, "Summary")).?;
     const code = tester.ctx.rects.get(try named(&tester.ctx, "Code")).?;
     try t.expectApproxEqAbs(@as(f32, 8), code.x - (summary.x + summary.w), 0.5);
+    // The chosen tab's accent rule spans exactly its words, on the target's
+    // bottom edge.
+    const words = tester.findText("Summary").?;
+    const rule = for (tester.ctx.nodes.items) |node| {
+        if (node.content == .none and node.style.absolute and node.rect.h == 2) break node.rect;
+    } else return error.MissingRule;
+    try t.expectApproxEqAbs(words.x, rule.x, 0.5);
+    try t.expectApproxEqAbs(@ceil(words.w), rule.w, 1);
+    try t.expectApproxEqAbs(summary.y + summary.h, rule.y + rule.h, 0.5);
     tester.key(.tab);
     try t.expectEqual(try named(&tester.ctx, "Summary"), tester.ctx.focus);
     tester.key(.right);

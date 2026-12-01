@@ -174,8 +174,10 @@ pub fn pick(c: *ui.Context, k: theme.Colors, key: []const u8, options: []const O
             const st: ui.TextStyle = .{ .size = tab_text_size, .line_height = 16, .weight = .medium, .color = color, .family = o.family };
             ui.text(c, o.label, st);
             if (is_selected) {
-                // A 2-point accent rule along the bottom of the 32-point target.
-                const rule = ui.div(c).absolute().offset(tab_pad_x, look.height() - 2).w(@ceil(c.text.width(o.label, st))).h(2).rounded(1).bg(if (enabled) k.accent else k.faint);
+                // A 2-point accent rule along the bottom of the 32-point
+                // target, exactly under the words: an absolute child is
+                // placed from the padded content box, where the words start.
+                const rule = ui.div(c).absolute().offset(0, look.height() - 2).w(@ceil(c.text.width(o.label, st))).h(2).rounded(1).bg(if (enabled) k.accent else k.faint);
                 rule.end();
             }
             continue;
