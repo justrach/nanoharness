@@ -674,6 +674,8 @@ pub const App = struct {
     cloud_sandboxes: @import("app_sandboxes.zig").State = .{},
     /// Hosted CodeGraff artifacts (`artifact.codegraff.com`) cache & auto-open state.
     hosted_artifacts: @import("app_artifacts.zig").State = .{},
+    /// Active interactive SEP-1865 MCP App sessions & pending RPC calls (app_mcp_apps.zig).
+    mcp_apps: @import("app_mcp_apps.zig").State = .{},
     /// Dedicated Node D Cloud Computer offer/live state (app_computer.zig).
     cloud_computer: @import("app_computer.zig").State = .{},
     /// What the window shows that isn't the engine's: the sidebar, its
@@ -808,6 +810,7 @@ pub const App = struct {
         question.deinit(a);
         queue_mod.deinit(a);
         a.panels.deinit();
+        a.mcp_apps.deinit(a.gpa);
         // Its tabs are gone with it: graff may stop what only they showed.
         a.preview_consumers.leave(a.gpa, a.io);
         a.preview_consumers.deinit(a.gpa);

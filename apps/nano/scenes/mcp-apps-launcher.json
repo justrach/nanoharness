@@ -1,0 +1,182 @@
+{
+  "width": 1280,
+  "height": 800,
+  "dark": false,
+  "scale": 2,
+  "surface": "opaque",
+  "workspaceScope": "local",
+  "transcriptCompactMode": false,
+  "devices": [
+    {
+      "id": "dev-syn",
+      "name": "Studio"
+    }
+  ],
+  "spaces": [
+    {
+      "id": "s",
+      "deviceId": "dev-syn",
+      "path": "/work/fieldnotes",
+      "gitDetected": true
+    }
+  ],
+  "chats": [
+    {
+      "id": "a",
+      "deviceId": "dev-syn",
+      "title": "Plan the board layout",
+      "archived": false,
+      "spaceId": "s",
+      "config": {
+        "harness": "graff",
+        "model": "synthetic-model",
+        "reasoning": null,
+        "modelOptions": {},
+        "sandbox": "workspace-write"
+      }
+    }
+  ],
+  "open": "a",
+  "replies": {
+    "FocusChat": {},
+    "WatchDocMessages": [],
+    "McpAppFetchResource": {
+      "$seq": [
+        {
+          "$err": "mcp_app_upstream_error: The server did not answer in time."
+        },
+        {
+          "html": "<main>Synthetic board</main>",
+          "mimeType": "text/html;profile=mcp-app",
+          "prefersBorder": false,
+          "csp": {},
+          "allowedAppTools": [
+            "move_card"
+          ],
+          "appSessionId": "synthetic-session",
+          "toolInput": {
+            "lane": "next"
+          },
+          "toolResult": {
+            "content": [
+              {
+                "type": "text",
+                "text": "Three cards in the next lane."
+              }
+            ]
+          }
+        }
+      ]
+    }
+  },
+  "transcripts": {
+    "a": [
+      {
+        "id": "prompt",
+        "role": "user",
+        "createdAt": 1793491200000,
+        "deviceId": "dev-syn",
+        "parts": [
+          {
+            "id": "text",
+            "kind": "text",
+            "text": "Show me the board for the next release"
+          }
+        ]
+      },
+      {
+        "id": "reply",
+        "role": "assistant",
+        "status": "complete",
+        "durationMs": 2000,
+        "createdAt": 1793491202000,
+        "deviceId": "dev-syn",
+        "parts": [
+          {
+            "id": "read",
+            "kind": "tool",
+            "resolved": true,
+            "call": {
+              "kind": "readFile",
+              "path": "notes/release.md"
+            }
+          },
+          {
+            "id": "board",
+            "kind": "tool",
+            "resolved": true,
+            "output": "Three cards in the next lane: tidy the changelog, check the installer, write the notes.",
+            "call": {
+              "kind": "unknown",
+              "name": "mcp__demo-board__show_board"
+            },
+            "mcpApp": {
+              "serverName": "demo-board",
+              "resourceUri": "ui://demo-board/board.html",
+              "toolName": "show_board",
+              "title": "Release board"
+            }
+          },
+          {
+            "id": "say",
+            "kind": "text",
+            "text": "The board is ready. Open it beside the chat to move cards."
+          }
+        ]
+      }
+    ]
+  },
+  "steps": [
+    {
+      "wait": 0.6
+    },
+    {
+      "click": "Read 1 file · called 1 tool"
+    },
+    {
+      "wait": 0.5
+    },
+    {
+      "expect": "Open app"
+    },
+    {
+      "snap": "launcher-row"
+    },
+    {
+      "click": "Open app"
+    },
+    {
+      "snap": "app-loading"
+    },
+    {
+      "wait": 0.6
+    },
+    {
+      "expect": "The server returned an error."
+    },
+    {
+      "snap": "app-error"
+    },
+    {
+      "click": "Try again"
+    },
+    {
+      "wait": 0.6
+    },
+    {
+      "expectNot": "The server returned an error."
+    },
+    {
+      "snap": "app-loaded"
+    },
+    {
+      "press": "ctrl+cmd+f"
+    },
+    {
+      "wait": 0.8
+    },
+    {
+      "snap": "app-loaded-fullscreen"
+    }
+  ]
+}

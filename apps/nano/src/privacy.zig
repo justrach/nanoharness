@@ -100,6 +100,7 @@ const gated = [_]struct { file: []const u8, text: []const u8, start: []const u8,
     .{ .file = "updates_host.zig", .text = @embedFile("updates_host.zig"), .start = "pub fn handle(", .token = "u.network_block" },
     .{ .file = "view_settings_mcp.zig", .text = @embedFile("view_settings_mcp.zig"), .start = "pub fn logoNetwork(", .token = "backgroundNetworkAllowed(" },
     .{ .file = "view_settings_mcp.zig", .text = @embedFile("view_settings_mcp.zig"), .start = "fn logoTile(", .token = "logoNetwork(" },
+    .{ .file = "view_settings_mcp.zig", .text = @embedFile("view_settings_mcp.zig"), .start = "pub fn serverMark(", .token = "logoNetwork(" },
 };
 
 fn entryBody(text: []const u8, start: []const u8) ?[]const u8 {

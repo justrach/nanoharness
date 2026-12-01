@@ -13,6 +13,7 @@ const set = @import("view_settings.zig");
 const rpc = @import("rpc.zig");
 const workspace = @import("workspace.zig");
 const mcp_logos = @import("mcp_logos.zig");
+const mcp_apps = @import("app_mcp_apps.zig");
 const App = @import("app.zig").App;
 const Allocator = std.mem.Allocator;
 
@@ -29,6 +30,9 @@ pub const Server = struct {
     problem: ?[]const u8 = null,
     tool_count: usize = 0,
     tools: []Tool = &.{},
+    /// The engine's word on whether the server serves MCP apps; null
+    /// until an engine reports it (`hasApps`).
+    has_apps: ?bool = null,
 };
 
 pub const Filter = enum { all, connected, attention, off };
@@ -50,6 +54,7 @@ fn parseServer(a: Allocator, o: json.ObjectMap) ?Server {
         .problem = str(a, o, "detail") orelse str(a, o, "error"),
         .tool_count = if (o.get("toolCount")) |v| (if (v == .integer and v.integer > 0) @intCast(v.integer) else 0) else 0,
         .tools = tools.items,
+        .has_apps = if (o.get("hasApps")) |v| (if (v == .bool) v.bool else null) else null,
     };
 }
 
@@ -271,6 +276,7 @@ fn asJson(ar: Allocator, s: Server) !json.Value {
     try o.put(ar, "state", .{ .string = s.state });
     if (s.problem) |p| try o.put(ar, "detail", .{ .string = p });
     try o.put(ar, "toolCount", .{ .integer = @intCast(s.tool_count) });
+    if (s.has_apps) |h| try o.put(ar, "hasApps", .{ .bool = h });
     var tools: json.Array = .init(ar);
     for (s.tools) |t| {
         var to: json.ObjectMap = .empty;
@@ -517,7 +523,10 @@ fn server(c: *ui.Context, a: *App, k: theme.Colors, s: Server, ix: usize) void {
         // Wrapped text needs its width up front: the row less its edge,
         // insets, tile, trailing buttons, toggle, chevron, and gaps.
         const sign_in = std.mem.eql(u8, s.state, "needs_login");
+        const with_apps = mayHaveApps(s);
+        const apps_label = "Apps";
         var trailing: f32 = 14 + 40 + 10 + 18;
+        if (with_apps) trailing += 14 + buttonW(c, apps_label);
         if (sign_in) trailing += 14 + buttonW(c, if (busy) "Signing in…" else "Sign in");
         if (s.enabled) trailing += 14 + buttonW(c, if (busy) "Connecting…" else "Reconnect");
         const words_w = @max(set.inner_w - 2 - 2 * 18 - 36 - 14 - trailing, 80);
@@ -555,6 +564,12 @@ fn server(c: *ui.Context, a: *App, k: theme.Colors, s: Server, ix: usize) void {
                 ui.text(c, p, .{ .size = 12, .line_height = 12 * phi, .wrap = true, .color = k.danger_muted.alpha(0.95) });
             }
         }
+        if (with_apps) {
+            // The server's apps, listed in its drawer; each opens from there.
+            ui.key(c, "mcp-apps");
+            const tip = c.print("Show {s}'s apps", .{s.name});
+            if (buttonTip(c, k, .widget, apps_label, !actionable, tip) and actionable) showApps(a, s.name);
+        }
         if (sign_in) {
             ui.key(c, "mcp-signin");
             if (accentButton(c, k, .@"key-minimalistic", if (busy) "Signing in…" else "Sign in", !actionable) and actionable) act(a, "login", s.name);
@@ -586,6 +601,7 @@ fn server(c: *ui.Context, a: *App, k: theme.Colors, s: Server, ix: usize) void {
         .bg(k.ink(if (k.dark) 0.024 else 0.016))
         .motion(drawer_enter);
     defer tools.end();
+    if (mayHaveApps(s)) appsSection(c, a, k, s, actionable);
     if (s.tools.len == 0) {
         ui.text(c, "No tools known yet. Reconnect lists them.", .{ .size = 12, .line_height = 12 * phi, .color = k.muted.alpha(0.65) });
         return;
@@ -617,6 +633,108 @@ fn server(c: *ui.Context, a: *App, k: theme.Colors, s: Server, ix: usize) void {
             a.mcp.copy_feedback.confirm(c, rid);
         }
     }
+}
+
+/// An HTTP server that is on and signed in may have apps: until the engine
+/// reports `hasApps`, every such server offers to look; once it says, only
+/// those with apps do. A listed server with none stops offering.
+fn mayHaveApps(s: Server) bool {
+    if (!s.enabled or !std.mem.eql(u8, s.transport, "http")) return false;
+    if (std.mem.eql(u8, s.state, "needs_login") or std.mem.eql(u8, s.state, "failed")) return false;
+    return s.has_apps orelse true;
+}
+
+/// Opens the server's drawer at its apps and lists them, once.
+fn showApps(a: *App, name: []const u8) void {
+    if (!a.mcp.open.contains(name)) toggleOpen(a, name);
+    const listed = mcp_apps.serverApps(a, name);
+    if (listed == null or listed.?.phase == .failed) mcp_apps.listServerApps(a, name, if (project(a)) |p| p.path else null);
+    a.redraw();
+}
+
+/// The drawer's apps: listed with the folder this page reads the server's
+/// config from, each opening beside the selected chat with that same one.
+fn appsSection(c: *ui.Context, a: *App, k: theme.Colors, s: Server, actionable: bool) void {
+    ui.key(c, "mcp-apps-section");
+    const sec = ui.div(c).column().wFull().pb(10).gap(4);
+    defer sec.end();
+    {
+        const hdr = ui.div(c).row().wFull().pb(2).itemsCenter().gap(6);
+        defer hdr.end();
+        ui.text(c, "Apps", .{ .size = 11, .line_height = 11 * phi, .weight = .medium, .color = k.muted.alpha(0.7) });
+    }
+    const words_w = @max(set.inner_w - 2 - 68 - 18 - 16, 120);
+    const listed = mcp_apps.serverApps(a, s.name) orelse {
+        if (button(c, k, .widget, "Look for apps", !actionable) and actionable) mcp_apps.listServerApps(a, s.name, if (project(a)) |p| p.path else null);
+        return;
+    };
+    switch (listed.phase) {
+        .loading => ui.text(c, "Looking for apps…", .{ .size = 12, .line_height = 12 * phi, .color = k.muted.alpha(0.75) }),
+        .failed => {
+            const w = ui.div(c).column().w(words_w);
+            {
+                defer w.end();
+                ui.text(c, listed.err orelse "Couldn't list this server's apps.", .{ .size = 12, .line_height = 12 * phi, .wrap = true, .color = k.danger_muted.alpha(0.95) });
+            }
+            ui.key(c, "mcp-apps-retry");
+            if (button(c, k, .restart, "Try again", !actionable) and actionable) mcp_apps.listServerApps(a, s.name, if (project(a)) |p| p.path else null);
+        },
+        .loaded => if (listed.apps.len == 0) {
+            ui.text(c, "This server has no apps.", .{ .size = 12, .line_height = 12 * phi, .color = k.muted.alpha(0.75) });
+        } else for (listed.apps, 0..) |app, i| {
+            ui.key(c, c.print("mcp-app-{d}", .{i}));
+            const row = ui.div(c).row().wFull().px(8).py(4).gap(10).itemsCenter().rounded(7).hover(k.hover);
+            defer row.end();
+            const names = ui.div(c).column().grow().w(0).gap(1).clip();
+            {
+                defer names.end();
+                ui.text(c, app.title orelse app.resource_uri, .{ .size = 12, .line_height = 12 * phi, .weight = .medium, .color = k.text });
+                if (app.title != null) ui.text(c, app.resource_uri, .{ .size = 11, .line_height = 11 * phi, .mono = true, .color = k.muted.alpha(0.7) });
+            }
+            const app_name = app.title orelse app.resource_uri;
+            const tip = c.print("Open {s} beside the selected chat", .{app_name});
+            if (buttonNamed(c, k, .widget, "Open", c.print("Open {s}", .{app_name}), false, tip)) mcp_apps.openListed(a, s.name, i);
+        },
+    }
+    if (listed.open_err) |why| ui.text(c, why, .{ .size = 12, .line_height = 12 * phi, .color = k.danger_muted.alpha(0.95) });
+    // What an app may see of the person: nothing unless shared here.
+    ui.key(c, "mcp-apps-share");
+    const share = ui.div(c).row().wFull().pt(6).gap(10).itemsCenter();
+    defer share.end();
+    const shared = mcp_apps.accountShared(a, s.name);
+    const words = ui.div(c).column().w(@max(words_w - 50, 100)).gap(1);
+    {
+        defer words.end();
+        ui.text(c, "Share your account with its apps", .{ .size = 12, .line_height = 12 * phi, .color = k.text });
+        ui.text(c, "Apps then see your Codegraff and Harness emails and the chat's agent and model.", .{ .size = 11.5, .line_height = 11.5 * phi, .wrap = true, .color = k.muted.alpha(0.75) });
+    }
+    ui.spacer(c);
+    if (set.toggle(c, k, shared, true)) mcp_apps.setAccountShared(a, s.name, !shared);
+}
+
+/// A server's logo (main's `mcp_logos` cache) or its tinted monogram,
+/// `size` points square: the MCP app panel's header names its server so.
+pub fn serverMark(c: *ui.Context, a: *App, k: theme.Colors, name: []const u8, size: f32) void {
+    const live_net = logoNetwork(a.offscreen, builtin.is_test, a.env);
+    for (a.mcp.servers.items) |s| if (std.mem.eql(u8, s.name, name) and s.origin.len > 0) {
+        if (a.mcp.logos.get(a.io, s.origin, live_net)) |entry| if (entry.status.load(.acquire) == .ready) {
+            const box = ui.div(c).row().size(size, size).center().rounded(size / 4).bg(k.ink(if (k.dark) 0.055 else 0.03));
+            defer box.end();
+            const inner = size * 0.7;
+            const raw = entry.drawBytes();
+            const drew = switch (entry.format) {
+                .svg => ui.svg(c, .{ .key = c.print("mcp-mark-svg:{x}", .{entry.hash}), .bytes = raw, .size = inner }),
+                .raster => ui.image(c, .{ .key = c.print("mcp-mark-img:{x}", .{entry.hash}), .source = .{ .encoded = raw }, .box = .{ .w = inner, .h = inner }, .radius = 2 }),
+            };
+            if (drew) return;
+        };
+        break;
+    };
+    const hue = mcp_logos.hueForName(name, k.dark);
+    const box = ui.div(c).row().size(size, size).center().rounded(size / 4).bg(hue.alpha(if (k.dark) 0.16 else 0.12));
+    defer box.end();
+    const initial = firstUpper(c, name);
+    if (initial.len > 0) ui.text(c, initial, .{ .size = size * 0.55, .weight = .semibold, .color = hue });
 }
 
 /// Whether a server's logo may be fetched. The candidates include the server's
@@ -746,12 +864,26 @@ fn buttonW(c: *ui.Context, label: []const u8) f32 {
 }
 
 fn button(c: *ui.Context, k: theme.Colors, icon: icons.Name, label: []const u8, busy: bool) bool {
+    return buttonTip(c, k, icon, label, busy, null);
+}
+
+/// `button` with a tooltip. Pointer, keyboard (focus, then Space or Return)
+/// and assistive presses all activate it (`control_behavior.activate`).
+fn buttonTip(c: *ui.Context, k: theme.Colors, icon: icons.Name, label: []const u8, busy: bool, tip: ?[]const u8) bool {
+    return buttonNamed(c, k, icon, label, label, busy, tip);
+}
+
+/// `buttonTip` whose accessible name says more than its short label
+/// (each app row's "Open" is "Open <app>").
+fn buttonNamed(c: *ui.Context, k: theme.Colors, icon: icons.Name, label: []const u8, name: []const u8, busy: bool, tip: ?[]const u8) bool {
     var b = kit.pressFeedback(ui.div(c).row().px(11).py(7).gap(6).itemsCenter().rounded(8).border(k.border).borderW(1).hover(k.ink(0.06)).control());
     if (busy) b = b.opacity(0.5);
+    if (tip) |t| b = @import("view_tooltip.zig").on(b, k, .{ .text = t });
+    const clicked = @import("control_behavior.zig").activate(c, b, k, name, !busy, false);
     defer b.end();
     icons.icon(c, icon, 14, k.muted, 0);
     ui.text(c, label, .{ .size = 12, .line_height = 12 * phi, .color = if (b.hovered()) k.text else k.muted });
-    return b.clicked();
+    return clicked;
 }
 
 fn accentButton(c: *ui.Context, k: theme.Colors, icon: icons.Name, label: []const u8, busy: bool) bool {
@@ -761,10 +893,11 @@ fn accentButton(c: *ui.Context, k: theme.Colors, icon: icons.Name, label: []cons
         .hover(k.accent.alpha(if (k.dark) 0.24 else 0.18))
         .control());
     if (busy) b = b.opacity(0.5);
+    const clicked = @import("control_behavior.zig").activate(c, b, k, label, !busy, false);
     defer b.end();
     icons.icon(c, icon, 14, k.accent, 0);
     ui.text(c, label, .{ .size = 12, .line_height = 12 * phi, .weight = .medium, .color = k.accent });
-    return b.clicked();
+    return clicked;
 }
 
 const testing = std.testing;
@@ -899,6 +1032,139 @@ test "settings audit MCP ignores Check all replies from the previous project" {
     h.t.advance(0.2);
     try testing.expect(h.t.hasText("remote-tools"));
     try testing.expect(!h.t.hasText("local-action-result"));
+}
+
+fn openAppScene(h: anytype, list_reply: []const u8) !void {
+    const scene = try std.fmt.allocPrint(testing.allocator,
+        \\{{"ListMcpServers":[{{"name":"demo-board","transport":"http","origin":"https://board.example.test","state":"ready"}},
+        \\  {{"name":"demo-local","transport":"stdio","state":"ready"}},
+        \\  {{"name":"demo-login","transport":"http","state":"needs_login"}}],
+        \\ "McpAppList":{s}}}
+    , .{list_reply});
+    defer testing.allocator.free(scene);
+    h.a.engine.scene = try json.parseFromSlice(json.Value, testing.allocator, scene, .{});
+    h.a.engine.state = .connected;
+    h.a.settings.section = .mcp;
+    set.open(&h.a);
+    h.t.advance(0.2);
+}
+
+fn a11yItem(c: *ui.Context, label: []const u8) ?ui.A11yItem {
+    for (c.a11y_items.items) |item| if (std.mem.eql(u8, item.label, label)) return item;
+    return null;
+}
+
+test "settings audit MCP Apps shows only on enabled, signed-in HTTP servers, with a tooltip and a 32pt target" {
+    const Harness = @import("tests_ui_tab_strip.zig").Harness;
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    try openAppScene(&h, "[]");
+    var apps: usize = 0;
+    for (h.t.ctx.nodes.items) |node| switch (node.content) {
+        .text => |tx| if (std.mem.eql(u8, tx.str, "Apps")) {
+            apps += 1;
+        },
+        else => {},
+    };
+    // demo-board (http, ready) has one; demo-local (stdio) and
+    // demo-login (needs sign-in) have none.
+    try testing.expectEqual(@as(usize, 1), apps);
+    const item = a11yItem(&h.t.ctx, "Apps") orelse return error.MissingAppsControl;
+    const rect = h.t.ctx.rects.get(item.id) orelse return error.MissingControlRect;
+    try testing.expect(rect.h >= 32);
+    if (@import("view_tooltip.zig").has) {
+        h.t.moveTo(rect.x + rect.w / 2, rect.y + rect.h / 2);
+        h.t.advance(0.75);
+        const tip = h.t.tooltipText() orelse return error.MissingAppsTooltip;
+        try testing.expectEqualStrings("Show demo-board's apps", tip);
+    }
+}
+
+test "settings audit MCP a server's apps list in its drawer, with failures and Try again there" {
+    const Harness = @import("tests_ui_tab_strip.zig").Harness;
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    try openAppScene(&h, "{\"$seq\":[{\"$err\":\"Synthetic list failure\"},[]]}");
+    try h.t.clickText("Apps");
+    h.t.advance(0.2);
+    try testing.expect(h.a.view.settings_open);
+    try testing.expect(h.a.mcp.open.contains("demo-board"));
+    try testing.expect(h.t.containsText("Synthetic list failure"));
+    try h.t.clickText("Try again");
+    h.t.advance(0.2);
+    try testing.expect(!h.t.containsText("Synthetic list failure"));
+    try testing.expect(h.t.hasText("This server has no apps."));
+    try testing.expect(h.t.hasText("Share your account with its apps"));
+}
+
+test "settings audit MCP an app opens from its drawer row by keyboard; a late reply never closes Settings" {
+    const Harness = @import("tests_ui_tab_strip.zig").Harness;
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    h.a.select("a", "local-project");
+    try openAppScene(&h,
+        \\[{"resourceUri":"ui://demo-board/board.html","title":"Demo board","toolNames":["show_board"]}]
+    );
+    const before = h.a.engine.sent.items.len;
+    const apps = a11yItem(&h.t.ctx, "Apps") orelse return error.MissingAppsControl;
+    h.t.ctx.focus = apps.id;
+    h.t.ctx.keyboard_modality = true;
+    h.t.key(.enter);
+    h.t.advance(0.2);
+    const req = try json.parseFromSlice(json.Value, testing.allocator, h.a.engine.sent.items[before], .{});
+    defer req.deinit();
+    try testing.expectEqualStrings("McpAppList", req.value.object.get("method").?.string);
+    try testing.expectEqualStrings("demo-board", req.value.object.get("params").?.object.get("serverName").?.string);
+    const cwd = req.value.object.get("params").?.object.get("cwd") orelse return error.ListSentNoFolder;
+    try testing.expectEqualStrings("/synthetic/fieldnotes", cwd.string);
+    // The list arrived; Settings stays open until the person opens one.
+    try testing.expect(h.a.view.settings_open);
+    try testing.expect(h.t.hasText("Demo board"));
+    const open = a11yItem(&h.t.ctx, "Open Demo board") orelse return error.MissingOpenControl;
+    h.t.ctx.focus = open.id;
+    h.t.ctx.keyboard_modality = true;
+    h.t.key(.enter);
+    h.t.advance(0.3);
+    if (mcp_apps.serverApps(&h.a, "demo-board").?.open_err) |why| {
+        std.debug.print("open refused: {s}\n", .{why});
+        return error.OpenRefused;
+    }
+    try testing.expect(!h.a.view.settings_open);
+    const opened = for (h.a.panels.tabs.items) |tab| {
+        if (tab.browser) |b| if (b.mcp_app) |s| break s;
+    } else return error.McpAppTabNotOpened;
+    try testing.expectEqualStrings("Demo board", opened.title);
+    try testing.expectEqualStrings("/synthetic/fieldnotes", opened.cwd orelse return error.AppHasNoFolder);
+    // Opened from Settings, not a tool row: the fetch names no row.
+    var fetched = false;
+    for (h.a.engine.sent.items) |frame| if (std.mem.indexOf(u8, frame, "McpAppFetchResource") != null) {
+        fetched = true;
+        try testing.expect(std.mem.indexOf(u8, frame, "chatId") == null);
+        try testing.expect(std.mem.indexOf(u8, frame, "toolCallId") == null);
+    };
+    try testing.expect(fetched);
+}
+
+test "settings audit MCP account sharing with a server's apps is off until switched on" {
+    const Harness = @import("tests_ui_tab_strip.zig").Harness;
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    try openAppScene(&h, "[]");
+    try testing.expect(!mcp_apps.accountShared(&h.a, "demo-board"));
+    try h.t.clickText("Apps");
+    h.t.advance(0.2);
+    const label = h.t.findText("Share your account with its apps") orelse return error.MissingShareRow;
+    const track = for (h.t.ctx.nodes.items) |node| {
+        if (node.rect.w == 32 and node.rect.h == 18 and @abs((node.rect.y + 9) - (label.y + 8)) < 24) break node.rect;
+    } else return error.MissingShareSwitch;
+    h.t.click(track.x + 16, track.y + 9);
+    h.t.advance(0.1);
+    try testing.expect(mcp_apps.accountShared(&h.a, "demo-board"));
+    try testing.expect(!mcp_apps.accountShared(&h.a, "demo-local"));
 }
 
 test "servers read as the engine sends them, and state names as the GPUI app's" {

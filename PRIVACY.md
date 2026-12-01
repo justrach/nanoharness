@@ -52,7 +52,7 @@ These are version checks, not usage analytics. `DO_NOT_TRACK` and `HARNESS_OFFLI
 
 | Call | Where | Default | Stopped by |
 | --- | --- | --- | --- |
-| MCP server logos: the server's own origin, its registrable domain, then a third-party favicon service | Desktop Settings → MCP (`view_settings_mcp.zig` `logoNetwork`, `mcp_logos.zig`) | On while the list is shown | `DO_NOT_TRACK`, `HARNESS_OFFLINE` (a logo already cached on disk still shows; otherwise the monogram) |
+| MCP server logos: the server's own origin, its registrable domain, then a third-party favicon service | Desktop Settings → MCP and the MCP app panel's header (`view_settings_mcp.zig` `logoNetwork`, `mcp_logos.zig`) | On while the list is shown | `DO_NOT_TRACK`, `HARNESS_OFFLINE` (a logo already cached on disk still shows; otherwise the monogram) |
 | GitHub commit list for author avatars (names the repository; sends `GITHUB_TOKEN` / `GH_TOKEN` when set) | Engine `Repos::history_avatar_urls` | On while history is shown | `DO_NOT_TRACK`, `HARNESS_OFFLINE` (initials instead) |
 
 A new HTTP or WebSocket client in `crates/engine`, `crates/harness` or `crates/sync` fails `privacy::tests::every_http_client_is_classified` until it is gated or listed as product network; the background entry points above are pinned by `privacy::tests::every_background_entry_point_consults_the_killswitch` (Rust) and `privacy killswitch: every background network entry point consults it` (Zig).
@@ -67,6 +67,7 @@ These run only after the user signs in or otherwise asks:
 - Agent account usage the accounts screen asks for
 - GitHub API for the in-app review pane, and GitHub images in issues and pull requests it shows
 - Flint weight downloads the user starts from Settings
+- MCP servers the user configured, when they list an MCP server's apps, open an app, or an open app calls one of its server's tools (`crates/engine/src/mcp_apps.rs`)
 - `edge/src/install.sh` and packaging scripts fetching GitHub release assets when the user (or a maintainer) installs or builds
 
 Remote-control execution stays off by default and still requires local approval. This document does not change that.

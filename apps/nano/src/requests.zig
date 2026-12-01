@@ -168,6 +168,28 @@ pub fn fetchToolBlob(blob_ref: []const u8) Request(struct { blobRef: []const u8 
     return .{ .method = "FetchToolBlob", .params = .{ .blobRef = blob_ref } };
 }
 
+// ── MCP apps (SEP-1865) ─────────────────────────────────────────────
+// Local engine only: never forwarded to another device. `cwd` is the one
+// folder the server's config is read from, the same for the list, the
+// fetch and every call of one app (app_mcp_apps.zig).
+
+pub fn mcpAppList(server: []const u8, cwd: ?[]const u8) Request(struct { serverName: []const u8, cwd: ?[]const u8 }) {
+    return .{ .method = "McpAppList", .params = .{ .serverName = server, .cwd = cwd } };
+}
+
+/// From a tool row, `chatId` (its chat) and `toolCallId` (its part id), both
+/// or neither: the engine returns that call's input and result from this
+/// device's journal. From Settings, neither.
+pub fn mcpAppFetchResource(server: []const u8, uri: []const u8, cwd: ?[]const u8, chat_id: ?[]const u8, tool_call_id: ?[]const u8) Request(struct { serverName: []const u8, resourceUri: []const u8, cwd: ?[]const u8, chatId: ?[]const u8, toolCallId: ?[]const u8 }) {
+    const row = chat_id != null and tool_call_id != null;
+    return .{ .method = "McpAppFetchResource", .params = .{ .serverName = server, .resourceUri = uri, .cwd = cwd, .chatId = if (row) chat_id else null, .toolCallId = if (row) tool_call_id else null } };
+}
+
+/// Runs against what the fetch pinned (`appSessionId`, its folder included).
+pub fn mcpAppCallTool(server: []const u8, tool: []const u8, app_session_id: []const u8, arguments: ?@import("std").json.Value) Request(struct { serverName: []const u8, toolName: []const u8, appSessionId: []const u8, arguments: ?@import("std").json.Value }) {
+    return .{ .method = "McpAppCallTool", .params = .{ .serverName = server, .toolName = tool, .appSessionId = app_session_id, .arguments = arguments } };
+}
+
 /// A host's update status, as a stream (settings/devices/updates.rs).
 pub fn updateStatus(target: []const u8) Request(struct { targetDeviceId: []const u8 }) {
     return .{ .method = "UpdateStatus", .params = .{ .targetDeviceId = target } };

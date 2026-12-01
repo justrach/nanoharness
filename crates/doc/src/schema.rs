@@ -144,6 +144,9 @@ struct DocPartJson {
     /// A page the tool saved on the host: `{kind, id}` (additive).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     view: Option<serde_json::Value>,
+    /// Live SEP-1865 MCP App metadata attached to the tool (additive).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mcp_app: Option<serde_json::Value>,
     /// Bounded delegated-task diagnostics; old readers ignore this kind.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     delegation: Option<harness_proto::DelegationInfo>,
@@ -230,6 +233,7 @@ fn to_doc_part(part: &MessagePart) -> Result<DocPartJson, DocError> {
             subagent_status,
             subagent_tail,
             view,
+            mcp_app,
         } => DocPartJson {
             id: id.clone(),
             kind: "tool".into(),
@@ -247,6 +251,12 @@ fn to_doc_part(part: &MessagePart) -> Result<DocPartJson, DocError> {
             subagent_status: subagent_status.map(|s| s.as_str().to_owned()),
             subagent_tail: subagent_tail.clone(),
             view: view.as_ref().map(serde_json::to_value).transpose()?,
+            // Identifiers only, however the part was built: tool payloads
+            // never enter a synced doc.
+            mcp_app: mcp_app
+                .as_ref()
+                .map(|app| serde_json::to_value(app.identifiers_only()))
+                .transpose()?,
             ..Default::default()
         },
         MessagePart::Delegation { id, info } => DocPartJson {
@@ -372,6 +382,13 @@ fn from_doc_part(p: DocPartJson) -> MessagePart {
                     .view
                     .and_then(|v| serde_json::from_value::<harness_proto::ToolView>(v).ok())
                     .filter(harness_proto::ToolView::is_valid),
+                // Bounded in depth and size before it is deserialized; an
+                // older peer's payloads are dropped (they belong in its journal).
+                mcp_app: p
+                    .mcp_app
+                    .as_ref()
+                    .and_then(harness_proto::McpAppRef::from_untrusted_json)
+                    .map(|app| app.identifiers_only()),
             },
             None => MessagePart::Text {
                 id: p.id,
@@ -1272,6 +1289,9 @@ fn push_part(parts: &LoroList, part: &MessagePart) -> Result<(), DocError> {
     if let Some(view) = &doc_part.view {
         map.insert("view", loro_value_from_json(view))?;
     }
+    if let Some(mcp_app) = &doc_part.mcp_app {
+        map.insert("mcpApp", loro_value_from_json(mcp_app))?;
+    }
     if let Some(info) = &doc_part.delegation {
         map.insert(
             "delegation",
@@ -1481,6 +1501,10 @@ fn salvage_part(part: &serde_json::Value, entry_id: &str, ix: usize) -> Option<M
             subagent_status: None,
             subagent_tail: None,
             view: None,
+            mcp_app: obj
+                .get("mcpApp")
+                .and_then(harness_proto::McpAppRef::from_untrusted_json)
+                .map(|app| app.identifiers_only()),
         });
     }
     if let Some(message) = obj.get("message").and_then(|x| x.as_str()) {
@@ -1884,6 +1908,9 @@ fn update_part_fields(map: &LoroMap, part: &MessagePart) -> Result<(), DocError>
     }
     if let Some(view) = &doc_part.view {
         map.insert("view", loro_value_from_json(view))?;
+    }
+    if let Some(mcp_app) = &doc_part.mcp_app {
+        map.insert("mcpApp", loro_value_from_json(mcp_app))?;
     }
     if let Some(info) = &doc_part.delegation {
         map.insert(
@@ -2415,6 +2442,7 @@ mod tests {
             subagent_status: None,
             subagent_tail: None,
             view,
+            mcp_app: None,
         };
         let good = ToolView::new(ToolViewKind::McpApp, "0123456789abcdef0123456789abcdef").unwrap();
         // Another device's doc could carry anything; only a valid id is kept.
@@ -2436,6 +2464,203 @@ mod tests {
             })
             .collect();
         assert_eq!(views, vec![Some(good), None]);
+    }
+
+    #[test]
+    fn an_mcp_app_round_trips_and_a_malformed_one_is_dropped() {
+        use harness_proto::McpAppRef;
+        let doc = SessionDoc::init("c1").unwrap();
+        let mut w = SegmentWriter::begin(&doc, "e1", "dev", 1).unwrap();
+        let tool = |id: &str, mcp_app: Option<McpAppRef>| MessagePart::Tool {
+            id: id.into(),
+            call: harness_proto::ToolCall::Unknown {
+                name: "mcp__standardharness__list_screens".into(),
+                input: None,
+            },
+            is_error: false,
+            resolved: true,
+            output: None,
+            diff: None,
+            output_ref: None,
+            output_bytes: None,
+            diff_ref: None,
+            diff_stats: None,
+            subagent_ref: None,
+            subagent_status: None,
+            subagent_tail: None,
+            view: None,
+            mcp_app,
+        };
+        let good = McpAppRef::new(
+            "standardharness",
+            "ui://standardharness/review-studio.html",
+            "list_screens",
+            Some("Review Studio"),
+            Some(serde_json::json!({ "status": "waiting" })),
+            Some(serde_json::json!({ "count": 1 })),
+        )
+        .unwrap();
+        let bad = McpAppRef {
+            server_name: "../evil".into(),
+            resource_uri: "https://evil.example/x.html".into(),
+            tool_name: "list_screens".into(),
+            title: None,
+            tool_input: None,
+            tool_result: None,
+        };
+        let mut parts = vec![tool("a", None), tool("b", None)];
+        w.sync(&parts).unwrap();
+        parts = vec![tool("a", Some(good.clone())), tool("b", Some(bad))];
+        w.sync(&parts).unwrap();
+        let apps: Vec<_> = doc.read_entries().unwrap()[0]
+            .parts
+            .iter()
+            .map(|p| match p {
+                MessagePart::Tool { mcp_app, .. } => mcp_app.clone(),
+                _ => None,
+            })
+            .collect();
+        // What round-trips is the identifiers-only form.
+        assert_eq!(apps, vec![Some(good.identifiers_only()), None]);
+    }
+
+    fn max_payload_app() -> harness_proto::McpAppRef {
+        let big = serde_json::json!({
+            "apiKey": "synthetic-secret",
+            "blob": "x".repeat(harness_proto::MCP_APP_MAX_PAYLOAD_BYTES - 64)
+        });
+        let app = harness_proto::McpAppRef::new(
+            "standardharness",
+            "ui://standardharness/review-studio.html",
+            "list_screens",
+            Some(&"T".repeat(400)),
+            Some(big.clone()),
+            Some(big),
+        )
+        .unwrap();
+        assert!(app.tool_input.is_some() && app.tool_result.is_some());
+        app
+    }
+
+    /// M4: a synced `mcpApp` carries identifiers only, so a part stays far
+    /// under the inline cap and no tool argument reaches other devices. On
+    /// the PR head this part was 524,443 bytes, over `MSG_INLINE_MAX`.
+    #[test]
+    fn a_synced_mcp_app_part_carries_identifiers_only_under_the_inline_cap() {
+        let part = MessagePart::Tool {
+            id: "a".into(),
+            call: harness_proto::ToolCall::Unknown {
+                name: "mcp__standardharness__list_screens".into(),
+                input: None,
+            },
+            is_error: false,
+            resolved: true,
+            output: None,
+            diff: None,
+            output_ref: None,
+            output_bytes: None,
+            diff_ref: None,
+            diff_stats: None,
+            subagent_ref: None,
+            subagent_status: None,
+            subagent_tail: None,
+            view: None,
+            mcp_app: Some(max_payload_app()),
+        };
+        let written = serde_json::to_string(&to_doc_part(&part).unwrap()).unwrap();
+        assert!(written.len() < 2048, "{} bytes", written.len());
+        assert!(written.len() <= crate::constants::MSG_INLINE_MAX);
+        for leaked in ["toolInput", "toolResult", "synthetic-secret"] {
+            assert!(!written.contains(leaked), "{leaked} in {written}");
+        }
+
+        // Through the segment writer and back.
+        let doc = SessionDoc::init("c1").unwrap();
+        let mut w = SegmentWriter::begin(&doc, "e1", "dev", 1).unwrap();
+        w.sync(std::slice::from_ref(&part)).unwrap();
+        let read = read_mcp_app(doc.read_entries().unwrap()[0].parts[0].clone()).unwrap();
+        assert_eq!(read, max_payload_app().identifiers_only());
+
+        // An older peer's doc that still carries payloads: they're dropped on read.
+        let old = serde_json::to_value(max_payload_app()).unwrap();
+        let read = read_mcp_app(from_doc_part(tool_doc_part(old.clone()))).unwrap();
+        assert_eq!((read.tool_input, read.tool_result), (None, None));
+        let salvaged = salvage_part(
+            &serde_json::json!({
+                "id": "a",
+                "call": { "kind": "unknown", "name": "mcp__standardharness__list_screens" },
+                "mcpApp": old,
+            }),
+            "e1",
+            0,
+        )
+        .unwrap();
+        let read = read_mcp_app(salvaged).unwrap();
+        assert_eq!((read.tool_input, read.tool_result), (None, None));
+    }
+
+    fn synced_mcp_app(extra_key: &str, extra: serde_json::Value) -> serde_json::Value {
+        let mut app = serde_json::json!({
+            "serverName": "standardharness",
+            "resourceUri": "ui://standardharness/review-studio.html",
+            "toolName": "list_screens",
+        });
+        app[extra_key] = extra;
+        app
+    }
+
+    fn tool_doc_part(mcp_app: serde_json::Value) -> DocPartJson {
+        DocPartJson {
+            id: "a".into(),
+            kind: "tool".into(),
+            call: Some(serde_json::json!({
+                "kind": "unknown",
+                "name": "mcp__standardharness__list_screens"
+            })),
+            is_error: Some(false),
+            mcp_app: Some(mcp_app),
+            ..Default::default()
+        }
+    }
+
+    fn read_mcp_app(part: MessagePart) -> Option<harness_proto::McpAppRef> {
+        match part {
+            MessagePart::Tool { mcp_app, .. } => mcp_app,
+            other => panic!("expected a tool part, got {other:?}"),
+        }
+    }
+
+    /// M1: a peer's doc carrying a deeply nested `mcpApp` (in a payload or an
+    /// unknown field) is dropped on both read paths, not passed along. On the
+    /// PR head a 100-deep `toolInput` came through.
+    #[test]
+    fn a_deeply_nested_synced_mcp_app_is_dropped() {
+        let mut deep = serde_json::json!(1);
+        for _ in 0..100 {
+            deep = serde_json::json!([deep]);
+        }
+        for key in ["toolInput", "toolResult", "unknownField"] {
+            let app = synced_mcp_app(key, deep.clone());
+            assert_eq!(
+                read_mcp_app(from_doc_part(tool_doc_part(app.clone()))),
+                None,
+                "{key}"
+            );
+            let salvaged = salvage_part(
+                &serde_json::json!({
+                    "id": "a",
+                    "call": { "kind": "unknown", "name": "mcp__standardharness__list_screens" },
+                    "mcpApp": app,
+                }),
+                "e1",
+                0,
+            )
+            .expect("the tool part itself survives");
+            assert_eq!(read_mcp_app(salvaged), None, "{key}");
+        }
+        // A shallow one still reads.
+        let ok = synced_mcp_app("unknownField", serde_json::json!([[1]]));
+        assert!(read_mcp_app(from_doc_part(tool_doc_part(ok))).is_some());
     }
 
     #[test]
@@ -2463,6 +2688,7 @@ mod tests {
             subagent_status: None,
             subagent_tail: None,
             view: None,
+            mcp_app: None,
         };
         w.sync(std::slice::from_ref(&part)).unwrap();
         if let MessagePart::Tool {
@@ -2531,6 +2757,7 @@ mod tests {
             subagent_status: None,
             subagent_tail: None,
             view: None,
+            mcp_app: None,
         };
         let parts = vec![
             tool(
@@ -2875,6 +3102,7 @@ mod tests {
                 subagent_status: None,
                 subagent_tail: None,
                 view: None,
+                mcp_app: None,
             }],
             created_at: 1,
             device_id: "dev-a".into(),

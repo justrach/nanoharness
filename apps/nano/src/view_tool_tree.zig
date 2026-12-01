@@ -102,6 +102,24 @@ pub fn row(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, p: *con
     rowImpl(c, a, k, e, p, parent, .{ .next = if (last) null else 1 });
 }
 
+/// A tool row's launcher for the MCP app its result carries: its own
+/// control, so the row keeps its result and output. Named for what it opens.
+fn openAppButton(c: *ui.Context, a: *App, k: theme.Colors, p: *const tr.Part, parent: ?[]const u8, h: f32) void {
+    const owner = parent orelse return;
+    const m = if (p.mcp_app) |*m| m else return;
+    const name = if (m.title) |t| (if (t.len > 0) t else m.server_name) else m.server_name;
+    ui.key(c, c.print("open-app/{s}", .{p.id}));
+    var hit = kit.pressFeedback(ui.div(c).row().h(h).px(2).itemsCenter().control());
+    hit = @import("view_tooltip.zig").on(hit, k, .{ .text = c.print("Open {s} from {s}", .{ name, m.server_name }) });
+    const clicked = @import("control_behavior.zig").activate(c, hit, k, c.print("Open {s}", .{name}), true, false);
+    defer hit.end();
+    const pill = ui.div(c).row().h(@min(h, 22)).px(8).gap(5).itemsCenter().rounded(6).border(if (hit.hovered()) k.border_strong else k.border).borderW(1).bg(if (hit.hovered()) k.hover else ui.Color.transparent);
+    defer pill.end();
+    icons.icon(c, .widget, 12, if (hit.hovered()) k.text else k.muted, 0);
+    ui.text(c, "Open app", kit.style(c, 12, 16, .{ .color = if (hit.hovered()) k.text else k.muted }));
+    if (clicked) @import("app_mcp_apps.zig").openFromPart(a, owner, p.id, m, p.output, p.saved_view);
+}
+
 fn rowImpl(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, p: *const tr.Part, parent: ?[]const u8, arrival: Arrival) void {
     const aw = @import("agent_work.zig");
     const vaw = @import("view_agent_work.zig");
@@ -110,7 +128,9 @@ fn rowImpl(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, p: *con
     const ag_state = if (p.agent) aw.resolveAgentState(if (live_prog) |lp| lp.state else null, p.subagent_status, p.resolved, p.is_error, e.status == .streaming) else .completed;
     const ag_running = p.agent and ag_state == .running;
     const agent_linked = (p.agent or p.agent_communication) and p.subagent_ref.len > 0 and p.subagent_title.len > 0 and parent != null;
-    const view_linked = p.saved_view != null and parent != null;
+    // A live MCP app keeps its row ordinary (result trail, expandable
+    // output) and opens from its own "Open app" control (`openAppButton`).
+    const view_linked = p.saved_view != null and p.mcp_app == null and parent != null;
     const linked = agent_linked or view_linked;
     const ordinary = p.kind == .tool and !p.agent and !view_linked;
     const detail_key = c.print("detail/{s}/{s}/{s}", .{ parent orelse "", e.id, p.id });
@@ -170,6 +190,7 @@ fn rowImpl(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, p: *con
             defer top.end();
             ui.text(c, p.chip, kit.style(c, 12.5, 18, .{ .weight = .medium, .color = color }));
             ui.spacer(c);
+            openAppButton(c, a, k, p, parent, 18);
             if (has_trail) chrome.trailCompact(c, k, result, if (result.washed()) arrival.row.wash(c.time, c.reduced_motion) else 1, true);
             if (has_chevron) {
                 const slot = ui.div(c).row().size(14, 14).center();
@@ -220,6 +241,7 @@ fn rowImpl(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, p: *con
             } else kit.fadeText(c, raw, kit.style(c, if (ordinary) 12 else 15, if (ordinary) 18 else 20, .{ .mono = ordinary, .color = k.muted }), @max(room, 0));
             if ((running or ag_running) and !c.reduced_motion) kit.loaderFrame(c, 0.080);
         }
+        openAppButton(c, a, k, p, parent, rules.row_height - 4);
         // Reserving a real end column prevents a long command/path from
         // painting under either a result wash or the disclosure chevron.
         if (has_trail) {

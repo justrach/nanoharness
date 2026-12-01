@@ -120,6 +120,10 @@ mod tests {
         ),
         ("engine/src/http_error.rs", "error formatting helper"),
         ("engine/src/localhost_view/browser.rs", "loopback preview"),
+        (
+            "engine/src/mcp_apps.rs",
+            "MCP servers the user configured, when they list or open an app",
+        ),
         ("engine/src/simulators/mod.rs", "loopback simulator helper"),
         (
             "engine/src/workspace_host.rs",
