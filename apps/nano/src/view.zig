@@ -487,7 +487,7 @@ fn chatPanel(c: *ui.Context, a: *App, k: theme.Colors) void {
 
 pub const undo_toast_h: f32 = 36;
 
-/// Where the archive Undo toast sits: centred across the window, 8 below
+/// Where the Undo toast sits: centred across the window, 8 below
 /// the top of the panes, in a normal window and in fullscreen alike, and
 /// never wider than the window less 16.
 pub fn undoToastRect(window_w: f32, panes_top: f32, content_w: f32) ui.Rect {
@@ -504,16 +504,43 @@ test "perceived speed: the Undo toast is centred under the top of the panes and 
     try std.testing.expectEqual(@as(f32, 8), narrow.x);
 }
 
-/// The archive Undo toast, over every layout: an archive from the palette
-/// or a shortcut offers Undo with the sidebar closed or in fullscreen too.
+/// Which Undo the window's toast offers: the archive's or the queue
+/// removal's (app_optimistic.zig). There is one toast; a newer Undo
+/// replaces an older one (`State.setUndo`, `State.setQueueUndo`), and if
+/// both were ever set the one that expires last, the newer, wins.
+pub const UndoToastKind = enum { archive, queue_remove };
+
+pub fn undoToastKind(archive_expires: ?f64, queue_expires: ?f64) ?UndoToastKind {
+    const q = queue_expires orelse return if (archive_expires != null) .archive else null;
+    const ar = archive_expires orelse return .queue_remove;
+    return if (q >= ar) .queue_remove else .archive;
+}
+
+test "perceived speed: one Undo toast, the newer of an archive and a queue removal" {
+    try std.testing.expectEqual(@as(?UndoToastKind, null), undoToastKind(null, null));
+    try std.testing.expectEqual(@as(?UndoToastKind, .archive), undoToastKind(5, null));
+    try std.testing.expectEqual(@as(?UndoToastKind, .queue_remove), undoToastKind(null, 5));
+    try std.testing.expectEqual(@as(?UndoToastKind, .queue_remove), undoToastKind(5, 6));
+    try std.testing.expectEqual(@as(?UndoToastKind, .archive), undoToastKind(7, 6));
+}
+
+/// The Undo toast, over every layout: an archive from the palette or a
+/// shortcut, or a queued prompt's removal, offers Undo with the sidebar
+/// closed or in fullscreen too.
 fn undoToast(c: *ui.Context, a: *App, k: theme.Colors) void {
-    const u = a.optimistic.undo orelse return;
-    if (c.time >= u.expires_at) return a.optimistic.clearUndo(a.gpa);
-    c.frameIn(@floatCast(u.expires_at - c.time));
-    const label = u.label[0..u.label_len];
+    const opt = @import("app_optimistic.zig");
+    const o = &a.optimistic;
+    if (o.undo) |u| if (c.time >= u.expires_at) o.clearUndo(a.gpa);
+    if (o.queue_undo) |u| if (c.time >= u.expires_at) o.clearQueueUndo(a.gpa);
+    const kind = undoToastKind(if (o.undo) |u| u.expires_at else null, if (o.queue_undo) |u| u.expires_at else null) orelse return;
+    const expires_at, const label = switch (kind) {
+        .archive => .{ o.undo.?.expires_at, o.undo.?.label[0..o.undo.?.label_len] },
+        .queue_remove => .{ o.queue_undo.?.expires_at, o.queue_undo.?.label[0..o.queue_undo.?.label_len] },
+    };
+    c.frameIn(@floatCast(expires_at - c.time));
     const text_st: ui.TextStyle = .{ .size = 11.5, .color = k.text.alpha(0.9) };
     const undo_st: ui.TextStyle = .{ .size = 11.5, .weight = theme.ui_medium_weight, .color = k.accent };
-    const content_w = 1 + 10 + @ceil(c.text.width(label, text_st)) + 8 + 8 + @ceil(c.text.width("Undo", undo_st)) + 8 + 10 + 1;
+    const content_w = 1 + 10 + @ceil(c.text.width(label, text_st)) + 8 + 8 + @ceil(c.text.width("Undo", undo_st)) + 8 + 8 + 20 + 10 + 1;
     const r = undoToastRect(c.size.w, a.view.chrome.y, content_w);
     ui.key(c, "undo-toast");
     const card = kit.shadowLg(ui.div(c).fixed().offset(r.x, r.y).size(r.w, r.h).row().px(10).gap(8).itemsCenter().rounded(8)
@@ -524,12 +551,34 @@ fn undoToast(c: *ui.Context, a: *App, k: theme.Colors) void {
         defer tbox.end();
         ui.text(c, label, text_st);
     }
-    ui.key(c, "undo-toast-btn");
-    const btn = ui.div(c).row().px(8).py(3).rounded(6).bg(k.ink(if (k.dark) 0.10 else 0.07)).hover(k.selected);
-    defer btn.end();
-    ui.text(c, "Undo", undo_st);
-    if (@import("control_behavior.zig").activate(c, btn.control(), k, "Undo", true, false)) {
-        @import("app_optimistic.zig").undoArchive(a);
+    var action: enum { none, undo, dismiss } = .none;
+    {
+        ui.key(c, "undo-toast-btn");
+        const btn = ui.div(c).row().px(8).py(3).rounded(6).bg(k.ink(if (k.dark) 0.10 else 0.07)).hover(k.selected);
+        defer btn.end();
+        ui.text(c, "Undo", undo_st);
+        if (@import("control_behavior.zig").activate(c, btn.control(), k, "Undo", true, false)) action = .undo;
+    }
+    {
+        ui.key(c, "undo-toast-dismiss");
+        const rm = ui.div(c).row().w(20).h(20).center().rounded(5).hover(k.ink(0.08));
+        defer rm.end();
+        if (@import("control_behavior.zig").activate(c, rm.control(), k, "Dismiss", true, false)) action = .dismiss;
+        ui.text(c, "×", .{ .size = 12, .color = k.muted });
+    }
+    switch (action) {
+        .none => {},
+        .undo => switch (kind) {
+            .archive => opt.undoArchive(a),
+            .queue_remove => opt.undoQueueRemove(a),
+        },
+        .dismiss => switch (kind) {
+            .archive => {
+                o.clearUndo(a.gpa);
+                a.redraw();
+            },
+            .queue_remove => opt.dismissQueueUndo(a),
+        },
     }
 }
 

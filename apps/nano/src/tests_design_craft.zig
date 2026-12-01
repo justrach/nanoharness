@@ -422,6 +422,70 @@ test "perceived speed: the archive Undo toast shows with the sidebar closed and 
     }
 }
 
+fn countText(t: *ui.Tester, text: []const u8) usize {
+    var n: usize = 0;
+    for (t.ctx.nodes.items) |node| switch (node.content) {
+        .text => |tx| if (std.mem.eql(u8, tx.str, text)) {
+            n += 1;
+        },
+        else => {},
+    };
+    return n;
+}
+
+test "perceived speed: a queued prompt's removal and an archive share one window Undo toast" {
+    const queue = @import("queue.zig");
+    for ([_]bool{ false, true }) |fullscreen| {
+        var h: Harness = undefined;
+        try h.init(true);
+        defer h.deinit();
+        h.a.openChat("c-1", null);
+        h.a.caps.queue = true;
+        h.a.caps.actions = true;
+        const rows = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+            \\{"items":[{"id":"q-1","text":"Add retry jitter benchmark"},{"id":"q-2","text":"Update timeout docs"}]}
+        , .{});
+        defer rows.deinit();
+        try h.a.queue.replace(queue.items(rows.value));
+        h.a.engine.scene = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+            \\{"RemoveQueuedMessage":{"removed":true},"QueueMessage":{"id":"q-3"},"Mutate":{"ok":true}}
+        , .{});
+        h.a.view.sidebar_open = false;
+        if (fullscreen) h.a.setFullScreen(true);
+        h.t.moveTo(600, 400);
+        h.t.settle(0.5);
+        // The removal's Undo is the window's toast, with the sidebar closed
+        // and in fullscreen.
+        h.a.queueRemove("q-1");
+        h.t.frame();
+        try testing.expect(h.t.hasText("Queued prompt removed"));
+        try testing.expectEqual(@as(usize, 1), countText(&h.t, "Undo"));
+        // An archive now replaces it: one toast, never two stacked.
+        h.a.setArchived("c-2", true);
+        h.t.frame();
+        try testing.expect(h.t.hasText("Session archived"));
+        try testing.expect(!h.t.hasText("Queued prompt removed"));
+        try testing.expectEqual(@as(usize, 1), countText(&h.t, "Undo"));
+        try h.t.clickText("Undo");
+        h.t.frame();
+        try testing.expect(!h.a.findChat("c-2").?.archived);
+        try testing.expectEqual(@as(usize, 0), countText(&h.t, "Undo"));
+        // And the other way round; its Undo puts the prompt back.
+        h.a.queueRemove("q-2");
+        h.t.frame();
+        try testing.expect(h.t.hasText("Queued prompt removed"));
+        try h.t.clickText("Undo");
+        h.t.frame();
+        try testing.expect(!h.t.hasText("Queued prompt removed"));
+        var requeued: usize = 0;
+        for (h.a.engine.sent.items) |req| {
+            if (std.mem.indexOf(u8, req, "\"method\":\"QueueMessage\"") != null and
+                std.mem.indexOf(u8, req, "Update timeout docs") != null) requeued += 1;
+        }
+        try testing.expectEqual(@as(usize, 1), requeued);
+    }
+}
+
 test "design craft: diff review tracks hunk signatures, comments, shortcuts, and culls offscreen files" {
     const panels = @import("app_panels.zig");
     const diff_mod = @import("diff.zig");
