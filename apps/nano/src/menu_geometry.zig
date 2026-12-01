@@ -403,3 +403,30 @@ test "menu-aim the tracker records movement, idle time and a ring of trail point
     try testing.expect(t.previous() == null);
     try testing.expectEqual(@as(u8, 0), t.trail_len);
 }
+
+test "menu-aim a still pointer keeps judging its last step, not a step of zero" {
+    // Toward the submenu, then still: held until the stall ends.
+    var t: Tracker = .{};
+    t.note(.{ .x = 40, .y = 24 }, 1.00);
+    t.note(.{ .x = 110, .y = 70 }, 1.02);
+    t.note(.{ .x = 110, .y = 70 }, 1.10);
+    try testing.expectEqual(Hold.hold, decide(aim_opts, t.current.?, t.previous(), 1.10, t.last_move_s, share_sub, false));
+    try testing.expectEqual(Hold.release, decide(aim_opts, t.current.?, t.previous(), 1.33, t.last_move_s, share_sub, false));
+    // Away from it, then still: released, and it stays released.
+    var u: Tracker = .{};
+    u.note(.{ .x = 110, .y = 70 }, 1.00);
+    u.note(.{ .x = 90, .y = 72 }, 1.02);
+    u.note(.{ .x = 90, .y = 72 }, 1.05);
+    try testing.expectEqual(Hold.release, decide(aim_opts, u.current.?, u.previous(), 1.05, u.last_move_s, share_sub, false));
+}
+
+test "menu-aim a submenu taller than its parent row keeps the whole near edge" {
+    // A 30-point row and a 400-point submenu that starts above it and ends
+    // far below: a steep path down toward the submenu's lower rows holds.
+    const tall: Rect = .{ .x = 300, .y = 40, .w = 200, .h = 400 };
+    const row_mid: Point = .{ .x = 180, .y = 120 };
+    try testing.expectEqual(Hold.hold, decide(aim_opts, .{ .x = 220, .y = 220 }, row_mid, 1.0, 0.98, tall, false));
+    try testing.expectEqual(Hold.hold, decide(aim_opts, .{ .x = 200, .y = 110 }, row_mid, 1.0, 0.98, tall, false));
+    // Straight down the parent stays outside.
+    try testing.expectEqual(Hold.release, decide(aim_opts, .{ .x = 180, .y = 220 }, row_mid, 1.0, 0.98, tall, false));
+}

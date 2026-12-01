@@ -328,6 +328,44 @@ test "menu kit: a moved pointer lights the row under it, else the keys' row stay
     try testing.expectEqual(@as(?usize, 2), litIndex(null, 2, true));
 }
 
+test "menu kit: while the pointer aims at a submenu, no row it crosses takes the cursor" {
+    // Row 0 owns the open submenu; the pointer, moving, crosses rows 1 and 2.
+    try testing.expectEqual(@as(?usize, 0), litIndexAiming(0, 1, true, true, false));
+    try testing.expectEqual(@as(?usize, 0), litIndexAiming(0, 2, true, true, false));
+    // The hold ends (a stall, or a step out of the triangle): the row under
+    // the pointer takes the cursor at once, even with the pointer still.
+    try testing.expectEqual(@as(?usize, 2), litIndexAiming(0, 2, false, false, true));
+    try testing.expectEqual(@as(?usize, 2), litIndexAiming(0, 2, true, false, false));
+    // A still pointer after the keys moved: the keys keep the light.
+    try testing.expectEqual(@as(?usize, 3), litIndexAiming(3, 2, false, false, false));
+    // Without a submenu it is `litIndex`.
+    for ([_]?usize{ null, 0, 4 }) |cur| for ([_]?usize{ null, 1 }) |hov| for ([_]bool{ false, true }) |moved| {
+        try testing.expectEqual(litIndex(cur, hov, moved), litIndexAiming(cur, hov, moved, false, false));
+    };
+}
+
+test "menu kit: a pointer's path through the triangle holds the cursor, its stall or turn releases it" {
+    // The same sequence `Aim.update` runs, without a window: a submenu to
+    // the right, then one that opened left near the window's right edge.
+    const cases = [_]struct { sub: ui.Rect, side: mg.Side, from: ui.Point, to: ui.Point, away: ui.Point }{
+        .{ .sub = .{ .x = 260, .y = 90, .w = 220, .h = 300 }, .side = .right, .from = .{ .x = 120, .y = 100 }, .to = .{ .x = 160, .y = 130 }, .away = .{ .x = 140, .y = 132 } },
+        .{ .sub = .{ .x = 40, .y = 90, .w = 220, .h = 300 }, .side = .left, .from = .{ .x = 420, .y = 100 }, .to = .{ .x = 380, .y = 130 }, .away = .{ .x = 400, .y = 132 } },
+    };
+    for (cases) |k| {
+        var path: mg.Tracker = .{};
+        path.note(k.from, 1.00);
+        path.note(k.to, 1.02);
+        const held = mg.shouldHoldSubmenu(k.to, path.previous().?, k.sub, k.side, 1.02, path.last_move_s, mg.default_idle_s);
+        try testing.expect(held);
+        try testing.expectEqual(@as(?usize, 0), litIndexAiming(0, 1, true, held, false));
+        // Stalled past the timeout.
+        try testing.expect(!mg.shouldHoldSubmenu(k.to, path.previous().?, k.sub, k.side, 1.02 + mg.default_idle_s, path.last_move_s, mg.default_idle_s));
+        // A step back, away from the submenu.
+        path.note(k.away, 1.04);
+        try testing.expect(!mg.shouldHoldSubmenu(k.away, path.previous().?, k.sub, k.side, 1.04, path.last_move_s, mg.default_idle_s));
+    }
+}
+
 test "menu kit: the keys step, wrap and pick the lit row" {
     try testing.expectEqual(@as(?usize, 0), step(null, 3, .down).cursor);
     try testing.expectEqual(@as(?usize, 2), step(null, 3, .up).cursor);
