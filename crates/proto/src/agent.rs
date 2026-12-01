@@ -705,7 +705,25 @@ pub enum ToolCall {
     },
 }
 
+/// Split an `mcp__<server>__<tool>` tool name into `(server, tool)`.
+pub fn split_mcp_tool_name(name: &str) -> Option<(&str, &str)> {
+    let rest = name.strip_prefix("mcp__")?;
+    let (server, tool) = rest.split_once("__")?;
+    (!server.is_empty() && !tool.is_empty()).then_some((server, tool))
+}
+
 impl ToolCall {
+    /// The MCP server this call ran on, from the call's own identity:
+    /// `Mcp { server }`, or an `Unknown` tool named `mcp__<server>__<tool>`.
+    /// The one source of truth for which server an MCP App belongs to.
+    pub fn mcp_server(&self) -> Option<&str> {
+        match self {
+            ToolCall::Mcp { server, .. } => Some(server.as_str()),
+            ToolCall::Unknown { name, .. } => split_mcp_tool_name(name).map(|(server, _)| server),
+            _ => None,
+        }
+    }
+
     /// A subagent SPAWN call — the `Agent[: <description>]` naming convention
     /// every driver decodes its spawn tool into (claude/codex `Task`, cursor
     /// `task`, grok `spawn_subagent`, opencode `task`). This is the single
