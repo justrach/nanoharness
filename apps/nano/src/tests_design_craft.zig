@@ -513,3 +513,122 @@ test "design craft: unified activity pills and Zen view-menu subtraction" {
     try testing.expect(!h.t.hasText("Agent icon"));
     try testing.expect(h.t.hasText("Archived"));
 }
+
+test "design craft: optimistic queue removal shows Undo toast, survives stale WatchQueue, and rolls back on error" {
+    const opt = @import("app_optimistic.zig");
+    const queue = @import("queue.zig");
+
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+
+    h.a.openChat("c-1", null);
+    h.a.caps.queue = true;
+    h.a.caps.actions = true;
+    const q_val = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\{"items":[{"id":"q-1","text":"Add retry jitter benchmark"},{"id":"q-2","text":"Update timeout docs"}]}
+    , .{});
+    defer q_val.deinit();
+    try h.a.queue.replace(queue.items(q_val.value));
+    h.a.engine.scene = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\{"RemoveQueuedMessage":{"$seq":[{"removed":true},{"$err":"queue locked"}]},"QueueMessage":{"id":"q-3"}}
+    , .{});
+    h.t.frame();
+    try testing.expect(h.t.hasText("Add retry jitter benchmark"));
+    try testing.expect(h.t.hasText("Update timeout docs"));
+
+    // Removing q-1 updates UI state immediately and survives a stale WatchQueue snapshot while in-flight.
+    h.a.queueRemove("q-1");
+    try testing.expectEqual(@as(usize, 1), h.a.queue.items.len);
+    try testing.expectEqualStrings("q-2", h.a.queue.items[0].id);
+
+    try h.a.queue.replace(queue.items(q_val.value));
+    opt.reconcileQueue(&h.a);
+    try testing.expectEqual(@as(usize, 1), h.a.queue.items.len);
+    try testing.expectEqualStrings("q-2", h.a.queue.items[0].id);
+
+    // Frame renders the Undo toast above the composer and pumps the ok reply.
+    h.t.frame();
+    try testing.expect(!h.t.hasText("Add retry jitter benchmark"));
+    try testing.expect(h.t.hasText("Queued prompt removed"));
+    try testing.expect(h.t.hasText("Undo"));
+
+    try h.t.clickText("Undo");
+    h.t.frame();
+    try testing.expect(!h.t.hasText("Queued prompt removed"));
+    var requeued: usize = 0;
+    for (h.a.engine.sent.items) |req| {
+        if (std.mem.indexOf(u8, req, "\"method\":\"QueueMessage\"") != null and
+            std.mem.indexOf(u8, req, "Add retry jitter benchmark") != null)
+        {
+            requeued += 1;
+        }
+    }
+    try testing.expectEqual(@as(usize, 1), requeued);
+
+    // Server error on RemoveQueuedMessage restores the row and surfaces an error notice.
+    h.a.queueRemove("q-2");
+    try testing.expectEqual(@as(usize, 0), h.a.queue.items.len);
+    _ = h.a.engine.pump();
+    h.t.frame();
+    try testing.expectEqual(@as(usize, 1), h.a.queue.items.len);
+    try testing.expectEqualStrings("q-2", h.a.queue.items[0].id);
+    try testing.expect(!h.t.hasText("Queued prompt removed"));
+    try testing.expect(h.a.noticeText() != null);
+}
+
+test "design craft: optimistic session interrupt shows Stopping state, deduplicates clicks, clears on idle, and rolls back on error" {
+    const opt = @import("app_optimistic.zig");
+    const composer_view = @import("view_composer.zig");
+
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+
+    h.a.openChat("c-1", null);
+    const work_sess = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\[{"chatId":"c-1","status":"working","updatedAt":"2026-12-01T00:00:00Z"}]
+    , .{});
+    defer work_sess.deinit();
+    try h.a.sessions.replace(work_sess.value);
+    h.a.engine.scene = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\{"QueueCommand":{"$seq":[{"ok":true},{"$err":"busy"}]}}
+    , .{});
+    h.t.frame();
+
+    // Two rapid interrupt calls before pump produce only one QueueCommand RPC and enter Stopping state immediately.
+    h.a.interrupt();
+    h.a.interrupt();
+    try testing.expect(h.a.optimistic.isStopping("c-1"));
+    try testing.expectEqual(composer_view.SendButton{ .stop = true, .stopping = true, .dimmed = true, .acts = false }, composer_view.sendButton(.{ .empty = true, .running = true, .stopping = true }));
+    var sent_interrupts: usize = 0;
+    for (h.a.engine.sent.items) |req| {
+        if (std.mem.indexOf(u8, req, "\"method\":\"QueueCommand\"") != null) sent_interrupts += 1;
+    }
+    try testing.expectEqual(@as(usize, 1), sent_interrupts);
+    h.t.frame();
+    try testing.expect(h.t.hasText("Stopping…"));
+
+    // Ack keeps Stopping state active until session leaves working status.
+    _ = h.a.engine.pump();
+    try testing.expect(h.a.optimistic.isStopping("c-1"));
+
+    const idle_sess = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\[{"chatId":"c-1","status":"idle","updatedAt":"2026-12-01T00:00:01Z"}]
+    , .{});
+    defer idle_sess.deinit();
+    try h.a.sessions.replace(idle_sess.value);
+    opt.reconcileSessions(&h.a);
+    h.t.frame();
+    try testing.expect(!h.a.optimistic.isStopping("c-1"));
+    try testing.expect(!h.t.hasText("Stopping…"));
+
+    // Error on interrupt rolls back stopping state and surfaces error notice.
+    try h.a.sessions.replace(work_sess.value);
+    h.a.interrupt();
+    try testing.expect(h.a.optimistic.isStopping("c-1"));
+    _ = h.a.engine.pump();
+    h.t.frame();
+    try testing.expect(!h.a.optimistic.isStopping("c-1"));
+    try testing.expect(h.a.noticeText() != null);
+}
