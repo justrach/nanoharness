@@ -216,6 +216,11 @@ pub const View = struct {
     ref_loading: bool = false,
     ref_space: ?[]u8 = null,
     refs: std.ArrayList([]u8) = .empty,
+    /// The branch menu's search, whether it was open last frame, and the
+    /// keys' row waiting to be scrolled into view.
+    ref_query: nanoui.ui.TextBuffer = .{},
+    ref_was_open: bool = false,
+    ref_reveal: bool = false,
     account_menu: bool = false,
     /// Where the controls that open popovers were, as last laid out.
     filter_anchor: ?nanoui.ui.Rect = null,
@@ -375,6 +380,7 @@ pub const View = struct {
 
     pub fn deinit(v: *View, gpa: Allocator) void {
         @import("text_buffer.zig").deinit(&v.settings_search);
+        @import("text_buffer.zig").deinit(&v.ref_query);
         @import("text_buffer.zig").deinit(&v.subagent_steer);
         v.project_setup.deinit();
         v.open_chooser.deinit();

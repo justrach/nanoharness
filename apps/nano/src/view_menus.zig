@@ -37,11 +37,13 @@ pub fn keys(c: *ui.Context, a: *App) bool {
     if (count > 0) {
         if (c.shortcut(.{ .key = S.down })) {
             v.header_menu_cursor = rules.menuStep(v.header_menu_cursor, count, 1) orelse 0;
+            v.ref_reveal = v.ref_menu;
             a.redraw();
             return true;
         }
         if (c.shortcut(.{ .key = S.up })) {
             v.header_menu_cursor = rules.menuStep(v.header_menu_cursor, count, -1) orelse 0;
+            v.ref_reveal = v.ref_menu;
             a.redraw();
             return true;
         }
@@ -57,6 +59,11 @@ pub fn keys(c: *ui.Context, a: *App) bool {
 pub fn menus(c: *ui.Context, a: *App, k: theme.Colors) void {
     const strip = @import("view_tab_strip.zig");
     const v = &a.view;
+    if (!v.ref_menu and v.ref_was_open) {
+        // Closed: its search hands the keys back to the composer.
+        v.ref_was_open = false;
+        v.focus_composer = true;
+    }
     // Footer triggers retain their own anchor, but use the same retained,
     // keyboard-accessible project search rather than a second flat list.
     if (v.space_menu) if (v.space_anchor) |anchor| {
@@ -187,18 +194,68 @@ fn onRefs(a: *App, _: u64, reply: @import("rpc.zig").Reply) void {
     a.redraw();
 }
 
+/// The branch menu's rows for `query`: Default branch (null) while it's
+/// empty, then the branches it matches, best first (`rules.matchRank`), as
+/// indices into `refs`.
+pub fn branchRows(gpa: std.mem.Allocator, refs: []const []const u8, query: []const u8) ![]?usize {
+    const found = try @import("view_menu_kit.zig").rankedMatches(gpa, refs, query);
+    defer gpa.free(found);
+    var out: std.ArrayList(?usize) = .empty;
+    errdefer out.deinit(gpa);
+    if (std.mem.trim(u8, query, " \t").len == 0) try out.append(gpa, null);
+    for (found) |i| try out.append(gpa, i);
+    return out.toOwnedSlice(gpa);
+}
+
 fn refMenu(c: *ui.Context, a: *App, k: theme.Colors, r: ui.Rect, cursor_node: *?u32) void {
     const v = &a.view;
     const w: f32 = 240;
     const row_h: f32 = 32;
-    const total: usize = 1 + v.refs.items.len;
-    const list_h: f32 = @min(@as(f32, @floatFromInt(total)) * row_h, 256);
-    const h: f32 = list_h + 12;
+    const field_h: f32 = 36;
+    // Opened: the search starts empty with the keys, on the branch in use.
+    const opening = !v.ref_was_open;
+    if (opening) {
+        v.ref_was_open = true;
+        v.ref_query.clear();
+    }
+    var rows = branchRows(c.alloc(), v.refs.items, v.ref_query.text()) catch return;
+    if (opening) {
+        v.header_menu_cursor = 0;
+        for (rows, 0..) |row, i| if (row) |ix| if (a.new_ref) |cur| if (std.mem.eql(u8, cur, v.refs.items[ix])) {
+            v.header_menu_cursor = i;
+            v.ref_reveal = true;
+        };
+    }
+    const list_h: f32 = @max(row_h, @min(@as(f32, @floatFromInt(rows.len)) * row_h, 256));
+    const h: f32 = list_h + 12 + field_h;
     const x = rules.snapToWindow(r.x, w, c.size.w, 8);
     const y = upwardOrBelow(r, h, c.size.h);
     ui.key(c, "branch-popover");
     const m = panel(c, k, x, y, w);
     defer m.end();
+    {
+        ui.key(c, "branch-popover-search");
+        const field = ui.div(c).row().wFull().px(10).py(6).rounded(7).bg(k.ink(0.04));
+        defer field.end();
+        const field_id = c.peekId(null);
+        if (opening) c.focus = field_id;
+        const result = ui.textField(c, &v.ref_query, .{ .placeholder = "Search branches…", .placeholder_color = k.faint, .width = .fill, .bare = true, .size = 13 });
+        if (result.changed) {
+            // Typing starts the highlight and the scroll over.
+            rows = branchRows(c.alloc(), v.refs.items, v.ref_query.text()) catch return;
+            v.header_menu_cursor = 0;
+            v.ref_reveal = true;
+        }
+        // Return in the field picks the lit row, as a click would.
+        if (result.submitted) v.header_menu_activate = true;
+    }
+    if (rows.len == 0) {
+        const empty = ui.div(c).row().wFull().h(row_h).px(8).itemsCenter();
+        defer empty.end();
+        ui.text(c, if (v.refs.items.len == 0 and v.ref_loading) "Loading branches…" else "No branches match", .{ .size = 12, .color = k.faint });
+        return;
+    }
+    const total = rows.len;
 
     // Windowed scroll list so repos with 1,500+ branches build only the rows in view.
     var list_style: ui.Style = .{ .width = .fill, .height = .{ .px = list_h }, .direction = .column };
@@ -209,7 +266,19 @@ fn refMenu(c: *ui.Context, a: *App, k: theme.Colors, r: ui.Rect, cursor_node: *?
     defer ui.end(c);
     const scroll_id = c.node(@intCast(scroll_at)).id;
     const max_scroll = @max(0, @as(f32, @floatFromInt(total)) * row_h - list_h);
-    const offset = std.math.clamp(c.scroll.get(scroll_id) orelse 0, 0, max_scroll);
+    var offset = std.math.clamp(c.scroll.get(scroll_id) orelse 0, 0, max_scroll);
+    if (v.ref_reveal) {
+        // The keys' row brought into view, the folder menu's way.
+        v.ref_reveal = false;
+        const at = v.header_menu_cursor -| v.header_menu_rows;
+        const top = @as(f32, @floatFromInt(@min(at, total - 1))) * row_h;
+        const next = if (top < offset) top else if (top + row_h > offset + list_h) top + row_h - list_h else offset;
+        if (next != offset) {
+            offset = std.math.clamp(next, 0, max_scroll);
+            c.scroll.put(c.gpa, scroll_id, offset) catch {};
+            c.changed = true;
+        }
+    }
     const first = @min(total, @as(usize, @intFromFloat(@floor(@max(0, offset - row_h) / row_h))));
     const visible_count = @as(usize, @intFromFloat(@ceil(list_h / row_h))) + 3;
     const last = @min(total, first + visible_count);
@@ -217,7 +286,7 @@ fn refMenu(c: *ui.Context, a: *App, k: theme.Colors, r: ui.Rect, cursor_node: *?
     v.header_menu_rows += total;
     if (first > 0) _ = c.leaf(.{ .width = .fill, .height = .{ .px = @as(f32, @floatFromInt(first)) * row_h } }, .none, null);
     for (first..last) |idx| {
-        if (idx == 0) {
+        if (rows[idx] == null) {
             ui.key(c, "branch-opt-default");
             if (itemAt(c, a, k, .@"git-branch", "Default branch", a.new_ref == null, base_row + idx, cursor_node)) {
                 if (a.new_ref) |old| a.gpa.free(old);
@@ -226,8 +295,8 @@ fn refMenu(c: *ui.Context, a: *App, k: theme.Colors, r: ui.Rect, cursor_node: *?
                 a.redraw();
             }
         } else {
-            const branch = v.refs.items[idx - 1];
-            ui.key(c, c.print("branch-opt-{d}", .{idx - 1}));
+            const branch = v.refs.items[rows[idx].?];
+            ui.key(c, c.print("branch-opt-{d}", .{rows[idx].?}));
             const selected = if (a.new_ref) |cur| std.mem.eql(u8, cur, branch) else false;
             if (itemAt(c, a, k, .@"git-branch", branch, selected, base_row + idx, cursor_node)) {
                 const copy = a.gpa.dupe(u8, branch) catch return;

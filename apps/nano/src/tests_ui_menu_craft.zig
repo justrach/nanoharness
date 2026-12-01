@@ -508,3 +508,58 @@ test "menu craft: a row's shortcut badge follows the user's binding and the plat
     };
     try testing.expect(found);
 }
+
+// Item 6: the branch menu filters, and scrolls to the keys' row.
+
+test "menu craft: the branch menu's filter ranks matches and drops Default branch" {
+    const menus = @import("view_menus.zig");
+    const refs = [_][]const u8{ "main", "release/v2", "feature/remain", "develop" };
+    const all = try menus.branchRows(testing.allocator, &refs, "");
+    defer testing.allocator.free(all);
+    try testing.expectEqual(@as(usize, 5), all.len);
+    try testing.expect(all[0] == null);
+    const rel = try menus.branchRows(testing.allocator, &refs, "rel");
+    defer testing.allocator.free(rel);
+    try testing.expectEqual(@as(usize, 1), rel.len);
+    try testing.expectEqual(@as(?usize, 1), rel[0]);
+    const main = try menus.branchRows(testing.allocator, &refs, "main");
+    defer testing.allocator.free(main);
+    try testing.expectEqual(@as(?usize, 0), main[0]);
+}
+
+fn branchFixture(h: *Harness, n: usize) !void {
+    for (0..n) |i| {
+        var buf: [48]u8 = undefined;
+        try h.a.view.refs.append(h.a.gpa, try h.a.gpa.dupe(u8, try std.fmt.bufPrint(&buf, "feature/branch-{d:0>4}", .{i})));
+    }
+    try h.a.view.refs.append(h.a.gpa, try h.a.gpa.dupe(u8, "release/synthetic"));
+    h.a.view.ref_anchor = .{ .x = 300, .y = 700, .w = 120, .h = 24 };
+    h.a.view.ref_menu = true;
+    h.t.settle(0.3);
+}
+
+test "menu craft: typing in the branch menu filters it, and Return picks the first match" {
+    var h: Harness = undefined;
+    try h.init(.{});
+    defer h.deinit();
+    try branchFixture(&h, 1200);
+    try testing.expect(h.t.hasText("Default branch"));
+    h.t.typeText("release");
+    h.t.settle(0.3);
+    try testing.expect(!h.t.hasText("Default branch"));
+    try testing.expect(h.t.hasText("release/synthetic"));
+    try testing.expectEqual(@as(usize, 0), h.a.view.header_menu_cursor);
+    h.press(S.enter);
+    try testing.expect(!h.a.view.ref_menu);
+    try testing.expectEqualStrings("release/synthetic", h.a.new_ref orelse return error.NoRef);
+}
+
+test "menu craft: the keys' row in a long branch list scrolls into view" {
+    var h: Harness = undefined;
+    try h.init(.{});
+    defer h.deinit();
+    try branchFixture(&h, 1200);
+    // Up from the first row wraps to the last, far below the window.
+    h.press(S.up);
+    try testing.expect(h.t.hasText("release/synthetic"));
+}
