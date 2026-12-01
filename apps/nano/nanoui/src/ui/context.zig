@@ -110,6 +110,8 @@ pub const Context = struct {
     pixel_snap: bool = false,
     /// With pixel snapping, round text measurements up to device pixels too.
     pixel_snap_text: bool = true,
+    /// Trim the last frame's backing store when the next tree replaces it.
+    trim_frame_arena: bool = false,
     /// What draws the frames: Metal, OpenGL, or nanoui's own CPU renderer.
     renderer: []const u8 = if (@import("text.zig").portable) "CPU" else "Metal",
     /// Wait for the display's refresh when presenting (Windows' Direct3D 11).
@@ -396,7 +398,8 @@ pub const Context = struct {
             c.input.key = null;
         }
         scroll_mod.updateScrollbarDrag(c);
-        _ = c.arena.reset(.retain_capacity);
+        _ = c.arena.reset(if (c.trim_frame_arena) .{ .retain_with_limit = 64 * 1024 } else .retain_capacity);
+        c.trim_frame_arena = false;
         c.textures.clearRetainingCapacity();
         c.gradients.clearRetainingCapacity();
         c.nodes.clearRetainingCapacity();
