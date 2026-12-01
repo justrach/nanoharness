@@ -470,3 +470,41 @@ test "menu craft: the project actions menu answers Down and Return" {
     h.press(S.enter);
     try testing.expect(h.a.actions.editor != null);
 }
+
+// Item 5: a menu row shows the shortcut its action has, as bound.
+
+test "menu craft: a row's shortcut badge follows the user's binding and the platform" {
+    var h: Harness = undefined;
+    try h.init(.{});
+    defer h.deinit();
+    const mk = @import("view_menu_kit.zig");
+    const shortcuts = @import("shortcuts.zig");
+    var buf: [64]u8 = undefined;
+    var want: [64]u8 = undefined;
+    try testing.expectEqualStrings(shortcuts.platformBadge(&want, "mod-t"), mk.bindingBadge(&buf, &h.a.settings, "newSession"));
+    for (shortcuts.all) |sc| if (sc.slot == null and std.mem.eql(u8, sc.key, "newSession")) h.a.settings.setCombo(sc, "mod-shift-y");
+    try testing.expectEqualStrings(shortcuts.platformBadge(&want, "mod-shift-y"), mk.bindingBadge(&buf, &h.a.settings, "newSession"));
+    // Unbound by default: no badge.
+    try testing.expectEqualStrings("", mk.bindingBadge(&buf, &h.a.settings, "splitTerminalDown"));
+    try testing.expectEqualStrings("", mk.bindingBadge(&buf, &h.a.settings, "noSuchShortcut"));
+
+    // The panel menu's New tab shows it at the row's right end.
+    const strip = @import("view_tab_strip.zig");
+    strip.open(&h.a, .panel, .{ .chat = 0 }, .{ .x = 800, .y = 10, .w = 40, .h = 28 });
+    h.t.settle(0.3);
+    const row = lastText(&h.t, "New tab") orelse return error.TextNotFound;
+    const badge = shortcuts.platformBadge(&want, "mod-shift-y");
+    // Key glyphs are drawn in the system font as their own run: look for the
+    // badge's last ASCII run beside the label.
+    var tail_at: usize = badge.len;
+    while (tail_at > 0 and badge[tail_at - 1] < 0x80) tail_at -= 1;
+    const tail = badge[tail_at..];
+    var found = false;
+    for (h.t.ctx.nodes.items) |n| switch (n.content) {
+        .text => |tx| if (std.mem.eql(u8, tx.str, tail) and n.rect.x > row.x + row.w and @abs((n.rect.y + n.rect.h / 2) - (row.y + row.h / 2)) < 4) {
+            found = true;
+        },
+        else => {},
+    };
+    try testing.expect(found);
+}

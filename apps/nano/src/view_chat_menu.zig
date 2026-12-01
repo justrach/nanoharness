@@ -208,7 +208,9 @@ fn menu(c: *ui.Context, a: *App, k: theme.Colors) void {
                 close(a);
                 return setPinned(a, ch.id, !pinned);
             }
-            if (row(c, a, k, &cursor_node, .@"archive-minimalistic", "Archive", k.muted, k.text.alpha(0.9), false)) {
+            var key_buf: [64]u8 = undefined;
+            const archive_key = @import("view_menu_kit.zig").bindingBadge(&key_buf, &a.settings, "archiveSession");
+            if (rowHint(c, a, k, &cursor_node, .@"archive-minimalistic", "Archive", k.muted, k.text.alpha(0.9), false, archive_key)) {
                 close(a);
                 return a.setArchived(ch.id, true);
             }
@@ -266,6 +268,11 @@ fn copied(c: *ui.Context, a: *App, text: []const u8, note: []const u8) void {
 /// `menu_row`: a 16-point icon, 10 points, the label at 13; single active
 /// cursor highlight shared between pointer hover and arrow-key stepping.
 fn row(c: *ui.Context, a: *App, k: theme.Colors, cursor_node: *?u32, icon: icons.Name, label: []const u8, tint: ui.Color, color: ui.Color, onward: bool) bool {
+    return rowHint(c, a, k, cursor_node, icon, label, tint, color, onward, "");
+}
+
+/// `row` with its shortcut's badge at the right end.
+fn rowHint(c: *ui.Context, a: *App, k: theme.Colors, cursor_node: *?u32, icon: icons.Name, label: []const u8, tint: ui.Color, color: ui.Color, onward: bool, badge: []const u8) bool {
     const idx = a.view.chat_menu_rows;
     a.view.chat_menu_rows += 1;
     var r = ui.div(c).row().wFull().px(8).py(6).gap(10).itemsCenter().rounded(7);
@@ -287,6 +294,7 @@ fn row(c: *ui.Context, a: *App, k: theme.Colors, cursor_node: *?u32, icon: icons
         defer t.end();
         ui.text(c, label, .{ .size = 13, .line_height = 13 * phi, .color = if ((lit or r.hovered()) and color.r == k.text.r) k.text else color });
     }
+    @import("view_menu_kit.zig").hintText(c, k, badge);
     if (onward) icons.icon(c, .@"alt-arrow-right", 14, k.muted, 0);
     return activated or (a.view.chat_menu_activate and lit);
 }

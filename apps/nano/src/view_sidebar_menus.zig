@@ -364,6 +364,7 @@ fn projects(c: *ui.Context, a: *App, k: theme.Colors, r: ui.Rect) void {
         if (it.clicked()) picked = .add;
         icons.icon(c, .plus, 12, k.muted, 0);
         labelWeight(c, k, "New project", lit, .medium);
+        mk.bindingHint(c, &a.settings, k, "newProject");
     }
     if (picked) |p| activate(a, p);
 }
@@ -793,8 +794,12 @@ fn view(c: *ui.Context, a: *App, k: theme.Colors, r: ui.Rect) void {
             const hdr = ui.div(c).row().wFull().px(8).pt(4).pb(3).gap(6).itemsCenter();
             defer hdr.end();
             ui.text(c, tracked(c, "Mode"), .{ .size = 10, .line_height = 10 * phi, .weight = .semibold, .color = k.muted });
-            ui.spacer(c);
-            ui.text(c, "⇧⌘M", .{ .size = 10, .line_height = 13, .mono = true, .color = k.faint });
+            {
+                var buf: [64]u8 = undefined;
+                const badge = @import("shortcuts.zig").chordBadge(&buf, @import("shortcuts.zig").cycle_ui_mode);
+                ui.spacer(c);
+                kit.glyphText(c, c.alloc().dupe(u8, badge) catch "", .{ .size = 10, .line_height = 13, .color = k.faint });
+            }
             if (customized) {
                 ui.key(c, "sidebar-mode-reset");
                 const reset = ui.div(c).row().h(18).px(6).center().rounded(5).bg(k.ink(0.06)).hover(k.selected).control();

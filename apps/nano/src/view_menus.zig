@@ -284,7 +284,9 @@ fn accountMenu(c: *ui.Context, a: *App, k: theme.Colors, r: ui.Rect, cursor_node
         }
         separator(c, a, w);
     }
-    if (menuRow(c, a, k, cursor_node, .@"settings-minimalistic", k.muted, "Settings", 1)) @import("view_settings.zig").open(a);
+    var key_buf: [64]u8 = undefined;
+    const settings_key = @import("shortcuts.zig").chordBadge(&key_buf, .{ .key = ',', .cmd = true });
+    if (menuRowHint(c, a, k, cursor_node, .@"settings-minimalistic", k.muted, "Settings", 1, settings_key)) @import("view_settings.zig").open(a);
 }
 
 /// GPUI's line height, as a multiple of the text's size.
@@ -296,6 +298,11 @@ const card_inset: f32 = 4;
 /// A menu row (`popover::menu_row`): a 16-point icon, 10 points, the label
 /// at 13 points; a single active cursor wash follows pointer hover or keys.
 fn menuRow(c: *ui.Context, a: *App, k: theme.Colors, cursor_node: *?u32, icon: icons.Name, tint: ui.Color, label: []const u8, opacity: f32) bool {
+    return menuRowHint(c, a, k, cursor_node, icon, tint, label, opacity, "");
+}
+
+/// `menuRow` with its shortcut's badge at the right end.
+fn menuRowHint(c: *ui.Context, a: *App, k: theme.Colors, cursor_node: *?u32, icon: icons.Name, tint: ui.Color, label: []const u8, opacity: f32, badge: []const u8) bool {
     const v = &a.view;
     const idx = v.header_menu_rows;
     v.header_menu_rows += 1;
@@ -314,9 +321,12 @@ fn menuRow(c: *ui.Context, a: *App, k: theme.Colors, cursor_node: *?u32, icon: i
     defer row.end();
     const activated = @import("control_behavior.zig").activate(c, row.control(), k, label, true, lit);
     icons.icon(c, icon, 16, tint, 0);
-    const t = ui.div(c).row().grow().w(0).clip();
-    defer t.end();
-    ui.text(c, label, .{ .size = 13, .line_height = 13 * phi, .color = if (lit or row.hovered()) k.text else k.text.alpha(0.9) });
+    {
+        const t = ui.div(c).row().grow().w(0).clip();
+        defer t.end();
+        ui.text(c, label, .{ .size = 13, .line_height = 13 * phi, .color = if (lit or row.hovered()) k.text else k.text.alpha(0.9) });
+    }
+    @import("view_menu_kit.zig").hintText(c, k, badge);
     return activated or (v.header_menu_activate and lit);
 }
 
