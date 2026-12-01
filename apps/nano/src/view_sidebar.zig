@@ -1798,7 +1798,8 @@ fn sessionRowWith(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, 
         zenMonogramWith(c, k, ch, sp, 16);
         const time_w = if (hovered) @as(f32, 40) else c.text.width(time, .{ .size = 11 }) + 4;
         const far = remote(a, ch);
-        const title_w = @max(24, cardInnerW(a) - 8 - 16 - 16 - 14 - 16 - 12 - time_w - (if (!hovered and far) @as(f32, 18) else 0));
+        const queued = queuedLabel(c, a, ch.id);
+        const title_w = @max(24, cardInnerW(a) - 8 - 16 - 16 - 14 - 16 - 12 - time_w - (if (!hovered and far) @as(f32, 18) else 0) - queueChipW(c, queued));
         const tc = if (selected or hovered) k.text else if (ch.archived) k.text.alpha(0.55) else k.text.alpha(0.84);
         {
             const t = ui.div(c).row().grow().w(0).clip();
@@ -1815,6 +1816,7 @@ fn sessionRowWith(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, 
             if (m.clicked()) menu = true;
             icons.icon(c, .@"more-horizontal", 13, k.muted, 0);
         } else {
+            queueChip(c, k, queued);
             if (far) {
                 const b = ui.div(c).row().size(14, 14).center();
                 defer b.end();
@@ -1834,7 +1836,8 @@ fn sessionRowWith(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, 
         // In the frame's memory: the text is drawn after this returns.
         const time_w = if (hovered) 18 else c.text.width(time, .{ .size = 11 });
         const far = remote(a, ch);
-        const title_w = widthOf(a) - 16 - 16 - l.marksW() - 4 - 6 - time_w - (if (hovered or far) @as(f32, 22) else 0);
+        const queued = queuedLabel(c, a, ch.id);
+        const title_w = widthOf(a) - 16 - 16 - l.marksW() - 4 - 6 - time_w - (if (hovered or far) @as(f32, 22) else 0) - queueChipW(c, queued);
         const tc = if (selected or hovered) k.text else if (ch.archived) k.text.alpha(0.55) else k.text.alpha(0.8);
         {
             const t = ui.div(c).row().grow().w(0).clip();
@@ -1852,6 +1855,7 @@ fn sessionRowWith(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, 
             defer b.end();
             icons.icon(c, .@"remote-server", 13, k.muted.alpha(0.5), 0);
         }
+        queueChip(c, k, queued);
         {
             const tm = ui.div(c).row().pl(6);
             defer tm.end();
@@ -1876,6 +1880,32 @@ fn sessionRowWith(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, 
     const it = r.interaction();
     if (it.pressed and c.input.pressed) drag.press(c, a, ch.id, it.rect);
     if (r.clicked() and !drag.dragging(a)) a.openChatInTab(ch.id);
+}
+
+/// "2 queued" when follow-ups wait in a chat whose queue this client
+/// watches (app_queue.zig `queuedFor`); null otherwise.
+fn queuedLabel(c: *ui.Context, a: *const App, chat: []const u8) ?[]const u8 {
+    const n = @import("app_queue.zig").queuedFor(a, chat) orelse return null;
+    return @import("queue.zig").countLabel(c.alloc().alloc(u8, 24) catch return null, n);
+}
+
+const queue_chip_text: ui.TextStyle = .{ .size = 10, .line_height = 12, .weight = .medium, .tabular = true };
+
+/// The chip's width and the gap before it; 0 without one.
+fn queueChipW(c: *ui.Context, label: ?[]const u8) f32 {
+    const text = label orelse return 0;
+    return c.text.width(text, queue_chip_text) + 10 + 6;
+}
+
+/// Queued follow-ups as a quiet chip: a soft neutral tint behind muted
+/// text, never louder than the state glyph.
+fn queueChip(c: *ui.Context, k: theme.Colors, label: ?[]const u8) void {
+    const text = label orelse return;
+    const chip = ui.div(c).row().h(16).px(5).center().rounded(4).bg(k.ink(if (k.dark) 0.10 else 0.07));
+    defer chip.end();
+    var st = queue_chip_text;
+    st.color = k.muted;
+    ui.text(c, text, st);
 }
 
 /// A compact row's leading slot: the session's state, or a faint dot.

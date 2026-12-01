@@ -675,6 +675,27 @@ test "unified status: a tab and its sidebar row show the same state for every st
     }
 }
 
+test "queued follow-ups show on the open session's row in Zen and compact rows" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    for ([_]bool{ false, true }) |compact| {
+        if (compact) {
+            h.a.settings.applyUiMode(.developer);
+            h.a.settings.set(.sidebar_compact, true);
+        }
+        try replace(&h.a.queue,
+            \\[{"id":"q1","text":"first synthetic follow-up"},{"id":"q2","text":"second synthetic follow-up"}]
+        );
+        h.t.settle(1);
+        try testing.expect(h.t.hasText("2 queued"));
+        try replace(&h.a.queue, "[]");
+        h.t.settle(1);
+        try testing.expect(!h.t.hasText("2 queued"));
+        try testing.expect(!h.t.hasText("0 queued"));
+    }
+}
+
 test "unified strip: hidden errors take precedence over streaming without stealing focus" {
     var h: Harness = undefined;
     try h.init(true);
