@@ -69,6 +69,30 @@ pub const State = struct {
     search_scroll: u64 = 0,
     reveal: bool = false,
     pending_folder: ?usize = null,
+    /// The "+N" list open on a pane's own tabs (its chip), else the window's.
+    history_pane: ?usize = null,
+    /// What each pane header drew last frame, by pane: the shed rule's
+    /// result (its hysteresis reads it back) and what a test checks.
+    panes: [tabs.max_panes]PaneDrawn = @splat(.{}),
+    /// A refused split's toast is up until then (`App.now` seconds).
+    refused_split_until: f64 = 0,
+};
+
+pub const PaneDrawn = struct {
+    shed: ?@import("top_bar_rules.zig").Shed = null,
+    /// The workspace tab the shed was for: another tab starts afresh.
+    ws: usize = 0,
+    /// The title's left edge in the window, and its column's width.
+    title_x: f32 = 0,
+    title_w: f32 = 0,
+    /// The chevron and close are drawn (at any opacity), and at what opacity.
+    controls: bool = false,
+    controls_opacity: f32 = 0,
+    project: bool = false,
+    computer: bool = false,
+    /// The "+N" chip's count and the loudest state it holds.
+    more: usize = 0,
+    more_state: @import("session_state.zig").State = .idle,
 };
 
 pub fn chatCount(a: *const App) usize {
@@ -315,7 +339,9 @@ pub fn open(a: *App, menu: Menu, target: Panel, anchor: ?ui.Rect) void {
     a.view.strip.rows = 0;
     a.view.strip.focus_menu = true;
     a.view.strip.query.clear();
-    a.view.strip.search_focus = menu == .folder;
+    // The project picker and the "+N" tab list open typing into their filter.
+    a.view.strip.search_focus = menu == .folder or menu == .history;
+    a.view.strip.history_pane = null;
     a.view.strip.select_current = menu == .folder;
     a.view.strip.search_scroll = 0;
     a.view.strip.reveal = true;
@@ -475,12 +501,14 @@ pub fn keys(c: *ui.Context, a: *App) void {
             state.cursor = state.rows -| 2;
             state.reveal = true;
         }
+        // The shared menu cursor's steps (view_menu_kit.zig), as every menu's.
+        const mk = @import("view_menu_kit.zig");
         if (c.shortcut(.{ .key = ui.Shortcut.down })) {
-            state.cursor = (state.cursor + 1) % state.rows;
+            state.cursor = mk.step(state.cursor, state.rows, .down).cursor orelse 0;
             state.reveal = true;
         }
         if (c.shortcut(.{ .key = ui.Shortcut.up })) {
-            state.cursor = (state.cursor + state.rows - 1) % state.rows;
+            state.cursor = mk.step(state.cursor, state.rows, .up).cursor orelse 0;
             state.reveal = true;
         }
         if (c.shortcut(.{ .key = ui.Shortcut.enter })) state.activate = true;
@@ -507,6 +535,7 @@ pub fn splitChoosingFolder(a: *App, axis: tabs.Axis) void {
 /// first; the pane is created with that computer and folder already selected.
 pub fn splitChoosingDestination(a: *App, axis: tabs.Axis) void {
     focus(a, active(a));
+    if (a.tabs.canSplit(axis) and !a.splitHasRoom(axis)) return a.refuseSplit();
     @import("app_open_chooser.zig").open(a, if (axis == .horizontal) .split_right else .split_down);
 }
 

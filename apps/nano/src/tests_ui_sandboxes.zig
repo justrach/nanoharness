@@ -161,7 +161,8 @@ test "closed sidebar sandbox never overlaps the split pane headers" {
     h.snap("split-sandbox-chrome");
     const off = h.t.findText("Turn off") orelse return error.NoChip;
     try testing.expect(off.y + off.h <= chrome.header_height);
-    try testing.expect(h.t.hasText("Split · 4 panes"));
+    try testing.expectEqual(@as(usize, 4), h.a.tabs.layout().?.panes.items.len);
+    try testing.expect(h.t.hasText("4"));
     const pane = h.a.view.strip.active_tab_anchor orelse return error.NoPaneHeader;
     try testing.expect(pane.y >= chrome.header_height);
     try testing.expect(pane.y + pane.h < h.a.view.chrome.y);

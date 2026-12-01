@@ -1074,9 +1074,11 @@ test "session hierarchy nests all tabs under the session in sidebar and shows si
     try testing.expect(!h.a.view.open_chooser.open);
     try testing.expect(h.a.tabs.layout() == null);
     try testing.expectEqual(@as(usize, 2), h.a.tabs.items.items.len);
-    // Top strip on the new canvas shows the split session ("Beta", "2 split panes") AND the new tab ("New tab")!
+    // Top strip on the new canvas shows the split session ("Beta" and a "2"
+    // pane badge) AND the new tab ("New tab")!
     try testing.expect(h.topText("Beta") != null);
-    try testing.expect(h.topText("2 split panes") != null);
+    try testing.expect(h.topText("2") != null);
+    try testing.expect(h.topText("2 split panes") == null);
     try testing.expect(h.topText("New tab") != null);
     // Sidebar shows Session 0 with its 2 split panes ("Alpha", "Beta") nested underneath it, plus Session 1 ("New session").
     var side_alpha = false;
@@ -1597,7 +1599,12 @@ test "zen top tab bar avoids false overflow, keeps single-line split badges, and
     h.a.newWorkspaceSession();
     h.a.newWorkspaceSession();
     h.a.openChat("c4", "p1");
+    // Six panes need a window that holds six at the minimum pane width; the
+    // split then survives the narrower window below.
+    h.t.resize(1700, 620);
+    h.t.settle(1);
     for (0..5) |_| h.a.splitPane(.horizontal);
+    try testing.expectEqual(@as(usize, 6), h.a.tabs.layout().?.panes.items.len);
     h.a.newWorkspaceSession();
     h.a.openChat("c5", "p1");
     h.a.showTab(3); // Active single-chat tab ("Willow Review Notes")
@@ -1944,7 +1951,8 @@ test "browse-style top tab bar highlights only the active tab in stable index or
     // 1. Active split workspace stays in its true slot (index 2) rather than jumping to slot 0.
     const t0 = topPrefix(&h.t.ctx, h.a.view.sidebar_width, "Maple Cache") orelse return error.MissingWorkspace0;
     const t1 = topPrefix(&h.t.ctx, h.a.view.sidebar_width, "Alder Stream") orelse return error.MissingWorkspace1;
-    const t2 = h.topText("Split · 2 panes") orelse return error.MissingActiveSplitTab;
+    // The active split tab reads as its focused pane: a new chat.
+    const t2 = h.topText("New tab") orelse return error.MissingActiveSplitTab;
     const t3 = topPrefix(&h.t.ctx, h.a.view.sidebar_width, "Spruce Build") orelse return error.MissingWorkspace3;
     const t4 = topPrefix(&h.t.ctx, h.a.view.sidebar_width, "Juniper Design") orelse return error.MissingWorkspace4;
     const t5 = topPrefix(&h.t.ctx, h.a.view.sidebar_width, "Linden Sync") orelse return error.MissingWorkspace5;

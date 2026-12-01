@@ -343,6 +343,7 @@ pub fn view(a: *App, c: *ui.Context) void {
     @import("view_updates.zig").overlayCard(c, a, popup);
     @import("view_updates.zig").updatesPopover(c, a, popup);
     undoToast(c, a, popup);
+    refusedSplitToast(c, a, popup);
     // Over everything, as the GPUI app's deferred palette (priority 2).
     @import("view_tab_cycle.zig").overlay(c, a, popup);
     @import("view_palette.zig").overlay(c, a, popup);
@@ -582,6 +583,37 @@ fn undoToast(c: *ui.Context, a: *App, k: theme.Colors) void {
     }
 }
 
+/// A split refused for room (⌘D, ⇧⌘D, Split right, a drop on a split
+/// target) says why, in the Undo toast's place and card, until it times
+/// out or the Undo toast takes the place.
+fn refusedSplitToast(c: *ui.Context, a: *App, k: theme.Colors) void {
+    const until = a.view.strip.refused_split_until;
+    if (until <= a.now) return;
+    if (a.optimistic.undo != null or a.optimistic.queue_undo != null) return;
+    c.frameIn(@floatCast(until - a.now));
+    const label = @import("top_bar_rules.zig").refused_split_text;
+    const text_st: ui.TextStyle = .{ .size = 11.5, .color = k.text.alpha(0.9) };
+    const content_w = 1 + 10 + @ceil(c.text.width(label, text_st)) + 8 + 20 + 10 + 1;
+    const r = undoToastRect(c.size.w, a.view.chrome.y, content_w);
+    ui.key(c, "refused-split-toast");
+    const card = kit.shadowLg(ui.div(c).fixed().offset(r.x, r.y).size(r.w, r.h).row().px(10).gap(8).itemsCenter().rounded(8)
+        .bg(k.composer).border(k.border).borderW(1).layer(4));
+    defer card.end();
+    {
+        const tbox = ui.div(c).row().grow().w(0).clip();
+        defer tbox.end();
+        ui.text(c, label, text_st);
+    }
+    ui.key(c, "refused-split-dismiss");
+    const rm = ui.div(c).row().w(20).h(20).center().rounded(5).hover(k.ink(0.08));
+    defer rm.end();
+    if (@import("control_behavior.zig").activate(c, rm.control(), k, "Dismiss", true, false)) {
+        a.view.strip.refused_split_until = 0;
+        a.redraw();
+    }
+    ui.text(c, "×", .{ .size = 12, .color = k.muted });
+}
+
 fn selectedChatVisible(a: *const App) bool {
     return !a.view.settings_open and !a.view.write_open and
         a.bots.page == .none and a.view.setup == null and
@@ -660,10 +692,9 @@ fn panes(c: *ui.Context, a: *App, k: theme.Colors, s: *tabs.Split, widths: *[tab
                 r.started = c.time;
                 a.view.split_reveal = r;
             }
-            const duration: f64 = 0.24;
+            const duration: f64 = @import("motion_rules.zig").split_reveal_s;
             const raw: f32 = if (c.reduced_motion) 1 else @floatCast(std.math.clamp((c.time - (r.started orelse c.time)) / duration, 0, 1));
-            const inverse = 1 - raw;
-            reveal_t = if (c.reduced_motion) 1 else 1 - inverse * inverse * inverse * inverse * inverse;
+            reveal_t = @import("motion_rules.zig").splitRevealT(raw, c.reduced_motion);
             reveal = r;
             if (raw >= 1) {
                 a.view.split_reveal = null;

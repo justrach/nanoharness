@@ -1,0 +1,105 @@
+# Test plan: top-bar density
+
+A split tab keeps its focused pane's name; only the focused pane shows full
+controls; a pane header sheds controls in a fixed order instead of shrinking
+them; one "+N" overflow rule for the top row and every pane; a computer chip
+only where it differs; a minimum pane width for new splits; tooltips on every
+icon-only state; a state is never hidden by collapsing.
+
+Rules in `apps/nano/src/top_bar_rules.zig` (`paneShed`, `rollUp`,
+`splitFits`, `workspacePill`, `stateTip`), the motion vocabulary in
+`apps/nano/src/motion_rules.zig` (`MotionToken`, `TopBarMotion`, `Tween`,
+`split_reveal_s`), the view's tween store in `apps/nano/src/top_bar_motion.zig`,
+the view in `apps/nano/src/view_tab_strip_render.zig` and
+`view_tab_strip_menus.zig`. Proofs and witness rows in
+`apps/nano/lean-proofs/Nano/TopBarDensity.lean` (`density_*` rows of
+`ux_proof_vectors.csv`, replayed by `tests_ux_proofs.zig` and TBD-21). Tests
+in `apps/nano/src/tests_ui_top_bar_density.zig`. All data is synthetic.
+
+## The numbers
+
+| Name | Value | Why |
+|---|---|---|
+| `min_pane_w` | 200 | A pane header needs `header_core` (77: inset, state mark, reserved chevron and close) + a 64 title + a readable computer chip (56) = 197. At 200 the composer keeps its send button and model chip on one line. 8 panes fit a 1920 window with the sidebar open (201.6 each) and a 16-inch MacBook Pro (1728) in fullscreen with it closed; a 1200 window holds 4 with the sidebar open, 5 with it closed. |
+| `controls_reserve` | 46 | 6 gap + chevron 18 + 4 gap + close 18, always kept, so focus and hover never move a title. |
+| `chip_min_w` | 56 | Icon and gap 13 + chevron and padding 18 + 25 of label. Narrower, a chip is dropped, never drawn as a bare glyph or a clipped label. |
+| `tab_min_w` | 112 | Top-row tabs and pane tabs: state mark, about 12 characters, close. |
+| `hysteresis` | 6 | A shed control comes back only with 6 more points than it needs. |
+| Shed thresholds, focused pane, no inner tabs | project ≥ 195, computer ≥ 133 | `header_core` + 118 (both chips and their gap), + 56. With inner tabs the "+N" chip's 37 comes first: 232 and 170. |
+| Inner tabs | each +115 once both chips fit | One inner tab beside both chips from 310; under that it goes to "+1". |
+
+## Motion tokens
+
+| Token | Curve | Time | Used by |
+|---|---|---|---|
+| `move` | ease-out quint, `1 − (1 − t)^5` (nanoui `Easing.quint_out`) | 240 ms (`split_reveal_s`, the ⌘D reveal's) | `tab_slide`, `more_chip_scale`, `more_list_grow`, `shed_control_scale` |
+| `fade` | ease-out quint | 160 ms | `pane_controls_fade`, `shed_control_fade`, `more_chip_fade`, `more_list_fade`, `computer_chip_fade` |
+| `swap` | ease-out quint (`view_kit.rollTextWhen`: its CSS Bézier `ease_out_quint`) | 250 ms (`roll_total_s`) | `split_title_swap`, `pane_count_tick`, `more_count_tick`, `state_mark_swap` |
+
+The ⌘D / ⇧⌘D reveal itself is unchanged: `view.zig` reads its 0.24 s and
+its curve from `motion_rules.split_reveal_s` / `splitRevealT`, the same
+expression it had inline.
+
+## Scenarios
+
+| Id | The user or caller | Then | Layer | Test |
+|---|---|---|---|---|
+| TBD-1 | Rolls up every triple of session states | The result is at least each, is one of them, equals the strip's pairwise `louder`; Needs you wins over all | rule | `top bar density TBD-1: a roll-up is as loud as every member and is one of them, over all states` |
+| TBD-2 | Nests pane → split tab → "+N" chip for every state | The chip is at least as loud as the deepest state | rule | `top bar density TBD-2: pane, split tab and +N chip each keep the loudest state below them` |
+| TBD-3 | Narrows a pane from 900 to 0 with 0–4 inner tabs, with and without project and computer | Inner tabs go first, then the project chip, then the computer chip; named thresholds hold | rule | `top bar density TBD-3: a pane header sheds inner tabs, then the project chip, then the computer chip` |
+| TBD-4 | Same sweep | A shown chip has its readable width; chevron and close keep 18; tabs + chip + slot add up to the pane | rule | `top bar density TBD-4: nothing is drawn below its normal size and the header adds up to its width` |
+| TBD-5 | Same sweep, every focus and hover | The layout is identical; the title starts at the same x | rule | `top bar density TBD-5: focus and hover never move a pane's title` |
+| TBD-6 | Wobbles the width a few points around every threshold | At most one change; nothing kept that doesn't fit; back clear of the margin it returns | rule | `top bar density TBD-6: a window dragged across a threshold changes the header once, never back and forth` |
+| TBD-7 | Asks how many panes fit 1655, 935 and 1188 | 8, 4, 5; the refusal text | rule | `top bar density TBD-7: a split is refused when a pane would fall under the minimum width` |
+| TBD-8 | Lists every top-bar motion | Each names `move`, `fade` or `swap`, none over 250 ms; `move` is the ⌘D time, `swap` the roll's | rule | `top bar density TBD-8: every top-bar motion names one of three tokens, none longer than 250 ms` |
+| TBD-9 | Samples each token's tween | 0 at start, past 0.9 at half time (not linear), monotone, no overshoot, exactly 1 and settled at the end; an interrupt turns back from where it is; reduced motion and first paint jump | rule | `top bar density TBD-9: each token eases out, never overshoots, and rests exactly at its target` |
+| TBD-10 | Samples the ⌘D reveal | 0.24 s, `1 − (1 − t)^5`, 1 under reduced motion; nanoui's `quint_out` is the same curve | rule | `top bar density TBD-10: the Cmd+D pane reveal keeps its 240 ms ease-out quint` |
+| TBD-21 | Replays the Lean `density_tween` rows | The Zig tween matches every row to a thousandth and stops asking for frames when the row says so | rule / proof | `top bar density TBD-21: the tokens' tween matches the Lean witness rows` |
+| TBD-11 | Splits "Alpha" with "Beta", then focuses Alpha's pane | The active tab reads "Beta" then "Alpha", with a "2" badge; no "Split · 2 panes" | UI tree | `top bar density TBD-11: a split tab reads as its focused pane's chat, with a pane count` |
+| TBD-12 | Opens a new tab beside the split | The split tab reads "Beta" with a "2" badge; no "2 split panes" | UI tree | `top bar density TBD-12: an inactive split tab keeps its focused pane's title and count` |
+| TBD-13 | Beta waits on the person; focus is on Alpha | The split tab's mark tooltip reads "Alpha · Needs you (⇧⌘J)" | UI tree | `top bar density TBD-13: a split tab's state is its loudest pane's, and its mark's tooltip says so` |
+| TBD-14 | Hovers the unfocused pane, leaves, moves focus | Controls only on the focused pane, faded in on hover; no title moves or resizes; frames stop at rest | UI pointer | `top bar density TBD-14: only the focused pane shows its chevron and close; hover brings them in place` |
+| TBD-15 | Splits a local and a remote chat, then both local | Each pane names its computer while they differ; then only the focused one; only it shows its project | UI tree | `top bar density TBD-15: a pane shows its computer only where it differs from the focused pane's` |
+| TBD-16 | Presses ⌘D, then drops a chat on a split target, at 700 wide | No split, the same chat selected, the toast says why and times out; at 1200 ⌘D splits | UI keyboard / failure | `top bar density TBD-16: a split that would leave a pane too narrow is refused and says why` |
+| TBD-17 | Narrows a 3-pane window to 420 and back | Still 3 panes throughout | UI state | `top bar density TBD-17: narrowing the window never closes a pane` |
+| TBD-18 | Opens 3 more tabs in a pane, hovers and clicks its "+N", types "gam", presses Return | The chip holds the hidden tabs and their Needs you; tooltip names the count; the list is the pane's tabs, filtered as typed; Return opens Gamma | UI pointer / keyboard | `top bar density TBD-18: a pane's extra tabs go in its +N chip, which carries their loudest state and opens a filterable list` |
+| TBD-19 | Opens 10 tabs, the second waiting on the person | The top row's "+N" tooltip names the count and Needs you | UI tree | `top bar density TBD-19: the top row's +N chip carries the loudest hidden state` |
+| TBD-20 | First paint; hover under reduced motion; leave without it | Full strength on first paint; at once under reduced motion; mid-fade a frame later otherwise; still at rest | UI motion | `top bar density TBD-20: under reduced motion controls appear at once; on first paint nothing animates` |
+| TBD-22 | Runs `zig build snap` on `scenes/top-bar-density*.json` | 2, 4 and 8 panes and 12 tabs, window and fullscreen, Codegraff Light and Dark | end to end | `scenes/top-bar-density.json`, `-light`, `-tabs`, `-tabs-light` |
+| P-1 | Lean: roll-up monotone and a member; nested roll-up | `rollUp_ge`, `rollUp_mem`, `rollUp_nested` | proof | `Nano/TopBarDensity.lean` |
+| P-2 | Lean: shed order, readable chips, conservation over 301 widths × 20 configurations; focus and hover don't reach the layout | `shed_cube_holds`, `title_ignores_focus_and_hover`, `title_x_fixed`, `controls_keep_hit_size` | proof | `Nano/TopBarDensity.lean` |
+| P-3 | Lean: every threshold wobbled | `wobble_cube_holds` | proof | `Nano/TopBarDensity.lean` |
+| P-4 | Lean: each token monotone, ≤ 1000‰, 0 at start, ≥ 900‰ at half time, exactly 1000‰ and no frame from its end | `tween_cube_holds` | proof | `Nano/TopBarDensity.lean` |
+
+## Mutation pass
+
+Rule mutants ran with `zig test apps/nano/src/tests_ux_proofs.zig` (the
+Lean witness rows plus the tests in `top_bar_rules.zig`, no app build). View
+and app mutants ran with
+`zig build test-build -Dtest-filter="top bar density"` (37 tests), one at a
+time, each reverted before the next: five app builds, the cap for this
+change.
+
+| Mutant | Change | Result |
+|---|---|---|
+| M-a | Hysteresis margin 0 in `fits` | killed (`density_hyst` witness rows) |
+| M-b | The project chip no longer waits for the computer chip (`(!has_computer or computer)` dropped) | **survived** the witness rows and TBD-1…6: only reachable when a pane gains a computer to name while its project chip shows. Added TBD-6b; killed |
+| M1 | Focused pane shows its controls only on hover | killed (TBD-14, TBD-20) |
+| M2 | A pane never shows a computer that differs from the focused pane's | killed (TBD-15). A first attempt left `differs` unused and did not compile; it is not counted as a result |
+| M3 | `splitHasRoom` always true | killed (TBD-16: 3 panes at 700 wide) |
+| M4 | A pane's "+N" chip drops its hidden tabs' state | killed (TBD-18) |
+
+| Id | The user or caller | Then | Layer | Test |
+|---|---|---|---|---|
+| TBD-6b | Last frame showed the project chip with no computer to name; now there is one, with too little room (added by the breaker: mutant M-b) | The project chip goes too: never a project chip without the computer chip | rule | `top bar density TBD-6b: a computer chip that returns never lets the project chip stay without it` |
+
+## What this change does not cover
+
+- Fullscreen pane captions (`view_fullscreen_chrome.zig`) keep their own,
+  older rules: every pane names its project there
+  (`tests_ui_chat_context.zig` requires it), so the window and fullscreen
+  differ on unfocused panes' chips.
+- ⇧⌘D (stacking) is checked against the width rule only, which a vertical
+  split never changes; there is no minimum pane height.
+- Pane tabs can't be opened from a scene's keys, so the "+N" chip inside a
+  pane is shown by TBD-18, not by a still.

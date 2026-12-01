@@ -10,6 +10,9 @@ pub const Easing = union(enum) {
     ease_out,
     /// Cubic smoothstep: still at both ends.
     ease_in_out,
+    /// Quintic, `1 - (1 - t)^5` exactly: the app's ⌘D pane reveal curve
+    /// (`catalog.ease_out_quint` is the CSS Bézier near it).
+    quint_out,
     circ_in,
     circ_out,
     circ_in_out,
@@ -30,6 +33,11 @@ pub const Easing = union(enum) {
             .ease_in => .{ t * t * t, 3 * t * t },
             .ease_out => .{ 1 - (1 - t) * (1 - t) * (1 - t), 3 * (1 - t) * (1 - t) },
             .ease_in_out => .{ t * t * (3 - 2 * t), 6 * t * (1 - t) },
+            .quint_out => blk: {
+                const u = 1 - t;
+                const q = u * u * u * u;
+                break :blk .{ 1 - q * u, 5 * q };
+            },
             .circ_in => blk: {
                 const root = @sqrt(@max(1 - t * t, 1e-12));
                 break :blk .{ 1 - root, t / root };
