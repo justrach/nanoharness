@@ -32,6 +32,31 @@ pub const suggestion_gap: f32 = 14;
 pub const chip_h: f32 = 28;
 pub const chip_gap: f32 = 6;
 
+/// How long, from launch, an empty pane waits for saved tabs before the
+/// new-chat screen takes its place anyway (an engine that never connects).
+pub const boot_hold_s: f64 = 3;
+
+/// At launch, before the first sync restores the saved tabs, the pane
+/// stays empty rather than flash the new-chat screen and its entrance for
+/// a chat that is about to reopen. Nothing waits without saved tabs, once
+/// a chat is open, or after `boot_hold_s`.
+pub fn holdsForSavedTabs(tabs_ready: bool, has_saved_tabs: bool, has_selected_chat: bool, since_launch_s: f64) bool {
+    return !tabs_ready and has_saved_tabs and !has_selected_chat and since_launch_s < boot_hold_s;
+}
+
+/// Whether the app has tabs saved from the last run to reopen.
+pub fn hasSavedTabs(a: *const App) bool {
+    return a.settings.open_tabs.items.len > 0 or a.settings.text("lastChatId") != null or a.settings.tabLayout() != null;
+}
+
+test "perceived speed: the new-chat screen waits only for saved tabs, and not forever" {
+    try std.testing.expect(holdsForSavedTabs(false, true, false, 0));
+    try std.testing.expect(!holdsForSavedTabs(true, true, false, 0));
+    try std.testing.expect(!holdsForSavedTabs(false, false, false, 0));
+    try std.testing.expect(!holdsForSavedTabs(false, true, true, 0));
+    try std.testing.expect(!holdsForSavedTabs(false, true, false, boot_hold_s));
+}
+
 /// The greeting over the composer (`starters::greeting`): "Hi Rach. What
 /// should Graff do?", by the first name only and never by an email; else
 /// just the question.

@@ -435,6 +435,43 @@ test "a legacy saved active chat reopens when openTabs has no rows" {
     try testing.expectEqualStrings("b", h.a.selected.?);
 }
 
+test "perceived speed: saved tabs not yet restored leave the pane empty instead of the new-chat screen" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    h.a.settings.apply(
+        \\{"openTabs":["b","a"],"lastChatId":"a"}
+    );
+    h.a.tabs.setCurrent(null);
+    h.a.select(null, null);
+    h.a.tabs_ready = false;
+    h.t.frame();
+    h.t.frame();
+    // The chats about to reopen are known: no greeting, no composer flashes up.
+    try testing.expect(!h.t.containsText("What should Graff do?"));
+    try testing.expect(h.a.view.composer_frame != h.t.ctx.frame);
+    // The first sync restores them.
+    h.a.restoreTabs();
+    h.t.frame();
+    try testing.expectEqualStrings("a", h.a.selected.?);
+    try testing.expectEqual(@as(usize, 2), h.a.tabs.items.items.len);
+}
+
+test "perceived speed: a restore that never comes gives way to the new-chat screen" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    h.a.settings.apply(
+        \\{"openTabs":["b"],"lastChatId":"b"}
+    );
+    h.a.tabs.setCurrent(null);
+    h.a.select(null, null);
+    h.a.tabs_ready = false;
+    h.t.advance(@floatCast(@import("view_newchat.zig").boot_hold_s + 0.5));
+    h.t.frame();
+    try testing.expect(h.t.containsText("What should Graff do?"));
+}
+
 test "unified strip: one panel has top folder tabs and a 42px content boundary" {
     for ([_]bool{ true, false }) |dark| {
         var h: Harness = undefined;
