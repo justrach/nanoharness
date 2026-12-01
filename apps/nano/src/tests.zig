@@ -238,6 +238,7 @@ test {
     _ = @import("tests_ux_proofs.zig");
     _ = @import("tests_ux_e2e.zig");
     _ = @import("tests_design_craft.zig");
+    _ = @import("tests_craft_shots.zig");
     _ = @import("design_canvas.zig");
     _ = @import("browse_connect.zig");
     if (@import("builtin").os.tag != .windows) {
