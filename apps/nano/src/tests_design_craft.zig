@@ -514,6 +514,208 @@ test "design craft: unified activity pills and Zen view-menu subtraction" {
     try testing.expect(h.t.hasText("Archived"));
 }
 
+test "design craft: diff.buildSingleHunkPatch emits single-hunk unified patch" {
+    const diff_mod = @import("diff.zig");
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const patch =
+        \\diff --git a/src/cache.zig b/src/cache.zig
+        \\index 1111..2222 100644
+        \\--- a/src/cache.zig
+        \\+++ b/src/cache.zig
+        \\@@ -12,3 +12,4 @@ pub fn lookup() void {
+        \\ const slot = 1;
+        \\-return slot;
+        \\+if (slot == 0) return;
+        \\+return slot;
+        \\ }
+        \\@@ -48,2 +49,2 @@ pub fn evict() void {
+        \\-clear();
+        \\+expire();
+        \\ }
+        \\diff --git a/src/new.zig b/src/new.zig
+        \\new file mode 100644
+        \\--- /dev/null
+        \\+++ b/src/new.zig
+        \\@@ -0,0 +1 @@
+        \\+pub const v = 1;
+        \\
+    ;
+    const files = try diff_mod.parse(arena.allocator(), patch);
+    try testing.expectEqual(@as(usize, 2), files.len);
+
+    const hunk0 = try diff_mod.buildSingleHunkPatch(testing.allocator, files[0], 0);
+    defer testing.allocator.free(hunk0);
+    try testing.expectEqualStrings(
+        "--- a/src/cache.zig\n+++ b/src/cache.zig\n@@ -12,3 +12,4 @@ pub fn lookup() void {\n const slot = 1;\n-return slot;\n+if (slot == 0) return;\n+return slot;\n }\n",
+        hunk0,
+    );
+
+    const added_hunk = try diff_mod.buildSingleHunkPatch(testing.allocator, files[1], 0);
+    defer testing.allocator.free(added_hunk);
+    try testing.expectEqualStrings(
+        "--- /dev/null\n+++ b/src/new.zig\n@@ -0,0 +1 @@\n+pub const v = 1;\n",
+        added_hunk,
+    );
+
+    try testing.expectError(error.InvalidHunkIndex, diff_mod.buildSingleHunkPatch(testing.allocator, files[0], 9));
+}
+
+test "design craft: diff review hunk stepping, inline comments, and per-file/hunk revert" {
+    const panels = @import("app_panels.zig");
+    const diff_mod = @import("diff.zig");
+
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    const ar = arena.allocator();
+    const raw_patch =
+        \\diff --git a/src/cache.zig b/src/cache.zig
+        \\index 1111..2222 100644
+        \\--- a/src/cache.zig
+        \\+++ b/src/cache.zig
+        \\@@ -12,3 +12,4 @@ pub fn lookup() void {
+        \\ const slot = 1;
+        \\-return slot;
+        \\+if (slot == 0) return;
+        \\+return slot;
+        \\ }
+        \\@@ -48,2 +49,2 @@ pub fn evict() void {
+        \\-clear();
+        \\+expire();
+        \\ }
+        \\diff --git a/src/notes.md b/src/notes.md
+        \\index 3333..4444 100644
+        \\--- a/src/notes.md
+        \\+++ b/src/notes.md
+        \\@@ -1,2 +1,2 @@
+        \\ # Notes
+        \\-old note
+        \\+new note
+        \\
+    ;
+    const files = try diff_mod.parse(ar, raw_patch);
+
+    h.a.openChat("c-1", null);
+    h.a.panels.diff = .{
+        .arena = arena,
+        .checkout_id = try ar.dupe(u8, "chk-1"),
+        .checksum = try ar.dupe(u8, "sum-1"),
+        .files = files,
+        .additions = 4,
+        .deletions = 3,
+    };
+    panels.addDiffsTab(&h.a);
+    h.t.settle(0.2);
+
+    // 1. Initial hunk indicator and n/p hunk stepping across files and hunks.
+    try testing.expect(h.t.hasText("Hunk 1/3"));
+    try testing.expectEqual(@as(usize, 0), h.a.panels.selected_diff_file);
+    try testing.expectEqual(@as(usize, 0), h.a.panels.selected_diff_hunk);
+
+    h.t.ctx.focus = 0;
+    _ = h.t.shortcut(.{ .key = 'n' });
+    h.t.frame();
+    try testing.expectEqual(@as(usize, 0), h.a.panels.selected_diff_file);
+    try testing.expectEqual(@as(usize, 1), h.a.panels.selected_diff_hunk);
+    try testing.expect(h.t.hasText("Hunk 2/3"));
+
+    _ = h.t.shortcut(.{ .key = 'n' });
+    h.t.frame();
+    try testing.expectEqual(@as(usize, 1), h.a.panels.selected_diff_file);
+    try testing.expectEqual(@as(usize, 0), h.a.panels.selected_diff_hunk);
+    try testing.expect(h.t.hasText("Hunk 3/3"));
+
+    _ = h.t.shortcut(.{ .key = 'n' });
+    h.t.frame();
+    try testing.expectEqual(@as(usize, 0), h.a.panels.selected_diff_file);
+    try testing.expectEqual(@as(usize, 0), h.a.panels.selected_diff_hunk);
+    try testing.expect(h.t.hasText("Hunk 1/3"));
+
+    _ = h.t.shortcut(.{ .key = 'p' });
+    h.t.frame();
+    try testing.expectEqual(@as(usize, 1), h.a.panels.selected_diff_file);
+    try testing.expectEqual(@as(usize, 0), h.a.panels.selected_diff_hunk);
+    try testing.expect(h.t.hasText("Hunk 3/3"));
+
+    // 2. Inline comment on active hunk: + Comment -> type -> Save -> anchored card -> Send 1 comment.
+    try h.t.clickText("+ Comment");
+    h.t.frame();
+    try testing.expect(h.a.panels.comment_draft != null);
+    h.t.typeText("Verify note accuracy");
+    h.t.frame();
+    try h.t.clickText("Save");
+    h.t.frame();
+    try testing.expect(h.a.panels.comment_draft == null);
+    try testing.expectEqual(@as(usize, 1), h.a.panels.diff_comments.items.len);
+    try testing.expect(h.t.containsText("Verify note accuracy"));
+    try testing.expect(h.t.hasText("Send 1 comment"));
+
+    try h.t.clickText("Send 1 comment");
+    h.t.frame();
+    try testing.expectEqual(@as(usize, 0), h.a.panels.diff_comments.items.len);
+    try testing.expect(std.mem.indexOf(u8, h.a.composer.text(), "`src/notes.md`") != null);
+    try testing.expect(std.mem.indexOf(u8, h.a.composer.text(), "Verify note accuracy") != null);
+
+    // Line-anchored comment formats path:L{line}.
+    h.a.composer.set("");
+    h.t.ctx.focus = 0;
+    panels.openCommentDraft(&h.a, "src/cache.zig", 0, 2, 13);
+    h.t.frame();
+    h.t.typeText("Keep null check");
+    h.t.frame();
+    try h.t.clickText("Save");
+    h.t.frame();
+    try testing.expect(h.t.hasText("Send 1 comment"));
+    try h.t.clickText("Send 1 comment");
+    h.t.frame();
+    try testing.expect(std.mem.indexOf(u8, h.a.composer.text(), "src/cache.zig:L13") != null);
+    try testing.expect(std.mem.indexOf(u8, h.a.composer.text(), "Keep null check") != null);
+
+    // 3. Targeted per-hunk and per-file revert confirmation modals and RPC dispatch.
+    h.a.engine.scene = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\{"DiscardWorkingTreeFile": {"ok": true, "checksum": "sum-2"}}
+    , .{});
+    h.t.ctx.focus = 0;
+    h.a.panels.selected_diff_file = 0;
+    h.a.panels.selected_diff_hunk = 0;
+    h.t.frame();
+
+    try h.t.clickText("Revert hunk");
+    h.t.frame();
+    try testing.expect(h.t.hasText("Revert hunk in src/cache.zig?"));
+    try h.t.clickText("Discard hunk");
+    h.t.frame();
+    var hunk_rpcs: usize = 0;
+    for (h.a.engine.sent.items) |req| {
+        if (std.mem.indexOf(u8, req, "\"method\":\"DiscardWorkingTreeFile\"") != null and
+            std.mem.indexOf(u8, req, "\"path\":\"src/cache.zig\"") != null and
+            std.mem.indexOf(u8, req, "\"hunkPatch\"") != null)
+        {
+            hunk_rpcs += 1;
+        }
+    }
+    try testing.expectEqual(@as(usize, 1), hunk_rpcs);
+
+    try h.t.clickText("Revert");
+    h.t.frame();
+    try testing.expect(h.t.hasText("Revert src/cache.zig?"));
+    try h.t.clickText("Discard file");
+    h.t.frame();
+    var file_rpcs: usize = 0;
+    for (h.a.engine.sent.items) |req| {
+        if (std.mem.indexOf(u8, req, "\"method\":\"DiscardWorkingTreeFile\"") != null and
+            std.mem.indexOf(u8, req, "\"path\":\"src/cache.zig\"") != null and
+            std.mem.indexOf(u8, req, "\"hunkPatch\"") == null)
+        {
+            file_rpcs += 1;
+        }
+    }
+    try testing.expectEqual(@as(usize, 1), file_rpcs);
+}
+
 test "design craft: optimistic queue removal shows Undo toast, survives stale WatchQueue, and rolls back on error" {
     const opt = @import("app_optimistic.zig");
     const queue = @import("queue.zig");

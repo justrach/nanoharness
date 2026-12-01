@@ -249,6 +249,7 @@ pub fn relay_first_action_method(method: &str) -> bool {
             | methods::UPLOAD_COMMIT
             | methods::APPLY_CHECKOUT_GIT_ACTION
             | methods::DISCARD_WORKING_TREE
+            | methods::DISCARD_WORKING_TREE_FILE
     )
 }
 
@@ -494,6 +495,15 @@ mod tests {
         assert!(
             !g.admits("phone-1", methods::DISCARD_WORKING_TREE, "digest-a", t0),
             "another gated method"
+        );
+        assert!(
+            !g.admits(
+                "phone-1",
+                methods::DISCARD_WORKING_TREE_FILE,
+                "digest-a",
+                t0
+            ),
+            "another gated file-discard method"
         );
         assert!(!g.admits("phone-1", git, "digest-b", t0), "another request");
         assert!(!g.admits("phone-1", git, "", t0));
