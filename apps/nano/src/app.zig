@@ -221,6 +221,8 @@ pub const View = struct {
     ref_query: nanoui.ui.TextBuffer = .{},
     ref_was_open: bool = false,
     ref_reveal: bool = false,
+    /// Its list's height since it opened, which typing never shrinks.
+    ref_list_h: f32 = 0,
     account_menu: bool = false,
     /// Where the controls that open popovers were, as last laid out.
     filter_anchor: ?nanoui.ui.Rect = null,

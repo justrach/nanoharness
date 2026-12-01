@@ -500,7 +500,9 @@ fn drawAccountRow(
                 };
             }
         }
-        if (locked) |why| ui.text(c, why, .{ .size = 11, .line_height = 15, .wrap = true, .color = k.muted });
+        // One line, as the row's other captions: a wrapping line in this
+        // zero-based column is measured a word to a line and stretches the card.
+        if (locked) |why| kit.ellipsisText(c, why, .{ .size = 11, .line_height = 15, .color = k.muted }, left_cap);
     }
 
     if (acc.usage.len > 0) {

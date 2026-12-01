@@ -364,7 +364,9 @@ fn projects(c: *ui.Context, a: *App, k: theme.Colors, r: ui.Rect) void {
         if (it.clicked()) picked = .add;
         icons.icon(c, .plus, 12, k.muted, 0);
         labelWeight(c, k, "New project", lit, .medium);
-        mk.bindingHint(c, &a.settings, k, "newProject");
+        // The label already grows to the badge: no second spacer to halve it.
+        var key_buf: [64]u8 = undefined;
+        mk.hintText(c, k, mk.bindingBadge(&key_buf, &a.settings, "newProject"));
     }
     if (picked) |p| activate(a, p);
 }

@@ -214,29 +214,12 @@ pub fn check(c: *ui.Context, k: theme.Colors) void {
     @import("icons.zig").icon(c, .check, 12, k.muted, 0);
 }
 
-/// A row's shortcut at its right end, in the muted text.
-pub fn hint(c: *ui.Context, k: theme.Colors, badge: []const u8) void {
-    if (badge.len == 0) return;
-    ui.spacer(c);
-    hintText(c, k, badge);
-}
-
-/// `hint` where the row already pushes it to the right end.
+/// A row's shortcut, in the muted text, after a label (or spacer) that
+/// grows to push it to the row's right end. A spacer of its own would
+/// split the room with a growing label and clip it.
 pub fn hintText(c: *ui.Context, k: theme.Colors, badge: []const u8) void {
     if (badge.len == 0) return;
     kit.glyphText(c, c.alloc().dupe(u8, badge) catch return, .{ .size = 11, .line_height = 14, .color = k.muted });
-}
-
-/// `hint` for a rebindable shortcut, read from the user's binding.
-pub fn bindingHint(c: *ui.Context, store: *const settings.Store, k: theme.Colors, key: []const u8) void {
-    var buf: [64]u8 = undefined;
-    hint(c, k, bindingBadge(&buf, store, key));
-}
-
-/// `hint` for one of the window's fixed keys.
-pub fn chordHint(c: *ui.Context, k: theme.Colors, chord: ui.Shortcut) void {
-    var buf: [64]u8 = undefined;
-    hint(c, k, shortcuts.chordBadge(&buf, chord));
 }
 
 const testing = std.testing;

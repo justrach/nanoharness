@@ -226,7 +226,11 @@ fn refMenu(c: *ui.Context, a: *App, k: theme.Colors, r: ui.Rect, cursor_node: *?
             v.ref_reveal = true;
         };
     }
-    const list_h: f32 = @max(row_h, @min(@as(f32, @floatFromInt(rows.len)) * row_h, 256));
+    // The list keeps the tallest height it has had since opening, so the
+    // search field doesn't move under the caret as typing shrinks it.
+    if (opening) v.ref_list_h = 0;
+    const list_h: f32 = @max(v.ref_list_h, @max(row_h, @min(@as(f32, @floatFromInt(rows.len)) * row_h, 256)));
+    v.ref_list_h = list_h;
     const h: f32 = list_h + 12 + field_h;
     const x = rules.snapToWindow(r.x, w, c.size.w, 8);
     const y = upwardOrBelow(r, h, c.size.h);
@@ -250,7 +254,7 @@ fn refMenu(c: *ui.Context, a: *App, k: theme.Colors, r: ui.Rect, cursor_node: *?
         if (result.submitted) v.header_menu_activate = true;
     }
     if (rows.len == 0) {
-        const empty = ui.div(c).row().wFull().h(row_h).px(8).itemsCenter();
+        const empty = ui.div(c).column().wFull().h(list_h).px(8).pt(8);
         defer empty.end();
         ui.text(c, if (v.refs.items.len == 0 and v.ref_loading) "Loading branches…" else "No branches match", .{ .size = 12, .color = k.faint });
         return;

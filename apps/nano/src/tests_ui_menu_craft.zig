@@ -509,6 +509,27 @@ test "menu craft: a row's shortcut badge follows the user's binding and the plat
     try testing.expect(found);
 }
 
+test "menu craft: a shortcut badge leaves its row's label whole" {
+    var h: Harness = undefined;
+    try h.init(.{});
+    defer h.deinit();
+    @import("view_sidebar_menus.zig").openProjects(&h.a);
+    h.t.settle(0.3);
+    // The label's clipping box must hold all of it: the badge takes the
+    // row's spare room, not half the label's.
+    var label: ?usize = null;
+    for (h.t.ctx.nodes.items, 0..) |n, i| switch (n.content) {
+        .text => |tx| if (std.mem.eql(u8, tx.str, "New project")) {
+            label = i;
+        },
+        else => {},
+    };
+    const at = label orelse return error.TextNotFound;
+    const text = h.t.ctx.nodes.items[at];
+    const box = h.t.ctx.nodes.items[text.parent];
+    try testing.expect(box.rect.w + 0.5 >= text.rect.w);
+}
+
 // Item 6: the branch menu filters, and scrolls to the keys' row.
 
 test "menu craft: the branch menu's filter ranks matches and drops Default branch" {
@@ -554,6 +575,20 @@ test "menu craft: typing in the branch menu filters it, and Return picks the fir
     try testing.expectEqualStrings("release/synthetic", h.a.new_ref orelse return error.NoRef);
 }
 
+test "menu craft: the branch menu's search holds still while typing filters it" {
+    var h: Harness = undefined;
+    try h.init(.{});
+    defer h.deinit();
+    try branchFixture(&h, 8);
+    const before = lastText(&h.t, "Search branches…") orelse return error.TextNotFound;
+    h.t.typeText("release");
+    h.t.settle(0.3);
+    // The field the keys are in doesn't move under the caret as the list
+    // shrinks; the rows that are left keep the room below it.
+    const after = lastText(&h.t, "release") orelse return error.TextNotFound;
+    try testing.expectApproxEqAbs(before.y, after.y, 1);
+}
+
 test "menu craft: the keys' row in a long branch list scrolls into view" {
     var h: Harness = undefined;
     try h.init(.{});
@@ -571,4 +606,30 @@ test "menu craft: an account that can't be switched says so" {
     try testing.expect(usage.lockedReason(.{ .id = "x", .harness = "cursor", .switchable = false }) != null);
     try testing.expect(usage.lockedReason(.{ .id = "x", .harness = "cursor", .switchable = false, .active = true }) == null);
     try testing.expect(usage.lockedReason(.{ .id = "x", .harness = "codex", .switchable = true }) == null);
+}
+
+test "menu craft: the usage menu's caption keeps the card to its rows' height" {
+    var h: Harness = undefined;
+    try h.init(.{});
+    defer h.deinit();
+    const ch = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\[{"id":"u","deviceId":"dev-1","title":"Usage chat","archived":false,"config":{"harness":"claude-code","model":"anthropic/synthetic"}}]
+    , .{});
+    defer ch.deinit();
+    try h.a.chats.replace(ch.value);
+    h.a.openChatInTab("u");
+    const accts = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\{"accounts":[
+        \\  {"id":"a1","harness":"claude-code","email":"ada@example.com","planLabel":"Max","active":true,"switchable":true},
+        \\  {"id":"a2","harness":"claude-code","email":"bea@example.com","planLabel":"Pro","active":false,"switchable":true},
+        \\  {"id":"a3","harness":"claude-code","email":null,"displayName":"Kit","active":false,"switchable":false}]}
+    , .{});
+    defer accts.deinit();
+    @import("view_settings_accounts.zig").setSnapshot(&h.a, accts.value);
+    h.a.view.account_usage.open = true;
+    h.t.settle(1);
+    try testing.expect(h.t.hasText("Harness can't switch to this account."));
+    // Three rows and a heading: well under 260 points, not the window's height.
+    const card = h.a.view.account_usage.card orelse return error.NoCard;
+    try testing.expect(card.h < 260);
 }
