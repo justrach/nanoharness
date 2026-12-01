@@ -10,6 +10,7 @@
 //!      "openTabs": ["chat id", ...], "queue": [...], // the open chat's queue
 //!      "chatsAfterOpen": [...], // the chats once more, after the opens
 //!      "transcriptCompactMode": false,          // optional; default on
+//!      "env": {"DO_NOT_TRACK": "1"},            // optional; the app's environment
 //!      "workspaceScope": "local", "auth": {...}, "codegraff": {...},
 //!      "transcripts": {"chat id": [entry, ...]},  // as a doc reset's
 //!      "openGitHub": true, "openGitHubRepository": true, // with "replies"
@@ -56,8 +57,17 @@ pub fn main(init: std.process.Init) !void {
     try std.Io.Dir.cwd().createDirPath(init.io, out);
     if (str(scene, "name")) |name| return parity(init, scene, name, out);
 
+    // `"env": {"DO_NOT_TRACK": "1"}`: the only environment the app sees, so a
+    // scene never depends on the shell that ran it. Without it, none.
+    var scene_env = std.process.Environ.Map.init(gpa);
+    defer scene_env.deinit();
     var a: App = .init(gpa, init.io, 1);
     defer a.deinit();
+    if (scene.get("env")) |v| if (v == .object) {
+        var it = v.object.iterator();
+        while (it.next()) |e| if (e.value_ptr.* == .string) try scene_env.put(e.key_ptr.*, e.value_ptr.string);
+        a.env = &scene_env;
+    };
     a.new_harness = try gpa.dupe(u8, str(scene, "harness") orelse "graff");
     const dark = flag(scene, "dark");
     a.dark = dark;

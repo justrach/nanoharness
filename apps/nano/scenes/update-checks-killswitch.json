@@ -1,0 +1,21 @@
+{
+  "width": 1100,
+  "height": 640,
+  "dark": false,
+  "scale": 2,
+  "surface": "opaque",
+  "workspaceScope": "local",
+  "openSettings": "devices",
+  "env": {"DO_NOT_TRACK": "1"},
+  "devices": [{"id": "dev-syn", "name": "Studio"}],
+  "spaces": [{"id": "s", "deviceId": "dev-syn", "path": "/work/fieldnotes", "gitDetected": true}],
+  "chats": [{"id": "a", "deviceId": "dev-syn", "title": "Tidy the release notes", "archived": false, "spaceId": "s"}],
+  "steps": [
+    {"expect": "Check for updates"},
+    {"snap": "before-click"},
+    {"click": "Check for updates"},
+    {"wait": 0.2},
+    {"expect": "Update checks are off because DO_NOT_TRACK is on."},
+    {"snap": "after-click"}
+  ]
+}

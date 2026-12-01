@@ -15,6 +15,96 @@ fn count(w: *const stats.Window, metric: stats.Metric) u32 {
     return result;
 }
 
+test "DO_NOT_TRACK=1 blocks desktop performance even when the user opted in" {
+    var env = std.process.Environ.Map.init(testing.allocator);
+    defer env.deinit();
+    try env.put("DO_NOT_TRACK", "1");
+    var a: App = .init(testing.allocator, testing.io, 1);
+    defer a.deinit();
+    a.env = &env;
+    a.performance.available = true;
+    a.settings.set(.share_desktop_responsiveness, true);
+    @import("theme.zig").registerFonts();
+    var view = ui.View.init(&a, @import("view.zig").view);
+    view.after_frame = perf.completed;
+    var t: ui.Tester = undefined;
+    try t.init(testing.allocator, view, .{ .width = 900, .height = 700 });
+    defer t.deinit();
+    t.frame();
+    try testing.expect(a.performance.window.empty());
+    try testing.expect(!a.performance.enabled.load(.acquire));
+}
+
+fn frameWithEnv(env: *std.process.Environ.Map, opted_in: bool) !bool {
+    var a: App = .init(testing.allocator, testing.io, 1);
+    defer a.deinit();
+    a.env = env;
+    a.performance.available = true;
+    a.settings.set(.share_desktop_responsiveness, opted_in);
+    @import("theme.zig").registerFonts();
+    var view = ui.View.init(&a, @import("view.zig").view);
+    view.after_frame = perf.completed;
+    var t: ui.Tester = undefined;
+    try t.init(testing.allocator, view, .{ .width = 900, .height = 700 });
+    defer t.deinit();
+    t.frame();
+    return a.performance.enabled.load(.acquire);
+}
+
+test "HARNESS_OFFLINE=1 blocks desktop performance even when the user opted in" {
+    var env = std.process.Environ.Map.init(testing.allocator);
+    defer env.deinit();
+    try env.put("HARNESS_OFFLINE", "yes");
+    try testing.expect(!try frameWithEnv(&env, true));
+}
+
+test "neither privacy variable set: opted-in desktop performance runs as on main" {
+    var env = std.process.Environ.Map.init(testing.allocator);
+    defer env.deinit();
+    try testing.expect(try frameWithEnv(&env, true));
+    try testing.expect(!try frameWithEnv(&env, false));
+    // A variable that is set but not truthy is the same as unset.
+    try env.put("DO_NOT_TRACK", "0");
+    try env.put("HARNESS_OFFLINE", "false");
+    try testing.expect(try frameWithEnv(&env, true));
+}
+
+test "DO_NOT_TRACK / HARNESS_OFFLINE: Check for updates says why instead of doing nothing" {
+    const updates = @import("view_updates.zig");
+    var env = std.process.Environ.Map.init(testing.allocator);
+    defer env.deinit();
+    var a: App = .init(testing.allocator, testing.io, 1);
+    defer a.deinit();
+    a.env = &env;
+    // Neither set: a click starts a check, no failure (main's behaviour).
+    updates.checkForUpdates(&a);
+    try testing.expect(a.updates.appFailed() == null);
+    try env.put("DO_NOT_TRACK", "1");
+    updates.checkForUpdates(&a);
+    try testing.expectEqualStrings("Update checks are off because DO_NOT_TRACK is on.", a.updates.appFailed() orelse return error.CheckFailedSilently);
+    a.updates.desktop_update = true;
+    var buf: [256]u8 = undefined;
+    const summary = updates.updateSummary(&buf, &a, a.nowMs());
+    try testing.expect(std.mem.indexOf(u8, summary.line, "DO_NOT_TRACK is on") != null);
+    try env.put("HARNESS_OFFLINE", "1");
+    updates.checkForUpdates(&a);
+    try testing.expectEqualStrings("Update checks are off because HARNESS_OFFLINE is on.", a.updates.appFailed() orelse return error.CheckFailedSilently);
+}
+
+test "DO_NOT_TRACK / HARNESS_OFFLINE stop MCP server logo fetches; unset fetches as on main" {
+    const logoNetwork = @import("view_settings_mcp.zig").logoNetwork;
+    var env = std.process.Environ.Map.init(testing.allocator);
+    defer env.deinit();
+    try testing.expect(logoNetwork(false, false, null));
+    try testing.expect(logoNetwork(false, false, &env));
+    try testing.expect(!logoNetwork(true, false, &env));
+    try env.put("DO_NOT_TRACK", "1");
+    try testing.expect(!logoNetwork(false, false, &env));
+    _ = env.swapRemove("DO_NOT_TRACK");
+    try env.put("HARNESS_OFFLINE", "TRUE");
+    try testing.expect(!logoNetwork(false, false, &env));
+}
+
 test "desktop performance consent defaults off and invalidates buffered work" {
     var a: App = .init(testing.allocator, testing.io, 1);
     defer a.deinit();

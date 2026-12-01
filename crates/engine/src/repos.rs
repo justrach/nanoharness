@@ -1016,6 +1016,11 @@ impl Repos {
         cursor: usize,
         limit: usize,
     ) -> HashMap<String, String> {
+        // Decorative, and it names the repository to the host: DO_NOT_TRACK
+        // and HARNESS_OFFLINE keep the plain initials instead.
+        if !crate::privacy::background_network_from_os() {
+            return HashMap::new();
+        }
         let Ok(remote) = self
             .git(&["remote", "get-url", "origin"], Some(repo_path))
             .await
