@@ -13,7 +13,7 @@
 //!      "workspaceScope": "local", "auth": {...}, "codegraff": {...},
 //!      "transcripts": {"chat id": [entry, ...]},  // as a doc reset's
 //!      "openGitHub": true, "openGitHubRepository": true, // with "replies"
-//!      "steps": [{"press": "cmd+d"}, {"composer": "hey"}, {"type": "x"},
+//!      "steps": [{"press": "cmd+d"}, {"key": "tab"}, {"composer": "hey"}, {"type": "x"},
 //!                {"click": "visible text"}, {"clickAt": [x, y]},
 //!                {"hover": [x, y]}, {"drag": [x1, y1, x2, y2]},
 //!                {"resize": [w, h]}, {"wait": 0.5},
@@ -155,6 +155,11 @@ pub fn main(init: std.process.Init) !void {
         if (str(o, "press")) |combo| {
             const s = parseShortcut(combo) orelse return fail(n, "no such shortcut: {s}", .{combo});
             _ = t.shortcut(s);
+        } else if (str(o, "key")) |name| {
+            // A plain key as text editing sees it ("tab" moves the focus).
+            const Key = std.meta.Child(@TypeOf(t.ctx.input.key));
+            const k = std.meta.stringToEnum(Key, name) orelse return fail(n, "no such key: {s}", .{name});
+            t.key(k);
         } else if (str(o, "composer")) |s| {
             a.composer.set(s);
         } else if (str(o, "type")) |s| {
