@@ -106,12 +106,59 @@ actor ChatRoomClient {
         var event: @MainActor @Sendable (ChatRoomEvent) -> Void
     }
 
-    private struct PendingPush {
+    /// The transport a queued batch is in flight on.
+    enum PushLane: Equatable, Sendable {
+        /// The CURRENT socket (released on disconnect so a reconnect
+        /// re-pushes; the server dedupes replays by batchId).
+        case socket
+        /// One HTTPS push cycle (`pullSync`), released when it ends.
+        case http
+    }
+
+    struct PendingPush: Equatable {
         var batchId: String
         var bytes: Data
-        /// In flight on the CURRENT connection (cleared on disconnect so
-        /// reconnects re-push; the server dedupes replays by batchId).
-        var inFlight = false
+        /// Which transport has this batch in flight, if any.
+        var claim: PushLane? = nil
+    }
+
+    /// The one in-flight rule both transports share (#278): a batch either
+    /// transport already has in flight is not pushed again until that
+    /// transport releases it. Claims every unclaimed batch for `lane`, in
+    /// queue order, and returns them.
+    static func claimPushes(_ pending: inout [PendingPush], for lane: PushLane) -> [PendingPush] {
+        var claimed: [PendingPush] = []
+        for ix in pending.indices where pending[ix].claim == nil {
+            pending[ix].claim = lane
+            claimed.append(pending[ix])
+        }
+        return claimed
+    }
+
+    /// Release `lane`'s claims (all of them, or only `batchIds`), so the
+    /// batches can be pushed again. Another lane's claims are untouched.
+    static func releasePushes(_ pending: inout [PendingPush], for lane: PushLane,
+                              batchIds: Set<String>? = nil) {
+        for ix in pending.indices where pending[ix].claim == lane {
+            if let batchIds, !batchIds.contains(pending[ix].batchId) { continue }
+            pending[ix].claim = nil
+        }
+    }
+
+    /// What an HTTPS pull does with the rows it fetched after `fetchedAfter`
+    /// once the catch-up plan has set the cursor to `planAfter`.
+    enum PullRows: Equatable {
+        /// Apply the fetched rows above `after`; rows at or below it are
+        /// already covered (a contained or imported checkpoint).
+        case apply(after: UInt64)
+        /// The plan moved the cursor below where the rows were fetched (a
+        /// room reset, cursor amnesty): the fetched rows start too high and
+        /// the rows from `after` must be fetched again.
+        case refetch(after: UInt64)
+    }
+
+    static func pullRows(fetchedAfter: UInt64, planAfter: UInt64) -> PullRows {
+        planAfter < fetchedAfter ? .refetch(after: planAfter) : .apply(after: planAfter)
     }
 
     private let chatId: String
@@ -273,8 +320,127 @@ actor ChatRoomClient {
         // Push first, so a message typed on dead wifi leaves the device on
         // this cycle rather than the next. A quota hold skips the pushes,
         // never the pull.
+        await httpPushPending()
+        let after = await delegate.cursor()
+        guard let pulled = await httpPullRows(after: after) else { return }
+        let stateFrame = pulled.stateFrame
+        let state = pulled.state
+        if !cursorAmnestyDone {
+            cursorAmnestyDone = true
+            if await delegate.cursorVerified() {
+                roomLog.info("chat2 \(self.chatId, privacy: .public): skipping cursor amnesty for verified cursor")
+            } else {
+                await delegate.clampCursor(state.checkpointSize > 0 ? state.checkpointSeq : 0)
+            }
+        }
+        let planCursor = await delegate.cursor()
+        if planCursor > state.headSeq {
+            roomLog.warning("chat2 \(self.chatId, privacy: .public): http pull — server lost state (headSeq=\(state.headSeq) < cursor=\(planCursor)); treating as fresh")
+        }
+        var contained = state.checkpointSize == 0
+        if !contained {
+            contained = await delegate.containsFrontier(stateFrame.payload)
+            guard !closed else { return }
+        }
+        let plan = chatPlanCatchUp(cursor: planCursor, state: state, frontierContained: contained)
+        let planAfter: UInt64
+        switch plan {
+        case .rowsOnly(let a):
+            planAfter = a
+        case .checkpointThenRows(let a):
+            planAfter = a
+            // The local doc lacks the checkpoint's frontier. Route through
+            // completeCheckpointFetch — NOT an inline fetch: the socket
+            // handshake may race this pull, see fetchInFlight set, skip its
+            // own fetch, and arm checkpointBuffer expecting the completion
+            // path to drain it. An inline fetch satisfied the guard but
+            // never drained, stranding every socket row in the buffer until
+            // the backfill deadline ("chat frozen", 2026-08-18).
+            guard !fetchInFlight else { return }  // socket's fetch owns it
+            fetchInFlight = true
+            await completeCheckpointFetch(seq: state.checkpointSeq)
+            guard !closed else { return }
+            guard await delegate.containsFrontier(stateFrame.payload) else {
+                roomLog.warning("chat2 \(self.chatId, privacy: .public): http pull — frontier still missing after checkpoint; will retry")
+                return
+            }
+        }
+        guard !closed else { return }
+        // The plan's `after` IS the cursor now, as in handleState: down after
+        // a room reset or amnesty, up when a checkpoint covers the skipped
+        // span. Without it a reset room is polled above its head forever.
+        if planAfter != planCursor {
+            await delegate.setCursor(planAfter)
+        }
+        let rows: [ChatWireFrame]
+        switch Self.pullRows(fetchedAfter: after, planAfter: planAfter) {
+        case .apply(let floor):
+            rows = pulled.rows.filter { frame in
+                guard frame.kind == ChatFrameType.row,
+                      let seq = (frame.header["seq"] as? NSNumber)?.uint64Value else { return true }
+                return seq > floor
+            }
+        case .refetch(let from):
+            roomLog.info("chat2 \(self.chatId, privacy: .public): http pull — refetching rows after \(from) (fetched after \(after))")
+            guard let again = await httpPullRows(after: from) else { return }
+            rows = again.rows
+        }
+        guard !closed else { return }
+        await applyRowFrames(rows)
+    }
+
+    /// GET /rows?after= and split the body: the state frame, then the row and
+    /// ROWS_DONE frames. `nil` (logged) on any failure.
+    private func httpPullRows(after: UInt64) async -> (stateFrame: ChatWireFrame, state: ChatStateHeader,
+                                                      rows: [ChatWireFrame])? {
+        guard let request = await rowsRequest(after) else {
+            roomLog.warning("chat2 \(self.chatId, privacy: .public): http pull skipped — no URL (token unavailable)")
+            return nil
+        }
+        let fetched = try? await URLSession.shared.data(for: request)
+        guard let (body, response) = fetched, let http = response as? HTTPURLResponse else {
+            roomLog.warning("chat2 \(self.chatId, privacy: .public): http pull transport error; will retry")
+            return nil
+        }
+        guard http.statusCode == 200 else {
+            roomLog.warning("chat2 \(self.chatId, privacy: .public): http pull http=\(http.statusCode); will retry")
+            return nil
+        }
+        // u32-LE length-prefixed frames: state first, then rows, rowsDone.
+        var frames: [ChatWireFrame] = []
+        var off = 0
+        while off + 4 <= body.count {
+            let len = body.subdata(in: off..<(off + 4)).withUnsafeBytes {
+                Int($0.loadUnaligned(as: UInt32.self).littleEndian)
+            }
+            off += 4
+            guard off + len <= body.count else { break }
+            if let frame = ChatWire.decode(body.subdata(in: off..<(off + len))) {
+                frames.append(frame)
+            }
+            off += len
+        }
+        guard let stateFrame = frames.first, stateFrame.kind == ChatFrameType.state,
+              let state = ChatStateHeader(stateFrame.header) else {
+            roomLog.error("chat2 \(self.chatId, privacy: .public): http pull body malformed (\(body.count)B, \(frames.count) frames)")
+            return nil
+        }
+        let rows = frames.dropFirst().filter {
+            $0.kind == ChatFrameType.row || $0.kind == ChatFrameType.rowsDone
+        }
+        return (stateFrame, state, rows)
+    }
+
+    /// POST each pending batch the socket does not already have in flight
+    /// (the shared rule, `claimPushes`). Batches left unacked are released
+    /// at the end for the next cycle or the socket.
+    private func httpPushPending() async {
         let held = quotaHoldUntil.map { $0 > .now() } ?? false
-        for push in held ? [] : pending {
+        let claimed = held ? [] : Self.claimPushes(&pending, for: .http)
+        guard !claimed.isEmpty else { return }
+        for push in claimed {
+            // The socket's ack may have retired it while an earlier POST ran.
+            guard pending.contains(where: { $0.batchId == push.batchId }) else { continue }
             guard var request = await pushRequest(push.batchId) else {
                 roomLog.warning("chat2 \(self.chatId, privacy: .public): http push skipped — no URL (token unavailable)")
                 break
@@ -328,75 +494,11 @@ actor ChatRoomClient {
                 break  // quota/transient/middlebox: retry next cycle
             }
         }
-        let after = await delegate.cursor()
-        guard let request = await rowsRequest(after) else {
-            roomLog.warning("chat2 \(self.chatId, privacy: .public): http pull skipped — no URL (token unavailable)")
-            return
-        }
-        let fetched = try? await URLSession.shared.data(for: request)
-        guard let (body, response) = fetched, let http = response as? HTTPURLResponse else {
-            roomLog.warning("chat2 \(self.chatId, privacy: .public): http pull transport error; will retry")
-            return
-        }
-        guard http.statusCode == 200 else {
-            roomLog.warning("chat2 \(self.chatId, privacy: .public): http pull http=\(http.statusCode); will retry")
-            return
-        }
-        // u32-LE length-prefixed frames: state first, then rows, rowsDone.
-        var frames: [ChatWireFrame] = []
-        var off = 0
-        while off + 4 <= body.count {
-            let len = body.subdata(in: off..<(off + 4)).withUnsafeBytes {
-                Int($0.loadUnaligned(as: UInt32.self).littleEndian)
-            }
-            off += 4
-            guard off + len <= body.count else { break }
-            if let frame = ChatWire.decode(body.subdata(in: off..<(off + len))) {
-                frames.append(frame)
-            }
-            off += len
-        }
-        guard let stateFrame = frames.first, stateFrame.kind == ChatFrameType.state,
-              let state = ChatStateHeader(stateFrame.header) else {
-            roomLog.error("chat2 \(self.chatId, privacy: .public): http pull body malformed (\(body.count)B, \(frames.count) frames)")
-            return
-        }
-        if !cursorAmnestyDone {
-            cursorAmnestyDone = true
-            if await delegate.cursorVerified() {
-                roomLog.info("chat2 \(self.chatId, privacy: .public): skipping cursor amnesty for verified cursor")
-            } else {
-                await delegate.clampCursor(state.checkpointSize > 0 ? state.checkpointSeq : 0)
-            }
-        }
-        let planAfter = await delegate.cursor()
-        var contained = state.checkpointSize == 0
-        if !contained {
-            contained = await delegate.containsFrontier(stateFrame.payload)
-            guard !closed else { return }
-        }
-        if case .checkpointThenRows = chatPlanCatchUp(cursor: planAfter, state: state,
-                                                      frontierContained: contained) {
-            // The local doc lacks the checkpoint's frontier. Route through
-            // completeCheckpointFetch — NOT an inline fetch: the socket
-            // handshake may race this pull, see fetchInFlight set, skip its
-            // own fetch, and arm checkpointBuffer expecting the completion
-            // path to drain it. An inline fetch satisfied the guard but
-            // never drained, stranding every socket row in the buffer until
-            // the backfill deadline ("chat frozen", 2026-08-18).
-            guard !fetchInFlight else { return }  // socket's fetch owns it
-            fetchInFlight = true
-            await completeCheckpointFetch(seq: state.checkpointSeq)
-            guard !closed else { return }
-            guard await delegate.containsFrontier(stateFrame.payload) else {
-                roomLog.warning("chat2 \(self.chatId, privacy: .public): http pull — frontier still missing after checkpoint; will retry")
-                return
-            }
-        }
-        guard !closed else { return }
-        await applyRowFrames(frames.dropFirst().filter {
-            $0.kind == ChatFrameType.row || $0.kind == ChatFrameType.rowsDone
-        })
+        // Whatever is still queued goes back to the shared pool: the next
+        // cycle retries it, or the socket pushes it if it has joined since
+        // (its own push pass skipped these while they were claimed here).
+        Self.releasePushes(&pending, for: .http, batchIds: Set(claimed.map(\.batchId)))
+        await pushPending()
     }
 
     private func shouldPoll() -> Bool {
@@ -484,9 +586,9 @@ actor ChatRoomClient {
         gapRepair = false
         gapRepairs = 0
         lastProtocolRx = .now()
-        for ix in pending.indices {
-            pending[ix].inFlight = false
-        }
+        // The old socket's pushes go again on this one; an HTTPS push cycle
+        // in flight keeps its claims.
+        Self.releasePushes(&pending, for: .socket)
 
         Task {
             guard let url = await urlProvider() else {
@@ -1023,9 +1125,7 @@ actor ChatRoomClient {
             // queued and probe with the HEAD batch on a short clock
             // (one-per-grant; a full-queue replay would itself consume the
             // server's quota window).
-            for ix in pending.indices {
-                pending[ix].inFlight = false
-            }
+            Self.releasePushes(&pending, for: .socket)
             // Refusals of pushes already in flight belong to the same
             // round: keep its clock instead of adding strikes.
             if let until = quotaHoldUntil, until > .now() { break }
@@ -1052,19 +1152,19 @@ actor ChatRoomClient {
         guard stateReceived else { return }
         // During a quota hold only the head probe (pushHead) goes out.
         if let until = quotaHoldUntil, until > .now() { return }
-        for ix in pending.indices where !pending[ix].inFlight {
-            pending[ix].inFlight = true
-            let push = pending[ix]
+        // Batches an HTTPS push cycle has in flight are skipped (#278).
+        for push in Self.claimPushes(&pending, for: .socket) {
             await send(ChatWire.encode(ChatFrameType.push,
                                        header: ["batchId": push.batchId],
                                        payload: push.bytes))
         }
     }
 
-    /// Send only the queue's head batch — the quota-probe path.
+    /// Send only the queue's head batch — the quota-probe path. A head that
+    /// either transport already has in flight is not sent again.
     private func pushHead(gen: Int) async {
-        guard gen == generation, joined, let head = pending.first else { return }
-        pending[0].inFlight = true
+        guard gen == generation, joined, let head = pending.first, head.claim == nil else { return }
+        pending[0].claim = .socket
         await send(ChatWire.encode(ChatFrameType.push,
                                    header: ["batchId": head.batchId],
                                    payload: head.bytes))
@@ -1136,7 +1236,7 @@ actor ChatRoomClient {
             if !got.isEmpty {
                 request.setValue("bytes=\(got.count)-", forHTTPHeaderField: "Range")
             }
-            guard let (stream, response) = try? await URLSession.shared.bytes(for: request),
+            guard let (stream, response) = try? await Self.bodyChunks(for: request),
                   let http = response as? HTTPURLResponse else { continue }
             let seq = http.value(forHTTPHeaderField: "x-chat2-checkpoint-seq")
             if let seq {
@@ -1157,14 +1257,15 @@ actor ChatRoomClient {
                 return nil
             }
             do {
-                for try await byte in stream {
-                    got.append(byte)
-                    // Download progress is liveness (see pingTick) — stamp
-                    // it every 8KB, not every byte.
-                    if got.count & 0x1FFF == 0 {
-                        checkpointProgressAt = .now()
-                    }
+                // Chunks as the network delivers them (#278): a byte-at-a-time
+                // loop was one async step per byte, 33M of them at 32 MiB.
+                for try await chunk in stream {
+                    got.append(chunk)
+                    // Download progress is liveness (see pingTick).
+                    checkpointProgressAt = .now()
                 }
+                // A cancelled reader sees the stream end early, not throw.
+                try Task.checkCancellation()
                 partialCheckpoint = Data()
                 partialCheckpointSeq = nil
                 return got
@@ -1178,5 +1279,80 @@ actor ChatRoomClient {
         }
         keepPartial()
         return nil
+    }
+
+    /// GET `request` and return its response once the headers arrive, with
+    /// the body as a stream of the chunks the network delivers. The stream
+    /// throws on a mid-body drop (the bytes already yielded stay valid for a
+    /// Range resume) and ends early if the reading task is cancelled; ending
+    /// the stream cancels the request.
+    static func bodyChunks(for request: URLRequest, session: URLSession = .shared)
+        async throws -> (AsyncThrowingStream<Data, Error>, URLResponse) {
+        let (stream, continuation) = AsyncThrowingStream<Data, Error>.makeStream()
+        let receiver = ChunkReceiver(continuation)
+        let task = session.dataTask(with: request)
+        task.delegate = receiver
+        continuation.onTermination = { _ in task.cancel() }
+        let response = try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (headers: CheckedContinuation<URLResponse, Error>) in
+                receiver.awaitResponse(headers)
+                task.resume()
+            }
+        } onCancel: {
+            task.cancel()
+        }
+        return (stream, response)
+    }
+}
+
+/// The per-task delegate behind `ChatRoomClient.bodyChunks`: the response
+/// resumes the caller, each delivered chunk goes to the stream, completion
+/// finishes it.
+private final class ChunkReceiver: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    private let chunks: AsyncThrowingStream<Data, Error>.Continuation
+    private let lock = NSLock()
+    private var headers: CheckedContinuation<URLResponse, Error>?
+
+    init(_ chunks: AsyncThrowingStream<Data, Error>.Continuation) {
+        self.chunks = chunks
+    }
+
+    func awaitResponse(_ continuation: CheckedContinuation<URLResponse, Error>) {
+        lock.withLock { headers = continuation }
+    }
+
+    private func resumeHeaders(_ result: Result<URLResponse, Error>) {
+        let waiting = lock.withLock {
+            defer { headers = nil }
+            return headers
+        }
+        waiting?.resume(with: result)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask,
+                    didReceive response: URLResponse,
+                    completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        resumeHeaders(.success(response))
+        completionHandler(.allow)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        chunks.yield(data)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        // A body that drops right after the headers can complete before the
+        // response callback: the caller still gets the response, then the
+        // bytes, then the error.
+        if let response = task.response {
+            resumeHeaders(.success(response))
+        } else {
+            resumeHeaders(.failure(error ?? URLError(.badServerResponse)))
+        }
+        if let error {
+            chunks.finish(throwing: error)
+        } else {
+            chunks.finish()
+        }
     }
 }
