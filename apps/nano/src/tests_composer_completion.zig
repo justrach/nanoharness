@@ -603,13 +603,33 @@ test "completion exact skill wins in slash and dollar menus while partial querie
     try testing.expect(std.mem.startsWith(u8, encoded, expected));
 }
 
-test "completion provider collisions keep native command identity and namespace local model action" {
+/// An agent with a `/model` of its own.
+const own_model_scene =
+    \\{"ListCommands":[{"name":"model","description":"Synthetic agent model command"},{"name":"compact","description":"Compact the synthetic context"}],"ListSkills":[],"QueueCommand":{"commandId":"synthetic-command"},"FocusChat":{},"Mutate":{}}
+;
+
+test "completion provider collisions keep native command identity and list one /model, the agent's" {
     var h: Harness = undefined;
     try h.init();
     defer h.deinit();
-    try replies(&h,
-        \\{"ListCommands":[{"name":"model","description":"Provider model command"}],"ListSkills":[]}
-    );
+    try replies(&h, own_model_scene);
+    h.draft("/", 1);
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const rows = try @import("composer_completion.zig").entries(&h.a, arena.allocator(), @import("completion_rules.zig").token("/", 1).?);
+    var models: usize = 0;
+    for (rows) |e| {
+        try testing.expect(!std.mem.eql(u8, e.name, "harness:model"));
+        if (std.mem.eql(u8, e.name, "model")) {
+            models += 1;
+            try testing.expect(e.action == null);
+        }
+    }
+    try testing.expectEqual(@as(usize, 1), models);
+    // The other natives are listed as before.
+    try testing.expect(for (rows) |e| {
+        if (e.action == .new) break true;
+    } else false);
     h.draft("/model", 6);
     _ = h.t.shortcut(.{ .key = ui.Shortcut.tab });
     h.draw();
@@ -617,11 +637,74 @@ test "completion provider collisions keep native command identity and namespace 
     try testing.expectEqual(.none, h.a.picker);
     const encoded = (try @import("composer_completion.zig").prompt(&h.a)) orelse return error.MissingProviderSelection;
     defer testing.allocator.free(encoded);
-    h.draft("/harness:modeltail", 14);
-    _ = h.t.shortcut(.{ .key = ui.Shortcut.tab });
-    h.draw();
-    try testing.expectEqualStrings("tail", h.a.composer.text());
+    h.draft("/harness:mod", 12);
+    try testing.expect(!h.t.hasText("/harness:model"));
+}
+
+test "completion /harness:model typed in full and sent opens the picker beside an agent's /model" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    try replies(&h, own_model_scene);
+    h.draft("/harness:model", 14);
+    h.a.send();
+    try expectNothingSent(&h);
+    try testing.expectEqualStrings("", h.a.composer.text());
     try testing.expect(h.a.picker != .none);
+}
+
+test "completion /harness:model sent while the catalog loads opens the picker at once" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    try replies(&h, own_model_scene);
+    h.a.composer.set("/harness:model");
+    h.a.send();
+    try testing.expect(h.a.picker != .none);
+    try testing.expect(h.a.noticeText() == null);
+    answer(&h);
+    try expectNothingSent(&h);
+}
+
+test "completion the loading /harness:model row gives way to the agent's /model in place, still lit" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    // Asked for, not yet answered: the menu shows the app's row by its
+    // namespaced name, and the pointer rests on it.
+    try replies(&h, own_model_scene);
+    // The answers are queued; a drawn frame would deliver them, so they wait
+    // aside until the pointer is on the row.
+    const engine = &h.a.engine;
+    const answers = try engine.queued.toOwnedSlice(engine.gpa);
+    defer engine.gpa.free(answers);
+    var delivered = false;
+    defer if (!delivered) for (answers) |q| engine.gpa.free(q);
+    h.a.composer.set("/mo");
+    h.a.composer.want_caret = 3;
+    h.a.view.focus_composer = true;
+    h.t.ctx.changed = true;
+    h.t.settle(2);
+    try testing.expect(!h.a.completion.commands_done);
+    const before = h.t.findText("/harness:model") orelse return error.MissingLoadingRow;
+    const menu_before = h.t.ctx.rects.get(h.a.completion.menu_id) orelse return error.MissingCompletionMenu;
+    h.t.moveTo(before.x + 4, before.y + before.h / 2);
+    h.t.settle(1);
+    try testing.expectEqual(@as(usize, 0), h.a.completion.active);
+    // The catalog answers with the agent's own `/model`: one row, where the
+    // other was, in a menu that neither grows nor moves.
+    try engine.queued.appendSlice(engine.gpa, answers);
+    delivered = true;
+    h.draw();
+    try testing.expect(h.a.completion.commands_done);
+    try testing.expect(!h.t.hasText("/harness:model"));
+    const after = h.t.findText("/model") orelse return error.MissingAgentRow;
+    try testing.expectEqual(before.x, after.x);
+    try testing.expectEqual(before.y, after.y);
+    const menu_after = h.t.ctx.rects.get(h.a.completion.menu_id) orelse return error.MissingCompletionMenu;
+    try testing.expectEqualDeep(menu_before, menu_after);
+    try testing.expectEqual(@as(usize, 0), h.a.completion.active);
+    try testing.expect(h.t.hasText("Synthetic agent model command"));
 }
 
 test "completion failed discovery offers actual RPC retry and recovers without sending" {
