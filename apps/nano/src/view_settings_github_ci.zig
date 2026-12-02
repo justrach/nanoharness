@@ -516,10 +516,13 @@ fn installation(c: *ui.Context, a: *App, k: theme.Colors, rs: *const runners.Run
         const r = set.row(c, k, true, false);
         defer r.end();
         set.tile(c, k, .@"pull-request");
+        // Neutral at rest; the danger hue marks only the click that
+        // disconnects. Disconnecting… is the page's busy button, as Saving….
         const g: Ghost = .{
             .label = if (disconnecting) "Disconnecting…" else if (confirming) "Disconnect for good?" else "Disconnect",
+            .bordered = true,
             .dim = disconnecting,
-            .color = k.danger,
+            .color = if (confirming) k.danger else null,
         };
         const w = rowInner() - 36 - 14 - 14 - ghostW(c, g);
         {

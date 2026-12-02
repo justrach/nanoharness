@@ -17,11 +17,15 @@ const Harness = struct {
     t: ui.Tester,
 
     fn init(h: *Harness) !void {
+        try h.initTheme(true);
+    }
+
+    fn initTheme(h: *Harness, dark: bool) !void {
         @import("theme.zig").registerFonts();
         h.a = .init(testing.allocator, testing.io, 1);
         // Each step as its own row: these tests are about the detailed transcript.
         h.a.settings.set(.transcript_compact_mode, false);
-        h.a.dark = true;
+        h.a.dark = dark;
         var parsed = try std.json.parseFromSlice(std.json.Value, testing.allocator, chats, .{});
         defer parsed.deinit();
         try h.a.chats.replace(parsed.value);
@@ -30,7 +34,7 @@ const Harness = struct {
         // pins dragged to and from it), as GPUI's sidebar tests pick their
         // organization; "By status", the default, has its own test.
         h.a.settings.setText("sidebarOrganization", "inOneList");
-        try h.t.init(testing.allocator, .init(&h.a, @import("view.zig").view), .{ .width = 1200, .height = 780, .dark = true });
+        try h.t.init(testing.allocator, .init(&h.a, @import("view.zig").view), .{ .width = 1200, .height = 780, .dark = dark });
         h.t.settle(1);
     }
 
@@ -1537,6 +1541,45 @@ test "Settings › GitHub CI: the concurrent-jobs stepper stays within 1…8; Di
     h.t.click(700, 1300);
     h.t.settle(1);
     try testing.expect(!h.t.hasText("Standard · 2 vCPU · 4 GB · $0.10/h"));
+}
+
+/// The colour of the text drawn as exactly `label`.
+fn textColor(h: *Harness, label: []const u8) !ui.Color {
+    for (h.t.ctx.nodes.items) |node| {
+        if (node.content != .text or !std.mem.eql(u8, node.content.text.str, label)) continue;
+        return node.content.text.style.color orelse error.MissingTextColor;
+    }
+    return error.MissingText;
+}
+
+test "Settings › GitHub CI: Disconnect is neutral at rest and turns danger only when it asks for good" {
+    const theme = @import("theme.zig");
+    for ([_]bool{ false, true }) |dark| {
+        var h: Harness = undefined;
+        try h.initTheme(dark);
+        defer h.deinit();
+        openGithubCi(&h);
+        h.t.resize(1200, 1400);
+        try githubRunners(&h, "{\"available\": true, \"enabled\": true, \"installations\": [{\"installationId\": \"1\", \"account\": \"atlas-ci\"}]}");
+        const k = theme.colors(dark);
+        // At rest: the page's ordinary label colour, like Save and Copy.
+        try testing.expectEqualDeep(k.text, try textColor(&h, "Disconnect"));
+        // The click that would disconnect: the danger ink, readable on the
+        // card in either surface.
+        try h.t.clickText("Disconnect");
+        h.t.settle(1);
+        const ink = @import("view_kit.zig").chipColors(k, .danger).ink;
+        try testing.expectEqualDeep(ink, try textColor(&h, "Disconnect for good?"));
+        for ([_]ui.Color{ k.card, k.shell }) |surface| try testing.expect(theme.contrast(ink, surface) >= 4.5);
+        // Under way: the page's busy button (dimmed, as Saving…), not red.
+        const page = &h.a.view.github_ci;
+        if (page.confirm) |id| testing.allocator.free(id);
+        page.confirm = null;
+        page.busy = try testing.allocator.dupe(u8, "1:disconnect");
+        h.t.ctx.changed = true;
+        h.t.settle(1);
+        try testing.expectEqualDeep(k.faint, try textColor(&h, "Disconnecting…"));
+    }
 }
 
 /// Settings › Agents open, on no engine.
