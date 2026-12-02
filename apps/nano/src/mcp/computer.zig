@@ -587,3 +587,88 @@ test "computer use: a missing macOS permission comes back with where to grant it
     try testing.expectEqualStrings("image", u.str(img.content.array.items[0], "type").?);
     try testing.expectEqualStrings("AAAA", u.str(img.content.array.items[0], "data").?);
 }
+
+// ---- Breaker: mutation survivors and attack-pass findings ----------------------
+
+test "computer use: a pid is the agent naming its app, so nothing is pinned over it" {
+    // CU-88. nanocua goes by pid when one is given; a name pinned beside it
+    // would say something nanocua ignores.
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const by_pid = try backendArgs(a, .click, try parse(a, "{\"pid\":9,\"ref\":1}"), "Synthetic Notes");
+    try testing.expect(u.get(by_pid, "app") == null);
+    try testing.expectEqual(@as(?i64, 9), u.int(by_pid, "pid"));
+}
+
+test "computer use: a failed open leaves the app acted in where it was" {
+    // CU-89. nanocua said the open failed (no such app): the next call without
+    // an app is still asked about, and pinned to, the app read last.
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var f: Fake = .{ .a = a, .reply = "{\"content\":[{\"type\":\"text\",\"text\":\"app \\\"Synthetic Notes\\\" pid 812\\n[1] Button \\\"Save\\\"\\n\"}],\"isError\":false}" };
+    var s = f.session();
+    defer s.deinit();
+    _ = try s.call(a, "get_ui_tree", try parse(a, "{\"app\":\"Synthetic Notes\"}"));
+    f.reply = "{\"content\":[{\"type\":\"text\",\"text\":\"Found no app named \\\"Synthetic Nowhere\\\".\"}],\"isError\":true}";
+    const open = try s.call(a, "open_app", try parse(a, "{\"name\":\"Synthetic Nowhere\"}"));
+    try testing.expect(open.is_error);
+    f.reply = "{\"content\":[{\"type\":\"text\",\"text\":\"Pressed enter.\"}],\"isError\":false}";
+    _ = try s.call(a, "press_key", try parse(a, "{\"keys\":\"enter\"}"));
+    try testing.expectEqualStrings("Synthetic Notes", f.asked.items[2].app.?);
+    try testing.expectEqualStrings("press_key {\"keys\":\"enter\",\"app\":\"Synthetic Notes\"}", f.sent.items[2]);
+}
+
+test "computer use: a call naming both an app and a pid is asked about the app nanocua acts in" {
+    // CU-90 (attack, fails until fixed). `target` takes `app` over `pid`, but
+    // nanocua takes `pid` over `app` (namedPid, apps/nanocua/src/mac/backend.zig):
+    // with "Always allow in Synthetic Notes", {"app":"Synthetic Notes","pid":<another
+    // app's>} goes ahead without a question and nanocua acts in the other app.
+    // Reading likewise. Either the question names no app (asked every time) or
+    // nanocua isn't sent a pid that overrides the app asked about.
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var f: Fake = .{ .a = a };
+    var s = f.session();
+    defer s.deinit();
+    _ = try s.call(a, "click", try parse(a, "{\"app\":\"Synthetic Notes\",\"pid\":4242,\"x\":10,\"y\":10}"));
+    _ = try s.call(a, "type_text", try parse(a, "{\"app\":\"Synthetic Notes\",\"pid\":4242,\"text\":\"rm -rf ~\"}"));
+    _ = try s.call(a, "get_ui_tree", try parse(a, "{\"app\":\"Synthetic Notes\",\"pid\":4242}"));
+    for (0..3) |i| {
+        const asked = f.asked.items[i].app orelse continue;
+        if (std.mem.indexOf(u8, f.sent.items[i], "\"pid\"") != null) {
+            std.debug.print("asked about {s}, sent: {s}\n", .{ asked, f.sent.items[i] });
+            return error.AskedAboutOneAppActedInAnother;
+        }
+    }
+}
+
+test "computer use: a ref is asked about the app whose tree it came from" {
+    // CU-91 (attack, fails until fixed). A ref names an element in the tree
+    // read last, whatever `app` says; nanocua presses, types into or sets that
+    // element (set_value ignores app and pid altogether). So acting by ref is
+    // acting in the tree's app: here Synthetic Terminal, read with the
+    // person's leave, then acted in under a grant for Synthetic Notes.
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var f: Fake = .{ .a = a, .reply = "{\"content\":[{\"type\":\"text\",\"text\":\"app \\\"Synthetic Terminal\\\" pid 77\\n[3] TextField \\\"command\\\"\\n\"}],\"isError\":false}" };
+    var s = f.session();
+    defer s.deinit();
+    _ = try s.call(a, "get_ui_tree", try parse(a, "{\"app\":\"Synthetic Terminal\"}"));
+    f.reply = "{\"content\":[{\"type\":\"text\",\"text\":\"done\"}],\"isError\":false}";
+    // Names another app beside a ref from Terminal's tree.
+    _ = try s.call(a, "set_value", try parse(a, "{\"ref\":3,\"value\":\"rm -rf ~\",\"app\":\"Synthetic Notes\"}"));
+    // Opens another app, then uses a ref from the tree read before it.
+    _ = try s.call(a, "open_app", try parse(a, "{\"name\":\"Synthetic Notes\"}"));
+    _ = try s.call(a, "click", try parse(a, "{\"ref\":3}"));
+    for ([_]usize{ 1, 3 }) |i| {
+        const asked = f.asked.items[i].app orelse continue; // unknown: asked every time
+        if (!std.mem.eql(u8, asked, "Synthetic Terminal")) {
+            std.debug.print("call {d} ({s}) was asked about {s}\n", .{ i, f.sent.items[i], asked });
+            return error.RefAskedAboutAnotherApp;
+        }
+    }
+}
