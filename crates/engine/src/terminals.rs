@@ -2033,10 +2033,32 @@ mod teardown_and_bounds_tests {
         }
     }
 
-    /// Open a sh that runs `traps` (an interactive shell left at its prompt
-    /// after a setup action), tear it down, then drop the runtime. Returns how
-    /// long teardown plus runtime drop took.
-    fn shell_teardown(op: Teardown, traps: &'static str, pid_slot: &AtomicI32) -> Duration {
+    /// A synthetic shell: `before` runs ahead of the line that reports `$$`,
+    /// `after` behind it.
+    #[derive(Clone, Copy)]
+    struct Fixture {
+        shell: &'static str,
+        before: &'static str,
+        after: &'static str,
+    }
+
+    /// Ignores SIGHUP and SIGTERM and stays busy without printing, so nothing
+    /// but a signal it cannot ignore ends it.
+    const STUBBORN: Fixture = Fixture {
+        shell: "/bin/sh",
+        before: "trap '' HUP TERM; ",
+        after: "; while :; do sleep 1; done",
+    };
+    /// A plain shell at its prompt.
+    const COOPERATIVE: Fixture = Fixture {
+        shell: "/bin/sh",
+        before: "",
+        after: "",
+    };
+
+    /// Open `fixture` in a fresh runtime, tear it down by `op`, then drop the
+    /// runtime. Returns how long teardown plus runtime drop took.
+    fn shell_teardown(op: Teardown, fixture: Fixture, pid_slot: &AtomicI32) -> Duration {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -2044,17 +2066,24 @@ mod teardown_and_bounds_tests {
         let root = tempfile::tempdir().unwrap();
         let cwd = root.path().to_str().unwrap().to_string();
         let pid_file = root.path().join("shell.pid");
+        // No real profile: the login shell starts from an empty home.
+        let environment = HashMap::from([
+            ("HOME".to_string(), cwd.clone()),
+            ("ZDOTDIR".to_string(), cwd.clone()),
+        ]);
         let started = runtime.block_on(async {
             let terminals = Terminals::new();
-            let command =
-                format!("{traps}printf '%s' $$ > shell.pid.tmp; mv shell.pid.tmp shell.pid");
+            let command = format!(
+                "{}printf '%s' $$ > shell.pid.tmp; mv shell.pid.tmp shell.pid{}",
+                fixture.before, fixture.after
+            );
             let session = terminals
                 .open_session(
                     &cwd,
                     80,
                     24,
-                    Some("/bin/sh"),
-                    &HashMap::new(),
+                    Some(fixture.shell),
+                    &environment,
                     Some(&command),
                 )
                 .unwrap();
@@ -2093,13 +2122,13 @@ mod teardown_and_bounds_tests {
 
     /// Run the fixture on its own thread under [`FIXTURE_DEADLINE`]. On a hang,
     /// SIGKILL the shell so the stuck runtime unwinds, then fail.
-    fn guarded_teardown(op: Teardown, traps: &'static str) -> Duration {
+    fn guarded_teardown(op: Teardown, fixture: Fixture) -> Duration {
         let pid = Arc::new(AtomicI32::new(0));
         let (done_tx, done_rx) = std::sync::mpsc::channel();
         let worker_pid = pid.clone();
         let worker = std::thread::spawn(move || {
             let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
-                shell_teardown(op, traps, &worker_pid)
+                shell_teardown(op, fixture, &worker_pid)
             }));
             let _ = done_tx.send(result.map_err(|panic| {
                 panic
@@ -2136,7 +2165,7 @@ mod teardown_and_bounds_tests {
             Teardown::Shutdown,
             Teardown::FinalOwnerDrop,
         ] {
-            let elapsed = guarded_teardown(op, "trap '' HUP TERM; ");
+            let elapsed = guarded_teardown(op, STUBBORN);
             assert!(
                 elapsed < TEARDOWN_BOUND,
                 "{op:?}: teardown took {elapsed:?}, bound {TEARDOWN_BOUND:?}"
@@ -2146,7 +2175,7 @@ mod teardown_and_bounds_tests {
 
     #[test]
     fn teardown_of_a_shell_that_honours_hangup_does_not_wait_for_escalation() {
-        let elapsed = guarded_teardown(Teardown::Close, "");
+        let elapsed = guarded_teardown(Teardown::Close, COOPERATIVE);
         assert!(
             elapsed < Duration::from_millis(450),
             "a cooperative shell waited for escalation: {elapsed:?}"
@@ -2160,21 +2189,16 @@ mod teardown_and_bounds_tests {
         }
     }
 
-    /// Print `volume` bytes to a subscriber that never reads; return the bytes
-    /// it was still holding when the shell exited.
-    async fn stalled_subscriber_backlog(volume: usize) -> usize {
+    /// Print `volume` bytes to a subscriber that never reads; return what it
+    /// was still holding when the shell exited.
+    async fn stalled_subscriber_backlog(volume: usize) -> Vec<TerminalEvent> {
         let root = tempfile::tempdir().unwrap();
         let terminals = Terminals::new();
         let command = format!("head -c {volume} /dev/zero | tr '\\000' x; exit 0");
+        let cwd = root.path().to_str().unwrap();
+        let environment = HashMap::from([("HOME".to_string(), cwd.to_string())]);
         let session = terminals
-            .open_session(
-                root.path().to_str().unwrap(),
-                80,
-                24,
-                Some("/bin/sh"),
-                &HashMap::new(),
-                Some(&command),
-            )
+            .open_session(cwd, 80, 24, Some("/bin/sh"), &environment, Some(&command))
             .unwrap();
         let mut stalled = terminals.subscribe(&session.id, None).unwrap();
         let live = terminals.session(&session.id).unwrap();
@@ -2193,45 +2217,49 @@ mod teardown_and_bounds_tests {
             events.push(event);
         }
         terminals.close(&session.id).unwrap();
-        let backlog: usize = events.iter().map(base64_len).sum();
-        assert!(
-            backlog <= STALLED_BACKLOG_LIMIT,
-            "{volume} bytes of output left {backlog} base64 bytes queued for a subscriber that never read"
-        );
-        let mut output = Vec::new();
-        for event in &events {
-            if let TerminalEvent::Data { data, .. } = event {
-                output.extend(BASE64.decode(data).unwrap());
-            }
-        }
-        assert!(
-            String::from_utf8_lossy(&output).contains("output dropped"),
-            "the stalled subscriber was not told output was dropped"
-        );
-        assert!(
-            events
-                .windows(2)
-                .all(|w| event_seq(&w[0]) < event_seq(&w[1])),
-            "seqs stay increasing across the gap"
-        );
-        assert!(
-            matches!(
-                events.last(),
-                Some(TerminalEvent::Exit { exit_code: 0, .. })
-            ),
-            "Exit is never dropped"
-        );
-        backlog
+        events
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn stalled_subscriber_backlog_is_capped_and_marks_dropped_output() {
-        // Shape: four times the output must not mean four times the backlog.
         let small = stalled_subscriber_backlog(2_000_000).await;
         let large = stalled_subscriber_backlog(8_000_000).await;
+        let backlog = |events: &[TerminalEvent]| events.iter().map(base64_len).sum::<usize>();
+        let (small_bytes, large_bytes) = (backlog(&small), backlog(&large));
+        // Shape: four times the output must not mean four times the backlog.
         assert!(
-            (large as f64) < (small as f64) * 1.5,
-            "backlog grew with output volume: {small} -> {large}"
+            (large_bytes as f64) < (small_bytes as f64) * 1.5,
+            "backlog grew with output volume: {small_bytes} -> {large_bytes} base64 bytes"
         );
+        for events in [&small, &large] {
+            let bytes = backlog(events);
+            assert!(
+                bytes <= STALLED_BACKLOG_LIMIT,
+                "{bytes} base64 bytes queued for a subscriber that never read"
+            );
+            let mut output = Vec::new();
+            for event in events.iter() {
+                if let TerminalEvent::Data { data, .. } = event {
+                    output.extend(BASE64.decode(data).unwrap());
+                }
+            }
+            assert!(
+                String::from_utf8_lossy(&output).contains("output dropped"),
+                "the stalled subscriber was not told output was dropped"
+            );
+            assert!(
+                events
+                    .windows(2)
+                    .all(|w| event_seq(&w[0]) < event_seq(&w[1])),
+                "seqs stay increasing across the gap"
+            );
+            assert!(
+                matches!(
+                    events.last(),
+                    Some(TerminalEvent::Exit { exit_code: 0, .. })
+                ),
+                "Exit is never dropped"
+            );
+        }
     }
 }
