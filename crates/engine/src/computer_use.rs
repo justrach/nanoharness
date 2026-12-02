@@ -81,7 +81,7 @@ fn app_name(req: &Request) -> Option<&str> {
 fn cut(text: &str, max: usize) -> String {
     let one_line: String = text
         .chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
+        .map(|c| if shown_as_space(c) { ' ' } else { c })
         .collect();
     if one_line.chars().count() <= max {
         return one_line;
@@ -89,6 +89,24 @@ fn cut(text: &str, max: usize) -> String {
     let mut out: String = one_line.chars().take(max).collect();
     out.push('…');
     out
+}
+
+/// Characters that would break the question's line or reorder what it says:
+/// controls, line and paragraph separators, and bidirectional marks,
+/// embeddings, overrides and isolates.
+fn shown_as_space(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{2028}'
+                | '\u{2029}'
+                | '\u{200E}'
+                | '\u{200F}'
+                | '\u{061C}'
+                | '\u{202A}'..='\u{202E}'
+                | '\u{2066}'..='\u{2069}'
+                | '\u{FEFF}'
+        )
 }
 
 /// One call, as `harness mcp computer` describes it.
@@ -187,8 +205,8 @@ pub fn decide(enabled: bool, macos: bool, req: &Request, grants: &Grants, id: &s
         Some("Allow in this chat".to_owned())
     } else {
         app_name(req).map(|app| match level {
-            Level::See => format!("Allow reading {app} in this chat"),
-            Level::Act => format!("Always allow in {app} in this chat"),
+            Level::See => format!("Allow reading {} in this chat", cut(app, 60)),
+            Level::Act => format!("Always allow in {} in this chat", cut(app, 60)),
         })
     };
     let mut options = vec![ALLOW_ONCE.to_owned()];
@@ -350,12 +368,34 @@ impl Gate {
         F: FnOnce(UserInputQuestion) -> Fut,
         Fut: std::future::Future<Output = Result<Option<Vec<String>>, &'static str>>,
     {
+        self.request_live(|| enabled, macos, req, id, now_ms, ask)
+            .await
+    }
+
+    /// [`Self::request`] reading the switch when it decides and again once
+    /// the person answers: turned off meanwhile, nothing goes through and
+    /// nothing is remembered.
+    pub async fn request_live<E, F, Fut>(
+        &self,
+        enabled: E,
+        macos: bool,
+        req: &Request,
+        id: &str,
+        now_ms: u64,
+        ask: F,
+    ) -> Verdict
+    where
+        E: Fn() -> bool,
+        F: FnOnce(UserInputQuestion) -> Fut,
+        Fut: std::future::Future<Output = Result<Option<Vec<String>>, &'static str>>,
+    {
         let grants = self.grants_of(&req.chat_id);
-        let verdict = match decide(enabled, macos, req, &grants, id) {
+        let verdict = match decide(enabled(), macos, req, &grants, id) {
             Decision::Refuse(why) => return Verdict::refuse(why),
             Decision::Allow => Verdict::allow(),
             Decision::Ask(prompt) => match ask(prompt.question.clone()).await {
                 Err(why) => return Verdict::refuse(why),
+                Ok(_) if !enabled() => return Verdict::refuse(OFF),
                 Ok(labels) => {
                     let mut all = guard(&self.grants);
                     let grants = all.entry(req.chat_id.clone()).or_default();
@@ -381,6 +421,13 @@ impl Gate {
     pub fn stop(&self, chat_id: &str) {
         guard(&self.grants).remove(chat_id);
         guard(&self.activity).retain(|a| a.chat_id != chat_id);
+    }
+
+    /// Computer use was turned off: every chat's grants and activity go, so
+    /// turning it on again starts from nothing.
+    pub fn forget_all(&self) {
+        guard(&self.grants).clear();
+        guard(&self.activity).clear();
     }
 
     /// A chat's turn ended: it no longer shows as acting. Its grants stay.

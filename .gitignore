@@ -15,3 +15,9 @@ edge/dist/
 
 # Local search-index cache written by zigrep
 .zigrep_archive
+
+# nanocua builds in its vendored folder (apps/nanocua/VENDORED.md); a
+# .gitignore inside it would be replaced on the next copy.
+/apps/nanocua/.zig-cache/
+/apps/nanocua/zig-out/
+/apps/nanocua/zig-pkg/

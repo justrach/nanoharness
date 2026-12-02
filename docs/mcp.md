@@ -93,7 +93,10 @@ carries each call to `nanocua mcp` (the app Harness ships,
   (an agent can't answer it). Acting always asks unless the person chose
   "Always allow in <app> in this chat"; reading an app asks once per chat and
   app; the whole screen, or an app Harness can't name, asks every time.
-  Grants live in memory. Off, or no live turn to ask in, refuses.
+  Grants live in memory and go when computer use is turned off. Off (even
+  while a question waits), or no live turn to ask in, refuses. A call is about
+  the app nanocua will act in: one by `ref` (and every `set_value`) is about
+  the app whose tree was read last; one with a `pid` names no app.
 - **Text first.** `get_ui_tree` leaves frames out unless `include_frames` is
   true (upstream ADR 0318); `include_frames`, `interactive_only` and `format`
   pass through to nanocua untouched.

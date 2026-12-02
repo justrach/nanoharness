@@ -2877,6 +2877,10 @@ impl RpcService for EngineRpc {
                 }
                 let p: SetRemoteControlParams = parse_params(params)?;
                 self.registry.set_computer_use(p.enabled);
+                if !p.enabled {
+                    // Off withdraws every grant: on again starts from nothing.
+                    self.sessions.computer_use().forget_all();
+                }
                 self.sessions.publish_computer_use();
                 RpcReply::value(&self.sessions.computer_use().snapshot())
             }
@@ -2900,8 +2904,8 @@ impl RpcService for EngineRpc {
                 let asker = sessions.clone();
                 let verdict = sessions
                     .computer_use()
-                    .request(
-                        sessions.registry().computer_use(),
+                    .request_live(
+                        || sessions.registry().computer_use(),
                         cfg!(target_os = "macos"),
                         &req,
                         &uuid::Uuid::new_v4().to_string(),

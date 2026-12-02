@@ -168,17 +168,26 @@ pub fn target(t: Tool, args: Value, current: ?[]const u8) ?[]const u8 {
     return switch (t) {
         .list_apps => null,
         .open_app => namedArg(args, "name"),
-        else => namedArg(args, "app") orelse
-            if (u.get(args, "pid") != null) null else current,
+        // nanocua goes by a pid before a name: a pid names some app, not which.
+        else => if (u.get(args, "pid") != null) null else namedArg(args, "app") orelse current,
+    };
+}
+
+/// Whether the call acts on an element of the tree read last, whatever app it
+/// names: a `ref` indexes that tree, and `set_value` always does.
+pub fn usesTree(t: Tool, args: Value) bool {
+    return switch (t) {
+        .set_value => true,
+        .click, .type_text, .scroll => u.get(args, "ref") != null,
+        else => false,
     };
 }
 
 /// What the question shows of the call: the text typed or set, the keys.
 pub fn detail(t: Tool, args: Value) ?[]const u8 {
+    // What nanocua acts on: `text`, else `keys`, else `value`, whichever tool.
     return switch (t) {
-        .type_text => u.str(args, "text"),
-        .press_key => u.str(args, "keys"),
-        .set_value => u.str(args, "value"),
+        .type_text, .press_key, .set_value => u.str(args, "text") orelse u.str(args, "keys") orelse u.str(args, "value"),
         else => null,
     };
 }
@@ -261,17 +270,27 @@ pub const Session = struct {
     backend: Backend,
     /// The app nanocua acts in now, as far as this session knows.
     current: ?[]u8 = null,
+    /// The app whose tree was read last: refs are its elements.
+    tree: ?[]u8 = null,
+    /// A tree has been read on this connection (its app may be unnamed).
+    tree_read: bool = false,
 
     pub fn deinit(s: *Session) void {
         if (s.current) |c| s.gpa.free(c);
+        if (s.tree) |c| s.gpa.free(c);
         s.current = null;
+        s.tree = null;
     }
 
     /// One tools/call, start to end.
     pub fn call(s: *Session, a: Allocator, name: []const u8, args: Value) !Reply {
         const t = Tool.parse(name) orelse
             return textReply(a, try std.fmt.allocPrint(a, "Not a computer-use tool: {s}", .{name}), true);
-        const app = target(t, args, s.current);
+        // An element of the last tree is that tree's app's, whatever is named.
+        // Before any tree there is no element to act on (nanocua refuses the
+        // ref), and with a pid which app isn't known (`target`).
+        const by_tree = usesTree(t, args) and u.get(args, "pid") == null and s.tree_read;
+        const app = if (by_tree) s.tree else target(t, args, s.current);
         const verdict = s.gate.ask(s.gate.ptr, a, .{
             .tool = name,
             .app = app,
@@ -290,15 +309,25 @@ pub const Session = struct {
             .open_app => app,
             else => null,
         };
-        if (now) |name_now| s.setCurrent(name_now);
+        if (now) |name_now| s.setCurrent(&s.current, name_now);
+        // A tree whose app can't be named leaves no app its refs belong to.
+        if (t == .get_ui_tree) {
+            s.tree_read = true;
+            if (now) |name_now| s.setCurrent(&s.tree, name_now) else s.clear(&s.tree);
+        }
         return reply;
     }
 
-    fn setCurrent(s: *Session, app: []const u8) void {
-        if (s.current) |c| if (std.mem.eql(u8, c, app)) return;
-        const copy = s.gpa.dupe(u8, app) catch return;
-        if (s.current) |c| s.gpa.free(c);
-        s.current = copy;
+    fn setCurrent(s: *Session, slot: *?[]u8, app: []const u8) void {
+        if (slot.*) |c| if (std.mem.eql(u8, c, app)) return;
+        const copy = s.gpa.dupe(u8, app) catch return s.clear(slot);
+        if (slot.*) |c| s.gpa.free(c);
+        slot.* = copy;
+    }
+
+    fn clear(s: *Session, slot: *?[]u8) void {
+        if (slot.*) |c| s.gpa.free(c);
+        slot.* = null;
     }
 };
 
