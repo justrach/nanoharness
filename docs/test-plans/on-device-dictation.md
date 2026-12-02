@@ -15,6 +15,7 @@ no microphone, no network.
 | OD-3 | Keeps talking | The take is full at exactly two minutes | rule | `a take stops at two minutes` |
 | OD-4 | Leaves the model unused | It unloads at last use + 300 s, not 1 ms before | rule | `the model unloads five minutes after its last use` |
 | OD-5 | Queues a take, a load, an unload, a load that fails | Answers by number, warmed load, failure named, unload on the engine's thread | rule (thread) | `the engine loads, warms, answers by number, and unloads on its thread` |
+| OD-5b | Queues a load before the engine's thread runs | Reads loading until the thread has done it (replaces the author's racy check right after `load`) | rule (thread) | `a queued load reads loading until the engine's thread has done it` |
 | OD-6 | Loads a folder with no model through the real backend | Refused with the engine's error | failure | `the real backend refuses a folder with no model` |
 | OD-7 | — | The catalog pins one file by revision, SHA-256, exact byte size, and the converted copy's hashes | rule | `the catalog pins one model by revision, hash and exact size` |
 | OD-8 | — | Sizes show as rounded decimal MB | rule | `decimal megabytes round to the nearest` |
@@ -93,7 +94,15 @@ no microphone, no network.
 | OD-81 | Turns the switch off while a chosen copy installs | Installed; the switch stays off | state | `turning the switch off while a chosen copy installs keeps it off` |
 | OD-82 | — | Paused and off: no pill, Resume and Remove; not found with a part: Remove; installing over a model: Downloading, not Ready | rule | `the card's rules for a paused download with the switch off, a gone file with a part, and a copy installing over a model` |
 
-### Breaker: defects (these tests fail until the implementation is fixed)
+### Breaker: defects
+
+Each test failed when the breaker committed it and passes after the
+implementer's fix ("Now:" says what it did before): a part path that isn't a
+file is cleared before a fetch and on Remove; a load queued behind an unload
+clears the unload flag; the microphone's late "yes" starts a take only if a
+press would still dictate on this Mac; the switch turned on while a download
+or import runs just waits for it; an installed model's leftover download is
+deleted at the next look.
 
 | Id | The user or caller | Then | Layer | Test |
 |---|---|---|---|---|

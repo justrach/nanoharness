@@ -411,8 +411,12 @@ fn localStart(a: *App) void {
 
 fn micAnswered(ctx: *anyopaque, granted: bool) void {
     const a: *App = @ptrCast(@alignCast(ctx));
-    if (granted) beginTake(a) else micRefused(a);
-    a.redraw();
+    defer a.redraw();
+    if (!granted) return micRefused(a);
+    // The question can be up for a while: start only if a press would
+    // still dictate on this Mac.
+    if (routeFor(a) != .local) return;
+    beginTake(a);
 }
 
 fn micRefused(a: *App) void {
@@ -439,6 +443,9 @@ fn beginTake(a: *App) void {
     // speaks; the take waits behind it on the engine's queue.
     if (l.model_state != .ready or l.unloading) {
         l.model_state = .loading;
+        // Queued behind any unload, it supersedes it: the idle clock
+        // starts again from this take.
+        l.unloading = false;
         e.load(folder);
     }
     l.session = .listening;
@@ -629,6 +636,13 @@ pub fn setLocalEnabled(a: *App, on: bool) void {
         a.settings.set(.local_dictation, true);
         return a.redraw();
     }
+    // A download or a chosen copy still on its way: on again, and it
+    // takes effect when that lands.
+    if (l.download) |d| if (d.running()) {
+        a.settings.set(.local_dictation, true);
+        l.enable_on_install = true;
+        return a.redraw();
+    };
     startDownload(a);
 }
 
@@ -735,6 +749,8 @@ pub fn refreshLocal(a: *App) void {
     l.installed = models.installed(a.io, paths.folder, l.model);
     if (l.installed) {
         if (l.phase == .idle) l.phase = .installed;
+        // A download a crash left after the rename: no longer needed.
+        if (l.download == null or !l.download.?.running()) std.Io.Dir.cwd().deleteTree(a.io, paths.part) catch {};
         return;
     }
     const part = std.Io.Dir.cwd().statFile(a.io, paths.part, .{}) catch return;

@@ -239,7 +239,8 @@ pub const Download = struct {
         d.cancel();
         d.join();
         const cwd = std.Io.Dir.cwd();
-        cwd.deleteFile(d.io, d.paths.part) catch {};
+        // A file, or whatever else took its name.
+        cwd.deleteTree(d.io, d.paths.part) catch {};
         cwd.deleteTree(d.io, d.paths.staging) catch {};
         cwd.deleteTree(d.io, d.paths.folder) catch {};
         d.failure_len = 0;
@@ -318,6 +319,9 @@ pub const Download = struct {
     fn fetch(d: *Download) !Phase {
         const cwd = std.Io.Dir.cwd();
         try cwd.createDirPath(d.io, d.root);
+        // Something other than a file where the download goes (a folder a
+        // restore or a sync tool left): curl could never write it.
+        if (exists(d.io, d.paths.part) and !isFile(d.io, d.paths.part)) try cwd.deleteTree(d.io, d.paths.part);
         var restarted = false;
         while (true) {
             const have = d.partBytes();
@@ -452,6 +456,11 @@ pub const Download = struct {
 
 fn realConvert(gpa: Allocator, io: std.Io, gguf_path: []const u8, out_dir: []const u8) anyerror!void {
     return @import("parakeet").convert(gpa, io, gguf_path, out_dir);
+}
+
+fn exists(io: std.Io, path: []const u8) bool {
+    _ = std.Io.Dir.cwd().statFile(io, path, .{}) catch return false;
+    return true;
 }
 
 fn isFile(io: std.Io, path: []const u8) bool {
