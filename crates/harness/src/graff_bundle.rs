@@ -419,21 +419,7 @@ pub fn maybe_check_soon() {
     });
 }
 
-fn missing_nanocua_in(home: &Path) -> bool {
-    cfg!(target_os = "macos")
-        && !home
-            .join("Applications/nanocua.app/Contents/MacOS/nanocua")
-            .is_file()
-}
-
-fn stable_already_current(
-    managed: &Path,
-    home: Option<&Path>,
-    latest: &[u64],
-) -> Option<UpdateOutcome> {
-    if home.is_some_and(missing_nanocua_in) {
-        return None;
-    }
+fn stable_already_current(managed: &Path, latest: &[u64]) -> Option<UpdateOutcome> {
     let current = version_of(managed)?;
     (current.as_slice() >= latest).then(|| UpdateOutcome::AlreadyCurrent {
         version: display_version(&current),
@@ -450,8 +436,7 @@ pub async fn check_and_update_managed() -> anyhow::Result<UpdateOutcome> {
     }
     let client = release_client()?;
     let (tag, latest) = latest_stable_release(&client).await?;
-    let home = crate::executable::home_dir();
-    if let Some(outcome) = stable_already_current(&managed, home.as_deref(), &latest) {
+    if let Some(outcome) = stable_already_current(&managed, &latest) {
         return Ok(outcome);
     }
     let outcome = install_release(&client, &tag, false, false).await?;
@@ -553,15 +538,7 @@ async fn install_release(
                 work.join(GRAFF_EXE)
             };
             anyhow::ensure!(binary.is_file(), "{asset} has no graff binary");
-            let home = crate::executable::home_dir();
-            install_unpacked_release(
-                &binary,
-                &managed,
-                home.as_deref(),
-                &tag,
-                beta,
-                allow_channel_switch,
-            )
+            install_unpacked_release(&binary, &managed, &tag, beta, allow_channel_switch)
         })();
         let _ = std::fs::remove_dir_all(&work);
         result
@@ -578,7 +555,6 @@ async fn install_release(
 fn install_unpacked_release(
     binary: &Path,
     managed: &Path,
-    home: Option<&Path>,
     tag: &str,
     beta: bool,
     allow_channel_switch: bool,
@@ -611,34 +587,15 @@ fn install_unpacked_release(
         }
         anyhow::bail!("the installed stable Graff is at least as new as the available beta");
     }
+    // nanocua.app in the tarball isn't Harness's to place: Harness builds and
+    // ships its own (`nanocua_bundle`).
     if !beta && current_is_at_least_target(current.as_deref(), old_beta.as_deref(), &fetched, None)
     {
-        // Even when graff itself is current, an install updated before nanocua
-        // handling existed still needs the app from the unpacked tarball (#1819).
-        if let (Some(home), Some(dir)) = (home, binary.parent()) {
-            let apps = home.join("Applications");
-            let installed = if missing_nanocua_in(home) {
-                crate::nanocua_bundle::install(dir, &apps)
-            } else {
-                crate::nanocua_bundle::seed(dir, &apps)
-            };
-            if let Err(error) = installed {
-                tracing::warn!(%error, "could not install nanocua");
-            }
-        }
         return Ok(UpdateOutcome::AlreadyCurrent {
             version: display_version(current.as_deref().unwrap_or(&fetched)),
         });
     }
     install_file(binary, managed)?;
-    // The computer-use app graff ships beside itself. It has its own
-    // uses, so failing to place it doesn't undo graff's update.
-    if !beta
-        && let (Some(home), Some(dir)) = (home, binary.parent())
-        && let Err(error) = crate::nanocua_bundle::install(dir, &home.join("Applications"))
-    {
-        tracing::warn!(%error, "could not install nanocua");
-    }
     Ok(UpdateOutcome::Updated {
         from: current.as_deref().map(display_version),
         to: if beta {
@@ -906,7 +863,7 @@ mod tests {
         fake_graff(&managed, "graff 0.302.71");
         assert!(!home.join("Applications/nanocua.app").exists());
         assert_eq!(
-            stable_already_current(&managed, Some(&home), &[0, 302, 71]),
+            stable_already_current(&managed, &[0, 302, 71]),
             Some(UpdateOutcome::AlreadyCurrent {
                 version: "0.302.71".into()
             })
@@ -916,15 +873,8 @@ mod tests {
         let unpacked_graff = unpacked.join("graff");
         fake_graff(&unpacked_graff, "graff 0.302.71");
         fake_nanocua(&unpacked, "0.302.71");
-        let outcome = install_unpacked_release(
-            &unpacked_graff,
-            &managed,
-            Some(&home),
-            "v0.302.71",
-            false,
-            false,
-        )
-        .unwrap();
+        let outcome =
+            install_unpacked_release(&unpacked_graff, &managed, "v0.302.71", false, false).unwrap();
         assert_eq!(
             outcome,
             UpdateOutcome::AlreadyCurrent {
@@ -949,15 +899,9 @@ mod tests {
         let beta_graff = beta_unpacked.join("graff");
         fake_graff(&beta_graff, "graff 0.302.72-beta.4.1");
         fake_nanocua(&beta_unpacked, "0.302.72");
-        let beta_outcome = install_unpacked_release(
-            &beta_graff,
-            &managed,
-            Some(&home),
-            "v0.302.72-beta.4.1",
-            true,
-            true,
-        )
-        .unwrap();
+        let beta_outcome =
+            install_unpacked_release(&beta_graff, &managed, "v0.302.72-beta.4.1", true, true)
+                .unwrap();
         assert!(matches!(beta_outcome, UpdateOutcome::Updated { .. }));
         assert!(!home.join("Applications/nanocua.app").exists());
 
@@ -968,15 +912,8 @@ mod tests {
         let stable_graff = stable_unpacked.join("graff");
         fake_graff(&stable_graff, "graff 0.302.73");
         fake_nanocua(&stable_unpacked, "0.302.73");
-        let stable_outcome = install_unpacked_release(
-            &stable_graff,
-            &managed,
-            Some(&home),
-            "v0.302.73",
-            false,
-            true,
-        )
-        .unwrap();
+        let stable_outcome =
+            install_unpacked_release(&stable_graff, &managed, "v0.302.73", false, true).unwrap();
         assert_eq!(
             stable_outcome,
             UpdateOutcome::Updated {

@@ -12,15 +12,24 @@ const APP: &str = "nanocua.app";
 /// `Contents/Resources` of the app bundle `exe` runs from
 /// (`…/Contents/MacOS/<exe>`), or None outside a bundle.
 pub fn resources_of(exe: &Path) -> Option<PathBuf> {
-    let _ = exe;
-    None
+    let contents = exe.parent()?.parent()?;
+    let macos = exe.parent()?.file_name()?;
+    (macos == "MacOS"
+        && contents.file_name()? == "Contents"
+        && contents.parent()?.extension()? == "app")
+        .then(|| contents.join("Resources"))
 }
 
 /// At engine start: put the bundled app in place when computer use is on.
 /// Returns whether it installed one.
 pub fn seed_on_start(enabled: bool, exe: &Path, applications: &Path) -> anyhow::Result<bool> {
-    let _ = (enabled, exe, applications);
-    Ok(false)
+    if !enabled {
+        return Ok(false);
+    }
+    match resources_of(exe) {
+        Some(resources) => seed(&resources, applications),
+        None => Ok(false),
+    }
 }
 
 /// The app's version from its Info.plist, as integers.
@@ -36,8 +45,9 @@ fn version_of(app: &Path) -> Option<Vec<u64>> {
     crate::graff_bundle::parse_dotted(String::from_utf8_lossy(&output.stdout).trim())
 }
 
-/// Whether what's installed should give way: never for a newer app, which a graff
-/// update may have put there, or for one whose version can't be read.
+/// Whether what's installed should give way: never for a newer app (one a
+/// terminal graff installed from a later release, say), or for one whose
+/// version can't be read.
 pub fn should_seed(
     bundled: Option<&[u64]>,
     installed: Option<&[u64]>,
@@ -172,8 +182,14 @@ mod tests {
             resources_of(Path::new("/Apps/Harness.app/Contents/MacOS/harness-engine")),
             Some(PathBuf::from("/Apps/Harness.app/Contents/Resources"))
         );
-        assert_eq!(resources_of(Path::new("/usr/local/bin/harness-engine")), None);
-        assert_eq!(resources_of(Path::new("/target/debug/harness-engine")), None);
+        assert_eq!(
+            resources_of(Path::new("/usr/local/bin/harness-engine")),
+            None
+        );
+        assert_eq!(
+            resources_of(Path::new("/target/debug/harness-engine")),
+            None
+        );
         assert_eq!(resources_of(Path::new("harness-engine")), None);
     }
 
@@ -185,7 +201,9 @@ mod tests {
     #[test]
     fn the_engine_seeds_its_copy_only_when_on_and_never_over_a_newer_one() {
         let root = tempfile::tempdir().unwrap();
-        let exe = root.path().join("Harness.app/Contents/MacOS/harness-engine");
+        let exe = root
+            .path()
+            .join("Harness.app/Contents/MacOS/harness-engine");
         std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
         std::fs::write(&exe, b"").unwrap();
         let resources = root.path().join("Harness.app/Contents/Resources");
@@ -196,7 +214,10 @@ mod tests {
         assert!(!apps.join(APP).exists());
         assert!(seed_on_start(true, &exe, &apps).unwrap());
         assert_eq!(version_of(&apps.join(APP)), Some(vec![0, 302, 74, 88, 3]));
-        assert!(!seed_on_start(true, &exe, &apps).unwrap(), "same version: untouched");
+        assert!(
+            !seed_on_start(true, &exe, &apps).unwrap(),
+            "same version: untouched"
+        );
 
         // The release it came after gives way; the next release doesn't.
         fake_app(&apps, "0.302.74.88");

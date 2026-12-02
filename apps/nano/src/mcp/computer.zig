@@ -47,21 +47,20 @@ pub const Tool = enum {
 };
 
 pub fn levelOf(t: Tool) Level {
-    _ = t;
-    return .see;
+    return switch (t) {
+        .list_apps, .get_ui_tree, .screenshot => .see,
+        .click, .type_text, .press_key, .scroll, .move_mouse, .set_value, .open_app => .act,
+    };
 }
 
 /// Whether the tools are offered at all.
 pub fn listed(os: std.Target.Os.Tag, enabled: bool) bool {
-    _ = os;
-    _ = enabled;
-    return true;
+    return os == .macos and enabled;
 }
 
 /// `HARNESS_COMPUTER_USE`, as the engine sets it.
 pub fn enabledFrom(value: ?[]const u8) bool {
-    _ = value;
-    return true;
+    return std.mem.eql(u8, value orelse return false, "1");
 }
 
 /// What the tool descriptions tell the model, as nanocua's own guidance does,
@@ -140,42 +139,77 @@ pub fn schema(t: Tool) []const u8 {
 
 /// tools/list's `tools`: every tool when listed, else none.
 pub fn list(a: Allocator, os: std.Target.Os.Tag, enabled: bool) !Value {
-    _ = os;
-    _ = enabled;
-    return .{ .array = u.arr(a) };
+    var out = u.arr(a);
+    if (!listed(os, enabled)) return .{ .array = out };
+    for (std.enums.values(Tool)) |t| {
+        var item = u.obj(a);
+        try item.put("name", u.s(@tagName(t)));
+        try item.put("description", u.s(description(t)));
+        try item.put("inputSchema", try json.parseFromSliceLeaky(Value, a, schema(t), .{}));
+        var notes = u.obj(a);
+        try notes.put("readOnlyHint", u.b(levelOf(t) == .see));
+        try item.put("annotations", notes.value());
+        try out.append(item.value());
+    }
+    return .{ .array = out };
+}
+
+/// A string argument, trimmed, or null when missing, blank or not a string.
+fn namedArg(args: Value, key: []const u8) ?[]const u8 {
+    const v = u.str(args, key) orelse return null;
+    const t = std.mem.trim(u8, v, " \t\r\n");
+    return if (t.len == 0) null else t;
 }
 
 /// The app a call is about, by name: `open_app`'s `name`; else `app`; else,
 /// without a `pid`, the app the session last read. None when it can't be named
 /// (then the person is asked every time, and nothing is remembered).
 pub fn target(t: Tool, args: Value, current: ?[]const u8) ?[]const u8 {
-    _ = t;
-    _ = args;
-    _ = current;
-    return null;
+    return switch (t) {
+        .list_apps => null,
+        .open_app => namedArg(args, "name"),
+        else => namedArg(args, "app") orelse
+            if (u.get(args, "pid") != null) null else current,
+    };
 }
 
 /// What the question shows of the call: the text typed or set, the keys.
 pub fn detail(t: Tool, args: Value) ?[]const u8 {
-    _ = t;
-    _ = args;
-    return null;
+    return switch (t) {
+        .type_text => u.str(args, "text"),
+        .press_key => u.str(args, "keys"),
+        .set_value => u.str(args, "value"),
+        else => null,
+    };
 }
 
 /// The arguments nanocua gets: the agent's, as they are, with the app the
 /// person approved pinned when the agent left it implicit, so nanocua acts in
 /// (or reads) exactly that app.
 pub fn backendArgs(a: Allocator, t: Tool, args: Value, approved_app: ?[]const u8) !Value {
-    _ = a;
-    _ = t;
-    _ = approved_app;
-    return args;
+    var out = u.obj(a);
+    if (args == .object) {
+        var it = args.object.iterator();
+        while (it.next()) |e| try out.put(e.key_ptr.*, e.value_ptr.*);
+    }
+    switch (t) {
+        .list_apps, .open_app => {},
+        else => if (approved_app) |app| {
+            if (namedArg(args, "app") == null and u.get(args, "pid") == null) try out.put("app", u.s(app));
+        },
+    }
+    return out.value();
 }
 
 /// The app's name from a tree's first line, `app "Notes" pid 812`.
 pub fn appFromTree(text: []const u8) ?[]const u8 {
-    _ = text;
-    return null;
+    const first = text[0 .. std.mem.indexOfScalar(u8, text, '\n') orelse text.len];
+    const prefix = "app \"";
+    if (!std.mem.startsWith(u8, first, prefix)) return null;
+    const end = std.mem.lastIndexOf(u8, first, "\" pid ") orelse return null;
+    if (end < prefix.len) return null;
+    const name = first[prefix.len..end];
+    return if (name.len == 0) null else name;
 }
 
 pub const accessibility_hint =
@@ -189,7 +223,8 @@ pub const screen_recording_hint =
 
 /// nanocua's reply when macOS withholds a permission, said with where to grant it.
 pub fn permissionHint(text: []const u8) ?[]const u8 {
-    _ = text;
+    if (std.mem.indexOf(u8, text, "no Accessibility permission") != null) return accessibility_hint;
+    if (std.mem.indexOf(u8, text, "no Screen Recording permission") != null) return screen_recording_hint;
     return null;
 }
 
@@ -234,10 +269,36 @@ pub const Session = struct {
 
     /// One tools/call, start to end.
     pub fn call(s: *Session, a: Allocator, name: []const u8, args: Value) !Reply {
-        _ = s;
-        _ = name;
-        _ = args;
-        return textReply(a, "not implemented", true);
+        const t = Tool.parse(name) orelse
+            return textReply(a, try std.fmt.allocPrint(a, "Not a computer-use tool: {s}", .{name}), true);
+        const app = target(t, args, s.current);
+        const verdict = s.gate.ask(s.gate.ptr, a, .{
+            .tool = name,
+            .app = app,
+            .whole_screen = u.boolean(args, "whole_screen") orelse false,
+            .text = detail(t, args),
+        }) catch return textReply(a, cant_ask_message, true);
+        if (!verdict.allowed) return textReply(a, if (verdict.message.len > 0) verdict.message else cant_ask_message, true);
+        const reply = try s.backend.call(s.backend.ptr, a, name, try backendArgs(a, t, args, app));
+        if (reply.is_error) {
+            if (permissionHint(replyText(reply))) |hint| return textReply(a, hint, true);
+            return reply;
+        }
+        // The app nanocua now reads and acts in.
+        const now: ?[]const u8 = switch (t) {
+            .get_ui_tree => appFromTree(replyText(reply)) orelse app,
+            .open_app => app,
+            else => null,
+        };
+        if (now) |name_now| s.setCurrent(name_now);
+        return reply;
+    }
+
+    fn setCurrent(s: *Session, app: []const u8) void {
+        if (s.current) |c| if (std.mem.eql(u8, c, app)) return;
+        const copy = s.gpa.dupe(u8, app) catch return;
+        if (s.current) |c| s.gpa.free(c);
+        s.current = copy;
     }
 };
 

@@ -34,6 +34,7 @@ pub const usage =
     \\  status           Show workspace mode, optional auth, and engine status
     \\  sync             Show live sync state from the running engine
     \\  mcp              Serve the Harness MCP server on stdin/stdout
+    \\  mcp computer     Serve computer use (nanocua's tools, macOS) on stdin/stdout
     \\  daemon           install | uninstall | start | stop | restart | status
     \\  update [--check] Check for or apply a release update
     \\  visual-check     Validate a Luau show_visual script on stdin
@@ -98,6 +99,10 @@ pub fn parseArgs(args: []const []const u8) ParseOutcome {
         return .{ .ok = .{ .engine = .{ .subcmd = first, .rest = rest } } };
     }
     if (std.mem.eql(u8, first, "mcp")) {
+        if (rest.len > 0 and std.mem.eql(u8, rest[0], "computer")) {
+            if (rest.len > 1) return .{ .bad_arg = rest[1] };
+            return .{ .ok = .mcp_computer };
+        }
         if (rest.len > 0) return .{ .bad_arg = rest[0] };
         return .{ .ok = .mcp };
     }
@@ -333,9 +338,12 @@ fn run(init: std.process.Init) !u8 {
         },
         .engine => |eng| return runEngineBinary(gpa, arena, io, env, eng.subcmd, eng.rest, err_w),
         .mcp_computer => {
-            try err_w.writeAll("harness mcp computer: not available yet\n");
-            try err_w.flush();
-            return 1;
+            @import("mcp/computer_server.zig").serveStdio(gpa, io, env) catch |e| {
+                try err_w.print("harness mcp computer: {t}\n", .{e});
+                try err_w.flush();
+                return 1;
+            };
+            return 0;
         },
         .mcp => {
             mcp_server.serveStdio(gpa, io, env) catch |e| {

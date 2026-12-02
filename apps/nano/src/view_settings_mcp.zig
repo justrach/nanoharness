@@ -348,6 +348,8 @@ pub fn page(c: *ui.Context, a: *App, k: theme.Colors) void {
         },
         .loaded => if (m.servers.items.len == 0) empty(c, a, k) else list(c, a, k),
     }
+    // Harness's own, not one of graff's servers: after them.
+    @import("view_computer_use.zig").card(c, a, k);
 }
 
 /// `error_strip`: red-tinted, a warning triangle, the words. True when

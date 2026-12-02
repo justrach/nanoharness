@@ -134,7 +134,7 @@ test "computer use: a failed switch says so and keeps the old state" {
     h.a.engine.state = .connected;
     try scene(&h,
         \\{"GetComputerUse":{"supported":true,"enabled":true,"active":[]},
-        \\ "SetComputerUse":{"error":"Couldn't save the setting: disk full"},
+        \\ "SetComputerUse":{"$err":"Couldn't save the setting: disk full"},
         \\ "ListMcpServers":[]}
     );
     settings_view.open(&h.a);
@@ -195,7 +195,7 @@ test "computer use: nothing acting, nothing shown; reading isn't acting" {
     );
     h.t.settle(0.5);
     try testing.expect(h.t.hasText("A chat is using an app"));
-    // Malformed replies change nothing they can't read.
+    // A reply whose list can't be read shows nobody acting, never a stale name.
     try applyJson(&h, "{\"active\":7}");
     h.t.settle(0.5);
     try testing.expect(h.a.computer_use.active.items.len == 0);

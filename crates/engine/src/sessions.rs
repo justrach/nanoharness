@@ -61,6 +61,12 @@ struct PendingInput {
 }
 
 type PendingInputs = Arc<Mutex<HashMap<String, PendingInput>>>;
+/// A run's input bridge, shared by its harness and the computer-use gate.
+type AskFn = Arc<
+    dyn Fn(Vec<UserInputQuestion>) -> oneshot::Receiver<Vec<harness_proto::UserInputAnswer>>
+        + Send
+        + Sync,
+>;
 
 /// A harness-native session id plus the cwd it was created under. Harness
 /// session stores are cwd-scoped (claude keys conversations by project
@@ -129,6 +135,8 @@ struct RunHandle {
     cancel: watch::Sender<bool>,
     engine_tx: mpsc::UnboundedSender<AgentEvent>,
     pending_inputs: PendingInputs,
+    /// The run's input bridge, so the computer-use gate can ask in its chat.
+    ask: AskFn,
     /// Steers accepted into the mailbox but not yet confirmed by a `Steered`
     /// event — the at-least-once ledger. A run can die with accepted steers
     /// still in its mailbox (idle reaper vs. a routed send; a mid-turn error
@@ -359,6 +367,8 @@ struct Inner {
     /// an older one (`RunJournal::note_boot_version`). Names the update in
     /// the note on a run the restart cut short.
     boot_update: OnceLock<Option<String>>,
+    /// Computer use: per-chat grants and who is acting now.
+    computer_use: crate::computer_use::Gate,
 }
 
 /// Turn-start hook: called with `(chat_id, cwd)`.
@@ -422,7 +432,48 @@ impl SessionsEngine {
                 browse_link: OnceLock::new(),
                 ipc_mcp_token: OnceLock::new(),
                 boot_update: OnceLock::new(),
+                computer_use: crate::computer_use::Gate::default(),
             }),
+        }
+    }
+
+    /// The computer-use gate (`ComputerUseRequest`).
+    pub fn computer_use(&self) -> &crate::computer_use::Gate {
+        &self.inner.computer_use
+    }
+
+    /// Sends watchers of `WatchComputerUse` the current state.
+    pub fn publish_computer_use(&self) {
+        self.inner.publish_computer_use();
+    }
+
+    /// Asks the person in `chat_id`'s live turn, as its harness would: the
+    /// chosen labels, None when the question went unanswered (dismissed, or
+    /// the turn ended), or why nobody could be asked.
+    pub async fn ask_computer_use(
+        &self,
+        chat_id: &str,
+        question: UserInputQuestion,
+    ) -> Result<Option<Vec<String>>, &'static str> {
+        let ask = lock(&self.inner.runs)
+            .get(chat_id)
+            .map(|h| h.ask.clone())
+            .ok_or(crate::computer_use::CANT_ASK)?;
+        let id = question.id.clone();
+        let answer = ask(vec![question]);
+        match tokio::time::timeout(
+            std::time::Duration::from_secs(crate::computer_use::ANSWER_TIMEOUT_SECS),
+            answer,
+        )
+        .await
+        {
+            // Dropping the receiver withdraws the question from the chat.
+            Err(_) => Err(crate::computer_use::NO_ANSWER),
+            Ok(Err(_)) => Ok(None),
+            Ok(Ok(answers)) => Ok(answers
+                .into_iter()
+                .find(|a| a.question_id == id)
+                .map(|a| a.labels)),
         }
     }
 
@@ -856,10 +907,10 @@ impl SessionsEngine {
 
         // Input bridge: the harness asks questions; we mint the request id, park the
         // resolver for `respond_input`, and surface the event through the run pipeline.
-        let request_input = {
+        let ask: AskFn = {
             let pending = pending_inputs.clone();
             let engine_tx = engine_tx.clone();
-            Box::new(move |questions: Vec<UserInputQuestion>| {
+            Arc::new(move |questions: Vec<UserInputQuestion>| {
                 let (mut tx, rx) = oneshot::channel();
                 let (answer_tx, answer_rx) = oneshot::channel();
                 let request_id = new_id();
@@ -904,9 +955,13 @@ impl SessionsEngine {
                 chat_id: chat_id.to_string(),
                 submission_id: Some(user_id.clone()),
                 ipc_token: self.inner.ipc_mcp_token.get().cloned(),
+                computer_use: cfg!(target_os = "macos") && self.inner.registry.computer_use(),
                 ..Default::default()
             }),
-            request_input,
+            request_input: {
+                let ask = ask.clone();
+                Box::new(move |questions| ask(questions))
+            },
             steering: steer_rx,
             interrupt: interrupt_token.clone(),
             mcp_servers,
@@ -924,6 +979,7 @@ impl SessionsEngine {
                 cancel: cancel_tx,
                 engine_tx,
                 pending_inputs,
+                ask,
                 routed_steers: Arc::new(Mutex::new(Some(std::collections::VecDeque::new()))),
                 image_tx,
                 visual_tx,
@@ -2413,13 +2469,28 @@ impl Inner {
         })
     }
 
+    fn publish_computer_use(&self) {
+        let now_ms = u64::try_from(Utc::now().timestamp_millis()).unwrap_or(0);
+        self.computer_use.publish(
+            cfg!(target_os = "macos"),
+            self.registry.computer_use(),
+            now_ms,
+        );
+    }
+
     fn remove_run(&self, chat_id: &str, run_id: &str) {
         let mut runs = lock(&self.runs);
-        if runs.get(chat_id).is_some_and(|h| h.run_id == run_id) {
+        let removed = runs.get(chat_id).is_some_and(|h| h.run_id == run_id);
+        if removed {
             runs.remove(chat_id);
             self.set_build_wait(chat_id, None);
         }
         drop(runs);
+        if removed {
+            // Its agent no longer acts on this Mac; what it was allowed stays.
+            self.computer_use.run_ended(chat_id);
+            self.publish_computer_use();
+        }
         if let Some(link) = self.browse_link.get() {
             link.end_run(run_id);
         }

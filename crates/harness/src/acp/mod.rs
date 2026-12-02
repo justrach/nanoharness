@@ -559,7 +559,7 @@ fn exo_bridge_programs() -> Vec<PathBuf> {
         .collect()
 }
 
-fn mcp_bridge_program() -> Option<PathBuf> {
+pub(crate) fn mcp_bridge_program() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let stem = exe.file_stem()?;
     if stem == "harness" {
@@ -612,7 +612,16 @@ fn cancel_params(session_id: &str, reason: Option<&str>) -> Value {
 }
 
 fn harness_mcp_servers(harness: HarnessId, origin: Option<&crate::RunOrigin>) -> Value {
-    harness_mcp_servers_for(harness, origin, mcp_bridge_program().as_deref(), cfg!(target_os = "macos"), false)
+    let macos = cfg!(target_os = "macos");
+    // Only looked for when it can matter: graff adds its own nanocua when the
+    // app is where it looks (codegraff ADR 0314).
+    let own = macos
+        && harness == HarnessId::Graff
+        && origin.is_some_and(|o| o.computer_use)
+        && crate::executable::home_dir().is_some_and(|home| {
+            crate::computer_use::graff_has_own(&home, std::path::Path::new("/Applications"))
+        });
+    harness_mcp_servers_for(harness, origin, mcp_bridge_program().as_deref(), macos, own)
 }
 
 /// [`harness_mcp_servers`] with what it finds passed in: the `harness`
@@ -624,23 +633,38 @@ fn harness_mcp_servers_for(
     macos: bool,
     agent_has_own_nanocua: bool,
 ) -> Value {
-    let _ = (macos, agent_has_own_nanocua);
     let (HarnessId::Graff, Some(origin), Some(program)) = (harness, origin, program) else {
         return json!([]);
     };
+    let port = std::env::var("HARNESS_IPC_PORT").ok();
     let mut env = vec![json!({ "name": "HARNESS_CHAT_ID", "value": origin.chat_id })];
-    if let Ok(port) = std::env::var("HARNESS_IPC_PORT") {
+    if let Some(port) = port.as_deref() {
         env.push(json!({ "name": "HARNESS_IPC_PORT", "value": port }));
     }
     if let Some(token) = origin.ipc_token.as_deref() {
         env.push(json!({ "name": "HARNESS_IPC_TOKEN", "value": token }));
     }
-    json!([{
+    let mut servers = vec![json!({
         "name": "harness",
         "command": program.to_string_lossy(),
         "args": ["mcp"],
         "env": env,
-    }])
+    })];
+    let offer = crate::computer_use::offer(
+        macos,
+        origin.computer_use,
+        crate::computer_use::takes_harness_servers(harness),
+        agent_has_own_nanocua,
+    );
+    if offer == crate::computer_use::Offer::Harness {
+        servers.push(crate::computer_use::acp_entry(
+            program,
+            &origin.chat_id,
+            port.as_deref(),
+            origin.ipc_token.as_deref(),
+        ));
+    }
+    Value::Array(servers)
 }
 
 /// Where Exo's setup docs put the `exo-cli` client (`ln -s … ~/bin/exo-cli`).
@@ -6643,22 +6667,26 @@ mod tests {
                 .iter()
                 .any(|e| e["name"] == "HARNESS_IPC_TOKEN" && e["value"] == "tok")
         );
+        let graff = |origin: &crate::RunOrigin, macos: bool, own: bool| {
+            names(harness_mcp_servers_for(
+                HarnessId::Graff,
+                Some(origin),
+                program,
+                macos,
+                own,
+            ))
+        };
         // graff's own nanocua (the app where graff looks): one set, graff's.
-        assert_eq!(
-            names(harness_mcp_servers_for(HarnessId::Graff, Some(&on), program, true, true)),
-            ["harness"]
-        );
-        assert_eq!(
-            names(harness_mcp_servers_for(HarnessId::Graff, Some(&on), program, false, false)),
-            ["harness"],
-            "not macOS"
-        );
-        assert_eq!(
-            names(harness_mcp_servers_for(HarnessId::Graff, Some(&off), program, true, false)),
-            ["harness"],
-            "turned off"
-        );
-        for other in [HarnessId::Devin, HarnessId::Grok, HarnessId::Hermes, HarnessId::Antigravity] {
+        assert_eq!(graff(&on, true, true), ["harness"]);
+        assert_eq!(graff(&on, false, false), ["harness"], "not macOS");
+        assert_eq!(graff(&off, true, false), ["harness"], "turned off");
+        let others = [
+            HarnessId::Devin,
+            HarnessId::Grok,
+            HarnessId::Hermes,
+            HarnessId::Antigravity,
+        ];
+        for other in others {
             assert_eq!(
                 harness_mcp_servers_for(other, Some(&on), program, true, false),
                 json!([]),

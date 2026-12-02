@@ -558,6 +558,18 @@ impl ClaudeHarness {
         }
         let mut cmd = self.build_command(&exe, &request);
         crate::apply_run_environment(&mut cmd, controls.origin.as_ref().filter(|_| !title_only));
+        // Computer use through Harness's `nanocua` server, unless Claude has
+        // its own (looked for only when it could be offered).
+        let origin = controls.origin.as_ref().filter(|_| !title_only);
+        if cfg!(target_os = "macos") && origin.is_some_and(|o| o.computer_use) {
+            let own = claude_has_own_nanocua(std::path::Path::new(&request.cwd));
+            cmd.args(computer_use_args(
+                origin,
+                crate::acp::mcp_bridge_program().as_deref(),
+                true,
+                own,
+            ));
+        }
         if title_only {
             cmd.args([
                 "--system-prompt",
@@ -1121,8 +1133,35 @@ fn computer_use_args(
     macos: bool,
     claude_has_own: bool,
 ) -> Vec<String> {
-    let _ = (origin, program, macos, claude_has_own);
-    Vec::new()
+    let (Some(origin), Some(program)) = (origin, program) else {
+        return Vec::new();
+    };
+    let offer = crate::computer_use::offer(macos, origin.computer_use, true, claude_has_own);
+    if offer != crate::computer_use::Offer::Harness {
+        return Vec::new();
+    }
+    let port = std::env::var("HARNESS_IPC_PORT").ok();
+    vec![
+        "--mcp-config".to_owned(),
+        crate::computer_use::claude_mcp_config(program, &origin.chat_id, port.as_deref()),
+    ]
+}
+
+/// Claude's own nanocua, from the config files it reads: its user config
+/// (`$CLAUDE_CONFIG_DIR/.claude.json`, else `~/.claude.json`) and the
+/// project's `.mcp.json`. Unreadable files count as none.
+fn claude_has_own_nanocua(cwd: &std::path::Path) -> bool {
+    let read = |path: std::path::PathBuf| -> Option<Value> {
+        let text = std::fs::read_to_string(path).ok()?;
+        serde_json::from_str(&text).ok()
+    };
+    let user_path = std::env::var_os("CLAUDE_CONFIG_DIR")
+        .filter(|dir| !dir.is_empty())
+        .map(|dir| std::path::PathBuf::from(dir).join(".claude.json"))
+        .or_else(|| crate::executable::home_dir().map(|home| home.join(".claude.json")));
+    let user = user_path.and_then(read);
+    let project = read(cwd.join(".mcp.json"));
+    crate::computer_use::claude_has_own(user.as_ref(), project.as_ref(), cwd)
 }
 
 /// The yes/no question for one tool permission request.
@@ -1247,18 +1286,39 @@ mod tests {
         assert_eq!(args.len(), 2, "{args:?}");
         assert_eq!(args[0], "--mcp-config");
         let config: Value = serde_json::from_str(&args[1]).unwrap();
-        assert_eq!(config["mcpServers"]["nanocua"]["args"], json!(["mcp", "computer"]));
-        assert_eq!(config["mcpServers"]["nanocua"]["env"]["HARNESS_CHAT_ID"], "c9");
+        assert_eq!(
+            config["mcpServers"]["nanocua"]["args"],
+            json!(["mcp", "computer"])
+        );
+        assert_eq!(
+            config["mcpServers"]["nanocua"]["env"]["HARNESS_CHAT_ID"],
+            "c9"
+        );
         assert!(!args[1].contains("secret-token"), "argv is visible to ps");
-        assert!(computer_use_args(Some(&on), program, true, true).is_empty(), "its own");
-        assert!(computer_use_args(Some(&on), program, false, false).is_empty(), "not macOS");
-        assert!(computer_use_args(None, program, true, false).is_empty(), "title runs");
-        assert!(computer_use_args(Some(&on), None, true, false).is_empty(), "no harness CLI");
+        assert!(
+            computer_use_args(Some(&on), program, true, true).is_empty(),
+            "its own"
+        );
+        assert!(
+            computer_use_args(Some(&on), program, false, false).is_empty(),
+            "not macOS"
+        );
+        assert!(
+            computer_use_args(None, program, true, false).is_empty(),
+            "title runs"
+        );
+        assert!(
+            computer_use_args(Some(&on), None, true, false).is_empty(),
+            "no harness CLI"
+        );
         let off = crate::RunOrigin {
             computer_use: false,
             ..on
         };
-        assert!(computer_use_args(Some(&off), program, true, false).is_empty(), "turned off");
+        assert!(
+            computer_use_args(Some(&off), program, true, false).is_empty(),
+            "turned off"
+        );
     }
 
     fn autonomy_request(sandbox: &str, auto_approve: bool) -> RunRequest {

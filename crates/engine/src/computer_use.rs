@@ -40,7 +40,8 @@ pub const OFF: &str = "Computer use is off in Harness (Settings › MCP servers 
 pub const NOT_MACOS: &str = "Computer use is only available on macOS.";
 pub const DENIED: &str = "The user denied this. Don't try it again unless they ask you to.";
 pub const NO_ANSWER: &str = "The user didn't answer in time, so nothing was done. Ask them in your reply instead of retrying.";
-pub const CANT_ASK: &str = "Harness couldn't ask the user (this chat has no live turn), so nothing was done.";
+pub const CANT_ASK: &str =
+    "Harness couldn't ask the user (this chat has no live turn), so nothing was done.";
 
 /// What a tool does to the Mac.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -54,8 +55,40 @@ pub enum Level {
 
 /// nanocua's tools and what each does. Unknown names are refused.
 pub fn level_of(tool: &str) -> Option<Level> {
-    let _ = tool;
-    Some(Level::See)
+    match tool {
+        "list_apps" | "get_ui_tree" | "screenshot" => Some(Level::See),
+        "click" | "type_text" | "press_key" | "scroll" | "move_mouse" | "set_value"
+        | "open_app" => Some(Level::Act),
+        _ => None,
+    }
+}
+
+pub const UNKNOWN_TOOL: &str = "Not a computer-use tool.";
+
+/// An app's name as grants hold it, or None for a blank one.
+fn app_key(app: Option<&str>) -> Option<String> {
+    app.map(str::trim)
+        .filter(|a| !a.is_empty())
+        .map(str::to_lowercase)
+}
+
+/// The app's name as the person sees it, or None for a blank one.
+fn app_name(req: &Request) -> Option<&str> {
+    req.app.as_deref().map(str::trim).filter(|a| !a.is_empty())
+}
+
+/// `text` on one line, cut to at most `max` characters, with an ellipsis when cut.
+fn cut(text: &str, max: usize) -> String {
+    let one_line: String = text
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    if one_line.chars().count() <= max {
+        return one_line;
+    }
+    let mut out: String = one_line.chars().take(max).collect();
+    out.push('…');
+    out
 }
 
 /// One call, as `harness mcp computer` describes it.
@@ -127,19 +160,127 @@ impl Verdict {
 /// Whether the call may go ahead now, must ask, or is refused. `id` names the
 /// question.
 pub fn decide(enabled: bool, macos: bool, req: &Request, grants: &Grants, id: &str) -> Decision {
-    let _ = (enabled, macos, req, grants, id);
-    Decision::Allow
+    if !macos {
+        return Decision::Refuse(NOT_MACOS);
+    }
+    if !enabled {
+        return Decision::Refuse(OFF);
+    }
+    let Some(level) = level_of(&req.tool) else {
+        return Decision::Refuse(UNKNOWN_TOOL);
+    };
+    let key = app_key(req.app.as_deref());
+    let allowed = !req.whole_screen
+        && match (level, req.tool.as_str(), key.as_deref()) {
+            (Level::See, "list_apps", _) => grants.list_apps,
+            (Level::See, _, Some(app)) => grants.see.contains(app) || grants.act.contains(app),
+            (Level::Act, _, Some(app)) => grants.act.contains(app),
+            _ => false,
+        };
+    if allowed {
+        return Decision::Allow;
+    }
+    // What may be remembered: never the whole screen or an app with no name.
+    let remember = if req.whole_screen {
+        None
+    } else if req.tool == "list_apps" {
+        Some("Allow in this chat".to_owned())
+    } else {
+        app_name(req).map(|app| match level {
+            Level::See => format!("Allow reading {app} in this chat"),
+            Level::Act => format!("Always allow in {app} in this chat"),
+        })
+    };
+    let mut options = vec![ALLOW_ONCE.to_owned()];
+    options.extend(remember.clone());
+    options.push(DENY.to_owned());
+    Decision::Ask(Prompt {
+        question: UserInputQuestion {
+            id: format!("permission:computer-use:{id}"),
+            header: HEADER.into(),
+            question: question_text(req),
+            options,
+            multi_select: false,
+            prefill: None,
+            multiline: false,
+            requires_human_ui: true,
+        },
+        remember,
+    })
 }
 
 /// The words of the question.
 pub fn question_text(req: &Request) -> String {
-    let _ = req;
-    String::new()
+    let app = app_name(req).map(|a| cut(a, 60));
+    let place = app
+        .clone()
+        .unwrap_or_else(|| "the app it last looked at".to_owned());
+    let quoted = req.text.as_deref().map(|t| format!("“{}”", cut(t, 80)));
+    let base = match req.tool.as_str() {
+        "list_apps" => "Let the agent see which apps are open on this Mac?".to_owned(),
+        "get_ui_tree" => {
+            format!("Let the agent read {place}? It sees the app's text, buttons and fields.")
+        }
+        "screenshot" if req.whole_screen => {
+            "Let the agent take a picture of your whole screen?".to_owned()
+        }
+        "screenshot" => format!("Let the agent take a picture of {place}'s window?"),
+        "click" => format!("Let the agent click in {place}?"),
+        "type_text" => match quoted {
+            Some(text) => format!("Let the agent type {text} in {place}?"),
+            None => format!("Let the agent type in {place}?"),
+        },
+        "press_key" => match quoted {
+            Some(keys) => format!("Let the agent press {keys} in {place}?"),
+            None => format!("Let the agent press keys in {place}?"),
+        },
+        "scroll" => format!("Let the agent scroll in {place}?"),
+        "move_mouse" => format!("Let the agent move the pointer in {place}?"),
+        "set_value" => match quoted {
+            Some(value) => format!("Let the agent set a value to {value} in {place}?"),
+            None => format!("Let the agent change a value in {place}?"),
+        },
+        "open_app" => match app {
+            Some(app) => format!("Let the agent open {app}?"),
+            None => "Let the agent open an app?".to_owned(),
+        },
+        other => format!("Let the agent use {}?", cut(other, 40)),
+    };
+    if req.whole_screen && level_of(&req.tool) == Some(Level::Act) {
+        format!("{base} It would use your real pointer and keyboard.")
+    } else {
+        base
+    }
 }
 
 /// Applies the person's answer: allowed or not, and what is remembered.
-pub fn answer(req: &Request, prompt: &Prompt, labels: Option<&[String]>, grants: &mut Grants) -> Verdict {
-    let _ = (req, prompt, labels, grants);
+pub fn answer(
+    req: &Request,
+    prompt: &Prompt,
+    labels: Option<&[String]>,
+    grants: &mut Grants,
+) -> Verdict {
+    let Some(picked) = labels.and_then(|l| l.first()) else {
+        return Verdict::refuse(DENIED);
+    };
+    if picked == ALLOW_ONCE {
+        return Verdict::allow();
+    }
+    if prompt.remember.as_deref() != Some(picked.as_str()) {
+        return Verdict::refuse(DENIED);
+    }
+    if req.tool == "list_apps" {
+        grants.list_apps = true;
+        return Verdict::allow();
+    }
+    let Some(key) = app_key(req.app.as_deref()) else {
+        return Verdict::refuse(DENIED);
+    };
+    match level_of(&req.tool) {
+        Some(Level::Act) => grants.act.insert(key),
+        Some(Level::See) => grants.see.insert(key),
+        None => return Verdict::refuse(DENIED),
+    };
     Verdict::allow()
 }
 
@@ -156,15 +297,41 @@ pub struct Activity {
 
 /// The activity still current at `now_ms`.
 pub fn active(list: &[Activity], now_ms: u64) -> Vec<Activity> {
-    let _ = (list, now_ms);
-    Vec::new()
+    list.iter()
+        .filter(|a| now_ms.saturating_sub(a.at_ms) < ACTIVE_FOR_MS)
+        .cloned()
+        .collect()
+}
+
+/// What `GetComputerUse` and `WatchComputerUse` say.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Snapshot {
+    /// This is a Mac.
+    pub supported: bool,
+    pub enabled: bool,
+    pub active: Vec<Activity>,
 }
 
 /// Grants per chat and the agents acting now, for the engine.
-#[derive(Default)]
 pub struct Gate {
     grants: Mutex<HashMap<String, Grants>>,
     activity: Mutex<Vec<Activity>>,
+    snapshot: tokio::sync::watch::Sender<Snapshot>,
+}
+
+impl Default for Gate {
+    fn default() -> Self {
+        Self {
+            grants: Mutex::default(),
+            activity: Mutex::default(),
+            snapshot: tokio::sync::watch::Sender::new(Snapshot::default()),
+        }
+    }
+}
+
+fn guard<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 impl Gate {
@@ -183,29 +350,75 @@ impl Gate {
         F: FnOnce(UserInputQuestion) -> Fut,
         Fut: std::future::Future<Output = Result<Option<Vec<String>>, &'static str>>,
     {
-        let _ = (enabled, macos, req, id, now_ms, ask);
-        Verdict::allow()
+        let grants = self.grants_of(&req.chat_id);
+        let verdict = match decide(enabled, macos, req, &grants, id) {
+            Decision::Refuse(why) => return Verdict::refuse(why),
+            Decision::Allow => Verdict::allow(),
+            Decision::Ask(prompt) => match ask(prompt.question.clone()).await {
+                Err(why) => return Verdict::refuse(why),
+                Ok(labels) => {
+                    let mut all = guard(&self.grants);
+                    let grants = all.entry(req.chat_id.clone()).or_default();
+                    answer(req, &prompt, labels.as_deref(), grants)
+                }
+            },
+        };
+        if verdict.allowed && level_of(&req.tool) == Some(Level::Act) {
+            let mut list = guard(&self.activity);
+            list.retain(|a| a.chat_id != req.chat_id);
+            list.push(Activity {
+                chat_id: req.chat_id.clone(),
+                app: app_name(req).map(str::to_owned),
+                tool: req.tool.clone(),
+                at_ms: now_ms,
+            });
+        }
+        verdict
     }
 
     /// The Stop on the indication: forget what the chat was allowed and stop
     /// showing it.
     pub fn stop(&self, chat_id: &str) {
-        let _ = chat_id;
+        guard(&self.grants).remove(chat_id);
+        guard(&self.activity).retain(|a| a.chat_id != chat_id);
     }
 
     /// A chat's turn ended: it no longer shows as acting. Its grants stay.
     pub fn run_ended(&self, chat_id: &str) {
-        let _ = chat_id;
+        guard(&self.activity).retain(|a| a.chat_id != chat_id);
     }
 
     pub fn activity(&self, now_ms: u64) -> Vec<Activity> {
-        active(&self.activity.lock().unwrap_or_else(|e| e.into_inner()), now_ms)
+        active(&guard(&self.activity), now_ms)
+    }
+
+    /// Tells watchers what holds now. Only a change is sent.
+    pub fn publish(&self, supported: bool, enabled: bool, now_ms: u64) {
+        let next = Snapshot {
+            supported,
+            enabled,
+            active: self.activity(now_ms),
+        };
+        self.snapshot.send_if_modified(|cur| {
+            if *cur == next {
+                false
+            } else {
+                *cur = next;
+                true
+            }
+        });
+    }
+
+    pub fn snapshot(&self) -> Snapshot {
+        self.snapshot.borrow().clone()
+    }
+
+    pub fn subscribe(&self) -> tokio::sync::watch::Receiver<Snapshot> {
+        self.snapshot.subscribe()
     }
 
     pub fn grants_of(&self, chat_id: &str) -> Grants {
-        self.grants
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
+        guard(&self.grants)
             .get(chat_id)
             .cloned()
             .unwrap_or_default()
@@ -271,10 +484,21 @@ mod tests {
         g.act.insert("notes".into());
         g.list_apps = true;
         for t in SEE.iter().chain(ACT) {
-            assert_eq!(decide(false, true, &req(t, Some("Notes")), &g, "q"), Decision::Refuse(OFF), "{t}");
-            assert_eq!(decide(true, false, &req(t, Some("Notes")), &g, "q"), Decision::Refuse(NOT_MACOS), "{t}");
+            assert_eq!(
+                decide(false, true, &req(t, Some("Notes")), &g, "q"),
+                Decision::Refuse(OFF),
+                "{t}"
+            );
+            assert_eq!(
+                decide(true, false, &req(t, Some("Notes")), &g, "q"),
+                Decision::Refuse(NOT_MACOS),
+                "{t}"
+            );
         }
-        assert!(OFF.contains("Settings"), "the refusal says where the switch is");
+        assert!(
+            OFF.contains("Settings"),
+            "the refusal says where the switch is"
+        );
     }
 
     #[test]
@@ -283,12 +507,21 @@ mod tests {
         for t in ACT {
             let r = req(t, Some("Notes"));
             let p = ask_of(decide(true, true, &r, &g, "q1"));
-            assert_eq!(p.question.options.first().map(String::as_str), Some(ALLOW_ONCE));
+            assert_eq!(
+                p.question.options.first().map(String::as_str),
+                Some(ALLOW_ONCE)
+            );
             assert_eq!(p.question.options.last().map(String::as_str), Some(DENY));
-            assert_eq!(answer(&r, &p, Some(&labels(ALLOW_ONCE)), &mut g), Verdict::allow());
+            assert_eq!(
+                answer(&r, &p, Some(&labels(ALLOW_ONCE)), &mut g),
+                Verdict::allow()
+            );
             assert_eq!(g, Grants::default(), "{t}: once is once");
             // Asked again next time.
-            assert!(matches!(decide(true, true, &r, &g, "q2"), Decision::Ask(_)), "{t}");
+            assert!(
+                matches!(decide(true, true, &r, &g, "q2"), Decision::Ask(_)),
+                "{t}"
+            );
         }
     }
 
@@ -297,17 +530,35 @@ mod tests {
         let mut g = Grants::default();
         let click = req("click", Some("Notes"));
         let p = ask_of(decide(true, true, &click, &g, "q"));
-        let remember = p.remember.clone().expect("acting in a named app can be remembered");
+        let remember = p
+            .remember
+            .clone()
+            .expect("acting in a named app can be remembered");
         assert!(remember.contains("Notes"), "{remember}");
         assert!(p.question.options.contains(&remember));
-        assert_eq!(answer(&click, &p, Some(&labels(&remember)), &mut g), Verdict::allow());
+        assert_eq!(
+            answer(&click, &p, Some(&labels(&remember)), &mut g),
+            Verdict::allow()
+        );
         // Any action, any spelling of the same app.
-        assert_eq!(decide(true, true, &req("type_text", Some("notes")), &g, "q"), Decision::Allow);
-        assert_eq!(decide(true, true, &req("press_key", Some(" NOTES ")), &g, "q"), Decision::Allow);
+        assert_eq!(
+            decide(true, true, &req("type_text", Some("notes")), &g, "q"),
+            Decision::Allow
+        );
+        assert_eq!(
+            decide(true, true, &req("press_key", Some(" NOTES ")), &g, "q"),
+            Decision::Allow
+        );
         // And reading it.
-        assert_eq!(decide(true, true, &req("get_ui_tree", Some("Notes")), &g, "q"), Decision::Allow);
+        assert_eq!(
+            decide(true, true, &req("get_ui_tree", Some("Notes")), &g, "q"),
+            Decision::Allow
+        );
         // Not another app.
-        assert!(matches!(decide(true, true, &req("click", Some("Safari")), &g, "q"), Decision::Ask(_)));
+        assert!(matches!(
+            decide(true, true, &req("click", Some("Safari")), &g, "q"),
+            Decision::Ask(_)
+        ));
     }
 
     #[test]
@@ -315,11 +566,26 @@ mod tests {
         let mut g = Grants::default();
         let read = req("get_ui_tree", Some("Notes"));
         let p = ask_of(decide(true, true, &read, &g, "q"));
-        let remember = p.remember.clone().expect("reading a named app can be remembered");
-        assert_eq!(answer(&read, &p, Some(&labels(&remember)), &mut g), Verdict::allow());
-        assert_eq!(decide(true, true, &req("screenshot", Some("Notes")), &g, "q"), Decision::Allow);
+        let remember = p
+            .remember
+            .clone()
+            .expect("reading a named app can be remembered");
+        assert_eq!(
+            answer(&read, &p, Some(&labels(&remember)), &mut g),
+            Verdict::allow()
+        );
+        assert_eq!(
+            decide(true, true, &req("screenshot", Some("Notes")), &g, "q"),
+            Decision::Allow
+        );
         for t in ACT {
-            assert!(matches!(decide(true, true, &req(t, Some("Notes")), &g, "q"), Decision::Ask(_)), "{t}");
+            assert!(
+                matches!(
+                    decide(true, true, &req(t, Some("Notes")), &g, "q"),
+                    Decision::Ask(_)
+                ),
+                "{t}"
+            );
         }
         assert!(g.act.is_empty());
     }
@@ -330,10 +596,16 @@ mod tests {
         let list = req("list_apps", None);
         let p = ask_of(decide(true, true, &list, &g, "q"));
         let remember = p.remember.clone().expect("can be remembered");
-        assert_eq!(answer(&list, &p, Some(&labels(&remember)), &mut g), Verdict::allow());
+        assert_eq!(
+            answer(&list, &p, Some(&labels(&remember)), &mut g),
+            Verdict::allow()
+        );
         assert_eq!(decide(true, true, &list, &g, "q"), Decision::Allow);
         // It reveals names, not any app's contents.
-        assert!(matches!(decide(true, true, &req("get_ui_tree", Some("Notes")), &g, "q"), Decision::Ask(_)));
+        assert!(matches!(
+            decide(true, true, &req("get_ui_tree", Some("Notes")), &g, "q"),
+            Decision::Ask(_)
+        ));
     }
 
     #[test]
@@ -347,7 +619,11 @@ mod tests {
             r.whole_screen = true;
             let p = ask_of(decide(true, true, &r, &g, "q"));
             assert_eq!(p.remember, None, "{t}");
-            assert_eq!(p.question.options, vec![ALLOW_ONCE.to_owned(), DENY.to_owned()], "{t}");
+            assert_eq!(
+                p.question.options,
+                vec![ALLOW_ONCE.to_owned(), DENY.to_owned()],
+                "{t}"
+            );
         }
         for t in ["get_ui_tree", "screenshot", "click", "scroll"] {
             let p = ask_of(decide(true, true, &req(t, None), &g, "q"));
@@ -362,14 +638,27 @@ mod tests {
         let mut g = Grants::default();
         let click = req("click", Some("Notes"));
         let p = ask_of(decide(true, true, &click, &g, "q"));
-        assert_eq!(answer(&click, &p, Some(&labels(DENY)), &mut g), Verdict::refuse(DENIED));
+        assert_eq!(
+            answer(&click, &p, Some(&labels(DENY)), &mut g),
+            Verdict::refuse(DENIED)
+        );
         assert_eq!(answer(&click, &p, None, &mut g), Verdict::refuse(DENIED));
-        assert_eq!(answer(&click, &p, Some(&[]), &mut g), Verdict::refuse(DENIED));
+        assert_eq!(
+            answer(&click, &p, Some(&[]), &mut g),
+            Verdict::refuse(DENIED)
+        );
         // An answer made for another app's question grants nothing here.
         let safari = ask_of(decide(true, true, &req("click", Some("Safari")), &g, "q"));
         let foreign = safari.remember.unwrap();
-        assert_eq!(answer(&click, &p, Some(&labels(&foreign)), &mut g), Verdict::refuse(DENIED));
-        assert_eq!(answer(&click, &p, Some(&labels("allow once")), &mut g), Verdict::refuse(DENIED), "exact labels only");
+        assert_eq!(
+            answer(&click, &p, Some(&labels(&foreign)), &mut g),
+            Verdict::refuse(DENIED)
+        );
+        assert_eq!(
+            answer(&click, &p, Some(&labels("allow once")), &mut g),
+            Verdict::refuse(DENIED),
+            "exact labels only"
+        );
         assert_eq!(g, Grants::default());
     }
 
@@ -381,24 +670,42 @@ mod tests {
         let p = ask_of(decide(true, true, &r, &g, "abc"));
         assert!(p.question.requires_human_ui);
         assert!(harness_proto::is_human_approval_question(&p.question));
-        assert!(p.question.id.starts_with("permission:"), "{}", p.question.id);
+        assert!(
+            p.question.id.starts_with("permission:"),
+            "{}",
+            p.question.id
+        );
         assert!(p.question.id.ends_with("abc"));
         assert_eq!(p.question.header, HEADER);
         assert!(!p.question.multi_select);
         let text = question_text(&r);
-        assert!(text.contains("Notes") && text.contains("milk and eggs"), "{text}");
+        assert!(
+            text.contains("Notes") && text.contains("milk and eggs"),
+            "{text}"
+        );
         assert_eq!(p.question.question, text);
 
         let mut long = req("type_text", Some("Notes"));
         long.text = Some("x".repeat(500));
-        assert!(question_text(&long).chars().count() < 200, "long text is cut short");
+        assert!(
+            question_text(&long).chars().count() < 200,
+            "long text is cut short"
+        );
 
         let mut whole = req("click", Some("Notes"));
         whole.whole_screen = true;
-        assert!(question_text(&whole).contains("pointer"), "{}", question_text(&whole));
+        assert!(
+            question_text(&whole).contains("pointer"),
+            "{}",
+            question_text(&whole)
+        );
         assert!(question_text(&req("open_app", Some("Calculator"))).contains("Calculator"));
         assert!(question_text(&req("list_apps", None)).contains("apps"));
-        assert!(question_text(&req("click", None)).contains("last"), "{}", question_text(&req("click", None)));
+        assert!(
+            question_text(&req("click", None)).contains("last"),
+            "{}",
+            question_text(&req("click", None))
+        );
     }
 
     #[tokio::test]
@@ -457,7 +764,9 @@ mod tests {
         assert!(gate.activity(0).is_empty(), "nothing acted");
         // Off: not even asked.
         let v = gate
-            .request(false, true, &click, "q", 0, |_| async { panic!("asked while off") })
+            .request(false, true, &click, "q", 0, |_| async {
+                panic!("asked while off")
+            })
             .await;
         assert_eq!(v, Verdict::refuse(OFF));
     }
@@ -465,27 +774,61 @@ mod tests {
     #[tokio::test]
     async fn only_acting_shows_and_it_fades_stop_forgets_and_a_turn_end_hides() {
         let gate = Gate::default();
-        let allow_always = |q: UserInputQuestion| async move { Ok(Some(vec![q.options[1].clone()])) };
-        gate.request(true, true, &req("get_ui_tree", Some("Notes")), "q", 1_000, allow_always)
-            .await;
-        assert!(gate.activity(1_000).is_empty(), "reading isn't controlling the Mac");
-        gate.request(true, true, &req("click", Some("Notes")), "q", 1_000, allow_always)
-            .await;
+        let allow_always =
+            |q: UserInputQuestion| async move { Ok(Some(vec![q.options[1].clone()])) };
+        gate.request(
+            true,
+            true,
+            &req("get_ui_tree", Some("Notes")),
+            "q",
+            1_000,
+            allow_always,
+        )
+        .await;
+        assert!(
+            gate.activity(1_000).is_empty(),
+            "reading isn't controlling the Mac"
+        );
+        gate.request(
+            true,
+            true,
+            &req("click", Some("Notes")),
+            "q",
+            1_000,
+            allow_always,
+        )
+        .await;
         assert_eq!(gate.activity(1_000).len(), 1);
         assert_eq!(gate.activity(1_000 + ACTIVE_FOR_MS - 1).len(), 1);
-        assert!(gate.activity(1_000 + ACTIVE_FOR_MS).is_empty(), "fades after a quiet spell");
+        assert!(
+            gate.activity(1_000 + ACTIVE_FOR_MS).is_empty(),
+            "fades after a quiet spell"
+        );
 
-        gate.request(true, true, &req("click", Some("Notes")), "q", 5_000, |_| async {
-            panic!("remembered")
-        })
+        gate.request(
+            true,
+            true,
+            &req("click", Some("Notes")),
+            "q",
+            5_000,
+            |_| async { panic!("remembered") },
+        )
         .await;
         gate.run_ended("chat-a");
         assert!(gate.activity(5_000).is_empty());
-        assert!(gate.grants_of("chat-a").act.contains("notes"), "a turn ending keeps grants");
+        assert!(
+            gate.grants_of("chat-a").act.contains("notes"),
+            "a turn ending keeps grants"
+        );
 
-        gate.request(true, true, &req("click", Some("Notes")), "q", 6_000, |_| async {
-            panic!("remembered")
-        })
+        gate.request(
+            true,
+            true,
+            &req("click", Some("Notes")),
+            "q",
+            6_000,
+            |_| async { panic!("remembered") },
+        )
         .await;
         gate.stop("chat-a");
         assert!(gate.activity(6_000).is_empty());
@@ -495,12 +838,30 @@ mod tests {
     #[test]
     fn activity_is_current_for_its_window_only() {
         let list = vec![
-            Activity { chat_id: "a".into(), app: Some("Notes".into()), tool: "click".into(), at_ms: 10_000 },
-            Activity { chat_id: "b".into(), app: None, tool: "scroll".into(), at_ms: 1_000 },
+            Activity {
+                chat_id: "a".into(),
+                app: Some("Notes".into()),
+                tool: "click".into(),
+                at_ms: 10_000,
+            },
+            Activity {
+                chat_id: "b".into(),
+                app: None,
+                tool: "scroll".into(),
+                at_ms: 1_000,
+            },
         ];
         assert_eq!(active(&list, 10_000).len(), 2);
-        assert_eq!(active(&list, 1_000 + ACTIVE_FOR_MS).len(), 1, "b has faded, a hasn't");
+        assert_eq!(
+            active(&list, 1_000 + ACTIVE_FOR_MS).len(),
+            1,
+            "b has faded, a hasn't"
+        );
         assert_eq!(active(&list, 10_000 + ACTIVE_FOR_MS).len(), 0);
-        assert_eq!(active(&list, 9_000).len(), 2, "a clock that went back still shows it");
+        assert_eq!(
+            active(&list, 9_000).len(),
+            2,
+            "a clock that went back still shows it"
+        );
     }
 }

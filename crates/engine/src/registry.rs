@@ -682,11 +682,12 @@ impl HarnessRegistry {
     /// Whether agents are offered computer use (macOS only; the caller checks
     /// the platform).
     pub fn computer_use(&self) -> bool {
-        false
+        self.prefs().computer_use.unwrap_or(true)
     }
 
     pub fn set_computer_use(&self, enabled: bool) {
-        let _ = enabled;
+        self.prefs().computer_use = Some(enabled);
+        self.persist_prefs();
     }
 
     pub fn e2ee(&self) -> bool {
@@ -1882,7 +1883,11 @@ mod tests {
         assert!(again.computer_use());
         // A file from before the setting existed: on.
         let old = tempfile::tempdir().unwrap();
-        std::fs::write(old.path().join("harness-prefs.json"), r#"{"remoteControl":false}"#).unwrap();
+        std::fs::write(
+            old.path().join("harness-prefs.json"),
+            r#"{"remoteControl":false}"#,
+        )
+        .unwrap();
         let older = HarnessRegistry::new();
         older.load_prefs(old.path());
         assert!(older.computer_use());

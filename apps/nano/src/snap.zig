@@ -10,6 +10,7 @@
 //!      "openTabs": ["chat id", ...], "queue": [...], // the open chat's queue
 //!      "chatsAfterOpen": [...], // the chats once more, after the opens
 //!      "transcriptCompactMode": false,          // optional; default on
+//!      "computerUse": {"supported": true, "enabled": true, "active": [...]},
 //!      "env": {"DO_NOT_TRACK": "1"},            // optional; the app's environment
 //!      "workspaceScope": "local", "auth": {...}, "codegraff": {...},
 //!      "transcripts": {"chat id": [entry, ...]},  // as a doc reset's
@@ -447,6 +448,8 @@ fn applySceneExtras(a: *App, arena: std.mem.Allocator, scene: json.ObjectMap) !v
         a.settings.setMotionScheme(@import("settings.zig").MotionScheme.fromKey(ms));
     }
     if (scene.get("harnesses")) |v| try a.harnesses.replace(v);
+    // "computerUse": a `GetComputerUse` reply (the switch, and who is acting).
+    if (scene.get("computerUse")) |v| @import("app_computer_use.zig").apply(a, v);
     if (scene.get("models")) |v| {
         a.gpa.free(a.models_for);
         a.models_for = try a.gpa.dupe(u8, a.new_harness);

@@ -547,6 +547,8 @@ pub const App = struct {
     w_spaces: Watch = .{},
     w_chats: Watch = .{},
     w_sessions: Watch = .{},
+    /// `WatchComputerUse` (macOS): who is acting on this Mac now.
+    w_computer: Watch = .{},
     w_doc: Watch = .{},
     /// The open chat (owned), and the space a new chat starts in.
     selected: ?[]u8 = null,
@@ -974,6 +976,7 @@ pub const App = struct {
                 a.w_spaces = .{};
                 a.w_chats = .{};
                 a.w_sessions = .{};
+                a.w_computer = .{};
                 a.w_doc = .{};
                 a.w_queue = .{};
                 change_requests.disconnected(a);
@@ -1028,6 +1031,17 @@ pub const App = struct {
         if (a.w_chats.id == null) a.w_chats = .{ .id = a.send_(requests.none("WatchChats"), .of(App, a, onChats)) };
         @import("bots.zig").connected(a);
         if (a.w_sessions.id == null) a.w_sessions = .{ .id = a.send_(requests.none("WatchSessions"), .of(App, a, onSessions)) };
+        if (comptime @import("app_computer_use.zig").cardShown(@import("builtin").os.tag)) {
+            if (a.w_computer.id == null) a.w_computer = .{ .id = a.send_(requests.none("WatchComputerUse"), .of(App, a, onComputerUse)) };
+        }
+    }
+
+    fn onComputerUse(a: *App, id: u64, r: rpc.Reply) void {
+        switch (r) {
+            .item, .ok => @import("app_computer_use.zig").onWatch(a, id, r),
+            .done, .err => a.ended(&a.w_computer),
+        }
+        a.redraw();
     }
 
     /// Streams to open again, now that it's time; the seconds until the next.
@@ -1075,7 +1089,7 @@ pub const App = struct {
             a.w_queue = .{};
             queue_mod.watch(a);
         };
-        inline for (.{ "w_devices", "w_spaces", "w_chats", "w_sessions", "w_doc" }) |name| {
+        inline for (.{ "w_devices", "w_spaces", "w_chats", "w_sessions", "w_computer", "w_doc" }) |name| {
             const w = &@field(a, name);
             if (w.retry_at) |t| {
                 if (now >= t) {

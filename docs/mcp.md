@@ -69,10 +69,39 @@ require `parent_chat_id == None`. Children remain addressable by id, deep
 link, and every MCP tool; `list_chats { parent }` is how an orchestrator
 finds them.
 
-Nothing is injected yet: every harness still launches with an empty MCP config
-(`claude/mod.rs --strict-mcp-config`, ACP `session/new mcpServers: []`, codex
-`mcp_servers.*.enabled = false`). Wiring the injection per harness is the
-follow-up; the env contract above is what it will set.
+graff chats get this server in ACP `session/new` `mcpServers`
+(`acp/mod.rs harness_mcp_servers`). Other agents don't yet.
+
+## Computer use (`harness mcp computer`, macOS)
+
+A second server, named `nanocua`, offers nanocua's tools (`list_apps`,
+`get_ui_tree`, `screenshot`, `click`, `type_text`, `press_key`, `scroll`,
+`move_mouse`, `set_value`, `open_app`) with the same names and arguments, and
+carries each call to `nanocua mcp` (the app Harness ships,
+`apps/nanocua`). Code: `apps/nano/src/mcp/computer*.zig`; the gate is
+`crates/engine/src/computer_use.rs`; who gets it is
+`crates/harness/src/computer_use.rs`.
+
+- **Who gets it.** graff (ACP `mcpServers`) and Claude Code (`--mcp-config`),
+  on macOS, while Settings › MCP servers › Computer use is on, and only when the
+  agent has no nanocua of its own. graff adds its own `nanocua` whenever
+  `nanocua.app` is in `~/Applications` or `/Applications`, so a graff chat uses
+  graff's (gated by nanocua's own switches); Claude Code uses Harness's unless
+  its MCP config already runs nanocua. Either way the agent has one `nanocua`.
+- **Every call asks first.** Before a call reaches nanocua, `ComputerUseRequest`
+  asks the engine, which asks the person in the chat as a human-only question
+  (an agent can't answer it). Acting always asks unless the person chose
+  "Always allow in <app> in this chat"; reading an app asks once per chat and
+  app; the whole screen, or an app Harness can't name, asks every time.
+  Grants live in memory. Off, or no live turn to ask in, refuses.
+- **Text first.** `get_ui_tree` leaves frames out unless `include_frames` is
+  true (upstream ADR 0318); `include_frames`, `interactive_only` and `format`
+  pass through to nanocua untouched.
+- **While an agent acts**, the composer shows "<chat> is using <app>" with Stop
+  (`WatchComputerUse`, `ComputerUseStop`), which forgets the chat's grants and
+  interrupts its turn.
+- **Missing permissions.** When macOS hasn't granted nanocua Accessibility or
+  Screen Recording, the reply says where in System Settings to grant it.
 
 ## Tools
 

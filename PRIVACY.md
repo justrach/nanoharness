@@ -72,6 +72,30 @@ These run only after the user signs in or otherwise asks:
 
 Remote-control execution stays off by default and still requires local approval. This document does not change that.
 
+## Computer use (macOS)
+
+Computer use makes no network call of its own. `nanocua.app`, which Harness
+ships and copies into `~/Applications`, reads and acts on this Mac through
+macOS's Accessibility and Screen Recording, and talks only to the agents on
+this Mac, over a socket in `~/Library/Application Support/nanocua` that only
+your user can open. Harness carries each call from an agent to it
+(`harness mcp computer`), after asking you in the chat.
+
+What an agent can read, once you allow it in a chat: the names of the apps
+that are open; an app's accessibility tree (its windows, buttons, fields, and
+the text and values they show, which can include what you typed there); and a
+picture of an app's window, or of the whole screen if you allow that too. What
+it can do, each time you allow it (or for an app you allowed for the chat):
+click, type, press keys, scroll, move the pointer, set a field's value, and
+open an app.
+
+None of that leaves the Mac through Harness. What the agent receives goes into
+its conversation, and so to the model provider that agent uses, like anything
+else the agent reads. What you allowed lives in memory and ends when Harness
+restarts; Stop on the indication forgets it at once. Settings › MCP servers ›
+Computer use turns it off: agents are then not offered it, and any call is
+refused. macOS's own grants stay in System Settings › Privacy & Security.
+
 ## What we do not send
 
 Product telemetry never includes prompts, replies, diffs, file paths, emails, MAC addresses, or hardware serials. iOS crash reports can include a device type string (needed to symbolicate); they are not sent when crash upload is off or a killswitch is set. PostHog on the marketing homepage disables GeoIP.
