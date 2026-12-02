@@ -1317,6 +1317,29 @@ test "on-device dictation: a range ignored twice pauses, even where the part can
     try testing.expectEqual(@as(usize, 2), server.requests.load(.acquire));
 }
 
+/// A conversion whose output has a folder where the marker goes.
+fn markerBlockedConvert(gpa: Allocator, io: std.Io, gguf_path: []const u8, out_dir: []const u8) anyerror!void {
+    try fakeConvert(gpa, io, gguf_path, out_dir);
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    try std.Io.Dir.cwd().createDirPath(io, try std.fmt.bufPrint(&buf, "{s}/" ++ models.marker_name, .{out_dir}));
+}
+
+test "on-device dictation: a converted copy that can't be marked verified never takes the model's place" {
+    var syn = try Synthetic.make();
+    defer syn.deinit();
+    const server = try FakeServer.start(syn.bytes, &.{.ranged});
+    defer server.shutdown();
+    var h: Harness = undefined;
+    try h.init(syn.pin(), server);
+    defer h.deinit();
+    h.d.convert = markerBlockedConvert;
+    try testing.expectEqual(@as(?Refusal, null), h.d.start());
+    h.d.join();
+    try testing.expectEqual(Phase.failed_install, h.d.phase.load(.acquire));
+    try testing.expect(!h.exists(h.d.paths.folder));
+    try testing.expect(!h.exists(h.d.paths.staging));
+}
+
 test "on-device dictation: a part that is a folder is cleared and the download starts fresh" {
     var syn = try Synthetic.make();
     defer syn.deinit();

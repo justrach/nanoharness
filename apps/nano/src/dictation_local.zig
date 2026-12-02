@@ -523,6 +523,46 @@ test "on-device dictation: a load that works clears the last load's failure" {
     try testing.expectEqualStrings("", e.failureText());
 }
 
+/// A load that holds until the test says it's back, or 2 s.
+const HeldLoad = struct {
+    entered: std.atomic.Value(bool) = .init(false),
+    back: std.Io.Event = .unset,
+
+    fn backend(x: *HeldLoad) Backend {
+        return .{ .ctx = x, .load = load, .transcribe = transcribe, .unload = unload };
+    }
+
+    fn load(ctx: *anyopaque, _: []const u8) anyerror!void {
+        const x: *HeldLoad = @ptrCast(@alignCast(ctx));
+        x.entered.store(true, .release);
+        // A waitIdle that waits for this job never lets the test say it's
+        // back first; the bound keeps that case from hanging.
+        x.back.waitTimeout(testing.io, .{ .duration = .{ .raw = .fromMilliseconds(2000), .clock = .awake } }) catch {};
+    }
+
+    fn transcribe(_: *anyopaque, gpa: std.mem.Allocator, _: []const f32) anyerror![]u8 {
+        return gpa.dupe(u8, "");
+    }
+
+    fn unload(_: *anyopaque) void {}
+};
+
+test "on-device dictation: waiting for the engine waits for the job in hand, not just the queue" {
+    var held: HeldLoad = .{};
+    var e: Engine = .{ .gpa = testing.allocator, .io = testing.io, .backend = held.backend() };
+    try e.start();
+    defer e.stop();
+    e.load("/synthetic/model");
+    var spins: usize = 0;
+    while (!held.entered.load(.acquire) and spins < 50_000_000) : (spins += 1) std.Thread.yield() catch {};
+    try testing.expect(held.entered.load(.acquire));
+    // The queue is empty; the load is out of it and running.
+    e.waitIdle();
+    const status = e.status.load(.acquire);
+    held.back.set(testing.io);
+    try testing.expectEqual(Status.ready, status);
+}
+
 test "on-device dictation: the real backend refuses a folder with no model" {
     var x: Parakeet = .{ .gpa = testing.allocator, .io = testing.io };
     const b = x.backend();
