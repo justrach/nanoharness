@@ -274,17 +274,17 @@ test "multi-pane project picker anchors to active tab rather than another pane f
     h.a.splitPane(.horizontal);
     h.a.splitPane(.horizontal);
     h.t.settle(2);
-    // Focus pane 2 (rightmost draft) so its footer sets space_anchor in the lower-right.
+    // Focus pane 2 (rightmost draft): in a split its project chip is in its
+    // pane header only, so its footer leaves no anchor in the lower-right.
     strip.focus(&h.a, .{ .chat = 2 });
     h.t.settle(2);
-    const right_footer = h.a.view.space_anchor orelse return error.MissingRightFooter;
+    try testing.expect(h.a.view.space_anchor == null);
+    try testing.expect(h.a.view.strip.panes[2].project);
     const mid_x = h.a.view.chrome.x + h.a.view.chrome.chat_width * 0.5;
-    try testing.expect(right_footer.x >= mid_x);
 
     // Focus pane 0 (leftmost tab, existing chat) and invoke project picker via keyboard.
     strip.focus(&h.a, .{ .chat = 0 });
     h.t.settle(2);
-    // Stale footer anchor from pane 2 must not survive switching to pane 0.
     try testing.expect(h.a.view.space_anchor == null);
     strip.toggleProjectPicker(&h.a);
     h.t.settle(2);
@@ -607,7 +607,7 @@ test "project picker #15: keyboard opens beside the active pane's own chip in bo
     };
 }
 
-test "project picker #15: draft beside a draft, its footer chip opens in its own pane" {
+test "project picker #15: draft beside a draft, its header chip opens in its own pane" {
     for ([_]tabs.Axis{ .horizontal, .vertical }) |axis| for ([_]usize{ 2, 3, 4 }) |n| {
         var h: Harness = undefined;
         try h.init(true);
@@ -618,17 +618,16 @@ test "project picker #15: draft beside a draft, its footer chip opens in its own
             const pane = if (step % 2 == 0) step / 2 else n - 1 - step / 2;
             strip.focus(&h.a, .{ .chat = pane });
             h.t.settle(2);
-            const chrome_rect = h.a.view.chrome;
             const s = h.a.tabs.layout().?;
             try testing.expectEqual(pane, s.focus);
-            // Only the focused pane draws a footer, so only it writes the anchor.
-            const control = h.a.view.space_anchor orelse return error.MissingFooterChip;
-            const total: f32 = if (axis == .horizontal) chrome_rect.chat_width else chrome_rect.height;
-            const at = if (axis == .horizontal) control.x - chrome_rect.x else control.y - chrome_rect.y;
-            const slice = total / @as(f32, @floatFromInt(n));
-            try testing.expect(at >= slice * @as(f32, @floatFromInt(pane)) - 8 and at <= slice * @as(f32, @floatFromInt(pane + 1)) + 8);
+            // In a split the footer has no project chip: the header's is
+            // the only one.
+            try testing.expect(h.a.view.space_anchor == null);
+            const control = try slotFolderChip(&h, pane);
+            const slot_rect = try slotRect(&h, pane);
+            try testing.expect(control.x >= slot_rect.x and control.x + control.w <= slot_rect.x + slot_rect.w + 0.5);
             clickRect(&h, control);
-            try testing.expect(h.a.view.strip.footer_folder);
+            try testing.expect(!h.a.view.strip.footer_folder);
             try testing.expectEqual(pane, h.a.view.strip.target.chat);
             try expectBeside(&h, control);
             h.press(.{ .key = ui.Shortcut.escape });

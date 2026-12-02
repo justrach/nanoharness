@@ -209,7 +209,9 @@ fn computeFooterLayout(c: *ui.Context, a: *const App, w: f32, model_w: f32) Foot
     const strip = @import("view_tab_strip.zig");
     const space = a.newChatSpace();
     const git_chrome = a.settings.hierarchyProfile().shows_git_checkout_chrome;
-    const show_computer = git_chrome or a.devices.items.len > 0 or a.view.full_screen;
+    // In a split the pane header has the project and computer pickers.
+    const targets = rules.footerHasTargets(strip.chatCount(a));
+    const show_computer = targets and (git_chrome or a.devices.items.len > 0 or a.view.full_screen);
     var labels: [control_count]?[]const u8 = @splat(null);
     labels[ix(.mode)] = modeLabel(a.new_chat_mode);
     if (composer.followUpShown(a)) labels[ix(.follow)] = composer.followUpLabel(a);
@@ -218,7 +220,7 @@ fn computeFooterLayout(c: *ui.Context, a: *const App, w: f32, model_w: f32) Foot
         labels[ix(.computer)] = if (git_chrome) c.print("Run on: {s}", .{dev}) else dev;
     }
     // Desktop exposes project choice only before sending a coding session.
-    if (!a.new_chat_mode) labels[ix(.project)] = if (space) |s| s.name else "No project";
+    if (targets and !a.new_chat_mode) labels[ix(.project)] = if (space) |s| s.name else "No project";
     if (git_chrome) if (space) |s| if (s.git) {
         labels[ix(.checkout)] = checkoutLabel(a.new_checkout_local);
         labels[ix(.branch)] = if (a.new_ref) |ref| (if (a.new_checkout_local) ref else c.print("From {s}", .{ref})) else "Select ref";
@@ -239,7 +241,6 @@ fn computeFooterLayout(c: *ui.Context, a: *const App, w: f32, model_w: f32) Foot
         slot.* = fitted[n];
         n += 1;
     };
-    const is_split = if (a.tabs.layout()) |s| s.panes.items.len > 1 else false;
     const proj_crushed = labels[ix(.project)] != null and slots[ix(.project)].label == 0;
     const comp_crushed = labels[ix(.computer)] != null and slots[ix(.computer)].label == 0;
     return .{
@@ -250,7 +251,7 @@ fn computeFooterLayout(c: *ui.Context, a: *const App, w: f32, model_w: f32) Foot
         .git_chrome = git_chrome,
         .labels = labels,
         .slots = slots,
-        .need_target_row = proj_crushed or (comp_crushed and (!git_chrome or a.view.full_screen or is_split)),
+        .need_target_row = proj_crushed or (comp_crushed and (!git_chrome or a.view.full_screen)),
     };
 }
 
@@ -296,6 +297,7 @@ pub fn footer(c: *ui.Context, a: *App, k: theme.Colors, w: f32) void {
             // Keep the execution target beside the draft, not only in the
             // titlebar. Picking another host clears an incompatible project.
             // Once crushed, both move to the second row: drawn there only.
+            // In a split neither is here: the pane header has them.
             var computer: ?ui.Rect = null;
             if (!lay.need_target_row) {
                 if (lay.labels[ix(.computer)]) |label| {

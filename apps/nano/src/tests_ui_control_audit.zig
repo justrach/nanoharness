@@ -397,14 +397,26 @@ test "control audit: a plain Chat draft's model picker has no Starred or agent t
 }
 
 test "control audit: a narrow new-chat footer draws the Project chip once" {
-    var h: Harness = undefined;
-    try h.init(true);
-    defer h.deinit();
-    h.a.view.sidebar_open = false;
-    h.a.newTab();
-    h.a.splitPane(.horizontal);
-    h.a.splitPane(.horizontal);
-    h.t.settle(1);
+    // A single draft beside the sidebar: once, moving to a second row when
+    // narrow. Split into three, not at all: each pane's header has it.
+    for ([_]usize{ 1, 3 }) |panes| {
+        var h: Harness = undefined;
+        try h.init(true);
+        defer h.deinit();
+        errdefer std.debug.print("panes={d}\n", .{panes});
+        h.a.view.sidebar_open = panes == 1;
+        h.a.newTab();
+        for (1..panes) |_| h.a.splitPane(.horizontal);
+        h.t.settle(1);
+        try testing.expectEqual(panes, strip.chatCount(&h.a));
+        try testing.expectEqual(panes == 1, try narrowFooterProjects(&h, panes == 1));
+    }
+}
+
+/// Resizes the window from 360 to 1600 wide, checking the footer's Project
+/// chips at each width: at most one (`single`) or none. True when one was
+/// ever on a second row under the Chat | Code switch.
+fn narrowFooterProjects(h: *Harness, single: bool) !bool {
     var width: f32 = 360;
     var second_row = false;
     while (width <= 1600) : (width += 20) {
@@ -413,21 +425,94 @@ test "control audit: a narrow new-chat footer draws the Project chip once" {
         // Row one holds the Chat | Code switch; a second row only the targets.
         var mode_y: ?f32 = null;
         for (h.t.ctx.nodes.items) |node| switch (node.content) {
-            .text => |t| if (node.rect.y > 560 and std.mem.eql(u8, t.str, "Code")) {
+            .text => |t| if (node.rect.y > 560 and node.rect.x >= h.a.view.sidebar_width and std.mem.eql(u8, t.str, "Code")) {
                 mode_y = node.rect.y + node.rect.h / 2;
             },
             else => {},
         };
         var projects: usize = 0;
-        for (h.t.ctx.nodes.items) |node| if (node.rect.y > 560 and isIcon(node, "folder")) {
+        for (h.t.ctx.nodes.items) |node| if (node.rect.y > 560 and node.rect.x >= h.a.view.sidebar_width and isIcon(node, "folder")) {
             projects += 1;
             if (mode_y) |y| if (node.rect.y > y + 8) {
                 second_row = true;
             };
         };
-        try testing.expect(projects <= 1);
+        try testing.expect(projects <= @intFromBool(single));
     }
-    try testing.expect(second_row);
+    return second_row;
+}
+
+/// The project (folder) and computer (monitor) glyphs in the band under the
+/// focused composer's pill: the draft footer's pickers.
+fn footerPickers(h: *Harness) [2]usize {
+    const pill = h.a.view.composer_anchor orelse return .{ 0, 0 };
+    var out: [2]usize = .{ 0, 0 };
+    for (h.t.ctx.nodes.items) |node| {
+        const r = node.rect;
+        if (r.y < pill.y + pill.h or r.y > pill.y + pill.h + 80 or r.x < pill.x - 1 or r.x > pill.x + pill.w) continue;
+        if (isIcon(node, "folder")) out[0] += 1;
+        if (isIcon(node, "monitor")) out[1] += 1;
+    }
+    return out;
+}
+
+/// A pane's 28pt header in full screen, in pane order.
+fn fullScreenHeader(h: *Harness, pane: usize) !ui.Rect {
+    const chrome = @import("panel_chrome.zig");
+    var ix: usize = 0;
+    for (h.t.ctx.nodes.items) |node| {
+        if (@abs(node.rect.h - chrome.fs_pane_header_h) > 0.1 or node.rect.w < 100 or !node.style.clip) continue;
+        if (ix == pane) return node.rect;
+        ix += 1;
+    }
+    return error.MissingFullScreenHeader;
+}
+
+fn iconsIn(h: *Harness, r: ui.Rect, comptime name: []const u8) usize {
+    var n: usize = 0;
+    for (h.t.ctx.nodes.items) |node| if (isIcon(node, name)) {
+        const p = center(node.rect);
+        if (p[0] >= r.x and p[0] <= r.x + r.w and p[1] >= r.y and p[1] <= r.y + r.h) n += 1;
+    };
+    return n;
+}
+
+test "control audit: a split draft shows each picker once, in its pane header" {
+    const tabs = @import("tabs.zig");
+    for ([_]bool{ false, true }) |full_screen| for ([_]@import("motion_rules.zig").UiMode{ .zen, .developer }) |mode| for ([_]tabs.Axis{ .horizontal, .vertical }) |axis| for ([_]usize{ 2, 3 }) |n| {
+        var h: Harness = undefined;
+        try h.init(true);
+        defer h.deinit();
+        errdefer std.debug.print("full_screen={} mode={t} axis={t} n={d}\n", .{ full_screen, mode, axis, n });
+        h.a.settings.applyUiMode(mode);
+        h.a.view.sidebar_open = false;
+        h.t.resize(1600, 900);
+        h.a.newTab();
+        if (full_screen) h.a.setFullScreen(true);
+        h.t.settle(2);
+        // A single draft is unchanged: its footer has both pickers.
+        const single = footerPickers(&h);
+        try testing.expectEqual(@as(usize, 1), single[0]);
+        try testing.expectEqual(@as(usize, 1), single[1]);
+        for (1..n) |_| h.a.splitPane(axis);
+        h.t.settle(2);
+        for (0..n) |pane| {
+            strip.focus(&h.a, .{ .chat = pane });
+            h.t.settle(2);
+            // Split, the pane header holds them; the footer none.
+            const footer = footerPickers(&h);
+            try testing.expectEqual(@as(usize, 0), footer[0]);
+            try testing.expectEqual(@as(usize, 0), footer[1]);
+            if (full_screen) {
+                const header = try fullScreenHeader(&h, pane);
+                try testing.expectEqual(@as(usize, 1), iconsIn(&h, header, "folder"));
+                try testing.expectEqual(@as(usize, 1), iconsIn(&h, header, "monitor"));
+            } else {
+                try testing.expect(h.a.view.strip.panes[pane].project);
+                try testing.expect(h.a.view.strip.panes[pane].computer);
+            }
+        }
+    };
 }
 
 test "control audit: /stop is offered only while a run is active" {
