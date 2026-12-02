@@ -70,6 +70,109 @@ no microphone, no network.
 | OD-58 | — | Switch, pill and remedies follow the state; Ready only for a verified model | rule | `the card's switch, pill and remedies follow the state (rules)` |
 | OD-59 | Opens Settings › Agents mid-download, cancels | Downloading, then paused with Resume | end to end (snap) | `scenes/on-device-dictation.json` |
 | OD-60 | Dictates in an open chat | The listening caption over the composer, not the existing path's | end to end (snap) | `scenes/on-device-dictation-composer.json` |
+| OD-61 | Queues two takes behind a load | Taken back in the order queued | rule (thread) | `finished takes come back in the order they were queued` |
+| OD-62 | A load fails, then one works | The failure text is cleared | rule (thread) | `a load that works clears the last load's failure` |
+| OD-63 | Waits for the engine while a job is running and the queue is empty | Returns only once the job is done | rule (thread) | `waiting for the engine waits for the job in hand, not just the queue` |
+| OD-64 | Reads a marker with an unknown key; one with extra spaces, tabs, CRLF, blank lines | Not a marker; the loose one still vouches | rule | `a marker with a line it doesn't know isn't a marker; spacing and line ends don't matter` |
+| OD-65 | Leaves a folder where the weights go, marker sized to it | Not installed | state | `weights that are a folder never count as installed` |
+| OD-66 | Cancels as the server answers 404/410 or ignores the range | Paused, never "not found" or a restart | rule | `a cancel reads as paused whatever the server said` |
+| OD-67 | Resumes with exactly the space the rest needs (less than a fresh download) | Starts and installs | refusal | `free space exactly enough for the rest of a part starts the download` |
+| OD-68 | Gets a whole reply shorter than the pin | Paused, the bytes kept, no check | failure | `a reply that ends short of the pinned size pauses and keeps what came` |
+| OD-69 | Installs over a model folder an older engine left | Replaced; installed | state | `an install replaces a model folder an older engine left` |
+| OD-70 | Cancels a stalled download | curl stopped at once (under 10 s), not at its 30 s stall timeout | performance | `cancel stops curl at once, not at its stall timeout` |
+| OD-71 | Chooses a folder with too little free space | Refused with need and free; nothing read or installed | refusal | `Choose folder with too little free space refuses before anything is read` |
+| OD-72 | Cancels, then resumes | Installs | state | `a cancelled download resumes and installs` |
+| OD-73 | Server ignores the range twice, the part can't be deleted | Paused after two requests, no third | failure | `a range ignored twice pauses, even where the part can't be deleted` |
+| OD-74 | The marker can't be written into the converted copy | Failed install; no model folder appears | failure | `a converted copy that can't be marked verified never takes the model's place` |
+| OD-75 | Cancels a take whose words are waiting, takes another | Only the new take's words go in | state | `words from a cancelled take never land in the next one` |
+| OD-76 | Turns the switch off mid-take | Microphone closed, nothing typed | state | `turning the switch off mid-take closes the microphone and types nothing` |
+| OD-77 | Turns the switch on with the model here | Only on; no download, no card failure | state | `turning the switch on with the model here only turns it on` |
+| OD-78 | Restarts with an empty part on disk | Not "paused" | state | `an empty download left by an earlier session doesn't read as paused` |
+| OD-79 | Presses while the idle unload is queued | The model loads again; the take is heard | state | `a press while the idle unload is on its way loads the model again and hears the take` |
+| OD-80 | Takes nothing at 50 s | Caption still at 52.9 s, gone at 53 s | rule | `"Didn't catch anything." stays the full three seconds` |
+| OD-81 | Turns the switch off while a chosen copy installs | Installed; the switch stays off | state | `turning the switch off while a chosen copy installs keeps it off` |
+| OD-82 | — | Paused and off: no pill, Resume and Remove; not found with a part: Remove; installing over a model: Downloading, not Ready | rule | `the card's rules for a paused download with the switch off, a gone file with a part, and a copy installing over a model` |
+
+### Breaker: defects (these tests fail until the implementation is fixed)
+
+| Id | The user or caller | Then | Layer | Test |
+|---|---|---|---|---|
+| OD-83 | Starts a download where a folder sits at the part's path | The folder is cleared and the model fetched fresh and installed. Now: curl can't write, paused for good | failure | `a part that is a folder is cleared and the download starts fresh` |
+| OD-84 | Removes, with a folder at the part's path | It is deleted. Now: `deleteFile` fails silently and it stays | state | `Remove deletes a part that is a folder` |
+| OD-85 | Presses while the idle unload is queued, then leaves it idle five minutes | It unloads again. Now: `unloading` stays true, so it never unloads and every press reloads | state | `a press while the idle unload is on its way still lets the model unload after five idle minutes` |
+| OD-86 | Turns the switch off while the system's microphone question is up, then answers yes | No take starts. Now: `micAnswered` starts one without looking at the route | refusal | `a microphone yes that comes after the switch went off starts no take` |
+| OD-87 | Turns the switch off and on while a chosen copy installs | On once installed, no card failure. Now: "already being downloaded" and the switch ends off | state | `turning the switch off and on again while a chosen copy installs leaves it on` |
+| OD-88 | Restarts after a crash between the rename and deleting the download | The whole `.gguf.part` beside the installed model is deleted. Now: kept until Remove (731 MB) | state | `a whole download left beside an installed model is deleted at the next look` |
+
+### Mutation pass
+
+48 mutants, one at a time, against the tests above (`git checkout` after each).
+Tried 48; killed by the earlier tests 21; surviving 27, of which 25 are now
+killed by the breaker's tests (OD-61 to OD-82) and 2 are equivalent.
+
+| # | File | Mutant | Result |
+|---|---|---|---|
+| 1 | dictation_local | `route` ignores Apple Silicon | killed (OD-1) |
+| 2 | dictation_local | `verdict` `<` → `<=` min take | killed (OD-2) |
+| 3 | dictation_local | `verdict` `>` → `>=` silence peak | killed (OD-2) |
+| 4 | dictation_local | `unloadDue` `>=` → `>` | killed (OD-4, OD-42) |
+| 5 | dictation_local | `takeFull` `>=` → `>` | killed (OD-3, OD-43) |
+| 6 | dictation_local | `load` doesn't mark `loading` | killed (queued-load test) |
+| 7 | dictation_local | a working load keeps the failure text | survived → OD-62 |
+| 8 | dictation_local | `take` returns the newest first (`pop`) | survived → OD-61 |
+| 9 | dictation_local | `waitIdle` ignores `busy` | survived → OD-63 |
+| 10 | dictation_models | `parseMarker` ignores unknown keys | survived → OD-64 |
+| 11 | dictation_models | `markerMatches` drops the engine check | killed (OD-9) |
+| 12 | dictation_models | `fileSize` drops the regular-file check | survived → OD-65 |
+| 13 | dictation_models | `mb` rounds with 499,999 | killed (OD-8) |
+| 14 | dictation_download | `resumeFor` drops the empty-part case | killed (OD-13) |
+| 15 | dictation_download | `progress` unclamped | killed (OD-14) |
+| 16 | dictation_download | `spaceNeeded` `>` → `>=` | killed (OD-15) |
+| 17 | dictation_download | `after` checks 404/410 before the cancel | survived → OD-66 |
+| 18 | dictation_download | `after` restarts every time | killed (OD-18) |
+| 19 | dictation_download | `fetch` never sets `restarted` | survived → OD-73 |
+| 20 | dictation_download | `fetch` checks a short download | survived → OD-68 |
+| 21 | dictation_download | a failed check keeps the part | killed (OD-22) |
+| 22 | dictation_download | `seal` renames, then writes the marker | survived → OD-74 |
+| 23 | dictation_download | `seal` doesn't clear the old folder | survived → OD-69 |
+| 24 | dictation_download | `start` skips the killswitch | killed (OD-24, OD-46) |
+| 25 | dictation_download | `start` space `<` → `<=` | survived → OD-67 |
+| 26 | dictation_download | `start` ignores the part when sizing | survived → OD-67 |
+| 27 | dictation_download | `cancel` doesn't signal curl | survived (OD-26 passes after curl's 30 s stall) → OD-70 |
+| 28 | dictation_download | `spawn` keeps the last cancel | survived → OD-72 |
+| 29 | dictation_download | `importFrom` skips the space check | survived → OD-71 |
+| 30 | dictation_download | `importGguf` drops its size comparison | **equivalent** (below) |
+| 31 | app_dictation | `routeFor` counts "probed, not found" as found | killed (OD-45) |
+| 32 | app_dictation | setup press doesn't pick Settings › Agents | killed (OD-39) |
+| 33 | app_dictation | `loadFailed` leaves the microphone open | killed (OD-40) |
+| 34 | app_dictation | `loadFailed` doesn't bump `take_id` | **equivalent** (below) |
+| 35 | app_dictation | `pump` drops the take-id check | survived → OD-75 |
+| 36 | app_dictation | `tick` doesn't finish a full take | killed (OD-43) |
+| 37 | app_dictation | `tick` unloads 0.5 s early | killed (OD-42) |
+| 38 | app_dictation | `beginTake` ignores a queued unload | survived → OD-79 |
+| 39 | app_dictation | switch off leaves the microphone open | survived → OD-76 |
+| 40 | app_dictation | switch on downloads even with the model here | survived → OD-77 |
+| 41 | app_dictation | install turns the switch on without `enable_on_install` | survived → OD-81 |
+| 42 | app_dictation | `refreshLocal` reads an empty part as paused | survived → OD-78 |
+| 43 | app_dictation | "Didn't catch anything." lasts 1 s | survived → OD-80 |
+| 44 | app_dictation | `removeModel` leaves the switch on | killed (OD-47, OD-55) |
+| 45 | view_settings_dictation | "Paused" pill with the switch off | survived → OD-82 |
+| 46 | view_settings_dictation | not found offers no Remove for a part | survived → OD-82 |
+| 47 | view_settings_dictation | "Ready" while installing over a model | survived → OD-82 |
+| 48 | dictation_local | unload doesn't set `empty` | killed (OD-5, OD-42) |
+
+Equivalent mutants:
+
+- **30**, `importGguf` without `st.size != model.bytes`: the SHA-256 check
+  that follows compares the whole file with the pin, so a file of any other
+  size fails it too (short of a SHA-256 collision). The result is
+  `wrong_copy` either way; only the time spent hashing differs.
+- **34**, `loadFailed` without `take_id += 1`: `loadFailed` sets the session
+  off, and `pump` delivers a result only while the session is
+  `transcribing`. The session only becomes `transcribing` again in
+  `finishTake`, which increments `take_id` before queuing the take, so every
+  result queued before the failure carries a lower id than the current one
+  and is dropped either way.
 
 Not tested here, and why: the real microphone and the system's permission
 prompt (an automated run must not trigger it on a person's Mac); recognition
