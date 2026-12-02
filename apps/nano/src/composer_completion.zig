@@ -316,6 +316,29 @@ test "slash menu offers /stop only while a run goes" {
     for (native) |n| if (!n.run) try std.testing.expectEqual(!n.chat, nativeOffered(n, false, false));
 }
 
+/// The app's `/model` steps aside for an agent's own: once the agent's
+/// catalog lists `model`, the menu's one `/model` row is the agent's, with no
+/// `/harness:model` beside it. Typed in full and sent, `/harness:model` still
+/// opens the picker (`sendFollowUp`), as the model chip, the shortcut and the
+/// palette's Switch model do.
+fn yieldsToAgent(n: Native, agent_commands: []const Entry) bool {
+    if (n.action != .model) return false;
+    for (agent_commands) |e| if (std.mem.eql(u8, e.name, n.name)) return true;
+    return false;
+}
+
+test "the app's /model yields to an agent's own /model and only to it" {
+    const model = native[0];
+    try std.testing.expectEqual(Action.model, model.action);
+    const own = [_]Entry{.{ .name = "model", .description = "Synthetic agent model command" }};
+    const other = [_]Entry{ .{ .name = "compact", .description = "" }, .{ .name = "models", .description = "" } };
+    try std.testing.expect(yieldsToAgent(model, &own));
+    try std.testing.expect(!yieldsToAgent(model, &other));
+    try std.testing.expect(!yieldsToAgent(model, &.{}));
+    // Only `/model`: another native that collides keeps its `harness:` row.
+    for (native[1..]) |n| try std.testing.expect(!yieldsToAgent(n, &[_]Entry{.{ .name = n.name, .description = "" }}));
+}
+
 pub fn entries(a: *App, gpa: Allocator, tok: rules.Token) ![]Entry {
     var all: std.ArrayList(Entry) = .empty;
     if (tok.prefix == '/') for (a.completion.commands.items) |command| {
@@ -328,6 +351,7 @@ pub fn entries(a: *App, gpa: Allocator, tok: rules.Token) ![]Entry {
     const running = a.selectedStatus() == .working;
     if (tok.prefix == '/') for (native) |n| {
         if (!nativeOffered(n, a.selected != null, running)) continue;
+        if (yieldsToAgent(n, a.completion.commands.items)) continue;
         // Until provider discovery completes, use an explicitly local namespace
         // rather than temporarily stealing a provider's unqualified command.
         var name = if (a.completion.commands_done) n.name else try std.fmt.allocPrint(gpa, "harness:{s}", .{n.name});
@@ -530,7 +554,7 @@ pub fn sendGate(a: *App, explicit: ?FollowUp) Gate {
     };
     const name = text[bare.start + 1 .. bare.end];
     // The workspace's own: `sendFollowUp` handles them as typed.
-    for ([_][]const u8{ "resume", "zen", "custom-theme" }) |own| if (std.mem.eql(u8, name, own)) return .proceed;
+    for ([_][]const u8{ "resume", "zen", "custom-theme", "harness:model" }) |own| if (std.mem.eql(u8, name, own)) return .proceed;
     ensure(a);
     s.sync(a.gpa, text) catch return .proceed;
     for (s.selected.items) |sel| if (sel.start == bare.start and sel.end == bare.end) return .proceed;

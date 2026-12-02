@@ -2437,6 +2437,12 @@ pub const App = struct {
             a.composer.clear();
             return @import("view_palette.zig").toggle(a, .replace_current);
         }
+        // The app's model picker by its full name, which the slash menu
+        // stops offering beside an agent's own `/model`.
+        if (std.mem.eql(u8, command, "/harness:model")) {
+            a.composer.clear();
+            return @import("composer_completion.zig").activate(a, .model);
+        }
         if (std.mem.eql(u8, command, "/zen")) {
             a.composer.clear();
             const was_design = a.settings.uiMode() == .design;

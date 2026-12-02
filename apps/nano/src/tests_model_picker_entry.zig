@@ -270,7 +270,7 @@ test "model picker entry: the app's /model opens the same picker from the chip, 
     try expectListFromChip(&h);
 }
 
-test "model picker entry: beside an agent's own /model, /harness:model opens the same picker from the chip" {
+test "model picker entry: beside an agent's own /model, /harness:model sent in full opens the same picker from the chip" {
     var h: Harness = undefined;
     try h.init(own_model_commands);
     defer h.deinit();
@@ -280,8 +280,13 @@ test "model picker entry: beside an agent's own /model, /harness:model opens the
     h.draw();
     try testing.expectEqualStrings("/model ", h.a.composer.text());
     try testing.expectEqual(.none, h.a.picker);
+    // The menu offers no `/harness:model` row here; Return sends it as typed.
     h.draft("/harness:model");
-    h.press(.{ .key = S.tab });
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const rows = try completion.entries(&h.a, arena.allocator(), rules.token("/harness:model", 14).?);
+    try testing.expectEqual(@as(usize, 0), rows.len);
+    h.t.textOps(&.{.{ .command = .insert_newline }});
     h.draw();
     try testing.expectEqualStrings("", h.a.composer.text());
     try expectListFromChip(&h);
