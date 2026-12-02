@@ -1318,7 +1318,8 @@ mod tests {
             };
             let _stream = started.unwrap();
             let args = fake.with_extension("args");
-            for _ in 0..1000 {
+            // Generous: the first launch after a build can be slow on macOS.
+            for _ in 0..6000 {
                 if args.is_file() {
                     break;
                 }
