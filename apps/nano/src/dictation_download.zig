@@ -225,7 +225,7 @@ pub const Download = struct {
         if (!d.running()) return;
         d.canceled.store(true, .release);
         const pid = d.pid.load(.acquire);
-        if (pid > 0) _ = std.c.kill(pid, .TERM);
+        if (pid > 0) terminate(pid);
     }
 
     /// Waits for the thread to end.
@@ -441,9 +441,9 @@ pub const Download = struct {
             };
         }
         var child = try std.process.spawn(d.io, .{ .argv = argv, .stdin = .ignore, .stdout = .pipe, .stderr = .ignore });
-        d.pid.store(@intCast(child.id.?), .release);
+        d.pid.store(if (comptime posix) @intCast(child.id.?) else 0, .release);
         // Cancelled as curl started: it would not have been told.
-        if (d.canceled.load(.acquire)) _ = std.c.kill(child.id.?, .TERM);
+        if (comptime posix) if (d.canceled.load(.acquire)) terminate(@intCast(child.id.?));
         var out: [16]u8 = undefined;
         var reader = child.stdout.?.readerStreaming(d.io, &.{});
         const n = reader.interface.readSliceShort(&out) catch 0;
@@ -456,6 +456,14 @@ pub const Download = struct {
 
 fn realConvert(gpa: Allocator, io: std.Io, gguf_path: []const u8, out_dir: []const u8) anyerror!void {
     return @import("parakeet").convert(gpa, io, gguf_path, out_dir);
+}
+
+/// curl is a child process with a pid (macOS, where the feature is).
+const posix = builtin.os.tag != .windows;
+
+fn terminate(pid: i32) void {
+    if (comptime !posix) return;
+    _ = std.c.kill(pid, .TERM);
 }
 
 fn exists(io: std.Io, path: []const u8) bool {
@@ -656,6 +664,8 @@ const FakeServer = struct {
     requests: std.atomic.Value(usize) = .init(0),
 
     fn start(body: []const u8, replies: []const Reply) !*FakeServer {
+        // The download runs only where the feature is (curl, Apple Silicon).
+        if (comptime !@import("dictation_local.zig").supported) return error.SkipZigTest;
         const s = try testing.allocator.create(FakeServer);
         errdefer testing.allocator.destroy(s);
         const addr = try Io.net.IpAddress.parseIp4("127.0.0.1", 0);
@@ -833,6 +843,7 @@ const Harness = struct {
     path_buf: [std.fs.max_path_bytes]u8 = undefined,
 
     fn init(h: *Harness, model: models.Model, server: ?*const FakeServer) !void {
+        if (comptime !@import("dictation_local.zig").supported) return error.SkipZigTest;
         h.tmp = testing.tmpDir(.{});
         h.dir = try h.tmp.dir.realPathFileAlloc(testing.io, ".", testing.allocator);
         h.d = try Download.init(testing.allocator, testing.io, h.dir, model);
