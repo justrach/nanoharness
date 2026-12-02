@@ -95,6 +95,62 @@ stand-in `nanocua mcp` shell script), **RPC** (the engine's scoped surfaces),
 | CU-75 | Nothing acting; an unknown chat acting; a malformed reply | Nothing; "A chat is using an app"; nothing | UI tree | `computer use: nothing acting, nothing shown; reading isn't acting` |
 | CU-76 | The setting, a question and the indication, window and fullscreen, light and dark | Pictures | scene | `scenes/computer-use-*.json` |
 
+## Breaker: mutation survivors and attack findings
+
+Rows marked **fails until fixed** are defects the attack pass found; their
+tests fail on the implementation as committed.
+
+| Id | The user or caller | Then | Layer | Test |
+|---|---|---|---|---|
+| CU-80 | A gate question in a live turn is answered by the agent, then by the person addressed to another question | The agent is refused; the foreign answer is a Deny; nothing remembered | RPC (integration) | `computer_use_gate_takes_only_a_persons_answer_to_its_own_question` |
+| CU-81 | A turn starts with the switch on; the switch is turned off; a turn starts; the agent asks | The first turn is offered computer use, the second isn't; the RPC refuses with the off message, asking no one | RPC (integration) | `computer_use_gate_reads_the_switch_and_runs_are_told_it` |
+| CU-82 | An agent acts after "Always allow"; its turn ends | Shown as acting, then hidden within 3 s (not by the 15 s fade); the grant stays | RPC (integration) | `computer_use_turn_end_hides_the_indication_and_keeps_grants` |
+| CU-83 | Nobody answers a question (paused clock) | Refused "didn't answer in time"; the question is withdrawn | RPC (integration) | `computer_use_question_nobody_answers_refuses_and_is_withdrawn` |
+| CU-84 | An answer of Deny followed by Allow once, or by the remembering option | Deny; nothing remembered | rule | `the_first_label_is_the_answer_so_a_deny_first_is_a_deny` |
+| CU-85 | Typed text of 80 and 81 characters; text with a newline and a tab | 80 shown whole, 81 cut with "…"; one line | rule | `typed_text_shows_whole_up_to_its_limit_and_on_one_line` |
+| CU-86 | Typed text and an app name carrying U+2028/U+2029, a right-to-left override, isolates, a newline | None of them reach the question or its options. **Fails until fixed**: `cut` blanks only C0/C1 controls, and the remembering option uses the raw app name | rule | `what_the_agent_types_or_names_cant_rearrange_the_question` |
+| CU-87 | An app name of 10,000 characters | Every option under 200 characters, as the question is. **Fails until fixed**: the option carries the whole name | rule | `a_huge_app_name_is_cut_in_the_options_too` |
+| CU-88 | `backendArgs` for a call by pid with an approved app | No name pinned beside the pid | rule | `computer use: a pid is the agent naming its app, so nothing is pinned over it` |
+| CU-89 | Reads Synthetic Notes; `open_app` fails (no such app); presses a key | Asked about and pinned to Synthetic Notes | rule | `computer use: a failed open leaves the app acted in where it was` |
+| CU-90 | `click`/`type_text`/`get_ui_tree` with `app: "Synthetic Notes"` and another app's `pid` | Asked about no app, or nanocua isn't sent the pid. **Fails until fixed**: asked about (or allowed by a grant for) Notes, while nanocua's `namedPid` takes the pid first and acts in the other app | rule | `computer use: a call naming both an app and a pid is asked about the app nanocua acts in` |
+| CU-91 | Reads Synthetic Terminal; `set_value` ref 3 with `app: "Synthetic Notes"`; opens Notes; clicks ref 3 | Asked about Terminal (or no app). **Fails until fixed**: asked about Notes, while nanocua presses or sets Terminal's element (a ref is the last tree's; `set_value` ignores app and pid) | rule | `computer use: a ref is asked about the app whose tree it came from` |
+| CU-92 | graff run on a Mac, nanocua.app in a temp `HOME/Applications` (own process, named `harness`) | `harness` only; without it, `harness,nanocua` | rule (process) | `graff_with_nanocua_where_it_looks_gets_no_second_set` |
+| CU-93 | Claude turn and title run against a stand-in `claude` (own process): nothing of its own; nanocua in the project's `.mcp.json`; in `CLAUDE_CONFIG_DIR/.claude.json` | Turn: one `--mcp-config` naming nanocua; title: only `{"mcpServers":{}}`; its own: none | rule (process) | `claude_offers_harness_nanocua_only_to_turns_without_their_own` |
+| CU-94 | Turns computer use off while a question waits, then answers "Always allow" | Refused, nothing remembered. **Fails until fixed**: the gate read the switch only before asking, so the call goes through and the grant is kept for when it's on again | RPC (integration) | `computer_use_turned_off_while_a_question_waits_lets_nothing_through` |
+| CU-95 | `press_key` with `keys: "enter"` and `text: "cmd+q"`; `set_value` with `value` and `text` | The question shows what nanocua will press or set. **Fails until fixed**: nanocua takes `text` before `keys`/`value`, the question shows `keys`/`value` | rule | `computer use: the question shows the keys pressed and the value set, not a decoy` |
+
+Re-run: the commands at the top of the breaker's report, plus
+`cargo test -p harness-engine --test computer_use_gate` and the adapter filters
+`graff_with_nanocua claude_offers_harness`.
+
+### Mutation result
+
+50 mutants tried (25 in the engine: gate, RPC, sessions, registry; 10 in the
+offer rule and drivers; 15 in the MCP server, backend and desktop switch).
+36 were killed by the implementer's tests; 13 of the 14 survivors are killed by
+CU-80 to CU-85, CU-88, CU-89, CU-92 and CU-93; one is equivalent:
+
+- `app_key` without `.filter(|a| !a.is_empty())` (a blank name gets the key
+  `""`): equivalent. Grants are inserted only in `answer`, only after the person
+  picked the prompt's remembering option, and `remember` is `None` whenever
+  `app_name` is blank (it filters blanks itself), so `""` is never inserted and
+  `contains("")` is false in both versions for every input.
+
+### Found, without a test, and why
+
+- An agent passing another chat's id: the `nanocua` server takes its chat from
+  `HARNESS_CHAT_ID`, never from tool arguments, so a call can't name another
+  chat. At the RPC, though, the MCP token isn't bound to a chat (for any method),
+  so anything holding it can ask the gate for any chat: use that chat's grants
+  or put a question in front of the person there. A test would have to choose
+  the binding (per-chat tokens, or a run check), a design decision.
+- nanocua answering a call with a line Harness can't parse, then staying alive:
+  `awaitReply` skips it and waits with no deadline, so `harness mcp computer`
+  blocks and every later call queues behind it. A test would hang rather than
+  fail until a deadline is chosen.
+- Typed text over 80 characters is shown cut: the person approves a prefix.
+  The ellipsis says so; whether that's enough is a design call.
+
 ## Not tested here, and why
 
 - Driving a real app on a real Mac: the tests must not move the pointer,
