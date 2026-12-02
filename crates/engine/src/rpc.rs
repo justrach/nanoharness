@@ -4975,9 +4975,9 @@ impl RpcService for EngineRpc {
             }
             methods::CLOSE_TERMINAL => {
                 let p: TerminalIdParams = parse_params(params)?;
-                self.terminals
-                    .close(&p.terminal_id)
-                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                // Closing waits (boundedly) for a shell that ignores SIGHUP.
+                let terminals = self.terminals.clone();
+                rpc_blocking(move || terminals.close(&p.terminal_id).map_err(rpc_failed)).await?;
                 RpcReply::value(&serde_json::json!({ "ok": true }))
             }
             methods::LIST_AGENT_ACCOUNTS => {

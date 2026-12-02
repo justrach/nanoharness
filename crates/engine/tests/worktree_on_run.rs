@@ -12,8 +12,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use futures::{FutureExt, StreamExt};
 use futures::stream::BoxStream;
+use futures::{FutureExt, StreamExt};
 
 use harness_doc::{MessageRole, MessageStatus, SessionCommandPayload, SessionMessageEntry};
 use harness_engine::{EngineCore, HarnessRegistry};
