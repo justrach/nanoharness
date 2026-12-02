@@ -487,6 +487,42 @@ test "on-device dictation: a queued load reads loading until the engine's thread
     try testing.expectEqual(@as(u32, 1), echo.loads);
 }
 
+test "on-device dictation: finished takes come back in the order they were queued" {
+    const gpa = testing.allocator;
+    var echo: Echo = .{};
+    var e: Engine = .{ .gpa = gpa, .io = testing.io, .backend = echo.backend() };
+    // Queued before the thread starts, so both finish before either is taken.
+    e.load("/synthetic/model");
+    e.transcribe(7, try gpa.alloc(f32, 10));
+    e.transcribe(8, try gpa.alloc(f32, 10));
+    try e.start();
+    defer e.stop();
+    e.waitIdle();
+    const first = e.take() orelse return error.NoResult;
+    gpa.free(first.text);
+    const second = e.take() orelse return error.NoResult;
+    gpa.free(second.text);
+    try testing.expectEqual(@as(u64, 7), first.id);
+    try testing.expectEqual(@as(u64, 8), second.id);
+}
+
+test "on-device dictation: a load that works clears the last load's failure" {
+    const gpa = testing.allocator;
+    var echo: Echo = .{ .fail_load = true };
+    var e: Engine = .{ .gpa = gpa, .io = testing.io, .backend = echo.backend() };
+    try e.start();
+    defer e.stop();
+    e.load("/synthetic/model");
+    e.waitIdle();
+    try testing.expectEqual(Status.failed, e.status.load(.acquire));
+    try testing.expectEqualStrings("SyntheticLoadFailure", e.failureText());
+    echo.fail_load = false;
+    e.load("/synthetic/model");
+    e.waitIdle();
+    try testing.expectEqual(Status.ready, e.status.load(.acquire));
+    try testing.expectEqualStrings("", e.failureText());
+}
+
 test "on-device dictation: the real backend refuses a folder with no model" {
     var x: Parakeet = .{ .gpa = testing.allocator, .io = testing.io };
     const b = x.backend();

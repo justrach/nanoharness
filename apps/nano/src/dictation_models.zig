@@ -234,6 +234,39 @@ test "on-device dictation: a marker round-trips and vouches only for the pin, th
     try testing.expect(parseMarker("sha256 x\nweights forty\nconfig 2\nengine e\n") == null);
 }
 
+test "on-device dictation: a marker with a line it doesn't know isn't a marker; spacing and line ends don't matter" {
+    const sha = synthetic.sha256;
+    var buf: [512]u8 = undefined;
+    // Every key it needs, and one more.
+    const extra = try std.fmt.bufPrint(&buf, "sha256 {s}\nweights 17\nconfig 2\nengine " ++ engine_tag ++ "\nsigned yes\n", .{sha});
+    try testing.expect(parseMarker(extra) == null);
+    // Extra spaces, tabs, CRLF and blank lines around the same four keys.
+    const loose = try std.fmt.bufPrint(&buf, "\r\n  sha256   {s}  \r\n\tweights 17\r\n\nconfig 2\r\nengine " ++ engine_tag ++ "\t\r\n", .{sha});
+    const m = parseMarker(loose) orelse return error.MarkerUnreadable;
+    try testing.expect(markerMatches(m, synthetic, 17, 2));
+}
+
+test "on-device dictation: weights that are a folder never count as installed" {
+    const gpa = testing.allocator;
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", gpa);
+    defer gpa.free(dir);
+    const p = try Paths.init(gpa, dir, synthetic);
+    defer p.deinit(gpa);
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const weights = try std.fmt.bufPrint(&buf, "{s}/" ++ weights_name, .{p.folder});
+    try std.Io.Dir.cwd().createDirPath(io, weights);
+    const st = try std.Io.Dir.cwd().statFile(io, weights, .{});
+    var cbuf: [std.fs.max_path_bytes]u8 = undefined;
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = try std.fmt.bufPrint(&cbuf, "{s}/" ++ config_name, .{p.folder}), .data = "{}" });
+    // A marker whose weights size is the folder's own.
+    var text: [256]u8 = undefined;
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = try std.fmt.bufPrint(&cbuf, "{s}/" ++ marker_name, .{p.folder}), .data = try formatMarker(&text, .{ .sha256 = synthetic.sha256, .weights_bytes = st.size, .config_bytes = 2, .engine = engine_tag }) });
+    try testing.expect(!installed(io, p.folder, synthetic));
+}
+
 test "on-device dictation: models live in the data folder's models/dictation, the download and staging beside" {
     const gpa = testing.allocator;
     var buf: [std.fs.max_path_bytes]u8 = undefined;

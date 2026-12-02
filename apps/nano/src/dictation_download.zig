@@ -629,6 +629,8 @@ const FakeServer = struct {
         not_found,
         /// Headers and n bytes, then nothing until `release`.
         hold_after: usize,
+        /// A whole reply that is only the first n bytes (its length says n).
+        short: usize,
     };
 
     server: Io.net.Server,
@@ -724,6 +726,11 @@ const FakeServer = struct {
                 try w.flush();
                 s.released.waitUncancelable(testing.io);
                 return;
+            },
+            .short => |k| {
+                const m = @min(k, s.body.len);
+                try w.print("HTTP/1.1 200 OK\r\nContent-Length: {d}\r\nConnection: close\r\n\r\n", .{m});
+                try w.writeAll(s.body[0..m]);
             },
         }
         try w.flush();
@@ -1147,4 +1154,192 @@ test "on-device dictation: free space is read for a folder that doesn't exist ye
     const missing = try std.fmt.bufPrint(&buf, "{s}/models/dictation", .{dir});
     const free = diskFree(testing.io, missing) orelse return error.NoFreeSpace;
     try testing.expect(free > 0);
+}
+
+// Breaker: mutants that survived the tests above, and defects found by attack.
+
+test "on-device dictation: a cancel reads as paused whatever the server said" {
+    try testing.expectEqual(Next.paused, after(22, 404, 0, false, true));
+    try testing.expectEqual(Next.paused, after(22, 410, 4096, false, true));
+    try testing.expectEqual(Next.paused, after(33, 200, 4096, false, true));
+}
+
+var exact_free: u64 = 0;
+fn exactSpace(_: std.Io, _: []const u8) ?u64 {
+    return exact_free;
+}
+
+test "on-device dictation: free space exactly enough for the rest of a part starts the download" {
+    var syn = try Synthetic.make();
+    defer syn.deinit();
+    const server = try FakeServer.start(syn.bytes, &.{.ranged});
+    defer server.shutdown();
+    var h: Harness = undefined;
+    try h.init(syn.pin(), server);
+    defer h.deinit();
+    const half = syn.bytes.len / 2;
+    try std.Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = h.d.paths.part, .data = syn.bytes[0..half] });
+    // Less than a fresh download needs; exactly what the rest needs.
+    exact_free = spaceNeeded(h.d.model, half);
+    try testing.expect(exact_free < spaceNeeded(h.d.model, 0));
+    h.d.free_space = exactSpace;
+    try testing.expectEqual(@as(?Refusal, null), h.d.start());
+    h.d.join();
+    try testing.expectEqual(Phase.installed, h.d.phase.load(.acquire));
+}
+
+test "on-device dictation: a reply that ends short of the pinned size pauses and keeps what came" {
+    var syn = try Synthetic.make();
+    defer syn.deinit();
+    const server = try FakeServer.start(syn.bytes, &.{.{ .short = 50_000 }});
+    defer server.shutdown();
+    var h: Harness = undefined;
+    try h.init(syn.pin(), server);
+    defer h.deinit();
+    try testing.expectEqual(@as(?Refusal, null), h.d.start());
+    h.d.join();
+    try testing.expectEqual(Phase.paused, h.d.phase.load(.acquire));
+    try testing.expectEqual(@as(u64, 50_000), h.d.partBytes());
+}
+
+test "on-device dictation: an install replaces a model folder an older engine left" {
+    var syn = try Synthetic.make();
+    defer syn.deinit();
+    const server = try FakeServer.start(syn.bytes, &.{.ranged});
+    defer server.shutdown();
+    var h: Harness = undefined;
+    try h.init(syn.pin(), server);
+    defer h.deinit();
+    // The folder as an earlier engine version left it: its marker no longer counts.
+    const cwd = std.Io.Dir.cwd();
+    try cwd.createDirPath(testing.io, h.d.paths.folder);
+    try cwd.writeFile(testing.io, .{ .sub_path = try std.fmt.bufPrint(&h.path_buf, "{s}/" ++ models.weights_name, .{h.d.paths.folder}), .data = "older weights" });
+    try cwd.writeFile(testing.io, .{ .sub_path = try std.fmt.bufPrint(&h.path_buf, "{s}/" ++ models.config_name, .{h.d.paths.folder}), .data = "{}" });
+    var text: [256]u8 = undefined;
+    try cwd.writeFile(testing.io, .{ .sub_path = try std.fmt.bufPrint(&h.path_buf, "{s}/" ++ models.marker_name, .{h.d.paths.folder}), .data = try models.formatMarker(&text, .{ .sha256 = &syn.sha, .weights_bytes = 13, .config_bytes = 2, .engine = "nanoattention-0.3.4" }) });
+    try testing.expect(!h.d.installed());
+
+    try testing.expectEqual(@as(?Refusal, null), h.d.start());
+    h.d.join();
+    try testing.expectEqual(Phase.installed, h.d.phase.load(.acquire));
+    try testing.expect(h.d.installed());
+}
+
+test "on-device dictation: cancel stops curl at once, not at its stall timeout" {
+    var syn = try Synthetic.make();
+    defer syn.deinit();
+    const server = try FakeServer.start(syn.bytes, &.{.{ .hold_after = 65_536 }});
+    defer server.shutdown();
+    var h: Harness = undefined;
+    try h.init(syn.pin(), server);
+    defer h.deinit();
+    try testing.expectEqual(@as(?Refusal, null), h.d.start());
+    var spins: usize = 0;
+    while (h.d.partBytes() == 0 and spins < 5_000_000) : (spins += 1) std.Thread.yield() catch {};
+    try testing.expect(h.d.partBytes() > 0);
+    const started = std.Io.Clock.awake.now(testing.io);
+    h.d.cancel();
+    h.d.join();
+    const ms = started.durationTo(std.Io.Clock.awake.now(testing.io)).toMilliseconds();
+    try testing.expectEqual(Phase.paused, h.d.phase.load(.acquire));
+    // curl's stall timeout is 30 s; a cancel that waits for it isn't one.
+    if (ms > 10_000) {
+        std.debug.print("cancel took {d} ms\n", .{ms});
+        return error.CancelWaitedForCurl;
+    }
+}
+
+test "on-device dictation: Choose folder with too little free space refuses before anything is read" {
+    var syn = try Synthetic.make();
+    defer syn.deinit();
+    var h: Harness = undefined;
+    try h.init(syn.pin(), null);
+    defer h.deinit();
+    h.d.free_space = littleSpace;
+    var own = testing.tmpDir(.{});
+    defer own.cleanup();
+    const folder = try own.dir.realPathFileAlloc(testing.io, ".", testing.allocator);
+    defer testing.allocator.free(folder);
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    try std.Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = try std.fmt.bufPrint(&buf, "{s}/synthetic-speech.gguf", .{folder}), .data = syn.bytes });
+    const refusal = h.d.importFrom(folder) orelse return error.NotRefused;
+    try testing.expectEqual(h.d.model.converted_bytes, refusal.no_space.need);
+    try testing.expectEqual(@as(u64, 1000), refusal.no_space.free);
+    try testing.expectEqual(Phase.idle, h.d.phase.load(.acquire));
+    try testing.expect(!h.exists(h.d.paths.folder));
+}
+
+test "on-device dictation: a cancelled download resumes and installs" {
+    var syn = try Synthetic.make();
+    defer syn.deinit();
+    const server = try FakeServer.start(syn.bytes, &.{ .{ .hold_after = 65_536 }, .ranged });
+    defer server.shutdown();
+    var h: Harness = undefined;
+    try h.init(syn.pin(), server);
+    defer h.deinit();
+    try testing.expectEqual(@as(?Refusal, null), h.d.start());
+    var spins: usize = 0;
+    while (h.d.partBytes() == 0 and spins < 5_000_000) : (spins += 1) std.Thread.yield() catch {};
+    h.d.cancel();
+    h.d.join();
+    try testing.expectEqual(Phase.paused, h.d.phase.load(.acquire));
+    // Let the held reply go, so the server takes the next request.
+    server.released.set(testing.io);
+    try testing.expectEqual(@as(?Refusal, null), h.d.start());
+    h.d.join();
+    try testing.expectEqual(Phase.installed, h.d.phase.load(.acquire));
+    try testing.expect(h.d.installed());
+}
+
+fn chmod(path: []const u8, mode: std.c.mode_t) !void {
+    var buf: [std.fs.max_path_bytes:0]u8 = undefined;
+    if (path.len >= buf.len) return error.NameTooLong;
+    @memcpy(buf[0..path.len], path);
+    buf[path.len] = 0;
+    if (std.c.chmod(buf[0..path.len :0], mode) != 0) return error.ChmodFailed;
+}
+
+test "on-device dictation: a range ignored twice pauses, even where the part can't be deleted" {
+    var syn = try Synthetic.make();
+    defer syn.deinit();
+    const server = try FakeServer.start(syn.bytes, &.{ .ignore_range, .ignore_range });
+    defer server.shutdown();
+    var h: Harness = undefined;
+    try h.init(syn.pin(), server);
+    defer h.deinit();
+    try std.Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = h.d.paths.part, .data = syn.bytes[0 .. syn.bytes.len / 2] });
+    // A folder the part can be appended to but not deleted from.
+    try chmod(h.dir, 0o555);
+    defer chmod(h.dir, 0o755) catch {};
+    try testing.expectEqual(@as(?Refusal, null), h.d.start());
+    h.d.join();
+    try testing.expectEqual(Phase.paused, h.d.phase.load(.acquire));
+    try testing.expectEqual(@as(usize, 2), server.requests.load(.acquire));
+}
+
+test "on-device dictation: a part that is a folder is cleared and the download starts fresh" {
+    var syn = try Synthetic.make();
+    defer syn.deinit();
+    const server = try FakeServer.start(syn.bytes, &.{ .ranged, .ranged });
+    defer server.shutdown();
+    var h: Harness = undefined;
+    try h.init(syn.pin(), server);
+    defer h.deinit();
+    // Left by a restore, a sync tool or a hand: a folder where the part goes.
+    try std.Io.Dir.cwd().createDirPath(testing.io, h.d.paths.part);
+    try testing.expectEqual(@as(?Refusal, null), h.d.start());
+    h.d.join();
+    try testing.expectEqual(Phase.installed, h.d.phase.load(.acquire));
+    try testing.expect(h.d.installed());
+}
+
+test "on-device dictation: Remove deletes a part that is a folder" {
+    var syn = try Synthetic.make();
+    defer syn.deinit();
+    var h: Harness = undefined;
+    try h.init(syn.pin(), null);
+    defer h.deinit();
+    try std.Io.Dir.cwd().createDirPath(testing.io, h.d.paths.part);
+    h.d.remove();
+    try testing.expect(!h.exists(h.d.paths.part));
 }

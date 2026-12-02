@@ -784,3 +784,322 @@ test "on-device dictation: the card's switch, pill and remedies follow the state
     const not_ready = card.describe(&buf, .{ .enabled = true, .installed = false, .phase = .installed, .part_bytes = 0, .total_bytes = total });
     try testing.expect(not_ready.pill == null or !std.mem.eql(u8, not_ready.pill.?, "Ready"));
 }
+
+// Breaker: mutants that survived the tests above, and defects found by attack.
+
+/// Points the fixture's model folder at `dir`.
+fn useRoot(f: *Fixture, dir: []const u8) !void {
+    if (f.a.dictation.local.root) |r| testing.allocator.free(r);
+    f.a.dictation.local.root = try testing.allocator.dupe(u8, dir);
+}
+
+test "on-device dictation: words from a cancelled take never land in the next one" {
+    if (!local.supported) return error.SkipZigTest;
+    var f: Fixture = undefined;
+    f.init();
+    defer f.deinit();
+    f.echo.answer = "stale words";
+    dictate.toggle(&f.a);
+    f.settle();
+    dictate.toggle(&f.a);
+    // Transcribed, not yet delivered, when the click cancels it.
+    const e = f.a.dictation.local.engine orelse return error.NoEngine;
+    e.waitIdle();
+    dictate.toggle(&f.a);
+    try testing.expectEqual(dictate.Session.off, f.a.dictation.local.session);
+    f.echo.answer = "fresh words";
+    dictate.toggle(&f.a);
+    dictate.toggle(&f.a);
+    f.settle();
+    try testing.expectEqualStrings("fresh words", f.a.composer.text());
+}
+
+test "on-device dictation: turning the switch off mid-take closes the microphone and types nothing" {
+    if (!local.supported) return error.SkipZigTest;
+    var f: Fixture = undefined;
+    f.init();
+    defer f.deinit();
+    f.a.composer.set("Unchanged");
+    dictate.toggle(&f.a);
+    f.settle();
+    try testing.expect(f.cap.on);
+    dictate.setLocalEnabled(&f.a, false);
+    try testing.expect(!f.cap.on);
+    try testing.expectEqual(dictate.Session.off, f.a.dictation.local.session);
+    f.settle();
+    try testing.expectEqualStrings("Unchanged", f.a.composer.text());
+    try testing.expectEqual(@as(u32, 0), f.echo.takes);
+}
+
+test "on-device dictation: turning the switch on with the model here only turns it on" {
+    if (!local.supported) return error.SkipZigTest;
+    var f: Fixture = undefined;
+    f.init();
+    defer f.deinit();
+    f.a.settings.set(.local_dictation, false);
+    // Nothing may be fetched; under the killswitch a download would refuse.
+    var env = std.process.Environ.Map.init(testing.allocator);
+    defer env.deinit();
+    try env.put("HARNESS_OFFLINE", "1");
+    f.a.env = &env;
+    dictate.setLocalEnabled(&f.a, true);
+    try testing.expect(f.a.settings.get(.local_dictation));
+    try testing.expect(dictate.cardFailure(&f.a) == null);
+    try testing.expect(f.a.dictation.local.download == null);
+}
+
+test "on-device dictation: an empty download left by an earlier session doesn't read as paused" {
+    if (!local.supported) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(testing.io, ".", testing.allocator);
+    defer testing.allocator.free(dir);
+    var f: Fixture = undefined;
+    f.init();
+    defer f.deinit();
+    try useRoot(&f, dir);
+    f.a.dictation.local.installed = false;
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    try std.Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = try std.fmt.bufPrint(&buf, "{s}/{s}.gguf.part", .{ dir, models.parakeet.id }), .data = "" });
+    dictate.refreshLocal(&f.a);
+    try testing.expectEqual(dl.Phase.idle, f.a.dictation.local.phase);
+}
+
+test "on-device dictation: a press while the idle unload is on its way loads the model again and hears the take" {
+    if (!local.supported) return error.SkipZigTest;
+    var f: Fixture = undefined;
+    f.init();
+    defer f.deinit();
+    _ = dictate.tick(&f.a, 100);
+    dictate.toggle(&f.a);
+    f.settle();
+    dictate.toggle(&f.a);
+    f.settle();
+    // The unload is queued, its news not yet delivered, when the mic is pressed.
+    _ = dictate.tick(&f.a, 400);
+    f.a.composer.set("");
+    dictate.toggle(&f.a);
+    f.settle();
+    dictate.toggle(&f.a);
+    f.settle();
+    try testing.expectEqualStrings("synthetic words", f.a.composer.text());
+    try testing.expect(f.a.noticeText() == null);
+    try testing.expectEqual(@as(u32, 2), f.echo.loads);
+}
+
+test "on-device dictation: a press while the idle unload is on its way still lets the model unload after five idle minutes" {
+    if (!local.supported) return error.SkipZigTest;
+    var f: Fixture = undefined;
+    f.init();
+    defer f.deinit();
+    _ = dictate.tick(&f.a, 100);
+    dictate.toggle(&f.a);
+    f.settle();
+    dictate.toggle(&f.a);
+    f.settle();
+    _ = dictate.tick(&f.a, 400);
+    dictate.toggle(&f.a);
+    f.settle();
+    dictate.toggle(&f.a);
+    f.settle();
+    try testing.expectEqual(@as(u32, 1), f.echo.unloads);
+    // Five minutes after that take.
+    _ = dictate.tick(&f.a, 700);
+    f.settle();
+    try testing.expectEqual(@as(u32, 2), f.echo.unloads);
+    try testing.expectEqual(dictate.ModelState.unloaded, f.a.dictation.local.model_state);
+}
+
+test "on-device dictation: \"Didn't catch anything.\" stays the full three seconds" {
+    if (!local.supported) return error.SkipZigTest;
+    var f: Fixture = undefined;
+    f.init();
+    defer f.deinit();
+    f.cap.samples = makeTone()[0 .. local.min_take_samples - 1];
+    _ = dictate.tick(&f.a, 50);
+    dictate.toggle(&f.a);
+    f.settle();
+    dictate.toggle(&f.a);
+    f.settle();
+    _ = dictate.tick(&f.a, 52.9);
+    try testing.expectEqualStrings("Didn't catch anything.", (dictate.caption(&f.a) orelse return error.Missing));
+    _ = dictate.tick(&f.a, 53);
+    try testing.expect(dictate.caption(&f.a) == null);
+}
+
+/// A microphone question the test answers when it chooses.
+const LaterMic = struct {
+    asked: u32 = 0,
+    pending: ?local.Answer = null,
+
+    fn mic(m: *LaterMic) local.Mic {
+        return .{ .ctx = m, .status = status, .ask = ask };
+    }
+
+    fn status(_: *anyopaque) local.Permission {
+        return .unknown;
+    }
+
+    fn ask(ctx: *anyopaque, answered: local.Answer) void {
+        const m: *LaterMic = @ptrCast(@alignCast(ctx));
+        m.asked += 1;
+        m.pending = answered;
+    }
+};
+
+test "on-device dictation: a microphone yes that comes after the switch went off starts no take" {
+    if (!local.supported) return error.SkipZigTest;
+    var f: Fixture = undefined;
+    f.init();
+    defer f.deinit();
+    var later: LaterMic = .{};
+    f.a.dictation.local.mic = later.mic();
+    dictate.toggle(&f.a);
+    try testing.expectEqual(@as(u32, 1), later.asked);
+    const answer = later.pending orelse return error.NotAsked;
+    // While the system's question is up, the switch goes off.
+    dictate.setLocalEnabled(&f.a, false);
+    answer.func(answer.ctx, true);
+    try testing.expectEqual(@as(u32, 0), f.cap.starts);
+    try testing.expectEqual(dictate.Session.off, f.a.dictation.local.session);
+    f.settle();
+    try testing.expectEqual(@as(u32, 0), f.echo.loads);
+}
+
+var install_gate: std.Io.Event = .unset;
+
+/// `copyConvert`, held until the test opens the gate.
+fn gatedConvert(gpa: std.mem.Allocator, io: std.Io, gguf_path: []const u8, out_dir: []const u8) anyerror!void {
+    install_gate.waitUncancelable(io);
+    return copyConvert(gpa, io, gguf_path, out_dir);
+}
+
+const GatedPrep = struct {
+    fn prepare(d: *dl.Download) void {
+        d.convert = gatedConvert;
+        d.free_space = plenty;
+    }
+    fn plenty(_: std.Io, _: []const u8) ?u64 {
+        return 1 << 40;
+    }
+};
+
+/// A folder of the person's with the synthetic model's published file in it.
+fn ownCopy(tmp: *testing.TmpDir, syn: *const SyntheticModel, buf: []u8) ![]const u8 {
+    const folder = try tmp.dir.realPathFileAlloc(testing.io, ".", testing.allocator);
+    defer testing.allocator.free(folder);
+    var file_buf: [std.fs.max_path_bytes]u8 = undefined;
+    try std.Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = try std.fmt.bufPrint(&file_buf, "{s}/synthetic-speech.gguf", .{folder}), .data = syn.bytes });
+    return std.fmt.bufPrint(buf, "{s}", .{folder});
+}
+
+test "on-device dictation: turning the switch off while a chosen copy installs keeps it off" {
+    if (!local.supported) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(testing.io, ".", testing.allocator);
+    defer testing.allocator.free(dir);
+    var own = testing.tmpDir(.{});
+    defer own.cleanup();
+    var syn = try SyntheticModel.make();
+    defer syn.deinit();
+    var folder_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const folder = try ownCopy(&own, &syn, &folder_buf);
+
+    var f: Fixture = undefined;
+    f.init();
+    defer f.deinit();
+    try useRoot(&f, dir);
+    f.a.dictation.local.installed = false;
+    f.a.dictation.local.model = syn.pin();
+    f.a.dictation.local.prepare = CopyPrep.prepare;
+    dictate.importFolder(&f.a, folder);
+    dictate.setLocalEnabled(&f.a, false);
+    f.settle();
+    try testing.expect(f.a.dictation.local.installed);
+    try testing.expect(!f.a.settings.get(.local_dictation));
+}
+
+const CopyPrep = struct {
+    fn prepare(d: *dl.Download) void {
+        d.convert = copyConvert;
+        d.free_space = GatedPrep.plenty;
+    }
+};
+
+test "on-device dictation: turning the switch off and on again while a chosen copy installs leaves it on" {
+    if (!local.supported) return error.SkipZigTest;
+    install_gate = .unset;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(testing.io, ".", testing.allocator);
+    defer testing.allocator.free(dir);
+    var own = testing.tmpDir(.{});
+    defer own.cleanup();
+    var syn = try SyntheticModel.make();
+    defer syn.deinit();
+    var folder_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const folder = try ownCopy(&own, &syn, &folder_buf);
+
+    var f: Fixture = undefined;
+    f.init();
+    defer f.deinit();
+    // Opened before the fixture is torn down, whatever fails first.
+    defer install_gate.set(testing.io);
+    try useRoot(&f, dir);
+    f.a.dictation.local.installed = false;
+    f.a.dictation.local.model = syn.pin();
+    f.a.dictation.local.prepare = GatedPrep.prepare;
+    dictate.importFolder(&f.a, folder);
+    dictate.setLocalEnabled(&f.a, false);
+    dictate.setLocalEnabled(&f.a, true);
+    install_gate.set(testing.io);
+    f.settle();
+    try testing.expect(f.a.dictation.local.installed);
+    try testing.expect(f.a.settings.get(.local_dictation));
+    try testing.expect(dictate.cardFailure(&f.a) == null);
+}
+
+test "on-device dictation: a whole download left beside an installed model is deleted at the next look" {
+    if (!local.supported) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(testing.io, ".", testing.allocator);
+    defer testing.allocator.free(dir);
+    var syn = try SyntheticModel.make();
+    defer syn.deinit();
+    var f: Fixture = undefined;
+    f.init();
+    defer f.deinit();
+    try useRoot(&f, dir);
+    f.a.dictation.local.model = syn.pin();
+    f.a.dictation.local.installed = false;
+    // A crash after the rename, before the download was deleted.
+    const p = try models.Paths.init(testing.allocator, dir, syn.pin());
+    defer p.deinit(testing.allocator);
+    try copyConvert(testing.allocator, testing.io, "/dev/null", p.folder);
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    var text: [256]u8 = undefined;
+    try std.Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = try std.fmt.bufPrint(&buf, "{s}/" ++ models.marker_name, .{p.folder}), .data = try models.formatMarker(&text, .{ .sha256 = &syn.sha, .weights_bytes = 0, .config_bytes = 2, .engine = models.engine_tag }) });
+    try std.Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = p.part, .data = syn.bytes });
+    dictate.refreshLocal(&f.a);
+    try testing.expect(f.a.dictation.local.installed);
+    try testing.expectError(error.FileNotFound, std.Io.Dir.cwd().access(testing.io, p.part, .{}));
+}
+
+test "on-device dictation: the card's rules for a paused download with the switch off, a gone file with a part, and a copy installing over a model" {
+    const total = models.parakeet.bytes;
+    var buf: [256]u8 = undefined;
+    // Paused, switched off: no pill, still Resume and Remove.
+    const paused_off = card.describe(&buf, .{ .enabled = false, .installed = false, .phase = .paused, .part_bytes = 1_000_000, .total_bytes = total });
+    try testing.expect(paused_off.pill == null);
+    try testing.expect(paused_off.has(.resume_download));
+    try testing.expect(paused_off.has(.remove));
+    // Gone from its address with part of it here: Remove deletes what came.
+    const gone = card.describe(&buf, .{ .enabled = true, .installed = false, .phase = .not_found, .part_bytes = 1_000_000, .total_bytes = total });
+    try testing.expect(gone.has(.remove));
+    try testing.expect(!gone.has(.resume_download));
+    // Still installing over a model that is here: Downloading, not Ready.
+    const over = card.describe(&buf, .{ .enabled = true, .installed = true, .phase = .installing, .part_bytes = total, .total_bytes = total });
+    try testing.expectEqualStrings("Downloading", (over.pill orelse return error.Missing));
+}
