@@ -65,6 +65,154 @@ test "link actions 348 internal open retains the conversation and a hidden sourc
     try testing.expect(!h.t.hasText("Copy link"));
 }
 
+/// #240: the OS browser takes the key window, then gives it back.
+fn leaveAndReturn(h: *Harness) void {
+    h.t.ctx.input.window_active = false;
+    h.t.ctx.window_focused = false;
+    h.t.settle(0.2);
+    h.t.ctx.input.window_active = true;
+    h.t.ctx.window_focused = true;
+    h.t.settle(0.2);
+}
+
+const ExternalOpener = struct {
+    fn open(destination: []const u8) bool {
+        return std.mem.eql(u8, destination, url);
+    }
+};
+
+test "transcript link return: closing the last in-app page gives the prompt the keys" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    try load(&h, false);
+    try rightClickLink(&h);
+    try h.t.clickText("Open in Harness");
+    h.t.settle(0.2);
+    try testing.expect(h.a.panels.host_open);
+    try testing.expect(h.a.view.strip.focused == .host);
+    try testing.expect(h.t.ctx.focus != h.a.view.composer_id);
+
+    h.press(.{ .key = 'w', .cmd = true });
+    try testing.expect(!h.a.panels.host_open);
+    try testing.expectEqualStrings("a", h.a.selected.?);
+    try testing.expectEqual(h.a.view.composer_id, h.t.ctx.focus);
+    h.t.typeText("Synthetic follow-up");
+    try testing.expectEqualStrings("Synthetic follow-up", h.a.composer.text());
+}
+
+test "transcript link return: closing the page while the chat has the keys leaves them be" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    try load(&h, false);
+    @import("app_browser.zig").openInternalLink(&h.a, "a", url);
+    h.t.settle(0.2);
+    try testing.expect(h.a.panels.host_open);
+    // Back in the chat, reading, before the page closes on its own.
+    @import("view_tab_strip.zig").focus(&h.a, .{ .chat = 0 });
+    h.t.settle(0.2);
+    h.t.ctx.focus = 0;
+    h.a.view.focus_composer = false;
+    @import("app_panels.zig").closeTab(&h.a, 0);
+    h.t.settle(0.2);
+    try testing.expect(!h.a.panels.host_open);
+    try testing.expectEqual(@as(u64, 0), h.t.ctx.focus);
+}
+
+test "transcript link return: the prompt has the keys when the window is key again after the OS browser" {
+    const browser = @import("app_browser.zig");
+    const saved = browser.open_external_url;
+    defer browser.open_external_url = saved;
+    browser.open_external_url = ExternalOpener.open;
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    try load(&h, false);
+    try rightClickLink(&h);
+    try h.t.clickText("Open in browser");
+    h.t.settle(0.2);
+    try testing.expect(h.t.ctx.focus != h.a.view.composer_id);
+    h.t.ctx.input.window_active = false;
+    h.t.ctx.window_focused = false;
+    h.t.settle(0.2);
+    // Nothing moves while another app has the keys.
+    try testing.expect(h.t.ctx.focus != h.a.view.composer_id);
+    h.t.ctx.input.window_active = true;
+    h.t.ctx.window_focused = true;
+    h.t.settle(0.2);
+
+    try testing.expectEqualStrings("a", h.a.selected.?);
+    try testing.expectEqual(h.a.view.composer_id, h.t.ctx.focus);
+    h.t.typeText("Synthetic follow-up");
+    try testing.expectEqualStrings("Synthetic follow-up", h.a.composer.text());
+}
+
+test "transcript link return: a field the person moved to keeps the keys" {
+    const browser = @import("app_browser.zig");
+    const saved = browser.open_external_url;
+    defer browser.open_external_url = saved;
+    browser.open_external_url = ExternalOpener.open;
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    try load(&h, false);
+    try rightClickLink(&h);
+    try h.t.clickText("Open in browser");
+    h.t.settle(0.2);
+    // The person moves on to another field before leaving the window.
+    h.a.view.search.open = true;
+    h.a.view.search.focus = true;
+    h.t.settle(0.2);
+    const field = h.t.ctx.focus;
+    try testing.expect(field != 0 and field != h.a.view.composer_id);
+    leaveAndReturn(&h);
+    try testing.expectEqual(field, h.t.ctx.focus);
+    try testing.expect(h.a.view.link_return == null);
+}
+
+test "transcript link return: the decision waits for the return and yields to anything that took the keys" {
+    const LinkReturn = @import("app_browser.zig").LinkReturn;
+    // Restores only after the window left and came back, with the keys
+    // still where the link left them (or dropped to nothing).
+    var r: LinkReturn = .{ .chat = 1 };
+    try testing.expectEqual(LinkReturn.Step.wait, r.step(7, true, true, false));
+    try testing.expectEqual(LinkReturn.Step.wait, r.step(0, false, true, false));
+    try testing.expectEqual(LinkReturn.Step.restore, r.step(0, true, true, false));
+    // Another box took the keys, before or after leaving.
+    r = .{ .chat = 1 };
+    try testing.expectEqual(LinkReturn.Step.wait, r.step(7, true, true, false));
+    try testing.expectEqual(LinkReturn.Step.drop, r.step(9, true, true, false));
+    r = .{ .chat = 1 };
+    try testing.expectEqual(LinkReturn.Step.wait, r.step(7, false, true, false));
+    try testing.expectEqual(LinkReturn.Step.drop, r.step(9, true, true, false));
+    // Another chat, or a menu or dialog holding the keys on return.
+    r = .{ .chat = 1 };
+    try testing.expectEqual(LinkReturn.Step.drop, r.step(7, true, false, false));
+    r = .{ .chat = 1 };
+    try testing.expectEqual(LinkReturn.Step.wait, r.step(7, false, true, false));
+    try testing.expectEqual(LinkReturn.Step.drop, r.step(7, true, true, true));
+}
+
+test "transcript link return: another chat selected meanwhile keeps its own focus" {
+    const browser = @import("app_browser.zig");
+    const saved = browser.open_external_url;
+    defer browser.open_external_url = saved;
+    browser.open_external_url = ExternalOpener.open;
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    try load(&h, false);
+    browser.openExternalLink(&h.a, "a", url);
+    h.t.settle(0.2);
+    h.a.openChat("b", null);
+    h.t.settle(0.2);
+    h.t.ctx.focus = 0;
+    leaveAndReturn(&h);
+    try testing.expectEqualStrings("b", h.a.selected.?);
+    try testing.expectEqual(@as(u64, 0), h.t.ctx.focus);
+}
+
 test "link actions 348 browser action validates its source and keyboard Copy never navigates" {
     const browser = @import("app_browser.zig");
     const Opener = struct {

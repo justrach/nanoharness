@@ -195,6 +195,7 @@ pub fn view(a: *App, c: *ui.Context) void {
     if (c.input.window_active and selectedChatVisible(a)) {
         if (a.selected) |id| a.markSeen(id);
     }
+    @import("app_browser.zig").linkReturnFrame(c, a);
     a.view.in_pre_tree = false;
     if (!a.view.space_menu) a.view.space_anchor = null;
     a.view.strip.active_folder_anchor = null;

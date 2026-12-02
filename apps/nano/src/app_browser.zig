@@ -219,7 +219,57 @@ pub fn openInternalLink(a: *App, parent: []const u8, url: []const u8) void {
 pub fn openExternalLink(a: *App, parent: []const u8, url: []const u8) void {
     if (linkOwner(a, parent, url) == null) return;
     a.preview_consumers.hold(a.gpa, url);
-    _ = open_external_url(url);
+    if (!open_external_url(url)) return;
+    // #240: the OS browser takes the key window; coming back to this chat
+    // gives its prompt the keys (`linkReturnFrame`).
+    const selected = a.selected orelse return;
+    if (std.mem.eql(u8, selected, parent)) a.view.link_return = .{ .chat = std.hash.Wyhash.hash(0, parent) };
+}
+
+/// An external transcript link left the window (#240). The prompt gets
+/// the keys back when the window is key again, only if they are still
+/// where the link left them.
+pub const LinkReturn = struct {
+    /// Wyhash of the chat the link came from.
+    chat: u64,
+    /// The focused box as the link left; null until the next frame.
+    focus: ?u64 = null,
+    /// The window has resigned key since.
+    away: bool = false,
+
+    pub const Step = enum { wait, restore, drop };
+
+    /// One frame's decision. Focus dropping to nothing (a closed menu's
+    /// row) is not a take; any other box taking it ends the wait.
+    pub fn step(r: *LinkReturn, focus: u64, window_active: bool, same_chat: bool, blocked: bool) Step {
+        if (!same_chat) return .drop;
+        const held = r.focus orelse focus;
+        if (focus != held and focus != 0) return .drop;
+        r.focus = focus;
+        if (!window_active) {
+            r.away = true;
+            return .wait;
+        }
+        if (!r.away) return .wait;
+        return if (blocked) .drop else .restore;
+    }
+};
+
+/// Runs before the tree is built, so the composer takes the keys this frame.
+pub fn linkReturnFrame(c: *nanoui.ui.Context, a: *App) void {
+    if (a.view.link_return == null) return;
+    const r = &a.view.link_return.?;
+    const same = if (a.selected) |s| std.hash.Wyhash.hash(0, s) == r.chat else false;
+    const blocked = @import("view.zig").menuKeepsKeys(a) or @import("view_chat_menu.zig").anyDialog(a) or a.view.close_choice or
+        @import("view_tab_strip.zig").active(a) == .host or (c.focus_is_text and c.focus != a.view.composer_id);
+    switch (r.step(c.focus, c.input.window_active, same, blocked)) {
+        .wait => {},
+        .drop => a.view.link_return = null,
+        .restore => {
+            a.view.link_return = null;
+            a.view.focus_composer = true;
+        },
+    }
 }
 
 /// codegraff #941: graff stops a still-listening preview only once this app
