@@ -1,0 +1,26 @@
+{
+ "width": 1100, "height": 720, "dark": false, "scale": 2,
+ "devices": [{"id": "d", "name": "Studio"}],
+ "replies": {
+  "CodegraffGithubRunners": {"available": true, "enabled": true,
+   "installations": [{"installationId": "1", "account": "atlas-ci", "accountType": "Organization", "maxConcurrent": 2,
+    "repos": [{"fullName": "atlas-ci/site", "enabled": true}]}],
+   "sizes": [{"key": "standard", "cpu": 2, "memoryGiB": 4, "pricePerHourMicroUsd": 100000}]},
+  "FocusChat": {}, "Mutate": {}
+ },
+ "openSettings": "github-ci",
+ "steps": [
+  {"expect": "atlas-ci"},
+  {"snap": "window-rest"},
+  {"press": "ctrl+cmd+f"},
+  {"wait": 0.5},
+  {"snap": "fullscreen-rest"},
+  {"click": "Disconnect"},
+  {"expect": "Disconnect for good?"},
+  {"snap": "fullscreen-confirm"},
+  {"press": "ctrl+cmd+f"},
+  {"wait": 0.5},
+  {"expect": "Disconnect for good?"},
+  {"snap": "window-confirm"}
+ ]
+}
