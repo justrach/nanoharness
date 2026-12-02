@@ -281,6 +281,8 @@ pub const View = struct {
     /// drawn, for keeping them when it moves. True at launch: the window
     /// opens with the composer focused, as GPUI's does.
     focus_composer: bool = true,
+    /// An external transcript link sent the keys to the OS browser (#240).
+    link_return: ?@import("app_browser.zig").LinkReturn = null,
     composer_id: u64 = 0,
     /// The frame the composer's field was last drawn in.
     composer_frame: u64 = 0,
