@@ -48,6 +48,33 @@ test "restore pending remote prompt is visible before its transcript echo (#415)
     if (std.c.getenv("NANO_PENDING_SCREENSHOT")) |path| try h.t.screenshot(std.mem.span(path));
 }
 
+test "build wait headline says a local build command is queued, not the turn (#266)" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    try connect(&h,
+        \\{"WatchToolProgress":{"items":[{"toolId":"harness:build-wait","output":"123","state":"waiting"}]},"WatchQueue":{"items":[],"pendingPrompts":[]}}
+    );
+    // A non-build turn whose live row is a generic shell command.
+    const json =
+        \\{"reset":[{"id":"u","role":"user","parts":[{"id":"p","kind":"text","text":"Open a pull request for the synthetic fix."}]},
+        \\ {"id":"r","role":"assistant","status":"streaming","parts":[{"id":"t","kind":"tool","resolved":false,"call":{"kind":"exec","command":"synthetic-check"}}]}]}
+    ;
+    const parsed = try std.json.parseFromSlice(std.json.Value, testing.allocator, json, .{});
+    defer parsed.deinit();
+    try h.a.transcript.apply(parsed.value);
+    const now = h.a.nowMs();
+    var sessions = [_]@import("workspace.zig").Session{.{ .chat_id = "a", .status = .working, .started_ms = now - 10_000, .updated_ms = now }};
+    h.a.sessions.items = &sessions;
+    _ = h.a.tick(1);
+    try liveItems(&h);
+    _ = h.a.tick(2);
+    h.t.settle(1);
+    try testing.expect(h.t.hasText("A local build command is queued"));
+    try testing.expect(!h.t.hasText("Waiting for build slot"));
+    h.a.sessions.items = &.{};
+}
+
 test "restore waiting progress subscribes to the real engine stream (#606)" {
     var h: Harness = undefined;
     try h.init(true);
@@ -62,7 +89,7 @@ test "restore waiting progress subscribes to the real engine stream (#606)" {
     try liveItems(&h);
     _ = h.a.tick(2);
     h.t.settle(1);
-    try testing.expect(h.t.hasText("Waiting for build slot"));
+    try testing.expect(h.t.hasText("A local build command is queued"));
     var watched: ?i64 = null;
     for (h.a.engine.sent.items) |frame| {
         const parsed = try std.json.parseFromSlice(std.json.Value, testing.allocator, frame, .{});
@@ -75,10 +102,10 @@ test "restore waiting progress subscribes to the real engine stream (#606)" {
     // The live marker is authoritative even if session publication is late.
     h.a.sessions.items = &.{};
     h.t.settle(0.2);
-    try testing.expect(h.t.hasText("Waiting for build slot"));
+    try testing.expect(h.t.hasText("A local build command is queued"));
     const ended = try std.json.Stringify.valueAlloc(testing.allocator, .{ .id = watched.?, .done = true }, .{});
     defer testing.allocator.free(ended);
     try h.a.engine.mux.dispatch(ended);
     h.t.settle(0.2);
-    try testing.expect(!h.t.hasText("Waiting for build slot"));
+    try testing.expect(!h.t.hasText("A local build command is queued"));
 }
