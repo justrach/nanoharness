@@ -2345,6 +2345,26 @@ test "repeated read-only runs share one line with a count" {
     try testing.expectEqualStrings("seat_notes ran · read-only", lines[1]);
 }
 
+test "two read-only calls at once each leave their own line" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var f: OnScreen = undefined;
+    try f.init();
+    defer f.deinit();
+    try seatmap(&f,
+        \\"allowedAppTools":["list_seats","seat_notes"],"readOnlyAppTools":["list_seats","seat_notes"]
+    , "{\"content\":[]}");
+    // Both are in flight before either answers: each reply is its own call's.
+    callTool(f.s, 1, "{\"name\":\"list_seats\"}");
+    callTool(f.s, 2, "{\"name\":\"seat_notes\"}");
+    try testing.expectEqual(@as(u8, 2), f.s.in_flight);
+    while (f.a.engine.pump()) {}
+    const lines = try rowLines(&f.a, arena.allocator());
+    try testing.expectEqual(@as(usize, 2), lines.len);
+    try testing.expectEqualStrings("list_seats ran · read-only", lines[0]);
+    try testing.expectEqualStrings("seat_notes ran · read-only", lines[1]);
+}
+
 test "a page's own read-only claim never skips the question" {
     var f: OnScreen = undefined;
     try f.init();
