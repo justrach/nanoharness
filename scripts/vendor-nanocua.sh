@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Vendors nanocua, the macOS computer-use app, into apps/nanocua from a pinned
-# commit of nanoui (https://github.com/justrach/nanoui, folder apps/nanocua).
-# Harness builds and ships it from here (scripts/build-nanocua.sh).
+# commit of its upstream source (https://github.com/justrach/codegraff, folder
+# apps/nanocua). Harness builds and ships it from here (scripts/build-nanocua.sh).
 #
 #   scripts/vendor-nanocua.sh                  copy the pinned commit again
 #   scripts/vendor-nanocua.sh --update [REF]   pin REF (default: main), then copy it
@@ -10,24 +10,26 @@
 #                                              and matches the pinned commit itself
 #
 # The pin lives in apps/nanocua/VENDORED.md. Copying is idempotent: the same
-# pin gives the same bytes. Only two things differ from upstream, both made by
-# this script: build.zig.zon fetches nanoui at the pinned commit (upstream
-# builds against the nanoui checkout around it), and LICENSE is nanocua's
-# license from that commit (upstream keeps it at third_party/licenses/). It
-# also adds nanoui-notices/, nanoui's license and notices at that commit, which
-# ship with the app because it links nanoui.
+# pin gives the same bytes. apps/nanocua is upstream's folder byte for byte
+# (its build.zig.zon already fetches nanoui at a pinned commit), plus two
+# things the script adds, because the app ships from here: LICENSE, upstream's
+# license at that commit, and nanoui-notices/, the license and notices of the
+# nanoui commit build.zig.zon pins, which the app links.
 #
-# Env: NANOUI_DIR  a nanoui checkout to read from instead of the network. It is
-#                  only read: objects are fetched into it, its work tree and
-#                  branches are never touched.
-#      NANOUI_URL  default https://github.com/justrach/nanoui
+# Env: CODEGRAFF_DIR  a checkout of the upstream repository to read instead of
+#                     the network. Only read: objects are fetched into it; its
+#                     work tree and branches are never touched.
+#      CODEGRAFF_URL  default https://github.com/justrach/codegraff
+#      NANOUI_URL     default https://github.com/justrach/nanoui
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 dest="$root/apps/nanocua"
 pin_file="$dest/VENDORED.md"
-url="${NANOUI_URL:-https://github.com/justrach/nanoui}"
+url="${CODEGRAFF_URL:-https://github.com/justrach/codegraff}"
 url="${url%.git}"
+nanoui_url="${NANOUI_URL:-https://github.com/justrach/nanoui}"
+nanoui_url="${nanoui_url%.git}"
 
 check=false
 upstream=false
@@ -41,7 +43,7 @@ while [ $# -gt 0 ]; do
       update=true
       if [ $# -gt 1 ] && [ "${2#-}" = "$2" ]; then ref="$2"; shift; fi
       ;;
-    -h | --help) sed -n '2,22p' "$0"; exit 0 ;;
+    -h | --help) sed -n '2,24p' "$0"; exit 0 ;;
     *) echo "vendor-nanocua: unknown argument: $1" >&2; exit 2 ;;
   esac
   shift
@@ -71,100 +73,102 @@ tree_hash() {
 work="$(mktemp -d "${TMPDIR:-/tmp}/vendor-nanocua.XXXXXX")"
 trap 'rm -rf "$work"' EXIT
 
-# A git directory that has `commit`: NANOUI_DIR, or a shallow, blob-less clone
-# of the one commit (blobs come on demand, so only apps/nanocua's are fetched).
-source_git() {
-  local commit="$1"
-  if [ -n "${NANOUI_DIR:-}" ]; then
-    if ! git -C "$NANOUI_DIR" cat-file -e "$commit^{commit}" 2>/dev/null; then
-      git -C "$NANOUI_DIR" fetch -q origin "$commit" >&2
-    fi
-    git -C "$NANOUI_DIR" rev-parse --absolute-git-dir
-    return
-  fi
-  local repo="$work/nanoui.git"
+# A bare, blob-less clone of `remote` holding `commit` (blobs come on demand,
+# so only the archived folders' are fetched).
+fetch_commit() {
+  local name="$1" remote="$2" commit="$3"
+  local repo="$work/$name.git"
   if [ ! -d "$repo" ]; then
     git init -q --bare "$repo"
-    git -C "$repo" remote add origin "$url"
+    git -C "$repo" remote add origin "$remote"
   fi
   git -C "$repo" fetch -q --depth 1 --filter=blob:none origin "$commit" >&2
   echo "$repo"
 }
 
-resolve_ref() {
-  if [ -n "${NANOUI_DIR:-}" ]; then
-    git -C "$NANOUI_DIR" fetch -q origin "$1" >&2
-    git -C "$NANOUI_DIR" rev-parse FETCH_HEAD
+# The upstream git directory, with `commit` in it.
+upstream_git() {
+  local commit="$1"
+  if [ -n "${CODEGRAFF_DIR:-}" ]; then
+    if ! git -C "$CODEGRAFF_DIR" cat-file -e "$commit^{commit}" 2>/dev/null; then
+      git -C "$CODEGRAFF_DIR" fetch -q origin "$commit" >&2
+    fi
+    git -C "$CODEGRAFF_DIR" rev-parse --absolute-git-dir
   else
-    git ls-remote "$url" "refs/heads/$1" | cut -f1
+    fetch_commit codegraff "$url" "$commit"
   fi
 }
 
-# Writes apps/nanocua as the pin makes it into `out`. Needs commit and the
-# nanoui package hash; the version comes from the commit.
+# Writes apps/nanocua as the pin makes it into `out`.
 generate() {
-  local commit="$1" package_hash="$2" out="$3"
-  local gitdir
-  gitdir="$(source_git "$commit")"
+  local commit="$1" out="$2"
+  local gitdir nanoui_commit nanoui_git
+  gitdir="$(upstream_git "$commit")"
+  rm -rf "$work/export" "$work/nanoui"
   mkdir -p "$work/export"
-  git --git-dir "$gitdir" archive "$commit" apps/nanocua LICENSE THIRD_PARTY_NOTICES.md third_party/licenses |
-    tar -x -C "$work/export"
+  git --git-dir "$gitdir" archive "$commit" apps/nanocua LICENSE | tar -x -C "$work/export"
   [ -f "$work/export/apps/nanocua/build.zig.zon" ] || { echo "vendor-nanocua: $commit has no apps/nanocua" >&2; exit 1; }
   rm -rf "$out"
   mkdir -p "$out"
   (cd "$work/export/apps/nanocua" && tar -cf - --exclude zig-out --exclude .zig-cache --exclude zig-pkg --exclude VENDORED.md .) |
     (cd "$out" && tar -xf -)
-  cp "$work/export/third_party/licenses/codegraff-LICENSE.txt" "$out/LICENSE"
-  # nanoui's own notices at that commit: nanocua.app links it.
-  mkdir -p "$out/nanoui-notices/third_party"
-  cp "$work/export/LICENSE" "$work/export/THIRD_PARTY_NOTICES.md" "$out/nanoui-notices/"
-  cp -R "$work/export/third_party/licenses" "$out/nanoui-notices/third_party/"
-  python3 -I - "$out/build.zig.zon" "$url" "$commit" "$package_hash" <<'PY'
-import re, sys
-path, url, commit, package_hash = sys.argv[1:]
-text = open(path).read()
-dep = '.nanoui = .{\n            .url = "git+%s#%s",\n            .hash = "%s",\n        },' % (url, commit, package_hash)
-text, n = re.subn(r'\.nanoui = \.\{[^{}]*\},', lambda _: dep, text, flags=re.S)
-if n != 1:
-    sys.exit(f"{path}: expected one nanoui dependency, found {n}")
-open(path, "w").write(text)
-PY
-  local day zon_version
-  day="$(TZ=UTC git --git-dir "$gitdir" log -1 --date=format-local:%Y%m%d --format=%cd "$commit")"
-  zon_version="$(sed -n 's/^ *\.version = "\([0-9.]*\)",/\1/p' "$out/build.zig.zon" | head -1)"
-  echo "$zon_version.$day"
+  cp "$work/export/LICENSE" "$out/LICENSE"
+  # The nanoui the app links, as build.zig.zon pins it.
+  nanoui_commit="$(sed -n 's|.*\.url = "git+[^#]*nanoui#\([0-9a-f]\{40\}\)".*|\1|p' "$out/build.zig.zon" | head -1)"
+  [ -n "$nanoui_commit" ] || { echo "vendor-nanocua: build.zig.zon pins no nanoui commit" >&2; exit 1; }
+  nanoui_git="$(fetch_commit nanoui "$nanoui_url" "$nanoui_commit")"
+  mkdir -p "$work/nanoui" "$out/nanoui-notices"
+  git --git-dir "$nanoui_git" archive "$nanoui_commit" LICENSE THIRD_PARTY_NOTICES.md third_party/licenses | tar -x -C "$work/nanoui"
+  cp -R "$work/nanoui/." "$out/nanoui-notices/"
+}
+
+# Upstream's version at `commit`: its newest stable release tag at or before
+# it, plus how many commits came after, so a copy from between releases is
+# newer than the release before it and older than the one after.
+version_at() {
+  local commit="$1" gitdir tag count
+  if [ -n "${CODEGRAFF_DIR:-}" ]; then
+    gitdir="$(git -C "$CODEGRAFF_DIR" rev-parse --absolute-git-dir)"
+    git -C "$CODEGRAFF_DIR" fetch -q --tags origin >&2
+  else
+    gitdir="$work/history.git"
+    git init -q --bare "$gitdir"
+    git -C "$gitdir" remote add origin "$url"
+    git -C "$gitdir" fetch -q --filter=tree:0 --tags origin "$commit" >&2
+  fi
+  tag="$(git --git-dir "$gitdir" describe --tags --abbrev=0 --match 'v[0-9]*' --exclude '*-*' "$commit")"
+  count="$(git --git-dir "$gitdir" rev-list --count "$tag..$commit")"
+  tag="${tag#v}"
+  if [ "$count" -eq 0 ]; then echo "$tag"; else echo "$tag.$count"; fi
 }
 
 write_pin() {
-  local commit="$1" package_hash="$2" version="$3" hash="$4"
+  local commit="$1" version="$2" hash="$3"
   cat >"$pin_file" <<MD
 # Vendored nanocua
 
-This folder is generated from \`apps/nanocua\` in
-[nanoui]($url) by \`scripts/vendor-nanocua.sh\`. Don't edit it here: change
+This folder is generated from \`apps/nanocua\` in the upstream nanocua source,
+[codegraff]($url), by \`scripts/vendor-nanocua.sh\`. Don't edit it here: change
 nanocua upstream, then run \`scripts/vendor-nanocua.sh --update\` to move the pin
 and copy it again. CI runs \`scripts/vendor-nanocua.sh --check --upstream\`, which
 fails when this folder differs from the pinned commit.
 
 - Source: \`$url\`
 - Commit: \`$commit\`
-- nanoui package hash: \`$package_hash\`
 - Version: \`$version\`
 - Content SHA-256: \`$hash\`
 
-Two files differ from upstream, both written by the script: \`build.zig.zon\`
-fetches nanoui at the same commit (upstream builds against the nanoui checkout
-around it), and \`LICENSE\` is nanocua's license at that commit (upstream keeps it
-at \`third_party/licenses/codegraff-LICENSE.txt\`). \`nanoui-notices/\` is
-nanoui's own license and notices at that commit, which ship with the app
-because it links nanoui.
+Everything but this file is upstream's \`apps/nanocua\` byte for byte, plus
+\`LICENSE\` (upstream's license at that commit) and \`nanoui-notices/\` (the
+license and notices of the nanoui commit \`build.zig.zon\` pins, which the app
+links). Both ship with the app.
 
 **nanocua is not under Harness's license.** It keeps its own, in
-[\`LICENSE\`](LICENSE), verbatim. nanoui, which it links, is MIT; its notices are in
-the root \`THIRD_PARTY_NOTICES.md\`.
+[\`LICENSE\`](LICENSE), verbatim.
 
-The version is nanocua's own (\`build.zig.zon\`) and the pinned commit's UTC date,
-so every new pin builds a newer \`nanocua.app\`. Harness puts its copy in
+The version is upstream's newest stable release at or before the commit, plus
+the number of commits after it, so a copy from between releases is newer than
+the release before and older than the next. Harness puts its copy in
 \`~/Applications\` only when none is there or the one there is older
 (\`crates/harness/src/nanocua_bundle.rs\`).
 MD
@@ -181,35 +185,37 @@ if $check; then
     exit 1
   fi
   if $upstream; then
-    version="$(generate "$commit" "$(pin_field 'nanoui package hash')" "$work/expected")"
+    generate "$commit" "$work/expected"
     if ! diff -r -q "$work/expected" "$dest" -x VENDORED.md >&2; then
-      echo "vendor-nanocua: apps/nanocua differs from nanoui $commit." >&2
+      echo "vendor-nanocua: apps/nanocua differs from upstream $commit." >&2
       exit 1
     fi
-    if [ "$version" != "$(pin_field Version)" ]; then
-      echo "vendor-nanocua: version $(pin_field Version) is not $version for $commit." >&2
-      exit 1
-    fi
+    echo "apps/nanocua matches upstream $commit"
+  else
+    echo "apps/nanocua matches its recorded hash (upstream $commit)"
   fi
-  if $upstream; then echo "apps/nanocua matches nanoui $commit"; else echo "apps/nanocua matches its recorded hash (nanoui $commit)"; fi
   exit 0
 fi
 
 if $update; then
-  commit="$(resolve_ref "$ref")"
+  if [ -n "${CODEGRAFF_DIR:-}" ]; then
+    git -C "$CODEGRAFF_DIR" fetch -q origin "$ref" >&2
+    commit="$(git -C "$CODEGRAFF_DIR" rev-parse FETCH_HEAD)"
+  else
+    commit="$(git ls-remote "$url" "refs/heads/$ref" | cut -f1)"
+  fi
   [ -n "$commit" ] || { echo "vendor-nanocua: no branch $ref at $url" >&2; exit 1; }
-  # The package hash nanoui has at that commit, as zig computes it.
-  package_hash="$(zig fetch "git+$url#$commit")"
+  version="$(version_at "$commit")"
 else
   commit="$(pin_field Commit)"
-  package_hash="$(pin_field 'nanoui package hash')"
-  [ -n "$commit" ] && [ -n "$package_hash" ] || { echo "vendor-nanocua: no pin yet; run with --update" >&2; exit 1; }
+  version="$(pin_field Version)"
+  [ -n "$commit" ] && [ -n "$version" ] || { echo "vendor-nanocua: no pin yet; run with --update" >&2; exit 1; }
 fi
 
-version="$(generate "$commit" "$package_hash" "$work/out")"
+generate "$commit" "$work/out"
 # Replace the folder's contents, keeping nothing upstream no longer has.
 mkdir -p "$dest"
 find "$dest" -mindepth 1 -maxdepth 1 ! -name VENDORED.md -exec rm -rf {} +
 (cd "$work/out" && tar -cf - .) | (cd "$dest" && tar -xf -)
-write_pin "$commit" "$package_hash" "$version" "$(tree_hash "$dest")"
-echo "vendored nanocua $version from nanoui $commit into apps/nanocua"
+write_pin "$commit" "$version" "$(tree_hash "$dest")"
+echo "vendored nanocua $version from upstream $commit into apps/nanocua"

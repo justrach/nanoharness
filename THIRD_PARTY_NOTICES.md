@@ -139,8 +139,9 @@ The common MIT permission notice for the adaptations above follows:
 
 `Harness.app/Contents/Resources/nanocua.app` is built from
 [`apps/nanocua`](apps/nanocua), copied verbatim from
-[nanoui](https://github.com/justrach/nanoui)'s `apps/nanocua` at the commit
-named in [`apps/nanocua/VENDORED.md`](apps/nanocua/VENDORED.md) by
+[CodeGraff](https://github.com/justrach/codegraff)'s `apps/nanocua`, nanocua's
+upstream source, at the commit named in
+[`apps/nanocua/VENDORED.md`](apps/nanocua/VENDORED.md) by
 `scripts/vendor-nanocua.sh`. nanocua is Copyright (C) 2026 Rach Pradhan and
 Yu Xi Lim and **is not under Harness's license**: it keeps CodeGraff's modified
 AGPLv3 terms, including their additional terms, verbatim in
@@ -148,10 +149,9 @@ AGPLv3 terms, including their additional terms, verbatim in
 `Contents/Resources/licenses/nanocua-LICENSE.txt`). Harness runs it as a
 separate program and links none of it.
 
-nanocua.app links nanoui at the same commit, under nanoui's MIT license, with
-the third-party components nanoui's notices list at that commit (among them the
-Unicode Character Database, brotli's dictionary, and fonts under the SIL Open
-Font License). Those are copied with it into
+nanocua.app links [nanoui](https://github.com/justrach/nanoui) at the commit
+its `build.zig.zon` pins, under nanoui's MIT license, with the third-party
+components nanoui's notices list at that commit. Those are copied with it into
 [`apps/nanocua/nanoui-notices`](apps/nanocua/nanoui-notices) and ship as
 `Contents/Resources/licenses/nanocua-nanoui/`.
 

@@ -37,11 +37,30 @@ guessed coordinate) and cheap (text, not images):
 
 ```
 app "Notes" pid 812
-[1] Window "Groceries" @0,25 1200x800
-  [2] Button desc="New Note" @310,38 28x28
-  [3] SearchField value="" @960,36 220x28
-  [4] TextArea value="eggs\nmilk" @320,80 860x700 focused
+[1] Window "Groceries"
+  [2] Button desc="New Note"
+  [3] SearchField value=""
+  [4] TextArea value="eggs\nmilk" focused
 ```
+
+By default, observations retain readable text, labels, values and state within
+the usual size limits, but omit coordinates. Ref-based actions resolve their own
+current frames, so they do not need geometry in the observation. For coordinate
+work, opt back in:
+
+```json
+{"app":"Notes","include_frames":true}
+```
+
+This restores frames in screen points (top-left origin). Frameless reads also
+skip querying AXPosition and AXSize for each node; they still use one batched
+accessibility call per node. This is less data, not a measured latency guarantee.
+
+`interactive_only: true` remains opt-in for navigation. It keeps known controls,
+window/dialog context and focused or selected elements, but can hide results,
+errors and child labels. Leave it off when reading or verifying results. Every
+tree refresh replaces refs as before. Permissions and Space restrictions are
+unchanged; smaller observations are not equivalent whole-session cost savings.
 
 Agents work **inside one app, in the background**: the app they last read or
 named. `click` with a ref presses the element through accessibility when it can;
@@ -61,7 +80,7 @@ spent on making it key.
 
 | tool | does | needs |
 | --- | --- | --- |
-| `list_apps` | running apps with windows, which is frontmost | |
+| `list_apps` | regular running apps, which is frontmost | |
 | `get_ui_tree` | an app's elements, with refs | Accessibility |
 | `screenshot` | a JPEG of an app's window, scaled | Screen Recording |
 | `click` | by ref (pressed) or at x,y; right, double | input on |
@@ -72,6 +91,11 @@ spent on making it key.
 | `set_value` | sets a field's value through accessibility | input on |
 | `open_app` | opens an app by name, behind your work | input on |
 
+Standalone processes, including some JavaFX launches, may be absent from
+`list_apps` or unavailable by app name. If you have verified the intended
+process is running, pass its exact `pid` to `get_ui_tree` or `screenshot`.
+The process still needs to expose an accessible UI or capturable window.
+
 With `whole_screen: true`, once you've allowed it, `screenshot` takes the main
 display or a region of it, input uses the real pointer and keyboard, and `open_app`
 brings the app forward.
@@ -81,8 +105,11 @@ brings the app forward.
 - **Stop** refuses every call, even looking, including calls already waiting, and
   stops text being typed, until you press Resume. An agent may be moving the
   pointer, so it's also on a key, **⌃⌥⌘.**, and outside the panel (below).
-- **Allow input** is off at launch: agents can look but not click, type or
-  open apps until you turn it on.
+- **Allow input for the next Graff turn that needs it** grants access when
+  that turn first tries to act. Its permission ends when the turn connection
+  closes. NanoCUA stays open. The separate input switch for other MCP clients belongs to
+  the first connection that acts and turns off when that connection closes.
+  Both start off.
 - **Allow whole screen** is off at launch too: agents stay inside one app. Its
   switch asks first, on the same card as requests from outside: the click that
   brings this window forward also presses what's under it, and this switch hands
@@ -104,7 +131,7 @@ settings page. All of them run the app's `nanocua ctl`:
 nanocua ctl status [--json]                what's on, what macOS has granted
 nanocua ctl stop                           refuse every call, at once
 nanocua ctl off input                      turn a switch off, at once
-nanocua ctl allow input                    ask; you answer in nanocua's window
+nanocua ctl allow input                    ask to arm input for one Graff turn
 nanocua ctl grant screen                   open macOS's prompt
 nanocua ctl open                           bring the window forward
 ```
@@ -157,6 +184,12 @@ Nothing in the tests moves the pointer, types or captures the screen: the policy
 where calls go, MCP sessions, keys, the tree's text, the socket (over a socket
 pair), the switches from outside and the panel are tested; the macOS backend is
 compiled, not run.
+
+The [utility comparison](evals/utility/README.md) checks whether compact reads
+still let an agent finish tasks, not just whether they produce fewer bytes.
+Build its isolated formatter with `zig build utility-eval`; its offline tests
+and opt-in Codegraff runs cover five stateful synthetic tasks across five read
+policies. No part of that benchmark drives the desktop.
 
 macOS keeps permissions across updates only for an app signed by the same
 identity. Set `CODESIGN_IDENTITY` for `package.sh`; an ad hoc build is asked again
