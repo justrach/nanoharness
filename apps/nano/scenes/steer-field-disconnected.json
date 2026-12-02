@@ -1,0 +1,219 @@
+{
+ "width": 1280,
+ "height": 820,
+ "dark": true,
+ "scale": 2,
+ "surface": "opaque",
+ "workspaceScope": "local",
+ "transcriptCompactMode": false,
+ "devices": [
+  {
+   "id": "dev-syn",
+   "name": "Studio"
+  }
+ ],
+ "spaces": [
+  {
+   "id": "space-syn",
+   "deviceId": "dev-syn",
+   "path": "/work/synthetic"
+  }
+ ],
+ "chats": [
+  {
+   "id": "chat-syn",
+   "deviceId": "dev-syn",
+   "title": "Subagent task verification",
+   "spaceId": "space-syn",
+   "cwd": "/work/synthetic",
+   "archived": false,
+   "config": {
+    "harness": "graff",
+    "model": "gpt-6.1-sol"
+   }
+  }
+ ],
+ "sessions": [
+  {
+   "chatId": "chat-syn",
+   "status": "working",
+   "updatedAt": 1000
+  }
+ ],
+ "open": "chat-syn",
+ "toolProgress": [
+  {
+   "toolId": "ag-1",
+   "output": "▸ Proving card_within_window",
+   "state": "running"
+  },
+  {
+   "toolId": "ag-2",
+   "output": "▸ Measuring descender clearance",
+   "state": "running"
+  },
+  {
+   "toolId": "ag-3",
+   "output": "▸ Reading the style guide",
+   "state": "running"
+  }
+ ],
+ "transcripts": {
+  "chat-syn": [
+   {
+    "id": "u1",
+    "role": "user",
+    "parts": [
+     {
+      "id": "up",
+      "kind": "text",
+      "text": "Verify the subagent and task UI"
+     }
+    ]
+   },
+   {
+    "id": "a1",
+    "role": "assistant",
+    "status": "streaming",
+    "createdAt": 10000,
+    "parts": [
+     {
+      "id": "ag-1",
+      "kind": "tool",
+      "resolved": false,
+      "subagentRef": "doc-lean-1",
+      "call": {
+       "kind": "unknown",
+       "name": "Agent: Lean verifier",
+       "input": {
+        "model": "claude-opus-4-6"
+       }
+      }
+     },
+     {
+      "id": "ag-2",
+      "kind": "tool",
+      "resolved": false,
+      "subagentRef": "doc-ui-2",
+      "call": {
+       "kind": "unknown",
+       "name": "Agent: Layout auditor",
+       "input": {
+        "model": "gpt-6.1-sol"
+       }
+      }
+     },
+     {
+      "id": "ag-3",
+      "kind": "tool",
+      "resolved": false,
+      "subagentRef": "doc-docs-3",
+      "call": {
+       "kind": "unknown",
+       "name": "Agent: Docs scout",
+       "input": {}
+      }
+     }
+    ]
+   }
+  ],
+  "doc-lean-1": [
+   {
+    "id": "c1",
+    "role": "assistant",
+    "status": "streaming",
+    "parts": [
+     {
+      "id": "t",
+      "kind": "text",
+      "text": "Checking the synthetic state cells and proving the card stays inside the window."
+     }
+    ]
+   }
+  ],
+  "doc-ui-2": [
+   {
+    "id": "c2",
+    "role": "assistant",
+    "status": "streaming",
+    "parts": [
+     {
+      "id": "t",
+      "kind": "text",
+      "text": "Measuring descender clearance in the synthetic layout."
+     }
+    ]
+   }
+  ],
+  "doc-docs-3": [
+   {
+    "id": "c3",
+    "role": "assistant",
+    "status": "streaming",
+    "parts": [
+     {
+      "id": "t",
+      "kind": "text",
+      "text": "Reading the synthetic style guide."
+     }
+    ]
+   }
+  ]
+ },
+ "steps": [
+  {
+   "composer": "Synthetic parent draft"
+  },
+  {
+   "click": "Lean verifier"
+  },
+  {
+   "wait": 0.4
+  },
+  {
+   "expect": "Steer Lean verifier"
+  },
+  {
+   "click": "Steer Lean verifier…"
+  },
+  {
+   "type": "Check the final boundary case"
+  },
+  {
+   "snap": "disconnected-text"
+  },
+  {
+   "press": "ctrl+cmd+f"
+  },
+  {
+   "wait": 0.5
+  },
+  {
+   "snap": "fullscreen-disconnected-text"
+  },
+  {
+   "hover": [
+    1237,
+    776
+   ]
+  },
+  {
+   "wait": 1.0
+  },
+  {
+   "snap": "fullscreen-disconnected-send-tip"
+  },
+  {
+   "clickAt": [
+    1237,
+    776
+   ]
+  },
+  {
+   "wait": 0.3
+  },
+  {
+   "snap": "fullscreen-disconnected-send-click"
+  }
+ ]
+}

@@ -11,6 +11,7 @@ test {
     _ = @import("agent_work.zig");
     _ = @import("app_tool_progress.zig");
     _ = @import("view_agent_work.zig");
+    _ = @import("view_host.zig");
 }
 
 const synthetic_chats =
@@ -213,6 +214,196 @@ test "809 Agent Work synthetic regression" {
         try h.t.screenshot(try std.fmt.bufPrint(&buf, "{s}/agent-work.png", .{std.mem.span(dir)}));
     }
     try testing.expect(h.t.hasText("2 agents"));
+}
+
+/// The writing plane around node `from`: its nearest rounded ancestor
+/// with a hairline edge.
+fn planeOf(h: *Harness, from: u32) !u32 {
+    var at = from;
+    while (true) {
+        const n = h.t.ctx.node(at);
+        if (n.style.border != null and n.style.border_width > 0 and n.style.radius > 0) return at;
+        if (at == 0 or n.parent == std.math.maxInt(u32)) return error.NoWritingPlane;
+        at = n.parent;
+    }
+}
+
+fn within(h: *Harness, index: u32, ancestor: u32) bool {
+    var at = index;
+    while (at != std.math.maxInt(u32)) : (at = h.t.ctx.node(at).parent) {
+        if (at == ancestor) return true;
+        if (at == 0) return false;
+    }
+    return false;
+}
+
+fn textNode(h: *Harness, s: []const u8) ?u32 {
+    for (h.t.ctx.nodes.items, 0..) |n, i| switch (n.content) {
+        .text => |t| if (std.mem.eql(u8, t.str, s) and n.rect.w > 0) return @intCast(i),
+        else => {},
+    };
+    return null;
+}
+
+/// The round Send button inside plane `p`.
+fn sendIn(h: *Harness, p: u32) ?u32 {
+    for (h.t.ctx.nodes.items, 0..) |n, i| {
+        if (n.style.corner_circular and (if (n.style.background) |bg| bg.a > 0 else false) and n.rect.w > 0 and within(h, @intCast(i), p)) return @intCast(i);
+    }
+    return null;
+}
+
+const PlaneLook = struct {
+    radius: f32,
+    background: ?ui.Color,
+    border: ?ui.Color,
+    border_width: f32,
+    height: f32,
+    shadows: usize,
+    text_size: f32,
+    line_height: f32,
+    placeholder: ui.Color,
+    send_size: f32,
+    send_fill: ?ui.Color,
+
+    fn of(h: *Harness, plane: u32, placeholder: u32) !PlaneLook {
+        const n = h.t.ctx.node(plane);
+        const ph = switch (h.t.ctx.node(placeholder).content) {
+            .text => |t| t,
+            else => return error.NoPlaceholder,
+        };
+        // No round Send in the plane reads as a 0-point one, so the
+        // comparison below names what differs.
+        const send: ?*const @TypeOf(n.*) = if (sendIn(h, plane)) |i| h.t.ctx.node(i) else null;
+        return .{
+            .radius = n.style.radius,
+            .background = n.style.background,
+            .border = n.style.border,
+            .border_width = n.style.border_width,
+            .height = n.rect.h,
+            .shadows = n.style.shadows.len + @intFromBool(n.style.shadow != null),
+            .text_size = ph.style.size,
+            .line_height = ph.style.line_height,
+            .placeholder = ph.color,
+            .send_size = if (send) |s| s.rect.w else 0,
+            .send_fill = if (send) |s| s.style.background else null,
+        };
+    }
+};
+
+fn composerPlane(h: *Harness) !u32 {
+    for (h.t.ctx.nodes.items, 0..) |n, i| if (n.id == h.a.view.composer_id) return planeOf(h, @intCast(i));
+    return error.NoComposerField;
+}
+
+fn openSubagent(h: *Harness, part_index: usize) *@import("app_subagents.zig").Agent {
+    const part = &h.a.transcript.entries.items[1].parts.items[part_index];
+    @import("app_subagents.zig").open(&h.a, "chat-syn", part);
+    @import("app_subagents.zig").settleFrame(&h.a);
+    h.t.settle(1);
+    return h.a.panels.activeTab().?.agent.?;
+}
+
+test "steer field is the compact composer's writing plane: radius, fill, edge, type, height, Send and focus ring in Light and Dark, window and fullscreen" {
+    for ([_]bool{ true, false }) |dark| for ([_]bool{ false, true }) |full| {
+        var h: Harness = undefined;
+        try h.init(live_fixture, live_progress);
+        defer h.deinit();
+        h.a.dark = dark;
+        h.a.engine.scene = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+            \\{"WatchDocMessages":[],"FocusChat":{}}
+        , .{});
+        h.a.engine.state = .connected;
+        if (full) h.a.setFullScreen(true);
+        try testing.expectEqual(full, h.a.view.full_screen);
+        _ = openSubagent(&h, 1);
+        h.a.view.focus_composer = true;
+        h.t.settle(1);
+        var name: [64]u8 = undefined;
+        snap(&h, try std.fmt.bufPrint(&name, "steer-plane-{s}-{s}", .{ if (dark) "dark" else "light", if (full) "fullscreen" else "window" }));
+
+        const steer_ph = textNode(&h, "Steer Lean verifier…") orelse return error.NoSteerPlaceholder;
+        const composer_ph = textNode(&h, "Do anything…") orelse return error.NoComposerPlaceholder;
+        const steer = try planeOf(&h, steer_ph);
+        const composer = try composerPlane(&h);
+        try testing.expect(steer != composer);
+        // The composer has the keys: its edge is the focus ring, the steer
+        // field's the resting hairline.
+        const ring = h.t.ctx.node(composer).style.border;
+        const resting_steer = try PlaneLook.of(&h, steer, steer_ph);
+        const focused_composer = try PlaneLook.of(&h, composer, composer_ph);
+
+        // Everything but the edge is the composer's: corners, fill, hairline
+        // width, height, shadow, type, placeholder colour and Send.
+        var want = focused_composer;
+        want.border = null;
+        var got = resting_steer;
+        got.border = null;
+        testing.expectEqual(want, got) catch |err| {
+            std.debug.print("dark={} full={}\nwant {any}\ngot  {any}\n", .{ dark, full, want, got });
+            return err;
+        };
+
+        // Give the steer field the keys: the rings swap, to the composer's.
+        const r = h.t.ctx.node(steer).rect;
+        h.t.click(r.x + r.w / 2, r.y + r.h / 2);
+        h.t.settle(1);
+        const steer2 = try planeOf(&h, textNode(&h, "Steer Lean verifier…") orelse return error.NoSteerPlaceholder);
+        const composer2 = try composerPlane(&h);
+        const resting = h.t.ctx.node(composer2).style.border;
+        try testing.expect(!std.meta.eql(ring, resting));
+        try testing.expectEqual(resting, resting_steer.border);
+        try testing.expectEqual(ring, h.t.ctx.node(steer2).style.border);
+    };
+}
+
+test "steer field leads with the subagent's own mark, named for what it runs on, with graff's when no model is known" {
+    const fixture = try std.mem.replaceOwned(u8, testing.allocator, live_fixture,
+        \\    {"id":"edit-1",
+    ,
+        \\    {"id":"ag-3","kind":"tool","resolved":false,"subagentRef":"doc-docs-3","call":{
+        \\      "kind":"unknown","name":"Agent: Docs scout","input":{}}},
+        \\    {"id":"edit-1",
+    );
+    defer testing.allocator.free(fixture);
+    const icons_svg = @import("icons_svg");
+    inline for ([_]struct { part: usize, title: []const u8, mark: []const u8, label: []const u8 }{
+        .{ .part = 1, .title = "Lean verifier", .mark = "claude-mark", .label = "Lean verifier runs on claude-opus-4-6" },
+        .{ .part = 2, .title = "Layout auditor", .mark = "openai-mark", .label = "Layout auditor runs on gpt-6.1-sol" },
+        .{ .part = 3, .title = "Docs scout", .mark = "graff-mark", .label = "Docs scout runs on graff" },
+    }) |case| {
+        var h: Harness = undefined;
+        try h.init(fixture, live_progress);
+        defer h.deinit();
+        const sub = openSubagent(&h, case.part);
+        try testing.expectEqualStrings(case.title, sub.title);
+        const placeholder = try std.fmt.allocPrint(testing.allocator, "Steer {s}…", .{case.title});
+        defer testing.allocator.free(placeholder);
+        const steer = try planeOf(&h, textNode(&h, placeholder) orelse return error.NoSteerPlaceholder);
+        var mark: ?u32 = null;
+        var generic = false;
+        for (h.t.ctx.nodes.items, 0..) |n, i| switch (n.content) {
+            .image => |img| if (img.source == .encoded and within(&h, @intCast(i), steer)) {
+                if (std.mem.eql(u8, img.source.encoded, icons_svg.get(case.mark))) mark = @intCast(i);
+                if (std.mem.eql(u8, img.source.encoded, icons_svg.get("bot"))) generic = true;
+            },
+            else => {},
+        };
+        const at = mark orelse return error.SubagentMarkMissing;
+        try testing.expect(!generic);
+        // Its accessible name says what the subagent runs on...
+        var named = false;
+        for (h.t.ctx.a11y_items.items) |item| {
+            if (item.role == .image and std.mem.eql(u8, item.label, case.label)) named = true;
+        }
+        try testing.expect(named);
+        // ...and so does its tooltip.
+        const m = h.t.ctx.node(at).rect;
+        h.t.moveTo(m.x + m.w / 2, m.y + m.h / 2);
+        h.t.advance(1.2);
+        h.t.settle(1);
+        try testing.expectEqualStrings(case.label, h.t.tooltipText() orelse return error.NoMarkTooltip);
+    }
 }
 
 fn snap(h: *Harness, name: []const u8) void {
