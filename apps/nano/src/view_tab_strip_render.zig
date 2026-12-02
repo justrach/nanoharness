@@ -118,7 +118,10 @@ pub fn utilityWidth(a: *const App) f32 {
 
 fn trailingReserve(a: *const App) f32 {
     const width = utilityWidth(a);
-    return if (width > 0) width + 10 else 0;
+    // In fullscreen the strip shows only in the top peek, whose Exit full
+    // screen sits at the bar's trailing edge: the strip stops short of it.
+    const exit: f32 = if (a.view.full_screen) chrome.fs_exit_reserve else 0;
+    return (if (width > 0) width + 10 else 0) + exit;
 }
 
 /// A side-by-side split, not zoomed, draws a row of pane headers under the
@@ -212,30 +215,11 @@ pub fn draw(c: *ui.Context, a: *App, k: theme.Colors, lane: Layout, pane_widths:
     const other_pill_w: f32 = if (other_shown > 0) @min(128, @max(tab_min, max_other_budget / @as(f32, @floatFromInt(other_shown)) - 4)) else 0;
     const other_reserve: f32 = if (other_shown > 0) @as(f32, @floatFromInt(other_shown)) * (other_pill_w + 4) else 0;
     if (lane.pane_row) {
-        // One focus highlight for the pane headers: at rest the focused slot
-        // draws its own box where the layout puts it; while focus moves the
-        // box slides from the old header to the new one (`focus_glide`).
-        const focus = strip.active(a);
-        if (focus == .chat and focus.chat < tabs.max_panes) {
-            const was = a.view.strip.panes[focus.chat];
-            if (was.slot_rect) |r| {
-                const instant = chromeMoving(c, a) or was.ws != a.tabs.active;
-                if (tbm.glide(c, "pane-header-focus", r, instant)) |g| {
-                    a.view.strip.glide = g;
-                    ui.key(c, "pane-header-focus");
-                    var hl = ui.div(c).fixed().offset(g.x, g.y).size(g.w, g.h).rounded(6).layer(2);
-                    hl = applyTabBox(hl, k, tabStyle(k, true, false), true);
-                    hl.end();
-                }
-            }
-        }
-        {
-            ui.key(c, "instrument-strip");
-            const row = ui.div(c).fixed().offset(a.view.chrome.x, chrome.header_height)
-                .size(a.view.chrome.width, chrome.tab_height).row().gap(ws_gutter).itemsCenter().layer(2);
-            defer row.end();
-            for (lane.targets[0..n], widths[0..n], 0..) |target, width, ix| slot(c, a, k, target, ix, width);
-        }
+        // Fullscreen's cards carry their own caption strips
+        // (`view_fullscreen_chrome.chatHeader`), so its top peek shows only
+        // the tabs row: the window's row of pane headers would land on the
+        // cards and name each pane a second time.
+        if (!a.view.full_screen) paneHeaderRow(c, a, k, lane, widths[0..n]);
         ui.key(c, "instrument-workspaces");
         const ws_n = a.tabs.items.items.len;
         const active_ws = a.tabs.active;
@@ -297,6 +281,32 @@ pub fn draw(c: *ui.Context, a: *App, k: theme.Colors, lane: Layout, pane_widths:
     }
     if (!columns) otherWorkspaces(c, a, k, other_shown, other_pill_w);
     newTab(c, a, k);
+}
+
+/// A windowed side-by-side split's row of pane headers, under the title bar.
+fn paneHeaderRow(c: *ui.Context, a: *App, k: theme.Colors, lane: Layout, widths: []const f32) void {
+    // One focus highlight for the pane headers: at rest the focused slot
+    // draws its own box where the layout puts it; while focus moves the
+    // box slides from the old header to the new one (`focus_glide`).
+    const focus = strip.active(a);
+    if (focus == .chat and focus.chat < tabs.max_panes) {
+        const was = a.view.strip.panes[focus.chat];
+        if (was.slot_rect) |r| {
+            const instant = chromeMoving(c, a) or was.ws != a.tabs.active;
+            if (tbm.glide(c, "pane-header-focus", r, instant)) |g| {
+                a.view.strip.glide = g;
+                ui.key(c, "pane-header-focus");
+                var hl = ui.div(c).fixed().offset(g.x, g.y).size(g.w, g.h).rounded(6).layer(2);
+                hl = applyTabBox(hl, k, tabStyle(k, true, false), true);
+                hl.end();
+            }
+        }
+    }
+    ui.key(c, "instrument-strip");
+    const row = ui.div(c).fixed().offset(a.view.chrome.x, chrome.header_height)
+        .size(a.view.chrome.width, chrome.tab_height).row().gap(chrome.zen_gutter).itemsCenter().layer(2);
+    defer row.end();
+    for (lane.targets[0..widths.len], widths, 0..) |target, width, ix| slot(c, a, k, target, ix, width);
 }
 
 fn otherWorkspaces(c: *ui.Context, a: *App, k: theme.Colors, count: usize, width: f32) void {
@@ -1339,7 +1349,7 @@ fn devicePicker(c: *ui.Context, a: *App, k: theme.Colors) void {
     const target = strip.active(a);
     const editable = target == .chat;
     const right_extra = trailingReserve(a);
-    const lane = ui.div(c).fixed().offset(c.size.w - caption.trailing - right_extra - chrome.device_room - 12, chrome.tab_top).size(chrome.device_room, chrome.tab_height).pl(8).row().itemsCenter().justifyEnd().layer(3);
+    const lane = ui.div(c).fixed().offset(chrome.stripTrailingEdge(c.size.w, caption.trailing, right_extra) - chrome.device_room, chrome.tab_top).size(chrome.device_room, chrome.tab_height).pl(8).row().itemsCenter().justifyEnd().layer(3);
     defer lane.end();
     ui.key(c, "panel-device-trigger");
     var box = ui.div(c).row().h(18).px(if (editable) 4 else 0).gap(3).itemsCenter().rounded(4).clip();

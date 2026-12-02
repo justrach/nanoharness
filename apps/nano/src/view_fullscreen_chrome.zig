@@ -324,20 +324,34 @@ pub fn drawTopPeek(c: *ui.Context, a: *App, strip_layout: strip.rendering.Layout
         }
     }
 
+    // Exit full screen, as an icon at the bar's trailing edge: the strip
+    // keeps its room (`chrome.fs_exit_reserve`), so the computer picker and
+    // the tabs never run under it. The pane header's exit under the peek
+    // stands down meanwhile (`trailingControls`).
+    const exit = chrome.fsExitTarget(c.size.w, bar_x);
     ui.key(c, "fullscreen-peek-exit");
-    const exit_x = @max(bar_x + 12, c.size.w - 118);
-    const trail = ui.div(c).fixed().offset(exit_x, 4 + (34 - 24) / 2).row().itemsCenter().layer(3);
-    defer trail.end();
     var exit_btn = tip.on(
-        ui.div(c).row().h(24).px(8).gap(4).center().rounded(6).bg(ui.Color.white.alpha(0.08)).hover(ui.Color.white.alpha(0.16)).control(),
+        ui.div(c).fixed().offset(exit.x, exit.y).size(exit.w, exit.h).center().layer(3).control(),
         dk,
-        .{ .text = tip.withChord(c, "Exit full screen", shortcuts.full_screen), .look = .tab },
+        .{ .text = tip.withChord(c, exit_label, shortcuts.full_screen), .look = .tab, .delay = tip.delayFor(.full_screen) },
     );
+    const clicked = @import("control_behavior.zig").activate(c, exit_btn, dk, exit_label, true, false);
     defer exit_btn.end();
-    icons.icon(c, .@"expand-arrows", 11, ui.Color.white.alpha(0.75), 0);
-    ui.text(c, "Exit full screen", .{ .size = 11, .line_height = 14, .weight = .medium, .color = ui.Color.white.alpha(0.85) });
-    if (exit_btn.clicked()) a.setFullScreen(false);
+    const hot = exit_btn.hovered();
+    {
+        // The visible chip, 24 pt as the sidebar toggle opposite; its 32 pt
+        // target is the box around it.
+        const chip = ui.div(c).size(24, 24).center().rounded(6).bg(ui.Color.white.alpha(if (hot) 0.16 else 0.08));
+        defer chip.end();
+        icons.icon(c, exit_icon, 13, ui.Color.white.alpha(if (hot) 0.92 else 0.75), 0);
+    }
+    if (clicked) a.setFullScreen(false);
 }
+
+/// Exit full screen's one name and one icon, in the peek and in the pane
+/// header (DESIGN.md: one action, one control): arrows pointing in.
+const exit_label = "Exit full screen";
+const exit_icon: icons.Name = .@"collapse-arrows";
 
 /// The project picker is open on this pane's header (not a footer chip's).
 fn pickerOpenAt(a: *const App, pane_ix: usize) bool {
@@ -635,11 +649,11 @@ fn trailingControls(
     if (darkIconButton(c, dk, .@"split-columns", 22, 11.5, tip.withKey(c, &a.settings, "Split pane right", "splitTerminal"), false)) {
         strip.splitChoosingFolder(a, .horizontal);
     }
-    // While the top peek is open its labelled Exit full screen covers this
-    // header: one control for the action, not a second one under it.
+    // While the top peek is open its Exit full screen covers this header:
+    // one control for the action, not a second one under it.
     if (!a.view.fs_top_peek) {
         ui.key(c, "fullscreen-header-exit");
-        if (darkIconButton(c, dk, .@"expand-arrows", 22, 11, tip.withChord(c, "Exit full screen", shortcuts.full_screen), false)) {
+        if (darkIconButton(c, dk, exit_icon, 22, 11, tip.withChord(c, exit_label, shortcuts.full_screen), false)) {
             a.setFullScreen(false);
         }
     }
