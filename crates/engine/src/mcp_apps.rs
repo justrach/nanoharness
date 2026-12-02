@@ -280,10 +280,15 @@ pub fn tool_is_app_visible(tool: &Value) -> bool {
     items.iter().any(|item| item.as_str() == Some("app"))
 }
 
-/// Whether the server's own `tools/list` entry marks `tool` read-only.
+/// Whether the server's own `tools/list` entry marks `tool` read-only: its
+/// `annotations.readOnlyHint` is the JSON value `true`. A missing, `false`
+/// or non-boolean hint, or one anywhere else (`_meta`, the top level), is
+/// not, and nothing the app's page says counts.
 pub fn tool_is_read_only(tool: &Value) -> bool {
-    let _ = tool;
-    false
+    matches!(
+        tool.pointer("/annotations/readOnlyHint"),
+        Some(Value::Bool(true))
+    )
 }
 
 /// An app's tools as `McpAppFetchResource` reports them: the ones the app
@@ -295,18 +300,23 @@ pub struct AppToolLists {
 }
 
 /// The allowed and read-only lists from a server's `tools/list` result.
+/// Read-only tools are a subset of the allowed ones.
 pub fn app_tool_lists(tools: &[Value]) -> AppToolLists {
-    let allowed: Vec<String> = tools
-        .iter()
-        .filter(|t| tool_is_app_visible(t))
-        .filter_map(|t| t.get("name").and_then(Value::as_str))
-        .filter(|name| is_valid_mcp_tool_name(name))
-        .map(str::to_owned)
-        .collect();
-    AppToolLists {
-        allowed,
-        read_only: Vec::new(),
+    let mut lists = AppToolLists::default();
+    for tool in tools.iter().filter(|t| tool_is_app_visible(t)) {
+        let Some(name) = tool
+            .get("name")
+            .and_then(Value::as_str)
+            .filter(|name| is_valid_mcp_tool_name(name))
+        else {
+            continue;
+        };
+        lists.allowed.push(name.to_owned());
+        if tool_is_read_only(tool) {
+            lists.read_only.push(name.to_owned());
+        }
     }
+    lists
 }
 
 fn tool_resource_uri(tool: &Value) -> Option<&str> {
@@ -1126,7 +1136,7 @@ pub async fn fetch_resource(
     let tools = session.list_all_tools().await?;
     let AppToolLists {
         allowed: allowed_app_tools,
-        read_only: _,
+        read_only: read_only_app_tools,
     } = app_tool_lists(&tools);
 
     let app_session_id = sessions.open(server_name, cwd, pinned, Instant::now());
@@ -1138,7 +1148,7 @@ pub async fn fetch_resource(
         prefers_border: extract_prefers_border(item),
         csp: extract_csp(item),
         allowed_app_tools,
-        read_only_app_tools: Vec::new(),
+        read_only_app_tools,
         app_session_id,
         tool_input: None,
         tool_result: None,
@@ -1601,7 +1611,10 @@ mod tests {
         .unwrap();
         // `list_screens` says `readOnlyHint: true`; `app_only_submit` says
         // the string "true", and `model_only_secret` isn't the app's.
-        assert_eq!(res.allowed_app_tools, vec!["list_screens", "app_only_submit"]);
+        assert_eq!(
+            res.allowed_app_tools,
+            vec!["list_screens", "app_only_submit"]
+        );
         assert_eq!(res.read_only_app_tools, vec!["list_screens"]);
         let wire = serde_json::to_value(&res).unwrap();
         assert_eq!(wire["readOnlyAppTools"], json!(["list_screens"]));

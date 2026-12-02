@@ -3,8 +3,10 @@
 //! tool invocations (`McpAppCallTool`) dispatch through `a.engine.call`.
 //!
 //! What an app may do on its own, and what waits for the person:
-//! - `tools/call` runs at once for a tool the server marks read-only, or one
-//!   the person allowed for this app; any other asks first (Allow once,
+//! - `tools/call` runs at once for a tool the server marks read-only (the
+//!   engine's `readOnlyAppTools`; each such run leaves a quiet line,
+//!   `ReadOnlyRun`), or one the person allowed for this app; any other
+//!   asks first (Allow once,
 //!   Always for this app, Deny). At most `max_in_flight` calls run, and at
 //!   most `call_burst` start at once, refilled at `call_refill_per_s` (the
 //!   engine's own limits).
@@ -134,6 +136,15 @@ pub const LaunchSpec = struct {
 const PendingToolCall = struct {
     session_id: u64,
     rpc_id: host.OwnedRpcId,
+    /// The tool called (owned), and whether it ran unasked because the
+    /// server marks it read-only.
+    tool: []u8,
+    read_only: bool = false,
+
+    fn deinit(p: *PendingToolCall, gpa: Allocator) void {
+        p.rpc_id.deinit(gpa);
+        gpa.free(p.tool);
+    }
 };
 
 pub const AppSummary = struct {
@@ -197,19 +208,58 @@ pub const ReadOnlyRun = struct {
 pub const max_read_only_runs = 64;
 
 /// The quiet line for `run`: "list_seats ran · read-only".
+/// "list_seats ran 3 times · read-only"; "list_seats failed · read-only".
 pub fn readOnlyLine(buf: []u8, run: ReadOnlyRun) []const u8 {
-    _ = buf;
-    _ = run;
-    return "";
+    const verb = if (run.failed) "failed" else "ran";
+    return (if (run.count > 1)
+        std.fmt.bufPrint(buf, "{s} {s} {d} times · read-only", .{ run.tool, verb, run.count })
+    else
+        std.fmt.bufPrint(buf, "{s} {s} · read-only", .{ run.tool, verb })) catch "";
 }
 
 /// The read-only runs an app opened from tool row `tool_call_id` of `chat`
 /// made, in order, copied into `out`.
 pub fn readOnlyRunsFor(a: *const App, chat: []const u8, tool_call_id: []const u8, out: []ReadOnlyRun) []ReadOnlyRun {
-    _ = a;
-    _ = chat;
-    _ = tool_call_id;
-    return out[0..0];
+    var n: usize = 0;
+    for (a.mcp_apps.read_only_runs.items) |r| {
+        if (n == out.len) break;
+        const call = r.tool_call_id orelse continue;
+        if (!std.mem.eql(u8, r.chat, chat) or !std.mem.eql(u8, call, tool_call_id)) continue;
+        out[n] = r;
+        n += 1;
+    }
+    return out[0..n];
+}
+
+/// Notes that `s` ran `tool` without asking because its server marks it
+/// read-only: a repeat of the same tool and outcome counts on its line.
+fn noteReadOnlyRun(s: *const Session, tool: []const u8, failed: bool) void {
+    const gpa = s.app.gpa;
+    const list = &s.app.mcp_apps.read_only_runs;
+    const chat = s.chat_id orelse s.parent;
+    for (list.items) |*r| {
+        const same_row = if (r.tool_call_id) |x| (if (s.tool_call_id) |y| std.mem.eql(u8, x, y) else false) else s.tool_call_id == null;
+        if (same_row and r.failed == failed and std.mem.eql(u8, r.chat, chat) and std.mem.eql(u8, r.tool, tool)) {
+            r.count +|= 1;
+            return;
+        }
+    }
+    const chat_d = gpa.dupe(u8, chat) catch return;
+    const call_d: ?[]u8 = if (s.tool_call_id) |x| (gpa.dupe(u8, x) catch {
+        gpa.free(chat_d);
+        return;
+    }) else null;
+    const tool_d = gpa.dupe(u8, tool) catch {
+        gpa.free(chat_d);
+        if (call_d) |x| gpa.free(x);
+        return;
+    };
+    var run: ReadOnlyRun = .{ .chat = chat_d, .tool_call_id = call_d, .tool = tool_d, .failed = failed };
+    if (list.items.len >= max_read_only_runs) {
+        var oldest = list.orderedRemove(0);
+        oldest.deinit(gpa);
+    }
+    list.append(gpa, run) catch run.deinit(gpa);
 }
 
 pub const State = struct {
@@ -229,10 +279,7 @@ pub const State = struct {
         s.sessions.deinit(gpa);
         s.pending_fetches.deinit(gpa);
         var pit = s.pending_tool_calls.valueIterator();
-        while (pit.next()) |call| {
-            var id = call.rpc_id;
-            id.deinit(gpa);
-        }
+        while (pit.next()) |call| call.deinit(gpa);
         s.pending_tool_calls.deinit(gpa);
         var lit = s.server_apps.iterator();
         while (lit.next()) |e| {
@@ -978,10 +1025,12 @@ pub const Session = struct {
             return;
         }
         if (s.rateLimited()) return s.replyError(id, host.rpc_err_busy, "Too many tool calls; slow down.");
-        s.dispatchTool(id, name.?, args_val);
+        // Read-only only by the engine's word (`readOnlyAppTools`), never
+        // the page's: a tool the person allowed isn't read-only.
+        s.dispatchTool(id, name.?, args_val, inList(s.read_only_tools, name.?));
     }
 
-    fn dispatchTool(s: *Session, id: host.RpcId, name: []const u8, args_val: ?json.Value) void {
+    fn dispatchTool(s: *Session, id: host.RpcId, name: []const u8, args_val: ?json.Value, read_only: bool) void {
         const gpa = s.app.gpa;
         if (s.tool_call_override) |hook| {
             hook.func(hook.ctx, s, id, name, args_val);
@@ -989,13 +1038,19 @@ pub const Session = struct {
         }
         if (!s.app.engine.up()) return s.replyError(id, host.rpc_err_failed, "The host couldn't complete the call.");
         var owned_rpc_id = host.OwnedRpcId.dupe(gpa, id) catch return;
+        const tool_d = gpa.dupe(u8, name) catch {
+            owned_rpc_id.deinit(gpa);
+            return s.replyError(id, host.rpc_err_internal, "Out of memory");
+        };
         const r = requests.mcpAppCallTool(s.server_name, name, s.app_session_id orelse "", args_val);
         const req_id = s.app.engine.call(r.method, r.params, .of(App, s.app, onToolCallReply)) orelse {
             owned_rpc_id.deinit(gpa);
+            gpa.free(tool_d);
             return s.replyError(id, host.rpc_err_failed, "The host couldn't complete the call.");
         };
-        s.app.mcp_apps.pending_tool_calls.put(gpa, req_id, .{ .session_id = s.id, .rpc_id = owned_rpc_id }) catch {
+        s.app.mcp_apps.pending_tool_calls.put(gpa, req_id, .{ .session_id = s.id, .rpc_id = owned_rpc_id, .tool = tool_d, .read_only = read_only }) catch {
             owned_rpc_id.deinit(gpa);
+            gpa.free(tool_d);
             return s.replyError(id, host.rpc_err_internal, "Out of memory");
         };
         s.in_flight += 1;
@@ -1064,7 +1119,7 @@ pub const Session = struct {
                 var arena: std.heap.ArenaAllocator = .init(gpa);
                 defer arena.deinit();
                 const args: ?json.Value = if (p.args_json) |raw| (json.parseFromSliceLeaky(json.Value, arena.allocator(), raw, .{}) catch null) else null;
-                s.dispatchTool(i, p.text, args);
+                s.dispatchTool(i, p.text, args, false);
             },
         }
         s.app.redraw();
@@ -1302,15 +1357,17 @@ fn onFetchReply(a: *App, id: u64, r: rpc.Reply) void {
 fn onToolCallReply(a: *App, id: u64, r: rpc.Reply) void {
     const kv = a.mcp_apps.pending_tool_calls.fetchRemove(id) orelse return;
     var pending = kv.value;
-    defer pending.rpc_id.deinit(a.gpa);
+    defer pending.deinit(a.gpa);
 
     const s = a.mcp_apps.sessions.get(pending.session_id) orelse return;
     if (s.in_flight > 0) s.in_flight -= 1;
-    const tool = if (s.activity) |act| act.toolName() else "";
+    // This call's own tool, not whichever the panel shows last.
+    const tool = pending.tool;
     switch (r) {
         .err => |msg| {
             const kind = classify(msg);
             s.activity = Activity.set(.failed, tool, errorDetail(msg));
+            if (pending.read_only) noteReadOnlyRun(s, tool, true);
             // The sentence stays in the panel; the app gets the code only.
             const to_app = appError(msg);
             s.replyError(pending.rpc_id.asRef(), to_app.code, to_app.text);
@@ -1327,7 +1384,12 @@ fn onToolCallReply(a: *App, id: u64, r: rpc.Reply) void {
         },
         .ok => |v| {
             s.session_refetched = false;
-            if (s.in_flight == 0) s.activity = null;
+            // A read-only run that went unasked says so, in the panel and
+            // under its tool row; nothing it runs goes unseen.
+            if (pending.read_only) {
+                s.activity = Activity.set(.read_only, tool, "");
+                noteReadOnlyRun(s, tool, false);
+            } else if (s.in_flight == 0) s.activity = null;
             const reply = host.buildRpcResultValue(a.gpa, pending.rpc_id.asRef(), v) catch return;
             defer a.gpa.free(reply);
             s.deliver(reply);

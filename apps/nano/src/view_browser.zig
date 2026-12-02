@@ -218,7 +218,10 @@ fn mcpActivity(c: *ui.Context, k: theme.Colors, act: mcp_apps.Activity) void {
             icons.icon(c, .@"danger-triangle", 12, k.warning, 0);
             ui.text(c, c.print("Blocked: {s} {s}", .{ tool, act.detailText() }), .{ .size = 11.5, .color = k.muted });
         },
-        .read_only => {},
+        .read_only => {
+            icons.icon(c, .check, 12, k.muted, 0);
+            ui.text(c, c.print("{s} ran · read-only", .{tool}), .{ .size = 11.5, .color = k.muted });
+        },
     }
 }
 

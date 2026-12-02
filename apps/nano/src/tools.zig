@@ -30,8 +30,7 @@ pub fn runs(buf: []Run, parts: []const tr.Part) []Run {
 /// A call whose result ships a live MCP app (its "Open app"): what the
 /// person came for, so it never folds into a group of calls.
 pub fn holdsApp(p: *const tr.Part) bool {
-    _ = p;
-    return false;
+    return p.kind == .tool and p.mcp_app != null;
 }
 
 pub const Split = struct { held: []tr.Part, apps: []tr.Part };
@@ -40,8 +39,18 @@ pub const Split = struct { held: []tr.Part, apps: []tr.Part };
 /// app calls (`holdsApp`) drawn as their own rows directly below it.
 /// `held` and `apps` each have room for `parts.len`.
 pub fn splitApps(held: []tr.Part, apps: []tr.Part, parts: []const tr.Part) Split {
-    @memcpy(held[0..parts.len], parts);
-    return .{ .held = held[0..parts.len], .apps = apps[0..0] };
+    var h: usize = 0;
+    var n: usize = 0;
+    for (parts) |*p| {
+        if (holdsApp(p)) {
+            apps[n] = p.*;
+            n += 1;
+        } else {
+            held[h] = p.*;
+            h += 1;
+        }
+    }
+    return .{ .held = held[0..h], .apps = apps[0..n] };
 }
 
 fn foldable(p: tr.Part) bool {

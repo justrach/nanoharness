@@ -44,10 +44,11 @@ pub fn isWork(ix: usize, p: *const tr.Part, reply_start: ?usize) bool {
     };
 }
 
-/// A saved view is what the person asked to see: it stays a row after the
-/// fold, never inside it.
+/// A saved view, or a call that ships a live MCP app (`tools.holdsApp`), is
+/// what the person asked to see: it stays a row after the fold, never
+/// inside it.
 pub fn isView(p: *const tr.Part) bool {
-    return p.kind == .tool and p.saved_view != null;
+    return p.kind == .tool and (p.saved_view != null or p.mcp_app != null);
 }
 
 /// Whether a turn's compact work group defaults to open.

@@ -89,8 +89,9 @@
             "resolved": true,
             "output": "12 seats left: rows C to F, aisle seats in C and E.",
             "call": {
-              "kind": "unknown",
-              "name": "mcp__seatmap__list_seats"
+              "kind": "mcp",
+              "server": "seatmap",
+              "tool": "list_seats"
             },
             "mcpApp": {
               "serverName": "seatmap",
@@ -116,7 +117,7 @@
       "expect": "Open app"
     },
     {
-      "expect": "Read 1 file · ran 1 command"
+      "expect": "Ran 1 command · read 1 file"
     },
     {
       "expectNot": "called 1 tool"

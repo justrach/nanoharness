@@ -122,8 +122,9 @@
             "resolved": true,
             "output": "12 seats left: rows C to F, aisle seats in C and E.",
             "call": {
-              "kind": "unknown",
-              "name": "mcp__seatmap__list_seats"
+              "kind": "mcp",
+              "server": "seatmap",
+              "tool": "list_seats"
             },
             "mcpApp": {
               "serverName": "seatmap",
