@@ -11,6 +11,7 @@ can drift without a test failing.
 | `theme.json` | the Codegraff Dark and Light roles (surfaces, text, accent and its glyph tones, status, borders, hover, diff, terminal colours) that `apps/nano/themes.json` resolves to | none | `apps/nano/src/parity.zig` |
 | `requests.json` | every request harness-nano sends the engine, as exact JSON | `crates/engine/tests/desktop_requests.rs` | `apps/nano/src/parity.zig` |
 | `agent-updates.json` | which agent-update phases appear in the checklist, including actionable manual checks with an unknown latest version | `crates/proto/src/agent.rs` | `apps/nano/src/agent_updates.zig` |
+| `mcp-apps.json` | which of an MCP app's tools the engine reports read-only from a server's `tools/list` (`readOnlyAppTools`), and which `tools/call`s the desktop then runs unasked (and the line each leaves), asks about, or refuses | `crates/engine/src/mcp_apps.rs` | `apps/nano/src/app_mcp_apps.zig` |
 | `build-wait.json` | the reserved live-only build-slot waiting record and timestamp validation | `crates/proto/src/build_wait.rs` | `apps/nano/src/app_progress.zig` |
 
 Run them:
@@ -20,6 +21,7 @@ cargo test -p harness-proto --test desktop_vectors
 cargo test -p harness-proto --lib build_wait
 cargo test -p harness-doc --test desktop_transcript_vectors
 cargo test -p harness-engine --test desktop_requests
+cargo test -p harness-engine --lib desktop_vectors_pin_which_app_tools_are_read_only
 cd apps/nano && zig build test
 ```
 

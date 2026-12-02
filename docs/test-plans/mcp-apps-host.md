@@ -78,9 +78,10 @@ gate in `syncNative` (offscreen tests have no web view; the scenes show it).
   `docs/test-plans/mcp-apps-security.md`; this plan covers the desktop's half
   of that contract (MA-27 to MA-34). The engine's session/tool-list cache is
   a follow-up.
-- `readOnlyAppTools` and `hasApps` come from the engine. Until an engine sends
-  them, every app tool call asks and every enabled, signed-in HTTP server
-  offers Apps.
+- `readOnlyAppTools` now comes from the engine (see
+  [`mcp-apps-row-and-readonly.md`](mcp-apps-row-and-readonly.md)). `hasApps`
+  still doesn't: every enabled, signed-in HTTP server offers Apps until its
+  list comes back empty.
 - Gestures come from the web view's own `mouseDown:`/`keyDown:`; the rule tests
   set the gesture time directly. No test drives a real click into WebKit.
 - iOS shows an app's tool row as a plain row; there is no hint there yet.

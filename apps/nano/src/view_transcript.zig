@@ -1127,7 +1127,17 @@ fn partRows(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, parts:
             const tail = e.status == .streaming and auto and for (parts[r.end..]) |next| {
                 if (next.kind != .text or std.mem.trim(u8, next.text.items, " \t\r\n").len > 0) break false;
             } else true;
-            group(c, a, k, e, parts[r.start..r.end], tail, at.chat_id);
+            // A call that ships an app stays its own row, with its "Open
+            // app", directly below the group; the group holds the rest.
+            const run = parts[r.start..r.end];
+            const held = c.alloc().alloc(tr.Part, run.len) catch return;
+            const apps = c.alloc().alloc(tr.Part, run.len) catch return;
+            const split = tools.splitApps(held, apps, run);
+            if (split.held.len > 0) group(c, a, k, e, split.held, tail, at.chat_id);
+            for (split.apps) |*app| {
+                ui.key(c, c.print("app-row-{s}-{s}", .{ e.id, app.id }));
+                treeRow(c, a, k, e, app, true, at.chat_id);
+            }
             continue;
         }
         if (p.kind == .image and ba_on and ri + 1 < runs.len) {

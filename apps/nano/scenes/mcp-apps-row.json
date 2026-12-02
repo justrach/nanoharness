@@ -1,0 +1,141 @@
+{
+  "width": 1280,
+  "height": 800,
+  "dark": false,
+  "scale": 2,
+  "surface": "opaque",
+  "workspaceScope": "local",
+  "transcriptCompactMode": false,
+  "devices": [
+    {
+      "id": "dev-syn",
+      "name": "Studio"
+    }
+  ],
+  "spaces": [
+    {
+      "id": "s",
+      "deviceId": "dev-syn",
+      "path": "/work/offsite",
+      "gitDetected": true
+    }
+  ],
+  "chats": [
+    {
+      "id": "a",
+      "deviceId": "dev-syn",
+      "title": "Pick seats for the offsite",
+      "archived": false,
+      "spaceId": "s",
+      "config": {
+        "harness": "graff",
+        "model": "synthetic-model",
+        "reasoning": null,
+        "modelOptions": {},
+        "sandbox": "workspace-write"
+      }
+    }
+  ],
+  "open": "a",
+  "replies": {
+    "FocusChat": {},
+    "WatchDocMessages": []
+  },
+  "transcripts": {
+    "a": [
+      {
+        "id": "prompt",
+        "role": "user",
+        "createdAt": 1793491200000,
+        "deviceId": "dev-syn",
+        "parts": [
+          {
+            "id": "text",
+            "kind": "text",
+            "text": "Which seats are left for the offsite?"
+          }
+        ]
+      },
+      {
+        "id": "reply",
+        "role": "assistant",
+        "status": "complete",
+        "durationMs": 3000,
+        "createdAt": 1793491203000,
+        "deviceId": "dev-syn",
+        "parts": [
+          {
+            "id": "read",
+            "kind": "tool",
+            "resolved": true,
+            "call": {
+              "kind": "readFile",
+              "path": "notes/offsite.md"
+            }
+          },
+          {
+            "id": "count",
+            "kind": "tool",
+            "resolved": true,
+            "output": "12",
+            "call": {
+              "kind": "exec",
+              "command": "grep -c open notes/seats.txt"
+            }
+          },
+          {
+            "id": "seats",
+            "kind": "tool",
+            "resolved": true,
+            "output": "12 seats left: rows C to F, aisle seats in C and E.",
+            "call": {
+              "kind": "mcp",
+              "server": "seatmap",
+              "tool": "list_seats"
+            },
+            "mcpApp": {
+              "serverName": "seatmap",
+              "resourceUri": "ui://seatmap/board.html",
+              "toolName": "list_seats",
+              "title": "Seat map"
+            }
+          },
+          {
+            "id": "say",
+            "kind": "text",
+            "text": "Twelve seats are left, in rows C to F. Open the seat map beside the chat to pick one."
+          }
+        ]
+      }
+    ]
+  },
+  "steps": [
+    {
+      "wait": 0.6
+    },
+    {
+      "expect": "Open app"
+    },
+    {
+      "expect": "Ran 1 command · read 1 file"
+    },
+    {
+      "expectNot": "called 1 tool"
+    },
+    {
+      "snap": "row-window"
+    },
+    {
+      "press": "ctrl+cmd+f"
+    },
+    {
+      "wait": 0.8
+    },
+    {
+      "expect": "Open app"
+    },
+    {
+      "snap": "row-fullscreen"
+    }
+  ]
+}

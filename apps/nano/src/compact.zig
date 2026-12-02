@@ -44,10 +44,11 @@ pub fn isWork(ix: usize, p: *const tr.Part, reply_start: ?usize) bool {
     };
 }
 
-/// A saved view is what the person asked to see: it stays a row after the
-/// fold, never inside it.
+/// A saved view, or a call that ships a live MCP app (`tools.holdsApp`), is
+/// what the person asked to see: it stays a row after the fold, never
+/// inside it.
 pub fn isView(p: *const tr.Part) bool {
-    return p.kind == .tool and p.saved_view != null;
+    return p.kind == .tool and (p.saved_view != null or p.mcp_app != null);
 }
 
 /// Whether a turn's compact work group defaults to open.
@@ -212,4 +213,20 @@ test "completed work-only turn defaults open so it never collapses to an empty r
     var live_turn = try entry(.streaming, &.{ .{ .tool, "" }, .{ .text, "Streaming" } });
     defer live_turn.deinit(testing.allocator);
     try testing.expect(defaultWorkOpen(live_turn.parts.items, true));
+}
+
+test "an app call stays a row after the compact fold, and the fold starts closed" {
+    var e = try entry(.complete, &.{ .{ .tool, "" }, .{ .tool, "" } });
+    defer e.deinit(testing.allocator);
+    const app = &e.parts.items[1];
+    app.mcp_app = .{
+        .server_name = try testing.allocator.dupe(u8, "seatmap"),
+        .resource_uri = try testing.allocator.dupe(u8, "ui://seatmap/board.html"),
+        .tool_name = try testing.allocator.dupe(u8, "list_seats"),
+    };
+    try testing.expect(!isView(&e.parts.items[0]));
+    try testing.expect(isView(app));
+    // Work and an app row, with no reply: the work line folds, as it does
+    // over a saved view, and the app's row shows below it.
+    try testing.expect(!defaultWorkOpen(e.parts.items, false));
 }
