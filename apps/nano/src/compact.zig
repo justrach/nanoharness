@@ -213,3 +213,19 @@ test "completed work-only turn defaults open so it never collapses to an empty r
     defer live_turn.deinit(testing.allocator);
     try testing.expect(defaultWorkOpen(live_turn.parts.items, true));
 }
+
+test "an app call stays a row after the compact fold, and the fold starts closed" {
+    var e = try entry(.complete, &.{ .{ .tool, "" }, .{ .tool, "" } });
+    defer e.deinit(testing.allocator);
+    const app = &e.parts.items[1];
+    app.mcp_app = .{
+        .server_name = try testing.allocator.dupe(u8, "seatmap"),
+        .resource_uri = try testing.allocator.dupe(u8, "ui://seatmap/board.html"),
+        .tool_name = try testing.allocator.dupe(u8, "list_seats"),
+    };
+    try testing.expect(!isView(&e.parts.items[0]));
+    try testing.expect(isView(app));
+    // Work and an app row, with no reply: the work line folds, as it does
+    // over a saved view, and the app's row shows below it.
+    try testing.expect(!defaultWorkOpen(e.parts.items, false));
+}

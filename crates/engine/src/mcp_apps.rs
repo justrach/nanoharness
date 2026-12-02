@@ -280,6 +280,35 @@ pub fn tool_is_app_visible(tool: &Value) -> bool {
     items.iter().any(|item| item.as_str() == Some("app"))
 }
 
+/// Whether the server's own `tools/list` entry marks `tool` read-only.
+pub fn tool_is_read_only(tool: &Value) -> bool {
+    let _ = tool;
+    false
+}
+
+/// An app's tools as `McpAppFetchResource` reports them: the ones the app
+/// may call, and those of them the desktop may run without asking.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AppToolLists {
+    pub allowed: Vec<String>,
+    pub read_only: Vec<String>,
+}
+
+/// The allowed and read-only lists from a server's `tools/list` result.
+pub fn app_tool_lists(tools: &[Value]) -> AppToolLists {
+    let allowed: Vec<String> = tools
+        .iter()
+        .filter(|t| tool_is_app_visible(t))
+        .filter_map(|t| t.get("name").and_then(Value::as_str))
+        .filter(|name| is_valid_mcp_tool_name(name))
+        .map(str::to_owned)
+        .collect();
+    AppToolLists {
+        allowed,
+        read_only: Vec::new(),
+    }
+}
+
 fn tool_resource_uri(tool: &Value) -> Option<&str> {
     tool.pointer("/_meta/ui/resourceUri")
         .and_then(Value::as_str)
@@ -1095,13 +1124,10 @@ pub async fn fetch_resource(
     }
 
     let tools = session.list_all_tools().await?;
-    let allowed_app_tools: Vec<String> = tools
-        .iter()
-        .filter(|t| tool_is_app_visible(t))
-        .filter_map(|t| t.get("name").and_then(Value::as_str))
-        .filter(|name| is_valid_mcp_tool_name(name))
-        .map(str::to_owned)
-        .collect();
+    let AppToolLists {
+        allowed: allowed_app_tools,
+        read_only: _,
+    } = app_tool_lists(&tools);
 
     let app_session_id = sessions.open(server_name, cwd, pinned, Instant::now());
     Ok(McpAppResource {
@@ -1112,6 +1138,7 @@ pub async fn fetch_resource(
         prefers_border: extract_prefers_border(item),
         csp: extract_csp(item),
         allowed_app_tools,
+        read_only_app_tools: Vec::new(),
         app_session_id,
         tool_input: None,
         tool_result: None,
@@ -1347,14 +1374,17 @@ mod tests {
                                     "tools": [
                                         {
                                             "name": "list_screens",
+                                            "annotations": { "readOnlyHint": true },
                                             "_meta": { "ui": { "resourceUri": "ui://mock/studio.html", "visibility": ["model", "app"] } }
                                         },
                                         {
                                             "name": "app_only_submit",
+                                            "annotations": { "readOnlyHint": "true" },
                                             "_meta": { "ui": { "visibility": ["app"] } }
                                         },
                                         {
                                             "name": "model_only_secret",
+                                            "annotations": { "readOnlyHint": true },
                                             "_meta": { "ui": { "visibility": ["model"] } }
                                         }
                                     ]
@@ -1482,6 +1512,99 @@ mod tests {
         ));
         assert!(!is_mcp_app_mime("text/html"));
         assert!(!is_mcp_app_mime("text/plain"));
+    }
+
+    /// `protocol/desktop/mcp-apps.json`: a server's `tools/list` result and
+    /// the lists `McpAppFetchResource` reports for it. harness-nano runs the
+    /// same file against what it does with the reply (`app_mcp_apps.zig`).
+    #[test]
+    fn desktop_vectors_pin_which_app_tools_are_read_only() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../protocol/desktop/mcp-apps.json"
+        );
+        let vectors: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let mut ran = 0;
+        for case in vectors["cases"].as_array().unwrap() {
+            let name = case["name"].as_str().unwrap();
+            let Some(tools) = case.get("tools").and_then(Value::as_array) else {
+                continue;
+            };
+            let lists = app_tool_lists(tools);
+            let reply = &case["reply"];
+            let strings = |v: &Value| -> Vec<String> {
+                v.as_array()
+                    .map(|a| a.iter().map(|s| s.as_str().unwrap().to_owned()).collect())
+                    .unwrap_or_default()
+            };
+            assert_eq!(lists.allowed, strings(&reply["allowedAppTools"]), "{name}");
+            assert_eq!(
+                lists.read_only,
+                strings(&reply["readOnlyAppTools"]),
+                "{name}"
+            );
+            ran += 1;
+        }
+        assert!(ran > 0, "no case lists a server's tools");
+    }
+
+    #[test]
+    fn only_a_true_read_only_hint_in_annotations_counts() {
+        assert!(tool_is_read_only(
+            &json!({ "name": "a", "annotations": { "readOnlyHint": true } })
+        ));
+        for tool in [
+            json!({ "name": "a" }),
+            json!({ "name": "a", "annotations": {} }),
+            json!({ "name": "a", "annotations": null }),
+            json!({ "name": "a", "annotations": { "readOnlyHint": false } }),
+            json!({ "name": "a", "annotations": { "readOnlyHint": "true" } }),
+            json!({ "name": "a", "annotations": { "readOnlyHint": 1 } }),
+            json!({ "name": "a", "annotations": { "readOnlyHint": [true] } }),
+            json!({ "name": "a", "readOnlyHint": true }),
+            json!({ "name": "a", "_meta": { "readOnlyHint": true } }),
+            json!({ "name": "a", "_meta": { "annotations": { "readOnlyHint": true } } }),
+        ] {
+            assert!(!tool_is_read_only(&tool), "{tool}");
+        }
+        // Read-only tools are a subset of the app's tools: a model-only one
+        // is neither, however it's annotated.
+        let lists = app_tool_lists(&[
+            json!({ "name": "seen", "annotations": { "readOnlyHint": true } }),
+            json!({ "name": "hidden", "annotations": { "readOnlyHint": true }, "_meta": { "ui": { "visibility": ["model"] } } }),
+            json!({ "name": "bad name!", "annotations": { "readOnlyHint": true } }),
+        ]);
+        assert_eq!(lists.allowed, vec!["seen"]);
+        assert_eq!(lists.read_only, vec!["seen"]);
+    }
+
+    #[tokio::test]
+    async fn a_fetch_reports_the_tools_its_server_marks_read_only() {
+        let (url, _srv) = spawn_mock_mcp_server(false).await;
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(home.path().join(".codegraff")).unwrap();
+        std::fs::write(
+            home.path().join(".codegraff/mcp.json"),
+            json!({ "mcpServers": { "mockapp": { "url": url } } }).to_string(),
+        )
+        .unwrap();
+        let sessions = McpAppSessions::default();
+        let res = fetch_resource(
+            &sessions,
+            home.path(),
+            None,
+            "mockapp",
+            "ui://mock/studio.html",
+            None,
+        )
+        .await
+        .unwrap();
+        // `list_screens` says `readOnlyHint: true`; `app_only_submit` says
+        // the string "true", and `model_only_secret` isn't the app's.
+        assert_eq!(res.allowed_app_tools, vec!["list_screens", "app_only_submit"]);
+        assert_eq!(res.read_only_app_tools, vec!["list_screens"]);
+        let wire = serde_json::to_value(&res).unwrap();
+        assert_eq!(wire["readOnlyAppTools"], json!(["list_screens"]));
     }
 
     #[tokio::test]

@@ -194,6 +194,19 @@ test "transcript: frames apply as the desktop applies them" {
                 try testing.expectEqual(int(x, "start"), @as(i64, @intCast(q.start)));
                 try testing.expectEqual(int(x, "end"), @as(i64, @intCast(q.end)));
             }
+            // Each tool part that ships an MCP app; none when it doesn't say.
+            const wa: []const json.Value = if (w.object.get("apps")) |q| q.array.items else &.{};
+            var got: usize = 0;
+            for (e.parts.items) |*p| if (p.mcp_app) |m| {
+                try testing.expect(got < wa.len);
+                const x = wa[got];
+                try testing.expectEqualStrings(str(x, "part"), p.id);
+                try testing.expectEqualStrings(str(x, "serverName"), m.server_name);
+                try testing.expectEqualStrings(str(x, "resourceUri"), m.resource_uri);
+                try testing.expectEqualStrings(str(x, "toolName"), m.tool_name);
+                got += 1;
+            };
+            try testing.expectEqual(wa.len, got);
         }
     }
 }

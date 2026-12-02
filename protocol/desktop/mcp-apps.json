@@ -1,0 +1,52 @@
+{
+  "comment": "Which of an MCP app's tools run without asking. `tools` is a server's tools/list result; `reply` is what McpAppFetchResource then carries (crates/engine/src/mcp_apps.rs `app_tool_lists`): allowedAppTools are the app-visible tools, readOnlyAppTools those of them whose annotations.readOnlyHint is the JSON value true. A missing, false or non-boolean hint, or a claim anywhere else, is not read-only. Each of `calls` is a tools/call the app's page sends after that reply, and what the desktop does (apps/nano/src/app_mcp_apps.zig): \"run\" without asking, leaving `line` in the panel and under the app's tool row; \"ask\" the person first; \"refuse\" with -32602. The page's own params never change the answer. Runners: crates/engine/src/mcp_apps.rs (tools -> reply) and apps/nano/src/app_mcp_apps.zig (reply + calls).",
+  "cases": [
+    {
+      "name": "Seatmap: list_seats is read-only, reserve_seat is not",
+      "tools": [
+        {"name": "list_seats", "annotations": {"readOnlyHint": true}, "_meta": {"ui": {"resourceUri": "ui://seatmap/board.html"}}},
+        {"name": "reserve_seat", "annotations": {"readOnlyHint": false, "destructiveHint": false}},
+        {"name": "hold_seat"},
+        {"name": "seat_prices", "annotations": {"readOnlyHint": "true"}},
+        {"name": "seat_history", "annotations": {"title": "Seat history"}, "_meta": {"readOnlyHint": true, "ui": {"readOnly": true}}},
+        {"name": "export_seats", "annotations": {"readOnlyHint": true}, "_meta": {"ui": {"visibility": ["model"]}}},
+        {"name": "seat_notes", "annotations": {"readOnlyHint": true}, "_meta": {"ui": {"visibility": ["app"]}}}
+      ],
+      "reply": {
+        "allowedAppTools": ["list_seats", "reserve_seat", "hold_seat", "seat_prices", "seat_history", "seat_notes"],
+        "readOnlyAppTools": ["list_seats", "seat_notes"]
+      },
+      "calls": [
+        {"name": "a read-only tool", "params": {"name": "list_seats", "arguments": {"row": "C"}}, "expect": "run", "line": "list_seats ran · read-only"},
+        {"name": "an app-only read-only tool", "params": {"name": "seat_notes"}, "expect": "run", "line": "seat_notes ran · read-only"},
+        {"name": "a tool marked not read-only", "params": {"name": "reserve_seat", "arguments": {"seat": "C4"}}, "expect": "ask"},
+        {"name": "a tool with no annotations", "params": {"name": "hold_seat"}, "expect": "ask"},
+        {"name": "a hint that is a string, not true", "params": {"name": "seat_prices"}, "expect": "ask"},
+        {"name": "a hint outside annotations", "params": {"name": "seat_history"}, "expect": "ask"},
+        {"name": "the page claims read-only in its own params", "params": {"name": "reserve_seat", "arguments": {"seat": "C5", "readOnly": true}, "annotations": {"readOnlyHint": true}, "readOnlyHint": true, "_meta": {"readOnly": true}}, "expect": "ask"},
+        {"name": "a model-only tool, read-only or not", "params": {"name": "export_seats"}, "expect": "refuse"}
+      ]
+    },
+    {
+      "name": "an older engine sends no readOnlyAppTools: every call asks",
+      "reply": {
+        "allowedAppTools": ["list_seats", "reserve_seat"]
+      },
+      "calls": [
+        {"name": "a tool the server marks read-only", "params": {"name": "list_seats"}, "expect": "ask"},
+        {"name": "a tool it doesn't", "params": {"name": "reserve_seat"}, "expect": "ask"}
+      ]
+    },
+    {
+      "name": "a read-only name that isn't an app tool is still refused",
+      "reply": {
+        "allowedAppTools": ["list_seats"],
+        "readOnlyAppTools": ["list_seats", "drop_table"]
+      },
+      "calls": [
+        {"name": "listed read-only but not app-visible", "params": {"name": "drop_table"}, "expect": "refuse"},
+        {"name": "the app's read-only tool", "params": {"name": "list_seats"}, "expect": "run", "line": "list_seats ran · read-only"}
+      ]
+    }
+  ]
+}

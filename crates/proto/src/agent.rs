@@ -652,6 +652,11 @@ pub struct McpAppResource {
     pub csp: McpAppCsp,
     #[serde(default)]
     pub allowed_app_tools: Vec<String>,
+    /// The allowed tools whose `tools/list` entry the server marks read-only
+    /// (`annotations.readOnlyHint: true`): the desktop runs these without
+    /// asking. Only the engine's reading of the server decides this.
+    #[serde(default)]
+    pub read_only_app_tools: Vec<String>,
     /// Opaque engine-side session pinned to the server's resolved URL and
     /// auth decision at fetch time; every `McpAppCallTool` for this app
     /// presents it.
