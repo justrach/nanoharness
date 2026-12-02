@@ -357,6 +357,109 @@ test "current reply stays near the top instead of following growing work to the 
     }
 }
 
+/// Appends `lines` synthetic paragraphs to the live reply's text part,
+/// whose text is `len.*` bytes long before and after.
+fn grow(a: *App, len: *usize, lines: usize) !void {
+    const line = "\\n\\nAnother synthetic line of the streaming reply.";
+    const line_len = "\n\nAnother synthetic line of the streaming reply.".len;
+    var frame: std.ArrayList(u8) = .empty;
+    defer frame.deinit(testing.allocator);
+    try frame.appendSlice(testing.allocator,
+        \\{"append":[{"entry":"reply","part":"p","text":"
+    );
+    for (0..lines) |_| try frame.appendSlice(testing.allocator, line);
+    len.* += lines * line_len;
+    try frame.print(testing.allocator, "\",\"len\":{d}}}]}}", .{len.*});
+    try apply(a, frame.items);
+}
+
+test "following a streaming reply never offers Scroll to bottom; scrolling away does" {
+    // `NANO_SCROLL_PILL_SNAP_DIR=dir` saves what each case looks like.
+    const dir: ?[]const u8 = if (std.c.getenv("NANO_SCROLL_PILL_SNAP_DIR")) |d| std.mem.span(d) else null;
+    for ([_]bool{ false, true }) |dark| for ([_]bool{ false, true }) |full_screen| try followStream(dark, full_screen, dir);
+}
+
+/// Saves the frame as `<dir>/<name>-<light|dark>-<window|fullscreen>.png`.
+fn snapCase(t: *ui.Tester, dir: ?[]const u8, name: []const u8, dark: bool, full_screen: bool) !void {
+    const d = dir orelse return;
+    var path: [1024]u8 = undefined;
+    try t.screenshot(try std.fmt.bufPrint(&path, "{s}/{s}-{s}-{s}.png", .{ d, name, if (dark) "dark" else "light", if (full_screen) "fullscreen" else "window" }));
+}
+
+fn followStream(dark: bool, full_screen: bool, dir: ?[]const u8) !void {
+    @import("theme.zig").registerFonts();
+    var a: App = .init(testing.allocator, testing.io, 1);
+    defer a.deinit();
+    // A live window: the followed end glides to new content (`glide_salt`).
+    a.offscreen = false;
+    a.dark = dark;
+    a.view.sidebar_open = false;
+    a.settings.set(.transcript_compact_mode, false);
+    a.openChat("synthetic-follow", null);
+    try apply(&a,
+        \\{"reset":[
+        \\ {"id":"prompt","role":"user","parts":[{"id":"p","kind":"text","text":"Synthetic prompt to follow"}]},
+        \\ {"id":"reply","role":"assistant","status":"streaming","parts":[{"id":"p","kind":"text","text":"Synthetic reply begins"}]}]}
+    );
+    var len: usize = "Synthetic reply begins".len;
+    var t: ui.Tester = undefined;
+    try t.init(testing.allocator, .init(&a, @import("view.zig").view), .{ .width = 900, .height = 750, .dark = dark });
+    defer t.deinit();
+    if (full_screen) a.applyFullScreenState(true);
+    t.settle(1);
+    try grow(&a, &len, 40);
+    t.settle(1);
+    const box = a.view.jump_box;
+
+    // The reader asks to follow the end.
+    const offer = jumpButton(&t) orelse return error.MissingBottomChoice;
+    t.click(offer.x + offer.w / 2, offer.y + offer.h / 2);
+    t.settle(1);
+    try testing.expect(t.ctx.scroll_follow.get(box) orelse false);
+
+    // Following: each chunk lands below the end before the view glides to
+    // it. That is not scrolled away, so the chip never shows.
+    for (0..24) |chunk| {
+        try grow(&a, &len, 1 + chunk % 3);
+        for (0..3) |f| {
+            t.frame();
+            // The frame after a chunk lays out is the first to draw its
+            // distance from the end.
+            if (chunk == 0 and f == 1) try snapCase(&t, dir, "following", dark, full_screen);
+            try testing.expect(t.ctx.scroll_follow.get(box) orelse false);
+            if (jumpButton(&t) != null) {
+                std.debug.print("chip shown while following: chunk {d} frame {d}, {d} from the end\n", .{ chunk, f, a.view.jump_distance });
+                return error.ChipWhileFollowing;
+            }
+        }
+    }
+
+    // Scrolled away from the newest content: the chip shows and stays as
+    // the reply keeps growing below.
+    t.scroll(450, 300, 300);
+    t.frame();
+    try testing.expect(!(t.ctx.scroll_follow.get(box) orelse true));
+    try testing.expect(jumpButton(&t) != null);
+    for (0..6) |_| {
+        try grow(&a, &len, 1);
+        t.frame();
+        try testing.expect(jumpButton(&t) != null);
+    }
+    try snapCase(&t, dir, "away", dark, full_screen);
+
+    // Back at the bottom by hand: following again, and the chip goes.
+    t.scroll(450, 300, -100_000);
+    t.frame();
+    try testing.expect(t.ctx.scroll_follow.get(box) orelse false);
+    for (0..12) |_| {
+        try grow(&a, &len, 2);
+        for (0..2) |_| {
+            t.frame();
+            try testing.expect(jumpButton(&t) == null);
+        }
+    }
+}
+
 test "build.zig keeps src/main.zig as the single root module so std and nanoui never split across optimize modes" {
     const build_src = try std.Io.Dir.cwd().readFileAlloc(testing.io, "build.zig", testing.allocator, .limited(1 << 16));
     defer testing.allocator.free(build_src);
