@@ -46,10 +46,63 @@ Shared data: `protocol/desktop/mcp-apps.json` (new) and a case in
 | RO-8 | An app opened from Settings (no tool row) runs a read-only tool | Its panel says so; no tool row gets a line | rule | `an app opened from Settings shows its read-only runs in its panel, not on a tool row` |
 | RO-9 | An app runs more than 64 distinct read-only tools | 64 lines kept, oldest out first | rule | `the read-only runs kept are bounded, oldest first out` |
 | RO-10 | The person opens the app from its row; the app runs `list_seats`, then `reserve_seat`; the tab closes; the chat changes and comes back | No question for `list_seats`; its line in the panel and under the row; `reserve_seat` asks and leaves no line; the row keeps its line after the tab closes and after the switch | UI tree, state | `a read-only run shows a quiet line under its tool row, and stays after the app's tab closes` |
+| RO-12 | The app fires two read-only calls before either answers (added by the breaker) | Each reply is put on its own tool's line, not on the tool the panel showed last | rule | `two read-only calls at once each leave their own line` |
 | RO-11 | Renders the line and the question that remains | Light and Dark, window and fullscreen | scene | `scenes/mcp-apps-readonly.json`, `scenes/mcp-apps-readonly-dark.json` |
 
 Each scene drives the app's frame with the snap step `{"mcpAppMessage": …}`
 (`apps/nano/src/snap.zig`): offscreen there is no WebKit.
+
+## Mutation pass
+
+One mutant at a time on the committed implementation, run against the
+narrow tests (`cargo test -p harness-engine --lib mcp_apps`; Zig
+`zig build test-build -Dtest-filter=read-only` or `=app`), then reverted.
+Tried 20, killed 20, surviving 0.
+
+| # | Mutant | Killed by |
+|---|---|---|
+| R1 | Engine: a missing `readOnlyHint` counts as read-only | `only_a_true_read_only_hint_in_annotations_counts`, `desktop_vectors_pin_which_app_tools_are_read_only` |
+| R2 | Engine: a string hint counts | the two above, `a_fetch_reports_the_tools_its_server_marks_read_only` |
+| R3 | Engine: read-only taken from every tool, not only the app's | the three above, `lists_fetches_sanitizes_and_calls_visible_tools_only` |
+| Z1 | Desktop: the page's own `annotations.readOnlyHint` in its `tools/call` skips the question | `a page's own read-only claim never skips the question`, the vector runner |
+| Z2 | Desktop: a reply without `readOnlyAppTools` treats every allowed tool as read-only | the vector runner (older-engine case) |
+| Z3 | Desktop: every allowed tool runs unasked | the vector runner, the page-claim test, the UI test, `a tool not marked read-only waits for the person; …` |
+| Z4 | Desktop: a read-only name skips the allowlist | the vector runner (`drop_table` case) |
+| Z5 | Desktop: no line is left for a read-only run (the panel still says so) | the vector runner and four more |
+| Z6 | Desktop: a tool allowed with "Always" counts as read-only | `a read-only run leaves a quiet line; an asked or allowed one doesn't; …` |
+| Z7 | Desktop: a failed read-only run reads "ran" | the same |
+| Z8 | Desktop: lines ignore which tool row the app came from | `an app opened from Settings shows its read-only runs in its panel, not on a tool row` |
+| Z9 | Desktop: kept runs unbounded | `the read-only runs kept are bounded, oldest first out` |
+| Z10 | Desktop: repeats not counted | `repeated read-only runs share one line with a count` |
+| Z11 | Desktop: the tool row doesn't draw its lines | `a read-only run shows a quiet line under its tool row, …` |
+| Z12 | Desktop: the app call folds into the group again | five tests in `tests_ui_mcp_app_rows.zig`, the updated surfaces test |
+| Z13 | Desktop: compact mode folds the app call | `an app call stays a row after the compact fold, …`, `compact mode keeps the app call's row …` |
+| Z14 | Desktop: "Open app" target back to 28 pt | `the Open app control's target is at least 32 points` |
+| Z15 | Desktop: a failed app call folds away | `a tool row with an mcp app keeps its output and opens the app from its own control` |
+| Z16 | Desktop: an empty group is still drawn for an app-only run | the same (index out of bounds) |
+| Z17 | Desktop: a reply's tool taken from the panel's latest line | `two read-only calls at once each leave their own line` (RO-12, added by the breaker) |
+
+Attack pass: two read-only calls in flight at once were attributed to
+whichever tool the panel showed last (the reply handler read the tool from
+the panel's activity line). The implementer's change already keeps the
+tool on each pending call; RO-12 now pins it and kills Z17. Tool names
+past 64 bytes are cut in the panel's line (as before) but kept whole under
+the row; the engine only passes names of 1 to 128 characters from
+`[A-Za-z0-9._:-]`, so right-to-left or other non-ASCII names never arrive.
+
+## Commands
+
+```bash
+scripts/heavy-build.sh cargo test -p harness-engine --lib mcp_apps
+scripts/heavy-build.sh cargo test -p harness-doc --test desktop_transcript_vectors
+cd apps/nano
+../../scripts/heavy-build.sh zig build test-build -Dtest-filter="read-only"
+zig-out/bin/test
+../../scripts/heavy-build.sh zig build test-build -Dtest-filter="app"
+zig-out/bin/test
+../../scripts/heavy-build.sh zig build snap -- scenes/mcp-apps-row.json /tmp/mcp-apps-row
+../../scripts/heavy-build.sh zig build snap -- scenes/mcp-apps-readonly.json /tmp/mcp-apps-readonly
+```
 
 ## Not covered here, and why
 
