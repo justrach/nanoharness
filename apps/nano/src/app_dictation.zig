@@ -21,17 +21,21 @@ pub const State = struct {
     /// On-device dictation (Apple Silicon Macs).
     local: Local = .{},
 
+    /// Stops every producer: the existing path's session, the speech
+    /// engine's thread and the download's (joined, before the workers'
+    /// inbox is drained).
     pub fn stopRunning(s: *State) void {
         if (s.running) |r| {
             r.cancel();
             r.destroy();
             s.running = null;
         }
+        s.local.stop();
     }
 
     pub fn deinit(s: *State, gpa: std.mem.Allocator) void {
         s.stopRunning();
-        if (s.local.root) |r| gpa.free(r);
+        s.local.deinit(gpa);
         s.partial.deinit(gpa);
         if (s.probed.load(.acquire) == 1) {
             gpa.free(s.runtime.codex);
@@ -41,8 +45,10 @@ pub const State = struct {
 };
 
 /// At launch, off the main thread: whether this device can dictate
-/// (`probe_dictation`).
+/// (`probe_dictation`). On-device dictation's model is looked for now (a
+/// few stats).
 pub fn probe(a: *App) void {
+    refreshLocal(a);
     const env = a.env orelse return;
     const job = a.gpa.create(Probe) catch return;
     job.* = .{ .app = a };
@@ -107,9 +113,11 @@ const Probe = struct {
     }
 };
 
-/// The mic shows where dictation can run, and while a session is live.
+/// The mic shows where a press goes somewhere (this Mac, Settings to get
+/// its model, or the existing path), and while a session is live.
 pub fn shown(a: *const App) bool {
-    return a.dictation.running != null or a.dictation.probed.load(.acquire) == 1;
+    if (a.dictation.running != null or a.dictation.local.session != .off) return true;
+    return routeFor(a) != .none;
 }
 
 /// The mic clicked.
@@ -121,6 +129,19 @@ pub fn toggle(a: *App) void {
             s.finishing = true;
         } else r.cancel();
         return a.redraw();
+    }
+    if (s.local.session != .off) return localToggle(a);
+    switch (routeFor(a)) {
+        .local => return localStart(a),
+        // On, without its model: never the path that sends audio off the
+        // Mac in its place.
+        .setup => {
+            a.settings.setSection(.harnesses);
+            @import("view_settings.zig").open(a);
+            a.setNotice(setup_text);
+            return a.redraw();
+        },
+        .hosted, .none => {},
     }
     if (s.probed.load(.acquire) != 1) return a.setNotice(dictation.unavailableMessage(error.Unavailable));
     const env = a.env orelse return;
@@ -238,75 +259,513 @@ pub const Local = struct {
     mic: ?local.Mic = null,
     /// Tests: adjusts each new download (its address, converter, disk).
     prepare: ?*const fn (*dl.Download) void = null,
+    /// The card's line for a refused start (killswitch, disk, folder).
+    refusal: [240]u8 = undefined,
+    refusal_len: usize = 0,
+    /// A failed conversion's error name.
+    detail: [96]u8 = undefined,
+    detail_len: usize = 0,
+    /// An unload queued and not yet done.
+    unloading: bool = false,
+    /// Turn the switch on once the download or import installs.
+    enable_on_install: bool = false,
+    /// What this App made, and frees.
+    gpa: ?std.mem.Allocator = null,
+    parakeet: ?*local.Parakeet = null,
+    recorder: if (local.supported) ?*mac.Recorder else void = if (local.supported) null else {},
+
+    /// Ends a take (its samples dropped) and joins the engine's and the
+    /// download's threads.
+    pub fn stop(l: *Local) void {
+        if (l.session == .listening) if (l.captureOf()) |cap| {
+            const samples = cap.stop(cap.ctx, std.heap.page_allocator);
+            std.heap.page_allocator.free(samples);
+        };
+        l.session = .off;
+        if (l.engine) |e| e.stop();
+        if (l.download) |d| {
+            d.cancel();
+            d.join();
+        }
+    }
+
+    pub fn deinit(l: *Local, gpa: std.mem.Allocator) void {
+        l.stop();
+        if (l.engine) |e| gpa.destroy(e);
+        if (l.parakeet) |p| gpa.destroy(p);
+        if (l.download) |d| {
+            d.deinit();
+            gpa.destroy(d);
+        }
+        if (local.supported) if (l.recorder) |r| {
+            r.deinit();
+            gpa.destroy(r);
+        };
+        if (l.root) |r| gpa.free(r);
+        l.* = .{};
+    }
+
+    /// Where takes come from: a test's, else the Mac's microphone (never
+    /// in a test build: no test may open it).
+    fn captureOf(l: *Local) ?local.Capture {
+        if (l.capture) |c| return c;
+        if (comptime !local.supported or builtin.is_test) return null;
+        const gpa = l.gpa orelse return null;
+        const r = l.recorder orelse blk: {
+            const r = gpa.create(mac.Recorder) catch return null;
+            r.* = .{ .gpa = gpa };
+            l.recorder = r;
+            break :blk r;
+        };
+        return r.capture();
+    }
+
+    fn micOf(l: *const Local) ?local.Mic {
+        if (l.mic) |m| return m;
+        if (comptime !local.supported or builtin.is_test) return null;
+        return mac.mic;
+    }
 };
 
+const builtin = @import("builtin");
+const mac = if (local.supported) @import("dictation_mac.zig") else struct {};
+
+pub const setup_text = "Dictation model isn't downloaded yet. Open Settings → Agents to download it.";
+const microphone_text = "The microphone could not be opened. Check that Harness may use it in System Settings.";
+const microphone_settings = "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone";
+/// How long "Didn't catch anything." stays.
+const nothing_s: f64 = 3;
+
 pub fn routeFor(a: *const App) local.Route {
-    _ = a;
-    return .none;
+    return local.route(local.supported, a.settings.get(.local_dictation), a.dictation.local.installed, a.dictation.probed.load(.acquire) == 1);
 }
 
 /// The composer's caption for on-device dictation, if one shows.
 pub fn caption(a: *const App) ?[]const u8 {
-    _ = a;
-    return null;
+    const l = &a.dictation.local;
+    return switch (l.session) {
+        .listening => if (l.model_state == .loading) "Loading speech model…" else "Listening — click the mic to stop",
+        .transcribing => "Transcribing…",
+        .off => if (l.nothing_until != null) "Didn't catch anything." else null,
+    };
 }
 
 /// The idle unload, the two-minute cap, the caption's expiry and the
 /// download's progress; the next time it wants to look.
 pub fn tick(a: *App, now: f64) ?f64 {
-    _ = a;
-    _ = now;
-    return null;
+    if (comptime !local.supported) return null;
+    a.now = now;
+    const l = &a.dictation.local;
+    var next: ?f64 = null;
+    if (l.nothing_until) |t| {
+        if (now >= t) {
+            l.nothing_until = null;
+            a.redraw();
+        } else next = soonest(next, t);
+    }
+    if (l.session == .listening) if (l.captureOf()) |cap| {
+        a.dictation.level = cap.level(cap.ctx);
+        if (local.takeFull(cap.heard(cap.ctx))) finishTake(a) else next = soonest(next, now + 0.1);
+        a.redraw();
+    };
+    if (l.session == .off and l.model_state == .ready and !l.unloading) if (l.last_used) |used| {
+        if (local.unloadDue(used, now)) {
+            if (l.engine) |e| e.unload();
+            l.unloading = true;
+            l.last_used = null;
+        } else next = soonest(next, local.unloadAt(used));
+    };
+    if (l.download) |d| if (d.running()) {
+        l.part_bytes = d.partBytes();
+        next = soonest(next, now + 0.5);
+        a.redraw();
+    };
+    return next;
 }
 
-/// Waits for the engine's and the download's work and delivers it (tests).
+fn soonest(next: ?f64, t: f64) f64 {
+    return if (next) |n| @min(n, t) else t;
+}
+
+/// Waits for the engine's and the download's work and delivers it (tests,
+/// scenes).
 pub fn settleLocal(a: *App) void {
+    const l = &a.dictation.local;
+    if (l.download) |d| d.join();
+    if (l.engine) |e| e.waitIdle();
     a.workers.drain();
+    pump(a);
 }
 
-/// The card's switch.
+/// The press, on the local route: the microphone's permission, then a take.
+fn localStart(a: *App) void {
+    const l = &a.dictation.local;
+    l.nothing_until = null;
+    const mic = l.micOf() orelse return micRefused(a);
+    switch (mic.status(mic.ctx)) {
+        .granted => beginTake(a),
+        .denied => micRefused(a),
+        .unknown => mic.ask(mic.ctx, .{ .ctx = a, .func = micAnswered }),
+    }
+}
+
+fn micAnswered(ctx: *anyopaque, granted: bool) void {
+    const a: *App = @ptrCast(@alignCast(ctx));
+    if (granted) beginTake(a) else micRefused(a);
+    a.redraw();
+}
+
+fn micRefused(a: *App) void {
+    a.setNoticeLink(microphone_text, "Open System Settings", microphone_settings);
+    a.redraw();
+}
+
+fn modelFolder(a: *App, buf: []u8) ?[]const u8 {
+    const l = &a.dictation.local;
+    if (l.root == null) refreshLocal(a);
+    const r = l.root orelse return null;
+    return std.fmt.bufPrint(buf, "{s}/{s}", .{ r, l.model.id }) catch null;
+}
+
+fn beginTake(a: *App) void {
+    const l = &a.dictation.local;
+    if (l.session != .off) return;
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const folder = modelFolder(a, &buf) orelse return a.setNotice(setup_text);
+    const e = ensureEngine(a) orelse return a.setNotice("The speech engine couldn't start.");
+    const cap = l.captureOf() orelse return micRefused(a);
+    cap.start(cap.ctx) catch return micRefused(a);
+    // Lazily, on the first press: loaded (and warmed) while the person
+    // speaks; the take waits behind it on the engine's queue.
+    if (l.model_state != .ready or l.unloading) {
+        l.model_state = .loading;
+        e.load(folder);
+    }
+    l.session = .listening;
+    a.dictation.level = 0;
+    a.redraw();
+}
+
+/// The mic clicked during a local take: listening, it finishes; while
+/// transcribing, it cancels (the words, when they come, are dropped).
+fn localToggle(a: *App) void {
+    const l = &a.dictation.local;
+    switch (l.session) {
+        .listening => finishTake(a),
+        .transcribing => {
+            l.take_id += 1;
+            l.session = .off;
+        },
+        .off => {},
+    }
+    a.redraw();
+}
+
+fn finishTake(a: *App) void {
+    const l = &a.dictation.local;
+    const cap = l.captureOf() orelse {
+        l.session = .off;
+        return;
+    };
+    const samples = cap.stop(cap.ctx, a.gpa);
+    a.dictation.level = 0;
+    const e = l.engine orelse {
+        a.gpa.free(samples);
+        l.session = .off;
+        return;
+    };
+    switch (local.verdict(samples)) {
+        .too_short, .silent => {
+            a.gpa.free(samples);
+            l.session = .off;
+            heardNothing(a);
+        },
+        .speech => {
+            l.take_id += 1;
+            e.transcribe(l.take_id, samples);
+            l.session = .transcribing;
+        },
+    }
+    a.redraw();
+}
+
+fn heardNothing(a: *App) void {
+    a.dictation.local.nothing_until = a.now + nothing_s;
+}
+
+fn ensureEngine(a: *App) ?*local.Engine {
+    const l = &a.dictation.local;
+    if (l.engine) |e| return e;
+    l.gpa = a.gpa;
+    const backend = l.backend orelse blk: {
+        const p = a.gpa.create(local.Parakeet) catch return null;
+        p.* = .{ .gpa = a.gpa, .io = a.io };
+        l.parakeet = p;
+        break :blk p.backend();
+    };
+    const e = a.gpa.create(local.Engine) catch return null;
+    e.* = .{ .gpa = a.gpa, .io = a.io, .backend = backend, .notify = .{ .ctx = a, .func = woke } };
+    e.start() catch {
+        a.gpa.destroy(e);
+        return null;
+    };
+    l.engine = e;
+    return e;
+}
+
+/// From the engine's or the download's thread: look again, on the main one.
+const Wake = struct {
+    a: *App,
+    message: Message = .{ .finish = delivered },
+};
+
+fn woke(ctx: *anyopaque) void {
+    const a: *App = @ptrCast(@alignCast(ctx));
+    const w = std.heap.page_allocator.create(Wake) catch return;
+    w.* = .{ .a = a };
+    a.workers.post(&w.message);
+}
+
+fn delivered(message: *Message, apply_result: bool) void {
+    const w: *Wake = @fieldParentPtr("message", message);
+    defer std.heap.page_allocator.destroy(w);
+    if (apply_result) pump(w.a);
+}
+
+/// The engine's and the download's news, on the main thread.
+fn pump(a: *App) void {
+    const l = &a.dictation.local;
+    if (l.engine) |e| {
+        switch (e.status.load(.acquire)) {
+            .empty => if (l.model_state != .loading) {
+                l.model_state = .unloaded;
+                l.unloading = false;
+            },
+            .loading => l.model_state = .loading,
+            .ready => if (l.model_state != .ready) {
+                l.model_state = .ready;
+                l.last_used = a.now;
+            },
+            .failed => if (l.model_state != .failed) {
+                l.model_state = .failed;
+                loadFailed(a, e.failureText());
+            },
+        }
+        while (e.take()) |r| {
+            defer a.gpa.free(r.text);
+            // Cancelled, or a take from before.
+            if (r.id != l.take_id or l.session != .transcribing) continue;
+            l.session = .off;
+            l.last_used = a.now;
+            const words = std.mem.trim(u8, r.text, " \t\r\n");
+            if (r.failed) {
+                a.setNotice("The speech model couldn't transcribe that take.");
+            } else if (words.len == 0) heardNothing(a) else insert(a, words);
+        }
+    }
+    if (l.download) |d| {
+        const was = l.phase;
+        l.phase = d.phase.load(.acquire);
+        l.part_bytes = d.partBytes();
+        const detail = d.failureText();
+        const n = @min(detail.len, l.detail.len);
+        @memcpy(l.detail[0..n], detail[0..n]);
+        l.detail_len = n;
+        if (l.phase == .installed and was != .installed) {
+            l.installed = d.installed();
+            if (l.installed and l.enable_on_install) a.settings.set(.local_dictation, true);
+            l.enable_on_install = false;
+        }
+    }
+    a.redraw();
+}
+
+/// Loading failed: the take ends, nothing is sent anywhere, and the
+/// notice says how to put it right.
+fn loadFailed(a: *App, name: []const u8) void {
+    const l = &a.dictation.local;
+    if (l.session == .listening) if (l.captureOf()) |cap| a.gpa.free(cap.stop(cap.ctx, a.gpa));
+    l.session = .off;
+    l.take_id += 1;
+    var buf: [200]u8 = undefined;
+    a.setNotice(std.fmt.bufPrint(&buf, "The speech model couldn't be loaded ({s}). Remove it in Settings → Agents and download it again.", .{name}) catch "The speech model couldn't be loaded. Remove it in Settings → Agents and download it again.");
+}
+
+fn ensureDownload(a: *App) ?*dl.Download {
+    const l = &a.dictation.local;
+    if (l.download) |d| return d;
+    if (l.root == null) refreshLocal(a);
+    const r = l.root orelse return null;
+    const d = a.gpa.create(dl.Download) catch return null;
+    d.* = dl.Download.init(a.gpa, a.io, r, l.model) catch {
+        a.gpa.destroy(d);
+        return null;
+    };
+    d.notify = .{ .ctx = a, .func = woke };
+    if (l.prepare) |prep| prep(d);
+    l.gpa = a.gpa;
+    l.download = d;
+    return d;
+}
+
+/// The card's switch. On: the model is downloaded (turning it on is the
+/// opt-in); refused, it stays off and the card says why. Off: a download
+/// in progress pauses; the model stays until removed.
 pub fn setLocalEnabled(a: *App, on: bool) void {
-    _ = a;
-    _ = on;
+    const l = &a.dictation.local;
+    l.refusal_len = 0;
+    if (!on) {
+        a.settings.set(.local_dictation, false);
+        l.enable_on_install = false;
+        if (l.session != .off) {
+            if (l.session == .listening) if (l.captureOf()) |cap| a.gpa.free(cap.stop(cap.ctx, a.gpa));
+            l.session = .off;
+            l.take_id += 1;
+        }
+        if (l.download) |d| d.cancel();
+        return a.redraw();
+    }
+    if (l.installed) {
+        a.settings.set(.local_dictation, true);
+        return a.redraw();
+    }
+    startDownload(a);
 }
 
+fn startDownload(a: *App) void {
+    const l = &a.dictation.local;
+    l.refusal_len = 0;
+    const d = ensureDownload(a) orelse return setCardFailure(a, "Harness couldn't find its data folder to keep the speech model in.");
+    d.env = @import("privacy.zig").Env.fromMap(a.env);
+    if (d.start()) |refusal| return refused(a, refusal);
+    a.settings.set(.local_dictation, true);
+    l.enable_on_install = true;
+    l.phase = .downloading;
+    l.part_bytes = d.partBytes();
+    a.redraw();
+}
+
+fn refused(a: *App, refusal: dl.Refusal) void {
+    var buf: [240]u8 = undefined;
+    setCardFailure(a, switch (refusal) {
+        .off => |why| why,
+        .no_space => |space| dl.noSpaceText(&buf, space),
+        .busy => "The speech model is already being downloaded.",
+        .missing => dl.missing_text,
+    });
+}
+
+/// Resume, and "Download again" after a failed check.
 pub fn resumeDownload(a: *App) void {
-    _ = a;
+    startDownload(a);
 }
 
 pub fn cancelDownload(a: *App) void {
-    _ = a;
+    const l = &a.dictation.local;
+    if (l.download) |d| d.cancel() else if (l.phase == .downloading) l.phase = .paused;
+    a.redraw();
 }
 
+/// Remove and Remove model: the download, the staging folder and the
+/// model deleted, and the switch off.
 pub fn removeModel(a: *App) void {
-    _ = a;
+    const l = &a.dictation.local;
+    if (l.session == .listening) if (l.captureOf()) |cap| a.gpa.free(cap.stop(cap.ctx, a.gpa));
+    l.session = .off;
+    l.take_id += 1;
+    if (l.engine) |e| {
+        e.unload();
+        e.waitIdle();
+        l.model_state = .unloaded;
+        l.unloading = false;
+        l.last_used = null;
+    }
+    if (ensureDownload(a)) |d| d.remove();
+    l.installed = false;
+    l.phase = .idle;
+    l.part_bytes = 0;
+    l.refusal_len = 0;
+    l.detail_len = 0;
+    l.enable_on_install = false;
+    a.settings.set(.local_dictation, false);
+    a.redraw();
 }
 
+/// "Choose folder…": a copy the person already has, through the same check.
 pub fn importFolder(a: *App, folder: []const u8) void {
-    _ = a;
-    _ = folder;
+    const l = &a.dictation.local;
+    l.refusal_len = 0;
+    const d = ensureDownload(a) orelse return setCardFailure(a, "Harness couldn't find its data folder to keep the speech model in.");
+    if (d.importFrom(folder)) |refusal| return refused(a, refusal);
+    l.enable_on_install = true;
+    l.phase = .checking;
+    a.redraw();
 }
 
-/// Where the model lives, and whether it's there.
+/// Picks the folder, then imports it.
+pub fn chooseFolder(a: *App) void {
+    const nanoui = @import("nanoui");
+    const paths = (nanoui.dialog.open(a.gpa, .{
+        .title = "Choose the folder with the speech model",
+        .button = "Choose",
+        .files = false,
+        .directories = true,
+    }) catch return) orelse return;
+    defer nanoui.dialog.freePaths(a.gpa, paths);
+    if (paths.len == 0) return;
+    importFolder(a, paths[0]);
+}
+
+/// Where the model lives, and whether it's there (and a download left
+/// part way by an earlier session, paused).
 pub fn refreshLocal(a: *App) void {
-    _ = a;
+    if (comptime !local.supported) return;
+    const l = &a.dictation.local;
+    if (l.root == null) {
+        const data = a.settings.dataDir() orelse blk: {
+            if (a.env) |env| if (env.get("HARNESS_DATA_DIR")) |dir| if (dir.len > 0) break :blk dir;
+            return;
+        };
+        var buf: [std.fs.max_path_bytes]u8 = undefined;
+        const r = models.root(&buf, data) catch return;
+        l.root = a.gpa.dupe(u8, r) catch return;
+    }
+    const paths = models.Paths.init(a.gpa, l.root.?, l.model) catch return;
+    defer paths.deinit(a.gpa);
+    l.installed = models.installed(a.io, paths.folder, l.model);
+    if (l.installed) {
+        if (l.phase == .idle) l.phase = .installed;
+        return;
+    }
+    const part = std.Io.Dir.cwd().statFile(a.io, paths.part, .{}) catch return;
+    l.part_bytes = part.size;
+    if (l.phase == .idle and part.size > 0) l.phase = .paused;
 }
 
 /// The card's line for a refused start, if any.
 pub fn cardFailure(a: *const App) ?[]const u8 {
-    _ = a;
-    return null;
+    const l = &a.dictation.local;
+    return if (l.refusal_len == 0) null else l.refusal[0..l.refusal_len];
 }
 
 pub fn setCardFailure(a: *App, text: []const u8) void {
-    _ = a;
-    _ = text;
+    const l = &a.dictation.local;
+    const n = @min(text.len, l.refusal.len);
+    @memcpy(l.refusal[0..n], text[0..n]);
+    l.refusal_len = n;
+    a.redraw();
 }
 
 /// A failed conversion's error, for the card.
 pub fn setFailureDetail(a: *App, text: []const u8) void {
-    _ = a;
-    _ = text;
+    const l = &a.dictation.local;
+    const n = @min(text.len, l.detail.len);
+    @memcpy(l.detail[0..n], text[0..n]);
+    l.detail_len = n;
+}
+
+pub fn failureDetail(a: *const App) []const u8 {
+    return a.dictation.local.detail[0..a.dictation.local.detail_len];
 }
 
 const testing = std.testing;

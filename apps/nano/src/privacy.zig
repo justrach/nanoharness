@@ -79,7 +79,8 @@ pub fn updateChecksOffIn(map: ?*const std.process.Environ.Map) ?[]const u8 {
 /// Settings: refused under either killswitch, with the reason. Null when it
 /// may run.
 pub fn modelDownloadsOff(env: Env) ?[]const u8 {
-    _ = env;
+    if (flagOn(env.offline)) return "Speech model downloads are off because HARNESS_OFFLINE is on.";
+    if (flagOn(env.dnt)) return "Speech model downloads are off because DO_NOT_TRACK is on.";
     return null;
 }
 

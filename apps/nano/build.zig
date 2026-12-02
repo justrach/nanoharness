@@ -364,6 +364,9 @@ pub fn build(b: *std.Build) void {
         // Rust's catch_unwind boundary needs the platform unwinder. Zig
         // supplies libunwind on Linux; libc alone does not export _Unwind_*.
         if (target.result.os.tag == .linux) artifact.root_module.linkSystemLibrary("unwind", .{});
+        // On-device dictation's microphone (AudioQueue, its device list)
+        // and its permission (AVCaptureDevice).
+        if (local_dictation) for ([_][]const u8{ "AudioToolbox", "CoreAudio", "AVFoundation" }) |name| artifact.root_module.linkFramework(name, .{});
         if (target.result.os.tag == .windows) {
             // Rust's native-static-libs, in addition to the matching CRT.
             for ([_][]const u8{ "kernel32", "ntdll", "userenv", "ws2_32", "dbghelp" }) |library| artifact.root_module.linkSystemLibrary(library, .{});

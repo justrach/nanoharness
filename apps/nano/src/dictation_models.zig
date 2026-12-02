@@ -38,9 +38,11 @@ pub const parakeet: Model = .{
     .url = "https://huggingface.co/handy-computer/parakeet-unified-en-0.6b-gguf/resolve/7e948f21b7bdbac698d3318db9d350f1096f3b6c/parakeet-unified-en-0.6b-Q8_0.gguf",
     .sha256 = "4b50b6dd862bf6e346929aaf4f5eaacec003bfa3f56462d6c874b41ef2f38795",
     .bytes = 731_357_568,
-    .converted_bytes = 0,
-    .weights_sha256 = "",
-    .config_sha256 = "",
+    // nanoattention 0.3.5's conversion of that file, measured: weights
+    // 765,267,748 bytes, config 11,226.
+    .converted_bytes = 765_278_974,
+    .weights_sha256 = "6f27fc942a6a642d3035a49e71bd7f67194e2e15b19d7168774613462ca5364e",
+    .config_sha256 = "7b9382903ec937f814ca056c65f7829b6d82ed27f6c27bea47792788a69180c0",
 };
 
 pub const weights_name = "model.safetensors";
@@ -57,41 +59,82 @@ pub const Marker = struct {
 
 /// The marker's text: one `key value` line each.
 pub fn formatMarker(buf: []u8, m: Marker) ![]const u8 {
-    _ = buf;
-    _ = m;
-    return error.Unimplemented;
+    return std.fmt.bufPrint(buf, "sha256 {s}\nweights {d}\nconfig {d}\nengine {s}\n", .{ m.sha256, m.weights_bytes, m.config_bytes, m.engine });
 }
 
-/// The marker read back; null for anything else.
+/// The marker read back; null for anything else. Its strings point into `text`.
 pub fn parseMarker(text: []const u8) ?Marker {
-    _ = text;
-    return null;
+    var sha: ?[]const u8 = null;
+    var weights: ?u64 = null;
+    var config: ?u64 = null;
+    var engine: ?[]const u8 = null;
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |raw| {
+        const line = std.mem.trim(u8, raw, " \r\t");
+        if (line.len == 0) continue;
+        const space = std.mem.indexOfScalar(u8, line, ' ') orelse return null;
+        const key = line[0..space];
+        const value = std.mem.trim(u8, line[space + 1 ..], " ");
+        if (std.mem.eql(u8, key, "sha256")) {
+            sha = value;
+        } else if (std.mem.eql(u8, key, "weights")) {
+            weights = std.fmt.parseInt(u64, value, 10) catch return null;
+        } else if (std.mem.eql(u8, key, "config")) {
+            config = std.fmt.parseInt(u64, value, 10) catch return null;
+        } else if (std.mem.eql(u8, key, "engine")) {
+            engine = value;
+        } else return null;
+    }
+    return .{
+        .sha256 = sha orelse return null,
+        .weights_bytes = weights orelse return null,
+        .config_bytes = config orelse return null,
+        .engine = engine orelse return null,
+    };
 }
 
 /// Whether a marker vouches for these files: the pinned hash, this engine,
 /// and the sizes the files have now.
 pub fn markerMatches(m: ?Marker, model: Model, weights_bytes: ?u64, config_bytes: ?u64) bool {
-    _ = m;
-    _ = model;
-    _ = weights_bytes;
-    _ = config_bytes;
-    return true;
+    const marker = m orelse return false;
+    const w = weights_bytes orelse return false;
+    const c = config_bytes orelse return false;
+    return std.mem.eql(u8, marker.sha256, model.sha256) and
+        std.mem.eql(u8, marker.engine, engine_tag) and
+        marker.weights_bytes == w and marker.config_bytes == c;
 }
 
 /// Whether `folder` holds the model, verified: both files, and a marker
 /// that matches them.
 pub fn installed(io: std.Io, folder: []const u8, model: Model) bool {
-    _ = io;
-    _ = folder;
-    _ = model;
-    return false;
+    var path: [std.fs.max_path_bytes]u8 = undefined;
+    const marker_path = std.fmt.bufPrint(&path, "{s}/" ++ marker_name, .{folder}) catch return false;
+    var text: [512]u8 = undefined;
+    const marker = readSmall(io, marker_path, &text) orelse return false;
+    return markerMatches(parseMarker(marker), model, fileSize(io, folder, weights_name), fileSize(io, folder, config_name));
+}
+
+/// A regular file's size, `folder/name`; null when it isn't one.
+pub fn fileSize(io: std.Io, folder: []const u8, name: []const u8) ?u64 {
+    var path: [std.fs.max_path_bytes]u8 = undefined;
+    const p = std.fmt.bufPrint(&path, "{s}/{s}", .{ folder, name }) catch return null;
+    const st = std.Io.Dir.cwd().statFile(io, p, .{}) catch return null;
+    if (st.kind != .file) return null;
+    return st.size;
+}
+
+fn readSmall(io: std.Io, path: []const u8, buf: []u8) ?[]const u8 {
+    const file = std.Io.Dir.cwd().openFile(io, path, .{}) catch return null;
+    defer file.close(io);
+    var reader = file.readerStreaming(io, &.{});
+    const n = reader.interface.readSliceShort(buf) catch return null;
+    return buf[0..n];
 }
 
 /// `{data_dir}/models/dictation`.
 pub fn root(buf: []u8, data_dir: []const u8) ![]const u8 {
-    _ = buf;
-    _ = data_dir;
-    return error.Unimplemented;
+    const dir = if (data_dir.len > 1) std.mem.trimEnd(u8, data_dir, "/") else data_dir;
+    return std.fmt.bufPrint(buf, "{s}/models/dictation", .{dir});
 }
 
 /// Where a model's files are, under `root`.
@@ -104,10 +147,11 @@ pub const Paths = struct {
     staging: []const u8,
 
     pub fn init(gpa: std.mem.Allocator, model_root: []const u8, model: Model) !Paths {
-        _ = gpa;
-        _ = model_root;
-        _ = model;
-        return error.Unimplemented;
+        const folder = try std.fmt.allocPrint(gpa, "{s}/{s}", .{ model_root, model.id });
+        errdefer gpa.free(folder);
+        const part = try std.fmt.allocPrint(gpa, "{s}.gguf.part", .{folder});
+        errdefer gpa.free(part);
+        return .{ .folder = folder, .part = part, .staging = try std.fmt.allocPrint(gpa, "{s}.new", .{folder}) };
     }
 
     pub fn deinit(p: Paths, gpa: std.mem.Allocator) void {
@@ -119,8 +163,7 @@ pub const Paths = struct {
 
 /// Bytes as whole decimal megabytes, as Finder counts them (rounded).
 pub fn mb(bytes: u64) u64 {
-    _ = bytes;
-    return 0;
+    return (bytes + 500_000) / 1_000_000;
 }
 
 const testing = std.testing;

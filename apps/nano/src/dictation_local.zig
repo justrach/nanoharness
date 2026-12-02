@@ -28,11 +28,8 @@ pub const Route = enum {
 /// Local only with the switch on and the model installed; with the switch
 /// on and no model, setup, never the existing path in its place.
 pub fn route(apple_silicon: bool, enabled: bool, installed: bool, cli_probed: bool) Route {
-    _ = apple_silicon;
-    _ = enabled;
-    _ = installed;
-    _ = cli_probed;
-    return .none;
+    if (apple_silicon and enabled) return if (installed) .local else .setup;
+    return if (cli_probed) .hosted else .none;
 }
 
 pub const sample_rate = 16000;
@@ -47,14 +44,14 @@ pub const Verdict = enum { too_short, silent, speech };
 
 /// Whether a take goes to the model.
 pub fn verdict(samples: []const f32) Verdict {
-    _ = samples;
-    return .speech;
+    if (samples.len < min_take_samples) return .too_short;
+    for (samples) |s| if (@abs(s) > silence_peak) return .speech;
+    return .silent;
 }
 
 /// Whether a take has reached its two minutes.
 pub fn takeFull(heard: usize) bool {
-    _ = heard;
-    return false;
+    return heard >= max_take_samples;
 }
 
 /// The model unloads after five minutes unused.
@@ -62,14 +59,12 @@ pub const idle_unload_s: f64 = 5 * 60;
 
 /// When a model last used at `last_used` (seconds) unloads.
 pub fn unloadAt(last_used: f64) f64 {
-    _ = last_used;
-    return 0;
+    return last_used + idle_unload_s;
 }
 
 pub fn unloadDue(last_used: ?f64, now: f64) bool {
-    _ = last_used;
-    _ = now;
-    return false;
+    const used = last_used orelse return false;
+    return now >= unloadAt(used);
 }
 
 /// What computes: nanoattention's Parakeet, or a canned answer in tests.
@@ -107,48 +102,147 @@ pub const Engine = struct {
     /// The last failed load's error name.
     failure: [64]u8 = undefined,
     failure_len: std.atomic.Value(usize) = .init(0),
+    mu: std.Io.Mutex = .init,
+    /// Work arrived, or quit.
+    cv: std.Io.Condition = .init,
+    /// The queue ran dry.
+    idle_cv: std.Io.Condition = .init,
+    jobs: std.ArrayList(Job) = .empty,
+    results: std.ArrayList(Result) = .empty,
+    /// A job is out of the queue and running.
+    busy: bool = false,
+    quit: bool = false,
+    thread: ?std.Thread = null,
+
+    const Job = union(enum) {
+        load: []u8,
+        take: struct { id: u64, samples: []f32 },
+        unload,
+    };
 
     /// Starts the thread (16 MB of stack). The engine must not move afterwards.
     pub fn start(e: *Engine) !void {
-        _ = e;
-        return error.Unimplemented;
+        e.thread = try std.Thread.spawn(.{ .stack_size = 16 << 20 }, run, .{e});
     }
 
     /// Finishes the job in hand, drops the rest, frees the model.
     pub fn stop(e: *Engine) void {
-        _ = e;
+        const t = e.thread orelse return;
+        e.mu.lockUncancelable(e.io);
+        e.quit = true;
+        e.cv.signal(e.io);
+        e.mu.unlock(e.io);
+        t.join();
+        e.thread = null;
+        for (e.jobs.items) |j| e.drop(j);
+        e.jobs.deinit(e.gpa);
+        for (e.results.items) |r| e.gpa.free(r.text);
+        e.results.deinit(e.gpa);
     }
 
     /// Loads (and warms) the model in `dir` after the work in hand.
     pub fn load(e: *Engine, dir: []const u8) void {
-        _ = e;
-        _ = dir;
+        const copy = e.gpa.dupe(u8, dir) catch return e.fail("OutOfMemory");
+        e.status.store(.loading, .release);
+        e.push(.{ .load = copy });
     }
 
     /// Frees the model after the work in hand.
     pub fn unload(e: *Engine) void {
-        _ = e;
+        e.push(.unload);
     }
 
     /// Queues a take; `samples` becomes the engine's (its `gpa`).
     pub fn transcribe(e: *Engine, id: u64, samples: []f32) void {
-        e.gpa.free(samples);
-        _ = id;
+        e.push(.{ .take = .{ .id = id, .samples = samples } });
     }
 
     /// The next finished take, if one waits.
     pub fn take(e: *Engine) ?Result {
-        _ = e;
-        return null;
+        e.mu.lockUncancelable(e.io);
+        defer e.mu.unlock(e.io);
+        if (e.results.items.len == 0) return null;
+        return e.results.orderedRemove(0);
     }
 
     /// Blocks until no job is queued or running (tests and shutdown).
     pub fn waitIdle(e: *Engine) void {
-        _ = e;
+        if (e.thread == null) return;
+        e.mu.lockUncancelable(e.io);
+        defer e.mu.unlock(e.io);
+        while (e.jobs.items.len > 0 or e.busy) e.idle_cv.waitUncancelable(e.io, &e.mu);
     }
 
     pub fn failureText(e: *const Engine) []const u8 {
         return e.failure[0..e.failure_len.load(.acquire)];
+    }
+
+    fn fail(e: *Engine, name: []const u8) void {
+        const n = @min(name.len, e.failure.len);
+        @memcpy(e.failure[0..n], name[0..n]);
+        e.failure_len.store(n, .release);
+        e.status.store(.failed, .release);
+    }
+
+    fn push(e: *Engine, job: Job) void {
+        e.mu.lockUncancelable(e.io);
+        defer e.mu.unlock(e.io);
+        e.jobs.append(e.gpa, job) catch return e.drop(job);
+        e.cv.signal(e.io);
+    }
+
+    fn drop(e: *Engine, job: Job) void {
+        switch (job) {
+            .load => |p| e.gpa.free(p),
+            .take => |t| e.gpa.free(t.samples),
+            .unload => {},
+        }
+    }
+
+    fn run(e: *Engine) void {
+        while (true) {
+            e.mu.lockUncancelable(e.io);
+            while (e.jobs.items.len == 0 and !e.quit) e.cv.waitUncancelable(e.io, &e.mu);
+            if (e.quit) {
+                e.mu.unlock(e.io);
+                // A model's GPU objects stay with the thread that made them.
+                return e.backend.unload(e.backend.ctx);
+            }
+            const job = e.jobs.orderedRemove(0);
+            e.busy = true;
+            e.mu.unlock(e.io);
+            e.work(job);
+            e.drop(job);
+            e.mu.lockUncancelable(e.io);
+            e.busy = false;
+            if (e.jobs.items.len == 0) e.idle_cv.broadcast(e.io);
+            e.mu.unlock(e.io);
+            if (e.notify) |n| n.func(n.ctx);
+        }
+    }
+
+    fn work(e: *Engine, job: Job) void {
+        switch (job) {
+            .load => |dir| {
+                if (e.backend.load(e.backend.ctx, dir)) |_| {
+                    e.failure_len.store(0, .release);
+                    e.status.store(.ready, .release);
+                } else |err| e.fail(@errorName(err));
+            },
+            .unload => {
+                e.backend.unload(e.backend.ctx);
+                e.status.store(.empty, .release);
+            },
+            .take => |t| {
+                var result: Result = .{ .id = t.id, .text = &.{} };
+                if (e.backend.transcribe(e.backend.ctx, e.gpa, t.samples)) |text| {
+                    result.text = text;
+                } else |_| result.failed = true;
+                e.mu.lockUncancelable(e.io);
+                defer e.mu.unlock(e.io);
+                e.results.append(e.gpa, result) catch e.gpa.free(result.text);
+            },
+        }
     }
 };
 
@@ -163,22 +257,35 @@ pub const Parakeet = struct {
     }
 
     fn load(ctx: *anyopaque, dir: []const u8) anyerror!void {
-        _ = ctx;
-        _ = dir;
-        return error.Unimplemented;
+        const x: *Parakeet = @ptrCast(@alignCast(ctx));
+        unload(ctx);
+        const model = try asr.Model.load(x.gpa, x.io, dir);
+        x.model = model;
+        // A second and a half of silence through it: Metal builds each
+        // kernel on its first use, and the first take should not wait.
+        const quiet = try x.gpa.alloc(f32, warm_up_samples);
+        defer x.gpa.free(quiet);
+        @memset(quiet, 0);
+        if (model.transcribe(x.gpa, quiet, .{})) |warm| warm.deinit(x.gpa) else |_| {}
     }
 
     fn transcribe(ctx: *anyopaque, gpa: std.mem.Allocator, samples: []const f32) anyerror![]u8 {
-        _ = ctx;
-        _ = gpa;
-        _ = samples;
-        return error.Unimplemented;
+        const x: *Parakeet = @ptrCast(@alignCast(ctx));
+        const model = x.model orelse return error.NoModel;
+        const result = try model.transcribe(gpa, samples, .{});
+        gpa.free(result.tokens);
+        return result.text;
     }
 
     fn unload(ctx: *anyopaque) void {
-        _ = ctx;
+        const x: *Parakeet = @ptrCast(@alignCast(ctx));
+        if (x.model) |m| m.deinit();
+        x.model = null;
     }
 };
+
+/// The warm-up's silence: a second and a half.
+pub const warm_up_samples = sample_rate * 3 / 2;
 
 /// Where takes come from: the Mac's microphone, or made-up samples in tests.
 pub const Capture = struct {
@@ -343,7 +450,6 @@ test "on-device dictation: the engine loads, warms, answers by number, and unloa
     try testing.expectEqual(@as(u64, 1), none.id);
 
     e.load("/synthetic/model");
-    try testing.expectEqual(Status.loading, e.status.load(.acquire));
     e.transcribe(2, try gpa.alloc(f32, 320));
     e.waitIdle();
     try testing.expectEqual(Status.ready, e.status.load(.acquire));
@@ -364,6 +470,21 @@ test "on-device dictation: the engine loads, warms, answers by number, and unloa
     e.waitIdle();
     try testing.expectEqual(Status.failed, e.status.load(.acquire));
     try testing.expectEqualStrings("SyntheticLoadFailure", e.failureText());
+}
+
+test "on-device dictation: a queued load reads loading until the engine's thread has done it" {
+    const gpa = testing.allocator;
+    var echo: Echo = .{};
+    var e: Engine = .{ .gpa = gpa, .io = testing.io, .backend = echo.backend() };
+    // Queued before the thread exists: nothing can have run it yet.
+    e.load("/synthetic/model");
+    try testing.expectEqual(Status.loading, e.status.load(.acquire));
+    try testing.expectEqual(@as(u32, 0), echo.loads);
+    try e.start();
+    defer e.stop();
+    e.waitIdle();
+    try testing.expectEqual(Status.ready, e.status.load(.acquire));
+    try testing.expectEqual(@as(u32, 1), echo.loads);
 }
 
 test "on-device dictation: the real backend refuses a folder with no model" {

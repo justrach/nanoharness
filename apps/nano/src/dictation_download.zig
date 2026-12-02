@@ -58,43 +58,36 @@ pub const Resume = enum {
 };
 
 pub fn resumeFor(part: ?u64, total: u64) Resume {
-    _ = part;
-    _ = total;
-    return .fresh;
+    const have = part orelse return .fresh;
+    if (have == 0) return .fresh;
+    if (have < total) return .resume_at;
+    if (have == total) return .verify;
+    return .discard;
 }
 
 /// How much is here, 0 to 1.
 pub fn progress(part: u64, total: u64) f32 {
-    _ = part;
-    _ = total;
-    return 0;
+    if (total == 0) return 0;
+    return @floatCast(@min(1.0, @as(f64, @floatFromInt(part)) / @as(f64, @floatFromInt(total))));
 }
 
-/// The disk the rest of the download and the converted copy need.
+/// The disk the rest of the download and the converted copy need. A part
+/// bigger than the file is discarded, so all of it is needed again.
 pub fn spaceNeeded(model: models.Model, part: u64) u64 {
-    _ = model;
-    _ = part;
-    return 0;
+    const kept = if (part > model.bytes) 0 else part;
+    return model.bytes - kept + model.converted_bytes;
 }
 
 pub fn downloadingText(buf: []u8, part: u64, total: u64) []const u8 {
-    _ = buf;
-    _ = part;
-    _ = total;
-    return "";
+    return std.fmt.bufPrint(buf, "Downloading speech model… {d} of {d} MB", .{ models.mb(part), models.mb(total) }) catch "Downloading speech model…";
 }
 
 pub fn pausedText(buf: []u8, part: u64, total: u64) []const u8 {
-    _ = buf;
-    _ = part;
-    _ = total;
-    return "";
+    return std.fmt.bufPrint(buf, "Download paused at {d} of {d} MB.", .{ models.mb(part), models.mb(total) }) catch "Download paused.";
 }
 
 pub fn noSpaceText(buf: []u8, space: Space) []const u8 {
-    _ = buf;
-    _ = space;
-    return "";
+    return std.fmt.bufPrint(buf, "Not enough free space: the speech model needs {d} MB and {d} MB is free.", .{ models.mb(space.need), models.mb(space.free) }) catch "Not enough free space for the speech model.";
 }
 
 pub const failed_check_text = "The download failed its check and was deleted.";
@@ -106,12 +99,40 @@ pub const missing_text = "That folder has no copy of the speech model. Choose a 
 /// HTTPS only, redirects included; a connect timeout and a stall timeout.
 /// `out` must hold at least 32 entries.
 pub fn curlArgv(out: [][]const u8, offset_buf: []u8, url: []const u8, part: []const u8, offset: u64) [][]const u8 {
-    _ = out;
-    _ = offset_buf;
-    _ = url;
-    _ = part;
-    _ = offset;
-    return &.{};
+    const fixed = [_][]const u8{
+        "/usr/bin/curl",
+        "--fail",
+        "--silent",
+        "--location",
+        "--proto",
+        "=https",
+        "--proto-redir",
+        "=https",
+        "--tlsv1.2",
+        "--connect-timeout",
+        "20",
+        // Under 1 KB/s for 30 s is a stall: stop, keep the part.
+        "--speed-limit",
+        "1024",
+        "--speed-time",
+        "30",
+        "--write-out",
+        "%{http_code}",
+        "--output",
+        part,
+    };
+    var n: usize = 0;
+    for (fixed) |arg| {
+        out[n] = arg;
+        n += 1;
+    }
+    if (offset > 0) {
+        out[n] = "--continue-at";
+        out[n + 1] = std.fmt.bufPrint(offset_buf, "{d}", .{offset}) catch "0";
+        n += 2;
+    }
+    out[n] = url;
+    return out[0 .. n + 1];
 }
 
 /// What follows one curl run.
@@ -120,12 +141,15 @@ pub const Next = enum { verify, restart, paused, not_found };
 /// After curl exits with `exit` (`null`: killed), having reported `http`,
 /// for a fetch from `offset`; `restarted` once a fetch already started over.
 pub fn after(exit: ?u8, http: u16, offset: u64, restarted: bool, canceled: bool) Next {
-    _ = exit;
-    _ = http;
-    _ = offset;
-    _ = restarted;
-    _ = canceled;
-    return .verify;
+    if (canceled) return .paused;
+    if (http == 404 or http == 410) return .not_found;
+    // A range asked for and answered with the whole file (curl's 33,
+    // "server doesn't seem to support byte ranges", or a 200 it took).
+    const code = exit orelse return .paused;
+    const range_ignored = offset > 0 and (code == 33 or http == 200);
+    if (range_ignored) return if (restarted) .paused else .restart;
+    if (code == 0) return .verify;
+    return .paused;
 }
 
 pub const Converter = *const fn (gpa: Allocator, io: std.Io, gguf_path: []const u8, out_dir: []const u8) anyerror!void;
@@ -173,21 +197,35 @@ pub const Download = struct {
 
     /// Starts (or resumes) the download; null when it started.
     pub fn start(d: *Download) ?Refusal {
-        _ = d;
-        return .busy;
+        // A user-started product download, but still a call out: off
+        // under either killswitch, with the reason.
+        if (@import("privacy.zig").modelDownloadsOff(d.env)) |why| return .{ .off = why };
+        if (d.running()) return .busy;
+        const need = spaceNeeded(d.model, d.partBytes());
+        if (d.free_space(d.io, d.root)) |free| if (free < need) return .{ .no_space = .{ .need = need, .free = free } };
+        return d.spawn(.download, "");
     }
 
     /// Installs the copy in `folder` (the published file, or a converted
-    /// copy) through the same check; null when it started.
+    /// copy) through the same check; null when it started. The person's
+    /// own files are only read.
     pub fn importFrom(d: *Download, folder: []const u8) ?Refusal {
-        _ = d;
-        _ = folder;
-        return .busy;
+        if (d.running()) return .busy;
+        var buf: [std.fs.max_path_bytes]u8 = undefined;
+        const gguf = std.fmt.bufPrint(&buf, "{s}/{s}", .{ folder, d.model.file_name }) catch return .missing;
+        const has_gguf = isFile(d.io, gguf);
+        const has_converted = models.fileSize(d.io, folder, models.weights_name) != null and models.fileSize(d.io, folder, models.config_name) != null;
+        if (!has_gguf and !has_converted) return .missing;
+        if (d.free_space(d.io, d.root)) |free| if (free < d.model.converted_bytes) return .{ .no_space = .{ .need = d.model.converted_bytes, .free = free } };
+        return d.spawn(if (has_gguf) .import_gguf else .import_converted, folder);
     }
 
     /// Stops the download; what came is kept for a resume.
     pub fn cancel(d: *Download) void {
-        _ = d;
+        if (!d.running()) return;
+        d.canceled.store(true, .release);
+        const pid = d.pid.load(.acquire);
+        if (pid > 0) _ = std.c.kill(pid, .TERM);
     }
 
     /// Waits for the thread to end.
@@ -198,12 +236,19 @@ pub const Download = struct {
 
     /// Deletes the download, the staging folder and the model.
     pub fn remove(d: *Download) void {
-        _ = d;
+        d.cancel();
+        d.join();
+        const cwd = std.Io.Dir.cwd();
+        cwd.deleteFile(d.io, d.paths.part) catch {};
+        cwd.deleteTree(d.io, d.paths.staging) catch {};
+        cwd.deleteTree(d.io, d.paths.folder) catch {};
+        d.failure_len = 0;
+        d.phase.store(.idle, .release);
     }
 
     pub fn partBytes(d: *const Download) u64 {
-        _ = d;
-        return 0;
+        const st = std.Io.Dir.cwd().statFile(d.io, d.paths.part, .{}) catch return 0;
+        return st.size;
     }
 
     pub fn installed(d: *const Download) bool {
@@ -213,25 +258,266 @@ pub const Download = struct {
     pub fn failureText(d: *const Download) []const u8 {
         return d.failure[0..d.failure_len];
     }
+
+    /// Downloading, checking or converting: one at a time.
+    pub fn running(d: *const Download) bool {
+        return switch (d.phase.load(.acquire)) {
+            .downloading, .checking, .installing => true,
+            else => false,
+        };
+    }
+
+    const Job = enum { download, import_gguf, import_converted };
+
+    fn spawn(d: *Download, job: Job, folder: []const u8) ?Refusal {
+        // The last run's thread has set its phase; let it go.
+        d.join();
+        d.canceled.store(false, .release);
+        d.failure_len = 0;
+        const copy = d.gpa.dupe(u8, folder) catch return .busy;
+        d.phase.store(if (job == .download) .downloading else .checking, .release);
+        d.thread = std.Thread.spawn(.{}, work, .{ d, job, copy }) catch {
+            d.gpa.free(copy);
+            d.phase.store(.paused, .release);
+            return .busy;
+        };
+        return null;
+    }
+
+    fn work(d: *Download, job: Job, folder: []u8) void {
+        defer d.gpa.free(folder);
+        const end: Phase = switch (job) {
+            .download => d.fetch(),
+            .import_gguf => d.importGguf(folder),
+            .import_converted => d.importConverted(folder),
+        } catch |err| blk: {
+            d.setFailure(@errorName(err));
+            break :blk if (job == .download) .paused else .failed_install;
+        };
+        d.pid.store(0, .release);
+        d.phase.store(end, .release);
+        d.tell();
+    }
+
+    fn tell(d: *Download) void {
+        if (d.notify) |n| n.func(n.ctx);
+    }
+
+    fn enter(d: *Download, phase: Phase) void {
+        d.phase.store(phase, .release);
+        d.tell();
+    }
+
+    fn setFailure(d: *Download, text: []const u8) void {
+        const n = @min(text.len, d.failure.len);
+        @memcpy(d.failure[0..n], text[0..n]);
+        d.failure_len = n;
+    }
+
+    /// Fetch, check, convert: the model folder appears only whole.
+    fn fetch(d: *Download) !Phase {
+        const cwd = std.Io.Dir.cwd();
+        try cwd.createDirPath(d.io, d.root);
+        var restarted = false;
+        while (true) {
+            const have = d.partBytes();
+            const offset: u64 = switch (resumeFor(if (isFile(d.io, d.paths.part)) have else null, d.model.bytes)) {
+                .verify => break,
+                .discard => {
+                    try cwd.deleteFile(d.io, d.paths.part);
+                    continue;
+                },
+                .fresh => 0,
+                .resume_at => have,
+            };
+            if (d.canceled.load(.acquire)) return .paused;
+            const ran = try d.curl(offset);
+            switch (after(ran.exit, ran.http, offset, restarted, d.canceled.load(.acquire))) {
+                .verify => {
+                    // Whole, or curl was told less than the pinned size.
+                    if (d.partBytes() < d.model.bytes) return .paused;
+                    break;
+                },
+                .restart => {
+                    restarted = true;
+                    cwd.deleteFile(d.io, d.paths.part) catch {};
+                },
+                .paused => return .paused,
+                .not_found => return .not_found,
+            }
+        }
+        d.enter(.checking);
+        if (d.partBytes() != d.model.bytes or !sameSha(d.io, d.paths.part, d.model.sha256)) {
+            cwd.deleteFile(d.io, d.paths.part) catch {};
+            return .failed_check;
+        }
+        d.enter(.installing);
+        d.install(d.paths.part) catch |err| {
+            d.setFailure(@errorName(err));
+            return .failed_install;
+        };
+        cwd.deleteFile(d.io, d.paths.part) catch {};
+        return .installed;
+    }
+
+    /// The published file from the person's folder: checked, converted.
+    fn importGguf(d: *Download, folder: []const u8) !Phase {
+        var buf: [std.fs.max_path_bytes]u8 = undefined;
+        const gguf = try std.fmt.bufPrint(&buf, "{s}/{s}", .{ folder, d.model.file_name });
+        const st = try std.Io.Dir.cwd().statFile(d.io, gguf, .{});
+        if (st.size != d.model.bytes or !sameSha(d.io, gguf, d.model.sha256)) return .wrong_copy;
+        d.enter(.installing);
+        try std.Io.Dir.cwd().createDirPath(d.io, d.root);
+        d.install(gguf) catch |err| {
+            d.setFailure(@errorName(err));
+            return .failed_install;
+        };
+        std.Io.Dir.cwd().deleteFile(d.io, d.paths.part) catch {};
+        return .installed;
+    }
+
+    /// A converted copy from the person's folder: both files checked
+    /// against their pins, then copied.
+    fn importConverted(d: *Download, folder: []const u8) !Phase {
+        var wbuf: [std.fs.max_path_bytes]u8 = undefined;
+        var cbuf: [std.fs.max_path_bytes]u8 = undefined;
+        const weights = try std.fmt.bufPrint(&wbuf, "{s}/" ++ models.weights_name, .{folder});
+        const config = try std.fmt.bufPrint(&cbuf, "{s}/" ++ models.config_name, .{folder});
+        if (!sameSha(d.io, weights, d.model.weights_sha256) or !sameSha(d.io, config, d.model.config_sha256)) return .wrong_copy;
+        d.enter(.installing);
+        const cwd = std.Io.Dir.cwd();
+        try cwd.createDirPath(d.io, d.root);
+        cwd.deleteTree(d.io, d.paths.staging) catch {};
+        errdefer cwd.deleteTree(d.io, d.paths.staging) catch {};
+        try cwd.createDirPath(d.io, d.paths.staging);
+        var out: [std.fs.max_path_bytes]u8 = undefined;
+        try std.Io.Dir.copyFile(cwd, weights, cwd, try std.fmt.bufPrint(&out, "{s}/" ++ models.weights_name, .{d.paths.staging}), d.io, .{});
+        try std.Io.Dir.copyFile(cwd, config, cwd, try std.fmt.bufPrint(&out, "{s}/" ++ models.config_name, .{d.paths.staging}), d.io, .{});
+        try d.seal();
+        std.Io.Dir.cwd().deleteFile(d.io, d.paths.part) catch {};
+        return .installed;
+    }
+
+    /// Converts `gguf` into the staging folder and puts it in place.
+    fn install(d: *Download, gguf: []const u8) !void {
+        const cwd = std.Io.Dir.cwd();
+        cwd.deleteTree(d.io, d.paths.staging) catch {};
+        errdefer cwd.deleteTree(d.io, d.paths.staging) catch {};
+        try d.convert(d.gpa, d.io, gguf, d.paths.staging);
+        try d.seal();
+    }
+
+    /// The staging folder's marker, then the rename: the one step that
+    /// makes the model appear, whole.
+    fn seal(d: *Download) !void {
+        const weights = models.fileSize(d.io, d.paths.staging, models.weights_name) orelse return error.ConvertedWeightsMissing;
+        const config = models.fileSize(d.io, d.paths.staging, models.config_name) orelse return error.ConvertedConfigMissing;
+        var text: [256]u8 = undefined;
+        var path: [std.fs.max_path_bytes]u8 = undefined;
+        const cwd = std.Io.Dir.cwd();
+        try cwd.writeFile(d.io, .{
+            .sub_path = try std.fmt.bufPrint(&path, "{s}/" ++ models.marker_name, .{d.paths.staging}),
+            .data = try models.formatMarker(&text, .{ .sha256 = d.model.sha256, .weights_bytes = weights, .config_bytes = config, .engine = models.engine_tag }),
+        });
+        cwd.deleteTree(d.io, d.paths.folder) catch {};
+        try std.Io.Dir.renameAbsolute(d.paths.staging, d.paths.folder, d.io);
+    }
+
+    const Ran = struct { exit: ?u8, http: u16 };
+
+    fn curl(d: *Download, offset: u64) !Ran {
+        var argv_buf: [32][]const u8 = undefined;
+        var offset_buf: [24]u8 = undefined;
+        const argv = curlArgv(&argv_buf, &offset_buf, d.url, d.paths.part, offset);
+        // Tests serve the model from loopback over plain HTTP; nothing
+        // else may.
+        if (builtin.is_test and std.mem.startsWith(u8, d.url, "http://127.0.0.1:")) {
+            for (argv) |*arg| if (std.mem.eql(u8, arg.*, "=https")) {
+                arg.* = "=http";
+            };
+        }
+        var child = try std.process.spawn(d.io, .{ .argv = argv, .stdin = .ignore, .stdout = .pipe, .stderr = .ignore });
+        d.pid.store(@intCast(child.id.?), .release);
+        // Cancelled as curl started: it would not have been told.
+        if (d.canceled.load(.acquire)) _ = std.c.kill(child.id.?, .TERM);
+        var out: [16]u8 = undefined;
+        var reader = child.stdout.?.readerStreaming(d.io, &.{});
+        const n = reader.interface.readSliceShort(&out) catch 0;
+        const term = try child.wait(d.io);
+        d.pid.store(0, .release);
+        const http = std.fmt.parseInt(u16, std.mem.trim(u8, out[0..n], " \r\n"), 10) catch 0;
+        return .{ .exit = if (term == .exited) term.exited else null, .http = http };
+    }
 };
 
 fn realConvert(gpa: Allocator, io: std.Io, gguf_path: []const u8, out_dir: []const u8) anyerror!void {
     return @import("parakeet").convert(gpa, io, gguf_path, out_dir);
 }
 
+fn isFile(io: std.Io, path: []const u8) bool {
+    const st = std.Io.Dir.cwd().statFile(io, path, .{}) catch return false;
+    return st.kind == .file;
+}
+
+const mac = if (builtin.os.tag == .macos) struct {
+    pub const StatVfs = extern struct {
+        f_bsize: c_ulong,
+        f_frsize: c_ulong,
+        f_blocks: c_uint,
+        f_bfree: c_uint,
+        f_bavail: c_uint,
+        f_files: c_uint,
+        f_ffree: c_uint,
+        f_favail: c_uint,
+        f_fsid: c_ulong,
+        f_flag: c_ulong,
+        f_namemax: c_ulong,
+    };
+    pub extern "c" fn statvfs(path: [*:0]const u8, buf: *StatVfs) c_int;
+} else struct {};
+
 /// Free bytes on the disk holding `path` (its nearest existing parent).
 pub fn diskFree(io: std.Io, path: []const u8) ?u64 {
     _ = io;
-    _ = path;
-    return null;
+    if (comptime builtin.os.tag != .macos) return null;
+    var buf: [std.fs.max_path_bytes:0]u8 = undefined;
+    var at: []const u8 = path;
+    while (true) {
+        if (at.len >= buf.len) return null;
+        @memcpy(buf[0..at.len], at);
+        buf[at.len] = 0;
+        var sv: mac.StatVfs = undefined;
+        if (mac.statvfs(buf[0..at.len :0], &sv) == 0) {
+            const block: u64 = if (sv.f_frsize > 0) @intCast(sv.f_frsize) else @intCast(sv.f_bsize);
+            return block * @as(u64, sv.f_bavail);
+        }
+        at = std.fs.path.dirname(at) orelse return null;
+    }
 }
 
 /// The SHA-256 of a file, lowercase hex, or null when it can't be read.
 pub fn fileSha256(io: std.Io, path: []const u8, out: *[64]u8) ?[]const u8 {
-    _ = io;
-    _ = path;
-    _ = out;
-    return null;
+    const file = std.Io.Dir.cwd().openFile(io, path, .{}) catch return null;
+    defer file.close(io);
+    var hasher = std.crypto.hash.sha2.Sha256.init(.{});
+    var buf: [1 << 16]u8 = undefined;
+    var reader = file.readerStreaming(io, &.{});
+    while (true) {
+        const n = reader.interface.readSliceShort(&buf) catch return null;
+        if (n == 0) break;
+        hasher.update(buf[0..n]);
+        if (n < buf.len) break;
+    }
+    var digest: [32]u8 = undefined;
+    hasher.final(&digest);
+    out.* = std.fmt.bytesToHex(digest, .lower);
+    return out;
+}
+
+fn sameSha(io: std.Io, path: []const u8, want: []const u8) bool {
+    var out: [64]u8 = undefined;
+    const got = fileSha256(io, path, &out) orelse return false;
+    return want.len == 64 and std.mem.eql(u8, got, want);
 }
 
 // Tests: synthetic bytes with their own pin, served from loopback.
@@ -525,9 +811,10 @@ fn littleSpace(_: std.Io, _: []const u8) ?u64 {
 /// A download into a temporary folder, pointed at `server`.
 const Harness = struct {
     tmp: testing.TmpDir,
-    dir: []u8,
+    dir: [:0]u8,
     d: Download,
     url_buf: [64]u8 = undefined,
+    path_buf: [std.fs.max_path_bytes]u8 = undefined,
 
     fn init(h: *Harness, model: models.Model, server: ?*const FakeServer) !void {
         h.tmp = testing.tmpDir(.{});
@@ -574,7 +861,7 @@ test "on-device dictation: a download is fetched, checked, converted and install
     // The download is gone once converted; no staging folder is left.
     try testing.expect(!h.exists(h.d.paths.part));
     try testing.expect(!h.exists(h.d.paths.staging));
-    try testing.expectEqual(@as(u64, syn.bytes.len), h.size(try std.fmt.bufPrint(&h.url_buf, "{s}/" ++ models.weights_name, .{h.d.paths.folder})));
+    try testing.expectEqual(@as(u64, syn.bytes.len), h.size(try std.fmt.bufPrint(&h.path_buf, "{s}/" ++ models.weights_name, .{h.d.paths.folder})));
     try testing.expectEqualStrings("", server.range(0));
 }
 
@@ -745,7 +1032,7 @@ test "on-device dictation: a stale staging folder and an oversized part don't su
     try h.init(syn.pin(), server);
     defer h.deinit();
     try std.Io.Dir.cwd().createDirPath(testing.io, h.d.paths.staging);
-    try std.Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = try std.fmt.bufPrint(&h.url_buf, "{s}/stale", .{h.d.paths.staging}), .data = "left by a crash" });
+    try std.Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = try std.fmt.bufPrint(&h.path_buf, "{s}/stale", .{h.d.paths.staging}), .data = "left by a crash" });
     const big = try testing.allocator.alloc(u8, syn.bytes.len + 10);
     defer testing.allocator.free(big);
     @memset(big, 7);
