@@ -534,6 +534,20 @@ pub fn footerRoom(w: f32, model_w: f32, note_w: f32) f32 {
     return @max(0, w - (20 + lead + tail));
 }
 
+/// Whether a new chat's footer carries its project and computer pickers.
+/// In a split each pane's header already names and changes them, so the
+/// footer leaves them out rather than drawing each a second time; a single
+/// draft keeps them beside the composer.
+pub fn footerHasTargets(panes: usize) bool {
+    return panes <= 1;
+}
+
+test "a split draft's project and computer pickers are in its pane header only" {
+    try std.testing.expect(footerHasTargets(0));
+    try std.testing.expect(footerHasTargets(1));
+    for (2..9) |n| try std.testing.expect(!footerHasTargets(n));
+}
+
 /// What an agent's question keeps before its options are shortened
 /// (`Nano.QuestionPanel.floorH`).
 pub const question_floor: f32 = 120;

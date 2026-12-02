@@ -793,10 +793,15 @@ test "draft footer controls end inside the composer in split panes" {
         const controls = try footerControls(&h, &buf);
         var row2_buf: [4]ui.Rect = undefined;
         const targets = try targetRowControls(&h, &row2_buf);
-        // Mode, computer, project, checkout and ref, across the two rows:
-        // none left out or drawn twice, none past the row's 10-point inset,
-        // each whole or its 28-point glyph.
-        try testing.expectEqual(@as(usize, 5), controls.len + targets.len);
+        // Mode, checkout and ref: the computer and project are the pane
+        // header's in a split, not drawn a second time here. None left
+        // out, none past the row's 10-point inset, each whole or its
+        // 28-point glyph.
+        try testing.expectEqual(@as(usize, 3), controls.len + targets.len);
+        try testing.expectEqual(@as(usize, 0), targets.len);
+        const focus = h.a.tabs.layout().?.focus;
+        try testing.expect(h.a.view.strip.panes[focus].project);
+        try testing.expect(h.a.view.strip.panes[focus].computer);
         for (targets) |r| try testing.expect(r.x + r.w <= pill.x + pill.w - 10 + 0.01);
         for (controls, 0..) |r, i| {
             try testing.expect(r.x + r.w <= pill.x + pill.w - 10 + 0.01);

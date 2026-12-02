@@ -1,0 +1,18 @@
+{
+ "width": 1440, "height": 860, "dark": false, "scale": 2, "surface": "opaque",
+ "devices": [{"id": "d", "name": "Studio"}],
+ "spaces": [{"id": "s", "deviceId": "d", "path": "/synthetic/fieldnotes"}],
+ "chats": [
+  {"id": "a", "deviceId": "d", "title": "Tidy the release notes", "archived": false, "spaceId": "s", "lastMessageAt": "2026-10-24T00:00:00Z"}
+ ],
+ "open": "a",
+ "steps": [
+  {"press": "cmd+t"},
+  {"expect": "fieldnotes"},
+  {"snap": "single-draft"},
+  {"press": "cmd+d"},
+  {"snap": "split-draft-window"},
+  {"press": "ctrl+cmd+f"},
+  {"snap": "split-draft-fullscreen"}
+ ]
+}
