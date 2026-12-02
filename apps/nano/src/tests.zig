@@ -175,6 +175,7 @@ test {
     _ = @import("view_tab_cycle.zig");
     _ = @import("tests_ui_tab_cycle.zig");
     _ = @import("tests_ui_fullscreen.zig");
+    _ = @import("tests_ui_fullscreen_peek.zig");
     _ = @import("app_quotes.zig");
     _ = @import("tests_ui_quotes.zig");
     _ = @import("view_fullscreen_chrome.zig");

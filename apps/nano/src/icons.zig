@@ -34,6 +34,7 @@ pub const Name = enum {
     @"clock-circle",
     close,
     cloud,
+    @"collapse-arrows",
     copy,
     @"cursor-mark",
     @"danger-triangle",

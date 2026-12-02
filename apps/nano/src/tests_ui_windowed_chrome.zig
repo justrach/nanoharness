@@ -95,7 +95,7 @@ fn topExits(h: *Harness) usize {
     var n: usize = 0;
     for (h.t.ctx.nodes.items) |node| switch (node.content) {
         .image => |im| if (node.rect.y < chrome.header_height and im.source == .encoded and
-            std.mem.eql(u8, im.source.encoded, @import("icons_svg").get("expand-arrows")))
+            std.mem.eql(u8, im.source.encoded, @import("icons_svg").get("collapse-arrows")))
         {
             n += 1;
         },
@@ -114,9 +114,11 @@ test "windowed chrome WC-5: the fullscreen top peek offers Exit full screen once
     try testing.expectEqual(@as(usize, 1), topExits(&h));
     h.a.view.fs_top_peek = true;
     h.t.settle(1);
-    // The peek's labelled button; the header under it leaves its own icon
+    // The peek's button, by name; the header under it leaves its own icon
     // out while the peek covers it (rule 3: one action, one control).
-    try testing.expect(h.t.containsText("Exit full screen"));
+    var named: usize = 0;
+    for (h.t.ctx.a11y_items.items) |item| named += @intFromBool(std.mem.eql(u8, item.label, "Exit full screen"));
+    try testing.expectEqual(@as(usize, 1), named);
     try testing.expectEqual(@as(usize, 1), topExits(&h));
     h.a.view.fs_top_peek = false;
     h.t.settle(1);

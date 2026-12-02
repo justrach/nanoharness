@@ -14,6 +14,54 @@ pub const top_pad: f32 = 4;
 pub const header_height: f32 = titlebar_height + top_pad;
 pub const tab_height: f32 = 32;
 pub const tab_top: f32 = (header_height - tab_height) / 2;
+/// The tab strip's trailing lane (the computer picker) ends this far short
+/// of the room the strip keeps on its right.
+pub const strip_trailing_pad: f32 = 12;
+
+/// Exit full screen in the fullscreen peek: an icon at the bar's trailing
+/// edge, its 32 pt target (DESIGN.md design rule 1) inset 8 pt from the
+/// window's edge and centred on the bar.
+pub const fs_exit_target: f32 = 32;
+pub const fs_exit_inset: f32 = 8;
+/// Between the exit's target and the strip's trailing lane.
+pub const fs_exit_gap: f32 = 4;
+/// What the strip keeps clear on its right in fullscreen, on top of its
+/// caption and utility room, so its trailing lane stops `fs_exit_gap`
+/// short of the exit's target whatever those are.
+pub const fs_exit_reserve: f32 = fs_exit_inset + fs_exit_target + fs_exit_gap - strip_trailing_pad;
+
+pub const Box = struct { x: f32, y: f32, w: f32, h: f32 };
+
+/// Where the peek's exit target sits in a window `window_w` wide whose
+/// bar starts at `bar_x` (after a docked sidebar).
+pub fn fsExitTarget(window_w: f32, bar_x: f32) Box {
+    return .{
+        .x = @max(bar_x + fs_exit_inset, window_w - fs_exit_inset - fs_exit_target),
+        .y = (header_height - fs_exit_target) / 2,
+        .w = fs_exit_target,
+        .h = fs_exit_target,
+    };
+}
+
+/// The right edge of the strip's trailing lane, given the caption room
+/// (`window_chrome.trailing`) and the strip's own reserve.
+pub fn stripTrailingEdge(window_w: f32, caption_trailing: f32, reserve: f32) f32 {
+    return window_w - caption_trailing - reserve - strip_trailing_pad;
+}
+
+test "the fullscreen peek's exit target and the strip's trailing lane never meet" {
+    for ([_]f32{ 760, 900, 1000, 1200, 1440, 1920, 2560 }) |w| {
+        // macOS' caption room and Windows', with no utilities and with some.
+        for ([_]f32{ 0, 46 * 3 }) |caption| for ([_]f32{ 0, 38, 110 }) |utilities| {
+            const exit = fsExitTarget(w, 0);
+            try std.testing.expect(exit.w >= 32 and exit.h >= 32);
+            try std.testing.expect(exit.x + exit.w <= w);
+            try std.testing.expect(exit.y >= 0 and exit.y + exit.h <= header_height);
+            const edge = stripTrailingEdge(w, caption, utilities + fs_exit_reserve);
+            try std.testing.expect(edge + fs_exit_gap <= exit.x);
+        };
+    }
+}
 pub const body_radius: f32 = 10;
 pub const shoulder: f32 = 8;
 pub const slot_min: f32 = 72;

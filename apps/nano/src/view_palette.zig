@@ -1041,7 +1041,8 @@ fn entryIcon(k: theme.Colors, e: Entry) icons.Name {
             .light => .sun,
             .dark => .moon,
         },
-        .full_screen => .@"expand-arrows",
+        // Exit full screen's arrows point in, as its fullscreen buttons'.
+        .full_screen => |is_fs| if (is_fs) .@"collapse-arrows" else .@"expand-arrows",
         .toggle_sidebar => .@"sidebar-minimalistic-left",
         .split_right => .@"split-columns",
         .split_down => .@"fold-vertical",

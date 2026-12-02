@@ -1,0 +1,102 @@
+{
+ "width": 1200,
+ "height": 780,
+ "scale": 2,
+ "uiMode": "developer",
+ "devices": [
+  {
+   "id": "d",
+   "name": "Studio"
+  },
+  {
+   "id": "r",
+   "name": "Northwind render farm workstation"
+  }
+ ],
+ "spaces": [
+  {
+   "id": "s",
+   "deviceId": "r",
+   "path": "/synthetic/fieldnotes",
+   "gitDetected": true
+  },
+  {
+   "id": "t",
+   "deviceId": "d",
+   "path": "/synthetic/harbor"
+  }
+ ],
+ "chats": [
+  {
+   "id": "a",
+   "deviceId": "r",
+   "title": "Cedar layout audit",
+   "archived": false,
+   "spaceId": "s",
+   "lastMessageAt": "2026-11-24T01:00:00Z"
+  },
+  {
+   "id": "b",
+   "deviceId": "d",
+   "title": "Rowan palette review",
+   "archived": false,
+   "spaceId": "t",
+   "lastMessageAt": "2026-11-24T00:50:00Z"
+  }
+ ],
+ "open": "a",
+ "transcripts": {
+  "a": [
+   {
+    "id": "u",
+    "role": "user",
+    "parts": [
+     {
+      "id": "p",
+      "kind": "text",
+      "text": "Tighten the spacing in the card grid."
+     }
+    ]
+   },
+   {
+    "id": "r",
+    "role": "assistant",
+    "status": "complete",
+    "parts": [
+     {
+      "id": "p",
+      "kind": "text",
+      "text": "The grid now uses the 12 px step between cards."
+     }
+    ]
+   }
+  ]
+ },
+ "dark": false,
+ "steps": [
+  {
+   "snap": "window"
+  },
+  {
+   "press": "ctrl+cmd+f"
+  },
+  {
+   "snap": "fullscreen"
+  },
+  {
+   "clickAt": [
+    600,
+    5
+   ]
+  },
+  {
+   "hover": [
+    600,
+    300
+   ]
+  },
+  {
+   "snap": "peek"
+  }
+ ]
+}
