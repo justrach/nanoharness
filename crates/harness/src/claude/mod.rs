@@ -1273,6 +1273,144 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    /// Breaker (CU-93): the arguments a stand-in `claude` (`FAKE_CLAUDE`) is
+    /// started with for a turn, or a title run with `TITLE_RUN`, in `RUN_CWD`,
+    /// in a process of its own (`computer_use::rerun`).
+    #[test]
+    #[ignore = "run in its own process by claude_offers_harness_nanocua_only_to_turns_without_their_own"]
+    fn claude_argv_in_own_process() {
+        if !crate::computer_use::rerun::in_child() {
+            return;
+        }
+        let fake = std::path::PathBuf::from(std::env::var_os("FAKE_CLAUDE").unwrap());
+        let cwd = std::env::var("RUN_CWD").unwrap();
+        let title = std::env::var_os("TITLE_RUN").is_some();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async move {
+            let harness = ClaudeHarness::new().with_executable(&fake);
+            let request: RunRequest = serde_json::from_value(json!({
+                "prompt": "synthetic prompt",
+                "cwd": cwd,
+                "sandbox": "workspace-write",
+                "autoApprove": false,
+                "reasoning": "low",
+            }))
+            .unwrap();
+            let (_steer, steering) = tokio::sync::mpsc::channel(1);
+            let controls = RunControls {
+                origin: Some(crate::RunOrigin {
+                    chat_id: "c1".into(),
+                    computer_use: true,
+                    ..Default::default()
+                }),
+                request_input: Box::new(|_| tokio::sync::oneshot::channel().1),
+                steering,
+                interrupt: tokio_util::sync::CancellationToken::new(),
+                mcp_servers: Vec::new(),
+            };
+            let started = if title {
+                harness.run_title(request, controls).await
+            } else {
+                harness.run(request, controls).await
+            };
+            let _stream = started.unwrap();
+            let args = fake.with_extension("args");
+            for _ in 0..1000 {
+                if args.is_file() {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            let text = std::fs::read_to_string(&args).unwrap();
+            println!("ARGS={}", text.replace('\n', "\u{1f}"));
+        });
+    }
+
+    /// Breaker (CU-93): the real lookups and the title-run filter, not only
+    /// the rule: a turn with nothing of its own gets Harness's nanocua; a
+    /// title run gets only its own empty config; Claude's own nanocua in the
+    /// project's `.mcp.json` or in its user config means no second set.
+    #[test]
+    fn claude_offers_harness_nanocua_only_to_turns_without_their_own() {
+        if !cfg!(target_os = "macos") {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let mkdir = |name: &str| {
+            let p = dir.join(name);
+            std::fs::create_dir_all(&p).unwrap();
+            p
+        };
+        let fake = dir.join("claude");
+        std::fs::write(
+            &fake,
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$0.args.tmp\" && mv \"$0.args.tmp\" \"$0.args\"\n",
+        )
+        .unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let own = r#"{"mcpServers":{"nanocua":{"command":"x"}}}"#;
+        let home = mkdir("home");
+        let no_config = mkdir("no-config");
+        let own_config = mkdir("own-config");
+        std::fs::write(own_config.join(".claude.json"), own).unwrap();
+        let plain = mkdir("plain-project");
+        let with_mcp = mkdir("project-with-nanocua");
+        std::fs::write(with_mcp.join(".mcp.json"), own).unwrap();
+
+        let configs = |cwd: &std::path::Path, config: &std::path::Path, title: bool| {
+            let _ = std::fs::remove_file(dir.join("claude.args"));
+            let mut env: Vec<(&str, &std::ffi::OsStr)> = vec![
+                ("FAKE_CLAUDE", fake.as_os_str()),
+                ("RUN_CWD", cwd.as_os_str()),
+                ("HOME", home.as_os_str()),
+                ("CLAUDE_CONFIG_DIR", config.as_os_str()),
+            ];
+            if title {
+                env.push(("TITLE_RUN", std::ffi::OsStr::new("1")));
+            }
+            let out = crate::computer_use::rerun::as_harness(
+                dir,
+                "claude::tests::claude_argv_in_own_process",
+                &env,
+            );
+            let line = out
+                .lines()
+                .find_map(|l| l.split_once("ARGS=").map(|(_, args)| args))
+                .unwrap_or_else(|| panic!("no arguments recorded:\n{out}"));
+            let args: Vec<&str> = line.split('\u{1f}').collect();
+            args.windows(2)
+                .filter(|w| w[0] == "--mcp-config")
+                .map(|w| w[1].to_owned())
+                .collect::<Vec<_>>()
+        };
+        let turn = configs(&plain, &no_config, false);
+        assert_eq!(turn.len(), 1, "{turn:?}");
+        assert!(
+            turn[0].contains("\"nanocua\"") && turn[0].contains("\"computer\""),
+            "{turn:?}"
+        );
+        assert_eq!(
+            configs(&plain, &no_config, true),
+            [r#"{"mcpServers":{}}"#],
+            "a title run gets no computer use"
+        );
+        assert!(
+            configs(&with_mcp, &no_config, false).is_empty(),
+            "the project's .mcp.json has nanocua"
+        );
+        assert!(
+            configs(&plain, &own_config, false).is_empty(),
+            "Claude's user config has nanocua"
+        );
+    }
+
     #[test]
     fn claude_gets_harness_computer_use_only_on_macos_when_on_and_without_its_own() {
         let on = crate::RunOrigin {

@@ -6695,6 +6695,63 @@ mod tests {
         }
     }
 
+    /// Breaker (CU-92): what `harness_mcp_servers` offers graff, printed by a
+    /// process of its own (`computer_use::rerun`).
+    #[test]
+    #[ignore = "run in its own process by graff_with_nanocua_where_it_looks_gets_no_second_set"]
+    fn graff_servers_in_own_process() {
+        if !crate::computer_use::rerun::in_child() {
+            return;
+        }
+        let origin = crate::RunOrigin {
+            chat_id: "c1".into(),
+            computer_use: true,
+            ..Default::default()
+        };
+        let servers = harness_mcp_servers(HarnessId::Graff, Some(&origin));
+        let names: Vec<&str> = servers
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["name"].as_str().unwrap())
+            .collect();
+        println!("SERVERS={}", names.join(","));
+    }
+
+    /// Breaker (CU-92): the real lookup, not only the rule: graff with
+    /// nanocua.app in `~/Applications` (a temp HOME) gets Harness's servers
+    /// but not a second nanocua.
+    #[test]
+    fn graff_with_nanocua_where_it_looks_gets_no_second_set() {
+        if !cfg!(target_os = "macos") {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let child = "acp::tests::graff_servers_in_own_process";
+        let home = dir.path().join("home");
+        let exe = home.join("Applications/nanocua.app/Contents/MacOS/nanocua");
+        std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        std::fs::write(&exe, b"").unwrap();
+        let out = crate::computer_use::rerun::as_harness(
+            dir.path(),
+            child,
+            &[("HOME", home.as_os_str())],
+        );
+        assert!(out.contains("SERVERS=harness\n"), "{out}");
+        // Without one (unless this Mac has nanocua in /Applications, which
+        // graff also reads), Harness's joins: the lookup, not the name, decides.
+        if !std::path::Path::new("/Applications/nanocua.app/Contents/MacOS/nanocua").is_file() {
+            let bare = dir.path().join("bare");
+            std::fs::create_dir_all(&bare).unwrap();
+            let out = crate::computer_use::rerun::as_harness(
+                dir.path(),
+                child,
+                &[("HOME", bare.as_os_str())],
+            );
+            assert!(out.contains("SERVERS=harness,nanocua\n"), "{out}");
+        }
+    }
+
     #[test]
     fn graff_and_antigravity_are_offered_form_elicitation() {
         for subagents in [false, true] {

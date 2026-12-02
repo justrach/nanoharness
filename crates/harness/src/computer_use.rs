@@ -149,6 +149,59 @@ pub fn claude_mcp_config(program: &Path, chat_id: &str, ipc_port: Option<&str>) 
     .to_string()
 }
 
+/// For tests of what the drivers find in the process environment (`HOME`,
+/// `CLAUDE_CONFIG_DIR`, their own program name): a test runs one of its
+/// `#[ignore]`d children again in a new process with its own variables, as a
+/// program named `harness` (a hard link to this test binary), which is how a
+/// driver finds Harness's own CLI (`acp::mcp_bridge_program`). This process's
+/// environment is never changed.
+#[cfg(test)]
+pub(crate) mod rerun {
+    use std::ffi::OsStr;
+    use std::path::Path;
+
+    /// Set in the child, so its `#[ignore]`d test does its work only there.
+    pub const CHILD: &str = "HARNESS_TEST_RERUN_CHILD";
+
+    pub fn in_child() -> bool {
+        std::env::var_os(CHILD).is_some()
+    }
+
+    /// Runs `test` (its full path) in a new process named `<dir>/harness` with
+    /// `env`, and returns what it printed. It must pass.
+    pub fn as_harness(dir: &Path, test: &str, env: &[(&str, &OsStr)]) -> String {
+        let link = dir.join("harness");
+        if !link.exists() {
+            let exe = std::env::current_exe().unwrap();
+            if std::fs::hard_link(&exe, &link).is_err() {
+                std::fs::copy(&exe, &link).unwrap();
+            }
+        }
+        let mut cmd = std::process::Command::new(&link);
+        cmd.args([
+            "--exact",
+            test,
+            "--ignored",
+            "--nocapture",
+            "--test-threads",
+            "1",
+        ])
+        .env(CHILD, "1");
+        for (key, value) in env {
+            cmd.env(key, value);
+        }
+        let out = cmd.output().unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert!(
+            out.status.success(),
+            "{test} failed in its own process:\n{stdout}\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(stdout.contains("1 passed"), "{test} didn't run:\n{stdout}");
+        stdout
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
