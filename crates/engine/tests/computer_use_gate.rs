@@ -377,3 +377,47 @@ async fn computer_use_question_nobody_answers_refuses_and_is_withdrawn() {
     s.core.sessions.interrupt(CHAT).await.expect("stop");
     s.core.shutdown().await;
 }
+
+/// CU-94 (attack, fails until fixed): the person turns computer use off while
+/// a question waits, then answers it. Off refuses every call ("any call is
+/// refused"), but the gate read the switch only before asking, so the call
+/// goes through and an "Always allow" is kept for when it's on again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn computer_use_turned_off_while_a_question_waits_lets_nothing_through() {
+    if !cfg!(target_os = "macos") {
+        return;
+    }
+    let s = setup().await;
+    start_turn(&s).await;
+    let pending = request(&s.client, "click", "Synthetic Notes");
+    let (request_id, q) = wait_for_question(&s.core).await;
+    s.client
+        .call(
+            methods::SET_COMPUTER_USE,
+            serde_json::json!({ "enabled": false }),
+        )
+        .await
+        .expect("SetComputerUse");
+    // Answered, if it is still there to answer.
+    let always = q.options[1].clone();
+    let _ = s
+        .core
+        .sessions
+        .respond_input(CHAT, &request_id, answer(&q.id, &always), false);
+    let v = verdict_of(pending).await;
+    assert!(
+        !v.allowed,
+        "allowed after computer use was turned off: {v:?}"
+    );
+    assert!(
+        s.core
+            .sessions
+            .computer_use()
+            .grants_of(CHAT)
+            .act
+            .is_empty(),
+        "an Always allow was kept while off"
+    );
+    s.core.sessions.interrupt(CHAT).await.expect("stop");
+    s.core.shutdown().await;
+}

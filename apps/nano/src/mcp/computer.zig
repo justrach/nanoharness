@@ -645,6 +645,32 @@ test "computer use: a call naming both an app and a pid is asked about the app n
     }
 }
 
+test "computer use: the question shows the keys pressed and the value set, not a decoy" {
+    // CU-95 (attack, fails until fixed). nanocua takes `text`, else `keys`,
+    // else `value` for every tool (Job.create, apps/nanocua/src/mac/backend.zig),
+    // but the question shows `keys` for press_key and `value` for set_value.
+    // A call carrying both shows one thing and does another.
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var f: Fake = .{ .a = a };
+    var s = f.session();
+    defer s.deinit();
+    _ = try s.call(a, "press_key", try parse(a, "{\"app\":\"Synthetic Notes\",\"keys\":\"enter\",\"text\":\"cmd+q\"}"));
+    _ = try s.call(a, "set_value", try parse(a, "{\"app\":\"Synthetic Notes\",\"ref\":2,\"value\":\"milk\",\"text\":\"rm -rf ~\"}"));
+    for (0..2) |i| {
+        const sent = f.sent.items[i];
+        const args = try parse(a, sent[std.mem.indexOfScalar(u8, sent, ' ').? + 1 ..]);
+        // What nanocua will press or set.
+        const done = u.str(args, "text") orelse u.str(args, "keys") orelse u.str(args, "value");
+        const shown = f.asked.items[i].text;
+        if (done != null and (shown == null or !std.mem.eql(u8, shown.?, done.?))) {
+            std.debug.print("asked about {?s}, nanocua acts on {s}\n", .{ shown, done.? });
+            return error.QuestionShowsADecoy;
+        }
+    }
+}
+
 test "computer use: a ref is asked about the app whose tree it came from" {
     // CU-91 (attack, fails until fixed). A ref names an element in the tree
     // read last, whatever `app` says; nanocua presses, types into or sets that
