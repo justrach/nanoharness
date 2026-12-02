@@ -9,6 +9,8 @@
 #        CODESIGN_KEYCHAIN=/absolute/path/to/keychain-db to restrict signing
 #        identity lookup to an ephemeral CI keychain.
 #        GRAFF_BINARY=/absolute/path/to/graff to bundle an exact CLI build.
+#        NANOCUA_APP=build|none|adhoc whether nanocua.app is built from
+#        apps/nanocua into the bundle (default build when signing, else none).
 #        HARNESS_BINARY=/absolute/path/to/harness to package a tested build
 #        without invoking a second Cargo profile (for local preview DMGs).
 #        NOTARY_KEY_PATH + NOTARY_KEY_ID + NOTARY_ISSUER_ID — App Store Connect
@@ -145,6 +147,33 @@ if [[ "$ARCH" == "arm64" ]]; then
   echo "bundled nano ($APP/Contents/Resources/bin/nano)"
 fi
 
+# nanocua.app (Contents/Resources/nanocua.app), the computer-use app Harness's
+# agents drive, built here from the vendored apps/nanocua
+# (scripts/vendor-nanocua.sh). At start the engine copies it into
+# ~/Applications when none is there or the one there is older
+# (crates/harness/src/nanocua_bundle.rs). macOS ties nanocua's Accessibility and
+# Screen Recording grants to its bundle id and signing team, so a release signs
+# it with CODESIGN_IDENTITY and checks the team against the graff bundled above,
+# whose release shipped every earlier nanocua.app. NANOCUA_APP picks:
+#   build  (the default with CODESIGN_IDENTITY)  build it and sign it here
+#   none   (the default without)                 no nanocua.app in the bundle,
+#                                                as before Harness built it
+#   adhoc                                        build it signed ad hoc, to try
+#                                                on this Mac (macOS asks again)
+NANOCUA_APP="${NANOCUA_APP:-$([[ -n "${CODESIGN_IDENTITY:-}" ]] && echo build || echo none)}"
+team_of() { codesign -dv "$1" 2>&1 | sed -n 's/^TeamIdentifier=//p' | grep -v '^not set$' || true; }
+case "$NANOCUA_APP" in
+  build)
+    [[ -n "${CODESIGN_IDENTITY:-}" ]] || { echo "NANOCUA_APP=build needs CODESIGN_IDENTITY" >&2; exit 1; }
+    GRAFF_TEAM="$(team_of "$APP/Contents/Resources/bin/graff")"
+    [[ -n "$GRAFF_TEAM" ]] || echo "warning: the bundled graff isn't Developer ID signed, so nanocua.app's signing team can't be checked against earlier releases" >&2
+    NANOCUA_TEAM_ID="$GRAFF_TEAM" "$ROOT/scripts/build-nanocua.sh" "$ARCH" "$APP/Contents/Resources"
+    ;;
+  adhoc) env -u CODESIGN_IDENTITY "$ROOT/scripts/build-nanocua.sh" "$ARCH" "$APP/Contents/Resources" ;;
+  none) echo "no nanocua.app in this bundle (NANOCUA_APP=none)" ;;
+  *) echo "NANOCUA_APP is build, adhoc or none, not $NANOCUA_APP" >&2; exit 2 ;;
+esac
+
 # Guard against host-stamped macOS deployment targets (e.g. building on a
 # newer macOS host without pinning minos, which breaks launch on older macOS).
 check_macho_minos() {
@@ -187,6 +216,10 @@ cp "$ROOT/apps/nano/assets/fonts/licenses/"* "$APP/Contents/Resources/licenses/f
 cp "$ROOT/LICENSE" "$ROOT/THIRD_PARTY_NOTICES.md" "$APP/Contents/Resources/"
 cp "$ROOT/third_party/licenses/Zeron-MIT.txt" "$APP/Contents/Resources/licenses/"
 cp "$ROOT/third_party/licenses/CodeGraff-LICENSE.txt" "$APP/Contents/Resources/licenses/"
+if [[ -d "$APP/Contents/Resources/nanocua.app" ]]; then
+  cp "$ROOT/apps/nanocua/LICENSE" "$APP/Contents/Resources/licenses/nanocua-LICENSE.txt"
+  cp -R "$ROOT/apps/nanocua/nanoui-notices" "$APP/Contents/Resources/licenses/nanocua-nanoui"
+fi
 # Session chimes, by name, for the notification center to play: background
 # chimes ride on their banner so Focus applies (apps/nano/src/sound.zig).
 for chime in done request attention; do
