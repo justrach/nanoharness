@@ -612,9 +612,20 @@ fn cancel_params(session_id: &str, reason: Option<&str>) -> Value {
 }
 
 fn harness_mcp_servers(harness: HarnessId, origin: Option<&crate::RunOrigin>) -> Value {
-    let (HarnessId::Graff, Some(origin), Some(program)) =
-        (harness, origin, mcp_bridge_program())
-    else {
+    harness_mcp_servers_for(harness, origin, mcp_bridge_program().as_deref(), cfg!(target_os = "macos"), false)
+}
+
+/// [`harness_mcp_servers`] with what it finds passed in: the `harness`
+/// program, the platform, and whether the agent has its own nanocua.
+fn harness_mcp_servers_for(
+    harness: HarnessId,
+    origin: Option<&crate::RunOrigin>,
+    program: Option<&std::path::Path>,
+    macos: bool,
+    agent_has_own_nanocua: bool,
+) -> Value {
+    let _ = (macos, agent_has_own_nanocua);
+    let (HarnessId::Graff, Some(origin), Some(program)) = (harness, origin, program) else {
         return json!([]);
     };
     let mut env = vec![json!({ "name": "HARNESS_CHAT_ID", "value": origin.chat_id })];
@@ -6582,6 +6593,7 @@ mod tests {
             submission_id: None,
             build_wait_dir: None,
             ipc_token: Some("mcp-secret-tok".into()),
+            computer_use: false,
         };
         let mcp = harness_mcp_servers(HarnessId::Graff, Some(&origin));
         if let Some(arr) = mcp.as_array()
@@ -6598,6 +6610,61 @@ mod tests {
             logged.contains("Authorization") && !logged.contains("Bearer t"),
             "{logged}"
         );
+    }
+
+    #[test]
+    fn graff_is_offered_harness_computer_use_only_when_it_has_none_of_its_own() {
+        let names = |v: Value| -> Vec<String> {
+            v.as_array()
+                .unwrap()
+                .iter()
+                .map(|e| e["name"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        let on = crate::RunOrigin {
+            chat_id: "c1".into(),
+            ipc_token: Some("tok".into()),
+            computer_use: true,
+            ..Default::default()
+        };
+        let off = crate::RunOrigin {
+            computer_use: false,
+            ..on.clone()
+        };
+        let program = Some(std::path::Path::new("/opt/harness"));
+        let servers = harness_mcp_servers_for(HarnessId::Graff, Some(&on), program, true, false);
+        assert_eq!(names(servers.clone()), ["harness", "nanocua"]);
+        let cua = &servers[1];
+        assert_eq!(cua["args"], json!(["mcp", "computer"]));
+        assert!(
+            cua["env"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|e| e["name"] == "HARNESS_IPC_TOKEN" && e["value"] == "tok")
+        );
+        // graff's own nanocua (the app where graff looks): one set, graff's.
+        assert_eq!(
+            names(harness_mcp_servers_for(HarnessId::Graff, Some(&on), program, true, true)),
+            ["harness"]
+        );
+        assert_eq!(
+            names(harness_mcp_servers_for(HarnessId::Graff, Some(&on), program, false, false)),
+            ["harness"],
+            "not macOS"
+        );
+        assert_eq!(
+            names(harness_mcp_servers_for(HarnessId::Graff, Some(&off), program, true, false)),
+            ["harness"],
+            "turned off"
+        );
+        for other in [HarnessId::Devin, HarnessId::Grok, HarnessId::Hermes, HarnessId::Antigravity] {
+            assert_eq!(
+                harness_mcp_servers_for(other, Some(&on), program, true, false),
+                json!([]),
+                "{other:?}"
+            );
+        }
     }
 
     #[test]

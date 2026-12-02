@@ -6725,6 +6725,48 @@ mod context_usage_tests {
         }
     }
 
+    /// An agent may ask the computer-use gate, and nothing else about it:
+    /// turning computer use on, stopping it or reading who is acting stays
+    /// with the person's app, local and relayed alike.
+    #[tokio::test]
+    async fn agents_ask_the_computer_use_gate_but_cant_switch_it() {
+        let scoped = McpScopedRpc::new(std::sync::Arc::new(EchoMethodService));
+        let relay = RemoteRelayRpc::new(std::sync::Arc::new(EchoMethodService), "dev-local");
+        let params = serde_json::json!({ "chatId": "c1", "tool": "click", "app": "Notes", "enabled": true });
+        assert!(
+            scoped
+                .handle(methods::COMPUTER_USE_REQUEST, params.clone())
+                .await
+                .is_ok()
+        );
+        for method in [
+            methods::SET_COMPUTER_USE,
+            methods::GET_COMPUTER_USE,
+            methods::WATCH_COMPUTER_USE,
+            methods::COMPUTER_USE_STOP,
+        ] {
+            let err = scoped.handle(method, params.clone()).await.err();
+            assert!(
+                err.as_ref()
+                    .is_some_and(|e| e.to_string().contains("not permitted")),
+                "{method}: {err:?}"
+            );
+        }
+        for method in [
+            methods::SET_COMPUTER_USE,
+            methods::COMPUTER_USE_REQUEST,
+            methods::COMPUTER_USE_STOP,
+            methods::WATCH_COMPUTER_USE,
+        ] {
+            let err = relay.handle(method, params.clone()).await.err();
+            assert!(
+                err.as_ref()
+                    .is_some_and(|e| e.to_string().contains("not forwardable")),
+                "{method}: {err:?}"
+            );
+        }
+    }
+
     #[tokio::test]
     async fn mcp_scoped_rpc_restricts_surface_and_forces_agent_flags() {
         let svc = McpScopedRpc::new(std::sync::Arc::new(EchoMethodService));

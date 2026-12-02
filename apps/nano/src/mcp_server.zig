@@ -448,6 +448,9 @@ test {
     _ = @import("mcp/rooms.zig");
     _ = @import("mcp/unicode_alnum.zig");
     _ = @import("mcp/bots.zig");
+    _ = @import("mcp/computer.zig");
+    _ = @import("mcp/computer_backend.zig");
+    _ = @import("mcp/computer_server.zig");
     _ = @import("mcp/tools.zig");
     _ = @import("mcp/peer_delivery_tests.zig");
 }

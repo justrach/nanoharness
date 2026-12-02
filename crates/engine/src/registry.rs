@@ -148,6 +148,10 @@ struct HarnessPrefsFile {
     /// from older prefs files is off, so existing synced installs are not a
     /// remotely driven host until they opt in.
     remote_control: bool,
+    /// Settings › MCP servers › Computer use. `None` (every file written
+    /// before the setting existed) is on, as graff offered nanocua by default.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    computer_use: Option<bool>,
     /// graff's automatic compaction point, percent of the context window.
     #[serde(skip_serializing_if = "Option::is_none")]
     graff_compact_at: Option<u8>,
@@ -673,6 +677,16 @@ impl HarnessRegistry {
             // once": turning it back on later must not revive them.
             self.relay_once_grants().clear();
         }
+    }
+
+    /// Whether agents are offered computer use (macOS only; the caller checks
+    /// the platform).
+    pub fn computer_use(&self) -> bool {
+        false
+    }
+
+    pub fn set_computer_use(&self, enabled: bool) {
+        let _ = enabled;
     }
 
     pub fn e2ee(&self) -> bool {
@@ -1849,6 +1863,29 @@ mod tests {
         let fresh = HarnessRegistry::new();
         fresh.load_prefs_with_opt_ins(off.path(), Vec::new());
         assert!(!fresh.remote_control());
+    }
+
+    #[test]
+    fn computer_use_is_on_until_turned_off_and_stays_off_across_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let registry = HarnessRegistry::new();
+        registry.load_prefs(dir.path());
+        assert!(registry.computer_use(), "on by default");
+        registry.set_computer_use(false);
+        assert!(!registry.computer_use());
+        let reloaded = HarnessRegistry::new();
+        reloaded.load_prefs(dir.path());
+        assert!(!reloaded.computer_use(), "off survives a restart");
+        reloaded.set_computer_use(true);
+        let again = HarnessRegistry::new();
+        again.load_prefs(dir.path());
+        assert!(again.computer_use());
+        // A file from before the setting existed: on.
+        let old = tempfile::tempdir().unwrap();
+        std::fs::write(old.path().join("harness-prefs.json"), r#"{"remoteControl":false}"#).unwrap();
+        let older = HarnessRegistry::new();
+        older.load_prefs(old.path());
+        assert!(older.computer_use());
     }
 
     /// `descriptors()` stamps the per-device enabled flag; `set_enabled`

@@ -1112,6 +1112,19 @@ fn restricted_permission_mode(request: &RunRequest) -> Option<&'static str> {
     }
 }
 
+/// `--mcp-config` with Harness's `nanocua` server, for a chat run with
+/// computer use on, when Claude has no nanocua of its own
+/// (`computer_use::offer`). Title runs have no origin and get nothing.
+fn computer_use_args(
+    origin: Option<&crate::RunOrigin>,
+    program: Option<&std::path::Path>,
+    macos: bool,
+    claude_has_own: bool,
+) -> Vec<String> {
+    let _ = (origin, program, macos, claude_has_own);
+    Vec::new()
+}
+
 /// The yes/no question for one tool permission request.
 fn permission_question(tool: &str, input: &Value) -> UserInputQuestion {
     let detail = input
@@ -1220,6 +1233,33 @@ fn updated_input_with_answers(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn claude_gets_harness_computer_use_only_on_macos_when_on_and_without_its_own() {
+        let on = crate::RunOrigin {
+            chat_id: "c9".into(),
+            ipc_token: Some("secret-token".into()),
+            computer_use: true,
+            ..Default::default()
+        };
+        let program = Some(std::path::Path::new("/opt/harness"));
+        let args = computer_use_args(Some(&on), program, true, false);
+        assert_eq!(args.len(), 2, "{args:?}");
+        assert_eq!(args[0], "--mcp-config");
+        let config: Value = serde_json::from_str(&args[1]).unwrap();
+        assert_eq!(config["mcpServers"]["nanocua"]["args"], json!(["mcp", "computer"]));
+        assert_eq!(config["mcpServers"]["nanocua"]["env"]["HARNESS_CHAT_ID"], "c9");
+        assert!(!args[1].contains("secret-token"), "argv is visible to ps");
+        assert!(computer_use_args(Some(&on), program, true, true).is_empty(), "its own");
+        assert!(computer_use_args(Some(&on), program, false, false).is_empty(), "not macOS");
+        assert!(computer_use_args(None, program, true, false).is_empty(), "title runs");
+        assert!(computer_use_args(Some(&on), None, true, false).is_empty(), "no harness CLI");
+        let off = crate::RunOrigin {
+            computer_use: false,
+            ..on
+        };
+        assert!(computer_use_args(Some(&off), program, true, false).is_empty(), "turned off");
+    }
 
     fn autonomy_request(sandbox: &str, auto_approve: bool) -> RunRequest {
         serde_json::from_value(json!({

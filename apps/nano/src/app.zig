@@ -684,6 +684,8 @@ pub const App = struct {
     mcp_apps: @import("app_mcp_apps.zig").State = .{},
     /// Dedicated Node D Cloud Computer offer/live state (app_computer.zig).
     cloud_computer: @import("app_computer.zig").State = .{},
+    /// Computer use on this Mac (app_computer_use.zig).
+    computer_use: @import("app_computer_use.zig").State = .{},
     /// What the window shows that isn't the engine's: the sidebar, its
     /// project filter and search, open sections and tool groups.
     view: View = .{},
@@ -807,6 +809,7 @@ pub const App = struct {
         a.account.deinit(a.gpa);
         a.cloud_sandboxes.deinit();
         a.cloud_computer.deinit();
+        a.computer_use.deinit(a.gpa);
         a.settings.deinit();
         a.mcp.deinit(a.gpa);
         a.extensions.deinit(a.gpa);

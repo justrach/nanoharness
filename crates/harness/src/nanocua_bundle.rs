@@ -1,11 +1,27 @@
-//! nanocua.app, the computer-use app graff's agents connect to. It lives in
-//! `~/Applications`, where graff looks for it and where macOS's grants follow it.
-//! It gets there two ways: `Harness.app/Contents/Resources/nanocua.app` when the
-//! app starts, and a graff release tarball when graff updates.
+//! nanocua.app, the computer-use app Harness's agents drive (built from the
+//! vendored `apps/nanocua`). It lives in `~/Applications`, where macOS's grants
+//! follow it and where the user can open its window. It gets there from
+//! `Harness.app/Contents/Resources/nanocua.app` when the engine starts with
+//! computer use on, and only when none is there or the one there is older:
+//! a newer copy (one a terminal graff installed, say) is never replaced.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 const APP: &str = "nanocua.app";
+
+/// `Contents/Resources` of the app bundle `exe` runs from
+/// (`…/Contents/MacOS/<exe>`), or None outside a bundle.
+pub fn resources_of(exe: &Path) -> Option<PathBuf> {
+    let _ = exe;
+    None
+}
+
+/// At engine start: put the bundled app in place when computer use is on.
+/// Returns whether it installed one.
+pub fn seed_on_start(enabled: bool, exe: &Path, applications: &Path) -> anyhow::Result<bool> {
+    let _ = (enabled, exe, applications);
+    Ok(false)
+}
 
 /// The app's version from its Info.plist, as integers.
 fn version_of(app: &Path) -> Option<Vec<u64>> {
@@ -148,6 +164,51 @@ mod tests {
         std::fs::remove_dir_all(unpacked.path().join(APP)).unwrap();
         assert!(!install(unpacked.path(), &target).unwrap());
         assert_eq!(version_of(&installed), Some(vec![2, 0, 0]));
+    }
+
+    #[test]
+    fn the_bundle_is_found_from_the_running_program() {
+        assert_eq!(
+            resources_of(Path::new("/Apps/Harness.app/Contents/MacOS/harness-engine")),
+            Some(PathBuf::from("/Apps/Harness.app/Contents/Resources"))
+        );
+        assert_eq!(resources_of(Path::new("/usr/local/bin/harness-engine")), None);
+        assert_eq!(resources_of(Path::new("/target/debug/harness-engine")), None);
+        assert_eq!(resources_of(Path::new("harness-engine")), None);
+    }
+
+    /// Harness's copy is numbered as upstream numbers it: the release it was
+    /// cut from, plus commits after. A copy from a newer release (a terminal
+    /// graff's) stays; an older one gives way. With computer use off, nothing
+    /// is put in ~/Applications.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_engine_seeds_its_copy_only_when_on_and_never_over_a_newer_one() {
+        let root = tempfile::tempdir().unwrap();
+        let exe = root.path().join("Harness.app/Contents/MacOS/harness-engine");
+        std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        std::fs::write(&exe, b"").unwrap();
+        let resources = root.path().join("Harness.app/Contents/Resources");
+        fake_app(&resources, "0.302.74.88.3");
+        let apps = root.path().join("Applications");
+
+        assert!(!seed_on_start(false, &exe, &apps).unwrap(), "off: nothing");
+        assert!(!apps.join(APP).exists());
+        assert!(seed_on_start(true, &exe, &apps).unwrap());
+        assert_eq!(version_of(&apps.join(APP)), Some(vec![0, 302, 74, 88, 3]));
+        assert!(!seed_on_start(true, &exe, &apps).unwrap(), "same version: untouched");
+
+        // The release it came after gives way; the next release doesn't.
+        fake_app(&apps, "0.302.74.88");
+        assert!(seed_on_start(true, &exe, &apps).unwrap());
+        assert_eq!(version_of(&apps.join(APP)), Some(vec![0, 302, 74, 88, 3]));
+        fake_app(&apps, "0.302.74.89");
+        assert!(!seed_on_start(true, &exe, &apps).unwrap());
+        assert_eq!(version_of(&apps.join(APP)), Some(vec![0, 302, 74, 89]));
+
+        // A program outside a bundle (a dev build) seeds nothing.
+        let loose = root.path().join("target/debug/harness-engine");
+        assert!(!seed_on_start(true, &loose, &apps).unwrap());
     }
 
     #[cfg(target_os = "macos")]

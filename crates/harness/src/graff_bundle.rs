@@ -894,27 +894,28 @@ mod tests {
         std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
 
+    /// Harness builds and ships nanocua itself (`nanocua_bundle`), so a graff
+    /// release's copy never reaches `~/Applications` through Harness, and a
+    /// missing app no longer makes a current graff download again.
     #[cfg(target_os = "macos")]
     #[test]
-    fn current_managed_graff_still_installs_missing_nanocua() {
+    fn a_current_graff_is_current_whether_or_not_nanocua_is_there() {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path().join("home");
         let managed = home.join(".harness/bin/graff");
         fake_graff(&managed, "graff 0.302.71");
-
-        // Managed graff is already at 0.302.71, but ~/Applications/nanocua.app is missing:
-        // the pre-download check must not short-circuit as AlreadyCurrent (#1819).
-        assert!(missing_nanocua_in(&home));
+        assert!(!home.join("Applications/nanocua.app").exists());
         assert_eq!(
             stable_already_current(&managed, Some(&home), &[0, 302, 71]),
-            None
+            Some(UpdateOutcome::AlreadyCurrent {
+                version: "0.302.71".into()
+            })
         );
 
         let unpacked = dir.path().join("unpacked");
         let unpacked_graff = unpacked.join("graff");
         fake_graff(&unpacked_graff, "graff 0.302.71");
         fake_nanocua(&unpacked, "0.302.71");
-
         let outcome = install_unpacked_release(
             &unpacked_graff,
             &managed,
@@ -931,21 +932,14 @@ mod tests {
             }
         );
         assert!(
-            home.join("Applications/nanocua.app/Contents/MacOS/nanocua")
-                .is_file()
-        );
-        assert!(!missing_nanocua_in(&home));
-        assert_eq!(
-            stable_already_current(&managed, Some(&home), &[0, 302, 71]),
-            Some(UpdateOutcome::AlreadyCurrent {
-                version: "0.302.71".into()
-            })
+            !home.join("Applications/nanocua.app").exists(),
+            "graff's copy isn't Harness's to install"
         );
     }
 
     #[cfg(target_os = "macos")]
     #[test]
-    fn stable_update_installs_nanocua_while_beta_leaves_applications_alone() {
+    fn graff_updates_leave_applications_alone_on_either_channel() {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path().join("home");
         let managed = home.join(".harness/bin/graff");
@@ -965,11 +959,11 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(beta_outcome, UpdateOutcome::Updated { .. }));
-        assert!(
-            !home.join("Applications/nanocua.app").exists(),
-            "beta channel does not overwrite ~/Applications/nanocua.app"
-        );
+        assert!(!home.join("Applications/nanocua.app").exists());
 
+        // An app already there (Harness's, or one a terminal graff put there)
+        // is left exactly as it was by a stable update that carries another.
+        fake_nanocua(&home.join("Applications"), "0.302.74.88.3");
         let stable_unpacked = dir.path().join("stable");
         let stable_graff = stable_unpacked.join("graff");
         fake_graff(&stable_graff, "graff 0.302.73");
@@ -990,9 +984,9 @@ mod tests {
                 to: "0.302.73".into(),
             }
         );
-        assert!(
-            home.join("Applications/nanocua.app/Contents/MacOS/nanocua")
-                .is_file()
-        );
+        let plist =
+            std::fs::read_to_string(home.join("Applications/nanocua.app/Contents/Info.plist"))
+                .unwrap();
+        assert!(plist.contains("0.302.74.88.3"), "{plist}");
     }
 }
