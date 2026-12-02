@@ -127,11 +127,21 @@ pub fn footer(c: *ui.Context, a: *App, k: theme.Colors, w: f32) void {
 
 /// Keep the jump available when reading older messages without overlaying them.
 fn jumpShown(a: *App) bool {
-    // Only ignore normal end-of-scroll rounding and bounce, not a whole
-    // screenful of history in a short pane.
-    const threshold: f32 = if (a.view.jump_shown) 4 else 16;
-    a.view.jump_shown = a.view.jump_box != 0 and a.view.jump_distance > threshold;
+    a.view.jump_shown = a.view.jump_box != 0 and jumpVisible(a.view.jump_distance, a.view.jump_following, a.view.jump_shown);
     return a.view.jump_shown;
+}
+
+/// Whether "Scroll to bottom" shows for a transcript `from_end` points from
+/// its end: only when the reader has scrolled away from the newest content.
+/// A followed transcript is at its end even while a streamed chunk has
+/// landed below it and the view is still gliding there.
+pub fn jumpVisible(from_end: f32, following: bool, showing: bool) bool {
+    if (following) return false;
+    // Only ignore normal end-of-scroll rounding and bounce, not a whole
+    // screenful of history in a short pane. Once up, it stays until the
+    // reader is nearly back at the end.
+    const threshold: f32 = if (showing) 4 else 16;
+    return from_end > threshold;
 }
 
 fn jumpButton(c: *ui.Context, a: *App, k: theme.Colors, w: f32, style: ui.TextStyle) void {
@@ -299,4 +309,25 @@ test "where a chat runs: a Graff worktree, another folder, or the project's chec
     try testing.expectEqual(Checkout.worktree, checkoutOf(chat, space));
     chat.cwd = "/work/app/.graff/worktrees/harness-ab12";
     try testing.expectEqual(Checkout.graff, checkoutOf(chat, space));
+}
+
+test "Scroll to bottom shows only when scrolled away, never while following a stream" {
+    // Following a streaming reply: each chunk lands below the end before the
+    // view glides to it, however far that is, and whatever showed before.
+    for ([_]f32{ 0, 4, 16, 17, 34.5, 400, 5000 }) |from_end| {
+        try testing.expect(!jumpVisible(from_end, true, false));
+        try testing.expect(!jumpVisible(from_end, true, true));
+    }
+    // Scrolled away: past 16 points it appears, rounding and bounce don't.
+    try testing.expect(!jumpVisible(0, false, false));
+    try testing.expect(!jumpVisible(16, false, false));
+    try testing.expect(jumpVisible(17, false, false));
+    try testing.expect(jumpVisible(5000, false, false));
+    // Once up it stays down to 4 points, so it doesn't flicker at the edge.
+    try testing.expect(jumpVisible(10, false, true));
+    try testing.expect(jumpVisible(4.5, false, true));
+    // Returning to the bottom: within 4 points, or following again, it goes.
+    try testing.expect(!jumpVisible(4, false, true));
+    try testing.expect(!jumpVisible(0, false, true));
+    try testing.expect(!jumpVisible(300, true, true));
 }

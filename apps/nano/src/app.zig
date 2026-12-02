@@ -164,6 +164,10 @@ pub const View = struct {
     jump_shown: bool = false,
     jump_box: u64 = 0,
     jump_distance: f32 = 0,
+    /// The transcript follows its end (`scroll_follow`): its distance from
+    /// the end is new content the view has not glided to yet, not history
+    /// the reader scrolled to. Set with `jump_distance` each frame.
+    jump_following: bool = false,
     /// The scroll box already pulled back from a blank offset.
     blank_recovered: u64 = 0,
     /// Effective slot width this frame, shared by chat, header and drop zones.

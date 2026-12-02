@@ -120,6 +120,7 @@ pub fn transcript(c: *ui.Context, a: *App, k: theme.Colors) void {
     if (!just_stuck and !drawn.turn_anchored) recoverBlank(c, a, drawn);
     a.view.jump_box = drawn.box;
     a.view.jump_distance = drawn.from_end;
+    a.view.jump_following = drawn.following;
 }
 
 /// A scroll offset left over from a taller transcript can park the reader
@@ -160,6 +161,10 @@ pub const Drawn = struct {
     /// How far the reader is from the end. The jump pill shows past GPUI's
     /// `SCROLL_BUTTON_THRESHOLD_PX`.
     from_end: f32 = 0,
+    /// Whether the box follows its end. A followed reply's new content
+    /// lands below the end before the view glides to it, so `from_end` is
+    /// briefly past the threshold without the reader having moved.
+    following: bool = false,
 };
 
 /// A transcript `w` wide: the open chat's, or a split pane's neighbor's.
@@ -360,6 +365,7 @@ fn rows(c: *ui.Context, a: *App, k: theme.Colors, t: *const tr.Transcript, w: f3
         const at = c.scroll.get(drawn.box) orelse 0;
         drawn.from_end = @max(0, max - at);
     }
+    drawn.following = c.scroll_follow.get(drawn.box) orelse true;
     var ticks: std.ArrayList(@import("view_rail.zig").Tick) = .empty;
     const body = ui.div(c).column().w(col).clip();
     if (subagent == null and t == &a.transcript and streaming and !a.offscreen and !c.reduced_motion and !just_stuck and a.view.rail.glide == null) {
