@@ -2177,6 +2177,14 @@ pub const App = struct {
         return if (a.notice_len == 0) null else a.notice[0..a.notice_len];
     }
 
+    /// A notice's one remedy, a link (System Settings' pane, for one).
+    pub const NoticeLink = struct { label: []const u8, url: []const u8 };
+
+    pub fn noticeLink(a: *const App) ?NoticeLink {
+        _ = a;
+        return null;
+    }
+
     pub fn openExternalUrl(a: *App, url: []const u8) void {
         if (a.view.last_opened_url) |old| a.gpa.free(old);
         a.view.last_opened_url = a.gpa.dupe(u8, url) catch null;

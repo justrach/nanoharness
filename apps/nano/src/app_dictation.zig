@@ -18,6 +18,8 @@ pub const State = struct {
     /// Where it runs, once the launch's look found it (`probed` then 1).
     runtime: dictation.Runtime = .{ .codex = "", .helper = "" },
     probed: std.atomic.Value(u8) = .init(0),
+    /// On-device dictation (Apple Silicon Macs).
+    local: Local = .{},
 
     pub fn stopRunning(s: *State) void {
         if (s.running) |r| {
@@ -29,6 +31,7 @@ pub const State = struct {
 
     pub fn deinit(s: *State, gpa: std.mem.Allocator) void {
         s.stopRunning();
+        if (s.local.root) |r| gpa.free(r);
         s.partial.deinit(gpa);
         if (s.probed.load(.acquire) == 1) {
             gpa.free(s.runtime.codex);
@@ -200,6 +203,110 @@ pub fn insert(a: *App, words: []const u8) void {
     const n = a.composer.replace(at, at, add);
     a.composer.want_caret = at + n;
     a.view.composer_caret = at + n;
+}
+
+// On-device dictation.
+
+const local = @import("dictation_local.zig");
+const dl = @import("dictation_download.zig");
+const models = @import("dictation_models.zig");
+
+pub const Session = enum { off, listening, transcribing };
+pub const ModelState = enum { unloaded, loading, ready, failed };
+
+pub const Local = struct {
+    /// `{data_dir}/models/dictation`, once known (owned).
+    root: ?[]u8 = null,
+    model: models.Model = models.parakeet,
+    /// The model's folder is whole and verified (as of the last look).
+    installed: bool = false,
+    /// The download's phase and size, as the main thread last saw them.
+    phase: dl.Phase = .idle,
+    part_bytes: u64 = 0,
+    session: Session = .off,
+    model_state: ModelState = .unloaded,
+    /// "Didn't catch anything." shows until then.
+    nothing_until: ?f64 = null,
+    /// When the model was last used, for the idle unload.
+    last_used: ?f64 = null,
+    take_id: u64 = 0,
+    engine: ?*local.Engine = null,
+    download: ?*dl.Download = null,
+    /// What computes, captures and asks for the microphone; null: the Mac's own.
+    backend: ?local.Backend = null,
+    capture: ?local.Capture = null,
+    mic: ?local.Mic = null,
+    /// Tests: adjusts each new download (its address, converter, disk).
+    prepare: ?*const fn (*dl.Download) void = null,
+};
+
+pub fn routeFor(a: *const App) local.Route {
+    _ = a;
+    return .none;
+}
+
+/// The composer's caption for on-device dictation, if one shows.
+pub fn caption(a: *const App) ?[]const u8 {
+    _ = a;
+    return null;
+}
+
+/// The idle unload, the two-minute cap, the caption's expiry and the
+/// download's progress; the next time it wants to look.
+pub fn tick(a: *App, now: f64) ?f64 {
+    _ = a;
+    _ = now;
+    return null;
+}
+
+/// Waits for the engine's and the download's work and delivers it (tests).
+pub fn settleLocal(a: *App) void {
+    a.workers.drain();
+}
+
+/// The card's switch.
+pub fn setLocalEnabled(a: *App, on: bool) void {
+    _ = a;
+    _ = on;
+}
+
+pub fn resumeDownload(a: *App) void {
+    _ = a;
+}
+
+pub fn cancelDownload(a: *App) void {
+    _ = a;
+}
+
+pub fn removeModel(a: *App) void {
+    _ = a;
+}
+
+pub fn importFolder(a: *App, folder: []const u8) void {
+    _ = a;
+    _ = folder;
+}
+
+/// Where the model lives, and whether it's there.
+pub fn refreshLocal(a: *App) void {
+    _ = a;
+}
+
+/// The card's line for a refused start, if any.
+pub fn cardFailure(a: *const App) ?[]const u8 {
+    _ = a;
+    return null;
+}
+
+pub fn setCardFailure(a: *App, text: []const u8) void {
+    _ = a;
+    _ = text;
+}
+
+/// A failed conversion's error, for the card.
+pub fn setFailureDetail(a: *App, text: []const u8) void {
+    _ = a;
+    _ = text;
 }
 
 const testing = std.testing;

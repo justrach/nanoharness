@@ -75,6 +75,22 @@ pub fn updateChecksOffIn(map: ?*const std.process.Environ.Map) ?[]const u8 {
     return updateChecksOff(.fromMap(map));
 }
 
+/// On-device dictation's speech model download, which the person starts in
+/// Settings: refused under either killswitch, with the reason. Null when it
+/// may run.
+pub fn modelDownloadsOff(env: Env) ?[]const u8 {
+    _ = env;
+    return null;
+}
+
+test "on-device dictation: model downloads off message names the variable and is null by default" {
+    try std.testing.expect(modelDownloadsOff(.{}) == null);
+    try std.testing.expect(modelDownloadsOff(.fromGet("0", "false")) == null);
+    try std.testing.expectEqualStrings("Speech model downloads are off because DO_NOT_TRACK is on.", (modelDownloadsOff(.fromGet("1", null)) orelse return error.Missing));
+    try std.testing.expectEqualStrings("Speech model downloads are off because HARNESS_OFFLINE is on.", (modelDownloadsOff(.fromGet(null, "yes")) orelse return error.Missing));
+    try std.testing.expectEqualStrings("Speech model downloads are off because HARNESS_OFFLINE is on.", (modelDownloadsOff(.fromGet("1", "1")) orelse return error.Missing));
+}
+
 test "update checks off message names the variable and is null by default" {
     try std.testing.expect(updateChecksOff(.{}) == null);
     try std.testing.expect(updateChecksOff(.fromGet("0", "false")) == null);
@@ -101,6 +117,8 @@ const gated = [_]struct { file: []const u8, text: []const u8, start: []const u8,
     .{ .file = "view_settings_mcp.zig", .text = @embedFile("view_settings_mcp.zig"), .start = "pub fn logoNetwork(", .token = "backgroundNetworkAllowed(" },
     .{ .file = "view_settings_mcp.zig", .text = @embedFile("view_settings_mcp.zig"), .start = "fn logoTile(", .token = "logoNetwork(" },
     .{ .file = "view_settings_mcp.zig", .text = @embedFile("view_settings_mcp.zig"), .start = "pub fn serverMark(", .token = "logoNetwork(" },
+    // A curl spawn isn't seen by any HTTP-client scan: pinned here instead.
+    .{ .file = "dictation_download.zig", .text = @embedFile("dictation_download.zig"), .start = "pub fn start(", .token = "privacy.zig\").modelDownloadsOff(" },
 };
 
 fn entryBody(text: []const u8, start: []const u8) ?[]const u8 {

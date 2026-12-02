@@ -188,7 +188,18 @@ pub fn build(b: *std.Build) void {
     if (target.result.os.tag == .windows and target.result.abi == .msvc) visual_tests.linkage = .static;
     b.step("test-visual", "Run the isolated native visual sandbox tests").dependOn(&b.addRunArtifact(visual_tests).step);
 
+    // On-device dictation's speech engine: nanoattention's Parakeet on Apple
+    // Silicon Macs, always optimized (its host code is many times slower in
+    // a debug build); elsewhere a stub with the same surface that refuses,
+    // and the existing dictation path is the only one.
+    const local_dictation = target.result.os.tag == .macos and target.result.cpu.arch == .aarch64;
+    const parakeet = (if (local_dictation)
+        if (b.lazyDependency("nanoattention", .{ .target = target, .optimize = .ReleaseFast })) |dep| dep.module("parakeet") else null
+    else
+        null) orelse b.createModule(.{ .root_source_file = b.path("src/parakeet_stub.zig"), .target = target, .optimize = optimize });
+
     const imports: []const std.Build.Module.Import = &.{
+        .{ .name = "parakeet", .module = parakeet },
         .{ .name = "luau_c", .module = luau_c },
         .{ .name = "build_info", .module = info_mod },
         .{ .name = "nanoui", .module = nanoui },

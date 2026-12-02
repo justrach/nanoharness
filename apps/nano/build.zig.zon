@@ -16,6 +16,16 @@
             .url = "https://github.com/luau-lang/luau/archive/refs/tags/0.740.tar.gz",
             .hash = "N-V-__8AAJStHwHBMyJpk0Co2z_LW7obT2wCMdyGdJZ6LYHH",
         },
+        // On-device dictation: nanoattention's Parakeet speech engine
+        // (Metal), linked in on Apple Silicon Macs only. Lazy, so other
+        // targets never fetch it: its build accepts no other target. The
+        // bundled flint/nano binaries (scripts/package-macos.sh) stay pinned
+        // separately.
+        .nanoattention = .{
+            .url = "git+https://github.com/justrach/nanoattention?ref=v0.3.5#a6dc14a6dc511ed96e968005a7739fec6a7b6832",
+            .hash = "nanoattention-0.3.5-H38coEDpRgB0Mktz-DDqCblZS9rMMBlGXo6unG98tTdk",
+            .lazy = true,
+        },
     },
     .paths = .{
         "build.zig",                      "build.zig.zon",                "src",                  "assets",            "native_math",           "math_archive.zig",

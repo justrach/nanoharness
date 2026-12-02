@@ -1,0 +1,18 @@
+{
+  "width": 1100,
+  "height": 640,
+  "dark": false,
+  "scale": 2,
+  "surface": "opaque",
+  "workspaceScope": "local",
+  "devices": [{"id": "dev-syn", "name": "Studio"}],
+  "spaces": [{"id": "s", "deviceId": "dev-syn", "path": "/work/fieldnotes", "gitDetected": true}],
+  "chats": [{"id": "a", "deviceId": "dev-syn", "title": "Tidy the release notes", "archived": false, "spaceId": "s"}],
+  "open": "a",
+  "localDictation": {"enabled": true, "installed": true, "session": "listening", "modelState": "ready"},
+  "steps": [
+    {"expect": "Listening — click the mic to stop"},
+    {"expectNot": "Starting dictation…"},
+    {"snap": "listening"}
+  ]
+}
