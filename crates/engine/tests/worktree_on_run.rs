@@ -5,13 +5,14 @@
 //! branch. A second spec-carrying Run for the same chat REUSES the checkout
 //! instead of minting another.
 
+use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use futures::StreamExt;
+use futures::{FutureExt, StreamExt};
 use futures::stream::BoxStream;
 
 use harness_doc::{MessageRole, MessageStatus, SessionCommandPayload, SessionMessageEntry};
@@ -199,6 +200,52 @@ async fn check_worktree_setup_and_reuse(use_project_symlink: bool) {
         None,
     )
     .expect("engine core assembles");
+    let scenario = Scenario {
+        repo_dir,
+        repo_path,
+        project_dir,
+        worktrees_root,
+        cwds,
+    };
+    let outcome = tokio::time::timeout(
+        SCENARIO_DEADLINE,
+        AssertUnwindSafe(exercise_worktree_setup_and_reuse(&core, &scenario)).catch_unwind(),
+    )
+    .await;
+    // Shut down on every path: a failed assertion or a stuck step must not
+    // leave the setup Action's shell running past the test (#252).
+    tokio::time::timeout(SHUTDOWN_DEADLINE, core.shutdown())
+        .await
+        .expect("engine shutdown finishes in bounded time");
+    match outcome {
+        Ok(Ok(())) => {}
+        Ok(Err(panic)) => std::panic::resume_unwind(panic),
+        Err(_) => panic!("worktree scenario did not finish within {SCENARIO_DEADLINE:?}"),
+    }
+}
+
+/// Whole-scenario budget, so a stuck setup PTY or turn fails the test instead
+/// of holding the shared build queue.
+const SCENARIO_DEADLINE: Duration = Duration::from_secs(120);
+const SHUTDOWN_DEADLINE: Duration = Duration::from_secs(30);
+
+struct Scenario {
+    repo_dir: PathBuf,
+    repo_path: String,
+    project_dir: PathBuf,
+    worktrees_root: PathBuf,
+    cwds: Arc<Mutex<Vec<String>>>,
+}
+
+async fn exercise_worktree_setup_and_reuse(core: &EngineCore, scenario: &Scenario) {
+    let Scenario {
+        repo_dir,
+        repo_path,
+        project_dir,
+        worktrees_root,
+        cwds,
+    } = scenario;
+    let repo_path = repo_path.clone();
     core.workspace
         .create_space(
             "space-worktree-run",
@@ -255,7 +302,7 @@ async fn check_worktree_setup_and_reuse(use_project_symlink: bool) {
         .doc_host
         .queue_command(CHAT, first_payload)
         .expect("queue run command");
-    wait_for(|| complete_assistant_count(&core) == 1, "first turn").await;
+    wait_for(|| complete_assistant_count(core) == 1, "first turn").await;
 
     let first_cwd = cwds.lock().unwrap().first().cloned().expect("run recorded");
     assert_ne!(
@@ -331,7 +378,7 @@ async fn check_worktree_setup_and_reuse(use_project_symlink: bool) {
             run_payload("msg-wt-2", &repo_path, Some("space-worktree-run")),
         )
         .expect("queue second run");
-    wait_for(|| complete_assistant_count(&core) == 2, "second turn").await;
+    wait_for(|| complete_assistant_count(core) == 2, "second turn").await;
     let second_cwd = cwds.lock().unwrap().get(1).cloned().expect("second run");
     assert_eq!(
         second_cwd, first_cwd,
@@ -356,6 +403,4 @@ async fn check_worktree_setup_and_reuse(use_project_symlink: bool) {
     assert_eq!(resumed_context.checkout_id, context.checkout_id);
     assert_eq!(resumed_context.head_sha, context.head_sha);
     assert_eq!(resumed.checkout_id.as_deref(), Some(identity.id.as_str()));
-
-    core.shutdown().await;
 }
