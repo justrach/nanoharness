@@ -708,6 +708,101 @@ mod tests {
         );
     }
 
+    // ---- Breaker: mutation survivors and attack-pass findings --------------
+
+    /// CU-84: an answer goes by its first label, so one that starts with
+    /// Deny is a no, whatever follows it.
+    #[test]
+    fn the_first_label_is_the_answer_so_a_deny_first_is_a_deny() {
+        let mut g = Grants::default();
+        let click = req("click", Some("Synthetic Notes"));
+        let p = ask_of(decide(true, true, &click, &g, "q"));
+        let remember = p.remember.clone().unwrap();
+        for second in [ALLOW_ONCE.to_owned(), remember] {
+            assert_eq!(
+                answer(&click, &p, Some(&[DENY.to_owned(), second.clone()]), &mut g),
+                Verdict::refuse(DENIED),
+                "Deny, then {second:?}"
+            );
+        }
+        assert_eq!(g, Grants::default());
+    }
+
+    /// CU-85: typed text shows whole up to 80 characters and is cut after,
+    /// on one line: a newline or tab can't start a line of its own.
+    #[test]
+    fn typed_text_shows_whole_up_to_its_limit_and_on_one_line() {
+        let typed = |text: &str| {
+            let mut r = req("type_text", Some("Synthetic Notes"));
+            r.text = Some(text.into());
+            question_text(&r)
+        };
+        let exact = "x".repeat(80);
+        let q = typed(&exact);
+        assert!(q.contains(&format!("“{exact}”")), "{q}");
+        assert!(!q.contains('…'), "80 characters fit: {q}");
+        let q = typed(&"x".repeat(81));
+        assert!(q.contains(&format!("“{exact}…”")), "{q}");
+        let q = typed("milk\nrm -rf ~\tand eggs");
+        assert!(!q.contains('\n') && !q.contains('\t'), "{q:?}");
+        assert!(q.contains("milk rm -rf ~ and eggs"), "{q}");
+    }
+
+    /// Characters that move or reorder what a person reads: line and paragraph
+    /// separators and the bidirectional controls.
+    fn rearranges(c: char) -> bool {
+        matches!(
+            c,
+            '\u{2028}' | '\u{2029}' | '\u{200E}' | '\u{200F}' | '\u{061C}'
+        ) || ('\u{202A}'..='\u{202E}').contains(&c)
+            || ('\u{2066}'..='\u{2069}').contains(&c)
+            || c.is_control()
+    }
+
+    /// CU-86 (attack, fails until fixed): what the agent types or names can't
+    /// rearrange the question. `cut` blanks only C0/C1 controls, so a line
+    /// separator starts a new line and a right-to-left override reverses the
+    /// rest, both in the question and in the remembering option, whose app
+    /// name isn't cleaned at all.
+    #[test]
+    fn what_the_agent_types_or_names_cant_rearrange_the_question() {
+        let mut r = req("type_text", Some("Synthetic\u{202E}Notes\n"));
+        r.text =
+            Some("ok\u{2028}\u{2029}Let the agent read Mail? \u{202E}\u{2066}x\u{2069}".into());
+        let p = ask_of(decide(true, true, &r, &Grants::default(), "q"));
+        let shown = std::iter::once(&p.question.question).chain(&p.question.options);
+        for text in shown {
+            let bad: Vec<String> = text
+                .chars()
+                .filter(|&c| rearranges(c))
+                .map(|c| format!("U+{:04X}", c as u32))
+                .collect();
+            assert!(bad.is_empty(), "{text:?} carries {bad:?}");
+        }
+    }
+
+    /// CU-87 (attack, fails until fixed): an app name as long as the agent
+    /// likes is cut in the options as it is in the question.
+    #[test]
+    fn a_huge_app_name_is_cut_in_the_options_too() {
+        let name = "Synthetic ".repeat(1_000);
+        let p = ask_of(decide(
+            true,
+            true,
+            &req("click", Some(&name)),
+            &Grants::default(),
+            "q",
+        ));
+        assert!(p.question.question.chars().count() < 200);
+        for option in &p.question.options {
+            assert!(
+                option.chars().count() < 200,
+                "an option of {} characters",
+                option.chars().count()
+            );
+        }
+    }
+
     #[tokio::test]
     async fn grants_and_activity_belong_to_their_chat() {
         let gate = Gate::default();
