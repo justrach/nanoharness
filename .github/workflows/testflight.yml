@@ -271,6 +271,9 @@ jobs:
             *) echo "::error::iOS SDK $sdk predates iPhone Duo (27.1)"; exit 1 ;;
           esac
 
+      # The self-hosted runner runs inside a macOS sandbox, where a nested one
+      # can't be applied ("sandbox-exec: sandbox_apply: Operation not
+      # permitted"); the verify job's builds turn them off the same way.
       - name: Archive build
         if: inputs.ci_certificates != 'list'
         working-directory: apps/ios
@@ -286,6 +289,9 @@ jobs:
               -authenticationKeyPath "$AC_KEY_PATH" \
               -authenticationKeyID "$AC_API_KEY_ID" \
               -authenticationKeyIssuerID "$AC_API_ISSUER_ID" \
+              -IDEPackageSupportDisableManifestSandbox=YES \
+              -IDEPackageSupportDisablePluginExecutionSandbox=YES \
+              SWIFTC_DISABLE_SANDBOX=YES \
               CURRENT_PROJECT_VERSION="$BUILD_NUMBER" 2>&1 | tee "$log"; then
               exit 0
             fi
@@ -338,7 +344,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python - "$AC_KEY_PATH" "$AC_API_KEY_ID" "$AC_API_ISSUER_ID" > "$AC_TOKEN_PATH" <<'PY'
+          "$RUNNER_TEMP/jwt-venv/bin/python" - "$AC_KEY_PATH" "$AC_API_KEY_ID" "$AC_API_ISSUER_ID" > "$AC_TOKEN_PATH" <<'PY'
           import sys
           import time
           import jwt
@@ -387,7 +393,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python - "$AC_KEY_PATH" "$AC_API_KEY_ID" "$AC_API_ISSUER_ID" > "$AC_TOKEN_PATH" <<'PY'
+          "$RUNNER_TEMP/jwt-venv/bin/python" - "$AC_KEY_PATH" "$AC_API_KEY_ID" "$AC_API_ISSUER_ID" > "$AC_TOKEN_PATH" <<'PY'
           import sys
           import time
           import jwt
@@ -448,8 +454,16 @@ jobs:
         run: |
           set -euo pipefail
           [ -s "${AC_KEY_PATH:-}" ] || { echo "No App Store Connect key; nothing to revoke."; exit 0; }
+          [ -n "${AC_TOKEN_PATH:-}" ] || { echo "::warning::No App Store Connect token path; can't revoke this run's development certificate."; exit 0; }
+          # The credentials step makes this venv before it sets AC_KEY_PATH; a
+          # runner's own python may lack cryptography and PyJWT, or not exist.
+          venv_python="$RUNNER_TEMP/jwt-venv/bin/python"
+          [ -x "$venv_python" ] || { echo "::warning::$venv_python is missing; can't revoke this run's development certificate."; exit 0; }
+          # Without the snapshot taken before archiving, every Apple Development
+          # certificate in the keychain would look new; revoke nothing.
+          [ -f "$RUNNER_TEMP/certs-before.pem" ] || { echo "::warning::No certificate snapshot from before archiving; not revoking anything."; exit 0; }
           security find-certificate -a -c "Apple Development" -p > "$RUNNER_TEMP/certs-after.pem" || true
-          new_serials="$(python - "$RUNNER_TEMP/certs-before.pem" "$RUNNER_TEMP/certs-after.pem" <<'PY'
+          new_serials="$("$venv_python" - "$RUNNER_TEMP/certs-before.pem" "$RUNNER_TEMP/certs-after.pem" <<'PY'
           import sys
           from pathlib import Path
           from cryptography import x509
@@ -468,7 +482,7 @@ jobs:
             echo "Signing created no new development certificate."
             exit 0
           fi
-          python - "$AC_KEY_PATH" "$AC_API_KEY_ID" "$AC_API_ISSUER_ID" > "$AC_TOKEN_PATH" <<'PY'
+          "$venv_python" - "$AC_KEY_PATH" "$AC_API_KEY_ID" "$AC_API_ISSUER_ID" > "$AC_TOKEN_PATH" <<'PY'
           import sys
           import time
           import jwt
