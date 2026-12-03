@@ -149,44 +149,88 @@ fn subagentSurface(c: *ui.Context, a: *App, k: theme.Colors, s: *@import("app_su
     );
 
     if (s.read_only) return;
-    // 3. Mid-task Steer subagent bar (routes through parent session, never FocusChat/Run on s.doc).
-    _ = c.leaf(.{ .width = .fill, .height = .{ .px = 1 }, .background = k.border }, .none, null);
+    // 3. Mid-task Steer subagent field (routes through parent session, never
+    // FocusChat/Run on s.doc): the compact composer's plane, docked as the
+    // composer is, with the subagent's own mark where Attach would be.
     {
         ui.key(c, "subagent-steer-bar");
-        const bar = ui.div(c).row().wFull().px(10).py(8).gap(6).itemsCenter().bg(k.background);
+        const bar = ui.div(c).column().wFull().px(12).pt(8).pb(12);
         defer bar.end();
-        const box = ui.div(c).row().grow().w(0).h(30).px(9).gap(6).itemsCenter().rounded(7).border(k.border).borderW(1).bg(k.ink(0.03));
-        defer box.end();
-        icons.icon(c, .bot, 12, k.muted, 0);
-        ui.key(c, "subagent-steer-field");
+        const composer = @import("view_composer.zig");
         const placeholder = if (sub_state == .running)
             c.print("Steer {s}…", .{s.title})
         else
             c.print("Follow up on {s}…", .{s.title});
-        const res = ui.textField(c, &a.view.subagent_steer, .{
-            .bare = true,
-            .width = .fill,
-            .size = 12,
-            .line_height = 18,
-            .placeholder = placeholder,
-            .placeholder_color = k.faint,
-        });
         const trimmed = std.mem.trim(u8, a.view.subagent_steer.text(), " \t\r\n");
-        const can_send = trimmed.len > 0 and a.engine.state == .connected;
-        var send_btn = tip.on(ui.div(c).row().size(22, 22).center().rounded(11).bg(if (can_send) k.accent else k.ink(0.06)), k, .{ .text = "Send" });
-        if (can_send) send_btn = kit.pressFeedback(send_btn.control());
-        icons.icon(c, .@"arrow-up", 11, if (can_send) .hex(0xffffff) else k.faint, 0);
-        const clicked_send = send_btn.clicked() and can_send;
-        send_btn.end();
-
-        if ((res.submitted or clicked_send) and can_send) {
-            submitSubagentSteer(a, s, trimmed);
-        }
+        const connected = a.engine.state == .connected;
+        const mark = subagentMark(model, if (a.findChat(s.parent)) |chat| chat.harness orelse "graff" else null);
+        const res = composer.compactField(c, k, &a.view.subagent_steer, .{
+            .key = "subagent-steer-field",
+            .placeholder = placeholder,
+            .mark = .{
+                .name = mark.name,
+                .color = mark.brand orelse k.muted,
+                .label = if (mark.known) c.print("{s} runs on {s}", .{ s.title, mark.label }) else mark.label,
+            },
+            // As the composer's Send: faint while a click can't send; with
+            // the engine down a click still says why (`submitSubagentSteer`).
+            .send = composer.sendButton(.{ .empty = trimmed.len == 0, .running = false, .connected = connected }),
+            .send_tip = if (connected) "Send" else @import("engine_start.zig").waiting(a),
+        });
+        if (res.submitted) submitSubagentSteer(a, s, trimmed);
     }
 }
 
+/// The mark a subagent's steer field leads with: its model's maker, as
+/// the model chip names a model (`makerIcon`), else the agent its parent
+/// chat runs (`harnessMark`, graff's for a graff chat), else the generic
+/// agent glyph when neither is known. `brand` null: tinted muted.
+pub const SubagentMark = struct {
+    name: icons.Name,
+    brand: ?ui.Color = null,
+    /// What it runs on (the model, else the agent), or "Subagent".
+    label: []const u8,
+    known: bool = true,
+};
+
+pub fn subagentMark(model: []const u8, harness: ?[]const u8) SubagentMark {
+    if (model.len > 0) {
+        if (@import("model_picker.zig").makerIcon(.{ .id = model, .label = model })) |name| return .{ .name = name, .label = model };
+    }
+    if (harness) |h| {
+        const m = icons.harnessMark(h);
+        return .{ .name = m.name, .brand = m.brand, .label = h };
+    }
+    return .{ .name = .bot, .label = "Subagent", .known = false };
+}
+
+test "a steer field leads with the subagent's own mark: its model's maker, else its agent's, else the generic agent glyph" {
+    const t = std.testing;
+    try t.expectEqual(icons.Name.@"claude-mark", subagentMark("claude-opus-4-6", "graff").name);
+    try t.expectEqualStrings("claude-opus-4-6", subagentMark("claude-opus-4-6", "graff").label);
+    try t.expectEqual(icons.Name.@"openai-mark", subagentMark("gpt-6.1-sol", "graff").name);
+    // A model no maker is known for names the agent instead.
+    try t.expectEqual(icons.Name.@"graff-mark", subagentMark("synthetic-model", "graff").name);
+    try t.expectEqual(icons.Name.@"graff-mark", subagentMark("", "graff").name);
+    try t.expectEqualStrings("graff", subagentMark("", "graff").label);
+    const claude_code = subagentMark("", "claude-code");
+    try t.expectEqual(icons.Name.@"claude-mark", claude_code.name);
+    try t.expect(claude_code.brand != null);
+    const unknown = subagentMark("", null);
+    try t.expectEqual(icons.Name.bot, unknown.name);
+    try t.expect(!unknown.known);
+    try t.expectEqualStrings("Subagent", unknown.label);
+}
+
 pub fn submitSubagentSteer(a: *App, s: *const @import("app_subagents.zig").Agent, text: []const u8) void {
-    if (s.read_only or !s.belongsTo(a.selected) or a.engine.state != .connected) return;
+    if (s.read_only or !s.belongsTo(a.selected)) return;
+    // As the composer's send: never silent with the engine down, and the
+    // draft stays for when it reconnects.
+    if (a.engine.state != .connected) {
+        a.setNotice("The engine isn't connected yet, so nothing was sent. Your message is kept; send it once Harness reconnects.");
+        a.redraw();
+        return;
+    }
     const selected_parent = if (a.selected) |id| std.mem.eql(u8, id, s.parent) else false;
     const q = @import("app_queue.zig");
     const prompt = std.fmt.allocPrint(a.gpa, "For subagent \"{s}\": {s}", .{ s.title, text }) catch return;
