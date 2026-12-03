@@ -459,6 +459,9 @@ jobs:
           # runner's own python may lack cryptography and PyJWT, or not exist.
           venv_python="$RUNNER_TEMP/jwt-venv/bin/python"
           [ -x "$venv_python" ] || { echo "::warning::$venv_python is missing; can't revoke this run's development certificate."; exit 0; }
+          # Without the snapshot taken before archiving, every Apple Development
+          # certificate in the keychain would look new; revoke nothing.
+          [ -f "$RUNNER_TEMP/certs-before.pem" ] || { echo "::warning::No certificate snapshot from before archiving; not revoking anything."; exit 0; }
           security find-certificate -a -c "Apple Development" -p > "$RUNNER_TEMP/certs-after.pem" || true
           new_serials="$("$venv_python" - "$RUNNER_TEMP/certs-before.pem" "$RUNNER_TEMP/certs-after.pem" <<'PY'
           import sys
