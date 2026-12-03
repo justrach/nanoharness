@@ -1912,4 +1912,367 @@ for line in sys.stdin:
         }
         mgr.shutdown();
     }
+
+    #[tokio::test]
+    async fn staging_rejects_overlong_take_id_skipped_seq_cumulative_cap_and_expires_after_ttl() {
+        // 1. takeId boundary: 64 chars ok, 65 chars rejected.
+        let id64 = "a".repeat(64);
+        let id65 = "a".repeat(65);
+        assert!(validate_take_id(&id64).is_ok());
+        assert!(validate_take_id(&id65).is_err());
+
+        // Also reject missing format / sampleRate / both-set / both-missing / oversized single-shot.
+        assert!(validate_audio_params(None, Some(16_000), 3200, true).is_err());
+        assert!(validate_audio_params(Some("pcm_s16le"), None, 3200, true).is_err());
+
+        let dir = tempfile::tempdir().unwrap();
+        let mgr = DictationManager::new(dir.path().to_path_buf());
+        mgr.configure_test_overrides(true, DictationCatalog::default(), None, Some(1 << 40));
+
+        // 2. Empty and oversized (> 480,000 bytes) staged chunk rejected.
+        let empty_b64 = base64::engine::general_purpose::STANDARD.encode([]);
+        assert!(
+            mgr.stage_chunk(StageAudioChunkParams {
+                take_id: "empty-chunk".into(),
+                seq: 0,
+                audio_base64: empty_b64,
+                target_device_id: None,
+            })
+            .await
+            .is_err()
+        );
+        let over_chunk_b64 =
+            base64::engine::general_purpose::STANDARD.encode(vec![0u8; MAX_CHUNK_BYTES + 2]);
+        assert!(
+            mgr.stage_chunk(StageAudioChunkParams {
+                take_id: "over-chunk".into(),
+                seq: 0,
+                audio_base64: over_chunk_b64,
+                target_device_id: None,
+            })
+            .await
+            .is_err()
+        );
+
+        // 3. Skipped seq (0 -> 2) rejected.
+        let small_b64 = base64::engine::general_purpose::STANDARD.encode(vec![0u8; 6400]);
+        mgr.stage_chunk(StageAudioChunkParams {
+            take_id: "skip-seq".into(),
+            seq: 0,
+            audio_base64: small_b64.clone(),
+            target_device_id: None,
+        })
+        .await
+        .unwrap();
+        assert!(
+            mgr.stage_chunk(StageAudioChunkParams {
+                take_id: "skip-seq".into(),
+                seq: 2,
+                audio_base64: small_b64.clone(),
+                target_device_id: None,
+            })
+            .await
+            .is_err()
+        );
+
+        // 4. Staging past MAX_AUDIO_BYTES (3,840,000) across multiple <= 480,000-byte chunks rejected.
+        let full_chunk =
+            base64::engine::general_purpose::STANDARD.encode(vec![1u8; MAX_CHUNK_BYTES]);
+        for seq in 0..(MAX_AUDIO_BYTES / MAX_CHUNK_BYTES) as u64 {
+            let rep = mgr
+                .stage_chunk(StageAudioChunkParams {
+                    take_id: "max-total".into(),
+                    seq,
+                    audio_base64: full_chunk.clone(),
+                    target_device_id: None,
+                })
+                .await
+                .unwrap();
+            assert_eq!(rep.staged_bytes, (seq as usize + 1) * MAX_CHUNK_BYTES);
+        }
+        let two_bytes = base64::engine::general_purpose::STANDARD.encode(vec![1u8; 2]);
+        assert!(
+            mgr.stage_chunk(StageAudioChunkParams {
+                take_id: "max-total".into(),
+                seq: (MAX_AUDIO_BYTES / MAX_CHUNK_BYTES) as u64,
+                audio_base64: two_bytes,
+                target_device_id: None,
+            })
+            .await
+            .is_err()
+        );
+
+        // 5. Expired take (> 5 min TTL) is pruned on stage_chunk / transcribe and frees its slot.
+        mgr.stage_chunk(StageAudioChunkParams {
+            take_id: "slot-3".into(),
+            seq: 0,
+            audio_base64: small_b64.clone(),
+            target_device_id: None,
+        })
+        .await
+        .unwrap();
+        mgr.stage_chunk(StageAudioChunkParams {
+            take_id: "slot-4".into(),
+            seq: 0,
+            audio_base64: small_b64.clone(),
+            target_device_id: None,
+        })
+        .await
+        .unwrap();
+        // Currently 4 active takes (skip-seq, max-total, slot-3, slot-4); backdate slot-4 past TTL.
+        if let Some(expired_at) =
+            Instant::now().checked_sub(STAGED_TAKE_TTL + Duration::from_secs(1))
+        {
+            mgr.staged_takes
+                .lock()
+                .unwrap()
+                .get_mut("slot-4")
+                .unwrap()
+                .updated_at = expired_at;
+            let err = mgr
+                .transcribe(TranscribeAudioParams {
+                    take_id: Some("slot-4".into()),
+                    audio_base64: None,
+                    format: Some("pcm_s16le".into()),
+                    sample_rate: Some(16_000),
+                    target_device_id: None,
+                })
+                .await
+                .unwrap_err();
+            assert!(err.contains("No staged audio take found"), "{err}");
+            // Slot is now free for a new staged take.
+            assert!(
+                mgr.stage_chunk(StageAudioChunkParams {
+                    take_id: "slot-5".into(),
+                    seq: 0,
+                    audio_base64: small_b64,
+                    target_device_id: None,
+                })
+                .await
+                .is_ok()
+            );
+        }
+        mgr.shutdown();
+    }
+
+    #[tokio::test]
+    async fn worker_crash_mid_transcribe_cleans_temp_file_and_recovers_on_next_call() {
+        let dir = tempfile::tempdir().unwrap();
+        let count_file = dir.path().join("calls.txt");
+        let paths_log = dir.path().join("paths.log");
+
+        let worker_bin = dir.path().join("crash-once-worker.py");
+        let script = format!(
+            r#"#!/usr/bin/env python3
+import json, os, sys
+for line in sys.stdin:
+    req = json.loads(line)
+    op = req.get("op")
+    if op == "ping":
+        print(json.dumps({{"id": req["id"], "ok": True}}), flush=True)
+    elif op == "transcribe":
+        with open({paths_log:?}, "a") as pf:
+            pf.write(req["audioPath"] + "\n")
+        n = 0
+        if os.path.exists({count_file:?}):
+            n = int(open({count_file:?}).read().strip() or "0")
+        n += 1
+        with open({count_file:?}, "w") as cf:
+            cf.write(str(n))
+        if n == 1:
+            sys.exit(1)
+        print(json.dumps({{"id": req["id"], "ok": True, "text": "café 🚀 مرحبا", "verdict": "speech"}}), flush=True)
+"#,
+            paths_log = paths_log.to_string_lossy().as_ref(),
+            count_file = count_file.to_string_lossy().as_ref(),
+        );
+        make_executable(&worker_bin, &script);
+
+        let catalog = DictationCatalog {
+            model_id: "synthetic-parakeet".into(),
+            title: "Synthetic Parakeet".into(),
+            file_name: "synthetic-parakeet.gguf".into(),
+            url: "https://example.invalid/synthetic.gguf".into(),
+            sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad".into(),
+            bytes: 32,
+            converted_bytes: 64,
+            engine_tag: ENGINE_TAG.into(),
+        };
+        let model_dir = dir.path().join("models/dictation/synthetic-parakeet");
+        std::fs::create_dir_all(&model_dir).unwrap();
+        std::fs::write(model_dir.join("model.safetensors"), b"weights").unwrap();
+        std::fs::write(model_dir.join("config.json"), b"{}").unwrap();
+        std::fs::write(
+            model_dir.join("verified"),
+            format!(
+                "sha256 {}\nweights 7\nconfig 2\nengine {}\n",
+                catalog.sha256, ENGINE_TAG
+            ),
+        )
+        .unwrap();
+
+        let mgr = DictationManager::new(dir.path().to_path_buf());
+        mgr.configure_test_overrides(true, catalog, Some(worker_bin), Some(1 << 40));
+
+        let pcm = base64::engine::general_purpose::STANDARD.encode(vec![1u8; 6400]);
+
+        // 1st call: worker crashes mid-transcribe -> clean error, temp file unlinked.
+        let err = mgr
+            .transcribe(TranscribeAudioParams {
+                take_id: None,
+                audio_base64: Some(pcm.clone()),
+                format: Some("pcm_s16le".into()),
+                sample_rate: Some(16_000),
+                target_device_id: None,
+            })
+            .await
+            .unwrap_err();
+        assert!(err.contains("exited unexpectedly"), "{err}");
+
+        // 2nd call: respawns worker cleanly and returns Unicode/RTL transcript.
+        let ok = mgr
+            .transcribe(TranscribeAudioParams {
+                take_id: None,
+                audio_base64: Some(pcm),
+                format: Some("pcm_s16le".into()),
+                sample_rate: Some(16_000),
+                target_device_id: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(ok.text, "café 🚀 مرحبا");
+        assert_eq!(ok.verdict, "speech");
+
+        let paths = std::fs::read_to_string(&paths_log).unwrap();
+        assert_eq!(paths.lines().count(), 2);
+        for p in paths.lines() {
+            assert!(!Path::new(p).exists(), "temp file leaked after crash: {p}");
+        }
+        mgr.shutdown();
+    }
+
+    #[tokio::test]
+    async fn single_shot_empty_pcm16_handled_cleanly_without_crash() {
+        let dir = tempfile::tempdir().unwrap();
+        let worker_bin = dir.path().join("empty-check-worker.py");
+        make_executable(
+            &worker_bin,
+            r#"#!/usr/bin/env python3
+import json, os, sys
+for line in sys.stdin:
+    req = json.loads(line)
+    op = req.get("op")
+    if op == "ping":
+        print(json.dumps({"id": req["id"], "ok": True}), flush=True)
+    elif op == "transcribe":
+        n = os.path.getsize(req["audioPath"])
+        verdict = "too_short" if n < 6400 else "speech"
+        print(json.dumps({"id": req["id"], "ok": True, "text": "", "verdict": verdict}), flush=True)
+"#,
+        );
+        let catalog = DictationCatalog {
+            model_id: "synthetic-parakeet".into(),
+            title: "Synthetic Parakeet".into(),
+            file_name: "synthetic-parakeet.gguf".into(),
+            url: "https://example.invalid/synthetic.gguf".into(),
+            sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad".into(),
+            bytes: 32,
+            converted_bytes: 64,
+            engine_tag: ENGINE_TAG.into(),
+        };
+        let model_dir = dir.path().join("models/dictation/synthetic-parakeet");
+        std::fs::create_dir_all(&model_dir).unwrap();
+        std::fs::write(model_dir.join("model.safetensors"), b"weights").unwrap();
+        std::fs::write(model_dir.join("config.json"), b"{}").unwrap();
+        std::fs::write(
+            model_dir.join("verified"),
+            format!(
+                "sha256 {}\nweights 7\nconfig 2\nengine {}\n",
+                catalog.sha256, ENGINE_TAG
+            ),
+        )
+        .unwrap();
+
+        let mgr = DictationManager::new(dir.path().to_path_buf());
+        mgr.configure_test_overrides(true, catalog, Some(worker_bin), Some(1 << 40));
+
+        let empty_b64 = base64::engine::general_purpose::STANDARD.encode([]);
+        let rep = mgr
+            .transcribe(TranscribeAudioParams {
+                take_id: None,
+                audio_base64: Some(empty_b64),
+                format: Some("pcm_s16le".into()),
+                sample_rate: Some(16_000),
+                target_device_id: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(rep.verdict, "too_short");
+        assert_eq!(rep.text, "");
+        mgr.shutdown();
+    }
+
+    #[tokio::test]
+    async fn cancel_download_during_installing_prevents_final_install() {
+        let dir = tempfile::tempdir().unwrap();
+        let synthetic_bytes: Vec<u8> = (0..4096).map(|i| (i % 251) as u8).collect();
+        let synthetic_sha = sha256_hex(&synthetic_bytes);
+        let (port, _ranges, server) = spawn_range_server(synthetic_bytes.clone()).await;
+
+        let started_convert = dir.path().join("convert-started");
+        let worker_bin = dir.path().join("slow-convert-worker.py");
+        let script = format!(
+            r#"#!/usr/bin/env python3
+import json, os, sys, time
+for line in sys.stdin:
+    req = json.loads(line)
+    op = req.get("op")
+    if op == "ping":
+        print(json.dumps({{"id": req["id"], "ok": True}}), flush=True)
+    elif op == "convert":
+        open({started_convert:?}, "w").write("1")
+        time.sleep(0.25)
+        out_dir = req["outDir"]
+        os.makedirs(out_dir, exist_ok=True)
+        with open(req["ggufPath"], "rb") as src, open(os.path.join(out_dir, "model.safetensors"), "wb") as dst:
+            dst.write(src.read())
+        with open(os.path.join(out_dir, "config.json"), "w") as cfg:
+            cfg.write("{{}}")
+        print(json.dumps({{"id": req["id"], "ok": True}}), flush=True)
+"#,
+            started_convert = started_convert.to_string_lossy().as_ref(),
+        );
+        make_executable(&worker_bin, &script);
+
+        let catalog = DictationCatalog {
+            model_id: "synthetic-parakeet".into(),
+            title: "Synthetic Parakeet".into(),
+            file_name: "synthetic-parakeet.gguf".into(),
+            url: format!("http://127.0.0.1:{port}/synthetic.gguf"),
+            sha256: synthetic_sha,
+            bytes: synthetic_bytes.len() as u64,
+            converted_bytes: synthetic_bytes.len() as u64 + 64,
+            engine_tag: ENGINE_TAG.into(),
+        };
+
+        let mgr = DictationManager::new(dir.path().to_path_buf());
+        mgr.configure_test_overrides(true, catalog, Some(worker_bin), Some(1 << 40));
+
+        mgr.start_download_with_env(|_| None).await.unwrap();
+        // Wait until worker conversion has actually begun (installing phase).
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !started_convert.exists() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("convert starts");
+
+        let cancelled = mgr.cancel_download().await.unwrap();
+        assert!(!cancelled.installed, "cancelled install must not complete");
+        assert_eq!(cancelled.phase, "paused");
+
+        server.abort();
+        mgr.shutdown();
+    }
 }

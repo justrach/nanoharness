@@ -17,8 +17,15 @@ private final class MockDesktopDictationTransport: DesktopDictationTransport {
     var stagedChunks: [(deviceId: String, takeId: String, seq: Int, audioBase64: String)] = []
     var transcribeCalls: [(deviceId: String, takeId: String?, audioBase64: String?, format: String, sampleRate: Int)] = []
 
+    var onDictationStatus: ((String) async throws -> HostDictationStatus)?
+    var onDownloadModel: ((String) async throws -> HostDictationStatus)?
+    var onTranscribeAudio: ((String, String?, String?, String, Int) async throws -> TranscribeAudioReply)?
+
     func dictationStatus(deviceId: String) async throws -> HostDictationStatus {
         statusCalls.append(deviceId)
+        if let onDictationStatus {
+            return try await onDictationStatus(deviceId)
+        }
         if !statusQueue.isEmpty {
             return try statusQueue.removeFirst().get()
         }
@@ -38,6 +45,9 @@ private final class MockDesktopDictationTransport: DesktopDictationTransport {
 
     func downloadDictationModel(deviceId: String) async throws -> HostDictationStatus {
         downloadCalls.append(deviceId)
+        if let onDownloadModel {
+            return try await onDownloadModel(deviceId)
+        }
         if let downloadReply { return try downloadReply.get() }
         return HostDictationStatus(
             platformSupported: true,
@@ -98,6 +108,9 @@ private final class MockDesktopDictationTransport: DesktopDictationTransport {
         sampleRate: Int
     ) async throws -> TranscribeAudioReply {
         transcribeCalls.append((deviceId, takeId, audioBase64, format, sampleRate))
+        if let onTranscribeAudio {
+            return try await onTranscribeAudio(deviceId, takeId, audioBase64, format, sampleRate)
+        }
         return try transcribeReply.get()
     }
 }
@@ -455,5 +468,406 @@ final class VoiceTranscriptionTests: XCTestCase {
         } else {
             XCTFail("expected update error, got \(olderMgr.phase)")
         }
+    }
+
+    func testChunkBoundaryExact480KBUsesSingleShotAnd480002UsesChunked() async {
+        // Pure chunk splitter bounds (kills M16b).
+        XCTAssertTrue(VoiceCaptureRules.chunks(for: Data()).isEmpty)
+        let exactChunks = VoiceCaptureRules.chunks(for: Data(repeating: 0x05, count: VoiceCaptureRules.maxChunkBytes))
+        XCTAssertEqual(exactChunks.map(\.count), [480_000])
+        let splitChunks = VoiceCaptureRules.chunks(for: Data(repeating: 0x05, count: VoiceCaptureRules.maxChunkBytes + 2))
+        XCTAssertEqual(splitChunks.map(\.count), [480_000, 2])
+
+        // Single-shot vs chunked threshold at 480,000 bytes (kills M16a).
+        let exactTransport = MockDesktopDictationTransport()
+        exactTransport.statusQueue = [.success(makeStatus(installed: true, phase: "installed"))]
+        exactTransport.transcribeReply = .success(TranscribeAudioReply(text: "exact edge", verdict: "speech"))
+        let exactMgr = SessionVoiceManager(
+            chatId: "chat-exact",
+            transport: exactTransport,
+            chatHostId: mac2.id,
+            devices: [mac2],
+            deviceOnline: { $0 == "mac-2" },
+            loadProviderRaw: { nil },
+            requestMicPermission: { true },
+            startRemoteCapture: {},
+            stopRemoteCapture: { Data(repeating: 0x22, count: VoiceCaptureRules.maxChunkBytes) },
+            sleep: { _ in }
+        )
+        await exactMgr.start(entries: [], runLive: false) { _ in }
+        await exactMgr.finishRemoteTake()
+        XCTAssertTrue(exactTransport.stagedChunks.isEmpty, "480,000 bytes must stay single-shot")
+        XCTAssertEqual(exactTransport.transcribeCalls.count, 1)
+        XCTAssertNil(exactTransport.transcribeCalls.first?.takeId)
+        XCTAssertNotNil(exactTransport.transcribeCalls.first?.audioBase64)
+
+        // 480,002 bytes must switch to staged chunking with exact [480,000, 2] chunks.
+        let chunkedTransport = MockDesktopDictationTransport()
+        chunkedTransport.statusQueue = [.success(makeStatus(installed: true, phase: "installed"))]
+        chunkedTransport.transcribeReply = .success(TranscribeAudioReply(text: "split edge", verdict: "speech"))
+        let chunkedMgr = SessionVoiceManager(
+            chatId: "chat-chunked",
+            transport: chunkedTransport,
+            chatHostId: mac2.id,
+            devices: [mac2],
+            deviceOnline: { $0 == "mac-2" },
+            loadProviderRaw: { nil },
+            requestMicPermission: { true },
+            startRemoteCapture: {},
+            stopRemoteCapture: { Data(repeating: 0x22, count: VoiceCaptureRules.maxChunkBytes + 2) },
+            sleep: { _ in }
+        )
+        await chunkedMgr.start(entries: [], runLive: false) { _ in }
+        await chunkedMgr.finishRemoteTake()
+        let decodedSizes = chunkedTransport.stagedChunks.map { Data(base64Encoded: $0.audioBase64)?.count ?? -1 }
+        XCTAssertEqual(decodedSizes, [480_000, 2])
+        XCTAssertNotNil(chunkedTransport.transcribeCalls.first?.takeId)
+        XCTAssertNil(chunkedTransport.transcribeCalls.first?.audioBase64)
+    }
+
+    func testCaptureEdgeInputsOddEmptyOversizedUnicodeWhitespaceAndSilentRule() async {
+        // 1. VoiceCaptureRules.isSilent rules.
+        XCTAssertTrue(VoiceCaptureRules.isSilent(pcm16Data: Data(count: 6_398)))
+        XCTAssertTrue(VoiceCaptureRules.isSilent(pcm16Data: Data(count: 6_400)))
+        var loudPcm = Data(count: 6_400)
+        for i in 0..<3_200 {
+            let sample: Int16 = (i % 2 == 0) ? 10_000 : -10_000
+            loudPcm[i * 2] = UInt8(truncatingIfNeeded: sample)
+            loudPcm[i * 2 + 1] = UInt8(truncatingIfNeeded: sample >> 8)
+        }
+        XCTAssertFalse(VoiceCaptureRules.isSilent(pcm16Data: loudPcm))
+
+        // 2. Empty 0-byte capture produces notice without RPC or prompt send.
+        var capturedBuffer = Data()
+        var sentPrompts: [String] = []
+        let transport = MockDesktopDictationTransport()
+        transport.statusQueue = [.success(makeStatus(installed: true, phase: "installed"))]
+        let manager = SessionVoiceManager(
+            chatId: "chat-edge",
+            transport: transport,
+            chatHostId: mac2.id,
+            devices: [mac2],
+            deviceOnline: { $0 == "mac-2" },
+            loadProviderRaw: { nil },
+            requestMicPermission: { true },
+            startRemoteCapture: {},
+            stopRemoteCapture: { capturedBuffer },
+            sleep: { _ in }
+        )
+        await manager.start(entries: [], runLive: false) { sentPrompts.append($0) }
+        await manager.finishRemoteTake()
+        XCTAssertTrue(transport.transcribeCalls.isEmpty)
+        XCTAssertTrue(sentPrompts.isEmpty)
+        XCTAssertEqual(manager.notice, "Didn't catch anything.")
+
+        // 3. Odd-byte PCM16 (32,001 bytes) trims to even 32,000 bytes and sends Unicode/RTL text.
+        capturedBuffer = Data(repeating: 0x2A, count: 32_001)
+        transport.transcribeReply = .success(TranscribeAudioReply(text: "café 🚀 مرحبا", verdict: "speech"))
+        await manager.finishRemoteTake()
+        let sentData = Data(base64Encoded: transport.transcribeCalls.last?.audioBase64 ?? "")
+        XCTAssertEqual(sentData?.count, 32_000)
+        XCTAssertEqual(sentPrompts, ["café 🚀 مرحبا"])
+
+        // 4. Whitespace-only reply with verdict="speech" must never send an empty prompt.
+        transport.transcribeReply = .success(TranscribeAudioReply(text: "  \n\t ", verdict: "speech"))
+        await manager.finishRemoteTake()
+        XCTAssertEqual(sentPrompts, ["café 🚀 مرحبا"])
+        XCTAssertEqual(manager.notice, "Didn't catch anything.")
+        XCTAssertEqual(manager.phase, .listening(transcript: ""))
+
+        // 5. Oversized buffer (> 3,840,000 bytes) caps at 3,840,000 bytes across 8 chunks.
+        capturedBuffer = Data(repeating: 0x11, count: VoiceCaptureRules.maxAudioBytes + 10_000)
+        transport.stagedChunks.removeAll()
+        transport.transcribeReply = .success(TranscribeAudioReply(text: "capped", verdict: "speech"))
+        await manager.finishRemoteTake()
+        let totalStaged = transport.stagedChunks.reduce(0) { $0 + (Data(base64Encoded: $1.audioBase64)?.count ?? 0) }
+        XCTAssertEqual(totalStaged, VoiceCaptureRules.maxAudioBytes)
+        XCTAssertEqual(transport.stagedChunks.count, 8)
+    }
+
+    func testTranscribeRpcErrorsAndConcurrentFinishGuard() async {
+        // 1. Legacy Mac returning unknown method on TranscribeAudio surfaces Update Harness error.
+        let legacyTransport = MockDesktopDictationTransport()
+        legacyTransport.statusQueue = [.success(makeStatus(installed: true, phase: "installed"))]
+        legacyTransport.transcribeReply = .failure(RelayError.rpc("unknown method TranscribeAudio"))
+        let legacyMgr = SessionVoiceManager(
+            chatId: "chat-legacy",
+            transport: legacyTransport,
+            chatHostId: mac2.id,
+            devices: [mac2],
+            deviceOnline: { $0 == "mac-2" },
+            loadProviderRaw: { nil },
+            requestMicPermission: { true },
+            startRemoteCapture: {},
+            stopRemoteCapture: { Data(repeating: 0x2A, count: 16_000) },
+            sleep: { _ in }
+        )
+        await legacyMgr.start(entries: [], runLive: false) { _ in }
+        await legacyMgr.finishRemoteTake()
+        if case .error(let msg) = legacyMgr.phase {
+            XCTAssertTrue(msg.contains("Update Harness") && msg.contains("Studio Mac"), msg)
+        } else {
+            XCTFail("expected update error, got \(legacyMgr.phase)")
+        }
+
+        // 2. Concurrent double-tap on finishRemoteTake sends only one transcribeAudio RPC.
+        let gatedTransport = MockDesktopDictationTransport()
+        gatedTransport.statusQueue = [.success(makeStatus(installed: true, phase: "installed"))]
+        var transcribeContinuations: [CheckedContinuation<TranscribeAudioReply, Error>] = []
+        gatedTransport.onTranscribeAudio = { _, _, _, _, _ in
+            try await withCheckedThrowingContinuation { cont in
+                transcribeContinuations.append(cont)
+            }
+        }
+        let mgr = SessionVoiceManager(
+            chatId: "chat-double-finish",
+            transport: gatedTransport,
+            chatHostId: mac2.id,
+            devices: [mac2],
+            deviceOnline: { $0 == "mac-2" },
+            loadProviderRaw: { nil },
+            requestMicPermission: { true },
+            startRemoteCapture: {},
+            stopRemoteCapture: { Data(repeating: 0x2A, count: 16_000) },
+            sleep: { _ in }
+        )
+        await mgr.start(entries: [], runLive: false) { _ in }
+        let first = Task { @MainActor in await mgr.finishRemoteTake() }
+        while transcribeContinuations.isEmpty { await Task.yield() }
+        let second = Task { @MainActor in await mgr.finishRemoteTake() }
+        await Task.yield()
+        XCTAssertEqual(gatedTransport.transcribeCalls.count, 1)
+        for cont in transcribeContinuations {
+            cont.resume(returning: TranscribeAudioReply(text: "once", verdict: "speech"))
+        }
+        await first.value
+        await second.value
+        XCTAssertEqual(gatedTransport.transcribeCalls.count, 1)
+    }
+
+    func testRapidDoubleTapDownloadModelOnHostSendsOnlyOneRpc() async {
+        let transport = MockDesktopDictationTransport()
+        transport.statusQueue = [.success(makeStatus(installed: false, phase: "idle"))]
+        var downloadContinuations: [CheckedContinuation<HostDictationStatus, Error>] = []
+        transport.onDownloadModel = { _ in
+            try await withCheckedThrowingContinuation { cont in
+                downloadContinuations.append(cont)
+            }
+        }
+
+        let manager = SessionVoiceManager(
+            chatId: "chat-double-dl",
+            transport: transport,
+            chatHostId: mac2.id,
+            devices: [mac2],
+            deviceOnline: { $0 == "mac-2" },
+            loadProviderRaw: { nil },
+            requestMicPermission: { true },
+            startRemoteCapture: {},
+            sleep: { _ in }
+        )
+        await manager.start(entries: [], runLive: false) { _ in }
+
+        let tap1 = Task { @MainActor in await manager.downloadModelOnHost() }
+        while downloadContinuations.isEmpty { await Task.yield() }
+        let tap2 = Task { @MainActor in await manager.downloadModelOnHost() }
+        await Task.yield()
+
+        for cont in downloadContinuations {
+            cont.resume(returning: makeStatus(installed: true, phase: "installed"))
+        }
+        await tap1.value
+        await tap2.value
+
+        XCTAssertEqual(transport.downloadCalls.count, 1, "rapid double-tap on Download must not send duplicate DownloadDictationModel RPCs")
+    }
+
+    func testSwitchProviderMidTranscribeIgnoresStaleReply() async {
+        let transport = MockDesktopDictationTransport()
+        transport.statusQueue = [.success(makeStatus(installed: true, phase: "installed"))]
+        var transcribeContinuations: [CheckedContinuation<TranscribeAudioReply, Error>] = []
+        transport.onTranscribeAudio = { _, _, _, _, _ in
+            try await withCheckedThrowingContinuation { cont in
+                transcribeContinuations.append(cont)
+            }
+        }
+        var sentPrompts: [String] = []
+
+        let manager = SessionVoiceManager(
+            chatId: "chat-switch-mid-tx",
+            transport: transport,
+            chatHostId: mac2.id,
+            devices: [mac2],
+            deviceOnline: { $0 == "mac-2" },
+            loadProviderRaw: { nil },
+            saveProviderRaw: { _ in },
+            requestMicPermission: { true },
+            startRemoteCapture: {},
+            stopRemoteCapture: { Data(repeating: 0x2A, count: 16_000) },
+            startAppleSpeech: {},
+            sleep: { _ in }
+        )
+        await manager.start(entries: [], runLive: false) { sentPrompts.append($0) }
+
+        let finishTask = Task { @MainActor in await manager.finishRemoteTake() }
+        while transcribeContinuations.isEmpty { await Task.yield() }
+        XCTAssertEqual(manager.phase, .transcribing)
+
+        await manager.switchProvider(.appleSpeech)
+        XCTAssertEqual(manager.provider, .appleSpeech)
+        XCTAssertEqual(manager.phase, .listening(transcript: ""))
+
+        // Stale remote transcription completes after switching to Apple Speech.
+        for cont in transcribeContinuations {
+            cont.resume(returning: TranscribeAudioReply(text: "stale mac words", verdict: "speech"))
+        }
+        await finishTask.value
+
+        XCTAssertTrue(sentPrompts.isEmpty, "stale remote transcription must not send a prompt after switching to Apple Speech")
+        XCTAssertEqual(manager.phase, .listening(transcript: ""))
+    }
+
+    func testStopMidTranscribeIgnoresStaleReply() async {
+        let transport = MockDesktopDictationTransport()
+        transport.statusQueue = [.success(makeStatus(installed: true, phase: "installed"))]
+        var transcribeContinuations: [CheckedContinuation<TranscribeAudioReply, Error>] = []
+        transport.onTranscribeAudio = { _, _, _, _, _ in
+            try await withCheckedThrowingContinuation { cont in
+                transcribeContinuations.append(cont)
+            }
+        }
+        var sentPrompts: [String] = []
+
+        let manager = SessionVoiceManager(
+            chatId: "chat-stop-mid-tx",
+            transport: transport,
+            chatHostId: mac2.id,
+            devices: [mac2],
+            deviceOnline: { $0 == "mac-2" },
+            loadProviderRaw: { nil },
+            requestMicPermission: { true },
+            startRemoteCapture: {},
+            stopRemoteCapture: { Data(repeating: 0x2A, count: 16_000) },
+            sleep: { _ in }
+        )
+        await manager.start(entries: [], runLive: false) { sentPrompts.append($0) }
+
+        let finishTask = Task { @MainActor in await manager.finishRemoteTake() }
+        while transcribeContinuations.isEmpty { await Task.yield() }
+        XCTAssertEqual(manager.phase, .transcribing)
+
+        manager.stop()
+        XCTAssertEqual(manager.phase, .idle)
+
+        for cont in transcribeContinuations {
+            cont.resume(returning: TranscribeAudioReply(text: "after stop", verdict: "speech"))
+        }
+        await finishTask.value
+
+        XCTAssertTrue(sentPrompts.isEmpty, "stale transcription must not fire after stop()")
+        XCTAssertEqual(manager.phase, .idle)
+    }
+
+    func testSwitchProviderWhileCheckingStatusIgnoresStaleStatus() async {
+        let transport = MockDesktopDictationTransport()
+        var statusContinuations: [CheckedContinuation<HostDictationStatus, Error>] = []
+        transport.onDictationStatus = { _ in
+            try await withCheckedThrowingContinuation { cont in
+                statusContinuations.append(cont)
+            }
+        }
+
+        let manager = SessionVoiceManager(
+            chatId: "chat-switch-mid-status",
+            transport: transport,
+            chatHostId: mac2.id,
+            devices: [mac2],
+            deviceOnline: { $0 == "mac-2" },
+            loadProviderRaw: { nil },
+            saveProviderRaw: { _ in },
+            requestMicPermission: { true },
+            startRemoteCapture: {},
+            startAppleSpeech: {},
+            sleep: { _ in }
+        )
+
+        let startTask = Task { @MainActor in await manager.start(entries: [], runLive: false) { _ in } }
+        while statusContinuations.isEmpty { await Task.yield() }
+
+        await manager.switchProvider(.appleSpeech)
+        XCTAssertEqual(manager.provider, .appleSpeech)
+        XCTAssertEqual(manager.phase, .listening(transcript: ""))
+
+        for cont in statusContinuations {
+            cont.resume(returning: makeStatus(installed: false, phase: "idle"))
+        }
+        await startTask.value
+
+        XCTAssertEqual(manager.phase, .listening(transcript: ""), "stale dictationStatus reply must not clobber Apple Speech phase")
+    }
+
+    func testSwitchProviderMidDownloadStopsPolling() async {
+        let transport = MockDesktopDictationTransport()
+        transport.statusQueue = [.success(makeStatus(installed: false, phase: "idle"))]
+        transport.downloadReply = .success(makeStatus(installed: false, phase: "downloading", partBytes: 50_000_000))
+        var pollCount = 0
+        var secondPollReady = false
+        var mgrRef: SessionVoiceManager?
+        transport.onDictationStatus = { _ in
+            if pollCount == 0 {
+                pollCount += 1
+                return HostDictationStatus(
+                    platformSupported: true,
+                    workerAvailable: true,
+                    modelId: "parakeet-unified-en-0.6b",
+                    title: "NVIDIA Parakeet Unified English 0.6B",
+                    installed: false,
+                    phase: "idle",
+                    partBytes: 0,
+                    totalBytes: 731_357_568,
+                    convertedBytes: 765_278_974,
+                    failure: nil
+                )
+            }
+            pollCount += 1
+            if !secondPollReady {
+                secondPollReady = true
+                await mgrRef?.switchProvider(.appleSpeech)
+            }
+            return HostDictationStatus(
+                platformSupported: true,
+                workerAvailable: true,
+                modelId: "parakeet-unified-en-0.6b",
+                title: "NVIDIA Parakeet Unified English 0.6B",
+                installed: false,
+                phase: "downloading",
+                partBytes: 100_000_000,
+                totalBytes: 731_357_568,
+                convertedBytes: 765_278_974,
+                failure: nil
+            )
+        }
+
+        let manager = SessionVoiceManager(
+            chatId: "chat-switch-mid-poll",
+            transport: transport,
+            chatHostId: mac2.id,
+            devices: [mac2],
+            deviceOnline: { $0 == "mac-2" },
+            loadProviderRaw: { nil },
+            saveProviderRaw: { _ in },
+            requestMicPermission: { true },
+            startRemoteCapture: {},
+            startAppleSpeech: {},
+            sleep: { _ in }
+        )
+        mgrRef = manager
+
+        await manager.start(entries: [], runLive: false) { _ in }
+        await manager.downloadModelOnHost()
+
+        XCTAssertEqual(manager.provider, .appleSpeech)
+        XCTAssertEqual(manager.phase, .listening(transcript: ""))
+        XCTAssertEqual(pollCount, 2, "polling must stop immediately after switching to Apple Speech")
     }
 }

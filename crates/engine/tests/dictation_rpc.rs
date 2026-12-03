@@ -396,5 +396,48 @@ async fn dictation_rpc_refuses_killswitch_and_invalid_audio_inputs() {
             .is_err()
     );
 
+    // 65-character takeId rejected over RPC.
+    assert!(
+        client
+            .call(
+                methods::STAGE_AUDIO_CHUNK,
+                json!({
+                    "takeId": "x".repeat(65),
+                    "seq": 0,
+                    "audioBase64": base64::engine::general_purpose::STANDARD.encode(vec![0u8; 3200])
+                })
+            )
+            .await
+            .is_err()
+    );
+
+    // Both takeId and audioBase64 supplied or neither supplied rejected over RPC.
+    assert!(
+        client
+            .call(
+                methods::TRANSCRIBE_AUDIO,
+                json!({
+                    "takeId": "x",
+                    "audioBase64": base64::engine::general_purpose::STANDARD.encode(vec![0u8; 3200]),
+                    "format": "pcm_s16le",
+                    "sampleRate": 16000
+                })
+            )
+            .await
+            .is_err()
+    );
+    assert!(
+        client
+            .call(
+                methods::TRANSCRIBE_AUDIO,
+                json!({
+                    "format": "pcm_s16le",
+                    "sampleRate": 16000
+                })
+            )
+            .await
+            .is_err()
+    );
+
     core.shutdown().await;
 }

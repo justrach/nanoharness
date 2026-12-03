@@ -6122,6 +6122,23 @@ mod tests {
             forward_deadline(methods::QUEUE_COMMAND),
             Duration::from_secs(30)
         );
+        assert_eq!(
+            forward_deadline(methods::TRANSCRIBE_AUDIO),
+            Duration::from_secs(90)
+        );
+        for method in [
+            methods::GET_DICTATION_STATUS,
+            methods::DOWNLOAD_DICTATION_MODEL,
+            methods::CANCEL_DICTATION_DOWNLOAD,
+            methods::REMOVE_DICTATION_MODEL,
+            methods::STAGE_AUDIO_CHUNK,
+        ] {
+            assert_eq!(
+                forward_deadline(method),
+                Duration::from_secs(30),
+                "{method}"
+            );
+        }
     }
 
     /// Simulator calls reach another computer only as device-addressed calls

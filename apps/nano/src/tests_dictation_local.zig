@@ -1537,3 +1537,326 @@ test "parakeet transcription picker: worker protocol handles ping, transcribe ve
     try testing.expect(ping2_v.object.get("ok").?.bool);
     try testing.expectEqual(@as(i64, 6), ping2_v.object.get("id").?.integer);
 }
+
+test "parakeet transcription picker: duplicate composer download click clears notice without error or duplicate download" {
+    if (!local.supported) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(testing.io, ".", testing.allocator);
+    defer testing.allocator.free(dir);
+
+    var env = std.process.Environ.Map.init(testing.allocator);
+    defer env.deinit();
+
+    var a: App = .init(testing.allocator, testing.io, 1);
+    defer a.deinit();
+    a.offscreen = true;
+    a.env = &env;
+    a.dictation.local.root = try testing.allocator.dupe(u8, dir);
+    a.dictation.local.installed = false;
+
+    const Prep = struct {
+        var url: []const u8 = "";
+        fn prepare(d: *dl.Download) void {
+            d.url = url;
+            d.convert = copyConvert;
+            d.free_space = GatedPrep.plenty;
+        }
+    };
+    var syn = try SyntheticModel.make();
+    defer syn.deinit();
+    a.dictation.local.model = syn.pin();
+    const server = try OneFile.start(syn.bytes);
+    defer server.shutdown();
+    var url_buf: [64]u8 = undefined;
+    Prep.url = try std.fmt.bufPrint(&url_buf, "http://127.0.0.1:{d}/synthetic.gguf", .{server.port});
+    a.dictation.local.prepare = Prep.prepare;
+
+    // 1. First click starts the download.
+    dictate.toggle(&a);
+    try testing.expectEqual(@as(?App.NoticeAction, .download_dictation), a.noticeAction());
+    dictate.startDownloadFromComposer(&a);
+    try testing.expectEqual(dl.Phase.downloading, a.dictation.local.phase);
+    const first_dl = a.dictation.local.download;
+    try testing.expect(first_dl != null);
+
+    // 2. A rapid repeat call while downloading must clear any notice without setting a refusal error.
+    a.setNoticeAction(dictate.setup_text, .download_dictation);
+    dictate.startDownloadFromComposer(&a);
+    try testing.expectEqual(first_dl, a.dictation.local.download);
+    try testing.expect(a.noticeText() == null);
+    try testing.expect(a.noticeAction() == null);
+    try testing.expect(dictate.cardFailure(&a) == null);
+
+    dictate.settleLocal(&a);
+    try testing.expect(a.dictation.local.installed);
+}
+
+test "parakeet transcription picker: worker protocol handles empty, odd-byte, oversized, invalid rate/format, unicode, and whitespace" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(testing.io, ".", testing.allocator);
+    defer testing.allocator.free(dir);
+
+    var echo: local.Echo = .{ .answer = "café résumé 🚀 مرحبا" };
+    var h = worker.Handler.init(testing.allocator, testing.io, echo.backend());
+    defer h.deinit();
+
+    var out: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer out.deinit();
+
+    var ar: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer ar.deinit();
+    const arena = ar.allocator();
+
+    const runLine = struct {
+        fn call(handler: *worker.Handler, aw: *std.Io.Writer.Allocating, a: std.mem.Allocator, line: []const u8) !std.json.Value {
+            aw.clearRetainingCapacity();
+            try handler.handleLine(line, &aw.writer);
+            return std.json.parseFromSliceLeaky(std.json.Value, a, std.mem.trim(u8, aw.written(), "\r\n"), .{});
+        }
+    }.call;
+
+    const model_dir = try std.fs.path.join(arena, &.{ dir, "model" });
+    try std.Io.Dir.cwd().createDirPath(testing.io, model_dir);
+
+    // 1. Empty 0-byte PCM16 -> verdict: too_short, backend never invoked.
+    const empty_pcm = try std.fs.path.join(arena, &.{ dir, "empty.pcm" });
+    try std.Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = empty_pcm, .data = "" });
+    const empty_req = try std.fmt.allocPrint(arena, "{{\"id\":10,\"op\":\"transcribe\",\"modelDir\":\"{s}\",\"audioPath\":\"{s}\",\"sampleRate\":16000,\"format\":\"pcm_s16le\"}}", .{ model_dir, empty_pcm });
+    const empty_v = try runLine(&h, &out, arena, empty_req);
+    try testing.expect(empty_v.object.get("ok").?.bool);
+    try testing.expectEqualStrings("too_short", empty_v.object.get("verdict").?.string);
+    try testing.expectEqual(@as(u32, 0), echo.takes);
+
+    // 2. Odd-byte PCM16 -> ok: false.
+    const odd_pcm = try std.fs.path.join(arena, &.{ dir, "odd.pcm" });
+    {
+        const bytes = try arena.alloc(u8, 6401);
+        @memset(bytes, 0x10);
+        try std.Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = odd_pcm, .data = bytes });
+    }
+    const odd_req = try std.fmt.allocPrint(arena, "{{\"id\":11,\"op\":\"transcribe\",\"modelDir\":\"{s}\",\"audioPath\":\"{s}\",\"sampleRate\":16000,\"format\":\"pcm_s16le\"}}", .{ model_dir, odd_pcm });
+    const odd_v = try runLine(&h, &out, arena, odd_req);
+    try testing.expect(!odd_v.object.get("ok").?.bool);
+
+    // 3. Oversized (> 3,840,000 bytes) -> ok: false without crashing.
+    const huge_pcm = try std.fs.path.join(arena, &.{ dir, "huge.pcm" });
+    {
+        const bytes = try arena.alloc(u8, local.max_take_samples * 2 + 2);
+        @memset(bytes, 0);
+        try std.Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = huge_pcm, .data = bytes });
+    }
+    const huge_req = try std.fmt.allocPrint(arena, "{{\"id\":12,\"op\":\"transcribe\",\"modelDir\":\"{s}\",\"audioPath\":\"{s}\",\"sampleRate\":16000,\"format\":\"pcm_s16le\"}}", .{ model_dir, huge_pcm });
+    const huge_v = try runLine(&h, &out, arena, huge_req);
+    try testing.expect(!huge_v.object.get("ok").?.bool);
+
+    // 4. Invalid sampleRate & invalid format -> ok: false.
+    const speech_pcm = try std.fs.path.join(arena, &.{ dir, "speech.pcm" });
+    {
+        const samples = try arena.alloc(u8, local.sample_rate * 2);
+        var i: usize = 0;
+        while (i < local.sample_rate) : (i += 1) {
+            const val: i16 = if (i % 2 == 0) 12000 else -12000;
+            std.mem.writeInt(i16, samples[i * 2 ..][0..2], val, .little);
+        }
+        try std.Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = speech_pcm, .data = samples });
+    }
+    const bad_rate = try std.fmt.allocPrint(arena, "{{\"id\":13,\"op\":\"transcribe\",\"modelDir\":\"{s}\",\"audioPath\":\"{s}\",\"sampleRate\":44100,\"format\":\"pcm_s16le\"}}", .{ model_dir, speech_pcm });
+    try testing.expect(!(try runLine(&h, &out, arena, bad_rate)).object.get("ok").?.bool);
+    const bad_fmt = try std.fmt.allocPrint(arena, "{{\"id\":14,\"op\":\"transcribe\",\"modelDir\":\"{s}\",\"audioPath\":\"{s}\",\"sampleRate\":16000,\"format\":\"wav\"}}", .{ model_dir, speech_pcm });
+    try testing.expect(!(try runLine(&h, &out, arena, bad_fmt)).object.get("ok").?.bool);
+
+    // 5. Non-ASCII / Unicode / RTL transcript round-trips cleanly.
+    const uni_req = try std.fmt.allocPrint(arena, "{{\"id\":15,\"op\":\"transcribe\",\"modelDir\":\"{s}\",\"audioPath\":\"{s}\",\"sampleRate\":16000,\"format\":\"pcm_s16le\"}}", .{ model_dir, speech_pcm });
+    const uni_v = try runLine(&h, &out, arena, uni_req);
+    try testing.expect(uni_v.object.get("ok").?.bool);
+    try testing.expectEqualStrings("café résumé 🚀 مرحبا", uni_v.object.get("text").?.string);
+    try testing.expectEqualStrings("speech", uni_v.object.get("verdict").?.string);
+
+    // 6. Whitespace-only backend response maps to silent + empty text.
+    echo.answer = "  \t\n ";
+    const ws_req = try std.fmt.allocPrint(arena, "{{\"id\":16,\"op\":\"transcribe\",\"modelDir\":\"{s}\",\"audioPath\":\"{s}\",\"sampleRate\":16000,\"format\":\"pcm_s16le\"}}", .{ model_dir, speech_pcm });
+    const ws_v = try runLine(&h, &out, arena, ws_req);
+    try testing.expect(ws_v.object.get("ok").?.bool);
+    try testing.expectEqualStrings("", ws_v.object.get("text").?.string);
+    try testing.expectEqualStrings("silent", ws_v.object.get("verdict").?.string);
+}
+
+test "parakeet transcription picker: switching provider mid-transcribe drops stale words and handles unicode and whitespace transcripts" {
+    if (!local.supported) return error.SkipZigTest;
+    var f: Fixture = undefined;
+    f.init();
+    defer f.deinit();
+
+    // 1. Start a take, finish capture to enter .transcribing, then switch to Codex and back to Parakeet
+    // while the engine's result has already finished or is in flight; stale words must not land.
+    f.a.composer.set("Keep");
+    f.a.view.composer_caret = 4;
+    f.echo.answer = "stale take";
+    dictate.toggle(&f.a);
+    f.settle();
+    dictate.toggle(&f.a);
+    try testing.expectEqual(dictate.Session.transcribing, f.a.dictation.local.session);
+    const e = f.a.dictation.local.engine orelse return error.NoEngine;
+    e.waitIdle();
+    dictate.setProvider(&f.a, .codex);
+    try testing.expectEqual(dictate.Session.off, f.a.dictation.local.session);
+    dictate.setProvider(&f.a, .parakeet);
+    f.settle();
+    try testing.expectEqualStrings("Keep", f.a.composer.text());
+
+    // 2. Non-ASCII / Unicode / RTL transcript inserts cleanly with spacing.
+    f.echo.answer = "café 🚀 مرحبا";
+    dictate.toggle(&f.a);
+    dictate.toggle(&f.a);
+    f.settle();
+    try testing.expectEqualStrings("Keep café 🚀 مرحبا", f.a.composer.text());
+
+    // 3. Whitespace-only transcript leaves composer untouched and shows "Didn't catch anything."
+    f.echo.answer = "  \t\r\n ";
+    dictate.toggle(&f.a);
+    dictate.toggle(&f.a);
+    f.settle();
+    try testing.expectEqualStrings("Keep café 🚀 مرحبا", f.a.composer.text());
+    try testing.expectEqualStrings("Didn't catch anything.", (dictate.caption(&f.a) orelse return error.Missing));
+}
+
+test "parakeet transcription picker: long transcript over 4096 bytes inserts cleanly instead of dropping words" {
+    if (!local.supported) return error.SkipZigTest;
+    var f: Fixture = undefined;
+    f.init();
+    defer f.deinit();
+
+    // A 2-minute take (~5,000 bytes) must not be silently dropped by a 4096-byte fixed buffer in insert().
+    const long_words = try testing.allocator.alloc(u8, 5000);
+    defer testing.allocator.free(long_words);
+    @memset(long_words, 'a');
+    f.echo.answer = long_words;
+    dictate.toggle(&f.a);
+    f.settle();
+    dictate.toggle(&f.a);
+    f.settle();
+    try testing.expectEqual(long_words.len, f.a.composer.text().len);
+    try testing.expectEqualStrings(long_words, f.a.composer.text());
+}
+
+test "parakeet transcription picker: starting download from Settings clears stale composer download notice" {
+    if (!local.supported) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(testing.io, ".", testing.allocator);
+    defer testing.allocator.free(dir);
+
+    var env = std.process.Environ.Map.init(testing.allocator);
+    defer env.deinit();
+
+    var a: App = .init(testing.allocator, testing.io, 1);
+    defer a.deinit();
+    a.offscreen = true;
+    a.env = &env;
+    a.dictation.local.root = try testing.allocator.dupe(u8, dir);
+    a.dictation.local.installed = false;
+
+    const Prep = struct {
+        var url: []const u8 = "";
+        fn prepare(d: *dl.Download) void {
+            d.url = url;
+            d.convert = copyConvert;
+            d.free_space = GatedPrep.plenty;
+        }
+    };
+    var syn = try SyntheticModel.make();
+    defer syn.deinit();
+    a.dictation.local.model = syn.pin();
+    const server = try OneFile.start(syn.bytes);
+    defer server.shutdown();
+    var url_buf: [64]u8 = undefined;
+    Prep.url = try std.fmt.bufPrint(&url_buf, "http://127.0.0.1:{d}/synthetic.gguf", .{server.port});
+    a.dictation.local.prepare = Prep.prepare;
+
+    // User clicks composer mic -> setup notice with "Download (731 MB)" action appears.
+    dictate.toggle(&a);
+    try testing.expectEqual(@as(?App.NoticeAction, .download_dictation), a.noticeAction());
+
+    // User then starts the download from Settings › Agents (resumeDownload -> startDownload).
+    dictate.resumeDownload(&a);
+    try testing.expectEqual(dl.Phase.downloading, a.dictation.local.phase);
+    // The stale "isn't downloaded yet" notice action must not remain stuck in the composer.
+    try testing.expect(a.noticeAction() == null);
+
+    dictate.settleLocal(&a);
+}
+
+test "parakeet transcription picker: reloading settings without dictationProvider resets stale codex override" {
+    if (!local.supported) return error.SkipZigTest;
+    var a: App = .init(testing.allocator, testing.io, 1);
+    defer a.deinit();
+
+    dictate.setProvider(&a, .codex);
+    try testing.expectEqual(local.Provider.codex, dictate.currentProvider(&a));
+
+    // Reloading settings JSON where dictationProvider was cleared/removed must revert to the Apple Silicon default (.parakeet).
+    a.settings.apply("{}");
+    try testing.expect(a.settings.dictationProvider() == null);
+    try testing.expectEqual(local.Provider.parakeet, dictate.currentProvider(&a));
+}
+
+test "parakeet transcription picker: narrow 607px and fullscreen layout keep composer Download notice and Settings card within bounds" {
+    if (!local.supported) return error.SkipZigTest;
+    theme.registerFonts();
+
+    const LayoutCase = struct { w: f32, h: f32, full: bool, dark: bool };
+    for ([_]LayoutCase{
+        .{ .w = 607, .h = 680, .full = false, .dark = false },
+        .{ .w = 1440, .h = 900, .full = true, .dark = true },
+    }) |lc| {
+        var a: App = .init(testing.allocator, testing.io, 1);
+        defer a.deinit();
+        a.offscreen = true;
+        a.dark = lc.dark;
+        a.view.full_screen = lc.full;
+        a.account.scope = .local;
+        a.dictation.probed.store(1, .release);
+        a.dictation.local.installed = false;
+
+        const spaces = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+            \\[{"id":"synthetic-project","deviceId":"synthetic-device","path":"/work/synthetic-notes","gitDetected":false}]
+        , .{});
+        defer spaces.deinit();
+        try a.spaces.replace(spaces.value);
+
+        var t: ui.Tester = undefined;
+        try t.init(testing.allocator, .init(&a, @import("view.zig").view), .{ .width = lc.w, .height = lc.h, .dark = lc.dark, .theme = theme.ui(lc.dark) });
+        defer t.deinit();
+        t.settle(1);
+
+        // 1. Composer Download (731 MB) notice banner at this viewport size.
+        dictate.toggle(&a);
+        t.settle(1);
+        const dl_btn = t.findText("Download (731 MB)") orelse return error.MissingComposerDownload;
+        try testing.expect(dl_btn.w > 0 and dl_btn.h > 0);
+        try testing.expect(dl_btn.x >= 0 and dl_btn.x + dl_btn.w <= lc.w);
+        try testing.expect(dl_btn.y >= 0 and dl_btn.y + dl_btn.h <= lc.h);
+
+        // 2. Settings › Agents › Transcription card at the same viewport size.
+        a.view.settings_open = true;
+        a.settings.setSection(.harnesses);
+        t.settle(1);
+
+        const title_r = t.findText("Transcription") orelse return error.MissingTitle;
+        const pill_r = t.findText("Not downloaded") orelse return error.MissingPill;
+        const seg_p = t.findText("Parakeet (On-device)") orelse return error.MissingParakeetSeg;
+        const seg_c = t.findText("Codex voice") orelse return error.MissingCodexSeg;
+        const card_dl = t.findText("Download (731 MB)") orelse return error.MissingCardDownload;
+        const card_cf = t.findText("Choose folder…") orelse return error.MissingChooseFolder;
+
+        for ([_]ui.Rect{ title_r, pill_r, seg_p, seg_c, card_dl, card_cf }) |r| {
+            try testing.expect(r.w > 0 and r.h > 0);
+            try testing.expect(r.x >= 0 and r.x + r.w <= lc.w);
+        }
+        // Title and pill must not overlap horizontally; Download and Choose folder must not overlap.
+        try testing.expect(title_r.x + title_r.w <= pill_r.x + 1);
+        try testing.expect(card_dl.x + card_dl.w <= card_cf.x + 1);
+    }
+}
