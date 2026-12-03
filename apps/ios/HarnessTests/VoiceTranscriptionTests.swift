@@ -870,4 +870,11 @@ final class VoiceTranscriptionTests: XCTestCase {
         XCTAssertEqual(manager.phase, .listening(transcript: ""))
         XCTAssertEqual(pollCount, 2, "polling must stop immediately after switching to Apple Speech")
     }
+
+    func testRemoteSilenceAutoSendRuleRequiresHeardSpeechAndThreshold() {
+        XCTAssertFalse(VoiceCaptureRules.shouldAutoSendRemote(heardSpeech: false, silenceElapsedMs: 2_000))
+        XCTAssertFalse(VoiceCaptureRules.shouldAutoSendRemote(heardSpeech: true, silenceElapsedMs: 1_399))
+        XCTAssertTrue(VoiceCaptureRules.shouldAutoSendRemote(heardSpeech: true, silenceElapsedMs: 1_400))
+        XCTAssertTrue(VoiceCaptureRules.shouldAutoSendRemote(heardSpeech: true, silenceElapsedMs: 2_500))
+    }
 }

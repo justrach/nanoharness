@@ -695,6 +695,13 @@ impl ParakeetRunner {
         }
     }
 
+    async fn kill_worker_if_running(&self) {
+        let mut guard = self.worker.lock().await;
+        if let Some(mut old) = guard.take() {
+            old.kill_now();
+        }
+    }
+
     fn shutdown(&self) {
         self.reaper_cancel.cancel();
         if let Some(h) = self.reaper.lock().unwrap_or_else(|e| e.into_inner()).take() {
@@ -1284,6 +1291,11 @@ async fn run_download_task(
         return;
     }
 
+    if cancel.is_cancelled() {
+        set_phase("paused", None);
+        return;
+    }
+
     set_phase("installing", None);
     let _ = std::fs::remove_dir_all(&staging);
     if let Err(e) = std::fs::create_dir_all(&staging) {
@@ -1291,9 +1303,28 @@ async fn run_download_task(
         return;
     }
 
-    if let Err(e) = runner.convert(&worker_bin, &part, &staging).await {
+    let convert_res = tokio::select! {
+        biased;
+        _ = cancel.cancelled() => {
+            runner.kill_worker_if_running().await;
+            let _ = std::fs::remove_dir_all(&staging);
+            set_phase("paused", None);
+            return;
+        }
+        res = runner.convert(&worker_bin, &part, &staging) => res,
+    };
+    if let Err(e) = convert_res {
         let _ = std::fs::remove_dir_all(&staging);
-        set_phase("failed_install", Some(e));
+        if cancel.is_cancelled() {
+            set_phase("paused", None);
+        } else {
+            set_phase("failed_install", Some(e));
+        }
+        return;
+    }
+    if cancel.is_cancelled() {
+        let _ = std::fs::remove_dir_all(&staging);
+        set_phase("paused", None);
         return;
     }
 
@@ -1320,6 +1351,12 @@ async fn run_download_task(
 
     {
         let mut s = snap.lock().unwrap_or_else(|e| e.into_inner());
+        if cancel.is_cancelled() {
+            let _ = std::fs::remove_dir_all(&staging);
+            s.phase = "paused".into();
+            s.failure = None;
+            return;
+        }
         if folder.exists() {
             let _ = std::fs::remove_dir_all(&folder);
         }

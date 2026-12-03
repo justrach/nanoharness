@@ -914,8 +914,8 @@ pub const Store = struct {
             .string, .integer, .float => s.remember(e.key_ptr.*, e.value_ptr.*),
             else => {},
         };
-        s.dictation_provider = s.text("dictationProvider");
         s.dictation_provider = null;
+        _ = s.doc.orderedRemove("dictationProvider");
         if (o.get("dictationProvider")) |v| if (v == .string) s.remember("dictationProvider", v);
         // Pre-GPT-6.0+ files wrote `"followUpBehavior": "queue"` as the
         // struct default; drop that unchosen default so Codex / GPT-6.0+

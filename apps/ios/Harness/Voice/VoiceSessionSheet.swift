@@ -171,6 +171,7 @@ struct VoiceSessionSheet: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(Theme.accent)
+                .disabled(manager.isStartingDownload)
                 .accessibilityIdentifier("voice-download-model")
 
                 Button {

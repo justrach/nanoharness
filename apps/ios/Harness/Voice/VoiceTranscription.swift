@@ -169,6 +169,14 @@ enum VoiceCaptureRules {
         let rms = sqrt(sumSquares / Double(sampleCount))
         return rms < 0.008
     }
+
+    static func shouldAutoSendRemote(
+        heardSpeech: Bool,
+        silenceElapsedMs: Int64,
+        thresholdMs: Int64 = silenceThresholdMs
+    ) -> Bool {
+        heardSpeech && silenceElapsedMs >= thresholdMs
+    }
 }
 
 @MainActor

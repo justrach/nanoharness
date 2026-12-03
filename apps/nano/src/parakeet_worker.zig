@@ -115,8 +115,8 @@ pub const Handler = struct {
                 try writeError(writer, id, "missing audioPath");
                 return;
             };
-            if (getString(obj, "format")) |fmt| {
-                if (!std.mem.eql(u8, fmt, "pcm_s16le")) {
+            if (obj.get("format")) |fmt_val| {
+                if (fmt_val != .string or !std.mem.eql(u8, fmt_val.string, "pcm_s16le")) {
                     try writeError(writer, id, "unsupported audio format; expected pcm_s16le");
                     return;
                 }

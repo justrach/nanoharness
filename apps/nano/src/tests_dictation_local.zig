@@ -1666,6 +1666,8 @@ test "parakeet transcription picker: worker protocol handles empty, odd-byte, ov
     try testing.expect(!(try runLine(&h, &out, arena, bad_rate)).object.get("ok").?.bool);
     const bad_fmt = try std.fmt.allocPrint(arena, "{{\"id\":14,\"op\":\"transcribe\",\"modelDir\":\"{s}\",\"audioPath\":\"{s}\",\"sampleRate\":16000,\"format\":\"wav\"}}", .{ model_dir, speech_pcm });
     try testing.expect(!(try runLine(&h, &out, arena, bad_fmt)).object.get("ok").?.bool);
+    const bad_fmt_type = try std.fmt.allocPrint(arena, "{{\"id\":141,\"op\":\"transcribe\",\"modelDir\":\"{s}\",\"audioPath\":\"{s}\",\"sampleRate\":16000,\"format\":123}}", .{ model_dir, speech_pcm });
+    try testing.expect(!(try runLine(&h, &out, arena, bad_fmt_type)).object.get("ok").?.bool);
 
     // 5. Non-ASCII / Unicode / RTL transcript round-trips cleanly.
     const uni_req = try std.fmt.allocPrint(arena, "{{\"id\":15,\"op\":\"transcribe\",\"modelDir\":\"{s}\",\"audioPath\":\"{s}\",\"sampleRate\":16000,\"format\":\"pcm_s16le\"}}", .{ model_dir, speech_pcm });

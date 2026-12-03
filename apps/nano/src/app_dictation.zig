@@ -216,11 +216,16 @@ pub fn apply(a: *App, event: std.meta.Tag(dictation.Event), level: f32, text: []
 /// Dictated words at the composer's caret, spaced from the text around
 /// them (`insert_dictation`).
 pub fn insert(a: *App, words: []const u8) void {
-    var buf: [4096]u8 = undefined;
-    var fba: std.heap.FixedBufferAllocator = .init(&buf);
     const text = a.composer.text();
     const at = @min(a.view.composer_caret, text.len);
-    const add = dictation.spaced(fba.allocator(), text, at, words) catch return;
+    var buf: [4096]u8 = undefined;
+    var fba: std.heap.FixedBufferAllocator = .init(&buf);
+    var heap_add: ?[]const u8 = null;
+    defer if (heap_add) |s| if (s.len > 0) a.gpa.free(s);
+    const add = dictation.spaced(fba.allocator(), text, at, words) catch blk: {
+        heap_add = dictation.spaced(a.gpa, text, at, words) catch return;
+        break :blk heap_add.?;
+    };
     if (add.len == 0) return;
     const n = a.composer.replace(at, at, add);
     a.composer.want_caret = at + n;
@@ -732,6 +737,7 @@ fn startDownload(a: *App) void {
     const d = ensureDownload(a) orelse return setCardFailure(a, "Harness couldn't find its data folder to keep the speech model in.");
     d.env = env;
     if (d.start()) |refusal| return refused(a, refusal);
+    if (a.noticeAction() == .download_dictation) a.clearNotice();
     a.settings.setDictationProvider(local.Provider.parakeet.key());
     a.settings.set(.local_dictation, true);
     l.enable_on_install = true;
