@@ -1,5 +1,5 @@
 //! A reply's Markdown, drawn in Codegraff Light and Dark from synthetic
-//! text: inline code and list markers take quiet colours, a task box is
+//! text: inline code and list markers take the accent, a task box is
 //! empty until it is done, a code block under an item starts on the item's
 //! text edge, a nested item indented as CommonMark nests it is one level in,
 //! and the compact "Worked for" line sits quieter than the reply it opens.
@@ -56,7 +56,7 @@ fn markerNodes(t: *ui.Tester, item: ui.Rect, out: []Node) []Node {
     return out[0..n];
 }
 
-test "transcript markdown: inline code takes the body text colour on a quiet tint, in Codegraff Light and Dark" {
+test "transcript markdown: inline code takes the accent on the accent wash, in Codegraff Light and Dark" {
     for ([_]bool{ false, true }) |dark| {
         var f: Fixture = .{ .colors = theme.builtin(dark), .src =
             \\The `fold_rows` pass runs once per import.
@@ -74,21 +74,16 @@ test "transcript markdown: inline code takes the body text colour on a quiet tin
             const span = for (tx.spans) |s| {
                 if (s.mono and s.start <= at and s.end >= at + needle.len) break s;
             } else return error.MissingCodeSpan;
-            // Monospace in the words' own colour, not the accent.
+            // Monospace in the accent, on the accent's wash.
             const ink = span.color orelse tx.color;
-            try testing.expect(std.meta.eql(ink, k.text));
-            // A neutral tint behind it, not the accent's wash.
+            try testing.expect(std.meta.eql(ink, k.accent));
             const tint = span.background orelse return error.MissingTint;
-            try testing.expect(!std.meta.eql(tint, k.accent_wash));
-            try testing.expect(tint.a > 0 and tint.a <= 0.1);
-            // It reads at least as well as body text needs to.
-            const ground = @import("themes.zig").over(k.background, tint);
-            try testing.expect(theme.contrast(ink, ground) >= 7);
+            try testing.expect(std.meta.eql(tint, k.accent_wash));
         }
     }
 }
 
-test "transcript markdown: list bullets and numbers take the muted text colour" {
+test "transcript markdown: list bullets and numbers take the accent" {
     for ([_]bool{ false, true }) |dark| {
         var f: Fixture = .{ .colors = theme.builtin(dark), .src =
             \\- **Importer** reads every fixture
@@ -104,7 +99,7 @@ test "transcript markdown: list bullets and numbers take the muted text colour" 
         for (t.ctx.nodes.items) |node| {
             if (node.style.radius == view_markdown.list_dot / 2 and node.rect.w == view_markdown.list_dot) {
                 dots += 1;
-                try testing.expect(std.meta.eql(node.style.background.?, k.muted));
+                try testing.expect(std.meta.eql(node.style.background.?, k.accent));
             }
         }
         try testing.expectEqual(@as(usize, 1), dots);
@@ -113,7 +108,7 @@ test "transcript markdown: list bullets and numbers take the muted text colour" 
                 .text => |tx| if (std.mem.eql(u8, tx.str, number)) break n,
                 else => {},
             } else return error.MissingNumber;
-            try testing.expect(std.meta.eql(node.content.text.color, k.muted));
+            try testing.expect(std.meta.eql(node.content.text.color, k.accent));
         }
     }
 }
