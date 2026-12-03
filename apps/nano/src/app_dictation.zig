@@ -133,8 +133,8 @@ pub fn toggle(a: *App) void {
     if (s.local.session != .off) return localToggle(a);
     switch (routeFor(a)) {
         .local => return localStart(a),
-        // On, without its model: never the path that sends audio off the
-        // Mac in its place.
+        .downloading => return,
+        // Parakeet selected without its model: prompt in composer, never Codex.
         .setup => {
             a.settings.setSection(.harnesses);
             @import("view_settings.zig").open(a);
@@ -336,8 +336,30 @@ const microphone_settings = "x-apple.systempreferences:com.apple.preference.secu
 /// How long "Didn't catch anything." stays.
 const nothing_s: f64 = 3;
 
+/// The effective dictation provider for this Mac.
+/// Stub: returns `.codex` until implemented.
+pub fn currentProvider(a: *const App) local.Provider {
+    _ = a;
+    return .codex;
+}
+
+/// Switches the active dictation provider and persists it.
+/// Stub: no-op until implemented.
+pub fn setProvider(a: *App, provider: local.Provider) void {
+    _ = a;
+    _ = provider;
+}
+
+/// Starts downloading Parakeet directly from the composer notice action.
+/// Stub: no-op until implemented.
+pub fn startDownloadFromComposer(a: *App) void {
+    _ = a;
+}
+
 pub fn routeFor(a: *const App) local.Route {
-    return local.route(local.supported, a.settings.get(.local_dictation), a.dictation.local.installed, a.dictation.probed.load(.acquire) == 1);
+    const l = &a.dictation.local;
+    const busy = l.phase == .downloading or l.phase == .checking or l.phase == .installing;
+    return local.route(local.supported, currentProvider(a), l.installed, busy, a.dictation.probed.load(.acquire) == 1);
 }
 
 /// The composer's caption for on-device dictation, if one shows.

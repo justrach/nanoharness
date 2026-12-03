@@ -13,22 +13,64 @@ const asr = @import("parakeet");
 /// Whether this build carries the speech engine.
 pub const supported = builtin.os.tag == .macos and builtin.cpu.arch == .aarch64;
 
+/// Which speech engine handles composer dictation.
+pub const Provider = enum {
+    parakeet,
+    codex,
+
+    pub fn key(p: Provider) []const u8 {
+        return switch (p) {
+            .parakeet => "parakeet",
+            .codex => "codex",
+        };
+    }
+
+    pub fn fromKey(raw: ?[]const u8) ?Provider {
+        const s = raw orelse return null;
+        if (std.mem.eql(u8, s, "parakeet")) return .parakeet;
+        if (std.mem.eql(u8, s, "codex")) return .codex;
+        return null;
+    }
+
+    pub fn label(p: Provider) []const u8 {
+        return switch (p) {
+            .parakeet => "Parakeet (On-device)",
+            .codex => "Codex voice",
+        };
+    }
+};
+
+/// Resolves the effective dictation provider for this host.
+/// Stub: returns `.codex` until implemented.
+pub fn resolveProvider(apple_silicon: bool, saved: ?[]const u8, legacy_local_dictation: bool) Provider {
+    _ = apple_silicon;
+    _ = saved;
+    _ = legacy_local_dictation;
+    return .codex;
+}
+
 /// Where a mic press goes.
 pub const Route = enum {
     /// Recognized on this Mac.
     local,
-    /// On-device dictation is on, its model isn't here yet: Settings.
+    /// Parakeet is selected and the model download/install is in flight.
+    downloading,
+    /// Parakeet is selected, its model isn't here yet: prompt to download.
     setup,
-    /// The existing dictation path.
+    /// The existing dictation path (Codex voice).
     hosted,
     /// Nowhere: the mic isn't shown.
     none,
 };
 
-/// Local only with the switch on and the model installed; with the switch
-/// on and no model, setup, never the existing path in its place.
-pub fn route(apple_silicon: bool, enabled: bool, installed: bool, cli_probed: bool) Route {
-    if (apple_silicon and enabled) return if (installed) .local else .setup;
+/// Resolves where a mic press goes from platform, selected provider,
+/// model install/download state, and Codex CLI availability.
+/// Stub: ignores Parakeet and routes purely by `cli_probed`.
+pub fn route(apple_silicon: bool, provider: Provider, installed: bool, downloading: bool, cli_probed: bool) Route {
+    _ = apple_silicon;
+    _ = provider;
+    _ = installed;
+    _ = downloading;
     return if (cli_probed) .hosted else .none;
 }
 
@@ -319,34 +361,30 @@ pub const Answer = struct {
 
 const testing = std.testing;
 
-test "on-device dictation: route sends a press on this Mac only with the switch on and the model here" {
-    // Every combination, Apple Silicon first.
-    const Case = struct { as: bool, on: bool, inst: bool, cli: bool, want: Route };
+test "on-device dictation: route sends a press on this Mac by provider, install and download state" {
+    const Case = struct { as: bool, p: Provider, inst: bool, dl: bool, cli: bool, want: Route };
     const cases = [_]Case{
-        .{ .as = true, .on = true, .inst = true, .cli = true, .want = .local },
-        .{ .as = true, .on = true, .inst = true, .cli = false, .want = .local },
-        // On without the model: setup, even where the existing path could run.
-        .{ .as = true, .on = true, .inst = false, .cli = true, .want = .setup },
-        .{ .as = true, .on = true, .inst = false, .cli = false, .want = .setup },
-        // Off: the existing path where it was found, else nothing.
-        .{ .as = true, .on = false, .inst = true, .cli = true, .want = .hosted },
-        .{ .as = true, .on = false, .inst = true, .cli = false, .want = .none },
-        .{ .as = true, .on = false, .inst = false, .cli = true, .want = .hosted },
-        .{ .as = true, .on = false, .inst = false, .cli = false, .want = .none },
-        // Intel Macs, Windows, Linux: the existing path only, whatever is set.
-        .{ .as = false, .on = true, .inst = true, .cli = true, .want = .hosted },
-        .{ .as = false, .on = true, .inst = true, .cli = false, .want = .none },
-        .{ .as = false, .on = true, .inst = false, .cli = true, .want = .hosted },
-        .{ .as = false, .on = true, .inst = false, .cli = false, .want = .none },
-        .{ .as = false, .on = false, .inst = true, .cli = true, .want = .hosted },
-        .{ .as = false, .on = false, .inst = true, .cli = false, .want = .none },
-        .{ .as = false, .on = false, .inst = false, .cli = true, .want = .hosted },
-        .{ .as = false, .on = false, .inst = false, .cli = false, .want = .none },
+        .{ .as = true, .p = .parakeet, .inst = true, .dl = false, .cli = true, .want = .local },
+        .{ .as = true, .p = .parakeet, .inst = true, .dl = false, .cli = false, .want = .local },
+        .{ .as = true, .p = .parakeet, .inst = true, .dl = true, .cli = true, .want = .local },
+        .{ .as = true, .p = .parakeet, .inst = false, .dl = true, .cli = true, .want = .downloading },
+        .{ .as = true, .p = .parakeet, .inst = false, .dl = true, .cli = false, .want = .downloading },
+        // Parakeet without the model: setup, never the existing Codex path.
+        .{ .as = true, .p = .parakeet, .inst = false, .dl = false, .cli = true, .want = .setup },
+        .{ .as = true, .p = .parakeet, .inst = false, .dl = false, .cli = false, .want = .setup },
+        // Codex selected: hosted where CLI probed, else none.
+        .{ .as = true, .p = .codex, .inst = true, .dl = false, .cli = true, .want = .hosted },
+        .{ .as = true, .p = .codex, .inst = true, .dl = true, .cli = false, .want = .none },
+        // Off Apple Silicon: hosted where CLI probed, else none, regardless of provider.
+        .{ .as = false, .p = .parakeet, .inst = true, .dl = false, .cli = true, .want = .hosted },
+        .{ .as = false, .p = .parakeet, .inst = false, .dl = true, .cli = false, .want = .none },
+        .{ .as = false, .p = .codex, .inst = false, .dl = false, .cli = true, .want = .hosted },
+        .{ .as = false, .p = .codex, .inst = false, .dl = false, .cli = false, .want = .none },
     };
     for (cases) |c| {
-        const got = route(c.as, c.on, c.inst, c.cli);
+        const got = route(c.as, c.p, c.inst, c.dl, c.cli);
         if (got != c.want) {
-            std.debug.print("route({}, {}, {}, {}) = {t}, want {t}\n", .{ c.as, c.on, c.inst, c.cli, got, c.want });
+            std.debug.print("route({}, {t}, {}, {}, {}) = {t}, want {t}\n", .{ c.as, c.p, c.inst, c.dl, c.cli, got, c.want });
             return error.WrongRoute;
         }
     }

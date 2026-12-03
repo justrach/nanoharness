@@ -11,7 +11,10 @@ enum SessionVoiceRules {
     enum Phase: Equatable, Sendable {
         case idle
         case requestingPermission
+        case needsDownload(hostId: String, hostName: String, totalBytes: UInt64)
+        case downloading(hostId: String, hostName: String, partBytes: UInt64, totalBytes: UInt64)
         case listening(transcript: String)
+        case transcribing
         case processing(prompt: String)
         case speaking(reply: String)
         case muted
@@ -25,13 +28,13 @@ enum SessionVoiceRules {
         runLive: Bool
     ) -> SessionActivityAttributes.ContentState.VoiceState? {
         switch phase {
-        case .idle, .requestingPermission, .error:
+        case .idle, .requestingPermission, .needsDownload, .downloading, .error:
             return nil
         case .muted:
             return .muted
         case .speaking:
             return .speaking
-        case .processing:
+        case .transcribing, .processing:
             return .processing
         case .listening:
             return runLive ? .processing : .listening
@@ -153,11 +156,25 @@ final class SessionVoiceManager: NSObject, AVSpeechSynthesizerDelegate {
     private(set) var audioLevel: Double = 0
     var autoSpeakReplies: Bool = true
     private(set) var lastSpokenEntryId: String?
+    private(set) var provider: TranscriptionProvider = .appleSpeech
+    private(set) var notice: String?
 
     private let chatId: String
     private let demoMode: Bool
     private var onSendPrompt: ((String) -> Void)?
     private var runLive = false
+
+    @ObservationIgnored private let transport: (any DesktopDictationTransport)?
+    @ObservationIgnored private let chatHostId: String?
+    @ObservationIgnored private let devices: [DeviceRow]
+    @ObservationIgnored private let deviceOnline: (String) -> Bool
+    @ObservationIgnored private let loadProviderRaw: (() -> String?)?
+    @ObservationIgnored private let saveProviderRaw: ((String) -> Void)?
+    @ObservationIgnored private let requestMicPermissionOverride: (() async -> Bool)?
+    @ObservationIgnored private let startRemoteCaptureOverride: (() throws -> Void)?
+    @ObservationIgnored private let stopRemoteCaptureOverride: (() -> Data)?
+    @ObservationIgnored private let startAppleSpeechOverride: (() -> Void)?
+    @ObservationIgnored private let sleepOverride: (@Sendable (UInt64) async -> Void)?
 
     @ObservationIgnored private let audioEngine = AVAudioEngine()
     @ObservationIgnored private var speechRecognizer = SFSpeechRecognizer()
@@ -167,9 +184,34 @@ final class SessionVoiceManager: NSObject, AVSpeechSynthesizerDelegate {
     @ObservationIgnored private var silenceTask: Task<Void, Never>?
     @ObservationIgnored private var lastTranscriptUpdateMs: Int64 = 0
 
-    init(chatId: String, demoMode: Bool = false) {
+    init(
+        chatId: String,
+        demoMode: Bool = false,
+        transport: (any DesktopDictationTransport)? = nil,
+        chatHostId: String? = nil,
+        devices: [DeviceRow] = [],
+        deviceOnline: @escaping (String) -> Bool = { _ in false },
+        loadProviderRaw: (() -> String?)? = nil,
+        saveProviderRaw: ((String) -> Void)? = nil,
+        requestMicPermission: (() async -> Bool)? = nil,
+        startRemoteCapture: (() throws -> Void)? = nil,
+        stopRemoteCapture: (() -> Data)? = nil,
+        startAppleSpeech: (() -> Void)? = nil,
+        sleep: (@Sendable (UInt64) async -> Void)? = nil
+    ) {
         self.chatId = chatId
         self.demoMode = demoMode
+        self.transport = transport
+        self.chatHostId = chatHostId
+        self.devices = devices
+        self.deviceOnline = deviceOnline
+        self.loadProviderRaw = loadProviderRaw
+        self.saveProviderRaw = saveProviderRaw
+        self.requestMicPermissionOverride = requestMicPermission
+        self.startRemoteCaptureOverride = startRemoteCapture
+        self.stopRemoteCaptureOverride = stopRemoteCapture
+        self.startAppleSpeechOverride = startAppleSpeech
+        self.sleepOverride = sleep
         super.init()
         synthesizer.delegate = self
     }
@@ -191,6 +233,12 @@ final class SessionVoiceManager: NSObject, AVSpeechSynthesizerDelegate {
             return
         }
 
+        if transport != nil || requestMicPermissionOverride != nil {
+            phase = .error("unimplemented")
+            syncRegistry(detail: nil)
+            return
+        }
+
         phase = .requestingPermission
         let authorized = await requestPermissions()
         guard authorized else {
@@ -200,6 +248,24 @@ final class SessionVoiceManager: NSObject, AVSpeechSynthesizerDelegate {
         }
         beginListening()
     }
+
+    /// Starts downloading Parakeet on the resolved Mac host from `.needsDownload`.
+    /// Stub: no-op until implemented.
+    func downloadModelOnHost() async {}
+
+    /// Cancels an active Parakeet download on the Mac host.
+    /// Stub: no-op until implemented.
+    func cancelHostDownload() async {}
+
+    /// Explicitly switches transcription provider (e.g. `.appleSpeech` or `.desktopParakeet`).
+    /// Stub: no-op until implemented.
+    func switchProvider(_ next: TranscriptionProvider) async {
+        _ = next
+    }
+
+    /// Ends the current remote capture take and transcribes it through the Mac host.
+    /// Stub: no-op until implemented.
+    func finishRemoteTake() async {}
 
     func observeSession(entries: [MessageEntry], runLive: Bool) {
         self.runLive = runLive

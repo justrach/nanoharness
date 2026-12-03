@@ -15,6 +15,12 @@ const Lifecycle = @import("window_lifecycle.zig").Lifecycle;
 pub const std_options: std.Options = .{ .log_level = .warn, .enable_segfault_handler = true };
 
 pub fn main(init: std.process.Init) !void {
+    const args = try init.minimal.args.toSlice(init.arena.allocator());
+    for (args[1..]) |arg| {
+        if (std.mem.eql(u8, arg, "--parakeet-worker")) {
+            return @import("parakeet_worker.zig").run(init);
+        }
+    }
     if (comptime @import("builtin").os.tag == .macos) {
         @import("mac_bundle.zig").seed(init.gpa, init.io, init.environ_map);
     }

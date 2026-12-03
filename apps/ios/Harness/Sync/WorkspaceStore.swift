@@ -710,6 +710,44 @@ final class WorkspaceStore {
         try await relay(for: deviceId).call(method: "SetKeepAwake", params: ["enabled": enabled])
     }
 
+    // MARK: On-device Parakeet dictation (stubs until implemented)
+
+    func dictationStatus(deviceId: String) async throws -> HostDictationStatus {
+        _ = deviceId
+        throw RelayError.rpc("unimplemented")
+    }
+
+    func downloadDictationModel(deviceId: String) async throws -> HostDictationStatus {
+        _ = deviceId
+        throw RelayError.rpc("unimplemented")
+    }
+
+    func cancelDictationDownload(deviceId: String) async throws -> HostDictationStatus {
+        _ = deviceId
+        throw RelayError.rpc("unimplemented")
+    }
+
+    func removeDictationModel(deviceId: String) async throws -> HostDictationStatus {
+        _ = deviceId
+        throw RelayError.rpc("unimplemented")
+    }
+
+    func stageAudioChunk(deviceId: String, takeId: String, seq: Int, audioBase64: String) async throws {
+        _ = (deviceId, takeId, seq, audioBase64)
+        throw RelayError.rpc("unimplemented")
+    }
+
+    func transcribeAudio(
+        deviceId: String,
+        takeId: String?,
+        audioBase64: String?,
+        format: String,
+        sampleRate: Int
+    ) async throws -> TranscribeAudioReply {
+        _ = (deviceId, takeId, audioBase64, format, sampleRate)
+        throw RelayError.rpc("unimplemented")
+    }
+
     /// SetHarnessEnabled: switch an agent on or off on that computer (Settings → Agents there).
     func setHarnessEnabled(deviceId: String, harness: String, enabled: Bool) async throws {
         let _: JSONValue = try await relay(for: deviceId).call(method: "SetHarnessEnabled",

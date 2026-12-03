@@ -454,7 +454,7 @@ pub const Download = struct {
     }
 };
 
-fn realConvert(gpa: Allocator, io: std.Io, gguf_path: []const u8, out_dir: []const u8) anyerror!void {
+pub fn realConvert(gpa: Allocator, io: std.Io, gguf_path: []const u8, out_dir: []const u8) anyerror!void {
     return @import("parakeet").convert(gpa, io, gguf_path, out_dir);
 }
 

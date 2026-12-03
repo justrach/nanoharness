@@ -522,3 +522,7 @@ pub fn startNativeFlint(checkpoint_dir: ?[]const u8, context: ?u32, target_devic
 pub fn stopNativeFlint(target_device_id: ?[]const u8) Request(NativeFlintTarget) {
     return .{ .method = "StopNativeFlint", .params = .{ .targetDeviceId = target_device_id } };
 }
+
+pub fn dictationStatus(target_device_id: ?[]const u8) Request(struct { targetDeviceId: ?[]const u8 = null }) {
+    return .{ .method = "GetDictationStatus", .params = .{ .targetDeviceId = target_device_id } };
+}

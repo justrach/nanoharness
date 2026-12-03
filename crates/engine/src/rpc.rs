@@ -1081,6 +1081,7 @@ pub struct EngineRpc {
     external_history: Option<crate::external_history::ExternalHistory>,
     local_usage_scan: std::sync::Arc<tokio::sync::Semaphore>,
     flint: Option<std::sync::Arc<crate::flint::FlintManager>>,
+    dictation: Option<std::sync::Arc<crate::dictation::DictationManager>>,
     engine_info: EngineInfo,
 }
 
@@ -1132,6 +1133,7 @@ impl EngineRpc {
             external_history: None,
             local_usage_scan: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
             flint: None,
+            dictation: None,
             engine_info,
         }
     }
@@ -1153,6 +1155,14 @@ impl EngineRpc {
 
     pub fn with_flint(mut self, flint: std::sync::Arc<crate::flint::FlintManager>) -> Self {
         self.flint = Some(flint);
+        self
+    }
+
+    pub fn with_dictation(
+        mut self,
+        dictation: std::sync::Arc<crate::dictation::DictationManager>,
+    ) -> Self {
+        self.dictation = Some(dictation);
         self
     }
 
@@ -2062,8 +2072,13 @@ fn forward_deadline(method: &str) -> std::time::Duration {
         methods::RUN_BOT => Duration::from_secs(150),
         // A relayed sign-in finishes on the host after graff exchanges the code.
         methods::COMPLETE_AGENT_LOGIN => Duration::from_secs(120),
+        methods::TRANSCRIBE_AUDIO => Duration::from_secs(150),
         _ => Duration::from_secs(30),
     }
+}
+
+pub fn is_forwardable(method: &str) -> bool {
+    forwardable(method)
 }
 
 /// ControlRpc methods that honor `targetDeviceId` (feature-inventory §2.1). Extend this
@@ -2090,6 +2105,12 @@ fn forwardable(method: &str) -> bool {
             | methods::GET_NATIVE_FLINT_STATUS
             | methods::START_NATIVE_FLINT
             | methods::STOP_NATIVE_FLINT
+            | methods::GET_DICTATION_STATUS
+            | methods::DOWNLOAD_DICTATION_MODEL
+            | methods::CANCEL_DICTATION_DOWNLOAD
+            | methods::REMOVE_DICTATION_MODEL
+            | methods::STAGE_AUDIO_CHUNK
+            | methods::TRANSCRIBE_AUDIO
             | methods::GET_KEEP_AWAKE
             | methods::SET_KEEP_AWAKE
             | methods::SET_HARNESS_ENABLED
@@ -2974,6 +2995,73 @@ impl RpcService for EngineRpc {
                     RpcError::Failed("Native Flint is unavailable on this engine".into())
                 })?;
                 RpcReply::value(&flint.stop())
+            }
+            methods::GET_DICTATION_STATUS => {
+                let dictation = self.dictation.as_ref().ok_or_else(|| {
+                    RpcError::Failed("Dictation is unavailable on this engine".into())
+                })?;
+                let _: crate::dictation::TargetDeviceParams = if params.is_null() {
+                    Default::default()
+                } else {
+                    parse_params(params)?
+                };
+                let status = dictation.status().await.map_err(RpcError::Failed)?;
+                RpcReply::value(&status)
+            }
+            methods::DOWNLOAD_DICTATION_MODEL => {
+                let dictation = self.dictation.as_ref().ok_or_else(|| {
+                    RpcError::Failed("Dictation is unavailable on this engine".into())
+                })?;
+                let _: crate::dictation::TargetDeviceParams = if params.is_null() {
+                    Default::default()
+                } else {
+                    parse_params(params)?
+                };
+                let status = dictation.start_download().await.map_err(RpcError::Failed)?;
+                RpcReply::value(&status)
+            }
+            methods::CANCEL_DICTATION_DOWNLOAD => {
+                let dictation = self.dictation.as_ref().ok_or_else(|| {
+                    RpcError::Failed("Dictation is unavailable on this engine".into())
+                })?;
+                let _: crate::dictation::TargetDeviceParams = if params.is_null() {
+                    Default::default()
+                } else {
+                    parse_params(params)?
+                };
+                let status = dictation
+                    .cancel_download()
+                    .await
+                    .map_err(RpcError::Failed)?;
+                RpcReply::value(&status)
+            }
+            methods::REMOVE_DICTATION_MODEL => {
+                let dictation = self.dictation.as_ref().ok_or_else(|| {
+                    RpcError::Failed("Dictation is unavailable on this engine".into())
+                })?;
+                let _: crate::dictation::TargetDeviceParams = if params.is_null() {
+                    Default::default()
+                } else {
+                    parse_params(params)?
+                };
+                let status = dictation.remove_model().await.map_err(RpcError::Failed)?;
+                RpcReply::value(&status)
+            }
+            methods::STAGE_AUDIO_CHUNK => {
+                let dictation = self.dictation.as_ref().ok_or_else(|| {
+                    RpcError::Failed("Dictation is unavailable on this engine".into())
+                })?;
+                let p: crate::dictation::StageAudioChunkParams = parse_params(params)?;
+                let reply = dictation.stage_chunk(p).await.map_err(RpcError::Failed)?;
+                RpcReply::value(&reply)
+            }
+            methods::TRANSCRIBE_AUDIO => {
+                let dictation = self.dictation.as_ref().ok_or_else(|| {
+                    RpcError::Failed("Dictation is unavailable on this engine".into())
+                })?;
+                let p: crate::dictation::TranscribeAudioParams = parse_params(params)?;
+                let reply = dictation.transcribe(p).await.map_err(RpcError::Failed)?;
+                RpcReply::value(&reply)
             }
             methods::SET_TITLE_SETTINGS => {
                 let p: crate::registry::TitleSettings = parse_params(params)?;

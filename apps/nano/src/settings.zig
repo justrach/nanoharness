@@ -487,6 +487,8 @@ pub const Store = struct {
     /// The GPUI app's `openTabs`: chats opened as tabs, in visual order.
     open_tabs: std.ArrayList([]const u8) = .empty,
     doc_arena: ?std.heap.ArenaAllocator = null,
+    /// Saved `dictationProvider` key (`"parakeet"` or `"codex"`), or null if unchosen.
+    dictation_provider: ?[]const u8 = null,
     /// The file wasn't there to read: a first run (view_setup.zig).
     fresh: bool = false,
 
@@ -586,6 +588,20 @@ pub const Store = struct {
     pub fn setBackdropOpacity(s: *Store, alpha: f64) void {
         const clamped = if (std.math.isFinite(alpha)) std.math.clamp(alpha, 0.15, 1.0) else 0.72;
         s.setNumber("customThemeOpacity", clamped);
+    }
+
+    /// Saved dictation provider (`"parakeet"` or `"codex"`), if explicitly chosen.
+    /// Stub: returns `null` until implemented.
+    pub fn dictationProvider(s: *const Store) ?[]const u8 {
+        _ = s;
+        return null;
+    }
+
+    /// Persists the dictation provider (`"parakeet"` or `"codex"`).
+    /// Stub: no-op until implemented.
+    pub fn setDictationProvider(s: *Store, provider: []const u8) void {
+        _ = s;
+        _ = provider;
     }
 
     pub fn setText(s: *Store, key: []const u8, value: []const u8) void {

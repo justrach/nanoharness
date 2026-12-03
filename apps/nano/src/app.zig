@@ -590,6 +590,8 @@ pub const App = struct {
     notice_len: usize = 0,
     /// The notice's one remedy, when it is a link.
     notice_link: ?NoticeLink = null,
+    /// The notice's one remedy, when it is an in-app button action.
+    notice_action: ?NoticeAction = null,
     /// The view's clock, as of its last frame.
     now: f64 = 0,
     dark: ?bool = null,
@@ -2171,6 +2173,7 @@ pub const App = struct {
         @memcpy(a.notice[0..n], text[0..n]);
         a.notice_len = n;
         a.notice_link = null;
+        a.notice_action = null;
     }
 
     /// A notice whose remedy is a link (`label` and `url` are static).
@@ -2179,9 +2182,33 @@ pub const App = struct {
         a.notice_link = .{ .label = label, .url = url };
     }
 
+    /// An interactive button attached to a composer notice.
+    pub const NoticeAction = enum {
+        download_dictation,
+
+        pub fn label(x: NoticeAction) []const u8 {
+            return switch (x) {
+                .download_dictation => "Download (731 MB)",
+            };
+        }
+    };
+
+    /// A notice whose remedy is an in-app action button.
+    /// Stub: leaves `notice_action` unset until implemented.
+    pub fn setNoticeAction(a: *App, text: []const u8, action: NoticeAction) void {
+        _ = action;
+        a.setNotice(text);
+    }
+
+    pub fn noticeAction(a: *const App) ?NoticeAction {
+        if (a.notice_len == 0) return null;
+        return a.notice_action;
+    }
+
     pub fn clearNotice(a: *App) void {
         a.notice_len = 0;
         a.notice_link = null;
+        a.notice_action = null;
     }
 
     pub fn noticeText(a: *const App) ?[]const u8 {

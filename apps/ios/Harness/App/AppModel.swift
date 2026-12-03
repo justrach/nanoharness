@@ -1250,6 +1250,26 @@ final class AppModel {
         return try await workspace.setKeepAwake(deviceId: deviceId, enabled: enabled)
     }
 
+    func dictationStatus(deviceId: String) async throws -> HostDictationStatus {
+        guard let workspace else { throw RelayError.notConnected }
+        return try await workspace.dictationStatus(deviceId: deviceId)
+    }
+
+    func downloadDictationModel(deviceId: String) async throws -> HostDictationStatus {
+        guard let workspace else { throw RelayError.notConnected }
+        return try await workspace.downloadDictationModel(deviceId: deviceId)
+    }
+
+    func cancelDictationDownload(deviceId: String) async throws -> HostDictationStatus {
+        guard let workspace else { throw RelayError.notConnected }
+        return try await workspace.cancelDictationDownload(deviceId: deviceId)
+    }
+
+    func removeDictationModel(deviceId: String) async throws -> HostDictationStatus {
+        guard let workspace else { throw RelayError.notConnected }
+        return try await workspace.removeDictationModel(deviceId: deviceId)
+    }
+
     /// Switch an agent on for one computer (the setup's optional extras).
     func setHarnessEnabled(deviceId: String, harness: String, enabled: Bool) async throws {
         if demo != nil { return }

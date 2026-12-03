@@ -88,7 +88,10 @@ struct VoiceSessionSheet: View {
     private var statusTitle: String {
         switch manager.phase {
         case .idle, .requestingPermission: return "Starting Voice Mode…"
+        case .needsDownload(_, let hostName, _): return "Parakeet on \(hostName)"
+        case .downloading(_, let hostName, _, _): return "Downloading on \(hostName)…"
         case .listening: return runLive ? "Agent working · Listening" : "Listening…"
+        case .transcribing: return "Transcribing…"
         case .processing: return "Thinking…"
         case .speaking: return "Speaking…"
         case .muted: return "Microphone muted"
@@ -100,11 +103,11 @@ struct VoiceSessionSheet: View {
         switch manager.phase {
         case .listening:
             return Color(red: 0.16, green: 0.72, blue: 0.52)
-        case .processing:
+        case .transcribing, .processing:
             return Color(red: 0.90, green: 0.38, blue: 0.64)
-        case .speaking:
+        case .speaking, .downloading:
             return Color(red: 0.25, green: 0.56, blue: 0.94)
-        case .muted, .idle, .requestingPermission:
+        case .muted, .idle, .requestingPermission, .needsDownload:
             return Theme.textMuted
         case .error:
             return Theme.danger
@@ -117,6 +120,12 @@ struct VoiceSessionSheet: View {
             switch manager.phase {
             case .listening(let text):
                 return text.isEmpty ? "Speak naturally — pauses send your turn automatically." : text
+            case .transcribing:
+                return "Transcribing…"
+            case .needsDownload(_, let hostName, _):
+                return "Parakeet speech model isn't downloaded on \(hostName) yet."
+            case .downloading(_, let hostName, let part, let total):
+                return "Downloading on \(hostName)… \(part / 1_000_000) of \(max(total, 1) / 1_000_000) MB"
             case .processing(let prompt):
                 return prompt
             case .speaking(let reply):
@@ -274,8 +283,10 @@ private struct VoiceOrbView: View {
     private var centerSymbol: String {
         switch phase {
         case .listening: return "waveform"
-        case .processing: return "Sparkles".lowercased() == "sparkles" ? "ellipsis" : "waveform"
+        case .transcribing, .processing: return "Sparkles".lowercased() == "sparkles" ? "ellipsis" : "waveform"
         case .speaking: return "speaker.wave.2.fill"
+        case .downloading: return "arrow.down.circle.fill"
+        case .needsDownload: return "arrow.down.circle"
         case .muted: return "mic.slash.fill"
         case .error: return "exclamationmark.triangle.fill"
         case .idle, .requestingPermission: return "waveform"

@@ -12,6 +12,8 @@ const local = @import("dictation_local.zig");
 const dl = @import("dictation_download.zig");
 const models = @import("dictation_models.zig");
 const card = @import("view_settings_dictation.zig");
+const worker = @import("parakeet_worker.zig");
+const parity_dir = @import("parity_options").vectors_dir;
 const testing = std.testing;
 
 /// Takes from a list of made-up samples instead of the microphone.
@@ -101,7 +103,7 @@ const Fixture = struct {
         l.mic = f.mic.mic();
         l.root = testing.allocator.dupe(u8, "/synthetic/data/models/dictation") catch null;
         l.installed = true;
-        f.a.settings.set(.local_dictation, true);
+        dictate.setProvider(&f.a, .parakeet);
         f.a.dictation.probed.store(1, .release);
     }
 
@@ -202,7 +204,7 @@ test "on-device dictation: a silent take, or one the model hears nothing in, ins
     try testing.expectEqualStrings("Didn't catch anything.", (dictate.caption(&f.a) orelse return error.Missing));
 }
 
-test "on-device dictation: the switch on without the model opens Settings › Agents, never the existing path" {
+test "on-device dictation: Parakeet without the model prompts in the composer, never the existing path" {
     if (!local.supported) return error.SkipZigTest;
     var f: Fixture = undefined;
     f.init();
@@ -211,9 +213,9 @@ test "on-device dictation: the switch on without the model opens Settings › Ag
     try testing.expectEqual(local.Route.setup, dictate.routeFor(&f.a));
     try testing.expect(dictate.shown(&f.a));
     dictate.toggle(&f.a);
-    try testing.expect(f.a.view.settings_open);
-    try testing.expectEqual(@import("settings.zig").Section.harnesses, f.a.settings.section);
-    try testing.expectEqualStrings("Dictation model isn't downloaded yet. Open Settings → Agents to download it.", (f.a.noticeText() orelse return error.Missing));
+    try testing.expect(!f.a.view.settings_open);
+    try testing.expect(f.a.noticeText() != null);
+    try testing.expectEqual(@as(?App.NoticeAction, .download_dictation), f.a.noticeAction());
     try testing.expect(f.a.dictation.running == null);
     try testing.expectEqual(dictate.Session.off, f.a.dictation.local.session);
     try testing.expectEqual(@as(u32, 0), f.cap.starts);
@@ -334,22 +336,24 @@ test "on-device dictation: the mic shows wherever a press goes somewhere" {
     var f: Fixture = undefined;
     f.init();
     defer f.deinit();
-    const Case = struct { on: bool, inst: bool, cli: bool, shown: bool };
+    const Case = struct { p: local.Provider, inst: bool, dl: bool, cli: bool, shown: bool };
     for ([_]Case{
-        .{ .on = true, .inst = true, .cli = false, .shown = local.supported },
-        .{ .on = true, .inst = false, .cli = false, .shown = local.supported },
-        .{ .on = false, .inst = true, .cli = false, .shown = false },
-        .{ .on = false, .inst = false, .cli = true, .shown = true },
-        .{ .on = false, .inst = false, .cli = false, .shown = false },
+        .{ .p = .parakeet, .inst = true, .dl = false, .cli = false, .shown = local.supported },
+        .{ .p = .parakeet, .inst = false, .dl = false, .cli = false, .shown = local.supported },
+        .{ .p = .parakeet, .inst = false, .dl = true, .cli = false, .shown = local.supported },
+        .{ .p = .codex, .inst = true, .dl = false, .cli = false, .shown = false },
+        .{ .p = .codex, .inst = false, .dl = false, .cli = true, .shown = true },
+        .{ .p = .codex, .inst = false, .dl = false, .cli = false, .shown = false },
     }) |c| {
-        f.a.settings.set(.local_dictation, c.on);
+        dictate.setProvider(&f.a, c.p);
         f.a.dictation.local.installed = c.inst;
+        f.a.dictation.local.phase = if (c.dl) .downloading else .idle;
         f.a.dictation.probed.store(if (c.cli) 1 else 2, .release);
         try testing.expectEqual(c.shown, dictate.shown(&f.a));
     }
 }
 
-test "on-device dictation: turning the switch on under the killswitch refuses and leaves it off" {
+test "on-device dictation: starting download under the killswitch refuses and stays idle" {
     if (!local.supported) return error.SkipZigTest;
     var f: Fixture = undefined;
     f.init();
@@ -361,19 +365,18 @@ test "on-device dictation: turning the switch on under the killswitch refuses an
     testing.allocator.free(f.a.dictation.local.root.?);
     f.a.dictation.local.root = try testing.allocator.dupe(u8, dir);
     f.a.dictation.local.installed = false;
-    f.a.settings.set(.local_dictation, false);
     var env = std.process.Environ.Map.init(testing.allocator);
     defer env.deinit();
     try env.put("HARNESS_OFFLINE", "1");
     f.a.env = &env;
 
-    dictate.setLocalEnabled(&f.a, true);
-    try testing.expect(!f.a.settings.get(.local_dictation));
-    try testing.expectEqualStrings("Speech model downloads are off because HARNESS_OFFLINE is on.", (dictate.cardFailure(&f.a) orelse return error.Missing));
+    dictate.startDownloadFromComposer(&f.a);
+    try testing.expectEqual(local.Provider.parakeet, dictate.currentProvider(&f.a));
+    try testing.expectEqualStrings("Speech model downloads are off because HARNESS_OFFLINE is on.", (f.a.noticeText() orelse return error.Missing));
     try testing.expectEqual(dl.Phase.idle, f.a.dictation.local.phase);
 }
 
-test "on-device dictation: switching on downloads and installs; Remove model deletes it and turns it off; it survives a restart" {
+test "on-device dictation: downloading installs the model, provider survives a restart, and Remove model keeps Parakeet selected" {
     if (!local.supported) return error.SkipZigTest;
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -386,7 +389,6 @@ test "on-device dictation: switching on downloads and installs; Remove model del
     f.init();
     defer f.deinit();
     f.a.settings.path = try testing.allocator.dupe(u8, settings_path);
-    f.a.settings.set(.local_dictation, false);
     testing.allocator.free(f.a.dictation.local.root.?);
     f.a.dictation.local.root = null;
     dictate.refreshLocal(&f.a);
@@ -415,14 +417,14 @@ test "on-device dictation: switching on downloads and installs; Remove model del
     Prep.url = try std.fmt.bufPrint(&url_buf, "http://127.0.0.1:{d}/synthetic.gguf", .{server.port});
     f.a.dictation.local.prepare = Prep.prepare;
 
-    dictate.setLocalEnabled(&f.a, true);
-    try testing.expect(f.a.settings.get(.local_dictation));
+    dictate.startDownloadFromComposer(&f.a);
     f.settle();
     try testing.expectEqual(dl.Phase.installed, f.a.dictation.local.phase);
     try testing.expect(f.a.dictation.local.installed);
     try testing.expectEqual(local.Route.local, dictate.routeFor(&f.a));
 
-    // A restart: the switch and the model are both still there.
+    // A restart: Parakeet default + installed model are both still there,
+    // and an explicit switch to Codex survives reload.
     {
         var b: App = .init(testing.allocator, testing.io, 1);
         defer b.deinit();
@@ -430,13 +432,13 @@ test "on-device dictation: switching on downloads and installs; Remove model del
         b.settings.load();
         b.dictation.local.model = syn.pin();
         dictate.refreshLocal(&b);
-        try testing.expect(b.settings.get(.local_dictation));
+        try testing.expectEqual(local.Provider.parakeet, dictate.currentProvider(&b));
         try testing.expect(b.dictation.local.installed);
     }
 
     dictate.removeModel(&f.a);
     try testing.expect(!f.a.dictation.local.installed);
-    try testing.expect(!f.a.settings.get(.local_dictation));
+    try testing.expectEqual(local.Provider.parakeet, dictate.currentProvider(&f.a));
     var folder_buf: [std.fs.max_path_bytes]u8 = undefined;
     const folder = try std.fmt.bufPrint(&folder_buf, "{s}/{s}", .{ f.a.dictation.local.root.?, syn.pin().id });
     try testing.expectError(error.FileNotFound, std.Io.Dir.cwd().access(testing.io, folder, .{}));
@@ -557,21 +559,22 @@ const Page = struct {
     }
 };
 
-const title = "On-device dictation";
-const card_body = "Type what you say into the composer. Speech is recognized on this Mac and the audio never leaves it. English only.";
+const title = "Transcription";
 const licence_line = "Speech model: NVIDIA Parakeet Unified English 0.6B, licensed by NVIDIA Corporation under the NVIDIA Open Model License.";
 
-test "on-device dictation: the card, off, says what turning it on downloads" {
+test "on-device dictation: the card, not downloaded, offers Download (731 MB) and Choose folder…" {
     if (!local.supported) return error.SkipZigTest;
     var p: Page = undefined;
     try p.open(false);
     try p.draw();
     defer p.deinit();
     try testing.expect(p.t.hasText(title));
-    try testing.expect(p.t.hasText(card_body));
-    try testing.expect(p.t.hasText("Turning this on downloads a 731 MB speech model."));
-    try testing.expect(p.t.hasText(licence_line));
+    try testing.expect(p.t.hasText("Parakeet (On-device)"));
+    try testing.expect(p.t.hasText("Codex voice"));
+    try testing.expect(p.t.hasText("Not downloaded"));
+    try testing.expect(p.t.hasText("Download (731 MB)"));
     try testing.expect(p.t.hasText("Choose folder…"));
+    try testing.expect(p.t.hasText(licence_line));
     try testing.expect(!p.t.hasText("Ready"));
 }
 
@@ -579,7 +582,7 @@ test "on-device dictation: the card while downloading shows how far, and Cancel"
     if (!local.supported) return error.SkipZigTest;
     var p: Page = undefined;
     try p.open(true);
-    p.a.settings.set(.local_dictation, true);
+    dictate.setProvider(&p.a, .parakeet);
     p.a.dictation.local.phase = .downloading;
     p.a.dictation.local.part_bytes = 365_678_784;
     try p.draw();
@@ -588,7 +591,7 @@ test "on-device dictation: the card while downloading shows how far, and Cancel"
     try testing.expect(p.t.hasText("Downloading speech model… 366 of 731 MB"));
     try testing.expect(p.t.hasText("Cancel"));
     try testing.expect(!p.t.hasText("Choose folder…"));
-    try testing.expect(!p.t.hasText("Turning this on downloads a 731 MB speech model."));
+    try testing.expect(!p.t.hasText("Not downloaded"));
 }
 
 test "on-device dictation: the card while the download is checked or prepared still reads Downloading" {
@@ -596,7 +599,7 @@ test "on-device dictation: the card while the download is checked or prepared st
     for ([_]dl.Phase{ .checking, .installing }, [_][]const u8{ "Checking the speech model…", "Preparing the speech model…" }) |phase, note| {
         var p: Page = undefined;
         try p.open(false);
-        p.a.settings.set(.local_dictation, true);
+        dictate.setProvider(&p.a, .parakeet);
         p.a.dictation.local.phase = phase;
         p.a.dictation.local.part_bytes = 731_357_568;
         try p.draw();
@@ -612,7 +615,7 @@ test "on-device dictation: the card, paused, offers Resume and Remove" {
     if (!local.supported) return error.SkipZigTest;
     var p: Page = undefined;
     try p.open(false);
-    p.a.settings.set(.local_dictation, true);
+    dictate.setProvider(&p.a, .parakeet);
     p.a.dictation.local.phase = .paused;
     p.a.dictation.local.part_bytes = 365_678_784;
     try p.draw();
@@ -628,7 +631,7 @@ test "on-device dictation: the card, ready, says when the model loads and offers
     if (!local.supported) return error.SkipZigTest;
     var p: Page = undefined;
     try p.open(true);
-    p.a.settings.set(.local_dictation, true);
+    dictate.setProvider(&p.a, .parakeet);
     p.a.dictation.local.installed = true;
     p.a.dictation.local.phase = .installed;
     try p.draw();
@@ -640,16 +643,16 @@ test "on-device dictation: the card, ready, says when the model loads and offers
     try testing.expect(!p.t.hasText("Downloading"));
 }
 
-test "on-device dictation: the card, off with the model here, offers Remove model and no download" {
+test "on-device dictation: the card, Codex selected with the model here, offers Remove model and no download" {
     if (!local.supported) return error.SkipZigTest;
     var p: Page = undefined;
     try p.open(false);
+    dictate.setProvider(&p.a, .codex);
     p.a.dictation.local.installed = true;
     try p.draw();
     defer p.deinit();
-    try testing.expect(p.t.hasText("The speech model is on this Mac. Turn this on to use it."));
     try testing.expect(p.t.hasText("Remove model"));
-    try testing.expect(!p.t.hasText("Turning this on downloads a 731 MB speech model."));
+    try testing.expect(!p.t.hasText("Download (731 MB)"));
     try testing.expect(!p.t.hasText("Ready"));
 }
 
@@ -667,7 +670,7 @@ test "on-device dictation: each failure on the card names what failed and offers
     for (cases) |c| {
         var p: Page = undefined;
         try p.open(false);
-        p.a.settings.set(.local_dictation, c.refusal.len == 0);
+        dictate.setProvider(&p.a, .parakeet);
         p.a.dictation.local.phase = c.phase;
         p.a.dictation.local.part_bytes = c.part;
         if (c.phase == .failed_install) dictate.setFailureDetail(&p.a, "SyntheticConvertFailure");
@@ -689,7 +692,7 @@ test "on-device dictation: each failure on the card names what failed and offers
     }
 }
 
-test "on-device dictation: Remove model on the card deletes the model and turns the switch off" {
+test "on-device dictation: Remove model on the card deletes the model and keeps Parakeet selected" {
     if (!local.supported) return error.SkipZigTest;
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -701,17 +704,18 @@ test "on-device dictation: Remove model on the card deletes the model and turns 
     var buf: [std.fs.max_path_bytes]u8 = undefined;
     const folder = try std.fmt.bufPrint(&buf, "{s}/{s}", .{ dir, models.parakeet.id });
     try std.Io.Dir.cwd().createDirPath(testing.io, folder);
-    p.a.settings.set(.local_dictation, true);
+    dictate.setProvider(&p.a, .parakeet);
     p.a.dictation.local.installed = true;
     p.a.dictation.local.phase = .installed;
     try p.draw();
     defer p.deinit();
     try p.t.clickText("Remove model");
     p.t.settle(1);
-    try testing.expect(!p.a.settings.get(.local_dictation));
+    try testing.expectEqual(local.Provider.parakeet, dictate.currentProvider(&p.a));
     try testing.expect(!p.a.dictation.local.installed);
     try testing.expectError(error.FileNotFound, std.Io.Dir.cwd().access(testing.io, folder, .{}));
-    try testing.expect(p.t.hasText("Turning this on downloads a 731 MB speech model."));
+    try testing.expect(p.t.hasText("Not downloaded"));
+    try testing.expect(p.t.hasText("Download (731 MB)"));
 }
 
 test "on-device dictation: the composer's captions say what the mic is doing" {
@@ -745,7 +749,7 @@ test "on-device dictation: the composer draws the caption over the field and the
     , .{});
     defer spaces.deinit();
     try a.spaces.replace(spaces.value);
-    a.settings.set(.local_dictation, true);
+    dictate.setProvider(&a, .parakeet);
     a.dictation.local.installed = true;
     a.dictation.local.session = .listening;
     a.dictation.local.model_state = .ready;
@@ -760,28 +764,28 @@ test "on-device dictation: the composer draws the caption over the field and the
     try testing.expect(!t.hasText("Listening — click the mic to stop"));
 }
 
-test "on-device dictation: the card's switch, pill and remedies follow the state (rules)" {
+test "on-device dictation: the card's picker, pill and remedies follow the state (rules)" {
     const total = models.parakeet.bytes;
     var buf: [256]u8 = undefined;
-    const off = card.describe(&buf, .{ .enabled = false, .installed = false, .phase = .idle, .part_bytes = 0, .total_bytes = total });
-    try testing.expect(!off.switch_on);
-    try testing.expect(off.pill == null);
-    try testing.expectEqualStrings("Turning this on downloads a 731 MB speech model.", off.note);
-    try testing.expect(off.has(.choose_folder));
+    const not_dl = card.describe(&buf, .{ .provider = .parakeet, .installed = false, .phase = .idle, .part_bytes = 0, .total_bytes = total });
+    try testing.expectEqual(local.Provider.parakeet, not_dl.provider);
+    try testing.expectEqualStrings("Not downloaded", (not_dl.pill orelse return error.Missing));
+    try testing.expect(not_dl.has(.download));
+    try testing.expect(not_dl.has(.choose_folder));
 
-    const going = card.describe(&buf, .{ .enabled = true, .installed = false, .phase = .downloading, .part_bytes = 365_678_784, .total_bytes = total });
-    try testing.expect(going.switch_on);
+    const going = card.describe(&buf, .{ .provider = .parakeet, .installed = false, .phase = .downloading, .part_bytes = 365_678_784, .total_bytes = total });
+    try testing.expectEqual(local.Provider.parakeet, going.provider);
     try testing.expectEqualStrings("Downloading", (going.pill orelse return error.Missing));
     try testing.expect(going.has(.cancel));
     try testing.expect(!going.has(.choose_folder));
 
-    const ready = card.describe(&buf, .{ .enabled = true, .installed = true, .phase = .installed, .part_bytes = 0, .total_bytes = total });
+    const ready = card.describe(&buf, .{ .provider = .parakeet, .installed = true, .phase = .installed, .part_bytes = 0, .total_bytes = total });
     try testing.expectEqualStrings("Ready", (ready.pill orelse return error.Missing));
     try testing.expect(ready.has(.remove_model));
     try testing.expect(!ready.has(.cancel));
 
     // Installed beats a stale phase: Ready is only ever shown for a verified model.
-    const not_ready = card.describe(&buf, .{ .enabled = true, .installed = false, .phase = .installed, .part_bytes = 0, .total_bytes = total });
+    const not_ready = card.describe(&buf, .{ .provider = .parakeet, .installed = false, .phase = .installed, .part_bytes = 0, .total_bytes = total });
     try testing.expect(not_ready.pill == null or !std.mem.eql(u8, not_ready.pill.?, "Ready"));
 }
 
@@ -814,7 +818,7 @@ test "on-device dictation: words from a cancelled take never land in the next on
     try testing.expectEqualStrings("fresh words", f.a.composer.text());
 }
 
-test "on-device dictation: turning the switch off mid-take closes the microphone and types nothing" {
+test "on-device dictation: switching to Codex mid-take closes the microphone and types nothing" {
     if (!local.supported) return error.SkipZigTest;
     var f: Fixture = undefined;
     f.init();
@@ -823,7 +827,7 @@ test "on-device dictation: turning the switch off mid-take closes the microphone
     dictate.toggle(&f.a);
     f.settle();
     try testing.expect(f.cap.on);
-    dictate.setLocalEnabled(&f.a, false);
+    dictate.setProvider(&f.a, .codex);
     try testing.expect(!f.cap.on);
     try testing.expectEqual(dictate.Session.off, f.a.dictation.local.session);
     f.settle();
@@ -831,19 +835,19 @@ test "on-device dictation: turning the switch off mid-take closes the microphone
     try testing.expectEqual(@as(u32, 0), f.echo.takes);
 }
 
-test "on-device dictation: turning the switch on with the model here only turns it on" {
+test "on-device dictation: switching to Parakeet with the model here starts no download" {
     if (!local.supported) return error.SkipZigTest;
     var f: Fixture = undefined;
     f.init();
     defer f.deinit();
-    f.a.settings.set(.local_dictation, false);
+    dictate.setProvider(&f.a, .codex);
     // Nothing may be fetched; under the killswitch a download would refuse.
     var env = std.process.Environ.Map.init(testing.allocator);
     defer env.deinit();
     try env.put("HARNESS_OFFLINE", "1");
     f.a.env = &env;
-    dictate.setLocalEnabled(&f.a, true);
-    try testing.expect(f.a.settings.get(.local_dictation));
+    dictate.setProvider(&f.a, .parakeet);
+    try testing.expectEqual(local.Provider.parakeet, dictate.currentProvider(&f.a));
     try testing.expect(dictate.cardFailure(&f.a) == null);
     try testing.expect(f.a.dictation.local.download == null);
 }
@@ -947,7 +951,7 @@ const LaterMic = struct {
     }
 };
 
-test "on-device dictation: a microphone yes that comes after the switch went off starts no take" {
+test "on-device dictation: a microphone yes that comes after switching to Codex starts no take" {
     if (!local.supported) return error.SkipZigTest;
     var f: Fixture = undefined;
     f.init();
@@ -957,8 +961,8 @@ test "on-device dictation: a microphone yes that comes after the switch went off
     dictate.toggle(&f.a);
     try testing.expectEqual(@as(u32, 1), later.asked);
     const answer = later.pending orelse return error.NotAsked;
-    // While the system's question is up, the switch goes off.
-    dictate.setLocalEnabled(&f.a, false);
+    // While the system's question is up, the user switches to Codex.
+    dictate.setProvider(&f.a, .codex);
     answer.func(answer.ctx, true);
     try testing.expectEqual(@as(u32, 0), f.cap.starts);
     try testing.expectEqual(dictate.Session.off, f.a.dictation.local.session);
@@ -993,7 +997,7 @@ fn ownCopy(tmp: *testing.TmpDir, syn: *const SyntheticModel, buf: []u8) ![]const
     return std.fmt.bufPrint(buf, "{s}", .{folder});
 }
 
-test "on-device dictation: turning the switch off while a chosen copy installs keeps it off" {
+test "on-device dictation: switching to Codex while a chosen copy installs keeps Codex" {
     if (!local.supported) return error.SkipZigTest;
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -1014,10 +1018,10 @@ test "on-device dictation: turning the switch off while a chosen copy installs k
     f.a.dictation.local.model = syn.pin();
     f.a.dictation.local.prepare = CopyPrep.prepare;
     dictate.importFolder(&f.a, folder);
-    dictate.setLocalEnabled(&f.a, false);
+    dictate.setProvider(&f.a, .codex);
     f.settle();
     try testing.expect(f.a.dictation.local.installed);
-    try testing.expect(!f.a.settings.get(.local_dictation));
+    try testing.expectEqual(local.Provider.codex, dictate.currentProvider(&f.a));
 }
 
 const CopyPrep = struct {
@@ -1027,7 +1031,7 @@ const CopyPrep = struct {
     }
 };
 
-test "on-device dictation: turning the switch off and on again while a chosen copy installs leaves it on" {
+test "on-device dictation: switching back to Parakeet while a chosen copy installs keeps Parakeet" {
     if (!local.supported) return error.SkipZigTest;
     install_gate = .unset;
     var tmp = testing.tmpDir(.{});
@@ -1051,12 +1055,12 @@ test "on-device dictation: turning the switch off and on again while a chosen co
     f.a.dictation.local.model = syn.pin();
     f.a.dictation.local.prepare = GatedPrep.prepare;
     dictate.importFolder(&f.a, folder);
-    dictate.setLocalEnabled(&f.a, false);
-    dictate.setLocalEnabled(&f.a, true);
+    dictate.setProvider(&f.a, .codex);
+    dictate.setProvider(&f.a, .parakeet);
     install_gate.set(testing.io);
     f.settle();
     try testing.expect(f.a.dictation.local.installed);
-    try testing.expect(f.a.settings.get(.local_dictation));
+    try testing.expectEqual(local.Provider.parakeet, dictate.currentProvider(&f.a));
     try testing.expect(dictate.cardFailure(&f.a) == null);
 }
 
@@ -1087,19 +1091,449 @@ test "on-device dictation: a whole download left beside an installed model is de
     try testing.expectError(error.FileNotFound, std.Io.Dir.cwd().access(testing.io, p.part, .{}));
 }
 
-test "on-device dictation: the card's rules for a paused download with the switch off, a gone file with a part, and a copy installing over a model" {
+test "on-device dictation: the card's rules for a paused download under Codex, a gone file with a part, and a copy installing over a model" {
     const total = models.parakeet.bytes;
     var buf: [256]u8 = undefined;
-    // Paused, switched off: no pill, still Resume and Remove.
-    const paused_off = card.describe(&buf, .{ .enabled = false, .installed = false, .phase = .paused, .part_bytes = 1_000_000, .total_bytes = total });
-    try testing.expect(paused_off.pill == null);
-    try testing.expect(paused_off.has(.resume_download));
-    try testing.expect(paused_off.has(.remove));
+    // Paused under Codex: no pill, still Resume and Remove.
+    const paused_codex = card.describe(&buf, .{ .provider = .codex, .installed = false, .phase = .paused, .part_bytes = 1_000_000, .total_bytes = total });
+    try testing.expect(paused_codex.pill == null);
+    try testing.expect(paused_codex.has(.resume_download));
+    try testing.expect(paused_codex.has(.remove));
     // Gone from its address with part of it here: Remove deletes what came.
-    const gone = card.describe(&buf, .{ .enabled = true, .installed = false, .phase = .not_found, .part_bytes = 1_000_000, .total_bytes = total });
+    const gone = card.describe(&buf, .{ .provider = .parakeet, .installed = false, .phase = .not_found, .part_bytes = 1_000_000, .total_bytes = total });
     try testing.expect(gone.has(.remove));
     try testing.expect(!gone.has(.resume_download));
     // Still installing over a model that is here: Downloading, not Ready.
-    const over = card.describe(&buf, .{ .enabled = true, .installed = true, .phase = .installing, .part_bytes = total, .total_bytes = total });
+    const over = card.describe(&buf, .{ .provider = .parakeet, .installed = true, .phase = .installing, .part_bytes = total, .total_bytes = total });
     try testing.expectEqualStrings("Downloading", (over.pill orelse return error.Missing));
+}
+
+// Parakeet transcription picker: shared parity vectors, default picker,
+// composer download prompt, settings card, and headless worker protocol.
+
+test "parakeet transcription picker: parity transcription.json matches catalog, provider, route and marker rules" {
+    var ar: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    const path = try std.fs.path.join(a, &.{ parity_dir, "transcription.json" });
+    const text = try std.Io.Dir.cwd().readFileAlloc(testing.io, path, a, .limited(4 << 20));
+    const v = try std.json.parseFromSliceLeaky(std.json.Value, a, text, .{});
+    const root = v.object;
+
+    // Catalog pin.
+    const cat = root.get("catalog").?.object;
+    try testing.expectEqualStrings(cat.get("modelId").?.string, models.parakeet.id);
+    try testing.expectEqualStrings(cat.get("title").?.string, models.parakeet.title);
+    try testing.expectEqualStrings(cat.get("fileName").?.string, models.parakeet.file_name);
+    try testing.expectEqualStrings(cat.get("sha256").?.string, models.parakeet.sha256);
+    try testing.expectEqual(@as(u64, @intCast(cat.get("bytes").?.integer)), models.parakeet.bytes);
+    try testing.expectEqual(@as(u64, @intCast(cat.get("convertedBytes").?.integer)), models.parakeet.converted_bytes);
+    try testing.expectEqualStrings(cat.get("engineTag").?.string, models.engine_tag);
+
+    // Audio limits.
+    const lim = root.get("audioLimits").?.object;
+    try testing.expectEqual(@as(usize, @intCast(lim.get("sampleRate").?.integer)), local.sample_rate);
+    try testing.expectEqual(@as(usize, @intCast(lim.get("minTakeSamples").?.integer)), local.min_take_samples);
+    try testing.expectEqual(@as(usize, @intCast(lim.get("maxTakeSamples").?.integer)), local.max_take_samples);
+
+    // Desktop provider resolution cases.
+    for (root.get("desktopProviderCases").?.array.items) |c| {
+        const obj = c.object;
+        const saved: ?[]const u8 = switch (obj.get("savedProvider").?) {
+            .string => |s| s,
+            .null => null,
+            else => return error.BadVector,
+        };
+        const got = local.resolveProvider(
+            obj.get("appleSilicon").?.bool,
+            saved,
+            obj.get("legacyLocalDictation").?.bool,
+        );
+        try testing.expectEqualStrings(obj.get("expect").?.string, got.key());
+    }
+
+    // Desktop route cases.
+    for (root.get("desktopRouteCases").?.array.items) |c| {
+        const obj = c.object;
+        const provider = local.Provider.fromKey(obj.get("provider").?.string) orelse return error.BadVector;
+        const got = local.route(
+            obj.get("appleSilicon").?.bool,
+            provider,
+            obj.get("installed").?.bool,
+            obj.get("downloading").?.bool,
+            obj.get("cliProbed").?.bool,
+        );
+        try testing.expectEqualStrings(obj.get("expect").?.string, @tagName(got));
+    }
+
+    // Marker cases.
+    for (root.get("markerCases").?.array.items) |c| {
+        const obj = c.object;
+        const w: ?u64 = switch (obj.get("weightsBytes").?) {
+            .integer => |n| @intCast(n),
+            .null => null,
+            else => return error.BadVector,
+        };
+        const cfg: ?u64 = switch (obj.get("configBytes").?) {
+            .integer => |n| @intCast(n),
+            .null => null,
+            else => return error.BadVector,
+        };
+        const ok = models.markerMatches(models.parseMarker(obj.get("text").?.string), models.parakeet, w, cfg);
+        try testing.expectEqual(obj.get("expectValid").?.bool, ok);
+    }
+}
+
+test "parakeet transcription picker: fresh Apple Silicon defaults to Parakeet and mic prompts one-click download without starting Codex" {
+    if (!local.supported) return error.SkipZigTest;
+    theme.registerFonts();
+    var a: App = .init(testing.allocator, testing.io, 1);
+    defer a.deinit();
+    a.offscreen = true;
+    a.account.scope = .local;
+    // Legacy flag was off and no saved dictationProvider exists yet.
+    try testing.expect(!a.settings.get(.local_dictation));
+    try testing.expect(a.settings.dictationProvider() == null);
+    try testing.expectEqual(local.Provider.parakeet, dictate.currentProvider(&a));
+    // Even if Codex voice was probed, Apple Silicon must route to setup, never hosted.
+    a.dictation.probed.store(1, .release);
+    a.dictation.local.installed = false;
+    try testing.expectEqual(local.Route.setup, dictate.routeFor(&a));
+    try testing.expect(dictate.shown(&a));
+
+    const spaces = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\[{"id":"synthetic-project","deviceId":"synthetic-device","path":"/work/synthetic-notes","gitDetected":false}]
+    , .{});
+    defer spaces.deinit();
+    try a.spaces.replace(spaces.value);
+
+    var t: ui.Tester = undefined;
+    try t.init(testing.allocator, .init(&a, @import("view.zig").view), .{ .width = 1100, .height = 680, .theme = theme.ui(false) });
+    defer t.deinit();
+    t.settle(1);
+
+    dictate.toggle(&a);
+    t.settle(1);
+
+    try testing.expect(!a.view.settings_open);
+    try testing.expect(a.dictation.running == null);
+    try testing.expectEqual(dictate.Session.off, a.dictation.local.session);
+    try testing.expectEqual(@as(?App.NoticeAction, .download_dictation), a.noticeAction());
+    try testing.expect(t.hasText("Download (731 MB)"));
+}
+
+test "parakeet transcription picker: composer download action starts once, blocks duplicate mic press while downloading, and shows killswitch refusal in notice" {
+    if (!local.supported) return error.SkipZigTest;
+    theme.registerFonts();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(testing.io, ".", testing.allocator);
+    defer testing.allocator.free(dir);
+
+    var env = std.process.Environ.Map.init(testing.allocator);
+    defer env.deinit();
+    try env.put("DO_NOT_TRACK", "1");
+    var clear_env = std.process.Environ.Map.init(testing.allocator);
+    defer clear_env.deinit();
+
+    var a: App = .init(testing.allocator, testing.io, 1);
+    defer a.deinit();
+    a.offscreen = true;
+    a.account.scope = .local;
+    a.dictation.probed.store(1, .release);
+    a.dictation.local.root = try testing.allocator.dupe(u8, dir);
+    a.dictation.local.installed = false;
+
+    const spaces = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\[{"id":"synthetic-project","deviceId":"synthetic-device","path":"/work/synthetic-notes","gitDetected":false}]
+    , .{});
+    defer spaces.deinit();
+    try a.spaces.replace(spaces.value);
+
+    // 1. Killswitch refusal surfaces directly in composer notice and clears action button.
+    a.env = &env;
+
+    dictate.toggle(&a);
+    try testing.expectEqual(@as(?App.NoticeAction, .download_dictation), a.noticeAction());
+
+    var t: ui.Tester = undefined;
+    try t.init(testing.allocator, .init(&a, @import("view.zig").view), .{ .width = 1100, .height = 680, .theme = theme.ui(false) });
+    defer t.deinit();
+    t.settle(1);
+
+    try t.clickText("Download (731 MB)");
+    t.settle(1);
+    try testing.expectEqual(dl.Phase.idle, a.dictation.local.phase);
+    try testing.expect(a.dictation.local.download == null);
+    try testing.expect(a.noticeAction() == null);
+    try testing.expectEqualStrings("Speech model downloads are off because DO_NOT_TRACK is on.", a.noticeText() orelse return error.MissingNotice);
+
+    // 2. Without killswitch, clicking "Download (731 MB)" starts a loopback download once,
+    // and pressing mic while .downloading prevents duplicate downloads and never starts Codex.
+    a.env = &clear_env;
+
+    const Prep = struct {
+        var url: []const u8 = "";
+        fn prepare(d: *dl.Download) void {
+            d.url = url;
+            d.convert = copyConvert;
+            d.free_space = GatedPrep.plenty;
+        }
+    };
+    var syn = try SyntheticModel.make();
+    defer syn.deinit();
+    a.dictation.local.model = syn.pin();
+    const server = try OneFile.start(syn.bytes);
+    defer server.shutdown();
+    var url_buf: [64]u8 = undefined;
+    Prep.url = try std.fmt.bufPrint(&url_buf, "http://127.0.0.1:{d}/synthetic.gguf", .{server.port});
+    a.dictation.local.prepare = Prep.prepare;
+
+    a.clearNotice();
+    dictate.toggle(&a);
+    t.settle(1);
+    try t.clickText("Download (731 MB)");
+    t.settle(1);
+
+    try testing.expectEqual(dl.Phase.downloading, a.dictation.local.phase);
+    try testing.expectEqual(local.Route.downloading, dictate.routeFor(&a));
+    try testing.expect(a.noticeAction() == null);
+
+    // Pressing mic while downloading must not spawn a second download or Codex.
+    const first_dl = a.dictation.local.download;
+    dictate.toggle(&a);
+    try testing.expect(a.dictation.running == null);
+    try testing.expectEqual(first_dl, a.dictation.local.download);
+
+    dictate.settleLocal(&a);
+    try testing.expect(a.dictation.local.installed);
+    try testing.expectEqual(local.Route.local, dictate.routeFor(&a));
+}
+
+test "parakeet transcription picker: launch probe never auto-downloads the model silently" {
+    if (!local.supported) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(testing.io, ".", testing.allocator);
+    defer testing.allocator.free(dir);
+    var settings_path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const settings_path = try std.fmt.bufPrint(&settings_path_buf, "{s}/nano-ui-settings.json", .{dir});
+
+    var env = std.process.Environ.Map.init(testing.allocator);
+    defer env.deinit();
+    var a: App = .init(testing.allocator, testing.io, 1);
+    defer a.deinit();
+    a.settings.path = try testing.allocator.dupe(u8, settings_path);
+    a.settings.load();
+    a.env = &env;
+
+    dictate.probe(&a);
+    dictate.settleLocal(&a);
+
+    try testing.expectEqual(local.Provider.parakeet, dictate.currentProvider(&a));
+    try testing.expect(!a.dictation.local.installed);
+    try testing.expectEqual(dl.Phase.idle, a.dictation.local.phase);
+    try testing.expect(a.dictation.local.download == null);
+}
+
+test "parakeet transcription picker: switching to Codex routes to hosted, persists across reload, and cancels active take" {
+    if (!local.supported) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(testing.io, ".", testing.allocator);
+    defer testing.allocator.free(dir);
+    var settings_path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const settings_path = try std.fmt.bufPrint(&settings_path_buf, "{s}/nano-ui-settings.json", .{dir});
+
+    var f: Fixture = undefined;
+    f.init();
+    defer f.deinit();
+    f.a.settings.path = try testing.allocator.dupe(u8, settings_path);
+    f.a.composer.set("Keep me");
+    dictate.toggle(&f.a);
+    f.settle();
+    try testing.expect(f.cap.on);
+    try testing.expectEqual(dictate.Session.listening, f.a.dictation.local.session);
+
+    dictate.setProvider(&f.a, .codex);
+    try testing.expect(!f.cap.on);
+    try testing.expectEqual(dictate.Session.off, f.a.dictation.local.session);
+    try testing.expectEqual(local.Provider.codex, dictate.currentProvider(&f.a));
+    try testing.expectEqual(local.Route.hosted, dictate.routeFor(&f.a));
+    f.settle();
+    try testing.expectEqualStrings("Keep me", f.a.composer.text());
+
+    // Reload from disk: "codex" stays selected instead of snapping back to Parakeet.
+    var b: App = .init(testing.allocator, testing.io, 1);
+    defer b.deinit();
+    b.settings.path = try testing.allocator.dupe(u8, settings_path);
+    b.settings.load();
+    b.dictation.probed.store(1, .release);
+    try testing.expectEqual(local.Provider.codex, dictate.currentProvider(&b));
+    try testing.expectEqual(local.Route.hosted, dictate.routeFor(&b));
+}
+
+test "parakeet transcription picker: Settings Transcription card renders picker, status pills and actions across states" {
+    if (!local.supported) return error.SkipZigTest;
+    var p: Page = undefined;
+    try p.open(false);
+    try p.draw();
+    defer p.deinit();
+
+    // Default state on Apple Silicon: Parakeet selected, Not downloaded pill + Download (731 MB).
+    try testing.expect(p.t.hasText("Transcription"));
+    try testing.expect(p.t.hasText("Parakeet (On-device)"));
+    try testing.expect(p.t.hasText("Codex voice"));
+    try testing.expect(p.t.hasText("Not downloaded"));
+    try testing.expect(p.t.hasText("Download (731 MB)"));
+    try testing.expect(p.t.hasText("Choose folder…"));
+
+    // Clicking "Codex voice" switches provider via UI.
+    try p.t.clickText("Codex voice");
+    p.t.settle(1);
+    try testing.expectEqual(local.Provider.codex, dictate.currentProvider(&p.a));
+    try testing.expect(!p.t.hasText("Not downloaded"));
+    try testing.expect(!p.t.hasText("Download (731 MB)"));
+
+    // Clicking back to "Parakeet (On-device)" restores Parakeet actions.
+    try p.t.clickText("Parakeet (On-device)");
+    p.t.settle(1);
+    try testing.expectEqual(local.Provider.parakeet, dictate.currentProvider(&p.a));
+    try testing.expect(p.t.hasText("Not downloaded"));
+    try testing.expect(p.t.hasText("Download (731 MB)"));
+}
+
+test "parakeet transcription picker: Remove model deletes files and keeps Parakeet selected in Not downloaded state" {
+    if (!local.supported) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(testing.io, ".", testing.allocator);
+    defer testing.allocator.free(dir);
+
+    var p: Page = undefined;
+    try p.open(true);
+    p.a.dictation.local.root = try testing.allocator.dupe(u8, dir);
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const folder = try std.fmt.bufPrint(&buf, "{s}/{s}", .{ dir, models.parakeet.id });
+    try std.Io.Dir.cwd().createDirPath(testing.io, folder);
+    p.a.dictation.local.installed = true;
+    p.a.dictation.local.phase = .installed;
+    try p.draw();
+    defer p.deinit();
+
+    try testing.expect(p.t.hasText("Ready"));
+    try testing.expect(p.t.hasText("Remove model"));
+    try p.t.clickText("Remove model");
+    p.t.settle(1);
+
+    try testing.expectEqual(local.Provider.parakeet, dictate.currentProvider(&p.a));
+    try testing.expect(!p.a.dictation.local.installed);
+    try testing.expectError(error.FileNotFound, std.Io.Dir.cwd().access(testing.io, folder, .{}));
+    try testing.expect(p.t.hasText("Not downloaded"));
+    try testing.expect(p.t.hasText("Download (731 MB)"));
+    try testing.expect(p.t.hasText("Choose folder…"));
+}
+
+test "parakeet transcription picker: worker protocol handles ping, transcribe verdicts, convert, and invalid JSON without crashing" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(testing.io, ".", testing.allocator);
+    defer testing.allocator.free(dir);
+
+    const ConvertTracker = struct {
+        var called: u32 = 0;
+        fn convert(_: std.mem.Allocator, io: std.Io, _: []const u8, out_dir: []const u8) anyerror!void {
+            called += 1;
+            try std.Io.Dir.cwd().createDirPath(io, out_dir);
+        }
+    };
+    ConvertTracker.called = 0;
+
+    var echo: local.Echo = .{ .answer = "hello from parakeet" };
+    var h = worker.Handler.init(testing.allocator, testing.io, echo.backend());
+    h.convert = ConvertTracker.convert;
+    defer h.deinit();
+
+    var out: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer out.deinit();
+
+    var ar: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer ar.deinit();
+    const arena = ar.allocator();
+
+    const runLine = struct {
+        fn call(handler: *worker.Handler, aw: *std.Io.Writer.Allocating, a: std.mem.Allocator, line: []const u8) !std.json.Value {
+            aw.clearRetainingCapacity();
+            try handler.handleLine(line, &aw.writer);
+            return std.json.parseFromSliceLeaky(std.json.Value, a, std.mem.trim(u8, aw.written(), "\r\n"), .{});
+        }
+    }.call;
+
+    // 1. ping
+    const ping_v = try runLine(&h, &out, arena, "{\"id\":1,\"op\":\"ping\"}");
+    try testing.expect(ping_v.object.get("ok").?.bool);
+    try testing.expectEqual(@as(i64, 1), ping_v.object.get("id").?.integer);
+
+    // 2. convert
+    const out_dir = try std.fs.path.join(arena, &.{ dir, "converted" });
+    const convert_req = try std.fmt.allocPrint(arena, "{{\"id\":2,\"op\":\"convert\",\"ggufPath\":\"{s}/fake.gguf\",\"outDir\":\"{s}\"}}", .{ dir, out_dir });
+    const conv_v = try runLine(&h, &out, arena, convert_req);
+    try testing.expect(conv_v.object.get("ok").?.bool);
+    try testing.expectEqual(@as(u32, 1), ConvertTracker.called);
+
+    // 3. transcribe: too_short (< 3200 samples), silent (3200 zero samples), speech (16000 tone samples)
+    const model_dir = try std.fs.path.join(arena, &.{ dir, "model" });
+    try std.Io.Dir.cwd().createDirPath(testing.io, model_dir);
+
+    const short_pcm = try std.fs.path.join(arena, &.{ dir, "short.pcm" });
+    {
+        const bytes = try arena.alloc(u8, 200);
+        @memset(bytes, 0x20);
+        try std.Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = short_pcm, .data = bytes });
+    }
+    const short_req = try std.fmt.allocPrint(arena, "{{\"id\":3,\"op\":\"transcribe\",\"modelDir\":\"{s}\",\"audioPath\":\"{s}\",\"sampleRate\":16000,\"format\":\"pcm_s16le\"}}", .{ model_dir, short_pcm });
+    const short_v = try runLine(&h, &out, arena, short_req);
+    try testing.expect(short_v.object.get("ok").?.bool);
+    try testing.expectEqualStrings("", short_v.object.get("text").?.string);
+    try testing.expectEqualStrings("too_short", short_v.object.get("verdict").?.string);
+    try testing.expectEqual(@as(u32, 0), echo.takes);
+
+    const silent_pcm = try std.fs.path.join(arena, &.{ dir, "silent.pcm" });
+    {
+        const bytes = try arena.alloc(u8, local.min_take_samples * 2);
+        @memset(bytes, 0);
+        try std.Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = silent_pcm, .data = bytes });
+    }
+    const silent_req = try std.fmt.allocPrint(arena, "{{\"id\":4,\"op\":\"transcribe\",\"modelDir\":\"{s}\",\"audioPath\":\"{s}\",\"sampleRate\":16000,\"format\":\"pcm_s16le\"}}", .{ model_dir, silent_pcm });
+    const sil_v = try runLine(&h, &out, arena, silent_req);
+    try testing.expect(sil_v.object.get("ok").?.bool);
+    try testing.expectEqualStrings("", sil_v.object.get("text").?.string);
+    try testing.expectEqualStrings("silent", sil_v.object.get("verdict").?.string);
+    try testing.expectEqual(@as(u32, 0), echo.takes);
+
+    const speech_pcm = try std.fs.path.join(arena, &.{ dir, "speech.pcm" });
+    {
+        const samples = try arena.alloc(u8, local.sample_rate * 2);
+        var i: usize = 0;
+        while (i < local.sample_rate) : (i += 1) {
+            const val: i16 = if (i % 2 == 0) 12000 else -12000;
+            std.mem.writeInt(i16, samples[i * 2 ..][0..2], val, .little);
+        }
+        try std.Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = speech_pcm, .data = samples });
+    }
+    const speech_req = try std.fmt.allocPrint(arena, "{{\"id\":5,\"op\":\"transcribe\",\"modelDir\":\"{s}\",\"audioPath\":\"{s}\",\"sampleRate\":16000,\"format\":\"pcm_s16le\"}}", .{ model_dir, speech_pcm });
+    const sp_v = try runLine(&h, &out, arena, speech_req);
+    try testing.expect(sp_v.object.get("ok").?.bool);
+    try testing.expectEqualStrings("hello from parakeet", sp_v.object.get("text").?.string);
+    try testing.expectEqualStrings("speech", sp_v.object.get("verdict").?.string);
+    try testing.expectEqual(@as(u32, 1), echo.takes);
+
+    // 4. Invalid JSON must return an error response without crashing, and subsequent ping succeeds.
+    const bad_v = try runLine(&h, &out, arena, "{not valid json");
+    try testing.expect(!bad_v.object.get("ok").?.bool);
+    try testing.expect(bad_v.object.get("error") != null);
+
+    const ping2_v = try runLine(&h, &out, arena, "{\"id\":6,\"op\":\"ping\"}");
+    try testing.expect(ping2_v.object.get("ok").?.bool);
+    try testing.expectEqual(@as(i64, 6), ping2_v.object.get("id").?.integer);
 }
