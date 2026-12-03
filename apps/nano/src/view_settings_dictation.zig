@@ -5,9 +5,15 @@ const std = @import("std");
 const nanoui = @import("nanoui");
 const ui = nanoui.ui;
 const theme = @import("theme.zig");
+const kit = @import("view_kit.zig");
+const set = @import("view_settings.zig");
+const groups = @import("control_group.zig");
+const page = @import("view_settings_agents.zig");
+const cards = @import("view_settings_agents_cards.zig");
 const dl = @import("dictation_download.zig");
 const models = @import("dictation_models.zig");
 const local = @import("dictation_local.zig");
+const dictate = @import("app_dictation.zig");
 const App = @import("app.zig").App;
 
 pub const title = "Transcription";
@@ -80,17 +86,195 @@ pub const Card = struct {
 };
 
 /// What the card says and offers for this state.
-/// Stub: returns an empty `.codex` card until implemented.
 pub fn describe(buf: []u8, in: Input) Card {
-    _ = buf;
-    _ = in;
-    return .{ .provider = .codex };
+    var card = forState(buf, in);
+    if (in.refusal.len > 0) card.failure = in.refusal;
+    return card;
+}
+
+fn forState(buf: []u8, in: Input) Card {
+    var card: Card = .{ .provider = in.provider };
+    const busy = switch (in.phase) {
+        .downloading, .checking, .installing => true,
+        else => false,
+    };
+    const is_parakeet = in.provider == .parakeet;
+
+    if (in.installed and !busy) {
+        if (is_parakeet) {
+            card.pill = "Ready";
+            card.note = "Loads when you first dictate and unloads after 5 minutes idle.";
+        } else {
+            card.note = "Codex voice uses your Codex account. The Parakeet model stays on this Mac.";
+        }
+        card.offer(.remove_model);
+        return card;
+    }
+
+    switch (in.phase) {
+        .downloading => {
+            if (is_parakeet) card.pill = "Downloading";
+            card.note = dl.downloadingText(buf, in.part_bytes, in.total_bytes);
+            card.offer(.cancel);
+        },
+        .checking => {
+            if (is_parakeet) card.pill = "Downloading";
+            card.note = "Checking the speech model…";
+        },
+        .installing => {
+            if (is_parakeet) card.pill = "Downloading";
+            card.note = "Preparing the speech model…";
+        },
+        .paused => {
+            if (is_parakeet) card.pill = "Paused";
+            card.note = dl.pausedText(buf, in.part_bytes, in.total_bytes);
+            card.offer(.resume_download);
+            card.offer(.remove);
+        },
+        .failed_check => {
+            card.failure = dl.failed_check_text;
+            if (is_parakeet) {
+                card.offer(.download_again);
+                card.offer(.choose_folder);
+            }
+        },
+        .not_found => {
+            card.failure = dl.not_found_text;
+            if (is_parakeet) card.offer(.choose_folder);
+            if (in.part_bytes > 0) card.offer(.remove);
+        },
+        .failed_install => {
+            card.failure = std.fmt.bufPrint(buf, "The speech model couldn't be prepared ({s}).", .{if (in.detail.len > 0) in.detail else "unknown error"}) catch "The speech model couldn't be prepared.";
+            card.offer(.remove);
+        },
+        .wrong_copy => {
+            card.failure = dl.wrong_copy_text;
+            if (is_parakeet) card.offer(.choose_folder);
+        },
+        .idle, .installed => {
+            if (is_parakeet) {
+                if (in.refusal.len == 0) {
+                    card.pill = "Not downloaded";
+                    card.note = "The speech model isn't on this Mac yet.";
+                    card.offer(.download);
+                } else {
+                    card.pill = "Not downloaded";
+                    card.note = "";
+                }
+                card.offer(.choose_folder);
+            } else {
+                card.note = "Codex voice uses your Codex account.";
+            }
+        },
+    }
+    return card;
+}
+
+fn inputFor(a: *const App) Input {
+    const l = &a.dictation.local;
+    return .{
+        .provider = dictate.currentProvider(a),
+        .installed = l.installed,
+        .phase = l.phase,
+        .part_bytes = l.part_bytes,
+        .total_bytes = l.model.bytes,
+        .refusal = dictate.cardFailure(a) orelse "",
+        .detail = dictate.failureDetail(a),
+    };
 }
 
 /// Settings › Agents › Transcription picker card.
-/// Stub: renders nothing until implemented.
 pub fn dictationCard(c: *ui.Context, a: *App, k: theme.Colors) void {
-    _ = c;
-    _ = a;
-    _ = k;
+    if (comptime !local.supported) return;
+    if (a.view.agents.target != null) return;
+    var buf: [240]u8 = undefined;
+    const d = describe(&buf, inputFor(a));
+    const w = page.cardInner();
+    const cd = page.card(c, k, 20);
+    defer cd.end();
+    const in = ui.div(c).column().wFull().p(16);
+    defer in.end();
+
+    {
+        const hdr = ui.div(c).row().wFull().gap(12).itemsCenter();
+        defer hdr.end();
+        const pill_w: f32 = if (d.pill) |p| page.badgeW(c, p) + 8 else 0;
+        const tw = @max(w - pill_w, 120);
+        const top = ui.div(c).row().w(tw).gap(8).itemsCenter();
+        defer top.end();
+        page.title(c, k, title, @max(tw - pill_w, 80));
+        if (d.pill) |p| pill(c, k, p);
+    }
+    page.subtitleIn(c, k, body, w);
+
+    // Provider segmented picker (`Parakeet (On-device)` | `Codex voice`),
+    // using the shared `.settings` segmented control matching DESIGN.md.
+    {
+        set.space(c, 12);
+        const opts = [_]groups.Option{
+            .{ .label = local.Provider.parakeet.label() },
+            .{ .label = local.Provider.codex.label() },
+        };
+        const selected_ix: usize = switch (d.provider) {
+            .parakeet => 0,
+            .codex => 1,
+        };
+        const picker_w = groups.width(c, &opts);
+        const fits_inline = w >= picker_w + 88;
+        var row = ui.div(c).wFull().gap(10);
+        row = if (fits_inline) row.row().itemsCenter() else row.column();
+        defer row.end();
+        ui.text(c, "Provider", set.st(c, 12, .{ .weight = .medium, .color = k.text }));
+        if (fits_inline) ui.spacer(c);
+        if (groups.pick(c, k, "Transcription provider", &opts, selected_ix, true, .radio_button, .settings)) |ix| {
+            dictate.setProvider(a, if (ix == 0) .parakeet else .codex);
+        }
+    }
+
+    if (d.note.len > 0) {
+        set.space(c, 10);
+        const n = ui.div(c).column().w(w);
+        defer n.end();
+        ui.text(c, d.note, set.st(c, 12, .{ .wrap = true, .color = k.text }));
+    }
+    if (d.failure) |text| {
+        set.space(c, 8);
+        const f = ui.div(c).column().w(w);
+        defer f.end();
+        ui.text(c, text, set.st(c, 12, .{ .wrap = true, .color = k.danger_muted.alpha(0.9) }));
+    }
+    if (d.action_count > 0) {
+        set.space(c, 10);
+        const row = ui.div(c).row().wFull().gap(8).itemsCenter();
+        defer row.end();
+        for (d.actions[0..d.action_count]) |x| {
+            ui.key(c, c.print("local-dictation-{t}", .{x}));
+            if (cards.cardAction(c, k, x.label(), x.tip())) act(a, x);
+        }
+    }
+    set.space(c, 10);
+    const foot = ui.div(c).column().w(w);
+    defer foot.end();
+    ui.text(c, licence, set.st(c, 11, .{ .wrap = true, .color = k.muted }));
+}
+
+/// The status pill beside the title: success's tint when ready, a quiet
+/// outline while the download runs or waits.
+fn pill(c: *ui.Context, k: theme.Colors, label: []const u8) void {
+    const ready = std.mem.eql(u8, label, "Ready");
+    ui.key(c, "local-dictation-status");
+    var sb = ui.div(c).row().px(8).py(2).roundedFull().itemsCenter().gap(5);
+    sb = if (ready) sb.bg(k.success.alpha(0.12)) else sb.border(k.border).borderW(1);
+    defer sb.end();
+    if (ready) kit.dot(c, 5, k.success);
+    ui.text(c, label, set.st(c, 10.5, .{ .color = if (ready) k.success_muted.alpha(0.95) else k.muted }));
+}
+
+fn act(a: *App, x: Action) void {
+    switch (x) {
+        .cancel => dictate.cancelDownload(a),
+        .resume_download, .download, .download_again => dictate.resumeDownload(a),
+        .remove, .remove_model => dictate.removeModel(a),
+        .choose_folder => dictate.chooseFolder(a),
+    }
 }

@@ -290,9 +290,14 @@ fn micButton(c: *ui.Context, a: *App, k: theme.Colors) bool {
 /// dictating, as the queue's notice.
 pub fn dictationStatus(c: *ui.Context, a: *App, k: theme.Colors, w: f32) void {
     const s = &a.dictation;
-    if (dictate.caption(a)) |text| {
-        // On this Mac: loading, listening, transcribing, or nothing heard.
+    if (dictate.caption(a)) |cap| {
+        // On this Mac: loading, listening, transcribing, downloading, or nothing heard.
         const hot = s.local.session == .listening and s.local.model_state != .loading;
+        var dl_buf: [160]u8 = undefined;
+        const text = if (s.local.session == .off and s.local.nothing_until == null and s.local.phase == .downloading)
+            @import("dictation_download.zig").downloadingText(&dl_buf, s.local.part_bytes, s.local.model.bytes)
+        else
+            cap;
         const row = ui.div(c).row().w(w).px(8).pt(6).gap(6).itemsCenter();
         defer row.end();
         _ = c.leaf(.{ .width = .{ .px = 5 }, .height = .{ .px = 5 }, .radius = 2.5, .background = if (hot) k.danger else k.faint }, .none, null);
@@ -333,6 +338,8 @@ fn stoppingBanner(c: *ui.Context, a: *const App, k: theme.Colors, w: f32) void {
 /// space from the editable field or resetting caret, focus, selection, or undo.
 fn noticeBanner(c: *ui.Context, a: *App, k: theme.Colors, w: f32, has_gap: bool) void {
     const text = a.noticeText() orelse return;
+    const action = a.noticeAction();
+    const is_setup_prompt = action != null;
     const wrap = ui.div(c).row().w(w).pb(if (has_gap) 0 else 6);
     defer wrap.end();
     const pad_x: f32 = 10;
@@ -343,19 +350,28 @@ fn noticeBanner(c: *ui.Context, a: *App, k: theme.Colors, w: f32, has_gap: bool)
     const show_icon = w >= 160;
     const chrome_w = border_w + pad_x * 2 + (if (show_icon) icon_w + gap else 0) + gap + close_w;
     const text_w = @max(1, w - chrome_w);
+    const card_bg = if (is_setup_prompt)
+        k.accent.alpha(if (k.dark) 0.12 else 0.08)
+    else
+        k.danger.alpha(if (k.dark) 0.14 else 0.08);
+    const card_border = if (is_setup_prompt)
+        k.accent.alpha(if (k.dark) 0.28 else 0.24)
+    else
+        k.danger.alpha(if (k.dark) 0.30 else 0.22);
+    const fg = if (is_setup_prompt) k.text else k.danger;
     const card = ui.div(c).row().wFull().px(pad_x).py(6).gap(gap).itemsStart().rounded(10)
-        .bg(k.danger.alpha(if (k.dark) 0.14 else 0.08))
-        .border(k.danger.alpha(if (k.dark) 0.30 else 0.22)).borderW(1);
+        .bg(card_bg)
+        .border(card_border).borderW(1);
     defer card.end();
     if (show_icon) {
         const ic = ui.div(c).row().pt(1.5);
         defer ic.end();
-        icons.icon(c, .@"danger-triangle", icon_w, k.danger, 0);
+        icons.icon(c, if (is_setup_prompt) .microphone else .@"danger-triangle", icon_w, if (is_setup_prompt) k.accent else k.danger, 0);
     }
     {
-        const body = ui.div(c).column().w(text_w).maxH(96).scrollY();
+        const body = ui.div(c).column().w(text_w).maxH(120).scrollY();
         defer body.end();
-        ui.text(c, text, .{ .size = 12, .line_height = 17, .color = k.danger, .wrap = true });
+        ui.text(c, text, .{ .size = 12, .line_height = 17, .color = fg, .wrap = true });
         // Its one remedy, when that is a place to go (System Settings).
         if (a.noticeLink()) |link| {
             ui.key(c, "composer-notice-link");
@@ -367,13 +383,31 @@ fn noticeBanner(c: *ui.Context, a: *App, k: theme.Colors, w: f32, has_gap: bool)
                 a.redraw();
             }
         }
+        // Its one in-app remedy button (one-click Parakeet model download).
+        if (action) |act| {
+            ui.key(c, "composer-notice-action");
+            const row = ui.div(c).row().pt(6).maxW(text_w);
+            defer row.end();
+            const label = act.label();
+            const b = ui.div(c).row().h(32).px(10).itemsCenter().rounded(6)
+                .bg(k.accent.alpha(if (k.dark) 0.22 else 0.16))
+                .border(k.accent.alpha(if (k.dark) 0.42 else 0.34)).borderW(1)
+                .hover(k.accent.alpha(if (k.dark) 0.30 else 0.24)).control();
+            defer b.end();
+            ui.text(c, label, .{ .size = 12, .line_height = 16, .weight = .medium, .color = k.text });
+            if (@import("control_behavior.zig").activate(c, b, k, label, true, false)) {
+                switch (act) {
+                    .download_dictation => dictate.startDownloadFromComposer(a),
+                }
+            }
+        }
     }
     ui.key(c, "composer-notice-dismiss");
     if (kit.iconButton(c, k, .close, .{
         .size = close_w,
         .radius = 4,
         .icon = 11,
-        .color = k.danger.alpha(0.78),
+        .color = if (is_setup_prompt) k.muted else k.danger.alpha(0.78),
         .label = "Dismiss notice",
     })) {
         a.clearNotice();

@@ -158,16 +158,17 @@ final class SessionVoiceManager: NSObject, AVSpeechSynthesizerDelegate {
     private(set) var lastSpokenEntryId: String?
     private(set) var provider: TranscriptionProvider = .appleSpeech
     private(set) var notice: String?
+    private(set) var activeHostName: String?
 
     private let chatId: String
     private let demoMode: Bool
     private var onSendPrompt: ((String) -> Void)?
     private var runLive = false
 
-    @ObservationIgnored private let transport: (any DesktopDictationTransport)?
-    @ObservationIgnored private let chatHostId: String?
-    @ObservationIgnored private let devices: [DeviceRow]
-    @ObservationIgnored private let deviceOnline: (String) -> Bool
+    @ObservationIgnored private var transport: (any DesktopDictationTransport)?
+    @ObservationIgnored private var chatHostId: String?
+    @ObservationIgnored private var devices: [DeviceRow]
+    @ObservationIgnored private var deviceOnline: (String) -> Bool
     @ObservationIgnored private let loadProviderRaw: (() -> String?)?
     @ObservationIgnored private let saveProviderRaw: ((String) -> Void)?
     @ObservationIgnored private let requestMicPermissionOverride: (() async -> Bool)?
@@ -175,6 +176,16 @@ final class SessionVoiceManager: NSObject, AVSpeechSynthesizerDelegate {
     @ObservationIgnored private let stopRemoteCaptureOverride: (() -> Data)?
     @ObservationIgnored private let startAppleSpeechOverride: (() -> Void)?
     @ObservationIgnored private let sleepOverride: (@Sendable (UInt64) async -> Void)?
+
+    @ObservationIgnored private var activeHostId: String?
+    @ObservationIgnored private var downloadPollGeneration: Int = 0
+    @ObservationIgnored private var remoteAudioData = Data()
+    @ObservationIgnored private var hasRemoteSpeech = false
+    @ObservationIgnored private var lastRemoteSpeechMs: Int64 = 0
+    @ObservationIgnored private var remoteCaptureStartMs: Int64 = 0
+    @ObservationIgnored private var remoteMonitorTask: Task<Void, Never>?
+    @ObservationIgnored private var isFinishingRemoteTake = false
+    @ObservationIgnored private var isRemoteCapturing = false
 
     @ObservationIgnored private let audioEngine = AVAudioEngine()
     @ObservationIgnored private var speechRecognizer = SFSpeechRecognizer()
@@ -216,6 +227,18 @@ final class SessionVoiceManager: NSObject, AVSpeechSynthesizerDelegate {
         synthesizer.delegate = self
     }
 
+    func configureHost(
+        transport: (any DesktopDictationTransport)?,
+        chatHostId: String?,
+        devices: [DeviceRow],
+        deviceOnline: @escaping (String) -> Bool
+    ) {
+        self.transport = transport
+        self.chatHostId = chatHostId
+        self.devices = devices
+        self.deviceOnline = deviceOnline
+    }
+
     func start(
         entries: [MessageEntry],
         runLive: Bool,
@@ -224,8 +247,12 @@ final class SessionVoiceManager: NSObject, AVSpeechSynthesizerDelegate {
         self.onSendPrompt = onSendPrompt
         self.runLive = runLive
         self.lastSpokenEntryId = entries.last?.id
+        self.downloadPollGeneration &+= 1
+        self.isFinishingRemoteTake = false
+        self.notice = nil
 
         if demoMode {
+            self.provider = VoiceTranscriptionRules.resolveProvider(storedRaw: resolvedProviderRaw())
             let sample = "Summarize the latest diff in TranscriptView and run the unit tests."
             phase = .listening(transcript: sample)
             audioLevel = 0.64
@@ -233,39 +260,154 @@ final class SessionVoiceManager: NSObject, AVSpeechSynthesizerDelegate {
             return
         }
 
-        if transport != nil || requestMicPermissionOverride != nil {
-            phase = .error("unimplemented")
-            syncRegistry(detail: nil)
-            return
-        }
-
-        phase = .requestingPermission
-        let authorized = await requestPermissions()
-        guard authorized else {
-            phase = .error("Microphone and Speech Recognition access are required for Voice Mode.")
-            syncRegistry(detail: nil)
-            return
-        }
-        beginListening()
+        let resolved = VoiceTranscriptionRules.resolveProvider(storedRaw: resolvedProviderRaw())
+        self.provider = resolved
+        await startCurrentProvider()
     }
 
     /// Starts downloading Parakeet on the resolved Mac host from `.needsDownload`.
-    /// Stub: no-op until implemented.
-    func downloadModelOnHost() async {}
+    func downloadModelOnHost() async {
+        guard !demoMode else { return }
+        guard let (hostId, hostName) = resolveTargetHostIdAndName() else {
+            phase = .error("No Mac is signed in to run Parakeet. Use Apple Speech instead.")
+            syncRegistry(detail: nil)
+            return
+        }
+        guard let transport else {
+            phase = .error("Not connected to \(hostName).")
+            syncRegistry(detail: nil)
+            return
+        }
+        notice = nil
+        downloadPollGeneration &+= 1
+        let gen = downloadPollGeneration
+
+        do {
+            let status = try await transport.downloadDictationModel(deviceId: hostId)
+            guard downloadPollGeneration == gen else { return }
+            await handleDownloadStatus(status, hostId: hostId, hostName: hostName, generation: gen)
+        } catch {
+            guard downloadPollGeneration == gen else { return }
+            phase = .error(VoiceTranscriptionRules.failureMessage(error, deviceName: hostName))
+            syncRegistry(detail: nil)
+        }
+    }
 
     /// Cancels an active Parakeet download on the Mac host.
-    /// Stub: no-op until implemented.
-    func cancelHostDownload() async {}
+    func cancelHostDownload() async {
+        downloadPollGeneration &+= 1
+        guard !demoMode else { return }
+        guard let (hostId, hostName) = resolveTargetHostIdAndName(),
+              let transport else {
+            return
+        }
+        notice = nil
+        do {
+            let status = try await transport.cancelDictationDownload(deviceId: hostId)
+            let total = status.totalBytes > 0 ? status.totalBytes : VoiceTranscriptionRules.modelBytes
+            phase = .needsDownload(hostId: hostId, hostName: hostName, totalBytes: total)
+            syncRegistry(detail: nil)
+        } catch {
+            phase = .error(VoiceTranscriptionRules.failureMessage(error, deviceName: hostName))
+            syncRegistry(detail: nil)
+        }
+    }
 
     /// Explicitly switches transcription provider (e.g. `.appleSpeech` or `.desktopParakeet`).
-    /// Stub: no-op until implemented.
     func switchProvider(_ next: TranscriptionProvider) async {
-        _ = next
+        downloadPollGeneration &+= 1
+        teardownCapture()
+        if synthesizer.isSpeaking { synthesizer.stopSpeaking(at: .immediate) }
+        notice = nil
+        provider = next
+        saveProvider(next)
+        if demoMode {
+            phase = .listening(transcript: "")
+            audioLevel = 0.45
+            syncRegistry(detail: nil)
+            return
+        }
+        await startCurrentProvider()
     }
 
     /// Ends the current remote capture take and transcribes it through the Mac host.
-    /// Stub: no-op until implemented.
-    func finishRemoteTake() async {}
+    func finishRemoteTake() async {
+        guard provider == .desktopParakeet, !isFinishingRemoteTake else { return }
+        isFinishingRemoteTake = true
+        defer { isFinishingRemoteTake = false }
+
+        let pcm = stopRemoteCaptureBuffer()
+        guard let (hostId, hostName) = resolveTargetHostIdAndName() else {
+            phase = .error("No Mac is signed in to run Parakeet. Use Apple Speech instead.")
+            syncRegistry(detail: nil)
+            return
+        }
+        guard let transport else {
+            phase = .error("Not connected to \(hostName).")
+            syncRegistry(detail: nil)
+            return
+        }
+
+        // Bound PCM16 length cleanly and ensure even byte count.
+        let cappedCount = min(pcm.count, VoiceCaptureRules.maxAudioBytes) & ~1
+        let trimmedPcm = cappedCount < pcm.count ? pcm.prefix(cappedCount) : pcm
+
+        if trimmedPcm.count < VoiceCaptureRules.minTakeSamples * 2 {
+            notice = "Didn't catch anything."
+            beginRemoteListening()
+            return
+        }
+
+        phase = .transcribing
+        audioLevel = 0
+        syncRegistry(detail: "Transcribing…")
+
+        do {
+            let reply: TranscribeAudioReply
+            if trimmedPcm.count <= VoiceCaptureRules.maxChunkBytes {
+                reply = try await transport.transcribeAudio(
+                    deviceId: hostId,
+                    takeId: nil,
+                    audioBase64: trimmedPcm.base64EncodedString(),
+                    format: "pcm_s16le",
+                    sampleRate: VoiceCaptureRules.sampleRate
+                )
+            } else {
+                let takeId = "ios-\(UUID().uuidString.lowercased())"
+                let slices = VoiceCaptureRules.chunks(for: Data(trimmedPcm))
+                for (seq, slice) in slices.enumerated() {
+                    try await transport.stageAudioChunk(
+                        deviceId: hostId,
+                        takeId: takeId,
+                        seq: seq,
+                        audioBase64: slice.base64EncodedString()
+                    )
+                }
+                reply = try await transport.transcribeAudio(
+                    deviceId: hostId,
+                    takeId: takeId,
+                    audioBase64: nil,
+                    format: "pcm_s16le",
+                    sampleRate: VoiceCaptureRules.sampleRate
+                )
+            }
+
+            let text = reply.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if reply.verdict == "silent" || text.isEmpty {
+                notice = "Didn't catch anything."
+                beginRemoteListening()
+                return
+            }
+
+            notice = nil
+            phase = .processing(prompt: text)
+            syncRegistry(detail: text)
+            onSendPrompt?(text)
+        } catch {
+            phase = .error(VoiceTranscriptionRules.failureMessage(error, deviceName: hostName))
+            syncRegistry(detail: nil)
+        }
+    }
 
     func observeSession(entries: [MessageEntry], runLive: Bool) {
         self.runLive = runLive
@@ -281,7 +423,7 @@ final class SessionVoiceManager: NSObject, AVSpeechSynthesizerDelegate {
             }
             lastSpokenEntryId = entries.last?.id
             if !demoMode {
-                beginListening()
+                resumeListening()
             } else {
                 phase = .listening(transcript: "")
                 syncRegistry(detail: nil)
@@ -308,7 +450,7 @@ final class SessionVoiceManager: NSObject, AVSpeechSynthesizerDelegate {
                 audioLevel = 0.45
                 syncRegistry(detail: nil)
             } else {
-                beginListening()
+                resumeListening()
             }
         default:
             teardownCapture()
@@ -321,6 +463,12 @@ final class SessionVoiceManager: NSObject, AVSpeechSynthesizerDelegate {
 
     func sendCurrentTranscriptNow() {
         guard case .listening(let text) = phase else { return }
+        if provider == .desktopParakeet {
+            Task { @MainActor [weak self] in
+                await self?.finishRemoteTake()
+            }
+            return
+        }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         teardownCapture()
@@ -339,11 +487,13 @@ final class SessionVoiceManager: NSObject, AVSpeechSynthesizerDelegate {
             phase = .listening(transcript: "")
             syncRegistry(detail: nil)
         } else {
-            beginListening()
+            resumeListening()
         }
     }
 
     func stop() {
+        downloadPollGeneration &+= 1
+        isFinishingRemoteTake = false
         teardownCapture()
         if synthesizer.isSpeaking {
             synthesizer.stopSpeaking(at: .immediate)
@@ -355,6 +505,218 @@ final class SessionVoiceManager: NSObject, AVSpeechSynthesizerDelegate {
     }
 
     // MARK: - Private Audio / Speech Pipeline
+
+    private func resolvedProviderRaw() -> String? {
+        if let loadProviderRaw {
+            return loadProviderRaw()
+        }
+        return UserDefaults.standard.string(forKey: TranscriptionProvider.storageKey)
+    }
+
+    private func saveProvider(_ value: TranscriptionProvider) {
+        if let saveProviderRaw {
+            saveProviderRaw(value.rawValue)
+        } else {
+            UserDefaults.standard.set(value.rawValue, forKey: TranscriptionProvider.storageKey)
+        }
+    }
+
+    private func deviceName(for deviceId: String) -> String {
+        devices.first(where: { $0.id == deviceId })?.name ?? deviceId
+    }
+
+    private func resolveTargetHostIdAndName() -> (String, String)? {
+        if let activeHostId {
+            return (activeHostId, activeHostName ?? deviceName(for: activeHostId))
+        }
+        let selection = VoiceTranscriptionRules.selectHost(
+            chatHostId: chatHostId,
+            devices: devices,
+            online: deviceOnline
+        )
+        guard let deviceId = selection.deviceId else { return nil }
+        return (deviceId, deviceName(for: deviceId))
+    }
+
+    private func startCurrentProvider() async {
+        switch provider {
+        case .desktopParakeet:
+            await startDesktopParakeet()
+        case .appleSpeech:
+            await startAppleSpeech()
+        }
+    }
+
+    private func resumeListening() {
+        switch provider {
+        case .desktopParakeet:
+            beginRemoteListening()
+        case .appleSpeech:
+            beginListening()
+        }
+    }
+
+    private func startAppleSpeech() async {
+        if startAppleSpeechOverride == nil {
+            phase = .requestingPermission
+            let granted = await requestPermissions()
+            guard granted else {
+                phase = .error("Microphone and Speech Recognition access are required for Voice Mode.")
+                syncRegistry(detail: nil)
+                return
+            }
+        }
+        beginListening()
+    }
+
+    private func startDesktopParakeet() async {
+        let selection = VoiceTranscriptionRules.selectHost(
+            chatHostId: chatHostId,
+            devices: devices,
+            online: deviceOnline
+        )
+        switch selection.status {
+        case .noMacHost:
+            activeHostId = nil
+            activeHostName = nil
+            phase = .error("No Mac is signed in to run Parakeet. Use Apple Speech instead.")
+            syncRegistry(detail: nil)
+            return
+        case .offlineHost:
+            let hostId = selection.deviceId ?? ""
+            let name = deviceName(for: hostId)
+            activeHostId = hostId
+            activeHostName = name
+            phase = .error("\(name) is offline. Wake it to transcribe with Parakeet, or switch to Apple Speech.")
+            syncRegistry(detail: nil)
+            return
+        case .readyHost:
+            break
+        }
+
+        let hostId = selection.deviceId ?? ""
+        let hostName = deviceName(for: hostId)
+        activeHostId = hostId
+        activeHostName = hostName
+
+        guard let transport else {
+            phase = .error("Not connected to \(hostName).")
+            syncRegistry(detail: nil)
+            return
+        }
+
+        phase = .requestingPermission
+        let micGranted = await requestMicPermissionOnly()
+        guard micGranted else {
+            phase = .error("Enable Microphone access in Settings to use voice mode.")
+            syncRegistry(detail: nil)
+            return
+        }
+
+        do {
+            let status = try await transport.dictationStatus(deviceId: hostId)
+            let gen = downloadPollGeneration
+            await handleDownloadStatus(status, hostId: hostId, hostName: hostName, generation: gen)
+        } catch {
+            phase = .error(VoiceTranscriptionRules.failureMessage(error, deviceName: hostName))
+            syncRegistry(detail: nil)
+        }
+    }
+
+    private func handleDownloadStatus(
+        _ status: HostDictationStatus,
+        hostId: String,
+        hostName: String,
+        generation: Int
+    ) async {
+        guard downloadPollGeneration == generation else { return }
+        let total = status.totalBytes > 0 ? status.totalBytes : VoiceTranscriptionRules.modelBytes
+        switch VoiceTranscriptionRules.hostAction(status: status) {
+        case .unsupported:
+            if !status.platformSupported {
+                phase = .error("Parakeet requires an Apple Silicon Mac (\(hostName) doesn't support it). Switch to Apple Speech.")
+            } else {
+                phase = .error("Parakeet worker isn't available on \(hostName). Update Harness on \(hostName) or switch to Apple Speech.")
+            }
+            syncRegistry(detail: nil)
+        case .needsDownload:
+            if let failure = status.failure, !failure.isEmpty {
+                phase = .error(failure)
+            } else {
+                phase = .needsDownload(hostId: hostId, hostName: hostName, totalBytes: total)
+            }
+            syncRegistry(detail: nil)
+        case .waitDownload:
+            phase = .downloading(
+                hostId: hostId,
+                hostName: hostName,
+                partBytes: status.partBytes,
+                totalBytes: total
+            )
+            syncRegistry(detail: nil)
+            await pollDownloadUntilReady(hostId: hostId, hostName: hostName, generation: generation)
+        case .listen:
+            beginRemoteListening()
+        }
+    }
+
+    private func pollDownloadUntilReady(
+        hostId: String,
+        hostName: String,
+        generation: Int
+    ) async {
+        guard let transport else { return }
+        while !Task.isCancelled && downloadPollGeneration == generation {
+            if let sleepOverride {
+                await sleepOverride(500_000_000)
+            } else {
+                try? await Task.sleep(nanoseconds: 500_000_000)
+            }
+            guard !Task.isCancelled && downloadPollGeneration == generation else { return }
+            do {
+                let status = try await transport.dictationStatus(deviceId: hostId)
+                guard !Task.isCancelled && downloadPollGeneration == generation else { return }
+                let total = status.totalBytes > 0 ? status.totalBytes : VoiceTranscriptionRules.modelBytes
+                switch VoiceTranscriptionRules.hostAction(status: status) {
+                case .waitDownload:
+                    phase = .downloading(
+                        hostId: hostId,
+                        hostName: hostName,
+                        partBytes: status.partBytes,
+                        totalBytes: total
+                    )
+                    syncRegistry(detail: nil)
+                case .listen:
+                    beginRemoteListening()
+                    return
+                case .needsDownload:
+                    if let failure = status.failure, !failure.isEmpty {
+                        phase = .error(failure)
+                    } else {
+                        phase = .needsDownload(hostId: hostId, hostName: hostName, totalBytes: total)
+                    }
+                    syncRegistry(detail: nil)
+                    return
+                case .unsupported:
+                    phase = .error("Parakeet requires an Apple Silicon Mac (\(hostName) doesn't support it). Switch to Apple Speech.")
+                    syncRegistry(detail: nil)
+                    return
+                }
+            } catch {
+                guard !Task.isCancelled && downloadPollGeneration == generation else { return }
+                phase = .error(VoiceTranscriptionRules.failureMessage(error, deviceName: hostName))
+                syncRegistry(detail: nil)
+                return
+            }
+        }
+    }
+
+    private func requestMicPermissionOnly() async -> Bool {
+        if let requestMicPermissionOverride {
+            return await requestMicPermissionOverride()
+        }
+        return await AVAudioApplication.requestRecordPermission()
+    }
 
     private func syncRegistry(detail: String?) {
         let mapped = SessionVoiceRules.liveActivityState(for: phase, runLive: runLive)
@@ -368,11 +730,126 @@ final class SessionVoiceManager: NSObject, AVSpeechSynthesizerDelegate {
             }
         }
         guard speechStatus == .authorized else { return false }
-        return await AVAudioApplication.requestRecordPermission()
+        return await requestMicPermissionOnly()
+    }
+
+    private func beginRemoteListening() {
+        teardownCapture()
+        if let startRemoteCaptureOverride {
+            do {
+                try startRemoteCaptureOverride()
+                isRemoteCapturing = true
+                phase = .listening(transcript: "")
+                audioLevel = 0
+                syncRegistry(detail: "Listening…")
+            } catch {
+                phase = .error("Could not start microphone capture: \(error.localizedDescription)")
+                syncRegistry(detail: nil)
+            }
+            return
+        }
+
+        do {
+            let session = AVAudioSession.sharedInstance()
+            try session.setCategory(.playAndRecord, mode: .voiceChat, options: [.defaultToSpeaker, .allowBluetoothHFP])
+            try session.setActive(true, options: .notifyOthersOnDeactivation)
+
+            let inputNode = audioEngine.inputNode
+            let inputFormat = inputNode.outputFormat(forBus: 0)
+            guard let converterBox = RemotePcmConverter(from: inputFormat) else {
+                phase = .error("Could not configure 16 kHz microphone converter.")
+                syncRegistry(detail: nil)
+                return
+            }
+
+            remoteAudioData = Data()
+            hasRemoteSpeech = false
+            remoteCaptureStartMs = Self.nowMs()
+            lastRemoteSpeechMs = remoteCaptureStartMs
+            isRemoteCapturing = true
+
+            inputNode.removeTap(onBus: 0)
+            inputNode.installTap(onBus: 0, bufferSize: 1024, format: inputFormat) { [weak self] buffer, _ in
+                let level = Self.normalizedRMS(buffer: buffer)
+                guard let converted = converterBox.convert(buffer) else { return }
+                let hasSpeech = level >= 0.22
+                Task { @MainActor [weak self] in
+                    self?.appendRemoteAudio(converted, level: level, hasSpeech: hasSpeech)
+                }
+            }
+
+            audioEngine.prepare()
+            try audioEngine.start()
+            phase = .listening(transcript: "")
+            audioLevel = 0
+            syncRegistry(detail: "Listening…")
+            armRemoteMonitorTimer()
+        } catch {
+            isRemoteCapturing = false
+            phase = .error("Could not start microphone capture: \(error.localizedDescription)")
+            syncRegistry(detail: nil)
+        }
+    }
+
+    private func appendRemoteAudio(_ chunk: Data, level: Double, hasSpeech: Bool) {
+        guard isRemoteCapturing else { return }
+        audioLevel = level
+        let remaining = max(0, VoiceCaptureRules.maxAudioBytes - remoteAudioData.count)
+        if remaining > 0 {
+            let toAppend = chunk.count > remaining ? chunk.prefix(remaining) : chunk
+            remoteAudioData.append(toAppend)
+        }
+        if hasSpeech {
+            hasRemoteSpeech = true
+            lastRemoteSpeechMs = Self.nowMs()
+            if notice == "Didn't catch anything." {
+                notice = nil
+            }
+        }
+        if remoteAudioData.count >= VoiceCaptureRules.maxAudioBytes {
+            Task { @MainActor [weak self] in
+                await self?.finishRemoteTake()
+            }
+        }
+    }
+
+    private func armRemoteMonitorTimer() {
+        remoteMonitorTask?.cancel()
+        remoteMonitorTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 150_000_000)
+                guard let self, !Task.isCancelled, self.isRemoteCapturing else { return }
+                let now = Self.nowMs()
+                if self.hasRemoteSpeech && now - self.lastRemoteSpeechMs >= VoiceCaptureRules.silenceThresholdMs {
+                    await self.finishRemoteTake()
+                    return
+                }
+                if now - self.remoteCaptureStartMs >= 120_000 {
+                    await self.finishRemoteTake()
+                    return
+                }
+            }
+        }
+    }
+
+    private func stopRemoteCaptureBuffer() -> Data {
+        teardownCapture()
+        if let stopRemoteCaptureOverride {
+            return stopRemoteCaptureOverride()
+        }
+        let captured = remoteAudioData
+        remoteAudioData.removeAll(keepingCapacity: false)
+        return captured
     }
 
     private func beginListening() {
         teardownCapture()
+        if let startAppleSpeechOverride {
+            startAppleSpeechOverride()
+            phase = .listening(transcript: "")
+            syncRegistry(detail: "Listening…")
+            return
+        }
         guard let recognizer = speechRecognizer, recognizer.isAvailable else {
             phase = .error("Speech recognition is currently unavailable on this device.")
             syncRegistry(detail: nil)
@@ -462,13 +939,16 @@ final class SessionVoiceManager: NSObject, AVSpeechSynthesizerDelegate {
                     self.phase = .listening(transcript: "")
                     self.syncRegistry(detail: nil)
                 } else {
-                    self.beginListening()
+                    self.resumeListening()
                 }
             }
         }
     }
 
     private func teardownCapture() {
+        isRemoteCapturing = false
+        remoteMonitorTask?.cancel()
+        remoteMonitorTask = nil
         silenceTask?.cancel()
         silenceTask = nil
         recognitionTask?.cancel()
@@ -479,6 +959,10 @@ final class SessionVoiceManager: NSObject, AVSpeechSynthesizerDelegate {
             audioEngine.stop()
             audioEngine.inputNode.removeTap(onBus: 0)
         }
+    }
+
+    private static func nowMs() -> Int64 {
+        Int64(Date().timeIntervalSince1970 * 1000)
     }
 
     nonisolated private static func normalizedRMS(buffer: AVAudioPCMBuffer) -> Double {
@@ -493,5 +977,47 @@ final class SessionVoiceManager: NSObject, AVSpeechSynthesizerDelegate {
         let rms = sqrt(sum / Float(count))
         let db = 20 * log10(max(rms, 0.000_01))
         return Double(min(max((db + 50) / 45, 0), 1))
+    }
+}
+
+private final class RemotePcmConverter: @unchecked Sendable {
+    let converter: AVAudioConverter
+    let targetFormat: AVAudioFormat
+
+    init?(from sourceFormat: AVAudioFormat) {
+        guard let target = AVAudioFormat(
+            commonFormat: .pcmFormatInt16,
+            sampleRate: Double(VoiceCaptureRules.sampleRate),
+            channels: 1,
+            interleaved: true
+        ), let converter = AVAudioConverter(from: sourceFormat, to: target) else {
+            return nil
+        }
+        self.targetFormat = target
+        self.converter = converter
+    }
+
+    func convert(_ buffer: AVAudioPCMBuffer) -> Data? {
+        let ratio = targetFormat.sampleRate / max(buffer.format.sampleRate, 1)
+        let outCapacity = AVAudioFrameCount(max(ceil(Double(buffer.frameLength) * ratio) + 16, 16))
+        guard let outBuf = AVAudioPCMBuffer(pcmFormat: targetFormat, frameCapacity: outCapacity) else {
+            return nil
+        }
+        var error: NSError?
+        var supplied = false
+        converter.convert(to: outBuf, error: &error) { _, outStatus in
+            if supplied {
+                outStatus.pointee = .noDataNow
+                return nil
+            }
+            supplied = true
+            outStatus.pointee = .haveData
+            return buffer
+        }
+        if error != nil || outBuf.frameLength == 0 {
+            return nil
+        }
+        guard let ptr = outBuf.int16ChannelData?[0] else { return nil }
+        return Data(bytes: ptr, count: Int(outBuf.frameLength) * 2)
     }
 }

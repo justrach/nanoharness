@@ -2194,10 +2194,9 @@ pub const App = struct {
     };
 
     /// A notice whose remedy is an in-app action button.
-    /// Stub: leaves `notice_action` unset until implemented.
     pub fn setNoticeAction(a: *App, text: []const u8, action: NoticeAction) void {
-        _ = action;
         a.setNotice(text);
+        a.notice_action = action;
     }
 
     pub fn noticeAction(a: *const App) ?NoticeAction {

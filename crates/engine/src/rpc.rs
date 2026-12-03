@@ -2072,7 +2072,7 @@ fn forward_deadline(method: &str) -> std::time::Duration {
         methods::RUN_BOT => Duration::from_secs(150),
         // A relayed sign-in finishes on the host after graff exchanges the code.
         methods::COMPLETE_AGENT_LOGIN => Duration::from_secs(120),
-        methods::TRANSCRIBE_AUDIO => Duration::from_secs(150),
+        methods::TRANSCRIBE_AUDIO => Duration::from_secs(90),
         _ => Duration::from_secs(30),
     }
 }

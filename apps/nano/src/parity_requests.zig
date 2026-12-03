@@ -133,6 +133,8 @@ pub fn cases(gpa: std.mem.Allocator) ![]Case {
         try case(gpa, "start Native Flint with nonexistent synthetic checkpoint", r.startNativeFlint("$DIR/no-flint-weights", 8192, null), false),
         try case(gpa, "start Native Inkling with nonexistent synthetic checkpoint", r.startNativeModel("$DIR/no-inkling-weights", 8192, "inkling", null), false),
         try case(gpa, "stop Native Flint server", r.stopNativeFlint(null), false),
+        // On-device Parakeet dictation status.
+        try case(gpa, "dictation status", r.dictationStatus(null), false),
         // MCP apps: an unconfigured server is refused by name, never as bad params.
         try case(gpa, "list an MCP server's apps", r.mcpAppList("parity-apps", dir), false),
         try case(gpa, "open an MCP app from its tool row", r.mcpAppFetchResource("parity-apps", "ui://parity-apps/board.html", dir, chat, "call-parity"), false),

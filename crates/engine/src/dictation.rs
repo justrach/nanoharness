@@ -1,15 +1,22 @@
 //! Managed on-device Parakeet dictation: model status, resumable download +
 //! SHA-256 verification, staged audio chunking, and warm `harness-nano
 //! --parakeet-worker` transcription.
-//!
-//! Test-author phase: public wire types, pure helper signatures, failing unit
-//! tests, and minimal compiling stubs that return `unimplemented` / stub
-//! defaults.
 
+use std::collections::BTreeMap;
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::process::Stdio;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
+use base64::Engine as _;
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::process::{Child, ChildStdin, ChildStdout, Command};
+use tokio::task::JoinHandle;
+use tokio_util::sync::CancellationToken;
 
 pub const MODEL_ID: &str = "parakeet-unified-en-0.6b";
 pub const MODEL_TITLE: &str = "NVIDIA Parakeet Unified English 0.6B";
@@ -26,6 +33,13 @@ pub const MAX_TAKE_SAMPLES: usize = 1_920_000;
 pub const MAX_AUDIO_BYTES: usize = 3_840_000;
 pub const MAX_CHUNK_BYTES: usize = 480_000;
 pub const MAX_STAGED_TAKES: usize = 4;
+
+const WORKER_CALL_TIMEOUT: Duration = Duration::from_secs(60);
+const WORKER_IDLE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+const STAGED_TAKE_TTL: Duration = Duration::from_secs(5 * 60);
+const WEIGHTS_NAME: &str = "model.safetensors";
+const CONFIG_NAME: &str = "config.json";
+const MARKER_NAME: &str = "verified";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -126,58 +140,572 @@ pub struct Marker {
     pub engine: String,
 }
 
-/// Parses a `verified` marker file.
-/// Stub: returns `None` until implemented.
-pub fn parse_marker(_text: &str) -> Option<Marker> {
-    None
+/// Parses a `verified` marker file (`sha256`, `weights`, `config`, `engine`).
+pub fn parse_marker(text: &str) -> Option<Marker> {
+    let mut sha256: Option<String> = None;
+    let mut weights_bytes: Option<u64> = None;
+    let mut config_bytes: Option<u64> = None;
+    let mut engine: Option<String> = None;
+
+    for raw in text.split('\n') {
+        let line = raw.trim_matches(|c| c == ' ' || c == '\r' || c == '\t');
+        if line.is_empty() {
+            continue;
+        }
+        let (key, rest) = line.split_once(' ')?;
+        let value = rest.trim_matches(' ');
+        match key {
+            "sha256" => sha256 = Some(value.to_string()),
+            "weights" => weights_bytes = Some(value.parse::<u64>().ok()?),
+            "config" => config_bytes = Some(value.parse::<u64>().ok()?),
+            "engine" => engine = Some(value.to_string()),
+            _ => return None,
+        }
+    }
+
+    Some(Marker {
+        sha256: sha256?,
+        weights_bytes: weights_bytes?,
+        config_bytes: config_bytes?,
+        engine: engine?,
+    })
 }
 
 /// Checks whether a parsed marker vouches for `sha256`, `engine_tag`, and
 /// the current file sizes.
-/// Stub: returns `false` until implemented.
 pub fn marker_matches(
-    _marker: Option<&Marker>,
-    _sha256: &str,
-    _engine_tag: &str,
-    _weights_bytes: Option<u64>,
-    _config_bytes: Option<u64>,
+    marker: Option<&Marker>,
+    sha256: &str,
+    engine_tag: &str,
+    weights_bytes: Option<u64>,
+    config_bytes: Option<u64>,
 ) -> bool {
-    false
+    let Some(m) = marker else {
+        return false;
+    };
+    let (Some(w), Some(c)) = (weights_bytes, config_bytes) else {
+        return false;
+    };
+    m.sha256 == sha256 && m.engine == engine_tag && m.weights_bytes == w && m.config_bytes == c
+}
+
+fn is_executable_file(path: &Path) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        (meta.permissions().mode() & 0o111) != 0
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
+fn nano_binary_name() -> &'static str {
+    if cfg!(windows) {
+        "harness-nano.exe"
+    } else {
+        "harness-nano"
+    }
 }
 
 /// Pure resolver for the headless `harness-nano` worker binary:
 /// `HARNESS_PARAKEET_BINARY` > sibling `harness-nano` > `data_dir/bin/harness-nano`
 /// > `HARNESS_NANO_BINARY` (never generic `PATH`).
-/// Stub: returns `None` until implemented.
 pub fn resolve_worker_binary_with(
-    _parakeet_env: Option<&Path>,
-    _exe_dir: Option<&Path>,
-    _data_dir: &Path,
-    _nano_env: Option<&Path>,
+    parakeet_env: Option<&Path>,
+    exe_dir: Option<&Path>,
+    data_dir: &Path,
+    nano_env: Option<&Path>,
 ) -> Option<PathBuf> {
-    None
+    let mut candidates: Vec<PathBuf> = Vec::with_capacity(4);
+    if let Some(p) = parakeet_env.filter(|p| !p.as_os_str().is_empty()) {
+        candidates.push(p.to_path_buf());
+    }
+    if let Some(dir) = exe_dir {
+        candidates.push(dir.join(nano_binary_name()));
+    }
+    candidates.push(data_dir.join("bin").join(nano_binary_name()));
+    if let Some(p) = nano_env.filter(|p| !p.as_os_str().is_empty()) {
+        candidates.push(p.to_path_buf());
+    }
+    candidates.into_iter().find(|p| is_executable_file(p))
 }
 
-pub fn resolve_worker_binary(_data_dir: &Path) -> Option<PathBuf> {
-    None
+pub fn resolve_worker_binary(data_dir: &Path) -> Option<PathBuf> {
+    let parakeet_env = std::env::var_os("HARNESS_PARAKEET_BINARY")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf));
+    let nano_env = std::env::var_os("HARNESS_NANO_BINARY")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
+    resolve_worker_binary_with(
+        parakeet_env.as_deref(),
+        exe_dir.as_deref(),
+        data_dir,
+        nano_env.as_deref(),
+    )
 }
 
-/// Validates a staged `takeId` (rejects empty, path traversal, slashes, null bytes).
-/// Stub: returns `Ok(())` until implemented.
-pub fn validate_take_id(_take_id: &str) -> Result<(), String> {
+/// Validates a staged `takeId` (`[A-Za-z0-9_-]{1,64}`).
+pub fn validate_take_id(take_id: &str) -> Result<(), String> {
+    if take_id.is_empty() || take_id.len() > 64 {
+        return Err("takeId must be 1 to 64 ASCII characters".into());
+    }
+    if !take_id
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    {
+        return Err("takeId must contain only ASCII letters, digits, '_' or '-'".into());
+    }
     Ok(())
 }
 
 /// Validates audio format (`pcm_s16le`), sample rate (`16000`), even byte length,
 /// max duration (`3_840_000` bytes), and single-shot size limit (`480_000` bytes).
-/// Stub: returns `Ok(())` until implemented.
 pub fn validate_audio_params(
-    _format: Option<&str>,
-    _sample_rate: Option<u32>,
-    _bytes_len: usize,
-    _is_single_shot: bool,
+    format: Option<&str>,
+    sample_rate: Option<u32>,
+    bytes_len: usize,
+    is_single_shot: bool,
 ) -> Result<(), String> {
+    if format != Some("pcm_s16le") {
+        return Err("Unsupported audio format: expected pcm_s16le".into());
+    }
+    if sample_rate != Some(SAMPLE_RATE) {
+        return Err(format!("Unsupported sampleRate: expected {SAMPLE_RATE}"));
+    }
+    if !bytes_len.is_multiple_of(2) {
+        return Err("pcm_s16le byte length must be even".into());
+    }
+    if bytes_len > MAX_AUDIO_BYTES {
+        return Err(format!(
+            "Audio exceeds maximum duration ({MAX_AUDIO_BYTES} bytes)"
+        ));
+    }
+    if is_single_shot && bytes_len > MAX_CHUNK_BYTES {
+        return Err(format!(
+            "Single-shot audio exceeds {MAX_CHUNK_BYTES} bytes; use StageAudioChunk"
+        ));
+    }
     Ok(())
+}
+
+fn mb(bytes: u64) -> u64 {
+    (bytes + 500_000) / 1_000_000
+}
+
+fn regular_file_len(path: &Path) -> Option<u64> {
+    let meta = std::fs::metadata(path).ok()?;
+    meta.is_file().then_some(meta.len())
+}
+
+fn model_paths(
+    data_dir: &Path,
+    catalog: &DictationCatalog,
+) -> (PathBuf, PathBuf, PathBuf, PathBuf) {
+    let root = data_dir.join("models").join("dictation");
+    let folder = root.join(&catalog.model_id);
+    let part = root.join(format!("{}.gguf.part", catalog.model_id));
+    let staging = root.join(format!("{}.new", catalog.model_id));
+    (root, folder, part, staging)
+}
+
+fn is_installed(folder: &Path, catalog: &DictationCatalog) -> bool {
+    let marker_path = folder.join(MARKER_NAME);
+    let Some(marker_len) = regular_file_len(&marker_path) else {
+        return false;
+    };
+    if marker_len > 4096 {
+        return false;
+    }
+    let Ok(marker_text) = std::fs::read_to_string(&marker_path) else {
+        return false;
+    };
+    let parsed = parse_marker(&marker_text);
+    let weights_len = regular_file_len(&folder.join(WEIGHTS_NAME));
+    let config_len = regular_file_len(&folder.join(CONFIG_NAME));
+    marker_matches(
+        parsed.as_ref(),
+        &catalog.sha256,
+        &catalog.engine_tag,
+        weights_len,
+        config_len,
+    )
+}
+
+fn available_disk_space(path: &Path) -> Option<u64> {
+    #[cfg(unix)]
+    {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+
+        let mut at = Some(path);
+        while let Some(cur) = at {
+            if cur.exists() {
+                let c_path = CString::new(cur.as_os_str().as_bytes()).ok()?;
+                let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
+                let rc = unsafe { libc::statvfs(c_path.as_ptr(), &mut stat) };
+                if rc == 0 {
+                    let block = if stat.f_frsize > 0 {
+                        stat.f_frsize
+                    } else {
+                        stat.f_bsize
+                    };
+                    return Some(u64::from(stat.f_bavail).saturating_mul(block));
+                }
+                return None;
+            }
+            at = cur.parent();
+        }
+        None
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        None
+    }
+}
+
+fn sha256_file(path: &Path) -> Result<String, String> {
+    use std::io::Read;
+    let mut file = std::fs::File::open(path).map_err(|e| format!("open file: {e}"))?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = file.read(&mut buf).map_err(|e| format!("read file: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    let digest = hasher.finalize();
+    let mut hex = String::with_capacity(64);
+    for b in digest {
+        use std::fmt::Write;
+        let _ = write!(hex, "{b:02x}");
+    }
+    Ok(hex)
+}
+
+struct TempAudioFile {
+    path: PathBuf,
+}
+
+impl TempAudioFile {
+    fn create_0600(bytes: &[u8]) -> Result<Self, String> {
+        let path = std::env::temp_dir().join(format!(
+            "harness-parakeet-{}-{}.pcm",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+            let mut file = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&path)
+                .map_err(|e| format!("create temp audio file: {e}"))?;
+            // Ensure exact 0600 regardless of process umask.
+            let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+            file.write_all(bytes)
+                .map_err(|e| format!("write temp audio file: {e}"))?;
+            file.flush()
+                .map_err(|e| format!("flush temp audio file: {e}"))?;
+        }
+        #[cfg(not(unix))]
+        {
+            let mut file = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)
+                .map_err(|e| format!("create temp audio file: {e}"))?;
+            file.write_all(bytes)
+                .map_err(|e| format!("write temp audio file: {e}"))?;
+            file.flush()
+                .map_err(|e| format!("flush temp audio file: {e}"))?;
+        }
+        Ok(Self { path })
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for TempAudioFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+struct WorkerProcess {
+    binary: PathBuf,
+    child: Child,
+    stdin: ChildStdin,
+    stdout: BufReader<ChildStdout>,
+    next_id: u64,
+    last_used: Instant,
+}
+
+impl WorkerProcess {
+    async fn spawn(binary: PathBuf) -> Result<Self, String> {
+        let mut child = Command::new(&binary)
+            .arg("--parakeet-worker")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .map_err(|e| format!("spawn parakeet worker {}: {e}", binary.display()))?;
+
+        let stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| "parakeet worker missing stdin".to_string())?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| "parakeet worker missing stdout".to_string())?;
+
+        let mut proc = Self {
+            binary,
+            child,
+            stdin,
+            stdout: BufReader::new(stdout),
+            next_id: 1,
+            last_used: Instant::now(),
+        };
+        let ping = proc.request(json!({ "op": "ping" })).await?;
+        if ping.get("ok").and_then(Value::as_bool) != Some(true) {
+            return Err("parakeet worker ping failed".into());
+        }
+        Ok(proc)
+    }
+
+    async fn request(&mut self, mut payload: Value) -> Result<Value, String> {
+        let id = self.next_id;
+        self.next_id = self.next_id.wrapping_add(1);
+        if let Some(obj) = payload.as_object_mut() {
+            obj.insert("id".into(), json!(id));
+        }
+        let line =
+            serde_json::to_string(&payload).map_err(|e| format!("encode worker req: {e}"))?;
+
+        let io_res = tokio::time::timeout(WORKER_CALL_TIMEOUT, async {
+            self.stdin
+                .write_all(line.as_bytes())
+                .await
+                .map_err(|e| format!("write worker stdin: {e}"))?;
+            self.stdin
+                .write_all(b"\n")
+                .await
+                .map_err(|e| format!("write worker newline: {e}"))?;
+            self.stdin
+                .flush()
+                .await
+                .map_err(|e| format!("flush worker stdin: {e}"))?;
+
+            let mut reply_line = String::new();
+            let n = self
+                .stdout
+                .read_line(&mut reply_line)
+                .await
+                .map_err(|e| format!("read worker stdout: {e}"))?;
+            if n == 0 {
+                return Err("parakeet worker exited unexpectedly".to_string());
+            }
+            serde_json::from_str::<Value>(reply_line.trim())
+                .map_err(|e| format!("invalid worker JSON: {e}"))
+        })
+        .await;
+
+        let value = match io_res {
+            Ok(Ok(v)) => v,
+            Ok(Err(e)) => return Err(e),
+            Err(_) => return Err("parakeet worker timed out after 60s".into()),
+        };
+        self.last_used = Instant::now();
+        Ok(value)
+    }
+
+    fn kill_now(&mut self) {
+        let _ = self.child.start_kill();
+    }
+}
+
+struct ParakeetRunner {
+    worker: Arc<tokio::sync::Mutex<Option<WorkerProcess>>>,
+    reaper_cancel: CancellationToken,
+    reaper: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl ParakeetRunner {
+    fn new() -> Self {
+        Self {
+            worker: Arc::new(tokio::sync::Mutex::new(None)),
+            reaper_cancel: CancellationToken::new(),
+            reaper: Mutex::new(None),
+        }
+    }
+
+    fn ensure_reaper(&self) {
+        let mut guard = self.reaper.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.as_ref().is_some_and(|h| !h.is_finished()) {
+            return;
+        }
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let worker = self.worker.clone();
+        let cancel = self.reaper_cancel.clone();
+        *guard = Some(handle.spawn(async move {
+            let mut interval = tokio::time::interval(Duration::from_secs(30));
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                tokio::select! {
+                    _ = cancel.cancelled() => break,
+                    _ = interval.tick() => {
+                        if let Ok(mut w) = worker.try_lock()
+                            && let Some(proc) = w.as_ref()
+                            && proc.last_used.elapsed() >= WORKER_IDLE_TIMEOUT
+                        {
+                            if let Some(mut old) = w.take() {
+                                old.kill_now();
+                            }
+                        }
+                    }
+                }
+            }
+        }));
+    }
+
+    async fn call_worker(&self, binary: &Path, req: Value) -> Result<Value, String> {
+        self.ensure_reaper();
+        let mut guard = self.worker.lock().await;
+        if let Some(proc) = guard.as_ref()
+            && proc.binary != binary
+        {
+            if let Some(mut old) = guard.take() {
+                old.kill_now();
+            }
+        }
+        if guard.is_none() {
+            let proc = WorkerProcess::spawn(binary.to_path_buf()).await?;
+            *guard = Some(proc);
+        }
+        let proc = guard.as_mut().expect("worker present");
+        match proc.request(req).await {
+            Ok(val) => Ok(val),
+            Err(err) => {
+                // Transport/timeout/protocol failure: drop child so the next call respawns cleanly.
+                if let Some(mut old) = guard.take() {
+                    old.kill_now();
+                }
+                Err(err)
+            }
+        }
+    }
+
+    async fn convert(&self, binary: &Path, gguf: &Path, out_dir: &Path) -> Result<(), String> {
+        let val = self
+            .call_worker(
+                binary,
+                json!({
+                    "op": "convert",
+                    "ggufPath": gguf.to_string_lossy(),
+                    "outDir": out_dir.to_string_lossy(),
+                }),
+            )
+            .await?;
+        if val.get("ok").and_then(Value::as_bool) == Some(true) {
+            Ok(())
+        } else {
+            let err = val
+                .get("error")
+                .and_then(Value::as_str)
+                .unwrap_or("parakeet worker convert failed");
+            Err(err.to_string())
+        }
+    }
+
+    async fn transcribe(
+        &self,
+        binary: &Path,
+        model_dir: &Path,
+        audio_path: &Path,
+    ) -> Result<TranscribeAudioReply, String> {
+        let val = self
+            .call_worker(
+                binary,
+                json!({
+                    "op": "transcribe",
+                    "modelDir": model_dir.to_string_lossy(),
+                    "audioPath": audio_path.to_string_lossy(),
+                    "sampleRate": SAMPLE_RATE,
+                    "format": "pcm_s16le",
+                }),
+            )
+            .await?;
+        if val.get("ok").and_then(Value::as_bool) == Some(true) {
+            let text = val
+                .get("text")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let verdict = val
+                .get("verdict")
+                .and_then(Value::as_str)
+                .unwrap_or("speech")
+                .to_string();
+            Ok(TranscribeAudioReply { text, verdict })
+        } else {
+            let err = val
+                .get("error")
+                .and_then(Value::as_str)
+                .unwrap_or("parakeet worker transcribe failed");
+            Err(err.to_string())
+        }
+    }
+
+    async fn unload_if_running(&self) {
+        let mut guard = self.worker.lock().await;
+        if let Some(proc) = guard.as_mut() {
+            let res = tokio::time::timeout(
+                Duration::from_millis(500),
+                proc.request(json!({ "op": "unload" })),
+            )
+            .await;
+            if !matches!(res, Ok(Ok(_)))
+                && let Some(mut old) = guard.take()
+            {
+                old.kill_now();
+            }
+        }
+    }
+
+    fn shutdown(&self) {
+        self.reaper_cancel.cancel();
+        if let Some(h) = self.reaper.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            h.abort();
+        }
+        if let Ok(mut guard) = self.worker.try_lock()
+            && let Some(mut old) = guard.take()
+        {
+            old.kill_now();
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -188,10 +716,45 @@ struct InnerConfig {
     free_space_override: Option<u64>,
 }
 
+#[derive(Debug, Clone)]
+struct DownloadSnapshot {
+    phase: String,
+    failure: Option<String>,
+}
+
+impl Default for DownloadSnapshot {
+    fn default() -> Self {
+        Self {
+            phase: "idle".into(),
+            failure: None,
+        }
+    }
+}
+
+struct ActiveDownload {
+    cancel: CancellationToken,
+    handle: JoinHandle<()>,
+}
+
+struct StagedTake {
+    next_seq: u64,
+    bytes: Vec<u8>,
+    updated_at: Instant,
+}
+
 pub struct DictationManager {
-    #[allow(dead_code)]
     data_dir: PathBuf,
     config: Mutex<InnerConfig>,
+    download_snapshot: Arc<Mutex<DownloadSnapshot>>,
+    active_download: tokio::sync::Mutex<Option<ActiveDownload>>,
+    staged_takes: Mutex<BTreeMap<String, StagedTake>>,
+    runner: Arc<ParakeetRunner>,
+}
+
+impl Drop for DictationManager {
+    fn drop(&mut self) {
+        self.runner.shutdown();
+    }
 }
 
 impl DictationManager {
@@ -204,6 +767,10 @@ impl DictationManager {
                 worker_override: None,
                 free_space_override: None,
             }),
+            download_snapshot: Arc::new(Mutex::new(DownloadSnapshot::default())),
+            active_download: tokio::sync::Mutex::new(None),
+            staged_takes: Mutex::new(BTreeMap::new()),
+            runner: Arc::new(ParakeetRunner::new()),
         }
     }
 
@@ -222,8 +789,70 @@ impl DictationManager {
         cfg.free_space_override = free_space_override;
     }
 
+    fn snapshot_config(&self) -> (bool, DictationCatalog, Option<PathBuf>, Option<u64>) {
+        let cfg = self.config.lock().unwrap_or_else(|e| e.into_inner());
+        let worker = match &cfg.worker_override {
+            Some(path) => is_executable_file(path).then(|| path.clone()),
+            None => resolve_worker_binary(&self.data_dir),
+        };
+        (
+            cfg.platform_supported,
+            cfg.catalog.clone(),
+            worker,
+            cfg.free_space_override,
+        )
+    }
+
+    fn current_status_sync(&self, task_active: bool) -> DictationStatus {
+        let (platform_supported, catalog, worker, _) = self.snapshot_config();
+        let (_, folder, part, _) = model_paths(&self.data_dir, &catalog);
+        // Lock snapshot before inspecting folder/.part so rename + installed phase update atomically.
+        let snap = self
+            .download_snapshot
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let installed = is_installed(&folder, &catalog);
+        let part_bytes = regular_file_len(&part).unwrap_or(0);
+
+        let (phase, failure) = if task_active {
+            (snap.phase, snap.failure)
+        } else if installed {
+            ("installed".to_string(), None)
+        } else if matches!(
+            snap.phase.as_str(),
+            "failed_check" | "not_found" | "failed_install"
+        ) {
+            (snap.phase, snap.failure)
+        } else if snap.phase == "paused" {
+            ("paused".to_string(), snap.failure)
+        } else if part_bytes > 0 {
+            ("paused".to_string(), None)
+        } else {
+            ("idle".to_string(), None)
+        };
+
+        DictationStatus {
+            platform_supported,
+            worker_available: worker.is_some(),
+            model_id: catalog.model_id,
+            title: catalog.title,
+            installed,
+            phase,
+            part_bytes,
+            total_bytes: catalog.bytes,
+            converted_bytes: catalog.converted_bytes,
+            failure,
+        }
+    }
+
     pub async fn status(&self) -> Result<DictationStatus, String> {
-        Err("unimplemented".into())
+        let active_guard = self.active_download.lock().await;
+        let task_active = active_guard
+            .as_ref()
+            .is_some_and(|a| !a.handle.is_finished());
+        drop(active_guard);
+        Ok(self.current_status_sync(task_active))
     }
 
     pub async fn start_download(&self) -> Result<DictationStatus, String> {
@@ -233,41 +862,482 @@ impl DictationManager {
 
     pub async fn start_download_with_env(
         &self,
-        _get_env: impl Fn(&str) -> Option<String>,
+        get_env: impl Fn(&str) -> Option<String>,
     ) -> Result<DictationStatus, String> {
-        Err("unimplemented".into())
+        if let Some(msg) = crate::privacy::blocked_message("Speech model downloads", get_env) {
+            return Err(msg);
+        }
+
+        let (platform_supported, catalog, worker, free_space_override) = self.snapshot_config();
+        if !platform_supported {
+            return Err("On-device Parakeet dictation requires an Apple Silicon Mac.".into());
+        }
+        let Some(worker_bin) = worker else {
+            return Err("Parakeet worker binary (harness-nano) was not found on this Mac.".into());
+        };
+
+        let mut active_guard = self.active_download.lock().await;
+        if active_guard
+            .as_ref()
+            .is_some_and(|a| !a.handle.is_finished())
+        {
+            return Ok(self.current_status_sync(true));
+        }
+
+        let (root, folder, part, staging) = model_paths(&self.data_dir, &catalog);
+        if is_installed(&folder, &catalog) {
+            return Ok(self.current_status_sync(false));
+        }
+
+        let mut have_part = regular_file_len(&part).unwrap_or(0);
+        if have_part > catalog.bytes {
+            let _ = std::fs::remove_file(&part);
+            have_part = 0;
+        }
+        let need = catalog.bytes.saturating_sub(have_part) + catalog.converted_bytes;
+        let free = free_space_override.or_else(|| available_disk_space(&root));
+        if let Some(avail) = free
+            && avail < need
+        {
+            return Err(format!(
+                "Not enough free space: the speech model needs {} MB and {} MB is free.",
+                mb(need),
+                mb(avail)
+            ));
+        }
+
+        std::fs::create_dir_all(&root)
+            .map_err(|e| format!("create dictation model dir {}: {e}", root.display()))?;
+
+        {
+            let mut snap = self
+                .download_snapshot
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            snap.phase = "downloading".into();
+            snap.failure = None;
+        }
+
+        let cancel = CancellationToken::new();
+        let task_cancel = cancel.clone();
+        let snap_ref = self.download_snapshot.clone();
+        let runner = self.runner.clone();
+        let data_dir = self.data_dir.clone();
+
+        let handle = tokio::spawn(async move {
+            run_download_task(
+                data_dir,
+                catalog,
+                worker_bin,
+                part,
+                staging,
+                folder,
+                task_cancel,
+                snap_ref,
+                runner,
+            )
+            .await;
+        });
+
+        *active_guard = Some(ActiveDownload { cancel, handle });
+        drop(active_guard);
+
+        Ok(self.current_status_sync(true))
     }
 
     pub async fn cancel_download(&self) -> Result<DictationStatus, String> {
-        Err("unimplemented".into())
+        let active = self.active_download.lock().await.take();
+        if let Some(a) = active {
+            a.cancel.cancel();
+            let _ = tokio::time::timeout(Duration::from_secs(5), a.handle).await;
+        }
+        {
+            let mut snap = self
+                .download_snapshot
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if matches!(
+                snap.phase.as_str(),
+                "downloading" | "checking" | "installing"
+            ) {
+                snap.phase = "paused".into();
+            }
+        }
+        Ok(self.current_status_sync(false))
     }
 
     pub async fn remove_model(&self) -> Result<DictationStatus, String> {
-        Err("unimplemented".into())
+        let active = self.active_download.lock().await.take();
+        if let Some(a) = active {
+            a.cancel.cancel();
+            let _ = tokio::time::timeout(Duration::from_secs(5), a.handle).await;
+        }
+        self.runner.unload_if_running().await;
+
+        let (_, catalog, _, _) = self.snapshot_config();
+        let (_, folder, part, staging) = model_paths(&self.data_dir, &catalog);
+        let _ = std::fs::remove_file(&part);
+        let _ = std::fs::remove_dir_all(&staging);
+        let _ = std::fs::remove_dir_all(&folder);
+
+        {
+            let mut snap = self
+                .download_snapshot
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            snap.phase = "idle".into();
+            snap.failure = None;
+        }
+
+        Ok(self.current_status_sync(false))
     }
 
     pub async fn stage_chunk(
         &self,
-        _params: StageAudioChunkParams,
+        params: StageAudioChunkParams,
     ) -> Result<StageChunkReply, String> {
-        Err("unimplemented".into())
+        validate_take_id(&params.take_id)?;
+        let decoded = base64::engine::general_purpose::STANDARD
+            .decode(params.audio_base64.trim())
+            .map_err(|e| format!("Invalid audioBase64: {e}"))?;
+        if decoded.is_empty() || !decoded.len().is_multiple_of(2) {
+            return Err("Staged audio chunk must be non-empty even PCM16 bytes".into());
+        }
+        if decoded.len() > MAX_CHUNK_BYTES {
+            return Err(format!(
+                "Staged audio chunk exceeds {MAX_CHUNK_BYTES} bytes"
+            ));
+        }
+
+        let now = Instant::now();
+        let mut staged = self.staged_takes.lock().unwrap_or_else(|e| e.into_inner());
+        staged.retain(|_, take| now.duration_since(take.updated_at) < STAGED_TAKE_TTL);
+
+        if let Some(existing) = staged.get_mut(&params.take_id) {
+            if params.seq != existing.next_seq {
+                return Err(format!(
+                    "Out-of-order audio chunk seq {}: expected {}",
+                    params.seq, existing.next_seq
+                ));
+            }
+            let next_len = existing.bytes.len().saturating_add(decoded.len());
+            if next_len > MAX_AUDIO_BYTES {
+                return Err(format!(
+                    "Staged audio exceeds maximum duration ({MAX_AUDIO_BYTES} bytes)"
+                ));
+            }
+            existing.bytes.extend_from_slice(&decoded);
+            existing.next_seq = existing.next_seq.saturating_add(1);
+            existing.updated_at = now;
+            return Ok(StageChunkReply {
+                take_id: params.take_id,
+                seq: params.seq,
+                staged_bytes: existing.bytes.len(),
+            });
+        }
+
+        if params.seq != 0 {
+            return Err(format!(
+                "First audio chunk for take {} must have seq 0",
+                params.take_id
+            ));
+        }
+        if staged.len() >= MAX_STAGED_TAKES {
+            return Err("Too many staged audio takes in progress".into());
+        }
+        let staged_bytes = decoded.len();
+        staged.insert(
+            params.take_id.clone(),
+            StagedTake {
+                next_seq: 1,
+                bytes: decoded,
+                updated_at: now,
+            },
+        );
+        Ok(StageChunkReply {
+            take_id: params.take_id,
+            seq: params.seq,
+            staged_bytes,
+        })
     }
 
     pub async fn transcribe(
         &self,
-        _params: TranscribeAudioParams,
+        params: TranscribeAudioParams,
     ) -> Result<TranscribeAudioReply, String> {
-        Err("unimplemented".into())
+        let pcm_bytes = match (params.take_id.as_deref(), params.audio_base64.as_deref()) {
+            (Some(take_id), None) => {
+                validate_take_id(take_id)?;
+                validate_audio_params(params.format.as_deref(), params.sample_rate, 0, false)?;
+                let take = {
+                    let now = Instant::now();
+                    let mut staged = self.staged_takes.lock().unwrap_or_else(|e| e.into_inner());
+                    staged.retain(|_, t| now.duration_since(t.updated_at) < STAGED_TAKE_TTL);
+                    staged.remove(take_id)
+                }
+                .ok_or_else(|| format!("No staged audio take found for takeId {take_id}"))?;
+                validate_audio_params(
+                    params.format.as_deref(),
+                    params.sample_rate,
+                    take.bytes.len(),
+                    false,
+                )?;
+                take.bytes
+            }
+            (None, Some(b64)) => {
+                let decoded = base64::engine::general_purpose::STANDARD
+                    .decode(b64.trim())
+                    .map_err(|e| format!("Invalid audioBase64: {e}"))?;
+                validate_audio_params(
+                    params.format.as_deref(),
+                    params.sample_rate,
+                    decoded.len(),
+                    true,
+                )?;
+                decoded
+            }
+            (Some(_), Some(_)) => {
+                return Err("Specify either takeId or audioBase64, not both".into());
+            }
+            (None, None) => {
+                return Err("Missing audioBase64 or takeId".into());
+            }
+        };
+
+        let (platform_supported, catalog, worker, _) = self.snapshot_config();
+        if !platform_supported {
+            return Err("On-device Parakeet dictation requires an Apple Silicon Mac.".into());
+        }
+        let (_, folder, _, _) = model_paths(&self.data_dir, &catalog);
+        if !is_installed(&folder, &catalog) {
+            return Err("Dictation model is not downloaded on this Mac.".into());
+        }
+        let Some(worker_bin) = worker else {
+            return Err("Parakeet worker binary (harness-nano) was not found on this Mac.".into());
+        };
+
+        let temp_file = TempAudioFile::create_0600(&pcm_bytes)?;
+        self.runner
+            .transcribe(&worker_bin, &folder, temp_file.path())
+            .await
     }
 
-    pub fn shutdown(&self) {}
+    pub fn shutdown(&self) {
+        if let Ok(mut guard) = self.active_download.try_lock()
+            && let Some(active) = guard.take()
+        {
+            active.cancel.cancel();
+            active.handle.abort();
+        }
+        self.runner.shutdown();
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_download_task(
+    _data_dir: PathBuf,
+    catalog: DictationCatalog,
+    worker_bin: PathBuf,
+    part: PathBuf,
+    staging: PathBuf,
+    folder: PathBuf,
+    cancel: CancellationToken,
+    snap: Arc<Mutex<DownloadSnapshot>>,
+    runner: Arc<ParakeetRunner>,
+) {
+    let set_phase = |phase: &str, failure: Option<String>| {
+        let mut s = snap.lock().unwrap_or_else(|e| e.into_inner());
+        s.phase = phase.to_string();
+        s.failure = failure;
+    };
+
+    if part.exists() && !part.is_file() {
+        let _ = std::fs::remove_dir_all(&part);
+    }
+    let mut offset = regular_file_len(&part).unwrap_or(0);
+    if offset > catalog.bytes {
+        let _ = std::fs::remove_file(&part);
+        offset = 0;
+    }
+
+    if offset < catalog.bytes {
+        let client = match reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(20))
+            .build()
+        {
+            Ok(c) => c,
+            Err(e) => {
+                set_phase("paused", Some(format!("HTTP client error: {e}")));
+                return;
+            }
+        };
+
+        let mut req = client.get(&catalog.url);
+        if offset > 0 {
+            req = req.header(reqwest::header::RANGE, format!("bytes={offset}-"));
+        }
+
+        let resp = tokio::select! {
+            _ = cancel.cancelled() => {
+                set_phase("paused", None);
+                return;
+            }
+            res = req.send() => match res {
+                Ok(r) => r,
+                Err(e) => {
+                    set_phase("paused", Some(format!("Download request failed: {e}")));
+                    return;
+                }
+            }
+        };
+
+        let status = resp.status();
+        if status == reqwest::StatusCode::NOT_FOUND || status == reqwest::StatusCode::GONE {
+            set_phase(
+                "not_found",
+                Some(format!(
+                    "The speech model isn't at its download address any more (HTTP {}).",
+                    status.as_u16()
+                )),
+            );
+            return;
+        }
+        if !status.is_success() {
+            set_phase(
+                "paused",
+                Some(format!("Download failed with HTTP {}", status.as_u16())),
+            );
+            return;
+        }
+
+        let append = offset > 0 && status == reqwest::StatusCode::PARTIAL_CONTENT;
+        let mut file = match if append {
+            std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&part)
+        } else {
+            std::fs::OpenOptions::new()
+                .create(true)
+                .write(true)
+                .truncate(true)
+                .open(&part)
+        } {
+            Ok(f) => f,
+            Err(e) => {
+                set_phase("paused", Some(format!("Failed to open download file: {e}")));
+                return;
+            }
+        };
+
+        let mut resp = resp;
+        loop {
+            let chunk = tokio::select! {
+                _ = cancel.cancelled() => {
+                    let _ = file.flush();
+                    set_phase("paused", None);
+                    return;
+                }
+                next = resp.chunk() => match next {
+                    Ok(c) => c,
+                    Err(e) => {
+                        let _ = file.flush();
+                        set_phase("paused", Some(format!("Download stream error: {e}")));
+                        return;
+                    }
+                }
+            };
+            let Some(bytes) = chunk else {
+                break;
+            };
+            if let Err(e) = file.write_all(&bytes) {
+                set_phase(
+                    "paused",
+                    Some(format!("Failed writing model download: {e}")),
+                );
+                return;
+            }
+        }
+        if let Err(e) = file.flush() {
+            set_phase(
+                "paused",
+                Some(format!("Failed flushing model download: {e}")),
+            );
+            return;
+        }
+    }
+
+    if cancel.is_cancelled() {
+        set_phase("paused", None);
+        return;
+    }
+
+    set_phase("checking", None);
+    let actual_size = regular_file_len(&part).unwrap_or(0);
+    let actual_sha = sha256_file(&part).ok();
+    if actual_size != catalog.bytes || actual_sha.as_deref() != Some(catalog.sha256.as_str()) {
+        let _ = std::fs::remove_file(&part);
+        set_phase(
+            "failed_check",
+            Some("The download failed its check and was deleted.".into()),
+        );
+        return;
+    }
+
+    set_phase("installing", None);
+    let _ = std::fs::remove_dir_all(&staging);
+    if let Err(e) = std::fs::create_dir_all(&staging) {
+        set_phase("failed_install", Some(format!("create staging dir: {e}")));
+        return;
+    }
+
+    if let Err(e) = runner.convert(&worker_bin, &part, &staging).await {
+        let _ = std::fs::remove_dir_all(&staging);
+        set_phase("failed_install", Some(e));
+        return;
+    }
+
+    let Some(weights_len) = regular_file_len(&staging.join(WEIGHTS_NAME)) else {
+        let _ = std::fs::remove_dir_all(&staging);
+        set_phase("failed_install", Some("Converted weights missing".into()));
+        return;
+    };
+    let Some(config_len) = regular_file_len(&staging.join(CONFIG_NAME)) else {
+        let _ = std::fs::remove_dir_all(&staging);
+        set_phase("failed_install", Some("Converted config missing".into()));
+        return;
+    };
+
+    let marker_text = format!(
+        "sha256 {}\nweights {}\nconfig {}\nengine {}\n",
+        catalog.sha256, weights_len, config_len, catalog.engine_tag
+    );
+    if let Err(e) = std::fs::write(staging.join(MARKER_NAME), marker_text) {
+        let _ = std::fs::remove_dir_all(&staging);
+        set_phase("failed_install", Some(format!("write marker: {e}")));
+        return;
+    }
+
+    {
+        let mut s = snap.lock().unwrap_or_else(|e| e.into_inner());
+        if folder.exists() {
+            let _ = std::fs::remove_dir_all(&folder);
+        }
+        if let Err(e) = std::fs::rename(&staging, &folder) {
+            let _ = std::fs::remove_dir_all(&staging);
+            s.phase = "failed_install".into();
+            s.failure = Some(format!("rename model dir: {e}"));
+            return;
+        }
+        let _ = std::fs::remove_file(&part);
+        s.phase = "installed".into();
+        s.failure = None;
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use base64::Engine as _;
-    use sha2::Digest as _;
     use std::sync::Arc;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;

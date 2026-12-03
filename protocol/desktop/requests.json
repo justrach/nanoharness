@@ -94,6 +94,7 @@
     {"name": "start Native Flint with nonexistent synthetic checkpoint", "method": "StartNativeFlint", "stream": false, "params": {"checkpointDir":"$DIR/no-flint-weights","context":8192}},
     {"name": "start Native Inkling with nonexistent synthetic checkpoint", "method": "StartNativeFlint", "stream": false, "params": {"checkpointDir":"$DIR/no-inkling-weights","context":8192,"modelKind":"inkling"}},
     {"name": "stop Native Flint server", "method": "StopNativeFlint", "stream": false, "params": {}},
+    {"name": "dictation status", "method": "GetDictationStatus", "stream": false, "params": {}},
     {"name": "list an MCP server's apps", "method": "McpAppList", "stream": false, "params": {"serverName":"parity-apps","cwd":"$DIR"}},
     {"name": "open an MCP app from its tool row", "method": "McpAppFetchResource", "stream": false, "params": {"serverName":"parity-apps","resourceUri":"ui://parity-apps/board.html","cwd":"$DIR","chatId":"chat-parity","toolCallId":"call-parity"}},
     {"name": "open an MCP app from Settings", "method": "McpAppFetchResource", "stream": false, "params": {"serverName":"parity-apps","resourceUri":"ui://parity-apps/board.html","cwd":"$DIR"}},

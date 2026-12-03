@@ -10,6 +10,7 @@ struct SettingsView: View {
     @AppStorage(HomeUiMode.storageKey) private var uiModeRaw = HomeUiMode.zen.rawValue
     @AppStorage(HomeMovingPart.overridesStorageKey) private var uiPartOverridesRaw = ""
     @AppStorage(ActivitySleepRules.archiveAfterKey) private var archiveAfterDays: Int = 0
+    @AppStorage(TranscriptionProvider.storageKey) private var transcriptionProviderRaw = TranscriptionProvider.desktopParakeet.rawValue
     @State private var selectedAppIcon = AppIconChoice.from(alternateIconName: UIApplication.shared.alternateIconName)
     /// Opens straight onto Crash reports (the `-sheet crashreports` rig).
     @State private var showCrashReports: Bool
@@ -130,6 +131,15 @@ struct SettingsView: View {
                         Text("Graff compaction")
                     }
                     .accessibilityIdentifier("settings-compaction")
+                    NavigationLink {
+                        VoiceTranscriptionView()
+                    } label: {
+                        LabeledContent(
+                            "Transcription",
+                            value: VoiceTranscriptionRules.resolveProvider(storedRaw: transcriptionProviderRaw).label
+                        )
+                    }
+                    .accessibilityIdentifier("settings-transcription")
                     Button("Replay setup") { replaySetup = true }
                         .foregroundStyle(Theme.text)
                         .accessibilityIdentifier("settings-replay-setup")

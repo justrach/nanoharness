@@ -591,17 +591,14 @@ pub const Store = struct {
     }
 
     /// Saved dictation provider (`"parakeet"` or `"codex"`), if explicitly chosen.
-    /// Stub: returns `null` until implemented.
     pub fn dictationProvider(s: *const Store) ?[]const u8 {
-        _ = s;
-        return null;
+        return s.dictation_provider orelse s.text("dictationProvider");
     }
 
     /// Persists the dictation provider (`"parakeet"` or `"codex"`).
-    /// Stub: no-op until implemented.
     pub fn setDictationProvider(s: *Store, provider: []const u8) void {
-        _ = s;
-        _ = provider;
+        s.setText("dictationProvider", provider);
+        s.dictation_provider = s.text("dictationProvider");
     }
 
     pub fn setText(s: *Store, key: []const u8, value: []const u8) void {
@@ -917,6 +914,9 @@ pub const Store = struct {
             .string, .integer, .float => s.remember(e.key_ptr.*, e.value_ptr.*),
             else => {},
         };
+        s.dictation_provider = s.text("dictationProvider");
+        s.dictation_provider = null;
+        if (o.get("dictationProvider")) |v| if (v == .string) s.remember("dictationProvider", v);
         // Pre-GPT-6.0+ files wrote `"followUpBehavior": "queue"` as the
         // struct default; drop that unchosen default so Codex / GPT-6.0+
         // models steer by default until the user picks a mode explicitly.

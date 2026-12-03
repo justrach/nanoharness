@@ -710,31 +710,40 @@ final class WorkspaceStore {
         try await relay(for: deviceId).call(method: "SetKeepAwake", params: ["enabled": enabled])
     }
 
-    // MARK: On-device Parakeet dictation (stubs until implemented)
+    // MARK: On-device Parakeet dictation
 
     func dictationStatus(deviceId: String) async throws -> HostDictationStatus {
-        _ = deviceId
-        throw RelayError.rpc("unimplemented")
+        try await relay(for: deviceId).call(method: "GetDictationStatus", params: [:])
     }
 
     func downloadDictationModel(deviceId: String) async throws -> HostDictationStatus {
-        _ = deviceId
-        throw RelayError.rpc("unimplemented")
+        try await relay(for: deviceId).call(method: "DownloadDictationModel",
+                                            params: [:],
+                                            timeoutSeconds: 15,
+                                            retry: false)
     }
 
     func cancelDictationDownload(deviceId: String) async throws -> HostDictationStatus {
-        _ = deviceId
-        throw RelayError.rpc("unimplemented")
+        try await relay(for: deviceId).call(method: "CancelDictationDownload",
+                                            params: [:],
+                                            timeoutSeconds: 15,
+                                            retry: false)
     }
 
     func removeDictationModel(deviceId: String) async throws -> HostDictationStatus {
-        _ = deviceId
-        throw RelayError.rpc("unimplemented")
+        try await relay(for: deviceId).call(method: "RemoveDictationModel",
+                                            params: [:],
+                                            timeoutSeconds: 15,
+                                            retry: false)
     }
 
     func stageAudioChunk(deviceId: String, takeId: String, seq: Int, audioBase64: String) async throws {
-        _ = (deviceId, takeId, seq, audioBase64)
-        throw RelayError.rpc("unimplemented")
+        let _: JSONValue = try await relay(for: deviceId).call(
+            method: "StageAudioChunk",
+            params: ["takeId": takeId, "seq": seq, "audioBase64": audioBase64],
+            timeoutSeconds: 30,
+            retry: false
+        )
     }
 
     func transcribeAudio(
@@ -744,8 +753,15 @@ final class WorkspaceStore {
         format: String,
         sampleRate: Int
     ) async throws -> TranscribeAudioReply {
-        _ = (deviceId, takeId, audioBase64, format, sampleRate)
-        throw RelayError.rpc("unimplemented")
+        var params: [String: Any] = ["format": format, "sampleRate": sampleRate]
+        if let takeId { params["takeId"] = takeId }
+        if let audioBase64 { params["audioBase64"] = audioBase64 }
+        return try await relay(for: deviceId).call(
+            method: "TranscribeAudio",
+            params: params,
+            timeoutSeconds: 90,
+            retry: false
+        )
     }
 
     /// SetHarnessEnabled: switch an agent on or off on that computer (Settings → Agents there).
@@ -1154,3 +1170,4 @@ final class WorkspaceStore {
 
 extension WorkspaceStore: SimulatorHost {}
 extension WorkspaceStore: LocalhostPageHost {}
+extension WorkspaceStore: DesktopDictationTransport {}

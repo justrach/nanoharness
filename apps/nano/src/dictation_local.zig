@@ -41,12 +41,13 @@ pub const Provider = enum {
 };
 
 /// Resolves the effective dictation provider for this host.
-/// Stub: returns `.codex` until implemented.
 pub fn resolveProvider(apple_silicon: bool, saved: ?[]const u8, legacy_local_dictation: bool) Provider {
-    _ = apple_silicon;
-    _ = saved;
     _ = legacy_local_dictation;
-    return .codex;
+    if (!apple_silicon) return .codex;
+    if (Provider.fromKey(saved)) |p| {
+        return p;
+    }
+    return .parakeet;
 }
 
 /// Where a mic press goes.
@@ -65,12 +66,12 @@ pub const Route = enum {
 
 /// Resolves where a mic press goes from platform, selected provider,
 /// model install/download state, and Codex CLI availability.
-/// Stub: ignores Parakeet and routes purely by `cli_probed`.
 pub fn route(apple_silicon: bool, provider: Provider, installed: bool, downloading: bool, cli_probed: bool) Route {
-    _ = apple_silicon;
-    _ = provider;
-    _ = installed;
-    _ = downloading;
+    if (apple_silicon and provider == .parakeet) {
+        if (installed) return .local;
+        if (downloading) return .downloading;
+        return .setup;
+    }
     return if (cli_probed) .hosted else .none;
 }
 
