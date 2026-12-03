@@ -416,7 +416,7 @@ fn files(c: *ui.Context, a: *App, k: theme.Colors, page: flow.Page) void {
                 const stats = ui.div(c).row().pl(20).gap(6).itemsCenter();
                 defer stats.end();
                 kit.statusChip(c, k, file.status, .{ .tone = fileStatusTone(file.status) });
-                const st: ui.TextStyle = .{ .size = kit.text_caption, .line_height = 14, .mono = true, .tabular = true, .weight = .medium };
+                const st = theme.roleStyle(.numeric, .{ .size = kit.text_caption, .line_height = 14, .weight = .medium });
                 // A zero is noise: an added file has no deletions to count.
                 if (file.additions > 0 or file.deletions == 0) ui.text(c, c.print("+{d}", .{file.additions}), withColor(st, k.diff_add));
                 if (file.deletions > 0) ui.text(c, c.print("−{d}", .{file.deletions}), withColor(st, k.diff_del));

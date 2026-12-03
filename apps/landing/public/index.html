@@ -67,12 +67,14 @@
     font-style: italic;
     font-display: swap;
   }
-  @font-face {
-    font-family: "Geist Mono";
-    src: url("/assets/geist-mono-latin.woff2") format("woff2");
-    font-weight: 100 900;
-    font-display: swap;
-  }
+  @font-face { font-family: "Nanosans Mono"; src: url("/assets/NanosansMono-Regular.woff2") format("woff2"); font-weight: 400; font-style: normal; font-display: swap; }
+  @font-face { font-family: "Nanosans Mono"; src: url("/assets/NanosansMono-Italic.woff2") format("woff2"); font-weight: 400; font-style: italic; font-display: swap; }
+  @font-face { font-family: "Nanosans Mono"; src: url("/assets/NanosansMono-Medium.woff2") format("woff2"); font-weight: 500; font-style: normal; font-display: swap; }
+  @font-face { font-family: "Nanosans Mono"; src: url("/assets/NanosansMono-MediumItalic.woff2") format("woff2"); font-weight: 500; font-style: italic; font-display: swap; }
+  @font-face { font-family: "Nanosans Mono"; src: url("/assets/NanosansMono-SemiBold.woff2") format("woff2"); font-weight: 600; font-style: normal; font-display: swap; }
+  @font-face { font-family: "Nanosans Mono"; src: url("/assets/NanosansMono-SemiBoldItalic.woff2") format("woff2"); font-weight: 600; font-style: italic; font-display: swap; }
+  @font-face { font-family: "Nanosans Mono"; src: url("/assets/NanosansMono-Bold.woff2") format("woff2"); font-weight: 700; font-style: normal; font-display: swap; }
+  @font-face { font-family: "Nanosans Mono"; src: url("/assets/NanosansMono-BoldItalic.woff2") format("woff2"); font-weight: 700; font-style: italic; font-display: swap; }
   :root {
     --bg: #06040a;
     --bg-raise: #0c0913;
@@ -86,7 +88,7 @@
     --purple-deep: #5b34b8;
     --nav-control-height: 30px;
     --sans: "Nanosans", system-ui, -apple-system, sans-serif;
-    --mono: "Geist Mono", ui-monospace, "SF Mono", Menlo, monospace;
+    --mono: "Nanosans Mono", ui-monospace, "SF Mono", Menlo, monospace;
   }
   * { margin: 0; padding: 0; box-sizing: border-box; }
   html {
@@ -1135,7 +1137,7 @@
         p.cv.width = w * dpr;
         p.cv.height = h * dpr;
         p.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-        p.ctx.font = '10px "Geist Mono", monospace';
+        p.ctx.font = '10px "Nanosans Mono", monospace';
         p.ctx.textBaseline = "top";
         p.cols = Math.ceil(w / CW);
         p.rows = Math.ceil(h / CH);
@@ -1380,7 +1382,7 @@
       h.cv.style.width = h.cols * CW + "px";
       h.cv.style.height = h.rows * CH + "px";
       h.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      h.ctx.font = '10px "Geist Mono", monospace';
+      h.ctx.font = '10px "Nanosans Mono", monospace';
       h.ctx.textBaseline = "top";
     }
     const field = (x, y, t) => {

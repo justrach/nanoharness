@@ -96,11 +96,11 @@ private struct RecordingView: View {
         if case .recording(let started) = recorder.state {
             TimelineView(.periodic(from: started, by: 1)) { context in
                 Text(Duration.seconds(context.date.timeIntervalSince(started)).formatted(.time(pattern: .minuteSecond)))
-                    .font(WatchTheme.mono(22))
+                    .font(WatchTheme.numeric(22))
                     .foregroundStyle(WatchTheme.text)
             }
         } else {
-            Text("0:00").font(WatchTheme.mono(22)).foregroundStyle(WatchTheme.faint)
+            Text("0:00").font(WatchTheme.numeric(22)).foregroundStyle(WatchTheme.faint)
         }
     }
 

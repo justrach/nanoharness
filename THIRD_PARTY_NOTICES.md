@@ -152,11 +152,18 @@ written Harness code.
 
 ## Fonts
 
-The mobile apps bundle [Geist](https://github.com/vercel/geist-font) (sans),
-Copyright 2024 The Geist Project Authors, and the Android app bundles
-[Google Sans Code](https://github.com/googlefonts/googlesans-code) (code),
-Copyright 2025 The Google Sans Code Project Authors. Both are licensed under the
-SIL Open Font License 1.1; the notices are retained in
+The desktop, iOS and Watch apps and the landing page bundle
+[Nanosans and Nanosans Mono](https://github.com/justrach/nanofont) 0.0.3
+(commit `8117a5cc12aa8d07706e26851958e812418928a8`), Copyright 2026 The
+Nanosans Project Authors. Nanosans is derived from
+[Geist](https://github.com/vercel/geist-font), Copyright 2024 The Geist Project
+Authors, which the desktop app also bundles as an interface font choice.
+Nanosans Mono is a modified version of
+[Google Sans Code](https://github.com/googlefonts/googlesans-code), Copyright
+2025 The Google Sans Code Project Authors; "Google Sans Code" is a trademark of
+Google LLC, and Nanosans Mono is not affiliated with or endorsed by Google. All
+are licensed under the SIL Open Font License 1.1; the notices are retained in
+[`apps/nano/assets/fonts/licenses/`](apps/nano/assets/fonts/licenses/),
 [`third_party/licenses/Geist-OFL.txt`](third_party/licenses/Geist-OFL.txt) and
 [`third_party/licenses/GoogleSansCode-OFL.txt`](third_party/licenses/GoogleSansCode-OFL.txt).
 

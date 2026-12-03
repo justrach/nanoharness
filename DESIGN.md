@@ -35,7 +35,17 @@ Both Codegraff variants recommend frost, so a new install starts frosted on macO
 
 ## Type, rhythm, and shape
 
-- The interface face defaults to **Nanosans** (`apps/nano/assets/fonts/Nanosans-*.ttf`, Geist with softened corners). The **Typography** card is the first section of Settings → Appearance: **Interface font** (Nanosans, Geist or System, each option set in its own face), **Text size** (a stepper over the sizes ⌘= and ⌘- step through) and **Conversation width** (`typographyCard` in `apps/nano/src/view_settings_appearance.zig`; `apps/nano/src/theme.zig`). **Geist Mono** is the face for code and terminal surfaces and is not configurable; a caption under the card says so rather than a row with nothing to change.
+- Type follows what the text is for, by one table on each platform (`face` in `apps/nano/src/theme.zig`, `Theme.face(_:)` in `apps/ios/Harness/Theme/Theme.swift`):
+
+  | Role | Face |
+  | --- | --- |
+  | Interface text: sidebar, tabs, buttons, settings, transcript prose, the composer | **Nanosans** 0.0.3 (Geist with softened corners and looser spacing) |
+  | Code: code blocks, inline code, diffs, terminal and tool output, paths and commands shown as code | **Nanosans Mono** (every character 0.6 em) |
+  | Numbers that change or line up: timers ("Worked for 17m 31s"), token and cost counters, diff stats, badges, table columns | Nanosans with tabular figures (`tnum`: `.tabular = true` or `theme.roleStyle(.numeric, …)`; `Theme.numeric` on iOS), never a mono face |
+  | Math | STIX Two Math on the desktop; Unicode text on iOS |
+
+  The capital I keeps Nanosans's serifs (no `ss05`): at 11 to 15 px it reads cleanly and tells `I` from `l` and `1`. `case` is not applied: in Nanosans it only moves three combining overlay marks, nothing an all-caps label holds. The fonts are in `apps/nano/assets/fonts` and `apps/ios/Harness/Fonts`.
+- The **Typography** card is the first section of Settings → Appearance: **Interface font** (Nanosans, Geist or System, each option set in its own face), **Text size** (a stepper over the sizes ⌘= and ⌘- step through) and **Conversation width** (`typographyCard` in `apps/nano/src/view_settings_appearance.zig`). The Interface font choice moves interface text and numbers; the code face is not configurable, and a caption under the card names it rather than a row with nothing to change.
 - A "pick one of N" setting uses one segmented control, `pick` in `apps/nano/src/control_group.zig` with the `.settings` look: 32 px segments in a 36 px well, one lit segment, arrow keys move focus and Enter or Space picks. Settings rows' controls end on the card's content edge.
 - Settings pages use a centered column no wider than **768 px**, with **24 px** side padding, **32 px** top padding, and **64 px** bottom padding. Titles are **16 px semibold**, subtitles **13 px muted**, and compact row titles/descriptions **13/12 px** (`header`, `subtitle` and `words` in `view_settings.zig`).
 - The base spacing steps are **4, 8, 12, and 16 px**. Closely paired labels and descriptions can use a 1 px optical gap.

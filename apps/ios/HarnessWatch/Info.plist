@@ -36,7 +36,6 @@
 		<string>Nanosans-Regular.ttf</string>
 		<string>Nanosans-Medium.ttf</string>
 		<string>Nanosans-SemiBold.ttf</string>
-		<string>GeistMono.ttf</string>
 	</array>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Harness records what you say, so your iPhone can send it to a chat as text.</string>

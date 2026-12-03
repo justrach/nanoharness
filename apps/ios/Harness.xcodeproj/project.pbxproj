@@ -166,7 +166,6 @@
 				Fonts/Nanosans-Medium.ttf,
 				Fonts/Nanosans-SemiBold.ttf,
 				Fonts/Nanosans-Regular.ttf,
-				Fonts/GeistMono.ttf,
 			);
 			target = A4000000000000000000T001 /* HarnessWatch */;
 		};

@@ -43,7 +43,14 @@
 		<string>Nanosans-SemiBoldItalic.ttf</string>
 		<string>Nanosans-Bold.ttf</string>
 		<string>Nanosans-BoldItalic.ttf</string>
-		<string>GeistMono.ttf</string>
+		<string>NanosansMono-Regular.ttf</string>
+		<string>NanosansMono-Italic.ttf</string>
+		<string>NanosansMono-Medium.ttf</string>
+		<string>NanosansMono-MediumItalic.ttf</string>
+		<string>NanosansMono-SemiBold.ttf</string>
+		<string>NanosansMono-SemiBoldItalic.ttf</string>
+		<string>NanosansMono-Bold.ttf</string>
+		<string>NanosansMono-BoldItalic.ttf</string>
 	</array>
 	<key>UILaunchScreen</key>
 	<dict>

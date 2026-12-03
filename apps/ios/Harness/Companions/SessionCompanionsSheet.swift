@@ -495,7 +495,7 @@ struct SessionCompanionsSheet: View {
                                     .fill(session.isLive ? Theme.statusCompleted : Theme.textFaint.opacity(0.5))
                                     .frame(width: 6, height: 6)
                                 Text(session.shell)
-                                    .font(Theme.mono(12).weight(selected ? .semibold : .regular))
+                                    .font(Theme.mono(12, weight: selected ? .semibold : .regular))
                                     .foregroundStyle(selected ? Theme.text : Theme.textMuted)
                             }
                         }
