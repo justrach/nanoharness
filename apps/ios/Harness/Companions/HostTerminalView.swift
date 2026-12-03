@@ -1326,7 +1326,7 @@ struct TerminalKeyBar: View {
                     ctrlActive.toggle()
                 } label: {
                     Text("Ctrl")
-                        .font(Theme.mono(12).weight(.semibold))
+                        .font(Theme.mono(12, weight: .semibold))
                         .foregroundStyle(ctrlActive ? Theme.onAccent : Theme.text)
                         .padding(.horizontal, 10)
                         .frame(height: 30)
@@ -1379,7 +1379,7 @@ struct TerminalKeyBar: View {
             action()
         } label: {
             Text(label)
-                .font(Theme.mono(12).weight(.medium))
+                .font(Theme.mono(12, weight: .medium))
                 .foregroundStyle(Theme.text)
                 .padding(.horizontal, 9)
                 .frame(minWidth: 32)
@@ -1393,7 +1393,7 @@ struct TerminalKeyBar: View {
 
 // MARK: - CoreGraphics Terminal Canvas
 
-private struct TerminalMetrics {
+struct TerminalMetrics {
     let fontSize: CGFloat
     let font: UIFont
     let boldFont: UIFont
@@ -1401,15 +1401,19 @@ private struct TerminalMetrics {
     let cellHeight: CGFloat
     let baselineOffset: CGFloat
 
+    /// A grid cell: the mono face's advance (0.6 em in Nanosans Mono),
+    /// rounded up to a whole point, at least 6.
+    static func cellWidth(for font: UIFont) -> CGFloat {
+        let sample = ("W" as NSString).size(withAttributes: [.font: font])
+        return max(6, ceil(sample.width))
+    }
+
     init(fontSize: CGFloat = 12.5) {
         self.fontSize = fontSize
         let base = Theme.monoUI(fontSize)
         self.font = base
-        let descriptor = base.fontDescriptor.withSymbolicTraits(.traitBold)
-        self.boldFont = descriptor.map { UIFont(descriptor: $0, size: fontSize) }
-            ?? UIFont.monospacedSystemFont(ofSize: fontSize, weight: .semibold)
-        let sample = ("W" as NSString).size(withAttributes: [.font: base])
-        self.cellWidth = max(6, ceil(sample.width))
+        self.boldFont = Theme.monoUI(fontSize, weight: .bold)
+        self.cellWidth = Self.cellWidth(for: base)
         self.cellHeight = max(14, ceil(base.lineHeight * 1.15))
         self.baselineOffset = (cellHeight - base.lineHeight) * 0.5
     }
@@ -1823,7 +1827,7 @@ struct HostTerminalView: View {
                 .fill(managed.info.exited ? Theme.textFaint : Theme.statusCompleted)
                 .frame(width: 7, height: 7)
             Text(managed.info.shell)
-                .font(Theme.mono(12).weight(.medium))
+                .font(Theme.mono(12, weight: .medium))
                 .foregroundStyle(Theme.text)
             Text(managed.info.cwd)
                 .font(Theme.mono(11))

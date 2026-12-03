@@ -431,8 +431,8 @@ struct InspectDiffView: View {
                 .lineLimit(1)
                 .truncationMode(.head)
             Spacer(minLength: 8)
-            if let adds = file.additions { Text("+\(adds)").font(DuoType.mono).foregroundStyle(Theme.statusCompleted) }
-            if let dels = file.deletions { Text("-\(dels)").font(DuoType.mono).foregroundStyle(Theme.danger) }
+            if let adds = file.additions { Text("+\(adds)").font(Theme.numeric(DuoType.small)).foregroundStyle(Theme.statusCompleted) }
+            if let dels = file.deletions { Text("-\(dels)").font(Theme.numeric(DuoType.small)).foregroundStyle(Theme.danger) }
             if currentFiles.count > 1 {
                 pageButton("chevron.left", enabled: index > 0) { state.selectedFile = currentFiles[index - 1].path }
                 Text("\(index + 1) / \(currentFiles.count)").font(DuoType.mono).foregroundStyle(Theme.textMuted)

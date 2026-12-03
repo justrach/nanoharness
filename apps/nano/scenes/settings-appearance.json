@@ -14,7 +14,7 @@
     {"expect": "Interface font"},
     {"expect": "Text size"},
     {"expect": "Conversation width"},
-    {"expect": "Code and terminal use Geist Mono."},
+    {"expect": "Code and terminal use Nanosans Mono."},
     {"expectNot": "Terminal font"},
     {"expectNot": "Cycle size"},
     {"snap": "typography-nanosans"},

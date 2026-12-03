@@ -34,8 +34,10 @@ enum WatchTheme {
         return .custom(name, size: size, relativeTo: style)
     }
 
-    static func mono(_ size: CGFloat) -> Font {
-        .custom("GeistMono-Regular", size: size, relativeTo: .title3)
+    /// A number that ticks (the recording clock): Nanosans with every digit
+    /// as wide (`tnum`), as the phone's and desktop's numeric role.
+    static func numeric(_ size: CGFloat) -> Font {
+        sans(size, relativeTo: .title3).monospacedDigit()
     }
 
     /// Small caps-style section label ("SEND TO", "EARLIER").

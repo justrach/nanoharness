@@ -142,7 +142,7 @@ pub fn summary(c: *ui.Context, k: theme.Colors, stats: []const tr.Stat) void {
             additions +|= s.additions;
             deletions +|= s.deletions;
         }
-        ui.text(c, c.print("{d} files", .{stats.len}), .{ .size = 11, .mono = true, .color = k.muted });
+        ui.text(c, c.print("{d} files", .{stats.len}), theme.roleStyle(.numeric, .{ .size = 11, .color = k.muted }));
         counts(c, k, additions, deletions);
     } else for (stats) |s| {
         const item = ui.div(c).row().gap(6).itemsCenter();

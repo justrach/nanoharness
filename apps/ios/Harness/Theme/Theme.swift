@@ -89,9 +89,43 @@ enum Theme {
 
 // MARK: - Fonts
 
+/// What a run of text is for, which decides its face (DESIGN.md, "Type,
+/// rhythm, and shape"). The desktop states the same table in `theme.face`.
+enum TypeRole: CaseIterable {
+    /// Lists, tabs, buttons, settings, transcript prose, the composer.
+    case interface
+    /// Code blocks, inline code, diffs, terminal and tool output, and paths
+    /// and commands shown as code.
+    case code
+    /// Numbers that change or line up in columns: timers, token and cost
+    /// counters, diff stats, badges, table columns.
+    case numeric
+    // No math role: the phone shows math as Unicode text (`MathText`) in the
+    // face around it; the desktop draws it in STIX Two Math.
+}
+
+/// A role's face: its family, and whether it is monospaced or sets every
+/// digit as wide (OpenType `tnum`, SwiftUI's `monospacedDigit()`).
+struct TypeFace: Equatable {
+    let family: String
+    var monospaced = false
+    var tabular = false
+}
+
 extension Theme {
-    static let fontSansName = "Nanosans"
-    static let fontMonoName = "GeistMono-Regular"
+    /// One rule for every role. `case` is not in it: in Nanosans it only moves
+    /// three combining overlay marks, nothing an all-caps label holds. Nor is
+    /// `ss05`: the serifed capital I stays.
+    static func face(_ role: TypeRole) -> TypeFace {
+        switch role {
+        case .interface: TypeFace(family: "Nanosans")
+        case .code: TypeFace(family: "Nanosans Mono", monospaced: true)
+        case .numeric: TypeFace(family: "Nanosans", tabular: true)
+        }
+    }
+
+    static let fontSansName = face(.interface).family
+    static let fontMonoName = "NanosansMono-Regular"
 
     static func sans(_ size: CGFloat, weight: Font.Weight = .regular) -> Font {
         .custom(sansName(weight), size: size)
@@ -118,17 +152,37 @@ extension Theme {
         return "Nanosans-Regular"
     }
 
+    /// Nanosans Mono's static cuts, by PostScript name, as for `sansName`.
+    static func monoName(_ weight: Font.Weight) -> String {
+        if weight == .medium { return "NanosansMono-Medium" }
+        if weight == .semibold { return "NanosansMono-SemiBold" }
+        if weight == .bold || weight == .heavy || weight == .black { return "NanosansMono-Bold" }
+        return fontMonoName
+    }
+
+    static func monoUIName(_ weight: UIFont.Weight) -> String {
+        if weight == .medium { return "NanosansMono-Medium" }
+        if weight == .semibold { return "NanosansMono-SemiBold" }
+        if weight == .bold || weight == .heavy || weight == .black { return "NanosansMono-Bold" }
+        return fontMonoName
+    }
+
     static func mono(_ size: CGFloat, weight: Font.Weight = .regular) -> Font {
-        .custom(fontMonoName, size: size).weight(weight)
+        .custom(monoName(weight), size: size)
+    }
+
+    /// Numbers that change: Nanosans with every digit as wide (`tnum`).
+    static func numeric(_ size: CGFloat, weight: Font.Weight = .regular) -> Font {
+        sans(size, weight: weight).monospacedDigit()
     }
 
     static func sansUI(_ size: CGFloat, weight: UIFont.Weight = .regular) -> UIFont {
         UIFont(name: sansUIName(weight), size: size) ?? .systemFont(ofSize: size, weight: weight)
     }
 
-    static func monoUI(_ size: CGFloat) -> UIFont {
-        UIFont(name: fontMonoName, size: size)
-            ?? .monospacedSystemFont(ofSize: size, weight: .regular)
+    static func monoUI(_ size: CGFloat, weight: UIFont.Weight = .regular) -> UIFont {
+        UIFont(name: monoUIName(weight), size: size)
+            ?? .monospacedSystemFont(ofSize: size, weight: weight)
     }
 }
 

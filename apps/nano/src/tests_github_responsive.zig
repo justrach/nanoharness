@@ -7,6 +7,7 @@ const App = @import("app.zig").App;
 const flow = @import("app_github_repository.zig");
 const github = @import("view_github_repository.zig");
 const theme = @import("theme.zig");
+const display = @import("github_display.zig");
 
 const repo: flow.Repository = .{
     .key = "responsive-demo",
@@ -198,12 +199,11 @@ test "github responsive file headers separate filename and counts without losing
         defer f.deinit();
         try f.horizontalTextBounds();
         const filename = try f.text("src/navigation.zig");
-        const additions = try f.text("+987654321");
-        const deletions = try f.text("−123456789");
+        // The counts are one wrapping text (`display.fileCounts`).
+        const counts = try f.text("+987654321 −123456789");
         try f.inViewport(filename);
-        try f.inViewport(additions);
-        try f.inViewport(deletions);
-        try testing.expect(additions.y >= filename.y + filename.h);
+        try f.inViewport(counts);
+        try testing.expect(counts.y >= filename.y + filename.h);
         try f.t.clickText("src/navigation.zig");
         f.t.settle(0.1);
         try testing.expectEqual(@as(?usize, 0), f.a.panels.github_repository.expanded_file);
@@ -331,4 +331,49 @@ test "github detail counts wrap rather than run past a pane a few points narrowe
             try f.inViewport(try f.containing("123456 files"));
         }
     }
+}
+
+test "github file counts wrap inside a narrow pane rather than run past it beside the status chip" {
+    // A file's "+987654321 −123456789" beside its status chip is wider than
+    // the card at these widths with any platform's metrics; the counts break
+    // onto further lines instead of running past the pane.
+    const files_page: flow.Page = .{ .repository = repo, .kind = .files, .page = 2, .hasNextPage = true, .files = &.{.{ .filename = "src/navigation.zig", .status = "modified", .additions = 987654321, .deletions = 123456789 }} };
+    for ([_]f32{ 200, 220, 240 }) |width| {
+        var f: Fixture = undefined;
+        try f.init(width, 760, files_page);
+        defer f.deinit();
+        var seen = false;
+        for (f.t.ctx.nodes.items) |node| switch (node.content) {
+            .text => |tx| if (std.mem.indexOf(u8, tx.str, "987654321") != null or std.mem.indexOf(u8, tx.str, "123456789") != null) {
+                seen = true;
+                try testing.expect(node.rect.x >= -0.5);
+                try testing.expect(node.rect.x + node.rect.w <= width + 0.5);
+            },
+            else => {},
+        };
+        try testing.expect(seen);
+    }
+}
+
+test "github fileCounts drops a zero and marks where each count sits" {
+    var buf: [48]u8 = undefined;
+    const both = display.fileCounts(&buf, 342, 57);
+    try testing.expectEqualStrings("+342 −57", both.text);
+    try testing.expectEqualStrings("+342", both.text[both.additions.?[0]..both.additions.?[1]]);
+    try testing.expectEqualStrings("−57", both.text[both.deletions.?[0]..both.deletions.?[1]]);
+
+    const added = display.fileCounts(&buf, 12, 0);
+    try testing.expectEqualStrings("+12", added.text);
+    try testing.expect(added.deletions == null);
+
+    const removed = display.fileCounts(&buf, 0, 9);
+    try testing.expectEqualStrings("−9", removed.text);
+    try testing.expect(removed.additions == null);
+
+    // A file with no counts still shows one.
+    const none = display.fileCounts(&buf, 0, 0);
+    try testing.expectEqualStrings("+0", none.text);
+
+    const widest = display.fileCounts(&buf, std.math.maxInt(u64), std.math.maxInt(u64));
+    try testing.expectEqualStrings("+18446744073709551615 −18446744073709551615", widest.text);
 }

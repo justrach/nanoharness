@@ -2058,7 +2058,7 @@ fn zenFooter(c: *ui.Context, a: *App, k: theme.Colors, archived_count: usize, ap
             defer ar.end();
             ui.text(c, "Archived", .{ .size = 12, .line_height = 16, .color = k.muted });
             ui.spacer(c);
-            ui.text(c, c.print("{d}", .{archived_count}), .{ .size = 11.5, .line_height = 16, .mono = true, .color = k.faint });
+            ui.text(c, c.print("{d}", .{archived_count}), theme.roleStyle(.numeric, .{ .size = 11.5, .line_height = 16, .color = k.faint }));
         }
         if (clicked) {
             a.view.zen_archived_open = true;
