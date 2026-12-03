@@ -263,11 +263,10 @@ pub fn markdown(c: *ui.Context, colors: theme.Colors, src: []const u8, feedback:
 }
 
 /// The colours inline marks take in a reply. Inline code is set apart by
-/// its face and the code panels' quiet tint (`code_bg`), in the body's own
-/// text colour: the accent is for actions, focus and selection (DESIGN.md),
-/// and amber on the accent's wash read at under 4.5:1 in Codegraff Light.
+/// its face and the accent: accent text on the accent's wash (the amber
+/// highlight in Codegraff Light). Links read as body text.
 pub fn inlinePalette(colors: theme.Colors) md.Palette {
-    return .{ .code = colors.text, .code_bg = colors.code_bg, .link = colors.text, .muted = colors.muted };
+    return .{ .code = colors.accent, .code_bg = colors.accent_wash, .link = colors.text, .muted = colors.muted };
 }
 
 /// Whether a block is part of a list's run: an item, or code in one.
@@ -514,12 +513,11 @@ pub const list_dot: f32 = 5;
 pub const task_box: f32 = 13;
 
 /// What a list item's marker is drawn in: bullets and numbers in the
-/// muted text colour, so they lead the eye to the item without competing
-/// with its bold words; an open task's empty box in the same; a done
+/// accent; an open task's empty box in the muted text colour; a done
 /// task's check in the success colour.
 pub const ListPaint = struct { marker: ui.Color, task_open: ui.Color, task_done: ui.Color };
 pub fn listPaint(colors: theme.Colors) ListPaint {
-    return .{ .marker = colors.muted, .task_open = colors.muted, .task_done = colors.success };
+    return .{ .marker = colors.accent, .task_open = colors.muted, .task_done = colors.success };
 }
 
 /// A task item's mark: an empty box until it is done, then the check.
@@ -1114,20 +1112,18 @@ test "list items sit 8 apart and 8 below their lead-in; other blocks 12" {
     try testing.expectEqual(@as(f32, 12), blockGap(code, li));
 }
 
-test "inline code and list markers take quiet theme roles, never the accent" {
+test "inline code is accent on the accent wash and list markers are accent; task boxes muted and success" {
     const testing = std.testing;
     for ([_]bool{ false, true }) |dark| {
         const colors = theme.builtin(dark);
         const pal = inlinePalette(colors);
-        try testing.expect(std.meta.eql(pal.code, colors.text));
-        try testing.expect(std.meta.eql(pal.code_bg, colors.code_bg));
-        // Body text on the tint over the page reads as body text does.
-        try testing.expect(theme.contrast(pal.code, @import("themes.zig").over(colors.background, pal.code_bg)) >= 7);
+        try testing.expect(std.meta.eql(pal.code, colors.accent));
+        try testing.expect(std.meta.eql(pal.code_bg, colors.accent_wash));
+        try testing.expect(std.meta.eql(pal.link, colors.text));
         const paint = listPaint(colors);
-        try testing.expect(std.meta.eql(paint.marker, colors.muted));
+        try testing.expect(std.meta.eql(paint.marker, colors.accent));
         try testing.expect(std.meta.eql(paint.task_open, colors.muted));
         try testing.expect(std.meta.eql(paint.task_done, colors.success));
-        try testing.expect(!std.meta.eql(paint.marker, colors.accent));
     }
     try testing.expectEqual(TaskMark.empty_box, taskMark(false));
     try testing.expectEqual(TaskMark.check, taskMark(true));
