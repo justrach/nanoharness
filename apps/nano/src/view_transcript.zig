@@ -1354,7 +1354,8 @@ fn workLine(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, work: 
         const max_title_w = @import("motion_rules.zig").toolGroupTitleCap(at.col, 28, 8);
         const title_slot = ui.div(c).row().grow().w(0).clip();
         defer title_slot.end();
-        const st = kit.style(c, 15, 18, .{ .color = if (h.hovered()) k.text else k.muted });
+        const ink = workedForInk(k, h.hovered());
+        const st = kit.style(c, ink.size, ink.line, .{ .color = ink.color });
         const settled = if (e.status != .streaming) compact.workedSecs(e) else null;
         if (settled) |s| {
             const lb = c.alloc().alloc(u8, 48) catch return;
@@ -1383,6 +1384,24 @@ fn workLine(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, work: 
     if (is_animating) c.animationFrame();
     _ = c.leaf(.{ .width = .fill, .height = .{ .px = 1 }, .background = k.border }, .none, null);
     workRows(c, a, k, e, work, at);
+}
+
+/// The settled work line, "Worked for 17m 31s": it closes the work above a
+/// reply, so it sits under the reply's 15-point words, at the 13 points the
+/// detailed transcript's own "Worked for" label uses, in the muted colour
+/// (the text colour while the pointer is on it, as a control's label).
+pub const WorkedForInk = struct { size: f32, line: f32, color: ui.Color };
+pub fn workedForInk(k: theme.Colors, hovered: bool) WorkedForInk {
+    return .{ .size = kit.type_body, .line = 18, .color = if (hovered) k.text else k.muted };
+}
+
+test "the settled work line sits under the reply's size, muted until pointed at" {
+    const k = theme.builtin(true);
+    const rest = workedForInk(k, false);
+    try std.testing.expect(rest.size < 15);
+    try std.testing.expectEqual(@as(f32, 13), rest.size);
+    try std.testing.expect(std.meta.eql(rest.color, k.muted));
+    try std.testing.expect(std.meta.eql(workedForInk(k, true).color, k.text));
 }
 
 fn workLabel(c: *ui.Context, lb: []u8, work: []const tr.Part) []const u8 {
