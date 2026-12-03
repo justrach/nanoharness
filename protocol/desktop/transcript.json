@@ -1,5 +1,5 @@
 {
-  "comment": "WatchDocMessages frames (crates/doc/src/transcript_delta.rs): each case applies its frames in order to an empty transcript. `expect` is the transcript after the last frame, as each entry's id, role and the text of its text and reasoning parts, and `promptQuotes` (where a sent prompt's quoted passages came from: the reply, its part, which occurrence, the passage, and the blockquote's byte range in the prompt) when it has any; `desyncAt` is the index of the frame that must be refused (the client then resubscribes for a reset). Runners: crates/doc/tests/desktop_transcript_vectors.rs (apply_transcript_frame) and apps/nano/src/parity.zig (Transcript.apply).",
+  "comment": "WatchDocMessages frames (crates/doc/src/transcript_delta.rs): each case applies its frames in order to an empty transcript. `expect` is the transcript after the last frame, as each entry's id, role and the text of its text and reasoning parts, and `promptQuotes` (where a sent prompt's quoted passages came from: the reply, its part, which occurrence, the passage, and the blockquote's byte range in the prompt) when it has any, and `apps` (each tool part that carries an MCP app: its part id, server, resource and tool) when it has any; `desyncAt` is the index of the frame that must be refused (the client then resubscribes for a reset). Runners: crates/doc/tests/desktop_transcript_vectors.rs (apply_transcript_frame) and apps/nano/src/parity.zig (Transcript.apply).",
   "cases": [
     {
       "name": "a reset, an upsert after its anchor, streamed text",
@@ -556,6 +556,159 @@
         }
       ],
       "desyncAt": 1
+    },
+    {
+      "name": "a tool call that ships an MCP app keeps it after a reload",
+      "frames": [
+        {
+          "reset": [
+            {
+              "id": "u1",
+              "role": "user",
+              "parts": [
+                {
+                  "kind": "text",
+                  "id": "p1",
+                  "text": "Which seats are left?"
+                }
+              ],
+              "createdAt": 1,
+              "deviceId": "dev-a"
+            }
+          ]
+        },
+        {
+          "upsert": [
+            {
+              "after": "u1",
+              "entry": {
+                "id": "a1",
+                "role": "assistant",
+                "status": "complete",
+                "parts": [
+                  {
+                    "kind": "tool",
+                    "id": "count",
+                    "resolved": true,
+                    "output": "12",
+                    "call": {
+                      "kind": "exec",
+                      "command": "grep -c open seats.txt"
+                    }
+                  },
+                  {
+                    "kind": "tool",
+                    "id": "seats",
+                    "resolved": true,
+                    "output": "12 seats left.",
+                    "call": {
+                      "kind": "unknown",
+                      "name": "mcp__seatmap__list_seats"
+                    },
+                    "mcpApp": {
+                      "serverName": "seatmap",
+                      "resourceUri": "ui://seatmap/board.html",
+                      "toolName": "list_seats",
+                      "title": "Seat map"
+                    }
+                  },
+                  {
+                    "kind": "text",
+                    "id": "t1",
+                    "text": "Twelve seats are left."
+                  }
+                ],
+                "createdAt": 2,
+                "deviceId": "dev-a"
+              }
+            }
+          ],
+          "append": [],
+          "remove": [],
+          "count": 2
+        },
+        {
+          "reset": [
+            {
+              "id": "u1",
+              "role": "user",
+              "parts": [
+                {
+                  "kind": "text",
+                  "id": "p1",
+                  "text": "Which seats are left?"
+                }
+              ],
+              "createdAt": 1,
+              "deviceId": "dev-a"
+            },
+            {
+              "id": "a1",
+              "role": "assistant",
+              "status": "complete",
+              "parts": [
+                {
+                  "kind": "tool",
+                  "id": "count",
+                  "resolved": true,
+                  "output": "12",
+                  "call": {
+                    "kind": "exec",
+                    "command": "grep -c open seats.txt"
+                  }
+                },
+                {
+                  "kind": "tool",
+                  "id": "seats",
+                  "resolved": true,
+                  "output": "12 seats left.",
+                  "call": {
+                    "kind": "unknown",
+                    "name": "mcp__seatmap__list_seats"
+                  },
+                  "mcpApp": {
+                    "serverName": "seatmap",
+                    "resourceUri": "ui://seatmap/board.html",
+                    "toolName": "list_seats",
+                    "title": "Seat map"
+                  }
+                },
+                {
+                  "kind": "text",
+                  "id": "t1",
+                  "text": "Twelve seats are left."
+                }
+              ],
+              "createdAt": 2,
+              "deviceId": "dev-a"
+            }
+          ]
+        }
+      ],
+      "expect": [
+        {
+          "id": "u1",
+          "role": "user",
+          "texts": [
+            "Which seats are left?"
+          ]
+        },
+        {
+          "id": "a1",
+          "role": "assistant",
+          "texts": [
+            "Twelve seats are left."
+          ],
+          "apps": [
+            {
+              "part": "seats",
+              "serverName": "seatmap",
+              "resourceUri": "ui://seatmap/board.html",
+              "toolName": "list_seats"
+            }
+          ]
+        }
+      ]
     }
   ]
 }

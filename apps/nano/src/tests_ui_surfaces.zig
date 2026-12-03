@@ -356,9 +356,9 @@ test "a tool row with an mcp app keeps its output and opens the app from its own
         \\ "FocusChat":{},"WatchDocMessages":[]}
     , .{});
     h.a.engine.state = .connected;
-    // A finished turn folds its tools into a group; open it.
-    try h.t.clickText("Called 1 tool · 1 failed");
-    h.t.settle(0.3);
+    // A finished turn folds its tools into a group, but not the call that
+    // ships an app: it stays its own row, so there is no group to open.
+    try testing.expect(!h.t.containsText("Called 1 tool"));
     var item: ?ui.A11yItem = null;
     for (h.t.ctx.a11y_items.items) |it| if (std.mem.eql(u8, it.label, "Open Demo board")) {
         item = it;

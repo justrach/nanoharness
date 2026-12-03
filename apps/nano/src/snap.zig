@@ -564,6 +564,8 @@ fn settle(t: *ui.Tester, a: *App, transcripts: ?json.ObjectMap, context_usage: ?
 ///   finishes, a question arrives).
 /// - `{"newTabChat": "id"}`: a new top-level tab holding that chat.
 /// - `{"paneTab": "id"}`: a new tab in the focused pane, holding that chat.
+/// - `{"mcpAppMessage": "<JSON-RPC>"}`: what the newest open MCP app's frame
+///   posts through its shell (a `tools/call`, say); offscreen has no WebKit.
 fn workspaceStep(t: *ui.Tester, a: *App, o: json.ObjectMap) !bool {
     if (str(o, "clickPrefix")) |s| {
         const r = textWithPrefix(t, s) orelse return error.NoSuchText;
@@ -577,6 +579,14 @@ fn workspaceStep(t: *ui.Tester, a: *App, o: json.ObjectMap) !bool {
     } else if (str(o, "paneTab")) |id| {
         a.addChatTab(false);
         a.openChat(id, null);
+    } else if (str(o, "mcpAppMessage")) |raw| {
+        var newest: ?*@import("app_mcp_apps.zig").Session = null;
+        var it = a.mcp_apps.sessions.valueIterator();
+        while (it.next()) |s| if (newest == null or s.*.id > newest.?.id) {
+            newest = s.*;
+        };
+        (newest orelse return error.NoMcpApp).handleBridgeMessage(raw);
+        a.redraw();
     } else return false;
     return true;
 }

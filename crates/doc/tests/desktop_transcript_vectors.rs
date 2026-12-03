@@ -30,6 +30,27 @@ fn summary(e: &SessionMessageEntry) -> Value {
     if !e.prompt_quotes.is_empty() {
         summary["promptQuotes"] = serde_json::to_value(&e.prompt_quotes).unwrap();
     }
+    // Each tool part that ships an MCP app, by its identifiers.
+    let apps: Vec<Value> = e
+        .parts
+        .iter()
+        .filter_map(|p| match p {
+            MessagePart::Tool {
+                id,
+                mcp_app: Some(app),
+                ..
+            } => Some(json!({
+                "part": id,
+                "serverName": app.server_name,
+                "resourceUri": app.resource_uri,
+                "toolName": app.tool_name,
+            })),
+            _ => None,
+        })
+        .collect();
+    if !apps.is_empty() {
+        summary["apps"] = Value::Array(apps);
+    }
     summary
 }
 

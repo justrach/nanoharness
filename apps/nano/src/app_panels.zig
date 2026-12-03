@@ -397,7 +397,13 @@ pub fn closeTab(a: *App, i: usize) void {
         p.host_open = false;
         p.active = 0;
         const chat_panel: @import("view_tab_strip.zig").Panel = .{ .chat = if (a.tabs.layout()) |s| s.focus else 0 };
-        if (a.view.strip.focused == .host) a.view.strip.focused = chat_panel;
+        if (a.view.strip.focused == .host) {
+            a.view.strip.focused = chat_panel;
+            // #240: the keys were in the page; they go back to the chat's
+            // prompt, unless a menu or dialog holds them.
+            if (!@import("view.zig").menuKeepsKeys(a) and !@import("view_chat_menu.zig").anyDialog(a) and !a.view.close_choice)
+                a.view.focus_composer = true;
+        }
         if (a.view.strip.expanded) |ex| if (ex == .host) {
             a.view.strip.expanded = null;
         };

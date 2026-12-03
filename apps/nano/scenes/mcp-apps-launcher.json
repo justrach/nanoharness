@@ -131,7 +131,10 @@
       "wait": 0.6
     },
     {
-      "click": "Read 1 file · called 1 tool"
+      "expect": "Read 1 file"
+    },
+    {
+      "expectNot": "called 1 tool"
     },
     {
       "wait": 0.5

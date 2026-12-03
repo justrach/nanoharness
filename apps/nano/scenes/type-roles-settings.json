@@ -1,0 +1,21 @@
+{
+  "width": 1200,
+  "height": 780,
+  "dark": true,
+  "scale": 2,
+  "surface": "opaque",
+  "workspaceScope": "local",
+  "openSettings": "appearance",
+  "devices": [{"id": "dev-syn", "name": "Studio"}],
+  "spaces": [{"id": "s", "deviceId": "dev-syn", "path": "/synthetic/cedar", "gitDetected": true}],
+  "chats": [{"id": "a", "deviceId": "dev-syn", "title": "Import the cedar fixtures", "archived": false, "spaceId": "s"}],
+  "steps": [
+    {"expect": "Typography"},
+    {"expect": "Interface font"},
+    {"snap": "appearance"},
+    {"press": "ctrl+cmd+f"},
+    {"wait": 1},
+    {"expect": "Interface font"},
+    {"snap": "appearance-fullscreen"}
+  ]
+}

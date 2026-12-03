@@ -46,7 +46,9 @@ pub const Math = struct { source: []const u8, start: u32, end: u32, display: boo
 pub const Block = union(enum) {
     paragraph: Inline,
     heading: struct { level: u8, text: Inline },
-    code: struct { lang: []const u8, text: []const u8 },
+    /// `list_depth`: the depth of the list item whose content the fence is
+    /// in (indented to that item's content column), else null.
+    code: struct { lang: []const u8, text: []const u8, list_depth: ?u8 = null },
     math: Inline,
     item: struct { depth: u8, marker: []const u8, task: ?bool = null, text: Inline },
     quote: Inline,
@@ -74,6 +76,15 @@ pub const Parser = struct {
     item_depth: u8 = 0,
     item_marker: []const u8 = "",
     item_task: ?bool = null,
+    /// The content column of each open list item, outermost first
+    /// (`nestDepth`); at most `max_list_depth` + 1 of them.
+    list_cols: [max_list_depth + 1]usize = @splat(0),
+    list_len: usize = 0,
+
+    /// A block that starts at `col` closes the items it isn't indented into.
+    fn closeLists(p: *Parser, col: usize) void {
+        p.list_len = nestDepth(p.list_cols[0..p.list_len], col);
+    }
 
     fn flush(p: *Parser) !void {
         if (p.para_kind == .none) return;
@@ -106,6 +117,7 @@ pub const Parser = struct {
             const line = lines.items[i];
             const t = std.mem.trim(u8, line, " \t");
             const indent = line.len - std.mem.trimStart(u8, line, " \t").len;
+            const col = indentColumn(line);
             if (t.len == 0) {
                 try p.flush();
                 continue;
@@ -113,6 +125,8 @@ pub const Parser = struct {
             // A fence: everything to the closing fence (or the end, while it streams).
             if (std.mem.startsWith(u8, t, "```") or std.mem.startsWith(u8, t, "~~~")) {
                 try p.flush();
+                p.closeLists(col);
+                const list_depth: ?u8 = if (p.list_len > 0) @intCast(p.list_len - 1) else null;
                 const fence = t[0..3];
                 const lang = std.mem.trim(u8, t[3..], " `~");
                 var body: std.ArrayList(u8) = .empty;
@@ -124,7 +138,7 @@ pub const Parser = struct {
                     try body.appendSlice(p.arena, if (l.len >= indent and indent > 0) l[indent..] else l);
                 }
                 // A fence still streaming ends at its last full line.
-                try p.blocks.append(p.arena, .{ .code = .{ .lang = lang, .text = std.mem.trimEnd(u8, body.items, "\n ") } });
+                try p.blocks.append(p.arena, .{ .code = .{ .lang = lang, .text = std.mem.trimEnd(u8, body.items, "\n "), .list_depth = list_depth } });
                 continue;
             }
             // Display math (`$$ ... $$` or `\[ ... \]`), once its closing delimiter has arrived.
@@ -135,6 +149,7 @@ pub const Parser = struct {
                         const inner = std.mem.trim(u8, t[2..close], " \t");
                         if (inner.len > 0) {
                             try p.flush();
+                            p.closeLists(col);
                             try p.blocks.append(p.arena, .{ .math = try p.mathInline(inner, t) });
                             continue;
                         }
@@ -157,6 +172,7 @@ pub const Parser = struct {
                     }
                     if (close_line) |end_ix| {
                         try p.flush();
+                        p.closeLists(col);
                         var body: std.ArrayList(u8) = .empty;
                         const first_rest = std.mem.trim(u8, t[2..], " \t");
                         if (first_rest.len > 0) try body.appendSlice(p.arena, first_rest);
@@ -178,6 +194,7 @@ pub const Parser = struct {
             // HTML, to the blank line that ends it (a comment to its end).
             if (html.starts(t)) {
                 try p.flush();
+                p.closeLists(col);
                 const comment = std.mem.startsWith(u8, t, "<!--");
                 var body: std.ArrayList(u8) = .empty;
                 while (i < lines.items.len) : (i += 1) {
@@ -192,16 +209,19 @@ pub const Parser = struct {
             }
             if (heading(t)) |level| {
                 try p.flush();
+                p.closeLists(col);
                 try p.blocks.append(p.arena, .{ .heading = .{ .level = level, .text = try p.inlines(std.mem.trim(u8, t[level..], " #")) } });
                 continue;
             }
             if (isRule(t)) {
                 try p.flush();
+                p.closeLists(col);
                 try p.blocks.append(p.arena, .rule);
                 continue;
             }
             if (t[0] == '|' and i + 1 < lines.items.len and isTableRule(lines.items[i + 1])) {
                 try p.flush();
+                p.closeLists(col);
                 const header = try p.cells(t);
                 var rows: std.ArrayList([]const Inline) = .empty;
                 i += 2;
@@ -215,7 +235,10 @@ pub const Parser = struct {
                 continue;
             }
             if (t[0] == '>') {
-                if (p.para_kind != .quote) try p.flush();
+                if (p.para_kind != .quote) {
+                    try p.flush();
+                    p.closeLists(col);
+                }
                 p.para_kind = .quote;
                 try p.gather(std.mem.trimStart(u8, t[1..], " "));
                 continue;
@@ -223,14 +246,20 @@ pub const Parser = struct {
             if (listItem(t)) |li| {
                 try p.flush();
                 p.para_kind = .item;
-                p.item_depth = @intCast(@min(indent / 2, 6));
+                const depth = @min(nestDepth(p.list_cols[0..p.list_len], col), max_list_depth);
+                p.list_cols[depth] = col + li.lead;
+                p.list_len = depth + 1;
+                p.item_depth = @intCast(depth);
                 p.item_marker = li.marker;
                 p.item_task = li.task;
                 try p.gather(li.rest);
                 continue;
             }
             // A continuation of the open item or quote, or a paragraph's line.
-            if (p.para_kind == .none) p.para_kind = .paragraph;
+            if (p.para_kind == .none) {
+                p.closeLists(col);
+                p.para_kind = .paragraph;
+            }
             try p.gather(t);
         }
         try p.flush();
@@ -1001,25 +1030,57 @@ fn isTableRule(line: []const u8) bool {
     return true;
 }
 
-const ListItem = struct { marker: []const u8, rest: []const u8, task: ?bool };
+/// How deep a list may nest (the item depth the renderer indents for).
+pub const max_list_depth: usize = 6;
+
+/// The column a line's text starts at: its leading spaces, with a tab
+/// advancing to the next multiple of 4 (CommonMark's tab stop).
+pub fn indentColumn(line: []const u8) usize {
+    var col: usize = 0;
+    for (line) |ch| switch (ch) {
+        ' ' => col += 1,
+        '\t' => col += 4 - col % 4,
+        else => break,
+    };
+    return col;
+}
+
+/// How many of the open list items (their content columns, outermost
+/// first) a line starting at `col` is inside: CommonMark puts a line in an
+/// item when it is indented at least to the item's content column. So a
+/// list item at `col` is that many levels deep: under "- " two to five
+/// spaces (or a tab) nest one level, under "1. " three to six.
+pub fn nestDepth(content_cols: []const usize, col: usize) usize {
+    var depth: usize = 0;
+    while (depth < content_cols.len and content_cols[depth] <= col) depth += 1;
+    return depth;
+}
+
+/// `lead`: the columns from the marker's start to the item's content
+/// (CommonMark: the marker and the 1 to 4 spaces after it, or 1 when more).
+const ListItem = struct { marker: []const u8, rest: []const u8, task: ?bool, lead: usize };
 
 fn listItem(t: []const u8) ?ListItem {
     var marker: []const u8 = "";
-    var rest: []const u8 = "";
+    var after: []const u8 = "";
+    var marker_len: usize = 0;
     if (t.len >= 2 and (t[0] == '-' or t[0] == '*' or t[0] == '+') and t[1] == ' ') {
         marker = "•";
-        rest = t[2..];
+        marker_len = 1;
     } else {
         var n: usize = 0;
         while (n < t.len and n < 4 and std.ascii.isDigit(t[n])) n += 1;
         if (n == 0 or n + 1 >= t.len or (t[n] != '.' and t[n] != ')') or t[n + 1] != ' ') return null;
         marker = t[0 .. n + 1];
-        rest = t[n + 2 ..];
+        marker_len = n + 1;
     }
-    rest = std.mem.trimStart(u8, rest, " ");
-    if (std.mem.startsWith(u8, rest, "[ ] ")) return .{ .marker = marker, .rest = rest[4..], .task = false };
-    if (std.mem.startsWith(u8, rest, "[x] ") or std.mem.startsWith(u8, rest, "[X] ")) return .{ .marker = marker, .rest = rest[4..], .task = true };
-    return .{ .marker = marker, .rest = rest, .task = null };
+    after = t[marker_len..];
+    const rest = std.mem.trimStart(u8, after, " ");
+    const spaces = after.len - rest.len;
+    const lead = marker_len + (if (spaces > 4 or rest.len == 0) 1 else spaces);
+    if (std.mem.startsWith(u8, rest, "[ ] ")) return .{ .marker = marker, .rest = rest[4..], .task = false, .lead = lead };
+    if (std.mem.startsWith(u8, rest, "[x] ") or std.mem.startsWith(u8, rest, "[X] ")) return .{ .marker = marker, .rest = rest[4..], .task = true, .lead = lead };
+    return .{ .marker = marker, .rest = rest, .task = null, .lead = lead };
 }
 
 const test_pal: Palette = .{ .code = .hex(0xff0000), .code_bg = .hex(0x111111), .link = .hex(0x0000ff) };
@@ -1111,4 +1172,57 @@ test "tables keep escaped bars inside cells" {
     , test_pal);
     try std.testing.expectEqual(@as(usize, 2), noborder[0].table.rows[0].len);
     try std.testing.expectEqualStrings("|", noborder[0].table.rows[0][1].text);
+}
+
+test "a list nests by CommonMark's content column, with a tab to the next stop of 4" {
+    try std.testing.expectEqual(@as(usize, 0), indentColumn("- a"));
+    try std.testing.expectEqual(@as(usize, 4), indentColumn("    - a"));
+    try std.testing.expectEqual(@as(usize, 4), indentColumn("\t- a"));
+    try std.testing.expectEqual(@as(usize, 4), indentColumn("  \t- a"));
+    try std.testing.expectEqual(@as(usize, 8), indentColumn("\t\t- a"));
+    // Under "- " (content at 2): 2 to 5 nest one level; 0 and 1 are siblings.
+    const bullet = [_]usize{2};
+    for ([_]usize{ 2, 3, 4, 5 }) |col| try std.testing.expectEqual(@as(usize, 1), nestDepth(&bullet, col));
+    for ([_]usize{ 0, 1 }) |col| try std.testing.expectEqual(@as(usize, 0), nestDepth(&bullet, col));
+    // Under "1. " (content at 3) two spaces are not yet inside it.
+    const ordered = [_]usize{3};
+    try std.testing.expectEqual(@as(usize, 0), nestDepth(&ordered, 2));
+    try std.testing.expectEqual(@as(usize, 1), nestDepth(&ordered, 3));
+    // Four spaces a level: one level each, not two.
+    const four = [_]usize{ 2, 6, 10 };
+    try std.testing.expectEqual(@as(usize, 1), nestDepth(&four, 4));
+    try std.testing.expectEqual(@as(usize, 2), nestDepth(&four, 8));
+    try std.testing.expectEqual(@as(usize, 3), nestDepth(&four, 12));
+}
+
+test "a fence indented into a list item belongs to that item" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const blocks = parse(arena.allocator(),
+        \\1. Build the sample:
+        \\   ```sh
+        \\   zig build sample
+        \\   ```
+        \\2. Run it.
+        \\    - nested
+        \\
+        \\      ```
+        \\      nested code
+        \\      ```
+        \\
+        \\```
+        \\top level
+        \\```
+        \\
+        \\- after a top-level block
+    , test_pal);
+    try std.testing.expectEqual(@as(usize, 7), blocks.len);
+    try std.testing.expectEqual(@as(?u8, 0), blocks[1].code.list_depth);
+    try std.testing.expectEqualStrings("zig build sample", blocks[1].code.text);
+    try std.testing.expectEqual(@as(u8, 0), blocks[2].item.depth);
+    try std.testing.expectEqual(@as(u8, 1), blocks[3].item.depth);
+    try std.testing.expectEqual(@as(?u8, 1), blocks[4].code.list_depth);
+    try std.testing.expectEqualStrings("nested code", blocks[4].code.text);
+    try std.testing.expectEqual(@as(?u8, null), blocks[5].code.list_depth);
+    try std.testing.expectEqual(@as(u8, 0), blocks[6].item.depth);
 }

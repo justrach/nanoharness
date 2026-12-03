@@ -1,0 +1,91 @@
+{
+ "width": 1200,
+ "height": 1240,
+ "scale": 2,
+ "dark": false,
+ "surface": "opaque",
+ "spaces": [
+  {
+   "id": "s",
+   "deviceId": "d",
+   "path": "/synthetic/ledger",
+   "gitDetected": true
+  }
+ ],
+ "devices": [
+  {
+   "id": "d",
+   "name": "Synthetic"
+  }
+ ],
+ "chats": [
+  {
+   "id": "a",
+   "deviceId": "d",
+   "title": "Ledger cleanup",
+   "archived": false,
+   "spaceId": "s",
+   "lastMessageAt": "2026-11-24T01:00:00Z"
+  }
+ ],
+ "open": "a",
+ "transcripts": {
+  "a": [
+   {
+    "id": "u",
+    "role": "user",
+    "parts": [
+     {
+      "id": "p",
+      "kind": "text",
+      "text": "Summarise the synthetic ledger cleanup."
+     }
+    ]
+   },
+   {
+    "id": "r",
+    "role": "assistant",
+    "status": "complete",
+    "durationMs": 1051000,
+    "parts": [
+     {
+      "id": "n",
+      "kind": "text",
+      "text": "Reading the synthetic ledger first."
+     },
+     {
+      "id": "t1",
+      "kind": "tool",
+      "resolved": true,
+      "call": {
+       "kind": "readFile",
+       "path": "fixtures/ledger.json"
+      }
+     },
+     {
+      "id": "t2",
+      "kind": "tool",
+      "resolved": true,
+      "call": {
+       "kind": "exec",
+       "command": "zig build test"
+      }
+     },
+     {
+      "id": "p",
+      "kind": "text",
+      "text": "The ledger cleanup is in. The `fold_rows` pass now runs once per import, and the slow path that walked each `ledger_entry` twice is gone.\n\nWhat changed:\n\n- **Importer** reads every synthetic fixture in one pass; set `LEDGER_BATCH=64` to tune it\n- **Index** keeps the `token_table` warm between runs\n    - nested four spaces under Index\n    - a second nested note\n- **Docs** note the new flag\n\nSteps to try it:\n\n1. Run the importer on the sample ledger\n2. Compare the totals with `ledger diff`\n3. Open the summary report\n\nFollow-ups:\n\n- [x] Batch the fixture reads\n- [ ] Drop the legacy `v1` loader\n- [ ] Add a regression test for empty ledgers\n\nTo reproduce locally:\n\n1. Build the sample:\n   ```sh\n   zig build sample -Doptimize=ReleaseFast\n   ```\n2. Run it against the fixtures.\n\nNothing else depends on these changes."
+     }
+    ]
+   }
+  ]
+ },
+ "steps": [
+  {
+   "expect": "What changed:"
+  },
+  {
+   "snap": "shot"
+  }
+ ]
+}

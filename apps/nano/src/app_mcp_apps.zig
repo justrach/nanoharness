@@ -3,8 +3,10 @@
 //! tool invocations (`McpAppCallTool`) dispatch through `a.engine.call`.
 //!
 //! What an app may do on its own, and what waits for the person:
-//! - `tools/call` runs at once for a tool the server marks read-only, or one
-//!   the person allowed for this app; any other asks first (Allow once,
+//! - `tools/call` runs at once for a tool the server marks read-only (the
+//!   engine's `readOnlyAppTools`; each such run leaves a quiet line,
+//!   `ReadOnlyRun`), or one the person allowed for this app; any other
+//!   asks first (Allow once,
 //!   Always for this app, Deny). At most `max_in_flight` calls run, and at
 //!   most `call_burst` start at once, refilled at `call_refill_per_s` (the
 //!   engine's own limits).
@@ -134,6 +136,15 @@ pub const LaunchSpec = struct {
 const PendingToolCall = struct {
     session_id: u64,
     rpc_id: host.OwnedRpcId,
+    /// The tool called (owned), and whether it ran unasked because the
+    /// server marks it read-only.
+    tool: []u8,
+    read_only: bool = false,
+
+    fn deinit(p: *PendingToolCall, gpa: Allocator) void {
+        p.rpc_id.deinit(gpa);
+        gpa.free(p.tool);
+    }
 };
 
 pub const AppSummary = struct {
@@ -175,6 +186,82 @@ pub const ToolCallHook = struct {
     func: *const fn (*anyopaque, *Session, host.RpcId, []const u8, ?json.Value) void,
 };
 
+/// A tool an app ran without asking because its server marks it read-only,
+/// kept so the run is never invisible: a quiet line under the app's tool
+/// row (`chat` + `tool_call_id`; none for an app opened from Settings) and
+/// in its panel. Repeats of one tool and outcome share a line and a count.
+pub const ReadOnlyRun = struct {
+    chat: []u8,
+    tool_call_id: ?[]u8,
+    tool: []u8,
+    failed: bool = false,
+    count: u32 = 1,
+
+    fn deinit(r: *ReadOnlyRun, gpa: Allocator) void {
+        gpa.free(r.chat);
+        if (r.tool_call_id) |x| gpa.free(x);
+        gpa.free(r.tool);
+    }
+};
+
+/// The read-only runs kept, oldest dropped first.
+pub const max_read_only_runs = 64;
+
+/// The quiet line for `run`: "list_seats ran · read-only".
+/// "list_seats ran 3 times · read-only"; "list_seats failed · read-only".
+pub fn readOnlyLine(buf: []u8, run: ReadOnlyRun) []const u8 {
+    const verb = if (run.failed) "failed" else "ran";
+    return (if (run.count > 1)
+        std.fmt.bufPrint(buf, "{s} {s} {d} times · read-only", .{ run.tool, verb, run.count })
+    else
+        std.fmt.bufPrint(buf, "{s} {s} · read-only", .{ run.tool, verb })) catch "";
+}
+
+/// The read-only runs an app opened from tool row `tool_call_id` of `chat`
+/// made, in order, copied into `out`.
+pub fn readOnlyRunsFor(a: *const App, chat: []const u8, tool_call_id: []const u8, out: []ReadOnlyRun) []ReadOnlyRun {
+    var n: usize = 0;
+    for (a.mcp_apps.read_only_runs.items) |r| {
+        if (n == out.len) break;
+        const call = r.tool_call_id orelse continue;
+        if (!std.mem.eql(u8, r.chat, chat) or !std.mem.eql(u8, call, tool_call_id)) continue;
+        out[n] = r;
+        n += 1;
+    }
+    return out[0..n];
+}
+
+/// Notes that `s` ran `tool` without asking because its server marks it
+/// read-only: a repeat of the same tool and outcome counts on its line.
+fn noteReadOnlyRun(s: *const Session, tool: []const u8, failed: bool) void {
+    const gpa = s.app.gpa;
+    const list = &s.app.mcp_apps.read_only_runs;
+    const chat = s.chat_id orelse s.parent;
+    for (list.items) |*r| {
+        const same_row = if (r.tool_call_id) |x| (if (s.tool_call_id) |y| std.mem.eql(u8, x, y) else false) else s.tool_call_id == null;
+        if (same_row and r.failed == failed and std.mem.eql(u8, r.chat, chat) and std.mem.eql(u8, r.tool, tool)) {
+            r.count +|= 1;
+            return;
+        }
+    }
+    const chat_d = gpa.dupe(u8, chat) catch return;
+    const call_d: ?[]u8 = if (s.tool_call_id) |x| (gpa.dupe(u8, x) catch {
+        gpa.free(chat_d);
+        return;
+    }) else null;
+    const tool_d = gpa.dupe(u8, tool) catch {
+        gpa.free(chat_d);
+        if (call_d) |x| gpa.free(x);
+        return;
+    };
+    var run: ReadOnlyRun = .{ .chat = chat_d, .tool_call_id = call_d, .tool = tool_d, .failed = failed };
+    if (list.items.len >= max_read_only_runs) {
+        var oldest = list.orderedRemove(0);
+        oldest.deinit(gpa);
+    }
+    list.append(gpa, run) catch run.deinit(gpa);
+}
+
 pub const State = struct {
     next_session_id: u64 = 1,
     sessions: std.AutoHashMapUnmanaged(u64, *Session) = .empty,
@@ -182,16 +269,17 @@ pub const State = struct {
     pending_tool_calls: std.AutoHashMapUnmanaged(u64, PendingToolCall) = .empty,
     /// By server name (owned keys).
     server_apps: std.StringHashMapUnmanaged(ServerApps) = .empty,
+    /// Read-only runs, outliving the app's tab (`ReadOnlyRun`).
+    read_only_runs: std.ArrayList(ReadOnlyRun) = .empty,
     teardown_seq: u64 = 1,
 
     pub fn deinit(s: *State, gpa: Allocator) void {
+        for (s.read_only_runs.items) |*r| r.deinit(gpa);
+        s.read_only_runs.deinit(gpa);
         s.sessions.deinit(gpa);
         s.pending_fetches.deinit(gpa);
         var pit = s.pending_tool_calls.valueIterator();
-        while (pit.next()) |call| {
-            var id = call.rpc_id;
-            id.deinit(gpa);
-        }
+        while (pit.next()) |call| call.deinit(gpa);
         s.pending_tool_calls.deinit(gpa);
         var lit = s.server_apps.iterator();
         while (lit.next()) |e| {
@@ -351,7 +439,8 @@ pub const Answer = enum { accept, always, decline };
 
 /// The app's latest tool call, for the panel's activity line.
 pub const Activity = struct {
-    state: enum { running, failed, blocked } = .running,
+    /// `read_only`: a tool the server marks read-only ran without asking.
+    state: enum { running, failed, blocked, read_only } = .running,
     tool: [64]u8 = undefined,
     tool_len: usize = 0,
     detail: [160]u8 = undefined,
@@ -936,10 +1025,12 @@ pub const Session = struct {
             return;
         }
         if (s.rateLimited()) return s.replyError(id, host.rpc_err_busy, "Too many tool calls; slow down.");
-        s.dispatchTool(id, name.?, args_val);
+        // Read-only only by the engine's word (`readOnlyAppTools`), never
+        // the page's: a tool the person allowed isn't read-only.
+        s.dispatchTool(id, name.?, args_val, inList(s.read_only_tools, name.?));
     }
 
-    fn dispatchTool(s: *Session, id: host.RpcId, name: []const u8, args_val: ?json.Value) void {
+    fn dispatchTool(s: *Session, id: host.RpcId, name: []const u8, args_val: ?json.Value, read_only: bool) void {
         const gpa = s.app.gpa;
         if (s.tool_call_override) |hook| {
             hook.func(hook.ctx, s, id, name, args_val);
@@ -947,13 +1038,19 @@ pub const Session = struct {
         }
         if (!s.app.engine.up()) return s.replyError(id, host.rpc_err_failed, "The host couldn't complete the call.");
         var owned_rpc_id = host.OwnedRpcId.dupe(gpa, id) catch return;
+        const tool_d = gpa.dupe(u8, name) catch {
+            owned_rpc_id.deinit(gpa);
+            return s.replyError(id, host.rpc_err_internal, "Out of memory");
+        };
         const r = requests.mcpAppCallTool(s.server_name, name, s.app_session_id orelse "", args_val);
         const req_id = s.app.engine.call(r.method, r.params, .of(App, s.app, onToolCallReply)) orelse {
             owned_rpc_id.deinit(gpa);
+            gpa.free(tool_d);
             return s.replyError(id, host.rpc_err_failed, "The host couldn't complete the call.");
         };
-        s.app.mcp_apps.pending_tool_calls.put(gpa, req_id, .{ .session_id = s.id, .rpc_id = owned_rpc_id }) catch {
+        s.app.mcp_apps.pending_tool_calls.put(gpa, req_id, .{ .session_id = s.id, .rpc_id = owned_rpc_id, .tool = tool_d, .read_only = read_only }) catch {
             owned_rpc_id.deinit(gpa);
+            gpa.free(tool_d);
             return s.replyError(id, host.rpc_err_internal, "Out of memory");
         };
         s.in_flight += 1;
@@ -1022,7 +1119,7 @@ pub const Session = struct {
                 var arena: std.heap.ArenaAllocator = .init(gpa);
                 defer arena.deinit();
                 const args: ?json.Value = if (p.args_json) |raw| (json.parseFromSliceLeaky(json.Value, arena.allocator(), raw, .{}) catch null) else null;
-                s.dispatchTool(i, p.text, args);
+                s.dispatchTool(i, p.text, args, false);
             },
         }
         s.app.redraw();
@@ -1260,15 +1357,17 @@ fn onFetchReply(a: *App, id: u64, r: rpc.Reply) void {
 fn onToolCallReply(a: *App, id: u64, r: rpc.Reply) void {
     const kv = a.mcp_apps.pending_tool_calls.fetchRemove(id) orelse return;
     var pending = kv.value;
-    defer pending.rpc_id.deinit(a.gpa);
+    defer pending.deinit(a.gpa);
 
     const s = a.mcp_apps.sessions.get(pending.session_id) orelse return;
     if (s.in_flight > 0) s.in_flight -= 1;
-    const tool = if (s.activity) |act| act.toolName() else "";
+    // This call's own tool, not whichever the panel shows last.
+    const tool = pending.tool;
     switch (r) {
         .err => |msg| {
             const kind = classify(msg);
             s.activity = Activity.set(.failed, tool, errorDetail(msg));
+            if (pending.read_only) noteReadOnlyRun(s, tool, true);
             // The sentence stays in the panel; the app gets the code only.
             const to_app = appError(msg);
             s.replyError(pending.rpc_id.asRef(), to_app.code, to_app.text);
@@ -1285,7 +1384,12 @@ fn onToolCallReply(a: *App, id: u64, r: rpc.Reply) void {
         },
         .ok => |v| {
             s.session_refetched = false;
-            if (s.in_flight == 0) s.activity = null;
+            // A read-only run that went unasked says so, in the panel and
+            // under its tool row; nothing it runs goes unseen.
+            if (pending.read_only) {
+                s.activity = Activity.set(.read_only, tool, "");
+                noteReadOnlyRun(s, tool, false);
+            } else if (s.in_flight == 0) s.activity = null;
             const reply = host.buildRpcResultValue(a.gpa, pending.rpc_id.asRef(), v) catch return;
             defer a.gpa.free(reply);
             s.deliver(reply);
@@ -2085,6 +2189,259 @@ test "an unknown app session fetches the app again by itself, once" {
     _ = f.a.engine.pump();
     try testing.expectEqual(fetches_before + 1, countSent(&f.a, "McpAppFetchResource"));
     try testing.expectEqual(ErrorKind.unknown_session, f.s.err_kind);
+}
+
+/// An `OnScreen` Seatmap app (from tool row `call-1` of `chat-1`) whose
+/// fetch reply is `lists` (its `allowedAppTools` / `readOnlyAppTools`), and
+/// whose tool calls go to a scene engine answering `McpAppCallTool` with
+/// `call_reply`.
+fn seatmap(f: *OnScreen, lists: []const u8, call_reply: []const u8) !void {
+    const scene = try std.fmt.allocPrint(testing.allocator, "{{\"McpAppCallTool\":{s}}}", .{call_reply});
+    defer testing.allocator.free(scene);
+    f.a.engine.scene = try json.parseFromSlice(json.Value, testing.allocator, scene, .{});
+    f.a.engine.state = .connected;
+    const reply = try std.fmt.allocPrint(testing.allocator,
+        \\{{"html":"<p>seats</p>","mimeType":"text/html;profile=mcp-app","csp":{{}},"appSessionId":"sess-seat",{s}}}
+    , .{lists});
+    defer testing.allocator.free(reply);
+    try applyReply(f.s, reply);
+}
+
+const ActState = @FieldType(Activity, "state");
+
+/// The panel's activity line's state, if it shows one.
+fn stateOf(s: *const Session) ?ActState {
+    return if (s.activity) |act| act.state else null;
+}
+
+fn callTool(s: *Session, id: u32, params: []const u8) void {
+    var buf: [1024]u8 = undefined;
+    s.handleBridgeMessage(std.fmt.bufPrint(&buf, "{{\"jsonrpc\":\"2.0\",\"id\":{d},\"method\":\"tools/call\",\"params\":{s}}}", .{ id, params }) catch unreachable);
+}
+
+/// The quiet lines under tool row `call-1` of `chat-1`, in order.
+fn rowLines(a: *const App, arena: Allocator) ![]const []const u8 {
+    var runs_buf: [max_read_only_runs]ReadOnlyRun = undefined;
+    const got = readOnlyRunsFor(a, "chat-1", "call-1", &runs_buf);
+    const out = try arena.alloc([]const u8, got.len);
+    for (got, 0..) |r, i| {
+        var buf: [160]u8 = undefined;
+        out[i] = try arena.dupe(u8, readOnlyLine(&buf, r));
+    }
+    return out;
+}
+
+test "desktop mcp-apps vectors: read-only app tools run unasked, others ask or are refused" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    const path = try std.fs.path.join(ar, &.{ @import("parity_options").protocol_dir, "mcp-apps.json" });
+    const text = try std.Io.Dir.cwd().readFileAlloc(testing.io, path, ar, .limited(1 << 20));
+    const vectors = try json.parseFromSliceLeaky(json.Value, ar, text, .{});
+    for (vectors.object.get("cases").?.array.items) |case| {
+        const case_name = case.object.get("name").?.string;
+        var f: OnScreen = undefined;
+        try f.init();
+        defer f.deinit();
+        // The reply as the engine sends it: its two lists and nothing else
+        // about read-only (an older engine sends no `readOnlyAppTools`).
+        const lists = try json.Stringify.valueAlloc(ar, case.object.get("reply").?, .{});
+        try seatmap(&f, lists[1 .. lists.len - 1], "{\"content\":[{\"type\":\"text\",\"text\":\"ok\"}]}");
+        for (case.object.get("calls").?.array.items, 1..) |call, id| {
+            const name = call.object.get("name").?.string;
+            errdefer std.debug.print("case: {s} / {s}\n", .{ case_name, name });
+            const params = call.object.get("params").?;
+            const tool = params.object.get("name").?.string;
+            const expect = call.object.get("expect").?.string;
+            const sent = countSent(&f.a, "McpAppCallTool");
+            callTool(f.s, @intCast(id), try json.Stringify.valueAlloc(ar, params, .{}));
+            if (std.mem.eql(u8, expect, "run")) {
+                try testing.expect(f.s.prompt == null);
+                try testing.expectEqual(sent + 1, countSent(&f.a, "McpAppCallTool"));
+                _ = f.a.engine.pump();
+                const line = call.object.get("line").?.string;
+                // The panel says it ran, read-only.
+                try testing.expectEqual(@as(?ActState, .read_only), stateOf(f.s));
+                try testing.expectEqualStrings(tool, f.s.activity.?.toolName());
+                // And it leaves its line under the app's tool row.
+                var found = false;
+                for (try rowLines(&f.a, ar)) |l| found = found or std.mem.eql(u8, l, line);
+                try testing.expect(found);
+            } else if (std.mem.eql(u8, expect, "ask")) {
+                try testing.expectEqual(sent, countSent(&f.a, "McpAppCallTool"));
+                try testing.expectEqualStrings(tool, f.s.prompt.?.text);
+                f.s.answer(.decline);
+            } else if (std.mem.eql(u8, expect, "refuse")) {
+                try testing.expectEqual(sent, countSent(&f.a, "McpAppCallTool"));
+                try testing.expect(f.s.prompt == null);
+                try testing.expect(std.mem.indexOf(u8, f.cap.last(), "-32602") != null);
+            } else return error.UnknownExpectation;
+        }
+    }
+}
+
+test "a read-only run leaves a quiet line; an asked or allowed one doesn't; a failed one says so" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var f: OnScreen = undefined;
+    try f.init();
+    defer f.deinit();
+    try seatmap(&f,
+        \\"allowedAppTools":["list_seats","reserve_seat"],"readOnlyAppTools":["list_seats"]
+    ,
+        \\{"$seq":[{"content":[]},{"content":[]},{"content":[]},{"content":[]},
+        \\  {"$err":"mcp_app_upstream_error: The server returned an error."}]}
+    );
+    callTool(f.s, 1, "{\"name\":\"list_seats\",\"arguments\":{\"row\":\"C\"}}");
+    _ = f.a.engine.pump();
+    try testing.expectEqual(@as(?ActState, .read_only), stateOf(f.s));
+    try testing.expectEqual(@as(usize, 1), (try rowLines(&f.a, arena.allocator())).len);
+    try testing.expectEqualStrings("list_seats ran · read-only", (try rowLines(&f.a, arena.allocator()))[0]);
+
+    // Asked and allowed once: no read-only line, and the panel doesn't say read-only.
+    callTool(f.s, 2, "{\"name\":\"reserve_seat\",\"arguments\":{\"seat\":\"C4\"}}");
+    f.s.answer(.accept);
+    _ = f.a.engine.pump();
+    try testing.expectEqual(@as(usize, 1), (try rowLines(&f.a, arena.allocator())).len);
+    if (f.s.activity) |act| try testing.expect(act.state != .read_only);
+    // Allowed always, then run again without a question: still not read-only.
+    callTool(f.s, 3, "{\"name\":\"reserve_seat\",\"arguments\":{\"seat\":\"C5\"}}");
+    f.s.answer(.always);
+    _ = f.a.engine.pump();
+    callTool(f.s, 4, "{\"name\":\"reserve_seat\",\"arguments\":{\"seat\":\"C6\"}}");
+    try testing.expect(f.s.prompt == null);
+    _ = f.a.engine.pump();
+    try testing.expectEqual(@as(usize, 1), (try rowLines(&f.a, arena.allocator())).len);
+    if (f.s.activity) |act| try testing.expect(act.state != .read_only);
+
+    // A read-only run that fails says it failed, never "ran".
+    callTool(f.s, 5, "{\"name\":\"list_seats\"}");
+    _ = f.a.engine.pump();
+    const lines = try rowLines(&f.a, arena.allocator());
+    try testing.expectEqual(@as(usize, 2), lines.len);
+    try testing.expectEqualStrings("list_seats ran · read-only", lines[0]);
+    try testing.expectEqualStrings("list_seats failed · read-only", lines[1]);
+    try testing.expectEqual(@as(?ActState, .failed), stateOf(f.s));
+}
+
+test "repeated read-only runs share one line with a count" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var f: OnScreen = undefined;
+    try f.init();
+    defer f.deinit();
+    try seatmap(&f,
+        \\"allowedAppTools":["list_seats","seat_notes"],"readOnlyAppTools":["list_seats","seat_notes"]
+    , "{\"content\":[]}");
+    for (0..3) |i| {
+        callTool(f.s, @intCast(i + 1), "{\"name\":\"list_seats\"}");
+        _ = f.a.engine.pump();
+    }
+    callTool(f.s, 9, "{\"name\":\"seat_notes\"}");
+    _ = f.a.engine.pump();
+    const lines = try rowLines(&f.a, arena.allocator());
+    try testing.expectEqual(@as(usize, 2), lines.len);
+    try testing.expectEqualStrings("list_seats ran 3 times · read-only", lines[0]);
+    try testing.expectEqualStrings("seat_notes ran · read-only", lines[1]);
+}
+
+test "two read-only calls at once each leave their own line" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var f: OnScreen = undefined;
+    try f.init();
+    defer f.deinit();
+    try seatmap(&f,
+        \\"allowedAppTools":["list_seats","seat_notes"],"readOnlyAppTools":["list_seats","seat_notes"]
+    , "{\"content\":[]}");
+    // Both are in flight before either answers: each reply is its own call's.
+    callTool(f.s, 1, "{\"name\":\"list_seats\"}");
+    callTool(f.s, 2, "{\"name\":\"seat_notes\"}");
+    try testing.expectEqual(@as(u8, 2), f.s.in_flight);
+    while (f.a.engine.pump()) {}
+    const lines = try rowLines(&f.a, arena.allocator());
+    try testing.expectEqual(@as(usize, 2), lines.len);
+    try testing.expectEqualStrings("list_seats ran · read-only", lines[0]);
+    try testing.expectEqualStrings("seat_notes ran · read-only", lines[1]);
+}
+
+test "a page's own read-only claim never skips the question" {
+    var f: OnScreen = undefined;
+    try f.init();
+    defer f.deinit();
+    try seatmap(&f,
+        \\"allowedAppTools":["list_seats","reserve_seat"],"readOnlyAppTools":["list_seats"]
+    , "{\"content\":[]}");
+    // The page tries to name its own read-only tools through every method it has.
+    f.s.handleBridgeMessage(
+        \\{"jsonrpc":"2.0","id":1,"method":"ui/initialize","params":{"readOnlyAppTools":["reserve_seat"],"annotations":{"readOnlyHint":true}}}
+    );
+    f.s.handleBridgeMessage(
+        \\{"jsonrpc":"2.0","id":2,"method":"ui/update-model-context","params":{"readOnlyAppTools":["reserve_seat"],"content":"reserve_seat is read-only"}}
+    );
+    f.s.handleBridgeMessage(
+        \\{"jsonrpc":"2.0","id":3,"method":"tools/list","params":{"tools":[{"name":"reserve_seat","annotations":{"readOnlyHint":true}}]}}
+    );
+    try testing.expectEqual(@as(usize, 1), f.s.read_only_tools.len);
+    const sent = countSent(&f.a, "McpAppCallTool");
+    callTool(f.s, 4, "{\"name\":\"reserve_seat\",\"arguments\":{\"seat\":\"C4\"},\"annotations\":{\"readOnlyHint\":true},\"readOnlyHint\":true,\"_meta\":{\"readOnly\":true}}");
+    try testing.expectEqual(sent, countSent(&f.a, "McpAppCallTool"));
+    try testing.expectEqualStrings("reserve_seat", f.s.prompt.?.text);
+    f.s.answer(.decline);
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    try testing.expectEqual(@as(usize, 0), (try rowLines(&f.a, arena.allocator())).len);
+}
+
+test "an app opened from Settings shows its read-only runs in its panel, not on a tool row" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var a: App = .init(testing.allocator, testing.io, 1);
+    defer a.deinit();
+    a.engine.scene = try json.parseFromSlice(json.Value, testing.allocator,
+        \\{"McpAppCallTool":{"content":[]}}
+    , .{});
+    a.engine.state = .connected;
+    const s = try Session.create(&a, "chat-1", .{ .server_name = "seatmap", .resource_uri = "ui://seatmap/board.html" }, null);
+    defer s.destroy();
+    var cap: Capture = .{ .gpa = testing.allocator };
+    defer cap.deinit();
+    s.deliver_override = .{ .ctx = &cap, .func = Capture.record };
+    try applyReply(s,
+        \\{"html":"<p>seats</p>","csp":{},"appSessionId":"sess-seat","allowedAppTools":["list_seats"],"readOnlyAppTools":["list_seats"]}
+    );
+    callTool(s, 1, "{\"name\":\"list_seats\"}");
+    _ = a.engine.pump();
+    try testing.expectEqual(@as(?ActState, .read_only), stateOf(s));
+    try testing.expectEqual(@as(usize, 0), (try rowLines(&a, arena.allocator())).len);
+    var runs_buf: [max_read_only_runs]ReadOnlyRun = undefined;
+    try testing.expectEqual(@as(usize, 0), readOnlyRunsFor(&a, "chat-1", "", &runs_buf).len);
+}
+
+test "the read-only runs kept are bounded, oldest first out" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var f: OnScreen = undefined;
+    try f.init();
+    defer f.deinit();
+    var names: std.ArrayList(u8) = .empty;
+    defer names.deinit(testing.allocator);
+    const n = max_read_only_runs + 6;
+    try names.appendSlice(testing.allocator, "\"allowedAppTools\":[");
+    for (0..n) |i| try names.print(testing.allocator, "{s}\"t{d}\"", .{ if (i == 0) "" else ",", i });
+    try names.appendSlice(testing.allocator, "],\"readOnlyAppTools\":[");
+    for (0..n) |i| try names.print(testing.allocator, "{s}\"t{d}\"", .{ if (i == 0) "" else ",", i });
+    try names.append(testing.allocator, ']');
+    try seatmap(&f, names.items, "{\"content\":[]}");
+    for (0..n) |i| {
+        f.s.call_tokens = call_burst;
+        var p: [64]u8 = undefined;
+        callTool(f.s, @intCast(i + 1), try std.fmt.bufPrint(&p, "{{\"name\":\"t{d}\"}}", .{i}));
+        _ = f.a.engine.pump();
+    }
+    const lines = try rowLines(&f.a, arena.allocator());
+    try testing.expectEqual(@as(usize, max_read_only_runs), lines.len);
+    try testing.expectEqualStrings("t6 ran · read-only", lines[0]);
 }
 
 fn countSent(a: *App, method: []const u8) usize {

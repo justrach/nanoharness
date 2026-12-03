@@ -104,12 +104,13 @@ pub fn row(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, p: *con
 
 /// A tool row's launcher for the MCP app its result carries: its own
 /// control, so the row keeps its result and output. Named for what it opens.
+/// Its target is at least 32 pt (DESIGN.md rule 1) around the 22 pt pill.
 fn openAppButton(c: *ui.Context, a: *App, k: theme.Colors, p: *const tr.Part, parent: ?[]const u8, h: f32) void {
     const owner = parent orelse return;
     const m = if (p.mcp_app) |*m| m else return;
     const name = if (m.title) |t| (if (t.len > 0) t else m.server_name) else m.server_name;
     ui.key(c, c.print("open-app/{s}", .{p.id}));
-    var hit = kit.pressFeedback(ui.div(c).row().h(h).px(2).itemsCenter().control());
+    var hit = kit.pressFeedback(ui.div(c).row().minW(32).h(@max(h, 32)).px(2).itemsCenter().control());
     hit = @import("view_tooltip.zig").on(hit, k, .{ .text = c.print("Open {s} from {s}", .{ name, m.server_name }) });
     const clicked = @import("control_behavior.zig").activate(c, hit, k, c.print("Open {s}", .{name}), true, false);
     defer hit.end();
@@ -118,6 +119,23 @@ fn openAppButton(c: *ui.Context, a: *App, k: theme.Colors, p: *const tr.Part, pa
     icons.icon(c, .widget, 12, if (hit.hovered()) k.text else k.muted, 0);
     ui.text(c, "Open app", kit.style(c, 12, 16, .{ .color = if (hit.hovered()) k.text else k.muted }));
     if (clicked) @import("app_mcp_apps.zig").openFromPart(a, owner, p.id, m, p.output, p.saved_view);
+}
+
+/// What the row's app ran without asking, because its server marks those
+/// tools read-only: one quiet line each, at the caption size in the muted
+/// color, under the row's own text ("list_seats ran · read-only").
+fn readOnlyRuns(c: *ui.Context, a: *App, k: theme.Colors, chat: []const u8, part_id: []const u8) void {
+    const apps = @import("app_mcp_apps.zig");
+    var buf: [apps.max_read_only_runs]apps.ReadOnlyRun = undefined;
+    const runs = apps.readOnlyRunsFor(a, chat, part_id, &buf);
+    if (runs.len == 0) return;
+    ui.key(c, c.print("read-only-runs/{s}", .{part_id}));
+    const box = ui.div(c).column().wFull().pl(6).pb(4).gap(2);
+    defer box.end();
+    for (runs) |r| {
+        const line = c.alloc().alloc(u8, 200) catch return;
+        ui.text(c, apps.readOnlyLine(line, r), kit.tabular(kit.style(c, 11, 16, .{ .color = if (r.failed) k.danger_muted else k.muted })));
+    }
 }
 
 fn rowImpl(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, p: *const tr.Part, parent: ?[]const u8, arrival: Arrival) void {
@@ -190,7 +208,6 @@ fn rowImpl(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, p: *con
             defer top.end();
             ui.text(c, p.chip, kit.style(c, 12.5, 18, .{ .weight = .medium, .color = color }));
             ui.spacer(c);
-            openAppButton(c, a, k, p, parent, 18);
             if (has_trail) chrome.trailCompact(c, k, result, if (result.washed()) arrival.row.wash(c.time, c.reduced_motion) else 1, true);
             if (has_chevron) {
                 const slot = ui.div(c).row().size(14, 14).center();
@@ -213,6 +230,13 @@ fn rowImpl(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, p: *con
                 kit.ellipsisText(c, raw, kit.style(c, 12, 18, .{ .mono = true, .color = k.text.alpha(0.84) }), room);
             }
             if (running and !c.reduced_motion) kit.loaderFrame(c, 0.080);
+        }
+        // Narrow: the launcher gets its own line, so its 32 pt target
+        // never reaches into the lines around it.
+        if (p.mcp_app != null and parent != null) {
+            const line = ui.div(c).row().wFull().h(32).itemsCenter();
+            defer line.end();
+            openAppButton(c, a, k, p, parent, 32);
         }
     } else {
         var head = ui.div(c).row().wFull().h(rules.row_height - 4).px(6).gap(8).itemsCenter().rounded(if (running or ag_running) 8 else 4).control();
@@ -257,6 +281,7 @@ fn rowImpl(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, p: *con
             if (linked) icons.icon(c, .@"arrow-up-right", 11, k.muted.alpha(0.8), 0) else chrome.chevron(c, k, open, 12);
         }
     }
+    if (p.mcp_app != null) if (parent) |chat| readOnlyRuns(c, a, k, chat, p.id);
     if (!has_detail) return;
     const fold_id = state.key(parent, detail_key, "detail-fold");
     const initial_height = if (is_todo_list) 8 + @as(f32, @floatFromInt(p.todo_items.len)) * 23 else 8 + @as(f32, @floatFromInt(@min(24, std.mem.count(u8, p.invocation, "\n") + @intFromBool(p.invocation.len > 0)) + @min(24, std.mem.count(u8, p.output, "\n") + @intFromBool(p.output.len > 0)) + p.stats.len)) * 18;

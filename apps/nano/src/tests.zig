@@ -153,6 +153,7 @@ test {
     _ = @import("markdown.zig");
     _ = @import("markdown_html.zig");
     _ = @import("view_markdown.zig");
+    _ = @import("tests_markdown_polish.zig");
     _ = @import("highlight.zig");
     _ = @import("graff_worktree.zig");
     _ = @import("view_session_footer.zig");
@@ -208,6 +209,7 @@ test {
     _ = @import("mcp_app_host.zig");
     _ = @import("app_mcp_apps.zig");
     _ = @import("tests_mcp_app_host.zig");
+    _ = @import("tests_ui_mcp_app_rows.zig");
     _ = @import("tests_browser_ownership_deep.zig");
     _ = @import("preview_consumers.zig");
     _ = @import("tests_preview_consumers.zig");

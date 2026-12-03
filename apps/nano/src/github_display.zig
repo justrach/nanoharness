@@ -188,6 +188,42 @@ pub fn labelsThatFit(widths: []const f32, room: f32, gap: f32) usize {
     return widths.len;
 }
 
+/// A changed file's counts as one line of words, "+342 −57", with where
+/// each count sits so the view can give it its diff hue. One text rather
+/// than a text per count, so the counts wrap at the space (or, past that,
+/// between digits) inside a narrow pane instead of running past it.
+pub const FileCounts = struct {
+    text: []const u8,
+    /// Byte ranges of the additions and the deletions in `text`.
+    additions: ?[2]u32 = null,
+    deletions: ?[2]u32 = null,
+};
+
+/// A zero is noise: an added file has no deletions to count. Additions
+/// show when there are some or when nothing was deleted (so a file always
+/// shows a count); deletions only when there are some. `buf` holds at
+/// least 48 bytes.
+pub fn fileCounts(buf: []u8, adds: u64, dels: u64) FileCounts {
+    var out: FileCounts = .{ .text = "" };
+    var n: usize = 0;
+    if (adds > 0 or dels == 0) {
+        const s = std.fmt.bufPrint(buf[n..], "+{d}", .{adds}) catch return .{ .text = "" };
+        out.additions = .{ @intCast(n), @intCast(n + s.len) };
+        n += s.len;
+    }
+    if (dels > 0) {
+        if (n > 0) {
+            buf[n] = ' ';
+            n += 1;
+        }
+        const s = std.fmt.bufPrint(buf[n..], "−{d}", .{dels}) catch return .{ .text = "" };
+        out.deletions = .{ @intCast(n), @intCast(n + s.len) };
+        n += s.len;
+    }
+    out.text = buf[0..n];
+    return out;
+}
+
 /// What an activity entry is, from the provider's event words
 /// ("commented", "reviewed: approved", "committed", "labeled", …).
 pub const Event = enum { comment, approved, changes_requested, review, commit, label, merge, close, reopen, other };

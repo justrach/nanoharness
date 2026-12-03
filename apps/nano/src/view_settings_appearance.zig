@@ -746,7 +746,7 @@ fn fontOptions() [font_families.len]groups.Option {
 }
 
 /// The page's first card: the interface font, its size, and how wide a
-/// conversation runs. Code and terminal keep Geist Mono, said once under it.
+/// conversation runs. Code and terminal keep Nanosans Mono, said once under it.
 fn typographyCard(c: *ui.Context, a: *App, k: theme.Colors) void {
     const settings_mod = @import("settings.zig");
     {
@@ -777,7 +777,7 @@ fn typographyCard(c: *ui.Context, a: *App, k: theme.Colors) void {
     {
         const note = ui.div(c).row().wFull();
         defer note.end();
-        ui.text(c, "Code and terminal use Geist Mono.", set.st(c, 12, .{ .color = k.muted }));
+        ui.text(c, c.print("Code and terminal use {s}.", .{theme.face(.code).family}), set.st(c, 12, .{ .color = k.muted }));
     }
 }
 
@@ -1081,7 +1081,7 @@ test "appearance: Typography is the page's first section and holds the font, siz
     const width_row = rowAround(c, textIndex(c, "Conversation width").?).?;
     try testing.expectEqual(c.node(font_row).parent, c.node(size_row).parent);
     try testing.expectEqual(c.node(font_row).parent, c.node(width_row).parent);
-    try testing.expect(f.t.hasText("Code and terminal use Geist Mono."));
+    try testing.expect(f.t.hasText("Code and terminal use Nanosans Mono."));
 }
 
 test "appearance: a row that only says a setting can't change is gone" {

@@ -226,8 +226,8 @@ fn summary(c: *ui.Context, a: *App, k: theme.Colors, d: panels.Diff) void {
         .branch => c.print("{d} Changed file{s} vs {s}", .{ n, s, p.base_ref }),
         .turn => c.print("{d} Changed file{s} this turn", .{ n, s }),
     }, .{ .size = 12, .color = k.muted });
-    ui.text(c, c.print("+{d}", .{d.additions}), .{ .size = 11, .mono = true, .tabular = true, .color = k.diff_add });
-    ui.text(c, c.print("−{d}", .{d.deletions}), .{ .size = 11, .mono = true, .tabular = true, .color = k.diff_del });
+    ui.text(c, c.print("+{d}", .{d.additions}), theme.roleStyle(.numeric, .{ .size = 11, .color = k.diff_add }));
+    ui.text(c, c.print("−{d}", .{d.deletions}), theme.roleStyle(.numeric, .{ .size = 11, .color = k.diff_del }));
     if (n > 0) {
         const rev = panels.reviewedCount(p, d.files);
         const all_rev = rev == n;
@@ -353,8 +353,8 @@ fn fileHeader(c: *ui.Context, a: *App, k: theme.Colors, f: *const diff.File, fil
                 panels.toggleReviewed(a, f.*);
             }
         }
-        ui.text(c, c.print("+{d}", .{f.additions}), .{ .size = 11, .mono = true, .tabular = true, .color = k.diff_add });
-        ui.text(c, c.print("−{d}", .{f.deletions}), .{ .size = 11, .mono = true, .tabular = true, .color = k.diff_del });
+        ui.text(c, c.print("+{d}", .{f.additions}), theme.roleStyle(.numeric, .{ .size = 11, .color = k.diff_add }));
+        ui.text(c, c.print("−{d}", .{f.deletions}), theme.roleStyle(.numeric, .{ .size = 11, .color = k.diff_del }));
         if (!pill_clicked and h.clicked()) {
             p.selected_diff_file = file_ix;
             panels.toggleFold(a, f.path);

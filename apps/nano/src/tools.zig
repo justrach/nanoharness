@@ -27,6 +27,32 @@ pub fn runs(buf: []Run, parts: []const tr.Part) []Run {
     return buf[0..n];
 }
 
+/// A call whose result ships a live MCP app (its "Open app"): what the
+/// person came for, so it never folds into a group of calls.
+pub fn holdsApp(p: *const tr.Part) bool {
+    return p.kind == .tool and p.mcp_app != null;
+}
+
+pub const Split = struct { held: []tr.Part, apps: []tr.Part };
+
+/// A group run's parts in two, each in order: what the group holds, and the
+/// app calls (`holdsApp`) drawn as their own rows directly below it.
+/// `held` and `apps` each have room for `parts.len`.
+pub fn splitApps(held: []tr.Part, apps: []tr.Part, parts: []const tr.Part) Split {
+    var h: usize = 0;
+    var n: usize = 0;
+    for (parts) |*p| {
+        if (holdsApp(p)) {
+            apps[n] = p.*;
+            n += 1;
+        } else {
+            held[h] = p.*;
+            h += 1;
+        }
+    }
+    return .{ .held = held[0..h], .apps = apps[0..n] };
+}
+
 fn foldable(p: tr.Part) bool {
     return p.kind == .reasoning or (p.kind == .tool and !p.agent and p.saved_view == null);
 }
@@ -197,6 +223,56 @@ test "labels read as the desktop's" {
     try testing.expectEqualStrings("Edited 2 files", label(&b, &edits));
     const thought = [_]tr.Part{part(.reasoning, .unknown, "", false)};
     try testing.expectEqualStrings("Thought process", label(&b, &thought));
+}
+
+fn appPart(id: []const u8, call_server: []const u8) tr.Part {
+    var p = part(.tool, .mcp, "", false);
+    p.id = @constCast(id);
+    p.mcp_server = @constCast(call_server);
+    p.mcp_app = .{
+        .server_name = @constCast("seatmap"),
+        .resource_uri = @constCast("ui://seatmap/board.html"),
+        .tool_name = @constCast("list_seats"),
+    };
+    return p;
+}
+
+test "a run's app calls leave its group, and its label counts only what it holds" {
+    var b: [128]u8 = undefined;
+    var read = part(.tool, .readFile, "notes/offsite.md", false);
+    read.id = @constCast("read");
+    var count = part(.tool, .exec, "", false);
+    count.id = @constCast("count");
+    var later = part(.tool, .exec, "", false);
+    later.id = @constCast("later");
+    const ps = [_]tr.Part{ read, appPart("seats", "seatmap"), count, later };
+    try testing.expect(holdsApp(&ps[1]));
+    for ([_]usize{ 0, 2, 3 }) |i| try testing.expect(!holdsApp(&ps[i]));
+    // An app call never splits a run in two: the run stays one group.
+    var rb: [8]Run = undefined;
+    const r = runs(&rb, &ps);
+    try testing.expectEqual(@as(usize, 1), r.len);
+    var held: [4]tr.Part = undefined;
+    var apps: [4]tr.Part = undefined;
+    const s = splitApps(&held, &apps, &ps);
+    try testing.expectEqual(@as(usize, 3), s.held.len);
+    try testing.expectEqualStrings("read", s.held[0].id);
+    try testing.expectEqualStrings("count", s.held[1].id);
+    try testing.expectEqualStrings("later", s.held[2].id);
+    try testing.expectEqual(@as(usize, 1), s.apps.len);
+    try testing.expectEqualStrings("seats", s.apps[0].id);
+    try testing.expectEqualStrings("Ran 2 commands · read 1 file", label(&b, s.held));
+    // A run that is only an app call holds nothing: just its row.
+    const only = [_]tr.Part{appPart("seats", "seatmap")};
+    const o = splitApps(&held, &apps, &only);
+    try testing.expectEqual(@as(usize, 0), o.held.len);
+    try testing.expectEqual(@as(usize, 1), o.apps.len);
+    // Reasoning and a plain MCP call (no app) stay in the group.
+    var plain = part(.tool, .mcp, "", false);
+    plain.id = @constCast("plain");
+    var thought = part(.reasoning, .unknown, "", false);
+    thought.id = @constCast("thought");
+    try testing.expect(!holdsApp(&plain) and !holdsApp(&thought));
 }
 
 test "text ends a group" {

@@ -413,13 +413,10 @@ fn files(c: *ui.Context, a: *App, k: theme.Colors, page: flow.Page) void {
                 kit.ellipsisText(c, file.filename, .{ .size = kit.text_body, .line_height = 16, .mono = true, .weight = .medium, .color = k.text }, room);
             }
             {
-                const stats = ui.div(c).row().pl(20).gap(6).itemsCenter();
+                const stats = ui.div(c).row().wFull().pl(20).gap(6).itemsCenter();
                 defer stats.end();
                 kit.statusChip(c, k, file.status, .{ .tone = fileStatusTone(file.status) });
-                const st: ui.TextStyle = .{ .size = kit.text_caption, .line_height = 14, .mono = true, .tabular = true, .weight = .medium };
-                // A zero is noise: an added file has no deletions to count.
-                if (file.additions > 0 or file.deletions == 0) ui.text(c, c.print("+{d}", .{file.additions}), withColor(st, k.diff_add));
-                if (file.deletions > 0) ui.text(c, c.print("−{d}", .{file.deletions}), withColor(st, k.diff_del));
+                fileCounts(c, k, file.additions, file.deletions);
             }
             if (activated) s.expanded_file = if (expanded) null else i;
         }
@@ -446,10 +443,24 @@ fn files(c: *ui.Context, a: *App, k: theme.Colors, page: flow.Page) void {
     }
 }
 
-fn withColor(st: ui.TextStyle, color: ui.Color) ui.TextStyle {
-    var out = st;
-    out.color = color;
-    return out;
+/// "+342 −57" beside a file's status: one wrapping text in the numeric
+/// face, each count in its diff hue, so large counts break onto a second
+/// line within the card rather than run past a narrow pane.
+fn fileCounts(c: *ui.Context, k: theme.Colors, adds: u64, dels: u64) void {
+    const buf = c.alloc().alloc(u8, 48) catch return;
+    const counts = display.fileCounts(buf, adds, dels);
+    var spans: [2]ui.Span = undefined;
+    var n: usize = 0;
+    if (counts.additions) |r| {
+        spans[n] = .{ .start = r[0], .end = r[1], .color = k.diff_add };
+        n += 1;
+    }
+    if (counts.deletions) |r| {
+        spans[n] = .{ .start = r[0], .end = r[1], .color = k.diff_del };
+        n += 1;
+    }
+    const kept = c.alloc().dupe(ui.Span, spans[0..n]) catch return;
+    ui.richText(c, counts.text, kept, theme.roleStyle(.numeric, .{ .size = kit.text_caption, .line_height = 14, .weight = .medium, .wrap = true, .color = k.muted }));
 }
 
 fn fileStatusTone(status: []const u8) kit.Tone {

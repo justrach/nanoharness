@@ -2,7 +2,7 @@
 //! Surface treatment is resolved separately; the sidebar shares the shell,
 //! while rounded conversation panels use the background writing plane.
 //! Nanosans interface type by default (Geist and System selectable in
-//! Settings -> Appearance); Geist Mono for code.
+//! Settings -> Appearance); Nanosans Mono for code (`face`).
 const nanoui = @import("nanoui");
 const Color = nanoui.ui.Color;
 
@@ -299,14 +299,61 @@ pub fn ui(dark: bool) nanoui.ui.Theme {
     t.track = k.raised;
     t.danger = k.danger;
     t.success = k.success;
-    t.font = "Nanosans";
-    t.mono_font = "Geist Mono";
+    t.font = face(.interface).family;
+    t.mono_font = face(.code).family;
     return t;
+}
+
+/// What a run of text is for, which decides its face (DESIGN.md, "Type,
+/// rhythm, and shape"). iOS states the same table in `Theme.face(_:)`.
+pub const TypeRole = enum {
+    /// Sidebar, tabs, buttons, settings, transcript prose, the composer.
+    interface,
+    /// Code blocks, inline code, diffs, terminal and tool output, and paths
+    /// and commands shown as code.
+    code,
+    /// Numbers that change or line up in columns: timers ("Worked for 17m
+    /// 31s"), token and cost counters, diff stats, badges, table columns.
+    numeric,
+    /// Display math, drawn by the native math engine, not nanoui.
+    math,
+};
+
+/// A role's face: its family, and the text-style switches that select it.
+pub const Face = struct {
+    /// The default family; `.interface` and `.numeric` follow the person's
+    /// Interface font choice instead when they made one.
+    family: []const u8,
+    /// `TextStyle.mono`: the theme's mono family.
+    mono: bool = false,
+    /// `TextStyle.tabular`: OpenType `tnum`, every digit as wide.
+    tabular: bool = false,
+};
+
+/// One rule for every role. `case` is not in it: in Nanosans it only moves
+/// three combining overlay marks (U+0335, U+0337, U+0338), nothing an
+/// all-caps label holds. Nor is `ss05`: the serifed capital I stays.
+pub fn face(role: TypeRole) Face {
+    return switch (role) {
+        .interface => .{ .family = "Nanosans" },
+        .code => .{ .family = "Nanosans Mono", .mono = true },
+        .numeric => .{ .family = "Nanosans", .tabular = true },
+        .math => .{ .family = "STIX Two Math" },
+    };
+}
+
+/// `base` set in `role`'s face.
+pub fn roleStyle(role: TypeRole, base: nanoui.ui.TextStyle) nanoui.ui.TextStyle {
+    const f = face(role);
+    var out = base;
+    out.mono = f.mono;
+    out.tabular = f.tabular;
+    return out;
 }
 
 var fonts_registered = false;
 
-/// Bundled Nanosans, Geist, and Geist Mono registered before any window:
+/// Bundled Nanosans, Geist, and Nanosans Mono registered before any window:
 /// most Macs don't have them installed, and a missing family falls back
 /// to the system's font.
 pub fn registerFonts() void {
