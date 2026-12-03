@@ -106,9 +106,11 @@ jobs:
   upload:
     needs: [macos-runner, verify]
     if: always() && github.ref == 'refs/heads/main' && (needs.verify.result == 'success' || needs.verify.result == 'skipped')
-    # Prefer the local M3 Mac runner (Xcode 27.1 / iOS 27.1 SDK) when online;
-    # fall back to GitHub's xcode-27 image when offline.
-    runs-on: ${{ needs.macos-runner.outputs.label || 'xcode-27' }}
+    # Always GitHub's xcode-27 image, never the self-hosted Mac runner:
+    # automatic signing installs a development certificate in the default
+    # keychain, and the self-hosted runner has none ("A default keychain could
+    # not be found."). verify does no signing and still prefers that runner.
+    runs-on: xcode-27
     timeout-minutes: 45
     env:
       # The iOS team's Admin key, kept apart from the Developer-role
