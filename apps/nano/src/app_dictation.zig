@@ -871,6 +871,7 @@ const testing = std.testing;
 test "worker lifecycle discards pending dictation probe and session events on shutdown" {
     var a: App = .init(testing.allocator, testing.io, 1);
     defer a.deinit();
+    setProvider(&a, .codex);
     const codex = try testing.allocator.dupe(u8, "synthetic-codex");
     const helper = testing.allocator.dupe(u8, "synthetic-helper") catch |err| {
         testing.allocator.free(codex);
@@ -885,6 +886,7 @@ test "worker lifecycle discards pending dictation probe and session events on sh
     a.workers.post(&job.message);
     sink(&a, .{ .segment = "words to discard" });
     a.stopWorkers();
+    try testing.expectEqual(@as(u8, 0), a.dictation.probed.load(.acquire));
     try testing.expect(!shown(&a));
     try testing.expectEqualStrings("", a.composer.text());
 }
