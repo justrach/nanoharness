@@ -6,6 +6,7 @@ const nanoui = @import("nanoui");
 const ui = nanoui.ui;
 const App = @import("app.zig").App;
 const setup = @import("view_setup.zig");
+const shortcuts = @import("shortcuts.zig");
 const S = ui.Shortcut;
 
 const testing = std.testing;
@@ -166,6 +167,127 @@ test "Return walks the questions; Escape goes back; the answers land" {
     try testing.expectEqualStrings("graff", h.a.new_harness);
     try testing.expect(!h.a.settings.get(.notifications_enabled));
     try testing.expect(std.mem.startsWith(u8, h.a.composer.text(), "Tour this project"));
+}
+
+const ready_shortcut_names = [_][]const u8{ "Command palette", "New chat", "Split chat right" };
+const mac = @import("builtin").os.tag == .macos;
+const palette_badge = if (mac) "⌘K" else "Ctrl+K";
+const new_chat_default = if (mac) "⌘T" else "Ctrl+T";
+const new_chat_fallback = if (mac) "⌘N" else "Ctrl+N";
+const split_right_default = if (mac) "⌘D" else "Ctrl+D";
+const new_chat_remapped = if (mac) "⇧⌘Y" else "Ctrl+Shift+Y";
+const split_right_remapped = if (mac) "⌃⌥Right" else "Ctrl+Alt+Right";
+
+fn setReadyBinding(a: *App, key: []const u8, combo: []const u8) !void {
+    for (shortcuts.all) |entry| if (entry.slot == null and std.mem.eql(u8, entry.key, key)) {
+        a.settings.setCombo(entry, combo);
+        return;
+    };
+    return error.UnknownAction;
+}
+
+fn readyText(t: *const ui.Tester, text: []const u8) !u32 {
+    var index: ?u32 = null;
+    for (t.ctx.nodes.items, 0..) |node, i| switch (node.content) {
+        .text => |content| if (std.mem.eql(u8, text, content.str)) {
+            if (index != null) {
+                std.debug.print("Ready draws {s} twice\n", .{text});
+                return error.DuplicateReadyText;
+            }
+            index = @intCast(i);
+        },
+        else => {},
+    };
+    return index orelse {
+        std.debug.print("Ready did not draw {s}\n", .{text});
+        return error.MissingReadyText;
+    };
+}
+
+fn containsNode(t: *const ui.Tester, ancestor: u32, node: u32) bool {
+    var at = node;
+    while (at != std.math.maxInt(u32)) : (at = t.ctx.nodes.items[at].parent) {
+        if (at == ancestor) return true;
+    }
+    return false;
+}
+
+/// Each displayed key belongs to its action's group, below both starter prompts.
+fn expectReadyShortcuts(t: *ui.Tester, new_chat: []const u8, split_right: ?[]const u8) !void {
+    const tour = t.findText("Tour this project") orelse return error.MissingTourPrompt;
+    const bug = t.findText("Fix a small bug") orelse return error.MissingBugPrompt;
+    const prompts_bottom = @max(tour.y + tour.h, bug.y + bug.h);
+    var labels: [ready_shortcut_names.len]u32 = undefined;
+    for (ready_shortcut_names, &labels) |name, *label| label.* = try readyText(t, name);
+    const badges = [_]?[]const u8{ palette_badge, new_chat, split_right };
+    const nodes = t.ctx.nodes.items;
+    for (labels, badges) |label, badge| {
+        try testing.expect(nodes[label].rect.y >= prompts_bottom);
+        if (badge) |keys| {
+            const cap = try readyText(t, keys);
+            try testing.expect(nodes[cap].rect.y >= prompts_bottom);
+            var group = nodes[label].parent;
+            while (!containsNode(t, group, cap)) : (group = nodes[group].parent) {}
+            for (labels) |other| {
+                if (other == label) continue;
+                try testing.expect(!containsNode(t, group, other));
+            }
+        }
+    }
+}
+
+test "Ready shortcut hints show the three platform defaults underneath both starter prompts" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    setup.open(&h.a, 3);
+    h.t.settle(1);
+    for (ready_shortcut_names) |name| try testing.expect(!h.t.hasText(name));
+
+    h.press(.{ .key = S.enter });
+    try testing.expect(h.t.hasText("Your first agent is ready"));
+    try expectReadyShortcuts(&h.t, new_chat_default, split_right_default);
+}
+
+test "Ready shortcut hints follow both live remaps and keep the fixed command palette key" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    setup.open(&h.a, 4);
+    h.t.settle(1);
+
+    try setReadyBinding(&h.a, "newSession", "mod-shift-y");
+    try setReadyBinding(&h.a, "splitTerminal", "ctrl-alt-right");
+    h.t.settle(1);
+    try expectReadyShortcuts(&h.t, new_chat_remapped, split_right_remapped);
+    try testing.expect(!h.t.hasText(new_chat_default));
+    try testing.expect(!h.t.hasText(new_chat_fallback));
+    try testing.expect(!h.t.hasText(split_right_default));
+
+    h.press(.{ .key = S.escape });
+    for (ready_shortcut_names) |name| try testing.expect(!h.t.hasText(name));
+    h.press(.{ .key = S.enter });
+    try expectReadyShortcuts(&h.t, new_chat_remapped, split_right_remapped);
+}
+
+test "Ready shortcut hints show the New chat fallback and remove stale keys when bindings are cleared" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    try setReadyBinding(&h.a, "splitTerminal", "ctrl-alt-right");
+    setup.open(&h.a, 4);
+    h.t.settle(1);
+
+    try setReadyBinding(&h.a, "newSession", "");
+    h.t.settle(1);
+    try expectReadyShortcuts(&h.t, new_chat_fallback, split_right_remapped);
+    try testing.expect(!h.t.hasText(new_chat_default));
+
+    try setReadyBinding(&h.a, "splitTerminal", "");
+    h.t.settle(1);
+    try expectReadyShortcuts(&h.t, new_chat_fallback, null);
+    try testing.expect(!h.t.hasText(split_right_default));
+    try testing.expect(!h.t.hasText(split_right_remapped));
 }
 
 test "Skip setup leaves the defaults alone" {

@@ -1,0 +1,26 @@
+{
+  "width": 1200,
+  "height": 780,
+  "dark": false,
+  "surface": "opaque",
+  "setupStep": 3,
+  "harnesses": [
+    {"id": "graff", "name": "Graff", "installed": true, "enabled": true}
+  ],
+  "steps": [
+    {"expect": "Ping you when it needs you?"},
+    {"expectNot": "Command palette"},
+    {"press": "enter"},
+    {"expect": "Your first agent is ready"},
+    {"expect": "Tour this project"},
+    {"expect": "Fix a small bug"},
+    {"snap": "ready"},
+    {"expect": "Command palette"},
+    {"expect": "New chat"},
+    {"expect": "Split chat right"},
+    {"click": "Tour this project"},
+    {"press": "enter"},
+    {"expectNot": "Your first agent is ready"},
+    {"expect": "Tour this project and tell me how it fits together"}
+  ]
+}
