@@ -147,6 +147,71 @@ pub fn paneRowShown(a: *const App) bool {
     return s.axis == .horizontal and !s.zoomed and strip.layoutExpanded(a) == null and s.panes.items.len > 1;
 }
 
+pub fn windowedPeekOpen(a: *const App) bool {
+    return !a.view.full_screen and paneRowShown(a) and a.view.strip.workspace_peek == a.tabs.active;
+}
+
+pub fn dismissWindowedPeek(a: *App) void {
+    a.view.strip.workspace_peek = null;
+    a.view.strip.workspace_edge_inside = true;
+}
+
+pub fn updateWindowedPeek(c: *ui.Context, a: *App) void {
+    const state = &a.view.strip;
+    if (a.view.full_screen or !paneRowShown(a)) {
+        state.workspace_peek = null;
+        state.workspace_edge_inside = false;
+        return;
+    }
+    const mouse = c.input.mouse;
+    const at_edge = mouse.y > 0 and mouse.y <= 2.5 and mouse.x >= a.view.sidebar_width and mouse.x < c.size.w - caption.trailing;
+    const entered = at_edge and !state.workspace_edge_inside;
+    state.workspace_edge_inside = at_edge;
+    if (state.workspace_peek != a.tabs.active) state.workspace_peek = null;
+    if (@import("view.zig").menuKeepsKeys(a)) return;
+    if (windowedPeekOpen(a)) {
+        // An editing event or press still reaches the underlying pane.
+        const typing = c.focus != 0 and c.focus == a.view.composer_id and (c.input.chars.len > 0 or c.input.ops.len > 0);
+        const pane_press = c.input.pressed and (mouse.y >= chrome.header_height + chrome.tab_height or mouse.x < a.view.sidebar_width);
+        if (typing or pane_press) {
+            dismissWindowedPeek(a);
+            a.redraw();
+        }
+    } else if (entered and c.input.window_active and !c.input.down and !c.input.released) {
+        state.workspace_peek = a.tabs.active;
+        a.redraw();
+    }
+}
+
+fn windowedPeekHandle(c: *ui.Context, a: *App, k: theme.Colors, open: bool) void {
+    const begin = a.view.sidebar_width + @max(strip.leftInset(a), a.view.chrome.leading);
+    const end = c.size.w - caption.trailing - trailingReserve(a);
+    const w = @min(96, end - begin);
+    if (w < 20) return;
+    const centered = (c.size.w + a.view.sidebar_width - w) / 2;
+    const x = std.math.clamp(centered, begin, end - w);
+    const label = if (open) "Hide workspace tabs" else "Show workspace tabs";
+    const state = if (open) session_state.State.idle else hiddenWorkspacesState(a, 0, 0).state;
+    const needs_attention = session_state.wantsYou(state);
+    const name = if (needs_attention) c.print("{s} · {s}", .{ label, session_state.look(state).label.? }) else label;
+    ui.key(c, "windowed-workspace-peek-handle");
+    const hit = tip.on(ui.div(c).fixed().offset(x, (chrome.header_height - 32) / 2)
+        .size(w, 32).center().rounded(16).layer(3).control(), k, .{ .text = name, .look = .tab, .delay = tip.delayFor(.title_bar) });
+    defer hit.end();
+    if (@import("control_behavior.zig").activate(c, hit, k, name, true, open) and !@import("view.zig").menuKeepsKeys(a)) {
+        if (open) dismissWindowedPeek(a) else a.view.strip.workspace_peek = a.tabs.active;
+        a.redraw();
+    }
+    const hot = hit.hovered();
+    const long: f32 = if (hot) 58 else 44;
+    ui.div(c).size(@min(w - 4, long), if (hot) @as(f32, 3) else 2.5).rounded(2)
+        .bg(k.ink(if (hot or open) 0.56 else 0.38)).end();
+    if (needs_attention and w >= 76) {
+        ui.div(c).absolute().offset((w + long) / 2 + 5, 13).size(6, 6).rounded(3)
+            .bg(status_view.color(k, session_state.look(state).role)).end();
+    }
+}
+
 pub fn layout(c: *ui.Context, a: *const App) Layout {
     const left = @max(strip.leftInset(a), a.view.chrome.leading);
     if (a.view.settings_open or strip.count(a) <= 1) return .{ .left = left };
@@ -230,57 +295,30 @@ pub fn draw(c: *ui.Context, a: *App, k: theme.Colors, lane: Layout, pane_widths:
     const other_pill_w: f32 = if (other_shown > 0) @min(128, @max(tab_min, max_other_budget / @as(f32, @floatFromInt(other_shown)) - 4)) else 0;
     const other_reserve: f32 = if (other_shown > 0) @as(f32, @floatFromInt(other_shown)) * (other_pill_w + 4) else 0;
     if (lane.pane_row) {
-        // Fullscreen's cards carry their own caption strips
-        // (`view_fullscreen_chrome.chatHeader`), so its top peek shows only
-        // the tabs row: the window's row of pane headers would land on the
-        // cards and name each pane a second time.
-        if (!a.view.full_screen) paneHeaderRow(c, a, k, lane, widths[0..n]);
-        ui.key(c, "instrument-workspaces");
-        const ws_n = a.tabs.items.items.len;
-        const active_ws = a.tabs.active;
-        // The single row's lane and window (`topRowLane`): opening or
-        // closing a split moves no tab and changes no "+N".
-        const row_lane = topRowLane(c, a, left, ws_n);
-        const ws_avail = row_lane.available;
-        const ws_win = singleWindow(ws_avail, ws_n, active_ws, row_lane.add_room);
-        a.view.strip.top_hidden = ws_win.hidden_count;
-        const actions = ui.div(c).fixed().offset(row_lane.x, 0)
-            .size(ws_avail, chrome.tab_height + chrome.tab_top)
-            .pt(chrome.top_pad).row().gap(tab_gap).itemsCenter().layer(2);
-        defer actions.end();
-        // Sizes first: while any tab's width eases, its neighbours follow the
-        // layout and don't also slide.
-        var sizes: [64]PillSize = undefined;
-        var any_moving = false;
-        const shown_n = @min(ws_win.win_end - ws_win.win_start, sizes.len);
-        for (0..shown_n) |i| {
-            const ws = ws_win.win_start + i;
-            const pill_w: f32 = if (ws == active_ws and ws_n == 1)
-                @min(ws_win.slot_w, @max(120, workspacePillNatural(c, a, ws)))
-            else
-                ws_win.slot_w;
-            sizes[i] = pillSize(c, a, ws, pill_w, 28);
-            any_moving = any_moving or sizes[i].moving;
+        if (a.view.full_screen) {
+            // Fullscreen's pane captions already live on its cards.
+            splitWorkspaceRow(c, a, k, left, null);
+        } else {
+            const peek = windowedPeekOpen(a);
+            const progress = std.math.clamp(ui.motion.springNumber(c, "windowed-workspace-peek", if (peek) 1 else 0, .spatial, .fast), 0, 1);
+            if (progress < 1) paneHeaderRow(c, a, k, lane, widths[0..n]);
+            windowedPeekHandle(c, a, k, peek);
+            if (progress > 0) {
+                const frame = a.view.chrome;
+                ui.key(c, "windowed-workspace-peek-frame");
+                const clip = ui.div(c).fixed().offset(frame.x, chrome.header_height)
+                    .size(frame.width, chrome.tab_height).clip().layer(3);
+                defer clip.end();
+                const drawer = ui.div(c).absolute().offset(0, chrome.tab_height * (progress - 1))
+                    .size(frame.width, chrome.tab_height).bg(k.shell.alpha(1)).control();
+                defer drawer.end();
+                _ = drawer.interaction();
+                splitWorkspaceRow(c, a, k, left, frame.x);
+            } else if (a.selected != null) {
+                // Keep the last titled pane current while its tab is tucked.
+                _ = workspaceTitleChat(a, a.tabs.active);
+            }
         }
-        {
-            const track = if (ws_n > 1) tabTrack(c, k) else null;
-            defer if (track) |t| t.end();
-            for (0..shown_n) |i| topWorkspacePill(c, a, k, ws_win.win_start + i, sizes[i], ws_win.win_start + i == active_ws, !any_moving);
-            a.view.strip.top_row_frame = c.frame;
-            moreChip(c, a, k, .{
-                .key = "split-workspace-overflow",
-                .hidden = ws_win.hidden_count,
-                .state = hiddenWorkspacesState(a, ws_win),
-                .h = 28,
-                .radius = 14,
-                .target = strip.active(a),
-                .pane = null,
-            });
-        }
-        // A split keeps its New tab even as Zen's only tab (the single row
-        // then shows a caption instead); one tab never overflows, so the
-        // window is the same either way.
-        if (row_lane.add_room > 0 or ws_n == 1) newTab(c, a, k);
         return;
     }
     const shared = @min(chrome.slot_max, chrome.sharedSlotRoom(@max(0, c.size.w - a.view.sidebar_width - other_reserve - lane.right), left, 8, n));
@@ -300,6 +338,57 @@ pub fn draw(c: *ui.Context, a: *App, k: theme.Colors, lane: Layout, pane_widths:
     }
     if (!columns) otherWorkspaces(c, a, k, other_shown, other_pill_w);
     newTab(c, a, k);
+}
+
+fn splitWorkspaceRow(c: *ui.Context, a: *App, k: theme.Colors, left: f32, peek_x: ?f32) void {
+    ui.key(c, "instrument-workspaces");
+    const ws_n = a.tabs.items.items.len;
+    const active_ws = a.tabs.active;
+    // The single row's lane and window (`topRowLane`): opening or
+    // closing a split moves no tab and changes no "+N".
+    const row_lane = topRowLane(c, a, left, ws_n);
+    const ws_avail = row_lane.available;
+    const ws_win = singleWindow(ws_avail, ws_n, active_ws, row_lane.add_room);
+    a.view.strip.top_hidden = ws_win.hidden_count;
+    const actions = if (peek_x) |x|
+        ui.div(c).absolute().offset(row_lane.x - x, 0).size(ws_avail, chrome.tab_height).row().gap(tab_gap).itemsCenter()
+    else
+        ui.div(c).fixed().offset(row_lane.x, 0).size(ws_avail, chrome.tab_height + chrome.tab_top)
+            .pt(chrome.top_pad).row().gap(tab_gap).itemsCenter().layer(2);
+    defer actions.end();
+    // Sizes first: while any tab's width eases, its neighbours follow the
+    // layout and don't also slide.
+    var sizes: [64]PillSize = undefined;
+    var any_moving = false;
+    const shown_n = @min(ws_win.win_end - ws_win.win_start, sizes.len);
+    for (0..shown_n) |i| {
+        const ws = ws_win.win_start + i;
+        const pill_w: f32 = if (ws == active_ws and ws_n == 1)
+            @min(ws_win.slot_w, @max(120, workspacePillNatural(c, a, ws)))
+        else
+            ws_win.slot_w;
+        sizes[i] = pillSize(c, a, ws, pill_w, 28);
+        any_moving = any_moving or sizes[i].moving;
+    }
+    {
+        const track = if (ws_n > 1) tabTrack(c, k) else null;
+        defer if (track) |t| t.end();
+        for (0..shown_n) |i| topWorkspacePill(c, a, k, ws_win.win_start + i, sizes[i], ws_win.win_start + i == active_ws, !any_moving);
+        a.view.strip.top_row_frame = c.frame;
+        moreChip(c, a, k, .{
+            .key = "split-workspace-overflow",
+            .hidden = ws_win.hidden_count,
+            .state = hiddenWorkspacesState(a, ws_win.win_start, ws_win.win_end),
+            .h = 28,
+            .radius = 14,
+            .target = strip.active(a),
+            .pane = null,
+        });
+    }
+    // A split keeps its New tab even as Zen's only tab (the single row
+    // then shows a caption instead); one tab never overflows, so the
+    // window is the same either way.
+    if (row_lane.add_room > 0 or ws_n == 1) newTab(c, a, k);
 }
 
 /// A windowed side-by-side split's row of pane headers, under the title bar.
@@ -674,7 +763,11 @@ fn topWorkspacePill(c: *ui.Context, a: *App, k: theme.Colors, ws: usize, size: P
     const pill_w = size.w;
     if (active) a.view.strip.top_pill_w = pill_w;
     ui.key(c, c.print("top-workspace-tab-{d}", .{ws}));
-    if (active) a.view.strip.top_active_x = if (c.rects.get(c.peekId(null))) |r| r.x else null;
+    if (active) {
+        const rect = c.rects.get(c.peekId(null));
+        a.view.strip.top_active_x = if (rect) |r| r.x else null;
+        if (windowedPeekOpen(a)) a.view.strip.active_tab_anchor = rect;
+    }
     const slide = tbm.slide(c, chromeMoving(c, a) or !slide_on);
     var pill = ui.div(c).row().size(pill_w, size.h).px(8).gap(6).itemsCenter().rounded(size.h / 2).clip().control().motion(slide);
     pill = applyTabBox(pill, k, tabStyle(k, active, false), active);
@@ -740,11 +833,12 @@ fn sidebarMoving(c: *ui.Context, a: *const App) bool {
     return tbm.sidebarSliding(c, a.view.sidebar_width);
 }
 
-/// The loudest state among the window's workspace tabs `win` leaves out.
-fn hiddenWorkspacesState(a: *const App, win: TabWindow) status_view.Loudest {
+/// The loudest state among the workspace tabs outside the visible range.
+fn hiddenWorkspacesState(a: *const App, start: usize, end: usize) status_view.Loudest {
     var out: status_view.Loudest = .{};
-    for (0..a.tabs.items.items.len) |ws| if (ws < win.win_start or ws >= win.win_end) {
+    for (0..a.tabs.items.items.len) |ws| if (ws < start or ws >= end) {
         const l = workspaceState(a, ws);
+        if (l.state == .needs_you) return l;
         if (session_state.rank(l.state) > session_state.rank(out.state)) out = l;
     };
     return out;
@@ -967,7 +1061,9 @@ fn slotBox(c: *ui.Context, a: *App, k: theme.Colors, target: strip.Panel, ix: us
     }
     defer box.end();
     if (strip.same(strip.pickerPanel(a), target)) {
-        if (c.rects.get(c.node(box.index).id)) |r| a.view.strip.active_tab_anchor = r;
+        if (c.rects.get(c.node(box.index).id)) |r| {
+            if (pane_row) a.view.strip.pane_header_anchor = r else a.view.strip.active_tab_anchor = r;
+        }
     }
     // A picker open on this tab follows it; its folder chip, below, wins.
     if (a.view.strip.menu == .folder and !a.view.strip.footer_folder and strip.same(a.view.strip.target, target)) {

@@ -33,6 +33,7 @@
     {"expect": "Maple copy is ready."},
     {"expect": "Juniper passes review."},
     {"expect": "Juniper review"},
+    {"hover": [650, 2]},
     {"expect": "Willow layout"},
     {"snap": "window"},
     {"press": "ctrl+cmd+f"},

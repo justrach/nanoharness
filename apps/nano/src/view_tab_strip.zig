@@ -45,13 +45,16 @@ pub const State = struct {
     /// opened this one, so that is the one it stays above.
     footer_second: bool = false,
     anchor: ?ui.Rect = null,
-    /// Active pane's top-strip folder control and tab rect from the previous frame,
-    /// so keyboard project-picker invocation stays anchored to the active tab.
+    /// Active pane's top-strip folder control and active tab rect from the
+    /// previous frame, for keyboard project-picker invocation.
     active_folder_anchor: ?ui.Rect = null,
     active_tab_anchor: ?ui.Rect = null,
-    /// Full screen has no tab slots: the focused chat's project chip in its
-    /// pane header, from the previous frame, or the header without one.
+    /// The focused pane's caption, or its project chip in fullscreen, from
+    /// the previous frame. It anchors the picker while workspace tabs hide.
     pane_header_anchor: ?ui.Rect = null,
+    /// The windowed side-by-side split whose workspace tabs are revealed.
+    workspace_peek: ?usize = null,
+    workspace_edge_inside: bool = false,
     /// The computer chip's own anchor, so a folder menu or the footer cannot
     /// move the device popover while it is open.
     device_anchor: ?ui.Rect = null,

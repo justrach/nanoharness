@@ -40,9 +40,30 @@ pub const Harness = struct {
         _ = h.t.shortcut(key);
         h.t.settle(1);
     }
-    fn topText(h: *Harness, text: []const u8) ?ui.Rect {
-        for (h.t.ctx.nodes.items) |node| switch (node.content) {
-            .text => |tx| if (std.mem.eql(u8, tx.str, text) and node.rect.y < chrome.header_height and node.rect.x >= h.a.view.sidebar_width) return node.rect,
+    pub fn revealWorkspaceTabs(h: *Harness) void {
+        if (h.a.view.full_screen or !strip.rendering.paneRowShown(&h.a)) return;
+        h.t.moveTo((h.t.ctx.size.w + h.a.view.sidebar_width) / 2, 90);
+        h.t.moveTo((h.t.ctx.size.w + h.a.view.sidebar_width) / 2, 1);
+        h.t.moveTo(1, 90);
+        h.t.settle(1);
+    }
+
+    pub fn inWorkspaceStrip(h: *Harness, ix: usize) bool {
+        const nodes = h.t.ctx.nodes.items;
+        if (!@import("view_tab_strip_render.zig").windowedPeekOpen(&h.a)) return nodes[ix].rect.y < chrome.header_height;
+        // The windowed peek is an overlay in the pane-heading band. Its own
+        // clip distinguishes its tabs from the pane headings underneath.
+        var at: usize = ix;
+        while (at != std.math.maxInt(u32)) : (at = nodes[at].parent) {
+            const node = nodes[at];
+            if (node.style.fixed and node.style.clip and node.style.layer == 3 and node.rect.y == chrome.header_height) return true;
+        }
+        return false;
+    }
+
+    pub fn topText(h: *Harness, text: []const u8) ?ui.Rect {
+        for (h.t.ctx.nodes.items, 0..) |node, ix| switch (node.content) {
+            .text => |tx| if (std.mem.eql(u8, tx.str, text) and h.inWorkspaceStrip(ix) and node.rect.x >= h.a.view.sidebar_width) return node.rect,
             else => {},
         };
         return null;
@@ -1030,7 +1051,7 @@ test "strip slot close button closes a tab and then its panel" {
     try testing.expectEqual(@as(usize, 2), h.a.tabs.layout().?.panes.items.len);
     try testing.expectEqual(@as(usize, 2), h.a.tabs.layout().?.groups[1].count());
     for (0..2) |closed| {
-        const slot = h.a.view.strip.active_tab_anchor orelse return error.MissingRightSlot;
+        const slot = h.a.view.strip.pane_header_anchor orelse return error.MissingRightSlot;
         try testing.expect(slot.y >= chrome.header_height and slot.y + slot.h <= h.a.view.chrome.y);
         h.t.moveTo(slot.x + slot.w / 2, slot.y + slot.h / 2);
         h.t.settle(1);
@@ -1839,15 +1860,15 @@ test "narrow side panel picker cards stay unclipped and topbar plus never overla
 
     // 2. Topbar `+` (`instrument-new-tab`) sits cleanly left of `Toggle side panel` with zero overlap,
     //    and all 4 split tabs stay evenly sized across the top bar.
+    h.revealWorkspaceTabs();
     const active_tab = h.a.view.strip.active_tab_anchor orelse return error.MissingActiveTabAnchor;
     try testing.expect(active_tab.w >= 100);
     var plus_rect: ?ui.Rect = null;
     var toggle_rect: ?ui.Rect = null;
     for (h.t.ctx.a11y_items.items) |item| {
         const r = h.t.ctx.rects.get(item.id) orelse continue;
-        if (r.y >= chrome.header_height) continue;
-        if (std.mem.eql(u8, item.label, "New tab")) plus_rect = r;
-        if (std.mem.eql(u8, item.label, "Toggle side panel")) toggle_rect = r;
+        if (std.mem.eql(u8, item.label, "New tab") and h.inWorkspaceStrip(item.node_index)) plus_rect = r;
+        if (std.mem.eql(u8, item.label, "Toggle side panel") and r.y < chrome.header_height) toggle_rect = r;
     }
     const plus = plus_rect orelse return error.MissingNewTabButton;
     const toggle = toggle_rect orelse return error.MissingSidePanelToggle;
@@ -2008,9 +2029,9 @@ fn browseTabBar() !void {
     defer h.deinit();
     h.a.settings.applyUiMode(.zen);
     const topPrefix = struct {
-        fn find(ctx: *ui.Context, side_w: f32, prefix: []const u8) ?ui.Rect {
-            for (ctx.nodes.items) |node| switch (node.content) {
-                .text => |tx| if (std.mem.startsWith(u8, tx.str, prefix) and node.rect.y < chrome.header_height and node.rect.x >= side_w) return node.rect,
+        fn find(harness: *Harness, prefix: []const u8) ?ui.Rect {
+            for (harness.t.ctx.nodes.items, 0..) |node, ix| switch (node.content) {
+                .text => |tx| if (std.mem.startsWith(u8, tx.str, prefix) and harness.inWorkspaceStrip(ix) and node.rect.x >= harness.a.view.sidebar_width) return node.rect,
                 else => {},
             };
             return null;
@@ -2057,32 +2078,7 @@ fn browseTabBar() !void {
     h.a.view.sidebar_width = 0;
     h.t.resize(1280, 680);
     h.t.settle(2);
-    if (std.c.getenv("NANO_TAB_POLISH_SNAP_DIR")) |dir| {
-        var buf: [1024]u8 = undefined;
-        if (std.fmt.bufPrint(&buf, "{s}/after-tab-bar-split.png", .{std.mem.span(dir)})) |path| {
-            h.t.screenshot(path) catch {};
-        } else |_| {}
-    }
-
-    // 1. Active split workspace stays in its true slot (index 2) rather than jumping to slot 0.
-    // Tabs are found by their titles' first word, as the single row's are
-    // below: the split row has the single row's room (`topRowLane`), and with
-    // Windows' caption buttons a 6-tab row cuts titles near nine characters.
-    const t0 = topPrefix(&h.t.ctx, h.a.view.sidebar_width, "Maple") orelse return error.MissingWorkspace0;
-    const t1 = topPrefix(&h.t.ctx, h.a.view.sidebar_width, "Alder") orelse return error.MissingWorkspace1;
-    // The active split tab keeps a titled pane's name while its focused pane
-    // is a new chat.
-    const t2 = topPrefix(&h.t.ctx, h.a.view.sidebar_width, "Willow") orelse return error.MissingActiveSplitTab;
-    const t3 = topPrefix(&h.t.ctx, h.a.view.sidebar_width, "Spruce") orelse return error.MissingWorkspace3;
-    const t4 = topPrefix(&h.t.ctx, h.a.view.sidebar_width, "Juniper") orelse return error.MissingWorkspace4;
-    const t5 = topPrefix(&h.t.ctx, h.a.view.sidebar_width, "Linden") orelse return error.MissingWorkspace5;
-    try testing.expect(t0.x < t1.x and t1.x < t2.x and t2.x < t3.x and t3.x < t4.x and t4.x < t5.x);
-
-    // 2. Only the active top workspace tab has a filled surface + border + shadow; the other 5 stay transparent.
-    var top_active: usize = 0;
-    var top_inactive: usize = 0;
-    var active_x: f32 = 0;
-    var rightmost_tab_right: f32 = 0;
+    // With the peek tucked away, just the focused pane header is tinted.
     var pane_active: usize = 0;
     var pane_inactive: usize = 0;
     var pane_active_x: f32 = 0;
@@ -2090,21 +2086,7 @@ fn browseTabBar() !void {
     for (h.t.ctx.nodes.items) |node| {
         const r = node.rect;
         if (!node.style.control) continue;
-        if (r.y < chrome.header_height and @abs(r.h - 28) < 0.5 and r.w >= 72) {
-            rightmost_tab_right = @max(rightmost_tab_right, r.x + r.w);
-            const bg = node.style.background orelse return error.MissingTabBackground;
-            if (bg.a > 0.5) {
-                try testing.expect(node.style.border != null);
-                try testing.expect(node.style.shadows.len > 0);
-                top_active += 1;
-                active_x = r.x;
-            } else {
-                try testing.expectEqual(@as(f32, 0), bg.a);
-                try testing.expect(node.style.border == null);
-                try testing.expectEqual(@as(usize, 0), node.style.shadows.len);
-                top_inactive += 1;
-            }
-        } else if (r.y >= chrome.header_height - 0.5 and r.y < h.a.view.chrome.y and @abs(r.h - chrome.tab_height) < 0.5 and @abs(node.style.radius - 6) < 0.5) {
+        if (r.y >= chrome.header_height - 0.5 and r.y < h.a.view.chrome.y and @abs(r.h - chrome.tab_height) < 0.5 and @abs(node.style.radius - 6) < 0.5) {
             const bg = node.style.background orelse return error.MissingPaneHeaderBackground;
             // The focused pane is tinted below the raised workspace pill.
             try testing.expectEqual(@as(usize, 0), node.style.shadows.len);
@@ -2121,18 +2103,65 @@ fn browseTabBar() !void {
             }
         }
     }
-    try testing.expectEqual(@as(usize, 1), top_active);
-    try testing.expectEqual(@as(usize, 5), top_inactive);
-    try testing.expect(active_x > t1.x and active_x < t3.x);
     try testing.expectEqual(@as(usize, 1), pane_active);
     try testing.expectEqual(@as(usize, 1), pane_inactive);
     try testing.expect(pane_active_x > pane_inactive_x);
+
+    h.revealWorkspaceTabs();
+    if (std.c.getenv("NANO_TAB_POLISH_SNAP_DIR")) |dir| {
+        var buf: [1024]u8 = undefined;
+        if (std.fmt.bufPrint(&buf, "{s}/after-tab-bar-split.png", .{std.mem.span(dir)})) |path| {
+            h.t.screenshot(path) catch {};
+        } else |_| {}
+    }
+
+    // 1. Active split workspace stays in its true slot (index 2) rather than jumping to slot 0.
+    // Tabs are found by their titles' first word, as the single row's are
+    // below: the split row has the single row's room (`topRowLane`), and with
+    // Windows' caption buttons a 6-tab row cuts titles near nine characters.
+    const t0 = topPrefix(&h, "Maple") orelse return error.MissingWorkspace0;
+    const t1 = topPrefix(&h, "Alder") orelse return error.MissingWorkspace1;
+    // The active split tab keeps a titled pane's name while its focused pane
+    // is a new chat.
+    const t2 = topPrefix(&h, "Willow") orelse return error.MissingActiveSplitTab;
+    const t3 = topPrefix(&h, "Spruce") orelse return error.MissingWorkspace3;
+    const t4 = topPrefix(&h, "Juniper") orelse return error.MissingWorkspace4;
+    const t5 = topPrefix(&h, "Linden") orelse return error.MissingWorkspace5;
+    try testing.expect(t0.x < t1.x and t1.x < t2.x and t2.x < t3.x and t3.x < t4.x and t4.x < t5.x);
+
+    // 2. Only the active top workspace tab has a filled surface + border + shadow; the other 5 stay transparent.
+    var top_active: usize = 0;
+    var top_inactive: usize = 0;
+    var active_x: f32 = 0;
+    var rightmost_tab_right: f32 = 0;
+    for (h.t.ctx.nodes.items, 0..) |node, ix| {
+        const r = node.rect;
+        if (!node.style.control) continue;
+        if (h.inWorkspaceStrip(ix) and @abs(r.h - 28) < 0.5 and r.w >= 72) {
+            rightmost_tab_right = @max(rightmost_tab_right, r.x + r.w);
+            const bg = node.style.background orelse return error.MissingTabBackground;
+            if (bg.a > 0.5) {
+                try testing.expect(node.style.border != null);
+                try testing.expect(node.style.shadows.len > 0);
+                top_active += 1;
+                active_x = r.x;
+            } else {
+                try testing.expectEqual(@as(f32, 0), bg.a);
+                try testing.expect(node.style.border == null);
+                try testing.expectEqual(@as(usize, 0), node.style.shadows.len);
+                top_inactive += 1;
+            }
+        }
+    }
+    try testing.expectEqual(@as(usize, 1), top_active);
+    try testing.expectEqual(@as(usize, 5), top_inactive);
+    try testing.expect(active_x > t1.x and active_x < t3.x);
 
     // 3. New-tab (+) button sits immediately after the tab run instead of pinned far right.
     var plus_rect: ?ui.Rect = null;
     for (h.t.ctx.a11y_items.items) |item| {
         const r = h.t.ctx.rects.get(item.id) orelse continue;
-        if (r.y < chrome.header_height and std.mem.eql(u8, item.label, "New tab")) {
+        if (h.inWorkspaceStrip(item.node_index) and std.mem.eql(u8, item.label, "New tab")) {
             plus_rect = r;
             break;
         }
@@ -2150,15 +2179,15 @@ fn browseTabBar() !void {
             h.t.screenshot(path) catch {};
         } else |_| {}
     }
-    const juniper = topPrefix(&h.t.ctx, h.a.view.sidebar_width, "Juniper") orelse return error.MissingActiveSingleTab;
-    const linden = topPrefix(&h.t.ctx, h.a.view.sidebar_width, "Linden") orelse return error.MissingTrailingSingleTab;
+    const juniper = topPrefix(&h, "Juniper") orelse return error.MissingActiveSingleTab;
+    const linden = topPrefix(&h, "Linden") orelse return error.MissingTrailingSingleTab;
     var single_active: usize = 0;
     var single_inactive: usize = 0;
     var single_active_r: ui.Rect = .{};
-    for (h.t.ctx.nodes.items) |node| {
+    for (h.t.ctx.nodes.items, 0..) |node, ix| {
         const r = node.rect;
         if (!node.style.control) continue;
-        if (r.y < chrome.header_height and @abs(r.h - 28) < 0.5 and r.w >= 72) {
+        if (h.inWorkspaceStrip(ix) and @abs(r.h - 28) < 0.5 and r.w >= 72) {
             const bg = node.style.background orelse return error.MissingSingleTabBackground;
             if (bg.a > 0.5) {
                 try testing.expect(node.style.border != null);
@@ -2191,8 +2220,8 @@ fn topBarButton(h: *Harness, label: []const u8) !ui.A11yItem {
     var found: ?ui.A11yItem = null;
     for (h.t.ctx.a11y_items.items) |item| {
         if (!std.mem.eql(u8, item.label, label)) continue;
-        const r = h.t.ctx.rects.get(item.id) orelse continue;
-        if (r.y >= chrome.header_height) continue;
+        if (!h.inWorkspaceStrip(item.node_index)) continue;
+        if (h.t.ctx.rects.get(item.id) == null) continue;
         try testing.expect(found == null);
         try testing.expectEqual(ui.A11yRole.button, item.role);
         try testing.expect(item.enabled and !item.hidden);
@@ -2215,6 +2244,7 @@ test "compact top tabs keep New tab with the run across selection split and over
     try testing.expect(h.topText("Beta") != null);
     h.a.splitPane(.horizontal);
     h.t.settle(2);
+    h.revealWorkspaceTabs();
     try testing.expectEqual(@as(usize, 2), h.a.tabs.layout().?.panes.items.len);
     try testing.expectApproxEqAbs(wide.x, (try topNewTabControl(&h)).x, 1);
     h.a.showTab(1);
@@ -2236,6 +2266,7 @@ test "compact top tabs keep New tab with the run across selection split and over
 
     h.a.showTab(0);
     h.t.settle(2);
+    h.revealWorkspaceTabs();
     try testing.expect(h.topText("+1") != null);
     const after_switch = try topNewTabControl(&h);
     try testing.expectApproxEqAbs(narrow.x, after_switch.x, 1);
@@ -2247,6 +2278,7 @@ test "compact top tabs keep New tab with the run across selection split and over
     h.a.closeTab(h.a.tabs.active);
     h.t.resize(1320, 620);
     h.t.settle(2);
+    h.revealWorkspaceTabs();
     const restored = try topNewTabControl(&h);
     try testing.expectApproxEqAbs(wide.x, restored.x, 1);
     h.t.click(restored.x + restored.w / 2, restored.y + restored.h / 2);
@@ -2262,11 +2294,11 @@ test "compact top tabs keep New tab with the run across selection split and over
 fn expectCompactTrack(h: *Harness, first: ui.Rect, last: ui.Rect) !void {
     const plus = try topNewTabControl(h);
     var tracks: usize = 0;
-    for (h.t.ctx.nodes.items) |node| {
+    for (h.t.ctx.nodes.items, 0..) |node, ix| {
         const r = node.rect;
         const bg = node.style.background orelse continue;
         if (bg.a <= 0 or node.style.radius <= 0) continue;
-        if (r.y >= chrome.header_height or r.h > chrome.header_height) continue;
+        if (!h.inWorkspaceStrip(ix) or r.h > chrome.header_height) continue;
         if (r.x > first.x or r.y > @min(first.y, last.y)) continue;
         if (r.y + r.h < @max(first.y + first.h, last.y + last.h)) continue;
         if (r.x + r.w < last.x + last.w) continue;
@@ -2287,6 +2319,7 @@ test "compact top tabs share one passive track under the workspace tabs" {
             h.a.splitPane(.horizontal);
             h.t.settle(2);
             try testing.expect(strip.rendering.paneRowShown(&h.a));
+            h.revealWorkspaceTabs();
         }
         const alpha = h.topText("Alpha") orelse return error.MissingAlphaTab;
         const beta = h.topText("Beta") orelse return error.MissingBetaTab;
@@ -2351,10 +2384,10 @@ const BrandedTopTab = struct {
 
     fn find(h: *Harness, title: []const u8) !BrandedTopTab {
         const nodes = h.t.ctx.nodes.items;
-        for (nodes) |node| switch (node.content) {
+        for (nodes, 0..) |node, ix| switch (node.content) {
             .text => |tx| {
                 if (!std.mem.eql(u8, tx.str, title) or node.rect.w <= 0 or
-                    node.rect.y >= chrome.header_height or node.rect.x < h.a.view.sidebar_width) continue;
+                    !h.inWorkspaceStrip(ix) or node.rect.x < h.a.view.sidebar_width) continue;
                 var parent = node.parent;
                 var control: ?u32 = null;
                 while (parent != std.math.maxInt(u32)) : (parent = nodes[parent].parent) {
@@ -2542,6 +2575,8 @@ test "top tab agent marks follow the split title while attention names its sourc
     defer view_status.test_drawn = null;
     h.t.settle(1);
 
+    h.revealWorkspaceTabs();
+
     const focused = try BrandedTopTab.find(&h, "Maple");
     const dot = try focused.attentionDot(&h);
     try testing.expectEqual(@as(?view_status.State, .needs_you), drawnFor(drawn.items, .tab, "a"));
@@ -2683,6 +2718,8 @@ test "workspace agent logo stack staggers bare marks and keeps its attention dot
     view_status.test_drawn = &drawn;
     defer view_status.test_drawn = null;
     h.t.settle(2);
+
+    h.revealWorkspaceTabs();
 
     const tab = try BrandedTopTab.find(&h, "Maple");
     const dot = try tab.attentionDot(&h);

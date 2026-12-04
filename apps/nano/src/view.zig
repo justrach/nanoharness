@@ -187,6 +187,7 @@ pub fn view(a: *App, c: *ui.Context) void {
     @import("view_attachment_drop.zig").prepare(a);
     if (!pasted_text.keys(c, a) and !@import("view_image_preview.zig").keys(c, a) and !@import("github_images.zig").keys(c, a)) keys(c, a);
     @import("view_fullscreen_chrome.zig").updatePeek(c, a);
+    if (shown == null) strip.rendering.updateWindowedPeek(c, a);
     c.setZoom(a.settings.uiFontSize() / 16.0);
     if (!a.offscreen and c.time < a.view.resize_until) c.frameIn(1.0 / 120.0);
     a.syncPeers();
@@ -1188,6 +1189,10 @@ fn keys(c: *ui.Context, a: *App) void {
     // A session menu or its dialog, over everything, takes Escape first.
     // An unobscured question owns Escape (Back); the no-menu fallback
     // must not consume it before the question's surface can see it.
+    if (strip.rendering.windowedPeekOpen(a) and !menuKeepsKeys(a) and c.shortcut(.{ .key = S.escape })) {
+        strip.rendering.dismissWindowedPeek(a);
+        return a.redraw();
+    }
     if (a.view.full_screen and a.view.fs_top_peek and !menuKeepsKeys(a) and c.shortcut(.{ .key = S.escape })) {
         a.view.fs_top_peek = false;
         return a.redraw();
