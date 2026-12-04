@@ -165,6 +165,21 @@
       "snap": "mcp-add-list-dark"
     },
     {
+      "press": "ctrl+cmd+f"
+    },
+    {
+      "wait": 0.8
+    },
+    {
+      "snap": "mcp-add-list-fullscreen-dark"
+    },
+    {
+      "press": "ctrl+cmd+f"
+    },
+    {
+      "wait": 0.8
+    },
+    {
       "click": "Add server"
     },
     {

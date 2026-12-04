@@ -118,7 +118,20 @@ fn no_secret_reaches_a_preview_an_error_or_debug_output() {
     for case in cases().iter().filter(|c| c.get("secrets").is_some()) {
         let secrets = secrets(case);
         let case_name = name(case);
-        match parse(case) {
+        let outcome = parse(case);
+        // Only the outcome the vector expects counts: a refusal of a paste
+        // that should read carries no secret for the wrong reason.
+        match (&outcome, case.get("servers").is_some()) {
+            (Ok(_), false) => panic!("{case_name}: accepted, the vector refuses it"),
+            (Err(e), true) => panic!("{case_name}: refused: {e:?}"),
+            (Err(e), false) => {
+                let code: McpPasteErrorCode =
+                    serde_json::from_value(case["error"]["code"].clone()).unwrap();
+                assert_eq!(e.code, code, "{case_name}: {}", e.message);
+            }
+            (Ok(_), true) => {}
+        }
+        match outcome {
             Ok(drafts) => {
                 assert!(!drafts.is_empty(), "{case_name}");
                 assert_no_secret(

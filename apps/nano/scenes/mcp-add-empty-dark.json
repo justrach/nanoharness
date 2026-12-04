@@ -47,12 +47,6 @@
       "expect": "No MCP servers configured"
     },
     {
-      "expectNot": "graff mcp add"
-    },
-    {
-      "expect": "Add server"
-    },
-    {
       "snap": "mcp-add-empty-dark"
     },
     {
@@ -62,9 +56,6 @@
       "wait": 0.8
     },
     {
-      "expectNot": "graff mcp add"
-    },
-    {
       "snap": "mcp-add-empty-fullscreen-dark"
     },
     {
@@ -72,6 +63,12 @@
     },
     {
       "wait": 0.8
+    },
+    {
+      "expectNot": "graff mcp add"
+    },
+    {
+      "expect": "Add server"
     },
     {
       "click": "Add server"
