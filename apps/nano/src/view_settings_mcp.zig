@@ -14,6 +14,7 @@ const rpc = @import("rpc.zig");
 const workspace = @import("workspace.zig");
 const mcp_logos = @import("mcp_logos.zig");
 const mcp_apps = @import("app_mcp_apps.zig");
+const mcp_add = @import("view_settings_mcp_add.zig");
 const App = @import("app.zig").App;
 const Allocator = std.mem.Allocator;
 
@@ -76,6 +77,10 @@ pub const Mcp = struct {
     /// The project (its space id) the last load was for (`McpTarget`);
     /// none for every project, as before the engine was up.
     target: std.ArrayList(u8) = .empty,
+    /// Add server's panel, and a row's Remove question
+    /// (view_settings_mcp_add.zig).
+    add: mcp_add.Panel = .{},
+    remove: mcp_add.Remove = .{},
 
     pub fn init(gpa: Allocator) Mcp {
         return .{ .servers = .init(gpa) };
@@ -90,6 +95,7 @@ pub const Mcp = struct {
         m.closeAll(gpa);
         m.open.deinit(gpa);
         m.target.deinit(gpa);
+        mcp_add.deinitState(m, gpa);
     }
 
     fn loading(m: *const Mcp) bool {
@@ -149,7 +155,7 @@ fn matchesFilter(s: Server, f: Filter) bool {
 
 /// The project the list is for: the one picked for new chats when it was
 /// loaded (`McpTarget`, `selected_space_row`); none for every project.
-fn project(a: *const App) ?workspace.Space {
+pub fn project(a: *const App) ?workspace.Space {
     return a.findSpace(if (a.mcp.target.items.len > 0) a.mcp.target.items else null);
 }
 
@@ -158,7 +164,7 @@ fn retargeted(a: *const App) bool {
     return !std.mem.eql(u8, a.mcp.target.items, a.space orelse "");
 }
 
-fn load(a: *App, recovering: bool) void {
+pub fn load(a: *App, recovering: bool) void {
     const m = &a.mcp;
     m.notice.clearRetainingCapacity();
     // Without the engine there's no list, and the target stays as it was.
@@ -167,6 +173,7 @@ fn load(a: *App, recovering: bool) void {
         // completes after the new list has loaded.
         m.endAction(a.gpa);
         m.closeAll(a.gpa);
+        mcp_add.retarget(a);
         const target = a.space orelse "";
         m.target.ensureTotalCapacity(a.gpa, target.len) catch {
             fail(a, "Could not load project MCP servers");
@@ -245,7 +252,7 @@ fn onAction(a: *App, id: u64, r: rpc.Reply) void {
 }
 
 /// The servers an action touched, in place by name; new ones after.
-fn merge(a: *App, reply: json.Value) !void {
+pub fn merge(a: *App, reply: json.Value) !void {
     if (a.mcp.phase != .loaded and a.mcp.phase != .partial) return;
     var arena: std.heap.ArenaAllocator = .init(a.gpa);
     defer arena.deinit();
@@ -299,6 +306,7 @@ pub fn page(c: *ui.Context, a: *App, k: theme.Colors) void {
         defer h.end();
         set.header(c, k, "MCP servers", if (m.phase == .loaded and m.servers.items.len > 0) m.servers.items.len else null);
         ui.spacer(c);
+        mcp_add.headerButton(c, a, k);
         const checking = if (m.busy) |b| b.name.len == 0 else false;
         const actionable = m.busy == null and !m.loading() and !retargeted(a);
         ui.key(c, "mcp-check-all");
@@ -323,6 +331,7 @@ pub fn page(c: *ui.Context, a: *App, k: theme.Colors) void {
         "Servers graff starts for agents in every project: your user-level and imported servers. Pick a project to include its .mcp.json. Reconnect runs a fresh handshake and refreshes the tools the next turn sees.";
     set.subtitle(c, k, copy, false);
     if (m.notice.items.len > 0) if (errorStrip(c, k, m.notice.items)) m.notice.clearRetainingCapacity();
+    mcp_add.panel(c, a, k);
     switch (m.phase) {
         .idle, .loading => loadingSkeleton(c, a, k),
         .recovering => {
@@ -396,6 +405,8 @@ fn loadingSkeleton(c: *ui.Context, a: *const App, k: theme.Colors) void {
 }
 
 fn empty(c: *ui.Context, a: *App, k: theme.Colors) void {
+    // The panel open above is the way in; nothing else to offer.
+    if (a.mcp.add.open) return;
     set.space(c, 28);
     const fill = k.ink(if (k.dark) 0.038 else 0.025);
     const edge_col = if (k.dark) k.border else @import("view_panel_chrome.zig").zenEdge(k);
@@ -409,19 +420,9 @@ fn empty(c: *ui.Context, a: *App, k: theme.Colors) void {
     set.space(c, 12);
     ui.text(c, "No MCP servers configured", .{ .size = 14, .line_height = 14 * phi, .weight = .medium, .color = k.text.alpha(0.85) });
     set.space(c, 4);
-    ui.text(c, "Add a server from the CLI or ask an agent to configure one for this workspace.", .{ .size = 12, .line_height = 12 * phi, .color = k.muted.alpha(0.7) });
+    ui.text(c, "Add one by pasting its URL, the command that starts it, or its JSON settings.", .{ .size = 12, .line_height = 12 * phi, .color = k.muted.alpha(0.7) });
     set.space(c, 14);
-    ui.key(c, "mcp-empty-copy-cmd");
-    const cmd_pill = kit.pressFeedback(ui.div(c).row().px(12).py(7).gap(8).itemsCenter().rounded(8).bg(k.ink(if (k.dark) 0.05 else 0.04)).border(k.border).borderW(1).hover(k.hover).control());
-    defer cmd_pill.end();
-    const pid = cmd_pill.id();
-    const copied = a.mcp.copy_feedback.shown(c, pid);
-    ui.text(c, "graff mcp add", .{ .size = 12, .line_height = 12 * phi, .mono = true, .color = k.text.alpha(0.9) });
-    icons.icon(c, if (copied) .check else .copy, 13, if (copied) k.success else k.muted, 0);
-    if (cmd_pill.clicked()) {
-        c.clipboard.write(c.clipboard.ctx, "graff mcp add");
-        a.mcp.copy_feedback.confirm(c, pid);
-    }
+    mcp_add.emptyButton(c, a, k);
 }
 
 fn list(c: *ui.Context, a: *App, k: theme.Colors) void {
@@ -601,6 +602,8 @@ fn server(c: *ui.Context, a: *App, k: theme.Colors, s: Server, ix: usize) void {
         .bg(k.ink(if (k.dark) 0.024 else 0.016))
         .motion(drawer_enter);
     defer tools.end();
+    // Last in the drawer, after whatever the tools part draws.
+    defer mcp_add.removeRow(c, a, k, s, actionable);
     if (mayHaveApps(s)) appsSection(c, a, k, s, actionable);
     if (s.tools.len == 0) {
         ui.text(c, "No tools known yet. Reconnect lists them.", .{ .size = 12, .line_height = 12 * phi, .color = k.muted.alpha(0.65) });

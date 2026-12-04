@@ -844,6 +844,37 @@ struct McpServerActionParams {
     name: Option<String>,
 }
 
+/// No `Debug`: `text` is a paste that may hold secrets, and nothing here
+/// may print it.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PreviewMcpServerParams {
+    text: String,
+    /// The person's name for a paste of one server.
+    #[serde(default)]
+    name: Option<String>,
+    scope: harness_proto::mcp_paste::McpServerScope,
+    /// The page's project: where a project-level server is saved, and whose
+    /// servers count for names in use.
+    #[serde(default)]
+    cwd: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AddMcpServerParams {
+    preview_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RemoveMcpServerParams {
+    name: String,
+    scope: harness_proto::mcp_paste::McpServerScope,
+    #[serde(default)]
+    cwd: Option<String>,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct McpAppListParams {
@@ -1082,6 +1113,8 @@ pub struct EngineRpc {
     local_usage_scan: std::sync::Arc<tokio::sync::Semaphore>,
     flint: Option<std::sync::Arc<crate::flint::FlintManager>>,
     engine_info: EngineInfo,
+    /// Settings › MCP servers' unconfirmed Add previews, by id (memory only).
+    mcp_adds: std::sync::Arc<crate::mcp_servers::PendingAdds>,
 }
 
 impl EngineRpc {
@@ -1133,6 +1166,7 @@ impl EngineRpc {
             local_usage_scan: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
             flint: None,
             engine_info,
+            mcp_adds: std::sync::Arc::new(crate::mcp_servers::PendingAdds::new()),
         }
     }
 
@@ -5113,6 +5147,45 @@ impl RpcService for EngineRpc {
                     p.cwd.as_deref().map(std::path::Path::new),
                     p.action,
                     p.name,
+                )
+                .await
+                .map_err(|e| RpcError::Failed(e.to_string()))?;
+                RpcReply::value(&rows)
+            }
+            // The person's own page only: none of the three is on an MCP
+            // token's allowlist or relay-forwardable, and none logs its
+            // params (a paste carries secrets).
+            methods::PREVIEW_MCP_SERVER => {
+                let p: PreviewMcpServerParams = parse_params(params)?;
+                let home = self.agent_accounts.graff_home();
+                let reply = crate::mcp_servers::preview_add(
+                    &home,
+                    p.cwd.as_deref().map(std::path::Path::new),
+                    &p.text,
+                    p.name.as_deref(),
+                    p.scope,
+                    &self.mcp_adds,
+                )
+                .await
+                .map_err(|e| RpcError::Failed(e.to_string()))?;
+                RpcReply::value(&reply)
+            }
+            methods::ADD_MCP_SERVER => {
+                let p: AddMcpServerParams = parse_params(params)?;
+                let home = self.agent_accounts.graff_home();
+                let rows = crate::mcp_servers::add(&home, &p.preview_id, &self.mcp_adds)
+                    .await
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                RpcReply::value(&rows)
+            }
+            methods::REMOVE_MCP_SERVER => {
+                let p: RemoveMcpServerParams = parse_params(params)?;
+                let home = self.agent_accounts.graff_home();
+                let rows = crate::mcp_servers::remove(
+                    &home,
+                    p.cwd.as_deref().map(std::path::Path::new),
+                    &p.name,
+                    p.scope,
                 )
                 .await
                 .map_err(|e| RpcError::Failed(e.to_string()))?;

@@ -138,6 +138,11 @@ pub fn cases(gpa: std.mem.Allocator) ![]Case {
         try case(gpa, "open an MCP app from its tool row", r.mcpAppFetchResource("parity-apps", "ui://parity-apps/board.html", dir, chat, "call-parity"), false),
         try case(gpa, "open an MCP app from Settings", r.mcpAppFetchResource("parity-apps", "ui://parity-apps/board.html", dir, null, null), false),
         try case(gpa, "call an MCP app's tool", r.mcpAppCallTool("parity-apps", "show_board", "parity-app-session", null), false),
+        // Settings › MCP servers › Add server and Remove (protocol/desktop/mcp-add.json).
+        try case(gpa, "preview an MCP server to add", r.previewMcpServer("https://mcp.example.test/sse", null, .project, dir), false),
+        try case(gpa, "preview a named MCP server for every project", r.previewMcpServer("{\"command\":\"acme-parity\"}", "parity-docs", .user, null), false),
+        try case(gpa, "add a previewed MCP server", r.addMcpServer("parity-preview"), false),
+        try case(gpa, "remove an MCP server", r.removeMcpServer("parity-docs", .project, dir), false),
     };
     return gpa.dupe(Case, &list);
 }

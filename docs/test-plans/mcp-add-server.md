@@ -38,7 +38,7 @@ can call.
 | Shared vector | `protocol/desktop/mcp-add.json` | 20 accepted pastes, 32 refusals with their words, 6 note cases, the reply shapes, the note words |
 | Engine | `crates/engine/src/mcp_servers.rs` | `PendingAdds`, `preview_add`, `add`, `remove` |
 | RPC | `crates/rpc/src/lib.rs`, `crates/engine/src/rpc.rs` | `PreviewMcpServer { text, name?, scope, cwd? }` → `{ previewId, scope, savedTo, servers, notes }` or `{ problem: { code, message } }`; `AddMcpServer { previewId }` → the added rows; `RemoveMcpServer { name, scope, cwd? }` → the whole list after |
-| Desktop | `apps/nano/src/view_settings_mcp.zig` | Add server, the paste field, the scope choice, the preview, Add / Cancel; Remove with its question; a new empty state |
+| Desktop | `apps/nano/src/view_settings_mcp.zig` (hooks), `apps/nano/src/view_settings_mcp_add.zig` (the panel, Remove and their calls) | Add server, the paste field, the scope choice, the preview, Add / Cancel; Remove with its question; a new empty state |
 
 The stubs committed with the tests compile and fail: the parser refuses
 everything with the words "unimplemented", the engine functions return
