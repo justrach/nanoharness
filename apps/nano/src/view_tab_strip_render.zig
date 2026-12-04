@@ -1012,7 +1012,7 @@ pub fn singleWindow(available: f32, n: usize, selected: usize, add_room: f32) Ta
     };
     const min_w: f32 = @floatFromInt(bar.tab_min_w);
     const single_slot_max: f32 = 240;
-    const run_slot_max: f32 = 176;
+    const run_slot_max: f32 = 192;
     const fit_budget = @max(0, available - add_room);
     const min_needed = @as(f32, @floatFromInt(n)) * min_w + @as(f32, @floatFromInt(n -| 1)) * tab_gap;
     const overflowing = n > 1 and min_needed > fit_budget;
