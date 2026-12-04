@@ -18,6 +18,7 @@ const tbm = @import("top_bar_motion.zig");
 const session_state = @import("session_state.zig");
 const workspace = @import("workspace.zig");
 const accounts = @import("accounts.zig");
+const model_picker = @import("model_picker.zig");
 
 const tab_gap: f32 = @floatFromInt(bar.tab_gap);
 
@@ -463,16 +464,29 @@ fn stateMark(c: *ui.Context, k: theme.Colors, key: []const u8, l: status_view.Lo
     if (!tabState(c, k, l, box)) if (fallback) |name| icons.icon(c, name, box, fallback_color, 0);
 }
 
-fn chatAgentMark(chat: workspace.Chat) icons.HarnessMark {
+fn chatAgentMark(a: *const App, chat: workspace.Chat) icons.HarnessMark {
     const harness = chat.harness orelse "graff";
     const mark = icons.harnessMark(harness);
-    if (std.mem.eql(u8, harness, "graff")) {
-        if (accounts.graffRoute(chat.model)) |route| {
-            const provider = @import("model_picker.zig").providerInfo(route);
-            if (provider.icon == .@"openai-mark") return .{ .name = provider.icon, .brand = mark.brand };
-        }
-    }
-    return mark;
+    if (!std.mem.eql(u8, harness, "graff")) return mark;
+    const id = chat.model orelse return mark;
+    const route = accounts.graffRoute(id) orelse "";
+    const route_icon = model_picker.providerInfo(route).icon;
+    if (route_icon == .@"openai-mark") return .{ .name = route_icon, .brand = null };
+
+    var model = @import("app_agent.zig").modelOfFor(a, harness, id) orelse workspace.Model{ .id = id, .label = id };
+    // The maker picker understands slash routes. For a colon route, let it
+    // read the model name separately without discarding any catalog maker.
+    const colon_route = route.len != 0 and id[route.len] == ':';
+    if (colon_route) model.id = id[route.len + 1 ..];
+    const maker_icon = model_picker.makerIcon(model) orelse blk: {
+        const catalog_maker: []const u8 = model.maker orelse "";
+        if (!colon_route or catalog_maker.len != 0) return mark;
+        break :blk model_picker.makerIcon(.{ .id = "", .label = "", .maker = route }) orelse route_icon;
+    };
+    return switch (maker_icon) {
+        .@"maker-kimi", .@"maker-qwen" => .{ .name = maker_icon, .brand = null },
+        else => mark,
+    };
 }
 
 const WorkspaceAgentMarks = struct {
@@ -492,14 +506,14 @@ const WorkspaceAgentMarks = struct {
 fn workspaceAgentMarks(a: *const App, ws: usize, chat: ?workspace.Chat) WorkspaceAgentMarks {
     var marks: WorkspaceAgentMarks = .{};
     const front = chat orelse return marks;
-    marks.append(chatAgentMark(front));
+    marks.append(chatAgentMark(a, front));
     if (ws < a.tabs.splits.items.len) if (a.tabs.splits.items[ws]) |split| {
         // The focused pane is represented by the title. Each other pane
         // stores the one chat it displays, independent of the zoom flag.
         for (split.panes.items, 0..) |id, pane| {
             if (pane == split.focus) continue;
             const sibling = chatOf(a, id) orelse continue;
-            const mark = chatAgentMark(sibling);
+            const mark = chatAgentMark(a, sibling);
             for (marks.slice()) |existing| {
                 if (existing.name == mark.name) break;
             } else {
@@ -537,7 +551,6 @@ fn workspaceAgentLogos(c: *ui.Context, k: theme.Colors, marks: []const icons.Har
         const x = if (stacked) agent_stack_offsets[i] else 0;
         const y = (height - size) / 2 + if (stacked) 1.5 - tier * 1.5 else 0;
         const ink = switch (mark.name) {
-            .@"graff-mark" => ui.Color.hex(if (k.dark) 0x8dc7ff else 0x155dab),
             .@"claude-mark" => ui.Color.hex(if (k.dark) 0xffa482 else 0xa3452a),
             else => k.text,
         };
@@ -566,7 +579,7 @@ fn agentTabMark(c: *ui.Context, a: *const App, k: theme.Colors, key: []const u8,
     if (workspace_marks != null) {
         workspaceAgentLogos(c, k, marks.slice());
     } else {
-        const mark = chatAgentMark(ch);
+        const mark = chatAgentMark(a, ch);
         icons.icon(c, mark.name, 12, mark.brand orelse tint, 0);
         const hover = ui.div(c).absolute().offset(0, corner_y).size(corner_x + corner_size, box - corner_y);
         markTip(c, k, hover, l.state, source_title, place).end();
