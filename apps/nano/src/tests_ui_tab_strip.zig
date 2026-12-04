@@ -1411,6 +1411,26 @@ test "singleWindow pure layout matches visible slot for first, last, and narrow 
     try testing.expectApproxEqAbs(@as(f32, 90), narrow.selected_right, 0.01);
 }
 
+test "compact top tabs cap a roomy run while keeping all tabs visible and aligned" {
+    const render = @import("view_tab_strip_render.zig");
+    const room: f32 = 27;
+    const gap: f32 = @floatFromInt(@import("top_bar_rules.zig").tab_gap);
+    const normal = render.singleWindow(720, 2, 0, room);
+    const wide = render.singleWindow(1320, 2, 1, room);
+    for ([_]render.TabWindow{ normal, wide }) |win| {
+        try testing.expectEqual(@as(usize, 0), win.win_start);
+        try testing.expectEqual(@as(usize, 2), win.win_end);
+        try testing.expectEqual(@as(usize, 0), win.hidden_count);
+        // Leave the existing 160 pt two-slot fit alone, while keeping the
+        // generous layout tighter than the old 240 pt slots.
+        try testing.expect(win.slot_w >= 160 and win.slot_w <= 200);
+    }
+    try testing.expectEqual(normal.slot_w, wide.slot_w);
+    try testing.expectEqual(normal.slot_w, normal.selected_right);
+    try testing.expectEqual(wide.slot_w + gap, wide.selected_left);
+    try testing.expectEqual(2 * wide.slot_w + gap, wide.selected_right);
+}
+
 test "switching into a workspace with local panel tabs keeps all global workspaces reachable (#47)" {
     var h: Harness = undefined;
     try h.init(true);
@@ -2152,4 +2172,102 @@ fn browseTabBar() !void {
     try testing.expectEqual(@as(usize, 5), single_inactive);
     try testing.expect(juniper.x >= single_active_r.x and juniper.x < single_active_r.x + single_active_r.w);
     try testing.expect(linden.x >= single_active_r.x + single_active_r.w);
+}
+
+fn initCompactTabBar(h: *Harness) !void {
+    try h.init(false);
+    h.a.settings.applyUiMode(.zen);
+    h.a.newTab();
+    h.a.openChat("b", null);
+    h.a.showTab(0);
+    h.t.resize(1320, 620);
+    h.t.settle(2);
+}
+
+fn topNewTabControl(h: *Harness) !ui.Rect {
+    var found: ?ui.Rect = null;
+    for (h.t.ctx.a11y_items.items) |item| {
+        if (!std.mem.eql(u8, item.label, "New tab")) continue;
+        const r = h.t.ctx.rects.get(item.id) orelse continue;
+        if (r.y >= chrome.header_height) continue;
+        try testing.expect(found == null);
+        found = r;
+    }
+    return found orelse error.MissingNewTabButton;
+}
+
+test "compact top tabs keep New tab with the run across selection split and overflow" {
+    var h: Harness = undefined;
+    try initCompactTabBar(&h);
+    defer h.deinit();
+
+    const wide = try topNewTabControl(&h);
+    const alpha = h.topText("Alpha") orelse return error.MissingAlphaTab;
+    try testing.expect(h.topText("Beta") != null);
+    h.a.splitPane(.horizontal);
+    h.t.settle(2);
+    try testing.expectEqual(@as(usize, 2), h.a.tabs.layout().?.panes.items.len);
+    try testing.expectApproxEqAbs(wide.x, (try topNewTabControl(&h)).x, 1);
+    h.a.showTab(1);
+    h.t.settle(2);
+    try testing.expectEqualStrings("b", h.a.selected.?);
+    try testing.expectApproxEqAbs(wide.x, (try topNewTabControl(&h)).x, 1);
+
+    // Keep the sidebar and the remote computer picker present so two tabs
+    // genuinely overflow. New Tab should follow the overflow chip in either
+    // selection, while the current tab remains visible.
+    const caption = @import("window_chrome.zig");
+    h.t.resize(540 + caption.trailing, 620);
+    h.t.settle(2);
+    const narrow = try topNewTabControl(&h);
+    try testing.expect(h.topText("Beta") != null);
+    const more = h.topText("+1") orelse return error.MissingTabOverflow;
+    try testing.expect(narrow.x >= more.x + more.w);
+    try testing.expect(narrow.x + narrow.w <= h.t.ctx.size.w - caption.trailing);
+
+    h.a.showTab(0);
+    h.t.settle(2);
+    try testing.expect(h.topText("+1") != null);
+    const after_switch = try topNewTabControl(&h);
+    try testing.expectApproxEqAbs(narrow.x, after_switch.x, 1);
+    h.t.click(after_switch.x + after_switch.w / 2, after_switch.y + after_switch.h / 2);
+    h.t.settle(2);
+    try testing.expectEqual(@as(usize, 3), h.a.tabs.items.items.len);
+    try testing.expect(h.a.selected == null);
+
+    h.a.closeTab(h.a.tabs.active);
+    h.t.resize(1320, 620);
+    h.t.settle(2);
+    const restored = try topNewTabControl(&h);
+    try testing.expectApproxEqAbs(wide.x, restored.x, 1);
+    h.t.click(restored.x + restored.w / 2, restored.y + restored.h / 2);
+    h.t.settle(2);
+    try testing.expectEqual(@as(usize, 3), h.a.tabs.items.items.len);
+    try testing.expect(h.a.selected == null);
+
+    // The independent New Tab hit target follows the compact run, leaving
+    // open space before the trailing titlebar controls at a generous width.
+    try testing.expect(wide.x - alpha.x <= 420);
+}
+
+test "compact top tabs share one passive track under the workspace tabs" {
+    var h: Harness = undefined;
+    try initCompactTabBar(&h);
+    defer h.deinit();
+
+    const alpha = h.topText("Alpha") orelse return error.MissingAlphaTab;
+    const beta = h.topText("Beta") orelse return error.MissingBetaTab;
+    const plus = try topNewTabControl(&h);
+    var tracks: usize = 0;
+    for (h.t.ctx.nodes.items) |node| {
+        const r = node.rect;
+        const bg = node.style.background orelse continue;
+        if (bg.a <= 0 or node.style.radius <= 0) continue;
+        if (r.y >= chrome.header_height or r.h > chrome.header_height) continue;
+        if (r.x > alpha.x or r.y > alpha.y or r.y + r.h < alpha.y + alpha.h) continue;
+        if (r.x + r.w < beta.x + beta.w or r.x + r.w > plus.x + plus.w * 2) continue;
+        try testing.expect(!node.style.control);
+        tracks += 1;
+    }
+    try testing.expectEqual(@as(usize, 1), tracks);
 }
