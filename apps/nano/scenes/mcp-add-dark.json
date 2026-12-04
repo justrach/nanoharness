@@ -1,0 +1,267 @@
+{
+  "width": 1280,
+  "height": 800,
+  "scale": 2,
+  "surface": "opaque",
+  "workspaceScope": "local",
+  "openSettings": "mcp",
+  "devices": [
+    {
+      "id": "dev-syn",
+      "name": "Studio"
+    }
+  ],
+  "spaces": [
+    {
+      "id": "s",
+      "deviceId": "dev-syn",
+      "path": "/work/fieldnotes",
+      "gitDetected": true
+    }
+  ],
+  "chats": [
+    {
+      "id": "a",
+      "deviceId": "dev-syn",
+      "title": "Plan the board layout",
+      "archived": false,
+      "spaceId": "s"
+    }
+  ],
+  "open": "a",
+  "dark": true,
+  "replies": {
+    "ListMcpServers": [
+      {
+        "name": "demo-board",
+        "source": "project",
+        "transport": "http",
+        "origin": "https://board.example.test",
+        "enabled": true,
+        "state": "ready",
+        "toolCount": 3,
+        "tools": [
+          {
+            "name": "show_board",
+            "description": "Show the synthetic board"
+          },
+          {
+            "name": "move_card",
+            "description": "Move a card"
+          },
+          {
+            "name": "list_cards",
+            "description": "List cards"
+          }
+        ]
+      },
+      {
+        "name": "notes-index",
+        "source": "global",
+        "transport": "stdio",
+        "origin": "notes-index",
+        "enabled": true,
+        "state": "on_demand",
+        "toolCount": 1,
+        "tools": [
+          {
+            "name": "search",
+            "description": "Search notes"
+          }
+        ]
+      },
+      {
+        "name": "archive-feed",
+        "source": "imported",
+        "transport": "http",
+        "origin": "https://feed.example.test",
+        "enabled": false,
+        "state": "off",
+        "toolCount": 0,
+        "tools": []
+      }
+    ],
+    "PreviewMcpServer": {
+      "previewId": "p-scene-1",
+      "scope": "project",
+      "savedTo": "/work/fieldnotes/.mcp.json",
+      "servers": [
+        {
+          "name": "acme-docs",
+          "transport": "stdio",
+          "command": "npx",
+          "args": [
+            "-y",
+            "@acme/docs-mcp"
+          ],
+          "envNames": [
+            "ACME_TOKEN"
+          ]
+        }
+      ],
+      "notes": [
+        "runs_command",
+        "secrets_in_project_file"
+      ]
+    },
+    "AddMcpServer": [
+      {
+        "name": "acme-docs",
+        "source": "project",
+        "transport": "stdio",
+        "origin": "npx",
+        "enabled": true,
+        "state": "on_demand",
+        "toolCount": 0,
+        "tools": []
+      }
+    ],
+    "RemoveMcpServer": [
+      {
+        "name": "notes-index",
+        "source": "global",
+        "transport": "stdio",
+        "origin": "notes-index",
+        "enabled": true,
+        "state": "on_demand",
+        "toolCount": 1,
+        "tools": [
+          {
+            "name": "search",
+            "description": "Search notes"
+          }
+        ]
+      },
+      {
+        "name": "archive-feed",
+        "source": "imported",
+        "transport": "http",
+        "origin": "https://feed.example.test",
+        "enabled": false,
+        "state": "off",
+        "toolCount": 0,
+        "tools": []
+      },
+      {
+        "name": "acme-docs",
+        "source": "project",
+        "transport": "stdio",
+        "origin": "npx",
+        "enabled": true,
+        "state": "on_demand",
+        "toolCount": 0,
+        "tools": []
+      }
+    ]
+  },
+  "steps": [
+    {
+      "wait": 0.6
+    },
+    {
+      "expect": "demo-board"
+    },
+    {
+      "snap": "mcp-add-list-dark"
+    },
+    {
+      "click": "Add server"
+    },
+    {
+      "wait": 0.4
+    },
+    {
+      "expect": "Paste a URL, a command, or JSON"
+    },
+    {
+      "snap": "mcp-add-open-dark"
+    },
+    {
+      "type": "ACME_TOKEN=synthetic-env-secret npx -y @acme/docs-mcp"
+    },
+    {
+      "wait": 0.8
+    },
+    {
+      "expect": "acme-docs"
+    },
+    {
+      "expect": "ACME_TOKEN"
+    },
+    {
+      "expect": "Saves to /work/fieldnotes/.mcp.json"
+    },
+    {
+      "expect": "Add acme-docs"
+    },
+    {
+      "expectNot": "synthetic-env-secret"
+    },
+    {
+      "snap": "mcp-add-preview-dark"
+    },
+    {
+      "press": "ctrl+cmd+f"
+    },
+    {
+      "wait": 0.8
+    },
+    {
+      "expectNot": "synthetic-env-secret"
+    },
+    {
+      "snap": "mcp-add-preview-fullscreen-dark"
+    },
+    {
+      "press": "ctrl+cmd+f"
+    },
+    {
+      "wait": 0.8
+    },
+    {
+      "click": "Add acme-docs"
+    },
+    {
+      "wait": 0.6
+    },
+    {
+      "expect": "Starts on first use"
+    },
+    {
+      "expectNot": "Saves to /work/fieldnotes/.mcp.json"
+    },
+    {
+      "snap": "mcp-add-added-dark"
+    },
+    {
+      "click": "demo-board"
+    },
+    {
+      "wait": 0.4
+    },
+    {
+      "click": "Remove"
+    },
+    {
+      "wait": 0.4
+    },
+    {
+      "expect": "Remove demo-board from this project's .mcp.json?"
+    },
+    {
+      "snap": "mcp-add-remove-confirm-dark"
+    },
+    {
+      "press": "ctrl+cmd+f"
+    },
+    {
+      "wait": 0.8
+    },
+    {
+      "expect": "Remove demo-board from this project's .mcp.json?"
+    },
+    {
+      "snap": "mcp-add-remove-confirm-fullscreen-dark"
+    }
+  ]
+}

@@ -1,0 +1,98 @@
+{
+  "width": 1280,
+  "height": 800,
+  "scale": 2,
+  "surface": "opaque",
+  "workspaceScope": "local",
+  "openSettings": "mcp",
+  "devices": [
+    {
+      "id": "dev-syn",
+      "name": "Studio"
+    }
+  ],
+  "spaces": [
+    {
+      "id": "s",
+      "deviceId": "dev-syn",
+      "path": "/work/fieldnotes",
+      "gitDetected": true
+    }
+  ],
+  "chats": [
+    {
+      "id": "a",
+      "deviceId": "dev-syn",
+      "title": "Plan the board layout",
+      "archived": false,
+      "spaceId": "s"
+    }
+  ],
+  "open": "a",
+  "dark": true,
+  "replies": {
+    "ListMcpServers": [],
+    "PreviewMcpServer": {
+      "problem": {
+        "code": "shell_syntax",
+        "message": "The command line uses “;”, which needs a shell. Harness starts the command directly: put the rest in a script and paste the script's path."
+      }
+    }
+  },
+  "steps": [
+    {
+      "wait": 0.6
+    },
+    {
+      "expect": "No MCP servers configured"
+    },
+    {
+      "expectNot": "graff mcp add"
+    },
+    {
+      "expect": "Add server"
+    },
+    {
+      "snap": "mcp-add-empty-dark"
+    },
+    {
+      "press": "ctrl+cmd+f"
+    },
+    {
+      "wait": 0.8
+    },
+    {
+      "expectNot": "graff mcp add"
+    },
+    {
+      "snap": "mcp-add-empty-fullscreen-dark"
+    },
+    {
+      "press": "ctrl+cmd+f"
+    },
+    {
+      "wait": 0.8
+    },
+    {
+      "click": "Add server"
+    },
+    {
+      "wait": 0.4
+    },
+    {
+      "type": "npx -y @acme/docs-mcp; rm -rf ~"
+    },
+    {
+      "wait": 0.8
+    },
+    {
+      "expect": "which needs a shell"
+    },
+    {
+      "expect": "npx -y @acme/docs-mcp; rm -rf ~"
+    },
+    {
+      "snap": "mcp-add-problem-dark"
+    }
+  ]
+}

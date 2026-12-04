@@ -117,6 +117,67 @@ pub fn parse(stdout: &str) -> Result<Vec<McpServerRow>, EngineError> {
         })
 }
 
+/// Previews the page has shown and not yet confirmed, by `previewId`: what
+/// was shown is exactly what `add` writes, and the secrets never go back to
+/// the desktop. In memory only (never synced or saved); single use; at most
+/// [`PENDING_ADDS_KEPT`], oldest dropped first.
+// TEST-AUTHOR STUB: holds nothing.
+#[derive(Default)]
+pub struct PendingAdds {
+    _private: (),
+}
+
+/// How many unconfirmed previews the engine keeps.
+pub const PENDING_ADDS_KEPT: usize = 16;
+
+impl PendingAdds {
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+/// `PreviewMcpServer`: reads the paste, checks its names against what is
+/// configured (graff's status, nothing starts), and keeps the drafts under a
+/// new preview id. A paste that doesn't read is a `Problem`, not an error.
+pub async fn preview_add(
+    graff_home: &Path,
+    cwd: Option<&Path>,
+    text: &str,
+    name: Option<&str>,
+    scope: harness_proto::mcp_paste::McpServerScope,
+    pending: &PendingAdds,
+) -> Result<harness_proto::mcp_paste::McpAddPreviewReply, EngineError> {
+    // TEST-AUTHOR STUB
+    let _ = (graff_home, cwd, text, name, scope, pending);
+    Err(EngineError::Other("unimplemented".into()))
+}
+
+/// `AddMcpServer`: writes the previewed servers through graff, then returns
+/// their rows. The preview id is used up.
+pub async fn add(
+    graff_home: &Path,
+    preview_id: &str,
+    pending: &PendingAdds,
+) -> Result<Vec<McpServerRow>, EngineError> {
+    // TEST-AUTHOR STUB
+    let _ = (graff_home, preview_id, pending);
+    Err(EngineError::Other("unimplemented".into()))
+}
+
+/// `RemoveMcpServer`: deletes `name` from the scope's config file (the
+/// project's `.mcp.json`, or graff's user config), leaving everything else
+/// in it as it was, and returns the list after.
+pub async fn remove(
+    graff_home: &Path,
+    cwd: Option<&Path>,
+    name: &str,
+    scope: harness_proto::mcp_paste::McpServerScope,
+) -> Result<Vec<McpServerRow>, EngineError> {
+    // TEST-AUTHOR STUB
+    let _ = (graff_home, cwd, name, scope);
+    Err(EngineError::Other("unimplemented".into()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
