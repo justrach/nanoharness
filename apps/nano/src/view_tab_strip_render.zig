@@ -424,10 +424,12 @@ fn workspaceTitleChat(a: *App, ws: usize) ?workspace.Chat {
 
 /// A lone split tab's width: its title, badge and mark, unclipped.
 fn workspacePillNatural(c: *ui.Context, a: *App, ws: usize) f32 {
-    const p = bar.workspacePill(chatTitle(workspaceTitleChat(a, ws)), workspacePaneCount(a, ws));
+    const chat = workspaceTitleChat(a, ws);
+    const p = bar.workspacePill(chatTitle(chat), workspacePaneCount(a, ws));
+    const lead_w = workspaceMarkWidth(13, workspaceAgentMarks(a, ws, chat));
     var st = pill_title_st;
     st.weight = .medium;
-    return 8 + 13 + 6 + @ceil(c.text.width(p.title, st)) + (if (p.badge) |n| 6 + badgeWidth(c, n) else 0) + 8;
+    return 8 + lead_w + 6 + @ceil(c.text.width(p.title, st)) + (if (p.badge) |n| 6 + badgeWidth(c, n) else 0) + 8;
 }
 
 /// The chord a state's tooltip names: ⇧⌘J goes to the next session that
@@ -488,16 +490,17 @@ const WorkspaceAgentMarks = struct {
     }
 };
 
-fn workspaceAgentMarks(a: *const App, ws: usize, front: icons.HarnessMark) WorkspaceAgentMarks {
+fn workspaceAgentMarks(a: *const App, ws: usize, chat: ?workspace.Chat) WorkspaceAgentMarks {
     var marks: WorkspaceAgentMarks = .{};
-    marks.append(front);
+    const front = chat orelse return marks;
+    marks.append(chatAgentMark(front));
     if (ws < a.tabs.splits.items.len) if (a.tabs.splits.items[ws]) |split| {
         // The focused pane is represented by the title. Each other pane
         // stores the one chat it displays, independent of the zoom flag.
         for (split.panes.items, 0..) |id, pane| {
             if (pane == split.focus) continue;
-            const chat = chatOf(a, id) orelse continue;
-            const mark = chatAgentMark(chat);
+            const sibling = chatOf(a, id) orelse continue;
+            const mark = chatAgentMark(sibling);
             for (marks.slice()) |existing| {
                 if (existing.name == mark.name) break;
             } else {
@@ -509,21 +512,26 @@ fn workspaceAgentMarks(a: *const App, ws: usize, front: icons.HarnessMark) Works
     return marks;
 }
 
-const agent_tile_size = 15;
-const agent_tile_step_x = 5;
-const agent_tile_step_y = 3;
+const agent_stack_w = 30;
+const agent_stack_h = 22;
 
-fn workspaceAgentTiles(c: *ui.Context, k: theme.Colors, box: f32, marks: []const icons.HarnessMark, tint: ui.Color) f32 {
-    const depth: f32 = @floatFromInt(marks.len - 1);
-    // Keep the original title position by fanning into the tab's padding.
-    const left = (box - agent_tile_size) / 2 - depth * agent_tile_step_x * 0.6;
-    const top = (box - agent_tile_size) / 2 + depth;
+fn workspaceMarkWidth(box: f32, marks: WorkspaceAgentMarks) f32 {
+    return if (marks.len > 1) agent_stack_w else box;
+}
+
+fn workspaceAgentTiles(c: *ui.Context, k: theme.Colors, box: f32, marks: []const icons.HarnessMark, tint: ui.Color) void {
+    const stacked = marks.len > 1;
+    const height = if (stacked) agent_stack_h else box;
     const base = if (k.dark) k.raised else k.column();
     var i = marks.len;
     while (i > 0) {
         i -= 1;
         const mark = marks[i];
         const tier: f32 = @floatFromInt(i);
+        const size: f32 = if (stacked) ([_]f32{ 18, 16, 15 })[i] else box;
+        const x = if (stacked) 0.5 + tier * 6.5 else 0;
+        const y = (height - size) / 2 + if (stacked) 1 - tier * 1.35 else 0;
+        const angle = tier * 0.04;
         const brand = mark.brand orelse if (mark.name == .@"graff-mark") k.accent else null;
         const ink = brand orelse k.text;
         const wash: f32 = if (brand != null)
@@ -532,10 +540,10 @@ fn workspaceAgentTiles(c: *ui.Context, k: theme.Colors, box: f32, marks: []const
         const edge: f32 = if (brand != null and i > 0) 0.34 else if (k.dark) 0.27 else 0.18;
         const fill = base.mix(ink, wash).alpha(1);
         const tile = ui.div(c).absolute()
-            .offset(left + tier * agent_tile_step_x, top - tier * agent_tile_step_y)
-            .size(agent_tile_size, agent_tile_size).center().rounded(4)
+            .offset(x, y)
+            .size(size, size).center().rounded(if (stacked) 4.5 else 3.5)
             .bg(fill).border(fill.mix(ink, edge)).borderW(1)
-            .rotate(tier * 0.13);
+            .rotate(angle);
         defer tile.end();
         var logo = mark.brand orelse tint;
         if (surface_palette.contrast(logo, fill) < 3) {
@@ -543,36 +551,37 @@ fn workspaceAgentTiles(c: *ui.Context, k: theme.Colors, box: f32, marks: []const
             logo = logo.mix(readable, 0.20);
             if (surface_palette.contrast(logo, fill) < 3) logo = readable;
         }
-        icons.icon(c, mark.name, 11, logo, 0);
+        icons.icon(c, mark.name, if (stacked) size - 5 else size - 3, logo, 0);
     }
-    return left;
 }
 
 /// The emblem names the tab's aggregate state. The corner glyph names the
 /// chat that supplied it. Both leave pointer actions with the tab itself.
-fn agentTabMark(c: *ui.Context, a: *const App, k: theme.Colors, key: []const u8, chat: ?workspace.Chat, l: status_view.Loudest, title: []const u8, box: f32, fallback: icons.Name, tint: ui.Color, place: ?ui.Shortcut, ws: ?usize) void {
+fn agentTabMark(c: *ui.Context, a: *const App, k: theme.Colors, key: []const u8, chat: ?workspace.Chat, l: status_view.Loudest, title: []const u8, box: f32, fallback: icons.Name, tint: ui.Color, place: ?ui.Shortcut, workspace_marks: ?WorkspaceAgentMarks) void {
     const source_title = chatTitle(chatOf(a, l.chat)) orelse title;
-    const ch = chat orelse return stateMark(c, k, key, l, if (ws != null) title else source_title, box, fallback, tint, place);
-    const mark_box = ui.div(c).row().size(box, box).center();
+    const ch = chat orelse return stateMark(c, k, key, l, if (workspace_marks != null) title else source_title, box, fallback, tint, place);
+    const marks = workspace_marks orelse WorkspaceAgentMarks{};
+    const stacked = marks.len > 1;
+    const width = workspaceMarkWidth(box, marks);
+    const height = if (stacked) agent_stack_h else box;
+    const lead = ui.div(c).row().size(width, height).center();
+    const mark_box = if (workspace_marks != null) markTip(c, k, lead, l.state, title, place) else lead;
     defer mark_box.end();
-    const mark = chatAgentMark(ch);
-    const corner_x = box - 3;
-    const corner_y = -4;
     const corner_size = 8;
-    if (ws) |workspace_index| {
-        const marks = workspaceAgentMarks(a, workspace_index, mark);
-        const left = workspaceAgentTiles(c, k, box, marks.slice(), tint);
-        const hover = ui.div(c).absolute().offset(left, corner_y).size(corner_x + corner_size - left, box - corner_y);
-        markTip(c, k, hover, l.state, title, place).end();
+    const corner_x = if (stacked) width - corner_size else box - 3;
+    const corner_y: f32 = if (stacked) 0 else -4;
+    if (workspace_marks != null) {
+        workspaceAgentTiles(c, k, box, marks.slice(), tint);
     } else {
+        const mark = chatAgentMark(ch);
         icons.icon(c, mark.name, 12, mark.brand orelse tint, 0);
         const hover = ui.div(c).absolute().offset(0, corner_y).size(corner_x + corner_size, box - corner_y);
         markTip(c, k, hover, l.state, source_title, place).end();
     }
     const p = tbm.progress(c, .state_mark_swap, key, @floatFromInt(session_state.rank(l.state)));
     if (l.state != .idle) {
-        const corner = ui.div(c).absolute().offset(corner_x, corner_y).size(corner_size, corner_size).center().opacity(p);
-        defer markTip(c, k, corner, l.state, source_title, place).end();
+        const corner = markTip(c, k, ui.div(c).absolute().offset(corner_x, corner_y).size(corner_size, corner_size).center().opacity(p), l.state, source_title, place);
+        defer corner.end();
         _ = status_view.glyph(c, k, l.state, .{ .box = corner_size, .dot = 6, .surface = .tab, .chat = l.chat });
     }
 }
@@ -635,14 +644,19 @@ fn topWorkspacePill(c: *ui.Context, a: *App, k: theme.Colors, ws: usize, size: P
     var pill = ui.div(c).row().size(pill_w, size.h).px(8).gap(6).itemsCenter().rounded(8).clip().control().motion(slide);
     pill = applyTabBox(pill, k, tabStyle(k, active, false), active);
     defer pill.end();
-    const pill_hot = !active and pill.hovered();
+    // The active pill still owns this part of the peek over the pane header.
+    const hovered = pill.hovered();
+    const pill_hot = !active and hovered;
     const vis = tabStyle(k, active, pill_hot);
     const hover_rules = @import("ux_rules.zig").HoverStability;
     const pill_wu: u32 = @intFromFloat(@round(@max(0, size.target_w)));
     const reserve_close = if (active) 0 else hover_rules.tabControlsReserve(pill_wu, false, true);
     const badge_room: f32 = if (p.badge) |n| 6 + badgeWidth(c, n) else 0;
-    const label_budget: f32 = @max(0, @as(f32, @floatFromInt((if (active) pill_wu -| 16 else hover_rules.tabLabelWidth(pill_wu, false, pill_hot, true)) -| 19)) - badge_room);
-    agentTabMark(c, a, k, c.print("ws-mark-{d}", .{ws}), chat, workspaceState(a, ws), p.title, 13, if (p.badge != null) .widget else .@"chat-round-line", vis.icon, tabChord(ws), ws);
+    const marks = workspaceAgentMarks(a, ws, chat);
+    const lead_w = workspaceMarkWidth(13, marks);
+    const text_room: f32 = @floatFromInt(if (active) pill_wu -| 16 else hover_rules.tabLabelWidth(pill_wu, false, pill_hot, true));
+    const label_budget = @max(0, text_room - lead_w - 6 - badge_room);
+    agentTabMark(c, a, k, c.print("ws-mark-{d}", .{ws}), chat, workspaceState(a, ws), p.title, 13, if (p.badge != null) .widget else .@"chat-round-line", vis.icon, tabChord(ws), marks);
     // The single row's second line, fading out as this tab becomes a pill.
     const sub = tbm.toward(c, .subline_fade, c.print("top-pill-sub-{d}", .{ws}), false);
     const sub_h = tbm.value(c, .subline_size, c.print("top-pill-sub-{d}", .{ws}), 0);
@@ -920,6 +934,7 @@ fn slotBox(c: *ui.Context, a: *App, k: theme.Colors, target: strip.Panel, ix: us
     const mark_key = c.print("pane-mark-{d}-{d}", .{ ws, ix });
     const attention = strip.attention(a, target);
     const fallback = strip.glyph(a, target);
+    var lead_w: f32 = 14;
     if (target == .chat) {
         const chat = chatOf(a, strip.chatId(a, target.chat));
         // When panes share the top row, the workspace's titled chat carries
@@ -929,11 +944,13 @@ fn slotBox(c: *ui.Context, a: *App, k: theme.Colors, target: strip.Panel, ix: us
             if (workspace_chat) |named| std.mem.eql(u8, shown.id, named.id) else false
         else
             false;
-        agentTabMark(c, a, k, mark_key, chat, attention, name, 14, fallback, vis.icon, null, if (show_fan) ws else null);
+        const marks = if (show_fan) workspaceAgentMarks(a, ws, chat) else null;
+        if (marks) |m| lead_w = workspaceMarkWidth(14, m);
+        agentTabMark(c, a, k, mark_key, chat, attention, name, 14, fallback, vis.icon, null, marks);
     } else {
         stateMark(c, k, mark_key, attention, name, 14, fallback, if (github_child) k.accent else vis.icon, null);
     }
-    const room = @max(0, @as(f32, @floatFromInt(shed.title_w)) - count_room);
+    const room = @max(0, @as(f32, @floatFromInt(shed.title_w)) - count_room - (lead_w - 14));
     // In a split the focused pane's computer is the one the others compare to.
     const differs = in_split and !focused_pane and !std.mem.eql(u8, computer, strip.deviceLabel(a, strip.device(a, strip.pickerPanel(a))));
     const project_drawn = shed.project and project != null and (!in_split or focused_pane);
@@ -1340,13 +1357,17 @@ fn single(c: *ui.Context, a: *App, k: theme.Colors, left: f32) void {
     const shown_n = @min(win_end - win_start, sizes.len);
     for (0..shown_n) |i| {
         const ix = win_start + i;
-        const label = chatTitle(singleTitleChat(a, spec, ix)) orelse "New tab";
+        const chat = singleTitleChat(a, spec, ix);
+        const label = chatTitle(chat) orelse "New tab";
         const w: f32 = if (lone_caption)
             @min(slot_w, @ceil(c.text.width(label, caption_text)) + 16 + caption_dot_w + 6 + 14 + 6 + 22)
-        else if (zen and n == 1)
-            @min(slot_w, @max(140, c.text.width(label, .{ .size = 12.5, .weight = .medium }) + 58))
-        else
-            slot_w;
+        else if (zen and n == 1) blk: {
+            const extra_lead = switch (spec.itemAt(ix)) {
+                .global => |ws| workspaceMarkWidth(14, workspaceAgentMarks(a, ws, chat)) - 14,
+                .panel => 0,
+            };
+            break :blk @min(slot_w, @max(140, c.text.width(label, .{ .size = 12.5, .weight = .medium }) + 58 + extra_lead));
+        } else slot_w;
         const key_ix = switch (spec.itemAt(ix)) {
             .global => |ws| ws,
             .panel => |pt| 1000 + pt.tab,
@@ -1387,7 +1408,11 @@ fn single(c: *ui.Context, a: *App, k: theme.Colors, left: f32) void {
         const show_close = !settings_open and (hot or (n > 1 and active));
         const show_spacer = !show_close and (!zen or lone_caption);
         const has_trailing = show_close or show_spacer;
-        const lead_w: f32 = if (lone_caption) caption_dot_w + 6 + 14 else 14;
+        const marks = switch (item) {
+            .global => |ws| workspaceAgentMarks(a, ws, ch),
+            .panel => null,
+        };
+        const lead_w: f32 = if (lone_caption) caption_dot_w + 6 + 14 else workspaceMarkWidth(14, marks orelse .{});
         // A split tab counts its panes in a badge in every mode.
         const split_badge_text: ?[]const u8 = if (panes_n > 1) c.print("{d}", .{panes_n}) else null;
         const split_badge_w: f32 = if (split_badge_text) |txt| @max(16, @ceil(c.text.width(txt, .{ .size = 10, .weight = .medium })) + 8) else 0;
@@ -1407,11 +1432,7 @@ fn single(c: *ui.Context, a: *App, k: theme.Colors, left: f32) void {
                 stateMark(c, k, mark_key, state, label, 14, null, vis.icon, chord);
             }
         } else {
-            const ws = switch (item) {
-                .global => |ws| ws,
-                .panel => null,
-            };
-            agentTabMark(c, a, k, mark_key, ch, state, label, 14, if (panes_n > 1) .widget else .@"chat-round-line", vis.icon, chord, ws);
+            agentTabMark(c, a, k, mark_key, ch, state, label, 14, if (panes_n > 1) .widget else .@"chat-round-line", vis.icon, chord, marks);
         }
         {
             const labels = ui.div(c).column().grow().w(0).clip();
