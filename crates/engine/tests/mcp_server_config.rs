@@ -729,6 +729,61 @@ async fn remove_never_rewrites_a_file_it_cannot_read() {
     assert_eq!(std::fs::read_to_string(f.project_file()).unwrap(), broken);
 }
 
+/// Open question 1, answered for now (reviewer-overturnable): graff has no
+/// `graff mcp remove`, so the engine edits the file itself. It writes a
+/// temporary file beside it and renames it over, so nothing is left behind
+/// and a reader never sees half a file; what stays keeps its order and its
+/// own text, not a re-sorted copy.
+#[tokio::test]
+async fn remove_replaces_the_file_whole_and_keeps_what_stays_in_its_order() {
+    let f = Fixture::new();
+    let original = r#"{
+  "zeta-setting": { "keep": "first" },
+  "mcpServers": {
+    "acme-wiki": { "command": "uvx", "args": ["acme-wiki-mcp"] },
+    "acme-docs": { "command": "npx", "args": ["-y", "@acme/docs-mcp"] },
+    "acme-board": {"url":"https://mcp.acme.test/board"}
+  },
+  "alpha-setting": 1
+}
+"#;
+    std::fs::write(f.project_file(), original).unwrap();
+    remove(
+        &f.home,
+        Some(&f.project),
+        "acme-docs",
+        McpServerScope::Project,
+    )
+    .await
+    .expect("removed");
+    let after = std::fs::read_to_string(f.project_file()).unwrap();
+    let v: Value = serde_json::from_str(&after).expect("still JSON");
+    assert_eq!(servers_in(&f.project_file()), ["acme-board", "acme-wiki"]);
+    assert_eq!(v["zeta-setting"], json!({ "keep": "first" }));
+    assert_eq!(v["alpha-setting"], json!(1));
+    let at = |s: &str| {
+        after
+            .find(s)
+            .unwrap_or_else(|| panic!("{s} missing: {after}"))
+    };
+    // The order the file had, not a sorted one.
+    assert!(at("zeta-setting") < at("mcpServers"), "{after}");
+    assert!(at("mcpServers") < at("alpha-setting"), "{after}");
+    assert!(at("\"acme-wiki\"") < at("\"acme-board\""), "{after}");
+    // An untouched server's own text, byte for byte.
+    assert!(
+        after.contains(r#"{"url":"https://mcp.acme.test/board"}"#),
+        "{after}"
+    );
+    // Nothing but the file itself is left in the folder.
+    let mut names: Vec<String> = std::fs::read_dir(&f.project)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    assert_eq!(names, [".mcp.json"]);
+}
+
 #[tokio::test]
 async fn a_project_level_remove_needs_a_project() {
     let f = Fixture::new();

@@ -35,7 +35,7 @@ can call.
 | Piece | Where | What |
 |---|---|---|
 | Parser (pure) | `crates/proto/src/mcp_paste.rs` | `parse_mcp_paste(text, name) -> Result<Vec<McpServerDraft>, McpPasteError>`, `McpServerDraft::{preview, config_entry, has_secrets}`, `preview_notes`, `valid_server_name`, `SecretValue` |
-| Shared vector | `protocol/desktop/mcp-add.json` | 19 accepted pastes, 32 refusals with their words, 6 note cases, the reply shapes, the note words |
+| Shared vector | `protocol/desktop/mcp-add.json` | 20 accepted pastes, 32 refusals with their words, 6 note cases, the reply shapes, the note words |
 | Engine | `crates/engine/src/mcp_servers.rs` | `PendingAdds`, `preview_add`, `add`, `remove` |
 | RPC | `crates/rpc/src/lib.rs`, `crates/engine/src/rpc.rs` | `PreviewMcpServer { text, name?, scope, cwd? }` → `{ previewId, scope, savedTo, servers, notes }` or `{ problem: { code, message } }`; `AddMcpServer { previewId }` → the added rows; `RemoveMcpServer { name, scope, cwd? }` → the whole list after |
 | Desktop | `apps/nano/src/view_settings_mcp.zig` | Add server, the paste field, the scope choice, the preview, Add / Cancel; Remove with its question; a new empty state |
@@ -135,6 +135,27 @@ names the tests that pin it.
 - **D15. A paste is capped at 64 KB and 32 servers**, checked before it is
   read (MA-9, MA-10).
 
+- **Answers to the open questions** (the orchestrator's ordinary defaults
+  for the implementer, not the owner's words; a reviewer can overturn each):
+  - **D16 (Q1). Remove edits the file in the engine**, behind one function
+    (`mcp_servers::remove_from_config`) that a later `graff mcp remove` can
+    replace: read, drop that one server, write a temporary file in the same
+    folder with the file's own permissions and rename it over; every other
+    key and server keeps its order and its own text; a file that doesn't
+    parse is never rewritten. It leaves graff's cached tools and sign-in
+    for that server behind (ME-15 to ME-21).
+  - **D17 (Q3). `$VAR` in a pasted command line stays literal text**: not
+    expanded, and no shell sees it (MA-1 "a $VAR stays literal text").
+  - **D18 (Q4).** Every env and header value is secret and masked (D12
+    stands).
+  - **D19 (Q5).** A project-level add holding secrets is allowed, with the
+    `secrets_in_project_file` note; not refused (MA-6, ME-1).
+  - **D20 (Q6).** The same name at two levels stays refused (D7 stands).
+  - **D21.** `graff mcp add` exits 0 when the server saved but didn't
+    connect: that is an add, and the rows come from `graff mcp status`
+    afterwards, so the row shows its real state (ME-6's server is `failed`
+    after the add and is still returned).
+
 ## Threats
 
 - **A stdio entry runs arbitrary code** as the person, once at the
@@ -200,7 +221,7 @@ implementation widens a surface.
 | Id | The person or caller | Then | Layer | Test |
 |---|---|---|---|---|
 | MA-0 | — | The mask is `•••`, as the desktop expects | vector | `the_mask_is_the_one_the_desktop_expects` (guard) |
-| MA-1 | Pastes each accepted shape in the vector: a URL (with a token, sign-in, on localhost), a command line (settings, quotes, a version, key-like flags, quoted shell characters, line continuations, a path), a Claude/Cursor block of two, a bare map, a VS Code block, one entry named by the person or by itself, a rename, extra keys, a README fence, sse types | The preview is exactly the vector's, in name order | rule, vector | `pastes_read_as_the_vectors_say` |
+| MA-1 | Pastes each accepted shape in the vector: a URL (with a token, sign-in, on localhost), a command line (settings, quotes, a version, key-like flags, quoted shell characters, a literal `$VAR`, line continuations, a path), a Claude/Cursor block of two, a bare map, a VS Code block, one entry named by the person or by itself, a rename, extra keys, a README fence, sse types | The preview is exactly the vector's, in name order | rule, vector | `pastes_read_as_the_vectors_say` |
 | MA-2 | The same | What would be written is the vector's `entries`, secrets in the clear, extra keys dropped | rule, vector | `what_is_written_is_what_was_pasted_secrets_and_all` |
 | MA-3 | Pastes each refused input: blank, control characters (raw, NUL, JSON-escaped in a name), cut-off and malformed JSON, an empty block, an array, a non-map, a values-only map, an unnamed entry, a localhost address, names with paths, slashes, a leading dash, 65 characters, `http://` to another host, a hostless or `ftp://` URL, settings without a command, an open quote, `;` `\|` `&&` `$(` backtick `>`, two lines, an entry with neither or both command and url, a bad env or header name | The code and the words are the vector's; the error's Display is its words | rule, vector, failure | `refusals_read_as_the_vectors_say` |
 | MA-4 | Any case with secrets | No secret in the drafts' Debug (plain and pretty), the previews' Debug, the serialized reply or problem, an error's Debug or words; and each secret is in what is written | rule, vector | `no_secret_reaches_a_preview_an_error_or_debug_output` |
@@ -230,6 +251,7 @@ implementation widens a surface.
 | ME-17 | Removes a name not in that file, at each level | "acme-wiki isn't in this project's .mcp.json." / "acme-board isn't in your user-level servers (~/.codegraff/mcp.json)."; files unchanged | engine, failure | `remove_of_a_server_not_in_that_file_changes_nothing` |
 | ME-18 | Removes "", `-rf`, `--all`, `../acme-docs`, `acme/docs`, a name with a newline | "…can't be a server name…"; files unchanged | engine, refusal | `remove_refuses_names_that_are_paths_or_flags` |
 | ME-19 | Removes from a project file that isn't valid JSON | "This project's .mcp.json couldn't be read, so nothing was removed."; bytes unchanged | engine, failure | `remove_never_rewrites_a_file_it_cannot_read` |
+| ME-21 | Removes one server from a file with keys and servers out of name order | The file is replaced whole (no temporary file left), what stays keeps its order, and an untouched server its own text | engine | `remove_replaces_the_file_whole_and_keeps_what_stays_in_its_order` |
 | ME-20 | Removes at project level with no project | The pick-a-project words; files unchanged | engine, failure | `a_project_level_remove_needs_a_project` |
 | MR-1 | An agent's MCP token, and the device relay, call each new method | "not permitted" and "not forwardable" | refusal | `an_agent_token_and_the_device_relay_cannot_add_or_remove_servers` (guard) |
 | MR-2 | The desktop's requests | `PreviewMcpServer` (project, and named at user level), `AddMcpServer`, `RemoveMcpServer` are in `requests.json`; the Zig builders write exactly them; a real engine understands each | vector | `requests: every request is still the JSON the engine was shown` (Zig), `the_engine_understands_every_request_harness_nano_sends` (Rust) |
@@ -262,8 +284,6 @@ images.
   commands from READMEs; npm (`@scope/pkg`) and `uvx:` shorthands graff
   itself accepts; JSONC (comments, trailing commas); `cwd`, `disabled`,
   `timeout` and other keys (dropped and listed, D9).
-- `$VAR` in a command line: not pinned. A shell would expand it; graff may
-  or may not. Open question below.
 - Enabling, disabling, reconnecting a newly added server: the existing
   controls do that.
 - Expiry of a preview by time (only by count and use, D5).
@@ -271,6 +291,8 @@ images.
 - iOS: the iOS app has no MCP page.
 
 ## Open questions
+
+Answered for slice 1 by D16 to D20 (overturnable); kept here for the owner.
 
 1. Remove: an engine file edit, or a `graff mcp remove` added to codegraff
    first (D1.1)? With graff, its cached tools and OAuth sign-in for the

@@ -70,6 +70,12 @@
       "entries": { "acme-notes-mcp": { "command": "uvx", "args": ["acme-notes-mcp", "--title", "notes; rm -rf ~", "--sep", "a|b"] } }
     },
     {
+      "name": "a $VAR stays literal text: nothing is expanded and no shell sees it",
+      "text": "acme-wiki-mcp --root $HOME/notes --user ${USER} \"$ACME_DIR\"",
+      "servers": [{ "name": "acme-wiki-mcp", "transport": "stdio", "command": "acme-wiki-mcp", "args": ["--root", "$HOME/notes", "--user", "${USER}", "$ACME_DIR"] }],
+      "entries": { "acme-wiki-mcp": { "command": "acme-wiki-mcp", "args": ["--root", "$HOME/notes", "--user", "${USER}", "$ACME_DIR"] } }
+    },
+    {
       "name": "a README's line continuations join into one command",
       "text": "npx -y \\\n  @acme/docs-mcp \\\n  --readonly",
       "servers": [{ "name": "docs-mcp", "transport": "stdio", "command": "npx", "args": ["-y", "@acme/docs-mcp", "--readonly"] }]
