@@ -747,9 +747,12 @@ fn parse_command_line(line: &str, hint: Option<&str>) -> Result<McpServerDraft, 
 }
 
 /// The agent a command manages servers for (`claude mcp add …`): its
-/// program is one of the agents' own and its first argument is `mcp`.
+/// program is one of the agents' own, its first argument is `mcp` and its
+/// second isn't `serve` (`claude mcp serve` is Claude Code as a server).
 fn agent_adding_a_server(command: &str, args: &[String]) -> Option<&'static str> {
-    if args.first().map(String::as_str) != Some("mcp") {
+    if args.first().map(String::as_str) != Some("mcp")
+        || args.get(1).map(String::as_str) == Some("serve")
+    {
         return None;
     }
     let program = program_name(command);
