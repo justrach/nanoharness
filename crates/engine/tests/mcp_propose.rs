@@ -1557,6 +1557,120 @@ async fn where_a_proposal_is_saved_follows_the_chats_project() {
     w.shutdown().await;
 }
 
+/// MP-E20 (O6): a chat whose agent works in its own worktree saves a
+/// project-level server in that worktree, where its agent reads
+/// `.mcp.json`, not in the project's main folder; the question says so,
+/// with the path it is saved to, and the card's field carries
+/// `inWorktree`. Saving to the main folder would tell the agent "saved"
+/// while its tools never arrived.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_project_proposal_in_a_worktree_chat_is_saved_in_that_worktree() {
+    let w = World::new().await;
+    // A linked worktree of the project: its own folder, `.git` a file.
+    let tree = w.root.path().join("fieldnotes-wt");
+    std::fs::create_dir_all(&tree).unwrap();
+    std::fs::write(
+        tree.join(".git"),
+        "gitdir: /synthetic/fieldnotes/.git/worktrees/fieldnotes-wt\n",
+    )
+    .unwrap();
+    let tree_file_before = std::fs::read(tree.join(".mcp.json")).ok();
+    w.core
+        .workspace
+        .create_chat(
+            OTHER_CHAT,
+            Some(SPACE),
+            Some(&w.core.device_id),
+            None,
+            Some(tree.to_string_lossy().into_owned()),
+        )
+        .unwrap();
+    let before = w.agent.runs();
+    w.core
+        .sessions
+        .dispatch(OTHER_CHAT, HarnessId::Mock, run_request(&tree), None)
+        .await
+        .unwrap();
+    wait_for(
+        || w.agent.runs() > before,
+        "the worktree chat's agent to start",
+    )
+    .await;
+    wait_for(
+        || w.core.sessions.turn_in_flight(OTHER_CHAT),
+        "the worktree chat's turn to be running",
+    )
+    .await;
+    graff_status_after_add(json!([
+        { "name": "notes-mcp", "source": "project", "transport": "stdio", "origin": "npx", "state": "ready" }
+    ]));
+    let files = w.files();
+
+    let mut p = params(NOTES);
+    p["chatId"] = json!(OTHER_CHAT);
+    let call = w.propose(p);
+    let (request_id, q) = w.question_in(OTHER_CHAT, &call).await;
+
+    let saved_to = tree.join(".mcp.json").display().to_string();
+    let note = vectors()["worktreeNote"].as_str().unwrap().to_string();
+    let card = serde_json::to_value(&q).unwrap()["mcpProposal"].clone();
+    assert_eq!(card["scope"], "project", "{card}");
+    assert_eq!(card["savedTo"], saved_to.as_str(), "{card}");
+    assert_eq!(card["inWorktree"], true, "{card}");
+    assert!(q.question.contains(&saved_to), "{}", q.question);
+    assert!(q.question.contains(&note), "{}", q.question);
+    assert!(
+        !q.question
+            .contains(&w.project.join(".mcp.json").display().to_string()),
+        "the question names the main folder's file:\n{}",
+        q.question
+    );
+    // The reason stays the last line, after the note.
+    assert!(
+        q.question
+            .lines()
+            .last()
+            .is_some_and(|l| l.starts_with(vectors()["reasonLabel"].as_str().unwrap())),
+        "{}",
+        q.question
+    );
+
+    let v = w
+        .person
+        .call(
+            methods::QUEUE_COMMAND,
+            json!({ "chatId": OTHER_CHAT, "command": {
+                "kind": "respondInput", "requestId": request_id,
+                "answers": [{ "questionId": q.id, "labels": [ADD_LABEL] }],
+            } }),
+        )
+        .await
+        .unwrap();
+    let (status, _) = w
+        .settled(OTHER_CHAT, v["commandId"].as_str().unwrap())
+        .await;
+    assert_eq!(status, SessionCommandStatus::Applied);
+    match call.reply().await {
+        McpProposalReply::Added {
+            scope, saved_to: s, ..
+        } => {
+            assert_eq!(scope, McpServerScope::Project);
+            assert_eq!(s, saved_to);
+        }
+        other => panic!("{other:?}"),
+    }
+    // graff wrote in the worktree; the main folder's files are as they were.
+    let adds = graff_adds();
+    assert_eq!(adds.len(), 1, "{adds:?}");
+    assert_eq!(
+        adds[0].0,
+        std::fs::canonicalize(&tree).unwrap().display().to_string()
+    );
+    assert_eq!(w.files(), files, "the main folder's config changed");
+    assert_eq!(tree_file_before, None);
+    w.shutdown().await;
+}
+
 /// MP-E16: a proposal needs a turn running in a chat on this device: none
 /// in a chat with no run, after the turn ended, for a chat on another
 /// device, or for a chat that doesn't exist.

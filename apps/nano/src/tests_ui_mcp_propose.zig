@@ -315,6 +315,41 @@ test "mcp propose card: an answer that doesn't go through says why and keeps the
     try testing.expect(h.control("Don't add") != null);
 }
 
+test "mcp propose card: a chat in its own worktree says the server is saved there, under Saves to" {
+    var h: Harness = undefined;
+    const ar0 = std.heap.page_allocator;
+    var vec_arena = std.heap.ArenaAllocator.init(ar0);
+    defer vec_arena.deinit();
+    const va = vec_arena.allocator();
+    const v = try vector(va);
+    const note = v.object.get("worktreeNote").?.string;
+    var q = v.object.get("card").?.object.get("question").?;
+    const proposal = q.object.getPtr("mcpProposal").?;
+    try proposal.object.put(va, "savedTo", .{ .string = "/synthetic/fieldnotes-wt/.mcp.json" });
+    try proposal.object.put(va, "inWorktree", .{ .bool = true });
+    try h.init(q, "{}");
+    defer h.deinit();
+    if (!h.drawn("Saves to /synthetic/fieldnotes-wt/.mcp.json") or !h.drawn(note)) {
+        std.debug.print("the worktree's Saves to and its note aren't drawn; drawn:\n", .{});
+        h.dump();
+        return error.TestUnexpectedResult;
+    }
+    try testing.expect(!h.anywhere("/synthetic/fieldnotes/.mcp.json"));
+    const st = h.style(note).?;
+    try testing.expect(st.size == 11 or st.size == 12 or st.size == 13);
+    try testing.expect(st.weight == .regular or st.weight == .medium);
+    try testing.expect(h.control("Add notes-mcp") != null);
+}
+
+test "mcp propose card: an ordinary chat's card has no worktree note" {
+    var h: Harness = undefined;
+    try h.init(null, "{}");
+    defer h.deinit();
+    const v = try vector(h.arena.allocator());
+    try testing.expect(h.control("Add notes-mcp") != null);
+    try testing.expect(!h.anywhere(v.object.get("worktreeNote").?.string));
+}
+
 test "mcp propose card: every other question keeps its ordinary panel, whatever its header or id" {
     var h: Harness = undefined;
     const ar = std.heap.page_allocator;

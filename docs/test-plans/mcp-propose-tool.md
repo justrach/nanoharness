@@ -197,7 +197,7 @@ slice 1's MA-7).
 
 ## Decisions
 
-E1 to E4 and O1 to O5 are the orchestrator's ordinary defaults, not the
+E1 to E4 and O1 to O6 are the orchestrator's ordinary defaults, not the
 owner's words; P1 onwards are the test author's. A reviewer can overturn
 any of them; each names the tests that pin it. **The owner should look at
 O1 and O3.**
@@ -232,6 +232,18 @@ O1 and O3.**
   joins new servers by itself before its next model request (above), so
   nothing is restarted (P9, MP-E19).
 - **O5. The repeat rule (P7) stands.**
+- **O6. A chat in its own worktree saves where its agent runs.** (Q6,
+  the orchestrator's default, reviewer-overturnable.) A project-level
+  proposal is saved to the folder the proposing chat's agent works in (the
+  chat's working folder, which is where graff watches `.mcp.json`), not the
+  project's main folder: saving there would tell the agent "saved" while
+  its tools never arrive. The card's "Saves to <path>" line shows exactly
+  that path, and when that folder is a worktree other than the project's
+  main folder, the card and the `question` words add "This chat works in
+  its own worktree; the server is saved there, not in the project's main
+  folder." (`worktreeNote`), and `mcpProposal` carries `inWorktree: true`
+  (absent otherwise, so MP-E1's shape is unchanged) (MP-E20, MU-P9,
+  MU-P10, MP-V1).
 - **P1. The call waits for the person**, up to 10 minutes
   (`WAIT_MS`); `waitMs` may only shorten it (tests use it). The tool
   server's deadline for this one method outlasts that (MZ-5, MP-E7).
@@ -276,8 +288,9 @@ O1 and O3.**
 - **P10. Where it is saved comes from the chat.** No scope: the chat's
   project if it has one, else all projects; `project` in a chat with no
   project is refused in Settings' words. The folder is the chat's
-  project's; `cwd`, `previewId` and `targetDeviceId` are unknown fields
-  (MP-E14, MP-E15). See Q6 for a chat working in a worktree.
+  working folder (its project's, or its worktree's, O6); `cwd`,
+  `previewId` and `targetDeviceId` are unknown fields (MP-E14, MP-E15,
+  MP-E20).
 - **P11. Only while the agent's turn runs, in a chat on this device**
   (MP-E16).
 - **P12. A proposal never outlives its wait.** Timeout, stop, the turn
@@ -399,6 +412,7 @@ already hold.
 | MP-E17 | Proposes two servers with URL, header, flag and env secrets; graff fails echoing two | `failed` with masked words naming both; no secret in the question, transcript, journal, reply or any file under the engine's data folder | engine, failure | `no_secret_reaches_the_reply_the_question_the_journal_or_the_engines_files` | same |
 | MP-E18 | Someone adds `notes-mcp` in Settings before the person's Add | `failed` with Settings' name-in-use words; no graff add | engine, failure | `a_name_taken_before_the_person_answers_is_not_overwritten` | same |
 | MP-E19 | After an add, the turn ends and the person writes | Working after the add; the next turn goes to the same run (one `run()`) | engine, state | `an_add_does_not_restart_the_chats_agent` | same |
+| MP-E20 | (O6) Proposes from a chat whose agent works in a linked worktree of the project; presses Add | `savedTo` is the worktree's `.mcp.json`, `inWorktree: true`, the question names that path and the worktree note, the reason still last; `added` with that path; graff adds in the worktree; the main folder's files unchanged | engine | `a_project_proposal_in_a_worktree_chat_is_saved_in_that_worktree` | same |
 | MR-2 | The token dismisses a proposal and an ordinary question; calls `ProposeMcpServer` and the three slice 1 methods; queues `respondInput` with `fromAgent: false`; the relay gets all four | The proposal dismissal not permitted, the ordinary one passes; Propose passes unchanged; the three not permitted; all four not forwardable; `fromAgent` forced true | refusal | `an_agent_token_may_propose_a_server_but_never_preview_add_or_remove_it` (`mcp_server_config.rs`) | "dismissing a proposal on an MCP token: None" (it is permitted today) |
 | MZ-1 | Lists the tools from a chat and from a terminal | `propose_mcp_server` last, its schema (text 1–65536, name ≤ 64, scope project/user, reason ≤ 280, only text required, no extra fields), no annotations, a description that says it asks the person, only the person adds, it never adds, next step; not offered from a terminal | tool | `mcp propose: the catalog offers propose_mcp_server to a chat with its schema and what it does`; `mcp catalog: …` (34 tools) | not in the catalog |
 | MZ-2 | Calls it with each vector request | Exactly the vector's params, its own chat, a fresh `id` per call | tool, vector | `mcp propose: the tool sends the engine exactly the vector's request, for its own chat, with a fresh id` | unknown tool |
@@ -413,6 +427,8 @@ already hold.
 | MU-P6 | Leaves for the files pane and comes back; the question resolves | The card is still there and nothing was sent; once resolved, the card is gone and the composer's draft is back | UI tree, state | `mcp propose card: stays with its chat across panes until it is resolved, then the draft comes back` | no "Add notes-mcp" control |
 | MU-P7 | Adds, and the answer fails with the host's "no longer open" words | The words are shown; Add and Don't add are still there | UI tree, failure | `mcp propose card: an answer that doesn't go through says why and keeps the card` | no "Add notes-mcp" control |
 | MU-P8 | Opens the same question without `mcpProposal` (the proposal's header and id) | Today's panel: Cancel question, the answer field, no Add notes-mcp, no reason block; Cancel question still dismisses | UI tree | `mcp propose card: every other question keeps its ordinary panel, whatever its header or id` | guard |
+| MU-P9 | (O6) Opens a card with `inWorktree: true` and a worktree's `savedTo` | "Saves to <the worktree's file>" and the worktree note drawn, 11–13 pt regular or medium; the main folder's path nowhere | UI tree, vector | `mcp propose card: a chat in its own worktree says the server is saved there, under Saves to` | no card |
+| MU-P10 | (O6) Opens the ordinary card (no `inWorktree`) | No worktree note | UI tree | `mcp propose card: an ordinary chat's card has no worktree note` | no card ("Add notes-mcp" missing) |
 | MS-P0 / MS-P1 | Renders a chat with the card question, in a window and in fullscreen, Light and Dark; then checks the card | Snaps `mcp-propose-window` and `mcp-propose-fullscreen` first (on the base they are the Before images; after the card, the After), then in fullscreen and in the window: Add notes-mcp, Don't add, "In the agent's words", the reason, the Env and Saves-to lines drawn; no Cancel question, answer field, `**` or secret | scene | `scenes/mcp-propose.json`, `scenes/mcp-propose-dark.json` | "step 7: not drawn: Add notes-mcp" |
 
 ## Not covered by slice 2
@@ -432,11 +448,10 @@ already hold.
 1. **O1 (owner).** The structured card as specified, or another shape?
 2. **O3 (owner).** Should a person's answer from their own approved device
    count? Refused here.
-3. **Q6. A chat working in a worktree.** graff watches `.mcp.json` in its
-   own working folder; P10 saves a project-level server to the project's
-   folder. For a chat in a worktree, should it be saved there instead
-   (where that chat's graff reads it, and into a file the worktree may
-   commit)?
+3. **Q6. A chat working in a worktree.** Answered by O6 (the
+   orchestrator's default, overturnable): saved in the worktree, where
+   that chat's graff reads it, and said on the card. That file is the
+   worktree's, so it may be committed with the worktree's branch.
 4. **graff, unverified by a run:** that its ACP layer adds no tool-call
    deadline of its own, and that the config watcher is armed in an ACP
    session as in the REPL (read from source above).

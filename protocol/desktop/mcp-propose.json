@@ -42,6 +42,7 @@
   "stopped": "The turn was stopped before the person answered. Nothing was added.",
   "turnEnded": "Your turn ended before the person answered. Nothing was added."
  },
+ "worktreeNote": "This chat works in its own worktree; the server is saved there, not in the project's main folder.",
  "requests": [
   {
    "name": "a URL with a reason, saved where the chat's project decides",
@@ -273,7 +274,7 @@
   }
  ],
  "card": {
-  "comment": "The question the engine raises: the ordinary fields (older clients and iOS show `question`, the P5 words) and the optional `mcpProposal` the desktop draws its proposal card from: Settings' preview entries without a previewId, where it is saved, the notes, and the agent's reason as its own field. `drawn` is what the card draws, each exactly as one text; `notDrawn` never appears anywhere on screen while the card is up.",
+  "comment": "The question the engine raises: the ordinary fields (older clients and iOS show `question`, the P5 words) and the optional `mcpProposal` the desktop draws its proposal card from: Settings' preview entries without a previewId, where it is saved, the notes, and the agent's reason as its own field; `inWorktree: true` (absent otherwise) when the chat's agent works in its own worktree, which is where a project-level server is saved (O6), and the card then draws `worktreeNote` under the Saves-to line. `drawn` is what the card draws, each exactly as one text; `notDrawn` never appears anywhere on screen while the card is up.",
   "question": {
    "id": "mcp-proposal",
    "header": "Add an MCP server?",

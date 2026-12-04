@@ -9,7 +9,7 @@ use harness_proto::McpServerState;
 use harness_proto::mcp_paste::parse_mcp_paste;
 use harness_proto::mcp_propose::{
     ADD_LABEL, CLOSES_BEFORE_PAUSE, DECLINE_LABEL, HEADER, METHOD, McpProposalReply,
-    REASON_MAX_CHARS, REQUEST_PREFIX, WAIT_MS, clean_reason, codes, proposal_key,
+    REASON_MAX_CHARS, REQUEST_PREFIX, WAIT_MS, WORKTREE_NOTE, clean_reason, codes, proposal_key,
 };
 use serde_json::Value;
 
@@ -33,6 +33,8 @@ fn the_words_and_limits_are_the_ones_both_sides_read() {
     assert_eq!(v["reasonMaxChars"], REASON_MAX_CHARS);
     assert_eq!(v["closesBeforePause"], CLOSES_BEFORE_PAUSE);
     assert_eq!(v["waitMs"], WAIT_MS);
+    // O6: the words under "Saves to" for a chat in its own worktree.
+    assert_eq!(v["worktreeNote"], WORKTREE_NOTE);
     for (state, words) in v["stateWords"].as_object().unwrap() {
         let state: McpServerState = serde_json::from_value(Value::String(state.clone())).unwrap();
         assert_eq!(words, state.label(), "{state:?}");

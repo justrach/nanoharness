@@ -33,6 +33,9 @@ pub const REASON_MAX_CHARS: usize = 280;
 pub const CLOSES_BEFORE_PAUSE: usize = 3;
 /// How long the engine waits for the person (and the ceiling of `waitMs`).
 pub const WAIT_MS: u64 = 600_000;
+/// Said under "Saves to" when the chat's agent works in its own worktree,
+/// which is where a project-level server is saved (O6).
+pub const WORKTREE_NOTE: &str = "This chat works in its own worktree; the server is saved there, not in the project's main folder.";
 
 /// Problem codes the engine adds to the parser's (`McpPasteErrorCode`,
 /// whose snake-case names travel in the same `code` field).
