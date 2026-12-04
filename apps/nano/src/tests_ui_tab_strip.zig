@@ -2390,12 +2390,23 @@ const BrandedTopTab = struct {
             .image => |im| if (im.source == .encoded and std.mem.eql(u8, im.source.encoded, bytes) and
                 node.rect.x + node.rect.w <= t.title.x + 0.1 and t.shows(h, ix))
             {
+                try t.expectBareMark(h, ix);
                 count += 1;
             },
             else => {},
         };
         if (count != 1) std.debug.print("expected one leading {s} SVG in the top tab, found {d}\n", .{ name, count });
         try testing.expectEqual(@as(usize, 1), count);
+    }
+
+    fn expectBareMark(t: BrandedTopTab, h: *Harness, ix: usize) !void {
+        const nodes = h.t.ctx.nodes.items;
+        var at = ix;
+        while (at != t.index) : (at = nodes[at].parent) {
+            const style = nodes[at].style;
+            try testing.expect(style.background == null);
+            try testing.expect(style.border == null);
+        }
     }
 
     fn attentionDot(t: BrandedTopTab, h: *Harness) !ui.Rect {
@@ -2635,6 +2646,7 @@ fn expectAgentTabStack(h: *Harness, tab: BrandedTopTab, front: @import("icons.zi
     try testing.expectEqual(front, marks.items[rear_count].name);
     for (marks.items, 0..) |mark, i| {
         try testing.expect(mark.name != .widget and mark.name != .@"chat-round-line");
+        try tab.expectBareMark(h, mark.index);
         for (marks.items[0..i]) |earlier| try testing.expect(earlier.name != mark.name);
     }
     return marks;
@@ -2646,23 +2658,14 @@ fn expectStackContains(marks: []const StackMark, name: @import("icons.zig").Name
     return error.MissingStackMark;
 }
 
-fn stackTile(h: *Harness, tab: BrandedTopTab, mark: StackMark) !struct { rect: ui.Rect, rotation: f32, fill: ui.Color } {
-    const nodes = h.t.ctx.nodes.items;
-    var at = nodes[mark.index].parent;
-    while (at != tab.index) : (at = nodes[at].parent) {
-        const node = nodes[at];
-        const bg = node.style.background orelse continue;
-        if (bg.a > 0 and node.style.radius > 0) return .{ .rect = node.rect, .rotation = node.style.rotation, .fill = bg };
-    }
-    return error.MissingRoundedAgentTile;
-}
-
-test "workspace agent tile stack overlaps on a diagonal and keeps its attention dot" {
+test "workspace agent logo stack staggers bare marks and keeps its attention dot" {
     const view_status = @import("view_status.zig");
     var h: Harness = undefined;
     try h.init(true);
     defer h.deinit();
     h.a.settings.applyUiMode(.zen);
+    // Use an opaque tab fill for the contrast check below.
+    h.a.settings.setText("surface", "opaque");
     try replace(&h.a.chats,
         \\[{ "id":"a", "title":"Cedar", "config":{"harness":"graff"} },
         \\ { "id":"b", "title":"Maple", "config":{"harness":"claude-code"} }]
@@ -2685,30 +2688,25 @@ test "workspace agent tile stack overlaps on a diagonal and keeps its attention 
     var marks = try expectAgentTabStack(&h, tab, .@"claude-mark", 1);
     defer marks.deinit(testing.allocator);
     try testing.expectEqual(@import("icons.zig").Name.@"graff-mark", marks.items[0].name);
-    const rear = try stackTile(&h, tab, marks.items[0]);
-    const front = try stackTile(&h, tab, marks.items[1]);
-    const overlap = rear.rect.intersect(front.rect);
-    try testing.expect(overlap.w > 0 and overlap.h > 0);
-    try testing.expect(rear.rect.x + rear.rect.w / 2 != front.rect.x + front.rect.w / 2);
-    try testing.expect(rear.rect.y + rear.rect.h / 2 != front.rect.y + front.rect.h / 2);
-    try testing.expect(rear.rotation != 0 or front.rotation != 0);
     try testing.expect(dot.x + dot.w <= tab.title.x + 0.1);
 
     const nodes = h.t.ctx.nodes.items;
     const rear_glyph = nodes[marks.items[0].index];
     const front_glyph = nodes[marks.items[1].index];
-    try testing.expect(front_glyph.rect.w >= 14);
-    try testing.expect(rear_glyph.rect.x >= front.rect.x + front.rect.w - 0.1);
+    try testing.expect(front_glyph.rect.w >= 14 and front_glyph.rect.w > rear_glyph.rect.w);
+    try testing.expect(rear_glyph.rect.x >= front_glyph.rect.x + front_glyph.rect.w);
+    try testing.expect(rear_glyph.rect.y + rear_glyph.rect.h / 2 < front_glyph.rect.y + front_glyph.rect.h / 2);
     const rear_ink = rear_glyph.content.image.tint.?;
     const front_ink = front_glyph.content.image.tint.?;
     try testing.expect(rear_ink.b - rear_ink.r >= 0.35);
     try testing.expect(front_ink.r - front_ink.b >= 0.35);
+    const tab_surface = nodes[tab.index].style.background.?;
     const contrast = @import("theme.zig").contrast;
-    try testing.expect(contrast(rear_ink, rear.fill) >= 4.5);
-    try testing.expect(contrast(front_ink, front.fill) >= 4.5);
+    try testing.expect(contrast(rear_ink, tab_surface) >= 4.5);
+    try testing.expect(contrast(front_ink, tab_surface) >= 4.5);
 }
 
-test "workspace agent tile stack follows the focused title and caps the number of marks" {
+test "workspace agent logo stack follows the focused title and caps the number of marks" {
     var h: Harness = undefined;
     try h.init(false);
     defer h.deinit();
@@ -2758,7 +2756,7 @@ test "workspace agent tile stack follows the focused title and caps the number o
     for (parked.items, active.items) |mark, previous| try testing.expectEqual(previous.name, mark.name);
 }
 
-test "workspace agent tile stack ignores blank panes, duplicate brands, and parked pane tabs" {
+test "workspace agent logo stack ignores blank panes, duplicate brands, and parked pane tabs" {
     var h: Harness = undefined;
     try h.init(true);
     defer h.deinit();
@@ -2791,7 +2789,7 @@ test "workspace agent tile stack ignores blank panes, duplicate brands, and park
     try expectStackContains(switched.items, .@"openai-mark");
 }
 
-test "workspace agent tile stack shows the aggregate tooltip at the exposed rear edge in fullscreen" {
+test "workspace agent logo stack shows the aggregate tooltip over the rear logo in fullscreen" {
     const caption = @import("window_chrome.zig");
     var h: Harness = undefined;
     try h.init(false);
@@ -2823,8 +2821,8 @@ test "workspace agent tile stack shows the aggregate tooltip at the exposed rear
     const tab = try BrandedTopTab.find(&h, "Juniper");
     var marks = try expectAgentTabStack(&h, tab, .@"claude-mark", 2);
     defer marks.deinit(testing.allocator);
-    const front = (try stackTile(&h, tab, marks.items[2])).rect;
-    const rear = (try stackTile(&h, tab, marks.items[0])).rect;
+    const front = h.t.ctx.nodes.items[marks.items[2].index].rect;
+    const rear = h.t.ctx.nodes.items[marks.items[0].index].rect;
     const dot = try tab.attentionDot(&h);
 
     h.t.moveTo(front.x + front.w / 2, front.y + front.h / 2);
@@ -2837,9 +2835,7 @@ test "workspace agent tile stack shows the aggregate tooltip at the exposed rear
     const dot_tip = h.t.tooltipText() orelse return error.MissingTopTabAttentionTooltip;
     try testing.expect(std.mem.startsWith(u8, dot_tip, "Cedar · Needs you"));
 
-    // The midpoint just inside the rear card's top edge clears its rounded
-    // corners and the two cards painted in front of it.
-    const point: ui.Point = .{ .x = rear.x + rear.w / 2, .y = rear.y + 0.5 };
+    const point: ui.Point = .{ .x = rear.x + rear.w / 2, .y = rear.y + rear.h / 2 };
     try testing.expect(h.t.ctx.nodes.items[tab.index].rect.contains(point));
     try testing.expect(!front.contains(point) and !dot.contains(point));
     h.t.moveTo(point.x, point.y);
