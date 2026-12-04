@@ -502,7 +502,7 @@ printf '%s\n' '{"type":"title_result","title":"Diagnose calendar sync stalls"}'
         core.workspace
             .create_chat("untitled", None, Some(&core.device_id), None, None)
             .unwrap();
-        let generator = TitleGenerator::new(core.workspace.clone(), registry, core.repos.clone());
+        let generator = TitleGenerator::new(core.workspace.clone(), registry);
         generator
             .generate(
                 "untitled",
