@@ -206,7 +206,7 @@ implementation widens a surface.
 | MA-4 | Any case with secrets | No secret in the drafts' Debug (plain and pretty), the previews' Debug, the serialized reply or problem, an error's Debug or words; and each secret is in what is written | rule, vector | `no_secret_reaches_a_preview_an_error_or_debug_output` |
 | MA-5 | Prints a `SecretValue` | `•••`, never the value; `expose()` gives it | rule | `a_secret_value_never_prints` |
 | MA-6 | A stdio, a plain URL, env values, a URL token, a key-like flag, at project and user level | `runs_command` for stdio; `secrets_in_project_file` only for a project-level add holding a secret | rule, vector | `notes_read_as_the_vectors_say` |
-| MA-7 | — | The vector's reply examples are exactly what the wire types write | vector | `the_reply_examples_are_what_the_types_write` |
+| MA-7 | — | The vector's reply examples are exactly what the wire types write | vector | `the_reply_examples_are_what_the_types_write` (guard: the wire types are the stub's) |
 | MA-8 | Names | Letters, digits, `.`, `-`, `_`, up to 64, starting with a letter or digit; never empty, a path, a flag, a space, a control character or non-ASCII | rule | `server_names_are_plain_words_never_paths_or_flags` |
 | MA-9 | Pastes 1 MB of valid JSON; exactly 64 KB; one byte over | "That's more than 64 KB…"; 64 KB reads; over is refused | rule, failure | `a_one_megabyte_paste_is_refused_before_it_is_read` |
 | MA-10 | Pastes 32, then 33 servers | 32 read in name order; 33: "That's more than 32 servers…" | rule, failure | `thirty_two_servers_read_and_thirty_three_are_refused` |
@@ -250,9 +250,10 @@ implementation widens a surface.
 | MS-2 | Renders the empty state and an unreadable paste | Light and Dark, window and fullscreen; no `graff mcp add` | scene | `scenes/mcp-add-empty.json`, `scenes/mcp-add-empty-dark.json` |
 
 The scenes were written before the implementation and fail at their first
-step that needs it ("no text to click: Add server"). Their first snap
-(`mcp-add-list`, `mcp-add-empty`) is taken before that step, so the same
-scenes on `main` give the **Before** images.
+step that needs it ("no text to click: Add server"). Their first two snaps
+(`mcp-add-list` and `mcp-add-empty`, each in a window and fullscreen) are
+taken before that step, so the same scenes on `main` give the **Before**
+images.
 
 ## Not covered by slice 1
 
