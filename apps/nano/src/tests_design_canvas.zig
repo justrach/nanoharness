@@ -213,3 +213,58 @@ test "design canvas: the inspector toggle says what a click does and does it" {
     _ = button(&h, "Show inspector") orelse return error.MissingInspectorToggle;
     try testing.expect(button(&h, "Hide inspector") == null);
 }
+
+/// The artboard frame: the nearest box around the specimen's sample card
+/// that is placed on the stage rather than laid out in it.
+fn artboardFrame(h: *Harness) !u32 {
+    var at = textNode(h, "Sample prompt card") orelse return error.MissingSpecimen;
+    while (at != none) : (at = h.t.ctx.nodes.items[at].parent) if (h.t.ctx.nodes.items[at].style.absolute) return at;
+    return error.MissingArtboardFrame;
+}
+
+test "design canvas: the token specimen fits its artboard at every width" {
+    const ux = @import("ux_rules.zig").DesignCanvas;
+    var clipped: usize = 0;
+    var bare: usize = 0;
+    for ([_]bool{ false, true }) |fullscreen| for ([_]ux.ArtboardPreset{ .mobile, .tablet, .desktop }) |preset| {
+        var h: Harness = undefined;
+        try h.init(true);
+        defer h.deinit();
+        if (fullscreen) h.a.setFullScreen(true);
+        open(&h);
+        h.a.view.design.setPreset(preset);
+        h.a.redraw();
+        h.t.settle(1);
+        const frame = try artboardFrame(&h);
+        const r = h.t.ctx.nodes.items[frame].rect;
+        // Every word of the specimen is inside the frame, none cut by its edge.
+        var words: usize = 0;
+        var lowest: f32 = r.y;
+        for (h.t.ctx.nodes.items, 0..) |node, i| switch (node.content) {
+            .text => |t| {
+                if (!inside(&h, frame, @intCast(i))) continue;
+                words += 1;
+                const b = node.rect;
+                lowest = @max(lowest, b.y + b.h);
+                if (b.x >= r.x - 0.5 and b.y >= r.y - 0.5 and b.x + b.w <= r.x + r.w + 0.5 and b.y + b.h <= r.y + r.h + 0.5) continue;
+                std.debug.print("{s}{s}: \"{s}\" at {d:.1},{d:.1} {d:.1}x{d:.1} outside the frame {d:.1},{d:.1} {d:.1}x{d:.1}\n", .{
+                    @tagName(preset), if (fullscreen) " fullscreen" else "", t.str, b.x, b.y, b.w, b.h, r.x, r.y, r.w, r.h,
+                });
+                clipped += 1;
+            },
+            else => {},
+        };
+        try testing.expect(words >= 8);
+        // And the frame isn't mostly bare: the specimen reaches its lower
+        // quarter, past the frame's 16 px padding and the card's own.
+        const share = (lowest - r.y) / r.h;
+        if (share < 0.75) {
+            std.debug.print("{s}{s}: the specimen fills {d:.0}% of a {d:.1}x{d:.1} frame\n", .{
+                @tagName(preset), if (fullscreen) " fullscreen" else "", share * 100, r.w, r.h,
+            });
+            bare += 1;
+        }
+    };
+    try testing.expectEqual(@as(usize, 0), clipped);
+    try testing.expectEqual(@as(usize, 0), bare);
+}

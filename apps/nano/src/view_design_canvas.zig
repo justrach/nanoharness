@@ -137,23 +137,31 @@ fn stage(c: *ui.Context, a: *App, k: theme.Colors, s: *design.State) void {
     const scale_fit = @min((@max(rect.w - 48, 120)) / @as(f32, @floatFromInt(art.w)), (@max(rect.h - 64, 120)) / @as(f32, @floatFromInt(art.h)));
     const scale = scale_fit * (@as(f32, @floatFromInt(s.zoom_pct)) / 100.0);
     const frame_w = @max(180.0, @as(f32, @floatFromInt(art.w)) * scale);
-    const frame_h = @max(220.0, @as(f32, @floatFromInt(art.h)) * scale);
-    const ox = (rect.w - frame_w) * 0.5 + s.pan_x;
-    const oy = @max(18.0, (rect.h - frame_h) * 0.5 + s.pan_y);
+    // The preset's height is the frame's least: on a short stage the frame
+    // grows to what it holds rather than cut it.
+    const shape_h = @max(220.0, @as(f32, @floatFromInt(art.h)) * scale);
 
-    // Artboard dimension label header above frame
-    {
-        const hdr = ui.div(c).absolute().offset(ox, @max(2, oy - 18)).row().gap(6).itemsCenter();
-        defer hdr.end();
-        ui.text(c, c.print("{s}  {d}×{d}", .{ @tagName(s.preset), art.w, art.h }), .{ .size = kit.text_caption, .weight = .medium, .color = k.muted });
-    }
+    // Artboard dimension label header above frame; placed with the frame.
+    const hdr = ui.div(c).absolute().row().gap(6).itemsCenter();
+    ui.text(c, c.print("{s}  {d}×{d}", .{ @tagName(s.preset), art.w, art.h }), .{ .size = kit.text_caption, .weight = .medium, .color = k.muted });
+    hdr.end();
 
     ui.key(c, "design-artboard-frame");
     const board = kit.shadowLg(
-        ui.div(c).absolute().offset(ox, oy).size(frame_w, frame_h).column().p(16).gap(12)
+        ui.div(c).absolute().w(frame_w).column().p(16).gap(12)
             .bg(k.background).border(k.border_strong).borderW(1).rounded(16).clip().control(),
     );
     defer board.end();
+    c.node(board.index).style.min_height = shape_h;
+    // Centred and pinned by the height it was drawn at; when that changes
+    // (another preset, a resize), the frame is laid out once more.
+    c.node(board.index).layout_dependent = true;
+    const drawn_h = if (c.rects.get(c.node(board.index).id)) |br| br.h else 0;
+    const frame_h = @max(shape_h, drawn_h);
+    const ox = (rect.w - frame_w) * 0.5 + s.pan_x;
+    const oy = @max(18.0, (rect.h - frame_h) * 0.5 + s.pan_y);
+    _ = hdr.offset(ox, @max(2, oy - 18));
+    _ = board.offset(ox, oy);
 
     if (s.pin_mode and board.clicked()) {
         if (c.rects.get(c.node(board.index).id)) |br| {
@@ -175,7 +183,7 @@ fn stage(c: *ui.Context, a: *App, k: theme.Colors, s: *design.State) void {
         _ = ui.image(c, .{
             .key = c.print("design-browse-{d}", .{img.seq}),
             .source = .{ .encoded = img.png },
-            .box = .{ .w = @max(120, frame_w - 32), .h = @max(120, frame_h - 60) },
+            .box = .{ .w = @max(120, frame_w - 32), .h = @max(120, shape_h - 60) },
             .radius = inner_radius,
         });
     } else {
@@ -225,8 +233,9 @@ fn stage(c: *ui.Context, a: *App, k: theme.Colors, s: *design.State) void {
 }
 
 fn artboardThemeSpecimen(c: *ui.Context, k: theme.Colors, s: *const design.State, frame_w: f32) void {
-    // Showcase active theme surface tokens + 2x2 swatches + concentric Dia specimen
-    const hero = ui.div(c).column().wFull().p(12).gap(8).rounded(inner_radius)
+    // Showcase active theme surface tokens + 2x2 swatches + concentric Dia specimen.
+    // It fills the frame's height, its sample prompt card at the foot.
+    const hero = ui.div(c).column().wFull().grow().p(12).gap(8).rounded(inner_radius)
         .bg(k.composer).border(k.border).borderW(1);
     defer hero.end();
     {
@@ -259,6 +268,7 @@ fn artboardThemeSpecimen(c: *ui.Context, k: theme.Colors, s: *const design.State
     }
 
     // Concentric Composer & Hit Target Specimen
+    ui.spacer(c);
     const comp = ui.div(c).column().wFull().p(10).gap(8).rounded(inner_radius).bg(k.background).border(k.border).borderW(1);
     defer comp.end();
     ui.text(c, "Sample prompt card", .{ .size = kit.text_caption, .color = k.muted });
