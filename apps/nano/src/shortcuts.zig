@@ -120,25 +120,30 @@ pub const fixed = [_]Fixed{
     .{ .title = "Actual size (reset zoom)", .keys = "Cmd+0" },
 };
 
+fn badgeParts(combo: []const u8) struct { mods: []const u8, key: []const u8 } {
+    // In a binding such as `mod-alt--`, the final hyphen is the key.
+    const separators = if (std.mem.endsWith(u8, combo, "--")) combo[0 .. combo.len - 1] else combo;
+    const cut = std.mem.lastIndexOfScalar(u8, separators, '-') orelse return .{ .mods = "", .key = combo };
+    return .{ .mods = combo[0..cut], .key = combo[cut + 1 ..] };
+}
+
 /// "mod-shift-n" as a key-cap shows it, "⇧⌘N" (`badge_combo` on the Mac):
 /// the modifiers' glyphs in ⌃⌥⇧⌘ order, then the key, its first letter
 /// upper case.
 pub fn badge(buf: []u8, combo: []const u8) []const u8 {
     var w: std.Io.Writer = .fixed(buf);
-    const cut = std.mem.lastIndexOfScalar(u8, combo, '-');
-    const key = if (cut) |i| combo[i + 1 ..] else combo;
-    const mods = if (cut) |i| combo[0..i] else "";
+    const parts = badgeParts(combo);
     const order = [_][2][]const u8{ .{ "ctrl", "⌃" }, .{ "alt", "⌥" }, .{ "shift", "⇧" }, .{ "mod", "⌘" } };
     for (order) |o| {
-        var it = std.mem.splitScalar(u8, mods, '-');
+        var it = std.mem.splitScalar(u8, parts.mods, '-');
         while (it.next()) |part| if (std.mem.eql(u8, part, o[0])) {
             w.writeAll(o[1]) catch {};
             break;
         };
     }
-    if (key.len > 0) {
-        w.writeByte(std.ascii.toUpper(key[0])) catch {};
-        w.writeAll(key[1..]) catch {};
+    if (parts.key.len > 0) {
+        w.writeByte(std.ascii.toUpper(parts.key[0])) catch {};
+        w.writeAll(parts.key[1..]) catch {};
     }
     return w.buffered();
 }
@@ -148,13 +153,11 @@ pub fn badge(buf: []u8, combo: []const u8) []const u8 {
 pub fn platformBadgeFor(os: std.Target.Os.Tag, buf: []u8, combo: []const u8) []const u8 {
     if (os == .macos) return badge(buf, combo);
     var w: std.Io.Writer = .fixed(buf);
-    const cut = std.mem.lastIndexOfScalar(u8, combo, '-');
-    const key = if (cut) |i| combo[i + 1 ..] else combo;
-    const mods = if (cut) |i| combo[0..i] else "";
+    const parts = badgeParts(combo);
     const order = [_][2][]const u8{ .{ "ctrl", "Ctrl" }, .{ "mod", "Ctrl" }, .{ "alt", "Alt" }, .{ "shift", "Shift" } };
     var wrote_ctrl = false;
     for (order) |o| {
-        var it = std.mem.splitScalar(u8, mods, '-');
+        var it = std.mem.splitScalar(u8, parts.mods, '-');
         while (it.next()) |part| if (std.mem.eql(u8, part, o[0])) {
             if (std.mem.eql(u8, o[1], "Ctrl")) {
                 if (wrote_ctrl) break;
@@ -165,9 +168,9 @@ pub fn platformBadgeFor(os: std.Target.Os.Tag, buf: []u8, combo: []const u8) []c
             break;
         };
     }
-    if (key.len > 0) {
-        w.writeByte(std.ascii.toUpper(key[0])) catch {};
-        w.writeAll(key[1..]) catch {};
+    if (parts.key.len > 0) {
+        w.writeByte(std.ascii.toUpper(parts.key[0])) catch {};
+        w.writeAll(parts.key[1..]) catch {};
     }
     return w.buffered();
 }
@@ -299,6 +302,13 @@ test "key-caps as the GPUI app's badges on the Mac (`badge_combos_use_mac_glyphs
     try testing.expectEqualStrings("Ctrl+Alt+D", chordBadgeFor(.windows, &buf, toggle_design_canvas));
     try testing.expectEqualStrings("Ctrl+Shift+M", chordBadgeFor(.linux, &buf, cycle_ui_mode));
     try testing.expectEqualStrings("⇧⌘M", chordBadgeFor(.macos, &buf, cycle_ui_mode));
+}
+
+test "key-caps preserve a literal minus on every desktop platform" {
+    var buf: [64]u8 = undefined;
+    try testing.expectEqualStrings("⌥⌘-", platformBadgeFor(.macos, &buf, "mod-alt--"));
+    try testing.expectEqualStrings("Ctrl+Alt+-", platformBadgeFor(.windows, &buf, "mod-alt--"));
+    try testing.expectEqualStrings("Ctrl+Alt+-", platformBadgeFor(.linux, &buf, "ctrl-alt--"));
 }
 
 /// The command palette's key: fixed, as the GPUI app binds it

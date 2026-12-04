@@ -1066,7 +1066,13 @@ fn readyShortcuts(c: *ui.Context, a: *const App, k: theme.Colors, right_w: f32) 
         shortcuts.chordBadge(&buf, shortcuts.new_chat_fallback)
     else
         shortcuts.platformBadge(&buf, new_chat));
-    shortcutHint(c, k, shortcuts.split_right.title, shortcuts.platformBadge(&buf, a.settings.combo(shortcuts.split_right)));
+    // The workspace handles the fixed New chat key before Split chat right.
+    const split_right = a.settings.combo(shortcuts.split_right);
+    const split_badge = if (shortcuts.matches(split_right, shortcuts.new_chat_fallback))
+        ""
+    else
+        shortcuts.platformBadge(&buf, split_right);
+    shortcutHint(c, k, shortcuts.split_right.title, split_badge);
 }
 
 fn shortcutHint(c: *ui.Context, k: theme.Colors, label: []const u8, badge: []const u8) void {

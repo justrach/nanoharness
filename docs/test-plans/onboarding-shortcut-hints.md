@@ -9,6 +9,7 @@
 | RS-5 | Assigns a New chat chord with the minus key, finishes setup, and presses it | Ready includes the minus in the badge, and the chord opens a new chat tab in the workspace | UI tree, dispatch | `Ready shortcut hints include the minus key in a remap that opens a new chat` |
 | RS-6 | Has Cmd/Ctrl+N saved for Split chat right and clears the New chat binding | Cmd/Ctrl+N opens a new chat tab without splitting. Ready shows that key for New chat and draws the Split chat right action name without a key badge | UI tree, dispatch | `Ready shortcut hints omit a Split chat right chord that dispatches to New chat` |
 | RS-7 | Scrolls a minimum-size window to the hints, then switches to a fullscreen layout | All three labels and badges fit in the visible window in both layouts, including a remap with several modifiers | UI tree, layout | `Ready shortcut hints stay readable in a narrow window and fullscreen` |
+| RS-8 | Formats a shortcut with the minus key on macOS, Windows, or Linux | The keycap includes the literal minus after the modifiers | Rule | `key-caps preserve a literal minus on every desktop platform` |
 
 The existing shortcut registry, settings store, and platform badge formatter provide the rules for defaults, remaps, and key names. Their shared rule tests stay in `shortcuts.zig` and `tests_ui_menu_craft.zig`.
 
@@ -16,6 +17,7 @@ Run the focused UI-tree tests and the synthetic scene from `apps/nano`.
 
 ```sh
 ../../scripts/heavy-build.sh zig build test -Dtest-filter="Ready shortcut hints"
+../../scripts/heavy-build.sh zig build test -Dtest-filter="key-caps"
 ../../scripts/heavy-build.sh zig build snap -- scenes/onboarding-shortcut-hints.json /tmp/ready-hints
 ```
 
