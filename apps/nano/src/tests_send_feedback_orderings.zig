@@ -223,10 +223,25 @@ fn keepStreamsOpen(a: *App) !void {
     }
 }
 
+/// One frame can build the view up to four times (nanoui `frame.run`
+/// relayout passes), and every build ticks the app, which delivers the
+/// scene's queued replies. A stream the first build opens would then hear
+/// the scene's "isn't in this scene" before the next frame boundary, and
+/// whether a frame relays out depends on the platform's text measurement
+/// (it does on the Windows runner). So open every stream the frame would
+/// open before it starts, at the frame's own time, and drop the scene's
+/// replies to them.
+fn openStreams(h: *Harness) !void {
+    try keepStreamsOpen(&h.a);
+    _ = h.a.tick(h.t.time);
+    h.a.syncPeers();
+    try keepStreamsOpen(&h.a);
+}
+
 fn frames(h: *Harness, seconds: f32) !void {
     var elapsed: f32 = 0;
     while (true) {
-        try keepStreamsOpen(&h.a);
+        try openStreams(h);
         h.t.frame();
         elapsed += h.t.dt;
         if (elapsed >= seconds) break;
@@ -254,6 +269,7 @@ fn liveCall(a: *const App, method: []const u8) !u64 {
     for (a.peers.items) |p| std.debug.print("  peer {s} watch={?d} retry_at={?}\n", .{ p.id, p.watch, p.retry_at });
     if (a.tabs.layout()) |split| std.debug.print("  split panes={d} focus={d} zoomed={}\n", .{ split.panes.items.len, split.focus, split.zoomed }) else std.debug.print("  no split\n", .{});
     for (a.engine.sent.items) |frame| if (std.mem.indexOf(u8, frame, method) != null) std.debug.print("  sent {s}\n", .{frame});
+    for (a.live_progress.feeds.items) |f| std.debug.print("  feed {s} queue watch={?d} retry_at={d}\n", .{ f.chat, f.pending_watch, f.pending_retry_at });
     return error.StreamNotOpen;
 }
 
