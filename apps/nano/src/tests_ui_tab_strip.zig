@@ -395,13 +395,15 @@ test "workspace chrome hides the unused side panel control and keeps New tab acc
     h.a.view.sidebar_open = false;
     h.a.splitPane(.horizontal);
     h.t.settle(1);
+    h.revealWorkspaceTabs();
 
     var plus: ?ui.Rect = null;
     for (h.t.ctx.a11y_items.items) |item| {
         const r = h.t.ctx.rects.get(item.id) orelse continue;
-        if (r.y >= chrome.header_height) continue;
-        try testing.expect(!std.mem.eql(u8, item.label, "Toggle side panel"));
-        if (std.mem.eql(u8, item.label, "New tab")) plus = r;
+        if (r.y < chrome.header_height or h.inWorkspaceStrip(item.node_index)) {
+            try testing.expect(!std.mem.eql(u8, item.label, "Toggle side panel"));
+        }
+        if (std.mem.eql(u8, item.label, "New tab") and h.inWorkspaceStrip(item.node_index)) plus = r;
     }
     const rect = plus orelse return error.MissingNewTabButton;
     h.t.moveTo(rect.x + rect.w / 2, rect.y + rect.h / 2);
