@@ -212,6 +212,18 @@ fn containsNode(t: *const ui.Tester, ancestor: u32, node: u32) bool {
     return false;
 }
 
+fn readyHintGroup(t: *const ui.Tester, labels: []const u32, label: u32) u32 {
+    var group = label;
+    while (t.ctx.nodes.items[group].parent != std.math.maxInt(u32)) {
+        const parent = t.ctx.nodes.items[group].parent;
+        for (labels) |other| {
+            if (other != label and containsNode(t, parent, other)) return group;
+        }
+        group = parent;
+    }
+    return group;
+}
+
 /// Each displayed key belongs to its action's group, below both starter prompts.
 fn expectReadyShortcuts(t: *ui.Tester, new_chat: []const u8, split_right: ?[]const u8) !void {
     const tour = t.findText("Tour this project") orelse return error.MissingTourPrompt;
@@ -223,14 +235,18 @@ fn expectReadyShortcuts(t: *ui.Tester, new_chat: []const u8, split_right: ?[]con
     const nodes = t.ctx.nodes.items;
     for (labels, badges) |label, badge| {
         try testing.expect(nodes[label].rect.y >= prompts_bottom);
+        const group = readyHintGroup(t, &labels, label);
         if (badge) |keys| {
             const cap = try readyText(t, keys);
             try testing.expect(nodes[cap].rect.y >= prompts_bottom);
-            var group = nodes[label].parent;
-            while (!containsNode(t, group, cap)) : (group = nodes[group].parent) {}
-            for (labels) |other| {
-                if (other == label) continue;
-                try testing.expect(!containsNode(t, group, other));
+            try testing.expect(containsNode(t, group, cap));
+        } else {
+            for (nodes, 0..) |node, i| {
+                if (i == label or !containsNode(t, group, @intCast(i))) continue;
+                if (node.content == .text) {
+                    std.debug.print("Ready drew an unexpected key {s}\n", .{node.content.text.str});
+                    return error.UnexpectedReadyBadge;
+                }
             }
         }
     }
@@ -288,6 +304,77 @@ test "Ready shortcut hints show the New chat fallback and remove stale keys when
     try expectReadyShortcuts(&h.t, new_chat_fallback, null);
     try testing.expect(!h.t.hasText(split_right_default));
     try testing.expect(!h.t.hasText(split_right_remapped));
+}
+
+test "Ready shortcut hints include the minus key in a remap that opens a new chat" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    const minus: S = .{ .key = '-', .cmd = mac, .ctrl = !mac, .alt = true };
+    var buf: [64]u8 = undefined;
+    try setReadyBinding(&h.a, "newSession", shortcuts.fromShortcut(&buf, minus) orelse return error.UnrecordableReadyShortcut);
+    setup.open(&h.a, 4);
+    h.t.settle(1);
+    const badge = if (mac) "⌥⌘-" else "Ctrl+Alt+-";
+    const drew_minus_badge = h.t.hasText(badge);
+
+    h.press(.{ .key = S.enter });
+    try testing.expect(h.a.view.setup == null);
+    const tabs_before = h.a.tabs.items.items.len;
+    h.press(minus);
+    try testing.expectEqual(tabs_before + 1, h.a.tabs.items.items.len);
+    if (!drew_minus_badge) {
+        std.debug.print("Ready omitted the minus from {s}\n", .{badge});
+        return error.MissingReadyText;
+    }
+}
+
+test "Ready shortcut hints omit a Split chat right chord that dispatches to New chat" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    try setReadyBinding(&h.a, "newSession", "");
+    try setReadyBinding(&h.a, "splitTerminal", "mod-n");
+    setup.open(&h.a, 4);
+    h.t.settle(1);
+    h.press(.{ .key = S.enter });
+    const tabs_before = h.a.tabs.items.items.len;
+    const strip = @import("view_tab_strip.zig");
+    const panes_before = strip.chatCount(&h.a);
+    h.press(.{ .key = 'n', .cmd = true });
+    try testing.expectEqual(tabs_before + 1, h.a.tabs.items.items.len);
+    try testing.expectEqual(panes_before, strip.chatCount(&h.a));
+
+    setup.open(&h.a, 4);
+    h.t.settle(1);
+    try expectReadyShortcuts(&h.t, new_chat_fallback, null);
+}
+
+test "Ready shortcut hints stay readable in a narrow window and fullscreen" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    try setReadyBinding(&h.a, "newSession", "ctrl-alt-shift-right");
+    const long_badge = if (mac) "⌃⌥⇧Right" else "Ctrl+Alt+Shift+Right";
+    setup.open(&h.a, 4);
+    h.t.resize(760, 480);
+    h.t.settle(1);
+    h.t.scroll(380, 240, -1_000);
+    const visible = ready_shortcut_names ++ [_][]const u8{ palette_badge, long_badge, split_right_default };
+    for ([_]bool{ false, true }) |fullscreen| {
+        if (fullscreen) {
+            h.a.setFullScreen(true);
+            h.t.resize(1600, 900);
+            h.t.settle(1);
+        }
+        try expectReadyShortcuts(&h.t, long_badge, split_right_default);
+        for (visible) |caption| {
+            const i = try readyText(&h.t, caption);
+            const rect = h.t.ctx.nodes.items[i].rect;
+            try testing.expect(rect.x >= 0 and rect.x + rect.w <= h.t.size.w);
+            try testing.expect(rect.y >= 0 and rect.y + rect.h <= h.t.size.h);
+        }
+    }
 }
 
 test "Skip setup leaves the defaults alone" {
