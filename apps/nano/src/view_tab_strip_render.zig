@@ -514,7 +514,7 @@ fn workspaceAgentMarks(a: *const App, ws: usize, chat: ?workspace.Chat) Workspac
 const agent_stack_h: f32 = 22;
 const agent_logo_size: f32 = 15;
 const agent_stack_sizes = [_]f32{ 16, 13, 12 };
-const agent_stack_offsets = [_]f32{ 0, 18, 33 };
+const agent_stack_offsets = [_]f32{ 0, 13, 23 };
 
 fn workspaceMarkWidth(box: f32, marks: WorkspaceAgentMarks) f32 {
     return switch (marks.len) {

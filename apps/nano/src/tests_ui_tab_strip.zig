@@ -2694,7 +2694,8 @@ test "workspace agent logo stack staggers bare marks and keeps its attention dot
     const rear_glyph = nodes[marks.items[0].index];
     const front_glyph = nodes[marks.items[1].index];
     try testing.expect(front_glyph.rect.w >= 14 and front_glyph.rect.w > rear_glyph.rect.w);
-    try testing.expect(rear_glyph.rect.x >= front_glyph.rect.x + front_glyph.rect.w);
+    const overlap = rear_glyph.rect.intersect(front_glyph.rect);
+    try testing.expect(overlap.w > 0 and overlap.w <= rear_glyph.rect.w / 3);
     try testing.expect(rear_glyph.rect.y + rear_glyph.rect.h / 2 < front_glyph.rect.y + front_glyph.rect.h / 2);
     const rear_ink = rear_glyph.content.image.tint.?;
     const front_ink = front_glyph.content.image.tint.?;
