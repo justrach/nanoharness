@@ -77,6 +77,13 @@ pub fn bodyForOn(c: *ui.Context, k: theme.Colors, zen: bool, black_canvas: bool)
     return zenBodyOn(c, k, black_canvas);
 }
 
+pub fn paneCorners(index: usize, count: usize) u4 {
+    if (count <= 1) return 0b1111;
+    if (index == 0) return 0b1001;
+    if (index == count - 1) return 0b0110;
+    return 0;
+}
+
 /// Join before panel content, outside its rounded clip: the selected cap and
 /// inverse-circle shoulders erase only the body's top rule. No overlay paints
 /// over a toolbar, transcript, native browser or the title's hit target.

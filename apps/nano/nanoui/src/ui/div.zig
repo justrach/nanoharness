@@ -157,6 +157,10 @@ pub const Div = struct {
     pub fn rounded(d: Div, v: f32) Div {
         return d.set("radius", v);
     }
+    /// Round the selected corners (top left, top right, bottom right, bottom left).
+    pub fn roundedCorners(d: Div, radius: f32, corners: u4) Div {
+        return d.rounded(radius).set("clip_corners", corners);
+    }
     pub fn roundedFull(d: Div) Div {
         return d.set("radius", 1e4);
     }

@@ -231,3 +231,23 @@ test "fullscreen peek FP-3: over a split the peek draws its bar only, not the wi
         try expectNoOverlap(&h);
     }
 }
+
+test "fullscreen peek FP-4: an opaque tab backdrop covers the pane captions" {
+    var h: Harness = undefined;
+    try h.init(.zen, 1360);
+    defer h.deinit();
+    h.a.splitOpening(.horizontal, "b");
+    h.t.settle(1);
+    h.peek();
+
+    const left = h.a.view.sidebar_width;
+    for (h.t.ctx.nodes.items) |node| {
+        if (!node.style.fixed or node.style.layer != 2) continue;
+        const rect = node.rect;
+        if (rect.x != left or rect.y != 0 or rect.h != chrome.header_height or rect.w != h.t.ctx.size.w - left) continue;
+        const fill = node.style.background orelse continue;
+        try testing.expectEqual(@as(f32, 1), fill.a);
+        return;
+    }
+    return error.MissingFullscreenTabBackdrop;
+}

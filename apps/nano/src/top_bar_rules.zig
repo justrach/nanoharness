@@ -155,12 +155,15 @@ pub fn workspacePill(focused_title: ?[]const u8, panes: usize) Pill {
     return .{ .title = focused_title orelse "New tab", .badge = if (panes > 1) panes else null };
 }
 
-/// A split tab's title: its focused pane's chat; while that pane is a new
-/// chat with no title yet, the last focused pane that had one (still a pane
-/// of the split); else any pane's; "New tab" only when no pane has a title.
-/// So ⌘D, which focuses a new empty pane, never renames the tab.
+/// The focused pane's chat; while that pane is blank, the last focused chat
+/// still in the split; else any pane's. The title and agent mark use this
+/// same chat so ⌘D, which focuses a new empty pane, keeps both.
+pub fn splitTabValue(comptime T: type, focused: ?T, remembered: ?T, any_pane: ?T) ?T {
+    return focused orelse remembered orelse any_pane;
+}
+
 pub fn splitTabTitle(focused: ?[]const u8, remembered: ?[]const u8, any_pane: ?[]const u8) []const u8 {
-    return focused orelse remembered orelse any_pane orelse "New tab";
+    return splitTabValue([]const u8, focused, remembered, any_pane) orelse "New tab";
 }
 
 /// How far a pane's title sits below the header's first line: centred on

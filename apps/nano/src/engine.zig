@@ -17,6 +17,8 @@ pub const cold_retry_attempts: usize = 40;
 pub const fast_retry_ms: u32 = 200;
 pub const steady_retry_ms: u32 = 2000;
 
+const RetryHint = enum(u8) { none, spawned, replacing };
+
 /// Give a cold or intentionally restarted engine a bounded burst of retries.
 /// A successful connection ends the burst; ordinary disconnects back off.
 const Retry = struct {
@@ -26,10 +28,14 @@ const Retry = struct {
         r.fast_attempts_left = 0;
     }
 
-    fn delayMs(r: *Retry, restarting: bool) u32 {
-        if (restarting) {
-            r.fast_attempts_left = cold_retry_attempts;
-            return fast_retry_ms; // Give the retiring engine time to exit first.
+    fn delayMs(r: *Retry, hint: RetryHint) u32 {
+        switch (hint) {
+            .none => {},
+            .spawned => r.fast_attempts_left = cold_retry_attempts,
+            .replacing => {
+                r.fast_attempts_left = cold_retry_attempts;
+                return fast_retry_ms; // Give the retiring engine time to exit first.
+            },
         }
         if (r.fast_attempts_left == 0) return steady_retry_ms;
         r.fast_attempts_left -= 1;
@@ -60,7 +66,7 @@ pub const Engine = struct {
     live: std.atomic.Value(?*ws.Client) = .init(null),
     thread: ?std.Thread = null,
     stopping: std.atomic.Value(bool) = .init(false),
-    reconnect_fast: std.atomic.Value(bool) = .init(false),
+    retry_hint: std.atomic.Value(RetryHint) = .init(.none),
     wake_epoch: std.atomic.Value(u32) = .init(0),
     /// A headless scene's made-up replies, by method (snap.zig; the GPUI
     /// renderer's `replies`): calls are answered from them, a frame later.
@@ -185,11 +191,17 @@ pub const Engine = struct {
         return true;
     }
 
-    /// Wakes the dialer thread out of its backoff pause immediately (for
-    /// example right after spawning `harness-engine headless`).
-    pub fn wakeReconnect(e: *Engine) void {
-        e.reconnect_fast.store(true, .release);
+    /// A new child can be ready at any moment. Interrupt the backoff and
+    /// resume cold retries while it starts.
+    pub fn wakeAfterSpawn(e: *Engine) void {
+        e.retry_hint.store(.spawned, .release);
         _ = e.wake_epoch.fetchAdd(1, .acq_rel);
+    }
+
+    /// The current peer agreed to stop for an update. Give it time to exit
+    /// before probing for its replacement.
+    pub fn expectReplacement(e: *Engine) void {
+        e.retry_hint.store(.replacing, .release);
     }
 
     pub fn cancel(e: *Engine, id: u64) void {
@@ -207,12 +219,13 @@ pub const Engine = struct {
             const tok = ws.resolveIpcToken(e.gpa, e.io, e.explicit_token, e.data_dir, e.port, false);
             defer if (tok) |t| e.gpa.free(t);
             const c = ws.Client.connectWithBearer(e.gpa, e.io, e.port, "/", tok) catch {
-                const delay_ms = retry.delayMs(e.reconnect_fast.swap(false, .acq_rel));
+                const delay_ms = retry.delayMs(e.retry_hint.swap(.none, .acq_rel));
                 e.post(.{ .state = .disconnected });
                 e.pauseMs(delay_ms, epoch);
                 continue;
             };
             retry.connected();
+            _ = e.retry_hint.cmpxchgStrong(.spawned, .none, .acq_rel, .acquire);
             e.live.store(c, .release);
             e.post(.{ .state = .connected, .client = c });
             while (true) {
@@ -223,7 +236,7 @@ pub const Engine = struct {
             if (e.stopping.load(.acquire)) return;
             e.live.store(null, .release);
             e.post(.{ .state = .disconnected, .client = c });
-            e.pauseMs(retry.delayMs(e.reconnect_fast.swap(false, .acq_rel)), epoch);
+            e.pauseMs(retry.delayMs(e.retry_hint.swap(.none, .acq_rel)), epoch);
         }
     }
 
@@ -619,7 +632,7 @@ test "engine delivers signed-in AuthStatus promptly after a rejected restart rec
     }
     // Like an acknowledged update stop: arm the retry window, then let the
     // retiring peer close its socket. The client no longer forces it closed.
-    e.reconnect_fast.store(true, .release);
+    e.expectReplacement();
     fixture.restarted.set(io);
     while (fixture.signed_in_ms == null) {
         fixture.drain();
@@ -633,21 +646,32 @@ test "engine delivers signed-in AuthStatus promptly after a rejected restart rec
     try testing.expect(elapsed_ms >= 0 and elapsed_ms < 1_000);
 }
 
+test "engine startup retry after a fresh spawn stays at the cold cadence" {
+    var engine = Engine.init(std.testing.allocator, std.testing.io, default_port);
+    var retry: Retry = .{};
+    retry.connected();
+    engine.wakeAfterSpawn();
+    const delay_ms = retry.delayMs(engine.retry_hint.swap(.none, .acq_rel));
+    try std.testing.expect(delay_ms * 4 <= fast_retry_ms);
+    try std.testing.expectEqual(cold_retry_ms, delay_ms);
+    try std.testing.expectEqual(cold_retry_ms, retry.delayMs(.none));
+}
+
 test "engine retry bursts end on connection or exhaustion" {
     const expectEqual = std.testing.expectEqual;
     var retry: Retry = .{};
-    for (0..cold_retry_attempts) |_| try expectEqual(cold_retry_ms, retry.delayMs(false));
-    try expectEqual(steady_retry_ms, retry.delayMs(false));
+    for (0..cold_retry_attempts) |_| try expectEqual(cold_retry_ms, retry.delayMs(.none));
+    try expectEqual(steady_retry_ms, retry.delayMs(.none));
 
     retry = .{};
     retry.connected();
-    try expectEqual(steady_retry_ms, retry.delayMs(false)); // Ordinary disconnect.
-    try expectEqual(fast_retry_ms, retry.delayMs(true));
-    for (0..cold_retry_attempts) |_| try expectEqual(cold_retry_ms, retry.delayMs(false));
-    try expectEqual(steady_retry_ms, retry.delayMs(false));
+    try expectEqual(steady_retry_ms, retry.delayMs(.none)); // Ordinary disconnect.
+    try expectEqual(fast_retry_ms, retry.delayMs(.replacing));
+    for (0..cold_retry_attempts) |_| try expectEqual(cold_retry_ms, retry.delayMs(.none));
+    try expectEqual(steady_retry_ms, retry.delayMs(.none));
 
-    try expectEqual(fast_retry_ms, retry.delayMs(true));
-    try expectEqual(cold_retry_ms, retry.delayMs(false));
+    try expectEqual(fast_retry_ms, retry.delayMs(.replacing));
+    try expectEqual(cold_retry_ms, retry.delayMs(.none));
     retry.connected();
-    try expectEqual(steady_retry_ms, retry.delayMs(false));
+    try expectEqual(steady_retry_ms, retry.delayMs(.none));
 }

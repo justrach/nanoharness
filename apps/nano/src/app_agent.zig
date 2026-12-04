@@ -44,7 +44,7 @@ pub fn target(a: *const App) Target {
 }
 
 /// The model `id` names in `harness`'s catalog, else (none picked) its first.
-fn modelOfFor(a: *const App, harness: []const u8, id: ?[]const u8) ?workspace.Model {
+pub fn modelOfFor(a: *const App, harness: []const u8, id: ?[]const u8) ?workspace.Model {
     const list = @import("model_picker.zig").modelsFor(a, harness);
     if (id) |want| {
         for (list) |m| if (std.mem.eql(u8, m.id, want)) return m;

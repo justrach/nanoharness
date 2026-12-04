@@ -162,10 +162,12 @@ test "closed sidebar sandbox never overlaps the split pane headers" {
     const off = h.t.findText("Turn off") orelse return error.NoChip;
     try testing.expect(off.y + off.h <= chrome.header_height);
     try testing.expectEqual(@as(usize, 4), h.a.tabs.layout().?.panes.items.len);
-    try testing.expect(h.t.hasText("4"));
-    const pane = h.a.view.strip.active_tab_anchor orelse return error.NoPaneHeader;
+    const pane = h.a.view.strip.pane_header_anchor orelse return error.NoPaneHeader;
     try testing.expect(pane.y >= chrome.header_height);
     try testing.expect(pane.y + pane.h < h.a.view.chrome.y);
+    h.t.moveTo(h.t.ctx.size.w / 2, 1);
+    h.t.settle(1);
+    try testing.expect(h.t.hasText("4"));
 }
 
 test "a closed sidebar keeps Turn off in the toolbar only while a sandbox runs" {
