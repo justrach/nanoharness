@@ -276,6 +276,11 @@
       "error": {"code": "bad_url", "message": "That address needs https:// and a host, like https://mcp.example.com/mcp."}
     },
     {
+      "name": "claude mcp serve is a server (Claude Code as an MCP server), not an add command",
+      "text": "claude mcp serve",
+      "servers": [{"name": "claude", "transport": "stdio", "command": "claude", "args": ["mcp", "serve"]}]
+    },
+    {
       "name": "a claude mcp add command is not a server",
       "text": "claude mcp add acme-docs -- npx -y @acme/docs-mcp",
       "error": {"code": "agent_command", "message": "That command adds a server to claude; it isn't the server itself. Paste the command that starts the server (what comes after --) or the server's URL."}

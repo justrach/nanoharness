@@ -405,11 +405,13 @@ Each is a failing test committed before its fix.
 | BR-9 | Two windows remove two servers from one file at once (twelve here) | Each takes effect. Before: read-modify-write raced and a later write brought an earlier-removed server back | engine, state | `removes_at_the_same_time_each_take_effect` |
 | BR-10 | graff's error echoes a secret percent-decoded, or JSON-escaped | Masked. Before: only the pasted spelling (and its long words) was masked | engine, failure | `a_graff_failure_that_echoes_a_secret_in_another_spelling_is_masked` |
 | BR-11 | Sends `PreviewMcpServer`, `AddMcpServer` or `RemoveMcpServer` params of the wrong type (a scope that is a secret, a number for a string) | The refusal names the method and quotes no value. Before: serde's words (`unknown variant \`…\``, `invalid type: integer \`…\``) came back as the error, which the page draws | refusal | `wrong_typed_params_never_quote_a_value_back` (`crates/engine/tests/mcp_add_params.rs`) |
+| BR-12 | Pastes `claude mcp serve` (Claude Code run as an MCP server) | Read as a stdio server. Before (after BR-2's first fix): refused as an add command, because the rule took any `mcp` first argument | rule, vector | vector "claude mcp serve is a server…" |
 
 ### Decisions (the breaker's; a reviewer can overturn each)
 
 - **B1.** A pasted `claude | codex | graff | gemini | cursor-agent | opencode
-  mcp …` command is refused, not unwrapped (BR-2). Unwrapping (taking what
+  mcp …` command is refused (except `mcp serve`, which starts the tool as a
+  server, BR-12), not unwrapped (BR-2). Unwrapping (taking what
   follows `--`, or graff's URL) is the alternative; the plan already lists
   these pastes as not covered by slice 1, so a refusal that says what to
   paste fits it.
