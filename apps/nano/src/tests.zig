@@ -193,6 +193,12 @@ test {
     _ = @import("crash_log.zig");
     _ = @import("dictation.zig");
     _ = @import("app_dictation.zig");
+    _ = @import("dictation_local.zig");
+    _ = @import("dictation_models.zig");
+    _ = @import("dictation_download.zig");
+    _ = @import("tests_dictation_local.zig");
+    _ = @import("tests_dictation_live.zig");
+    if (comptime @import("dictation_local.zig").supported) _ = @import("dictation_mac.zig");
     _ = @import("view_settings_theme_import.zig");
     _ = @import("profile.zig");
     _ = @import("tests_ui_input.zig");

@@ -435,6 +435,7 @@ fn copyFixed(dst: []u8, len_slot: *usize, src: []const u8) void {
 }
 
 fn applySceneExtras(a: *App, arena: std.mem.Allocator, scene: json.ObjectMap) !void {
+    if (scene.get("localDictation")) |v| if (v == .object) localDictation(a, v.object);
     if (str(scene, "uiMode")) |m| {
         if (std.mem.eql(u8, m, "zen")) a.settings.applyUiMode(.zen) else if (std.mem.eql(u8, m, "developer")) a.settings.applyUiMode(.developer) else if (std.mem.eql(u8, m, "design")) a.settings.applyUiMode(.design);
     }
@@ -505,6 +506,35 @@ fn applySceneExtras(a: *App, arena: std.mem.Allocator, scene: json.ObjectMap) !v
         s.copied = @intCast(v.integer);
         s.copied_until = 9999.0;
     };
+}
+
+/// `"localDictation": {"enabled": true, "installed": false, "phase":
+/// "downloading", "partBytes": 365678784, "session": "listening",
+/// "modelState": "ready", "refusal": "…", "detail": "…"}`: on-device
+/// dictation's state as the card and the composer read it, with no model,
+/// download or microphone behind it. A field left out keeps its default.
+fn localDictation(a: *App, o: json.ObjectMap) void {
+    const dictate = @import("app_dictation.zig");
+    const l = &a.dictation.local;
+    if (o.get("enabled")) |v| if (v == .bool) a.settings.set(.local_dictation, v.bool);
+    if (o.get("installed")) |v| if (v == .bool) {
+        l.installed = v.bool;
+    };
+    if (str(o, "phase")) |p| if (std.meta.stringToEnum(@import("dictation_download.zig").Phase, p)) |phase| {
+        l.phase = phase;
+    };
+    if (o.get("partBytes")) |v| if (v == .integer and v.integer >= 0) {
+        l.part_bytes = @intCast(v.integer);
+    };
+    if (str(o, "session")) |s| if (std.meta.stringToEnum(dictate.Session, s)) |session| {
+        l.session = session;
+    };
+    if (str(o, "modelState")) |s| if (std.meta.stringToEnum(dictate.ModelState, s)) |state| {
+        l.model_state = state;
+    };
+    if (flag(o, "heardNothing")) l.nothing_until = std.math.floatMax(f64);
+    if (str(o, "refusal")) |t| dictate.setCardFailure(a, t);
+    if (str(o, "detail")) |t| dictate.setFailureDetail(a, t);
 }
 
 fn applyPostOpenExtras(a: *App, scene: json.ObjectMap) void {

@@ -876,6 +876,7 @@ pub fn page(c: *ui.Context, a: *App, k: theme.Colors) void {
         },
     }
     cards.nativeFlintCard(c, a, k);
+    @import("view_settings_dictation.zig").dictationCard(c, a, k);
     cards.draftCard(c, a, k);
     cards.botsCard(c, a, k);
     cards.titlesCard(c, a, k);

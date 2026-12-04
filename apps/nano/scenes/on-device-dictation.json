@@ -1,0 +1,23 @@
+{
+  "width": 1100,
+  "height": 1500,
+  "dark": false,
+  "scale": 2,
+  "surface": "opaque",
+  "workspaceScope": "local",
+  "openSettings": "harnesses",
+  "devices": [{"id": "dev-syn", "name": "Studio"}],
+  "spaces": [{"id": "s", "deviceId": "dev-syn", "path": "/work/fieldnotes", "gitDetected": true}],
+  "chats": [{"id": "a", "deviceId": "dev-syn", "title": "Tidy the release notes", "archived": false, "spaceId": "s"}],
+  "localDictation": {"enabled": true, "phase": "downloading", "partBytes": 365678784},
+  "steps": [
+    {"expect": "On-device dictation"},
+    {"expect": "Downloading speech model… 366 of 731 MB"},
+    {"expect": "Cancel"},
+    {"snap": "downloading"},
+    {"click": "Cancel"},
+    {"expect": "Download paused at 366 of 731 MB."},
+    {"expect": "Resume"},
+    {"snap": "paused"}
+  ]
+}

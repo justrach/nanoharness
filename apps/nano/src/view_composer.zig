@@ -363,8 +363,10 @@ fn attachButtons(c: *ui.Context, a: *App, k: theme.Colors, show_mic: bool) void 
 /// and a red mic; starting or finishing, a faint one.
 fn micButton(c: *ui.Context, a: *App, k: theme.Colors) bool {
     const s = &a.dictation;
-    const listening = s.running != null and s.listening and !s.finishing;
-    const busy = s.running != null and !listening;
+    // On-device dictation's take: listening while the mic is open (the
+    // model may still be loading), busy while it transcribes.
+    const listening = (s.running != null and s.listening and !s.finishing) or s.local.session == .listening;
+    const busy = (s.running != null and !listening) or s.local.session == .transcribing;
     const level = std.math.clamp(s.level, 0, 1);
     ui.key(c, "composer-dictate");
     // What a click does now (`dictate.toggle`): start, finish, or cancel.
@@ -380,6 +382,15 @@ fn micButton(c: *ui.Context, a: *App, k: theme.Colors) bool {
 /// dictating, as the queue's notice.
 pub fn dictationStatus(c: *ui.Context, a: *App, k: theme.Colors, w: f32) void {
     const s = &a.dictation;
+    if (dictate.caption(a)) |text| {
+        // On this Mac: loading, listening, transcribing, or nothing heard.
+        const hot = s.local.session == .listening and s.local.model_state != .loading;
+        const row = ui.div(c).row().w(w).px(8).pt(6).gap(6).itemsCenter();
+        defer row.end();
+        _ = c.leaf(.{ .width = .{ .px = 5 }, .height = .{ .px = 5 }, .radius = 2.5, .background = if (hot) k.danger else k.faint }, .none, null);
+        kit.ellipsisText(c, text, .{ .size = 11, .line_height = 14, .color = k.faint }, w - 16 - 11);
+        return;
+    }
     if (s.running == null) return;
     const dot = if (s.finishing or !s.listening) k.faint else k.danger;
     const text = if (s.finishing)
@@ -437,6 +448,17 @@ fn noticeBanner(c: *ui.Context, a: *App, k: theme.Colors, w: f32, has_gap: bool)
         const body = ui.div(c).column().w(text_w).maxH(96).scrollY();
         defer body.end();
         ui.text(c, text, .{ .size = 12, .line_height = 17, .color = k.danger, .wrap = true });
+        // Its one remedy, when that is a place to go (System Settings).
+        if (a.noticeLink()) |link| {
+            ui.key(c, "composer-notice-link");
+            const b = ui.div(c).row().pt(2).control();
+            defer b.end();
+            ui.text(c, link.label, .{ .size = 12, .line_height = 17, .weight = .medium, .color = if (b.hovered()) k.text else k.danger });
+            if (@import("control_behavior.zig").activate(c, b, k, link.label, true, false)) {
+                a.openExternalUrl(link.url);
+                a.redraw();
+            }
+        }
     }
     ui.key(c, "composer-notice-dismiss");
     if (kit.iconButton(c, k, .close, .{

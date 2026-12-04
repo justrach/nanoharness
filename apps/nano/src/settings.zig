@@ -140,6 +140,9 @@ pub const Prefs = struct {
     star_banner_dismissed: bool = false,
     /// The GitHub list's charts, folded under its summary line until opened.
     github_charts_expanded: bool = false,
+    /// Settings › Agents › On-device dictation: the mic dictates on this
+    /// Mac (Apple Silicon) once its speech model is installed.
+    local_dictation: bool = false,
 };
 
 /// One of `Prefs`'s switches.
@@ -177,6 +180,7 @@ pub const Flag = enum {
     restart_to_install_updates,
     star_banner_dismissed,
     github_charts_expanded,
+    local_dictation,
 };
 
 /// Settings › Appearance's "Reduce motion", as saved in `reduceMotion`.

@@ -588,6 +588,8 @@ pub const App = struct {
     /// The last error the engine gave, shown under the composer.
     notice: [200]u8 = undefined,
     notice_len: usize = 0,
+    /// The notice's one remedy, when it is a link.
+    notice_link: ?NoticeLink = null,
     /// The view's clock, as of its last frame.
     now: f64 = 0,
     dark: ?bool = null,
@@ -1050,6 +1052,7 @@ pub const App = struct {
         if (@import("agent_updates.zig").tick(a, now)) |t| next = if (next) |n| @min(n, t) else t;
         if (@import("app_subagents.zig").tick(a, now)) |t| next = if (next) |n| @min(n, t) else t;
         if (@import("app_panels.zig").tickFiles(a, now)) |t| next = if (next) |n| @min(n, t) else t;
+        if (@import("app_dictation.zig").tick(a, now)) |t| next = if (next) |n| @min(n, t) else t;
         if (a.window != null and !a.offscreen) if (a.browse_conn) |bc| {
             const ux_bc = @import("ux_rules.zig").BrowseConnect;
             const browser_vis = a.panels.host_open and if (a.panels.activeTab()) |tb|
@@ -2167,14 +2170,30 @@ pub const App = struct {
         const n = @min(text.len, a.notice.len);
         @memcpy(a.notice[0..n], text[0..n]);
         a.notice_len = n;
+        a.notice_link = null;
+    }
+
+    /// A notice whose remedy is a link (`label` and `url` are static).
+    pub fn setNoticeLink(a: *App, text: []const u8, label: []const u8, url: []const u8) void {
+        a.setNotice(text);
+        a.notice_link = .{ .label = label, .url = url };
     }
 
     pub fn clearNotice(a: *App) void {
         a.notice_len = 0;
+        a.notice_link = null;
     }
 
     pub fn noticeText(a: *const App) ?[]const u8 {
         return if (a.notice_len == 0) null else a.notice[0..a.notice_len];
+    }
+
+    /// A notice's one remedy, a link (System Settings' pane, for one).
+    pub const NoticeLink = struct { label: []const u8, url: []const u8 };
+
+    pub fn noticeLink(a: *const App) ?NoticeLink {
+        if (a.notice_len == 0) return null;
+        return a.notice_link;
     }
 
     pub fn openExternalUrl(a: *App, url: []const u8) void {
