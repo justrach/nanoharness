@@ -63,14 +63,11 @@ pub fn tabStyle(k: theme.Colors, active: bool, hovered: bool) TabVisual {
     };
 }
 
-fn paneHeaderStyle(k: theme.Colors, active: bool) TabVisual {
-    var style = tabStyle(k, active, false);
-    if (active) {
-        style.bg = k.accent.alpha(if (k.dark) 0.13 else 0.09);
-        style.border = k.accent.alpha(if (k.dark) 0.30 else 0.25);
-        style.shadows = &.{};
-    }
-    return style;
+fn paneFocusRule(c: *ui.Context, k: theme.Colors, width: f32) void {
+    const inset = 7;
+    const length = @min(28, @max(0, width - inset * 2));
+    ui.div(c).absolute().offset(inset, chrome.tab_height - 2)
+        .size(length, 2).rounded(1).bg(k.accent.alpha(if (k.dark) 0.62 else 0.48)).end();
 }
 
 fn applyTabBox(div: ui.Div, k: theme.Colors, vis: TabVisual, active: bool) ui.Div {
@@ -304,9 +301,8 @@ pub fn draw(c: *ui.Context, a: *App, k: theme.Colors, lane: Layout, pane_widths:
 
 /// A windowed side-by-side split's row of pane headers, under the title bar.
 fn paneHeaderRow(c: *ui.Context, a: *App, k: theme.Colors, lane: Layout, widths: []const f32) void {
-    // One focus highlight for the pane headers: at rest the focused slot
-    // draws its own box where the layout puts it; while focus moves the
-    // box slides from the old header to the new one (`focus_glide`).
+    // One focus rule for the pane headers. While focus moves, it slides
+    // from the old header to the new one (`focus_glide`).
     const focus = strip.active(a);
     if (focus == .chat and focus.chat < tabs.max_panes) {
         const was = a.view.strip.panes[focus.chat];
@@ -315,9 +311,9 @@ fn paneHeaderRow(c: *ui.Context, a: *App, k: theme.Colors, lane: Layout, widths:
             if (tbm.glide(c, "pane-header-focus", r, instant)) |g| {
                 a.view.strip.glide = g;
                 ui.key(c, "pane-header-focus");
-                var hl = ui.div(c).fixed().offset(g.x, g.y).size(g.w, g.h).rounded(6).layer(2);
-                hl = applyTabBox(hl, k, paneHeaderStyle(k, true), true);
-                hl.end();
+                const hl = ui.div(c).fixed().offset(g.x, g.y).size(g.w, g.h).layer(2);
+                defer hl.end();
+                paneFocusRule(c, k, g.w);
             }
         }
     }
@@ -933,6 +929,7 @@ fn slotBox(c: *ui.Context, a: *App, k: theme.Colors, target: strip.Panel, ix: us
     const focused_pane = if (target == .chat) strip.same(strip.pickerPanel(a), target) else on;
     const in_split = target == .chat and strip.chatCount(a) > 1;
     const pane_row = paneRowShown(a);
+    const pane_caption = pane_row and target == .chat;
     const name = strip.title(a, target);
     const github_child = target == .host and @import("app_github_repository.zig").surface(a);
     const computer = if (github_child) c.print("↳ {s}", .{@import("app_github_repository.zig").ownerTitle(a)}) else strip.deviceLabel(a, strip.device(a, target));
@@ -944,15 +941,14 @@ fn slotBox(c: *ui.Context, a: *App, k: theme.Colors, target: strip.Panel, ix: us
     const add_room: f32 = if (target != .chat and width >= 220) 24 else 0;
     const count_room: f32 = (if (target != .chat and menu_count > 1) @as(f32, 8) else 0) + add_room;
     ui.key(c, c.print("instrument-slot-{d}", .{ix}));
-    // At rest the focused slot draws the focus box itself; while focus moves
-    // between panes one box glides there instead (`draw`) and slots are plain.
+    // While focus moves between pane headers their shared rule glides.
     const boxed = on and !(target == .chat and a.view.strip.glide != null);
     const radius: f32 = if (target == .chat and !pane_row) chrome.tab_height / 2 else 6;
     var box = ui.div(c).row().size(width, chrome.tab_height).pl(7).pr(bar.trail_pad).gap(6).itemsCenter().rounded(radius).clip().control();
     if (github_child and on) {
         box = box.bg(k.background);
     } else {
-        const style = if (pane_row and target == .chat) paneHeaderStyle(k, boxed) else tabStyle(k, boxed, false);
+        const style = tabStyle(k, boxed and !pane_caption, false);
         box = applyTabBox(box, k, style, boxed);
     }
     if (target == .chat and target.chat < tabs.max_panes) a.view.strip.panes[target.chat].slot_rect = c.rects.get(c.node(box.index).id);
@@ -966,6 +962,7 @@ fn slotBox(c: *ui.Context, a: *App, k: theme.Colors, target: strip.Panel, ix: us
         }
     }
     defer box.end();
+    defer if (pane_caption and boxed) paneFocusRule(c, k, width);
     if (strip.same(strip.pickerPanel(a), target)) {
         if (c.rects.get(c.node(box.index).id)) |r| a.view.strip.active_tab_anchor = r;
     }
@@ -1037,6 +1034,8 @@ fn slotBox(c: *ui.Context, a: *App, k: theme.Colors, target: strip.Panel, ix: us
         const meta = ui.div(c).row().h(14).wFull().itemsCenter().clip();
         defer meta.end();
         const device_editable = target == .chat;
+        var metadata_style = chip_st;
+        if (pane_caption) metadata_style.color = k.muted;
         const chip_min: f32 = @floatFromInt(bar.chip_min_w);
         const gap: f32 = @floatFromInt(bar.chip_gap);
         const dev_text_w = @ceil(c.text.width(computer, chip_st));
@@ -1067,7 +1066,7 @@ fn slotBox(c: *ui.Context, a: *App, k: theme.Colors, target: strip.Panel, ix: us
                 if (dev_rect) |r| a.view.strip.device_anchor = r;
             }
             icons.icon(c, if (github_child) .@"split-columns" else .monitor, 10, k.muted, 0);
-            kit.ellipsisText(c, computer, chip_st, @max(0, dev_w - chipChrome(device_editable)));
+            kit.ellipsisText(c, computer, metadata_style, @max(0, dev_w - chipChrome(device_editable)));
             if (device_editable) {
                 icons.icon(c, .@"alt-arrow-down", 9, k.muted, 0);
                 if (computer_drawn and dev.clicked()) {
@@ -1103,7 +1102,7 @@ fn slotBox(c: *ui.Context, a: *App, k: theme.Colors, target: strip.Panel, ix: us
                 if (pick_rect) |r| a.view.strip.anchor = r;
             }
             icons.icon(c, .folder, 10, k.muted, 0);
-            kit.ellipsisText(c, f.name, chip_st, @max(0, pick_w - chipChrome(f.changeable)));
+            kit.ellipsisText(c, f.name, metadata_style, @max(0, pick_w - chipChrome(f.changeable)));
             if (f.changeable) {
                 icons.icon(c, .@"alt-arrow-down", 9, k.muted, 0);
                 if (project_drawn) strip.offerSplitFolder(c, a, target, c.rects.get(c.node(pick.index).id));
