@@ -43,6 +43,9 @@ const jump_description = "Open the session at this place in the sidebar list.";
 /// it; the file keeps it as saved.
 pub const appshot: Shortcut = .{ .key = "captureAppshot", .group = .sessions, .title = "Capture Appshot", .description = "", .default = "ctrl-alt-space" };
 
+pub const split_right: Shortcut = .{ .key = "splitTerminal", .group = .panels, .title = "Split chat right", .description = "Split the chat column to the right, like Ghostty ⌘D, with a new chat in the new pane.", .default = "mod-d" };
+pub const new_chat: Shortcut = .{ .key = "newSession", .group = .sessions, .title = "New chat", .description = "Open a new chat tab, preserving the current chat and split layout.", .default = "mod-t" };
+
 /// In the page's order (`ShortcutId::ALL`, Appshots' left out). The keys
 /// stay the GPUI app's (`splitTerminal`), so saved bindings still load; the
 /// titles say what the keys do here.
@@ -53,9 +56,9 @@ pub const all = [_]Shortcut{
     .{ .key = "toggleChanges", .group = .panels, .title = "Toggle right sidebar", .description = "Show or hide the right sidebar for the current session.", .default = "mod-r" },
     .{ .key = "toggleFiles", .group = .panels, .title = "Toggle files panel", .description = "Show or hide the files panel for the current session.", .default = "mod-e" },
     .{ .key = "toggleTerminal", .group = .panels, .title = "Toggle terminal", .description = "Show or hide the terminal for the current session.", .default = "mod-j" },
-    .{ .key = "splitTerminal", .group = .panels, .title = "Split chat right", .description = "Split the chat column to the right, like Ghostty ⌘D, with a new chat in the new pane.", .default = "mod-d" },
+    split_right,
     .{ .key = "splitTerminalDown", .group = .panels, .title = "Split chat down", .description = "Split the chat column downward, with a new chat in the new pane.", .default = "" },
-    .{ .key = "newSession", .group = .sessions, .title = "New chat", .description = "Open a new chat tab, preserving the current chat and split layout.", .default = "mod-t" },
+    new_chat,
     .{ .key = "openModelPicker", .group = .sessions, .title = "Open model picker", .description = "Open the model picker for the current session.", .default = "mod-/" },
     .{ .key = "nextSession", .group = .sessions, .title = "Next tab or session", .description = "Switch to the next tab when two or more are open; otherwise select the next session in the sidebar.", .default = "ctrl-tab" },
     .{ .key = "prevSession", .group = .sessions, .title = "Previous tab or session", .description = "Switch to the previous tab when two or more are open; otherwise select the previous session in the sidebar.", .default = "ctrl-shift-tab" },
@@ -104,7 +107,7 @@ pub const fixed = [_]Fixed{
     .{ .title = "Last chat tab", .keys = "Ctrl+9" },
     .{ .title = "Jump to the message box", .keys = "Cmd+L" },
     .{ .title = "Write the message on a full page (and back)", .keys = "Cmd+Shift+E" },
-    .{ .title = "Command palette", .keys = "Cmd+K" },
+    .{ .title = command_palette_title, .keys = "Cmd+K" },
     .{ .title = "Visual tab overview", .keys = "Cmd+Shift+\\" },
     .{ .title = "Enter or exit full screen", .keys = "Ctrl+Cmd+F" },
     .{ .title = "Toggle Zen / Developer mode", .chord = cycle_ui_mode },
@@ -301,6 +304,10 @@ test "key-caps as the GPUI app's badges on the Mac (`badge_combos_use_mac_glyphs
 /// The command palette's key: fixed, as the GPUI app binds it
 /// (`KeyBinding::new(&platform_combo("mod-k"), ToggleCommandPalette)`).
 pub const command_palette: ui.Shortcut = .{ .key = 'k', .cmd = true };
+pub const command_palette_title = "Command palette";
+
+/// The New chat alias available even when its configurable key is cleared.
+pub const new_chat_fallback: ui.Shortcut = .{ .key = 'n', .cmd = true };
 
 /// Command maps to Control off macOS. Use a distinct chord there so Ctrl+Arrow
 /// is available to editors and Ctrl+Alt+Arrow can still switch panes.

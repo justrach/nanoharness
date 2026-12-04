@@ -1126,7 +1126,7 @@ fn keys(c: *ui.Context, a: *App) void {
     if (a.selected != null and boundShortcut(c, a, "toggleChanges")) @import("app_panels.zig").toggleHost(a);
     // ⌘J is the title bar's terminal & action-runs button, not a second ⌘R.
     if (boundShortcut(c, a, "toggleTerminal")) @import("app_actions.zig").toggleDock(a);
-    if (boundShortcut(c, a, "newSession") or c.shortcut(.{ .key = 'n', .cmd = true })) a.newTab();
+    if (boundShortcut(c, a, "newSession") or c.shortcut(@import("shortcuts.zig").new_chat_fallback)) a.newTab();
     if (boundShortcut(c, a, "archiveSession")) {
         if (a.selected) |sel| a.setArchived(sel, true);
     }

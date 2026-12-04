@@ -519,7 +519,7 @@ pub fn keys(c: *ui.Context, a: *App) void {
         a.redraw();
     } else if (view_mod.boundShortcut(c, a, "openProjectPicker")) {
         toggleProjectPicker(a);
-    } else if (view_mod.boundShortcut(c, a, "newSession") or c.shortcut(.{ .key = 'n', .cmd = true })) {
+    } else if (view_mod.boundShortcut(c, a, "newSession") or c.shortcut(@import("shortcuts.zig").new_chat_fallback)) {
         state.menu = null;
         state.pending_folder = null;
         a.newTab();
