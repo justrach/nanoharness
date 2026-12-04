@@ -1,0 +1,39 @@
+name: Dev scripts
+
+# The shell scripts in scripts/ name only Cargo packages, binaries and examples
+# that exist (scripts/test_dev_scripts.py). They rotted silently once when the
+# `harness` package was removed (#279).
+on:
+  pull_request:
+    paths:
+      - 'scripts/*.sh'
+      - 'scripts/test_dev_scripts.py'
+      - 'Cargo.toml'
+      - 'crates/*/Cargo.toml'
+      - 'crates/*/src/main.rs'
+      - 'crates/*/src/bin/**'
+      - 'crates/*/examples/**'
+      - '.github/workflows/dev-scripts.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'scripts/*.sh'
+      - 'scripts/test_dev_scripts.py'
+      - 'Cargo.toml'
+      - 'crates/*/Cargo.toml'
+      - 'crates/*/src/main.rs'
+      - 'crates/*/src/bin/**'
+      - 'crates/*/examples/**'
+      - '.github/workflows/dev-scripts.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  cargo-targets:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Scripts name real Cargo targets
+        run: python3 scripts/test_dev_scripts.py -v
