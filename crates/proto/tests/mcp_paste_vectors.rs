@@ -353,3 +353,59 @@ fn a_command_line_is_tokenized_never_given_to_a_shell() {
         serde_json::json!(["--root", "my notes", "--sep", ";"])
     );
 }
+
+// ------------------------------------------------- breaker additions
+//
+// From the mutation pass (docs/test-plans/mcp-add-server.md, "Breaker").
+
+/// Every secret a paste that reads holds is one the engine masks out of
+/// graff's words (`secret_values`), not only out of the preview. A header
+/// value missing from it reached a notice in the clear when graff echoed it.
+#[test]
+fn every_secret_in_a_paste_is_one_the_engine_masks_out_of_graffs_words() {
+    for case in cases()
+        .iter()
+        .filter(|c| c.get("secrets").is_some() && c.get("servers").is_some())
+    {
+        let Ok(drafts) = parse(case) else {
+            continue; // refused when it should read: pastes_read_as_the_vectors_say says so
+        };
+        let masked: Vec<&str> = drafts.iter().flat_map(|d| d.secret_values()).collect();
+        for secret in secrets(case) {
+            assert!(
+                masked.iter().any(|v| v.contains(secret.as_str())),
+                "{}: {secret:?} isn't among the values masked out of graff's words",
+                name(case)
+            );
+        }
+    }
+    // A header is a secret in a JSON paste too.
+    let drafts = parse_mcp_paste(
+        r#"{"mcpServers":{"acme-board":{"url":"https://mcp.acme.test/board","headers":{"X-Acme-Key":"synthetic-header-only"}}}}"#,
+        None,
+    )
+    .unwrap();
+    assert_eq!(drafts[0].secret_values(), ["synthetic-header-only"]);
+}
+
+/// JSON that doesn't read says where, in the vector's words, and nothing
+/// of serde's own (which can quote the text).
+#[test]
+fn json_that_does_not_read_says_only_where() {
+    let err = parse_mcp_paste(
+        r#"{"mcpServers":{"acme-docs":{"command":"npx","env":{"ACME_TOKEN":"synthetic-env-secret"},}}}"#,
+        None,
+    )
+    .unwrap_err();
+    assert_eq!(err.code, McpPasteErrorCode::BadJson);
+    let rest = err
+        .message
+        .strip_prefix("That JSON couldn't be read (line 1, column ")
+        .unwrap_or_else(|| panic!("{}", err.message));
+    let (column, tail) = rest.split_once(')').unwrap();
+    assert!(column.parse::<usize>().is_ok(), "{}", err.message);
+    assert_eq!(
+        tail,
+        ". Check for a missing or extra comma, quote or bracket there."
+    );
+}

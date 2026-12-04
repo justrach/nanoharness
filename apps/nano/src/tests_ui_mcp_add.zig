@@ -567,3 +567,168 @@ test "desktop mcp-add vectors: the page shows each preview and problem the engin
         }
     }
 }
+
+// ------------------------------------------------- breaker additions
+//
+// From the mutation pass (docs/test-plans/mcp-add-server.md, "Breaker").
+
+const user_preview =
+    \\{"previewId":"p-synthetic-user","scope":"user","savedTo":"~/.codegraff/mcp.json",
+    \\ "servers":[{"name":"acme-docs","transport":"stdio","command":"npx","args":["-y","@acme/docs-mcp"],"envNames":["ACME_TOKEN"]}],
+    \\ "notes":["runs_command"]}
+;
+
+/// The answers the fake engine held (`Engine.hold`), taken out so a test
+/// can deliver them late or out of order.
+fn holdReplies(h: *Harness) ![][]u8 {
+    return h.a.engine.held.toOwnedSlice(h.a.engine.gpa);
+}
+
+fn deliver(h: *Harness, replies: []const []u8) !void {
+    for (replies) |r| try h.a.engine.queued.append(h.a.engine.gpa, r);
+}
+
+// Mutant: a reply was taken whatever call it answered. A slow reply for
+// "This project" that lands after the switch to "All projects" (and
+// before that read's own reply) must not become what Add confirms.
+test "mcp add: an old reply that lands after a switch of where it is saved is not the one confirmed" {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    try openPage(&h,
+        \\{"ListMcpServers":[{"name":"demo-tools","state":"ready"}],
+        \\ "PreviewMcpServer":{"$seq":[
+    ++ docs_preview ++ "," ++ user_preview ++
+        \\]}, "AddMcpServer":
+    ++ docs_row ++ "}", true);
+    try press(&h, "Add server");
+    const r = try rectOf(&h, field_label);
+    h.t.click(r.x + 8, r.y + r.h / 2);
+    // From here the engine's answers wait until the test delivers them.
+    h.a.engine.hold = true;
+    h.t.textOps(&.{.{ .insert = secret_paste }});
+    h.t.advance(0.4);
+    try testing.expectEqual(@as(usize, 1), countSent(&h, "PreviewMcpServer"));
+    const first = try holdReplies(&h);
+    defer h.a.engine.gpa.free(first);
+    try testing.expectEqual(@as(usize, 1), first.len);
+    // Switched before it lands: the second read goes, its answer held too.
+    try press(&h, "All projects");
+    try testing.expectEqual(@as(usize, 2), countSent(&h, "PreviewMcpServer"));
+    const second = try holdReplies(&h);
+    defer h.a.engine.gpa.free(second);
+    try testing.expectEqual(@as(usize, 1), second.len);
+    h.a.engine.hold = false;
+    // The old answer lands first, then the one for All projects.
+    try deliver(&h, first);
+    h.t.frame();
+    try deliver(&h, second);
+    h.t.advance(0.3);
+    try testing.expect(h.t.containsText("Saves to ~/.codegraff/mcp.json"));
+    try testing.expect(!h.t.containsText("Saves to /synthetic/fieldnotes/.mcp.json"));
+    try press(&h, "Add acme-docs");
+    const added = try lastSent(&h, "AddMcpServer");
+    defer added.deinit();
+    try testing.expectEqualStrings("p-synthetic-user", paramStr(added.value, "previewId").?);
+}
+
+// Mutant: every keystroke sent the paste. Typing that doesn't pause sends
+// it once, when it does.
+test "mcp add: typing without a pause sends one read, after the pause" {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    try openPage(&h,
+        \\{"ListMcpServers":[{"name":"demo-tools","state":"ready"}],
+        \\ "PreviewMcpServer":
+    ++ docs_preview ++ "}", true);
+    try press(&h, "Add server");
+    const r = try rectOf(&h, field_label);
+    h.t.click(r.x + 8, r.y + r.h / 2);
+    for ([_][]const u8{ "npx", " -y", " @acme/docs-mcp" }) |part| {
+        h.t.textOps(&.{.{ .insert = part }});
+        h.t.advance(0.1);
+    }
+    try testing.expectEqual(@as(usize, 0), countSent(&h, "PreviewMcpServer"));
+    h.t.advance(0.4);
+    try testing.expectEqual(@as(usize, 1), countSent(&h, "PreviewMcpServer"));
+    const sent = try lastSent(&h, "PreviewMcpServer");
+    defer sent.deinit();
+    try testing.expectEqualStrings("npx -y @acme/docs-mcp", paramStr(sent.value, "text").?);
+}
+
+// Mutant: Add server was offered with the engine down, where nothing it
+// does can work.
+test "mcp add: Add server is off while the engine is down" {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    try openPage(&h,
+        \\{"ListMcpServers":[{"name":"demo-tools","state":"ready"}]}
+    , true);
+    try testing.expect(a11y(&h, "Add server").?.enabled);
+    h.a.engine.state = .connecting;
+    h.t.advance(0.1);
+    const add = a11y(&h, "Add server") orelse return error.MissingControl;
+    try testing.expect(!add.enabled);
+}
+
+// Mutant: an edit left the old preview drawn, with its Add, until the
+// edit was read. What was read is for the old text.
+test "mcp add: an edit takes the old preview and its Add away at once" {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    try openPage(&h,
+        \\{"ListMcpServers":[{"name":"demo-tools","state":"ready"}],
+        \\ "PreviewMcpServer":
+    ++ docs_preview ++ "}", true);
+    try paste(&h, secret_paste);
+    try testing.expect(a11y(&h, "Add acme-docs") != null);
+    try press(&h, "Edit paste");
+    h.t.textOps(&.{.{ .insert = " " }});
+    try testing.expect(a11y(&h, "Add acme-docs") == null);
+    try testing.expect(!h.t.containsText("Saves to /synthetic/fieldnotes/.mcp.json"));
+}
+
+// Mutant: arguments were drawn as bare words. One with a space in it is
+// drawn quoted, so the line reads as the command that runs.
+test "mcp add: an argument with a space is drawn quoted" {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    try openPage(&h,
+        \\{"ListMcpServers":[{"name":"demo-tools","state":"ready"}],
+        \\ "PreviewMcpServer":{"previewId":"p-synthetic-2","scope":"project","savedTo":"/synthetic/fieldnotes/.mcp.json",
+        \\   "servers":[{"name":"docs-mcp","transport":"stdio","command":"npx","args":["-y","@acme/docs-mcp","--root","./field notes"]}],
+        \\   "notes":["runs_command"]}}
+    , true);
+    try paste(&h, "npx -y @acme/docs-mcp --root \"./field notes\"");
+    try testing.expect(h.t.containsText("npx -y @acme/docs-mcp --root './field notes'"));
+}
+
+// Mutant: the scope stayed "This project" when the page's project went
+// away with the panel open, and the read went out for a project with no
+// folder.
+test "mcp add: when the page's project goes away, it saves for all projects" {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    try openPage(&h,
+        \\{"ListMcpServers":[{"name":"demo-tools","state":"ready"}],
+        \\ "PreviewMcpServer":
+    ++ docs_preview ++ "}", true);
+    try press(&h, "Add server");
+    try testing.expect(a11y(&h, "This project").?.selected);
+    const all = h.a.spaces.items;
+    defer h.a.spaces.items = all;
+    h.a.spaces.items = all[0..0];
+    h.t.advance(0.1);
+    try testing.expect(a11y(&h, "All projects").?.selected);
+    try testing.expect(!a11y(&h, "This project").?.enabled);
+    try paste(&h, "https://mcp.example.test/sse");
+    const sent = try lastSent(&h, "PreviewMcpServer");
+    defer sent.deinit();
+    try testing.expectEqualStrings("user", paramStr(sent.value, "scope").?);
+    try testing.expect(param(sent.value, "cwd") == null);
+}

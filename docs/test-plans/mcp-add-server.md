@@ -309,3 +309,160 @@ Answered for slice 1 by D16 to D20 (overturnable); kept here for the owner.
    (`secrets_in_project_file`)?
 6. Name collisions across levels (D7): refuse, as here, or allow a project
    server to shadow a user one of the same name?
+
+## Breaker
+
+Agent 3 of 3. Its tests are new functions and new vector cases; no
+earlier assertion was changed. Where this section disagrees with a
+decision above, it says so; the earlier decision stands until a reviewer
+picks.
+
+### Method
+
+The mutation pass used mutant switches: each mutant was written into the
+working tree behind `HARNESS_MUT=<id>` (off by default), the narrow tests
+were built once and run once per id, and the switches were removed with
+`git checkout -- <file>` before anything was committed. Same mutants as
+editing one at a time, without a build per mutant on a shared machine.
+
+The fake engine (`apps/nano/src/engine.zig`) answers a call within the
+frame that sent it, so no reply could ever be late. It gained `hold`:
+while set, its answers wait in `held` for the test to deliver, which is
+how Z4's test lands an old reply after a newer read.
+
+### Mutation result
+
+| Where | Tried | Killed by the earlier tests | Survived | Killed by a breaker test | Equivalent |
+|---|---|---|---|---|---|
+| Parser (`mcp_paste.rs`) | 66 | 51 | 15 | 14 | 1 |
+| Engine, RPC, graff command (`mcp_servers.rs`, `rpc.rs`, `graff_mcp.rs`) | 26 | 17 | 9 | 9 | 0 |
+| Desktop (`view_settings_mcp_add.zig`) | 25 | 16 | 9 | 6 | 3 |
+| **All** | **117** | **84** | **33** | **29** | **4** |
+
+Survivors and what now kills them:
+
+| Mutant | Killed by |
+|---|---|
+| P10 `[::1]` isn't this computer | vector "plain http to [::1] on this computer, named by the person" |
+| P20 whitespace allowed in a URL | vectors "a URL with more words after it", "a URL with a header line under it" |
+| P26 CRLF line continuation not joined | vector "a Windows line continuation (backslash, CR, LF) joins too" |
+| P29 a backslash always kept inside double quotes | vector "inside double quotes a backslash escapes only \" \\ $ and a backtick" |
+| P34 `auth` not key-like | vector "an --auth flag's value is masked" |
+| P37 a key-like flag masks the next word even when it is a flag | vector "a key-like flag followed by another flag masks neither" |
+| P38 serde's own words added to a JSON problem | `json_that_does_not_read_says_only_where` |
+| P40 a person's name renames a paste of two | vector "a name the person gives doesn't rename a paste of two" |
+| P41 a non-object `servers` taken as a block | vector "a stray servers value beside one server's settings is left out" |
+| P43 a command entry may be typed `sse` | vector "a server with a command can't be typed sse" |
+| P44 a JSON entry's url not checked | vector "a JSON server's url is plain http to another computer" |
+| P45 non-text env values read as empty | vector "env values that aren't text" |
+| P48 header values not among the values masked out of graff's words | notes vector "a header value at project level…", `every_secret_in_a_paste_is_one_the_engine_masks_out_of_graffs_words` |
+| P60 `servers` read before `mcpServers` | vector "mcpServers is read when a servers block is there too" |
+| E1 fifteen previews kept | `sixteen_previews_are_kept_not_fifteen` |
+| E4 a failed add drops its preview | `a_failed_add_keeps_its_preview_for_another_try` |
+| E7 only the first server's name checked | `a_name_taken_by_the_second_server_of_a_paste_is_refused` |
+| E11 only whole secrets masked in graff's words | `a_graff_failure_that_echoes_one_word_of_a_secret_is_masked` |
+| E13 the file written in place, not replaced | `a_reader_who_opened_the_file_before_a_remove_reads_the_old_file_whole` |
+| E16 a linked user config replaced by a plain file | `remove_edits_a_linked_user_config_where_it_lives` |
+| E20 an add for a project folder that's gone | `a_project_folder_gone_before_the_confirmation_adds_nothing` |
+| E21 names matched ignoring case | `remove_matches_the_name_exactly` |
+| E24 a missing user file read as unreadable | `remove_at_user_level_with_no_user_file_says_the_server_isnt_there` |
+| Z2 every keystroke sends the paste | `mcp add: typing without a pause sends one read, after the pause` |
+| Z4 a reply taken whatever call it answers | `mcp add: an old reply that lands after a switch of where it is saved is not the one confirmed` |
+| Z15 Add server on with the engine down | `mcp add: Add server is off while the engine is down` |
+| Z19 an edit leaves the old preview and its Add drawn | `mcp add: an edit takes the old preview and its Add away at once` |
+| Z21 the scope stays "This project" when the project goes | `mcp add: when the page's project goes away, it saves for all projects` |
+| Z22 arguments drawn bare | `mcp add: an argument with a space is drawn quoted` |
+
+Equivalent (no input tells them apart):
+
+- **P55** drafts not sorted at the end of `parse_mcp_paste`: JSON blocks
+  are read in sorted key order already, and every other shape reads as one
+  server.
+- **Z3** Add ready while an edit is waiting to be read: `edited` drops the
+  preview, and a preview is only kept by `onPreview`, which only takes the
+  reply to the read that cleared `edited_at`; so a preview and a pending
+  edit never coexist and `ready` is false either way.
+- **Z12** `confirm` without its in-flight guard: its only caller is the Add
+  button, which is disabled (`ready` false) while an add or a read is in
+  flight.
+- **Z18** a problem reply that keeps the old preview: `read` drops the
+  preview before it sends, so no preview exists when a reply arrives.
+
+### Defects (attack pass)
+
+Each is a failing test committed before its fix.
+
+| Id | The person or caller | Then | Layer | Test |
+|---|---|---|---|---|
+| BR-1 | Pastes `http://evil.example.test\@localhost/mcp` or `https://evil.example.test\@mcp.acme.test/mcp` | Refused (`bad_url`). Before: read as sign-in `evil.example.test\` at localhost, so plain http to another computer passed the localhost rule, and the preview named a host graff wouldn't connect to (a WHATWG URL parser reads `\` as `/`) | rule, vector, refusal | vector "a backslash in an http address…", "a backslash in an https address…" |
+| BR-2 | Pastes `claude mcp add …`, `codex mcp add …`, `graff mcp add …` from a README | Refused (`agent_command`) naming the tool and what to paste instead. Before: saved as a server whose command is `claude`/`codex`/`graff`, run at the confirmation and in every chat | rule, vector | vectors "a claude mcp add command is not a server", "a codex …", "a graff …" |
+| BR-3 | Pastes `--header "Authorization: Bearer …"`, `-H "X-Acme-Key: …"`, `-e ACME_API_TOKEN=…`, or `--api-key -…` | Each value masked in the preview and among the values masked out of graff's words. Before: shown in the clear | rule, vector | vectors "a --header flag's value…", "an -H flag's value…", "a key-like NAME=value argument…", "a key-like flag's value that starts with a dash…" |
+| BR-4 | Pastes `C:\tools\acme\acme-mcp.exe --stdio` | The path keeps its backslashes. Before: `C:toolsacmeacme-mcp.exe`, a command that can't start | rule, vector | vector "an unquoted Windows path keeps its backslashes" |
+| BR-5 | Removes from a file with `mcpServers` twice | Refused as unreadable, bytes unchanged. Before: the edited first block was written over both, losing the second block's servers (graff itself lists nothing from such a file) | engine, failure | `remove_refuses_a_file_with_two_mcp_servers_blocks` |
+| BR-6 | Removes from a 4-space, CRLF file | Only the removed server's lines go; every other byte stays. Before: keys re-indented to 2 spaces, LF endings, the kept servers' inner lines left at 4 (a mixed file and a diff on every line) | engine | `remove_keeps_every_other_line_of_the_file_as_it_was` |
+| BR-7 | Removes from a project `.mcp.json` that is a link to a file outside the project | Refused: "This project's .mcp.json links to a file outside the project, so nothing was removed."; the target untouched. Before: Remove edited the linked file (a cloned repo can link `.mcp.json` to any of the person's files) | engine, refusal | `remove_refuses_a_project_file_that_links_outside_the_project` |
+| BR-8 | Removes from a file the person made read-only | Refused: "This project's .mcp.json is read-only, so nothing was removed."; bytes and mode kept. Before: replaced (a rename needs only the folder writable) | engine, refusal | `remove_leaves_a_read_only_file_alone` |
+| BR-9 | Two windows remove two servers from one file at once (twelve here) | Each takes effect. Before: read-modify-write raced and a later write brought an earlier-removed server back | engine, state | `removes_at_the_same_time_each_take_effect` |
+| BR-10 | graff's error echoes a secret percent-decoded, or JSON-escaped | Masked. Before: only the pasted spelling (and its long words) was masked | engine, failure | `a_graff_failure_that_echoes_a_secret_in_another_spelling_is_masked` |
+| BR-11 | Sends `PreviewMcpServer`, `AddMcpServer` or `RemoveMcpServer` params of the wrong type (a scope that is a secret, a number for a string) | The refusal names the method and quotes no value. Before: serde's words (`unknown variant \`…\``, `invalid type: integer \`…\``) came back as the error, which the page draws | refusal | `wrong_typed_params_never_quote_a_value_back` (`crates/engine/tests/mcp_add_params.rs`) |
+
+### Decisions (the breaker's; a reviewer can overturn each)
+
+- **B1.** A pasted `claude | codex | graff | gemini | cursor-agent | opencode
+  mcp …` command is refused, not unwrapped (BR-2). Unwrapping (taking what
+  follows `--`, or graff's URL) is the alternative; the plan already lists
+  these pastes as not covered by slice 1, so a refusal that says what to
+  paste fits it.
+- **B2.** Masking reaches further (BR-3): the word after `--header`/`-H` is
+  masked after its first colon (`Authorization: •••`); any `NAME=value`
+  argument whose NAME is key-like is masked (`ACME_API_TOKEN=•••`); a
+  key-like flag's next word is masked unless it starts with `--`.
+- **B3.** A backslash in a URL is refused (BR-1).
+- **B4.** Outside quotes, a backslash that comes before an ordinary
+  character stays (BR-4); before a space, a quote, a backslash or a shell
+  operator it escapes it, as MA-11 pins.
+- **B5.** Remove edits the text, not a re-serialisation (BR-6), refuses
+  duplicate top-level keys (BR-5), a read-only file (BR-8) and a project
+  file linked outside the project (BR-7); a linked user-level file is still
+  edited where it lives. Removes of one file take turns (BR-9).
+- **B6.** graff's words are masked for the secret in its percent-decoded,
+  percent-encoded and JSON-escaped spellings too (BR-10).
+- **B7.** A params refusal for the three methods names the method and the
+  shape it wants, never a value (BR-11).
+
+### Checked and not a defect
+
+- **Trust.** `graff mcp status` (which the preview and Remove run) lists a
+  project's stdio server without starting it (checked with graff 0.302.74
+  under an empty temp `HOME`: a server whose command would create a file
+  didn't). Nothing in slice 1 starts a server before the confirmation;
+  `useCodegraffAuth` and `auth` are dropped from a paste (D9). The three
+  methods are refused on an MCP token and on the relay (MR-1; the relay
+  surface is `RemoteRelayRpc`, which only passes `forwardable` methods).
+  `cwd` comes from the person's own app only; Remove only touches a file
+  named `.mcp.json` in it (and, after BR-7, never a link out of it).
+- **Logging.** No new handler logs params; the RPC server sends errors to
+  the caller and doesn't log them; the desktop doesn't log params.
+- **The preview store** is per engine, in memory, keyed by a v4 UUID, and
+  reachable only by the three methods above.
+- **`sse` saved without `type`.** graff 0.302.74 drops `type` itself (its
+  own `add` of `"type":"sse"` writes no type) and speaks only streamable
+  HTTP: against a server it POSTs to the URL and never opens an SSE
+  stream, with or without `"type":"sse"` in the file. Saving `type` would
+  change nothing for graff; an SSE-only server won't connect either way.
+  Recorded for codegraff, not fixed here.
+- **A BOM** makes the file unreadable to Remove; graff lists nothing from
+  it either.
+
+### Not covered (gaps a reviewer should know)
+
+- A secret in a URL's path (`https://host/sk-…/mcp`) or a bare positional
+  argument with no key-like name is shown: no rule can tell it from a path
+  or a word.
+- Remove refuses a server whose name isn't a valid server name (`My
+  Server`, added by hand), with words that say the name can't be one,
+  though the row is listed. Editing the file by hand is the way out.
+- `sudo`, `env`, `~` and non-breaking spaces in a pasted command line are
+  taken literally.
+- Two windows of one app on the page share one panel state; two engines
+  (two apps) keep separate previews (ME-11).

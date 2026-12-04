@@ -181,7 +181,148 @@
     { "name": "a server with neither command nor url", "text": "{\"mcpServers\":{\"acme-docs\":{\"args\":[\"x\"]}}}", "error": { "code": "bad_entry", "message": "“acme-docs” needs a command or a url." } },
     { "name": "a server with both command and url", "text": "{\"mcpServers\":{\"acme-docs\":{\"command\":\"acme\",\"url\":\"https://mcp.acme.test/docs\"}}}", "error": { "code": "bad_entry", "message": "“acme-docs” has both a command and a url; keep one." } },
     { "name": "an env name with a dash", "text": "{\"mcpServers\":{\"acme-docs\":{\"command\":\"acme\",\"env\":{\"BAD-NAME\":\"synthetic-env-secret\"}}}}", "error": { "code": "bad_env_name", "message": "“BAD-NAME” can't be an environment variable name." }, "secrets": ["synthetic-env-secret"] },
-    { "name": "a header name with a space", "text": "{\"mcpServers\":{\"acme-board\":{\"url\":\"https://mcp.acme.test/board\",\"headers\":{\"Bad Header\":\"synthetic-header-secret\"}}}}", "error": { "code": "bad_header_name", "message": "“Bad Header” can't be an HTTP header name." }, "secrets": ["synthetic-header-secret"] }
+    { "name": "a header name with a space", "text": "{\"mcpServers\":{\"acme-board\":{\"url\":\"https://mcp.acme.test/board\",\"headers\":{\"Bad Header\":\"synthetic-header-secret\"}}}}", "error": { "code": "bad_header_name", "message": "“Bad Header” can't be an HTTP header name." }, "secrets": ["synthetic-header-secret"] },
+    {
+      "name": "plain http to [::1] on this computer, named by the person",
+      "text": "http://[::1]:3845/mcp",
+      "nameHint": "acme-local",
+      "servers": [{"name": "acme-local", "transport": "http", "url": "http://[::1]:3845/mcp"}],
+      "entries": {"acme-local": {"url": "http://[::1]:3845/mcp"}}
+    },
+    {
+      "name": "a Windows line continuation (backslash, CR, LF) joins too",
+      "text": "npx -y \\\r\n  @acme/docs-mcp",
+      "servers": [{"name": "docs-mcp", "transport": "stdio", "command": "npx", "args": ["-y", "@acme/docs-mcp"]}]
+    },
+    {
+      "name": "inside double quotes a backslash escapes only \" \\ $ and a backtick",
+      "text": "acme-wiki-mcp --title \"a \\\"b\\\" c\\\\d \\$HOME \\x\"",
+      "servers": [{"name": "acme-wiki-mcp", "transport": "stdio", "command": "acme-wiki-mcp", "args": ["--title", "a \"b\" c\\d $HOME \\x"]}]
+    },
+    {
+      "name": "an --auth flag's value is masked",
+      "text": "acme-wiki-mcp --auth synthetic-auth-secret",
+      "servers": [{"name": "acme-wiki-mcp", "transport": "stdio", "command": "acme-wiki-mcp", "args": ["--auth", "•••"]}],
+      "entries": {"acme-wiki-mcp": {"command": "acme-wiki-mcp", "args": ["--auth", "synthetic-auth-secret"]}},
+      "secrets": ["synthetic-auth-secret"]
+    },
+    {
+      "name": "mcpServers is read when a servers block is there too",
+      "text": "{\"servers\":{\"acme-other\":{\"command\":\"acme-other\"}},\"mcpServers\":{\"acme-docs\":{\"command\":\"acme-docs\"}}}",
+      "servers": [{"name": "acme-docs", "transport": "stdio", "command": "acme-docs"}]
+    },
+    {
+      "name": "a name the person gives doesn't rename a paste of two",
+      "text": "{\"mcpServers\":{\"acme-a\":{\"command\":\"acme-a\"},\"acme-b\":{\"command\":\"acme-b\"}}}",
+      "nameHint": "wiki",
+      "servers": [{"name": "acme-a", "transport": "stdio", "command": "acme-a"}, {"name": "acme-b", "transport": "stdio", "command": "acme-b"}]
+    },
+    {
+      "name": "a stray servers value beside one server's settings is left out",
+      "text": "{\"command\":\"acme-docs\",\"servers\":3}",
+      "nameHint": "acme-docs",
+      "servers": [{"name": "acme-docs", "transport": "stdio", "command": "acme-docs", "ignored": ["servers"]}]
+    },
+    {
+      "name": "a server whose package name says claude is still a server",
+      "text": "npx -y claude-notes-mcp",
+      "servers": [{"name": "claude-notes-mcp", "transport": "stdio", "command": "npx", "args": ["-y", "claude-notes-mcp"]}]
+    },
+    {
+      "name": "a quoted Windows path keeps its backslashes",
+      "text": "\"C:\\Program Files\\Acme\\acme-mcp.exe\" --stdio",
+      "servers": [{"name": "acme-mcp", "transport": "stdio", "command": "C:\\Program Files\\Acme\\acme-mcp.exe", "args": ["--stdio"]}]
+    },
+    {
+      "name": "a JSON server's url is plain http to another computer",
+      "text": "{\"mcpServers\":{\"acme-board\":{\"url\":\"http://mcp.acme.test/board\"}}}",
+      "error": {"code": "insecure_url", "message": "Use an https:// address. Plain http:// is only for servers on this computer (localhost)."}
+    },
+    {
+      "name": "a server with a command can't be typed sse",
+      "text": "{\"mcpServers\":{\"acme-docs\":{\"command\":\"acme\",\"type\":\"sse\"}}}",
+      "error": {"code": "bad_entry", "message": "“acme-docs” has a command, so its type can only be stdio."}
+    },
+    {
+      "name": "env values that aren't text",
+      "text": "{\"mcpServers\":{\"acme-docs\":{\"command\":\"acme\",\"env\":{\"ACME_PORT\":8080}}}}",
+      "error": {"code": "bad_entry", "message": "“acme-docs” has env settings whose values aren't text."}
+    },
+    {
+      "name": "a URL with more words after it",
+      "text": "https://mcp.example.test/sse --verbose",
+      "error": {"code": "bad_url", "message": "That address needs https:// and a host, like https://mcp.example.com/mcp."}
+    },
+    {
+      "name": "a URL with a header line under it",
+      "text": "https://mcp.acme.test/mcp\nAuthorization: Bearer synthetic-bearer-line-secret",
+      "error": {"code": "bad_url", "message": "That address needs https:// and a host, like https://mcp.example.com/mcp."},
+      "secrets": ["synthetic-bearer-line-secret"]
+    },
+    {
+      "name": "a key-like flag followed by another flag masks neither",
+      "text": "acme-wiki-mcp --token --verbose",
+      "servers": [{"name": "acme-wiki-mcp", "transport": "stdio", "command": "acme-wiki-mcp", "args": ["--token", "--verbose"]}]
+    },
+    {
+      "name": "a backslash in an http address is refused, not read as sign-in before localhost",
+      "text": "http://evil.example.test\\@localhost/mcp",
+      "nameHint": "acme-local",
+      "error": {"code": "bad_url", "message": "That address needs https:// and a host, like https://mcp.example.com/mcp."}
+    },
+    {
+      "name": "a backslash in an https address is refused: the preview would name the wrong host",
+      "text": "https://evil.example.test\\@mcp.acme.test/mcp",
+      "error": {"code": "bad_url", "message": "That address needs https:// and a host, like https://mcp.example.com/mcp."}
+    },
+    {
+      "name": "a claude mcp add command is not a server",
+      "text": "claude mcp add acme-docs -- npx -y @acme/docs-mcp",
+      "error": {"code": "agent_command", "message": "That command adds a server to claude; it isn't the server itself. Paste the command that starts the server (what comes after --) or the server's URL."}
+    },
+    {
+      "name": "a codex mcp add command is not a server, and its secret isn't quoted back",
+      "text": "codex mcp add acme-docs --env ACME_TOKEN=synthetic-env-secret -- npx -y @acme/docs-mcp",
+      "error": {"code": "agent_command", "message": "That command adds a server to codex; it isn't the server itself. Paste the command that starts the server (what comes after --) or the server's URL."},
+      "secrets": ["synthetic-env-secret"]
+    },
+    {
+      "name": "a graff mcp add command is not a server",
+      "text": "graff mcp add https://mcp.example.test/mcp",
+      "error": {"code": "agent_command", "message": "That command adds a server to graff; it isn't the server itself. Paste the command that starts the server (what comes after --) or the server's URL."}
+    },
+    {
+      "name": "a --header flag's value is masked after its name",
+      "text": "npx -y mcp-remote https://mcp.acme.test/mcp --header \"Authorization: Bearer synthetic-bearer-secret\"",
+      "servers": [{"name": "mcp-remote", "transport": "stdio", "command": "npx", "args": ["-y", "mcp-remote", "https://mcp.acme.test/mcp", "--header", "Authorization: •••"]}],
+      "entries": {"mcp-remote": {"command": "npx", "args": ["-y", "mcp-remote", "https://mcp.acme.test/mcp", "--header", "Authorization: Bearer synthetic-bearer-secret"]}},
+      "secrets": ["synthetic-bearer-secret"]
+    },
+    {
+      "name": "an -H flag's value is masked after its name",
+      "text": "acme-board-mcp -H \"X-Acme-Key: synthetic-h-secret\"",
+      "servers": [{"name": "acme-board-mcp", "transport": "stdio", "command": "acme-board-mcp", "args": ["-H", "X-Acme-Key: •••"]}],
+      "secrets": ["synthetic-h-secret"]
+    },
+    {
+      "name": "a key-like NAME=value argument is masked",
+      "text": "docker run -i --rm -e ACME_API_TOKEN=synthetic-docker-secret ghcr.io/acme/docs-mcp",
+      "nameHint": "acme-docs",
+      "servers": [{"name": "acme-docs", "transport": "stdio", "command": "docker", "args": ["run", "-i", "--rm", "-e", "ACME_API_TOKEN=•••", "ghcr.io/acme/docs-mcp"]}],
+      "entries": {"acme-docs": {"command": "docker", "args": ["run", "-i", "--rm", "-e", "ACME_API_TOKEN=synthetic-docker-secret", "ghcr.io/acme/docs-mcp"]}},
+      "secrets": ["synthetic-docker-secret"]
+    },
+    {
+      "name": "a key-like flag's value that starts with a dash is masked",
+      "text": "acme-wiki-mcp --api-key -synthetic-dash-secret --verbose",
+      "servers": [{"name": "acme-wiki-mcp", "transport": "stdio", "command": "acme-wiki-mcp", "args": ["--api-key", "•••", "--verbose"]}],
+      "secrets": ["-synthetic-dash-secret"]
+    },
+    {
+      "name": "an unquoted Windows path keeps its backslashes",
+      "text": "C:\\tools\\acme\\acme-mcp.exe --stdio",
+      "servers": [{"name": "acme-mcp", "transport": "stdio", "command": "C:\\tools\\acme\\acme-mcp.exe", "args": ["--stdio"]}]
+    }
   ],
   "notes": [
     { "name": "a stdio server at project level runs a command", "text": "npx -y @acme/docs-mcp", "scope": "project", "notes": ["runs_command"] },
@@ -189,6 +330,12 @@
     { "name": "env values at project level end up in the project's file", "text": "ACME_TOKEN=synthetic-env-secret npx -y @acme/docs-mcp", "scope": "project", "notes": ["runs_command", "secrets_in_project_file"] },
     { "name": "a URL's token at project level ends up in the project's file", "text": "https://mcp.example.test/mcp?token=synthetic-url-token", "scope": "project", "notes": ["secrets_in_project_file"] },
     { "name": "a key-like flag at project level ends up in the project's file", "text": "acme-wiki-mcp --api-key synthetic-arg-secret", "scope": "project", "notes": ["runs_command", "secrets_in_project_file"] },
-    { "name": "env values at user level stay in the person's own file", "text": "ACME_TOKEN=synthetic-env-secret npx -y @acme/docs-mcp", "scope": "user", "notes": ["runs_command"] }
+    { "name": "env values at user level stay in the person's own file", "text": "ACME_TOKEN=synthetic-env-secret npx -y @acme/docs-mcp", "scope": "user", "notes": ["runs_command"] },
+    {
+      "name": "a header value at project level ends up in the project's file",
+      "text": "{\"mcpServers\":{\"acme-board\":{\"url\":\"https://mcp.acme.test/board\",\"headers\":{\"Authorization\":\"Bearer synthetic-header-secret\"}}}}",
+      "scope": "project",
+      "notes": ["secrets_in_project_file"]
+    }
   ]
 }
