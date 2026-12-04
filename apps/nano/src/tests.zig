@@ -262,6 +262,7 @@ test {
     _ = @import("tests_craft_shots.zig");
     _ = @import("tests_craft_shots_menu_aim.zig");
     _ = @import("design_canvas.zig");
+    _ = @import("tests_design_canvas.zig");
     _ = @import("browse_connect.zig");
     if (@import("builtin").os.tag != .windows) {
         _ = @import("mcp_server.zig");

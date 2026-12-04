@@ -178,6 +178,12 @@ pub const Button = struct {
     icon_only: bool = false,
     tip: ?[]const u8 = null,
     key: ?[]const u8 = null,
+    /// Its words are a number that changes (a zoom level, a count): tabular
+    /// figures, so a new value doesn't shift the digits beside it.
+    tabular: bool = false,
+    /// Never narrower than this, so a shorter value doesn't move the
+    /// controls after it.
+    min_w: f32 = 0,
 };
 
 /// The panes' one button: 32 tall (the hit target), rounded 6, 12-point
@@ -187,6 +193,7 @@ pub fn actionButton(c: *ui.Context, k: theme.Colors, label: []const u8, o: Butto
     ui.key(c, o.key orelse label);
     var b = ui.div(c).row().h(hit_target).gap(6).itemsCenter().justifyCenter().rounded(radius_control);
     b = if (o.icon_only) b.w(hit_target) else b.px(12);
+    if (o.min_w > 0) b = b.minW(o.min_w);
     const on = o.enabled;
     switch (o.kind) {
         .primary => b = b.bg(if (on) k.solid else k.selected),
@@ -209,7 +216,7 @@ pub fn actionButton(c: *ui.Context, k: theme.Colors, label: []const u8, o: Butto
     };
     const glyph: ui.Color = if (!on) k.faint else if (o.kind == .primary) k.on_solid else if (o.kind == .danger) fg else k.muted;
     if (o.icon) |name| icons.icon(c, name, 14, if (o.icon_only and on) fg else glyph, 0);
-    if (!o.icon_only) ui.text(c, label, .{ .size = text_body, .line_height = 16, .weight = .medium, .color = fg });
+    if (!o.icon_only) ui.text(c, label, .{ .size = text_body, .line_height = 16, .weight = .medium, .tabular = o.tabular, .color = fg });
     if (o.trailing) |name| icons.icon(c, name, 12, glyph, 0);
     return clicked;
 }
