@@ -772,6 +772,23 @@ async fn a_proposal_raises_a_human_only_question_with_the_settings_preview_and_w
     );
     assert!(last.contains(REASON), "{last:?}");
 
+    // The card's own field (Q1): Settings' preview entries without a
+    // preview id, where it is saved, the notes, and the reason apart from
+    // them. Older readers ignore it and show `question` (MP-V3).
+    let card = serde_json::to_value(&q).unwrap()["mcpProposal"].clone();
+    assert_eq!(
+        card,
+        json!({
+            "scope": "project",
+            "savedTo": settings.saved_to,
+            "servers": settings.servers,
+            "notes": settings.notes,
+            "reason": REASON,
+        }),
+        "the question's mcpProposal"
+    );
+    assert!(card.get("previewId").is_none());
+
     // No secret anywhere in the question, its JSON or its Debug.
     let json = serde_json::to_string(&q).unwrap();
     for shown in [text.as_str(), json.as_str(), &format!("{q:?}")] {
@@ -919,6 +936,23 @@ async fn an_agent_cannot_approve_a_proposal_from_its_own_chat_or_another() {
     assert_eq!(status, SessionCommandStatus::Rejected);
     assert_eq!(why.as_deref(), Some(refusal.as_str()));
 
+    // Nor by dismissing it: a proposal is the person's to close, and a
+    // dismissal would otherwise stop the turn. Refused at the token.
+    let err = token
+        .handle(
+            methods::QUEUE_COMMAND,
+            json!({ "chatId": CHAT, "command": { "kind": "dismissInput", "requestId": request_id } }),
+        )
+        .await
+        .err()
+        .map(|e| e.to_string())
+        .unwrap_or_default();
+    assert!(
+        err.contains(&words("answerRefusals", "agentDismiss")),
+        "an agent's dismissal of a proposal: {err:?}"
+    );
+    assert_eq!(w.status(), Some(SessionStatus::AwaitingInput));
+
     assert!(graff_adds().is_empty(), "an agent's answer added a server");
     assert!(
         !w.resolved(&request_id),
@@ -954,6 +988,21 @@ async fn another_device_cannot_approve_a_proposal() {
     };
 
     let (status, why) = w.viewer_command("cmd-viewer-add", answer.clone()).await;
+    assert_eq!(status, SessionCommandStatus::Rejected);
+    assert_eq!(
+        why.as_deref(),
+        Some(words("answerRefusals", "remote").as_str())
+    );
+
+    // Nor close it: only this computer's app answers a proposal.
+    let (status, why) = w
+        .viewer_command(
+            "cmd-viewer-dismiss",
+            SessionCommandPayload::DismissInput {
+                request_id: request_id.clone(),
+            },
+        )
+        .await;
     assert_eq!(status, SessionCommandStatus::Rejected);
     assert_eq!(
         why.as_deref(),
@@ -1665,12 +1714,13 @@ async fn a_name_taken_before_the_person_answers_is_not_overwritten() {
 
 // ----------------------------------------------------------- after an add
 
-/// MP-E19: "from your next turn" holds. A steerable agent's run parks
-/// between turns and keeps its MCP servers, so after an add the chat's next
-/// turn starts a fresh agent (which loads the new server) instead of
-/// waking the parked one.
+/// MP-E19: no restart. graff (`acp --yolo`, so its config watcher is
+/// armed) joins servers added to its config before its next model request
+/// (codegraff `src/mcp_pages.zig:180-188`, `src/mcp_watch.zig:70-97`), so
+/// an add doesn't replace the chat's agent: its turn goes on, and the
+/// person's next message goes to the same run.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn after_an_add_the_chats_next_turn_starts_a_fresh_agent() {
+async fn an_add_does_not_restart_the_chats_agent() {
     let w = World::new().await;
     graff_status_after_add(json!([
         { "name": "notes-mcp", "source": "project", "transport": "stdio", "origin": "npx", "state": "ready" }
@@ -1679,11 +1729,17 @@ async fn after_an_add_the_chats_next_turn_starts_a_fresh_agent() {
     let (id, q) = w.question(&call).await;
     w.person_answers(&id, &q.id, &[ADD_LABEL]).await;
     assert!(matches!(call.reply().await, McpProposalReply::Added { .. }));
+    assert_eq!(w.status(), Some(SessionStatus::Working));
     w.agent.emit(done(DoneStatus::Completed)).await;
     wait_for(|| !w.core.sessions.turn_in_flight(CHAT), "the turn to end").await;
-    assert_eq!(w.agent.runs(), 1);
 
     w.person_writes("Now use the notes server.").await;
-    wait_for(|| w.agent.runs() == 2, "a fresh agent for the next turn").await;
+    wait_for(
+        || w.core.sessions.turn_in_flight(CHAT),
+        "the next turn to start",
+    )
+    .await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(w.agent.runs(), 1, "the add restarted the agent");
     w.shutdown().await;
 }

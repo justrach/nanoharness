@@ -857,6 +857,26 @@ async fn an_agent_token_may_propose_a_server_but_never_preview_add_or_remove_it(
         "text": "https://mcp.example.test/sse",
         "reason": "To read the synthetic docs.",
     });
+    // A proposal is the person's to close: the token can't dismiss one
+    // (which would also stop the turn); other questions it still may.
+    let dismiss = |request_id: &str| {
+        json!({ "chatId": "chat-synthetic", "command": {
+            "kind": "dismissInput", "requestId": request_id,
+        } })
+    };
+    let err = scoped
+        .handle(methods::QUEUE_COMMAND, dismiss("mcp-proposal-synthetic"))
+        .await
+        .err();
+    assert!(
+        err.as_ref()
+            .is_some_and(|e| e.to_string().contains("not permitted on MCP token")),
+        "dismissing a proposal on an MCP token: {err:?}"
+    );
+    scoped
+        .handle(methods::QUEUE_COMMAND, dismiss("synthetic-question"))
+        .await
+        .expect("an ordinary question may still be dismissed");
     let echoed = scoped
         .handle(methods::PROPOSE_MCP_SERVER, propose.clone())
         .await

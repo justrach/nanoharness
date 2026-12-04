@@ -45,7 +45,8 @@
   "WatchDocMessages": [],
   "ListCommands": [],
   "ListSkills": [],
-  "FetchToolBlob": {}
+  "FetchToolBlob": {},
+  "QueueCommand": {}
  },
  "open": "chat-syn",
  "transcripts": {
@@ -86,7 +87,34 @@
          "Add",
          "Don't add"
         ],
-        "requiresHumanUi": true
+        "multiSelect": false,
+        "multiline": false,
+        "requiresHumanUi": true,
+        "mcpProposal": {
+         "scope": "project",
+         "savedTo": "/work/fieldnotes/.mcp.json",
+         "servers": [
+          {
+           "name": "notes-mcp",
+           "transport": "stdio",
+           "command": "npx",
+           "args": [
+            "-y",
+            "@acme/notes-mcp",
+            "--api-key",
+            "•••"
+           ],
+           "envNames": [
+            "ACME_TOKEN"
+           ]
+          }
+         ],
+         "notes": [
+          "runs_command",
+          "secrets_in_project_file"
+         ],
+         "reason": "To keep the synthetic field notes in one place."
+        }
        }
       ]
      }
@@ -97,9 +125,6 @@
  "steps": [
   {
    "wait": 0.4
-  },
-  {
-   "expect": "Don't add"
   },
   {
    "expectNot": "synthetic-env-secret"
@@ -114,10 +139,73 @@
    "wait": 0.5
   },
   {
+   "snap": "mcp-propose-fullscreen"
+  },
+  {
+   "expect": "Add notes-mcp"
+  },
+  {
    "expect": "Don't add"
   },
   {
-   "snap": "mcp-propose-fullscreen"
+   "expect": "In the agent's words"
+  },
+  {
+   "expect": "To keep the synthetic field notes in one place."
+  },
+  {
+   "expect": "Env: ACME_TOKEN · values hidden"
+  },
+  {
+   "expect": "Saves to /work/fieldnotes/.mcp.json"
+  },
+  {
+   "expectNot": "Cancel question"
+  },
+  {
+   "expectNot": "Type your own answer"
+  },
+  {
+   "expectNot": "**"
+  },
+  {
+   "expectNot": "synthetic-env-secret"
+  },
+  {
+   "press": "ctrl+cmd+f"
+  },
+  {
+   "wait": 0.5
+  },
+  {
+   "expect": "Add notes-mcp"
+  },
+  {
+   "expect": "Don't add"
+  },
+  {
+   "expect": "In the agent's words"
+  },
+  {
+   "expect": "To keep the synthetic field notes in one place."
+  },
+  {
+   "expect": "Env: ACME_TOKEN · values hidden"
+  },
+  {
+   "expect": "Saves to /work/fieldnotes/.mcp.json"
+  },
+  {
+   "expectNot": "Cancel question"
+  },
+  {
+   "expectNot": "Type your own answer"
+  },
+  {
+   "expectNot": "**"
+  },
+  {
+   "expectNot": "synthetic-env-secret"
   }
  ]
 }

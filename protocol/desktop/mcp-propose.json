@@ -35,7 +35,8 @@
  "answerRefusals": {
   "agent": "this prompt requires human approval in the Harness UI",
   "remote": "An MCP server can only be added from Harness on the computer the agent runs on. Answer it there.",
-  "closed": "This proposal is no longer open, so nothing was added."
+  "closed": "This proposal is no longer open, so nothing was added.",
+  "agentDismiss": "not permitted on MCP token"
  },
  "withdrawnWords": {
   "stopped": "The turn was stopped before the person answered. Nothing was added.",
@@ -166,7 +167,7 @@
     ]
    },
    "isError": false,
-   "toolText": "The person added acme-notes. It is saved in /synthetic/fieldnotes/.mcp.json, for this project. acme-notes: Connected. Its tools reach you from your next turn, not this one."
+   "toolText": "The person added acme-notes. It is saved in /synthetic/fieldnotes/.mcp.json, for this project. acme-notes: Connected. Its tools reach you once it connects, from your next step."
   },
   {
    "name": "added two servers for all projects, one failing",
@@ -186,7 +187,7 @@
     ]
    },
    "isError": false,
-   "toolText": "The person added acme-board and acme-notes. They are saved in ~/.codegraff/mcp.json, for all projects. acme-board: Connected. acme-notes: Failed. Their tools reach you from your next turn, not this one."
+   "toolText": "The person added acme-board and acme-notes. They are saved in ~/.codegraff/mcp.json, for all projects. acme-board: Connected. acme-notes: Failed. Their tools reach you once they connect, from your next step."
   },
   {
    "name": "added three servers",
@@ -210,7 +211,7 @@
     ]
    },
    "isError": false,
-   "toolText": "The person added acme-board, acme-docs and acme-notes. They are saved in /synthetic/fieldnotes/.mcp.json, for this project. acme-board: Starts on first use. acme-docs: Sign-in required. acme-notes: Not checked yet. Their tools reach you from your next turn, not this one."
+   "toolText": "The person added acme-board, acme-docs and acme-notes. They are saved in /synthetic/fieldnotes/.mcp.json, for this project. acme-board: Starts on first use. acme-docs: Sign-in required. acme-notes: Not checked yet. Their tools reach you once they connect, from your next step."
   },
   {
    "name": "declined",
@@ -270,5 +271,66 @@
    "isError": true,
    "toolText": "A server proposal is already waiting for the person in this chat. Wait for their answer before proposing another."
   }
- ]
+ ],
+ "card": {
+  "comment": "The question the engine raises: the ordinary fields (older clients and iOS show `question`, the P5 words) and the optional `mcpProposal` the desktop draws its proposal card from: Settings' preview entries without a previewId, where it is saved, the notes, and the agent's reason as its own field. `drawn` is what the card draws, each exactly as one text; `notDrawn` never appears anywhere on screen while the card is up.",
+  "question": {
+   "id": "mcp-proposal",
+   "header": "Add an MCP server?",
+   "question": "**notes-mcp** \u00b7 a command on this computer\n\n`npx -y @acme/notes-mcp --api-key \u2022\u2022\u2022`\n\nSettings: `ACME_TOKEN` (value hidden)\n\nSaves to `/synthetic/fieldnotes/.mcp.json`, for this project\n\nAdding it starts this command on this computer, with your permissions, to check that it works. Agents start it again in each chat.\n\nIts secret values will be written into this project's .mcp.json, where anyone with the project can read them.\n\nIn the agent's words: \u201cTo keep the synthetic field notes in one place.\u201d",
+   "options": [
+    "Add",
+    "Don't add"
+   ],
+   "multiSelect": false,
+   "multiline": false,
+   "requiresHumanUi": true,
+   "mcpProposal": {
+    "scope": "project",
+    "savedTo": "/synthetic/fieldnotes/.mcp.json",
+    "servers": [
+     {
+      "name": "notes-mcp",
+      "transport": "stdio",
+      "command": "npx",
+      "args": [
+       "-y",
+       "@acme/notes-mcp",
+       "--api-key",
+       "\u2022\u2022\u2022"
+      ],
+      "envNames": [
+       "ACME_TOKEN"
+      ]
+     }
+    ],
+    "notes": [
+     "runs_command",
+     "secrets_in_project_file"
+    ],
+    "reason": "To keep the synthetic field notes in one place."
+   }
+  },
+  "drawn": [
+   "notes-mcp",
+   "npx -y @acme/notes-mcp --api-key \u2022\u2022\u2022",
+   "Env: ACME_TOKEN \u00b7 values hidden",
+   "Saves to /synthetic/fieldnotes/.mcp.json",
+   "Adding it starts this command on this computer, with your permissions, to check that it works. Agents start it again in each chat.",
+   "Its secret values will be written into this project's .mcp.json, where anyone with the project can read them.",
+   "In the agent's words",
+   "To keep the synthetic field notes in one place.",
+   "Add notes-mcp",
+   "Don't add"
+  ],
+  "notDrawn": [
+   "Cancel question",
+   "Submit",
+   "Type your own answer, or pick an option above",
+   "Settings: `ACME_TOKEN` (value hidden)",
+   "synthetic-env-secret"
+  ],
+  "addOne": "Add {name}",
+  "addMany": "Add {count} servers"
+ }
 }

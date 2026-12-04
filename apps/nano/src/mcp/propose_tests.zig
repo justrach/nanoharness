@@ -103,7 +103,7 @@ test "mcp propose: the catalog offers propose_mcp_server to a chat with its sche
     }
     // What the agent must know before calling it.
     const description = u.str(entry, "description").?;
-    for ([_][]const u8{ "asks the person", "Only the person", "next turn", "never adds" }) |phrase| {
+    for ([_][]const u8{ "asks the person", "Only the person", "next step", "never adds" }) |phrase| {
         if (std.mem.indexOf(u8, description, phrase) == null) {
             std.debug.print("the description lacks \"{s}\": {s}\n", .{ phrase, description });
             return error.TestUnexpectedResult;

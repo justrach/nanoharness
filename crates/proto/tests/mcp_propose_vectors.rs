@@ -154,3 +154,26 @@ fn a_proposal_is_known_by_what_it_would_run_not_its_name_or_spelling() {
     assert!(!with_secret.contains(secret), "{with_secret}");
     assert!(!with_secret.contains("synthetic-key"), "{with_secret}");
 }
+
+/// MP-V3 (guard): a reader that doesn't know `mcpProposal` (an older
+/// engine reading a synced doc, the desktop before Q1's card) reads the
+/// question whole and shows `question`, which carries the P5 words.
+#[test]
+fn a_reader_without_the_card_field_reads_the_question_and_its_words() {
+    let card = &vectors()["card"];
+    let q: harness_proto::UserInputQuestion =
+        serde_json::from_value(card["question"].clone()).expect("the question reads");
+    assert!(q.requires_human_ui);
+    assert_eq!(q.header, HEADER);
+    assert_eq!(q.options, [ADD_LABEL, DECLINE_LABEL]);
+    let proposal = &card["question"]["mcpProposal"];
+    for piece in [
+        proposal["servers"][0]["name"].as_str().unwrap(),
+        proposal["savedTo"].as_str().unwrap(),
+        proposal["reason"].as_str().unwrap(),
+        "ACME_TOKEN",
+    ] {
+        assert!(q.question.contains(piece), "the words lack {piece:?}");
+    }
+    assert!(proposal.get("previewId").is_none());
+}
