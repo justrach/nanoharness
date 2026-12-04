@@ -5,7 +5,8 @@
 //! refuses and in which words.
 //!
 //! A draft keeps its secrets (env values, header values, a URL's query
-//! values and sign-in, and values of key-like flags) for the write only:
+//! values and sign-in, values of key-like flags and of `--header`/`-H`, and
+//! key-like `NAME=value` arguments) for the write only:
 //! its preview, its `Debug` and its error words never carry them.
 //!
 //! A command line is split into words here, never handed to a shell:
@@ -48,6 +49,9 @@ pub enum McpPasteErrorCode {
     BadEntry,
     BadEnvName,
     BadHeaderName,
+    /// Another agent's command that adds a server (`claude mcp add …`),
+    /// not the server's own command.
+    AgentCommand,
     /// Only the engine knows what is configured: a name in use.
     NameTaken,
 }
@@ -454,7 +458,9 @@ fn parse_url(url: &str) -> Result<UrlParts<'_>, McpPasteError> {
         return Err(bad_url());
     }
     let after = &url[scheme.len() + 3..];
-    if after.chars().any(char::is_whitespace) {
+    // A backslash reads as `/` to a WHATWG URL parser: `a\@localhost` would
+    // be host `a` there and sign-in `a\` at localhost here.
+    if after.chars().any(|c| c.is_whitespace() || c == '\\') {
         return Err(bad_url());
     }
     let authority_end = after.find(['/', '?', '#']).unwrap_or(after.len());
@@ -546,8 +552,10 @@ fn unclosed_quote() -> McpPasteError {
 
 /// Splits a command line into words as a shell would quote them, without a
 /// shell: single quotes keep everything, double quotes keep all but a
-/// backtick or `$(` (refused, as a shell would run them), a backslash keeps
-/// the next character. `$VAR` stays as typed.
+/// backtick or `$(` (refused, as a shell would run them). Outside quotes a
+/// backslash escapes a space, a quote, a backslash or a shell operator and
+/// is kept before anything else, so a Windows path (`C:\tools\x.exe`)
+/// reads as typed. `$VAR` stays as typed.
 fn split_words(line: &str) -> Result<Vec<String>, McpPasteError> {
     // A README's line continuations join into one line.
     let joined = line.replace("\\\r\n", "").replace("\\\n", "");
@@ -600,7 +608,13 @@ fn split_words(line: &str) -> Result<Vec<String>, McpPasteError> {
             }
             '\\' => {
                 in_word = true;
-                word.push(chars.next().unwrap_or('\\'));
+                match chars.peek() {
+                    Some(&n) if escapable(n) => {
+                        word.push(n);
+                        chars.next();
+                    }
+                    _ => word.push('\\'),
+                }
             }
             ';' | '|' | '&' | '<' | '>' => return Err(shell_syntax(&c.to_string())),
             '`' => return Err(shell_syntax("`")),
@@ -615,6 +629,15 @@ fn split_words(line: &str) -> Result<Vec<String>, McpPasteError> {
         words.push(word);
     }
     Ok(words)
+}
+
+/// What a backslash outside quotes escapes: a space, a quote, a backslash
+/// or a character a shell acts on. Before anything else it is kept.
+fn escapable(c: char) -> bool {
+    matches!(
+        c,
+        ' ' | '\t' | '\'' | '"' | '\\' | ';' | '|' | '&' | '<' | '>' | '`' | '$' | '(' | ')'
+    )
 }
 
 fn valid_env_name(name: &str) -> bool {
@@ -707,12 +730,39 @@ fn parse_command_line(line: &str, hint: Option<&str>) -> Result<McpServerDraft, 
         ));
     };
     let args: Vec<String> = rest.collect();
+    if let Some(agent) = agent_adding_a_server(&command, &args) {
+        return Err(problem(
+            McpPasteErrorCode::AgentCommand,
+            format!(
+                "That command adds a server to {agent}; it isn't the server itself. Paste the command that starts the server (what comes after --) or the server's URL."
+            ),
+        ));
+    }
     let name = named(hint, command_name(&command, &args))?;
     Ok(McpServerDraft {
         name,
         transport: McpDraftTransport::Stdio { command, args, env },
         ignored: Vec::new(),
     })
+}
+
+/// The agent a command manages servers for (`claude mcp add …`): its
+/// program is one of the agents' own and its first argument is `mcp`.
+fn agent_adding_a_server(command: &str, args: &[String]) -> Option<&'static str> {
+    if args.first().map(String::as_str) != Some("mcp") {
+        return None;
+    }
+    let program = program_name(command);
+    [
+        "claude",
+        "codex",
+        "graff",
+        "gemini",
+        "cursor-agent",
+        "opencode",
+    ]
+    .into_iter()
+    .find(|agent| *agent == program)
 }
 
 /// Whether a flag's value is a secret: its name says key, token, secret,
@@ -733,14 +783,59 @@ fn key_like(flag: &str) -> bool {
     .any(|w| name.contains(w))
 }
 
-/// The arguments as a preview shows them, and the secret values hidden.
+/// Whether `arg` passes a header (`--header`, `-H`), whose value is
+/// `Name: value`.
+fn header_flag(arg: &str) -> bool {
+    matches!(arg, "--header" | "-H")
+}
+
+/// A header's value as a preview shows it: masked after its first colon
+/// (`Authorization: •••`), whole when it has none; and the secret part.
+fn mask_header(value: &str) -> (String, &str) {
+    match value.split_once(':') {
+        Some((name, rest)) if !rest.trim().is_empty() => (format!("{name}: {MASK}"), rest.trim()),
+        Some(_) => (value.to_string(), ""),
+        None => (MASK.to_string(), value),
+    }
+}
+
+/// Whether `name` (before `=` in a `NAME=value` argument) names a setting,
+/// not a path or an address.
+fn setting_name(name: &str) -> bool {
+    let mut bytes = name.bytes();
+    bytes
+        .next()
+        .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+        && bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+}
+
+/// The arguments as a preview shows them, and the secret values hidden:
+/// a key-like flag's value (the next word unless it is another `--` flag,
+/// or after its `=`), a header flag's value after its name, and the value
+/// of a `NAME=value` argument whose NAME is key-like.
 fn mask_args(args: &[String]) -> (Vec<String>, Vec<&str>) {
     let mut shown = Vec::with_capacity(args.len());
     let mut secrets = Vec::new();
     let mut i = 0;
     while i < args.len() {
         let arg = &args[i];
-        if arg.starts_with('-') && key_like(arg) {
+        let next = args.get(i + 1).filter(|n| !n.starts_with("--"));
+        if header_flag(arg) {
+            shown.push(arg.clone());
+            if let Some(next) = next {
+                let (masked, secret) = mask_header(next);
+                shown.push(masked);
+                secrets.push(secret);
+                i += 1;
+            }
+        } else if let Some((flag, value)) = arg
+            .split_once('=')
+            .filter(|(flag, _)| flag.starts_with("--") && header_flag(flag))
+        {
+            let (masked, secret) = mask_header(value);
+            shown.push(format!("{flag}={masked}"));
+            secrets.push(secret);
+        } else if arg.starts_with('-') && key_like(arg) {
             match arg.split_once('=') {
                 Some((flag, value)) if !value.is_empty() => {
                     shown.push(format!("{flag}={MASK}"));
@@ -749,18 +844,25 @@ fn mask_args(args: &[String]) -> (Vec<String>, Vec<&str>) {
                 Some(_) => shown.push(arg.clone()),
                 None => {
                     shown.push(arg.clone());
-                    if let Some(next) = args.get(i + 1).filter(|n| !n.starts_with('-')) {
+                    if let Some(next) = next {
                         shown.push(MASK.to_string());
                         secrets.push(next.as_str());
                         i += 1;
                     }
                 }
             }
+        } else if let Some((name, value)) = arg
+            .split_once('=')
+            .filter(|(name, value)| setting_name(name) && key_like(name) && !value.is_empty())
+        {
+            shown.push(format!("{name}={MASK}"));
+            secrets.push(value);
         } else {
             shown.push(arg.clone());
         }
         i += 1;
     }
+    secrets.retain(|s| !s.is_empty());
     (shown, secrets)
 }
 

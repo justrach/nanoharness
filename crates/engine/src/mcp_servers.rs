@@ -362,19 +362,86 @@ async fn write_through_graff(graff_home: &Path, entry: &PendingAdd) -> Result<()
     )))
 }
 
-/// `text` with every secret value of `drafts` (and each long word of one,
-/// in case only part of it is echoed) replaced by the mask.
+/// `text` with every secret value of `drafts` replaced by the mask: in
+/// each spelling another program may echo it in (see [`spellings`]), and
+/// each long word of one, in case only part of it is echoed.
 fn mask_secrets(text: &str, drafts: &[McpServerDraft]) -> String {
-    let mut secrets: Vec<&str> = Vec::new();
+    let mut secrets: Vec<String> = Vec::new();
     for value in drafts.iter().flat_map(McpServerDraft::secret_values) {
-        secrets.push(value);
-        secrets.extend(value.split_whitespace().filter(|w| w.len() >= 6));
+        for (spelling, split) in spellings(value) {
+            if split {
+                secrets.extend(
+                    spelling
+                        .split_whitespace()
+                        .filter(|w| w.len() >= 6)
+                        .map(String::from),
+                );
+            }
+            secrets.push(spelling);
+        }
     }
-    secrets.sort_by_key(|s| std::cmp::Reverse(s.len()));
+    secrets.retain(|s| !s.is_empty());
+    secrets.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
     secrets.dedup();
     let mut out = text.to_string();
     for secret in secrets {
-        out = out.replace(secret, MASK);
+        out = out.replace(&secret, MASK);
+    }
+    out
+}
+
+/// The ways a secret can come back in another program's words, and whether
+/// its long words are masked alone too: as pasted, percent-decoded (with a
+/// `+` kept, and read as a space), percent-encoded, and JSON-escaped.
+fn spellings(value: &str) -> Vec<(String, bool)> {
+    let mut out = vec![(value.to_string(), true)];
+    if let Some(decoded) = percent_decoded(value) {
+        out.push((decoded.replace('+', " "), false));
+        out.push((decoded, true));
+    }
+    out.push((percent_encoded(value), true));
+    if let Ok(quoted) = serde_json::to_string(value) {
+        let escaped = &quoted[1..quoted.len() - 1];
+        out.push((escaped.to_string(), true));
+    }
+    out
+}
+
+/// `value` with each `%XX` decoded; none when it has none or the result
+/// isn't text.
+fn percent_decoded(value: &str) -> Option<String> {
+    if !value.contains('%') {
+        return None;
+    }
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let hex = |b: u8| (b as char).to_digit(16);
+        match (bytes[i], bytes.get(i + 1), bytes.get(i + 2)) {
+            (b'%', Some(&h), Some(&l)) if hex(h).is_some() && hex(l).is_some() => {
+                out.push((hex(h)? * 16 + hex(l)?) as u8);
+                i += 3;
+            }
+            (b, _, _) => {
+                out.push(b);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+/// `value` with every byte but an unreserved one (`A-Z a-z 0-9 - . _ ~`)
+/// written `%XX`.
+fn percent_encoded(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for b in value.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
     }
     out
 }
@@ -396,10 +463,12 @@ pub async fn remove(
         (McpServerScope::Project, Some(dir)) => ConfigFile {
             path: dir.join(".mcp.json"),
             scope,
+            project: Some(dir.to_path_buf()),
         },
         (McpServerScope::User, _) => ConfigFile {
             path: graff_home.join(".codegraff").join("mcp.json"),
             scope,
+            project: None,
         },
     };
     remove_from_config(&file, name)?;
@@ -414,6 +483,8 @@ pub async fn remove(
 struct ConfigFile {
     path: PathBuf,
     scope: McpServerScope,
+    /// The project folder a project-level file must stay inside.
+    project: Option<PathBuf>,
 }
 
 impl ConfigFile {
@@ -436,93 +507,248 @@ impl ConfigFile {
             ),
         })
     }
-}
 
-/// A JSON object's members in the file's own order, each value as its own
-/// text: what Remove keeps is written back as it was.
-struct OrderedObject(Vec<(String, Box<serde_json::value::RawValue>)>);
+    fn read_only(&self) -> EngineError {
+        EngineError::Other(match self.scope {
+            McpServerScope::Project => {
+                "This project's .mcp.json is read-only, so nothing was removed.".into()
+            }
+            McpServerScope::User => format!(
+                "Your user-level servers ({USER_FILE}) are read-only, so nothing was removed."
+            ),
+        })
+    }
 
-impl<'de> serde::Deserialize<'de> for OrderedObject {
-    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        struct Members;
-        impl<'de> serde::de::Visitor<'de> for Members {
-            type Value = OrderedObject;
-            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-                f.write_str("a JSON object")
+    fn links_out(&self) -> EngineError {
+        EngineError::Other(
+            "This project's .mcp.json links to a file outside the project, so nothing was removed."
+                .into(),
+        )
+    }
+
+    fn unwritable(&self, err: std::io::Error) -> EngineError {
+        EngineError::Other(format!(
+            "Couldn't write {}, so nothing was removed: {err}",
+            match self.scope {
+                McpServerScope::Project => "this project's .mcp.json",
+                McpServerScope::User => USER_FILE,
             }
-            fn visit_map<A: serde::de::MapAccess<'de>>(
-                self,
-                mut map: A,
-            ) -> Result<OrderedObject, A::Error> {
-                let mut members = Vec::new();
-                while let Some(member) = map.next_entry()? {
-                    members.push(member);
-                }
-                Ok(OrderedObject(members))
-            }
-        }
-        d.deserialize_map(Members)
+        ))
     }
 }
 
-/// Deletes `name` from `file`'s `mcpServers` and writes the file back whole:
-/// a temporary file beside it, with its permissions, renamed over it. Every
-/// other member keeps its place and its own text. A file that doesn't parse
-/// is never rewritten. The one place Remove touches a file, so a future
-/// `graff mcp remove` (which could also drop the server's cached tools and
-/// sign-in, which this leaves behind) can take its place.
+/// Config edits take turns across the engine: two Removes of one file at
+/// once would each write back the server the other removed.
+static CONFIG_EDITS: Mutex<()> = Mutex::new(());
+
+/// Deletes `name` from `file`'s `mcpServers` by cutting its member (and the
+/// comma that separated it) out of the file's text: every other byte stays
+/// as it was, its indentation and line endings too. The result is written
+/// whole: a temporary file beside it, with its permissions, renamed over
+/// it. A file that doesn't parse, or has a key twice, is never rewritten;
+/// nor is a read-only file, or a project file that links outside the
+/// project (a linked user-level file is edited where it lives). The one
+/// place Remove touches a file, so a future `graff mcp remove` (which could
+/// also drop the server's cached tools and sign-in, which this leaves
+/// behind) can take its place.
 fn remove_from_config(file: &ConfigFile, name: &str) -> Result<(), EngineError> {
+    let _turn = CONFIG_EDITS.lock().unwrap_or_else(|e| e.into_inner());
     // A linked config (dotfiles) is edited where it lives, not replaced by
     // a plain file.
-    let path = std::fs::canonicalize(&file.path).unwrap_or_else(|_| file.path.clone());
+    let path = match std::fs::canonicalize(&file.path) {
+        Ok(path) => path,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Err(file.not_in(name)),
+        Err(_) => return Err(file.unreadable()),
+    };
+    if let Some(project) = &file.project {
+        let inside = std::fs::canonicalize(project).is_ok_and(|dir| path.starts_with(dir));
+        if !inside {
+            return Err(file.links_out());
+        }
+    }
     let text = match std::fs::read_to_string(&path) {
         Ok(text) => text,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Err(file.not_in(name)),
         Err(_) => return Err(file.unreadable()),
     };
-    let OrderedObject(top) = serde_json::from_str(&text).map_err(|_| file.unreadable())?;
-    let Some((_, block)) = top.iter().find(|(k, _)| k == "mcpServers") else {
-        return Err(file.not_in(name));
-    };
-    let Ok(OrderedObject(mut servers)) = serde_json::from_str::<OrderedObject>(block.get()) else {
-        return Err(file.not_in(name));
-    };
-    let before = servers.len();
-    servers.retain(|(k, _)| k != name);
-    if servers.len() == before {
-        return Err(file.not_in(name));
+    let out = text_without(&text, name).map_err(|cut| match cut {
+        Cut::Unreadable => file.unreadable(),
+        Cut::NotIn => file.not_in(name),
+    })?;
+    // A rename over the file needs only its folder writable: ask the file.
+    match std::fs::OpenOptions::new().write(true).open(&path) {
+        Ok(_) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => {
+            return Err(file.read_only());
+        }
+        Err(err) => return Err(file.unwritable(err)),
     }
-    let key = |k: &str| serde_json::to_string(k).unwrap_or_default();
-    let block = if servers.is_empty() {
-        "{}".to_string()
-    } else {
-        let lines: Vec<String> = servers
-            .iter()
-            .map(|(k, v)| format!("    {}: {}", key(k), v.get()))
-            .collect();
-        format!("{{\n{}\n  }}", lines.join(",\n"))
-    };
-    let lines: Vec<String> = top
+    write_whole(&path, out.as_bytes()).map_err(|err| file.unwritable(err))
+}
+
+/// Why a config's text can't lose a server.
+#[derive(Debug, PartialEq, Eq)]
+enum Cut {
+    /// Not JSON, not an object, or a key twice.
+    Unreadable,
+    /// No `mcpServers` object, or `name` isn't in it.
+    NotIn,
+}
+
+/// `text` without the member `name` of its top-level `mcpServers` object:
+/// the member and the comma that separated it go, every other byte stays.
+fn text_without(text: &str, name: &str) -> Result<String, Cut> {
+    serde_json::from_str::<serde::de::IgnoredAny>(text).map_err(|_| Cut::Unreadable)?;
+    let bytes = text.as_bytes();
+    let open = skip_space(bytes, 0);
+    if bytes.get(open) != Some(&b'{') {
+        return Err(Cut::Unreadable);
+    }
+    let (top, _) = members(text, open).ok_or(Cut::Unreadable)?;
+    if has_a_key_twice(&top) {
+        return Err(Cut::Unreadable);
+    }
+    let block = top
         .iter()
-        .map(|(k, v)| {
-            let value = if k == "mcpServers" {
-                block.as_str()
-            } else {
-                v.get()
-            };
-            format!("  {}: {}", key(k), value)
-        })
-        .collect();
-    let out = format!("{{\n{}\n}}\n", lines.join(",\n"));
-    write_whole(&path, out.as_bytes()).map_err(|err| {
-        EngineError::Other(format!(
-            "Couldn't write {}, so nothing was removed: {err}",
-            match file.scope {
-                McpServerScope::Project => "this project's .mcp.json",
-                McpServerScope::User => USER_FILE,
+        .find(|m| m.key == "mcpServers")
+        .ok_or(Cut::NotIn)?;
+    if bytes.get(block.value_start) != Some(&b'{') {
+        return Err(Cut::NotIn);
+    }
+    let (servers, close) = members(text, block.value_start).ok_or(Cut::Unreadable)?;
+    if has_a_key_twice(&servers) {
+        return Err(Cut::Unreadable);
+    }
+    let at = servers
+        .iter()
+        .position(|m| m.key == name)
+        .ok_or(Cut::NotIn)?;
+    let cut = if servers.len() == 1 {
+        // The only one: the block becomes `{}`.
+        block.value_start + 1..close
+    } else if at == 0 {
+        // The first: up to the next one's key.
+        servers[0].key_start..servers[1].key_start
+    } else {
+        // Any other: from the end of the one before, its comma included.
+        servers[at - 1].value_end..servers[at].value_end
+    };
+    let out = format!("{}{}", &text[..cut.start], &text[cut.end..]);
+    // Never write what doesn't read back.
+    serde_json::from_str::<serde::de::IgnoredAny>(&out).map_err(|_| Cut::Unreadable)?;
+    Ok(out)
+}
+
+/// One member of a JSON object, by where it is in the text.
+struct Member {
+    key: String,
+    key_start: usize,
+    value_start: usize,
+    value_end: usize,
+}
+
+fn has_a_key_twice(members: &[Member]) -> bool {
+    let mut seen = std::collections::HashSet::new();
+    members.iter().any(|m| !seen.insert(m.key.as_str()))
+}
+
+fn skip_space(bytes: &[u8], mut at: usize) -> usize {
+    while bytes
+        .get(at)
+        .is_some_and(|b| matches!(b, b' ' | b'\t' | b'\n' | b'\r'))
+    {
+        at += 1;
+    }
+    at
+}
+
+/// Just past the end of the string that starts at `at` (a `"`).
+fn string_end(bytes: &[u8], at: usize) -> Option<usize> {
+    if bytes.get(at) != Some(&b'"') {
+        return None;
+    }
+    let mut i = at + 1;
+    while let Some(&b) = bytes.get(i) {
+        match b {
+            b'\\' => i += 2,
+            b'"' => return Some(i + 1),
+            _ => i += 1,
+        }
+    }
+    None
+}
+
+/// Just past the end of the JSON value that starts at `at`.
+fn value_end(bytes: &[u8], at: usize) -> Option<usize> {
+    match *bytes.get(at)? {
+        b'"' => string_end(bytes, at),
+        b'{' | b'[' => {
+            let mut depth = 0usize;
+            let mut i = at;
+            while let Some(&b) = bytes.get(i) {
+                match b {
+                    b'"' => {
+                        i = string_end(bytes, i)?;
+                        continue;
+                    }
+                    b'{' | b'[' => depth += 1,
+                    b'}' | b']' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            return Some(i + 1);
+                        }
+                    }
+                    _ => {}
+                }
+                i += 1;
             }
-        ))
-    })
+            None
+        }
+        _ => {
+            let mut i = at;
+            while bytes
+                .get(i)
+                .is_some_and(|b| !matches!(b, b',' | b'}' | b']' | b' ' | b'\t' | b'\n' | b'\r'))
+            {
+                i += 1;
+            }
+            Some(i)
+        }
+    }
+}
+
+/// The members of the object whose `{` is at `open`, in the file's order,
+/// and where its `}` is. `text` is JSON already checked.
+fn members(text: &str, open: usize) -> Option<(Vec<Member>, usize)> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::new();
+    let mut i = skip_space(bytes, open + 1);
+    if bytes.get(i) == Some(&b'}') {
+        return Some((out, i));
+    }
+    loop {
+        let key_start = i;
+        let key_end = string_end(bytes, key_start)?;
+        let key: String = serde_json::from_str(&text[key_start..key_end]).ok()?;
+        i = skip_space(bytes, key_end);
+        if bytes.get(i) != Some(&b':') {
+            return None;
+        }
+        let value_start = skip_space(bytes, i + 1);
+        let value_end = value_end(bytes, value_start)?;
+        out.push(Member {
+            key,
+            key_start,
+            value_start,
+            value_end,
+        });
+        i = skip_space(bytes, value_end);
+        match bytes.get(i)? {
+            b',' => i = skip_space(bytes, i + 1),
+            b'}' => return Some((out, i)),
+            _ => return None,
+        }
+    }
 }
 
 /// Writes `bytes` to a new file beside `path` with `path`'s permissions,
@@ -584,6 +810,65 @@ mod tests {
         let old = "usage:\n  graff mcp install …\n";
         let err = parse(old).unwrap_err().to_string();
         assert!(err.contains("Update graff"), "{err}");
+    }
+
+    #[test]
+    fn a_remove_cuts_one_member_and_keeps_every_other_byte() {
+        let text = "{\"a\":1,\"mcpServers\":{ \"x\" : {\"s\":\"}{,\\\"\"} , \"y\":[1,{}],\"z\":null },\"b\":2}";
+        assert_eq!(
+            text_without(text, "x").unwrap(),
+            "{\"a\":1,\"mcpServers\":{ \"y\":[1,{}],\"z\":null },\"b\":2}"
+        );
+        assert_eq!(
+            text_without(text, "y").unwrap(),
+            "{\"a\":1,\"mcpServers\":{ \"x\" : {\"s\":\"}{,\\\"\"},\"z\":null },\"b\":2}"
+        );
+        assert_eq!(
+            text_without(text, "z").unwrap(),
+            "{\"a\":1,\"mcpServers\":{ \"x\" : {\"s\":\"}{,\\\"\"} , \"y\":[1,{}] },\"b\":2}"
+        );
+        // The only one leaves an empty block.
+        assert_eq!(
+            text_without("{\"mcpServers\": {\n  \"x\": {}\n}}", "x").unwrap(),
+            "{\"mcpServers\": {}}"
+        );
+        // A key spelled with an escape is the same key.
+        assert_eq!(
+            text_without("{\"mcpServers\":{\"\\u0078\":1,\"y\":2}}", "x").unwrap(),
+            "{\"mcpServers\":{\"y\":2}}"
+        );
+    }
+
+    #[test]
+    fn a_remove_refuses_a_key_twice_and_text_that_does_not_read() {
+        for text in [
+            "{\"mcpServers\":{\"x\":1},\"mcpServers\":{\"y\":1}}",
+            "{\"mcpServers\":{\"x\":1,\"x\":2}}",
+            "{\"mcpServers\":{\"x\":1,}}",
+            "[1]",
+        ] {
+            assert_eq!(text_without(text, "x"), Err(Cut::Unreadable), "{text}");
+        }
+        for text in ["{\"mcpServers\":{\"y\":1}}", "{\"mcpServers\":[]}", "{}"] {
+            assert_eq!(text_without(text, "x"), Err(Cut::NotIn), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_secret_is_masked_in_each_spelling_it_comes_back_in() {
+        let drafts = parse_mcp_paste(
+            r#"{"mcpServers":{"acme":{"command":"acme","env":{"ACME_TOKEN":"a b/c\"d+e%2Bf"}}}}"#,
+            None,
+        )
+        .unwrap();
+        for echoed in [
+            r#"a b/c"d+e%2Bf"#,
+            r#"a b/c"d+e+f"#,
+            r#"a b/c\"d+e%2Bf"#,
+            "a%20b%2Fc%22d%2Be%252Bf",
+        ] {
+            assert_eq!(mask_secrets(&format!("[{echoed}]"), &drafts), "[•••]");
+        }
     }
 
     #[tokio::test]

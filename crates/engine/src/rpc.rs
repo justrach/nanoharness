@@ -875,6 +875,29 @@ struct RemoveMcpServerParams {
     cwd: Option<String>,
 }
 
+/// Params for `PreviewMcpServer`, `AddMcpServer` and `RemoveMcpServer`. A
+/// refusal names the method and the shape it wants, never serde's words,
+/// which quote the value they couldn't read (a paste's secret among them),
+/// and the page shows the error as it is.
+fn mcp_add_params<T: serde::de::DeserializeOwned>(
+    method: &str,
+    params: serde_json::Value,
+) -> Result<T, RpcError> {
+    serde_json::from_value(params).map_err(|_| {
+        let shape = match method {
+            methods::PREVIEW_MCP_SERVER => {
+                r#"{ "text": string, "scope": "project" | "user", "name"?: string, "cwd"?: string }"#
+            }
+            methods::ADD_MCP_SERVER => r#"{ "previewId": string }"#,
+            methods::REMOVE_MCP_SERVER => {
+                r#"{ "name": string, "scope": "project" | "user", "cwd"?: string }"#
+            }
+            _ => "its own params",
+        };
+        RpcError::BadParams(format!("{method} takes {shape}."))
+    })
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct McpAppListParams {
@@ -5156,7 +5179,7 @@ impl RpcService for EngineRpc {
             // token's allowlist or relay-forwardable, and none logs its
             // params (a paste carries secrets).
             methods::PREVIEW_MCP_SERVER => {
-                let p: PreviewMcpServerParams = parse_params(params)?;
+                let p: PreviewMcpServerParams = mcp_add_params(method, params)?;
                 let home = self.agent_accounts.graff_home();
                 let reply = crate::mcp_servers::preview_add(
                     &home,
@@ -5171,7 +5194,7 @@ impl RpcService for EngineRpc {
                 RpcReply::value(&reply)
             }
             methods::ADD_MCP_SERVER => {
-                let p: AddMcpServerParams = parse_params(params)?;
+                let p: AddMcpServerParams = mcp_add_params(method, params)?;
                 let home = self.agent_accounts.graff_home();
                 let rows = crate::mcp_servers::add(&home, &p.preview_id, &self.mcp_adds)
                     .await
@@ -5179,7 +5202,7 @@ impl RpcService for EngineRpc {
                 RpcReply::value(&rows)
             }
             methods::REMOVE_MCP_SERVER => {
-                let p: RemoveMcpServerParams = parse_params(params)?;
+                let p: RemoveMcpServerParams = mcp_add_params(method, params)?;
                 let home = self.agent_accounts.graff_home();
                 let rows = crate::mcp_servers::remove(
                     &home,
