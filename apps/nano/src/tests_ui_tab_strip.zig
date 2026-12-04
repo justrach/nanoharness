@@ -2777,3 +2777,60 @@ test "workspace agent tile stack ignores blank panes, duplicate brands, and park
     defer switched.deinit(testing.allocator);
     try expectStackContains(switched.items, .@"openai-mark");
 }
+
+test "workspace agent tile stack shows the aggregate tooltip at the exposed rear edge in fullscreen" {
+    const caption = @import("window_chrome.zig");
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    h.a.settings.applyUiMode(.zen);
+    try replace(&h.a.chats,
+        \\[{ "id":"a", "title":"Cedar", "config":{"harness":"graff"} },
+        \\ { "id":"b", "title":"Maple", "config":{"harness":"codex"} },
+        \\ { "id":"c", "title":"Juniper", "config":{"harness":"claude-code"} },
+        \\ { "id":"d", "title":"Willow", "config":{"harness":"cursor"} }]
+    );
+    try replace(&h.a.sessions,
+        \\[{ "chatId":"a", "status":"awaitingInput" }]
+    );
+    h.a.sessions.items[0].updated_ms = h.a.nowMs();
+    openBrandedTopTab(&h, "d");
+    h.a.showTab(0);
+    h.a.splitOpening(.horizontal, "b");
+    h.a.splitOpening(.horizontal, "c");
+    h.a.setFullScreen(true);
+    h.a.settings.setNumber("sidebarWidth", 380);
+    h.a.view.sidebar_open = true;
+    h.t.resize(760 + caption.trailing, 620);
+    h.t.moveTo(650, 2);
+    h.t.settle(2);
+    try testing.expect(h.a.view.fs_top_peek);
+    try testing.expectEqual(@as(usize, 1), h.a.view.strip.top_hidden);
+
+    const tab = try BrandedTopTab.find(&h, "Juniper");
+    var marks = try expectAgentTabStack(&h, tab, .@"claude-mark", 2);
+    defer marks.deinit(testing.allocator);
+    const front = (try stackTile(&h, tab, marks.items[2])).rect;
+    const rear = (try stackTile(&h, tab, marks.items[0])).rect;
+    const dot = try tab.attentionDot(&h);
+
+    h.t.moveTo(front.x + front.w / 2, front.y + front.h / 2);
+    h.t.advance(0.8);
+    const front_tip = h.t.tooltipText() orelse return error.MissingFrontTileTooltip;
+    try testing.expect(std.mem.startsWith(u8, front_tip, "Juniper · Needs you"));
+
+    h.t.moveTo(dot.x + dot.w / 2, dot.y + dot.h / 2);
+    h.t.advance(0.8);
+    const dot_tip = h.t.tooltipText() orelse return error.MissingTopTabAttentionTooltip;
+    try testing.expect(std.mem.startsWith(u8, dot_tip, "Cedar · Needs you"));
+
+    // The midpoint just inside the rear card's top edge clears its rounded
+    // corners and the two cards painted in front of it.
+    const point: ui.Point = .{ .x = rear.x + rear.w / 2, .y = rear.y + 0.5 };
+    try testing.expect(h.t.ctx.nodes.items[tab.index].rect.contains(point));
+    try testing.expect(!front.contains(point) and !dot.contains(point));
+    h.t.moveTo(point.x, point.y);
+    h.t.advance(0.8);
+    const rear_tip = h.t.tooltipText() orelse return error.MissingRearTileTooltip;
+    try testing.expect(std.mem.startsWith(u8, rear_tip, "Juniper · Needs you"));
+}
