@@ -1,5 +1,5 @@
 //! Paper.design-inspired design workspace state, responsive artboards,
-//! spatial critique pins, and live DESIGN.md compliance auditing.
+//! spatial critique pins, and the contrast the open theme measures at.
 const std = @import("std");
 const ui = @import("nanoui").ui;
 const theme = @import("theme.zig");
@@ -22,17 +22,30 @@ pub const Pin = struct {
     }
 };
 
-pub const RuleStatus = struct {
+/// The artboard's inset corners: 16 outside, a 1 px border and 3 px in
+/// (`DESIGN.md` rule 5).
+pub const inner_radius: u32 = ux.concentricInner(16, 1, 3);
+
+/// One foreground the theme draws on one of its backgrounds, with the ratio
+/// measured between the two colours.
+pub const ContrastPair = struct {
     name: []const u8,
-    detail: []const u8,
+    ratio_x100: u32,
+    /// At least 4.5:1, WCAG AA for text.
     passed: bool,
 };
 
+/// What the canvas can measure about the theme on screen. It holds nothing
+/// it didn't read from the theme: a row that compares a constant with the
+/// rule it came from always passes, and says nothing about the design.
 pub const Audit = struct {
-    score: u32,
-    contrast_x100: u32,
-    inner_radius: u32,
-    rules: [4]RuleStatus,
+    pairs: [5]ContrastPair,
+
+    pub fn failing(a: Audit) usize {
+        var n: usize = 0;
+        for (a.pairs) |p| n += @intFromBool(!p.passed);
+        return n;
+    }
 };
 
 pub const SourceKind = enum {
@@ -45,7 +58,6 @@ pub const State = struct {
     zoom_pct: u32 = 100,
     pan_x: f32 = 0,
     pan_y: f32 = 0,
-    show_grid: bool = true,
     show_rulers: bool = true,
     show_inspector: bool = true,
     show_dom_overlay: bool = true,
@@ -143,52 +155,70 @@ pub fn relativeLuminance10000(col: ui.Color) u32 {
     return @intFromFloat(std.math.clamp(@round(l * 10000.0), 0.0, 10000.0));
 }
 
-pub fn auditTheme(k: theme.Colors) Audit {
-    const l_bg = relativeLuminance10000(k.background);
-    const l_fg = relativeLuminance10000(k.text);
-    const ratio_x100 = ux.contrastRatioX100(l_bg, l_fg);
-    const contrast_ok = ux.meetsWcagAA(l_bg, l_fg, false);
-    const hit_ok = ux.hitTargetValid(32, 32);
-    const inner_r = ux.concentricInner(16, 1, 3);
-    const radius_ok = inner_r + 4 == 16;
-    const type_motion_ok = ux.allowedTypeSize(13) and
-        ux.motionValid(false, false, false, 220) and
-        !ux.motionValid(false, true, false, 200);
-
+/// `top` as it shows over `under`: a see-through colour (a frosted composer)
+/// is measured as drawn, not as its own channels.
+fn over(top: ui.Color, under: ui.Color) ui.Color {
+    const a = std.math.clamp(top.a, 0.0, 1.0);
     return .{
-        .score = ux.auditScore(hit_ok, type_motion_ok, radius_ok, contrast_ok),
-        .contrast_x100 = ratio_x100,
-        .inner_radius = inner_r,
-        .rules = .{
-            .{ .name = "WCAG AA contrast", .detail = "Body text >= 4.5:1 on surface", .passed = contrast_ok },
-            .{ .name = "Hit target floor", .detail = "Primary controls >= 32 px", .passed = hit_ok },
-            .{ .name = "Concentric radii", .detail = "outer(16) - b(1) - p(3) = 12 px", .passed = radius_ok },
-            .{ .name = "Type & quint motion", .detail = "11/12/13/14/16 px · easeOut <= 250 ms", .passed = type_motion_ok },
-        },
+        .r = top.r * a + under.r * (1 - a),
+        .g = top.g * a + under.g * (1 - a),
+        .b = top.b * a + under.b * (1 - a),
+        .a = 1,
     };
+}
+
+fn measure(name: []const u8, fg: ui.Color, bg: ui.Color) ContrastPair {
+    const l_bg = relativeLuminance10000(bg);
+    const l_fg = relativeLuminance10000(over(fg, bg));
+    return .{
+        .name = name,
+        .ratio_x100 = ux.contrastRatioX100(l_bg, l_fg),
+        .passed = ux.meetsWcagAA(l_bg, l_fg, false),
+    };
+}
+
+/// The text colours the theme draws, each against the surface it is drawn on.
+pub fn auditTheme(k: theme.Colors) Audit {
+    const composer = over(k.composer, k.background);
+    return .{ .pairs = .{
+        measure("Text", k.text, k.background),
+        measure("Muted text", k.muted, k.background),
+        measure("Faint text", k.faint, k.background),
+        measure("Text on accent", k.onAccent(), over(k.accent, k.background)),
+        measure("Text on composer", k.text, composer),
+    } };
 }
 
 pub fn formatFeedback(gpa: Allocator, s: *const State, k: theme.Colors) ![]u8 {
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(gpa);
     const art = ux.presetSize(s.preset);
-    const audit = auditTheme(k);
 
     const head = try std.fmt.allocPrint(
         gpa,
-        "Design critique on {s} artboard ({d}x{d} px @ {d}%, DESIGN.md score {d}/4, contrast {d}.{d:0>2}:1):\n",
-        .{
-            @tagName(s.preset),
-            art.w,
-            art.h,
-            s.zoom_pct,
-            audit.score,
-            audit.contrast_x100 / 100,
-            audit.contrast_x100 % 100,
-        },
+        "Design critique on {s} artboard ({d}x{d} px @ {d}%):\n",
+        .{ @tagName(s.preset), art.w, art.h, s.zoom_pct },
     );
     defer gpa.free(head);
     try out.appendSlice(gpa, head);
+
+    // The theme's contrast describes the token artboard. A captured page
+    // has its own colours, which this did not measure.
+    if (s.source == .theme_preview) {
+        try out.appendSlice(gpa, "Theme contrast:");
+        for (auditTheme(k).pairs, 0..) |pair, i| {
+            const part = try std.fmt.allocPrint(gpa, "{s} {s} {d}.{d:0>2}:1{s}", .{
+                if (i == 0) "" else ",",
+                pair.name,
+                pair.ratio_x100 / 100,
+                pair.ratio_x100 % 100,
+                if (pair.passed) "" else " (under 4.5:1)",
+            });
+            defer gpa.free(part);
+            try out.appendSlice(gpa, part);
+        }
+        try out.appendSlice(gpa, "\n");
+    }
 
     if (s.preview_url.text().len > 0) {
         const url_line = try std.fmt.allocPrint(gpa, "Target URL: {s}\n", .{s.preview_url.text()});
@@ -265,8 +295,7 @@ fn appendPngChunk(out: *std.ArrayList(u8), gpa: Allocator, kind: *const [4]u8, d
 }
 
 /// Pure-Zig RGBA PNG snapshot of the current Design Canvas artboard + critique pins.
-pub fn renderAnnotatedArtboardPng(gpa: Allocator, s: *const State, k: theme.Colors, audit: Audit) ![]u8 {
-    _ = audit;
+pub fn renderAnnotatedArtboardPng(gpa: Allocator, s: *const State, k: theme.Colors) ![]u8 {
     const dims: struct { w: usize, h: usize } = switch (s.preset) {
         .mobile => .{ .w = 240, .h = 400 },
         .tablet => .{ .w = 320, .h = 400 },
@@ -354,7 +383,7 @@ pub fn renderAnnotatedArtboardPng(gpa: Allocator, s: *const State, k: theme.Colo
     return out.toOwnedSlice(gpa);
 }
 
-test "design canvas state clamps zoom/pins and audits dark and light themes" {
+test "design canvas state clamps zoom and pins and formats its critique" {
     var s: State = .{};
     defer s.deinit();
 
@@ -372,19 +401,74 @@ test "design canvas state clamps zoom/pins and audits dark and light themes" {
     try std.testing.expectEqual(@as(u32, 0), s.pins[idx0].permille_y);
     s.pins[idx0].note.set("Align header radius");
 
-    const dark_audit = auditTheme(theme.colors(true));
-    const light_audit = auditTheme(theme.colors(false));
-    try std.testing.expectEqual(@as(u32, 4), dark_audit.score);
-    try std.testing.expectEqual(@as(u32, 4), light_audit.score);
-
     const msg = try formatFeedback(std.testing.allocator, &s, theme.colors(true));
     defer std.testing.allocator.free(msg);
     try std.testing.expect(std.mem.indexOf(u8, msg, "Pin #1 at (100%, 0%): Align header radius") != null);
+    // No score: the only numbers it sends are ones it measured.
+    try std.testing.expect(std.mem.indexOf(u8, msg, "score") == null);
+    try std.testing.expect(std.mem.indexOf(u8, msg, "/4") == null);
+    try std.testing.expect(std.mem.indexOf(u8, msg, "Theme contrast: Text ") != null);
 
-    const png = try renderAnnotatedArtboardPng(std.testing.allocator, &s, theme.colors(true), dark_audit);
+    // The theme's contrast is not a captured page's, so it isn't sent with one.
+    s.source = .browse_snapshot;
+    const page = try formatFeedback(std.testing.allocator, &s, theme.colors(true));
+    defer std.testing.allocator.free(page);
+    try std.testing.expect(std.mem.indexOf(u8, page, "contrast") == null);
+    try std.testing.expect(std.mem.indexOf(u8, page, "Pin #1 at (100%, 0%)") != null);
+
+    const png = try renderAnnotatedArtboardPng(std.testing.allocator, &s, theme.colors(true));
     defer std.testing.allocator.free(png);
     try std.testing.expect(png.len > 100);
     try std.testing.expectEqualStrings("\x89PNG", png[0..4]);
     try std.testing.expectEqualStrings("IHDR", png[12..16]);
     try std.testing.expectEqual(@as(u32, 440), std.mem.readInt(u32, png[16..20], .big));
+}
+
+test "design canvas audit reads every row from the theme and can fail" {
+    const t = std.testing;
+    for ([_]bool{ true, false }) |dark| {
+        const k = theme.colors(dark);
+        const audit = auditTheme(k);
+        // Each ratio is the one between the two colours it names.
+        const bg = relativeLuminance10000(k.background);
+        try t.expectEqual(ux.contrastRatioX100(bg, relativeLuminance10000(k.text)), audit.pairs[0].ratio_x100);
+        try t.expectEqual(ux.contrastRatioX100(bg, relativeLuminance10000(k.muted)), audit.pairs[1].ratio_x100);
+        try t.expectEqual(ux.contrastRatioX100(bg, relativeLuminance10000(k.faint)), audit.pairs[2].ratio_x100);
+        for (audit.pairs) |pair| try t.expectEqual(pair.ratio_x100 >= 450, pair.passed);
+        // Body text on the Codegraff themes is well clear of the floor.
+        try t.expect(audit.pairs[0].passed);
+
+        // A theme whose text is its background fails those rows at 1:1, and
+        // the rows drawn on other colours don't move.
+        var flat = k;
+        flat.text = k.background;
+        flat.muted = k.background;
+        const broken = auditTheme(flat);
+        try t.expectEqual(@as(u32, 100), broken.pairs[0].ratio_x100);
+        try t.expectEqual(@as(u32, 100), broken.pairs[1].ratio_x100);
+        try t.expect(!broken.pairs[0].passed and !broken.pairs[1].passed);
+        try t.expectEqual(audit.pairs[2].ratio_x100, broken.pairs[2].ratio_x100);
+        try t.expectEqual(audit.pairs[3].ratio_x100, broken.pairs[3].ratio_x100);
+        try t.expect(broken.failing() >= 2);
+
+        // Every row follows its own colours.
+        var moved = k;
+        moved.faint = k.background;
+        try t.expectEqual(@as(u32, 100), auditTheme(moved).pairs[2].ratio_x100);
+        moved = k;
+        moved.accent = .{ .r = 0, .g = 0, .b = 0, .a = 1 };
+        try t.expect(auditTheme(moved).pairs[3].ratio_x100 > 1500);
+        moved = k;
+        moved.composer = k.text;
+        try t.expectEqual(@as(u32, 100), auditTheme(moved).pairs[4].ratio_x100);
+    }
+}
+
+test "design canvas audit measures a see-through colour as it is drawn" {
+    var k = theme.colors(false);
+    k.composer = .{ .r = 0, .g = 0, .b = 0, .a = 0 };
+    // A fully clear composer shows the background: text on it reads as text
+    // on the background, not as text on black.
+    const audit = auditTheme(k);
+    try std.testing.expectEqual(audit.pairs[0].ratio_x100, audit.pairs[4].ratio_x100);
 }

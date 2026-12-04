@@ -160,7 +160,7 @@ test "ux e2e: design canvas DOM style overlay and Send critique stages annotated
     h.a.view.design.pins[p0].note.set("Tighten radius");
     h.t.settle(0.2);
 
-    try testing.expect(h.t.hasText("LIVE DOM STYLES"));
+    try testing.expect(h.t.hasText("Live DOM styles"));
     try testing.expect(h.t.hasText("Sync DOM"));
     try testing.expect(h.t.hasText("Send critique to chat"));
 
