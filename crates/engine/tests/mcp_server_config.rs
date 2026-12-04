@@ -842,6 +842,72 @@ async fn an_agent_token_and_the_device_relay_cannot_add_or_remove_servers() {
     }
 }
 
+/// Slice 2 (`docs/test-plans/mcp-propose-tool.md`, MR-2): an agent's token
+/// may propose a server, which only raises a question for the person, and
+/// still may not preview, add or remove one; none of the four crosses the
+/// device relay; and an answer the token queues is always flagged as the
+/// agent's, whatever it claims.
+#[tokio::test]
+async fn an_agent_token_may_propose_a_server_but_never_preview_add_or_remove_it() {
+    let scoped = McpScopedRpc::new(std::sync::Arc::new(Echo));
+    let relay = RemoteRelayRpc::new(std::sync::Arc::new(Echo), "dev-local");
+    let propose = json!({
+        "chatId": "chat-synthetic",
+        "id": "call-1",
+        "text": "https://mcp.example.test/sse",
+        "reason": "To read the synthetic docs.",
+    });
+    let echoed = scoped
+        .handle(methods::PROPOSE_MCP_SERVER, propose.clone())
+        .await
+        .and_then(|r| r.into_value())
+        .expect("an agent's token may propose a server");
+    assert_eq!(echoed["method"], methods::PROPOSE_MCP_SERVER);
+    assert_eq!(
+        echoed["params"], propose,
+        "the proposal reached the engine changed"
+    );
+    for method in [
+        methods::PREVIEW_MCP_SERVER,
+        methods::ADD_MCP_SERVER,
+        methods::REMOVE_MCP_SERVER,
+    ] {
+        let err = scoped.handle(method, propose.clone()).await.err();
+        assert!(
+            err.as_ref()
+                .is_some_and(|e| e.to_string().contains("not permitted")),
+            "{method} on an MCP token: {err:?}"
+        );
+    }
+    for method in [
+        methods::PROPOSE_MCP_SERVER,
+        methods::PREVIEW_MCP_SERVER,
+        methods::ADD_MCP_SERVER,
+        methods::REMOVE_MCP_SERVER,
+    ] {
+        let err = relay.handle(method, propose.clone()).await.err();
+        assert!(
+            err.as_ref()
+                .is_some_and(|e| e.to_string().contains("not forwardable")),
+            "{method} over the relay: {err:?}"
+        );
+    }
+    let answer = scoped
+        .handle(
+            methods::QUEUE_COMMAND,
+            json!({ "chatId": "chat-synthetic", "command": {
+                "kind": "respondInput",
+                "requestId": "mcp-proposal-synthetic",
+                "answers": [{ "questionId": "q", "labels": ["Add"] }],
+                "fromAgent": false,
+            } }),
+        )
+        .await
+        .and_then(|r| r.into_value())
+        .expect("the token may queue an answer");
+    assert_eq!(answer["params"]["command"]["fromAgent"], true);
+}
+
 // ------------------------------------------------- breaker: survivors
 //
 // Each of these failed with one mutant of the mutation pass that every

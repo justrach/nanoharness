@@ -114,6 +114,8 @@ const World = struct {
     /// Replies the edge gives, by HTTP method and path suffix; checked
     /// before the defaults below.
     room_replies: []const RoomReply = &.{},
+    /// What `ProposeMcpServer` answers (JSON); null: an RPC error.
+    propose_reply: ?[]const u8 = null,
     writes: std.ArrayList([2][]const u8) = .empty,
 
     const RoomReply = struct { method: []const u8, path_end: []const u8, status: i64, body: []const u8 };
@@ -162,6 +164,11 @@ const World = struct {
             return .{ .ok = o.value() };
         }
         if (eq(u8, method, "RoomRequest")) return self.room(a, params, params_json);
+        if (eq(u8, method, "ProposeMcpServer")) {
+            try self.writes.append(self.a, .{ try self.a.dupe(u8, method), try self.a.dupe(u8, params_json) });
+            const r = self.propose_reply orelse return .{ .err = "ProposeMcpServer: method ProposeMcpServer is not permitted on MCP token" };
+            return .{ .ok = try json.parseFromSliceLeaky(Value, a, r, .{ .allocate = .alloc_always }) };
+        }
         return self.reply(a, method, params);
     }
 
@@ -374,7 +381,7 @@ test "mcp catalog: tools/list serves protocol/mcp-tools.json exactly: names, ord
     defer f.destroy();
     const a = f.arena.allocator();
     const shared = try sharedCatalog(a);
-    try testing.expectEqual(@as(usize, 33), shared.len);
+    try testing.expectEqual(@as(usize, 34), shared.len);
     for (shared) |t| {
         const has_ann = u.get(t, "annotations") != null;
         // Exactly these keys, so nothing else could be served.
@@ -402,7 +409,7 @@ test "mcp catalog: tools/list serves protocol/mcp-tools.json exactly: names, ord
     var k: usize = 0;
     for (shared) |want| {
         const name = u.str(want, "name").?;
-        if (std.mem.eql(u8, name, "show_image") or std.mem.eql(u8, name, "show_visual") or std.mem.eql(u8, name, "create_artifact") or std.mem.eql(u8, name, "update_artifact")) continue;
+        if (std.mem.eql(u8, name, "show_image") or std.mem.eql(u8, name, "show_visual") or std.mem.eql(u8, name, "create_artifact") or std.mem.eql(u8, name, "update_artifact") or std.mem.eql(u8, name, "propose_mcp_server")) continue;
         try testing.expectEqualStrings(try u.stringify(a, want), try u.stringify(a, plain[k]));
         k += 1;
     }
@@ -415,11 +422,11 @@ test "mcp catalog: the shared catalog is the Rust server's tool list" {
     const a = arena.allocator();
     const all = try json.parseFromSliceLeaky(Value, a, tools.catalog_json, .{});
     const want = [_][]const u8{
-        "whoami",       "list_devices", "list_projects", "list_harnesses", "list_models",     "list_chats",      "get_chat",
-        "create_chat",  "read_chat",    "send_message",  "wait_for_turn",  "interrupt_chat",  "dismiss_input",   "respond_to_input",
-        "rename_chat",  "archive_chat", "show_visual",   "show_image",     "create_artifact", "update_artifact", "list_rooms",
-        "create_room",  "join_room",    "leave_room",    "post_room",      "release_claim",   "read_room",       "room_inbox",
-        "archive_room", "destroy_room", "list_bots",     "run_bot",        "run_due_bots",
+        "whoami",       "list_devices", "list_projects", "list_harnesses", "list_models",     "list_chats",         "get_chat",
+        "create_chat",  "read_chat",    "send_message",  "wait_for_turn",  "interrupt_chat",  "dismiss_input",      "respond_to_input",
+        "rename_chat",  "archive_chat", "show_visual",   "show_image",     "create_artifact", "update_artifact",    "list_rooms",
+        "create_room",  "join_room",    "leave_room",    "post_room",      "release_claim",   "read_room",          "room_inbox",
+        "archive_room", "destroy_room", "list_bots",     "run_bot",        "run_due_bots",    "propose_mcp_server",
     };
     try testing.expectEqual(want.len, all.array.items.len);
     for (all.array.items, want) |t, name| {

@@ -100,6 +100,15 @@ fn wireErr(arena: Allocator, method: []const u8, msg: []const u8) ![]const u8 {
 /// How long a unary call waits for its reply before failing.
 pub const call_timeout_ms: i64 = 90_000;
 
+/// How long a unary call to `method` waits. `ProposeMcpServer` waits for a
+/// person (`protocol/desktop/mcp-propose.json` `waitMs`), so it outlasts
+/// the engine's own wait.
+pub fn callTimeoutMs(method: []const u8) i64 {
+    // Stub for the test author's commit: every call waits the same.
+    _ = method;
+    return call_timeout_ms;
+}
+
 pub const WsEngine = struct {
     gpa: Allocator,
     io: Io,

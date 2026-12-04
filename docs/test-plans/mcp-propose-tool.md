@@ -1,0 +1,370 @@
+# Test plan: an agent proposes an MCP server, a person adds it (slice 2)
+
+The owner asked to "make the MCP menu better so we can just add things,
+and make it a tool that we can let the various harnesses add it to itself
+too". Slice 1 (`docs/test-plans/mcp-add-server.md`, pull request #354)
+lets a person add and remove a server in Settings › MCP servers. Slice 2
+gives an agent a tool on Harness's own tool server (`harness mcp`):
+
+- **`propose_mcp_server`** takes the same kind of text a person pastes
+  (a URL, a command line or JSON) and optionally a name, a scope (this
+  project or all projects) and a short reason.
+- The engine reads it with slice 1's parser and asks the person, in that
+  agent's own chat, with a **human-only question** carrying the same
+  masked preview Settings shows, both notes in Settings' words and the
+  agent's reason labelled as the agent's. Add / Don't add.
+- **Only the person's Add in this computer's app adds**, through slice 1's
+  write. An agent, any MCP-scoped token, another device, or any automatic
+  answer can't. A refused proposal returns the parser's words with no
+  question; declined, timed out and withdrawn proposals say so; an added
+  one says what was saved, where, how each server is doing, and that it
+  reaches the agent from its next turn.
+
+Slice 3 (not here) gives `harness mcp` and the server list to the agents
+other than graff.
+
+## What the existing machinery gives, and what it doesn't
+
+Line numbers are this branch's base, `3dc651d0`.
+
+- **Raising a question while a turn runs.** Only a harness raises one,
+  through `RunControls::request_input` (`crates/harness/src/lib.rs:95`).
+  The engine's bridge mints the request id, parks the resolver in the
+  run's `pending_inputs` and sends `AgentEvent::InputRequested` on the
+  run's `engine_tx` (`crates/engine/src/sessions.rs:858-893`); an
+  `InputRequested` whose id no resolver knows is dropped
+  (`sessions.rs:4214-4227`). Both handles are on the run handle and
+  already used by `respond_input` (`sessions.rs:1229-1231`), so the engine
+  can raise a question for a tool call the same way. No new mechanism.
+- **The tool call can wait.** The engine handler awaits the answer. The
+  tool server's unary call gives up after 90 s
+  (`apps/nano/src/mcp/engine_link.zig:101`, `:409-414`) and redials and
+  resends once when the connection drops (`engine_link.zig:410-446`), so
+  `ProposeMcpServer` needs its own deadline (P1) and a call id the engine
+  dedupes (P8), as `ShowImage` already does with its `id`.
+- **Endings.** A turn's `Done` answers every parked question with nothing
+  (`sessions.rs:4808-4820`), so does a run interrupt
+  (`sessions.rs:1155-1159`), and a parked run answers a question raised
+  after its turn with nothing (`sessions.rs:4383-4392`). An empty answer
+  must never mean Add. Questions live in memory: after a restart the
+  question part stays open in the doc, and an answer to it takes the
+  "orphan" path, which sends the answer to the agent as a new turn
+  (`crates/engine/src/doc_host.rs:6118-6190`). Branch drift shows how an
+  engine-owned question routes its own answers first, by request-id prefix
+  (`doc_host.rs:6063-6082`, `crates/engine/src/doc_host_branch_drift.rs:17`).
+- **The human-only gate.** `requires_human_ui` makes
+  `is_human_approval_question` true (`crates/proto/src/agent.rs:880-906`);
+  `respond_input` refuses an agent's answer (`sessions.rs:1236-1245`), so
+  does the orphan path (`doc_host.rs:6152-6160`); the MCP token forces
+  `fromAgent` on every `respondInput` it queues
+  (`crates/engine/src/rpc.rs:5490-5493`), and the tool refuses before
+  sending (`apps/nano/src/mcp/tools.zig:1236-1245`, `:1272-1277`).
+  What it does **not** cover, each checked by running it:
+  1. **Another device.** A person's answer from another device isn't an
+     agent's: with remote control on (or that device approved,
+     `doc_host.rs:5531-5583`), another device's `respondInput` to a
+     `requires_human_ui` question is **Applied**. Slice 2 needs its own
+     rule (P2).
+  2. **Cancel question stops the turn.** The token may queue
+     `dismissInput` (`rpc.rs:5504`), and a dismissal interrupts the whole
+     run (`sessions.rs:1259-1276`). For a proposal it must only decline
+     (P4).
+  3. **The admin token is a file** (`crates/engine/src/lib.rs:1384`,
+     `ipc-token-<port>` in the data folder). A process running as the
+     person with read access there can call the engine as the app. This
+     bounds every human-only question, not just this one; out of scope.
+- **Automatic answers.** ACP permission auto-accept answers graff's own
+  `session/request_permission` on the ACP wire
+  (`crates/harness/src/acp/mod.rs:3555-3567`); it never sees an
+  engine-raised question. Autonomy only rewrites the run request
+  (`sessions.rs:546`, `:642`). Every engine path that answers by itself
+  answers with nothing (above). No path answers with a label.
+- **"From your next turn" is not true today.** graff is steerable, so its
+  run parks between turns and keeps its process (and its MCP connections)
+  for up to 30 minutes (`sessions.rs:3245-3256`); `RuntimeConfig`
+  (`sessions.rs:80-89`) doesn't include MCP config, so an add doesn't
+  replace it. Checked: after a turn ends, the person's next message goes
+  to the same parked run (`run()` called once). P9 makes it true.
+- **The chat isn't bound to the token.** The MCP token is one per engine
+  (`sessions.rs:357`, `:906`; `lib.rs:1279`); the chat comes from
+  `HARNESS_CHAT_ID` in `harness mcp`'s environment
+  (`acp/mod.rs:614-634`). An agent with a shell can name any chat on this
+  device (as with `ShowImage` today). The proposal still lands in front
+  of the person in that chat and still needs their Add.
+
+### The card: what's missing (open question Q1; UI tests not written)
+
+`UserInputQuestion` carries `id`, `header`, `question`, `options`,
+`multi_select`, `prefill`, `multiline`, `requires_human_ui`
+(`agent.rs:880-893`); the doc stores questions as JSON and the desktop
+reads only `id`, `header`, `question`, `options`, `multiSelect`,
+`multiline`, `prefill` (`apps/nano/src/transcript.zig:22-29`, `:552-575`).
+The panel (`apps/nano/src/view_question.zig`) draws the header, the
+`question` as Markdown (`:155`), options as 13.5 pt rows (`:186`), an
+always-present free-text answer (`:210`), Cancel question (`:239`, which
+dismisses and so stops the turn; Escape does too, `:277`) and buttons
+about 28 pt tall (`:295-296`).
+
+So the existing card **can** show the preview, as Markdown in `question`
+(the Before images show it), but it **can't**: draw the agent's reason as
+a separately labelled block (inside Markdown the agent's text is styled
+like the engine's), drop the free-text answer, make Cancel question only
+decline, or meet "32 pt targets, 11/12/13 pt type". The transcript chip
+also prints the Markdown source (`**notes-mcp**` in the Before image).
+Meeting the brief needs a **new surface piece**: a structured field on
+the question (for example `mcpProposal: { preview, reason }`, optional,
+so older clients keep the text) and a proposal variant of the question
+panel. Per the brief, the UI-tree tests and the After scene steps that
+assume that piece are **not written**; rows MU-P1 to MU-P6 below say what
+they will check once Q1 is decided. What is written holds either way: the
+engine tests read only `question`, the options and `requires_human_ui`
+(P5), and the Before scenes show today's card.
+
+## Shape
+
+| Piece | Where | What |
+|---|---|---|
+| Wire types, words, pure rules | `crates/proto/src/mcp_propose.rs` | `McpProposalReply` (`added`, `declined`, `timedOut`, `withdrawn`, `failed`, `refused`), `McpProposalServer { name, state }`, `McpProposalProblem { code, message }`, `codes`, `REQUEST_PREFIX`, `HEADER`, `ADD_LABEL`, `DECLINE_LABEL`, `REASON_MAX_CHARS`, `CLOSES_BEFORE_PAUSE`, `WAIT_MS`; `clean_reason`, `proposal_key` |
+| Shared vector | `protocol/desktop/mcp-propose.json` | the words, the requests the tool sends, the reason cases, the replies and the tool result each becomes |
+| RPC | `crates/rpc/src/lib.rs` | `ProposeMcpServer { chatId, id, text, name?, scope?, reason?, waitMs? }` → `McpProposalReply` |
+| Engine | not written (the implementer's) | raise the question in the live run, route its answers by prefix in the host, write through `mcp_servers::add`'s write, the limits |
+| Tool | `apps/nano/src/mcp/tools.zig`, `protocol/mcp-tools.json` | `propose_mcp_server`; `engine_link.callTimeoutMs` |
+
+Stubs committed with the tests: the method constant only (no handler, and
+not on the token's allowlist, so every engine test fails at "not
+permitted"); `clean_reason` returns the text as given; `proposal_key`
+returns an empty string; `callTimeoutMs` returns 90 s for every method;
+the catalog has no `propose_mcp_server`. The wire types and constants are
+written in full (MP-V1 and MP-V2 are guards, as slice 1's MA-7).
+
+## Decisions
+
+E1 to E4 are the orchestrator's ordinary defaults, not the owner's words;
+P1 onwards are the test author's. A reviewer can overturn any of them;
+each names the tests that pin it.
+
+- **E1. Propose, never add.** No tool lets an agent add, enable, disable
+  or remove a server. `PreviewMcpServer`, `AddMcpServer` and
+  `RemoveMcpServer` stay off the token's allowlist; `ProposeMcpServer` is
+  on it and only raises a question; approval reuses the human-only
+  question (MR-2, MP-E3).
+- **E2. Same parser, same preview, same write.** Nothing parses in Zig;
+  the tool builds the request and words the reply (MP-E1, MP-E2, MP-E14).
+- **E3. In the shared catalog**, so every agent given `harness mcp` sees
+  it (graff today) (MZ-1).
+- **E4. No remove tool, no "list my servers' config" tool.**
+- **P1. The call waits for the person**, up to 10 minutes
+  (`WAIT_MS`); `waitMs` may only shorten it (tests use it). The tool
+  server's deadline for this one method outlasts that (MZ-5, MP-E7).
+- **P2. Only a person's answer in this computer's app adds.** Proposal
+  questions carry the request-id prefix `mcp-proposal-`; the host routes
+  their answers and dismissals before the generic path (as branch drift
+  does). An agent's answer is refused in the existing words; another
+  device's answer (doc-synced or relayed, remote control on or not) is
+  refused with "An MCP server can only be added from Harness on the
+  computer the agent runs on. Answer it there." (MP-E3, MP-E4). A person
+  approving from a phone is a later choice (Q3).
+- **P3. Only exactly `["Add"]`, for that question's id, adds.** A typed
+  answer, another spelling, extra labels or an empty answer declines
+  (MP-E6).
+- **P4. Cancel question on a proposal declines without stopping the
+  turn** (MP-E5).
+- **P5. The question's `question` text carries the whole preview in
+  words** (name, command and arguments or URL, setting and header names,
+  "value hidden", where it is saved, both notes in Settings' words), and
+  its last line is the agent's reason after "In the agent's words:", so
+  every client (the desktop today, the iOS app, `get_chat`) shows it.
+  A structured field for the desktop card is Q1 (MP-E1, MP-E15).
+- **P6. The reason is one plain line of at most 280 characters**: control
+  characters become a space, format characters (bidi overrides and
+  isolates, zero-width marks, BOM) go, runs of spaces become one, trimmed;
+  blank is none; longer is refused (MP-R1, MP-E14). Markdown in it stays
+  literal text (the engine escapes it in `question`; Q1's card draws it
+  as text).
+- **P7. The repeat rule.** A proposal is known by what it would run or
+  reach (each server's config entry, hashed, order-free), not its name,
+  spelling or scope. One that ends without an add, in any way (Don't add,
+  Cancel question, timeout, stop, the call going away), isn't raised again
+  in that chat; three that end without an add pause all proposals in that
+  chat. Both lift when **the person sends or queues a message in that
+  chat**; another agent's message doesn't count. In memory, per engine; a
+  restart clears it (MP-R2, MP-E12, MP-E13).
+- **P8. One open proposal per chat.** Another is refused at once; the
+  same call resent with the same `id` (the tool server's reconnect retry)
+  joins the open one (MP-E11).
+- **P9. After an add, the chat's next turn starts a fresh agent** (the
+  parked one is replaced, resuming its session), so the tool's "from your
+  next turn" is true. Other chats pick the server up when their agent
+  next starts (MP-E19).
+- **P10. Where it is saved comes from the chat.** No scope: the chat's
+  project if it has one, else all projects; `project` in a chat with no
+  project is refused in Settings' words. The folder is the chat's
+  project's (its space's path); `cwd`, `previewId` and `targetDeviceId`
+  are unknown fields (MP-E14, MP-E15).
+- **P11. Only while the agent's turn runs, in a chat on this device**
+  (MP-E16).
+- **P12. A proposal never outlives its wait.** Timeout, stop, the turn
+  ending, the call going away, or a restart close the question and add
+  nothing; a late Add is refused with "This proposal is no longer open,
+  so nothing was added." and is never sent to the agent as a new turn
+  (MP-E7 to MP-E10).
+- **P13. The agent hears names and states only.** `added` carries each
+  server's name and state; `failed` carries slice 1's masked words;
+  `refused` and `failed` are tool errors, the rest are results (MZ-4,
+  MP-E17).
+- **P14. Chat-only and not read-only.** Not offered from a terminal
+  (there is nobody to ask) and without `readOnlyHint` (it can end in a
+  write) (MZ-1).
+- For the implementer, not pinned by a test: keep a proposal's drafts
+  apart from Settings' 16 `PendingAdds`, so Settings can't confirm one
+  and its eviction can't drop an open one.
+
+## Threats
+
+- **A malicious command with a persuasive reason.** The person sees the
+  exact command and arguments, the `runs_command` note in Settings'
+  words, and the reason labelled as the agent's on its own last line, one
+  line, no control or format characters (MP-E1, MP-R1). Nothing runs
+  before Add (MP-E1). Shell syntax and `claude mcp add …` are refused by
+  the parser (MP-E14).
+- **Prompt injection telling the agent to propose one.** The same card
+  stands between the text and the person; the repeat rule and the pause
+  stop an injected loop from re-asking (MP-E12, MP-E13).
+- **Flooding the person.** One open per chat (MP-E11); a server not added
+  isn't raised again (MP-E12); three ends without an add pause the chat
+  (MP-E13); 64 KB / 32 servers still hold (MP-E14). Proposals in other
+  chats each need that chat's own running turn (MP-E16).
+- **An agent answering its own question**: `respond_to_input` from its
+  own chat, another chat, a room, a forced `fromAgent: false` (MP-E3,
+  MR-2); another device (MP-E4); an automatic empty answer (MP-E7,
+  MP-E8, MP-E16); a typed answer (MP-E6). The admin-token file is a
+  known limit of every human-only question (above).
+- **Secrets.** Not in the question, its JSON or `Debug` (MP-E1), the
+  transcript, the journal, the reply, a failure's words, or any file
+  under the engine's data folder (MP-E17); not in the tool's result
+  (MZ-4); not in the repeat rule's key (MP-R2). Not tested: tracing
+  output (no handler logs params today; a reviewer should check the new
+  one doesn't log `text`).
+- **What is shown differs from what is written.** The write uses the
+  drafts the engine read when it raised the question, never the agent's
+  text again or anything in the answer (MP-E2, MP-E6); a name taken in
+  between is not overwritten (MP-E18). Not tested: another device editing
+  the question's text in the synced doc after it was raised (the written
+  servers are still the held drafts; only what is shown could change).
+
+## Collisions
+
+- **#354 (slice 1, open).** This branch stacks on it. It adds a test to
+  `crates/engine/tests/mcp_server_config.rs` (beside slice 1's MR-1,
+  which is unchanged) and a constant after `REMOVE_MCP_SERVER` in
+  `crates/rpc/src/lib.rs`. It uses `mcp_servers::{preview_add, add}` and
+  slice 1's words; a change to those words in #354 changes MP-E14 and
+  MP-E18 too.
+- **Draft #330 (computer use).** Not depended on. Both add to
+  `McpScopedRpc`'s allowlist (`crates/engine/src/rpc.rs`, near 5469:
+  #330 `COMPUTER_USE_REQUEST`, this `PROPOSE_MCP_SERVER`): one-line
+  conflict. Both touch `apps/nano/src/mcp_server.zig` (#330 its server
+  wiring, this one test import) and `crates/engine/src/sessions.rs`.
+  #330's plan says its card reuses `requires_human_ui` questions; if both
+  land, the request-id-prefix routing (P2) and its refusal of another
+  device should be shared rather than written twice.
+- **#350 (open, "Follow the host's outcome for a submitted answer").**
+  It changes `apps/nano/src/app_question.zig` and `doc_host.rs`'s answer
+  outcomes; with it, the desktop shows P2's and P12's refusal words when
+  an answer is rejected. Q1's card changes the same panel.
+
+## Plan
+
+Layers: **rule** (pure, Rust), **vector** (shared data), **engine** (a
+whole `EngineCore` with a scripted agent, a fake graff and temp
+folders), **refusal**, **tool** (the Zig tool over the scripted `World`
+engine), **UI tree**, **scene**. "Guard" marks a test that passes on the
+base because refusal or the types already hold.
+
+| Id | The person or caller | Then | Layer | Test | Fails on the base because |
+|---|---|---|---|---|---|
+| MP-V1 | — | The words and limits both sides read are the vector's; state words are Settings' labels; needs-project words are Settings' | vector | `the_words_and_limits_are_the_ones_both_sides_read` | guard |
+| MP-V2 | — | Every reply example is what the types write | vector | `the_reply_examples_are_what_the_types_write` | guard |
+| MP-R1 | Gives each reason in the vector: padded, blank, new lines, tabs, NUL, bidi overrides, zero-width marks, Markdown, 280 and 281 characters | Shown as the vector says; 281 refused with its words | rule, vector | `reasons_read_as_the_vectors_say` | stub returns the text as given |
+| MP-R2 | Proposes the same server renamed, respaced and as JSON; different servers; two servers in either order; one with secrets | Same key for the same server, different for different, order-free, never holding the secret | rule | `a_proposal_is_known_by_what_it_would_run_not_its_name_or_spelling` | stub key is empty |
+| MP-E1 | Proposes `ACME_TOKEN=… npx -y @acme/notes-mcp --api-key …` with a reason | A `mcp-proposal-` question, human-only, "Add an MCP server?", Add / Don't add; its text holds everything Settings shows for that text, both notes' words, the reason last after "In the agent's words:"; no secret; files unchanged; no graff add; the call waits; Awaiting input | engine | `a_proposal_raises_a_human_only_question_with_the_settings_preview_and_writes_nothing` | not permitted on the token |
+| MP-E2 | The person presses Add | One `graff mcp add -` in the project with exactly those servers on stdin; `added` with scope, savedTo, `notes-mcp: ready`; no secret; question closed; Working | engine | `the_persons_add_writes_exactly_the_previewed_servers_and_tells_the_agent` | same |
+| MP-E3 | The agent answers Add through its token (with and without `fromAgent: false`), and an agent's answer written as this computer's | Each Rejected: "this prompt requires human approval in the Harness UI"; nothing added; question open; the call waits | engine, refusal | `an_agent_cannot_approve_a_proposal_from_its_own_chat_or_another` | same |
+| MP-E4 | Another device answers Add, synced into the doc and relayed, remote control on | Rejected with the other-device words; nothing added; question open | engine, refusal | `another_device_cannot_approve_a_proposal` | same (and today another device's answer is Applied) |
+| MP-E5 | Don't add; then Cancel question on a second proposal | `declined` both times; questions close; the turn goes on (Working, one run, later text lands) | engine | `dont_add_and_cancel_question_decline_without_stopping_the_turn` | same |
+| MP-E6 | Answers `add`, `Add `, Add plus a label, typed words, typed JSON, Add on another question id | Each `declined`; nothing added | engine, refusal | `only_exactly_add_adds` | same |
+| MP-E7 | Nobody answers (`waitMs` 300) | `timedOut`; question closes; a late Add Rejected "no longer open"; nothing added | engine, failure | `an_unanswered_proposal_times_out_and_a_late_add_adds_nothing` | same |
+| MP-E8 | The person stops the turn | `withdrawn` with "The turn was stopped…"; question closes; a late Add Rejected | engine, failure | `stopping_the_turn_withdraws_the_proposal` | same |
+| MP-E9 | The agent's call goes away | Question closes; an Add Rejected "no longer open" | engine, failure | `when_the_agents_call_goes_away_the_question_closes_and_adds_nothing` | same |
+| MP-E10 | The engine restarts with a proposal open | Question closed at start; an Add Rejected "no longer open"; no turn started | engine, state | `a_proposal_open_at_a_restart_adds_nothing_afterwards` | same |
+| MP-E11 | A second proposal while one is open; the first resent with its id; another chat's own | Second refused `proposal_open`; the resend joins (one question, both get `added`, one graff add); the other chat asks separately | engine, refusal | `one_open_proposal_per_chat_and_a_resent_call_joins_it` | same |
+| MP-E12 | Proposes a declined server again, renamed in JSON; after an agent's message; after the person's | Refused `declined_here` until the person writes; then asked | engine, state | `a_server_not_added_is_not_proposed_again_until_the_person_writes` | same |
+| MP-E13 | Three proposals end without an add (Don't add, Cancel, timeout) | A fourth refused `paused_here`; after the person writes, asked | engine, state | `three_proposals_that_end_without_an_add_pause_the_chat_until_the_person_writes` | same |
+| MP-E14 | Proposes shell syntax, blank, 33 servers, over 64 KB, `claude mcp add …`, a name in use, a 281-character reason; sends `cwd`, `previewId`, `targetDeviceId` | The parser's code and words; Settings' name-in-use words; reason words; unknown-field errors quoting no value; no question, no graff add, files unchanged | engine, failure, refusal | `a_proposal_that_does_not_read_returns_the_parsers_words_and_raises_nothing` | same |
+| MP-E15 | In a chat with no project: `project`; no scope. With a project: no scope | Pick-a-project words; then all projects (`~/.codegraff/mcp.json`, `--everywhere`, no secrets-in-project note); then the project's `.mcp.json` | engine | `where_a_proposal_is_saved_follows_the_chats_project` | same |
+| MP-E16 | Proposes in a chat with no run, another device's chat, a missing chat, after the turn ended | `no_turn`; "another device"; "chat not found"; `no_turn` | engine, refusal | `a_proposal_needs_a_running_turn_in_a_chat_on_this_device` | same |
+| MP-E17 | Proposes two servers with URL, header, flag and env secrets; graff fails echoing two | `failed` with masked words naming both; no secret in the question, transcript, journal, reply or any file under the engine's data folder | engine, failure | `no_secret_reaches_the_reply_the_question_the_journal_or_the_engines_files` | same |
+| MP-E18 | Someone adds `notes-mcp` in Settings before the person's Add | `failed` with Settings' name-in-use words; no graff add | engine, failure | `a_name_taken_before_the_person_answers_is_not_overwritten` | same |
+| MP-E19 | After an add, the turn ends and the person writes | A fresh agent run starts (two runs) | engine, state | `after_an_add_the_chats_next_turn_starts_a_fresh_agent` | same (and today the parked run takes it) |
+| MR-2 | The token calls `ProposeMcpServer`, the three slice 1 methods, and queues `respondInput` with `fromAgent: false`; the relay gets all four | Propose passes unchanged; the three not permitted; all four not forwardable; `fromAgent` forced true | refusal | `an_agent_token_may_propose_a_server_but_never_preview_add_or_remove_it` (`mcp_server_config.rs`) | not permitted on the token |
+| MZ-1 | Lists the tools from a chat and from a terminal | `propose_mcp_server` last, its schema (text 1–65536, name ≤ 64, scope project/user, reason ≤ 280, only text required, no extra fields), no annotations, a description that says it asks the person, only the person adds, it never adds, next turn; not offered from a terminal | tool | `mcp propose: the catalog offers propose_mcp_server to a chat with its schema and what it does`; `mcp catalog: …` (34 tools) | not in the catalog |
+| MZ-2 | Calls it with each vector request | Exactly the vector's params, its own chat, a fresh `id` per call | tool, vector | `mcp propose: the tool sends the engine exactly the vector's request, for its own chat, with a fresh id` | unknown tool |
+| MZ-3 | Passes `chat`, `chatId`, `cwd`, `previewId`, `waitMs`, `targetDeviceId`, a bad scope, no text; or has no chat | Each refused, nothing sent; no chat: "propose_mcp_server needs a chat context…" | tool, refusal | `mcp propose: the destination, the folder and the wait are never the caller's` | unknown tool |
+| MZ-4 | The engine answers each vector reply | The tool result is the vector's text and isError; no secret from the text | tool, vector | `mcp propose: each engine answer becomes the vector's tool result, and no secret is in any` | unknown tool |
+| MZ-5 | The engine errors; the link's deadline | The engine's words as the error; the call waits at least 10 min 30 s, others 90 s | tool | `mcp propose: an engine error is the tool's error, and the call outlasts the engine's wait for the person` | stub deadline is 90 s |
+| MS-P0 | Renders today's card with a proposal (window, fullscreen; Light, Dark) | The Before images | scene | `scenes/mcp-propose.json`, `scenes/mcp-propose-dark.json` | passes: they are the Before |
+
+### Blocked on Q1 (not written)
+
+| Id | The person | Then | Layer |
+|---|---|---|---|
+| MU-P1 | Opens a chat with a proposal | The card shows name, transport, command and arguments or URL, setting and header names with values hidden, where it is saved, both notes, and the reason in a block labelled as the agent's; no free-text answer; Markdown in the reason drawn literally; the transcript chip shows plain words | UI tree, vector |
+| MU-P2 | Measures the card | Add, Don't add and any link are 32 pt targets; type is 11, 12 or 13 pt | UI tree |
+| MU-P3 | Clicks Add, or presses its key | One `respondInput` with `["Add"]` for that question; nothing else sent | UI tree |
+| MU-P4 | Clicks Don't add, Cancel, presses Escape | A decline or dismissal that doesn't stop the turn | UI tree |
+| MU-P5 | Leaves the chat and comes back; another pane; a restart | The card stays until answered; after a restart it is gone (P12) | UI tree, state |
+| MU-P6 | Answer rejected (another device, closed) | The host's words, from #350's outcome path or the card's own | UI tree, failure |
+| MS-P1 | The After steps in the two scenes: the card, Add pressed, the added row | Light and Dark, window and fullscreen | scene |
+
+## Not covered by slice 2
+
+- Giving `harness mcp` to agents other than graff (slice 3).
+- A server list or remove tool for agents (E4).
+- Approval from a phone (Q3).
+- Tracing output (see Threats).
+- Pausing across chats: the limits are per chat; an agent with a shell
+  can name other chats with running turns on this device.
+
+## Open questions
+
+1. **Q1. The card.** A structured field on `UserInputQuestion` and a
+   proposal variant of the question panel (what MU-P1 to MU-P6 assume), or
+   today's card with the Markdown text (the Before images: free-text
+   answer, Cancel question, 13.5 pt rows, a chip showing Markdown source)?
+   The engine tests hold either way.
+2. **Q2. The wait.** 10 minutes blocking the agent's tool call, or a
+   shorter wait with the outcome delivered later as a message in the chat
+   (as `send_message` replies arrive)? graff's own MCP tool-call timeout
+   isn't known here; if it is shorter, the agent sees graff's error while
+   the question stays open (P12 closes it only when the call goes away).
+3. **Q3. A phone's Add.** Refused here (P2). Should a person's answer from
+   their own approved device count?
+4. **Q4. Fresh agent after an add (P9)**: this chat only, or every parked
+   graff in the project (project-level) or on the device (user-level)?
+   Does graff reload MCP config between prompts on its own (codegraff)?
+5. **Q5. The repeat rule (P7)**: "until the person writes in that chat",
+   or a cool-down, or a count per day?
+
+## Commands
+
+From the repository root (Rust) and `apps/nano` (Zig):
+
+```bash
+CARGO_TARGET_DIR=$PWD/target scripts/heavy-build.sh cargo test -p harness-proto --test mcp_propose_vectors
+CARGO_TARGET_DIR=$PWD/target scripts/heavy-build.sh cargo test -p harness-engine --test mcp_propose
+CARGO_TARGET_DIR=$PWD/target scripts/heavy-build.sh cargo test -p harness-engine --test mcp_server_config an_agent_token
+../../scripts/heavy-build.sh zig build test-build -Dtest-filter="mcp "
+zig-out/bin/test 2>&1 | cat
+../../scripts/heavy-build.sh zig build snap -- scenes/mcp-propose.json /tmp/mcp-propose-snap
+../../scripts/heavy-build.sh zig build snap -- scenes/mcp-propose-dark.json /tmp/mcp-propose-snap-dark
+```

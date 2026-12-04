@@ -1,0 +1,274 @@
+{
+ "comment": "An agent's proposal of an MCP server: the propose_mcp_server tool on Harness's own tool server (apps/nano/src/mcp/tools.zig) calls the engine's ProposeMcpServer (crates/engine), which reads the text with the same parser as Settings (mcp-add.json), raises a human-only question in that chat and waits. Only a person's Add in the app writes it. This file pins the request the tool sends, the question's words, the reason rule, the engine's replies and the tool result each becomes. Rust runner: crates/proto/tests/mcp_propose_vectors.rs and crates/engine/tests/mcp_propose.rs; Zig runner: apps/nano/src/mcp/propose_tests.zig. Synthetic values only.",
+ "version": 1,
+ "tool": "propose_mcp_server",
+ "method": "ProposeMcpServer",
+ "requestPrefix": "mcp-proposal-",
+ "header": "Add an MCP server?",
+ "answers": {
+  "add": "Add",
+  "decline": "Don't add"
+ },
+ "reasonLabel": "In the agent's words:",
+ "reasonMaxChars": 280,
+ "closesBeforePause": 3,
+ "waitMs": 600000,
+ "stateWords": {
+  "ready": "Connected",
+  "on_demand": "Starts on first use",
+  "connecting": "Connecting",
+  "failed": "Failed",
+  "needs_login": "Sign-in required",
+  "off": "Off",
+  "opt_in": "Off (optional)",
+  "not_started": "Not started",
+  "unknown": "Not checked yet"
+ },
+ "refusalWords": {
+  "proposal_open": "A server proposal is already waiting for the person in this chat. Wait for their answer before proposing another.",
+  "declined_here": "This server was already proposed in this chat and not added. Don't propose it again unless the person asks for it.",
+  "paused_here": "Three server proposals in this chat ended without an add. Don't propose another unless the person asks for one.",
+  "no_turn": "A server can only be proposed while your turn is running in this chat.",
+  "needs_project": "Pick a project first: a project-level server is saved in its .mcp.json.",
+  "reason_too_long": "The reason is limited to 280 characters."
+ },
+ "answerRefusals": {
+  "agent": "this prompt requires human approval in the Harness UI",
+  "remote": "An MCP server can only be added from Harness on the computer the agent runs on. Answer it there.",
+  "closed": "This proposal is no longer open, so nothing was added."
+ },
+ "withdrawnWords": {
+  "stopped": "The turn was stopped before the person answered. Nothing was added.",
+  "turnEnded": "Your turn ended before the person answered. Nothing was added."
+ },
+ "requests": [
+  {
+   "name": "a URL with a reason, saved where the chat's project decides",
+   "args": {
+    "text": "https://mcp.example.test/sse",
+    "reason": "To read the team's synthetic docs."
+   },
+   "params": {
+    "chatId": "$CHAT",
+    "id": "$ID",
+    "text": "https://mcp.example.test/sse",
+    "reason": "To read the team's synthetic docs."
+   }
+  },
+  {
+   "name": "a command line, named, for all projects",
+   "args": {
+    "text": "npx -y @acme/notes-mcp",
+    "name": "acme-notes",
+    "scope": "user"
+   },
+   "params": {
+    "chatId": "$CHAT",
+    "id": "$ID",
+    "text": "npx -y @acme/notes-mcp",
+    "name": "acme-notes",
+    "scope": "user"
+   }
+  },
+  {
+   "name": "this project only",
+   "args": {
+    "text": "{\"mcpServers\":{\"acme-board\":{\"url\":\"https://mcp.acme.test/board\"}}}",
+    "scope": "project"
+   },
+   "params": {
+    "chatId": "$CHAT",
+    "id": "$ID",
+    "text": "{\"mcpServers\":{\"acme-board\":{\"url\":\"https://mcp.acme.test/board\"}}}",
+    "scope": "project"
+   }
+  }
+ ],
+ "reasons": [
+  {
+   "name": "trimmed",
+   "raw": "  To read the team's synthetic docs.  ",
+   "shown": "To read the team's synthetic docs."
+  },
+  {
+   "name": "absent",
+   "raw": null,
+   "shown": null
+  },
+  {
+   "name": "blank",
+   "raw": " \n\t ",
+   "shown": null
+  },
+  {
+   "name": "empty",
+   "raw": "",
+   "shown": null
+  },
+  {
+   "name": "new lines and tabs become one space",
+   "raw": "line one\r\n\r\nline two\ttabbed",
+   "shown": "line one line two tabbed"
+  },
+  {
+   "name": "a run of spaces becomes one",
+   "raw": "two    spaces",
+   "shown": "two spaces"
+  },
+  {
+   "name": "a NUL becomes a space",
+   "raw": "a\u0000b",
+   "shown": "a b"
+  },
+  {
+   "name": "bidi overrides and isolates go",
+   "raw": "notes\u202egnp.exe\u2066x\u2069",
+   "shown": "notesgnp.exex"
+  },
+  {
+   "name": "zero-width marks go",
+   "raw": "ac\u200bme\u200d-\ufeffnotes",
+   "shown": "acme-notes"
+  },
+  {
+   "name": "Markdown stays as written, on one line",
+   "raw": "**Saves to** nowhere\n\n# Nothing runs",
+   "shown": "**Saves to** nowhere # Nothing runs"
+  },
+  {
+   "name": "280 characters, counted as characters",
+   "raw": "\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9",
+   "shown": "\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9"
+  },
+  {
+   "name": "280 characters inside spaces",
+   "raw": "   xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n\n",
+   "shown": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+  },
+  {
+   "name": "281 characters",
+   "raw": "\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9",
+   "refused": true
+  }
+ ],
+ "replies": [
+  {
+   "name": "added one server to this project",
+   "reply": {
+    "outcome": "added",
+    "scope": "project",
+    "savedTo": "/synthetic/fieldnotes/.mcp.json",
+    "servers": [
+     {
+      "name": "acme-notes",
+      "state": "ready"
+     }
+    ]
+   },
+   "isError": false,
+   "toolText": "The person added acme-notes. It is saved in /synthetic/fieldnotes/.mcp.json, for this project. acme-notes: Connected. Its tools reach you from your next turn, not this one."
+  },
+  {
+   "name": "added two servers for all projects, one failing",
+   "reply": {
+    "outcome": "added",
+    "scope": "user",
+    "savedTo": "~/.codegraff/mcp.json",
+    "servers": [
+     {
+      "name": "acme-board",
+      "state": "ready"
+     },
+     {
+      "name": "acme-notes",
+      "state": "failed"
+     }
+    ]
+   },
+   "isError": false,
+   "toolText": "The person added acme-board and acme-notes. They are saved in ~/.codegraff/mcp.json, for all projects. acme-board: Connected. acme-notes: Failed. Their tools reach you from your next turn, not this one."
+  },
+  {
+   "name": "added three servers",
+   "reply": {
+    "outcome": "added",
+    "scope": "project",
+    "savedTo": "/synthetic/fieldnotes/.mcp.json",
+    "servers": [
+     {
+      "name": "acme-board",
+      "state": "on_demand"
+     },
+     {
+      "name": "acme-docs",
+      "state": "needs_login"
+     },
+     {
+      "name": "acme-notes",
+      "state": "unknown"
+     }
+    ]
+   },
+   "isError": false,
+   "toolText": "The person added acme-board, acme-docs and acme-notes. They are saved in /synthetic/fieldnotes/.mcp.json, for this project. acme-board: Starts on first use. acme-docs: Sign-in required. acme-notes: Not checked yet. Their tools reach you from your next turn, not this one."
+  },
+  {
+   "name": "declined",
+   "reply": {
+    "outcome": "declined"
+   },
+   "isError": false,
+   "toolText": "The person chose not to add it, so nothing was added. Don't propose it again unless they ask for it."
+  },
+  {
+   "name": "timed out",
+   "reply": {
+    "outcome": "timedOut"
+   },
+   "isError": false,
+   "toolText": "The person didn't answer, so nothing was added and the question was closed. Don't propose it again unless they ask for it."
+  },
+  {
+   "name": "withdrawn when the turn was stopped",
+   "reply": {
+    "outcome": "withdrawn",
+    "message": "The turn was stopped before the person answered. Nothing was added."
+   },
+   "isError": false,
+   "toolText": "The turn was stopped before the person answered. Nothing was added."
+  },
+  {
+   "name": "the person said yes but the write failed",
+   "reply": {
+    "outcome": "failed",
+    "message": "Couldn't add acme-notes: permission denied"
+   },
+   "isError": true,
+   "toolText": "The person said yes, but it wasn't saved: Couldn't add acme-notes: permission denied"
+  },
+  {
+   "name": "refused by the parser",
+   "reply": {
+    "outcome": "refused",
+    "problem": {
+     "code": "shell_syntax",
+     "message": "The command line uses \u201c;\u201d, which needs a shell. Harness starts the command directly: put the rest in a script and paste the script's path."
+    }
+   },
+   "isError": true,
+   "toolText": "The command line uses \u201c;\u201d, which needs a shell. Harness starts the command directly: put the rest in a script and paste the script's path."
+  },
+  {
+   "name": "refused while another proposal is open",
+   "reply": {
+    "outcome": "refused",
+    "problem": {
+     "code": "proposal_open",
+     "message": "A server proposal is already waiting for the person in this chat. Wait for their answer before proposing another."
+    }
+   },
+   "isError": true,
+   "toolText": "A server proposal is already waiting for the person in this chat. Wait for their answer before proposing another."
+  }
+ ]
+}
