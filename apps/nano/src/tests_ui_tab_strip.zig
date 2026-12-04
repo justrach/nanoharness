@@ -2599,3 +2599,181 @@ test "top tab agent marks refresh Graff routes in the narrow fullscreen peek" {
     _ = try changed.attentionDot(&h);
     try testing.expectEqual(@as(?view_status.State, .needs_you), drawnFor(drawn.items, .tab, "a"));
 }
+
+const StackMark = struct {
+    name: @import("icons.zig").Name,
+    index: usize,
+
+    const candidates = [_][]const u8{
+        "graff-mark",    "openai-mark", "claude-mark",     "cursor-mark", "devin-mark",
+        "opencode-mark", "widget",      "chat-round-line",
+    };
+
+    fn fromBytes(bytes: []const u8) ?@import("icons.zig").Name {
+        inline for (candidates) |name| {
+            if (std.mem.eql(u8, bytes, @import("icons_svg").get(name))) return @field(@import("icons.zig").Name, name);
+        }
+        return null;
+    }
+};
+
+fn expectAgentTabStack(h: *Harness, tab: BrandedTopTab, front: @import("icons.zig").Name, rear_count: usize) !std.ArrayList(StackMark) {
+    // Children in a tab paint in tree order. Gather only the leading images
+    // in this tab, including the fallback glyphs an empty pane might add.
+    var marks: std.ArrayList(StackMark) = .empty;
+    errdefer marks.deinit(testing.allocator);
+    for (h.t.ctx.nodes.items, 0..) |node, ix| switch (node.content) {
+        .image => |im| {
+            if (im.source != .encoded or node.rect.x + node.rect.w > tab.title.x + 0.1 or !tab.shows(h, ix)) continue;
+            const name = StackMark.fromBytes(im.source.encoded) orelse continue;
+            try marks.append(testing.allocator, .{ .name = name, .index = ix });
+        },
+        else => {},
+    };
+
+    try testing.expectEqual(rear_count + 1, marks.items.len);
+    try testing.expectEqual(front, marks.items[rear_count].name);
+    for (marks.items, 0..) |mark, i| {
+        try testing.expect(mark.name != .widget and mark.name != .@"chat-round-line");
+        for (marks.items[0..i]) |earlier| try testing.expect(earlier.name != mark.name);
+    }
+    return marks;
+}
+
+fn expectStackContains(marks: []const StackMark, name: @import("icons.zig").Name) !void {
+    for (marks) |mark| if (mark.name == name) return;
+    std.debug.print("missing {s} in the workspace tab stack\n", .{@tagName(name)});
+    return error.MissingStackMark;
+}
+
+fn stackTile(h: *Harness, tab: BrandedTopTab, mark: StackMark) !struct { rect: ui.Rect, rotation: f32 } {
+    const nodes = h.t.ctx.nodes.items;
+    var at = nodes[mark.index].parent;
+    while (at != tab.index) : (at = nodes[at].parent) {
+        const node = nodes[at];
+        const bg = node.style.background orelse continue;
+        if (bg.a > 0 and node.style.radius > 0) return .{ .rect = node.rect, .rotation = node.style.rotation };
+    }
+    return error.MissingRoundedAgentTile;
+}
+
+test "workspace agent tile stack overlaps on a diagonal and keeps its attention dot" {
+    const view_status = @import("view_status.zig");
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    h.a.settings.applyUiMode(.zen);
+    try replace(&h.a.chats,
+        \\[{ "id":"a", "title":"Cedar", "config":{"harness":"graff"} },
+        \\ { "id":"b", "title":"Maple", "config":{"harness":"claude-code"} }]
+    );
+    h.a.splitOpening(.horizontal, "b");
+    try replace(&h.a.sessions,
+        \\[{ "chatId":"a", "status":"awaitingInput" }]
+    );
+    h.a.sessions.items[0].updated_ms = h.a.nowMs();
+    var drawn: std.ArrayList(view_status.Drawn) = .empty;
+    defer drawn.deinit(testing.allocator);
+    view_status.test_drawn = &drawn;
+    defer view_status.test_drawn = null;
+    h.t.settle(2);
+
+    const tab = try BrandedTopTab.find(&h, "Maple");
+    const dot = try tab.attentionDot(&h);
+    try testing.expectEqual(@as(?view_status.State, .needs_you), drawnFor(drawn.items, .tab, "a"));
+    try testing.expect(drawnFor(drawn.items, .tab, "b") == null);
+    var marks = try expectAgentTabStack(&h, tab, .@"claude-mark", 1);
+    defer marks.deinit(testing.allocator);
+    try testing.expectEqual(@import("icons.zig").Name.@"graff-mark", marks.items[0].name);
+    const rear = try stackTile(&h, tab, marks.items[0]);
+    const front = try stackTile(&h, tab, marks.items[1]);
+    const overlap = rear.rect.intersect(front.rect);
+    try testing.expect(overlap.w > 0 and overlap.h > 0);
+    try testing.expect(rear.rect.x + rear.rect.w / 2 != front.rect.x + front.rect.w / 2);
+    try testing.expect(rear.rect.y + rear.rect.h / 2 != front.rect.y + front.rect.h / 2);
+    try testing.expect(rear.rotation != 0 or front.rotation != 0);
+    try testing.expect(dot.x + dot.w <= tab.title.x + 0.1);
+}
+
+test "workspace agent tile stack follows the focused title and caps the number of marks" {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    h.a.settings.applyUiMode(.zen);
+    try replace(&h.a.chats,
+        \\[{ "id":"a", "title":"Cedar", "config":{"harness":"graff"} },
+        \\ { "id":"b", "title":"Maple", "config":{"harness":"claude-code"} },
+        \\ { "id":"c", "title":"Juniper", "config":{"harness":"codex"} },
+        \\ { "id":"d", "title":"Willow", "config":{"harness":"cursor"} },
+        \\ { "id":"e", "title":"Fir", "config":{"harness":"devin"} }]
+    );
+    openBrandedTopTab(&h, "e");
+    h.a.showTab(0);
+    h.a.splitOpening(.vertical, "b");
+    h.a.splitOpening(.vertical, "c");
+    h.t.settle(2);
+
+    var three = try expectAgentTabStack(&h, try BrandedTopTab.find(&h, "Juniper"), .@"openai-mark", 2);
+    defer three.deinit(testing.allocator);
+    try expectStackContains(three.items, .@"graff-mark");
+    try expectStackContains(three.items, .@"claude-mark");
+
+    h.a.splitOpening(.vertical, "d");
+    h.t.settle(2);
+    try testing.expectEqual(@as(usize, 4), h.a.tabs.layout().?.panes.items.len);
+    var four = try expectAgentTabStack(&h, try BrandedTopTab.find(&h, "Willow"), .@"cursor-mark", 2);
+    defer four.deinit(testing.allocator);
+    for (four.items[0..2]) |mark| try expectStackContains(three.items, mark.name);
+
+    h.a.focusPane(0);
+    h.t.settle(2);
+    var active = try expectAgentTabStack(&h, try BrandedTopTab.find(&h, "Cedar"), .@"graff-mark", 2);
+    defer active.deinit(testing.allocator);
+    h.press(@import("shortcuts.zig").zoom_pane);
+    h.t.settle(2);
+    try testing.expect(h.a.tabs.layout().?.zoomed);
+    var zoomed = try expectAgentTabStack(&h, try BrandedTopTab.find(&h, "Cedar"), .@"graff-mark", 2);
+    defer zoomed.deinit(testing.allocator);
+    for (zoomed.items, active.items) |mark, previous| try testing.expectEqual(previous.name, mark.name);
+    h.press(@import("shortcuts.zig").zoom_pane);
+    h.t.settle(2);
+    try testing.expect(!h.a.tabs.layout().?.zoomed);
+    h.a.showTab(1);
+    h.t.settle(2);
+    var parked = try expectAgentTabStack(&h, try BrandedTopTab.find(&h, "Cedar"), .@"graff-mark", 2);
+    defer parked.deinit(testing.allocator);
+    for (parked.items, active.items) |mark, previous| try testing.expectEqual(previous.name, mark.name);
+}
+
+test "workspace agent tile stack ignores blank panes, duplicate brands, and parked pane tabs" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    h.a.settings.applyUiMode(.zen);
+    try replace(&h.a.chats,
+        \\[{ "id":"a", "title":"Cedar", "config":{"harness":"graff","model":"chatgpt-new/synthetic"} },
+        \\ { "id":"b", "title":"Maple", "config":{"harness":"codex"} },
+        \\ { "id":"c", "title":"Juniper", "config":{"harness":"claude-code"} },
+        \\ { "id":"d", "title":"Willow", "config":{"harness":"cursor"} }]
+    );
+    h.a.splitOpening(.vertical, "b");
+    h.a.splitOpening(.vertical, "c");
+    h.a.addChatTab(false);
+    h.a.openChat("d", null);
+    h.t.settle(2);
+    try testing.expectEqualStrings("c", h.a.tabs.layout().?.groups[2].items.items[0].chat.?);
+    h.a.splitPane(.vertical);
+    h.t.settle(2);
+    try testing.expect(h.a.selected == null);
+
+    var blank = try expectAgentTabStack(&h, try BrandedTopTab.find(&h, "Willow"), .@"cursor-mark", 1);
+    defer blank.deinit(testing.allocator);
+    try expectStackContains(blank.items, .@"openai-mark");
+
+    h.a.focusPane(2);
+    h.a.showPaneTab(0);
+    h.t.settle(2);
+    var switched = try expectAgentTabStack(&h, try BrandedTopTab.find(&h, "Juniper"), .@"claude-mark", 1);
+    defer switched.deinit(testing.allocator);
+    try expectStackContains(switched.items, .@"openai-mark");
+}
