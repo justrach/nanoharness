@@ -2106,22 +2106,16 @@ fn browseTabBar() !void {
             }
         } else if (r.y >= chrome.header_height - 0.5 and r.y < h.a.view.chrome.y and @abs(r.h - chrome.tab_height) < 0.5 and @abs(node.style.radius - 6) < 0.5) {
             const bg = node.style.background orelse return error.MissingPaneHeaderBackground;
-            // The focused pane gets an inset rule along the flat header.
-            try testing.expectEqual(@as(f32, 0), bg.a);
-            try testing.expect(node.style.border == null);
+            // The focused pane is tinted below the raised workspace pill.
             try testing.expectEqual(@as(usize, 0), node.style.shadows.len);
-            var child = node.first_child;
-            const has_focus_rule = while (child != std.math.maxInt(u32)) {
-                const item = h.t.ctx.nodes.items[child];
-                const marker = item.rect;
-                if (item.style.background != null and marker.h == 2 and marker.w > 0 and
-                    marker.x > r.x and @abs(marker.y + marker.h - (r.y + r.h)) < 0.5) break true;
-                child = item.next;
-            } else false;
-            if (has_focus_rule) {
+            if (bg.a > 0) {
+                try testing.expect(bg.a < 0.5);
+                try testing.expect(node.style.border != null);
                 pane_active += 1;
                 pane_active_x = r.x;
             } else {
+                try testing.expectEqual(@as(f32, 0), bg.a);
+                try testing.expect(node.style.border == null);
                 pane_inactive += 1;
                 pane_inactive_x = r.x;
             }
