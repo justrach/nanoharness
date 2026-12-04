@@ -157,7 +157,7 @@ fn paintNode(c: *Context, out: *std.ArrayList(metal.Instance), index: u32, clip_
         // Glass takes the background's place.
         const fill: ?types.Color = if (st.glass != null) null else st.background;
         if (st.glass) |g| push(c, out, glass.instance(glass.material(g, rect4[2], rect4[3], c.theme.dark, c.scale), rect4, st.radius, clip4, opacity));
-        if (fill != null or st.border != null) push(c, out, .{
+        if (fill != null or st.border != null) paintQuad(c, out, .{
             .rect = rect4,
             .color = metal.color4((fill orelse types.Color.transparent).alpha(opacity)),
             .border_color = metal.color4((st.border orelse types.Color.transparent).alpha(opacity)),
@@ -167,7 +167,7 @@ fn paintNode(c: *Context, out: *std.ArrayList(metal.Instance), index: u32, clip_
             // and its y a gradient (`gpu.gradientUv`).
             .uv = if (fill != null and st.gradient_stops.len > 0) gradientStops(c, &st, rect4, opacity) else metal.gradientUv(st.border_dashed, if (fill != null and st.gradient != null) st.gradient.?.alpha(opacity) else null),
             .clip = clip4,
-        });
+        }, st.clip_corners);
         switch (n.content) {
             .text => |*t| paintText(c, out, index, n, t, clip4, opacity, selectable, moving),
             .icon => |ic| if (c.text.atlas.symbol(ic.name, ic.size, @backingInt(ic.weight))) |sp| {
@@ -306,6 +306,28 @@ fn paintNode(c: *Context, out: *std.ArrayList(metal.Instance), index: u32, clip_
                 }
             }
         }
+    }
+}
+
+fn paintQuad(c: *Context, out: *std.ArrayList(metal.Instance), quad: metal.Instance, corners: u4) void {
+    if (corners == 15 or quad.radius == 0) return push(c, out, quad);
+    if (corners == 0) {
+        var square = quad;
+        square.radius = 0;
+        return push(c, out, square);
+    }
+
+    // Clip copies of the same quad so the border follows the exterior, with
+    // no new stroke at the seams. Snap the cuts between physical pixels.
+    const mid_x = snap(quad.rect[0] + quad.rect[2] / 2, c.scale);
+    const mid_y = snap(quad.rect[1] + quad.rect[3] / 2, c.scale);
+    for ([_]u4{ 1, 2, 8, 4 }, 0..) |bit, i| {
+        var quarter = quad;
+        if (i % 2 == 0) quarter.clip[2] = @min(quarter.clip[2], mid_x) else quarter.clip[0] = @max(quarter.clip[0], mid_x);
+        if (i < 2) quarter.clip[3] = @min(quarter.clip[3], mid_y) else quarter.clip[1] = @max(quarter.clip[1], mid_y);
+        if (quarter.clip[0] >= quarter.clip[2] or quarter.clip[1] >= quarter.clip[3]) continue;
+        if (corners & bit == 0) quarter.radius = 0;
+        push(c, out, quarter);
     }
 }
 

@@ -407,7 +407,8 @@ fn paneHeaderRow(c: *ui.Context, a: *App, k: theme.Colors, lane: Layout, widths:
             if (tbm.glide(c, "pane-header-focus", r, instant)) |g| {
                 a.view.strip.glide = g;
                 ui.key(c, "pane-header-focus");
-                var hl = ui.div(c).fixed().offset(g.x, g.y).size(g.w, g.h).rounded(6).layer(2);
+                const corners = panel_chrome.paneCorners(focus.chat, strip.chatCount(a));
+                var hl = ui.div(c).fixed().offset(g.x, g.y).size(g.w, g.h).roundedCorners(6, corners).layer(2);
                 hl = applyTabBox(hl, k, paneHeaderStyle(k, true), true);
                 hl.end();
             }
@@ -1045,7 +1046,11 @@ fn slotBox(c: *ui.Context, a: *App, k: theme.Colors, target: strip.Panel, ix: us
     // between panes one box glides there instead (`draw`) and slots are plain.
     const boxed = on and !(target == .chat and a.view.strip.glide != null);
     const radius: f32 = if (target == .chat and !pane_row) chrome.tab_height / 2 else 6;
-    var box = ui.div(c).row().size(width, chrome.tab_height).pl(7).pr(bar.trail_pad).gap(6).itemsCenter().rounded(radius).clip().control();
+    var box = ui.div(c).row().size(width, chrome.tab_height).pl(7).pr(bar.trail_pad).gap(6).itemsCenter().clip().control();
+    box = if (pane_row and target == .chat)
+        box.roundedCorners(radius, panel_chrome.paneCorners(target.chat, strip.chatCount(a)))
+    else
+        box.rounded(radius);
     if (github_child and on) {
         box = box.bg(k.background);
     } else {

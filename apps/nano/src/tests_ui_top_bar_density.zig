@@ -315,6 +315,41 @@ fn initSplit(h: *Harness) !void {
     h.t.settle(1);
 }
 
+test "top bar density: horizontal split corners round only the outer sides of the pane group" {
+    var h: Harness = undefined;
+    try initSplit(&h);
+    defer h.deinit();
+    h.a.splitOpening(.horizontal, "c");
+    h.a.focusPane(1);
+    h.t.settle(1);
+    try testing.expectEqual(@as(usize, 3), h.a.tabs.layout().?.panes.items.len);
+
+    for ([_]bool{ false, true }) |fullscreen| {
+        h.a.setFullScreen(fullscreen);
+        h.t.settle(1);
+        // The pane anchors are read from the preceding frame's layout.
+        h.t.frame();
+        for ([_]u4{ 0b1001, 0, 0b0110 }, 0..) |mask, i| {
+            errdefer std.debug.print("pane {d}, fullscreen={}\n", .{ i, fullscreen });
+            const pane = h.a.view.strip.panes[i];
+            try expectCornersAt(&h, pane.body_rect orelse return error.MissingPaneBody, chrome.zen_radius, mask);
+            if (!fullscreen) {
+                try expectCornersAt(&h, pane.slot_rect orelse return error.MissingPaneHeading, 6, mask);
+            }
+        }
+    }
+}
+
+fn expectCornersAt(h: *Harness, rect: ui.Rect, radius: f32, mask: u4) !void {
+    for (h.t.ctx.nodes.items) |node| {
+        if (node.style.clip and node.style.radius == radius and std.meta.eql(node.rect, rect)) {
+            try testing.expectEqual(mask, node.style.clip_corners);
+            return;
+        }
+    }
+    return error.MissingPaneSurface;
+}
+
 test "top bar density TBD-11: a split tab reads as its focused pane's chat, with a pane count" {
     var h: Harness = undefined;
     try initSplit(&h);

@@ -725,8 +725,9 @@ fn panes(c: *ui.Context, a: *App, k: theme.Colors, s: *tabs.Split, widths: *[tab
     };
     a.view.strip.body_ws = a.tabs.active;
     if (body_glide) |g| {
+        const corners = if (across) panel_chrome.paneCorners(s.focus, s.panes.items.len) else 0b1111;
         ui.key(c, "pane-body-focus");
-        ui.div(c).fixed().offset(g.x, g.y).size(g.w, g.h).rounded(chrome.zen_radius).border(k.accent.alpha(0.45)).borderW(1).layer(1).end();
+        ui.div(c).fixed().offset(g.x, g.y).size(g.w, g.h).roundedCorners(chrome.zen_radius, corners).border(k.accent.alpha(0.45)).borderW(1).layer(1).end();
     }
     for (s.panes.items, s.shares.items, 0..) |chat, share, ix| {
         ui.key(c, c.print("pane-{d}", .{ix}));
@@ -758,6 +759,7 @@ fn panes(c: *ui.Context, a: *App, k: theme.Colors, s: *tabs.Split, widths: *[tab
             // Keyed, so its rectangle is found again next frame (the border's glide).
             ui.key(c, c.print("pane-body-{d}", .{ix}));
             var pane = panel_chrome.bodyForOn(c, k, zen, a.view.full_screen).clip().grow().wFull().h(0);
+            if (across) pane = pane.roundedCorners(chrome.zen_radius, panel_chrome.paneCorners(ix, s.panes.items.len));
             if (ix < tabs.max_panes) a.view.strip.panes[ix].body_rect = c.rects.get(c.node(pane.index).id);
             // While focus moves, one border glides between the panes (below);
             // at rest the focused pane draws its own.
