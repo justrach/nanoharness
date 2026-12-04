@@ -1910,12 +1910,15 @@ mod windows_tests {
         // Only OWNER RIGHTS and SYSTEM on the directory, nothing inherited
         // from the parent; the file inside grants nothing to broad groups
         // (Everyone, Users, Authenticated Users).
+        // .NET Framework calls, not Get-Acl: Windows PowerShell started from
+        // PowerShell 7 (CI's step shell) inherits a PSModulePath whose
+        // Microsoft.PowerShell.Security module it cannot load.
         let quote = |path: &Path| path.to_string_lossy().replace('\'', "''");
         let probe = format!(
             "$sid = [Security.Principal.SecurityIdentifier]; \
-             $dir = Get-Acl -LiteralPath '{}'; \
+             $dir = [IO.Directory]::GetAccessControl('{}'); \
              $dirSids = @($dir.GetAccessRules($true, $true, $sid) | ForEach-Object {{ $_.IdentityReference.Value }}); \
-             $fileSids = @((Get-Acl -LiteralPath '{}').GetAccessRules($true, $true, $sid) | ForEach-Object {{ $_.IdentityReference.Value }}); \
+             $fileSids = @([IO.File]::GetAccessControl('{}').GetAccessRules($true, $true, $sid) | ForEach-Object {{ $_.IdentityReference.Value }}); \
              $private = $dir.AreAccessRulesProtected -and $dirSids.Count -gt 0 -and -not ($dirSids | Where-Object {{ $_ -notin 'S-1-3-4','S-1-5-18' }}); \
              $narrow = $fileSids.Count -gt 0 -and -not ($fileSids | Where-Object {{ $_ -in 'S-1-1-0','S-1-5-32-545','S-1-5-11' }}); \
              Write-Host ('dir: ' + ($dirSids -join ',') + ' file: ' + ($fileSids -join ',')); \
@@ -1924,6 +1927,7 @@ mod windows_tests {
             quote(&file)
         );
         let status = tokio::process::Command::new(powershell())
+            .env_remove("PSModulePath")
             .args([
                 "-NoLogo",
                 "-NoProfile",
