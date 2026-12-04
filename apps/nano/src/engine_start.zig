@@ -229,7 +229,7 @@ fn onUpdateStop(a: *App, _: u64, reply: @import("rpc.zig").Reply) void {
     // let tick/reap observe any child we own before starting another engine.
     s.failed = 0;
     s.last_start = std.math.minInt(i64) / 2;
-    a.engine.reconnect_fast.store(true, .release);
+    a.engine.expectReplacement();
 }
 
 /// Best-effort: relaunching the UI never requires forcibly stopping a process.
@@ -286,7 +286,7 @@ pub fn tick(a: *App) void {
                 s.failed += 1;
                 return;
             };
-            a.engine.wakeReconnect();
+            a.engine.wakeAfterSpawn();
             setStatus(a, .starting);
         },
     }
@@ -480,7 +480,7 @@ test "engine update ignores a stale stamp and only a matching engine reply arms 
         try testing.expectEqual(@as(i64, 2_000_000_000), req.value.object.get("params").?.object.get("pid").?.integer);
         try testing.expect(a.engine.pump());
         try testing.expect(a.engine_start.update_stop_pid == null);
-        try testing.expectEqual(i == 3, a.engine.reconnect_fast.load(.acquire));
+        try testing.expectEqual(i == 3, a.engine.retry_hint.load(.acquire) == .replacing);
         try testing.expectEqual(.connected, a.engine.state);
         try testing.expect(a.engine_start.pid == null);
         try testing.expectEqual(i + 1, a.engine.sent.items.len);
