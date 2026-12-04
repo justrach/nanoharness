@@ -2740,10 +2740,18 @@ test "workspace agent logo stack uses Kimi and Qwen for saved Graff models" {
 
     h.a.focusPane(1);
     h.t.settle(2);
-    var kimi = try expectAgentTabStack(&h, try BrandedTopTab.find(&h, "Maple"), .@"maker-kimi", 2);
+    const kimi_tab = try BrandedTopTab.find(&h, "Maple");
+    var kimi = try expectAgentTabStack(&h, kimi_tab, .@"maker-kimi", 2);
     defer kimi.deinit(testing.allocator);
     try expectStackContains(kimi.items, .@"graff-mark");
     try expectStackContains(kimi.items, .@"maker-qwen");
+    const nodes = h.t.ctx.nodes.items;
+    const active_pill = nodes[kimi_tab.index];
+    try testing.expectApproxEqAbs(active_pill.rect.h / 2, active_pill.style.radius, 0.1);
+    const front = nodes[kimi.items[2].index].rect;
+    const following = nodes[kimi.items[1].index].rect;
+    const overlap = front.intersect(following);
+    try testing.expect(overlap.w > 0 and overlap.w <= 1.5);
 }
 
 test "workspace agent logo stack uses the catalog maker after a Graff model switch" {

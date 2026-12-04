@@ -1724,7 +1724,7 @@ test "zen topbar right-aligns a lone chat caption while two tabs and settings st
         /// The first title-bar pill in node order: the lone chat caption, or the strip's leftmost tab.
         fn firstPill(ctx: *ui.Context) ?ui.Rect {
             for (ctx.nodes.items) |n| {
-                if (n.rect.y < 38 and @abs(n.rect.h - 28) < 0.5 and n.style.radius == 7 and n.style.control) {
+                if (n.rect.y < 38 and @abs(n.rect.h - 28) < 0.5 and n.style.clip and n.style.control) {
                     return n.rect;
                 }
             }

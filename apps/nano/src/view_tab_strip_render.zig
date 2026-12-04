@@ -338,7 +338,7 @@ fn newTab(c: *ui.Context, a: *App, k: theme.Colors) void {
 /// The background follows the laid-out tabs and their overflow chip.
 fn tabTrack(c: *ui.Context, k: theme.Colors) ui.Div {
     return ui.div(c).row().h(chrome.tab_height).gap(tab_gap).itemsCenter()
-        .rounded(9).bg(k.ink(if (k.dark) 0.06 else 0.045));
+        .rounded(chrome.tab_height / 2).bg(k.ink(if (k.dark) 0.06 else 0.045));
 }
 
 /// The slot's pane menu is open on `target` (its chevron says nothing then).
@@ -530,11 +530,20 @@ const agent_logo_size: f32 = 15;
 const agent_stack_sizes = [_]f32{ 16, 13, 12 };
 const agent_stack_offsets = [_]f32{ 0, 13, 23 };
 
+/// Kimi's blue dot sits at the right edge of its artwork.
+fn kimiClearance(marks: []const icons.HarnessMark) f32 {
+    for (marks) |mark| {
+        if (mark.name == .@"maker-kimi") return 2;
+    }
+    return 0;
+}
+
 fn workspaceMarkWidth(box: f32, marks: WorkspaceAgentMarks) f32 {
     return switch (marks.len) {
         0 => box,
         1 => agent_logo_size,
-        else => agent_stack_offsets[marks.len - 1] + agent_stack_sizes[marks.len - 1],
+        // Reserve the same room when focus moves Kimi to the end.
+        else => agent_stack_offsets[marks.len - 1] + agent_stack_sizes[marks.len - 1] + kimiClearance(marks.slice()),
     };
 }
 
@@ -558,7 +567,7 @@ fn workspaceAgentLogos(c: *ui.Context, k: theme.Colors, marks: []const icons.Har
         const mark = marks[i];
         const tier: f32 = @floatFromInt(i);
         const size = if (stacked) agent_stack_sizes[i] else agent_logo_size;
-        const x = if (stacked) agent_stack_offsets[i] else 0;
+        const x = if (stacked) agent_stack_offsets[i] + kimiClearance(marks[0..i]) else 0;
         const y = (height - size) / 2 + if (stacked) 1.5 - tier * 1.5 else 0;
         const ink = switch (mark.name) {
             .@"claude-mark" => ui.Color.hex(if (k.dark) 0xffa482 else 0xa3452a),
@@ -604,7 +613,7 @@ fn agentTabMark(c: *ui.Context, a: *const App, k: theme.Colors, key: []const u8,
 
 /// A split tab's pane count, ticking when it changes (`pane_count_tick`).
 fn countBadge(c: *ui.Context, k: theme.Colors, key: []const u8, n: usize, active: bool) void {
-    var badge = ui.div(c).row().size(badgeWidth(c, n), 16).center().rounded(4).clip()
+    var badge = ui.div(c).row().size(badgeWidth(c, n), 16).center().rounded(8).clip()
         .bg(k.ink(if (k.dark) (if (active) 0.12 else 0.08) else (if (active) 0.08 else 0.06)));
     badge = tip.on(badge, k, .{ .text = c.print("{d} panes", .{n}), .look = .tab });
     defer badge.end();
@@ -657,7 +666,7 @@ fn topWorkspacePill(c: *ui.Context, a: *App, k: theme.Colors, ws: usize, size: P
     ui.key(c, c.print("top-workspace-tab-{d}", .{ws}));
     if (active) a.view.strip.top_active_x = if (c.rects.get(c.peekId(null))) |r| r.x else null;
     const slide = tbm.slide(c, chromeMoving(c, a) or !slide_on);
-    var pill = ui.div(c).row().size(pill_w, size.h).px(8).gap(6).itemsCenter().rounded(8).clip().control().motion(slide);
+    var pill = ui.div(c).row().size(pill_w, size.h).px(8).gap(6).itemsCenter().rounded(size.h / 2).clip().control().motion(slide);
     pill = applyTabBox(pill, k, tabStyle(k, active, false), active);
     defer pill.end();
     // The active pill still owns this part of the peek over the pane header.
@@ -903,6 +912,7 @@ fn slotBox(c: *ui.Context, a: *App, k: theme.Colors, target: strip.Panel, ix: us
     // while a side panel or Files beside it has the workspace's focus.
     const focused_pane = if (target == .chat) strip.same(strip.pickerPanel(a), target) else on;
     const in_split = target == .chat and strip.chatCount(a) > 1;
+    const pane_row = paneRowShown(a);
     const name = strip.title(a, target);
     const github_child = target == .host and @import("app_github_repository.zig").surface(a);
     const computer = if (github_child) c.print("↳ {s}", .{@import("app_github_repository.zig").ownerTitle(a)}) else strip.deviceLabel(a, strip.device(a, target));
@@ -917,7 +927,8 @@ fn slotBox(c: *ui.Context, a: *App, k: theme.Colors, target: strip.Panel, ix: us
     // At rest the focused slot draws the focus box itself; while focus moves
     // between panes one box glides there instead (`draw`) and slots are plain.
     const boxed = on and !(target == .chat and a.view.strip.glide != null);
-    var box = ui.div(c).row().size(width, chrome.tab_height).pl(7).pr(bar.trail_pad).gap(6).itemsCenter().rounded(6).clip().control();
+    const radius: f32 = if (target == .chat and !pane_row) chrome.tab_height / 2 else 6;
+    var box = ui.div(c).row().size(width, chrome.tab_height).pl(7).pr(bar.trail_pad).gap(6).itemsCenter().rounded(radius).clip().control();
     if (github_child and on) {
         box = box.bg(k.background);
     } else {
@@ -955,7 +966,7 @@ fn slotBox(c: *ui.Context, a: *App, k: theme.Colors, target: strip.Panel, ix: us
         const chat = chatOf(a, strip.chatId(a, target.chat));
         // When panes share the top row, the workspace's titled chat carries
         // the fan in its own slot. The separate pane row uses single marks.
-        const workspace_chat = if (in_split and !paneRowShown(a)) workspaceTitleChat(a, ws) else null;
+        const workspace_chat = if (in_split and !pane_row) workspaceTitleChat(a, ws) else null;
         const show_fan = if (chat) |shown|
             if (workspace_chat) |named| std.mem.eql(u8, shown.id, named.id) else false
         else
@@ -1409,7 +1420,8 @@ fn single(c: *ui.Context, a: *App, k: theme.Colors, left: f32) void {
         if (active) a.view.strip.top_pill_w = pill_w;
         if (active) a.view.strip.top_active_x = if (c.rects.get(c.peekId(null))) |r| r.x else null;
         const slide = tbm.slide(c, chromeMoving(c, a) or any_moving);
-        var cap = ui.div(c).row().size(pill_w, size.h).px(8).gap(6).itemsCenter().rounded(7).clip().control().motion(slide);
+        const radius: f32 = if (lone_caption) 7 else size.h / 2;
+        var cap = ui.div(c).row().size(pill_w, size.h).px(8).gap(6).itemsCenter().rounded(radius).clip().control().motion(slide);
         if (!lone_caption) cap = applyTabBox(cap, k, tabStyle(k, active, false), active);
         defer cap.end();
         if (active) {
@@ -1475,7 +1487,7 @@ fn single(c: *ui.Context, a: *App, k: theme.Colors, left: f32) void {
             }
         }
         if (split_badge_text) |txt| {
-            var badge = ui.div(c).row().size(split_badge_w, 16).center().rounded(4)
+            var badge = ui.div(c).row().size(split_badge_w, 16).center().rounded(8)
                 .bg(k.ink(if (k.dark) (if (active) 0.12 else 0.08) else (if (active) 0.08 else 0.06)));
             badge = tip.on(badge, k, .{ .text = c.print("{d} panes", .{panes_n}), .look = .tab });
             defer badge.end();
