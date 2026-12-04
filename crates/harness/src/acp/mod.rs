@@ -559,7 +559,7 @@ fn exo_bridge_programs() -> Vec<PathBuf> {
         .collect()
 }
 
-fn mcp_bridge_program() -> Option<PathBuf> {
+pub(crate) fn mcp_bridge_program() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let stem = exe.file_stem()?;
     if stem == "harness" {
@@ -612,24 +612,59 @@ fn cancel_params(session_id: &str, reason: Option<&str>) -> Value {
 }
 
 fn harness_mcp_servers(harness: HarnessId, origin: Option<&crate::RunOrigin>) -> Value {
-    let (HarnessId::Graff, Some(origin), Some(program)) =
-        (harness, origin, mcp_bridge_program())
-    else {
+    let macos = cfg!(target_os = "macos");
+    // Only looked for when it can matter: graff adds its own nanocua when the
+    // app is where it looks (codegraff ADR 0314).
+    let own = macos
+        && harness == HarnessId::Graff
+        && origin.is_some_and(|o| o.computer_use)
+        && crate::executable::home_dir().is_some_and(|home| {
+            crate::computer_use::graff_has_own(&home, std::path::Path::new("/Applications"))
+        });
+    harness_mcp_servers_for(harness, origin, mcp_bridge_program().as_deref(), macos, own)
+}
+
+/// [`harness_mcp_servers`] with what it finds passed in: the `harness`
+/// program, the platform, and whether the agent has its own nanocua.
+fn harness_mcp_servers_for(
+    harness: HarnessId,
+    origin: Option<&crate::RunOrigin>,
+    program: Option<&std::path::Path>,
+    macos: bool,
+    agent_has_own_nanocua: bool,
+) -> Value {
+    let (HarnessId::Graff, Some(origin), Some(program)) = (harness, origin, program) else {
         return json!([]);
     };
+    let port = std::env::var("HARNESS_IPC_PORT").ok();
     let mut env = vec![json!({ "name": "HARNESS_CHAT_ID", "value": origin.chat_id })];
-    if let Ok(port) = std::env::var("HARNESS_IPC_PORT") {
+    if let Some(port) = port.as_deref() {
         env.push(json!({ "name": "HARNESS_IPC_PORT", "value": port }));
     }
     if let Some(token) = origin.ipc_token.as_deref() {
         env.push(json!({ "name": "HARNESS_IPC_TOKEN", "value": token }));
     }
-    json!([{
+    let mut servers = vec![json!({
         "name": "harness",
         "command": program.to_string_lossy(),
         "args": ["mcp"],
         "env": env,
-    }])
+    })];
+    let offer = crate::computer_use::offer(
+        macos,
+        origin.computer_use,
+        crate::computer_use::takes_harness_servers(harness),
+        agent_has_own_nanocua,
+    );
+    if offer == crate::computer_use::Offer::Harness {
+        servers.push(crate::computer_use::acp_entry(
+            program,
+            &origin.chat_id,
+            port.as_deref(),
+            origin.ipc_token.as_deref(),
+        ));
+    }
+    Value::Array(servers)
 }
 
 /// Where Exo's setup docs put the `exo-cli` client (`ln -s … ~/bin/exo-cli`).
@@ -6582,6 +6617,7 @@ mod tests {
             submission_id: None,
             build_wait_dir: None,
             ipc_token: Some("mcp-secret-tok".into()),
+            computer_use: false,
         };
         let mcp = harness_mcp_servers(HarnessId::Graff, Some(&origin));
         if let Some(arr) = mcp.as_array()
@@ -6598,6 +6634,122 @@ mod tests {
             logged.contains("Authorization") && !logged.contains("Bearer t"),
             "{logged}"
         );
+    }
+
+    #[test]
+    fn graff_is_offered_harness_computer_use_only_when_it_has_none_of_its_own() {
+        let names = |v: Value| -> Vec<String> {
+            v.as_array()
+                .unwrap()
+                .iter()
+                .map(|e| e["name"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        let on = crate::RunOrigin {
+            chat_id: "c1".into(),
+            ipc_token: Some("tok".into()),
+            computer_use: true,
+            ..Default::default()
+        };
+        let off = crate::RunOrigin {
+            computer_use: false,
+            ..on.clone()
+        };
+        let program = Some(std::path::Path::new("/opt/harness"));
+        let servers = harness_mcp_servers_for(HarnessId::Graff, Some(&on), program, true, false);
+        assert_eq!(names(servers.clone()), ["harness", "nanocua"]);
+        let cua = &servers[1];
+        assert_eq!(cua["args"], json!(["mcp", "computer"]));
+        assert!(
+            cua["env"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|e| e["name"] == "HARNESS_IPC_TOKEN" && e["value"] == "tok")
+        );
+        let graff = |origin: &crate::RunOrigin, macos: bool, own: bool| {
+            names(harness_mcp_servers_for(
+                HarnessId::Graff,
+                Some(origin),
+                program,
+                macos,
+                own,
+            ))
+        };
+        // graff's own nanocua (the app where graff looks): one set, graff's.
+        assert_eq!(graff(&on, true, true), ["harness"]);
+        assert_eq!(graff(&on, false, false), ["harness"], "not macOS");
+        assert_eq!(graff(&off, true, false), ["harness"], "turned off");
+        let others = [
+            HarnessId::Devin,
+            HarnessId::Grok,
+            HarnessId::Hermes,
+            HarnessId::Antigravity,
+        ];
+        for other in others {
+            assert_eq!(
+                harness_mcp_servers_for(other, Some(&on), program, true, false),
+                json!([]),
+                "{other:?}"
+            );
+        }
+    }
+
+    /// Breaker (CU-92): what `harness_mcp_servers` offers graff, printed by a
+    /// process of its own (`computer_use::rerun`).
+    #[test]
+    #[ignore = "run in its own process by graff_with_nanocua_where_it_looks_gets_no_second_set"]
+    fn graff_servers_in_own_process() {
+        if !crate::computer_use::rerun::in_child() {
+            return;
+        }
+        let origin = crate::RunOrigin {
+            chat_id: "c1".into(),
+            computer_use: true,
+            ..Default::default()
+        };
+        let servers = harness_mcp_servers(HarnessId::Graff, Some(&origin));
+        let names: Vec<&str> = servers
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["name"].as_str().unwrap())
+            .collect();
+        println!("SERVERS={}", names.join(","));
+    }
+
+    /// Breaker (CU-92): the real lookup, not only the rule: graff with
+    /// nanocua.app in `~/Applications` (a temp HOME) gets Harness's servers
+    /// but not a second nanocua.
+    #[test]
+    fn graff_with_nanocua_where_it_looks_gets_no_second_set() {
+        if !cfg!(target_os = "macos") {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let child = "acp::tests::graff_servers_in_own_process";
+        let home = dir.path().join("home");
+        let exe = home.join("Applications/nanocua.app/Contents/MacOS/nanocua");
+        std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        std::fs::write(&exe, b"").unwrap();
+        let out = crate::computer_use::rerun::as_harness(
+            dir.path(),
+            child,
+            &[("HOME", home.as_os_str())],
+        );
+        assert!(out.contains("SERVERS=harness\n"), "{out}");
+        // Without one (unless this Mac has nanocua in /Applications, which
+        // graff also reads), Harness's joins: the lookup, not the name, decides.
+        if !std::path::Path::new("/Applications/nanocua.app/Contents/MacOS/nanocua").is_file() {
+            let bare = dir.path().join("bare");
+            std::fs::create_dir_all(&bare).unwrap();
+            let out = crate::computer_use::rerun::as_harness(
+                dir.path(),
+                child,
+                &[("HOME", bare.as_os_str())],
+            );
+            assert!(out.contains("SERVERS=harness,nanocua\n"), "{out}");
+        }
     }
 
     #[test]

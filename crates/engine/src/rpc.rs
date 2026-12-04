@@ -2859,6 +2859,74 @@ impl RpcService for EngineRpc {
                 }
                 RpcReply::value(&remote_control_reply(&self.registry))
             }
+            methods::GET_COMPUTER_USE => {
+                self.sessions.publish_computer_use();
+                RpcReply::value(&self.sessions.computer_use().snapshot())
+            }
+            methods::WATCH_COMPUTER_USE => {
+                self.sessions.publish_computer_use();
+                Ok(RpcReply::StreamRaw(watch_stream(
+                    self.sessions.computer_use().subscribe(),
+                )))
+            }
+            methods::SET_COMPUTER_USE => {
+                if let Some(target) = params.get("targetDeviceId").and_then(|v| v.as_str())
+                    && target != self.doc_host.device_id()
+                {
+                    return Err(RpcError::Failed(harness_rpc::RELAY_LOCAL_ONLY.into()));
+                }
+                let p: SetRemoteControlParams = parse_params(params)?;
+                self.registry.set_computer_use(p.enabled);
+                if !p.enabled {
+                    // Off withdraws every grant: on again starts from nothing.
+                    self.sessions.computer_use().forget_all();
+                }
+                self.sessions.publish_computer_use();
+                RpcReply::value(&self.sessions.computer_use().snapshot())
+            }
+            methods::COMPUTER_USE_STOP => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct P {
+                    chat_id: String,
+                }
+                let p: P = parse_params(params)?;
+                self.sessions.computer_use().stop(&p.chat_id);
+                self.sessions.publish_computer_use();
+                RpcReply::value(&self.sessions.computer_use().snapshot())
+            }
+            methods::COMPUTER_USE_REQUEST => {
+                use crate::computer_use as cu;
+                let req: cu::Request = parse_params(params)?;
+                let sessions = self.sessions.clone();
+                let now_ms = u64::try_from(chrono::Utc::now().timestamp_millis()).unwrap_or(0);
+                let chat_id = req.chat_id.clone();
+                let asker = sessions.clone();
+                let verdict = sessions
+                    .computer_use()
+                    .request_live(
+                        || sessions.registry().computer_use(),
+                        cfg!(target_os = "macos"),
+                        &req,
+                        &uuid::Uuid::new_v4().to_string(),
+                        now_ms,
+                        |question| async move { asker.ask_computer_use(&chat_id, question).await },
+                    )
+                    .await;
+                if verdict.allowed && cu::level_of(&req.tool) == Some(cu::Level::Act) {
+                    sessions.publish_computer_use();
+                    // The indication fades once the agent has been quiet a while.
+                    let later = sessions.clone();
+                    tokio::spawn(async move {
+                        tokio::time::sleep(std::time::Duration::from_millis(
+                            cu::ACTIVE_FOR_MS + 250,
+                        ))
+                        .await;
+                        later.publish_computer_use();
+                    });
+                }
+                RpcReply::value(&verdict)
+            }
             methods::GET_REMOTE_APPROVALS => RpcReply::value(&serde_json::json!({
                 "items": self.registry.pending_remote_approvals(),
             })),
@@ -5374,7 +5442,9 @@ impl RpcService for McpScopedRpc {
             | methods::SHOW_VISUAL
             | methods::CREATE_ARTIFACT
             | methods::UPDATE_ARTIFACT
-            | methods::RUN_BOT => true,
+            | methods::RUN_BOT
+            // The computer-use gate: it only ever asks the person.
+            | methods::COMPUTER_USE_REQUEST => true,
             methods::QUEUE_MESSAGE => {
                 let Some(obj) = params.as_object_mut() else {
                     return Err(RpcError::BadParams("params object required".into()));
@@ -6716,6 +6786,49 @@ mod context_usage_tests {
                     .is_some_and(|e| e.to_string().contains("not permitted")),
                 "{method}: {err:?}"
             );
+            let err = relay.handle(method, params.clone()).await.err();
+            assert!(
+                err.as_ref()
+                    .is_some_and(|e| e.to_string().contains("not forwardable")),
+                "{method}: {err:?}"
+            );
+        }
+    }
+
+    /// An agent may ask the computer-use gate, and nothing else about it:
+    /// turning computer use on, stopping it or reading who is acting stays
+    /// with the person's app, local and relayed alike.
+    #[tokio::test]
+    async fn agents_ask_the_computer_use_gate_but_cant_switch_it() {
+        let scoped = McpScopedRpc::new(std::sync::Arc::new(EchoMethodService));
+        let relay = RemoteRelayRpc::new(std::sync::Arc::new(EchoMethodService), "dev-local");
+        let params =
+            serde_json::json!({ "chatId": "c1", "tool": "click", "app": "Notes", "enabled": true });
+        assert!(
+            scoped
+                .handle(methods::COMPUTER_USE_REQUEST, params.clone())
+                .await
+                .is_ok()
+        );
+        for method in [
+            methods::SET_COMPUTER_USE,
+            methods::GET_COMPUTER_USE,
+            methods::WATCH_COMPUTER_USE,
+            methods::COMPUTER_USE_STOP,
+        ] {
+            let err = scoped.handle(method, params.clone()).await.err();
+            assert!(
+                err.as_ref()
+                    .is_some_and(|e| e.to_string().contains("not permitted")),
+                "{method}: {err:?}"
+            );
+        }
+        for method in [
+            methods::SET_COMPUTER_USE,
+            methods::COMPUTER_USE_REQUEST,
+            methods::COMPUTER_USE_STOP,
+            methods::WATCH_COMPUTER_USE,
+        ] {
             let err = relay.handle(method, params.clone()).await.err();
             assert!(
                 err.as_ref()

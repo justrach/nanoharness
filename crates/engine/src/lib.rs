@@ -25,6 +25,7 @@ pub mod change_requests;
 pub mod chat2_host;
 mod chat_persistence;
 pub mod codegraff_auth;
+pub mod computer_use;
 pub mod custom_theme_gen;
 mod device_login;
 pub mod diff_sync;
@@ -944,6 +945,23 @@ impl EngineRuntime {
         // never waits on — or dies inside — an npm run.
         harness_adapters::acp::prewarm_managed_adapters();
         tokio::spawn(harness_adapters::codedb_bundle::keep_current());
+        // nanocua.app, the computer-use app Harness ships, into ~/Applications
+        // when none is there or the one there is older. No network.
+        if cfg!(target_os = "macos") && self.core.registry.computer_use() {
+            tokio::task::spawn_blocking(|| {
+                let (Ok(exe), Some(home)) = (std::env::current_exe(), std::env::var_os("HOME"))
+                else {
+                    return;
+                };
+                let exe = exe.canonicalize().unwrap_or(exe);
+                let apps = std::path::PathBuf::from(home).join("Applications");
+                match harness_adapters::nanocua_bundle::seed_on_start(true, &exe, &apps) {
+                    Ok(true) => tracing::info!("nanocua installed from the app bundle"),
+                    Ok(false) => {}
+                    Err(error) => tracing::warn!(%error, "could not install nanocua"),
+                }
+            });
+        }
     }
 
     pub fn workspace_scope(&self) -> WorkspaceScope {

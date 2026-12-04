@@ -36,3 +36,7 @@ jobs:
           BEFORE: ${{ github.event.before }}
           AFTER: ${{ github.event.after }}
         run: python3 scripts/check-attribution.py --range "$BEFORE..$AFTER"
+      # Also provenance: apps/nanocua is vendored, and must be exactly the
+      # pinned nanoui commit's (one blob-less fetch of that commit).
+      - name: Vendored nanocua matches its pin
+        run: bash scripts/vendor-nanocua.sh --check --upstream

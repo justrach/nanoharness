@@ -1,0 +1,35 @@
+{
+  "width": 1280,
+  "height": 800,
+  "dark": false,
+  "scale": 2,
+  "surface": "opaque",
+  "workspaceScope": "local",
+  "openSettings": "mcp",
+  "devices": [{"id": "dev-syn", "name": "Studio"}],
+  "spaces": [{"id": "s", "deviceId": "dev-syn", "path": "/work/fieldnotes", "gitDetected": true}],
+  "chats": [{"id": "a", "deviceId": "dev-syn", "title": "Tidy the synthetic notes", "archived": false, "spaceId": "s"}],
+  "open": "a",
+  "computerUse": {"supported": true, "enabled": true, "active": []},
+  "replies": {
+    "GetComputerUse": {"supported": true, "enabled": true, "active": []},
+    "SetComputerUse": {"supported": true, "enabled": false, "active": []},
+    "ListMcpServers": [
+      {"name": "notes-index", "source": "global", "transport": "stdio", "origin": "notes-index", "enabled": true, "state": "on_demand", "toolCount": 1,
+       "tools": [{"name": "search", "description": "Search notes"}]}
+    ]
+  },
+  "steps": [
+    {"wait": 0.6},
+    {"expect": "Computer use"},
+    {"expect": "Agents can see and use apps on this Mac through nanocua. Each action asks you first in the chat, unless you allowed that app there. nanocua needs Accessibility and Screen Recording, which you grant in System Settings › Privacy & Security."},
+    {"snap": "settings-on"},
+    {"click": "Computer use"},
+    {"wait": 0.6},
+    {"expect": "Off: agents aren't offered computer use, and any call is refused."},
+    {"snap": "settings-off"},
+    {"press": "ctrl+cmd+f"},
+    {"wait": 0.8},
+    {"snap": "settings-off-fullscreen"}
+  ]
+}

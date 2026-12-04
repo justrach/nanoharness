@@ -121,6 +121,10 @@ pub struct RunOrigin {
     /// Scoped MCP IPC bearer passed only to Harness's own MCP server process,
     /// never to the agent child environment.
     pub ipc_token: Option<String>,
+    /// Settings › MCP servers › Computer use is on (the engine checks the
+    /// platform too). Drivers then offer Harness's `nanocua` server, unless
+    /// the agent has its own (`computer_use::offer`).
+    pub computer_use: bool,
 }
 
 /// Catalog provenance stays internal; RPC clients retain the Vec<Model> shape.
@@ -247,6 +251,7 @@ pub use catalog_failure::{CatalogFailure, CatalogFailureCode};
 pub mod claude;
 pub mod codedb_bundle;
 pub mod codex;
+pub mod computer_use;
 pub mod cursor;
 pub(crate) mod executable;
 mod graff_beta;

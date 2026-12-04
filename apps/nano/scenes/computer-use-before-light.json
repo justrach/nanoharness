@@ -1,0 +1,36 @@
+{
+  "width": 1280,
+  "height": 800,
+  "dark": false,
+  "scale": 2,
+  "surface": "opaque",
+  "workspaceScope": "local",
+  "devices": [{"id": "dev-syn", "name": "Studio"}],
+  "spaces": [{"id": "s", "deviceId": "dev-syn", "path": "/work/fieldnotes", "gitDetected": true}],
+  "chats": [
+    {"id": "a", "deviceId": "dev-syn", "title": "Tidy the synthetic notes", "archived": false, "spaceId": "s"},
+    {"id": "b", "deviceId": "dev-syn", "title": "Shopping list in Notes", "archived": false, "spaceId": "s"}
+  ],
+  "sessions": [
+    {"chatId": "a", "status": "working", "harness": "graff"},
+    {"chatId": "b", "status": "working", "harness": "graff"}
+  ],
+  "open": "a",
+  "transcripts": {
+    "a": [
+      {"id": "u1", "role": "user", "parts": [{"kind": "text", "text": "Add milk and eggs to the groceries note."}]},
+      {"id": "m1", "role": "assistant", "parts": [
+        {"kind": "text", "text": "I read the Groceries note in Notes. Adding the two items now."},
+        {"kind": "tool", "id": "t1", "resolved": true, "call": {"kind": "mcp", "server": "nanocua", "tool": "type_text", "input": {"app": "Notes", "text": "milk, eggs"}}, "output": "typed 10 characters"}
+      ]}
+    ]
+  },
+  "steps": [
+    {"wait": 0.6},
+    {"expect": "Add milk and eggs to the groceries note."},
+    {"snap": "before"},
+    {"press": "ctrl+cmd+f"},
+    {"wait": 0.8},
+    {"snap": "before-fullscreen"}
+  ]
+}

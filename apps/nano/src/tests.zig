@@ -122,6 +122,7 @@ test {
     _ = @import("app_computer.zig");
     _ = @import("view_sandbox_strip.zig");
     _ = @import("tests_ui_computer.zig");
+    _ = @import("tests_ui_computer_use.zig");
     _ = @import("parity_sandboxes.zig");
     _ = @import("tests_ui_sandboxes.zig");
     _ = @import("run_errors.zig");

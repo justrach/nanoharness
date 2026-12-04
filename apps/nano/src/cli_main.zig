@@ -34,6 +34,7 @@ pub const usage =
     \\  status           Show workspace mode, optional auth, and engine status
     \\  sync             Show live sync state from the running engine
     \\  mcp              Serve the Harness MCP server on stdin/stdout
+    \\  mcp computer     Serve computer use (nanocua's tools, macOS) on stdin/stdout
     \\  daemon           install | uninstall | start | stop | restart | status
     \\  update [--check] Check for or apply a release update
     \\  visual-check     Validate a Luau show_visual script on stdin
@@ -54,6 +55,8 @@ pub const Action = union(enum) {
     headed: struct { open_arg: ?[]const u8 = null },
     engine: struct { subcmd: []const u8, rest: []const []const u8 },
     mcp,
+    /// `harness mcp computer`: the `nanocua` server agents get for computer use.
+    mcp_computer,
     status,
     sync,
     login,
@@ -96,6 +99,10 @@ pub fn parseArgs(args: []const []const u8) ParseOutcome {
         return .{ .ok = .{ .engine = .{ .subcmd = first, .rest = rest } } };
     }
     if (std.mem.eql(u8, first, "mcp")) {
+        if (rest.len > 0 and std.mem.eql(u8, rest[0], "computer")) {
+            if (rest.len > 1) return .{ .bad_arg = rest[1] };
+            return .{ .ok = .mcp_computer };
+        }
         if (rest.len > 0) return .{ .bad_arg = rest[0] };
         return .{ .ok = .mcp };
     }
@@ -330,6 +337,14 @@ fn run(init: std.process.Init) !u8 {
             return 0;
         },
         .engine => |eng| return runEngineBinary(gpa, arena, io, env, eng.subcmd, eng.rest, err_w),
+        .mcp_computer => {
+            @import("mcp/computer_server.zig").serveStdio(gpa, io, env) catch |e| {
+                try err_w.print("harness mcp computer: {t}\n", .{e});
+                try err_w.flush();
+                return 1;
+            };
+            return 0;
+        },
         .mcp => {
             mcp_server.serveStdio(gpa, io, env) catch |e| {
                 try err_w.print("harness mcp: {t}\n", .{e});
@@ -756,6 +771,9 @@ test "cli_main parses subcommands, flags, and unexpected arguments" {
     try testing.expectEqual(Action.version, parseArgs(&.{"-V"}).ok);
     try testing.expectEqual(Action.help, parseArgs(&.{"--help"}).ok);
     try testing.expectEqual(Action.mcp, parseArgs(&.{"mcp"}).ok);
+    try testing.expectEqual(Action.mcp_computer, parseArgs(&.{ "mcp", "computer" }).ok);
+    try testing.expectEqualStrings("rooms", parseArgs(&.{ "mcp", "rooms" }).bad_arg);
+    try testing.expectEqualStrings("x", parseArgs(&.{ "mcp", "computer", "x" }).bad_arg);
     try testing.expectEqual(Action.visual_check, parseArgs(&.{"visual-check"}).ok);
 
     const upd_check = parseArgs(&.{ "update", "--check" }).ok;

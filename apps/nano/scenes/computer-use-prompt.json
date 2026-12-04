@@ -1,0 +1,41 @@
+{
+  "width": 1280,
+  "height": 800,
+  "dark": true,
+  "scale": 2,
+  "surface": "opaque",
+  "workspaceScope": "local",
+  "devices": [{"id": "dev-syn", "name": "Studio"}],
+  "spaces": [{"id": "s", "deviceId": "dev-syn", "path": "/work/fieldnotes", "gitDetected": true}],
+  "chats": [
+    {"id": "a", "deviceId": "dev-syn", "title": "Tidy the synthetic notes", "archived": false, "spaceId": "s"},
+    {"id": "b", "deviceId": "dev-syn", "title": "Shopping list in Notes", "archived": false, "spaceId": "s"}
+  ],
+  "sessions": [
+    {"chatId": "a", "status": "awaitingInput", "harness": "claudeCode"},
+    {"chatId": "b", "status": "working", "harness": "graff"}
+  ],
+  "open": "a",
+  "computerUse": {"supported": true, "enabled": true, "active": [{"chatId": "b", "app": "Notes", "tool": "type_text", "atMs": 1}]},
+  "transcripts": {
+    "a": [
+      {"id": "u1", "role": "user", "parts": [{"kind": "text", "text": "Add milk and eggs to the groceries note."}]},
+      {"id": "m1", "role": "assistant", "parts": [
+        {"kind": "text", "text": "I read the Groceries note in Notes. Adding the two items now."},
+        {"kind": "input", "id": "r1", "requestId": "r1", "resolved": false, "questions": [
+          {"id": "permission:computer-use:r1", "header": "Computer use", "question": "Let the agent type “milk, eggs” in Notes?",
+           "options": ["Allow once", "Always allow in Notes in this chat", "Deny"], "requiresHumanUi": true}
+        ]}
+      ]}
+    ]
+  },
+  "steps": [
+    {"wait": 0.6},
+    {"expect": "Let the agent type “milk, eggs” in Notes?"},
+    {"expect": "Shopping list in Notes is using Notes"},
+    {"snap": "prompt"},
+    {"press": "ctrl+cmd+f"},
+    {"wait": 0.8},
+    {"snap": "prompt-fullscreen"}
+  ]
+}

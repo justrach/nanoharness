@@ -52,6 +52,8 @@ pub fn docked(c: *ui.Context, a: *App, k: theme.Colors) void {
     dictationStatus(c, a, k, w);
     ui.key(c, "queue-tray");
     _ = queue_view.tray(c, a, k, w);
+    ui.key(c, "composer-computer-use");
+    @import("view_computer_use.zig").banner(c, a, k, w);
     ui.key(c, "composer-stopping");
     stoppingBanner(c, a, k, w);
     ui.key(c, "composer-notice");

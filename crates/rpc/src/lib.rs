@@ -367,6 +367,19 @@ pub mod methods {
     // disable|login`); per-device like the sign-ins above.
     pub const LIST_NATIVE_EXTENSIONS: &str = "ListNativeExtensions";
     pub const INVOKE_NATIVE_EXTENSION: &str = "InvokeNativeExtension";
+    /// Computer use (macOS): whether it's on, and which agents are acting
+    /// now. `GetComputerUse` replies `{ supported, enabled, active }`;
+    /// `WatchComputerUse` streams the same. `SetComputerUse { enabled }` is
+    /// local only, and never on the MCP token: an agent can't turn it on.
+    pub const GET_COMPUTER_USE: &str = "GetComputerUse";
+    pub const WATCH_COMPUTER_USE: &str = "WatchComputerUse";
+    pub const SET_COMPUTER_USE: &str = "SetComputerUse";
+    /// `{ chatId, tool, app?, wholeScreen?, text? }` from `harness mcp
+    /// computer`, before each call reaches nanocua: asks the person in the
+    /// chat when it must. Replies `{ allowed, message? }`.
+    pub const COMPUTER_USE_REQUEST: &str = "ComputerUseRequest";
+    /// `{ chatId }`: the indication's Stop. Forgets the chat's grants.
+    pub const COMPUTER_USE_STOP: &str = "ComputerUseStop";
     pub const LIST_MCP_SERVERS: &str = "ListMcpServers";
     pub const MCP_SERVER_ACTION: &str = "McpServerAction";
     /// SEP-1865 interactive MCP Apps relay (`McpAppList` / `McpAppFetchResource` /
