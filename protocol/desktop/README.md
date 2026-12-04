@@ -12,6 +12,7 @@ can drift without a test failing.
 | `requests.json` | every request harness-nano sends the engine, as exact JSON | `crates/engine/tests/desktop_requests.rs` | `apps/nano/src/parity.zig` |
 | `agent-updates.json` | which agent-update phases appear in the checklist, including actionable manual checks with an unknown latest version | `crates/proto/src/agent.rs` | `apps/nano/src/agent_updates.zig` |
 | `mcp-apps.json` | which of an MCP app's tools the engine reports read-only from a server's `tools/list` (`readOnlyAppTools`), and which `tools/call`s the desktop then runs unasked (and the line each leaves), asks about, or refuses | `crates/engine/src/mcp_apps.rs` | `apps/nano/src/app_mcp_apps.zig` |
+| `mcp-add.json` | what a pasted MCP server (a URL, a command line, or JSON) reads as, the masked preview Settings › MCP servers shows before anything is written, what is then written, the notes, and the words of each refusal; and that no secret value reaches a preview, an error or the screen | `crates/proto/tests/mcp_paste_vectors.rs` | `apps/nano/src/tests_ui_mcp_add.zig` |
 | `build-wait.json` | the reserved live-only build-slot waiting record and timestamp validation | `crates/proto/src/build_wait.rs` | `apps/nano/src/app_progress.zig` |
 
 Run them:
@@ -19,6 +20,7 @@ Run them:
 ```sh
 cargo test -p harness-proto --test desktop_vectors
 cargo test -p harness-proto --lib build_wait
+cargo test -p harness-proto --test mcp_paste_vectors
 cargo test -p harness-doc --test desktop_transcript_vectors
 cargo test -p harness-engine --test desktop_requests
 cargo test -p harness-engine --lib desktop_vectors_pin_which_app_tools_are_read_only

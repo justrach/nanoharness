@@ -73,6 +73,10 @@ pub const Engine = struct {
     scene: ?std.json.Parsed(std.json.Value) = null,
     /// Those answers, waiting for `pump`.
     queued: std.ArrayList([]u8) = .empty,
+    /// While set, a scene's answers wait in `held` instead, for a test to
+    /// deliver late or out of order (`queued` is pumped within a frame).
+    hold: bool = false,
+    held: std.ArrayList([]u8) = .empty,
     /// The calls a scene answered, as sent, and how many of each method's
     /// `$seq` replies are used.
     sent: std.ArrayList([]u8) = .empty,
@@ -113,6 +117,8 @@ pub const Engine = struct {
         if (e.explicit_token) |t| e.gpa.free(t);
         for (e.queued.items) |q| e.gpa.free(q);
         e.queued.deinit(e.gpa);
+        for (e.held.items) |q| e.gpa.free(q);
+        e.held.deinit(e.gpa);
         for (e.sent.items) |q| e.gpa.free(q);
         e.sent.deinit(e.gpa);
         e.seq_used.deinit(e.gpa);
@@ -174,7 +180,7 @@ pub const Engine = struct {
         } else frames.append(e.gpa, .{ .id = req.id, .err = "isn't in this scene" }) catch {};
         for (frames.items) |f| {
             const text = std.json.Stringify.valueAlloc(e.gpa, f, .{ .emit_null_optional_fields = false }) catch continue;
-            e.queued.append(e.gpa, text) catch e.gpa.free(text);
+            (if (e.hold) &e.held else &e.queued).append(e.gpa, text) catch e.gpa.free(text);
         }
         return req.id;
     }
