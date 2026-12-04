@@ -248,7 +248,13 @@ fn liveCall(a: *const App, method: []const u8) !u64 {
         const call: u64 = @intCast(p.value.object.get("id").?.integer);
         if (a.engine.mux.pending.contains(call)) found = call;
     }
-    return found orelse error.StreamNotOpen;
+    if (found) |call| return call;
+    // Say why, so a CI-only failure can be read from its log.
+    std.debug.print("no open {s} for chat {s}; engine={s} selected={?s} peers={d}\n", .{ method, chat, @tagName(a.engine.state), a.selected, a.peers.items.len });
+    for (a.peers.items) |p| std.debug.print("  peer {s} watch={?d} retry_at={?}\n", .{ p.id, p.watch, p.retry_at });
+    if (a.tabs.layout()) |split| std.debug.print("  split panes={d} focus={d} zoomed={}\n", .{ split.panes.items.len, split.focus, split.zoomed }) else std.debug.print("  no split\n", .{});
+    for (a.engine.sent.items) |frame| if (std.mem.indexOf(u8, frame, method) != null) std.debug.print("  sent {s}\n", .{frame});
+    return error.StreamNotOpen;
 }
 
 fn deliver(h: *Harness, method: []const u8, item: []const u8) !void {
