@@ -2587,9 +2587,15 @@ impl Harness for AcpHarness {
                 .as_ref()
                 .expect("named worktree has a spec");
             // "Send now" and other follow-ups rebuild the request from the
-            // re-homed row. Normalize before creation too, never nest a tree
-            // inside the chat's existing tree (codegraff#1693).
-            request.cwd = harness_proto::graff_worktree::launch_root(&request.cwd).to_owned();
+            // re-homed row: the tree, a folder in it, or another checkout
+            // Graff switched the session to. Launch from the spec's repo, the
+            // checkout the tree belongs to, never from inside the tree or
+            // beside it, where `-w` asks for a second tree on the branch the
+            // first one holds (codegraff#1693, #234).
+            let repo = Some(spec.repo_path.as_str())
+                .filter(|repo| std::path::Path::new(repo).is_absolute())
+                .unwrap_or(&request.cwd);
+            request.cwd = harness_proto::graff_worktree::launch_root(repo).to_owned();
             graff_worktree::ensure_worktree(&program, &request.cwd, name, &spec.base).await?;
             launch_args.extend(["-w".to_owned(), name.clone()]);
         }
