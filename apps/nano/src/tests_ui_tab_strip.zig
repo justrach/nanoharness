@@ -2184,16 +2184,22 @@ fn initCompactTabBar(h: *Harness) !void {
     h.t.settle(2);
 }
 
-fn topNewTabControl(h: *Harness) !ui.Rect {
-    var found: ?ui.Rect = null;
+fn topBarButton(h: *Harness, label: []const u8) !ui.A11yItem {
+    var found: ?ui.A11yItem = null;
     for (h.t.ctx.a11y_items.items) |item| {
-        if (!std.mem.eql(u8, item.label, "New tab")) continue;
+        if (!std.mem.eql(u8, item.label, label)) continue;
         const r = h.t.ctx.rects.get(item.id) orelse continue;
         if (r.y >= chrome.header_height) continue;
         try testing.expect(found == null);
-        found = r;
+        try testing.expectEqual(ui.A11yRole.button, item.role);
+        try testing.expect(item.enabled and !item.hidden);
+        found = item;
     }
-    return found orelse error.MissingNewTabButton;
+    return found orelse error.MissingTitlebarButton;
+}
+
+fn topNewTabControl(h: *Harness) !ui.Rect {
+    return h.t.ctx.rects.get((try topBarButton(h, "New tab")).id).?;
 }
 
 test "compact top tabs keep New tab with the run across selection split and overflow" {
@@ -2250,24 +2256,88 @@ test "compact top tabs keep New tab with the run across selection split and over
     try testing.expect(wide.x - alpha.x <= 420);
 }
 
-test "compact top tabs share one passive track under the workspace tabs" {
-    var h: Harness = undefined;
-    try initCompactTabBar(&h);
-    defer h.deinit();
-
-    const alpha = h.topText("Alpha") orelse return error.MissingAlphaTab;
-    const beta = h.topText("Beta") orelse return error.MissingBetaTab;
-    const plus = try topNewTabControl(&h);
+fn expectCompactTrack(h: *Harness, first: ui.Rect, last: ui.Rect) !void {
+    const plus = try topNewTabControl(h);
     var tracks: usize = 0;
     for (h.t.ctx.nodes.items) |node| {
         const r = node.rect;
         const bg = node.style.background orelse continue;
         if (bg.a <= 0 or node.style.radius <= 0) continue;
         if (r.y >= chrome.header_height or r.h > chrome.header_height) continue;
-        if (r.x > alpha.x or r.y > alpha.y or r.y + r.h < alpha.y + alpha.h) continue;
-        if (r.x + r.w < beta.x + beta.w or r.x + r.w > plus.x + plus.w * 2) continue;
+        if (r.x > first.x or r.y > @min(first.y, last.y)) continue;
+        if (r.y + r.h < @max(first.y + first.h, last.y + last.h)) continue;
+        if (r.x + r.w < last.x + last.w) continue;
         try testing.expect(!node.style.control);
+        try testing.expect(r.x + r.w <= plus.x);
         tracks += 1;
     }
     try testing.expectEqual(@as(usize, 1), tracks);
+}
+
+test "compact top tabs share one passive track under the workspace tabs" {
+    var h: Harness = undefined;
+    try initCompactTabBar(&h);
+    defer h.deinit();
+
+    for ([_]bool{ false, true }) |split| {
+        if (split) {
+            h.a.splitPane(.horizontal);
+            h.t.settle(2);
+            try testing.expect(strip.rendering.paneRowShown(&h.a));
+        }
+        const alpha = h.topText("Alpha") orelse return error.MissingAlphaTab;
+        const beta = h.topText("Beta") orelse return error.MissingBetaTab;
+        try expectCompactTrack(&h, alpha, beta);
+    }
+}
+
+test "compact top tabs stay actionable in the fullscreen peek" {
+    var h: Harness = undefined;
+    try initCompactTabBar(&h);
+    defer h.deinit();
+    h.a.splitPane(.horizontal);
+    h.a.setFullScreen(true);
+    h.t.moveTo(650, 2);
+    h.t.settle(2);
+    try testing.expect(h.a.view.fs_top_peek);
+    try testing.expect(strip.rendering.paneRowShown(&h.a));
+
+    const beta = h.topText("Beta") orelse return error.MissingBetaTab;
+    h.t.click(beta.x + beta.w / 2, beta.y + beta.h / 2);
+    h.t.settle(2);
+    try testing.expectEqualStrings("b", h.a.selected.?);
+
+    // A wide docked sidebar and the exit target leave room for one tab at
+    // the small window size. Selecting a tab dismisses the peek each time.
+    h.a.settings.setNumber("sidebarWidth", 380);
+    h.a.view.sidebar_open = true;
+    const caption = @import("window_chrome.zig");
+    h.t.resize(760 + caption.trailing, 620);
+    h.t.moveTo(650, 2);
+    h.t.settle(2);
+    const current = h.topText("Beta") orelse return error.MissingBetaTab;
+    const more = h.topText("+1") orelse return error.MissingTabOverflow;
+    try expectCompactTrack(&h, current, more);
+
+    h.t.click(more.x + more.w / 2, more.y + more.h / 2);
+    h.t.settle(2);
+    try testing.expectEqual(strip.Menu.history, h.a.view.strip.menu.?);
+    h.t.typeText("Alpha");
+    h.press(.{ .key = ui.Shortcut.enter });
+    try testing.expectEqual(@as(usize, 0), h.a.tabs.active);
+    try testing.expect(strip.rendering.paneRowShown(&h.a));
+    h.t.moveTo(650, 2);
+    h.t.settle(2);
+    const alpha = h.topText("Alpha") orelse return error.MissingAlphaTab;
+    try expectCompactTrack(&h, alpha, h.topText("+1") orelse return error.MissingTabOverflow);
+
+    const plus = try topBarButton(&h, "New tab");
+    const exit = try topBarButton(&h, "Exit full screen");
+    const plus_rect = h.t.ctx.rects.get(plus.id).?;
+    const exit_rect = h.t.ctx.rects.get(exit.id).?;
+    try testing.expect(plus_rect.x + plus_rect.w <= exit_rect.x);
+    h.t.ctx.a11yPress(plus.id);
+    h.t.settle(2);
+    try testing.expectEqual(@as(usize, 3), h.a.tabs.items.items.len);
+    try testing.expect(h.a.selected == null);
 }
