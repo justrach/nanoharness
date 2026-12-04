@@ -17,6 +17,8 @@ const bar = @import("top_bar_rules.zig");
 const tbm = @import("top_bar_motion.zig");
 const session_state = @import("session_state.zig");
 
+const tab_gap: f32 = @floatFromInt(bar.tab_gap);
+
 const light_tab_shadow = [_]ui.Shadow{
     .{ .color = .{ .a = 0.08 }, .y = 1, .blur = 2.5 },
 };
@@ -231,7 +233,7 @@ pub fn draw(c: *ui.Context, a: *App, k: theme.Colors, lane: Layout, pane_widths:
         a.view.strip.top_hidden = ws_win.hidden_count;
         const actions = ui.div(c).fixed().offset(row_lane.x, 0)
             .size(ws_avail, chrome.tab_height + chrome.tab_top)
-            .pt(chrome.top_pad).row().gap(3).itemsCenter().layer(2);
+            .pt(chrome.top_pad).row().gap(tab_gap).itemsCenter().layer(2);
         defer actions.end();
         // Sizes first: while any tab's width eases, its neighbours follow the
         // layout and don't also slide.
@@ -247,17 +249,21 @@ pub fn draw(c: *ui.Context, a: *App, k: theme.Colors, lane: Layout, pane_widths:
             sizes[i] = pillSize(c, a, ws, pill_w, 28);
             any_moving = any_moving or sizes[i].moving;
         }
-        for (0..shown_n) |i| topWorkspacePill(c, a, k, ws_win.win_start + i, sizes[i], ws_win.win_start + i == active_ws, !any_moving);
-        a.view.strip.top_row_frame = c.frame;
-        moreChip(c, a, k, .{
-            .key = "split-workspace-overflow",
-            .hidden = ws_win.hidden_count,
-            .state = hiddenWorkspacesState(a, ws_win),
-            .h = 28,
-            .radius = 8,
-            .target = strip.active(a),
-            .pane = null,
-        });
+        {
+            const track = if (ws_n > 1) tabTrack(c, k) else null;
+            defer if (track) |t| t.end();
+            for (0..shown_n) |i| topWorkspacePill(c, a, k, ws_win.win_start + i, sizes[i], ws_win.win_start + i == active_ws, !any_moving);
+            a.view.strip.top_row_frame = c.frame;
+            moreChip(c, a, k, .{
+                .key = "split-workspace-overflow",
+                .hidden = ws_win.hidden_count,
+                .state = hiddenWorkspacesState(a, ws_win),
+                .h = 28,
+                .radius = 8,
+                .target = strip.active(a),
+                .pane = null,
+            });
+        }
         // A split keeps its New tab even as Zen's only tab (the single row
         // then shows a caption instead); one tab never overflows, so the
         // window is the same either way.
@@ -324,6 +330,12 @@ fn newTab(c: *ui.Context, a: *App, k: theme.Colors) void {
     ui.key(c, "instrument-new-tab");
     // Bare by design: tests_ui_tab_strip keeps New tab accessible without a bubble.
     if (kit.iconButton(c, k, .plus, .{ .icon = 14, .label = "New tab", .tip = .{ .text = "" } })) a.newTab();
+}
+
+/// The background follows the laid-out tabs and their overflow chip.
+fn tabTrack(c: *ui.Context, k: theme.Colors) ui.Div {
+    return ui.div(c).row().h(chrome.tab_height).gap(tab_gap).itemsCenter()
+        .rounded(9).bg(k.ink(if (k.dark) 0.06 else 0.045));
 }
 
 /// The slot's pane menu is open on `target` (its chevron says nothing then).
@@ -979,7 +991,7 @@ pub const Selected = struct { left: f32, right: f32 };
 
 pub const overflow_pill_w: f32 = 34;
 
-/// Shared pure geometry for the single-panel tab window (`single` and `selectedBounds`).
+/// Shared pure geometry for the top row and the selected tab's bounds.
 pub const TabWindow = struct {
     slot_w: f32,
     win_start: usize,
@@ -998,31 +1010,31 @@ pub fn singleWindow(available: f32, n: usize, selected: usize, add_room: f32) Ta
         .selected_left = 0,
         .selected_right = 0,
     };
-    const gap: f32 = 3;
     const min_w: f32 = @floatFromInt(bar.tab_min_w);
-    const max_w: f32 = 240;
+    const single_slot_max: f32 = 240;
+    const run_slot_max: f32 = 176;
     const fit_budget = @max(0, available - add_room);
-    const min_needed = @as(f32, @floatFromInt(n)) * min_w + @as(f32, @floatFromInt(n -| 1)) * gap;
+    const min_needed = @as(f32, @floatFromInt(n)) * min_w + @as(f32, @floatFromInt(n -| 1)) * tab_gap;
     const overflowing = n > 1 and min_needed > fit_budget;
-    const visible_budget = @max(0, fit_budget - (if (overflowing) overflow_pill_w + gap else 0));
+    const visible_budget = @max(0, fit_budget - (if (overflowing) overflow_pill_w + tab_gap else 0));
     const visible_count: usize = if (!overflowing)
         n
     else
-        @max(@as(usize, 1), @min(n, @as(usize, @intFromFloat(@floor((visible_budget + gap) / (min_w + gap))))));
+        @max(@as(usize, 1), @min(n, @as(usize, @intFromFloat(@floor((visible_budget + tab_gap) / (min_w + tab_gap))))));
     const clamped_sel = @min(selected, n - 1);
     const win_start: usize = if (clamped_sel < visible_count) 0 else @min(n - visible_count, clamped_sel + 1 - visible_count);
     const win_end: usize = @min(n, win_start + visible_count);
     const hidden_count: usize = n -| (win_end - win_start);
     const slot_w: f32 = if (visible_count == 1)
-        @min(max_w, @max(48, @floor(visible_budget)))
+        @min(single_slot_max, @max(48, @floor(visible_budget)))
     else
         std.math.clamp(
-            @floor((visible_budget - @as(f32, @floatFromInt(visible_count - 1)) * gap) / @as(f32, @floatFromInt(visible_count))),
+            @floor((visible_budget - @as(f32, @floatFromInt(visible_count - 1)) * tab_gap) / @as(f32, @floatFromInt(visible_count))),
             min_w,
-            max_w,
+            run_slot_max,
         );
     const rel_ix = clamped_sel -| win_start;
-    const sel_left = @as(f32, @floatFromInt(rel_ix)) * (slot_w + gap);
+    const sel_left = @as(f32, @floatFromInt(rel_ix)) * (slot_w + tab_gap);
     return .{
         .slot_w = slot_w,
         .win_start = win_start,
@@ -1187,7 +1199,7 @@ fn single(c: *ui.Context, a: *App, k: theme.Colors, left: f32) void {
     ui.key(c, "panel-tabs");
     const lane = ui.div(c).fixed().offset(lane_x, chrome.tab_top).size(available, chrome.tab_height + chrome.tab_top).clip().layer(2);
     defer lane.end();
-    var row = ui.div(c).absolute().offset(0, 0).row().h(chrome.tab_height).gap(3).itemsCenter();
+    var row = ui.div(c).absolute().offset(0, 0).row().h(chrome.tab_height).gap(tab_gap).itemsCenter();
     if (lone_caption) row = row.wFull().justifyEnd();
     defer row.end();
     // Sizes first (`pillSize`, one key per top-row tab, shared with the split
@@ -1213,6 +1225,7 @@ fn single(c: *ui.Context, a: *App, k: theme.Colors, left: f32) void {
         any_moving = any_moving or sizes[i].moving;
     }
     a.view.strip.top_row_frame = c.frame;
+    const track = if (n > 1) tabTrack(c, k) else null;
     for (win_start..win_start + shown_n) |ix| {
         const item = spec.itemAt(ix);
         const chat = singleItemChat(a, spec, ix);
@@ -1336,11 +1349,8 @@ fn single(c: *ui.Context, a: *App, k: theme.Colors, left: f32) void {
             .pane = null,
         });
     }
-    if (show_add) {
-        ui.key(c, "panel-add-tab");
-        // Bare by design, as the windowed strip's "+" (`newTab`).
-        if (kit.iconButton(c, k, .plus, .{ .icon = 14, .label = "New tab", .tip = .{ .text = "" } })) a.newTab();
-    }
+    if (track) |t| t.end();
+    if (show_add) newTab(c, a, k);
     // Device is its own fixed trailing lane, never a tab's suffix.
     if (show_dev) devicePicker(c, a, k);
 }
