@@ -46,7 +46,8 @@ if [[ -n "${HARNESS_BINARY:-}" ]]; then
 else
   # PROFILE=release for a quicker local package; `headless` is the smaller shipped engine.
   PROFILE="${PROFILE:-headless}"
-  cargo build --profile "$PROFILE" -p harness-engine --bin harness-engine
+  # Strip this machine's paths from the engine (scripts/cargo-remap-paths.sh).
+  cargo build --config "$("$ROOT/scripts/cargo-remap-paths.sh")" --profile "$PROFILE" -p harness-engine --bin harness-engine
   TARGET_DIR="$(cargo metadata --format-version 1 --no-deps | sed -n 's/.*"target_directory":"\([^"]*\)".*/\1/p')"
   ENGINE_BINARY="$TARGET_DIR/$PROFILE/harness-engine"
 fi

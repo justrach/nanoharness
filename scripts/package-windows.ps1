@@ -8,7 +8,20 @@ if (-not $ReleasesUrl.StartsWith('https://')) { throw 'Release feed must use HTT
 $root = Split-Path $PSScriptRoot -Parent
 Push-Location $root
 try {
-    cargo build --profile $CargoProfile --locked -p harness-engine --bin harness-engine
+    # Strip this machine's paths from the engine, as scripts/cargo-remap-paths.sh
+    # does for the other platforms: cfg(all()) flags join the static CRT flag in
+    # .cargo/config.toml instead of replacing it. The last matching prefix wins.
+    $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $HOME '.cargo' }
+    $remaps = @(@($HOME, '~'), @($cargoHome, 'cargo'))
+    if ($env:CARGO_TARGET_DIR) { $remaps += , @($env:CARGO_TARGET_DIR, 'target') }
+    $remaps += , @($root, '')
+    foreach ($index in Get-ChildItem -LiteralPath (Join-Path $cargoHome 'registry\src') -Directory -ErrorAction SilentlyContinue) {
+        $remaps += , @($index.FullName, '')
+    }
+    $remaps += , @((Join-Path $cargoHome 'git\checkouts'), '')
+    if ($remaps | Where-Object { $_[0].Contains("'") }) { throw 'A build path holds a quote' }
+    $remapFlags = ($remaps | ForEach-Object { "'--remap-path-prefix=$($_[0])=$($_[1])'" }) -join ','
+    cargo build --config "target.'cfg(all())'.rustflags=[$remapFlags]" --profile $CargoProfile --locked -p harness-engine --bin harness-engine
     if ($LASTEXITCODE -ne 0) { throw 'Windows engine build failed' }
     # The CRT is statically linked (.cargo/config.toml); a leftover
     # VCRUNTIME140 import would break clean installs without the VC++ redist.
