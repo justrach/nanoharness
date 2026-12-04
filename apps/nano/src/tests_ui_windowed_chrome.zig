@@ -7,6 +7,7 @@
 const std = @import("std");
 const chrome = @import("panel_chrome.zig");
 const Harness = @import("tests_ui_tab_strip.zig").Harness;
+const ui = @import("nanoui").ui;
 const testing = std.testing;
 
 /// Zen, two chats on different computers and projects, split side by side
@@ -123,4 +124,104 @@ test "windowed chrome WC-5: the fullscreen top peek offers Exit full screen once
     h.a.view.fs_top_peek = false;
     h.t.settle(1);
     try testing.expectEqual(@as(usize, 1), topExits(&h));
+}
+
+fn buttonNamed(h: *Harness, label: []const u8) ?ui.Rect {
+    for (h.t.ctx.a11y_items.items) |item| {
+        if (item.role == .button and item.enabled and !item.hidden and std.mem.eql(u8, item.label, label)) {
+            return h.t.ctx.node(item.node_index).rect;
+        }
+    }
+    return null;
+}
+
+fn clickRect(h: *Harness, rect: ui.Rect) void {
+    h.t.click(rect.x + rect.w / 2, rect.y + rect.h / 2);
+    h.t.settle(1);
+}
+
+test "windowed workspace peek WWP-1: the side-by-side split starts with one row and a named handle" {
+    for ([_]bool{ false, true }) |dark| {
+        var h: Harness = undefined;
+        try h.init(dark);
+        defer h.deinit();
+        h.a.settings.applyUiMode(.zen);
+        h.a.view.sidebar_open = false;
+        h.a.splitOpening(.horizontal, "b");
+        h.t.settle(1);
+
+        try testing.expect(h.a.view.strip.active_tab_anchor == null);
+        try testing.expect(h.t.hasText("Alpha"));
+        try testing.expect(h.t.hasText("Beta"));
+        try testing.expect(buttonNamed(&h, "Show workspace tabs") != null);
+        try testing.expect(buttonNamed(&h, "Show sidebar") != null);
+    }
+}
+
+test "windowed workspace peek WWP-2: click to reveal real tabs and click the pane to resume an intact draft" {
+    var h: Harness = undefined;
+    try initSplit(&h, .horizontal);
+    defer h.deinit();
+    h.a.composer.set("Keep this synthetic draft");
+    h.t.settle(1);
+    const pane_before = h.a.view.chrome;
+    const composer_before = h.t.ctx.rects.get(h.a.view.composer_id) orelse return error.NoComposer;
+    const handle = buttonNamed(&h, "Show workspace tabs") orelse return error.NoWorkspaceHandle;
+    clickRect(&h, handle);
+
+    try testing.expect(h.a.view.strip.active_tab_anchor != null);
+    try testing.expectEqual(pane_before, h.a.view.chrome);
+    const composer_peeking = h.t.ctx.rects.get(h.a.view.composer_id) orelse return error.NoComposer;
+    try testing.expectEqual(composer_before, composer_peeking);
+    clickRect(&h, composer_peeking);
+    try testing.expect(h.a.view.strip.active_tab_anchor == null);
+    try testing.expectEqual(pane_before, h.a.view.chrome);
+    try testing.expectEqualStrings("Keep this synthetic draft", h.a.composer.text());
+    try testing.expectEqual(h.a.view.composer_id, h.t.ctx.focus);
+}
+
+test "windowed workspace peek WWP-3: Escape tucks edge-revealed tabs away until the pointer returns" {
+    var h: Harness = undefined;
+    try initSplit(&h, .horizontal);
+    defer h.deinit();
+    const x = (h.t.ctx.size.w + h.a.view.sidebar_width) / 2;
+    h.t.moveTo(x, 1);
+    h.t.settle(1);
+    try testing.expect(h.a.view.strip.active_tab_anchor != null);
+
+    h.press(.{ .key = ui.Shortcut.escape });
+    try testing.expect(h.a.view.strip.active_tab_anchor == null);
+    h.t.advance(0.5);
+    try testing.expect(h.a.view.strip.active_tab_anchor == null);
+
+    h.t.moveTo(x, 90);
+    h.t.moveTo(x, 1);
+    h.t.settle(1);
+    try testing.expect(h.a.view.strip.active_tab_anchor != null);
+}
+
+test "windowed workspace peek WWP-4: only a windowed side-by-side split uses the workspace handle" {
+    for ([_]@import("tabs.zig").Axis{ .horizontal, .vertical }) |axis| {
+        var h: Harness = undefined;
+        try h.init(true);
+        defer h.deinit();
+        h.a.settings.applyUiMode(.developer);
+        h.t.settle(1);
+        try testing.expect(buttonNamed(&h, "Show workspace tabs") == null);
+        try testing.expect(h.a.view.strip.active_tab_anchor != null);
+
+        h.a.splitOpening(axis, "b");
+        h.t.settle(1);
+        try testing.expectEqual(axis == .horizontal, buttonNamed(&h, "Show workspace tabs") != null);
+        try testing.expectEqual(axis == .vertical, h.a.view.strip.active_tab_anchor != null);
+        h.a.setFullScreen(true);
+        h.t.settle(1);
+        try testing.expect(buttonNamed(&h, "Show workspace tabs") == null);
+        try testing.expect(h.a.view.strip.active_tab_anchor == null);
+        h.t.click(h.t.ctx.size.w / 2, 5);
+        h.t.settle(1);
+        try testing.expect(h.a.view.fs_top_peek);
+        h.press(.{ .key = ui.Shortcut.escape });
+        try testing.expect(!h.a.view.fs_top_peek);
+    }
 }
