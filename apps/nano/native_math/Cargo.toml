@@ -15,5 +15,9 @@ latex-rust = { version = "=2.1.1", path = "vendor/latex-rust" }
 usvg = { version = "=0.46.0", default-features = false }
 
 [profile.release]
-opt-level = 2
+# Linked into harness-nano. Size-tuned with one fat-LTO codegen unit; unwind
+# stays, because harness_math_layout catches a layout panic at the C ABI.
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
 panic = "unwind"
