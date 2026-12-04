@@ -2617,7 +2617,7 @@ const StackMark = struct {
 
     const candidates = [_][]const u8{
         "graff-mark",    "openai-mark", "claude-mark",     "cursor-mark", "devin-mark",
-        "opencode-mark", "widget",      "chat-round-line",
+        "opencode-mark", "widget",      "chat-round-line", "maker-kimi",  "maker-qwen",
     };
 
     fn fromBytes(bytes: []const u8) ?@import("icons.zig").Name {
@@ -2699,12 +2699,69 @@ test "workspace agent logo stack staggers bare marks and keeps its attention dot
     try testing.expect(rear_glyph.rect.y + rear_glyph.rect.h / 2 < front_glyph.rect.y + front_glyph.rect.h / 2);
     const rear_ink = rear_glyph.content.image.tint.?;
     const front_ink = front_glyph.content.image.tint.?;
-    try testing.expect(rear_ink.b - rear_ink.r >= 0.35);
+    try testing.expect(@max(rear_ink.r, rear_ink.g, rear_ink.b) - @min(rear_ink.r, rear_ink.g, rear_ink.b) <= 0.10);
     try testing.expect(front_ink.r - front_ink.b >= 0.35);
     const tab_surface = nodes[tab.index].style.background.?;
     const contrast = @import("theme.zig").contrast;
     try testing.expect(contrast(rear_ink, tab_surface) >= 4.5);
     try testing.expect(contrast(front_ink, tab_surface) >= 4.5);
+}
+
+test "workspace agent logo stack uses Kimi and Qwen for saved Graff models" {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    h.a.settings.applyUiMode(.zen);
+    try replace(&h.a.chats,
+        \\[{"id":"a","title":"Cedar","config":{"harness":"graff"}},
+        \\ {"id":"b","title":"Maple","config":{"harness":"graff","model":"kimi/kimi-synthetic"}},
+        \\ {"id":"c","title":"Juniper","config":{"harness":"graff","model":"codegraff/qwen-synthetic"}}]
+    );
+    h.a.splitOpening(.vertical, "b");
+    h.a.splitOpening(.vertical, "c");
+    h.t.settle(2);
+    try testing.expectEqual(@as(usize, 0), h.a.models.items.len);
+
+    var qwen = try expectAgentTabStack(&h, try BrandedTopTab.find(&h, "Juniper"), .@"maker-qwen", 2);
+    defer qwen.deinit(testing.allocator);
+    try expectStackContains(qwen.items, .@"graff-mark");
+    try expectStackContains(qwen.items, .@"maker-kimi");
+
+    h.a.focusPane(1);
+    h.t.settle(2);
+    var kimi = try expectAgentTabStack(&h, try BrandedTopTab.find(&h, "Maple"), .@"maker-kimi", 2);
+    defer kimi.deinit(testing.allocator);
+    try expectStackContains(kimi.items, .@"graff-mark");
+    try expectStackContains(kimi.items, .@"maker-qwen");
+}
+
+test "workspace agent logo stack uses the catalog maker after a Graff model switch" {
+    const workspace = @import("workspace.zig");
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    h.a.settings.applyUiMode(.zen);
+    try replace(&h.a.chats,
+        \\ [{"id":"a","title":"Cedar","config":{"harness":"graff"}},
+        \\  {"id":"b","title":"Maple","config":{"harness":"graff","model":"codegraff/kimi-synthetic"}}]
+    );
+    openBrandedTopTab(&h, "b");
+    h.a.models_for = try testing.allocator.dupe(u8, "graff");
+    try replace(&h.a.models,
+        \\ [{"id":"codegraff/studio-balanced","label":"Studio Balanced","maker":"alibaba"}]
+    );
+    h.t.settle(2);
+
+    const fallback = try BrandedTopTab.find(&h, "Maple");
+    try testing.expect(workspace.setChatConfig(&h.a.chats, "b", "codegraff/studio-balanced", null, null, null));
+    h.t.settle(2);
+    const switched = try BrandedTopTab.find(&h, "Maple");
+    try switched.expectMark(&h, "maker-qwen");
+    try testing.expectApproxEqAbs(fallback.title.x, switched.title.x, 0.1);
+
+    try testing.expect(workspace.setChatConfig(&h.a.chats, "b", "codegraff/kimi-synthetic", null, null, null));
+    h.t.settle(2);
+    try (try BrandedTopTab.find(&h, "Maple")).expectMark(&h, "maker-kimi");
 }
 
 test "workspace agent logo stack follows the focused title and caps the number of marks" {
