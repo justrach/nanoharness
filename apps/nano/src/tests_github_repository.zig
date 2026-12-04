@@ -238,6 +238,47 @@ test "github child vertical layout bounds the child to its parent row and hides 
     }
 }
 
+test "github pull summary leads with state and title above the Markdown article" {
+    var summary_page = detail;
+    summary_page.detail.?.state = "merged";
+    summary_page.detail.?.labels = &.{ "design", "desktop" };
+    summary_page.detail.?.body =
+        "## What changed\n\n" ++
+        "The project switcher now keeps its place while you look through recent work. " ++
+        "Keyboard focus returns to the same project when you come back.\n\n" ++
+        "## Preview\n\n" ++
+        "![Synthetic project preview](https://raw.githubusercontent.com/demo/repo/media/image.png)";
+    var article_order = true;
+    for ([_]bool{ false, true }) |dark| {
+        var h: Harness = undefined;
+        try setup(&h, dark, &.{ pulls, summary_page });
+        defer h.deinit();
+        h.a.view.sidebar_open = false;
+        h.a.settings.setText("surface", "opaque");
+        h.a.settings.setNumber("rightPaneWidth", 620);
+        h.t.resize(1420, 880);
+        try h.t.clickText("Browse repository");
+        try h.t.clickText("Polish repository navigation");
+        try h.a.panels.github_repository.images.seed("https://raw.githubusercontent.com/demo/repo/media/image.png", @embedFile("testdata/github-preview.png"));
+        for ([_]bool{ false, true }) |fullscreen| {
+            h.a.setFullScreen(fullscreen);
+            h.t.settle(0.3);
+            try screenshot(&h, if (dark)
+                (if (fullscreen) "pr-summary-dark-fullscreen" else "pr-summary-dark")
+            else
+                (if (fullscreen) "pr-summary-light-fullscreen" else "pr-summary-light"));
+            const nav = textRect(&h, "Summary") orelse return error.MissingSummaryTab;
+            const state = textRect(&h, "Merged") orelse return error.MissingPullState;
+            const title = textRect(&h, "Polish repository navigation") orelse return error.MissingPullTitle;
+            const article = textRect(&h, "What changed") orelse return error.MissingArticle;
+            article_order = article_order and nav.y < state.y and state.y < title.y and title.y < article.y;
+            try testing.expect(article.y - title.y < 220);
+            try testing.expect(h.t.hasText("Preview image"));
+        }
+    }
+    try testing.expect(article_order);
+}
+
 test "github child description and activity images open a bounded preview without navigating away" {
     var picture_detail = detail;
     picture_detail.detail.?.body = "![Synthetic image](https://raw.githubusercontent.com/demo/repo/media/image.png)";

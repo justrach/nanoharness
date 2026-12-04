@@ -149,7 +149,7 @@ test "github links default real Markdown click opens another repository closed P
     try testing.expect(h.t.hasText(pull.detail.?.title));
     // The state chip and the number, as the list and footer badge show them.
     try testing.expect(h.t.hasText("Closed"));
-    try testing.expect(h.t.containsText("#42 · "));
+    try testing.expect(h.t.hasText("#42"));
     try testing.expect(h.t.hasText("Summary"));
     try testing.expect(h.t.hasText("Code"));
     try testing.expect(h.t.hasText("Activity"));
