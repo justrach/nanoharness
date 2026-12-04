@@ -2697,14 +2697,15 @@ test "workspace agent tile stack overlaps on a diagonal and keeps its attention 
     const nodes = h.t.ctx.nodes.items;
     const rear_glyph = nodes[marks.items[0].index];
     const front_glyph = nodes[marks.items[1].index];
-    try testing.expect(front_glyph.rect.w >= 16);
-    const rear_exposed = rear_glyph.rect.x + rear_glyph.rect.w - (front.rect.x + front.rect.w);
-    try testing.expect(rear_exposed >= 7);
-    try testing.expect(rear.fill.b - rear.fill.r >= 0.35);
-    try testing.expect(front.fill.r - front.fill.b >= 0.35);
+    try testing.expect(front_glyph.rect.w >= 14);
+    try testing.expect(rear_glyph.rect.x >= front.rect.x + front.rect.w - 0.1);
+    const rear_ink = rear_glyph.content.image.tint.?;
+    const front_ink = front_glyph.content.image.tint.?;
+    try testing.expect(rear_ink.b - rear_ink.r >= 0.35);
+    try testing.expect(front_ink.r - front_ink.b >= 0.35);
     const contrast = @import("theme.zig").contrast;
-    try testing.expect(contrast(rear_glyph.content.image.tint.?, rear.fill) >= 4.5);
-    try testing.expect(contrast(front_glyph.content.image.tint.?, front.fill) >= 4.5);
+    try testing.expect(contrast(rear_ink, rear.fill) >= 4.5);
+    try testing.expect(contrast(front_ink, front.fill) >= 4.5);
 }
 
 test "workspace agent tile stack follows the focused title and caps the number of marks" {
