@@ -2646,13 +2646,13 @@ fn expectStackContains(marks: []const StackMark, name: @import("icons.zig").Name
     return error.MissingStackMark;
 }
 
-fn stackTile(h: *Harness, tab: BrandedTopTab, mark: StackMark) !struct { rect: ui.Rect, rotation: f32 } {
+fn stackTile(h: *Harness, tab: BrandedTopTab, mark: StackMark) !struct { rect: ui.Rect, rotation: f32, fill: ui.Color } {
     const nodes = h.t.ctx.nodes.items;
     var at = nodes[mark.index].parent;
     while (at != tab.index) : (at = nodes[at].parent) {
         const node = nodes[at];
         const bg = node.style.background orelse continue;
-        if (bg.a > 0 and node.style.radius > 0) return .{ .rect = node.rect, .rotation = node.style.rotation };
+        if (bg.a > 0 and node.style.radius > 0) return .{ .rect = node.rect, .rotation = node.style.rotation, .fill = bg };
     }
     return error.MissingRoundedAgentTile;
 }
@@ -2693,6 +2693,18 @@ test "workspace agent tile stack overlaps on a diagonal and keeps its attention 
     try testing.expect(rear.rect.y + rear.rect.h / 2 != front.rect.y + front.rect.h / 2);
     try testing.expect(rear.rotation != 0 or front.rotation != 0);
     try testing.expect(dot.x + dot.w <= tab.title.x + 0.1);
+
+    const nodes = h.t.ctx.nodes.items;
+    const rear_glyph = nodes[marks.items[0].index];
+    const front_glyph = nodes[marks.items[1].index];
+    try testing.expect(front_glyph.rect.w >= 16);
+    const rear_exposed = rear_glyph.rect.x + rear_glyph.rect.w - (front.rect.x + front.rect.w);
+    try testing.expect(rear_exposed >= 7);
+    try testing.expect(rear.fill.b - rear.fill.r >= 0.35);
+    try testing.expect(front.fill.r - front.fill.b >= 0.35);
+    const contrast = @import("theme.zig").contrast;
+    try testing.expect(contrast(rear_glyph.content.image.tint.?, rear.fill) >= 4.5);
+    try testing.expect(contrast(front_glyph.content.image.tint.?, front.fill) >= 4.5);
 }
 
 test "workspace agent tile stack follows the focused title and caps the number of marks" {

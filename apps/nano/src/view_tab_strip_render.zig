@@ -18,7 +18,6 @@ const tbm = @import("top_bar_motion.zig");
 const session_state = @import("session_state.zig");
 const workspace = @import("workspace.zig");
 const accounts = @import("accounts.zig");
-const surface_palette = @import("surface_palette.zig");
 
 const tab_gap: f32 = @floatFromInt(bar.tab_gap);
 
@@ -512,46 +511,48 @@ fn workspaceAgentMarks(a: *const App, ws: usize, chat: ?workspace.Chat) Workspac
     return marks;
 }
 
-const agent_stack_w = 30;
-const agent_stack_h = 22;
+const agent_stack_w: f32 = 44;
+const agent_stack_h: f32 = 26;
+const agent_tile_size: f32 = 18;
 
 fn workspaceMarkWidth(box: f32, marks: WorkspaceAgentMarks) f32 {
-    return if (marks.len > 1) agent_stack_w else box;
+    return switch (marks.len) {
+        0 => box,
+        1 => agent_tile_size,
+        else => agent_stack_w,
+    };
 }
 
-fn workspaceAgentTiles(c: *ui.Context, k: theme.Colors, box: f32, marks: []const icons.HarnessMark, tint: ui.Color) void {
+fn workspaceAgentTiles(c: *ui.Context, k: theme.Colors, marks: []const icons.HarnessMark) void {
     const stacked = marks.len > 1;
-    const height = if (stacked) agent_stack_h else box;
+    const height = if (stacked) agent_stack_h else agent_tile_size;
     const base = if (k.dark) k.raised else k.column();
     var i = marks.len;
     while (i > 0) {
         i -= 1;
         const mark = marks[i];
         const tier: f32 = @floatFromInt(i);
-        const size: f32 = if (stacked) ([_]f32{ 18, 16, 15 })[i] else box;
-        const x = if (stacked) 0.5 + tier * 6.5 else 0;
-        const y = (height - size) / 2 + if (stacked) 1 - tier * 1.35 else 0;
-        const angle = tier * 0.04;
-        const brand = mark.brand orelse if (mark.name == .@"graff-mark") k.accent else null;
-        const ink = brand orelse k.text;
-        const wash: f32 = if (brand != null)
-            (if (i == 0) 0.22 else 0.30)
-        else if (k.dark) 0.18 else 0.12;
-        const edge: f32 = if (brand != null and i > 0) 0.34 else if (k.dark) 0.27 else 0.18;
-        const fill = base.mix(ink, wash).alpha(1);
+        const size: f32 = if (stacked) 22 - tier * 2 else agent_tile_size;
+        const x = tier * 11;
+        const y = (height - size) / 2 + if (stacked) 1 - tier * 2.5 else 0;
+        // Keep OpenAI distinct from Codegraff blue whether it is reached
+        // through Codex or a Graff route. Monochrome marks use theme ink.
+        const fill = switch (mark.name) {
+            .@"graff-mark" => ui.Color.hex(0x086cce),
+            .@"openai-mark" => ui.Color.hex(0x107963),
+            else => mark.brand orelse base.mix(k.text, 0.18).alpha(1),
+        };
+        const logo = k.onColor(fill);
         const tile = ui.div(c).absolute()
             .offset(x, y)
-            .size(size, size).center().rounded(if (stacked) 4.5 else 3.5)
-            .bg(fill).border(fill.mix(ink, edge)).borderW(1)
-            .rotate(angle);
+            .size(size, size).rounded(if (stacked) 5 else 4)
+            .bg(fill).border(fill.mix(logo, 0.20)).borderW(1)
+            .rotate(tier * 0.04);
         defer tile.end();
-        var logo = mark.brand orelse tint;
-        if (surface_palette.contrast(logo, fill) < 3) {
-            const readable = k.onColor(fill);
-            logo = logo.mix(readable, 0.20);
-            if (surface_palette.contrast(logo, fill) < 3) logo = readable;
-        }
-        icons.icon(c, mark.name, if (stacked) size - 5 else size - 3, logo, 0);
+        // Rear logos lean into the part of the tile that stays visible.
+        const glyph = ui.div(c).absolute().offset(if (i == 0) 2 else 3.5, 2);
+        defer glyph.end();
+        icons.icon(c, mark.name, size - 4, logo, 0);
     }
 }
 
@@ -563,15 +564,15 @@ fn agentTabMark(c: *ui.Context, a: *const App, k: theme.Colors, key: []const u8,
     const marks = workspace_marks orelse WorkspaceAgentMarks{};
     const stacked = marks.len > 1;
     const width = workspaceMarkWidth(box, marks);
-    const height = if (stacked) agent_stack_h else box;
+    const height = if (stacked) agent_stack_h else width;
     const lead = ui.div(c).row().size(width, height).center();
     const mark_box = if (workspace_marks != null) markTip(c, k, lead, l.state, title, place) else lead;
     defer mark_box.end();
     const corner_size = 8;
-    const corner_x = if (stacked) width - corner_size else box - 3;
+    const corner_x = if (stacked) width - corner_size else width - 3;
     const corner_y: f32 = if (stacked) 0 else -4;
     if (workspace_marks != null) {
-        workspaceAgentTiles(c, k, box, marks.slice(), tint);
+        workspaceAgentTiles(c, k, marks.slice());
     } else {
         const mark = chatAgentMark(ch);
         icons.icon(c, mark.name, 12, mark.brand orelse tint, 0);
