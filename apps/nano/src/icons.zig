@@ -136,6 +136,10 @@ pub fn icon(c: *ui.Context, name: Name, size: f32, color: ui.Color, frame: f32) 
     });
 }
 
+pub fn iconWithOriginalColors(c: *ui.Context, name: Name, size: f32, current: ui.Color) void {
+    _ = ui.svg(c, .{ .key = @tagName(name), .bytes = bytes.get(name), .size = size, .current = current });
+}
+
 pub const HarnessMark = struct { name: Name, brand: ?ui.Color };
 
 /// An agent's mark and the colour it keeps (Claude's, also the mock

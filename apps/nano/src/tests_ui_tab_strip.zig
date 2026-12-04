@@ -2726,6 +2726,17 @@ test "workspace agent logo stack uses Kimi and Qwen for saved Graff models" {
     defer qwen.deinit(testing.allocator);
     try expectStackContains(qwen.items, .@"graff-mark");
     try expectStackContains(qwen.items, .@"maker-kimi");
+    for (qwen.items) |mark| {
+        const image = h.t.ctx.nodes.items[mark.index].content.image;
+        switch (mark.name) {
+            .@"maker-kimi" => {
+                try testing.expect(image.tint == null);
+                try testing.expect(std.mem.indexOf(u8, image.source.encoded, "#1783FF") != null);
+            },
+            .@"maker-qwen" => try testing.expectEqual(ui.Color.hex(0x5945d0), image.tint.?),
+            else => {},
+        }
+    }
 
     h.a.focusPane(1);
     h.t.settle(2);

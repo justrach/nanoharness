@@ -538,6 +538,16 @@ fn workspaceMarkWidth(box: f32, marks: WorkspaceAgentMarks) f32 {
     };
 }
 
+fn tabAgentLogo(c: *ui.Context, k: theme.Colors, name: icons.Name, size: f32, foreground: ui.Color) void {
+    switch (name) {
+        .@"maker-kimi" => icons.iconWithOriginalColors(c, name, size, if (k.dark) .white else .black),
+        // The Qwen model mark's purple, and a lighter purple from its
+        // artwork for dark surfaces.
+        .@"maker-qwen" => icons.icon(c, name, size, .hex(if (k.dark) 0x8e8af3 else 0x5945d0), 0),
+        else => icons.icon(c, name, size, foreground, 0),
+    }
+}
+
 fn workspaceAgentLogos(c: *ui.Context, k: theme.Colors, marks: []const icons.HarnessMark) void {
     const stacked = marks.len > 1;
     const height = if (stacked) agent_stack_h else agent_logo_size;
@@ -557,7 +567,7 @@ fn workspaceAgentLogos(c: *ui.Context, k: theme.Colors, marks: []const icons.Har
         const logo = if (theme.contrast(ink, tab_surface) >= 4.5) ink else k.text;
         const glyph = ui.div(c).absolute().offset(x, y);
         defer glyph.end();
-        icons.icon(c, mark.name, size, logo, 0);
+        tabAgentLogo(c, k, mark.name, size, logo);
     }
 }
 
@@ -580,7 +590,7 @@ fn agentTabMark(c: *ui.Context, a: *const App, k: theme.Colors, key: []const u8,
         workspaceAgentLogos(c, k, marks.slice());
     } else {
         const mark = chatAgentMark(a, ch);
-        icons.icon(c, mark.name, 12, mark.brand orelse tint, 0);
+        tabAgentLogo(c, k, mark.name, 12, mark.brand orelse tint);
         const hover = ui.div(c).absolute().offset(0, corner_y).size(corner_x + corner_size, box - corner_y);
         markTip(c, k, hover, l.state, source_title, place).end();
     }
