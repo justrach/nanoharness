@@ -136,10 +136,12 @@ pub fn icon(c: *ui.Context, name: Name, size: f32, color: ui.Color, frame: f32) 
     });
 }
 
+pub const HarnessMark = struct { name: Name, brand: ?ui.Color };
+
 /// An agent's mark and the colour it keeps (Claude's, also the mock
 /// agent's), else null: tinted like the text around it
 /// (`harness_brand_icon`, crates/ui/src/pickers.rs).
-pub fn harnessMark(harness: []const u8) struct { name: Name, brand: ?ui.Color } {
+pub fn harnessMark(harness: []const u8) HarnessMark {
     const eq = std.mem.eql;
     if (eq(u8, harness, "claude-code") or eq(u8, harness, "mock")) return .{ .name = .@"claude-mark", .brand = .hex(0xd97757) };
     const name: Name = if (eq(u8, harness, "codex"))

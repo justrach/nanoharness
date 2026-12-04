@@ -18,6 +18,7 @@ const tbm = @import("top_bar_motion.zig");
 const session_state = @import("session_state.zig");
 const workspace = @import("workspace.zig");
 const accounts = @import("accounts.zig");
+const surface_palette = @import("surface_palette.zig");
 
 const tab_gap: f32 = @floatFromInt(bar.tab_gap);
 
@@ -461,31 +462,117 @@ fn stateMark(c: *ui.Context, k: theme.Colors, key: []const u8, l: status_view.Lo
     if (!tabState(c, k, l, box)) if (fallback) |name| icons.icon(c, name, box, fallback_color, 0);
 }
 
-/// The agent keeps the existing leading slot. The status sits in its upper
-/// corner and names its own chat, which can be another pane in the split.
-fn agentTabMark(c: *ui.Context, a: *const App, k: theme.Colors, key: []const u8, chat: ?workspace.Chat, l: status_view.Loudest, title: []const u8, box: f32, fallback: icons.Name, tint: ui.Color, place: ?ui.Shortcut) void {
-    const source_title = chatTitle(chatOf(a, l.chat)) orelse title;
-    const ch = chat orelse return stateMark(c, k, key, l, source_title, box, fallback, tint, place);
-    const mark_box = ui.div(c).row().size(box, box).center();
-    defer mark_box.end();
-    const harness = ch.harness orelse "graff";
-    var mark = icons.harnessMark(harness);
+fn chatAgentMark(chat: workspace.Chat) icons.HarnessMark {
+    const harness = chat.harness orelse "graff";
+    const mark = icons.harnessMark(harness);
     if (std.mem.eql(u8, harness, "graff")) {
-        if (accounts.graffRoute(ch.model)) |route| {
+        if (accounts.graffRoute(chat.model)) |route| {
             const provider = @import("model_picker.zig").providerInfo(route);
-            if (provider.icon == .@"openai-mark") mark.name = provider.icon;
+            if (provider.icon == .@"openai-mark") return .{ .name = provider.icon, .brand = mark.brand };
         }
     }
-    icons.icon(c, mark.name, 12, mark.brand orelse tint, 0);
+    return mark;
+}
+
+const WorkspaceAgentMarks = struct {
+    marks: [3]icons.HarnessMark = undefined,
+    len: usize = 0,
+
+    fn slice(m: *const WorkspaceAgentMarks) []const icons.HarnessMark {
+        return m.marks[0..m.len];
+    }
+
+    fn append(m: *WorkspaceAgentMarks, mark: icons.HarnessMark) void {
+        m.marks[m.len] = mark;
+        m.len += 1;
+    }
+};
+
+fn workspaceAgentMarks(a: *const App, ws: usize, front: icons.HarnessMark) WorkspaceAgentMarks {
+    var marks: WorkspaceAgentMarks = .{};
+    marks.append(front);
+    if (ws < a.tabs.splits.items.len) if (a.tabs.splits.items[ws]) |split| {
+        // The focused pane is represented by the title. Each other pane
+        // stores the one chat it displays, independent of the zoom flag.
+        for (split.panes.items, 0..) |id, pane| {
+            if (pane == split.focus) continue;
+            const chat = chatOf(a, id) orelse continue;
+            const mark = chatAgentMark(chat);
+            for (marks.slice()) |existing| {
+                if (existing.name == mark.name) break;
+            } else {
+                marks.append(mark);
+                if (marks.len == marks.marks.len) break;
+            }
+        }
+    };
+    return marks;
+}
+
+const agent_tile_size = 15;
+const agent_tile_step_x = 5;
+const agent_tile_step_y = 3;
+
+fn workspaceAgentTiles(c: *ui.Context, k: theme.Colors, box: f32, marks: []const icons.HarnessMark, tint: ui.Color) f32 {
+    const depth: f32 = @floatFromInt(marks.len - 1);
+    // Keep the original title position by fanning into the tab's padding.
+    const left = (box - agent_tile_size) / 2 - depth * agent_tile_step_x * 0.6;
+    const top = (box - agent_tile_size) / 2 + depth;
+    const base = if (k.dark) k.raised else k.column();
+    var i = marks.len;
+    while (i > 0) {
+        i -= 1;
+        const mark = marks[i];
+        const tier: f32 = @floatFromInt(i);
+        const brand = mark.brand orelse if (mark.name == .@"graff-mark") k.accent else null;
+        const ink = brand orelse k.text;
+        const wash: f32 = if (brand != null)
+            (if (i == 0) 0.22 else 0.30)
+        else if (k.dark) 0.18 else 0.12;
+        const edge: f32 = if (brand != null and i > 0) 0.34 else if (k.dark) 0.27 else 0.18;
+        const fill = base.mix(ink, wash).alpha(1);
+        const tile = ui.div(c).absolute()
+            .offset(left + tier * agent_tile_step_x, top - tier * agent_tile_step_y)
+            .size(agent_tile_size, agent_tile_size).center().rounded(4)
+            .bg(fill).border(fill.mix(ink, edge)).borderW(1)
+            .rotate(tier * 0.13);
+        defer tile.end();
+        var logo = mark.brand orelse tint;
+        if (surface_palette.contrast(logo, fill) < 3) {
+            const readable = k.onColor(fill);
+            logo = logo.mix(readable, 0.20);
+            if (surface_palette.contrast(logo, fill) < 3) logo = readable;
+        }
+        icons.icon(c, mark.name, 11, logo, 0);
+    }
+    return left;
+}
+
+/// The emblem names the tab's aggregate state. The corner glyph names the
+/// chat that supplied it. Both leave pointer actions with the tab itself.
+fn agentTabMark(c: *ui.Context, a: *const App, k: theme.Colors, key: []const u8, chat: ?workspace.Chat, l: status_view.Loudest, title: []const u8, box: f32, fallback: icons.Name, tint: ui.Color, place: ?ui.Shortcut, ws: ?usize) void {
+    const source_title = chatTitle(chatOf(a, l.chat)) orelse title;
+    const ch = chat orelse return stateMark(c, k, key, l, if (ws != null) title else source_title, box, fallback, tint, place);
+    const mark_box = ui.div(c).row().size(box, box).center();
+    defer mark_box.end();
+    const mark = chatAgentMark(ch);
     const corner_x = box - 3;
     const corner_y = -4;
     const corner_size = 8;
-    const hover = ui.div(c).absolute().offset(0, corner_y).size(corner_x + corner_size, box - corner_y);
-    markTip(c, k, hover, l.state, source_title, place).end();
+    if (ws) |workspace_index| {
+        const marks = workspaceAgentMarks(a, workspace_index, mark);
+        const left = workspaceAgentTiles(c, k, box, marks.slice(), tint);
+        const hover = ui.div(c).absolute().offset(left, corner_y).size(corner_x + corner_size - left, box - corner_y);
+        markTip(c, k, hover, l.state, title, place).end();
+    } else {
+        icons.icon(c, mark.name, 12, mark.brand orelse tint, 0);
+        const hover = ui.div(c).absolute().offset(0, corner_y).size(corner_x + corner_size, box - corner_y);
+        markTip(c, k, hover, l.state, source_title, place).end();
+    }
     const p = tbm.progress(c, .state_mark_swap, key, @floatFromInt(session_state.rank(l.state)));
     if (l.state != .idle) {
         const corner = ui.div(c).absolute().offset(corner_x, corner_y).size(corner_size, corner_size).center().opacity(p);
-        defer corner.end();
+        defer markTip(c, k, corner, l.state, source_title, place).end();
         _ = status_view.glyph(c, k, l.state, .{ .box = corner_size, .dot = 6, .surface = .tab, .chat = l.chat });
     }
 }
@@ -555,7 +642,7 @@ fn topWorkspacePill(c: *ui.Context, a: *App, k: theme.Colors, ws: usize, size: P
     const reserve_close = if (active) 0 else hover_rules.tabControlsReserve(pill_wu, false, true);
     const badge_room: f32 = if (p.badge) |n| 6 + badgeWidth(c, n) else 0;
     const label_budget: f32 = @max(0, @as(f32, @floatFromInt((if (active) pill_wu -| 16 else hover_rules.tabLabelWidth(pill_wu, false, pill_hot, true)) -| 19)) - badge_room);
-    agentTabMark(c, a, k, c.print("ws-mark-{d}", .{ws}), chat, workspaceState(a, ws), p.title, 13, if (p.badge != null) .widget else .@"chat-round-line", vis.icon, tabChord(ws));
+    agentTabMark(c, a, k, c.print("ws-mark-{d}", .{ws}), chat, workspaceState(a, ws), p.title, 13, if (p.badge != null) .widget else .@"chat-round-line", vis.icon, tabChord(ws), ws);
     // The single row's second line, fading out as this tab becomes a pill.
     const sub = tbm.toward(c, .subline_fade, c.print("top-pill-sub-{d}", .{ws}), false);
     const sub_h = tbm.value(c, .subline_size, c.print("top-pill-sub-{d}", .{ws}), 0);
@@ -744,7 +831,7 @@ fn inactiveTabPill(c: *ui.Context, a: *App, k: theme.Colors, slot_ix: usize, pan
     const pill_wu: u32 = @intFromFloat(@round(@max(0, pill_w)));
     const reserve_close = hover_rules.tabControlsReserve(pill_wu, false, true);
     const label_budget: f32 = @floatFromInt(hover_rules.tabLabelWidth(pill_wu, false, pill_hot, true) -| 16);
-    agentTabMark(c, a, k, c.print("tab-mark-{d}-{d}-{d}", .{ a.tabs.active, pane, tab_ix }), ch, .one(a, chat_id), t_name, 13, .@"chat-round-line", vis.icon, null);
+    agentTabMark(c, a, k, c.print("tab-mark-{d}-{d}-{d}", .{ a.tabs.active, pane, tab_ix }), ch, .one(a, chat_id), t_name, 13, .@"chat-round-line", vis.icon, null, null);
     kit.ellipsisText(c, t_name, .{ .size = 11.5, .line_height = 14, .weight = vis.weight, .color = vis.fg }, label_budget);
     var pill_closed = false;
     if (reserve_close > 0) {
@@ -834,7 +921,15 @@ fn slotBox(c: *ui.Context, a: *App, k: theme.Colors, target: strip.Panel, ix: us
     const attention = strip.attention(a, target);
     const fallback = strip.glyph(a, target);
     if (target == .chat) {
-        agentTabMark(c, a, k, mark_key, chatOf(a, strip.chatId(a, target.chat)), attention, name, 14, fallback, vis.icon, null);
+        const chat = chatOf(a, strip.chatId(a, target.chat));
+        // When panes share the top row, the workspace's titled chat carries
+        // the fan in its own slot. The separate pane row uses single marks.
+        const workspace_chat = if (in_split and !paneRowShown(a)) workspaceTitleChat(a, ws) else null;
+        const show_fan = if (chat) |shown|
+            if (workspace_chat) |named| std.mem.eql(u8, shown.id, named.id) else false
+        else
+            false;
+        agentTabMark(c, a, k, mark_key, chat, attention, name, 14, fallback, vis.icon, null, if (show_fan) ws else null);
     } else {
         stateMark(c, k, mark_key, attention, name, 14, fallback, if (github_child) k.accent else vis.icon, null);
     }
@@ -1312,7 +1407,11 @@ fn single(c: *ui.Context, a: *App, k: theme.Colors, left: f32) void {
                 stateMark(c, k, mark_key, state, label, 14, null, vis.icon, chord);
             }
         } else {
-            agentTabMark(c, a, k, mark_key, ch, state, label, 14, if (panes_n > 1) .widget else .@"chat-round-line", vis.icon, chord);
+            const ws = switch (item) {
+                .global => |ws| ws,
+                .panel => null,
+            };
+            agentTabMark(c, a, k, mark_key, ch, state, label, 14, if (panes_n > 1) .widget else .@"chat-round-line", vis.icon, chord, ws);
         }
         {
             const labels = ui.div(c).column().grow().w(0).clip();
