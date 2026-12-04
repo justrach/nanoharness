@@ -63,6 +63,16 @@ pub fn tabStyle(k: theme.Colors, active: bool, hovered: bool) TabVisual {
     };
 }
 
+fn paneHeaderStyle(k: theme.Colors, active: bool) TabVisual {
+    var style = tabStyle(k, active, false);
+    if (active) {
+        style.bg = k.accent.alpha(if (k.dark) 0.13 else 0.09);
+        style.border = k.accent.alpha(if (k.dark) 0.30 else 0.25);
+        style.shadows = &.{};
+    }
+    return style;
+}
+
 fn applyTabBox(div: ui.Div, k: theme.Colors, vis: TabVisual, active: bool) ui.Div {
     var box = div.bg(vis.bg);
     if (vis.border) |b| box = box.border(b).borderW(1);
@@ -262,7 +272,7 @@ pub fn draw(c: *ui.Context, a: *App, k: theme.Colors, lane: Layout, pane_widths:
                 .hidden = ws_win.hidden_count,
                 .state = hiddenWorkspacesState(a, ws_win),
                 .h = 28,
-                .radius = 8,
+                .radius = 14,
                 .target = strip.active(a),
                 .pane = null,
             });
@@ -306,7 +316,7 @@ fn paneHeaderRow(c: *ui.Context, a: *App, k: theme.Colors, lane: Layout, widths:
                 a.view.strip.glide = g;
                 ui.key(c, "pane-header-focus");
                 var hl = ui.div(c).fixed().offset(g.x, g.y).size(g.w, g.h).rounded(6).layer(2);
-                hl = applyTabBox(hl, k, tabStyle(k, true, false), true);
+                hl = applyTabBox(hl, k, paneHeaderStyle(k, true), true);
                 hl.end();
             }
         }
@@ -766,8 +776,11 @@ fn moreChip(c: *ui.Context, a: *App, k: theme.Colors, spec: MoreSpec) void {
     ui.key(c, spec.key);
     const slot_box = ui.div(c).row().size(room, spec.h).clip();
     defer slot_box.end();
-    var more = ui.div(c).row().size(overflow_pill_w, spec.h).center().rounded(spec.radius)
-        .bg(k.ink(if (k.dark) 0.06 else 0.04)).opacity(fade);
+    const in_pane_row = spec.pane != null and paneRowShown(a);
+    const wash = k.ink(if (k.dark) 0.06 else 0.04);
+    var more = ui.div(c).row().size(overflow_pill_w, spec.h).center()
+        .rounded(if (in_pane_row) spec.h / 2 else spec.radius)
+        .bg(if (in_pane_row) .transparent else wash).opacity(fade);
     if (shown) more = more.hover(k.hover).control();
     var tip_buf: [64]u8 = undefined;
     const count_tip = bar.moreTip(&tip_buf, count);
@@ -776,6 +789,13 @@ fn moreChip(c: *ui.Context, a: *App, k: theme.Colors, spec: MoreSpec) void {
     const tip_text = if (look.label) |label| bar.stateTip(&buf, count_tip, label, stateChord(c, spec.state.state, null)) else count_tip;
     if (shown) more = tip.on(more, k, .{ .text = c.alloc().dupe(u8, tip_text) catch "", .look = .tab });
     defer more.end();
+    if (in_pane_row) {
+        // The compact badge keeps the full overflow button's hit area.
+        const badge_w = 26;
+        const badge_h = 18;
+        ui.div(c).absolute().offset((overflow_pill_w - badge_w) / 2, (spec.h - badge_h) / 2)
+            .size(badge_w, badge_h).rounded(badge_h / 2).bg(wash).end();
+    }
     if (look.glyph != .none) {
         const corner = ui.div(c).absolute().offset(overflow_pill_w - 10, 1).size(9, 9).center();
         defer corner.end();
@@ -932,7 +952,8 @@ fn slotBox(c: *ui.Context, a: *App, k: theme.Colors, target: strip.Panel, ix: us
     if (github_child and on) {
         box = box.bg(k.background);
     } else {
-        box = applyTabBox(box, k, tabStyle(k, boxed, false), boxed);
+        const style = if (pane_row and target == .chat) paneHeaderStyle(k, boxed) else tabStyle(k, boxed, false);
+        box = applyTabBox(box, k, style, boxed);
     }
     if (target == .chat and target.chat < tabs.max_panes) a.view.strip.panes[target.chat].slot_rect = c.rects.get(c.node(box.index).id);
     if (github_child) {
@@ -1526,7 +1547,7 @@ fn single(c: *ui.Context, a: *App, k: theme.Colors, left: f32) void {
             .hidden = hidden_count,
             .state = hidden,
             .h = if (zen) 28 else 26,
-            .radius = if (zen) 7 else 6,
+            .radius = if (zen) 14 else 13,
             .target = .{ .chat = if (a.tabs.layout()) |s| s.focus else 0 },
             .pane = null,
         });

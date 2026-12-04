@@ -2106,7 +2106,10 @@ fn browseTabBar() !void {
             }
         } else if (r.y >= chrome.header_height - 0.5 and r.y < h.a.view.chrome.y and @abs(r.h - chrome.tab_height) < 0.5 and @abs(node.style.radius - 6) < 0.5) {
             const bg = node.style.background orelse return error.MissingPaneHeaderBackground;
-            if (bg.a > 0.5) {
+            // The focused pane is tinted below the raised workspace pill.
+            try testing.expectEqual(@as(usize, 0), node.style.shadows.len);
+            if (bg.a > 0) {
+                try testing.expect(bg.a < 0.5);
                 try testing.expect(node.style.border != null);
                 pane_active += 1;
                 pane_active_x = r.x;
