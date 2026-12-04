@@ -2353,8 +2353,14 @@ const BrandedTopTab = struct {
                 if (!std.mem.eql(u8, tx.str, title) or node.rect.w <= 0 or
                     node.rect.y >= chrome.header_height or node.rect.x < h.a.view.sidebar_width) continue;
                 var parent = node.parent;
+                var control: ?u32 = null;
                 while (parent != std.math.maxInt(u32)) : (parent = nodes[parent].parent) {
-                    if (nodes[parent].style.control) return .{ .index = parent, .title = node.rect };
+                    const style = nodes[parent].style;
+                    if (control == null and style.control) control = parent;
+                    // Fullscreen pane captions can show the same title below the peek.
+                    if (control) |index| if (!h.a.view.full_screen or (style.fixed and style.layer == 2)) {
+                        return .{ .index = index, .title = node.rect };
+                    };
                 }
             },
             else => {},
@@ -2548,4 +2554,48 @@ test "top tab agent marks follow the split title while attention names its sourc
     try parked.expectMark(&h, "claude-mark");
     _ = try parked.attentionDot(&h);
     try (try BrandedTopTab.find(&h, "Juniper")).expectMark(&h, "openai-mark");
+}
+
+test "top tab agent marks refresh Graff routes in the narrow fullscreen peek" {
+    const workspace = @import("workspace.zig");
+    const view_status = @import("view_status.zig");
+    const caption = @import("window_chrome.zig");
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    h.a.settings.applyUiMode(.zen);
+    try replace(&h.a.chats,
+        \\[{"id":"a","title":"Cedar","config":{"harness":"graff"}},
+        \\ {"id":"b","title":"Maple","config":{"harness":"codex"}},
+        \\ {"id":"c","title":"Juniper","config":{"harness":"graff","model":"chatgpt-new/synthetic"}}]
+    );
+    try replace(&h.a.sessions,
+        \\[{"chatId":"a","status":"awaitingInput"}]
+    );
+    openBrandedTopTab(&h, "b");
+    h.a.showTab(0);
+    h.a.splitOpening(.horizontal, "c");
+    h.a.setFullScreen(true);
+    h.a.settings.setNumber("sidebarWidth", 380);
+    h.a.view.sidebar_open = true;
+    h.t.resize(760 + caption.trailing, 620);
+    h.t.moveTo(650, 2);
+    h.t.settle(2);
+    try testing.expect(h.a.view.fs_top_peek);
+    try testing.expectEqual(@as(usize, 1), h.a.view.strip.top_hidden);
+
+    const initial = try BrandedTopTab.find(&h, "Juniper");
+    try initial.expectMark(&h, "openai-mark");
+    _ = try initial.attentionDot(&h);
+
+    var drawn: std.ArrayList(view_status.Drawn) = .empty;
+    defer drawn.deinit(testing.allocator);
+    view_status.test_drawn = &drawn;
+    defer view_status.test_drawn = null;
+    try testing.expect(workspace.setChatConfig(&h.a.chats, "c", "claude-agent/synthetic", null, null, null));
+    h.t.settle(1);
+    const changed = try BrandedTopTab.find(&h, "Juniper");
+    try changed.expectMark(&h, "graff-mark");
+    _ = try changed.attentionDot(&h);
+    try testing.expectEqual(@as(?view_status.State, .needs_you), drawnFor(drawn.items, .tab, "a"));
 }
