@@ -1,0 +1,40 @@
+{
+  "width": 1320,
+  "height": 620,
+  "scale": 2,
+  "dark": true,
+  "surface": "opaque",
+  "uiMode": "zen",
+  "devices": [{"id": "local", "name": "Studio"}],
+  "spaces": [{"id": "p", "deviceId": "local", "path": "/synthetic/fieldnotes"}],
+  "chats": [
+    {"id": "a", "deviceId": "local", "spaceId": "p", "title": "Cedar notes", "config": {"harness": "graff", "model": "codegraff/synthetic"}},
+    {"id": "b", "deviceId": "local", "spaceId": "p", "title": "Maple draft", "config": {"harness": "graff", "model": "chatgpt-new/synthetic"}},
+    {"id": "c", "deviceId": "local", "spaceId": "p", "title": "Juniper review", "config": {"harness": "claude-code"}},
+    {"id": "d", "deviceId": "local", "spaceId": "p", "title": "Willow layout", "config": {"harness": "codex"}}
+  ],
+  "open": "a",
+  "transcripts": {
+    "a": [{"id": "answer", "role": "assistant", "status": "complete", "parts": [{"id": "p", "kind": "text", "text": "The spacing samples for Cedar are ready."}]}],
+    "d": [{"id": "answer", "role": "assistant", "status": "complete", "parts": [{"id": "p", "kind": "text", "text": "The Willow layout has two columns."}]}]
+  },
+  "steps": [
+    {"newTabChat": "b"},
+    {"newTabChat": "c"},
+    {"press": "ctrl+1"},
+    {"sessionsNow": [{"chatId": "a", "status": "awaitingInput"}]},
+    {"expect": "The spacing samples for Cedar are ready."},
+    {"expect": "Maple draft"},
+    {"expect": "Juniper review"},
+    {"snap": "window"},
+    {"press": "ctrl+cmd+f"},
+    {"hover": [650, 2]},
+    {"expect": "Cedar notes"},
+    {"snap": "fullscreen"},
+    {"press": "ctrl+cmd+f"},
+    {"press": "cmd+d"},
+    {"paneTab": "d"},
+    {"expect": "The Willow layout has two columns."},
+    {"snap": "split"}
+  ]
+}

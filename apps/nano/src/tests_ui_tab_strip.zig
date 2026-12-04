@@ -2341,3 +2341,211 @@ test "compact top tabs stay actionable in the fullscreen peek" {
     try testing.expectEqual(@as(usize, 3), h.a.tabs.items.items.len);
     try testing.expect(h.a.selected == null);
 }
+
+const BrandedTopTab = struct {
+    index: u32,
+    title: ui.Rect,
+
+    fn find(h: *Harness, title: []const u8) !BrandedTopTab {
+        const nodes = h.t.ctx.nodes.items;
+        for (nodes) |node| switch (node.content) {
+            .text => |tx| {
+                if (!std.mem.eql(u8, tx.str, title) or node.rect.w <= 0 or
+                    node.rect.y >= chrome.header_height or node.rect.x < h.a.view.sidebar_width) continue;
+                var parent = node.parent;
+                while (parent != std.math.maxInt(u32)) : (parent = nodes[parent].parent) {
+                    if (nodes[parent].style.control) return .{ .index = parent, .title = node.rect };
+                }
+            },
+            else => {},
+        };
+        std.debug.print("missing top tab titled \"{s}\"\n", .{title});
+        return error.MissingTopTab;
+    }
+
+    fn shows(t: BrandedTopTab, h: *Harness, ix: usize) bool {
+        const nodes = h.t.ctx.nodes.items;
+        const rect = nodes[ix].rect;
+        const bounds = nodes[t.index].rect;
+        if (rect.w <= 0 or rect.h <= 0 or rect.x < bounds.x - 0.1 or rect.y < bounds.y - 0.1 or
+            rect.x + rect.w > bounds.x + bounds.w + 0.1 or rect.y + rect.h > bounds.y + bounds.h + 0.1) return false;
+        var at: u32 = @intCast(ix);
+        while (at != std.math.maxInt(u32)) : (at = nodes[at].parent) {
+            if (nodes[at].style.opacity <= 0.01) return false;
+            if (at == t.index) return true;
+        }
+        return false;
+    }
+
+    fn expectMark(t: BrandedTopTab, h: *Harness, comptime name: []const u8) !void {
+        const bytes = @import("icons_svg").get(name);
+        var count: usize = 0;
+        for (h.t.ctx.nodes.items, 0..) |node, ix| switch (node.content) {
+            .image => |im| if (im.source == .encoded and std.mem.eql(u8, im.source.encoded, bytes) and
+                node.rect.x + node.rect.w <= t.title.x + 0.1 and t.shows(h, ix))
+            {
+                count += 1;
+            },
+            else => {},
+        };
+        if (count != 1) std.debug.print("expected one leading {s} SVG in the top tab, found {d}\n", .{ name, count });
+        try testing.expectEqual(@as(usize, 1), count);
+    }
+
+    fn attentionDot(t: BrandedTopTab, h: *Harness) !ui.Rect {
+        for (h.t.ctx.nodes.items, 0..) |node, ix| {
+            if (node.rect.h > 10 or node.rect.w != node.rect.h or node.style.radius < node.rect.w / 2) continue;
+            const bg = node.style.background orelse continue;
+            if (bg.a > 0 and t.shows(h, ix)) return node.rect;
+        }
+        return error.MissingTopTabAttentionDot;
+    }
+};
+
+fn openBrandedTopTab(h: *Harness, id: []const u8) void {
+    h.a.newTab();
+    h.a.openChat(id, null);
+}
+
+test "top tab agent marks follow the configured harness in each tab" {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    try replace(&h.a.chats,
+        \\[{"id":"a","title":"Cedar","config":{"harness":"graff","model":"codegraff/gpt-synthetic"}},
+        \\ {"id":"b","title":"Maple","config":{"harness":"codex"}},
+        \\ {"id":"c","title":"Juniper","config":{"harness":"claude-code","model":"openai/synthetic"}},
+        \\ {"id":"d","title":"Willow","config":{"harness":"cursor"}}]
+    );
+    for ([_][]const u8{ "b", "c", "d" }) |id| openBrandedTopTab(&h, id);
+    h.a.newTab();
+
+    const UiMode = @import("motion_rules.zig").UiMode;
+    for ([_]UiMode{ .zen, .developer }) |mode| {
+        h.a.settings.applyUiMode(mode);
+        h.t.settle(1);
+        try (try BrandedTopTab.find(&h, "Cedar")).expectMark(&h, "graff-mark");
+        try (try BrandedTopTab.find(&h, "Maple")).expectMark(&h, "openai-mark");
+        try (try BrandedTopTab.find(&h, "Juniper")).expectMark(&h, "claude-mark");
+        try (try BrandedTopTab.find(&h, "Willow")).expectMark(&h, "cursor-mark");
+        try (try BrandedTopTab.find(&h, "New tab")).expectMark(&h, "chat-round-line");
+    }
+}
+
+test "top tab agent marks use OpenAI only for an explicit Graff route" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    h.a.settings.applyUiMode(.zen);
+    h.t.resize(1440, 680);
+    try replace(&h.a.chats,
+        \\[{"id":"a","title":"Cedar","config":{"harness":"graff","model":"chatgpt-new/synthetic"}},
+        \\ {"id":"b","title":"Maple","config":{"harness":"graff","model":"codex:synthetic"}},
+        \\ {"id":"c","title":"Juniper","config":{"harness":"graff","model":"openai/synthetic"}},
+        \\ {"id":"d","title":"Willow","config":{"harness":"graff","model":"gpt-synthetic"}},
+        \\ {"id":"e","title":"Fir","config":{"harness":"graff","model":"relay/openai/synthetic"}},
+        \\ {"id":"f","title":"Spruce"}]
+    );
+    for ([_][]const u8{ "b", "c", "d", "e", "f" }) |id| openBrandedTopTab(&h, id);
+    h.t.settle(1);
+    for ([_][]const u8{ "Cedar", "Maple", "Juniper" }) |title| {
+        try (try BrandedTopTab.find(&h, title)).expectMark(&h, "openai-mark");
+    }
+    for ([_][]const u8{ "Willow", "Fir", "Spruce" }) |title| {
+        try (try BrandedTopTab.find(&h, title)).expectMark(&h, "graff-mark");
+    }
+}
+
+test "top tab agent marks stay visible during work and while awaiting input" {
+    const view_status = @import("view_status.zig");
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    h.a.settings.applyUiMode(.zen);
+    try replace(&h.a.chats,
+        \\[{"id":"a","title":"Cedar","config":{"harness":"graff"}},
+        \\ {"id":"b","title":"Maple","config":{"harness":"graff","model":"chatgpt-new/synthetic"}}]
+    );
+    openBrandedTopTab(&h, "b");
+    h.a.showTab(0);
+    h.t.settle(1);
+    const idle = try BrandedTopTab.find(&h, "Maple");
+    const idle_tab = h.t.ctx.nodes.items[idle.index].rect;
+    var drawn: std.ArrayList(view_status.Drawn) = .empty;
+    defer drawn.deinit(testing.allocator);
+    view_status.test_drawn = &drawn;
+    defer view_status.test_drawn = null;
+    for ([_]struct { view_status.State, []const u8 }{
+        .{
+            .working,
+            \\[{"chatId":"b","status":"working"}]
+        },
+        .{
+            .needs_you,
+            \\[{"chatId":"b","status":"awaitingInput"}]
+        },
+    }) |case| {
+        try replace(&h.a.sessions, case[1]);
+        h.a.sessions.items[0].updated_ms = h.a.nowMs();
+        drawn.clearRetainingCapacity();
+        h.t.settle(1);
+        const tab = try BrandedTopTab.find(&h, "Maple");
+        try testing.expectEqual(@as(?view_status.State, case[0]), drawnFor(drawn.items, .tab, "b"));
+        if (case[0] == .needs_you) _ = try tab.attentionDot(&h);
+        try tab.expectMark(&h, "openai-mark");
+        const bounds = h.t.ctx.nodes.items[tab.index].rect;
+        try testing.expectApproxEqAbs(idle_tab.w, bounds.w, 1);
+        try testing.expectApproxEqAbs(idle.title.x - idle_tab.x, tab.title.x - bounds.x, 1);
+    }
+}
+
+test "top tab agent marks follow the split title while attention names its source chat" {
+    const view_status = @import("view_status.zig");
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    h.a.settings.applyUiMode(.zen);
+    try replace(&h.a.chats,
+        \\[{"id":"a","title":"Cedar","config":{"harness":"graff"}},
+        \\ {"id":"b","title":"Maple","config":{"harness":"claude-code"}},
+        \\ {"id":"c","title":"Juniper","config":{"harness":"codex"}}]
+    );
+    try replace(&h.a.sessions,
+        \\[{"chatId":"a","status":"awaitingInput"}]
+    );
+    openBrandedTopTab(&h, "c");
+    h.a.showTab(0);
+    h.a.splitOpening(.horizontal, "b");
+    var drawn: std.ArrayList(view_status.Drawn) = .empty;
+    defer drawn.deinit(testing.allocator);
+    view_status.test_drawn = &drawn;
+    defer view_status.test_drawn = null;
+    h.t.settle(1);
+
+    const focused = try BrandedTopTab.find(&h, "Maple");
+    const dot = try focused.attentionDot(&h);
+    try testing.expectEqual(@as(?view_status.State, .needs_you), drawnFor(drawn.items, .tab, "a"));
+    try testing.expect(drawnFor(drawn.items, .tab, "b") == null);
+    try focused.expectMark(&h, "claude-mark");
+    h.t.moveTo(dot.x + dot.w / 2, dot.y + dot.h / 2);
+    h.t.advance(0.8);
+    const tip = h.t.tooltipText() orelse return error.MissingTopTabAttentionTooltip;
+    try testing.expect(std.mem.startsWith(u8, tip, "Cedar · Needs you"));
+
+    h.a.focusPane(0);
+    h.t.settle(1);
+    try (try BrandedTopTab.find(&h, "Cedar")).expectMark(&h, "graff-mark");
+    h.a.focusPane(1);
+    h.t.settle(1);
+    h.a.splitPane(.horizontal);
+    h.t.settle(1);
+    try testing.expect(h.a.selected == null);
+    try (try BrandedTopTab.find(&h, "Maple")).expectMark(&h, "claude-mark");
+
+    h.a.showTab(1);
+    h.t.settle(1);
+    const parked = try BrandedTopTab.find(&h, "Maple");
+    try parked.expectMark(&h, "claude-mark");
+    _ = try parked.attentionDot(&h);
+    try (try BrandedTopTab.find(&h, "Juniper")).expectMark(&h, "openai-mark");
+}
