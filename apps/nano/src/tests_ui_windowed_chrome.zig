@@ -225,3 +225,62 @@ test "windowed workspace peek WWP-4: only a windowed side-by-side split uses the
         try testing.expect(!h.a.view.fs_top_peek);
     }
 }
+
+const WorkspaceDrawer = struct { y: f32, alpha: f32 };
+
+fn workspaceDrawer(h: *Harness) ?WorkspaceDrawer {
+    const frame = h.a.view.chrome;
+    const nodes = h.t.ctx.nodes.items;
+    for (nodes) |node| {
+        const rect = node.rect;
+        if (!node.style.control or rect.x != frame.x or rect.w != frame.width or rect.h != chrome.tab_height) continue;
+        if (node.parent == std.math.maxInt(u32) or !nodes[node.parent].style.clip) continue;
+        const fill = node.style.background orelse continue;
+        return .{ .y = rect.y, .alpha = fill.a };
+    }
+    return null;
+}
+
+test "windowed workspace peek WWP-6: the opaque strip slides into the pane heading band" {
+    var h: Harness = undefined;
+    try initSplit(&h, .horizontal);
+    defer h.deinit();
+    h.a.settings.setText("surface", "frosted");
+    h.t.settle(1);
+    try testing.expect(workspaceDrawer(&h) == null);
+
+    const x = (h.t.ctx.size.w + h.a.view.sidebar_width) / 2;
+    h.t.moveTo(x, 1);
+    h.t.advance(0.032);
+    const entering = workspaceDrawer(&h) orelse return error.MissingSlidingWorkspaceStrip;
+    try testing.expect(entering.y < chrome.header_height);
+    try testing.expect(entering.y > chrome.header_height - chrome.tab_height);
+    try testing.expectEqual(@as(f32, 1), entering.alpha);
+
+    h.t.settle(1);
+    const open = workspaceDrawer(&h) orelse return error.MissingOpenWorkspaceStrip;
+    try testing.expectApproxEqAbs(@as(f32, chrome.header_height), open.y, 0.05);
+    try testing.expectEqual(@as(f32, 1), open.alpha);
+}
+
+test "windowed workspace peek WWP-7: typing after an edge reveal dismisses it and keeps the text" {
+    var h: Harness = undefined;
+    try initSplit(&h, .horizontal);
+    defer h.deinit();
+    const composer = h.t.ctx.rects.get(h.a.view.composer_id) orelse return error.NoComposer;
+    clickRect(&h, composer);
+    h.t.typeText("Draft ");
+    h.t.settle(1);
+
+    const x = (h.t.ctx.size.w + h.a.view.sidebar_width) / 2;
+    h.t.moveTo(x, 1);
+    h.t.settle(1);
+    try testing.expect(h.a.view.strip.active_tab_anchor != null);
+    try testing.expectEqual(h.a.view.composer_id, h.t.ctx.focus);
+
+    h.t.typeText("日本語");
+    h.t.settle(1);
+    try testing.expect(h.a.view.strip.active_tab_anchor == null);
+    try testing.expectEqualStrings("Draft 日本語", h.a.composer.text());
+    try testing.expectEqual(h.a.view.composer_id, h.t.ctx.focus);
+}
