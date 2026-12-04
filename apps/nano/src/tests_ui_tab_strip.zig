@@ -2764,6 +2764,27 @@ test "workspace agent logo stack uses the catalog maker after a Graff model swit
     try (try BrandedTopTab.find(&h, "Maple")).expectMark(&h, "maker-kimi");
 }
 
+test "workspace agent logo stack resolves Graff route separators and keeps native harness marks" {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    h.a.settings.applyUiMode(.zen);
+    h.t.resize(1440, 680);
+    try replace(&h.a.chats,
+        \\[{"id":"a","title":"Colon route","config":{"harness":"graff","model":"codegraff:qwen3-coder"}},
+        \\ {"id":"b","title":"Slash variant","config":{"harness":"graff","model":"openrouter/moonshotai/kimi-synthetic:free"}},
+        \\ {"id":"c","title":"Native harness","config":{"harness":"cursor","model":"kimi-synthetic"}},
+        \\ {"id":"d","title":"Opaque route","config":{"harness":"graff","model":"alibaba:preview-synthetic"}}]
+    );
+    for ([_][]const u8{ "b", "c", "d" }) |id| openBrandedTopTab(&h, id);
+    h.t.settle(1);
+
+    try (try BrandedTopTab.find(&h, "Colon route")).expectMark(&h, "maker-qwen");
+    try (try BrandedTopTab.find(&h, "Slash variant")).expectMark(&h, "maker-kimi");
+    try (try BrandedTopTab.find(&h, "Native harness")).expectMark(&h, "cursor-mark");
+    try (try BrandedTopTab.find(&h, "Opaque route")).expectMark(&h, "maker-qwen");
+}
+
 test "workspace agent logo stack follows the focused title and caps the number of marks" {
     var h: Harness = undefined;
     try h.init(false);
