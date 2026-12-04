@@ -53,6 +53,7 @@ test {
     _ = @import("view_image_gallery.zig");
     _ = @import("image_annotate.zig");
     _ = @import("wizard.zig");
+    _ = @import("question_outcome.zig");
     _ = @import("termlog.zig");
     _ = @import("parity.zig");
     _ = @import("app_files.zig");
