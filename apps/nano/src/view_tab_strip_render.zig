@@ -309,8 +309,11 @@ pub fn draw(c: *ui.Context, a: *App, k: theme.Colors, lane: Layout, pane_widths:
                 const clip = ui.div(c).fixed().offset(frame.x, chrome.header_height)
                     .size(frame.width, chrome.tab_height).clip().layer(3);
                 defer clip.end();
+                var fill = k.shell;
+                // The overlay covers the heading even on a frosted window.
+                fill.a = 1;
                 const drawer = ui.div(c).absolute().offset(0, chrome.tab_height * (progress - 1))
-                    .size(frame.width, chrome.tab_height).bg(k.shell.alpha(1)).control();
+                    .size(frame.width, chrome.tab_height).bg(fill).control();
                 defer drawer.end();
                 _ = drawer.interaction();
                 splitWorkspaceRow(c, a, k, left, frame.x);
