@@ -15,6 +15,7 @@ const workspace = @import("workspace.zig");
 const mcp_logos = @import("mcp_logos.zig");
 const mcp_apps = @import("app_mcp_apps.zig");
 const mcp_add = @import("view_settings_mcp_add.zig");
+const mcp_agents = @import("mcp_agents.zig");
 const App = @import("app.zig").App;
 const Allocator = std.mem.Allocator;
 
@@ -34,6 +35,10 @@ pub const Server = struct {
     /// The engine's word on whether the server serves MCP apps; null
     /// until an engine reports it (`hasApps`).
     has_apps: ?bool = null,
+    /// What graff and the ACP agents get of it (`agents`, the engine's
+    /// decisions; mcp_agents.zig words them). Empty from an older engine,
+    /// which draws no agent lines.
+    agents: []const mcp_agents.Decision = &.{},
 };
 
 pub const Filter = enum { all, connected, attention, off };
@@ -43,6 +48,14 @@ fn parseServer(a: Allocator, o: json.ObjectMap) ?Server {
     var tools: std.ArrayList(Tool) = .empty;
     if (o.get("tools")) |t| if (t == .array) for (t.array.items) |v| if (v == .object) {
         tools.append(a, .{ .name = str(a, v.object, "name") orelse continue, .description = str(a, v.object, "description") orelse "" }) catch {};
+    };
+    var agents: std.ArrayList(mcp_agents.Decision) = .empty;
+    if (o.get("agents")) |ds| if (ds == .array) for (ds.array.items) |v| if (v == .object) {
+        agents.append(a, .{
+            .agent = str(a, v.object, "agent") orelse continue,
+            .decision = str(a, v.object, "decision") orelse continue,
+            .reason = str(a, v.object, "reason"),
+        }) catch {};
     };
     return .{
         .name = str(a, o, "name") orelse return null,
@@ -56,6 +69,7 @@ fn parseServer(a: Allocator, o: json.ObjectMap) ?Server {
         .tool_count = if (o.get("toolCount")) |v| (if (v == .integer and v.integer > 0) @intCast(v.integer) else 0) else 0,
         .tools = tools.items,
         .has_apps = if (o.get("hasApps")) |v| (if (v == .bool) v.bool else null) else null,
+        .agents = agents.items,
     };
 }
 
@@ -292,6 +306,17 @@ fn asJson(ar: Allocator, s: Server) !json.Value {
         try tools.append(.{ .object = to });
     }
     try o.put(ar, "tools", .{ .array = tools });
+    if (s.agents.len > 0) {
+        var agents: json.Array = .init(ar);
+        for (s.agents) |d| {
+            var ao: json.ObjectMap = .empty;
+            try ao.put(ar, "agent", .{ .string = d.agent });
+            try ao.put(ar, "decision", .{ .string = d.decision });
+            if (d.reason) |r| try ao.put(ar, "reason", .{ .string = r });
+            try agents.append(.{ .object = ao });
+        }
+        try o.put(ar, "agents", .{ .array = agents });
+    }
     return .{ .object = o };
 }
 
@@ -325,11 +350,7 @@ pub fn page(c: *ui.Context, a: *App, k: theme.Colors) void {
         ui.text(c, if (checking) "Checking…" else "Check all", .{ .size = 12, .line_height = 12 * phi, .color = if (hot and actionable) k.text else k.muted });
         if (b.clicked() and actionable) act(a, "reconnect", null);
     }
-    const copy = if (project(a)) |p|
-        c.print("Servers graff starts for agents in {s}: this project's .mcp.json plus your user-level and imported servers. Reconnect runs a fresh handshake and refreshes the tools the next turn sees.", .{p.name})
-    else
-        "Servers graff starts for agents in every project: your user-level and imported servers. Pick a project to include its .mcp.json. Reconnect runs a fresh handshake and refreshes the tools the next turn sees.";
-    set.subtitle(c, k, copy, false);
+    pageLines(c, a, k);
     if (m.notice.items.len > 0) if (errorStrip(c, k, m.notice.items)) m.notice.clearRetainingCapacity();
     mcp_add.panel(c, a, k);
     switch (m.phase) {
@@ -357,6 +378,43 @@ pub fn page(c: *ui.Context, a: *App, k: theme.Colors) void {
         },
         .loaded => if (m.servers.items.len == 0) empty(c, a, k) else list(c, a, k),
     }
+}
+
+/// The page's two lines under its title (mcp-agents A9, third visit B1):
+/// what the list holds and that each row says which agents use it, then
+/// who proposes servers and who gets none. Whole only when the engine says
+/// what each agent gets; else (loading, an older engine, another project's
+/// list) the first line without its claim, and the rest's room kept as a
+/// blank, so the list never moves between loading and loaded (design
+/// revision S8, third visit B6).
+fn pageLines(c: *ui.Context, a: *const App, k: theme.Colors) void {
+    const first_st: ui.TextStyle = .{ .size = 13, .line_height = 13 * phi, .wrap = true, .color = k.muted };
+    const second_st: ui.TextStyle = set.st(c, 12, .{ .wrap = true, .color = k.muted });
+    const name: ?[]const u8 = if (project(a)) |p| p.name else null;
+    const loading = a.mcp.phase == .idle or a.mcp.phase == .loading;
+    const reported = !loading and !retargeted(a) and for (a.mcp.servers.items) |s| {
+        if (s.agents.len > 0) break true;
+    } else false;
+    const ar = c.alloc();
+    const full = mcp_agents.pageFirst(ar, name, true) catch return;
+    if (reported) {
+        set.subtitle(c, k, full, false);
+        set.space(c, 4);
+        const w = ui.div(c).column().w(set.inner_w);
+        defer w.end();
+        ui.text(c, mcp_agents.page_lines[1], second_st);
+        return;
+    }
+    const bare = mcp_agents.pageFirst(ar, name, false) catch return;
+    set.subtitle(c, k, bare, false);
+    const tall = struct {
+        fn of(cx: *ui.Context, text: []const u8, st: ui.TextStyle) f32 {
+            const lines: f32 = @floatFromInt(@max(cx.text.wrapAttributed(text, st, &.{}, set.inner_w).len, 1));
+            return lines * st.line_height;
+        }
+    };
+    const kept = tall.of(c, full, first_st) + 4 + tall.of(c, mcp_agents.page_lines[1], second_st) - tall.of(c, bare, first_st);
+    if (kept > 0) set.space(c, kept);
 }
 
 /// `error_strip`: red-tinted, a warning triangle, the words. True when
@@ -430,12 +488,10 @@ fn list(c: *ui.Context, a: *App, k: theme.Colors) void {
     var connected_n: usize = 0;
     var attention_n: usize = 0;
     var off_n: usize = 0;
-    var total_tools: usize = 0;
     for (items) |s| {
         if (isConnectedState(s)) connected_n += 1;
         if (isAttentionState(s)) attention_n += 1;
         if (isOffState(s)) off_n += 1;
-        total_tools += s.tool_count;
     }
     // Keep active filter valid if counts change after an action.
     if ((a.mcp.filter == .connected and connected_n == 0) or
@@ -444,6 +500,14 @@ fn list(c: *ui.Context, a: *App, k: theme.Colors) void {
     {
         a.mcp.filter = .all;
     }
+    // The tools of the rows shown (third visit, B7), and the one layout
+    // every row shown takes at this width (B2).
+    var total_tools: usize = 0;
+    var compact = false;
+    for (items) |s| if (matchesFilter(s, a.mcp.filter)) {
+        total_tools += s.tool_count;
+        compact = compact or needsCompact(c, a, s);
+    };
 
     set.space(c, 14);
     {
@@ -466,7 +530,7 @@ fn list(c: *ui.Context, a: *App, k: theme.Colors) void {
     for (items) |s| {
         if (!matchesFilter(s, a.mcp.filter)) continue;
         ui.key(c, s.name);
-        server(c, a, k, s, shown_ix);
+        server(c, a, k, s, shown_ix, compact);
         shown_ix += 1;
     }
 }
@@ -500,7 +564,54 @@ fn filterPill(c: *ui.Context, a: *App, k: theme.Colors, target: Filter, label: [
     }
 }
 
-fn server(c: *ui.Context, a: *App, k: theme.Colors, s: Server, ix: usize) void {
+/// The width a row's words get beside its buttons: Reconnect whole, or
+/// its icon alone (`compact`).
+fn wordsWidth(c: *ui.Context, a: *const App, s: Server, compact: bool) f32 {
+    const m = &a.mcp;
+    const busy = if (m.busy) |b| (b.name.len == 0 and s.enabled) or std.mem.eql(u8, b.name, s.name) else false;
+    // The switch, the disclosure (a 32 pt target) and their gaps.
+    var trailing: f32 = 14 + 40 + 10 + 32;
+    if (std.mem.eql(u8, s.state, "needs_login")) trailing += 14 + if (compact) icon_button_w else buttonW(c, if (busy) "Signing in…" else "Sign in");
+    if (s.enabled) trailing += 14 + if (compact) icon_button_w else buttonW(c, if (busy) "Connecting…" else "Reconnect");
+    return @max(set.inner_w - 2 - 2 * 18 - 36 - 14 - trailing, 80);
+}
+
+const icon_button_w: f32 = 32;
+/// A host is never cut to fewer characters than this (third visit, B2).
+const host_keep = 8;
+/// Nor a name to less than this width, while a host still gives.
+const name_keep: f32 = 120;
+
+const name_style: ui.TextStyle = .{ .size = 13, .line_height = 13 * phi, .weight = .medium, .truncate = .ellipsis };
+
+/// The host a row shows on its first line: the origin's, or "stdio".
+fn rowHost(s: Server) ?[]const u8 {
+    return mcp_logos.extractHost(s.origin) orelse if (std.mem.eql(u8, s.transport, "stdio")) "stdio" else null;
+}
+
+/// The least width of a host badge: its first `host_keep` characters and
+/// "…", or the whole host if that is shorter.
+fn hostMinW(c: *ui.Context, host: []const u8) f32 {
+    if (host.len <= host_keep) return domainBadgeW(c, host);
+    var end: usize = host_keep;
+    while (end < host.len and !std.unicode.utf8ValidateSlice(host[0..end])) end += 1;
+    return domainBadgeW(c, c.print("{s}…", .{host[0..end]}));
+}
+
+/// Whether, with its buttons whole, row `s` can't keep its name's first
+/// `name_keep`, its scope pill and `host_keep` characters of its host on
+/// its first line: then Reconnect and Sign in are their icons alone
+/// (third visit, B2).
+fn needsCompact(c: *ui.Context, a: *const App, s: Server) bool {
+    if (!s.enabled) return false;
+    const room = wordsWidth(c, a, s, false);
+    const source_w: f32 = if (s.source.len > 0) 7 + badgeW(c, s.source) else 0;
+    const host_w: f32 = if (rowHost(s)) |h| 7 + hostMinW(c, h) else 0;
+    const name_full = @ceil(c.text.width(s.name, name_style));
+    return @min(name_full, name_keep) + source_w + host_w > room;
+}
+
+fn server(c: *ui.Context, a: *App, k: theme.Colors, s: Server, ix: usize, compact: bool) void {
     const m = &a.mcp;
     const actionable = m.busy == null and !m.loading() and !retargeted(a);
     const busy = if (m.busy) |b| (b.name.len == 0 and s.enabled) or std.mem.eql(u8, b.name, s.name) else false;
@@ -517,78 +628,137 @@ fn server(c: *ui.Context, a: *App, k: theme.Colors, s: Server, ix: usize) void {
     const box = ui.div(c).column().wFull().rounded(12).border(edge_col).borderW(1).bg(fill).clip().motion(enter);
     defer box.end();
 
-    const r = ui.div(c).row().wFull().px(18).py(14).gap(14).itemsCenter().hover(k.hover);
+    // The row: its main line (the tile, the words, the buttons), then the
+    // "Used by" line, under the words and as wide as the row, so it reads
+    // on one line beside buttons that leave the words little room.
+    const r = ui.div(c).column().wFull().px(18).py(14).hover(k.hover);
+    const top = ui.div(c).row().wFull().gap(14).itemsCenter();
     {
-        defer r.end();
+        defer top.end();
         logoTile(c, a, k, s);
         // Wrapped text needs its width up front: the row less its edge,
-        // insets, tile, trailing buttons, toggle, chevron, and gaps.
+        // insets, tile, trailing buttons, toggle, disclosure, and gaps.
         const sign_in = std.mem.eql(u8, s.state, "needs_login");
-        const with_apps = mayHaveApps(s);
-        const apps_label = "Apps";
-        var trailing: f32 = 14 + 40 + 10 + 18;
-        if (with_apps) trailing += 14 + buttonW(c, apps_label);
-        if (sign_in) trailing += 14 + buttonW(c, if (busy) "Signing in…" else "Sign in");
-        if (s.enabled) trailing += 14 + buttonW(c, if (busy) "Connecting…" else "Reconnect");
-        const words_w = @max(set.inner_w - 2 - 2 * 18 - 36 - 14 - trailing, 80);
+        const words_w = wordsWidth(c, a, s, compact);
         const words = ui.div(c).column().w(words_w);
         {
             defer words.end();
-            const t = ui.div(c).row().gap(7).itemsCenter();
+            // One rule for every row (third visit, B2): the name, the scope
+            // pill and the host (or "stdio") on the first line. A long host
+            // is cut with "…" first, to no fewer than 8 characters; then the
+            // name. The pill never gives; Reconnect shrinks to its icon
+            // before either would (`needsCompact`).
+            const name_st = set.st(c, 13, .{ .weight = .medium, .color = k.text, .truncate = .ellipsis });
+            const real_host = mcp_logos.extractHost(s.origin);
+            const host = rowHost(s);
             {
+                const t = ui.div(c).row().wFull().gap(7).itemsCenter();
                 defer t.end();
-                ui.text(c, s.name, set.st(c, 13, .{ .weight = .medium, .color = k.text }));
+                const source_w: f32 = if (s.source.len > 0) 7 + badgeW(c, s.source) else 0;
+                const room = words_w - source_w;
+                const host_full: f32 = if (host) |h| 7 + domainBadgeW(c, h) else 0;
+                const host_min: f32 = if (host) |h| 7 + hostMinW(c, h) else 0;
+                const name_full = @ceil(c.text.width(s.name, name_st));
+                var name_w = name_full;
+                var host_w = host_full;
+                if (name_full + host_full > room) {
+                    // The host gives first, down to its least; then the name.
+                    host_w = @min(@max(room - name_full, host_min), host_full);
+                    name_w = @min(name_full, room - host_w);
+                }
+                {
+                    const n = ui.div(c).row().w(@max(name_w, 24));
+                    defer n.end();
+                    ui.text(c, s.name, name_st);
+                }
                 if (s.source.len > 0) badge(c, k, s.source);
-                if (mcp_logos.extractHost(s.origin)) |host| {
-                    domainBadge(c, k, host);
-                } else if (std.mem.eql(u8, s.transport, "stdio")) {
-                    domainBadge(c, k, "stdio");
-                }
+                if (host) |h| domainBadgeCut(c, k, h, host_w - 7);
             }
-            set.space(c, 3);
-            const meta = ui.div(c).row().gap(7).itemsCenter();
+            set.space(c, 4);
+            // The tool count and a command (or a host that left the
+            // name's line) beside the state when they have the room, else
+            // on a line of their own under it.
+            const origin: ?[]const u8 = if (real_host != null) null else if (s.origin.len > 0) s.origin else null;
+            const origin_st = set.st(c, 12, .{ .mono = true, .truncate = .ellipsis, .color = k.muted });
+            const dot_st = set.st(c, 12, .{ .color = k.muted.alpha(0.3) });
+            const count_st = set.st(c, 12, .{ .color = k.muted, .tabular = true });
+            const tools_words = if (s.tool_count > 0) c.print("{d} {s}", .{ s.tool_count, if (s.tool_count == 1) "tool" else "tools" }) else "";
+            const sep_w = 2 * 7 + c.text.width("·", dot_st);
+            var beside = words_w - chipW(c, s.state);
+            const tools_beside = tools_words.len == 0 or sep_w + c.text.width(tools_words, count_st) <= beside;
+            if (tools_words.len > 0 and tools_beside) beside -= sep_w + c.text.width(tools_words, count_st);
+            beside -= sep_w;
+            const origin_beside = origin == null or (tools_beside and (beside >= 140 or c.text.width(origin.?, origin_st) <= beside));
             {
+                const meta = ui.div(c).row().wFull().gap(7).itemsCenter();
                 defer meta.end();
-                const st = set.st(c, 12, .{ .color = k.muted.alpha(0.7), .tabular = true });
                 statusChip(c, a, k, s.state, busy);
-                if (s.tool_count > 0) {
-                    ui.text(c, "·", set.st(c, 12, .{ .color = k.muted.alpha(0.3) }));
-                    ui.text(c, c.print("{d} {s}", .{ s.tool_count, if (s.tool_count == 1) "tool" else "tools" }), st);
+                if (tools_words.len > 0 and tools_beside) {
+                    ui.text(c, "·", dot_st);
+                    ui.text(c, tools_words, count_st);
                 }
-                if (s.origin.len > 0 and mcp_logos.extractHost(s.origin) == null) {
-                    ui.text(c, "·", set.st(c, 12, .{ .color = k.muted.alpha(0.3) }));
-                    ui.text(c, s.origin, st);
-                }
+                if (origin) |o| if (origin_beside) {
+                    ui.text(c, "·", dot_st);
+                    ui.text(c, o, origin_st);
+                };
+            }
+            if (!tools_beside or !origin_beside) {
+                set.space(c, 2);
+                const line = ui.div(c).row().wFull().gap(7).itemsCenter();
+                defer line.end();
+                if (!tools_beside) ui.text(c, tools_words, count_st);
+                if (origin) |o| if (!origin_beside) {
+                    if (!tools_beside) ui.text(c, "·", dot_st);
+                    ui.text(c, o, origin_st);
+                };
             }
             if (s.problem) |p| {
                 set.space(c, 4);
                 ui.text(c, p, .{ .size = 12, .line_height = 12 * phi, .wrap = true, .color = k.danger_muted.alpha(0.95) });
             }
         }
-        if (with_apps) {
-            // The server's apps, listed in its drawer; each opens from there.
-            ui.key(c, "mcp-apps");
-            const tip = c.print("Show {s}'s apps", .{s.name});
-            if (buttonTip(c, k, .widget, apps_label, !actionable, tip) and actionable) showApps(a, s.name);
-        }
+        // No Apps button (third visit, B9; DESIGN rule 3): the drawer lists
+        // the server's apps as it opens, and "Look for apps" stays there.
         if (sign_in) {
             ui.key(c, "mcp-signin");
-            if (accentButton(c, k, .@"key-minimalistic", if (busy) "Signing in…" else "Sign in", !actionable) and actionable) act(a, "login", s.name);
+            const pressed = if (compact)
+                accentIconButton(c, k, .@"key-minimalistic", c.print("Sign in to {s}", .{s.name}), !actionable)
+            else
+                accentButton(c, k, .@"key-minimalistic", if (busy) "Signing in…" else "Sign in", !actionable);
+            if (pressed and actionable) act(a, "login", s.name);
         }
         if (s.enabled) {
             ui.key(c, "mcp-reconnect");
-            if (button(c, k, .restart, if (busy) "Connecting…" else "Reconnect", !actionable) and actionable) act(a, "reconnect", s.name);
+            const pressed = if (compact)
+                iconButton(c, k, .restart, c.print("Reconnect {s}", .{s.name}), !actionable)
+            else
+                buttonTip(c, k, .restart, if (busy) "Connecting…" else "Reconnect", !actionable, mcp_agents.reconnect_tip);
+            if (pressed and actionable) act(a, "reconnect", s.name);
         }
         if (set.toggle(c, k, s.enabled, actionable)) act(a, if (s.enabled) "disable" else "enable", s.name);
 
-        // Rotating disclosure chevron.
+        // Rotating disclosure chevron: a control of its own (a 32 pt
+        // target), so the drawer opens by keyboard too (third visit, B9).
         ui.key(c, "mcp-chevron");
-        const chev_rot = ui.motion.springNumber(c, "chev-rot", if (open) std.math.pi / 2.0 else 0.0, .spatial, .fast);
-        const chev = ui.div(c).row().size(18, 18).center().rotate(chev_rot);
-        defer chev.end();
-        icons.icon(c, .@"alt-arrow-right", 13, if (r.hovered() or open) k.text.alpha(0.8) else k.muted.alpha(0.55), 0);
+        const disc = ui.div(c).row().size(32, 32).center().rounded(8).control();
+        if (@import("control_behavior.zig").activate(c, disc, k, c.print("Show {s}'s details", .{s.name}), true, open)) openOrClose(a, s, actionable);
+        {
+            defer disc.end();
+            const chev_rot = ui.motion.springNumber(c, "chev-rot", if (open) std.math.pi / 2.0 else 0.0, .spatial, .fast);
+            const chev = ui.div(c).row().size(18, 18).center().rotate(chev_rot);
+            defer chev.end();
+            icons.icon(c, .@"alt-arrow-right", 13, if (r.hovered() or open) k.text.alpha(0.8) else k.muted.alpha(0.55), 0);
+        }
     }
-    if (r.clicked()) toggleOpen(a, s.name);
+    // Which agents use it (none for an off server), 4 px under the main
+    // line, from the words' edge, in the muted colour at full strength
+    // (4.5:1 on the card in both themes).
+    if (s.enabled) if (mcp_agents.usedByFor(c.alloc(), s.name, s.agents, s.state) catch null) |used| {
+        set.space(c, 4);
+        _ = c.leaf(.{ .width = .fill, .padding = .{ .left = 36 + 14 } }, .{ .text = .{ .str = used, .style = set.st(c, 12, .{ .wrap = true, .color = k.muted }), .color = k.muted } }, null);
+    };
+    r.end();
+    if (r.clicked()) openOrClose(a, s, actionable);
     if (!open) return;
 
     // Hairline divider + recessed smoothly-entering tools drawer.
@@ -598,13 +768,23 @@ fn server(c: *ui.Context, a: *App, k: theme.Colors, s: Server, ix: usize) void {
         .initial = .{ .opacity = 0, .y = -4 },
         .target = .{ .opacity = 1, .y = 0 },
     });
+    // The drawer's buttons take the strong edge, so they stand out from
+    // its darker fill as the row's do from the row (third visit, B3).
+    var dk = k;
+    dk.border = k.border_strong;
     const tools = ui.div(c).column().wFull().pl(68).pr(18).pt(10).pb(12).gap(4)
-        .bg(k.ink(if (k.dark) 0.024 else 0.016))
+        // Darker than its row in both themes, so it recedes (third visit,
+        // B3): Dark darkens rather than lightens.
+        .bg(if (k.dark) ui.Color{ .a = 0.16 } else k.ink(0.016))
         .motion(drawer_enter);
     defer tools.end();
-    // Last in the drawer, after whatever the tools part draws.
-    defer mcp_add.removeRow(c, a, k, s, actionable);
-    if (mayHaveApps(s)) appsSection(c, a, k, s, actionable);
+    // Last in the drawer, after whatever the tools part draws: where it's
+    // saved, and Remove.
+    defer mcp_add.removeRow(c, a, dk, s, actionable);
+    // First, under the row's "Used by" line it explains: why each other
+    // agent doesn't get it.
+    if (otherAgents(c, a, k, s)) set.space(c, 4);
+    if (mayHaveApps(s)) appsSection(c, a, dk, s, actionable);
     if (s.tools.len == 0) {
         ui.text(c, "No tools known yet. Reconnect lists them.", .{ .size = 12, .line_height = 12 * phi, .color = k.muted.alpha(0.65) });
         return;
@@ -612,7 +792,8 @@ fn server(c: *ui.Context, a: *App, k: theme.Colors, s: Server, ix: usize) void {
     {
         const hdr = ui.div(c).row().wFull().pb(4).itemsCenter().gap(6);
         defer hdr.end();
-        ui.text(c, "Available tools", .{ .size = 11, .line_height = 11 * phi, .weight = .medium, .color = k.muted.alpha(0.7) });
+        // The muted colour at full strength: 4.5:1 (third visit, B4).
+        ui.text(c, "Available tools", .{ .size = 11, .line_height = 11 * phi, .weight = .medium, .color = k.muted });
         ui.text(c, c.print("({d})", .{s.tools.len}), .{ .size = 11, .line_height = 11 * phi, .tabular = true, .color = k.muted.alpha(0.5) });
     }
     for (s.tools, 0..) |t, t_ix| {
@@ -638,6 +819,70 @@ fn server(c: *ui.Context, a: *App, k: theme.Colors, s: Server, ix: usize) void {
     }
 }
 
+/// A drawer's "Other agents": why each agent that doesn't get the server
+/// doesn't, under a heading drawn as "Available tools" is, the first line
+/// 8 px under it; an agent's own sign-in command on a line of its own, in
+/// the mono face, copied by a click (design revision S4, M3).
+fn otherAgents(c: *ui.Context, a: *App, k: theme.Colors, s: Server) bool {
+    const lines = mcp_agents.withheldLines(c.alloc(), s.name, s.agents) catch &.{};
+    if (lines.len == 0) return false;
+    {
+        const hdr = ui.div(c).row().wFull().pb(4).itemsCenter();
+        defer hdr.end();
+        ui.text(c, mcp_agents.other_agents, .{ .size = 11, .line_height = 11 * phi, .weight = .medium, .color = k.muted });
+    }
+    for (lines, 0..) |line, i| {
+        if (line.commands.len == 0) {
+            ui.text(c, line.text, set.st(c, 12, .{ .wrap = true, .color = k.muted }));
+            continue;
+        }
+        // The sentence and its commands read as one: 2 px apart, and the
+        // next line 12 px below. The chips stand 4 px apart in a row; where
+        // they don't fit, one under another, 8 px apart, so their 32 pt
+        // targets don't overlap (third visit, B5).
+        ui.key(c, c.print("mcp-command-{d}", .{i}));
+        const pair = ui.div(c).column().wFull().gap(2).pb(if (i + 1 < lines.len) 8 else 0);
+        defer pair.end();
+        ui.text(c, line.text, set.st(c, 12, .{ .wrap = true, .color = k.muted }));
+        var row_w: f32 = 0;
+        for (line.commands, 0..) |cmd, j| row_w += commandChipW(c, cmd) + if (j > 0) @as(f32, 4) else 0;
+        const across = row_w <= set.inner_w - 2 - 68 - 18;
+        const chips = if (across) ui.div(c).row().gap(4) else ui.div(c).column().gap(8);
+        defer chips.end();
+        for (line.commands) |cmd| commandChip(c, a, k, cmd);
+    }
+    return true;
+}
+
+const chip_cmd_st: ui.TextStyle = .{ .size = 12, .line_height = 18, .mono = true };
+
+fn commandChipW(c: *ui.Context, cmd: []const u8) f32 {
+    return 2 * 8 + @ceil(c.text.width(cmd, chip_cmd_st)) + 8 + 12;
+}
+
+/// An agent's own command, to copy and run in a terminal: mono, on a quiet
+/// 24 pt chip, copied whole by a click with the tool rows' feedback. Its
+/// target is 32 pt tall: 4 pt more above and below the chip, taken back by
+/// an equal offset, so the chip and its words sit where they did (third
+/// visit, B5).
+fn commandChip(c: *ui.Context, a: *App, k: theme.Colors, cmd: []const u8) void {
+    const slot = ui.div(c).row().h(24);
+    defer slot.end();
+    const b = kit.pressFeedback(ui.div(c).row().h(32).py(4).offset(0, -4).control());
+    const clicked = @import("control_behavior.zig").activate(c, b, k, c.print("Copy {s}", .{cmd}), true, false);
+    defer b.end();
+    const copied = a.mcp.copy_feedback.shown(c, b.id());
+    const chip = ui.div(c).row().px(8).py(3).gap(8).itemsCenter().rounded(6)
+        .bg(if (b.hovered()) k.ink(if (k.dark) 0.1 else 0.075) else k.ink(if (k.dark) 0.06 else 0.045));
+    defer chip.end();
+    ui.text(c, cmd, .{ .size = 12, .line_height = 18, .mono = true, .color = k.text });
+    icons.icon(c, if (copied) .check else .copy, 12, if (copied) k.success else k.muted, 0);
+    if (clicked) {
+        c.clipboard.write(c.clipboard.ctx, cmd);
+        a.mcp.copy_feedback.confirm(c, b.id());
+    }
+}
+
 /// An HTTP server that is on and signed in may have apps: until the engine
 /// reports `hasApps`, every such server offers to look; once it says, only
 /// those with apps do. A listed server with none stops offering.
@@ -647,11 +892,15 @@ fn mayHaveApps(s: Server) bool {
     return s.has_apps orelse true;
 }
 
-/// Opens the server's drawer at its apps and lists them, once.
-fn showApps(a: *App, name: []const u8) void {
-    if (!a.mcp.open.contains(name)) toggleOpen(a, name);
-    const listed = mcp_apps.serverApps(a, name);
-    if (listed == null or listed.?.phase == .failed) mcp_apps.listServerApps(a, name, if (project(a)) |p| p.path else null);
+/// Opens or closes row `s`'s drawer; opening it lists the server's apps
+/// (once, or again after a failure) when it may have some, as the row's
+/// Apps button did before the drawer took its place (third visit, B9).
+fn openOrClose(a: *App, s: Server, actionable: bool) void {
+    toggleOpen(a, s.name);
+    if (a.mcp.open.contains(s.name) and actionable and mayHaveApps(s)) {
+        const listed = mcp_apps.serverApps(a, s.name);
+        if (listed == null or listed.?.phase == .failed) mcp_apps.listServerApps(a, s.name, if (project(a)) |p| p.path else null);
+    }
     a.redraw();
 }
 
@@ -855,6 +1104,32 @@ pub fn badge(c: *ui.Context, k: theme.Colors, label: []const u8) void {
     ui.text(c, label, .{ .size = 10.5, .line_height = 10.5 * phi, .color = k.muted.alpha(0.85) });
 }
 
+const domain_st: ui.TextStyle = .{ .size = 10.5, .line_height = 10.5 * phi, .mono = true };
+
+fn domainBadgeW(c: *ui.Context, label: []const u8) f32 {
+    return 2 * 7 + 2 + @ceil(c.text.width(label, domain_st));
+}
+
+fn badgeW(c: *ui.Context, label: []const u8) f32 {
+    return 2 * 8 + @ceil(c.text.width(label, .{ .size = 10.5, .line_height = 10.5 * phi }));
+}
+
+/// `statusChip`'s width for `state`.
+fn chipW(c: *ui.Context, state: []const u8) f32 {
+    return 2 * 7 + 6 + 5 + @ceil(c.text.width(stateLabel(state), .{ .size = 11, .line_height = 11 * phi, .weight = .medium }));
+}
+
+/// `domainBadge` `w` wide at most, its words cut with "…" to fit.
+fn domainBadgeCut(c: *ui.Context, k: theme.Colors, label: []const u8, w: f32) void {
+    if (w >= domainBadgeW(c, label) - 0.5) return domainBadge(c, k, label);
+    const b = ui.div(c).row().w(w).px(7).py(2).rounded(6).border(k.border.alpha(0.75)).borderW(1);
+    defer b.end();
+    var st = domain_st;
+    st.truncate = .ellipsis;
+    st.color = k.muted.alpha(0.7);
+    ui.text(c, label, st);
+}
+
 fn domainBadge(c: *ui.Context, k: theme.Colors, label: []const u8) void {
     const b = ui.div(c).row().px(7).py(2).rounded(6).border(k.border.alpha(0.75)).borderW(1);
     defer b.end();
@@ -886,6 +1161,34 @@ fn buttonNamed(c: *ui.Context, k: theme.Colors, icon: icons.Name, label: []const
     defer b.end();
     icons.icon(c, icon, 14, k.muted, 0);
     ui.text(c, label, .{ .size = 12, .line_height = 12 * phi, .color = if (b.hovered()) k.text else k.muted });
+    return clicked;
+}
+
+/// `button` as its icon alone, a 32 pt square: `name` is its accessible
+/// name and its tooltip.
+fn iconButton(c: *ui.Context, k: theme.Colors, icon: icons.Name, name: []const u8, busy: bool) bool {
+    var b = kit.pressFeedback(ui.div(c).row().size(icon_button_w, icon_button_w).center().rounded(8).border(k.border).borderW(1).hover(k.ink(0.06)).control());
+    if (busy) b = b.opacity(0.5);
+    b = @import("view_tooltip.zig").on(b, k, .{ .text = name });
+    const clicked = @import("control_behavior.zig").activate(c, b, k, name, !busy, false);
+    defer b.end();
+    icons.icon(c, icon, 14, if (b.hovered()) k.text else k.muted, 0);
+    return clicked;
+}
+
+/// `accentButton` as its icon alone, a 32 pt square named and tipped
+/// `name`.
+fn accentIconButton(c: *ui.Context, k: theme.Colors, icon: icons.Name, name: []const u8, busy: bool) bool {
+    var b = kit.pressFeedback(ui.div(c).row().size(icon_button_w, icon_button_w).center().rounded(8)
+        .bg(k.accent.alpha(if (k.dark) 0.16 else 0.12))
+        .border(k.accent.alpha(0.28)).borderW(1)
+        .hover(k.accent.alpha(if (k.dark) 0.24 else 0.18))
+        .control());
+    if (busy) b = b.opacity(0.5);
+    b = @import("view_tooltip.zig").on(b, k, .{ .text = name });
+    const clicked = @import("control_behavior.zig").activate(c, b, k, name, !busy, false);
+    defer b.end();
+    icons.icon(c, icon, 14, k.accent, 0);
     return clicked;
 }
 
@@ -1057,30 +1360,70 @@ fn a11yItem(c: *ui.Context, label: []const u8) ?ui.A11yItem {
     return null;
 }
 
-test "settings audit MCP Apps shows only on enabled, signed-in HTTP servers, with a tooltip and a 32pt target" {
+// B9 (mcp-agents, third visit; DESIGN rule 3, one action, one control):
+// a row has no Apps button, since its drawer's apps section does the same.
+// Opening the drawer lists the server's apps, as the row button did, by
+// pointer or by keyboard (the disclosure is a control of its own).
+test "mcp agents ui: a row has no Apps button; opening its drawer lists its apps, by pointer or keyboard" {
+    const Harness = @import("tests_ui_tab_strip.zig").Harness;
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    try openAppScene(&h,
+        \\[{"resourceUri":"ui://demo-board/board.html","title":"Demo board","toolNames":["show_board"]}]
+    );
+    try testing.expect(a11yItem(&h.t.ctx, "Apps") == null);
+    for (h.t.ctx.nodes.items) |node| switch (node.content) {
+        .text => |tx| try testing.expect(!std.mem.eql(u8, tx.str, "Apps")),
+        else => {},
+    };
+    // By pointer: the row opens and its apps are listed.
+    const before = h.a.engine.sent.items.len;
+    try h.t.clickText("demo-board");
+    h.t.advance(0.2);
+    try testing.expect(h.a.mcp.open.contains("demo-board"));
+    var listed = false;
+    for (h.a.engine.sent.items[before..]) |frame| if (std.mem.indexOf(u8, frame, "McpAppList") != null and std.mem.indexOf(u8, frame, "demo-board") != null) {
+        listed = true;
+    };
+    try testing.expect(listed);
+    try testing.expect(h.t.hasText("Demo board"));
+    // Closed, then opened by keyboard.
+    try h.t.clickText("demo-board");
+    h.t.advance(0.2);
+    try testing.expect(!h.a.mcp.open.contains("demo-board"));
+    const disclosure = a11yItem(&h.t.ctx, "Show demo-board's details") orelse return error.MissingDisclosureControl;
+    h.t.ctx.focus = disclosure.id;
+    h.t.ctx.keyboard_modality = true;
+    h.t.key(.enter);
+    h.t.advance(0.2);
+    try testing.expect(h.a.mcp.open.contains("demo-board"));
+    try testing.expect(h.t.hasText("Demo board"));
+}
+
+test "settings audit MCP Apps shows only on enabled, signed-in HTTP servers, in the drawer" {
     const Harness = @import("tests_ui_tab_strip.zig").Harness;
     var h: Harness = undefined;
     try h.init(false);
     defer h.deinit();
     try openAppScene(&h, "[]");
-    var apps: usize = 0;
-    for (h.t.ctx.nodes.items) |node| switch (node.content) {
-        .text => |tx| if (std.mem.eql(u8, tx.str, "Apps")) {
-            apps += 1;
-        },
-        else => {},
-    };
-    // demo-board (http, ready) has one; demo-local (stdio) and
-    // demo-login (needs sign-in) have none.
-    try testing.expectEqual(@as(usize, 1), apps);
-    const item = a11yItem(&h.t.ctx, "Apps") orelse return error.MissingAppsControl;
-    const rect = h.t.ctx.rects.get(item.id) orelse return error.MissingControlRect;
-    try testing.expect(rect.h >= 32);
-    if (@import("view_tooltip.zig").has) {
-        h.t.moveTo(rect.x + rect.w / 2, rect.y + rect.h / 2);
-        h.t.advance(0.75);
-        const tip = h.t.tooltipText() orelse return error.MissingAppsTooltip;
-        try testing.expectEqualStrings("Show demo-board's apps", tip);
+    // B9 (mcp-agents, third visit): no row has an Apps button; a server's
+    // apps are its drawer's. demo-board (http, ready) has an apps section;
+    // demo-local (stdio) and demo-login (needs sign-in) have none.
+    try testing.expect(a11yItem(&h.t.ctx, "Apps") == null);
+    for ([_]struct { []const u8, usize }{ .{ "demo-board", 1 }, .{ "demo-local", 0 }, .{ "demo-login", 0 } }) |case| {
+        try h.t.clickText(case[0]);
+        h.t.advance(0.2);
+        var apps: usize = 0;
+        for (h.t.ctx.nodes.items) |node| switch (node.content) {
+            .text => |tx| if (std.mem.eql(u8, tx.str, "Apps")) {
+                apps += 1;
+            },
+            else => {},
+        };
+        try testing.expectEqual(case[1], apps);
+        try h.t.clickText(case[0]);
+        h.t.advance(0.2);
     }
 }
 
@@ -1090,7 +1433,7 @@ test "settings audit MCP a server's apps list in its drawer, with failures and T
     try h.init(false);
     defer h.deinit();
     try openAppScene(&h, "{\"$seq\":[{\"$err\":\"Synthetic list failure\"},[]]}");
-    try h.t.clickText("Apps");
+    try h.t.clickText("demo-board");
     h.t.advance(0.2);
     try testing.expect(h.a.view.settings_open);
     try testing.expect(h.a.mcp.open.contains("demo-board"));
@@ -1112,7 +1455,7 @@ test "settings audit MCP an app opens from its drawer row by keyboard; a late re
         \\[{"resourceUri":"ui://demo-board/board.html","title":"Demo board","toolNames":["show_board"]}]
     );
     const before = h.a.engine.sent.items.len;
-    const apps = a11yItem(&h.t.ctx, "Apps") orelse return error.MissingAppsControl;
+    const apps = a11yItem(&h.t.ctx, "Show demo-board's details") orelse return error.MissingDisclosureControl;
     h.t.ctx.focus = apps.id;
     h.t.ctx.keyboard_modality = true;
     h.t.key(.enter);
@@ -1158,7 +1501,7 @@ test "settings audit MCP account sharing with a server's apps is off until switc
     defer h.deinit();
     try openAppScene(&h, "[]");
     try testing.expect(!mcp_apps.accountShared(&h.a, "demo-board"));
-    try h.t.clickText("Apps");
+    try h.t.clickText("demo-board");
     h.t.advance(0.2);
     const label = h.t.findText("Share your account with its apps") orelse return error.MissingShareRow;
     const track = for (h.t.ctx.nodes.items) |node| {

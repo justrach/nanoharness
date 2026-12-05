@@ -157,7 +157,7 @@ pub fn relativeLuminance10000(col: ui.Color) u32 {
 
 /// `top` as it shows over `under`: a see-through colour (a frosted composer)
 /// is measured as drawn, not as its own channels.
-fn over(top: ui.Color, under: ui.Color) ui.Color {
+pub fn over(top: ui.Color, under: ui.Color) ui.Color {
     const a = std.math.clamp(top.a, 0.0, 1.0);
     return .{
         .r = top.r * a + under.r * (1 - a),
@@ -167,7 +167,7 @@ fn over(top: ui.Color, under: ui.Color) ui.Color {
     };
 }
 
-fn measure(name: []const u8, fg: ui.Color, bg: ui.Color) ContrastPair {
+pub fn measure(name: []const u8, fg: ui.Color, bg: ui.Color) ContrastPair {
     const l_bg = relativeLuminance10000(bg);
     const l_fg = relativeLuminance10000(over(fg, bg));
     return .{

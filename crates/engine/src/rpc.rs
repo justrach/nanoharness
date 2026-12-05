@@ -5181,27 +5181,22 @@ impl RpcService for EngineRpc {
             methods::LIST_MCP_SERVERS => {
                 let p: ListMcpServersParams = parse_params(params)?;
                 let home = self.agent_accounts.graff_home();
-                let rows = crate::mcp_servers::list(
-                    &home,
-                    p.cwd.as_deref().map(std::path::Path::new),
-                    &p.names,
-                )
-                .await
-                .map_err(|e| RpcError::Failed(e.to_string()))?;
-                RpcReply::value(&rows)
+                let cwd = p.cwd.as_deref().map(std::path::Path::new);
+                let rows = crate::mcp_servers::list(&home, cwd, &p.names)
+                    .await
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                RpcReply::value(&self.with_agents(rows, cwd).await)
             }
             methods::MCP_SERVER_ACTION => {
                 let p: McpServerActionParams = parse_params(params)?;
                 let home = self.agent_accounts.graff_home();
-                let rows = crate::mcp_servers::act(
-                    &home,
-                    p.cwd.as_deref().map(std::path::Path::new),
-                    p.action,
-                    p.name,
-                )
-                .await
-                .map_err(|e| RpcError::Failed(e.to_string()))?;
-                RpcReply::value(&rows)
+                let cwd = p.cwd.as_deref().map(std::path::Path::new);
+                let rows = crate::mcp_servers::act(&home, cwd, p.action, p.name).await;
+                // A switch, a sign-in or a reconnect may have changed what
+                // the next start is handed, failed or not.
+                self.forget_mcp_states();
+                let rows = rows.map_err(|e| RpcError::Failed(e.to_string()))?;
+                RpcReply::value(&self.with_agents(rows, cwd).await)
             }
             // The person's own page only: none of the three is on an MCP
             // token's allowlist or relay-forwardable, and none logs its
@@ -5224,10 +5219,10 @@ impl RpcService for EngineRpc {
             methods::ADD_MCP_SERVER => {
                 let p: AddMcpServerParams = mcp_add_params(method, params)?;
                 let home = self.agent_accounts.graff_home();
-                let rows = crate::mcp_servers::add(&home, &p.preview_id, &self.mcp_adds)
-                    .await
-                    .map_err(|e| RpcError::Failed(e.to_string()))?;
-                RpcReply::value(&rows)
+                let rows = crate::mcp_servers::add(&home, &p.preview_id, &self.mcp_adds).await;
+                self.forget_mcp_states();
+                let rows = rows.map_err(|e| RpcError::Failed(e.to_string()))?;
+                RpcReply::value(&self.with_agents(rows, None).await)
             }
             // An agent's proposal (the one MCP method its token may call):
             // only raises a human-only question in its own chat and waits;
@@ -5253,10 +5248,12 @@ impl RpcService for EngineRpc {
                 };
                 let chat_cwd = chat.cwd.as_deref().map(crate::repos::expand_home);
                 let place = crate::mcp_propose::Place::of(chat_cwd.as_deref(), project.as_deref());
+                let agent = self.sessions.run_harness(&p.chat_id);
                 let reply = crate::mcp_propose::propose(
                     &self.sessions,
                     self.agent_accounts.graff_home(),
                     place,
+                    agent,
                     p,
                 )
                 .await
@@ -5266,15 +5263,11 @@ impl RpcService for EngineRpc {
             methods::REMOVE_MCP_SERVER => {
                 let p: RemoveMcpServerParams = mcp_add_params(method, params)?;
                 let home = self.agent_accounts.graff_home();
-                let rows = crate::mcp_servers::remove(
-                    &home,
-                    p.cwd.as_deref().map(std::path::Path::new),
-                    &p.name,
-                    p.scope,
-                )
-                .await
-                .map_err(|e| RpcError::Failed(e.to_string()))?;
-                RpcReply::value(&rows)
+                let cwd = p.cwd.as_deref().map(std::path::Path::new);
+                let rows = crate::mcp_servers::remove(&home, cwd, &p.name, p.scope).await;
+                self.forget_mcp_states();
+                let rows = rows.map_err(|e| RpcError::Failed(e.to_string()))?;
+                RpcReply::value(&self.with_agents(rows, cwd).await)
             }
             methods::MCP_APP_LIST => {
                 let p: McpAppListParams = parse_params(params)?;
@@ -5491,6 +5484,89 @@ impl RpcService for EngineRpc {
             }
             other => Err(RpcError::UnknownMethod(other.to_string())),
         }
+    }
+}
+
+impl EngineRpc {
+    /// The person changed a server through Harness: graff's reused states
+    /// no longer hold (mcp-agents DE-3).
+    fn forget_mcp_states(&self) {
+        if let Some(sets) = self.sessions.mcp_agents() {
+            sets.forget_states();
+        }
+    }
+
+    /// `rows` with what graff and the ACP agents get of each (Settings'
+    /// "Used by" and "Not given to" lines, mcp-agents A9).
+    async fn with_agents(
+        &self,
+        mut rows: Vec<harness_proto::McpServerRow>,
+        cwd: Option<&std::path::Path>,
+    ) -> Vec<harness_proto::McpServerRow> {
+        if let Some(sets) = self.sessions.mcp_agents() {
+            sets.attach_decisions(&mut rows, cwd).await;
+        }
+        rows
+    }
+}
+
+/// The service a run's own token reaches (mcp-agents A6, A7): the run of
+/// an agent other than graff, through its narrow `harness mcp`. Only
+/// `ProposeMcpServer`, only for that run's chat, and only while that run
+/// is the chat's (a parked one included): a connection opened during the
+/// run can do nothing once it has ended or been replaced.
+pub struct AgentRunRpc {
+    inner: std::sync::Arc<dyn RpcService>,
+    sessions: SessionsEngine,
+    token: String,
+    chat_id: String,
+}
+
+#[async_trait]
+impl RpcService for AgentRunRpc {
+    async fn handle(&self, method: &str, params: serde_json::Value) -> Result<RpcReply, RpcError> {
+        if method != methods::PROPOSE_MCP_SERVER {
+            return Err(RpcError::Failed(format!(
+                "method {method} is not permitted on this run's token"
+            )));
+        }
+        if self.sessions.agent_token_chat(&self.token).as_deref() != Some(self.chat_id.as_str()) {
+            return Err(RpcError::Failed(
+                "this run has ended: its token is not permitted any more".into(),
+            ));
+        }
+        if params.get("chatId").and_then(|v| v.as_str()) != Some(self.chat_id.as_str()) {
+            return Err(RpcError::Failed(
+                "a proposal for another chat is not permitted on this run's token".into(),
+            ));
+        }
+        self.inner.handle(method, params).await
+    }
+}
+
+/// The engine's live run tokens, for the IPC listener's third tier
+/// (`harness_rpc::IpcAuth::run_tokens`).
+pub struct AgentRunTokens {
+    sessions: SessionsEngine,
+    inner: std::sync::Arc<dyn RpcService>,
+}
+
+impl AgentRunTokens {
+    /// `inner`: the engine's handlers, arriving as an agent's token.
+    pub fn new(sessions: SessionsEngine, inner: std::sync::Arc<dyn RpcService>) -> Self {
+        Self { sessions, inner }
+    }
+}
+
+impl harness_rpc::RunTokens for AgentRunTokens {
+    fn service(&self, token: &str) -> Option<std::sync::Arc<dyn RpcService>> {
+        let chat_id = self.sessions.agent_token_chat(token)?;
+        Some(std::sync::Arc::new(AgentRunRpc {
+            inner: self.inner.clone(),
+            sessions: self.sessions.clone(),
+            token: token.to_string(),
+            chat_id,
+        }))
     }
 }
 

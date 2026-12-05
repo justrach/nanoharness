@@ -393,12 +393,15 @@ pub fn removeRow(c: *ui.Context, a: *App, k: theme.Colors, s: page_mcp.Server, a
     const row = ui.div(c).row().wFull().pt(10).gap(8).itemsCenter();
     defer row.end();
     if (!asking) {
-        const where = if (scope == .project) "Saved in this project's .mcp.json." else "Saved for all your projects (" ++ user_file ++ ").";
+        // "Saved to" and the file, the path in the mono face, as the
+        // proposal card's "Saves to" (design revision P2).
+        const path = if (scope == .project) (if (page_mcp.project(a)) |p| c.print("{s}/.mcp.json", .{p.path}) else ".mcp.json") else user_file;
+        const where = c.print("Saved to {s}", .{path});
         // The row's gaps: words, spacer, button.
         const words = ui.div(c).column().w(@max(room - buttonW(c, "Remove", true) - 2 * 8, 80));
         {
             defer words.end();
-            ui.text(c, where, .{ .size = 12, .line_height = 18, .wrap = true, .color = k.muted.alpha(0.75) });
+            ui.richText(c, where, @import("view_mcp_preview.zig").monoAfter(c, "Saved to ".len, path.len), .{ .size = 12, .line_height = 18, .wrap = true, .color = k.muted });
         }
         ui.spacer(c);
         const name = c.print("Remove {s}", .{s.name});

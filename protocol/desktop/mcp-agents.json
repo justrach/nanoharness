@@ -1,0 +1,4019 @@
+{
+ "comment": "Which of the person's MCP servers each agent Harness runs is given, and what Settings › MCP servers and the propose_mcp_server tool say about it (docs/test-plans/mcp-agents.md). graff reads the person's files itself; the other ACP agents (Grok, Devin, Hermes, Antigravity) are handed user-level servers in session/new and session/load, and Harness's own tool server narrowed to propose_mcp_server; Exo gets nothing; Claude Code, Codex, Cursor, OpenCode and Pi are later slices. The rule: the first that applies of no mechanism, a later slice, off, graff reads it itself, not user-level (project, imported, session, unknown), a reserved name, an OAuth sign-in, HTTP the agent doesn't take, the agent's own server of that name; else give. Rust runner: crates/proto/tests/mcp_agents_vectors.rs; Zig runner: apps/nano/src/mcp_agents_tests.zig. Settings' words (rows, foreignRows, page, words, settingsClauses, rowReasons) are the desktop's alone: the engine decides and the desktop words its decisions. caseDecisions: a name that differs from a reserved one or the agent's own only by letter case clashes as an exact one. unreadable is the engine's alone (decide never gives it): a user-level server graff lists whose entry Harness can't read is withheld so, never said to be used. Synthetic values only.",
+ "version": 1,
+ "agents": [
+  {
+   "id": "graff",
+   "name": "graff",
+   "mechanism": "reads_files",
+   "http": "yes",
+   "proposes": true,
+   "login": null
+  },
+  {
+   "id": "grok",
+   "name": "Grok",
+   "mechanism": "acp_frame",
+   "http": "advertised",
+   "proposes": true,
+   "login": "grok mcp login {name}"
+  },
+  {
+   "id": "devin",
+   "name": "Devin",
+   "mechanism": "acp_frame",
+   "http": "advertised",
+   "proposes": true,
+   "login": "devin mcp login {name}"
+  },
+  {
+   "id": "hermes",
+   "name": "Hermes",
+   "mechanism": "acp_frame",
+   "http": "no",
+   "proposes": true,
+   "login": null
+  },
+  {
+   "id": "antigravity",
+   "name": "Antigravity",
+   "mechanism": "acp_frame",
+   "http": "no",
+   "proposes": true,
+   "login": null
+  },
+  {
+   "id": "exo",
+   "name": "Exo",
+   "mechanism": "none",
+   "http": "no",
+   "proposes": false,
+   "login": null
+  },
+  {
+   "id": "claude-code",
+   "name": "Claude Code",
+   "mechanism": "later",
+   "http": "no",
+   "proposes": false,
+   "login": null
+  },
+  {
+   "id": "codex",
+   "name": "Codex",
+   "mechanism": "later",
+   "http": "no",
+   "proposes": false,
+   "login": null
+  },
+  {
+   "id": "cursor",
+   "name": "Cursor",
+   "mechanism": "later",
+   "http": "no",
+   "proposes": false,
+   "login": null
+  },
+  {
+   "id": "opencode",
+   "name": "OpenCode",
+   "mechanism": "later",
+   "http": "no",
+   "proposes": false,
+   "login": null
+  },
+  {
+   "id": "pi",
+   "name": "Pi",
+   "mechanism": "later",
+   "http": "no",
+   "proposes": false,
+   "login": null
+  },
+  {
+   "id": "mock",
+   "name": "Mock",
+   "mechanism": "none",
+   "http": "no",
+   "proposes": false,
+   "login": null
+  }
+ ],
+ "settingsAgents": [
+  "graff",
+  "grok",
+  "devin",
+  "hermes",
+  "antigravity"
+ ],
+ "reserved": [
+  "harness",
+  "browse"
+ ],
+ "profile": {
+  "env": "HARNESS_MCP_PROFILE",
+  "value": "propose",
+  "tools": [
+   "propose_mcp_server"
+  ]
+ },
+ "clauses": {
+  "no_mechanism": "Harness can't hand MCP servers to {agent}",
+  "not_yet": "Harness doesn't hand {agent} MCP servers yet",
+  "off": "it's switched off",
+  "project_scope": "it's saved in a project, and Harness gives agents other than graff only your user-level servers",
+  "imported": "graff brought it in from another agent's settings",
+  "session": "graff added it for one session only",
+  "unknown_source": "Harness can't tell where it's saved",
+  "reserved_name": "Harness already gives agents a server called {name}",
+  "sign_in": "it needs a sign-in, which {agent} keeps itself; add it to {agent} and sign in with {login}",
+  "sign_in_no_login": "it needs a sign-in, which {agent} keeps itself; add it in {agent}'s own settings and sign in there",
+  "no_http": "it's reached over HTTP, which {agent} doesn't take",
+  "agent_has_own": "{agent} has its own server called {name} and uses that one",
+  "unreadable": "Harness can't read how it's set up, so it can't hand it on"
+ },
+ "words": {
+  "withheld": "Not given to {agents}: {clause}.",
+  "usedBy": "Used by {agents}",
+  "reachOne": "Its tools reach you from the next message in this chat, when Harness starts you again.",
+  "reachMany": "Their tools reach you from the next message in this chat, when Harness starts you again.",
+  "reachSome": "The tools of {names} reach you from the next message in this chat, when Harness starts you again.",
+  "reachWithheld": "{name} isn't given to you: {clause}.",
+  "usedByOnly": "Used by {agents} only: {why}",
+  "usedByNot": "Used by {agents} · not {withheld}",
+  "usedByNone": "Used by no agent",
+  "onceSignedIn": "{agents} once you sign in",
+  "withheldCommand": "Not given to {agent}: {agent} keeps its own sign-in. Add it to {agent}, then run:",
+  "withheldCommands": "Not given to {agents}: each keeps its own sign-in. Add {name} to each, then run:"
+ },
+ "page": [
+  "MCP servers set up for {project}: this project's .mcp.json plus your user-level and imported servers. Each row says which agents use it.",
+  "graff, Grok, Devin, Hermes and Antigravity can propose a server in a chat; only you can add it. Exo, Claude Code, Codex, Cursor, OpenCode and Pi don't get these servers."
+ ],
+ "pageEveryProject": "MCP servers set up for every project: your user-level and imported servers. Pick a project to include its .mcp.json. Each row says which agents use it.",
+ "pageWithoutAgents": {
+  "note": "the first line from an engine that doesn't say what each agent gets (no row has agents): no claim about the rows, and no second line; the room of the rest is kept so the list doesn't move",
+  "project": "MCP servers set up for {project}: this project's .mcp.json plus your user-level and imported servers.",
+  "everyProject": "MCP servers set up for every project: your user-level and imported servers. Pick a project to include its .mcp.json."
+ },
+ "reconnectTip": "Reconnect refreshes the tools the next turn sees.",
+ "servers": {
+  "acme-wiki": {
+   "transport": "stdio",
+   "source": "global",
+   "auth": "none",
+   "enabled": true
+  },
+  "acme-board": {
+   "transport": "http",
+   "source": "global",
+   "auth": "bearer",
+   "enabled": true
+  },
+  "acme-calendar": {
+   "transport": "http",
+   "source": "global",
+   "auth": "oauth",
+   "enabled": true
+  },
+  "acme-feed": {
+   "transport": "http",
+   "source": "global",
+   "auth": "unknown",
+   "enabled": true
+  },
+  "acme-off": {
+   "transport": "stdio",
+   "source": "global",
+   "auth": "none",
+   "enabled": false
+  },
+  "acme-project": {
+   "transport": "stdio",
+   "source": "project",
+   "auth": "none",
+   "enabled": true
+  },
+  "acme-imported": {
+   "transport": "stdio",
+   "source": "imported",
+   "auth": "none",
+   "enabled": true
+  },
+  "acme-session": {
+   "transport": "http",
+   "source": "session",
+   "auth": "none",
+   "enabled": true
+  },
+  "acme-mystery": {
+   "transport": "stdio",
+   "source": "",
+   "auth": "none",
+   "enabled": true
+  },
+  "harness": {
+   "transport": "stdio",
+   "source": "global",
+   "auth": "none",
+   "enabled": true
+  },
+  "browse": {
+   "transport": "http",
+   "source": "global",
+   "auth": "none",
+   "enabled": true
+  }
+ },
+ "decisions": [
+  {
+   "agent": "graff",
+   "server": "acme-wiki",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "reads_itself"
+  },
+  {
+   "agent": "graff",
+   "server": "acme-board",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "reads_itself"
+  },
+  {
+   "agent": "graff",
+   "server": "acme-calendar",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "reads_itself"
+  },
+  {
+   "agent": "graff",
+   "server": "acme-feed",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "reads_itself"
+  },
+  {
+   "agent": "graff",
+   "server": "acme-off",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "off"
+  },
+  {
+   "agent": "graff",
+   "server": "acme-project",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "reads_itself"
+  },
+  {
+   "agent": "graff",
+   "server": "acme-imported",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "reads_itself"
+  },
+  {
+   "agent": "graff",
+   "server": "acme-session",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "reads_itself"
+  },
+  {
+   "agent": "graff",
+   "server": "acme-mystery",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "reads_itself"
+  },
+  {
+   "agent": "graff",
+   "server": "harness",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "reads_itself"
+  },
+  {
+   "agent": "graff",
+   "server": "browse",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "reads_itself"
+  },
+  {
+   "agent": "grok",
+   "server": "acme-wiki",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "give"
+  },
+  {
+   "agent": "grok",
+   "server": "acme-board",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "give"
+  },
+  {
+   "agent": "grok",
+   "server": "acme-calendar",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "sign_in"
+  },
+  {
+   "agent": "grok",
+   "server": "acme-feed",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "give"
+  },
+  {
+   "agent": "grok",
+   "server": "acme-off",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "off"
+  },
+  {
+   "agent": "grok",
+   "server": "acme-project",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "project_scope"
+  },
+  {
+   "agent": "grok",
+   "server": "acme-imported",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "imported"
+  },
+  {
+   "agent": "grok",
+   "server": "acme-session",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "session"
+  },
+  {
+   "agent": "grok",
+   "server": "acme-mystery",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "unknown_source"
+  },
+  {
+   "agent": "grok",
+   "server": "harness",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "reserved_name"
+  },
+  {
+   "agent": "grok",
+   "server": "browse",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "reserved_name"
+  },
+  {
+   "agent": "devin",
+   "server": "acme-wiki",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "give"
+  },
+  {
+   "agent": "devin",
+   "server": "acme-board",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "give"
+  },
+  {
+   "agent": "devin",
+   "server": "acme-calendar",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "sign_in"
+  },
+  {
+   "agent": "devin",
+   "server": "acme-feed",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "give"
+  },
+  {
+   "agent": "devin",
+   "server": "acme-off",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "off"
+  },
+  {
+   "agent": "devin",
+   "server": "acme-project",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "project_scope"
+  },
+  {
+   "agent": "devin",
+   "server": "acme-imported",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "imported"
+  },
+  {
+   "agent": "devin",
+   "server": "acme-session",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "session"
+  },
+  {
+   "agent": "devin",
+   "server": "acme-mystery",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "unknown_source"
+  },
+  {
+   "agent": "devin",
+   "server": "harness",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "reserved_name"
+  },
+  {
+   "agent": "devin",
+   "server": "browse",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "reserved_name"
+  },
+  {
+   "agent": "hermes",
+   "server": "acme-wiki",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "give"
+  },
+  {
+   "agent": "hermes",
+   "server": "acme-board",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "no_http"
+  },
+  {
+   "agent": "hermes",
+   "server": "acme-calendar",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "sign_in"
+  },
+  {
+   "agent": "hermes",
+   "server": "acme-feed",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "no_http"
+  },
+  {
+   "agent": "hermes",
+   "server": "acme-off",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "off"
+  },
+  {
+   "agent": "hermes",
+   "server": "acme-project",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "project_scope"
+  },
+  {
+   "agent": "hermes",
+   "server": "acme-imported",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "imported"
+  },
+  {
+   "agent": "hermes",
+   "server": "acme-session",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "session"
+  },
+  {
+   "agent": "hermes",
+   "server": "acme-mystery",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "unknown_source"
+  },
+  {
+   "agent": "hermes",
+   "server": "harness",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "reserved_name"
+  },
+  {
+   "agent": "hermes",
+   "server": "browse",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "reserved_name"
+  },
+  {
+   "agent": "antigravity",
+   "server": "acme-wiki",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "give"
+  },
+  {
+   "agent": "antigravity",
+   "server": "acme-board",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "no_http"
+  },
+  {
+   "agent": "antigravity",
+   "server": "acme-calendar",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "sign_in"
+  },
+  {
+   "agent": "antigravity",
+   "server": "acme-feed",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "no_http"
+  },
+  {
+   "agent": "antigravity",
+   "server": "acme-off",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "off"
+  },
+  {
+   "agent": "antigravity",
+   "server": "acme-project",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "project_scope"
+  },
+  {
+   "agent": "antigravity",
+   "server": "acme-imported",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "imported"
+  },
+  {
+   "agent": "antigravity",
+   "server": "acme-session",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "session"
+  },
+  {
+   "agent": "antigravity",
+   "server": "acme-mystery",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "unknown_source"
+  },
+  {
+   "agent": "antigravity",
+   "server": "harness",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "reserved_name"
+  },
+  {
+   "agent": "antigravity",
+   "server": "browse",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "reserved_name"
+  },
+  {
+   "agent": "exo",
+   "server": "acme-wiki",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "no_mechanism"
+  },
+  {
+   "agent": "exo",
+   "server": "acme-board",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "no_mechanism"
+  },
+  {
+   "agent": "exo",
+   "server": "acme-calendar",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "no_mechanism"
+  },
+  {
+   "agent": "exo",
+   "server": "acme-feed",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "no_mechanism"
+  },
+  {
+   "agent": "exo",
+   "server": "acme-off",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "no_mechanism"
+  },
+  {
+   "agent": "exo",
+   "server": "acme-project",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "no_mechanism"
+  },
+  {
+   "agent": "exo",
+   "server": "acme-imported",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "no_mechanism"
+  },
+  {
+   "agent": "exo",
+   "server": "acme-session",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "no_mechanism"
+  },
+  {
+   "agent": "exo",
+   "server": "acme-mystery",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "no_mechanism"
+  },
+  {
+   "agent": "exo",
+   "server": "harness",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "no_mechanism"
+  },
+  {
+   "agent": "exo",
+   "server": "browse",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "no_mechanism"
+  },
+  {
+   "agent": "claude-code",
+   "server": "acme-wiki",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "not_yet"
+  },
+  {
+   "agent": "claude-code",
+   "server": "acme-board",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "not_yet"
+  },
+  {
+   "agent": "claude-code",
+   "server": "acme-calendar",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "not_yet"
+  },
+  {
+   "agent": "claude-code",
+   "server": "acme-feed",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "not_yet"
+  },
+  {
+   "agent": "claude-code",
+   "server": "acme-off",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "not_yet"
+  },
+  {
+   "agent": "claude-code",
+   "server": "acme-project",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "not_yet"
+  },
+  {
+   "agent": "claude-code",
+   "server": "acme-imported",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "not_yet"
+  },
+  {
+   "agent": "claude-code",
+   "server": "acme-session",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "not_yet"
+  },
+  {
+   "agent": "claude-code",
+   "server": "acme-mystery",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "not_yet"
+  },
+  {
+   "agent": "claude-code",
+   "server": "harness",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "not_yet"
+  },
+  {
+   "agent": "claude-code",
+   "server": "browse",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "not_yet"
+  },
+  {
+   "agent": "codex",
+   "server": "acme-wiki",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "not_yet"
+  },
+  {
+   "agent": "codex",
+   "server": "acme-board",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "not_yet"
+  },
+  {
+   "agent": "codex",
+   "server": "acme-calendar",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "not_yet"
+  },
+  {
+   "agent": "codex",
+   "server": "acme-feed",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "not_yet"
+  },
+  {
+   "agent": "codex",
+   "server": "acme-off",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "not_yet"
+  },
+  {
+   "agent": "codex",
+   "server": "acme-project",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "not_yet"
+  },
+  {
+   "agent": "codex",
+   "server": "acme-imported",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "not_yet"
+  },
+  {
+   "agent": "codex",
+   "server": "acme-session",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "not_yet"
+  },
+  {
+   "agent": "codex",
+   "server": "acme-mystery",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "not_yet"
+  },
+  {
+   "agent": "codex",
+   "server": "harness",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "not_yet"
+  },
+  {
+   "agent": "codex",
+   "server": "browse",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "not_yet"
+  },
+  {
+   "agent": "cursor",
+   "server": "acme-wiki",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "not_yet"
+  },
+  {
+   "agent": "cursor",
+   "server": "acme-board",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "not_yet"
+  },
+  {
+   "agent": "cursor",
+   "server": "acme-calendar",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "not_yet"
+  },
+  {
+   "agent": "cursor",
+   "server": "acme-feed",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "not_yet"
+  },
+  {
+   "agent": "cursor",
+   "server": "acme-off",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "not_yet"
+  },
+  {
+   "agent": "cursor",
+   "server": "acme-project",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "not_yet"
+  },
+  {
+   "agent": "cursor",
+   "server": "acme-imported",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "not_yet"
+  },
+  {
+   "agent": "cursor",
+   "server": "acme-session",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "not_yet"
+  },
+  {
+   "agent": "cursor",
+   "server": "acme-mystery",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "not_yet"
+  },
+  {
+   "agent": "cursor",
+   "server": "harness",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "not_yet"
+  },
+  {
+   "agent": "cursor",
+   "server": "browse",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "not_yet"
+  },
+  {
+   "agent": "opencode",
+   "server": "acme-wiki",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "not_yet"
+  },
+  {
+   "agent": "opencode",
+   "server": "acme-board",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "not_yet"
+  },
+  {
+   "agent": "opencode",
+   "server": "acme-calendar",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "not_yet"
+  },
+  {
+   "agent": "opencode",
+   "server": "acme-feed",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "not_yet"
+  },
+  {
+   "agent": "opencode",
+   "server": "acme-off",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "not_yet"
+  },
+  {
+   "agent": "opencode",
+   "server": "acme-project",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "not_yet"
+  },
+  {
+   "agent": "opencode",
+   "server": "acme-imported",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "not_yet"
+  },
+  {
+   "agent": "opencode",
+   "server": "acme-session",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "not_yet"
+  },
+  {
+   "agent": "opencode",
+   "server": "acme-mystery",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "not_yet"
+  },
+  {
+   "agent": "opencode",
+   "server": "harness",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "not_yet"
+  },
+  {
+   "agent": "opencode",
+   "server": "browse",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "not_yet"
+  },
+  {
+   "agent": "pi",
+   "server": "acme-wiki",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "not_yet"
+  },
+  {
+   "agent": "pi",
+   "server": "acme-board",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "not_yet"
+  },
+  {
+   "agent": "pi",
+   "server": "acme-calendar",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "not_yet"
+  },
+  {
+   "agent": "pi",
+   "server": "acme-feed",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "not_yet"
+  },
+  {
+   "agent": "pi",
+   "server": "acme-off",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "not_yet"
+  },
+  {
+   "agent": "pi",
+   "server": "acme-project",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "not_yet"
+  },
+  {
+   "agent": "pi",
+   "server": "acme-imported",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "not_yet"
+  },
+  {
+   "agent": "pi",
+   "server": "acme-session",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "not_yet"
+  },
+  {
+   "agent": "pi",
+   "server": "acme-mystery",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "not_yet"
+  },
+  {
+   "agent": "pi",
+   "server": "harness",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "not_yet"
+  },
+  {
+   "agent": "pi",
+   "server": "browse",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "not_yet"
+  },
+  {
+   "agent": "mock",
+   "server": "acme-wiki",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "no_mechanism"
+  },
+  {
+   "agent": "mock",
+   "server": "acme-board",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "no_mechanism"
+  },
+  {
+   "agent": "mock",
+   "server": "acme-calendar",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "no_mechanism"
+  },
+  {
+   "agent": "mock",
+   "server": "acme-feed",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "no_mechanism"
+  },
+  {
+   "agent": "mock",
+   "server": "acme-off",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "no_mechanism"
+  },
+  {
+   "agent": "mock",
+   "server": "acme-project",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "no_mechanism"
+  },
+  {
+   "agent": "mock",
+   "server": "acme-imported",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "no_mechanism"
+  },
+  {
+   "agent": "mock",
+   "server": "acme-session",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "no_mechanism"
+  },
+  {
+   "agent": "mock",
+   "server": "acme-mystery",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "no_mechanism"
+  },
+  {
+   "agent": "mock",
+   "server": "harness",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "no_mechanism"
+  },
+  {
+   "agent": "mock",
+   "server": "browse",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "no_mechanism"
+  },
+  {
+   "agent": "graff",
+   "server": "acme-board",
+   "ownNames": [],
+   "httpAdvertised": true,
+   "decision": "reads_itself"
+  },
+  {
+   "agent": "graff",
+   "server": "acme-feed",
+   "ownNames": [],
+   "httpAdvertised": true,
+   "decision": "reads_itself"
+  },
+  {
+   "agent": "graff",
+   "server": "acme-wiki",
+   "ownNames": [],
+   "httpAdvertised": true,
+   "decision": "reads_itself"
+  },
+  {
+   "agent": "graff",
+   "server": "acme-board",
+   "ownNames": [],
+   "httpAdvertised": false,
+   "decision": "reads_itself"
+  },
+  {
+   "agent": "graff",
+   "server": "acme-feed",
+   "ownNames": [],
+   "httpAdvertised": false,
+   "decision": "reads_itself"
+  },
+  {
+   "agent": "graff",
+   "server": "acme-wiki",
+   "ownNames": [],
+   "httpAdvertised": false,
+   "decision": "reads_itself"
+  },
+  {
+   "agent": "grok",
+   "server": "acme-board",
+   "ownNames": [],
+   "httpAdvertised": true,
+   "decision": "give"
+  },
+  {
+   "agent": "grok",
+   "server": "acme-feed",
+   "ownNames": [],
+   "httpAdvertised": true,
+   "decision": "give"
+  },
+  {
+   "agent": "grok",
+   "server": "acme-wiki",
+   "ownNames": [],
+   "httpAdvertised": true,
+   "decision": "give"
+  },
+  {
+   "agent": "grok",
+   "server": "acme-board",
+   "ownNames": [],
+   "httpAdvertised": false,
+   "decision": "withhold",
+   "reason": "no_http"
+  },
+  {
+   "agent": "grok",
+   "server": "acme-feed",
+   "ownNames": [],
+   "httpAdvertised": false,
+   "decision": "withhold",
+   "reason": "no_http"
+  },
+  {
+   "agent": "grok",
+   "server": "acme-wiki",
+   "ownNames": [],
+   "httpAdvertised": false,
+   "decision": "give"
+  },
+  {
+   "agent": "devin",
+   "server": "acme-board",
+   "ownNames": [],
+   "httpAdvertised": true,
+   "decision": "give"
+  },
+  {
+   "agent": "devin",
+   "server": "acme-feed",
+   "ownNames": [],
+   "httpAdvertised": true,
+   "decision": "give"
+  },
+  {
+   "agent": "devin",
+   "server": "acme-wiki",
+   "ownNames": [],
+   "httpAdvertised": true,
+   "decision": "give"
+  },
+  {
+   "agent": "devin",
+   "server": "acme-board",
+   "ownNames": [],
+   "httpAdvertised": false,
+   "decision": "withhold",
+   "reason": "no_http"
+  },
+  {
+   "agent": "devin",
+   "server": "acme-feed",
+   "ownNames": [],
+   "httpAdvertised": false,
+   "decision": "withhold",
+   "reason": "no_http"
+  },
+  {
+   "agent": "devin",
+   "server": "acme-wiki",
+   "ownNames": [],
+   "httpAdvertised": false,
+   "decision": "give"
+  },
+  {
+   "agent": "hermes",
+   "server": "acme-board",
+   "ownNames": [],
+   "httpAdvertised": true,
+   "decision": "withhold",
+   "reason": "no_http"
+  },
+  {
+   "agent": "hermes",
+   "server": "acme-feed",
+   "ownNames": [],
+   "httpAdvertised": true,
+   "decision": "withhold",
+   "reason": "no_http"
+  },
+  {
+   "agent": "hermes",
+   "server": "acme-wiki",
+   "ownNames": [],
+   "httpAdvertised": true,
+   "decision": "give"
+  },
+  {
+   "agent": "hermes",
+   "server": "acme-board",
+   "ownNames": [],
+   "httpAdvertised": false,
+   "decision": "withhold",
+   "reason": "no_http"
+  },
+  {
+   "agent": "hermes",
+   "server": "acme-feed",
+   "ownNames": [],
+   "httpAdvertised": false,
+   "decision": "withhold",
+   "reason": "no_http"
+  },
+  {
+   "agent": "hermes",
+   "server": "acme-wiki",
+   "ownNames": [],
+   "httpAdvertised": false,
+   "decision": "give"
+  },
+  {
+   "agent": "antigravity",
+   "server": "acme-board",
+   "ownNames": [],
+   "httpAdvertised": true,
+   "decision": "withhold",
+   "reason": "no_http"
+  },
+  {
+   "agent": "antigravity",
+   "server": "acme-feed",
+   "ownNames": [],
+   "httpAdvertised": true,
+   "decision": "withhold",
+   "reason": "no_http"
+  },
+  {
+   "agent": "antigravity",
+   "server": "acme-wiki",
+   "ownNames": [],
+   "httpAdvertised": true,
+   "decision": "give"
+  },
+  {
+   "agent": "antigravity",
+   "server": "acme-board",
+   "ownNames": [],
+   "httpAdvertised": false,
+   "decision": "withhold",
+   "reason": "no_http"
+  },
+  {
+   "agent": "antigravity",
+   "server": "acme-feed",
+   "ownNames": [],
+   "httpAdvertised": false,
+   "decision": "withhold",
+   "reason": "no_http"
+  },
+  {
+   "agent": "antigravity",
+   "server": "acme-wiki",
+   "ownNames": [],
+   "httpAdvertised": false,
+   "decision": "give"
+  },
+  {
+   "agent": "exo",
+   "server": "acme-board",
+   "ownNames": [],
+   "httpAdvertised": true,
+   "decision": "withhold",
+   "reason": "no_mechanism"
+  },
+  {
+   "agent": "exo",
+   "server": "acme-feed",
+   "ownNames": [],
+   "httpAdvertised": true,
+   "decision": "withhold",
+   "reason": "no_mechanism"
+  },
+  {
+   "agent": "exo",
+   "server": "acme-wiki",
+   "ownNames": [],
+   "httpAdvertised": true,
+   "decision": "withhold",
+   "reason": "no_mechanism"
+  },
+  {
+   "agent": "exo",
+   "server": "acme-board",
+   "ownNames": [],
+   "httpAdvertised": false,
+   "decision": "withhold",
+   "reason": "no_mechanism"
+  },
+  {
+   "agent": "exo",
+   "server": "acme-feed",
+   "ownNames": [],
+   "httpAdvertised": false,
+   "decision": "withhold",
+   "reason": "no_mechanism"
+  },
+  {
+   "agent": "exo",
+   "server": "acme-wiki",
+   "ownNames": [],
+   "httpAdvertised": false,
+   "decision": "withhold",
+   "reason": "no_mechanism"
+  },
+  {
+   "agent": "graff",
+   "server": "acme-wiki",
+   "ownNames": [
+    "acme-wiki",
+    "acme-board",
+    "acme-calendar",
+    "acme-off",
+    "acme-project",
+    "harness"
+   ],
+   "httpAdvertised": true,
+   "decision": "reads_itself"
+  },
+  {
+   "agent": "graff",
+   "server": "acme-board",
+   "ownNames": [
+    "acme-wiki",
+    "acme-board",
+    "acme-calendar",
+    "acme-off",
+    "acme-project",
+    "harness"
+   ],
+   "httpAdvertised": true,
+   "decision": "reads_itself"
+  },
+  {
+   "agent": "graff",
+   "server": "acme-calendar",
+   "ownNames": [
+    "acme-wiki",
+    "acme-board",
+    "acme-calendar",
+    "acme-off",
+    "acme-project",
+    "harness"
+   ],
+   "httpAdvertised": true,
+   "decision": "reads_itself"
+  },
+  {
+   "agent": "graff",
+   "server": "acme-off",
+   "ownNames": [
+    "acme-wiki",
+    "acme-board",
+    "acme-calendar",
+    "acme-off",
+    "acme-project",
+    "harness"
+   ],
+   "httpAdvertised": true,
+   "decision": "withhold",
+   "reason": "off"
+  },
+  {
+   "agent": "graff",
+   "server": "acme-project",
+   "ownNames": [
+    "acme-wiki",
+    "acme-board",
+    "acme-calendar",
+    "acme-off",
+    "acme-project",
+    "harness"
+   ],
+   "httpAdvertised": true,
+   "decision": "reads_itself"
+  },
+  {
+   "agent": "graff",
+   "server": "harness",
+   "ownNames": [
+    "acme-wiki",
+    "acme-board",
+    "acme-calendar",
+    "acme-off",
+    "acme-project",
+    "harness"
+   ],
+   "httpAdvertised": true,
+   "decision": "reads_itself"
+  },
+  {
+   "agent": "grok",
+   "server": "acme-wiki",
+   "ownNames": [
+    "acme-wiki",
+    "acme-board",
+    "acme-calendar",
+    "acme-off",
+    "acme-project",
+    "harness"
+   ],
+   "httpAdvertised": true,
+   "decision": "withhold",
+   "reason": "agent_has_own"
+  },
+  {
+   "agent": "grok",
+   "server": "acme-board",
+   "ownNames": [
+    "acme-wiki",
+    "acme-board",
+    "acme-calendar",
+    "acme-off",
+    "acme-project",
+    "harness"
+   ],
+   "httpAdvertised": true,
+   "decision": "withhold",
+   "reason": "agent_has_own"
+  },
+  {
+   "agent": "grok",
+   "server": "acme-calendar",
+   "ownNames": [
+    "acme-wiki",
+    "acme-board",
+    "acme-calendar",
+    "acme-off",
+    "acme-project",
+    "harness"
+   ],
+   "httpAdvertised": true,
+   "decision": "withhold",
+   "reason": "sign_in"
+  },
+  {
+   "agent": "grok",
+   "server": "acme-off",
+   "ownNames": [
+    "acme-wiki",
+    "acme-board",
+    "acme-calendar",
+    "acme-off",
+    "acme-project",
+    "harness"
+   ],
+   "httpAdvertised": true,
+   "decision": "withhold",
+   "reason": "off"
+  },
+  {
+   "agent": "grok",
+   "server": "acme-project",
+   "ownNames": [
+    "acme-wiki",
+    "acme-board",
+    "acme-calendar",
+    "acme-off",
+    "acme-project",
+    "harness"
+   ],
+   "httpAdvertised": true,
+   "decision": "withhold",
+   "reason": "project_scope"
+  },
+  {
+   "agent": "grok",
+   "server": "harness",
+   "ownNames": [
+    "acme-wiki",
+    "acme-board",
+    "acme-calendar",
+    "acme-off",
+    "acme-project",
+    "harness"
+   ],
+   "httpAdvertised": true,
+   "decision": "withhold",
+   "reason": "reserved_name"
+  },
+  {
+   "agent": "devin",
+   "server": "acme-wiki",
+   "ownNames": [
+    "acme-wiki",
+    "acme-board",
+    "acme-calendar",
+    "acme-off",
+    "acme-project",
+    "harness"
+   ],
+   "httpAdvertised": true,
+   "decision": "withhold",
+   "reason": "agent_has_own"
+  },
+  {
+   "agent": "devin",
+   "server": "acme-board",
+   "ownNames": [
+    "acme-wiki",
+    "acme-board",
+    "acme-calendar",
+    "acme-off",
+    "acme-project",
+    "harness"
+   ],
+   "httpAdvertised": true,
+   "decision": "withhold",
+   "reason": "agent_has_own"
+  },
+  {
+   "agent": "devin",
+   "server": "acme-calendar",
+   "ownNames": [
+    "acme-wiki",
+    "acme-board",
+    "acme-calendar",
+    "acme-off",
+    "acme-project",
+    "harness"
+   ],
+   "httpAdvertised": true,
+   "decision": "withhold",
+   "reason": "sign_in"
+  },
+  {
+   "agent": "devin",
+   "server": "acme-off",
+   "ownNames": [
+    "acme-wiki",
+    "acme-board",
+    "acme-calendar",
+    "acme-off",
+    "acme-project",
+    "harness"
+   ],
+   "httpAdvertised": true,
+   "decision": "withhold",
+   "reason": "off"
+  },
+  {
+   "agent": "devin",
+   "server": "acme-project",
+   "ownNames": [
+    "acme-wiki",
+    "acme-board",
+    "acme-calendar",
+    "acme-off",
+    "acme-project",
+    "harness"
+   ],
+   "httpAdvertised": true,
+   "decision": "withhold",
+   "reason": "project_scope"
+  },
+  {
+   "agent": "devin",
+   "server": "harness",
+   "ownNames": [
+    "acme-wiki",
+    "acme-board",
+    "acme-calendar",
+    "acme-off",
+    "acme-project",
+    "harness"
+   ],
+   "httpAdvertised": true,
+   "decision": "withhold",
+   "reason": "reserved_name"
+  },
+  {
+   "agent": "hermes",
+   "server": "acme-wiki",
+   "ownNames": [
+    "acme-wiki",
+    "acme-board",
+    "acme-calendar",
+    "acme-off",
+    "acme-project",
+    "harness"
+   ],
+   "httpAdvertised": true,
+   "decision": "withhold",
+   "reason": "agent_has_own"
+  },
+  {
+   "agent": "hermes",
+   "server": "acme-board",
+   "ownNames": [
+    "acme-wiki",
+    "acme-board",
+    "acme-calendar",
+    "acme-off",
+    "acme-project",
+    "harness"
+   ],
+   "httpAdvertised": true,
+   "decision": "withhold",
+   "reason": "no_http"
+  },
+  {
+   "agent": "hermes",
+   "server": "acme-calendar",
+   "ownNames": [
+    "acme-wiki",
+    "acme-board",
+    "acme-calendar",
+    "acme-off",
+    "acme-project",
+    "harness"
+   ],
+   "httpAdvertised": true,
+   "decision": "withhold",
+   "reason": "sign_in"
+  },
+  {
+   "agent": "hermes",
+   "server": "acme-off",
+   "ownNames": [
+    "acme-wiki",
+    "acme-board",
+    "acme-calendar",
+    "acme-off",
+    "acme-project",
+    "harness"
+   ],
+   "httpAdvertised": true,
+   "decision": "withhold",
+   "reason": "off"
+  },
+  {
+   "agent": "hermes",
+   "server": "acme-project",
+   "ownNames": [
+    "acme-wiki",
+    "acme-board",
+    "acme-calendar",
+    "acme-off",
+    "acme-project",
+    "harness"
+   ],
+   "httpAdvertised": true,
+   "decision": "withhold",
+   "reason": "project_scope"
+  },
+  {
+   "agent": "hermes",
+   "server": "harness",
+   "ownNames": [
+    "acme-wiki",
+    "acme-board",
+    "acme-calendar",
+    "acme-off",
+    "acme-project",
+    "harness"
+   ],
+   "httpAdvertised": true,
+   "decision": "withhold",
+   "reason": "reserved_name"
+  },
+  {
+   "agent": "antigravity",
+   "server": "acme-wiki",
+   "ownNames": [
+    "acme-wiki",
+    "acme-board",
+    "acme-calendar",
+    "acme-off",
+    "acme-project",
+    "harness"
+   ],
+   "httpAdvertised": true,
+   "decision": "withhold",
+   "reason": "agent_has_own"
+  },
+  {
+   "agent": "antigravity",
+   "server": "acme-board",
+   "ownNames": [
+    "acme-wiki",
+    "acme-board",
+    "acme-calendar",
+    "acme-off",
+    "acme-project",
+    "harness"
+   ],
+   "httpAdvertised": true,
+   "decision": "withhold",
+   "reason": "no_http"
+  },
+  {
+   "agent": "antigravity",
+   "server": "acme-calendar",
+   "ownNames": [
+    "acme-wiki",
+    "acme-board",
+    "acme-calendar",
+    "acme-off",
+    "acme-project",
+    "harness"
+   ],
+   "httpAdvertised": true,
+   "decision": "withhold",
+   "reason": "sign_in"
+  },
+  {
+   "agent": "antigravity",
+   "server": "acme-off",
+   "ownNames": [
+    "acme-wiki",
+    "acme-board",
+    "acme-calendar",
+    "acme-off",
+    "acme-project",
+    "harness"
+   ],
+   "httpAdvertised": true,
+   "decision": "withhold",
+   "reason": "off"
+  },
+  {
+   "agent": "antigravity",
+   "server": "acme-project",
+   "ownNames": [
+    "acme-wiki",
+    "acme-board",
+    "acme-calendar",
+    "acme-off",
+    "acme-project",
+    "harness"
+   ],
+   "httpAdvertised": true,
+   "decision": "withhold",
+   "reason": "project_scope"
+  },
+  {
+   "agent": "antigravity",
+   "server": "harness",
+   "ownNames": [
+    "acme-wiki",
+    "acme-board",
+    "acme-calendar",
+    "acme-off",
+    "acme-project",
+    "harness"
+   ],
+   "httpAdvertised": true,
+   "decision": "withhold",
+   "reason": "reserved_name"
+  },
+  {
+   "agent": "exo",
+   "server": "acme-wiki",
+   "ownNames": [
+    "acme-wiki",
+    "acme-board",
+    "acme-calendar",
+    "acme-off",
+    "acme-project",
+    "harness"
+   ],
+   "httpAdvertised": true,
+   "decision": "withhold",
+   "reason": "no_mechanism"
+  },
+  {
+   "agent": "exo",
+   "server": "acme-board",
+   "ownNames": [
+    "acme-wiki",
+    "acme-board",
+    "acme-calendar",
+    "acme-off",
+    "acme-project",
+    "harness"
+   ],
+   "httpAdvertised": true,
+   "decision": "withhold",
+   "reason": "no_mechanism"
+  },
+  {
+   "agent": "exo",
+   "server": "acme-calendar",
+   "ownNames": [
+    "acme-wiki",
+    "acme-board",
+    "acme-calendar",
+    "acme-off",
+    "acme-project",
+    "harness"
+   ],
+   "httpAdvertised": true,
+   "decision": "withhold",
+   "reason": "no_mechanism"
+  },
+  {
+   "agent": "exo",
+   "server": "acme-off",
+   "ownNames": [
+    "acme-wiki",
+    "acme-board",
+    "acme-calendar",
+    "acme-off",
+    "acme-project",
+    "harness"
+   ],
+   "httpAdvertised": true,
+   "decision": "withhold",
+   "reason": "no_mechanism"
+  },
+  {
+   "agent": "exo",
+   "server": "acme-project",
+   "ownNames": [
+    "acme-wiki",
+    "acme-board",
+    "acme-calendar",
+    "acme-off",
+    "acme-project",
+    "harness"
+   ],
+   "httpAdvertised": true,
+   "decision": "withhold",
+   "reason": "no_mechanism"
+  },
+  {
+   "agent": "exo",
+   "server": "harness",
+   "ownNames": [
+    "acme-wiki",
+    "acme-board",
+    "acme-calendar",
+    "acme-off",
+    "acme-project",
+    "harness"
+   ],
+   "httpAdvertised": true,
+   "decision": "withhold",
+   "reason": "no_mechanism"
+  },
+  {
+   "agent": "codex",
+   "server": "acme-wiki",
+   "ownNames": [
+    "acme-wiki",
+    "acme-board",
+    "acme-calendar",
+    "acme-off",
+    "acme-project",
+    "harness"
+   ],
+   "httpAdvertised": true,
+   "decision": "withhold",
+   "reason": "not_yet"
+  },
+  {
+   "agent": "codex",
+   "server": "acme-board",
+   "ownNames": [
+    "acme-wiki",
+    "acme-board",
+    "acme-calendar",
+    "acme-off",
+    "acme-project",
+    "harness"
+   ],
+   "httpAdvertised": true,
+   "decision": "withhold",
+   "reason": "not_yet"
+  },
+  {
+   "agent": "codex",
+   "server": "acme-calendar",
+   "ownNames": [
+    "acme-wiki",
+    "acme-board",
+    "acme-calendar",
+    "acme-off",
+    "acme-project",
+    "harness"
+   ],
+   "httpAdvertised": true,
+   "decision": "withhold",
+   "reason": "not_yet"
+  },
+  {
+   "agent": "codex",
+   "server": "acme-off",
+   "ownNames": [
+    "acme-wiki",
+    "acme-board",
+    "acme-calendar",
+    "acme-off",
+    "acme-project",
+    "harness"
+   ],
+   "httpAdvertised": true,
+   "decision": "withhold",
+   "reason": "not_yet"
+  },
+  {
+   "agent": "codex",
+   "server": "acme-project",
+   "ownNames": [
+    "acme-wiki",
+    "acme-board",
+    "acme-calendar",
+    "acme-off",
+    "acme-project",
+    "harness"
+   ],
+   "httpAdvertised": true,
+   "decision": "withhold",
+   "reason": "not_yet"
+  },
+  {
+   "agent": "codex",
+   "server": "harness",
+   "ownNames": [
+    "acme-wiki",
+    "acme-board",
+    "acme-calendar",
+    "acme-off",
+    "acme-project",
+    "harness"
+   ],
+   "httpAdvertised": true,
+   "decision": "withhold",
+   "reason": "not_yet"
+  }
+ ],
+ "withheldWords": [
+  {
+   "agent": "graff",
+   "server": "acme-off",
+   "reason": "off",
+   "clause": "it's switched off"
+  },
+  {
+   "agent": "grok",
+   "server": "acme-calendar",
+   "reason": "sign_in",
+   "clause": "it needs a sign-in, which Grok keeps itself; add it to Grok and sign in with grok mcp login acme-calendar"
+  },
+  {
+   "agent": "grok",
+   "server": "acme-off",
+   "reason": "off",
+   "clause": "it's switched off"
+  },
+  {
+   "agent": "grok",
+   "server": "acme-project",
+   "reason": "project_scope",
+   "clause": "it's saved in a project, and Harness gives agents other than graff only your user-level servers"
+  },
+  {
+   "agent": "grok",
+   "server": "acme-imported",
+   "reason": "imported",
+   "clause": "graff brought it in from another agent's settings"
+  },
+  {
+   "agent": "grok",
+   "server": "acme-session",
+   "reason": "session",
+   "clause": "graff added it for one session only"
+  },
+  {
+   "agent": "grok",
+   "server": "acme-mystery",
+   "reason": "unknown_source",
+   "clause": "Harness can't tell where it's saved"
+  },
+  {
+   "agent": "grok",
+   "server": "harness",
+   "reason": "reserved_name",
+   "clause": "Harness already gives agents a server called harness"
+  },
+  {
+   "agent": "grok",
+   "server": "browse",
+   "reason": "reserved_name",
+   "clause": "Harness already gives agents a server called browse"
+  },
+  {
+   "agent": "devin",
+   "server": "acme-calendar",
+   "reason": "sign_in",
+   "clause": "it needs a sign-in, which Devin keeps itself; add it to Devin and sign in with devin mcp login acme-calendar"
+  },
+  {
+   "agent": "devin",
+   "server": "acme-off",
+   "reason": "off",
+   "clause": "it's switched off"
+  },
+  {
+   "agent": "devin",
+   "server": "acme-project",
+   "reason": "project_scope",
+   "clause": "it's saved in a project, and Harness gives agents other than graff only your user-level servers"
+  },
+  {
+   "agent": "devin",
+   "server": "acme-imported",
+   "reason": "imported",
+   "clause": "graff brought it in from another agent's settings"
+  },
+  {
+   "agent": "devin",
+   "server": "acme-session",
+   "reason": "session",
+   "clause": "graff added it for one session only"
+  },
+  {
+   "agent": "devin",
+   "server": "acme-mystery",
+   "reason": "unknown_source",
+   "clause": "Harness can't tell where it's saved"
+  },
+  {
+   "agent": "devin",
+   "server": "harness",
+   "reason": "reserved_name",
+   "clause": "Harness already gives agents a server called harness"
+  },
+  {
+   "agent": "devin",
+   "server": "browse",
+   "reason": "reserved_name",
+   "clause": "Harness already gives agents a server called browse"
+  },
+  {
+   "agent": "hermes",
+   "server": "acme-board",
+   "reason": "no_http",
+   "clause": "it's reached over HTTP, which Hermes doesn't take"
+  },
+  {
+   "agent": "hermes",
+   "server": "acme-calendar",
+   "reason": "sign_in",
+   "clause": "it needs a sign-in, which Hermes keeps itself; add it in Hermes's own settings and sign in there"
+  },
+  {
+   "agent": "hermes",
+   "server": "acme-feed",
+   "reason": "no_http",
+   "clause": "it's reached over HTTP, which Hermes doesn't take"
+  },
+  {
+   "agent": "hermes",
+   "server": "acme-off",
+   "reason": "off",
+   "clause": "it's switched off"
+  },
+  {
+   "agent": "hermes",
+   "server": "acme-project",
+   "reason": "project_scope",
+   "clause": "it's saved in a project, and Harness gives agents other than graff only your user-level servers"
+  },
+  {
+   "agent": "hermes",
+   "server": "acme-imported",
+   "reason": "imported",
+   "clause": "graff brought it in from another agent's settings"
+  },
+  {
+   "agent": "hermes",
+   "server": "acme-session",
+   "reason": "session",
+   "clause": "graff added it for one session only"
+  },
+  {
+   "agent": "hermes",
+   "server": "acme-mystery",
+   "reason": "unknown_source",
+   "clause": "Harness can't tell where it's saved"
+  },
+  {
+   "agent": "hermes",
+   "server": "harness",
+   "reason": "reserved_name",
+   "clause": "Harness already gives agents a server called harness"
+  },
+  {
+   "agent": "hermes",
+   "server": "browse",
+   "reason": "reserved_name",
+   "clause": "Harness already gives agents a server called browse"
+  },
+  {
+   "agent": "antigravity",
+   "server": "acme-board",
+   "reason": "no_http",
+   "clause": "it's reached over HTTP, which Antigravity doesn't take"
+  },
+  {
+   "agent": "antigravity",
+   "server": "acme-calendar",
+   "reason": "sign_in",
+   "clause": "it needs a sign-in, which Antigravity keeps itself; add it in Antigravity's own settings and sign in there"
+  },
+  {
+   "agent": "antigravity",
+   "server": "acme-feed",
+   "reason": "no_http",
+   "clause": "it's reached over HTTP, which Antigravity doesn't take"
+  },
+  {
+   "agent": "antigravity",
+   "server": "acme-off",
+   "reason": "off",
+   "clause": "it's switched off"
+  },
+  {
+   "agent": "antigravity",
+   "server": "acme-project",
+   "reason": "project_scope",
+   "clause": "it's saved in a project, and Harness gives agents other than graff only your user-level servers"
+  },
+  {
+   "agent": "antigravity",
+   "server": "acme-imported",
+   "reason": "imported",
+   "clause": "graff brought it in from another agent's settings"
+  },
+  {
+   "agent": "antigravity",
+   "server": "acme-session",
+   "reason": "session",
+   "clause": "graff added it for one session only"
+  },
+  {
+   "agent": "antigravity",
+   "server": "acme-mystery",
+   "reason": "unknown_source",
+   "clause": "Harness can't tell where it's saved"
+  },
+  {
+   "agent": "antigravity",
+   "server": "harness",
+   "reason": "reserved_name",
+   "clause": "Harness already gives agents a server called harness"
+  },
+  {
+   "agent": "antigravity",
+   "server": "browse",
+   "reason": "reserved_name",
+   "clause": "Harness already gives agents a server called browse"
+  },
+  {
+   "agent": "exo",
+   "server": "acme-wiki",
+   "reason": "no_mechanism",
+   "clause": "Harness can't hand MCP servers to Exo"
+  },
+  {
+   "agent": "exo",
+   "server": "acme-board",
+   "reason": "no_mechanism",
+   "clause": "Harness can't hand MCP servers to Exo"
+  },
+  {
+   "agent": "exo",
+   "server": "acme-calendar",
+   "reason": "no_mechanism",
+   "clause": "Harness can't hand MCP servers to Exo"
+  },
+  {
+   "agent": "exo",
+   "server": "acme-feed",
+   "reason": "no_mechanism",
+   "clause": "Harness can't hand MCP servers to Exo"
+  },
+  {
+   "agent": "exo",
+   "server": "acme-off",
+   "reason": "no_mechanism",
+   "clause": "Harness can't hand MCP servers to Exo"
+  },
+  {
+   "agent": "exo",
+   "server": "acme-project",
+   "reason": "no_mechanism",
+   "clause": "Harness can't hand MCP servers to Exo"
+  },
+  {
+   "agent": "exo",
+   "server": "acme-imported",
+   "reason": "no_mechanism",
+   "clause": "Harness can't hand MCP servers to Exo"
+  },
+  {
+   "agent": "exo",
+   "server": "acme-session",
+   "reason": "no_mechanism",
+   "clause": "Harness can't hand MCP servers to Exo"
+  },
+  {
+   "agent": "exo",
+   "server": "acme-mystery",
+   "reason": "no_mechanism",
+   "clause": "Harness can't hand MCP servers to Exo"
+  },
+  {
+   "agent": "exo",
+   "server": "harness",
+   "reason": "no_mechanism",
+   "clause": "Harness can't hand MCP servers to Exo"
+  },
+  {
+   "agent": "exo",
+   "server": "browse",
+   "reason": "no_mechanism",
+   "clause": "Harness can't hand MCP servers to Exo"
+  },
+  {
+   "agent": "claude-code",
+   "server": "acme-wiki",
+   "reason": "not_yet",
+   "clause": "Harness doesn't hand Claude Code MCP servers yet"
+  },
+  {
+   "agent": "claude-code",
+   "server": "acme-board",
+   "reason": "not_yet",
+   "clause": "Harness doesn't hand Claude Code MCP servers yet"
+  },
+  {
+   "agent": "claude-code",
+   "server": "acme-calendar",
+   "reason": "not_yet",
+   "clause": "Harness doesn't hand Claude Code MCP servers yet"
+  },
+  {
+   "agent": "claude-code",
+   "server": "acme-feed",
+   "reason": "not_yet",
+   "clause": "Harness doesn't hand Claude Code MCP servers yet"
+  },
+  {
+   "agent": "claude-code",
+   "server": "acme-off",
+   "reason": "not_yet",
+   "clause": "Harness doesn't hand Claude Code MCP servers yet"
+  },
+  {
+   "agent": "claude-code",
+   "server": "acme-project",
+   "reason": "not_yet",
+   "clause": "Harness doesn't hand Claude Code MCP servers yet"
+  },
+  {
+   "agent": "claude-code",
+   "server": "acme-imported",
+   "reason": "not_yet",
+   "clause": "Harness doesn't hand Claude Code MCP servers yet"
+  },
+  {
+   "agent": "claude-code",
+   "server": "acme-session",
+   "reason": "not_yet",
+   "clause": "Harness doesn't hand Claude Code MCP servers yet"
+  },
+  {
+   "agent": "claude-code",
+   "server": "acme-mystery",
+   "reason": "not_yet",
+   "clause": "Harness doesn't hand Claude Code MCP servers yet"
+  },
+  {
+   "agent": "claude-code",
+   "server": "harness",
+   "reason": "not_yet",
+   "clause": "Harness doesn't hand Claude Code MCP servers yet"
+  },
+  {
+   "agent": "claude-code",
+   "server": "browse",
+   "reason": "not_yet",
+   "clause": "Harness doesn't hand Claude Code MCP servers yet"
+  },
+  {
+   "agent": "codex",
+   "server": "acme-wiki",
+   "reason": "not_yet",
+   "clause": "Harness doesn't hand Codex MCP servers yet"
+  },
+  {
+   "agent": "codex",
+   "server": "acme-board",
+   "reason": "not_yet",
+   "clause": "Harness doesn't hand Codex MCP servers yet"
+  },
+  {
+   "agent": "codex",
+   "server": "acme-calendar",
+   "reason": "not_yet",
+   "clause": "Harness doesn't hand Codex MCP servers yet"
+  },
+  {
+   "agent": "codex",
+   "server": "acme-feed",
+   "reason": "not_yet",
+   "clause": "Harness doesn't hand Codex MCP servers yet"
+  },
+  {
+   "agent": "codex",
+   "server": "acme-off",
+   "reason": "not_yet",
+   "clause": "Harness doesn't hand Codex MCP servers yet"
+  },
+  {
+   "agent": "codex",
+   "server": "acme-project",
+   "reason": "not_yet",
+   "clause": "Harness doesn't hand Codex MCP servers yet"
+  },
+  {
+   "agent": "codex",
+   "server": "acme-imported",
+   "reason": "not_yet",
+   "clause": "Harness doesn't hand Codex MCP servers yet"
+  },
+  {
+   "agent": "codex",
+   "server": "acme-session",
+   "reason": "not_yet",
+   "clause": "Harness doesn't hand Codex MCP servers yet"
+  },
+  {
+   "agent": "codex",
+   "server": "acme-mystery",
+   "reason": "not_yet",
+   "clause": "Harness doesn't hand Codex MCP servers yet"
+  },
+  {
+   "agent": "codex",
+   "server": "harness",
+   "reason": "not_yet",
+   "clause": "Harness doesn't hand Codex MCP servers yet"
+  },
+  {
+   "agent": "codex",
+   "server": "browse",
+   "reason": "not_yet",
+   "clause": "Harness doesn't hand Codex MCP servers yet"
+  },
+  {
+   "agent": "cursor",
+   "server": "acme-wiki",
+   "reason": "not_yet",
+   "clause": "Harness doesn't hand Cursor MCP servers yet"
+  },
+  {
+   "agent": "cursor",
+   "server": "acme-board",
+   "reason": "not_yet",
+   "clause": "Harness doesn't hand Cursor MCP servers yet"
+  },
+  {
+   "agent": "cursor",
+   "server": "acme-calendar",
+   "reason": "not_yet",
+   "clause": "Harness doesn't hand Cursor MCP servers yet"
+  },
+  {
+   "agent": "cursor",
+   "server": "acme-feed",
+   "reason": "not_yet",
+   "clause": "Harness doesn't hand Cursor MCP servers yet"
+  },
+  {
+   "agent": "cursor",
+   "server": "acme-off",
+   "reason": "not_yet",
+   "clause": "Harness doesn't hand Cursor MCP servers yet"
+  },
+  {
+   "agent": "cursor",
+   "server": "acme-project",
+   "reason": "not_yet",
+   "clause": "Harness doesn't hand Cursor MCP servers yet"
+  },
+  {
+   "agent": "cursor",
+   "server": "acme-imported",
+   "reason": "not_yet",
+   "clause": "Harness doesn't hand Cursor MCP servers yet"
+  },
+  {
+   "agent": "cursor",
+   "server": "acme-session",
+   "reason": "not_yet",
+   "clause": "Harness doesn't hand Cursor MCP servers yet"
+  },
+  {
+   "agent": "cursor",
+   "server": "acme-mystery",
+   "reason": "not_yet",
+   "clause": "Harness doesn't hand Cursor MCP servers yet"
+  },
+  {
+   "agent": "cursor",
+   "server": "harness",
+   "reason": "not_yet",
+   "clause": "Harness doesn't hand Cursor MCP servers yet"
+  },
+  {
+   "agent": "cursor",
+   "server": "browse",
+   "reason": "not_yet",
+   "clause": "Harness doesn't hand Cursor MCP servers yet"
+  },
+  {
+   "agent": "opencode",
+   "server": "acme-wiki",
+   "reason": "not_yet",
+   "clause": "Harness doesn't hand OpenCode MCP servers yet"
+  },
+  {
+   "agent": "opencode",
+   "server": "acme-board",
+   "reason": "not_yet",
+   "clause": "Harness doesn't hand OpenCode MCP servers yet"
+  },
+  {
+   "agent": "opencode",
+   "server": "acme-calendar",
+   "reason": "not_yet",
+   "clause": "Harness doesn't hand OpenCode MCP servers yet"
+  },
+  {
+   "agent": "opencode",
+   "server": "acme-feed",
+   "reason": "not_yet",
+   "clause": "Harness doesn't hand OpenCode MCP servers yet"
+  },
+  {
+   "agent": "opencode",
+   "server": "acme-off",
+   "reason": "not_yet",
+   "clause": "Harness doesn't hand OpenCode MCP servers yet"
+  },
+  {
+   "agent": "opencode",
+   "server": "acme-project",
+   "reason": "not_yet",
+   "clause": "Harness doesn't hand OpenCode MCP servers yet"
+  },
+  {
+   "agent": "opencode",
+   "server": "acme-imported",
+   "reason": "not_yet",
+   "clause": "Harness doesn't hand OpenCode MCP servers yet"
+  },
+  {
+   "agent": "opencode",
+   "server": "acme-session",
+   "reason": "not_yet",
+   "clause": "Harness doesn't hand OpenCode MCP servers yet"
+  },
+  {
+   "agent": "opencode",
+   "server": "acme-mystery",
+   "reason": "not_yet",
+   "clause": "Harness doesn't hand OpenCode MCP servers yet"
+  },
+  {
+   "agent": "opencode",
+   "server": "harness",
+   "reason": "not_yet",
+   "clause": "Harness doesn't hand OpenCode MCP servers yet"
+  },
+  {
+   "agent": "opencode",
+   "server": "browse",
+   "reason": "not_yet",
+   "clause": "Harness doesn't hand OpenCode MCP servers yet"
+  },
+  {
+   "agent": "pi",
+   "server": "acme-wiki",
+   "reason": "not_yet",
+   "clause": "Harness doesn't hand Pi MCP servers yet"
+  },
+  {
+   "agent": "pi",
+   "server": "acme-board",
+   "reason": "not_yet",
+   "clause": "Harness doesn't hand Pi MCP servers yet"
+  },
+  {
+   "agent": "pi",
+   "server": "acme-calendar",
+   "reason": "not_yet",
+   "clause": "Harness doesn't hand Pi MCP servers yet"
+  },
+  {
+   "agent": "pi",
+   "server": "acme-feed",
+   "reason": "not_yet",
+   "clause": "Harness doesn't hand Pi MCP servers yet"
+  },
+  {
+   "agent": "pi",
+   "server": "acme-off",
+   "reason": "not_yet",
+   "clause": "Harness doesn't hand Pi MCP servers yet"
+  },
+  {
+   "agent": "pi",
+   "server": "acme-project",
+   "reason": "not_yet",
+   "clause": "Harness doesn't hand Pi MCP servers yet"
+  },
+  {
+   "agent": "pi",
+   "server": "acme-imported",
+   "reason": "not_yet",
+   "clause": "Harness doesn't hand Pi MCP servers yet"
+  },
+  {
+   "agent": "pi",
+   "server": "acme-session",
+   "reason": "not_yet",
+   "clause": "Harness doesn't hand Pi MCP servers yet"
+  },
+  {
+   "agent": "pi",
+   "server": "acme-mystery",
+   "reason": "not_yet",
+   "clause": "Harness doesn't hand Pi MCP servers yet"
+  },
+  {
+   "agent": "pi",
+   "server": "harness",
+   "reason": "not_yet",
+   "clause": "Harness doesn't hand Pi MCP servers yet"
+  },
+  {
+   "agent": "pi",
+   "server": "browse",
+   "reason": "not_yet",
+   "clause": "Harness doesn't hand Pi MCP servers yet"
+  },
+  {
+   "agent": "mock",
+   "server": "acme-wiki",
+   "reason": "no_mechanism",
+   "clause": "Harness can't hand MCP servers to Mock"
+  },
+  {
+   "agent": "mock",
+   "server": "acme-board",
+   "reason": "no_mechanism",
+   "clause": "Harness can't hand MCP servers to Mock"
+  },
+  {
+   "agent": "mock",
+   "server": "acme-calendar",
+   "reason": "no_mechanism",
+   "clause": "Harness can't hand MCP servers to Mock"
+  },
+  {
+   "agent": "mock",
+   "server": "acme-feed",
+   "reason": "no_mechanism",
+   "clause": "Harness can't hand MCP servers to Mock"
+  },
+  {
+   "agent": "mock",
+   "server": "acme-off",
+   "reason": "no_mechanism",
+   "clause": "Harness can't hand MCP servers to Mock"
+  },
+  {
+   "agent": "mock",
+   "server": "acme-project",
+   "reason": "no_mechanism",
+   "clause": "Harness can't hand MCP servers to Mock"
+  },
+  {
+   "agent": "mock",
+   "server": "acme-imported",
+   "reason": "no_mechanism",
+   "clause": "Harness can't hand MCP servers to Mock"
+  },
+  {
+   "agent": "mock",
+   "server": "acme-session",
+   "reason": "no_mechanism",
+   "clause": "Harness can't hand MCP servers to Mock"
+  },
+  {
+   "agent": "mock",
+   "server": "acme-mystery",
+   "reason": "no_mechanism",
+   "clause": "Harness can't hand MCP servers to Mock"
+  },
+  {
+   "agent": "mock",
+   "server": "harness",
+   "reason": "no_mechanism",
+   "clause": "Harness can't hand MCP servers to Mock"
+  },
+  {
+   "agent": "mock",
+   "server": "browse",
+   "reason": "no_mechanism",
+   "clause": "Harness can't hand MCP servers to Mock"
+  },
+  {
+   "agent": "grok",
+   "server": "acme-wiki",
+   "reason": "agent_has_own",
+   "clause": "Grok has its own server called acme-wiki and uses that one"
+  },
+  {
+   "agent": "devin",
+   "server": "acme-wiki",
+   "reason": "agent_has_own",
+   "clause": "Devin has its own server called acme-wiki and uses that one"
+  },
+  {
+   "agent": "hermes",
+   "server": "acme-wiki",
+   "reason": "agent_has_own",
+   "clause": "Hermes has its own server called acme-wiki and uses that one"
+  },
+  {
+   "agent": "antigravity",
+   "server": "acme-wiki",
+   "reason": "agent_has_own",
+   "clause": "Antigravity has its own server called acme-wiki and uses that one"
+  },
+  {
+   "agent": "grok",
+   "server": "acme-board",
+   "reason": "no_http",
+   "clause": "it's reached over HTTP, which Grok doesn't take"
+  },
+  {
+   "agent": "devin",
+   "server": "acme-board",
+   "reason": "no_http",
+   "clause": "it's reached over HTTP, which Devin doesn't take"
+  },
+  {
+   "agent": "grok",
+   "server": "acme-lan",
+   "reason": "unreadable",
+   "clause": "Harness can't read how it's set up, so it can't hand it on"
+  },
+  {
+   "agent": "devin",
+   "server": "acme-lan",
+   "reason": "unreadable",
+   "clause": "Harness can't read how it's set up, so it can't hand it on"
+  },
+  {
+   "agent": "hermes",
+   "server": "acme-lan",
+   "reason": "unreadable",
+   "clause": "Harness can't read how it's set up, so it can't hand it on"
+  },
+  {
+   "agent": "antigravity",
+   "server": "acme-lan",
+   "reason": "unreadable",
+   "clause": "Harness can't read how it's set up, so it can't hand it on"
+  }
+ ],
+ "rows": [
+  {
+   "server": {
+    "name": "acme-wiki",
+    "transport": "stdio",
+    "source": "global",
+    "auth": "none",
+    "enabled": true
+   },
+   "agents": [
+    {
+     "agent": "graff",
+     "decision": "reads_itself"
+    },
+    {
+     "agent": "grok",
+     "decision": "give"
+    },
+    {
+     "agent": "devin",
+     "decision": "give"
+    },
+    {
+     "agent": "hermes",
+     "decision": "give"
+    },
+    {
+     "agent": "antigravity",
+     "decision": "give"
+    }
+   ],
+   "usedBy": "Used by graff, Grok, Devin, Hermes and Antigravity",
+   "withheld": []
+  },
+  {
+   "server": {
+    "name": "acme-board",
+    "transport": "http",
+    "source": "global",
+    "auth": "bearer",
+    "enabled": true
+   },
+   "agents": [
+    {
+     "agent": "graff",
+     "decision": "reads_itself"
+    },
+    {
+     "agent": "grok",
+     "decision": "give"
+    },
+    {
+     "agent": "devin",
+     "decision": "give"
+    },
+    {
+     "agent": "hermes",
+     "decision": "withhold",
+     "reason": "no_http"
+    },
+    {
+     "agent": "antigravity",
+     "decision": "withhold",
+     "reason": "no_http"
+    }
+   ],
+   "usedBy": "Used by graff, Grok and Devin · not Hermes or Antigravity",
+   "withheld": [
+    {
+     "text": "Not given to Hermes and Antigravity: they can only start local servers, and this one is reached over HTTP."
+    }
+   ]
+  },
+  {
+   "server": {
+    "name": "acme-calendar",
+    "transport": "http",
+    "source": "global",
+    "auth": "oauth",
+    "enabled": true,
+    "state": "needs_login"
+   },
+   "agents": [
+    {
+     "agent": "graff",
+     "decision": "reads_itself"
+    },
+    {
+     "agent": "grok",
+     "decision": "withhold",
+     "reason": "sign_in"
+    },
+    {
+     "agent": "devin",
+     "decision": "withhold",
+     "reason": "sign_in"
+    },
+    {
+     "agent": "hermes",
+     "decision": "withhold",
+     "reason": "sign_in"
+    },
+    {
+     "agent": "antigravity",
+     "decision": "withhold",
+     "reason": "sign_in"
+    }
+   ],
+   "usedBy": "Used by graff once you sign in · not Grok, Devin, Hermes or Antigravity",
+   "withheld": [
+    {
+     "text": "Not given to Grok or Devin: each keeps its own sign-in. Add acme-calendar to each, then run:",
+     "commands": [
+      "grok mcp login acme-calendar",
+      "devin mcp login acme-calendar"
+     ]
+    },
+    {
+     "text": "Not given to Hermes and Antigravity: they keep their own sign-in. Add it in their own settings and sign in there."
+    }
+   ]
+  },
+  {
+   "server": {
+    "name": "acme-feed",
+    "transport": "http",
+    "source": "global",
+    "auth": "unknown",
+    "enabled": true
+   },
+   "agents": [
+    {
+     "agent": "graff",
+     "decision": "reads_itself"
+    },
+    {
+     "agent": "grok",
+     "decision": "give"
+    },
+    {
+     "agent": "devin",
+     "decision": "give"
+    },
+    {
+     "agent": "hermes",
+     "decision": "withhold",
+     "reason": "no_http"
+    },
+    {
+     "agent": "antigravity",
+     "decision": "withhold",
+     "reason": "no_http"
+    }
+   ],
+   "usedBy": "Used by graff, Grok and Devin · not Hermes or Antigravity",
+   "withheld": [
+    {
+     "text": "Not given to Hermes and Antigravity: they can only start local servers, and this one is reached over HTTP."
+    }
+   ]
+  },
+  {
+   "server": {
+    "name": "acme-off",
+    "transport": "stdio",
+    "source": "global",
+    "auth": "none",
+    "enabled": false
+   },
+   "agents": [
+    {
+     "agent": "graff",
+     "decision": "withhold",
+     "reason": "off"
+    },
+    {
+     "agent": "grok",
+     "decision": "withhold",
+     "reason": "off"
+    },
+    {
+     "agent": "devin",
+     "decision": "withhold",
+     "reason": "off"
+    },
+    {
+     "agent": "hermes",
+     "decision": "withhold",
+     "reason": "off"
+    },
+    {
+     "agent": "antigravity",
+     "decision": "withhold",
+     "reason": "off"
+    }
+   ],
+   "usedBy": null,
+   "withheld": []
+  },
+  {
+   "server": {
+    "name": "acme-project",
+    "transport": "stdio",
+    "source": "project",
+    "auth": "none",
+    "enabled": true
+   },
+   "agents": [
+    {
+     "agent": "graff",
+     "decision": "reads_itself"
+    },
+    {
+     "agent": "grok",
+     "decision": "withhold",
+     "reason": "project_scope"
+    },
+    {
+     "agent": "devin",
+     "decision": "withhold",
+     "reason": "project_scope"
+    },
+    {
+     "agent": "hermes",
+     "decision": "withhold",
+     "reason": "project_scope"
+    },
+    {
+     "agent": "antigravity",
+     "decision": "withhold",
+     "reason": "project_scope"
+    }
+   ],
+   "usedBy": "Used by graff only: it's saved in this project",
+   "withheld": [
+    {
+     "text": "Not given to Grok, Devin, Hermes and Antigravity: it's saved in a project, and Harness gives agents other than graff only your user-level servers."
+    }
+   ]
+  },
+  {
+   "server": {
+    "name": "acme-imported",
+    "transport": "stdio",
+    "source": "imported",
+    "auth": "none",
+    "enabled": true
+   },
+   "agents": [
+    {
+     "agent": "graff",
+     "decision": "reads_itself"
+    },
+    {
+     "agent": "grok",
+     "decision": "withhold",
+     "reason": "imported"
+    },
+    {
+     "agent": "devin",
+     "decision": "withhold",
+     "reason": "imported"
+    },
+    {
+     "agent": "hermes",
+     "decision": "withhold",
+     "reason": "imported"
+    },
+    {
+     "agent": "antigravity",
+     "decision": "withhold",
+     "reason": "imported"
+    }
+   ],
+   "usedBy": "Used by graff only: graff brought it in from another agent's settings",
+   "withheld": [
+    {
+     "text": "Not given to Grok, Devin, Hermes and Antigravity: graff brought it in from another agent's settings."
+    }
+   ]
+  },
+  {
+   "server": {
+    "name": "acme-session",
+    "transport": "http",
+    "source": "session",
+    "auth": "none",
+    "enabled": true
+   },
+   "agents": [
+    {
+     "agent": "graff",
+     "decision": "reads_itself"
+    },
+    {
+     "agent": "grok",
+     "decision": "withhold",
+     "reason": "session"
+    },
+    {
+     "agent": "devin",
+     "decision": "withhold",
+     "reason": "session"
+    },
+    {
+     "agent": "hermes",
+     "decision": "withhold",
+     "reason": "session"
+    },
+    {
+     "agent": "antigravity",
+     "decision": "withhold",
+     "reason": "session"
+    }
+   ],
+   "usedBy": "Used by graff only: graff added it for one session only",
+   "withheld": [
+    {
+     "text": "Not given to Grok, Devin, Hermes and Antigravity: graff added it for one session only."
+    }
+   ]
+  },
+  {
+   "server": {
+    "name": "acme-mystery",
+    "transport": "stdio",
+    "source": "",
+    "auth": "none",
+    "enabled": true
+   },
+   "agents": [
+    {
+     "agent": "graff",
+     "decision": "reads_itself"
+    },
+    {
+     "agent": "grok",
+     "decision": "withhold",
+     "reason": "unknown_source"
+    },
+    {
+     "agent": "devin",
+     "decision": "withhold",
+     "reason": "unknown_source"
+    },
+    {
+     "agent": "hermes",
+     "decision": "withhold",
+     "reason": "unknown_source"
+    },
+    {
+     "agent": "antigravity",
+     "decision": "withhold",
+     "reason": "unknown_source"
+    }
+   ],
+   "usedBy": "Used by graff only: Harness can't tell where it's saved",
+   "withheld": [
+    {
+     "text": "Not given to Grok, Devin, Hermes and Antigravity: Harness can't tell where it's saved."
+    }
+   ]
+  },
+  {
+   "server": {
+    "name": "harness",
+    "transport": "stdio",
+    "source": "global",
+    "auth": "none",
+    "enabled": true
+   },
+   "agents": [
+    {
+     "agent": "graff",
+     "decision": "reads_itself"
+    },
+    {
+     "agent": "grok",
+     "decision": "withhold",
+     "reason": "reserved_name"
+    },
+    {
+     "agent": "devin",
+     "decision": "withhold",
+     "reason": "reserved_name"
+    },
+    {
+     "agent": "hermes",
+     "decision": "withhold",
+     "reason": "reserved_name"
+    },
+    {
+     "agent": "antigravity",
+     "decision": "withhold",
+     "reason": "reserved_name"
+    }
+   ],
+   "usedBy": "Used by graff only: Harness already gives agents a server called harness",
+   "withheld": [
+    {
+     "text": "Not given to Grok, Devin, Hermes and Antigravity: Harness already gives agents a server called harness."
+    }
+   ]
+  },
+  {
+   "server": {
+    "name": "browse",
+    "transport": "http",
+    "source": "global",
+    "auth": "none",
+    "enabled": true
+   },
+   "agents": [
+    {
+     "agent": "graff",
+     "decision": "reads_itself"
+    },
+    {
+     "agent": "grok",
+     "decision": "withhold",
+     "reason": "reserved_name"
+    },
+    {
+     "agent": "devin",
+     "decision": "withhold",
+     "reason": "reserved_name"
+    },
+    {
+     "agent": "hermes",
+     "decision": "withhold",
+     "reason": "reserved_name"
+    },
+    {
+     "agent": "antigravity",
+     "decision": "withhold",
+     "reason": "reserved_name"
+    }
+   ],
+   "usedBy": "Used by graff only: Harness already gives agents a server called browse",
+   "withheld": [
+    {
+     "text": "Not given to Grok, Devin, Hermes and Antigravity: Harness already gives agents a server called browse."
+    }
+   ]
+  },
+  {
+   "server": {
+    "name": "acme-wiki",
+    "transport": "stdio",
+    "source": "global",
+    "auth": "none",
+    "enabled": true
+   },
+   "note": "Grok has its own acme-wiki",
+   "agents": [
+    {
+     "agent": "graff",
+     "decision": "reads_itself"
+    },
+    {
+     "agent": "grok",
+     "decision": "withhold",
+     "reason": "agent_has_own"
+    },
+    {
+     "agent": "devin",
+     "decision": "give"
+    },
+    {
+     "agent": "hermes",
+     "decision": "give"
+    },
+    {
+     "agent": "antigravity",
+     "decision": "give"
+    }
+   ],
+   "usedBy": "Used by graff, Devin, Hermes and Antigravity · not Grok",
+   "withheld": [
+    {
+     "text": "Not given to Grok: Grok has its own server called acme-wiki and uses that one."
+    }
+   ]
+  },
+  {
+   "server": {
+    "name": "acme-docs",
+    "transport": "stdio",
+    "source": "global",
+    "auth": "none",
+    "enabled": true
+   },
+   "note": "Grok and Devin have their own acme-docs",
+   "agents": [
+    {
+     "agent": "graff",
+     "decision": "reads_itself"
+    },
+    {
+     "agent": "grok",
+     "decision": "withhold",
+     "reason": "agent_has_own"
+    },
+    {
+     "agent": "devin",
+     "decision": "withhold",
+     "reason": "agent_has_own"
+    },
+    {
+     "agent": "hermes",
+     "decision": "give"
+    },
+    {
+     "agent": "antigravity",
+     "decision": "give"
+    }
+   ],
+   "usedBy": "Used by graff, Hermes and Antigravity · not Grok or Devin",
+   "withheld": [
+    {
+     "text": "Not given to Grok and Devin: they each have their own server called acme-docs and use that one."
+    }
+   ]
+  },
+  {
+   "server": {
+    "name": "acme-lan",
+    "transport": "http",
+    "source": "global",
+    "auth": "none",
+    "enabled": true
+   },
+   "note": "graff lists it, but Harness can't read its entry in the user file (plain http off this machine): never handed, never said to be used",
+   "agents": [
+    {
+     "agent": "graff",
+     "decision": "reads_itself"
+    },
+    {
+     "agent": "grok",
+     "decision": "withhold",
+     "reason": "unreadable"
+    },
+    {
+     "agent": "devin",
+     "decision": "withhold",
+     "reason": "unreadable"
+    },
+    {
+     "agent": "hermes",
+     "decision": "withhold",
+     "reason": "no_http"
+    },
+    {
+     "agent": "antigravity",
+     "decision": "withhold",
+     "reason": "no_http"
+    }
+   ],
+   "usedBy": "Used by graff · not Grok, Devin, Hermes or Antigravity",
+   "withheld": [
+    {
+     "text": "Not given to Grok and Devin: Harness can't read how it's set up, so it can't hand it on."
+    },
+    {
+     "text": "Not given to Hermes and Antigravity: they can only start local servers, and this one is reached over HTTP."
+    }
+   ]
+  },
+  {
+   "server": {
+    "name": "acme-unread",
+    "transport": "stdio",
+    "source": "global",
+    "auth": "none",
+    "enabled": true
+   },
+   "note": "a command Harness can't read in the user file",
+   "agents": [
+    {
+     "agent": "graff",
+     "decision": "reads_itself"
+    },
+    {
+     "agent": "grok",
+     "decision": "withhold",
+     "reason": "unreadable"
+    },
+    {
+     "agent": "devin",
+     "decision": "withhold",
+     "reason": "unreadable"
+    },
+    {
+     "agent": "hermes",
+     "decision": "withhold",
+     "reason": "unreadable"
+    },
+    {
+     "agent": "antigravity",
+     "decision": "withhold",
+     "reason": "unreadable"
+    }
+   ],
+   "usedBy": "Used by graff only: Harness can't read how it's set up",
+   "withheld": [
+    {
+     "text": "Not given to Grok, Devin, Hermes and Antigravity: Harness can't read how it's set up, so it can't hand it on."
+    }
+   ]
+  }
+ ],
+ "reach": [
+  {
+   "agent": "graff",
+   "servers": [
+    {
+     "name": "acme-wiki",
+     "decision": "reads_itself"
+    }
+   ],
+   "words": null
+  },
+  {
+   "agent": "mock",
+   "servers": [
+    {
+     "name": "acme-wiki",
+     "decision": "withhold",
+     "reason": "no_mechanism"
+    }
+   ],
+   "words": null
+  },
+  {
+   "agent": "grok",
+   "servers": [
+    {
+     "name": "acme-wiki",
+     "decision": "give"
+    }
+   ],
+   "words": "Its tools reach you from the next message in this chat, when Harness starts you again."
+  },
+  {
+   "agent": "grok",
+   "servers": [
+    {
+     "name": "acme-wiki",
+     "decision": "give"
+    },
+    {
+     "name": "acme-board",
+     "decision": "give"
+    }
+   ],
+   "words": "Their tools reach you from the next message in this chat, when Harness starts you again."
+  },
+  {
+   "agent": "devin",
+   "servers": [
+    {
+     "name": "acme-board",
+     "decision": "give"
+    }
+   ],
+   "words": "Its tools reach you from the next message in this chat, when Harness starts you again."
+  },
+  {
+   "agent": "hermes",
+   "servers": [
+    {
+     "name": "acme-wiki",
+     "decision": "give"
+    }
+   ],
+   "words": "Its tools reach you from the next message in this chat, when Harness starts you again."
+  },
+  {
+   "agent": "hermes",
+   "servers": [
+    {
+     "name": "acme-board",
+     "decision": "withhold",
+     "reason": "no_http"
+    }
+   ],
+   "words": "acme-board isn't given to you: it's reached over HTTP, which Hermes doesn't take."
+  },
+  {
+   "agent": "hermes",
+   "servers": [
+    {
+     "name": "acme-wiki",
+     "decision": "give"
+    },
+    {
+     "name": "acme-board",
+     "decision": "withhold",
+     "reason": "no_http"
+    }
+   ],
+   "words": "The tools of acme-wiki reach you from the next message in this chat, when Harness starts you again. acme-board isn't given to you: it's reached over HTTP, which Hermes doesn't take."
+  },
+  {
+   "agent": "antigravity",
+   "servers": [
+    {
+     "name": "acme-wiki",
+     "decision": "give"
+    },
+    {
+     "name": "acme-board",
+     "decision": "withhold",
+     "reason": "no_http"
+    },
+    {
+     "name": "acme-feed",
+     "decision": "withhold",
+     "reason": "no_http"
+    }
+   ],
+   "words": "The tools of acme-wiki reach you from the next message in this chat, when Harness starts you again. acme-board isn't given to you: it's reached over HTTP, which Antigravity doesn't take. acme-feed isn't given to you: it's reached over HTTP, which Antigravity doesn't take."
+  },
+  {
+   "agent": "grok",
+   "servers": [
+    {
+     "name": "acme-calendar",
+     "decision": "withhold",
+     "reason": "sign_in"
+    }
+   ],
+   "words": "acme-calendar isn't given to you: it needs a sign-in, which Grok keeps itself; add it to Grok and sign in with grok mcp login acme-calendar."
+  },
+  {
+   "agent": "devin",
+   "servers": [
+    {
+     "name": "acme-project",
+     "decision": "withhold",
+     "reason": "project_scope"
+    }
+   ],
+   "words": "acme-project isn't given to you: it's saved in a project, and Harness gives agents other than graff only your user-level servers."
+  },
+  {
+   "agent": "hermes",
+   "servers": [
+    {
+     "name": "acme-wiki",
+     "decision": "give"
+    },
+    {
+     "name": "acme-feed",
+     "decision": "withhold",
+     "reason": "no_http"
+    },
+    {
+     "name": "acme-board",
+     "decision": "withhold",
+     "reason": "no_http"
+    }
+   ],
+   "words": "The tools of acme-wiki reach you from the next message in this chat, when Harness starts you again. acme-feed isn't given to you: it's reached over HTTP, which Hermes doesn't take. acme-board isn't given to you: it's reached over HTTP, which Hermes doesn't take."
+  }
+ ],
+ "settingsClauses": {
+  "off": {
+   "one": "it's switched off",
+   "many": "it's switched off"
+  },
+  "project_scope": {
+   "one": "it's saved in a project, and Harness gives agents other than graff only your user-level servers",
+   "many": "it's saved in a project, and Harness gives agents other than graff only your user-level servers"
+  },
+  "imported": {
+   "one": "graff brought it in from another agent's settings",
+   "many": "graff brought it in from another agent's settings"
+  },
+  "session": {
+   "one": "graff added it for one session only",
+   "many": "graff added it for one session only"
+  },
+  "unknown_source": {
+   "one": "Harness can't tell where it's saved",
+   "many": "Harness can't tell where it's saved"
+  },
+  "reserved_name": {
+   "one": "Harness already gives agents a server called {name}",
+   "many": "Harness already gives agents a server called {name}"
+  },
+  "no_mechanism": {
+   "one": "Harness can't hand MCP servers to {agent}",
+   "many": "Harness can't hand them MCP servers"
+  },
+  "not_yet": {
+   "one": "Harness doesn't hand {agent} MCP servers yet",
+   "many": "Harness doesn't hand them MCP servers yet"
+  },
+  "no_http": {
+   "one": "{agent} can only start local servers, and this one is reached over HTTP",
+   "many": "they can only start local servers, and this one is reached over HTTP"
+  },
+  "sign_in": {
+   "one": "{agent} keeps its own sign-in. Add it to {agent}, then run:",
+   "many": null,
+   "note": "agents whose sign-in command Harness knows share one line, its commands drawn under it in the mono face, one chip each (words.withheldCommands; words.withheldCommand when there is one); never shared with an agent whose command Harness doesn't know"
+  },
+  "sign_in_no_login": {
+   "one": "{agent} keeps its own sign-in. Add it in {agent}'s own settings and sign in there",
+   "many": "they keep their own sign-in. Add it in their own settings and sign in there"
+  },
+  "agent_has_own": {
+   "one": "{agent} has its own server called {name} and uses that one",
+   "many": "they each have their own server called {name} and use that one"
+  },
+  "unreadable": {
+   "one": "Harness can't read how it's set up, so it can't hand it on",
+   "many": "Harness can't read how it's set up, so it can't hand it on",
+   "note": "the engine's: graff lists it as a user-level server, but Harness can't read its entry in the user file, so it never hands it on"
+  },
+  "unknown": {
+   "one": "Harness can't tell why",
+   "many": "Harness can't tell why",
+   "note": "a withhold with no reason, or a reason this build doesn't know"
+  }
+ },
+ "rowReasons": {
+  "project_scope": "it's saved in this project",
+  "imported": "graff brought it in from another agent's settings",
+  "session": "graff added it for one session only",
+  "unknown_source": "Harness can't tell where it's saved",
+  "reserved_name": "Harness already gives agents a server called {name}",
+  "unreadable": "Harness can't read how it's set up",
+  "unknown": "Harness can't tell why"
+ },
+ "foreignRows": [
+  {
+   "server": {
+    "name": "acme-unsure",
+    "transport": "stdio",
+    "source": "global",
+    "auth": "none",
+    "enabled": true
+   },
+   "note": "withheld with no reason",
+   "agents": [
+    {
+     "agent": "graff",
+     "decision": "reads_itself"
+    },
+    {
+     "agent": "grok",
+     "decision": "withhold"
+    },
+    {
+     "agent": "devin",
+     "decision": "withhold"
+    },
+    {
+     "agent": "hermes",
+     "decision": "withhold"
+    },
+    {
+     "agent": "antigravity",
+     "decision": "withhold"
+    }
+   ],
+   "usedBy": "Used by graff only: Harness can't tell why",
+   "withheld": [
+    {
+     "text": "Not given to Grok, Devin, Hermes and Antigravity: Harness can't tell why."
+    }
+   ]
+  },
+  {
+   "server": {
+    "name": "acme-future",
+    "transport": "http",
+    "source": "global",
+    "auth": "none",
+    "enabled": true
+   },
+   "note": "a reason this build doesn't know",
+   "agents": [
+    {
+     "agent": "graff",
+     "decision": "reads_itself"
+    },
+    {
+     "agent": "grok",
+     "decision": "withhold",
+     "reason": "a_later_reason"
+    },
+    {
+     "agent": "devin",
+     "decision": "give"
+    },
+    {
+     "agent": "hermes",
+     "decision": "withhold",
+     "reason": "no_http"
+    },
+    {
+     "agent": "antigravity",
+     "decision": "withhold",
+     "reason": "no_http"
+    }
+   ],
+   "usedBy": "Used by graff and Devin · not Grok, Hermes or Antigravity",
+   "withheld": [
+    {
+     "text": "Not given to Grok: Harness can't tell why."
+    },
+    {
+     "text": "Not given to Hermes and Antigravity: they can only start local servers, and this one is reached over HTTP."
+    }
+   ]
+  },
+  {
+   "server": {
+    "name": "acme-nobody",
+    "transport": "stdio",
+    "source": "global",
+    "auth": "none",
+    "enabled": true
+   },
+   "note": "on, and no agent uses it",
+   "agents": [
+    {
+     "agent": "graff",
+     "decision": "withhold",
+     "reason": "a_later_reason"
+    },
+    {
+     "agent": "grok",
+     "decision": "withhold",
+     "reason": "a_later_reason"
+    },
+    {
+     "agent": "devin",
+     "decision": "withhold",
+     "reason": "a_later_reason"
+    },
+    {
+     "agent": "hermes",
+     "decision": "withhold",
+     "reason": "a_later_reason"
+    },
+    {
+     "agent": "antigravity",
+     "decision": "withhold",
+     "reason": "a_later_reason"
+    }
+   ],
+   "usedBy": "Used by no agent",
+   "withheld": [
+    {
+     "text": "Not given to graff, Grok, Devin, Hermes and Antigravity: Harness can't tell why."
+    }
+   ]
+  },
+  {
+   "server": {
+    "name": "acme-old",
+    "transport": "stdio",
+    "source": "global",
+    "auth": "none",
+    "enabled": true
+   },
+   "note": "an engine from before this slice reports no agents",
+   "agents": [],
+   "usedBy": null,
+   "withheld": []
+  }
+ ],
+ "caseDecisions": [
+  {
+   "agent": "grok",
+   "server": {
+    "name": "Acme-Wiki",
+    "transport": "stdio",
+    "source": "global",
+    "auth": "none",
+    "enabled": true
+   },
+   "ownNames": [
+    "acme-wiki"
+   ],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "agent_has_own"
+  },
+  {
+   "agent": "grok",
+   "server": {
+    "name": "ACME-WIKI",
+    "transport": "stdio",
+    "source": "global",
+    "auth": "none",
+    "enabled": true
+   },
+   "ownNames": [
+    "acme-wiki"
+   ],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "agent_has_own"
+  },
+  {
+   "agent": "devin",
+   "server": {
+    "name": "acme-wiki",
+    "transport": "stdio",
+    "source": "global",
+    "auth": "none",
+    "enabled": true
+   },
+   "ownNames": [
+    "Acme-Wiki"
+   ],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "agent_has_own"
+  },
+  {
+   "agent": "hermes",
+   "server": {
+    "name": "Harness",
+    "transport": "stdio",
+    "source": "global",
+    "auth": "none",
+    "enabled": true
+   },
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "reserved_name"
+  },
+  {
+   "agent": "antigravity",
+   "server": {
+    "name": "BROWSE",
+    "transport": "stdio",
+    "source": "global",
+    "auth": "none",
+    "enabled": true
+   },
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "reserved_name"
+  },
+  {
+   "agent": "grok",
+   "server": {
+    "name": "Browse",
+    "transport": "http",
+    "source": "global",
+    "auth": "none",
+    "enabled": true
+   },
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "reserved_name"
+  },
+  {
+   "agent": "grok",
+   "server": {
+    "name": "acme-wiki-2",
+    "transport": "stdio",
+    "source": "global",
+    "auth": "none",
+    "enabled": true
+   },
+   "ownNames": [
+    "acme-wiki"
+   ],
+   "httpAdvertised": null,
+   "decision": "give"
+  },
+  {
+   "agent": "grok",
+   "server": {
+    "name": "harness-notes",
+    "transport": "stdio",
+    "source": "global",
+    "auth": "none",
+    "enabled": true
+   },
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "give"
+  },
+  {
+   "agent": "graff",
+   "server": {
+    "name": "Harness",
+    "transport": "stdio",
+    "source": "global",
+    "auth": "none",
+    "enabled": true
+   },
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "reads_itself"
+  }
+ ]
+}

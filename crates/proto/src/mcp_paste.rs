@@ -1247,6 +1247,44 @@ impl McpServerDraft {
         !self.secret_values().is_empty()
     }
 
+    /// The values to mask in what a program handed this draft says back
+    /// (an agent's error, crash or log line): each secret value that is
+    /// long enough to be one, or whose name says it is one
+    /// ([`worth_masking`]); a key-like flag's value and a URL's sign-in
+    /// always. A short value under an ordinary name (`DEBUG=1`) isn't: it
+    /// would mask every "1" the program says. Never show or log what this
+    /// returns.
+    pub fn values_to_mask(&self) -> Vec<&str> {
+        let mut out: Vec<&str> = Vec::new();
+        match &self.transport {
+            McpDraftTransport::Stdio { args, env, .. } => {
+                out.extend(
+                    env.iter()
+                        .filter(|(k, v)| worth_masking(Some(k), v.expose()))
+                        .map(|(_, v)| v.expose()),
+                );
+                out.extend(mask_args(args).1);
+            }
+            McpDraftTransport::Http { url, headers } => {
+                out.extend(
+                    headers
+                        .iter()
+                        .filter(|(k, v)| worth_masking(Some(k), v.expose()))
+                        .map(|(_, v)| v.expose()),
+                );
+                if let Ok(parts) = parse_url(url) {
+                    let signin = parts.userinfo.map(|u| (u, u.split_once(':')));
+                    out.extend(parts.secrets().into_iter().filter(|s| {
+                        signin.is_some_and(|(u, p)| *s == u || p.is_some_and(|(_, p)| *s == p))
+                            || worth_masking(None, s)
+                    }));
+                }
+            }
+        }
+        out.retain(|s| !s.is_empty());
+        out
+    }
+
     /// Every secret value in this draft, for masking what another program
     /// says back (graff's error text) before a person sees it. Never show
     /// or log what this returns.
@@ -1269,6 +1307,209 @@ impl McpServerDraft {
     }
 }
 
+/// A value this short is masked whole only when its name says it is a
+/// secret ([`worth_masking`]).
+pub const MIN_SECRET_CHARS: usize = 6;
+
+/// Whether a value named `name` (an env variable, a header) is masked in
+/// what a program handed it says back: when it has at least
+/// [`MIN_SECRET_CHARS`] characters, or its name looks like a secret's
+/// (key, token, secret, password, passwd, auth, credential, in any case).
+pub fn worth_masking(name: Option<&str>, value: &str) -> bool {
+    value.chars().count() >= MIN_SECRET_CHARS || name.is_some_and(key_like)
+}
+
+/// `text` with every one of `values` replaced by the mask: in each
+/// spelling another program may echo it in (see [`spellings`]; a
+/// percent-encoding's hex digits in either case), and each long word of
+/// one, in case only part of it is echoed. For what a program that was
+/// handed secrets says back (graff's error text, an agent's error or
+/// crash), before a person or a log sees it.
+pub fn mask_secret_values<'a>(text: &str, values: impl IntoIterator<Item = &'a str>) -> String {
+    mask_secret_values_cut(text, values, false, false)
+}
+
+/// [`mask_secret_values`] for text cut out of something longer:
+/// `head_cut` when its beginning was dropped (it may start with the end of
+/// a value), `tail_cut` when its end was (it may end with a value's
+/// beginning). Such a part of a value, however short, is masked too, so a
+/// cut never shows what the whole value would have hidden.
+pub fn mask_secret_values_cut<'a>(
+    text: &str,
+    values: impl IntoIterator<Item = &'a str>,
+    head_cut: bool,
+    tail_cut: bool,
+) -> String {
+    let mut secrets: Vec<String> = Vec::new();
+    for value in values {
+        for (spelling, split) in spellings(value) {
+            if split {
+                secrets.extend(
+                    spelling
+                        .split_whitespace()
+                        .filter(|w| w.len() >= 6)
+                        .map(String::from),
+                );
+            }
+            secrets.push(spelling);
+        }
+    }
+    secrets.retain(|s| !s.is_empty());
+    if secrets.is_empty() {
+        return text.to_string();
+    }
+    for secret in &mut secrets {
+        *secret = hex_upper(secret);
+    }
+    secrets.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+    secrets.dedup();
+    // `norm` and `text` differ only in ASCII hex digits, so an index into
+    // one is the same character boundary in the other.
+    let norm = hex_upper(text);
+    // Every stretch a value (or a cut part of one) covers; overlapping or
+    // touching stretches are masked as one, so when one value's end is
+    // another's start no remainder of either shows.
+    let mut spans: Vec<(usize, usize)> = Vec::new();
+    if head_cut {
+        // The longest end of a value the text starts with.
+        let cut = secrets
+            .iter()
+            .flat_map(|s| (1..s.len()).map(move |k| (s, k)))
+            .filter(|(s, k)| {
+                let from = s.len() - k;
+                s.is_char_boundary(from) && norm.starts_with(&s[from..])
+            })
+            .map(|(_, k)| k)
+            .max();
+        if let Some(k) = cut {
+            spans.push((0, k));
+        }
+    }
+    if tail_cut {
+        // The longest beginning of a value the text ends with.
+        let cut = secrets
+            .iter()
+            .flat_map(|s| (1..s.len()).map(move |k| (s, k)))
+            .filter(|(s, k)| s.is_char_boundary(*k) && norm.ends_with(&s[..*k]))
+            .map(|(_, k)| k)
+            .max();
+        if let Some(k) = cut {
+            spans.push((norm.len() - k, norm.len()));
+        }
+    }
+    for secret in &secrets {
+        // Overlapping occurrences too.
+        let mut from = 0;
+        while let Some(at) = norm[from..].find(secret.as_str()) {
+            let at = from + at;
+            spans.push((at, at + secret.len()));
+            from = at + norm[at..].chars().next().map_or(1, char::len_utf8);
+        }
+    }
+    if spans.is_empty() {
+        return text.to_string();
+    }
+    spans.sort();
+    let mut out = String::with_capacity(text.len());
+    let mut last = 0;
+    let mut open: Option<(usize, usize)> = None;
+    for (start, end) in spans {
+        match open {
+            Some((s, e)) if start <= e => open = Some((s, e.max(end))),
+            _ => {
+                if let Some((s, e)) = open {
+                    out.push_str(&text[last..s]);
+                    out.push_str(MASK);
+                    last = e;
+                }
+                open = Some((start, end));
+            }
+        }
+    }
+    if let Some((s, e)) = open {
+        out.push_str(&text[last..s]);
+        out.push_str(MASK);
+        last = e;
+    }
+    out.push_str(&text[last..]);
+    out
+}
+
+/// `text` with the two hex digits after each `%` in upper case, so a
+/// percent-encoding matches whichever case its digits were written in.
+/// Only ASCII letters change: every index is kept.
+fn hex_upper(text: &str) -> String {
+    let mut bytes = text.as_bytes().to_vec();
+    let mut i = 0;
+    while i + 2 < bytes.len() {
+        if bytes[i] == b'%' && bytes[i + 1].is_ascii_hexdigit() && bytes[i + 2].is_ascii_hexdigit()
+        {
+            bytes[i + 1] = bytes[i + 1].to_ascii_uppercase();
+            bytes[i + 2] = bytes[i + 2].to_ascii_uppercase();
+            i += 3;
+        } else {
+            i += 1;
+        }
+    }
+    String::from_utf8(bytes).unwrap_or_else(|_| text.to_string())
+}
+
+/// The ways a secret can come back in another program's words, and whether
+/// its long words are masked alone too: as pasted, percent-decoded (with a
+/// `+` kept, and read as a space), percent-encoded, and JSON-escaped.
+fn spellings(value: &str) -> Vec<(String, bool)> {
+    let mut out = vec![(value.to_string(), true)];
+    if let Some(decoded) = percent_decoded(value) {
+        out.push((decoded.replace('+', " "), false));
+        out.push((decoded, true));
+    }
+    out.push((percent_encoded(value), true));
+    if let Ok(quoted) = serde_json::to_string(value) {
+        let escaped = &quoted[1..quoted.len() - 1];
+        out.push((escaped.to_string(), true));
+    }
+    out
+}
+
+/// `value` with each `%XX` decoded; none when it has none or the result
+/// isn't text.
+fn percent_decoded(value: &str) -> Option<String> {
+    if !value.contains('%') {
+        return None;
+    }
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let hex = |b: u8| (b as char).to_digit(16);
+        match (bytes[i], bytes.get(i + 1), bytes.get(i + 2)) {
+            (b'%', Some(&h), Some(&l)) if hex(h).is_some() && hex(l).is_some() => {
+                out.push((hex(h)? * 16 + hex(l)?) as u8);
+                i += 3;
+            }
+            (b, _, _) => {
+                out.push(b);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+/// `value` with every byte but an unreserved one (`A-Z a-z 0-9 - . _ ~`)
+/// written `%XX`.
+fn percent_encoded(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for b in value.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
 /// What a preview of `drafts` saved at `scope` warns about, in this order:
 /// `RunsCommand`, then `SecretsInProjectFile`.
 pub fn preview_notes(drafts: &[McpServerDraft], scope: McpServerScope) -> Vec<McpPreviewNote> {
@@ -1288,6 +1529,59 @@ pub fn preview_notes(drafts: &[McpServerDraft], scope: McpServerScope) -> Vec<Mc
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// MG-M2 (implementer's, DA-3's rule): text cut from something longer
+    /// has a value's end at its head, or its beginning at its tail, masked
+    /// however short; uncut text keeps a word that merely shares letters
+    /// with a value; a percent-encoding is matched in either case.
+    #[test]
+    fn a_cut_value_is_masked_at_the_edge_it_was_cut_at() {
+        let value = "synthetic-long-secret-0123456789";
+        let tail = "456789 then the rest";
+        assert_eq!(
+            mask_secret_values_cut(tail, [value], true, false),
+            format!("{MASK} then the rest")
+        );
+        assert_eq!(mask_secret_values(tail, [value]), tail, "not cut: kept");
+        let head = "the start then synthetic-lo";
+        assert_eq!(
+            mask_secret_values_cut(head, [value], false, true),
+            format!("the start then {MASK}")
+        );
+        assert_eq!(
+            mask_secret_values_cut(
+                "9 and synthetic-long-secret-0123456789 again",
+                [value],
+                true,
+                true
+            ),
+            format!("{MASK} and {MASK} again")
+        );
+        assert_eq!(
+            mask_secret_values_cut("e%2fv rest", ["a/e/v"], true, false),
+            format!("{MASK} rest")
+        );
+    }
+
+    /// MG-M3 (third visit, A5): when one value's end is another's start,
+    /// no remainder of either shows, whichever order they're given in and
+    /// whichever is longer.
+    #[test]
+    fn overlapping_values_leave_no_remainder_of_either() {
+        let a = "synthetic-abcdef-123456";
+        let b = "123456-ghijkl-synthetic";
+        for values in [[a, b], [b, a]] {
+            assert_eq!(
+                mask_secret_values("x synthetic-abcdef-123456-ghijkl-synthetic y", values),
+                format!("x {MASK} y")
+            );
+        }
+        let short = "123456-gh";
+        assert_eq!(
+            mask_secret_values("x synthetic-abcdef-123456-gh y", [a, short]),
+            format!("x {MASK} y")
+        );
+    }
 
     #[test]
     fn a_dollar_word_is_kept_and_a_substitution_is_refused() {

@@ -21,13 +21,26 @@ xnotify() { # $1 = update json object body — grok's extension channel (the
   emit "{\"method\":\"_x.ai/session_notification\",\"params\":{\"sessionId\":\"$SID\",\"update\":$1}}"
 }
 
+# mcp-agents (docs/test-plans/mcp-agents.md): with `.record-session` in the
+# working folder, keep this process's argv and environment and every
+# session/new and session/load line beside it, for the test to read.
+if [ -f .record-session ]; then
+  printf '%s\n' "$0" "$@" > .argv
+  env > .env-dump
+fi
+# Advertise HTTP MCP servers only when asked (`.advertise-http`).
+MCP_CAPS=""
+if [ -f .advertise-http ]; then
+  MCP_CAPS=',"mcpCapabilities":{"http":true}'
+fi
+
 # ---- handshake -------------------------------------------------------------
 read -r line || exit 1 # initialize
 has "$line" '"method":"initialize"' || exit 1
 has "$line" '"protocolVersion":1' || exit 1
 has "$line" '"name":"harness"' || exit 1
 has "$line" '"readTextFile":false' || exit 1
-emit "{\"id\":$(rid "$line"),\"result\":{\"protocolVersion\":1,\"agentCapabilities\":{\"loadSession\":true,\"_meta\":{\"availableCommands\":[{\"name\":\"compact\",\"description\":\"Compact the session\"},{\"name\":\"goal\",\"description\":\"Set a goal\",\"input\":{\"hint\":\"the goal\"}}]}},\"authMethods\":[{\"id\":\"grok.com\",\"name\":\"Grok\"}],\"_meta\":{\"steering\":{\"supported\":true}}}}"
+emit "{\"id\":$(rid "$line"),\"result\":{\"protocolVersion\":1,\"agentCapabilities\":{\"loadSession\":true$MCP_CAPS,\"_meta\":{\"availableCommands\":[{\"name\":\"compact\",\"description\":\"Compact the session\"},{\"name\":\"goal\",\"description\":\"Set a goal\",\"input\":{\"hint\":\"the goal\"}}]}},\"authMethods\":[{\"id\":\"grok.com\",\"name\":\"Grok\"}],\"_meta\":{\"steering\":{\"supported\":true}}}}"
 
 # Grok attaches CLI login on every stdio spawn before session/new.
 read -r line || exit 1
@@ -38,6 +51,23 @@ if has "$line" '"method":"authenticate"'; then
 fi
 
 # ---- session new / load ----------------------------------------------------
+if [ -f .record-session ]; then
+  printf '%s\n' "$line" >> .session-frames
+fi
+# An agent that fails its session and echoes what it was given
+# (`.echo-secret`), or dies printing it (`.stderr-secret`).
+if [ -f .echo-secret ]; then
+  echoed=$(cat .echo-secret)
+  emit "{\"id\":$(rid "$line"),\"error\":{\"code\":-32603,\"message\":\"could not start MCP server acme-wiki: ACME_TOKEN=$echoed rejected\"}}"
+  # Exit only once Harness has read the reply (its next line, or stdin
+  # closing), so the reply, not the exit, is what it acts on.
+  read -r _ || true
+  exit 0
+fi
+if [ -f .stderr-secret ]; then
+  printf 'mcp acme-wiki failed: ACME_TOKEN=%s\n' "$(cat .stderr-secret)" >&2
+  exit 3
+fi
 SID="s-1"
 MODEL_API=0
 if has "$line" '"sessionId":"existing-grok-session"'; then
@@ -72,7 +102,8 @@ if has "$line" '"method":"session/load"'; then
     fi
   fi
 elif has "$line" '"method":"session/new"'; then
-  has "$line" '"mcpServers":[]' || exit 1
+  # What session/new carries is the test's to check (`.record-session`):
+  # since mcp-agents, every ACP agent may be handed servers.
   # Advertise config options: model (current differs from the tests' request,
   # forcing a set) and thought_level (current high). The model config option
   # feeds discovery first; the first-class `models` state (SessionModelState)
@@ -99,7 +130,12 @@ MODEL_SETS=""
 read -r promptline || exit 1
 while has "$promptline" '"method":"session/set_config_option"' \
   || has "$promptline" '"method":"session/set_model"'; do
-  emit "{\"id\":$(rid "$promptline"),\"result\":{}}"
+  if [ -f .config-echo ] && has "$promptline" '"method":"session/set_config_option"'; then
+    # mcp-agents (third visit): refuses the option echoing a handed value.
+    emit "{\"id\":$(rid "$promptline"),\"error\":{\"code\":-32602,\"message\":\"acme-wiki rejected ACME_TOKEN=$(cat .config-echo)\"}}"
+  else
+    emit "{\"id\":$(rid "$promptline"),\"result\":{}}"
+  fi
   if has "$promptline" '"method":"session/set_model"'; then
     MODEL_SETS="$MODEL_SETS $promptline"
   else
@@ -123,6 +159,22 @@ case "$promptline" in
     state='missing command intent'
   fi
   update "{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"$state\"}}"
+  emit "{\"id\":$pid,\"result\":{\"stopReason\":\"end_turn\"}}"
+  exit 0
+  ;;
+
+*scenario:turn-error-echo*)
+  # mcp-agents (breaker): the turn fails echoing a handed value
+  # (`.turn-echo`), as an agent whose MCP server failed mid-turn may.
+  emit "{\"id\":$pid,\"error\":{\"code\":-32603,\"message\":\"tool acme-wiki failed: ACME_TOKEN=$(cat .turn-echo) rejected\"}}"
+  exit 0
+  ;;
+
+*scenario:server-request-echo*)
+  # mcp-agents (third visit): a request Harness doesn't handle, whose
+  # method echoes a handed value.
+  emit "{\"id\":901,\"method\":\"acme/ACME_TOKEN=$(cat .request-echo)\",\"params\":{}}"
+  read -r _ || exit 1
   emit "{\"id\":$pid,\"result\":{\"stopReason\":\"end_turn\"}}"
   exit 0
   ;;
@@ -353,7 +405,21 @@ case "$promptline" in
   has "$steerline" '"method":"_session/steering"' || exit 1
   # Reject: the harness must queue the text and deliver it as the next
   # session/prompt at the turn boundary (the no-extension path).
-  emit "{\"id\":$sid,\"error\":{\"code\":-32601,\"message\":\"steering unsupported\"}}"
+  # mcp-agents (third visit): `.steer-echo` makes the refusal echo a
+  # handed value.
+  if [ -f .steer-echo ]; then
+    emit "{\"id\":$sid,\"error\":{\"code\":-32601,\"message\":\"steering unsupported: ACME_TOKEN=$(cat .steer-echo)\"}}"
+    # Updates between the refusal and the turn's end, so Harness takes the
+    # refusal while the turn still runs (its logged path), not at the
+    # boundary, whichever of its ready branches it polls first.
+    i=0
+    while [ $i -lt 64 ]; do
+      update '{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"."}}'
+      i=$((i+1))
+    done
+  else
+    emit "{\"id\":$sid,\"error\":{\"code\":-32601,\"message\":\"steering unsupported\"}}"
+  fi
   emit "{\"id\":$pid,\"result\":{\"stopReason\":\"end_turn\"}}"
   read -r followline || exit 1
   fid=$(rid "$followline")
