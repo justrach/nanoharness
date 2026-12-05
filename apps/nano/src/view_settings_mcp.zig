@@ -607,7 +607,7 @@ fn server(c: *ui.Context, a: *App, k: theme.Colors, s: Server, ix: usize) void {
                 ui.text(c, p, .{ .size = 12, .line_height = 12 * phi, .wrap = true, .color = k.danger_muted.alpha(0.95) });
             }
             // Which agents use it (none for an off server).
-            if (s.enabled) if (mcp_agents.usedBy(c.alloc(), s.agents) catch null) |used| {
+            if (s.enabled) if (mcp_agents.usedBy(c.alloc(), s.agents, s.state) catch null) |used| {
                 set.space(c, 3);
                 ui.text(c, used, .{ .size = 12, .line_height = 12 * phi, .wrap = true, .color = k.muted.alpha(0.7) });
             };
@@ -653,7 +653,7 @@ fn server(c: *ui.Context, a: *App, k: theme.Colors, s: Server, ix: usize) void {
     defer mcp_add.removeRow(c, a, k, s, actionable);
     // Why each agent that doesn't get it doesn't, first.
     const withheld = mcp_agents.withheldLines(c.alloc(), s.name, s.agents) catch &.{};
-    for (withheld) |line| ui.text(c, line, .{ .size = 12, .line_height = 12 * phi, .wrap = true, .color = k.muted.alpha(0.8) });
+    for (withheld) |line| ui.text(c, line.text, .{ .size = 12, .line_height = 12 * phi, .wrap = true, .color = k.muted.alpha(0.8) });
     if (withheld.len > 0) set.space(c, 6);
     if (mayHaveApps(s)) appsSection(c, a, k, s, actionable);
     if (s.tools.len == 0) {

@@ -30,35 +30,61 @@ fn decisions(a: Allocator, row: json.Value) ![]agents.Decision {
     return out.items;
 }
 
+/// One row's words against the vector's; prints each difference.
+fn rowWrong(a: Allocator, row: json.Value) !usize {
+    var wrong: usize = 0;
+    const server = row.object.get("server").?;
+    const name = str(server, "name").?;
+    const ds = try decisions(a, row);
+    const want_used = str(row, "usedBy");
+    const got_used = try agents.usedBy(a, ds, str(server, "state") orelse "");
+    const used_ok = if (want_used) |w| (got_used != null and std.mem.eql(u8, w, got_used.?)) else got_used == null;
+    if (!used_ok) {
+        std.debug.print("{s}: Used by:\n  want: {?s}\n  got:  {?s}\n", .{ name, want_used, got_used });
+        wrong += 1;
+    }
+    const want_lines = row.object.get("withheld").?.array.items;
+    const got_lines = try agents.withheldLines(a, name, ds);
+    var same = want_lines.len == got_lines.len;
+    if (same) for (want_lines, got_lines) |w, g| {
+        if (!std.mem.eql(u8, str(w, "text").?, g.text)) same = false;
+        const wc = str(w, "command");
+        if (wc) |c| {
+            if (g.command == null or !std.mem.eql(u8, c, g.command.?)) same = false;
+        } else if (g.command != null) same = false;
+    };
+    if (!same) {
+        std.debug.print("{s}: Not given lines differ: want {d}, got {d}\n", .{ name, want_lines.len, got_lines.len });
+        for (want_lines) |w| std.debug.print("  want: {s} | command {?s}\n", .{ str(w, "text").?, str(w, "command") });
+        for (got_lines) |g| std.debug.print("  got:  {s} | command {?s}\n", .{ g.text, g.command });
+        wrong += 1;
+    }
+    return wrong;
+}
+
 test "desktop mcp-agents vectors: each row's Used by line and Not given lines are the vector's" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
     const v = try vectors(a);
     var wrong: usize = 0;
-    for (v.object.get("rows").?.array.items) |row| {
-        const name = str(row.object.get("server").?, "name").?;
-        const ds = try decisions(a, row);
-        const want_used = str(row, "usedBy");
-        const got_used = try agents.usedBy(a, ds);
-        const used_ok = if (want_used) |w| (got_used != null and std.mem.eql(u8, w, got_used.?)) else got_used == null;
-        if (!used_ok) {
-            std.debug.print("{s}: Used by: want {?s}, got {?s}\n", .{ name, want_used, got_used });
-            wrong += 1;
-        }
-        const want_lines = row.object.get("withheld").?.array.items;
-        const got_lines = try agents.withheldLines(a, name, ds);
-        var same = want_lines.len == got_lines.len;
-        if (same) for (want_lines, got_lines) |w, g| {
-            if (!std.mem.eql(u8, w.string, g)) same = false;
-        };
-        if (!same) {
-            std.debug.print("{s}: Not given lines differ: want {d}, got {d}\n", .{ name, want_lines.len, got_lines.len });
-            for (want_lines) |w| std.debug.print("  want: {s}\n", .{w.string});
-            for (got_lines) |g| std.debug.print("  got:  {s}\n", .{g});
-            wrong += 1;
-        }
-    }
+    for (v.object.get("rows").?.array.items) |row| wrong += try rowWrong(a, row);
+    try testing.expectEqual(@as(usize, 0), wrong);
+}
+
+// ZV-4 (design revision S1, S2): rows an engine of another version may
+// send: a withhold with no reason or one this build doesn't know ("Harness
+// can't tell why"), an enabled server no agent uses ("Used by no agent"),
+// and none reported (no line).
+test "desktop mcp-agents vectors: a row from another engine's version is worded as the vector's foreign rows" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const v = try vectors(a);
+    var wrong: usize = 0;
+    const rows = v.object.get("foreignRows").?.array.items;
+    try testing.expect(rows.len >= 4);
+    for (rows) |row| wrong += try rowWrong(a, row);
     try testing.expectEqual(@as(usize, 0), wrong);
 }
 

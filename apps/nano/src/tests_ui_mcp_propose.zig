@@ -500,3 +500,26 @@ test "mcp propose card: each command line in the vector is drawn as the vector s
         try testing.expectEqualStrings(case.object.get("line").?.string, got);
     }
 }
+
+// ZD-10 (docs/test-plans/mcp-agents.md, design revision P2): the card says
+// where the server is saved as Settings' drawer does ("Saved to"), "Saves
+// to" then the path in the mono face, here a proposal saved for all
+// projects (an agent other than graff, slice 3's B1).
+test "mcp agents ui: the proposal card says Saves to with the path in the mono face" {
+    var h: Harness = undefined;
+    var vec_arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    defer vec_arena.deinit();
+    const va = vec_arena.allocator();
+    const v = try vector(va);
+    var q = v.object.get("card").?.object.get("question").?;
+    const proposal = q.object.getPtr("mcpProposal").?;
+    try proposal.object.put(va, "scope", .{ .string = "user" });
+    try proposal.object.put(va, "savedTo", .{ .string = "~/.codegraff/mcp.json" });
+    try h.init(q, "{}");
+    defer h.deinit();
+    if (!@import("tests_ui_mcp_agents.zig").monoPathAfter(h.t.ctx.nodes.items, "Saves to ", "~/.codegraff/mcp.json")) {
+        std.debug.print("the card doesn't say \"Saves to\" with the path in mono; drawn:\n", .{});
+        h.dump();
+        return error.TestUnexpectedResult;
+    }
+}

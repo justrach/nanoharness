@@ -60,7 +60,10 @@ fn join(a: Allocator, items: []const []const u8) ![]const u8 {
 }
 
 /// "Used by graff, Grok and Devin", or none when no agent uses it.
-pub fn usedBy(a: Allocator, decisions: []const Decision) !?[]const u8 {
+/// `state` is the row's (`needs_login` words a server not signed in yet;
+/// docs/test-plans/mcp-agents.md, "Design revision", S6). Stub: unread.
+pub fn usedBy(a: Allocator, decisions: []const Decision, state: []const u8) !?[]const u8 {
+    _ = state;
     var names: std.ArrayList([]const u8) = .empty;
     for (decisions) |d| if (uses(d)) try names.append(a, agentName(d.agent));
     if (names.items.len == 0) return null;
@@ -97,11 +100,18 @@ pub fn clause(a: Allocator, agent: []const u8, server: []const u8, reason: []con
     return "Harness can't tell where it's saved";
 }
 
+/// One line of a row's drawer: the words, and the agent's own command to
+/// run after them, drawn on a line of its own (design revision M3).
+pub const Line = struct {
+    text: []const u8,
+    command: ?[]const u8 = null,
+};
+
 /// "Not given to <agents>: <clause>." for each agent Harness doesn't give
 /// `server` (agents sharing a clause in one line), in the rows' order. A
 /// server that is off says so on its row; it gets no line here.
-pub fn withheldLines(a: Allocator, server: []const u8, decisions: []const Decision) ![]const []const u8 {
-    var lines: std.ArrayList([]const u8) = .empty;
+pub fn withheldLines(a: Allocator, server: []const u8, decisions: []const Decision) ![]const Line {
+    var lines: std.ArrayList(Line) = .empty;
     var done = try a.alloc(bool, decisions.len);
     @memset(done, false);
     for (decisions, 0..) |d, i| {
@@ -118,7 +128,7 @@ pub fn withheldLines(a: Allocator, server: []const u8, decisions: []const Decisi
                 done[j] = true;
             }
         }
-        try lines.append(a, try std.fmt.allocPrint(a, "Not given to {s}: {s}.", .{ try join(a, who.items), try clause(a, d.agent, server, reason) }));
+        try lines.append(a, .{ .text = try std.fmt.allocPrint(a, "Not given to {s}: {s}.", .{ try join(a, who.items), try clause(a, d.agent, server, reason) }) });
     }
     return lines.items;
 }
