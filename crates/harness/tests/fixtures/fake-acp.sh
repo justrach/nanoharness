@@ -130,7 +130,12 @@ MODEL_SETS=""
 read -r promptline || exit 1
 while has "$promptline" '"method":"session/set_config_option"' \
   || has "$promptline" '"method":"session/set_model"'; do
-  emit "{\"id\":$(rid "$promptline"),\"result\":{}}"
+  if [ -f .config-echo ] && has "$promptline" '"method":"session/set_config_option"'; then
+    # mcp-agents (third visit): refuses the option echoing a handed value.
+    emit "{\"id\":$(rid "$promptline"),\"error\":{\"code\":-32602,\"message\":\"acme-wiki rejected ACME_TOKEN=$(cat .config-echo)\"}}"
+  else
+    emit "{\"id\":$(rid "$promptline"),\"result\":{}}"
+  fi
   if has "$promptline" '"method":"session/set_model"'; then
     MODEL_SETS="$MODEL_SETS $promptline"
   else
@@ -162,6 +167,15 @@ case "$promptline" in
   # mcp-agents (breaker): the turn fails echoing a handed value
   # (`.turn-echo`), as an agent whose MCP server failed mid-turn may.
   emit "{\"id\":$pid,\"error\":{\"code\":-32603,\"message\":\"tool acme-wiki failed: ACME_TOKEN=$(cat .turn-echo) rejected\"}}"
+  exit 0
+  ;;
+
+*scenario:server-request-echo*)
+  # mcp-agents (third visit): a request Harness doesn't handle, whose
+  # method echoes a handed value.
+  emit "{\"id\":901,\"method\":\"acme/ACME_TOKEN=$(cat .request-echo)\",\"params\":{}}"
+  read -r _ || exit 1
+  emit "{\"id\":$pid,\"result\":{\"stopReason\":\"end_turn\"}}"
   exit 0
   ;;
 
@@ -391,7 +405,13 @@ case "$promptline" in
   has "$steerline" '"method":"_session/steering"' || exit 1
   # Reject: the harness must queue the text and deliver it as the next
   # session/prompt at the turn boundary (the no-extension path).
-  emit "{\"id\":$sid,\"error\":{\"code\":-32601,\"message\":\"steering unsupported\"}}"
+  # mcp-agents (third visit): `.steer-echo` makes the refusal echo a
+  # handed value.
+  if [ -f .steer-echo ]; then
+    emit "{\"id\":$sid,\"error\":{\"code\":-32601,\"message\":\"steering unsupported: ACME_TOKEN=$(cat .steer-echo)\"}}"
+  else
+    emit "{\"id\":$sid,\"error\":{\"code\":-32601,\"message\":\"steering unsupported\"}}"
+  fi
   emit "{\"id\":$pid,\"result\":{\"stopReason\":\"end_turn\"}}"
   read -r followline || exit 1
   fid=$(rid "$followline")

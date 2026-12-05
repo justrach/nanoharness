@@ -859,3 +859,127 @@ async fn a_handed_value_cut_by_the_stderr_tail_shows_no_part_of_it() {
         "part of the value shows: {leaked:?} in {shown}"
     );
 }
+
+// ------------------------------------------------------------------ third visit
+
+/// One command server whose env value is `value`, for a test whose value
+/// no other test in this binary uses (the log is the binary's).
+fn handed_with(value: &str) -> Vec<McpServer> {
+    vec![McpServer::stdio(
+        "acme-wiki",
+        "uvx",
+        vec!["acme-wiki-mcp".into()],
+        vec![("ACME_TOKEN".into(), value.into())],
+    )]
+}
+
+/// A4 (third visit): what an agent says back reaches a log line only
+/// masked, on every path, not only the run's errors: refusing a setting
+/// (`session/set_config_option`), refusing a steer (`_session/steering`)
+/// and a request Harness doesn't handle, each echoing a handed value.
+#[tokio::test]
+async fn an_agents_refusal_of_a_setting_or_a_steer_or_its_odd_request_logs_no_handed_value() {
+    const CONFIG: &str = "synthetic-config-echo-secret";
+    const STEER: &str = "synthetic-steer-echo-secret";
+    const REQUEST: &str = "synthetic-request-echo-secret";
+
+    // A setting refused.
+    let dir = folder(false);
+    std::fs::write(dir.path().join(".config-echo"), CONFIG).unwrap();
+    let mut req = request(dir.path(), None);
+    req.reasoning = Some(harness_proto::ReasoningLevel::Low);
+    let events = run(
+        &agent(HarnessId::Grok),
+        req,
+        controls(Some(origin(Some(TOKEN))), handed_with(CONFIG)),
+    )
+    .await;
+    assert!(
+        !format!("{events:?}").contains(CONFIG),
+        "an event carries it"
+    );
+    assert!(
+        logged().contains("session/set_config_option"),
+        "the refusal was logged"
+    );
+    assert!(
+        !logged().contains(CONFIG),
+        "the refused setting's log line carries it"
+    );
+
+    // A steer refused.
+    let dir = folder(false);
+    std::fs::write(dir.path().join(".steer-echo"), STEER).unwrap();
+    let mut req = request(dir.path(), None);
+    req.prompt = "scenario:steer-queue".into();
+    let mut ctl = controls(Some(origin(Some(TOKEN))), handed_with(STEER));
+    let (steer_tx, steer_rx) = mpsc::channel(8);
+    ctl.steering = steer_rx;
+    let stream = agent(HarnessId::Grok)
+        .run(req, ctl)
+        .await
+        .expect("run starts");
+    let events = tokio::time::timeout(Duration::from_secs(10), async move {
+        let mut stream = stream;
+        let mut steer = Some(steer_tx);
+        let mut events = Vec::new();
+        while let Some(ev) = stream.next().await {
+            let ev = ev.expect("stream event");
+            if matches!(&ev, AgentEvent::TextDelta { text } if text == "first")
+                && let Some(steer) = &steer
+            {
+                steer
+                    .send(harness_adapters::SteerMessage {
+                        prompt: "redirect please".into(),
+                        message_id: None,
+                        attachments: Vec::new(),
+                    })
+                    .await
+                    .expect("steer sent");
+            }
+            if matches!(&ev, AgentEvent::TextDelta { text } if text == "boundary") {
+                steer = None;
+            }
+            events.push(ev);
+        }
+        events
+    })
+    .await
+    .expect("run finished in time");
+    assert!(
+        !format!("{events:?}").contains(STEER),
+        "an event carries it"
+    );
+    assert!(
+        logged().contains("_session/steering failed"),
+        "the refusal was logged"
+    );
+    assert!(
+        !logged().contains(STEER),
+        "the refused steer's log line carries it"
+    );
+
+    // A request Harness doesn't handle.
+    let dir = folder(false);
+    std::fs::write(dir.path().join(".request-echo"), REQUEST).unwrap();
+    let mut req = request(dir.path(), None);
+    req.prompt = "scenario:server-request-echo".into();
+    let events = run(
+        &agent(HarnessId::Grok),
+        req,
+        controls(Some(origin(Some(TOKEN))), handed_with(REQUEST)),
+    )
+    .await;
+    assert!(
+        !format!("{events:?}").contains(REQUEST),
+        "an event carries it"
+    );
+    assert!(
+        logged().contains("unhandled server request"),
+        "the request was logged"
+    );
+    assert!(
+        !logged().contains(REQUEST),
+        "the odd request's log line carries it"
+    );
+}
