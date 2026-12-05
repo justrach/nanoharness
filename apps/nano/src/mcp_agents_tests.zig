@@ -30,14 +30,17 @@ fn decisions(a: Allocator, row: json.Value) ![]agents.Decision {
     return out.items;
 }
 
-/// One row's words against the vector's; prints each difference.
+/// One row's words against the vector's; prints each difference. The
+/// "Used by" line goes through `usedByFor` with the row's name, as the page
+/// draws it: the `harness` and `browse` rows differ only in their name, and
+/// their lines name it ("a server called harness").
 fn rowWrong(a: Allocator, row: json.Value) !usize {
     var wrong: usize = 0;
     const server = row.object.get("server").?;
     const name = str(server, "name").?;
     const ds = try decisions(a, row);
     const want_used = str(row, "usedBy");
-    const got_used = try agents.usedBy(a, ds, str(server, "state") orelse "");
+    const got_used = try agents.usedByFor(a, name, ds, str(server, "state") orelse "");
     const used_ok = if (want_used) |w| (got_used != null and std.mem.eql(u8, w, got_used.?)) else got_used == null;
     if (!used_ok) {
         std.debug.print("{s}: Used by:\n  want: {?s}\n  got:  {?s}\n", .{ name, want_used, got_used });

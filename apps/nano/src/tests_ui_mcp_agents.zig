@@ -141,8 +141,13 @@ fn within(h: *Harness, at: u32, root: u32) bool {
 /// Each `shown` row's own subtree: the child, of the container every row
 /// shares, that holds the row's name. Five rows, five distinct subtrees.
 fn rowRoots(h: *Harness) ![shown.len]u32 {
-    var names: [shown.len]u32 = undefined;
-    for (shown, &names) |name, *n| n.* = textNode(h, name) orelse return error.NoSuchRow;
+    return rowRootsOf(shown.len, h, shown);
+}
+
+/// `rowRoots` for the rows named `rows`.
+fn rowRootsOf(comptime len: usize, h: *Harness, rows: [len][]const u8) ![len]u32 {
+    var names: [len]u32 = undefined;
+    for (rows, &names) |name, *n| n.* = textNode(h, name) orelse return error.NoSuchRow;
     // The rows' container: the nearest ancestor of the first name that
     // holds every name.
     var list = h.t.ctx.nodes.items[names[0]].parent;
@@ -153,7 +158,7 @@ fn rowRoots(h: *Harness) ![shown.len]u32 {
         if (all) break;
     }
     if (list == none) return error.NoCommonContainer;
-    var roots: [shown.len]u32 = undefined;
+    var roots: [len]u32 = undefined;
     for (names, &roots) |n, *r| {
         var at = n;
         while (h.t.ctx.nodes.items[at].parent != list) at = h.t.ctx.nodes.items[at].parent;
@@ -403,6 +408,37 @@ test "mcp agents ui: an enabled server no agent uses says Used by no agent, and 
     }
     // acme-nobody's and acme-wiki's lines; none for acme-old.
     try testing.expectEqual(@as(usize, 2), startsWithCount(&h, "Used by "));
+}
+
+// ZU-7 (test author's correction): the `harness` and `browse` rows, whose
+// decisions are identical, each draw the vector's line naming its own
+// server ("a server called harness"), in its own row: the page passes the
+// row's name to the words.
+test "mcp agents ui: a row withheld for a reserved name names that server in its Used by line" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    const v = try loadVector(ar);
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    const rows = [_][]const u8{ "harness", "browse", "acme-wiki" };
+    const harness = try rowJson(ar, "harness", "stdio", "acme-harness-mcp", "on_demand", try agentsOf(ar, vectorRow(v, "harness")), "");
+    const browse = try rowJson(ar, "browse", "http", "https://mcp.acme.test/browse", "on_demand", try agentsOf(ar, vectorRow(v, "browse")), "");
+    const wiki = try rowJson(ar, "acme-wiki", "stdio", "acme-wiki-mcp", "on_demand", try agentsOf(ar, vectorRow(v, "acme-wiki")), "");
+    try openPage(&h, try std.fmt.allocPrint(ar, "{{\"ListMcpServers\":[{s},{s},{s}]}}", .{ harness, browse, wiki }));
+    const roots = try rowRootsOf(rows.len, &h, rows);
+    for (rows, roots) |name, root| {
+        const want = vectorRow(v, name).object.get("usedBy").?.string;
+        const own = countIn(&h, root, want, false);
+        const any = countIn(&h, root, "Used by ", true);
+        if (own != 1 or any != 1) {
+            std.debug.print("{s}: \"{s}\" drawn {d} times, {d} \"Used by\" lines in the row (want 1 and 1); Used by lines:\n", .{ name, want, own, any });
+            dumpTexts(&h, "Used by");
+            return error.TestUnexpectedResult;
+        }
+    }
+    try testing.expectEqual(@as(usize, rows.len), startsWithCount(&h, "Used by "));
 }
 
 /// The surface node `at` is drawn on: every box's background from the

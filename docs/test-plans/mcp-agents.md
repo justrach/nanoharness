@@ -421,7 +421,7 @@ on the base.
 | MG-V5 | (design revision B1) A person's `Acme-Wiki`/`ACME-WIKI` beside Grok's own `acme-wiki`, `acme-wiki` beside Devin's `Acme-Wiki`, `Harness`, `BROWSE`, `Browse`; guards `acme-wiki-2`, `harness-notes`, graff | `agent_has_own` / `reserved_name` as an exact clash; the guards given or read | rule, vector (`caseDecisions`) | `a_name_differing_only_in_letter_case_clashes_as_an_exact_one` | **fails now**: 6 of 9 given |
 | MG-M1 | (design revision B2) An agent echoes a handed value percent-encoded with upper, lower and mixed hex digits | Masked every time; the server still named | rule | `a_handed_value_echoed_percent_encoded_in_either_hex_case_is_masked` | **fails now**: lower and mixed show |
 | EA-6 (repaired) | Another chat's proposal on a run token | Refused at once; a let-through call fails after 10 s instead of hanging | engine, refusal | `a_run_token_proposes_only_for_its_own_chat_and_does_nothing_else` | guard (shown failing in 10.3 s with E3, the `chatId` check dropped) |
-| ZV-1 (changed) | (M1, M3, S3, S6) Each vector row's decisions and state | The revised "Used by" line and the drawer's lines, a sign-in's command apart | UI words, vector | `desktop mcp-agents vectors: each row's Used by line and Not given lines are the vector's` | **fails now**: 15 differences |
+| ZV-1 (changed) | (M1, M3, S3, S6) Each vector row's name, decisions and state; the "Used by" line through `usedByFor` with the row's name, as the page draws it (corrected: it called the name-less `usedBy`, which no code can pass for `harness` and `browse`) | The revised "Used by" line and the drawer's lines, a sign-in's command apart | UI words, vector | `desktop mcp-agents vectors: each row's Used by line and Not given lines are the vector's` | **fails now**: 15 differences (corrected runner: kills `usedByFor` ignoring the name, 2 rows) |
 | ZV-2 (changed) | (S5) — | The page's two new lines, who gets servers first | UI words, vector | `desktop mcp-agents vectors: the page's two lines are the vector's` | **fails now**: the old lines |
 | ZV-4 | (S1, S2) `foreignRows`: no reason, an unknown reason, none used, none reported | "Harness can't tell why", "Used by no agent", no line | UI words, vector | `desktop mcp-agents vectors: a row from another engine's version is worded as the vector's foreign rows` | **fails now**: "can't tell where it's saved", no "Used by no agent" |
 | ZD-1 | (S2) A page with acme-nobody (agents reported, none uses it), acme-old (no `agents`), acme-wiki | "Used by no agent" once; no line for acme-old | UI tree | `mcp agents ui: an enabled server no agent uses says Used by no agent, and an older engine's row says nothing` | **fails now**: not drawn |
@@ -441,6 +441,7 @@ on the base.
 | MG-M2 | (implementer's, DA-3's rule) A value's end at a cut head, its start at a cut tail, both, a percent-encoded end | Masked however short; uncut text kept | rule (unit) | `a_cut_value_is_masked_at_the_edge_it_was_cut_at` | — |
 | ZT-7 | (implementer's, Z6) `harness mcp`'s engine link set up from its environment (`mcp_server.engineLink`) with both token files present: propose and an unknown profile without a token, propose with one, graff's | No bearer; no bearer; the run's; the MCP file's | tool, refusal | `mcp agents: harness mcp's engine link, set up from its environment, gives a narrowed server no token file` | — (shown failing with Z6 applied) |
 | ZV-5 | (implementer's) Each vector row and foreign row, with the row's name as the page passes it (`usedByFor`) | Its "Used by" line, the reserved names' rows ("a server called harness") included | UI words, vector | `desktop mcp-agents vectors: with the row's name, each row's Used by line is the vector's` | — |
+| ZU-7 | (test author's correction) A page with `harness`, `browse` (identical decisions, four `reserved_name`) and acme-wiki | In each row's own subtree, its vector "Used by" line ("… a server called harness", "… called browse") exactly once and no other; three lines on the page | UI tree | `mcp agents ui: a row withheld for a reserved name names that server in its Used by line` | — (shown failing with the view calling the name-less `usedBy`, which no other test caught) |
 | Re-run | slice 1's and 2's guards | MR-1, MR-2, BK-12 (`mcp_server_config`), slice 2's engine suite (`Arrival`, the human-only gate), the proto vectors, every Zig test named "mcp", the browse relay's unit tests, `--test acp` | all | see "Commands" | still pass |
 
 Sizes: rule and vector 6 (1 guard), adapter 8 (1 guard), rpc 1, engine 15
@@ -590,16 +591,20 @@ the agent's own merge decides ("Not verified" 9).
   must be cut. The meta line, the "Used by" line and the drawer's lines
   use the muted colour at full strength.
 
-- **A test the implementer believes is wrong: ZV-1 for the `harness` and
-  `browse` rows.** Its runner calls `usedBy(a, decisions, state)` with no
+- **ZV-1 was wrong for the `harness` and `browse` rows, and is corrected
+  (test author).** Its runner called `usedBy(a, decisions, state)` with no
   server name, but the vector's `rowReasons.reserved_name` is "Harness
-  already gives agents a server called {name}": the two rows' inputs are
-  identical (graff reads it, four `reserved_name`), their expected lines
-  differ by the name, so no function of those inputs passes both. Left
-  failing, not edited (2 of the vector's rows). The page passes the name
-  (`usedByFor`), which ZV-5 shows gives every row's line; the fix is for
-  the runner to call `usedByFor(a, name, …)` (or for the vector's words not
-  to name the server).
+  already gives agents a server called {name}": the two rows' inputs to
+  it are identical (graff reads it, four `reserved_name`, no state), their
+  expected lines differ by the name, so no function of those inputs passes
+  both. The runner (`rowWrong`, shared with ZV-4) now calls
+  `usedByFor(a, name, …)`, the function the page draws with; every row
+  and every assertion stay, the vector's words unchanged. ZV-5's checks
+  are now a subset of ZV-1's and ZV-4's together (the "Used by" line of
+  `rows` and `foreignRows`); it is kept. Shown to discriminate: with
+  `usedByFor` ignoring the name, ZV-1 and ZV-5 fail (the two rows); with
+  the view calling the name-less `usedBy`, no vector test can see it and
+  no UI test drew those rows, so ZU-7 was added and fails with it.
 
 ## Later slices (no tests here)
 
