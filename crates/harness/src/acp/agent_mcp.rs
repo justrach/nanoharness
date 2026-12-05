@@ -117,53 +117,114 @@ fn yaml_keys(text: &str, key: &str) -> Option<Vec<String>> {
 /// …`, or `<name>.url = …` under `[<table>]`). An array of tables
 /// (`[[<table>.<name>]]`) is no server. The whole document is read, values
 /// included, so a multi-line string or array can't be mistaken for a
-/// header; but only key paths are kept, and only names come back. A file
-/// that isn't TOML is none, as a TOML reader would refuse it.
+/// header; but only the first two parts of key paths are kept, and only
+/// names come back, sorted. A file that isn't TOML is none, as a TOML
+/// reader would refuse it, and so is one with a key deeper than
+/// [`toml::MAX_KEY_PARTS`] parts or a part longer than
+/// [`toml::MAX_PART_BYTES`]. The read is linear in the file's size.
 fn toml_table_names(text: &str, table: &str) -> Option<Vec<String>> {
-    let tables = toml::table_paths(text)?;
-    let mut names: Vec<String> = tables
-        .iter()
-        .filter(|path| path.len() >= 2 && path[0] == table)
-        .map(|path| path[1].clone())
-        .collect();
-    names.dedup();
-    Some(names)
+    toml::names_under(text, table)
 }
 
 /// A reader of TOML's structure (TOML 1.0, with 1.1's newlines in inline
-/// tables tolerated) that keeps table paths and drops every value.
+/// tables tolerated) that drops every value and keeps, of each table path,
+/// only what [`toml_table_names`] asks: its first two parts (as ids of the
+/// key parts read, each kept once) and its length. Nothing is cloned per
+/// line and nothing is hashed twice, so a deep or long key costs its own
+/// reading once, not again on every later line.
 mod toml {
-    use std::collections::HashSet;
+    use std::collections::{HashMap, HashSet};
 
     /// Nesting deeper than this (arrays, inline tables) is refused.
     const MAX_DEPTH: usize = 64;
+    /// A key with more parts than this is refused (no config needs it).
+    pub(super) const MAX_KEY_PARTS: usize = 32;
+    /// A key part longer than this is refused (a long path as a key fits).
+    pub(super) const MAX_PART_BYTES: usize = 4096;
 
-    /// Every table path the document defines (explicitly, by a header's
-    /// prefix, by a dotted key's prefix, or as an inline table), except
-    /// those under an array of tables; none when it isn't TOML.
-    pub(super) fn table_paths(text: &str) -> Option<Vec<Vec<String>>> {
+    /// The first two parts of a table path (as part ids), and how many
+    /// parts it has.
+    #[derive(Clone, Copy)]
+    struct Path {
+        head: [u32; 2],
+        len: usize,
+    }
+
+    /// A path's first part, or its first two.
+    type Prefix = (u32, Option<u32>);
+
+    impl Path {
+        const ROOT: Path = Path {
+            head: [0, 0],
+            len: 0,
+        };
+
+        fn join(self, key: &[u32]) -> Path {
+            let mut out = self;
+            for &part in key {
+                if out.len < 2 {
+                    out.head[out.len] = part;
+                }
+                out.len += 1;
+            }
+            out
+        }
+
+        /// The path without its last part.
+        fn parent(self) -> Path {
+            Path {
+                head: self.head,
+                len: self.len.saturating_sub(1),
+            }
+        }
+
+        fn prefix(self, len: usize) -> Prefix {
+            (self.head[0], (len >= 2).then_some(self.head[1]))
+        }
+    }
+
+    /// The names of the tables under `table` (see [`super::toml_table_names`]).
+    pub(super) fn names_under(text: &str, table: &str) -> Option<Vec<String>> {
         let mut reader = Reader {
             chars: text.chars().collect(),
             at: 0,
+            ids: HashMap::new(),
+            parts: Vec::new(),
             tables: HashSet::new(),
             arrays: HashSet::new(),
         };
         reader.document()?;
-        let Reader { tables, arrays, .. } = reader;
-        let mut paths: Vec<Vec<String>> = tables
-            .into_iter()
-            .filter(|path| !(1..=path.len()).any(|len| arrays.contains(&path[..len])))
+        let Some(&top) = reader.ids.get(table) else {
+            return Some(Vec::new());
+        };
+        if reader.arrays.contains(&(top, None)) {
+            return Some(Vec::new());
+        }
+        let mut names: Vec<String> = reader
+            .tables
+            .iter()
+            .filter_map(|&(first, second)| {
+                let second = second?;
+                (first == top && !reader.arrays.contains(&(top, Some(second))))
+                    .then(|| reader.parts[second as usize].clone())
+            })
             .collect();
-        paths.sort();
-        Some(paths)
+        names.sort();
+        names.dedup();
+        Some(names)
     }
 
     struct Reader {
         chars: Vec<char>,
         at: usize,
-        tables: HashSet<Vec<String>>,
-        /// Paths of arrays of tables, and of keys whose value is an array.
-        arrays: HashSet<Vec<String>>,
+        /// Each key part read, once, and its id.
+        ids: HashMap<String, u32>,
+        parts: Vec<String>,
+        /// The first one and two parts of every table path defined.
+        tables: HashSet<Prefix>,
+        /// Paths of one or two parts that are arrays of tables, or keys
+        /// whose value is an array (a deeper one names no server).
+        arrays: HashSet<Prefix>,
     }
 
     impl Reader {
@@ -181,12 +242,27 @@ mod toml {
                 .all(|(i, c)| self.peek_at(i) == Some(c))
         }
 
-        fn define(&mut self, path: &[String]) {
-            for len in 1..=path.len() {
-                let prefix = &path[..len];
-                if !self.tables.contains(prefix) {
-                    self.tables.insert(prefix.to_vec());
-                }
+        fn id(&mut self, part: String) -> u32 {
+            if let Some(&id) = self.ids.get(&part) {
+                return id;
+            }
+            let id = self.parts.len() as u32;
+            self.parts.push(part.clone());
+            self.ids.insert(part, id);
+            id
+        }
+
+        /// `path` and its prefixes are tables.
+        fn define(&mut self, path: Path) {
+            for len in 1..=path.len.min(2) {
+                self.tables.insert(path.prefix(len));
+            }
+        }
+
+        /// `path` is an array (of tables, or a key's value).
+        fn array(&mut self, path: Path) {
+            if (1..=2).contains(&path.len) {
+                self.arrays.insert(path.prefix(path.len));
             }
         }
 
@@ -237,7 +313,7 @@ mod toml {
         }
 
         fn document(&mut self) -> Option<()> {
-            let mut current: Vec<String> = Vec::new();
+            let mut current = Path::ROOT;
             while self.peek().is_some() {
                 self.blank();
                 match self.peek() {
@@ -247,7 +323,7 @@ mod toml {
                         let array = self.peek_at(1) == Some('[');
                         self.at += if array { 2 } else { 1 };
                         self.blank();
-                        current = self.key()?;
+                        current = Path::ROOT.join(&self.key()?);
                         self.blank();
                         let close = if array { "]]" } else { "]" };
                         if !self.starts_with(close) {
@@ -256,14 +332,14 @@ mod toml {
                         self.at += close.len();
                         self.line_end()?;
                         if array {
-                            self.define(&current[..current.len() - 1]);
-                            self.arrays.insert(current.clone());
+                            self.define(current.parent());
+                            self.array(current);
                         } else {
-                            self.define(&current);
+                            self.define(current);
                         }
                     }
                     Some(_) => {
-                        self.pair(&current, 0)?;
+                        self.pair(current, 0)?;
                         self.line_end()?;
                     }
                 }
@@ -272,7 +348,7 @@ mod toml {
         }
 
         /// `key = value` under `table`.
-        fn pair(&mut self, table: &[String], depth: usize) -> Option<()> {
+        fn pair(&mut self, table: Path, depth: usize) -> Option<()> {
             let key = self.key()?;
             self.blank();
             if self.peek() != Some('=') {
@@ -280,15 +356,15 @@ mod toml {
             }
             self.at += 1;
             self.blank();
-            let mut path = table.to_vec();
-            path.extend(key);
+            let path = table.join(&key);
             // A dotted key's prefixes are tables.
-            self.define(&path[..path.len() - 1]);
-            self.value(&path, depth)
+            self.define(path.parent());
+            self.value(path, depth)
         }
 
-        /// A key, dotted or not, as its parts.
-        fn key(&mut self) -> Option<Vec<String>> {
+        /// A key, dotted or not, as its parts' ids; none past
+        /// [`MAX_KEY_PARTS`] parts or a part past [`MAX_PART_BYTES`].
+        fn key(&mut self) -> Option<Vec<u32>> {
             let mut parts = Vec::new();
             loop {
                 self.blank();
@@ -312,7 +388,10 @@ mod toml {
                         self.chars[start..self.at].iter().collect()
                     }
                 };
-                parts.push(part);
+                if part.len() > MAX_PART_BYTES || parts.len() == MAX_KEY_PARTS {
+                    return None;
+                }
+                parts.push(self.id(part));
                 self.blank();
                 if self.peek() == Some('.') {
                     self.at += 1;
@@ -322,7 +401,7 @@ mod toml {
             }
         }
 
-        fn value(&mut self, path: &[String], depth: usize) -> Option<()> {
+        fn value(&mut self, path: Path, depth: usize) -> Option<()> {
             if depth > MAX_DEPTH {
                 return None;
             }
@@ -330,7 +409,7 @@ mod toml {
                 '"' => self.basic_string().map(drop),
                 '\'' => self.literal_string().map(drop),
                 '[' => {
-                    self.arrays.insert(path.to_vec());
+                    self.array(path);
                     self.at += 1;
                     loop {
                         self.space();

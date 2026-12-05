@@ -5185,7 +5185,7 @@ impl RpcService for EngineRpc {
                 let rows = crate::mcp_servers::list(&home, cwd, &p.names)
                     .await
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
-                RpcReply::value(&self.with_agents(rows, cwd))
+                RpcReply::value(&self.with_agents(rows, cwd).await)
             }
             methods::MCP_SERVER_ACTION => {
                 let p: McpServerActionParams = parse_params(params)?;
@@ -5196,7 +5196,7 @@ impl RpcService for EngineRpc {
                 // the next start is handed, failed or not.
                 self.forget_mcp_states();
                 let rows = rows.map_err(|e| RpcError::Failed(e.to_string()))?;
-                RpcReply::value(&self.with_agents(rows, cwd))
+                RpcReply::value(&self.with_agents(rows, cwd).await)
             }
             // The person's own page only: none of the three is on an MCP
             // token's allowlist or relay-forwardable, and none logs its
@@ -5222,7 +5222,7 @@ impl RpcService for EngineRpc {
                 let rows = crate::mcp_servers::add(&home, &p.preview_id, &self.mcp_adds).await;
                 self.forget_mcp_states();
                 let rows = rows.map_err(|e| RpcError::Failed(e.to_string()))?;
-                RpcReply::value(&self.with_agents(rows, None))
+                RpcReply::value(&self.with_agents(rows, None).await)
             }
             // An agent's proposal (the one MCP method its token may call):
             // only raises a human-only question in its own chat and waits;
@@ -5267,7 +5267,7 @@ impl RpcService for EngineRpc {
                 let rows = crate::mcp_servers::remove(&home, cwd, &p.name, p.scope).await;
                 self.forget_mcp_states();
                 let rows = rows.map_err(|e| RpcError::Failed(e.to_string()))?;
-                RpcReply::value(&self.with_agents(rows, cwd))
+                RpcReply::value(&self.with_agents(rows, cwd).await)
             }
             methods::MCP_APP_LIST => {
                 let p: McpAppListParams = parse_params(params)?;
@@ -5498,13 +5498,13 @@ impl EngineRpc {
 
     /// `rows` with what graff and the ACP agents get of each (Settings'
     /// "Used by" and "Not given to" lines, mcp-agents A9).
-    fn with_agents(
+    async fn with_agents(
         &self,
         mut rows: Vec<harness_proto::McpServerRow>,
         cwd: Option<&std::path::Path>,
     ) -> Vec<harness_proto::McpServerRow> {
         if let Some(sets) = self.sessions.mcp_agents() {
-            sets.attach_decisions(&mut rows, cwd);
+            sets.attach_decisions(&mut rows, cwd).await;
         }
         rows
     }

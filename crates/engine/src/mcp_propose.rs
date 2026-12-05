@@ -475,11 +475,12 @@ async fn drive(
                     Ok(rows) => McpProposalReply::Added {
                         scope,
                         saved_to,
-                        reach: agent.and_then(|(agent, folder)| {
-                            sessions
-                                .mcp_agents()?
-                                .reach(agent, &rows, folder.as_deref())
-                        }),
+                        reach: match (agent, sessions.mcp_agents()) {
+                            (Some((agent, folder)), Some(sets)) => {
+                                sets.reach(agent, &rows, folder.as_deref()).await
+                            }
+                            _ => None,
+                        },
                         servers: rows
                             .into_iter()
                             .map(|row| McpProposalServer {

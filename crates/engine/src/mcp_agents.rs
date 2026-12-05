@@ -90,25 +90,23 @@ impl HandedSets {
         *self.cached.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 
-    /// The names of the user file's entries Harness can read (and so hand
-    /// on); empty when the file is missing or doesn't read.
-    fn readable_names(&self) -> Vec<String> {
-        match read_user_file(&self.user_file()) {
-            Ok(Some(bytes)) => user_entries(&bytes).into_iter().map(|d| d.name).collect(),
-            _ => Vec::new(),
-        }
-    }
-
     /// What a run of `harness` in `cwd` is handed. Nothing for an agent
     /// Harness doesn't hand servers in its frame. None when it can't be
     /// told (graff failed or hung, the user file doesn't read): the start
     /// is handed nothing, and a parked run is kept rather than replaced.
+    /// The files are read off the async workers (A1: a large or hostile
+    /// agent config must never stall one).
     pub async fn for_run(&self, harness: HarnessId, cwd: Option<&Path>) -> Option<Handed> {
         if !hands_in_frame(harness) {
             return Some(Handed::default());
         }
-        let bytes = match read_user_file(&self.user_file()) {
-            Ok(Some(bytes)) => bytes,
+        let user_file = self.user_file();
+        let read = off_worker(move || {
+            read_user_file(&user_file).map(|bytes| bytes.map(|b| (user_entries(&b), b)))
+        })
+        .await?;
+        let (drafts, bytes) = match read {
+            Ok(Some(read)) => read,
             // No user file: no user-level servers, nothing to ask graff.
             Ok(None) => return Some(Handed::default()),
             Err(()) => {
@@ -119,12 +117,11 @@ impl HandedSets {
                 return None;
             }
         };
-        let drafts = user_entries(&bytes);
         if drafts.is_empty() {
             return Some(Handed::default());
         }
         let rows = self.status_rows(&bytes).await?;
-        let own = own_server_names(harness, &self.home, cwd);
+        let own = self.own_names(harness, cwd).await?;
         let ctx = AgentContext {
             own_names: &own,
             http_advertised: None,
@@ -151,17 +148,23 @@ impl HandedSets {
         })
     }
 
+    /// `agent`'s own servers' names, read off the async workers.
+    async fn own_names(&self, agent: HarnessId, cwd: Option<&Path>) -> Option<Vec<String>> {
+        let home = self.home.clone();
+        let cwd = cwd.map(Path::to_path_buf);
+        off_worker(move || own_server_names(agent, &home, cwd.as_deref())).await
+    }
+
     /// graff's states for the user file `bytes` holds: reused while those
     /// bytes and graff's switch file are the same, nothing was changed
     /// through Harness, and [`STATUS_REUSE`] hasn't passed; else asked for,
     /// bounded by [`STATUS_BOUND`].
     async fn status_rows(&self, bytes: &[u8]) -> Option<Vec<McpServerRow>> {
+        let switch_file = self.switch_file();
+        let switches = off_worker(move || read_user_file(&switch_file).ok().flatten()).await?;
         let mut digest = Sha256::new();
         // Each part length-prefixed, so no two pairs share a key.
-        for part in [
-            Some(bytes.to_vec()),
-            read_user_file(&self.switch_file()).ok().flatten(),
-        ] {
+        for part in [Some(bytes.to_vec()), switches] {
             match part {
                 Some(part) => {
                     digest.update([1]);
@@ -203,13 +206,23 @@ impl HandedSets {
     /// Each row's `agents`: what graff and the ACP agents get of it, the
     /// agents' own servers (under `cwd` too) included. For Settings, which
     /// says an agent uses a server only when Harness can hand it: a
-    /// user-level server whose entry Harness can't read is withheld.
-    pub fn attach_decisions(&self, rows: &mut [McpServerRow], cwd: Option<&Path>) {
-        let own: Vec<(HarnessId, Vec<String>)> = SETTINGS_AGENTS
-            .iter()
-            .map(|&agent| (agent, own_server_names(agent, &self.home, cwd)))
-            .collect();
-        let readable = self.readable_names();
+    /// user-level server whose entry Harness can't read is withheld. The
+    /// files are read off the async workers.
+    pub async fn attach_decisions(&self, rows: &mut [McpServerRow], cwd: Option<&Path>) {
+        let home = self.home.clone();
+        let user_file = self.user_file();
+        let cwd = cwd.map(Path::to_path_buf);
+        let Some((own, readable)) = off_worker(move || {
+            let own: Vec<(HarnessId, Vec<String>)> = SETTINGS_AGENTS
+                .iter()
+                .map(|&agent| (agent, own_server_names(agent, &home, cwd.as_deref())))
+                .collect();
+            (own, readable_names(&user_file))
+        })
+        .await
+        else {
+            return;
+        };
         for row in rows {
             row.agents = own
                 .iter()
@@ -234,7 +247,7 @@ impl HandedSets {
 
     /// What the propose tool tells `agent` after the person added `rows`:
     /// none for graff and any agent Harness doesn't hand servers.
-    pub fn reach(
+    pub async fn reach(
         &self,
         agent: HarnessId,
         rows: &[McpServerRow],
@@ -243,7 +256,7 @@ impl HandedSets {
         if !hands_in_frame(agent) {
             return None;
         }
-        let own = own_server_names(agent, &self.home, cwd);
+        let own = self.own_names(agent, cwd).await?;
         let ctx = AgentContext {
             own_names: &own,
             http_advertised: None,
@@ -256,6 +269,22 @@ impl HandedSets {
             .collect();
         reach_words(agent, &decided)
     }
+}
+
+/// The names of the user file's entries Harness can read (and so hand
+/// on); empty when the file is missing or doesn't read.
+fn readable_names(user_file: &Path) -> Vec<String> {
+    match read_user_file(user_file) {
+        Ok(Some(bytes)) => user_entries(&bytes).into_iter().map(|d| d.name).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// `work` on tokio's blocking pool (file reads, a config's parse), so a
+/// slow disk or a large file never holds an async worker; none if it
+/// panicked.
+async fn off_worker<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    tokio::task::spawn_blocking(work).await.ok()
 }
 
 /// `decision`, unless it gives a server whose user-file entry Harness
