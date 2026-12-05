@@ -438,9 +438,9 @@ pub fn textField(c: *Context, buffer: *TextBuffer, opts: Options) Result {
     n.layout_dependent = multi and buffer.text().len > 0;
     if (!opts.bare) {
         const focus_t = c.animate(it.id, 0, if (it.focused) 1 else 0, 20);
-        n.style.border = th.border.mix(th.accent, focus_t);
+        n.style.border = th.border.mix(th.caret, focus_t);
         n.style.border_width = 1 + focus_t;
-        if (focus_t > 0.01) n.style.shadow = .{ .color = th.accent.alpha(0.25 * focus_t), .blur = 6, .y = 0 };
+        if (focus_t > 0.01) n.style.shadow = .{ .color = th.caret.alpha(0.25 * focus_t), .blur = 6, .y = 0 };
     }
     var result: Result = .{ .focused = it.focused, .composing = buffer.preedit != null };
     const requested = buffer.want_caret != null or buffer.want_selection != null;
@@ -593,7 +593,7 @@ pub fn textField(c: *Context, buffer: *TextBuffer, opts: Options) Result {
             provider(opts.range_wash_context, c.alloc(), s, result.changed, e.undo.restored)
         else
             &.{} else &.{};
-        const d = lines_mod.draw(c, s, e, style, lines, view_h, if (sideways) view_w else null, focused, follow, result.vim_normal, caret_shown, opts.placeholder, opts.placeholder_color orelse th.muted, opts.suggestion, opts.caret, opts.caret_color orelse th.accent, washes);
+        const d = lines_mod.draw(c, s, e, style, lines, view_h, if (sideways) view_w else null, focused, follow, result.vim_normal, caret_shown, opts.placeholder, opts.placeholder_color orelse th.muted, opts.suggestion, opts.caret, opts.caret_color orelse th.caret, washes);
         c.scroll.put(c.gpa, it.id, e.scroll_y) catch {};
         if (sideways and it.rect != null) @import("scroll_x.zig").setScroll(c, it.id, .x, e.scroll_x);
         result.line = d.line;
@@ -648,7 +648,7 @@ pub fn textField(c: *Context, buffer: *TextBuffer, opts: Options) Result {
         const block = result.vim_normal;
         const w: f32 = if (!block) opts.caret.width else if (e.caret < s.len) @max(4, c.text.caretX(shown, style, shownIndex(s, opts.password, @min(s.len, e.caret + 1))) - caret_x) else c.text.width("m", style);
         const inset: f32 = if (block) 0 else opts.caret.inset;
-        _ = c.leaf(.{ .absolute = true, .width = .{ .px = w }, .height = .{ .px = @max(1, lh - 2 * inset) }, .radius = if (block) 0 else opts.caret.radius, .background = if (block) th.accent.alpha(0.45) else opts.caret_color orelse th.accent, .offset = .{ .x = caret_x - e.scroll_x, .y = inset } }, .none, null);
+        _ = c.leaf(.{ .absolute = true, .width = .{ .px = w }, .height = .{ .px = @max(1, lh - 2 * inset) }, .radius = if (block) 0 else opts.caret.radius, .background = if (block) th.caret.alpha(0.45) else opts.caret_color orelse th.caret, .offset = .{ .x = caret_x - e.scroll_x, .y = inset } }, .none, null);
     }
     if (focused) {
         c.focused_password = opts.password;

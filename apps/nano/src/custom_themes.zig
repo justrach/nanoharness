@@ -488,9 +488,11 @@ fn buildColors(dark: bool, shell_in: mc.Rgba, sidebar_in: mc.Rgba, bg_in: mc.Rgb
     c.accent_strong = c.accent;
     c.on_accent = accent_in.bestOn().color();
     c.accent_wash = c.accent.alpha(if (dark) 0.22 else 0.13);
+    c.selection = c.accent.alpha(0.28);
+    c.caret = c.accent;
     c.glyph = .{ c.accent, c.accent.mix(c.text, 0.35), c.accent.mix(c.muted, 0.5) };
     c.hover = wash.alpha(if (dark) 0.065 else 0.055);
-    c.selected = wash.alpha(if (dark) 0.11 else 0.065);
+    c.selected = c.selection;
     c.active = wash.alpha(if (dark) 0.15 else 0.09);
     c.user_bubble = wash.alpha(if (dark) 0.08 else 0.045);
     c.code_bg = (if (dark) white else black).alpha(0.04);

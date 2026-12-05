@@ -39,6 +39,7 @@
     {"expect": "fold_rows"},
     {"composer": "Keep `parseOnce` as the only loader."},
     {"expect": "Keep `parseOnce` as the only loader."},
+    {"press": "cmd+a"},
     {"snap": "window"}
   ]
 }

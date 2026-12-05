@@ -44,6 +44,9 @@ pub const Colors = struct {
     inline_on_raised: bool = false,
     /// Text selection fill (`accent.selection`): a tinted wash, not a recolor.
     selection: Color = .transparent,
+    /// Caret and focus ring. Defaults to `accent` when unset. Graff Moon
+    /// (variant B) uses Light's gold here while send stays dusty blue.
+    caret: Color = .transparent,
     /// The snake spinner's three rows: accent lighter, accent, deeper.
     glyph: [3]Color,
     danger: Color,
@@ -56,8 +59,7 @@ pub const Colors = struct {
     border_strong: Color,
     /// element_hover: a control under the pointer.
     hover: Color,
-    /// The selected session row. Dusty themes (`inline_on_raised`) use the
-    /// accent selection wash; others use a faint ink wash.
+    /// The selected session row: the same tinted accent wash as text selection.
     selected: Color,
     user_bubble: Color,
     /// The composer's fill: `input` flattened on the background.
@@ -104,6 +106,11 @@ pub const Colors = struct {
     /// the input tint toward white; dark ones keep the raised input.
     pub fn pill(k: Colors) Color {
         return if (k.dark) k.composer else k.composer.mix(white, 0.82);
+    }
+
+    /// Caret and focus: the authored caret, or the accent when unset.
+    pub fn caretColor(k: Colors) Color {
+        return if (k.caret.a > 0) k.caret else k.accent;
     }
 
     /// Words and glyphs on an accent fill (`on_primary_accent`): the
@@ -302,7 +309,8 @@ pub fn ui(dark: bool) nanoui.ui.Theme {
     t.muted = k.muted;
     t.border = k.border;
     t.accent = k.accent;
-    t.selection = if (k.inline_on_raised and k.selection.a > 0) k.selection else k.accent.alpha(0.28);
+    t.selection = if (k.selection.a > 0) k.selection else k.accent.alpha(0.28);
+    t.caret = if (k.caret.a > 0) k.caret else k.accent;
     const adj = @import("model_color.zig").adjustLightnessOklch(k.accent.r, k.accent.g, k.accent.b, if (dark) 0.06 else -0.06);
     t.accent_hover = .{ .r = adj.r, .g = adj.g, .b = adj.b, .a = k.accent.a };
     t.accent_text = k.onAccent();

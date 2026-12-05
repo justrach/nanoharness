@@ -246,7 +246,7 @@ struct ThemePalette {
     let isDark: Bool
     let bg, surface, surfaceRaised, surfaceDialog, elementHover, elementActive: Color
     let border, borderStrong, text, textMuted, textFaint: Color
-    let accent, accentStrong, danger, dangerSoft, warning: Color
+    let accent, accentStrong, caret, danger, dangerSoft, warning: Color
     let statusWorking, statusCompleted, inlineCodeText, inlineCodeWash: Color
     let tokenKeyword, tokenString, tokenNumber: Color
     /// The session's page beside another column (`Theme.liftedPage`).
@@ -273,14 +273,15 @@ struct ThemePalette {
         textFaint = colors.textFaint.color
         self.accent = accent.primary.color
         accentStrong = accent.strong.color
+        caret = accent.caret.color
         danger = colors.danger.color
         dangerSoft = colors.dangerMuted.color
         warning = colors.warning.color
         statusWorking = accent.activity.color
         statusCompleted = colors.success.color
         // Graff Moon and Codegraff Dark paint chips on the raised surface in
-        // body text so the accent stays on send, caret, focus, spinner and
-        // selection.
+        // body text so the accent stays on send, spinner and selection.
+        // Graff Moon's caret/focus is Light's gold instead.
         if variant.id == "graff-moon" || variant.id == "codegraff-dark" {
             inlineCodeText = colors.text.color
             inlineCodeWash = colors.raised.color

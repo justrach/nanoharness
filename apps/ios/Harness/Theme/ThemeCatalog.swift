@@ -58,7 +58,7 @@ struct ThemeVariant: Decodable, Identifiable, Equatable {
     }
 
     struct Accent: Decodable, Equatable {
-        let primary, strong, wash, on, selection, activity: HexColor
+        let primary, strong, wash, on, selection, caret, activity: HexColor
         /// The accent family's light, mid and deep tones (the desktop's `GlyphPalette`), top row first.
         let glyph: [HexColor]?
     }

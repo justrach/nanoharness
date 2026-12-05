@@ -167,7 +167,7 @@ pub fn planeFill(k: theme.Colors) ui.Color {
 /// The plane's hairline, the accent at 0.55 while its field has the keys
 /// (`pill_border`).
 pub fn planeEdge(k: theme.Colors, focused: bool) ui.Color {
-    return if (focused) k.accent.alpha(0.55) else k.border;
+    return if (focused) k.caretColor().alpha(0.55) else k.border;
 }
 
 /// The composer's writing plane, the one box every prompt field draws:
@@ -233,7 +233,7 @@ pub fn compactField(c: *ui.Context, k: theme.Colors, buffer: *ui.TextBuffer, o: 
             .line_height = line_height,
             .placeholder_color = k.muted,
             .caret = message_caret,
-            .caret_color = k.accent,
+            .caret_color = k.caretColor(),
         });
         result.focused = r.focused;
         if (r.submitted and o.send.acts) result.submitted = true;
@@ -488,7 +488,7 @@ fn input(c: *ui.Context, a: *App, k: theme.Colors, shape: Shape) void {
         .selection_mode = .prompt,
         .max_lines = if (shape == .compact) 1 else max_lines,
         .caret = message_caret,
-        .caret_color = k.accent,
+        .caret_color = k.caretColor(),
         .range_wash_context = a,
         .range_wash_provider = completionWashes,
     });

@@ -169,6 +169,10 @@ fn derive(o: json.ObjectMap, dark: bool, curated: bool) ?theme.Colors {
         const s = col.get(acc, "selection");
         break :blk if (s.a > 0) s else col.get(acc, "primary").alpha(0.28);
     };
+    const caret = blk: {
+        const c = col.get(acc, "caret");
+        break :blk if (c.a > 0) c else col.get(acc, "primary");
+    };
     var text = col.get(cs, "text");
     var muted = col.get(cs, "textMuted");
     var on_solid = col.get(cs, "onSolid");
@@ -231,6 +235,7 @@ fn derive(o: json.ObjectMap, dark: bool, curated: bool) ?theme.Colors {
         },
         .accent_wash = col.get(acc, "wash"),
         .selection = selection,
+        .caret = caret,
         .glyph = glyph,
         .danger = col.get(cs, "danger"),
         .danger_muted = col.get(cs, "dangerMuted"),
@@ -240,7 +245,7 @@ fn derive(o: json.ObjectMap, dark: bool, curated: bool) ?theme.Colors {
         .border = col.get(cs, "border"),
         .border_strong = col.get(cs, "borderStrong"),
         .hover = col.get(cs, "hover"),
-        .selected = if (inline_on_raised) selection else wash.alpha(if (dark) 0.11 else 0.06),
+        .selected = selection,
         .user_bubble = wash.alpha(if (dark) 0.08 else 0.04),
         .composer = over(background, col.get(cs, "input")),
         .code_bg = (if (dark) white else black).alpha(0.035),
@@ -288,8 +293,8 @@ fn same(a: Color, b: Color) bool {
 test "Codegraff uses the desktop palette rather than the mobile palette" {
     const dark = (find("codegraff-dark") orelse return error.Missing).colors;
     const light = (find("codegraff-light") orelse return error.Missing).colors;
-    try testing.expect(same(dark.background, .hex(0x27221a)));
-    try testing.expect(same(dark.accent, .hex(0xb49d7e)));
+    try testing.expect(same(dark.background, .hex(0x231f2d)));
+    try testing.expect(same(dark.accent, .hex(0xc9a46e)));
     try testing.expect(same(light.shell, .hex(0xeae5dc)));
     try testing.expect(same(light.accent, .hex(0xb57931)));
     try testing.expectEqual(dark.shell, dark.sidebar);
@@ -324,18 +329,20 @@ test "Graff Moon is an opt-in dark theme and is not the default" {
     try testing.expect(same(moon.colors.active, .hex(0x383345)));
     try testing.expect(same(moon.colors.hover, .hex(0x383345)));
     try testing.expect(same(moon.colors.border, .hex(0x3f3a4d)));
-    try testing.expect(same(moon.colors.text, .hex(0xe5e2eb)));
+    try testing.expect(same(moon.colors.text, .hex(0xeae6df)));
     try testing.expect(same(moon.colors.muted, .hex(0xafabba)));
     try testing.expect(same(moon.colors.accent, .hex(0x8693bb)));
+    try testing.expect(same(moon.colors.caret, .hex(0xc9a46e)));
+    try testing.expect(!same(moon.colors.caret, moon.colors.accent));
     try testing.expect(same(moon.colors.danger, .hex(0xc3989f)));
     try testing.expect(same(moon.colors.success, .hex(0x99b5b8)));
     const t = @import("theme.zig");
     const text_c = t.contrast(moon.colors.text, moon.colors.background);
     const muted_c = t.contrast(moon.colors.muted, moon.colors.background);
     const chip_c = t.contrast(moon.colors.text, moon.colors.raised);
-    try testing.expect(text_c > 12.4 and text_c < 12.8);
+    try testing.expect(text_c > 12.7 and text_c < 13.2);
     try testing.expect(muted_c > 7.0 and muted_c < 7.4);
-    try testing.expect(chip_c > 10.6 and chip_c < 11.1);
+    try testing.expect(chip_c > 10.9 and chip_c < 11.4);
     const moon_sel = over(moon.colors.background, moon.colors.selection);
     try testing.expect(t.contrast(moon.colors.text, moon_sel) >= 7);
 }
@@ -348,21 +355,23 @@ test "Codegraff Dark is Light's night pair and the default dark" {
     try testing.expect(dark.colors.inline_on_raised);
     try testing.expectEqualStrings("codegraff-dark", @import("view_settings_appearance.zig").default_dark_id);
     try testing.expectEqualStrings("Codegraff Dark", dark.name);
-    try testing.expect(same(dark.colors.background, .hex(0x27221a)));
-    try testing.expect(same(dark.colors.shell, .hex(0x2c271f)));
+    try testing.expect(same(dark.colors.background, .hex(0x231f2d)));
+    try testing.expect(same(dark.colors.shell, .hex(0x282433)));
     try testing.expectEqual(dark.colors.shell, dark.colors.sidebar);
-    try testing.expect(same(dark.colors.raised, .hex(0x322d25)));
-    try testing.expect(same(dark.colors.active, .hex(0x3d372f)));
-    try testing.expect(same(dark.colors.hover, .hex(0x3d372f)));
-    try testing.expect(same(dark.colors.border, .hex(0x443e36)));
-    try testing.expect(same(dark.colors.text, .hex(0xf2f0eb)));
-    try testing.expect(same(dark.colors.muted, .hex(0xb6aea3)));
-    try testing.expect(same(dark.colors.accent, .hex(0xb49d7e)));
-    try testing.expect(same(dark.colors.danger, .hex(0xc9a8a2)));
-    try testing.expect(same(dark.colors.success, .hex(0xa3b396)));
+    try testing.expect(same(dark.colors.raised, .hex(0x2e2a3a)));
+    try testing.expect(same(dark.colors.active, .hex(0x383345)));
+    try testing.expect(same(dark.colors.hover, .hex(0x383345)));
+    try testing.expect(same(dark.colors.border, .hex(0x3f3a4d)));
+    try testing.expect(same(dark.colors.text, .hex(0xe5e2eb)));
+    try testing.expect(same(dark.colors.muted, .hex(0xafabba)));
+    try testing.expect(same(dark.colors.accent, .hex(0xc9a46e)));
+    try testing.expect(same(dark.colors.caret, .hex(0xc9a46e)));
+    try testing.expect(same(dark.colors.danger, .hex(0xc3989f)));
+    try testing.expect(same(dark.colors.success, .hex(0x99b5b8)));
     try testing.expect(!same(dark.colors.accent, light.colors.accent));
     try testing.expect(!same(dark.colors.syntax.keyword, dark.colors.accent));
     try testing.expect(!same(moon.colors.syntax.keyword, moon.colors.accent));
+    try testing.expect(!same(light.colors.syntax.keyword, light.colors.accent));
     const t = @import("theme.zig");
     const text_c = t.contrast(dark.colors.text, dark.colors.background);
     const muted_c = t.contrast(dark.colors.muted, dark.colors.background);
@@ -373,6 +382,18 @@ test "Codegraff Dark is Light's night pair and the default dark" {
     const sel = over(dark.colors.background, dark.colors.selection);
     try testing.expect(t.contrast(dark.colors.text, sel) >= 7);
     try testing.expectEqual(dark.colors.selection, dark.colors.selected);
+}
+
+test "every bundled theme has a tinted selection wash and Light's text stays readable on it" {
+    const t = @import("theme.zig");
+    for (all()) |v| {
+        try testing.expect(v.colors.selection.a > 0.05);
+        try testing.expectEqual(v.colors.selection, v.colors.selected);
+    }
+    const light = find("codegraff-light") orelse return error.Missing;
+    try testing.expect(same(light.colors.syntax.keyword, .hex(0x6e5b42)));
+    const light_sel = over(light.colors.background, light.colors.selection);
+    try testing.expect(t.contrast(light.colors.text, light_sel) >= 7);
 }
 
 test "a custom theme from the library joins the built-ins, its words made readable" {
@@ -393,7 +414,7 @@ test "a custom theme from the library joins the built-ins, its words made readab
     for ([_][2][]const u8{
         .{ "\"id\":\"codegraff-dark\"", "\"id\":\"custom-dim-dark\"" },
         .{ "\"name\":\"Codegraff Dark\"", "\"name\":\"Dim Dark\"" },
-        .{ "\"text\":\"#f2f0eb\"", "\"text\":\"#3a3a3a\"" },
+        .{ "\"text\":\"#e5e2eb\"", "\"text\":\"#3a3a3a\"" },
     }) |r| {
         const at = std.mem.indexOf(u8, edited.items, r[0]) orelse return error.NoField;
         try edited.replaceRange(testing.allocator, at, r[0].len, r[1]);
@@ -417,7 +438,7 @@ test "a custom theme from the library joins the built-ins, its words made readab
     // Its #3a3a3a text was lifted to read at 4.5:1 on its grounds.
     const mc = @import("model_color.zig");
     const text8: mc.Rgba = .{ .r = @intFromFloat(@round(dim.colors.text.r * 255)), .g = @intFromFloat(@round(dim.colors.text.g * 255)), .b = @intFromFloat(@round(dim.colors.text.b * 255)) };
-    try testing.expect(text8.contrast(mc.Rgba.parse("#27221a").?) >= 4.5);
+    try testing.expect(text8.contrast(mc.Rgba.parse("#231f2d").?) >= 4.5);
     // A library gone, only the built-ins.
     loadLibrary(testing.io, "/nonexistent");
     try testing.expect(find("custom-dim-dark") == null);
