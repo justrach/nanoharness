@@ -409,6 +409,14 @@ case "$promptline" in
   # handed value.
   if [ -f .steer-echo ]; then
     emit "{\"id\":$sid,\"error\":{\"code\":-32601,\"message\":\"steering unsupported: ACME_TOKEN=$(cat .steer-echo)\"}}"
+    # Updates between the refusal and the turn's end, so Harness takes the
+    # refusal while the turn still runs (its logged path), not at the
+    # boundary, whichever of its ready branches it polls first.
+    i=0
+    while [ $i -lt 64 ]; do
+      update '{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"."}}'
+      i=$((i+1))
+    done
   else
     emit "{\"id\":$sid,\"error\":{\"code\":-32601,\"message\":\"steering unsupported\"}}"
   fi
