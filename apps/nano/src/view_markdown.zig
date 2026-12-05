@@ -9,6 +9,7 @@ const std = @import("std");
 const nanoui = @import("nanoui");
 const ui = nanoui.ui;
 const theme = @import("theme.zig");
+const hl = @import("highlight.zig");
 const md = @import("markdown.zig");
 const cache_mod = @import("markdown_cache.zig");
 var active_cache: ?*cache_mod.Cache = null;
@@ -662,9 +663,27 @@ fn codeBlock(c: *ui.Context, lang: []const u8, src: []const u8, feedback: *kit.C
             const local = veil_mod.sliceSpans(c.alloc(), code_veils, line_offset, line_offset + l.len);
             break :blk veil_mod.applyVeil(c.alloc(), l.len, raw_spans, local, st.color orelse k.text);
         } else raw_spans;
+        if (hl.language(lang) == .diff) if (diffLineWash(k, l)) |bg| {
+            const row = ui.div(c).wFull().bg(bg).rounded(3);
+            defer row.end();
+            ui.richText(c, if (l.len == 0) " " else l, spans, st);
+            line_offset += l.len + 1;
+            continue;
+        };
         ui.richText(c, if (l.len == 0) " " else l, spans, st);
         line_offset += l.len + 1;
     }
+}
+
+/// Sage/rose wash behind a unified-diff added or removed line. File headers
+/// (`+++`/`---`) stay unwashed. Pulled out so a test can name the tint.
+pub fn diffLineWash(colors: theme.Colors, line: []const u8) ?ui.Color {
+    if (line.len == 0) return null;
+    const add = colors.diff_add.alpha(if (colors.dark) 0.18 else 0.12);
+    const del = colors.diff_del.alpha(if (colors.dark) 0.18 else 0.12);
+    if (line[0] == '+' and !std.mem.startsWith(u8, line, "+++")) return add;
+    if (line[0] == '-' and !std.mem.startsWith(u8, line, "---")) return del;
+    return null;
 }
 
 fn table(c: *ui.Context, block_ix: usize, header: []const md.Inline, rows: []const []const md.Inline) void {

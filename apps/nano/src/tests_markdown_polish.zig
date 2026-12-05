@@ -266,3 +266,75 @@ test "transcript markdown: the compact Worked-for line is quieter than the reply
     t.settle(2);
     try testing.expect(t.containsText("Looking at the synthetic fixtures first."));
 }
+
+fn spanColor(node: Node, needle: []const u8) !ui.Color {
+    const tx = node.content.text;
+    const at = std.mem.indexOf(u8, tx.str, needle) orelse return error.NoNeedle;
+    const lo: u32 = @intCast(at);
+    const hi: u32 = @intCast(at + needle.len);
+    for (tx.spans) |s| {
+        if (s.start <= lo and s.end >= hi) return s.color orelse tx.color;
+    }
+    return tx.color;
+}
+
+fn hasWash(t: *ui.Tester, needle: []const u8, want: ui.Color) bool {
+    const text = textNode(t, needle) catch return false;
+    const tr = text.rect;
+    for (t.ctx.nodes.items) |node| {
+        const bg = node.style.background orelse continue;
+        if (!std.meta.eql(bg, want)) continue;
+        const r = node.rect;
+        if (r.x <= tr.x + 1 and r.y <= tr.y + 1 and r.x + r.w + 1 >= tr.x + tr.w and r.y + r.h + 1 >= tr.y + tr.h) return true;
+    }
+    return false;
+}
+
+test "transcript markdown: a zig fence paints distinct tokens and a diff fence washes added and removed lines" {
+    const themes = @import("themes.zig");
+    const src =
+        \\```zig
+        \\fn next(it: *Iter) ?Row {
+        \\    const n: u32 = 64;
+        \\    return Row.parse(line, "once") catch null; // Il1 O0 {}[]
+        \\}
+        \\```
+        \\
+        \\```diff
+        \\@@ -1,4 +1,4 @@
+        \\ fn load(text: []const u8) ![]Row {
+        \\-    const rows = try parseTwice(text);
+        \\+    const rows = try parseOnce(text);
+        \\```
+    ;
+    try testing.expect(view_markdown.diffLineWash(theme.builtin(true), "+++ a/file") == null);
+    try testing.expect(view_markdown.diffLineWash(theme.builtin(true), "--- a/file") == null);
+    try testing.expect(view_markdown.diffLineWash(theme.builtin(true), "+added") != null);
+    try testing.expect(view_markdown.diffLineWash(theme.builtin(true), "-removed") != null);
+    for ([_][]const u8{ "codegraff-light", "codegraff-dark", "graff-moon" }) |id| {
+        const v = themes.find(id) orelse return error.Missing;
+        var f: Fixture = .{ .colors = v.colors, .src = src };
+        var t: ui.Tester = undefined;
+        try render(&t, &f);
+        defer t.deinit();
+        const k = f.colors;
+        const pal = k.syntax;
+        const zig_fn = try textNode(&t, "fn next");
+        try testing.expect(std.meta.eql(try spanColor(zig_fn, "fn"), pal.keyword));
+        try testing.expect(std.meta.eql(try spanColor(zig_fn, "next"), pal.function));
+        try testing.expect(std.meta.eql(try spanColor(zig_fn, "Iter"), pal.type));
+        try testing.expect(std.meta.eql(try spanColor(zig_fn, "Row"), pal.type));
+        const zig_num = try textNode(&t, "u32 = 64");
+        try testing.expect(std.meta.eql(try spanColor(zig_num, "u32"), pal.type));
+        try testing.expect(std.meta.eql(try spanColor(zig_num, "64"), pal.number));
+        const zig_str = try textNode(&t, "\"once\"");
+        try testing.expect(std.meta.eql(try spanColor(zig_str, "\"once\""), pal.string));
+        try testing.expect(std.meta.eql(try spanColor(zig_str, "// Il1"), pal.comment));
+        const add = k.diff_add.alpha(if (k.dark) 0.18 else 0.12);
+        const del = k.diff_del.alpha(if (k.dark) 0.18 else 0.12);
+        try testing.expect(hasWash(&t, "+    const rows = try parseOnce", add));
+        try testing.expect(hasWash(&t, "-    const rows = try parseTwice", del));
+        try testing.expect(!hasWash(&t, "@@ -1,4 +1,4 @@", add));
+        try testing.expect(!hasWash(&t, "@@ -1,4 +1,4 @@", del));
+    }
+}

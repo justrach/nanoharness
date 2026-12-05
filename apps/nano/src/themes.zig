@@ -396,6 +396,39 @@ test "every bundled theme has a tinted selection wash and Light's text stays rea
     try testing.expect(t.contrast(light.colors.text, light_sel) >= 7);
 }
 
+test "Light, variant A and variant B split dusty syntax roles at 4.5:1 on the code surface" {
+    const t = @import("theme.zig");
+    for ([_][]const u8{ "codegraff-light", "codegraff-dark", "graff-moon" }) |id| {
+        const v = find(id) orelse return error.Missing;
+        const k = v.colors;
+        const surface = over(k.background, k.code_bg);
+        const syn = k.syntax;
+        const roles = [_]Color{ syn.comment, syn.keyword, syn.function, syn.type, syn.string, syn.number };
+        for (roles) |role| try testing.expect(t.contrast(role, surface) >= 4.5);
+        for (roles, 0..) |a, i| for (roles[i + 1 ..]) |b| try testing.expect(!same(a, b));
+        try testing.expect(!same(syn.function, k.accent));
+        try testing.expect(!same(syn.keyword, syn.function));
+        const add_wash = over(surface, k.diff_add.alpha(if (k.dark) 0.18 else 0.12));
+        const del_wash = over(surface, k.diff_del.alpha(if (k.dark) 0.18 else 0.12));
+        try testing.expect(t.contrast(k.text, add_wash) >= 4.5);
+        try testing.expect(t.contrast(k.text, del_wash) >= 4.5);
+    }
+    const light = (find("codegraff-light") orelse return error.Missing).colors.syntax;
+    try testing.expect(same(light.keyword, .hex(0x6e5b42)));
+    try testing.expect(same(light.function, .hex(0x2f5580)));
+    try testing.expect(same(light.type, .hex(0x5a4570)));
+    try testing.expect(same(light.string, .hex(0x3f6a34)));
+    try testing.expect(same(light.number, .hex(0x8a5a16)));
+    try testing.expect(same(light.comment, .hex(0x5a5854)));
+    const dark = (find("codegraff-dark") orelse return error.Missing).colors.syntax;
+    try testing.expect(same(dark.keyword, .hex(0xc4b4d4)));
+    try testing.expect(same(dark.function, .hex(0x70a8c4)));
+    try testing.expect(same(dark.type, .hex(0xd8a894)));
+    try testing.expect(same(dark.string, .hex(0x8fb8a8)));
+    try testing.expect(same(dark.number, .hex(0xc8bc8e)));
+    try testing.expect(same(dark.comment, .hex(0x9a96a5)));
+}
+
 test "a custom theme from the library joins the built-ins, its words made readable" {
     // A made-up family: Codegraff Dark's roles, renamed, with grey text on
     // its near-black grounds that wouldn't read.
