@@ -110,6 +110,10 @@ struct RuntimeConfig {
     /// Harness doesn't hand servers). A different set replaces a parked
     /// run at the next message (mcp-agents A8).
     mcp: String,
+    /// How many changes the person had made through Harness when that set
+    /// was worked out (`HandedSets::generation`): a run from before the
+    /// latest isn't kept when the set can't be told (third visit, A2).
+    mcp_generation: u64,
 }
 
 impl RuntimeConfig {
@@ -124,12 +128,15 @@ impl RuntimeConfig {
             auto_approve: request.auto_approve,
             worktree: request.worktree.clone(),
             mcp: String::new(),
+            mcp_generation: 0,
         }
     }
 
-    /// This configuration, for a run handed the set `mcp` digests.
-    fn with_mcp(mut self, mcp: String) -> Self {
+    /// This configuration, for a run handed the set `mcp` digests, worked
+    /// out at `generation`.
+    fn with_mcp(mut self, mcp: String, generation: u64) -> Self {
         self.mcp = mcp;
+        self.mcp_generation = generation;
         self
     }
 
@@ -151,6 +158,7 @@ impl RuntimeConfig {
         (steers_attachments || request.attachments.is_empty())
             && Self {
                 mcp: String::new(),
+                mcp_generation: 0,
                 ..self.clone()
             } == Self::from_request(harness_id, request)
     }
@@ -1003,7 +1011,7 @@ impl SessionsEngine {
             interrupt: interrupt_token.clone(),
             mcp_servers,
         };
-        let (controls, agent_token, handed_mcp) =
+        let (controls, agent_token, handed_mcp, handed_generation) =
             self.hand_mcp(controls, harness_id, &request.cwd).await;
 
         lock(&self.inner.runs).insert(
@@ -1013,7 +1021,7 @@ impl SessionsEngine {
                 steerable: harness.supports_steering_for(&request),
                 steers_attachments: harness.steers_attachments(),
                 runtime_config: RuntimeConfig::from_request(harness_id, &request)
-                    .with_mcp(handed_mcp),
+                    .with_mcp(handed_mcp, handed_generation),
                 steer_tx,
                 interrupt_token,
                 cancel: cancel_tx,
@@ -1951,42 +1959,54 @@ impl SessionsEngine {
 
     /// The digest of what `harness` would be handed now in `cwd`, when
     /// `chat_id` has a run of it to route to and the agent is handed
-    /// servers in its frame; none otherwise, or when it can't be told.
+    /// servers in its frame; none otherwise, or when it can't be told and
+    /// nothing was changed through Harness since the run was handed its
+    /// set. Can't tell after such a change is the digest of nothing: the
+    /// run, which may hold a server the person just removed or switched
+    /// off, is replaced and the new one handed nothing (third visit, A2).
     async fn current_mcp(&self, chat_id: &str, harness_id: HarnessId, cwd: &str) -> Option<String> {
         let sets = self.inner.mcp_agents.get()?;
         if !harness_proto::mcp_agents::hands_in_frame(harness_id) {
             return None;
         }
-        let parked = lock(&self.inner.runs)
+        let handed_at = lock(&self.inner.runs)
             .get(chat_id)
-            .is_some_and(|h| h.runtime_config.harness_id == harness_id);
-        if !parked {
-            return None;
-        }
+            .filter(|h| h.runtime_config.harness_id == harness_id)
+            .map(|h| h.runtime_config.mcp_generation)?;
         let cwd = (!cwd.is_empty()).then(|| std::path::Path::new(cwd));
-        sets.for_run(harness_id, cwd).await.map(|h| h.fingerprint)
+        match sets.for_run(harness_id, cwd).await {
+            Some(handed) => Some(handed.fingerprint),
+            None if sets.generation() != handed_at => Some(String::new()),
+            None => None,
+        }
     }
 
     /// A run of an agent handed servers in its frame (mcp-agents A5, A7):
     /// the person's user-level servers join its controls, and its origin
     /// carries a token of its own run instead of the engine's (only while
     /// the engine serves the IPC MCP tier). Returns the controls, that
-    /// token, and the handed set's digest. graff and the rest: unchanged.
+    /// token, the handed set's digest and the generation it was worked out
+    /// at (read before, so a change during it makes the run older). graff
+    /// and the rest: unchanged.
     async fn hand_mcp(
         &self,
         mut controls: RunControls,
         harness_id: HarnessId,
         cwd: &str,
-    ) -> (RunControls, Option<String>, String) {
+    ) -> (RunControls, Option<String>, String, u64) {
         if !harness_proto::mcp_agents::hands_in_frame(harness_id) {
-            return (controls, None, String::new());
+            return (controls, None, String::new(), 0);
         }
-        let handed = match self.inner.mcp_agents.get() {
+        let (handed, generation) = match self.inner.mcp_agents.get() {
             Some(sets) => {
+                let generation = sets.generation();
                 let cwd = (!cwd.is_empty()).then(|| std::path::Path::new(cwd));
-                sets.for_run(harness_id, cwd).await.unwrap_or_default()
+                (
+                    sets.for_run(harness_id, cwd).await.unwrap_or_default(),
+                    generation,
+                )
             }
-            None => crate::mcp_agents::Handed::default(),
+            None => (crate::mcp_agents::Handed::default(), 0),
         };
         controls.mcp_servers.extend(handed.servers);
         let token = self
@@ -1998,7 +2018,7 @@ impl SessionsEngine {
         if let Some(origin) = controls.origin.as_mut() {
             origin.ipc_token = token.clone();
         }
-        (controls, token, handed.fingerprint)
+        (controls, token, handed.fingerprint, generation)
     }
 
     fn is_live(&self, chat_id: &str, run_id: &str) -> bool {

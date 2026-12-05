@@ -50,11 +50,20 @@ pub struct Handed {
 /// graff's states, kept for [`STATUS_REUSE`] while what they depend on is
 /// the same: the user file's bytes and graff's switch file's
 /// (`mcp-state.json`, where `graff mcp enable|disable` keeps a server's
-/// switch). None when graff failed or hung.
+/// switch). Only an answer is kept: a failure is asked again next time
+/// (third visit, A2).
 struct Cached {
     key: [u8; 32],
     at: Instant,
-    rows: Option<Vec<McpServerRow>>,
+    rows: Vec<McpServerRow>,
+}
+
+/// The reused states, and how many times the person changed a server
+/// through Harness ([`HandedSets::forget_states`]).
+#[derive(Default)]
+struct States {
+    cached: Option<Cached>,
+    generation: u64,
 }
 
 /// Works out the handed sets for one engine.
@@ -62,7 +71,7 @@ pub struct HandedSets {
     graff_home: PathBuf,
     /// Where the agents' own configs live (the person's home).
     home: PathBuf,
-    cached: Mutex<Option<Cached>>,
+    states: Mutex<States>,
 }
 
 impl HandedSets {
@@ -70,7 +79,7 @@ impl HandedSets {
         Self {
             graff_home,
             home,
-            cached: Mutex::new(None),
+            states: Mutex::default(),
         }
     }
 
@@ -86,8 +95,24 @@ impl HandedSets {
     /// Drops graff's reused states: the person changed a server through
     /// Harness (switched, added, removed, signed in), so the next start
     /// asks graff again rather than hand what was true before.
+    ///
+    /// Also counts the change ([`Self::generation`]): an answer graff gave
+    /// to a question asked before it isn't kept (A3), and a run handed its
+    /// set before it can't be kept when graff can't say what it should
+    /// have now (A2).
     pub fn forget_states(&self) {
-        *self.cached.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        let mut states = self.states();
+        states.cached = None;
+        states.generation += 1;
+    }
+
+    /// How many times the person changed a server through Harness.
+    pub fn generation(&self) -> u64 {
+        self.states().generation
+    }
+
+    fn states(&self) -> std::sync::MutexGuard<'_, States> {
+        self.states.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// What a run of `harness` in `cwd` is handed. Nothing for an agent
@@ -158,8 +183,10 @@ impl HandedSets {
     /// graff's states for the user file `bytes` holds: reused while those
     /// bytes and graff's switch file are the same, nothing was changed
     /// through Harness, and [`STATUS_REUSE`] hasn't passed; else asked for,
-    /// bounded by [`STATUS_BOUND`].
+    /// bounded by [`STATUS_BOUND`]. A failure is never kept, and neither is
+    /// an answer to a question asked before a change through Harness.
     async fn status_rows(&self, bytes: &[u8]) -> Option<Vec<McpServerRow>> {
+        let asked_at = self.generation();
         let switch_file = self.switch_file();
         let switches = off_worker(move || read_user_file(&switch_file).ok().flatten()).await?;
         let mut digest = Sha256::new();
@@ -176,12 +203,12 @@ impl HandedSets {
         }
         let key: [u8; 32] = digest.finalize().into();
         {
-            let cached = self.cached.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(c) = cached.as_ref()
+            let states = self.states();
+            if let Some(c) = states.cached.as_ref()
                 && c.key == key
                 && c.at.elapsed() < STATUS_REUSE
             {
-                return c.rows.clone();
+                return Some(c.rows.clone());
             }
         }
         let rows = crate::mcp_servers::list_within(&self.graff_home, None, &[], STATUS_BOUND)
@@ -195,11 +222,16 @@ impl HandedSets {
                 "graff's MCP server states are unavailable; no servers handed"
             );
         }
-        *self.cached.lock().unwrap_or_else(|e| e.into_inner()) = Some(Cached {
-            key,
-            at: Instant::now(),
-            rows: rows.clone(),
-        });
+        let mut states = self.states();
+        if let Some(rows) = &rows
+            && states.generation == asked_at
+        {
+            states.cached = Some(Cached {
+                key,
+                at: Instant::now(),
+                rows: rows.clone(),
+            });
+        }
         rows
     }
 
