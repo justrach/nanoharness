@@ -707,4 +707,117 @@ mod tests {
             assert_eq!(names(broken), None, "{broken:?}");
         }
     }
+
+    /// Reads `text` on a thread of its own and returns what it named and
+    /// how long it took; a read still running after `bound` fails the test
+    /// there (the thread is left to the process's exit).
+    fn timed(
+        what: &str,
+        text: String,
+        bound: std::time::Duration,
+    ) -> (Option<Vec<String>>, std::time::Duration) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let started = std::time::Instant::now();
+            let got = names(&text);
+            let _ = tx.send((got, started.elapsed()));
+        });
+        rx.recv_timeout(bound)
+            .unwrap_or_else(|_| panic!("{what}: the read took longer than {bound:?}"))
+    }
+
+    /// `head`, then `line` repeated up to `size` bytes.
+    fn filled(head: &str, line: &str, size: usize) -> String {
+        let mut text = String::with_capacity(size);
+        text.push_str(head);
+        while text.len() + line.len() <= size {
+            text.push_str(line);
+        }
+        text
+    }
+
+    /// A1 (third visit, the shape): reading Grok's config is linear in the
+    /// file's size. A file just under the 1 MB cap whose keys are as deep
+    /// as the reader takes (a 32-part header, 32-part dotted keys, arrays
+    /// at that depth) reads within a generous multiple of a plain file of
+    /// the same size, and within a hard bound; a key deeper than that, or a
+    /// part longer than 4 KiB, is refused at once. The reader used to keep
+    /// every prefix of every key path, so a deep header cost each later
+    /// line its whole depth again (quadratic or worse): a cloned
+    /// repository's `.grok/config.toml` could hang the engine.
+    #[test]
+    fn a_deep_or_long_key_near_the_size_cap_reads_in_time_linear_in_the_file() {
+        const SIZE: usize = 1000 * 1024;
+        const HARD: std::time::Duration = std::time::Duration::from_secs(5);
+        let part = "a".repeat(30);
+        let deep = |n: usize| vec![part.as_str(); n].join(".");
+        let plain = filled("[mcp_servers.acme-wiki]\n", "x = 1\n", SIZE);
+        let base = (0..3)
+            .map(|_| timed("a plain file", plain.clone(), HARD).1)
+            .min()
+            .unwrap();
+        let cases = [
+            (
+                "a 32-part header, then plain lines",
+                filled(
+                    &format!("[mcp_servers.acme-deep.{}]\n", deep(30)),
+                    "x = 1\n",
+                    SIZE,
+                ),
+                Some(vec!["acme-deep".to_string()]),
+            ),
+            (
+                "32-part dotted keys on every line",
+                filled(
+                    "[mcp_servers]\n",
+                    &format!("acme-dot.{} = 1\n", deep(30)),
+                    SIZE,
+                ),
+                Some(vec!["acme-dot".to_string()]),
+            ),
+            (
+                "arrays 32 parts deep on every line",
+                filled(
+                    "[mcp_servers.acme-arr]\n",
+                    &format!("{} = [1, {{ k = 1 }}]\n", deep(31)),
+                    SIZE,
+                ),
+                Some(vec!["acme-arr".to_string()]),
+            ),
+            (
+                "a 3000-part header, then plain lines",
+                filled(
+                    &format!("[mcp_servers.{}]\n", vec!["a"; 2999].join(".")),
+                    "x = 1\n",
+                    SIZE,
+                ),
+                None,
+            ),
+            (
+                "a 33-part dotted key",
+                format!("mcp_servers.acme.{} = 1\n", deep(31)),
+                None,
+            ),
+            (
+                "a key part past 4 KiB",
+                format!("[mcp_servers.\"{}\"]\n", "a".repeat(4097)),
+                None,
+            ),
+        ];
+        let limit = (base * 10).max(std::time::Duration::from_millis(50));
+        for (what, text, want) in cases {
+            let (got, took) = timed(what, text, HARD);
+            assert_eq!(got, want, "{what}");
+            assert!(
+                took <= limit,
+                "{what}: {took:?}, past ten times a plain file's {base:?}"
+            );
+        }
+        // A part of 4 KiB exactly is read (a long project path as a key).
+        let long = format!(
+            "[projects.\"{}\"]\n[mcp_servers.acme-wiki]\n",
+            "a".repeat(4096)
+        );
+        assert_eq!(names(&long), Some(vec!["acme-wiki".to_string()]));
+    }
 }
