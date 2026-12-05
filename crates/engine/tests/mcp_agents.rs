@@ -1359,3 +1359,181 @@ async fn another_agents_config_is_read_for_names_only() {
     }
     w.shutdown().await;
 }
+
+// ------------------------------------------------------------------ breaker
+
+/// Every RPC method there is (`harness_rpc::methods`, read from its source
+/// so a method added later is covered too).
+fn every_method() -> Vec<String> {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../rpc/src/lib.rs");
+    let text = std::fs::read_to_string(path).unwrap();
+    let block = text
+        .split_once("pub mod methods {")
+        .expect("the methods module")
+        .1;
+    let block = &block[..block.find("\n}").expect("its end")];
+    let names: Vec<String> = block
+        .lines()
+        .filter_map(|line| {
+            let rest = line.trim().strip_prefix("pub const ")?;
+            let value = rest.split_once("= \"")?.1;
+            Some(value.split_once('"')?.0.to_string())
+        })
+        .collect();
+    assert!(names.len() > 150, "read {} methods", names.len());
+    assert!(names.iter().any(|m| m == methods::PROPOSE_MCP_SERVER));
+    names
+}
+
+/// EA-18 (breaker): a run's token is refused every method but
+/// `ProposeMcpServer`, not only the fifteen EA-6 names: each one there is,
+/// with its own chat as the chat.
+#[tokio::test]
+async fn a_run_token_is_refused_every_method_but_propose() {
+    let w = World::new().await;
+    let token = token_of(&w.start(CHAT, HarnessId::Grok).await);
+    let service = w
+        .core
+        .agent_token_service(&token)
+        .expect("the run's token reaches a service");
+    let mut allowed = Vec::new();
+    for method in every_method() {
+        if method == methods::PROPOSE_MCP_SERVER {
+            continue;
+        }
+        let params = json!({ "chatId": CHAT, "id": "call-any", "text": "synthetic" });
+        match service.handle(&method, params).await {
+            Err(e) if e.to_string().contains("not permitted") => {}
+            other => allowed.push(format!("{method}: {:?}", other.map(|_| "ok"))),
+        }
+    }
+    assert!(allowed.is_empty(), "not refused:\n{}", allowed.join("\n"));
+    w.shutdown().await;
+}
+
+impl World {
+    /// The person's message to `id` in `chat`; returns the run it went to.
+    async fn send(&self, chat: &str, id: HarnessId) -> String {
+        self.core
+            .sessions
+            .dispatch(chat, id, run_request(&self.project), None)
+            .await
+            .unwrap()
+    }
+
+    /// Starts a turn of `id` in `chat` and returns its run.
+    async fn start_run(&self, chat: &str, id: HarnessId) -> String {
+        let agent = self.agent(id);
+        let before = agent.runs().len();
+        let run = self.send(chat, id).await;
+        wait_for(|| agent.runs().len() > before, "the agent to start").await;
+        wait_for(
+            || self.core.sessions.turn_in_flight(chat),
+            "the turn to be running",
+        )
+        .await;
+        run
+    }
+}
+
+/// EA-19 (breaker): a parked run is kept, by its run, not by a count of
+/// runs that a replacement may not have reached yet: with nothing changed
+/// (Grok), for graff whatever changed (it reads its files itself), and for
+/// Grok when the set can't be told (the user file changed while graff
+/// fails): a passing graff failure must not restart an agent without its
+/// servers.
+#[tokio::test]
+async fn a_parked_run_is_kept_when_nothing_changed_for_graff_and_when_the_set_cant_be_told() {
+    let w = World::new().await;
+    let grok = w.start_run(CHAT, HarnessId::Grok).await;
+    w.end_turn(CHAT, HarnessId::Grok).await;
+    assert_eq!(w.send(CHAT, HarnessId::Grok).await, grok, "unchanged");
+    w.end_turn(CHAT, HarnessId::Grok).await;
+
+    let graff = w.start_run(OTHER_CHAT, HarnessId::Graff).await;
+    w.end_turn(OTHER_CHAT, HarnessId::Graff).await;
+    add_user_server("acme-notes", r#"{ "command": "acme-notes-mcp" }"#);
+    assert_eq!(w.send(OTHER_CHAT, HarnessId::Graff).await, graff, "graff");
+
+    // Grok's set can't be told now: the file differs from the one graff
+    // was asked about, and graff fails.
+    std::fs::write(graff_home().join("status-fails"), "").unwrap();
+    assert_eq!(
+        w.send(CHAT, HarnessId::Grok).await,
+        grok,
+        "a set that can't be told keeps the parked run"
+    );
+    w.shutdown().await;
+}
+
+/// EA-20 (breaker): a server in the user file that graff's states don't
+/// list isn't handed: nothing says it's user-level, on, or free of a
+/// sign-in.
+#[tokio::test]
+async fn a_user_server_graff_doesnt_list_is_not_handed() {
+    let w = World::new().await;
+    let path = graff_home().join(".codegraff/mcp.json");
+    let mut config: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    config["mcpServers"]["acme-unlisted"] = json!({ "command": "acme-unlisted-mcp" });
+    std::fs::write(&path, config.to_string()).unwrap();
+    let seen = w.start(CHAT, HarnessId::Grok).await;
+    assert_eq!(names(&seen.servers), ["acme-board", "acme-wiki"]);
+    w.shutdown().await;
+}
+
+/// EA-21 (breaker): the agent's own server named in its project file wins
+/// too, for the run in that project and in Settings' list for it.
+#[tokio::test]
+async fn an_agents_own_server_in_its_project_file_wins_in_the_run_and_in_settings() {
+    let w = World::new().await;
+    let grok = w.project.join(".grok");
+    std::fs::create_dir_all(&grok).unwrap();
+    std::fs::write(
+        grok.join("config.toml"),
+        "[mcp_servers.acme-wiki]\ncommand = \"acme-wiki-of-the-project\"\n",
+    )
+    .unwrap();
+    let seen = w.start(CHAT, HarnessId::Grok).await;
+    assert_eq!(names(&seen.servers), ["acme-board"]);
+    let rows = w
+        .person
+        .call(methods::LIST_MCP_SERVERS, json!({ "cwd": w.project }))
+        .await
+        .expect("ListMcpServers");
+    let wiki = rows
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["name"] == "acme-wiki")
+        .expect("acme-wiki is listed");
+    let for_grok = wiki["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["agent"] == "grok")
+        .expect("a decision for Grok");
+    assert_eq!(
+        for_grok,
+        &json!({ "agent": "grok", "decision": "withhold", "reason": "agent_has_own" })
+    );
+    w.shutdown().await;
+}
+
+/// DE-1 (breaker, defect): A8 replaces a PARKED run whose set changed. A
+/// message sent while the turn is still running is a steer; the set
+/// changing meanwhile (the person adding a server in Settings, or adding
+/// the very one this agent proposed) must not interrupt the turn that is
+/// working: the message goes to the running run.
+#[tokio::test]
+async fn a_message_while_the_turn_runs_steers_it_even_when_the_set_changed() {
+    let w = World::new().await;
+    let running = w.start_run(CHAT, HarnessId::Grok).await;
+    add_user_server("acme-notes", r#"{ "command": "acme-notes-mcp" }"#);
+    assert_eq!(
+        w.send(CHAT, HarnessId::Grok).await,
+        running,
+        "the working turn was replaced, not steered"
+    );
+    assert_eq!(w.agent(HarnessId::Grok).runs().len(), 1);
+    w.shutdown().await;
+}
