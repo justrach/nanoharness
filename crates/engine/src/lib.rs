@@ -650,6 +650,30 @@ impl EngineCore {
         None
     }
 
+    /// The local IPC listener's bearers and the services they reach, as the
+    /// engine serves them: the admin token, the engine-wide MCP token (the
+    /// scoped `McpScopedRpc`), and every live run's own token
+    /// ([`Self::agent_token_service`]).
+    pub fn ipc_auth(
+        &self,
+        admin_token: String,
+        admin_service: std::sync::Arc<dyn harness_rpc::RpcService>,
+        mcp_token: String,
+    ) -> harness_rpc::IpcAuth {
+        let mcp_service: std::sync::Arc<dyn harness_rpc::RpcService> =
+            std::sync::Arc::new(rpc::McpScopedRpc::new(
+                self.rpc_service_arriving(crate::doc_host::Arrival::AgentToken),
+            ));
+        harness_rpc::IpcAuth {
+            admin_token,
+            admin_service,
+            mcp_token,
+            mcp_service,
+            // STUB (mcp-agents A7): the engine's live run tokens.
+            run_tokens: None,
+        }
+    }
+
     /// Revoke every account-scoped transport before any slower graceful
     /// draining. Connected sockets remain authorized by their handshake, so
     /// clearing credentials alone is not a security boundary.

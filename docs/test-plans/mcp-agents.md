@@ -394,11 +394,19 @@ on the base.
 | ZU-4 | An engine whose rows have no `agents`; then one whose rows do | No "Used by", "Not given" or page line; then some | UI tree | `mcp agents ui: an engine that doesn't say what agents get draws no agent lines at all` | the second half |
 | ZU-5 | Compares the controls without and with the lines; leaves for Appearance and returns | The same controls; the lines still there | UI tree, state | `mcp agents ui: the agent lines add no control, and stay through leaving Settings and coming back` | no lines |
 | MS-A1 | Renders the page in a window and fullscreen, Light and Dark; checks the lines; opens acme-board | Snaps `mcp-agents-window`, `mcp-agents-fullscreen` (Before on the base, After once drawn), then the page lines, two "Used by" lines, no per-row Exo line, the drawer's two lines in fullscreen and in the window | scene | `scenes/mcp-agents.json`, `scenes/mcp-agents-dark.json` | "step 7: not drawn: graff, Grok, Devin, Hermes and Antigravity can propose a server in their chats. Only you can add it." |
+| AA-14 | (implementer's) Synthetic Grok and Hermes files whose server holds a command, arguments and an env value | Only the name comes back; no log line holds the value or the command | adapter, privacy | `only_server_names_come_back_from_an_agents_own_file` | stub: no names |
+| EA-14 | (implementer's, open question 6) The IPC listener as the engine builds it (`EngineCore::ipc_auth`); a live Grok run's token; the run stopped | Accepted and narrow ("not permitted" for a list); refused after the run; a connection opened during the run can't act after it; the engine's MCP token unchanged | engine, refusal, state | `the_engines_ipc_listener_takes_a_runs_token_only_while_the_run_lives` | stub: `run_tokens` none |
+| EA-15 | (implementer's) A user file with an entry that doesn't read, 40 more servers, over 64 KB | Every other server handed, values intact | engine, failure | `a_bad_entry_or_a_file_past_the_paste_limits_drops_nothing_else` | nothing handed |
+| EA-16 | (implementer's) Six messages to a parked Grok, the user file unchanged | Routed each time; graff asked for its states at least once and at most a third as often as messages (once, with the cache) | engine, performance | `an_unchanged_set_asks_graff_once_not_on_every_message` | graff never asked |
+| EA-17 | (implementer's) Grok's own acme-wiki holds a command, an argument and an env value | Grok isn't handed acme-wiki; the value and command reach no reply, handed server or engine file | engine, privacy | `another_agents_config_is_read_for_names_only` | nothing handed |
 | Re-run | slice 1's and 2's guards | MR-1, MR-2, BK-12 (`mcp_server_config`), slice 2's engine suite (`Arrival`, the human-only gate), the proto vectors, every Zig test named "mcp", the browse relay's unit tests, `--test acp` | all | see "Commands" | still pass |
 
 Sizes: rule and vector 6 (1 guard), adapter 8 (1 guard), rpc 1, engine 15
 (2 guards), tool 5, UI words 3, UI tree 5, scene 2 files. 43 tests, 39
 failing on the base for the reason in the last column, 4 guards passing.
+The implementer added AA-14 and EA-14 to EA-17 (five tests, each failing
+on the test author's stubs for the reason given), committed before the
+implementation.
 
 ## Implementer notes (not pinned)
 

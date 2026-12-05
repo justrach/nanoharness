@@ -619,3 +619,33 @@ fn each_agents_own_servers_are_read_from_its_own_files() {
     // The positive half is what fails on the stub.
     assert!(!read(HarnessId::Grok).is_empty());
 }
+
+/// AA-14: only the names are read from another agent's file: what its
+/// servers hold (commands, arguments, env values) comes back nowhere and
+/// is logged nowhere.
+#[test]
+fn only_server_names_come_back_from_an_agents_own_file() {
+    const OWN_SECRET: &str = "synthetic-own-config-secret";
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("home");
+    write(
+        &home,
+        ".grok/config.toml",
+        &format!(
+            "[mcp_servers.acme-wiki]\ncommand = \"acme-wiki-of-its-own\"\nargs = [\"--key\", \"{OWN_SECRET}\"]\n\n[mcp_servers.acme-wiki.env]\nACME_OWN = \"{OWN_SECRET}\"\n"
+        ),
+    );
+    write(
+        &home,
+        ".hermes/config.yaml",
+        &format!("mcp_servers:\n  acme-wiki:\n    command: acme-wiki-of-its-own\n    env:\n      ACME_OWN: {OWN_SECRET}\n"),
+    );
+    logs();
+    let grok = own_server_names(HarnessId::Grok, &home, None);
+    let hermes = own_server_names(HarnessId::Hermes, &home, None);
+    assert_eq!(grok, ["acme-wiki"]);
+    assert_eq!(hermes, ["acme-wiki"]);
+    let logged = String::from_utf8_lossy(&logs().lock().unwrap()).into_owned();
+    assert!(!logged.contains(OWN_SECRET), "a log line carries it");
+    assert!(!logged.contains("acme-wiki-of-its-own"), "a log line carries it");
+}

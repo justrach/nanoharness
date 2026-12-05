@@ -1185,3 +1185,173 @@ async fn listed_servers_say_what_each_agent_gets() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     w.shutdown().await;
 }
+
+// ------------------------------------------------------------------ implementer's
+
+/// EA-14 (open question 6): the engine's IPC listener, built as the engine
+/// builds it (`EngineCore::ipc_auth`), takes a live run's token and reaches
+/// that run's narrow service; refuses it once the run has ended; and a
+/// connection opened while the run lived can't act after it ended. The
+/// engine-wide MCP token is unchanged.
+#[tokio::test]
+async fn the_engines_ipc_listener_takes_a_runs_token_only_while_the_run_lives() {
+    let w = World::new().await;
+    let token = token_of(&w.start(CHAT, HarnessId::Grok).await);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let auth = w.core.ipc_auth(
+        "synthetic-admin-token".into(),
+        w.core.rpc_service(),
+        ENGINE_TOKEN.into(),
+    );
+    tokio::spawn(harness_rpc::serve_ws_listener_authenticated(listener, auth));
+    let url = format!("ws://127.0.0.1:{port}");
+
+    let run = harness_rpc::connect_ws_with_bearer(&url, Some(&token))
+        .await
+        .expect("a live run's token is accepted");
+    let err = run
+        .call(methods::LIST_MCP_SERVERS, json!({}))
+        .await
+        .expect_err("the run's service lists nothing");
+    assert!(err.to_string().contains("not permitted"), "{err}");
+    let engine = harness_rpc::connect_ws_with_bearer(&url, Some(ENGINE_TOKEN))
+        .await
+        .expect("the engine's MCP token is unchanged");
+    assert!(engine.call(methods::LOCAL_DEVICE, json!({})).await.is_ok());
+
+    w.core.sessions.interrupt(CHAT).await.ok();
+    wait_for(
+        || w.core.agent_token_service(&token).is_none(),
+        "the stopped run's token to die",
+    )
+    .await;
+    assert!(
+        harness_rpc::connect_ws_with_bearer(&url, Some(&token))
+            .await
+            .is_err(),
+        "a run's token dies with its run"
+    );
+    assert!(
+        run.call(
+            methods::PROPOSE_MCP_SERVER,
+            json!({ "chatId": CHAT, "id": "call-late", "text": "npx -y @acme/notes-mcp" }),
+        )
+        .await
+        .is_err(),
+        "a connection opened during the run can't act after it"
+    );
+    w.shutdown().await;
+}
+
+/// EA-15: the user file is read entry by entry: an entry that doesn't read,
+/// and a file past the paste parser's limits (over 64 KB, more than 32
+/// servers), drop nothing else.
+#[tokio::test]
+async fn a_bad_entry_or_a_file_past_the_paste_limits_drops_nothing_else() {
+    let w = World::new().await;
+    let mut config: Value = serde_json::from_str(USER_CONFIG).unwrap();
+    let servers = config["mcpServers"].as_object_mut().unwrap();
+    servers.insert("acme-bad".into(), json!({ "command": 42 }));
+    let mut rows = status_rows();
+    rows.as_array_mut()
+        .unwrap()
+        .push(row("acme-bad", "global", "stdio", "none", true));
+    let mut pads = Vec::new();
+    for i in 0..40 {
+        let name = format!("acme-pad-{i:02}");
+        servers.insert(
+            name.clone(),
+            json!({ "command": "acme-pad-mcp", "args": ["x".repeat(2048)] }),
+        );
+        rows.as_array_mut()
+            .unwrap()
+            .push(row(&name, "global", "stdio", "none", true));
+        pads.push(name);
+    }
+    let text = config.to_string();
+    assert!(text.len() > 64 * 1024, "past the paste limit: {}", text.len());
+    std::fs::write(graff_home().join(".codegraff/mcp.json"), text).unwrap();
+    graff_status(rows);
+
+    let seen = w.start(CHAT, HarnessId::Grok).await;
+    let handed = by_name(&seen.servers);
+    let mut want: Vec<String> = vec!["acme-board".into(), "acme-wiki".into()];
+    want.extend(pads);
+    want.sort();
+    assert_eq!(handed.keys().cloned().collect::<Vec<_>>(), want);
+    assert_eq!(handed["acme-wiki"], wiki());
+    assert_eq!(handed["acme-board"], board());
+    w.shutdown().await;
+}
+
+fn graff_status_calls() -> usize {
+    let log = std::fs::read_to_string(graff_home().join("graff-calls.log")).unwrap_or_default();
+    log.lines().filter(|l| *l == "arg:status").count()
+}
+
+/// EA-16 (performance, the shape): the handed set's fingerprint is worked
+/// out on every message to a parked Grok, but graff is asked for its
+/// servers' states once while the user file is unchanged, not once per
+/// message.
+#[tokio::test]
+async fn an_unchanged_set_asks_graff_once_not_on_every_message() {
+    let w = World::new().await;
+    let _ = w.start(CHAT, HarnessId::Grok).await;
+    w.end_turn(CHAT, HarnessId::Grok).await;
+    let messages = 6;
+    for _ in 0..messages {
+        assert_eq!(w.next_message(CHAT, HarnessId::Grok, 1).await, 1, "routed");
+        w.end_turn(CHAT, HarnessId::Grok).await;
+    }
+    let asked = graff_status_calls();
+    assert!(asked >= 1, "graff was asked for the states");
+    assert!(
+        asked * 3 <= messages,
+        "graff was asked {asked} times for {messages} messages"
+    );
+    w.shutdown().await;
+}
+
+/// EA-17: another agent's own config is read for its servers' names only:
+/// its values reach no reply, no handed server and no engine file, while
+/// its name still decides (Grok isn't handed Harness's acme-wiki).
+#[tokio::test]
+async fn another_agents_config_is_read_for_names_only() {
+    const OWN_SECRET: &str = "synthetic-grok-own-secret";
+    let w = World::new().await;
+    let grok = graff_home().join(".grok");
+    std::fs::create_dir_all(&grok).unwrap();
+    std::fs::write(
+        grok.join("config.toml"),
+        format!(
+            "[mcp_servers.acme-wiki]\ncommand = \"acme-wiki-of-its-own\"\nargs = [\"--key\", \"{OWN_SECRET}\"]\n\n[mcp_servers.acme-wiki.env]\nACME_OWN = \"{OWN_SECRET}\"\n"
+        ),
+    )
+    .unwrap();
+    let seen = w.start(CHAT, HarnessId::Grok).await;
+    assert_eq!(names(&seen.servers), ["acme-board"]);
+    assert!(!format!("{:?}", seen.servers).contains("acme-wiki-of-its-own"));
+    let listed = w
+        .person
+        .call(methods::LIST_MCP_SERVERS, json!({ "cwd": w.project }))
+        .await
+        .expect("ListMcpServers")
+        .to_string();
+    assert!(!listed.contains(OWN_SECRET), "{listed}");
+    assert!(!listed.contains("acme-wiki-of-its-own"), "{listed}");
+    w.end_turn(CHAT, HarnessId::Grok).await;
+    let mut stack = vec![w.data_dir.clone()];
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if let Ok(bytes) = std::fs::read(&path) {
+                let text = String::from_utf8_lossy(&bytes);
+                assert!(!text.contains(OWN_SECRET), "{} holds it", path.display());
+            }
+        }
+    }
+    w.shutdown().await;
+}
