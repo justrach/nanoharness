@@ -10,20 +10,21 @@
 //! `protocol/desktop/mcp-propose.json` the words. Nothing here logs the
 //! agent's text: it can hold secrets.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use harness_proto::UserInputQuestion;
 use harness_proto::mcp_paste::{McpAddPreviewReply, McpServerScope, parse_mcp_paste};
 use harness_proto::mcp_propose::{
     ADD_LABEL, CLOSES_BEFORE_PAUSE, DECLINE_LABEL, HEADER, McpProposalCard, McpProposalProblem,
     McpProposalReply, McpProposalServer, QUESTION_ID, REQUEST_PREFIX, WAIT_MS, answer_adds,
-    clean_reason, codes, proposal_key, proposal_words, words,
+    clean_reason, codes, proposal_key, proposal_words, wait_ms, words,
 };
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 use tokio::sync::{Notify, watch};
 
 use crate::mcp_servers::PendingAdds;
@@ -140,13 +141,18 @@ struct ChatProposals {
     open: Option<Arc<Open>>,
     /// Keys (`proposal_key`) of proposals that ended without an add.
     not_added: HashSet<String>,
-    /// How many proposals ended without an add since the person last wrote.
+    /// How many proposals ended in the person's no or a timeout since the
+    /// person last wrote.
     ended: usize,
+    /// The last few finished calls' outcomes, for their resends.
+    finished: FinishedCalls,
 }
 
 /// A proposal waiting for the person.
 struct Open {
     call_id: String,
+    /// What the call asked ([`fingerprint`]): only the same call joins.
+    fingerprint: String,
     callers: AtomicUsize,
     gone: Notify,
     outcome: watch::Sender<Option<McpProposalReply>>,
@@ -201,6 +207,35 @@ impl Proposals {
     }
 }
 
+/// What a call asked, all of it (text, name, scope, reason), hashed: a
+/// call joins an open proposal, or hears a finished one's outcome, only
+/// when its id and this match. Kept in memory only, never shown or logged
+/// (it is derived from the text, which can hold secrets).
+fn fingerprint(p: &ProposeParams) -> String {
+    let scope = match p.scope {
+        None => "",
+        Some(McpServerScope::Project) => "project",
+        Some(McpServerScope::User) => "user",
+    };
+    let mut hash = Sha256::new();
+    for part in [
+        Some(p.text.as_str()),
+        p.name.as_deref(),
+        Some(scope),
+        p.reason.as_deref(),
+    ] {
+        match part {
+            Some(part) => {
+                hash.update([1u8]);
+                hash.update((part.len() as u64).to_le_bytes());
+                hash.update(part.as_bytes());
+            }
+            None => hash.update([0u8]),
+        }
+    }
+    hash.finalize().iter().map(|b| format!("{b:02x}")).collect()
+}
+
 /// The parser's (or Settings' name-in-use) problem, in its own code and
 /// words.
 fn paste_problem(problem: harness_proto::mcp_paste::McpPasteError) -> McpProposalReply {
@@ -235,13 +270,25 @@ pub async fn propose(
 ) -> Result<McpProposalReply, EngineError> {
     let state = sessions.mcp_proposals();
     let chat_id = p.chat_id.clone();
+    let fingerprint = fingerprint(&p);
 
-    // The same call resent (the tool server's retry) joins the open one.
-    let open = state.with(&chat_id, |c| c.open.clone());
+    // The same call resent (the tool server's retry) joins the open one, or
+    // hears how it ended if the person already answered (BR-P3). A
+    // different proposal under the same id is not that call (BR-P4).
+    let (open, kept) = state.with(&chat_id, |c| {
+        (
+            c.open.clone(),
+            c.finished.find(&p.id, &fingerprint, Instant::now()),
+        )
+    });
     if let Some(open) = &open
         && open.call_id == p.id
+        && open.fingerprint == fingerprint
     {
         return Ok(Caller::new(open.clone()).outcome().await);
+    }
+    if let Some(reply) = kept {
+        return Ok(reply);
     }
     if !sessions.turn_in_flight(&chat_id) {
         return Ok(refused(codes::NO_TURN, words::NO_TURN));
@@ -320,13 +367,16 @@ pub async fn propose(
     let (outcome, _) = watch::channel(None);
     let open = Arc::new(Open {
         call_id: p.id.clone(),
+        fingerprint: fingerprint.clone(),
         callers: AtomicUsize::new(0),
         gone: Notify::new(),
         outcome,
     });
     let caller = Caller::new(open.clone());
     let claimed = state.with(&chat_id, |c| match &c.open {
-        Some(other) if other.call_id == p.id => Err(Some(other.clone())),
+        Some(other) if other.call_id == p.id && other.fingerprint == fingerprint => {
+            Err(Some(other.clone()))
+        }
         Some(_) => Err(None),
         None => {
             c.open = Some(open.clone());
@@ -351,7 +401,7 @@ pub async fn propose(
         return Ok(refused(codes::NO_TURN, words::NO_TURN));
     };
 
-    let wait = Duration::from_millis(p.wait_ms.unwrap_or(WAIT_MS).min(WAIT_MS));
+    let wait = Duration::from_millis(wait_ms(p.wait_ms, WAIT_MS));
     tokio::spawn(drive(
         sessions.clone(),
         graff_home,
@@ -443,17 +493,31 @@ async fn drive(
     };
     // Answered too: the transcript shows it closed before the agent hears.
     sessions.close_engine_question(&chat_id, &request_id);
-    let added = matches!(
+    // Only the person's no (Don't add, a dismissal) and a timeout count
+    // against the server and toward the pause; a call that went away, a
+    // stop or the turn ending don't (P7), nor does a yes.
+    let counts = matches!(
         reply,
-        McpProposalReply::Added { .. } | McpProposalReply::Failed { .. }
+        McpProposalReply::Declined | McpProposalReply::TimedOut
     );
+    // What the person (or the wait) decided is kept for the call's resend;
+    // a withdrawal isn't: a resend after it is asked again (or refused).
+    let kept = !matches!(reply, McpProposalReply::Withdrawn { .. });
     sessions.mcp_proposals().with(&chat_id, |c| {
         if c.open.as_ref().is_some_and(|o| Arc::ptr_eq(o, &open)) {
             c.open = None;
         }
-        if !added {
+        if counts {
             c.not_added.insert(key);
             c.ended += 1;
+        }
+        if kept {
+            c.finished.record(
+                &open.call_id,
+                &open.fingerprint,
+                reply.clone(),
+                Instant::now(),
+            );
         }
     });
     let _ = open.outcome.send(Some(reply));
@@ -492,28 +556,57 @@ pub const FINISHED_MAX: usize = 8;
 /// answer (BR-P3). Bounded: at most [`FINISHED_MAX`], each for
 /// [`FINISHED_KEEP`].
 #[derive(Default)]
-pub struct FinishedCalls {}
+pub struct FinishedCalls {
+    calls: VecDeque<Finished>,
+}
+
+struct Finished {
+    call_id: String,
+    fingerprint: String,
+    at: Instant,
+    reply: McpProposalReply,
+}
 
 impl FinishedCalls {
     /// Keeps `reply` for the call `call_id` that asked `fingerprint`.
     pub fn record(
         &mut self,
-        _call_id: &str,
-        _fingerprint: &str,
-        _reply: McpProposalReply,
-        _now: std::time::Instant,
+        call_id: &str,
+        fingerprint: &str,
+        reply: McpProposalReply,
+        now: Instant,
     ) {
+        self.forget_before(now);
+        while self.calls.len() >= FINISHED_MAX {
+            self.calls.pop_front();
+        }
+        self.calls.push_back(Finished {
+            call_id: call_id.to_string(),
+            fingerprint: fingerprint.to_string(),
+            at: now,
+            reply,
+        });
     }
 
     /// The kept outcome of the same call (same id, same ask), if it is
     /// still kept at `now`.
     pub fn find(
         &mut self,
-        _call_id: &str,
-        _fingerprint: &str,
-        _now: std::time::Instant,
+        call_id: &str,
+        fingerprint: &str,
+        now: Instant,
     ) -> Option<McpProposalReply> {
-        None
+        self.forget_before(now);
+        self.calls
+            .iter()
+            .find(|f| f.call_id == call_id && f.fingerprint == fingerprint)
+            .map(|f| f.reply.clone())
+    }
+
+    /// Drops every outcome kept for `FINISHED_KEEP` or longer at `now`.
+    fn forget_before(&mut self, now: Instant) {
+        self.calls
+            .retain(|f| now.saturating_duration_since(f.at) < FINISHED_KEEP);
     }
 }
 
