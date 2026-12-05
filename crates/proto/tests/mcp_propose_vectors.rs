@@ -284,7 +284,9 @@ fn an_argument_with_spaces_reads_as_one_argument_in_the_words() {
 #[test]
 fn each_command_line_reads_as_the_vector_says() {
     let v = vectors();
-    let cases = v["commandLines"]["cases"].as_array().expect("commandLines.cases");
+    let cases = v["commandLines"]["cases"]
+        .as_array()
+        .expect("commandLines.cases");
     assert!(!cases.is_empty());
     for case in cases {
         let name = case["name"].as_str().unwrap();

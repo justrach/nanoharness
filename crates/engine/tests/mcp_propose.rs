@@ -2581,7 +2581,10 @@ async fn a_relayed_dismissal_of_a_proposal_is_refused_and_leaves_it_open() {
         "another device's relayed dismissal"
     );
     tokio::time::sleep(Duration::from_millis(200)).await;
-    assert!(!w.resolved(&request_id), "the dismissal closed the question");
+    assert!(
+        !w.resolved(&request_id),
+        "the dismissal closed the question"
+    );
     assert!(call.finished().is_none(), "{:?}", call.finished());
     assert_eq!(w.status(), Some(SessionStatus::AwaitingInput));
     w.person_answers(&request_id, &q.id, &[DECLINE_LABEL]).await;
