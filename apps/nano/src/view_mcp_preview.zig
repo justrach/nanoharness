@@ -106,26 +106,9 @@ pub fn noteOf(code: []const u8) ?Note {
     return null;
 }
 
-/// `command args…` as a person would type it, quoting an argument with a
-/// space or a shell character in it.
+/// `command args…` as one line (see `formatCommandLine`), for drawing.
 pub fn commandLine(c: *ui.Context, command: []const u8, args: []const json.Value) []const u8 {
-    var out: std.ArrayList(u8) = .empty;
-    const ar = c.alloc();
-    out.appendSlice(ar, command) catch return command;
-    for (args) |arg| {
-        if (arg != .string) continue;
-        out.append(ar, ' ') catch break;
-        const plain = arg.string.len > 0 and std.mem.indexOfAny(u8, arg.string, " \t'\"\\;|&<>`$()*?#~") == null;
-        if (plain) {
-            out.appendSlice(ar, arg.string) catch break;
-        } else {
-            const q: u8 = if (std.mem.indexOfScalar(u8, arg.string, '\'') == null) '\'' else '"';
-            out.append(ar, q) catch break;
-            out.appendSlice(ar, arg.string) catch break;
-            out.append(ar, q) catch break;
-        }
-    }
-    return out.items;
+    return formatCommandLine(c.alloc(), command, args) catch command;
 }
 
 /// `command args…` as one line, each argument reading as one: the rule
@@ -133,10 +116,45 @@ pub fn commandLine(c: *ui.Context, command: []const u8, args: []const json.Value
 /// engine's question words (`harness_proto::mcp_propose::command_line`)
 /// follow too.
 pub fn formatCommandLine(a: std.mem.Allocator, command: []const u8, args: []const json.Value) ![]u8 {
-    _ = a;
-    _ = command;
-    _ = args;
-    return error.Unimplemented;
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(a);
+    try appendWord(a, &out, command);
+    for (args) |arg| {
+        if (arg != .string) continue;
+        try out.append(a, ' ');
+        try appendWord(a, &out, arg.string);
+    }
+    return out.toOwnedSlice(a);
+}
+
+/// A word as it is when plain, else in single quotes with each `'` inside
+/// written `'\''`, as a POSIX shell reads it.
+fn appendWord(a: std.mem.Allocator, out: *std.ArrayList(u8), word: []const u8) !void {
+    if (plainWord(word)) return out.appendSlice(a, word);
+    try out.append(a, '\'');
+    for (word) |ch| {
+        if (ch == '\'') try out.appendSlice(a, "'\\''") else try out.append(a, ch);
+    }
+    try out.append(a, '\'');
+}
+
+/// Non-empty, with no whitespace (any Unicode space), no control character,
+/// no quote, backslash or backtick, and none of `;|&<>$()*?#~!{}[]`. Text
+/// that isn't UTF-8 is never plain.
+fn plainWord(word: []const u8) bool {
+    if (word.len == 0) return false;
+    const view = std.unicode.Utf8View.init(word) catch return false;
+    var it = view.iterator();
+    while (it.nextCodepoint()) |cp| {
+        if (cp < 0x20 or cp == 0x7f or (cp >= 0x80 and cp < 0xa0)) return false;
+        switch (cp) {
+            ' ', '\'', '"', '\\', ';', '|', '&', '<', '>', '`', '$', '(', ')', '*', '?', '#', '~', '!', '{', '}', '[', ']' => return false,
+            // Unicode's other spaces (White_Space), as Rust's char::is_whitespace.
+            0x85, 0xa0, 0x1680, 0x2000...0x200a, 0x2028, 0x2029, 0x202f, 0x205f, 0x3000 => return false,
+            else => {},
+        }
+    }
+    return true;
 }
 
 /// `label: a, b · tail`, or null for no names.
