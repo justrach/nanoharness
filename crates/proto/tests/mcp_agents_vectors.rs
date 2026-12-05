@@ -290,3 +290,88 @@ fn a_handed_sets_fingerprint_follows_every_value_and_holds_none() {
         );
     }
 }
+
+/// MG-R2 (breaker): the fingerprint is order-free over the handed list
+/// itself, not only over a paste (which the parser returns sorted, so
+/// MG-R1's reordered JSON can't tell), and it follows every field that
+/// changes what the agent starts: the command, the URL, an env variable's
+/// name, and where one argument ends and the next begins.
+#[test]
+fn a_handed_sets_fingerprint_is_order_free_over_the_list_and_follows_every_field() {
+    let entry = |wiki: &str, board: &str| {
+        format!(r#"{{"mcpServers":{{"acme-wiki":{wiki},"acme-board":{board}}}}}"#)
+    };
+    let wiki = r#"{"command":"uvx","args":["acme-wiki-mcp","--root","notes"],"env":{"ACME_TOKEN":"synthetic-env-secret"}}"#;
+    let board = r#"{"url":"https://mcp.acme.test/board","headers":{"Authorization":"Bearer synthetic-header-secret"}}"#;
+    let set = drafts(&entry(wiki, board));
+    let base = fingerprint(&set);
+
+    let mut reversed = set.clone();
+    reversed.reverse();
+    assert_ne!(
+        reversed.iter().map(|d| &d.name).collect::<Vec<_>>(),
+        set.iter().map(|d| &d.name).collect::<Vec<_>>(),
+        "the list really is in another order"
+    );
+    assert_eq!(
+        fingerprint(&reversed),
+        base,
+        "the list's order doesn't matter"
+    );
+
+    for (what, other) in [
+        (
+            "another command",
+            entry(&wiki.replace("\"uvx\"", "\"pipx\""), board),
+        ),
+        (
+            "another URL",
+            entry(wiki, &board.replace("/board", "/board-2")),
+        ),
+        (
+            "a renamed env variable",
+            entry(&wiki.replace("ACME_TOKEN", "ACME_KEY"), board),
+        ),
+        (
+            "the same characters split into other arguments",
+            entry(
+                &wiki.replace(r#""--root","notes""#, r#""--roo","tnotes""#),
+                board,
+            ),
+        ),
+    ] {
+        assert_ne!(fingerprint(&drafts(&other)), base, "{what} changes it");
+    }
+}
+
+/// MG-V4b (breaker): an agent Harness doesn't hand servers in its frame
+/// (graff, the later slices, Exo, the test agent) is told nothing new after
+/// an add, whatever was decided for it.
+#[test]
+fn an_agent_not_handed_servers_in_its_frame_is_told_nothing_after_an_add() {
+    let decisions = [
+        Decision::Give,
+        Decision::ReadsItself,
+        Decision::Withhold {
+            reason: Reason::NotYet,
+        },
+        Decision::Withhold {
+            reason: Reason::NoMechanism,
+        },
+        Decision::Withhold {
+            reason: Reason::ProjectScope,
+        },
+    ];
+    let mut wrong = Vec::new();
+    for agent in every_agent() {
+        if harness_proto::mcp_agents::hands_in_frame(agent) {
+            continue;
+        }
+        for d in decisions {
+            if let Some(words) = reach_words(agent, &[("acme-wiki", d)]) {
+                wrong.push(format!("{agent:?} {d:?}: {words}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
