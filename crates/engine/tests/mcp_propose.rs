@@ -2539,3 +2539,182 @@ async fn a_turn_cut_short_by_a_restart_with_only_a_proposal_open_says_so() {
     );
     w.shutdown().await;
 }
+
+// ------------------------------------------ the implementer's tests (first)
+
+/// A `QueueCommand` from another device through the device relay, as this
+/// engine's host relay hands it over (remote control on, `VIEWER` approved).
+async fn relayed_command(w: &World, command: Value) -> (SessionCommandStatus, Option<String>) {
+    w.core.registry.approve_remote_device(VIEWER);
+    let v = w
+        .core
+        .relay_rpc_service()
+        .handle(
+            methods::QUEUE_COMMAND,
+            json!({ "chatId": CHAT, "relayDeviceId": VIEWER, "command": command }),
+        )
+        .await
+        .and_then(|r| r.into_value())
+        .expect("the relay takes the command");
+    w.settled(CHAT, v["commandId"].as_str().unwrap()).await
+}
+
+/// BR-P1 (ruling 1, the relay): another device can't close a proposal
+/// either. Its relayed dismissal is refused in the other-device words, the
+/// question stays open and the agent keeps waiting.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_relayed_dismissal_of_a_proposal_is_refused_and_leaves_it_open() {
+    let w = World::new().await;
+    let call = w.propose(params(NOTES));
+    let (request_id, q) = w.question(&call).await;
+    let (status, why) = relayed_command(
+        &w,
+        json!({ "kind": "dismissInput", "requestId": request_id }),
+    )
+    .await;
+    assert_eq!(
+        (status, why.as_deref()),
+        (
+            SessionCommandStatus::Rejected,
+            Some(words("answerRefusals", "remote").as_str())
+        ),
+        "another device's relayed dismissal"
+    );
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(!w.resolved(&request_id), "the dismissal closed the question");
+    assert!(call.finished().is_none(), "{:?}", call.finished());
+    assert_eq!(w.status(), Some(SessionStatus::AwaitingInput));
+    w.person_answers(&request_id, &q.id, &[DECLINE_LABEL]).await;
+    assert_eq!(call.reply().await, McpProposalReply::Declined);
+    w.shutdown().await;
+}
+
+/// BR-P1 (ruling 1, the doc): a command written into the chat's doc that
+/// claims this computer's device id is still not this computer's app. What
+/// counts is how the answer arrived, not the id it carries.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_command_in_the_doc_claiming_this_computer_cannot_approve_a_proposal() {
+    let w = World::new().await;
+    graff_status_after_add(json!([
+        { "name": "notes-mcp", "source": "project", "transport": "stdio", "origin": "npx", "state": "ready" }
+    ]));
+    let call = w.propose(params(NOTES));
+    let (request_id, q) = w.question(&call).await;
+    let doc = w.core.doc_host.open(CHAT).unwrap();
+    doc.doc()
+        .queue_command(&SessionCommandEntry {
+            id: "cmd-claims-this-computer".into(),
+            payload: SessionCommandPayload::RespondInput {
+                request_id: request_id.clone(),
+                answers: vec![UserInputAnswer {
+                    question_id: q.id.clone(),
+                    labels: vec![ADD_LABEL.into()],
+                }],
+                from_agent: false,
+            },
+            issued_by: w.core.device_id.clone(),
+            issued_at: chrono::Utc::now().timestamp_millis(),
+            based_on: None,
+            expires_at: None,
+            status: SessionCommandStatus::Pending,
+            resolution: None,
+        })
+        .unwrap();
+    let (status, why) = w.settled(CHAT, "cmd-claims-this-computer").await;
+    assert_eq!(
+        (status, why.as_deref()),
+        (
+            SessionCommandStatus::Rejected,
+            Some(words("answerRefusals", "remote").as_str())
+        )
+    );
+    assert!(graff_adds().is_empty(), "a forged Add added a server");
+    assert!(!w.resolved(&request_id));
+    assert!(call.finished().is_none(), "{:?}", call.finished());
+    // The person's own Add, from this computer's app, still adds.
+    let (status, _) = w.person_answers(&request_id, &q.id, &[ADD_LABEL]).await;
+    assert_eq!(status, SessionCommandStatus::Applied);
+    assert!(matches!(call.reply().await, McpProposalReply::Added { .. }));
+    assert_eq!(graff_adds().len(), 1);
+    w.shutdown().await;
+}
+
+/// Ruling 1's scope (a guard): only proposals changed. Any other
+/// human-only question still takes another device's relayed answer, as it
+/// did before (a phone answering a question is a feature; the gap this
+/// leaves for other human-only questions is written in the plan).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn another_human_only_question_still_takes_a_relayed_answer() {
+    let w = World::new().await;
+    let question = UserInputQuestion {
+        id: "q-ordinary".into(),
+        header: "Synthetic choice".into(),
+        question: "Pick one for the synthetic notes.".into(),
+        options: vec!["Left".into(), "Right".into()],
+        multi_select: false,
+        prefill: None,
+        multiline: false,
+        requires_human_ui: true,
+        mcp_proposal: None,
+    };
+    let asked = w
+        .core
+        .sessions
+        .raise_engine_question(CHAT, "ordinary-request-1", vec![question])
+        .expect("a turn is running");
+    wait_for(
+        || {
+            w.entries(CHAT).iter().flat_map(|e| &e.parts).any(|p| {
+                matches!(p, MessagePart::Input { request_id, questions, .. }
+                    if request_id == "ordinary-request-1" && !questions.is_empty())
+            })
+        },
+        "the ordinary question to show",
+    )
+    .await;
+    let (status, why) = relayed_command(
+        &w,
+        json!({
+            "kind": "respondInput",
+            "requestId": "ordinary-request-1",
+            "answers": [{ "questionId": "q-ordinary", "labels": ["Right"] }],
+        }),
+    )
+    .await;
+    assert_eq!(status, SessionCommandStatus::Applied, "{why:?}");
+    let answers = tokio::time::timeout(Duration::from_secs(10), asked.answers)
+        .await
+        .expect("the answer reached the question")
+        .expect("answered");
+    assert_eq!(answers.len(), 1);
+    assert_eq!(answers[0].labels, ["Right"]);
+    w.shutdown().await;
+}
+
+/// Ruling 3 (P7): a proposal that ended because the agent's call went away
+/// (the grace ran out) counts neither against the server nor toward the
+/// pause. Only the person's no (Don't add, a dismissal) and a timeout do.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_proposal_whose_call_went_away_does_not_count_against_the_server() {
+    let w = World::new().await;
+    for round in 0..CLOSES_BEFORE_PAUSE_PLUS_ONE - 1 {
+        let call = w.propose(params(NOTES));
+        let (request_id, _) = w.question(&call).await;
+        call.task.abort();
+        wait_for(
+            || w.resolved(&request_id),
+            "the abandoned question to close",
+        )
+        .await;
+        assert!(graff_adds().is_empty(), "round {round}");
+    }
+    // Three ends without an add, none of them the person's: asked again.
+    let call = w.propose(params(NOTES));
+    let (request_id, q) = w.question(&call).await;
+    w.person_answers(&request_id, &q.id, &[DECLINE_LABEL]).await;
+    assert_eq!(call.reply().await, McpProposalReply::Declined);
+    // The person's Don't add does count.
+    let reply = w.propose(params(NOTES)).reply().await;
+    assert_eq!(refused(&reply).0, codes::DECLINED_HERE);
+    w.shutdown().await;
+}

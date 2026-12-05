@@ -54,6 +54,10 @@ pub enum McpPasteErrorCode {
     AgentCommand,
     /// Only the engine knows what is configured: a name in use.
     NameTaken,
+    /// Invisible or direction-changing characters (bidi overrides and
+    /// isolates, zero-width marks, the BOM) in what the preview shows: a
+    /// command, an argument, a URL, a setting's or a header's name.
+    InvisibleCharacters,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

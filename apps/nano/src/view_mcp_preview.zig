@@ -128,6 +128,17 @@ pub fn commandLine(c: *ui.Context, command: []const u8, args: []const json.Value
     return out.items;
 }
 
+/// `command args…` as one line, each argument reading as one: the rule
+/// `protocol/desktop/mcp-propose.json` `commandLines` pins, which the
+/// engine's question words (`harness_proto::mcp_propose::command_line`)
+/// follow too.
+pub fn formatCommandLine(a: std.mem.Allocator, command: []const u8, args: []const json.Value) ![]u8 {
+    _ = a;
+    _ = command;
+    _ = args;
+    return error.Unimplemented;
+}
+
 /// `label: a, b · tail`, or null for no names.
 pub fn namesLine(c: *ui.Context, label: []const u8, names: []const json.Value, tail: ?[]const u8) ?[]const u8 {
     var out: std.ArrayList(u8) = .empty;

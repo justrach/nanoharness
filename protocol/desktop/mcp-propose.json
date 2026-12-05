@@ -333,5 +333,104 @@
   ],
   "addOne": "Add {name}",
   "addMany": "Add {count} servers"
+ },
+ "commandLines": {
+  "comment": "One rule for the card (apps/nano/src/view_mcp_preview.zig formatCommandLine, which Settings' preview draws too) and the question's words (harness_proto::mcp_propose::command_line), so one argument always reads as one. The command and each argument are written as they are unless they are empty or hold whitespace (any Unicode space), a control character, or one of ' \" \\ ; | & < > ` $ ( ) * ? # ~ ! { } [ ]; then they are written in single quotes, each ' inside as '\\'' (as a POSIX shell reads it). Text other than these, non-ASCII included, is written as is.",
+  "cases": [
+   {
+    "name": "plain words as they are",
+    "command": "npx",
+    "args": [
+     "-y",
+     "@acme/notes-mcp",
+     "--api-key",
+     "\u2022\u2022\u2022"
+    ],
+    "line": "npx -y @acme/notes-mcp --api-key \u2022\u2022\u2022"
+   },
+   {
+    "name": "an argument with a space is one argument",
+    "command": "acme-files",
+    "args": [
+     "--root",
+     "/srv --read-only"
+    ],
+    "line": "acme-files --root '/srv --read-only'"
+   },
+   {
+    "name": "shell characters are quoted",
+    "command": "acme",
+    "args": [
+     "a;b",
+     "$HOME/notes",
+     "*.md"
+    ],
+    "line": "acme 'a;b' '$HOME/notes' '*.md'"
+   },
+   {
+    "name": "an argument holding both quotes",
+    "command": "acme",
+    "args": [
+     "it's\" \"--read-only"
+    ],
+    "line": "acme 'it'\\''s\" \"--read-only'"
+   },
+   {
+    "name": "a single quote alone",
+    "command": "acme",
+    "args": [
+     "it's"
+    ],
+    "line": "acme 'it'\\''s'"
+   },
+   {
+    "name": "an empty argument",
+    "command": "acme",
+    "args": [
+     "",
+     "x"
+    ],
+    "line": "acme '' x"
+   },
+   {
+    "name": "a no-break space is a space",
+    "command": "acme",
+    "args": [
+     "a\u00a0b"
+    ],
+    "line": "acme 'a\u00a0b'"
+   },
+   {
+    "name": "a new line is quoted",
+    "command": "acme",
+    "args": [
+     "a\nb"
+    ],
+    "line": "acme 'a\nb'"
+   },
+   {
+    "name": "a command with a space",
+    "command": "/opt/acme tools/acme-mcp",
+    "args": [
+     "--stdio"
+    ],
+    "line": "'/opt/acme tools/acme-mcp' --stdio"
+   },
+   {
+    "name": "non-ASCII and = , : @ % + are plain",
+    "command": "acme",
+    "args": [
+     "--name=caf\u00e9",
+     "a,b:c@d%e+f"
+    ],
+    "line": "acme --name=caf\u00e9 a,b:c@d%e+f"
+   },
+   {
+    "name": "no arguments",
+    "command": "acme-wiki",
+    "args": [],
+    "line": "acme-wiki"
+   }
+  ]
  }
 }

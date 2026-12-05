@@ -338,6 +338,22 @@ fn escape_markdown(text: &str) -> String {
     out
 }
 
+/// A command and its arguments as one line a person reads, each argument
+/// reading as one (`commandLines` in `protocol/desktop/mcp-propose.json`;
+/// the card draws the same with `view_mcp_preview.zig` `formatCommandLine`).
+pub fn command_line(command: &str, args: &[String]) -> String {
+    std::iter::once(command)
+        .chain(args.iter().map(String::as_str))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// How long the engine waits for the person: what the call asked for, never
+/// more than `ceiling` (`WAIT_MS`), and `ceiling` when it asked nothing.
+pub fn wait_ms(requested: Option<u64>, ceiling: u64) -> u64 {
+    requested.unwrap_or(ceiling)
+}
+
 /// The tool's view of how a proposal question was answered: only exactly
 /// one answer, to [`QUESTION_ID`], labelled exactly [`ADD_LABEL`], adds.
 pub fn answer_adds(answers: &[crate::UserInputAnswer]) -> bool {

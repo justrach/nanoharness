@@ -482,6 +482,41 @@ async fn callers_gone(open: &Open) {
     }
 }
 
+/// How long a finished call's outcome is kept for its resend (BR-P3).
+pub const FINISHED_KEEP: Duration = Duration::from_secs(60);
+/// How many finished calls' outcomes a chat keeps (BR-P3).
+pub const FINISHED_MAX: usize = 8;
+
+/// The outcomes of a chat's last few finished calls, by call id and what the
+/// call asked, so a resend that comes after the person answered hears that
+/// answer (BR-P3). Bounded: at most [`FINISHED_MAX`], each for
+/// [`FINISHED_KEEP`].
+#[derive(Default)]
+pub struct FinishedCalls {}
+
+impl FinishedCalls {
+    /// Keeps `reply` for the call `call_id` that asked `fingerprint`.
+    pub fn record(
+        &mut self,
+        _call_id: &str,
+        _fingerprint: &str,
+        _reply: McpProposalReply,
+        _now: std::time::Instant,
+    ) {
+    }
+
+    /// The kept outcome of the same call (same id, same ask), if it is
+    /// still kept at `now`.
+    pub fn find(
+        &mut self,
+        _call_id: &str,
+        _fingerprint: &str,
+        _now: std::time::Instant,
+    ) -> Option<McpProposalReply> {
+        None
+    }
+}
+
 /// Whether `request_id` is an agent's MCP server proposal question.
 pub fn is_proposal(request_id: &str) -> bool {
     request_id.starts_with(REQUEST_PREFIX)
@@ -493,4 +528,71 @@ pub fn dismissal_answer() -> Vec<harness_proto::UserInputAnswer> {
         question_id: QUESTION_ID.into(),
         labels: vec![DECLINE_LABEL.into()],
     }]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Instant;
+
+    fn added() -> McpProposalReply {
+        McpProposalReply::Added {
+            scope: McpServerScope::Project,
+            saved_to: "/synthetic/fieldnotes/.mcp.json".into(),
+            servers: Vec::new(),
+        }
+    }
+
+    /// BR-P3 (bounded in time): a finished call's outcome is there for its
+    /// resend for `FINISHED_KEEP`, and gone from then on.
+    #[test]
+    fn a_finished_calls_outcome_is_kept_for_its_while_then_forgotten() {
+        let t0 = Instant::now();
+        let mut kept = FinishedCalls::default();
+        kept.record("call-1", "fp-1", added(), t0);
+        assert_eq!(kept.find("call-1", "fp-1", t0), Some(added()));
+        assert_eq!(
+            kept.find(
+                "call-1",
+                "fp-1",
+                t0 + FINISHED_KEEP - Duration::from_millis(1)
+            ),
+            Some(added())
+        );
+        assert_eq!(kept.find("call-1", "fp-1", t0 + FINISHED_KEEP), None);
+        assert_eq!(kept.find("call-1", "fp-1", t0), None, "forgotten for good");
+    }
+
+    /// BR-P4 for a finished call: another call, or a different proposal
+    /// under the same id, learns nothing of it.
+    #[test]
+    fn only_the_same_call_hears_a_finished_calls_outcome() {
+        let t0 = Instant::now();
+        let mut kept = FinishedCalls::default();
+        kept.record("call-1", "fp-1", McpProposalReply::Declined, t0);
+        assert_eq!(kept.find("call-1", "fp-2", t0), None);
+        assert_eq!(kept.find("call-2", "fp-1", t0), None);
+        assert_eq!(
+            kept.find("call-1", "fp-1", t0),
+            Some(McpProposalReply::Declined)
+        );
+    }
+
+    /// BR-P3 (bounded in count): only the last `FINISHED_MAX` are kept.
+    #[test]
+    fn only_the_last_few_finished_calls_are_kept() {
+        let t0 = Instant::now();
+        let mut kept = FinishedCalls::default();
+        for i in 0..=FINISHED_MAX {
+            kept.record(&format!("call-{i}"), "fp", added(), t0);
+        }
+        assert_eq!(kept.find("call-0", "fp", t0), None, "the oldest is gone");
+        for i in 1..=FINISHED_MAX {
+            assert_eq!(
+                kept.find(&format!("call-{i}"), "fp", t0),
+                Some(added()),
+                "call-{i}"
+            );
+        }
+    }
 }

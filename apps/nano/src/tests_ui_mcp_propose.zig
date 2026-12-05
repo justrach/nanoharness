@@ -476,3 +476,27 @@ test "mcp propose card: an argument holding both quotes reads as one argument" {
         return error.TestUnexpectedResult;
     }
 }
+
+// ---- the implementer's tests (first)
+
+// BR-P6 / BR-P7 (ruling 7): one quoting rule for the card and the engine's
+// question words. Every `commandLines` case in the shared vector is the line
+// the card draws for that command and those arguments.
+test "mcp propose card: each command line in the vector is drawn as the vector says" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    const v = try vector(ar);
+    const cases = v.object.get("commandLines").?.object.get("cases").?.array.items;
+    try testing.expect(cases.len > 0);
+    for (cases) |case| {
+        const name = case.object.get("name").?.string;
+        errdefer std.debug.print("case: {s}\n", .{name});
+        const got = try @import("view_mcp_preview.zig").formatCommandLine(
+            ar,
+            case.object.get("command").?.string,
+            case.object.get("args").?.array.items,
+        );
+        try testing.expectEqualStrings(case.object.get("line").?.string, got);
+    }
+}

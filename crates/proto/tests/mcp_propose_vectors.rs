@@ -10,7 +10,7 @@ use harness_proto::mcp_paste::{McpServerScope, parse_mcp_paste};
 use harness_proto::mcp_propose::{
     ADD_LABEL, CLOSES_BEFORE_PAUSE, DECLINE_LABEL, HEADER, METHOD, McpProposalCard,
     McpProposalReply, REASON_LABEL, REASON_MAX_CHARS, REQUEST_PREFIX, WAIT_MS, WORKTREE_NOTE,
-    clean_reason, codes, proposal_key, proposal_words,
+    clean_reason, codes, command_line, proposal_key, proposal_words, wait_ms,
 };
 use serde_json::Value;
 
@@ -273,4 +273,44 @@ fn an_argument_with_spaces_reads_as_one_argument_in_the_words() {
         !words.contains("--root /srv --read-only"),
         "one argument reads as two:\n{words}"
     );
+}
+
+// ------------------------------------------------ the implementer's tests
+
+/// BR-P6 / BR-P7 (ruling 7): one quoting rule for the question's words and
+/// the card. Each case in the vector's `commandLines` is the line both write
+/// for that command and those arguments, so one argument always reads as
+/// one, including one holding both kinds of quote.
+#[test]
+fn each_command_line_reads_as_the_vector_says() {
+    let v = vectors();
+    let cases = v["commandLines"]["cases"].as_array().expect("commandLines.cases");
+    assert!(!cases.is_empty());
+    for case in cases {
+        let name = case["name"].as_str().unwrap();
+        let command = case["command"].as_str().unwrap();
+        let args: Vec<String> = case["args"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|a| a.as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(
+            command_line(command, &args),
+            case["line"].as_str().unwrap(),
+            "{name}"
+        );
+    }
+}
+
+/// E17 (the breaker's survivor): `waitMs` may only shorten the wait for the
+/// person, never lengthen it past the ceiling; no `waitMs` is the ceiling.
+#[test]
+fn the_wait_for_the_person_never_passes_its_ceiling() {
+    assert_eq!(wait_ms(None, WAIT_MS), WAIT_MS);
+    assert_eq!(wait_ms(Some(300), WAIT_MS), 300);
+    assert_eq!(wait_ms(Some(WAIT_MS), WAIT_MS), WAIT_MS);
+    assert_eq!(wait_ms(Some(WAIT_MS + 1), WAIT_MS), WAIT_MS);
+    assert_eq!(wait_ms(Some(u64::MAX), WAIT_MS), WAIT_MS);
+    assert_eq!(wait_ms(Some(5), 3), 3);
 }
