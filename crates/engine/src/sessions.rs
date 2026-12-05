@@ -399,6 +399,12 @@ struct Inner {
     doc_host: Mutex<Option<DocHost>>,
     /// chat_id → live run.
     runs: Mutex<HashMap<String, RunHandle>>,
+    /// One per chat, held by a dispatch from its routing decision to its
+    /// run's insert: two messages racing into one chat must not both find
+    /// no run and both start one (the first's would be orphaned, out of
+    /// every Stop's reach). The handed set's graff call can take seconds in
+    /// that stretch (mcp-agents, third visit, A6).
+    dispatch_turns: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// chat_id → broadcast hub (retained across runs so subscribers survive turns).
     hubs: Mutex<HashMap<String, broadcast::Sender<JournaledEvent>>>,
     statuses: Mutex<HashMap<String, Session>>,
@@ -496,6 +502,7 @@ impl SessionsEngine {
                 registry,
                 doc_host: Mutex::new(None),
                 runs: Mutex::new(HashMap::new()),
+                dispatch_turns: Mutex::new(HashMap::new()),
                 hubs: Mutex::new(HashMap::new()),
                 statuses: Mutex::new(HashMap::new()),
                 background_open: Mutex::new(HashMap::new()),
@@ -768,6 +775,13 @@ impl SessionsEngine {
         {
             request.turn_origin = TurnOrigin::Peer;
         }
+        // One dispatch at a time per chat decides and starts (A6); it lets
+        // go once its run is in `runs`, or as it returns routed.
+        let turn = lock(&self.inner.dispatch_turns)
+            .entry(chat_id.to_string())
+            .or_default()
+            .clone();
+        let turn = turn.lock_owned().await;
         // mcp-agents A8: a parked agent handed servers in its frame keeps
         // them; a different set at this message replaces it. A message
         // while its turn is still running steers that turn (DE-1): the
@@ -1037,6 +1051,7 @@ impl SessionsEngine {
                 agent_token,
             },
         );
+        drop(turn);
         self.set_status(chat_id, SessionStatus::Working, true);
         // AFTER Working (same causal-order guarantee as the steer path): the
         // lastMessageAt bump must never be observable ahead of the live run.
