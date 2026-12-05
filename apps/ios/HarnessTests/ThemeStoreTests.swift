@@ -1,4 +1,5 @@
 import XCTest
+import SwiftUI
 @testable import Harness
 
 final class ThemeStoreTests: XCTestCase {
@@ -11,13 +12,16 @@ final class ThemeStoreTests: XCTestCase {
 
     func testBundledCatalogIsTheDesktopRegistry() {
         let catalog = ThemeCatalog.builtin
-        XCTAssertEqual(catalog.families.count, 20)
-        XCTAssertEqual(catalog.variants.count, 33)
-        XCTAssertEqual(Set(catalog.variants.map(\.id)).count, 33, "variant ids are unique")
+        XCTAssertEqual(catalog.families.count, 21)
+        XCTAssertEqual(catalog.variants.count, 34)
+        XCTAssertEqual(Set(catalog.variants.map(\.id)).count, 34, "variant ids are unique")
         XCTAssertNotNil(catalog.variant("opencodex-light"))
         XCTAssertNotNil(catalog.variant("opencodex-dark"))
         XCTAssertNotNil(catalog.variant("codegraff-dark"))
         XCTAssertNotNil(catalog.variant("harnesser-light"))
+        XCTAssertNotNil(catalog.variant("graff-moon"))
+        XCTAssertEqual(catalog.variant("graff-moon")?.name, "Graff Moon")
+        XCTAssertEqual(catalog.variant("graff-moon")?.appearance, .dark)
     }
 
     func testHexColorsDecodeEveryCssLength() {
@@ -37,6 +41,27 @@ final class ThemeStoreTests: XCTestCase {
         XCTAssertEqual(store.selectedId(for: .dark), "codegraff-dark")
         XCTAssertEqual(store.selectedId(for: .light), "codegraff-light")
         XCTAssertNil(store.preferredScheme, "System mode leaves the scheme to the device")
+    }
+
+    func testGraffMoonIsOptInAndPaintsChipsOnRaised() {
+        let moon = ThemeCatalog.builtin.variant("graff-moon")!
+        let codegraff = ThemeCatalog.builtin.variant("codegraff-dark")!
+        XCTAssertEqual(moon.colors.background, HexColor("#231f2d")!)
+        XCTAssertEqual(moon.colors.shell, HexColor("#282433")!)
+        XCTAssertEqual(moon.colors.raised, HexColor("#2e2a3a")!)
+        XCTAssertEqual(moon.colors.text, HexColor("#e5e2eb")!)
+        XCTAssertEqual(moon.colors.textMuted, HexColor("#afabba")!)
+        XCTAssertEqual(moon.accent.primary, HexColor("#8693bb")!)
+        XCTAssertEqual(moon.colors.danger, HexColor("#c3989f")!)
+        XCTAssertEqual(moon.colors.success, HexColor("#99b5b8")!)
+        let moonPal = ThemePalette(moon)
+        XCTAssertEqual(moonPal.inlineCodeText, moon.colors.text.color)
+        XCTAssertEqual(moonPal.inlineCodeWash, moon.colors.raised.color)
+        XCTAssertNotEqual(moonPal.inlineCodeWash, moon.accent.wash.color)
+        let goldPal = ThemePalette(codegraff)
+        XCTAssertEqual(goldPal.inlineCodeText, codegraff.accent.primary.color)
+        XCTAssertEqual(goldPal.inlineCodeWash, codegraff.accent.wash.color)
+        XCTAssertEqual(ThemeStore.defaultDark, "codegraff-dark")
     }
 
     func testPinnedModesResolveTheirVariantAndPersist() {

@@ -263,9 +263,13 @@ pub fn markdown(c: *ui.Context, colors: theme.Colors, src: []const u8, feedback:
 }
 
 /// The colours inline marks take in a reply. Inline code is set apart by
-/// its face and the accent: accent text on the accent's wash (the amber
-/// highlight in Codegraff Light). Links read as body text.
+/// its face: accent text on the accent's wash (the amber highlight in
+/// Codegraff Light), or body text on the raised surface when the theme
+/// opts in (`inline_on_raised`, Graff Moon). Links read as body text.
 pub fn inlinePalette(colors: theme.Colors) md.Palette {
+    if (colors.inline_on_raised) {
+        return .{ .code = colors.text, .code_bg = colors.raised, .link = colors.text, .muted = colors.muted };
+    }
     return .{ .code = colors.accent, .code_bg = colors.accent_wash, .link = colors.text, .muted = colors.muted };
 }
 
@@ -1127,6 +1131,19 @@ test "inline code is accent on the accent wash and list markers are accent; task
     }
     try testing.expectEqual(TaskMark.empty_box, taskMark(false));
     try testing.expectEqual(TaskMark.check, taskMark(true));
+}
+
+test "Graff Moon inline code is body text on the raised surface, not the accent" {
+    const testing = std.testing;
+    const moon = @import("themes.zig").find("graff-moon") orelse return error.Missing;
+    const pal = inlinePalette(moon.colors);
+    try testing.expect(std.meta.eql(pal.code, moon.colors.text));
+    try testing.expect(std.meta.eql(pal.code_bg, moon.colors.raised));
+    try testing.expect(!std.meta.eql(pal.code, moon.colors.accent));
+    try testing.expect(!std.meta.eql(pal.code_bg, moon.colors.accent_wash));
+    try testing.expect(std.meta.eql(pal.link, moon.colors.text));
+    const paint = listPaint(moon.colors);
+    try testing.expect(std.meta.eql(paint.marker, moon.colors.accent));
 }
 
 test "code in a list item starts on that item's text edge; other blocks on the paragraph's" {

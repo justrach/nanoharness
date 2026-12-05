@@ -4,6 +4,7 @@
 //! (nanoui's Tester), and `expect` fails the run when text isn't drawn.
 //!
 //!     {"width": 1200, "height": 780, "dark": false, "scale": 2,
+//!      "darkTheme": "graff-moon", "lightTheme": "codegraff-light", // optional; catalog ids
 //!      "spaces": [...], "chats": [...], "devices": [...], "sessions": [...],
 //!      "open": "chat id", "surface": "frosted", // optional surface treatment
 //!      "sessionsBefore": [[...], ...], // earlier session snapshots, in order
@@ -438,6 +439,8 @@ fn applySceneExtras(a: *App, arena: std.mem.Allocator, scene: json.ObjectMap) !v
     if (str(scene, "uiMode")) |m| {
         if (std.mem.eql(u8, m, "zen")) a.settings.applyUiMode(.zen) else if (std.mem.eql(u8, m, "developer")) a.settings.applyUiMode(.developer) else if (std.mem.eql(u8, m, "design")) a.settings.applyUiMode(.design);
     }
+    if (str(scene, "darkTheme")) |id| a.settings.setTheme(true, id);
+    if (str(scene, "lightTheme")) |id| a.settings.setTheme(false, id);
     // "transcriptCompactMode": false draws the transcript expanded.
     if (scene.get("transcriptCompactMode")) |v| if (v == .bool) a.settings.set(.transcript_compact_mode, v.bool);
     if (str(scene, "uiFontFamily")) |f| {

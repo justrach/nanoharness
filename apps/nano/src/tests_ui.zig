@@ -804,6 +804,7 @@ test "Settings › Appearance: the dark theme's picker lists the dark themes, an
     try testing.expectEqual(@as(?bool, true), h.a.view.theme_menu);
     try testing.expect(h.t.containsText("D\u{200A}A\u{200A}R\u{200A}K"));
     try testing.expect(h.t.hasText("Dracula"));
+    try testing.expect(h.t.hasText("Graff Moon"));
     // A light theme isn't among the dark ones.
     try testing.expect(!h.t.hasText("Catppuccin Latte"));
     try h.t.clickText("Dracula");
@@ -816,6 +817,35 @@ test "Settings › Appearance: the dark theme's picker lists the dark themes, an
     // The trigger names it now, and the light theme stays Codegraff's.
     try testing.expect(h.t.hasText("Dracula"));
     try testing.expectEqualStrings("codegraff-light", h.a.settings.themeId(false));
+}
+
+test "picking Graff Moon from the dark menu leaves the default light theme and Codegraff Dark unselected" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    const theme = @import("theme.zig");
+    defer {
+        theme.light_id = "codegraff-light";
+        theme.dark_id = "codegraff-dark";
+    }
+    try testing.expectEqualStrings("codegraff-dark", h.a.settings.themeId(true));
+    @import("view_settings.zig").open(&h.a);
+    h.a.settings.section = .appearance;
+    h.t.settle(1);
+    @import("tests_settings_reveal.zig").reveal(&h.t, "Codegraff Dark");
+    try h.t.clickText("Codegraff Dark");
+    h.t.settle(1);
+    try h.t.clickText("Graff Moon");
+    h.t.settle(1);
+    try testing.expectEqualStrings("graff-moon", h.a.settings.themeId(true));
+    try testing.expectEqualStrings("graff-moon", theme.dark_id);
+    try testing.expectEqualStrings("codegraff-light", h.a.settings.themeId(false));
+    const moon = @import("themes.zig").find("graff-moon").?;
+    try testing.expectEqual(moon.colors.shell, theme.colors(true).shell);
+    try testing.expect(h.t.hasText("Graff Moon"));
+    const pal = @import("view_markdown.zig").inlinePalette(theme.colors(true));
+    try testing.expect(std.meta.eql(pal.code, moon.colors.text));
+    try testing.expect(std.meta.eql(pal.code_bg, moon.colors.raised));
 }
 
 test "a session dragged from the sidebar onto the right target opens in a new pane to the right" {

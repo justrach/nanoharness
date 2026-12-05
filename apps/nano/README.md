@@ -127,7 +127,7 @@ After changing a request on purpose: `zig build vectors`, then `cargo test -p ha
 
 ## Themes and artwork
 
-`themes.json` is the built-in theme catalog (22 families, 37 variants), embedded
+`themes.json` is the built-in theme catalog (23 families, 38 variants), embedded
 at build time and read by `src/themes.zig`. Codegraff Light and Dark are its
 defaults; `protocol/desktop/theme.json` pins the roles they resolve to. A
 change to a Codegraff colour changes both files.

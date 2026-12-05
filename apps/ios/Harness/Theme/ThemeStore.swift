@@ -278,8 +278,15 @@ struct ThemePalette {
         warning = colors.warning.color
         statusWorking = accent.activity.color
         statusCompleted = colors.success.color
-        inlineCodeText = accent.primary.color
-        inlineCodeWash = accent.wash.color
+        // Graff Moon paints chips on the raised surface in body text so the
+        // dusty blue accent stays on send, caret, focus, spinner and selection.
+        if variant.id == "graff-moon" {
+            inlineCodeText = colors.text.color
+            inlineCodeWash = colors.raised.color
+        } else {
+            inlineCodeText = accent.primary.color
+            inlineCodeWash = accent.wash.color
+        }
         let syntax = { (key: String) in variant.syntax[key]?.color ?? accent.primary.color }
         tokenKeyword = syntax("keyword")
         tokenString = syntax("string")

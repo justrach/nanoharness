@@ -36,8 +36,11 @@ pub const Colors = struct {
     accent: Color,
     accent_strong: Color,
     on_accent: Color,
-    /// Accent behind inline code and selections.
+    /// Accent behind selections. Inline code uses this wash unless
+    /// `inline_on_raised` is set (Graff Moon: raised surface, body text).
     accent_wash: Color,
+    /// Inline code chips use the raised surface and body text, not accent.
+    inline_on_raised: bool = false,
     /// The snake spinner's three rows: accent lighter, accent, deeper.
     glyph: [3]Color,
     danger: Color,

@@ -200,6 +200,7 @@ fn derive(o: json.ObjectMap, dark: bool, curated: bool) ?theme.Colors {
         .dark = dark,
         .is_harp = curated and (std.mem.eql(u8, str(o, "id"), "harp-light") or std.mem.eql(u8, str(o, "id"), "harp-dark") or std.mem.eql(u8, str(o, "id"), "warm-harp-light") or std.mem.eql(u8, str(o, "id"), "warm-harp-dark") or std.mem.eql(u8, str(o, "id"), "codegraff-light") or std.mem.eql(u8, str(o, "id"), "codegraff-dark")),
         .is_warm_harp = curated and (std.mem.eql(u8, str(o, "id"), "warm-harp-light") or std.mem.eql(u8, str(o, "id"), "warm-harp-dark") or std.mem.eql(u8, str(o, "id"), "codegraff-light") or std.mem.eql(u8, str(o, "id"), "codegraff-dark")),
+        .inline_on_raised = std.mem.eql(u8, str(o, "id"), "graff-moon"),
         .active = col.get(cs, "active"),
         .recommended_frosted = std.mem.eql(u8, str(o, "recommendedSurfaceTreatment"), "frosted"),
         .input_tint = col.get(cs, "input"),
@@ -297,6 +298,41 @@ test "every built-in variant is offered, Codegraff among them" {
     };
     try testing.expect(light >= 10);
     try testing.expectEqualStrings("Codegraff Dark", find("codegraff-dark").?.name);
+    try testing.expectEqualStrings("Graff Moon", find("graff-moon").?.name);
+}
+
+test "Graff Moon is an opt-in dark theme and is not the default" {
+    const moon = find("graff-moon") orelse return error.Missing;
+    const dark = find("codegraff-dark") orelse return error.Missing;
+    const light = find("codegraff-light") orelse return error.Missing;
+    try testing.expect(moon.dark);
+    try testing.expect(moon.colors.inline_on_raised);
+    try testing.expect(!dark.colors.inline_on_raised);
+    try testing.expect(!light.colors.inline_on_raised);
+    try testing.expectEqualStrings("codegraff-dark", @import("view_settings_appearance.zig").default_dark_id);
+    try testing.expectEqualStrings("codegraff-light", @import("view_settings_appearance.zig").default_light_id);
+    try testing.expect(same(moon.colors.background, .hex(0x231f2d)));
+    try testing.expect(same(moon.colors.shell, .hex(0x282433)));
+    try testing.expectEqual(moon.colors.shell, moon.colors.sidebar);
+    try testing.expect(same(moon.colors.raised, .hex(0x2e2a3a)));
+    try testing.expect(same(moon.colors.active, .hex(0x383345)));
+    try testing.expect(same(moon.colors.hover, .hex(0x383345)));
+    try testing.expect(same(moon.colors.border, .hex(0x3f3a4d)));
+    try testing.expect(same(moon.colors.text, .hex(0xe5e2eb)));
+    try testing.expect(same(moon.colors.muted, .hex(0xafabba)));
+    try testing.expect(same(moon.colors.accent, .hex(0x8693bb)));
+    try testing.expect(same(moon.colors.danger, .hex(0xc3989f)));
+    try testing.expect(same(moon.colors.success, .hex(0x99b5b8)));
+    // Codegraff Dark is unchanged: gold accent, warm grounds.
+    try testing.expect(same(dark.colors.background, .hex(0x1c1a17)));
+    try testing.expect(same(dark.colors.accent, .hex(0xd3a464)));
+    const t = @import("theme.zig");
+    const text_c = t.contrast(moon.colors.text, moon.colors.background);
+    const muted_c = t.contrast(moon.colors.muted, moon.colors.background);
+    const chip_c = t.contrast(moon.colors.text, moon.colors.raised);
+    try testing.expect(text_c > 12.4 and text_c < 12.8);
+    try testing.expect(muted_c > 7.0 and muted_c < 7.4);
+    try testing.expect(chip_c > 10.6 and chip_c < 11.1);
 }
 
 test "a custom theme from the library joins the built-ins, its words made readable" {
