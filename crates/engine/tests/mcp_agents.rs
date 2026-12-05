@@ -55,6 +55,13 @@ const FAKE_GRAFF: &str = r#"#!/bin/sh
 [ "$1" = mcp ] || exit 64
 case "$2" in
 status)
+  # A3: with the gate (a FIFO) in place, answer only once the test opens
+  # it, and with the states as they were (`status-gated.json`).
+  if [ -p "$HOME/status-gate" ]; then
+    read -r _ < "$HOME/status-gate"
+    cat "$HOME/status-gated.json"
+    exit 0
+  fi
   [ -f "$HOME/status-hangs" ] && sleep 30
   [ -f "$HOME/status-fails" ] && { echo "graff mcp: config unreadable" >&2; exit 1; }
   if [ -f "$HOME/status.json" ]; then cat "$HOME/status.json"; else printf '{"version":1,"servers":[]}\n'; fi
@@ -161,6 +168,8 @@ fn reset_home(home: &Path) {
         "status-after-switch.json",
         "status-hangs",
         "status-fails",
+        "status-gate",
+        "status-gated.json",
     ] {
         let _ = std::fs::remove_file(home.join(file));
     }
@@ -1710,5 +1719,124 @@ async fn a_server_harness_cant_read_is_listed_as_the_vectors_unreadable_row() {
         .find(|r| r["server"]["name"] == "acme-lan")
         .expect("the vector's acme-lan row");
     assert_eq!(lan["agents"], want["agents"]);
+    w.shutdown().await;
+}
+
+// ------------------------------------------------------------------ third visit
+
+/// Switches acme-wiki off through Harness (`McpServerAction`), which drops
+/// graff's reused states; graff's states say it's off from then on.
+async fn person_switches_wiki_off(w: &World) {
+    let mut rows = status_rows();
+    rows.as_array_mut().unwrap()[0] = row("acme-wiki", "global", "stdio", "none", false);
+    std::fs::write(
+        graff_home().join("status-after-switch.json"),
+        json!({ "version": 1, "servers": rows }).to_string(),
+    )
+    .unwrap();
+    w.person
+        .call(
+            methods::MCP_SERVER_ACTION,
+            json!({ "action": "disable", "name": "acme-wiki" }),
+        )
+        .await
+        .expect("McpServerAction disable");
+}
+
+/// A2 (third visit): after the person changes a server through Harness,
+/// a graff that then fails can't say what the parked agent should have;
+/// "can't tell" isn't "unchanged" any more. The parked run, which still
+/// has the server the person just switched off, is replaced and the new
+/// one handed nothing (open question 4: nothing handed, never stale
+/// servers kept).
+#[tokio::test]
+async fn a_graff_failure_after_a_change_through_harness_replaces_the_parked_run_and_hands_nothing()
+{
+    let w = World::new().await;
+    let parked = w.start_run(CHAT, HarnessId::Grok).await;
+    assert!(names(&w.agent(HarnessId::Grok).last().servers).contains(&"acme-wiki".to_string()));
+    w.end_turn(CHAT, HarnessId::Grok).await;
+    person_switches_wiki_off(&w).await;
+    std::fs::write(graff_home().join("status-fails"), "").unwrap();
+    let next = w.send(CHAT, HarnessId::Grok).await;
+    assert_ne!(
+        next, parked,
+        "the parked run kept acme-wiki, switched off through Harness, because graff failed"
+    );
+    wait_for(
+        || w.agent(HarnessId::Grok).runs().len() == 2,
+        "the replacement to start",
+    )
+    .await;
+    assert_eq!(
+        names(&w.agent(HarnessId::Grok).last().servers),
+        Vec::<String>::new(),
+        "the replacement is handed nothing"
+    );
+    w.shutdown().await;
+}
+
+/// A2 (third visit): a graff that failed is asked again at the next
+/// start, not taken as failing for the next 30 s: once it answers, the
+/// next start is handed the person's servers.
+#[tokio::test]
+async fn a_graff_failure_is_not_reused_once_graff_answers() {
+    let w = World::new().await;
+    std::fs::write(graff_home().join("status-fails"), "").unwrap();
+    let seen = w.start(CHAT, HarnessId::Grok).await;
+    assert!(seen.servers.is_empty(), "graff failed: nothing handed");
+    std::fs::remove_file(graff_home().join("status-fails")).unwrap();
+    let seen = w.start(OTHER_CHAT, HarnessId::Grok).await;
+    assert_eq!(
+        names(&seen.servers),
+        ["acme-board", "acme-wiki"],
+        "graff's failure was reused after it answered again"
+    );
+    w.shutdown().await;
+}
+
+/// A3 (third visit, deterministic: the fake graff answers when the test
+/// opens its gate): graff's answer to a question asked before the person
+/// switched acme-wiki off through Harness lands after the switch. It may
+/// serve the start that asked, but it must not be kept for the next one,
+/// which would be handed the server the person switched off.
+#[tokio::test]
+async fn a_states_answer_that_lands_after_a_change_through_harness_is_not_reused() {
+    let w = World::new().await;
+    let gate = graff_home().join("status-gate");
+    std::fs::write(
+        graff_home().join("status-gated.json"),
+        json!({ "version": 1, "servers": status_rows() }).to_string(),
+    )
+    .unwrap();
+    let made = std::process::Command::new("mkfifo")
+        .arg(&gate)
+        .status()
+        .expect("mkfifo runs");
+    assert!(made.success(), "the gate is made");
+    let asked = graff_status_calls();
+    let start =
+        w.core
+            .sessions
+            .dispatch(OTHER_CHAT, HarnessId::Grok, run_request(&w.project), None);
+    let change = async {
+        wait_for(
+            || graff_status_calls() > asked,
+            "graff to be asked for its states",
+        )
+        .await;
+        person_switches_wiki_off(&w).await;
+        // graff answers now, with the states from before the switch.
+        std::fs::write(&gate, "go\n").unwrap();
+        std::fs::remove_file(&gate).unwrap();
+    };
+    let (started, ()) = tokio::join!(start, change);
+    started.unwrap();
+    let seen = w.start(CHAT, HarnessId::Grok).await;
+    assert_eq!(
+        names(&seen.servers),
+        ["acme-board"],
+        "the next start was handed acme-wiki from graff's answer from before the switch"
+    );
     w.shutdown().await;
 }
