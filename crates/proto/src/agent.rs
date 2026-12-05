@@ -890,6 +890,11 @@ pub struct UserInputQuestion {
     pub multiline: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub requires_human_ui: bool,
+    /// An agent's MCP server proposal (`crate::mcp_propose`): the card the
+    /// desktop draws. Absent on every other question, and on the wire then,
+    /// so older readers see today's shape and show `question`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mcp_proposal: Option<crate::mcp_propose::McpProposalCard>,
 }
 
 /// True when a question is a tool/permission approval prompt that only a

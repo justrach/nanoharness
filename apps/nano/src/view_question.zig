@@ -1,12 +1,15 @@
 //! The agent's question, in the composer's place (crates/ui/src/composer.rs
 //! `render_wizard`): its header and "1/2", the question, numbered options
 //! (1–9 pick them while the answer box is empty), the answer box, and
-//! "Cancel question", "Back", "Next" or "Submit".
+//! "Cancel question", "Back", "Next" or "Submit". A question carrying an
+//! agent's MCP server proposal (`mcpProposal`) is drawn as its own card
+//! instead (`proposal`).
 //!
 //! The panel is never taller than its pane gives the composer dock: the
 //! question and the options scroll in what the header, the answer box and
 //! the buttons leave (`Nano/QuestionPanel.lean`).
 const std = @import("std");
+const json = std.json;
 const nanoui = @import("nanoui");
 const ui = nanoui.ui;
 const theme = @import("theme.zig");
@@ -87,6 +90,9 @@ fn fadeFoot(c: *ui.Context, k: theme.Colors, view: u32, content_h: f32) void {
 pub fn panel(c: *ui.Context, a: *App, k: theme.Colors, w: f32, room: Room) void {
     if (!@import("app_question.zig").ownsActivePane(a)) return;
     const initial_wz = if (a.wizard) |*x| x else return;
+    // An agent's MCP server proposal has its own card; the field alone
+    // chooses it, never the header or the request id.
+    if (initial_wz.question().mcp_proposal) |text| return proposal(c, a, k, w, room, text);
     const typed_empty = std.mem.trim(u8, a.composer.text(), " \n\t").len == 0;
     const key_act = keys(c, a, initial_wz.question().options.len, typed_empty);
     const wz = if (a.wizard) |*x| x else return;
@@ -247,6 +253,96 @@ pub fn panel(c: *ui.Context, a: *App, k: theme.Colors, w: f32, room: Room) void 
 }
 
 const PanelAction = enum { none, advance, back, dismiss };
+
+/// The proposal card's two answers (protocol/desktop/mcp-propose.json
+/// `answers`).
+pub const add_answer = "Add";
+pub const decline_answer = "Don't add";
+/// Under "Saves to" when the chat's agent works in its own worktree
+/// (mcp-propose.json `worktreeNote`).
+pub const worktree_note = "This chat works in its own worktree; the server is saved there, not in the project's main folder.";
+
+/// An agent's MCP server proposal (`mcpProposal`, docs/test-plans/
+/// mcp-propose-tool.md "The card"): Settings' own preview of what would be
+/// added, the agent's reason in its own block as plain text, and exactly
+/// two actions, Add <name> (Add N servers) and Don't add. No answer field,
+/// no Cancel question: Escape is Don't add, digits and Return do nothing,
+/// and nothing answers by itself.
+fn proposal(c: *ui.Context, a: *App, k: theme.Colors, w: f32, room: Room, text: []const u8) void {
+    const preview = @import("view_mcp_preview.zig");
+    const wz = if (a.wizard) |*x| x else return;
+    const q = wz.question();
+    // Answering hands the wizard to its draft entry, so it waits until the
+    // card is drawn.
+    var answer: ?[]const u8 = if (proposalEscape(c, a)) decline_answer else null;
+    defer if (answer) |label| @import("app_question.zig").answerProposal(a, label);
+    const pv = json.parseFromSliceLeaky(json.Value, c.alloc(), text, .{ .allocate = .alloc_always }) catch json.Value.null;
+    const box = kit.shadowLg(ui.div(c).column().w(w).bg(k.composer).border(k.border).borderW(1).rounded(@import("view_composer.zig").radius));
+    defer box.end();
+    _ = box.interaction();
+    const dock_h = laidHeight(c, room.dock, 0);
+    const self_h = laidHeight(c, box.index, 0);
+    const around = if (dock_h > 0 and self_h > 0) @max(0, dock_h - self_h) else 40;
+    const max_h = rules.questionPanelMax(room.height, around);
+    c.node(box.index).style.max_height = max_h;
+    // The header and the actions stay put; what would be added scrolls.
+    var pinned: f32 = 0;
+    {
+        const head = ui.div(c).row().wFull().px(16).pt(16).pb(10).itemsCenter().control();
+        defer head.end();
+        pinned += laidHeight(c, head.index, 42);
+        ui.text(c, tracked(c, if (q.header.len > 0) q.header else "Add an MCP server?"), .{ .size = 11, .line_height = 16, .weight = .medium, .color = k.muted.alpha(0.6) });
+    }
+    // The box's edge and the body's insets.
+    const text_w = @max(w - 2 - 2 * 16, 120);
+    var body_box: u32 = undefined;
+    var body_h: f32 = std.math.inf(f32);
+    {
+        const frame = ui.div(c).column().wFull();
+        defer frame.end();
+        defer fadeFoot(c, k, body_box, body_h);
+        ui.key(c, c.print("mcp-proposal-{s}", .{wz.request_id}));
+        const view = scrolls(c, k);
+        defer view.end();
+        body_box = view.index;
+        const body = ui.div(c).column().wFull().px(16).pb(4).gap(12);
+        c.node(body.index).style.selectable = true;
+        defer body.end();
+        body_h = laidHeight(c, body.index, std.math.inf(f32));
+        const in_worktree = if (preview.field(pv, "inWorktree")) |v| v == .bool and v.bool else false;
+        preview.draw(c, k, pv, text_w, .{ .worktree_note = if (in_worktree) worktree_note else null });
+        const reason = preview.str(pv, "reason");
+        if (reason.len > 0) {
+            // The agent's words, apart from Harness's own: plain text, so
+            // Markdown in them stays as written.
+            const quote = ui.div(c).column().w(text_w).px(12).py(10).gap(2).rounded(8).bg(k.ink(0.035)).border(k.wash(0.06)).borderW(1);
+            defer quote.end();
+            ui.text(c, "In the agent's words", .{ .size = 11, .line_height = 16, .weight = .medium, .color = k.muted });
+            const col = ui.div(c).column().w(@max(text_w - 2 - 2 * 12, 80));
+            defer col.end();
+            ui.text(c, reason, .{ .size = 12, .line_height = 18, .wrap = true, .color = k.text });
+        }
+    }
+    {
+        const foot = ui.div(c).row().wFull().px(16).pt(14).pb(16).gap(8).itemsCenter().control();
+        defer foot.end();
+        pinned += laidHeight(c, foot.index, 62);
+        ui.spacer(c);
+        if (kit.actionButton(c, k, decline_answer, .{ .key = "mcp-proposal-decline" })) answer = decline_answer;
+        const add = preview.addLabel(c, preview.list(pv, "servers"));
+        if (kit.actionButton(c, k, add, .{ .kind = .primary, .key = "mcp-proposal-add" })) answer = add_answer;
+    }
+    c.node(body_box).style.max_height = @max(0, max_h - pinned);
+}
+
+/// Escape on the card is Don't add, unless a menu or another text field
+/// has the keys.
+fn proposalEscape(c: *ui.Context, a: *App) bool {
+    if (!@import("app_question.zig").ownsActivePane(a)) return false;
+    if (@import("view.zig").menuKeepsKeys(a) or a.view.account_menu or a.view.close_choice) return false;
+    if (c.focus != 0 and c.focus != a.view.composer_id and c.edits.contains(c.focus)) return false;
+    return c.shortcut(.{ .key = ui.Shortcut.escape });
+}
 
 /// 1–9 pick while the answer box is empty; Escape cancels pending auto-advance,
 /// steps back/clears picks, or dismisses an untouched first-page question.

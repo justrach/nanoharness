@@ -27,6 +27,19 @@ pub const Question = struct {
     multi_select: bool = false,
     multiline: bool = false,
     prefill: ?[]const u8 = null,
+    /// An agent's MCP server proposal (`mcpProposal`,
+    /// protocol/desktop/mcp-propose.json `card`), as its JSON text: the
+    /// masked preview the proposal card draws. Absent on every other
+    /// question.
+    mcp_proposal: ?[]const u8 = null,
+
+    /// The question in plain words, where a row or a step names it. A
+    /// proposal's `question` is Markdown for clients without the card, so
+    /// it is named by its header.
+    pub fn label(q: Question) []const u8 {
+        if (q.mcp_proposal != null) return if (q.header.len > 0) q.header else "Add an MCP server?";
+        return if (q.question.len > 0) q.question else q.header;
+    }
 };
 
 /// What graff kept out of the context (`ContextSavings`), from the last
@@ -569,6 +582,7 @@ fn parseQuestions(gpa: Allocator, p: *Part, o: json.ObjectMap) !void {
             .multi_select = if (qo.get("multiSelect")) |v| v == .bool and v.bool else false,
             .multiline = if (qo.get("multiline")) |v| v == .bool and v.bool else false,
             .prefill = if (string(qo.get("prefill"))) |s| try a.dupe(u8, s) else null,
+            .mcp_proposal = if (qo.get("mcpProposal")) |v| (if (v == .object) try json.Stringify.valueAlloc(a, v, .{}) else null) else null,
         });
     }
     p.questions = qs.items;

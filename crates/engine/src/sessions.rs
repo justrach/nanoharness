@@ -62,6 +62,25 @@ struct PendingInput {
 
 type PendingInputs = Arc<Mutex<HashMap<String, PendingInput>>>;
 
+/// A question the engine raised itself ([`SessionsEngine::raise_engine_question`]).
+pub struct EngineQuestion {
+    /// The person's answers; empty when the turn ended or was stopped first.
+    pub answers: oneshot::Receiver<Vec<UserInputAnswer>>,
+    cancel: watch::Receiver<bool>,
+    turn_interrupted: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl EngineQuestion {
+    /// Whether the person stopped the run or its turn (rather than the turn
+    /// ending by itself). Best read as soon as empty answers arrive.
+    pub fn stopped(&self) -> bool {
+        *self.cancel.borrow()
+            || self
+                .turn_interrupted
+                .load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
 /// A harness-native session id plus the cwd it was created under. Harness
 /// session stores are cwd-scoped (claude keys conversations by project
 /// directory — harness sessions.ts:563 "harness session stores are keyed by
@@ -296,6 +315,34 @@ fn keeps_question_open(reason: Option<&str>) -> bool {
 }
 
 /// Whether `entry` holds a question still waiting on the user's answer.
+/// Resolve every open MCP server proposal question in `handle`'s doc (at
+/// start: the call that waited on it is gone). Returns how many.
+fn close_open_proposals(chat_id: &str, handle: &ChatDocHandle) -> usize {
+    let open: Vec<String> = handle
+        .doc()
+        .read_entries()
+        .unwrap_or_default()
+        .into_iter()
+        .flat_map(|e| e.parts)
+        .filter_map(|p| match p {
+            MessagePart::Input {
+                request_id,
+                resolved: false,
+                ..
+            } if request_id.starts_with(harness_proto::mcp_propose::REQUEST_PREFIX) => {
+                Some(request_id)
+            }
+            _ => None,
+        })
+        .collect();
+    for request_id in &open {
+        if let Err(err) = handle.doc().resolve_input(request_id) {
+            tracing::warn!(chat = %chat_id, request = %request_id, error = %err, "stale proposal resolve failed");
+        }
+    }
+    open.len()
+}
+
 pub(crate) fn has_open_question(entry: &SessionMessageEntry) -> bool {
     entry.parts.iter().any(|p| {
         matches!(
@@ -325,6 +372,9 @@ struct Inner {
     /// command, monitor, agent or workflow). Read at shutdown: that work dies
     /// with the agent, so the next boot tells the agent to restart it.
     background_open: Mutex<HashMap<String, usize>>,
+    /// Agents' MCP server proposals waiting on the person, and each chat's
+    /// repeat rule (`crate::mcp_propose`). Memory only.
+    mcp_proposals: crate::mcp_propose::Proposals,
     /// chat_id → when the current wait on the user began. Leaving the wait
     /// moves `started_at` forward by its length, so the elapsed timer bills
     /// only the agent's work, never the user's think-time.
@@ -411,6 +461,7 @@ impl SessionsEngine {
                 hubs: Mutex::new(HashMap::new()),
                 statuses: Mutex::new(HashMap::new()),
                 background_open: Mutex::new(HashMap::new()),
+                mcp_proposals: crate::mcp_propose::Proposals::default(),
                 awaiting_since: Mutex::new(HashMap::new()),
                 tool_progress: Mutex::new(HashMap::new()),
                 sessions_tx,
@@ -1276,6 +1327,73 @@ impl SessionsEngine {
         true
     }
 
+    /// Agents' MCP server proposals on this engine (`ProposeMcpServer`).
+    pub fn mcp_proposals(&self) -> &crate::mcp_propose::Proposals {
+        &self.inner.mcp_proposals
+    }
+
+    /// Raise a human-only question of the engine's own (not the harness's)
+    /// in `chat_id`'s running turn, under `request_id`: parked as the run's
+    /// pending input, so it shows, counts as Awaiting input, and is answered
+    /// through [`Self::respond_input`] like any other. Its answers arrive on
+    /// the returned receiver: empty when the turn ended or was stopped
+    /// (with whether it was stopped: read the flag once the answers came),
+    /// an error when the run went away. `None` when no turn is running.
+    pub fn raise_engine_question(
+        &self,
+        chat_id: &str,
+        request_id: &str,
+        questions: Vec<UserInputQuestion>,
+    ) -> Option<EngineQuestion> {
+        if !self.turn_in_flight(chat_id) {
+            return None;
+        }
+        let runs = lock(&self.inner.runs);
+        let run = runs.get(chat_id)?;
+        if *run.cancel.borrow() || run.interrupt_token.is_cancelled() {
+            return None;
+        }
+        let (tx, rx) = oneshot::channel();
+        lock(&run.pending_inputs).insert(
+            request_id.to_string(),
+            PendingInput {
+                tx,
+                requires_human_ui: true,
+            },
+        );
+        let _ = run.engine_tx.send(AgentEvent::InputRequested {
+            request_id: request_id.to_string(),
+            questions,
+        });
+        Some(EngineQuestion {
+            answers: rx,
+            cancel: run.cancel.subscribe(),
+            turn_interrupted: run.turn_interrupted.clone(),
+        })
+    }
+
+    /// Close an engine-raised question: if nobody answered it (it timed
+    /// out, or whoever raised it stopped waiting) it is no longer pending,
+    /// so a late answer finds nothing; either way its part in the
+    /// transcript is resolved.
+    pub fn close_engine_question(&self, chat_id: &str, request_id: &str) {
+        if let Some(run) = lock(&self.inner.runs).get(chat_id)
+            && lock(&run.pending_inputs).remove(request_id).is_some()
+        {
+            let _ = run.engine_tx.send(AgentEvent::InputResolved {
+                request_id: request_id.to_string(),
+            });
+        }
+        // The run's fold resolves the part when it takes the event, on its
+        // next coalesced commit. Stamp it in the doc now as well (and with no
+        // run to fold it at all), so nobody sees a closed question as open.
+        if let Ok(handle) = self.doc_handle(chat_id)
+            && let Err(err) = handle.doc().resolve_input(request_id)
+        {
+            tracing::warn!(chat = %chat_id, request = %request_id, error = %err, "engine question resolve failed");
+        }
+    }
+
     /// Explicit agent-initiated image publication (MCP `show_image` → engine
     /// RPC). The request joins the live run's sequential mailbox, so the
     /// published `GeneratedImage` lands in transcript order and still wins
@@ -1482,6 +1600,9 @@ impl SessionsEngine {
                 self.inner
                     .remember_harness_session(&chat_id, &session_id, &cwd);
             }
+            // An agent's MCP server proposal never outlives its wait: one
+            // open when the engine died is closed, never answered after.
+            close_open_proposals(&chat_id, &handle);
             let entries = handle.doc().read_entries().unwrap_or_default();
             // The revival prompt: the last user message (idempotent re-dispatch
             // under the SAME id — `write_user_message` dedupes by id, so the
@@ -1641,6 +1762,37 @@ impl SessionsEngine {
             // answerable (the shutdown left it open), and its answer
             // continues the run on the same session; say so beside it.
             if kind == RestartResume::Question {
+                // A proposal the shutdown left open is closed instead: it
+                // never outlives its wait, so there is nothing to answer.
+                // With nothing else open, the turn it was part of isn't
+                // resumed either (it would only propose again): say so, as
+                // for any other turn a restart cuts short (BR-P5).
+                // (The proposal may already be closed: the shutdown's
+                // interrupt ends its wait before the engine stops.)
+                let closed = close_open_proposals(&chat_id, &handle);
+                let entries = handle.doc().read_entries().unwrap_or_default();
+                let proposal_turn = entries.last().is_some_and(|e| {
+                    e.parts.iter().any(|p| {
+                        matches!(p, MessagePart::Input { request_id, .. }
+                            if crate::mcp_propose::is_proposal(request_id))
+                    })
+                });
+                if (closed > 0 || proposal_turn) && !entries.iter().any(has_open_question) {
+                    // The entry the shutdown settled, or (when its last
+                    // writes didn't land) the one it left streaming.
+                    let note = harness_doc::restart_note::NOT_RESUMED;
+                    let noted = handle.note_restart(note, false).and_then(|noted| {
+                        if noted {
+                            Ok(true)
+                        } else {
+                            handle.mark_abandoned_streams(note).map(|s| !s.is_empty())
+                        }
+                    });
+                    if let Err(err) = noted {
+                        tracing::warn!(chat = %chat_id, error = %err, "restart note failed");
+                    }
+                    continue;
+                }
                 if let Err(err) =
                     handle.note_restart(harness_doc::restart_note::AWAITING_ANSWER, true)
                 {

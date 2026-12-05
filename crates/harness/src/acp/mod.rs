@@ -3671,6 +3671,7 @@ fn handle_server_request_live(
         multiline: false,
         multi_select: false,
         requires_human_ui: false,
+        mcp_proposal: None,
     };
     let client = client.clone();
     let request_input = std::sync::Arc::clone(request_input);
@@ -3728,6 +3729,7 @@ fn ask_permission_yes_no(
         multiline: false,
         multi_select: false,
         requires_human_ui: true,
+        mcp_proposal: None,
     };
     let client = client.clone();
     let request_input = std::sync::Arc::clone(request_input);
@@ -7303,6 +7305,7 @@ mod tests {
             multiline: false,
             multi_select: false,
             requires_human_ui: true,
+            mcp_proposal: None,
         };
         let answer = |label: &str| UserInputAnswer {
             question_id: "q".into(),

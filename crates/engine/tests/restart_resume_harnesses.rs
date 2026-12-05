@@ -73,6 +73,7 @@ fn question() -> UserInputQuestion {
         multiline: false,
         multi_select: false,
         requires_human_ui: false,
+        mcp_proposal: None,
     }
 }
 

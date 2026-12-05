@@ -289,6 +289,7 @@ fn seed_saved_question(core: &EngineCore, branch: &str) -> String {
                     prefill: None,
                     multiline: false,
                     requires_human_ui: false,
+                    mcp_proposal: None,
                 }],
                 resolved: false,
             }],

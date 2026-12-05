@@ -387,6 +387,13 @@ pub mod methods {
     pub const PREVIEW_MCP_SERVER: &str = "PreviewMcpServer";
     pub const ADD_MCP_SERVER: &str = "AddMcpServer";
     pub const REMOVE_MCP_SERVER: &str = "RemoveMcpServer";
+    /// An agent's proposal of an MCP server (`propose_mcp_server`,
+    /// `protocol/desktop/mcp-propose.json`): `ProposeMcpServer { chatId, id,
+    /// text, name?, scope?, reason?, waitMs? }` raises a human-only question
+    /// in that chat with the same masked preview and waits for the person;
+    /// only their Add writes it, through `AddMcpServer`'s write. The one MCP
+    /// method an agent's token may call; never relay-forwarded.
+    pub const PROPOSE_MCP_SERVER: &str = "ProposeMcpServer";
     // graff's Bots on a device (`graff bot --user …`): standing roles with
     // their own memory and routines; per-device like the MCP servers.
     pub const BOTS_STATE: &str = "BotsState";
