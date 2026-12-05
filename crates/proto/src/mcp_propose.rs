@@ -317,14 +317,54 @@ fn escape_markdown(text: &str) -> String {
 pub fn command_line(command: &str, args: &[String]) -> String {
     std::iter::once(command)
         .chain(args.iter().map(String::as_str))
+        .map(shell_word)
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+/// One word of [`command_line`]: as it is when it is plain, else in single
+/// quotes with each `'` inside written `'\''`, as a POSIX shell reads it.
+/// Plain is non-empty with no whitespace, no control character, no quote,
+/// backslash or backtick, and none of `;|&<>$()*?#~!{}[]`.
+fn shell_word(word: &str) -> std::borrow::Cow<'_, str> {
+    let plain = !word.is_empty()
+        && !word.chars().any(|c| {
+            c.is_whitespace()
+                || c.is_control()
+                || matches!(
+                    c,
+                    '\'' | '"'
+                        | '\\'
+                        | ';'
+                        | '|'
+                        | '&'
+                        | '<'
+                        | '>'
+                        | '`'
+                        | '$'
+                        | '('
+                        | ')'
+                        | '*'
+                        | '?'
+                        | '#'
+                        | '~'
+                        | '!'
+                        | '{'
+                        | '}'
+                        | '['
+                        | ']'
+                )
+        });
+    if plain {
+        return word.into();
+    }
+    format!("'{}'", word.replace('\'', "'\\''")).into()
 }
 
 /// How long the engine waits for the person: what the call asked for, never
 /// more than `ceiling` (`WAIT_MS`), and `ceiling` when it asked nothing.
 pub fn wait_ms(requested: Option<u64>, ceiling: u64) -> u64 {
-    requested.unwrap_or(ceiling)
+    requested.unwrap_or(ceiling).min(ceiling)
 }
 
 /// The tool's view of how a proposal question was answered: only exactly
