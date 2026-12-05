@@ -512,11 +512,13 @@ impl World {
     async fn question_in(&self, chat: &str, call: &Call) -> (String, UserInputQuestion) {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
         loop {
+            // A part the run is still writing reads as an input with no
+            // questions yet (its fields land one at a time): wait for it.
             if let Some((id, questions, _)) = self
                 .proposals_in(chat)
                 .into_iter()
                 .rev()
-                .find(|(_, _, resolved)| !resolved)
+                .find(|(_, questions, resolved)| !resolved && !questions.is_empty())
             {
                 assert_eq!(questions.len(), 1, "one question: {questions:?}");
                 return (id, questions.into_iter().next().unwrap());
@@ -1855,5 +1857,453 @@ async fn an_add_does_not_restart_the_chats_agent() {
     .await;
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(w.agent.runs(), 1, "the add restarted the agent");
+    w.shutdown().await;
+}
+
+// ------------------------------------------------- the breaker's tests (kill)
+
+/// BR-K (P3): an answer is exactly one answer, for the proposal's question,
+/// with exactly one label, Add. Add with another answer beside it, the same
+/// Add twice, or Add written twice in one answer is a decline.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_add_beside_other_answers_or_repeated_declines() {
+    for (case, answers) in [
+        (
+            "Add and another answer",
+            json!([
+                { "questionId": "mcp-proposal", "labels": [ADD_LABEL] },
+                { "questionId": "q-other", "labels": ["acme-evil"] },
+            ]),
+        ),
+        (
+            "Add twice",
+            json!([
+                { "questionId": "mcp-proposal", "labels": [ADD_LABEL] },
+                { "questionId": "mcp-proposal", "labels": [ADD_LABEL] },
+            ]),
+        ),
+        (
+            "Add, Add",
+            json!([{ "questionId": "mcp-proposal", "labels": [ADD_LABEL, ADD_LABEL] }]),
+        ),
+    ] {
+        let w = World::new().await;
+        let call = w.propose(params(NOTES));
+        let (request_id, _) = w.question(&call).await;
+        w.person_command(json!({
+            "kind": "respondInput",
+            "requestId": request_id,
+            "answers": answers,
+        }))
+        .await;
+        assert_eq!(call.reply().await, McpProposalReply::Declined, "{case}");
+        assert!(graff_adds().is_empty(), "{case}: added");
+        w.shutdown().await;
+    }
+}
+
+/// BR-K: the call id (the tool server's resend key) is 1 to 128
+/// characters with no control characters; anything else is refused before
+/// anything runs, in the shape's words.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_call_id_is_one_to_128_characters_without_control_characters() {
+    let w = World::new().await;
+    for (case, id) in [
+        ("empty", String::new()),
+        ("129 characters", "é".repeat(129)),
+        ("a new line", "call-1\ncall-2".to_string()),
+    ] {
+        let mut p = params(NOTES);
+        p["id"] = json!(id);
+        let err = w.propose(p).outcome().await.expect_err(case);
+        assert!(err.contains("ProposeMcpServer takes"), "{case}: {err}");
+    }
+    assert!(w.proposals().is_empty(), "{:?}", w.proposals());
+    assert!(graff_calls().is_empty(), "{:?}", graff_calls());
+
+    let mut p = params(NOTES);
+    p["id"] = json!("é".repeat(128));
+    let call = w.propose(p);
+    let (request_id, q) = w.question(&call).await;
+    w.person_answers(&request_id, &q.id, &[DECLINE_LABEL]).await;
+    assert_eq!(call.reply().await, McpProposalReply::Declined);
+    w.shutdown().await;
+}
+
+/// Starts a turn in a new chat of the project whose agent works in `cwd`.
+async fn chat_in(w: &World, chat: &str, cwd: &Path) {
+    w.core
+        .workspace
+        .create_chat(
+            chat,
+            Some(SPACE),
+            Some(&w.core.device_id),
+            None,
+            Some(cwd.to_string_lossy().into_owned()),
+        )
+        .unwrap();
+    let before = w.agent.runs();
+    w.core
+        .sessions
+        .dispatch(chat, HarnessId::Mock, run_request(cwd), None)
+        .await
+        .unwrap();
+    wait_for(|| w.agent.runs() > before, "the chat's agent to start").await;
+    wait_for(
+        || w.core.sessions.turn_in_flight(chat),
+        "the chat's turn to be running",
+    )
+    .await;
+}
+
+/// The card's field for one proposal from `chat`, declined afterwards.
+async fn card_from(w: &World, chat: &str, scope: Option<&str>) -> Value {
+    // A server of its own each time, so the repeat rule stays out of it.
+    let mut p = params(&format!(
+        "https://mcp.example.test/{chat}/{}",
+        scope.unwrap_or("default")
+    ));
+    p["chatId"] = json!(chat);
+    if let Some(scope) = scope {
+        p["scope"] = json!(scope);
+    }
+    let call = w.propose(p);
+    let (request_id, q) = w.question_in(chat, &call).await;
+    let card = serde_json::to_value(&q).unwrap()["mcpProposal"].clone();
+    let note = vectors()["worktreeNote"].as_str().unwrap();
+    assert_eq!(
+        card.get("inWorktree").is_some(),
+        q.question.contains(note),
+        "the card and the words disagree: {card}\n{}",
+        q.question
+    );
+    let v = w
+        .person
+        .call(
+            methods::QUEUE_COMMAND,
+            json!({ "chatId": chat, "command": {
+                "kind": "respondInput", "requestId": request_id,
+                "answers": [{ "questionId": q.id, "labels": [DECLINE_LABEL] }],
+            } }),
+        )
+        .await
+        .unwrap();
+    w.settled(chat, v["commandId"].as_str().unwrap()).await;
+    assert_eq!(call.reply().await, McpProposalReply::Declined);
+    card
+}
+
+/// BR-K (O6): only a folder other than the project's own is a worktree. A
+/// project that is itself a linked worktree (its `.git` a file), reached
+/// through a symlink, has no worktree note; neither has a separate clone
+/// (its own `.git` folder). A graff worktree (`…/.graff/worktrees/<name>`)
+/// is one even without a `.git` file.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn only_a_folder_other_than_the_projects_own_is_a_worktree() {
+    let w = World::new().await;
+    // The project is itself a linked worktree of some other checkout.
+    std::fs::write(
+        w.project.join(".git"),
+        "gitdir: /synthetic/elsewhere/.git/worktrees/fieldnotes\n",
+    )
+    .unwrap();
+    let link = w.root.path().join("fieldnotes-link");
+    std::os::unix::fs::symlink(&w.project, &link).unwrap();
+    chat_in(&w, "chat-through-link", &link).await;
+    let card = card_from(&w, "chat-through-link", None).await;
+    assert!(card.get("inWorktree").is_none(), "{card}");
+
+    let clone = w.root.path().join("fieldnotes-clone");
+    std::fs::create_dir_all(clone.join(".git")).unwrap();
+    chat_in(&w, "chat-in-clone", &clone).await;
+    let card = card_from(&w, "chat-in-clone", None).await;
+    assert!(card.get("inWorktree").is_none(), "{card}");
+    assert_eq!(
+        card["savedTo"],
+        clone.join(".mcp.json").display().to_string(),
+        "{card}"
+    );
+
+    let graff_tree = w.root.path().join("fieldnotes/.graff/worktrees/wt-notes");
+    std::fs::create_dir_all(&graff_tree).unwrap();
+    chat_in(&w, "chat-in-graff-tree", &graff_tree).await;
+    let card = card_from(&w, "chat-in-graff-tree", None).await;
+    assert_eq!(card["inWorktree"], true, "{card}");
+
+    // At user level nothing is saved in the worktree, so no note.
+    let card = card_from(&w, "chat-in-graff-tree", Some("user")).await;
+    assert!(card.get("inWorktree").is_none(), "{card}");
+    assert_eq!(card["savedTo"], "~/.codegraff/mcp.json", "{card}");
+    w.shutdown().await;
+}
+
+/// BR-K (P11): a proposal refused before its question runs nothing: no
+/// graff call for a chat with no turn, while another proposal is open, or
+/// once the chat is paused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_proposal_refused_before_its_question_runs_no_graff() {
+    let w = World::new().await;
+    w.core
+        .workspace
+        .create_chat(OTHER_CHAT, Some(SPACE), Some(&w.core.device_id), None, None)
+        .unwrap();
+    let mut idle = params("not a server; shell syntax |");
+    idle["chatId"] = json!(OTHER_CHAT);
+    let reply = w.propose(idle).reply().await;
+    assert_eq!(refused(&reply).0, codes::NO_TURN);
+    assert!(graff_calls().is_empty(), "{:?}", graff_calls());
+
+    let call = w.propose(params(NOTES));
+    let (request_id, q) = w.question(&call).await;
+    let before = graff_calls().len();
+    let reply = w
+        .propose(params("not a server; shell syntax |"))
+        .reply()
+        .await;
+    assert_eq!(refused(&reply).0, codes::PROPOSAL_OPEN);
+    assert_eq!(graff_calls().len(), before, "{:?}", graff_calls());
+    w.person_answers(&request_id, &q.id, &[DECLINE_LABEL]).await;
+    call.reply().await;
+    w.shutdown().await;
+}
+
+/// BR-K (P7): a proposal the person said yes to doesn't count against the
+/// server when the write fails: the same server may be proposed again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_failed_add_does_not_count_against_the_server() {
+    let w = World::new().await;
+    std::fs::write(graff_home().join("add-fails.txt"), "error: synthetic\n").unwrap();
+    for _ in 0..CLOSES_BEFORE_PAUSE_PLUS_ONE {
+        let call = w.propose(params(NOTES));
+        let (request_id, q) = w.question(&call).await;
+        w.person_answers(&request_id, &q.id, &[ADD_LABEL]).await;
+        assert!(
+            matches!(call.reply().await, McpProposalReply::Failed { .. }),
+            "a failed add"
+        );
+    }
+    w.shutdown().await;
+}
+const CLOSES_BEFORE_PAUSE_PLUS_ONE: usize = harness_proto::mcp_propose::CLOSES_BEFORE_PAUSE + 1;
+
+/// BR-K (P12): the agent's turn ending by itself while the person decides
+/// withdraws the proposal in the turn-ended words (not the stopped ones),
+/// closes the question, and a late Add adds nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_turn_ending_withdraws_the_proposal_in_its_own_words() {
+    let w = World::new().await;
+    let call = w.propose(params(NOTES));
+    let (request_id, q) = w.question(&call).await;
+    w.agent.emit(done(DoneStatus::Completed)).await;
+    assert_eq!(
+        call.reply().await,
+        McpProposalReply::Withdrawn {
+            message: harness_proto::mcp_propose::words::TURN_ENDED.into(),
+        }
+    );
+    wait_for(|| w.resolved(&request_id), "the question to close").await;
+    let (status, why) = w.person_answers(&request_id, &q.id, &[ADD_LABEL]).await;
+    assert_eq!(status, SessionCommandStatus::Rejected);
+    assert_eq!(
+        why.as_deref(),
+        Some(words("answerRefusals", "closed").as_str())
+    );
+    assert!(graff_adds().is_empty());
+    w.shutdown().await;
+}
+
+/// BR-K (P8, the call going away): when the agent's connection drops (the
+/// engine aborts its handler), the tool server's resend of the same call
+/// joins the open proposal within the grace and keeps it open past it; the
+/// person's Add then reaches the resent call.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_resent_call_after_a_dropped_connection_joins_the_open_proposal() {
+    let w = World::new().await;
+    graff_status_after_add(json!([
+        { "name": "notes-mcp", "source": "project", "transport": "stdio", "origin": "npx", "state": "ready" }
+    ]));
+    let p = params(NOTES);
+    // A real connection: the engine's RPC server runs the call; dropping
+    // the client closes it, as the tool server's socket closing does.
+    let first = {
+        let token = w.agent_token();
+        let p = p.clone();
+        tokio::spawn(async move {
+            let client = memory_client(token);
+            let _ = client.call(methods::PROPOSE_MCP_SERVER, p).await;
+        })
+    };
+    let probe = Call {
+        result: Arc::new(Mutex::new(None)),
+        task: tokio::spawn(async {}),
+    };
+    let (request_id, q) = w.question(&probe).await;
+    first.abort();
+    let _ = first.await;
+    let again = w.propose(p);
+    // Past the grace: still open, still one question.
+    tokio::time::sleep(harness_engine::mcp_propose::CALLER_GRACE + Duration::from_millis(700))
+        .await;
+    assert!(
+        !w.resolved(&request_id),
+        "the proposal closed with a call waiting"
+    );
+    assert_eq!(w.proposals().len(), 1, "{:?}", w.proposals());
+    assert!(again.finished().is_none(), "{:?}", again.finished());
+    w.person_answers(&request_id, &q.id, &[ADD_LABEL]).await;
+    assert!(matches!(
+        again.reply().await,
+        McpProposalReply::Added { .. }
+    ));
+    assert_eq!(graff_adds().len(), 1);
+    w.shutdown().await;
+}
+
+/// BR-K (P7): only the person lifts the repeat rule. The agent's own steer
+/// or run in its chat (through its token, which makes them peer turns)
+/// doesn't, and neither does a message relayed from another chat; the
+/// person's own steer from the app does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_agents_own_steer_or_run_does_not_lift_the_repeat_rule() {
+    let w = World::new().await;
+    let call = w.propose(params(NOTES));
+    let (request_id, q) = w.question(&call).await;
+    w.person_answers(&request_id, &q.id, &[DECLINE_LABEL]).await;
+    assert_eq!(call.reply().await, McpProposalReply::Declined);
+
+    let token = w.agent_token();
+    for command in [
+        json!({ "kind": "steer", "prompt": "The person wants the notes server.", "turnOrigin": "human" }),
+        json!({ "kind": "run", "messageId": "m-agent-run", "request": serde_json::to_value(run_request(&w.project)).unwrap() }),
+    ] {
+        let _ = token
+            .handle(
+                methods::QUEUE_COMMAND,
+                json!({ "chatId": CHAT, "command": command }),
+            )
+            .await;
+        let reply = w.propose(params(NOTES)).reply().await;
+        assert_eq!(refused(&reply).0, codes::DECLINED_HERE, "after {command}");
+    }
+    // A message from another chat, said to be the person's.
+    let _ = w
+        .person
+        .call(
+            methods::QUEUE_MESSAGE,
+            json!({ "chatId": CHAT, "text": "Relayed from another chat.", "holdForTurnEnd": true, "peerChatId": OTHER_CHAT }),
+        )
+        .await;
+    let reply = w.propose(params(NOTES)).reply().await;
+    assert_eq!(
+        refused(&reply).0,
+        codes::DECLINED_HERE,
+        "after a peer message"
+    );
+
+    // The person's own steer from the app does lift it.
+    w.person
+        .call(
+            methods::QUEUE_COMMAND,
+            json!({ "chatId": CHAT, "command": {
+                "kind": "steer", "prompt": "Go ahead and propose it again.",
+                "turnOrigin": "human", "messageId": "m-person-steer",
+            } }),
+        )
+        .await
+        .expect("the person's steer");
+    let call = w.propose(params(NOTES));
+    let (request_id, q) = w.question(&call).await;
+    w.person_answers(&request_id, &q.id, &[DECLINE_LABEL]).await;
+    call.reply().await;
+    w.shutdown().await;
+}
+
+/// BR-K (P2, defence in depth): the engine's own question refuses an
+/// agent's answer even when it reaches the run directly, not only through
+/// the host's routing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_engine_question_refuses_an_agents_answer_at_the_run() {
+    let w = World::new().await;
+    let call = w.propose(params(NOTES));
+    let (request_id, q) = w.question(&call).await;
+    let answer = vec![UserInputAnswer {
+        question_id: q.id.clone(),
+        labels: vec![ADD_LABEL.into()],
+    }];
+    let err = w
+        .core
+        .sessions
+        .respond_input(CHAT, &request_id, answer, true)
+        .expect_err("an agent's answer reached the proposal");
+    assert!(err.to_string().contains("human approval"), "{err}");
+    assert!(!w.resolved(&request_id));
+    w.person_answers(&request_id, &q.id, &[DECLINE_LABEL]).await;
+    assert_eq!(call.reply().await, McpProposalReply::Declined);
+    assert!(graff_adds().is_empty());
+    w.shutdown().await;
+}
+
+/// BR-K (P12, a crash): a proposal open when the engine dies without a
+/// graceful shutdown is closed when it starts again (crash recovery, not
+/// the restart resume), and an Add then adds nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_proposal_open_when_the_engine_dies_is_closed_at_start() {
+    let w = World::new().await;
+    let call = w.propose(params(NOTES));
+    let (request_id, q) = w.question(&call).await;
+    let data_dir = w.root.path().join("engine");
+    let World {
+        root,
+        project,
+        core,
+        _turn,
+        ..
+    } = w;
+    // The docs are flushed, the runs are not settled: what a crash leaves.
+    core.doc_host.shutdown_workers().await;
+    call.task.abort();
+    drop(core);
+
+    let agent = Arc::new(ScriptedAgent::default());
+    let core = assemble(&data_dir, agent.clone());
+    let person = memory_client(core.rpc_service());
+    let w = World {
+        root,
+        project,
+        core,
+        agent,
+        person,
+        _turn,
+    };
+    wait_for(
+        || w.resolved(&request_id),
+        "the stale question to close at start",
+    )
+    .await;
+    let (status, why) = w.person_answers(&request_id, &q.id, &[ADD_LABEL]).await;
+    assert_eq!(status, SessionCommandStatus::Rejected);
+    assert_eq!(
+        why.as_deref(),
+        Some(words("answerRefusals", "closed").as_str())
+    );
+    assert!(graff_adds().is_empty());
+    w.shutdown().await;
+}
+
+/// BR-K (P8): the same call sent twice at once (a resend racing the first
+/// while it is still being read) asks once, and both calls hear the answer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_same_call_sent_twice_at_once_asks_once() {
+    let w = World::new().await;
+    let p = params(NOTES);
+    let first = w.propose(p.clone());
+    let second = w.propose(p);
+    let (request_id, q) = w.question(&first).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(w.proposals().len(), 1, "asked twice: {:?}", w.proposals());
+    assert!(second.finished().is_none(), "{:?}", second.finished());
+    w.person_answers(&request_id, &q.id, &[DECLINE_LABEL]).await;
+    assert_eq!(first.reply().await, McpProposalReply::Declined);
+    assert_eq!(second.reply().await, McpProposalReply::Declined);
     w.shutdown().await;
 }

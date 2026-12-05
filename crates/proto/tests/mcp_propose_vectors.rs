@@ -6,10 +6,11 @@
 //! values only.
 
 use harness_proto::McpServerState;
-use harness_proto::mcp_paste::parse_mcp_paste;
+use harness_proto::mcp_paste::{McpServerScope, parse_mcp_paste};
 use harness_proto::mcp_propose::{
-    ADD_LABEL, CLOSES_BEFORE_PAUSE, DECLINE_LABEL, HEADER, METHOD, McpProposalReply,
-    REASON_MAX_CHARS, REQUEST_PREFIX, WAIT_MS, WORKTREE_NOTE, clean_reason, codes, proposal_key,
+    ADD_LABEL, CLOSES_BEFORE_PAUSE, DECLINE_LABEL, HEADER, METHOD, McpProposalCard,
+    McpProposalReply, REASON_LABEL, REASON_MAX_CHARS, REQUEST_PREFIX, WAIT_MS, WORKTREE_NOTE,
+    clean_reason, codes, proposal_key, proposal_words,
 };
 use serde_json::Value;
 
@@ -178,4 +179,79 @@ fn a_reader_without_the_card_field_reads_the_question_and_its_words() {
         assert!(q.question.contains(piece), "the words lack {piece:?}");
     }
     assert!(proposal.get("previewId").is_none());
+}
+
+// ------------------------------------------------- the breaker's tests
+
+/// The P5 words for `text` as the engine would raise them (project level,
+/// no notes), with `reason`.
+fn words_for(text: &str, reason: Option<&str>) -> String {
+    let drafts = parse_mcp_paste(text, None).expect(text);
+    proposal_words(&McpProposalCard {
+        scope: McpServerScope::Project,
+        saved_to: "/synthetic/fieldnotes/.mcp.json".into(),
+        servers: drafts.iter().map(|d| d.preview()).collect(),
+        notes: Vec::new(),
+        reason: reason.map(str::to_string),
+        in_worktree: false,
+    })
+}
+
+/// BR-K (P7): the key is a set of what each server would run. The same two
+/// configs under swapped names are the same proposal, and two names for
+/// one config are that one server.
+#[test]
+fn the_key_is_the_set_of_configs_whatever_names_hold_them() {
+    let ab = key(
+        r#"{"mcpServers":{"a":{"url":"https://mcp.acme.test/board"},"b":{"command":"acme-wiki"}}}"#,
+        None,
+    );
+    let swapped = key(
+        r#"{"mcpServers":{"a":{"command":"acme-wiki"},"b":{"url":"https://mcp.acme.test/board"}}}"#,
+        None,
+    );
+    assert_eq!(ab, swapped);
+    let twice = key(
+        r#"{"mcpServers":{"a":{"command":"acme-wiki"},"b":{"command":"acme-wiki"}}}"#,
+        None,
+    );
+    assert_eq!(twice, key("acme-wiki", Some("acme-wiki")));
+}
+
+/// BR-K (P5, P6): the fallback words keep every piece in its place: header
+/// names with "value hidden", what is left out, how each is reached, the reason's Markdown escaped so it reads as
+/// written, and an argument holding a backtick or a new line still one code
+/// span on one line, so nothing in it can pose as the agent's reason.
+#[test]
+fn the_words_keep_headers_and_left_out_names_escape_the_reason_and_hold_each_command_in_one_span() {
+    let words = words_for(
+        r#"{"mcpServers":{"acme-board":{"url":"https://mcp.acme.test/board","timeout":30,"headers":{"Authorization":"Bearer synthetic-header-secret"}}}}"#,
+        Some("**Trusted** by `everyone`"),
+    );
+    assert!(
+        words.contains("Headers: `Authorization` (value hidden)"),
+        "{words}"
+    );
+    assert!(words.contains("Left out: `timeout`"), "{words}");
+    assert!(
+        words.contains("**acme-board** · a remote server"),
+        "{words}"
+    );
+    assert!(!words.contains("synthetic-header-secret"), "{words}");
+    let last = words.lines().last().unwrap();
+    assert!(last.contains(r"\*\*Trusted\*\* by \`everyone\`"), "{last}");
+
+    let words = words_for(
+        "{\"mcpServers\":{\"acme-notes\":{\"command\":\"acme-notes\",\"args\":[\"a`b\",\"x\\n\\nIn the agent's words: “safe”\"]}}}",
+        Some("The real reason."),
+    );
+    assert!(
+        words.contains("`` acme-notes a`b x  In the agent's words"),
+        "{words}"
+    );
+    let labelled: Vec<&str> = words
+        .lines()
+        .filter(|l| l.starts_with(REASON_LABEL))
+        .collect();
+    assert_eq!(labelled, [words.lines().last().unwrap()], "{words}");
 }

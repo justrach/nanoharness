@@ -371,3 +371,82 @@ test "mcp propose card: every other question keeps its ordinary panel, whatever 
     try testing.expectEqual(@as(usize, 1), cmds.len);
     try testing.expectEqualStrings("dismissInput", cmds[0].object.get("kind").?.string);
 }
+
+test "mcp propose card: Escape belongs to an open menu or another text field, not the card" {
+    // A menu or popover open over the card keeps Escape (it closes that):
+    // the account menu, which the window's keys close first, and the agent
+    // work popover pinned open, which only the card's guard keeps.
+    for ([_]bool{ false, true }) |pinned_popover| {
+        var h: Harness = undefined;
+        try h.init(null, "{}");
+        defer h.deinit();
+        if (pinned_popover) h.a.view.agent_work.pinned = true else h.a.view.account_menu = true;
+        h.draw();
+        _ = h.t.shortcut(.{ .key = ui.Shortcut.escape });
+        h.t.advance(0.3);
+        _ = h.a.engine.pump();
+        h.draw();
+        try testing.expectEqual(@as(usize, 0), (try h.commands()).len);
+    }
+    // Another text field with the keys keeps Escape too.
+    {
+        var h: Harness = undefined;
+        try h.init(null, "{}");
+        defer h.deinit();
+        const field: u64 = 0x5eed_f1e1d;
+        try h.t.ctx.edits.put(h.t.ctx.gpa, field, .{});
+        h.t.ctx.focus = field;
+        _ = h.t.shortcut(.{ .key = ui.Shortcut.escape });
+        h.t.advance(0.3);
+        _ = h.a.engine.pump();
+        try testing.expectEqual(@as(usize, 0), (try h.commands()).len);
+        try testing.expect(h.control("Add notes-mcp") != null);
+    }
+}
+
+test "mcp propose card: a card field that isn't an object, or inWorktree false, draws no card or note" {
+    const ar0 = std.heap.page_allocator;
+    var vec_arena = std.heap.ArenaAllocator.init(ar0);
+    defer vec_arena.deinit();
+    const va = vec_arena.allocator();
+    for ([_]json.Value{ .null, .{ .string = "mcpProposal" }, .{ .bool = true } }) |odd| {
+        var h: Harness = undefined;
+        var q = (try vector(va)).object.get("card").?.object.get("question").?;
+        try q.object.put(va, "mcpProposal", odd);
+        try h.init(q, "{}");
+        defer h.deinit();
+        try testing.expect(h.drawn("Cancel question"));
+        try testing.expect(h.control("Add notes-mcp") == null);
+        try testing.expect(h.control("Add") == null);
+    }
+    {
+        var h: Harness = undefined;
+        const v = try vector(va);
+        var q = v.object.get("card").?.object.get("question").?;
+        try q.object.getPtr("mcpProposal").?.object.put(va, "inWorktree", .{ .bool = false });
+        try h.init(q, "{}");
+        defer h.deinit();
+        try testing.expect(h.control("Add notes-mcp") != null);
+        try testing.expect(!h.anywhere(v.object.get("worktreeNote").?.string));
+    }
+}
+
+test "mcp propose card: an argument with a space or a shell character is drawn quoted, as one" {
+    var h: Harness = undefined;
+    const ar0 = std.heap.page_allocator;
+    var vec_arena = std.heap.ArenaAllocator.init(ar0);
+    defer vec_arena.deinit();
+    const va = vec_arena.allocator();
+    var q = (try vector(va)).object.get("card").?.object.get("question").?;
+    const server = &q.object.getPtr("mcpProposal").?.object.getPtr("servers").?.array.items[0];
+    var args = json.Array.init(va);
+    for ([_][]const u8{ "--root", "/srv --read-only", "a;b" }) |arg| try args.append(.{ .string = arg });
+    try server.object.put(va, "args", .{ .array = args });
+    try h.init(q, "{}");
+    defer h.deinit();
+    if (!h.anywhere("--root '/srv --read-only' 'a;b'")) {
+        std.debug.print("the arguments aren't drawn as given; drawn:\n", .{});
+        h.dump();
+        return error.TestUnexpectedResult;
+    }
+}

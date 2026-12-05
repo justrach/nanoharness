@@ -430,6 +430,24 @@ already hold.
 | MU-P9 | (O6) Opens a card with `inWorktree: true` and a worktree's `savedTo` | "Saves to <the worktree's file>" and the worktree note drawn, 11–13 pt regular or medium; the main folder's path nowhere | UI tree, vector | `mcp propose card: a chat in its own worktree says the server is saved there, under Saves to` | no card |
 | MU-P10 | (O6) Opens the ordinary card (no `inWorktree`) | No worktree note | UI tree | `mcp propose card: an ordinary chat's card has no worktree note` | no card ("Add notes-mcp" missing) |
 | MS-P0 / MS-P1 | Renders a chat with the card question, in a window and in fullscreen, Light and Dark; then checks the card | Snaps `mcp-propose-window` and `mcp-propose-fullscreen` first (on the base they are the Before images; after the card, the After), then in fullscreen and in the window: Add notes-mcp, Don't add, "In the agent's words", the reason, the Env and Saves-to lines drawn; no Cancel question, answer field, `**` or secret | scene | `scenes/mcp-propose.json`, `scenes/mcp-propose-dark.json` | "step 7: not drawn: Add notes-mcp" |
+| BK-1 | Answers Add beside a second answer, Add twice, or `["Add", "Add"]` | Each `declined`; nothing added | engine, refusal | `an_add_beside_other_answers_or_repeated_declines` | breaker (kills P3) |
+| BK-2 | Sends a call id that is empty, 129 characters or holds a new line; then one of 128 | The three refused in the shape's words, no question, no graff call; 128 asked | engine, refusal | `a_call_id_is_one_to_128_characters_without_control_characters` | breaker (kills E2, E3, E3b) |
+| BK-3 | (O6) Proposes from a symlink to a project that is itself a linked worktree, from a separate clone, from a graff worktree, and at user level from that graff worktree | No note, no note (saved in the clone), `inWorktree`, no note (`~/.codegraff/mcp.json`); card and words agree | engine | `only_a_folder_other_than_the_projects_own_is_a_worktree` | breaker (kills E4 to E7, E16) |
+| BK-4 | Proposes in a chat with no turn, and while another is open | Refused; no graff call at all | engine, refusal | `a_proposal_refused_before_its_question_runs_no_graff` | breaker (kills E9, E10) |
+| BK-5 | Adds the same server four times, graff failing each time | Asked each time (`failed` doesn't count toward P7) | engine, state | `a_failed_add_does_not_count_against_the_server` | breaker (kills E20) |
+| BK-6 | The agent's turn ends by itself while the card is up | `withdrawn` with the turn-ended words; closed; a late Add Rejected | engine, failure | `the_turn_ending_withdraws_the_proposal_in_its_own_words` | breaker (kills E23) |
+| BK-7 | The agent's RPC connection drops (a real `memory_client` dropped); the resend arrives; 3.7 s pass; Add | The resend joins, the question stays open past the grace, one question, `added` to the resend | engine, state | `a_resent_call_after_a_dropped_connection_joins_the_open_proposal` | breaker (kills E25, E26) |
+| BK-8 | The same call sent twice at once | One question; both calls hear `declined` | engine | `the_same_call_sent_twice_at_once_asks_once` | breaker (kills E31) |
+| BK-9 | After a decline: the agent's token queues a steer and a run said to be human; a human-origin message carrying `peerChatId`; then the person's own steer | Still `declined_here` after each of the first three; asked after the person's steer | engine, state, refusal | `the_agents_own_steer_or_run_does_not_lift_the_repeat_rule` | breaker (kills R3, R4, R5, R8) |
+| BK-10 | An agent's answer reaches the run directly (`SessionsEngine::respond_input`, `fromAgent`) | Refused "requires human approval"; open | engine, refusal | `an_engine_question_refuses_an_agents_answer_at_the_run` | breaker (kills S1) |
+| BK-11 | The engine dies (no graceful shutdown) with a proposal open, and starts again | Closed by crash recovery; a late Add Rejected | engine, state | `a_proposal_open_when_the_engine_dies_is_closed_at_start` | breaker (kills S5) |
+| BK-12 | The token dismisses questions whose ids hold `mcp-proposal-` past the start | Each passes | refusal | `an_agent_token_refuses_only_a_dismissal_of_a_proposal_by_its_prefix` (`mcp_server_config.rs`) | breaker (kills E32) |
+| BK-13 | Keys of two configs under swapped names, and two names for one config | Same key as the swap; same as the one server | rule | `the_key_is_the_set_of_configs_whatever_names_hold_them` | breaker (kills P12, P14) |
+| BK-14 | Words for an HTTP server with a header and a left-out key and a Markdown reason; a command whose argument holds a backtick and a new line posing as the reason | "· a remote server", "Headers: … (value hidden)", "Left out: …", the reason escaped; the argument in one code span on one line; only the last line starts with "In the agent's words:" | rule | `the_words_keep_headers_and_left_out_names_escape_the_reason_and_hold_each_command_in_one_span` | breaker (kills P16, P19 to P21, P23, P24) |
+| BK-15 | Presses Escape with the account menu open, with the agent-work popover pinned, and with another text field focused | Nothing sent; the card stays | UI tree | `mcp propose card: Escape belongs to an open menu or another text field, not the card` | breaker (kills Z16) |
+| BK-16 | Opens a question whose `mcpProposal` is `null`, a string or `true`; and a card with `inWorktree: false` | The ordinary panel for the first three; no worktree note | UI tree | `mcp propose card: a card field that isn't an object, or inWorktree false, draws no card or note` | breaker (kills Z20, Z23) |
+| BK-17 | A card whose arguments hold a space and a `;` | Drawn `--root '/srv --read-only' 'a;b'` | UI tree | `mcp propose card: an argument with a space or a shell character is drawn quoted, as one` | breaker (kills Z27) |
+| BK-18 | A live link, every call's deadline 300 ms, the engine silent; `ProposeMcpServer` | Still waiting after 1.5 s (the link uses the method's own deadline) | tool | `mcp engine link (live): ProposeMcpServer outlasts the link's ordinary deadline` (`engine_link_tests.zig`) | breaker (kills Z2) |
 
 ## Implementation notes (the implementer's, reviewer-overturnable)
 
@@ -461,6 +479,59 @@ already hold.
 - **Worktree (O6).** The folder is the chat's working folder (falling back
   to its project's); it is a worktree when it differs from the project's
   folder and its `.git` is a file or it is one of graff's worktrees.
+
+## Breaker: mutation pass
+
+110 mutants, one at a time in the worktree, each against the narrowest
+binary (`harness-proto --test mcp_propose_vectors`, `harness-engine --test
+mcp_propose` or `--test mcp_server_config`, `zig build test
+-Dtest-filter="mcp propose"`, `"mcp propose card"` or `"mcp "`), each
+restored with `git checkout` before the next. The mutants and the driver
+were scripts in the breaker's scratch space; the ids below name them.
+
+| Where | Tried | Killed by the plan's tests | Survived | Killed by a breaker test | Equivalent | Survivor without a test |
+|---|---|---|---|---|---|---|
+| `proto/src/mcp_propose.rs` (P1–P24, P5b, P11b, P11c) | 27 | 17 | 10 | 9 (BK-1, BK-13, BK-14) | 1 | 0 |
+| `engine/src/mcp_propose.rs` (E1–E33, E3b) | 34 | 16 | 18 | 16 (BK-2 to BK-8, BK-12) | 1 | 1 |
+| `engine/src/sessions.rs` (S1–S7) | 7 | 4 | 3 | 2 (BK-10, BK-11) | 0 | 1 |
+| `engine/src/doc_host.rs` (D1–D6) | 6 | 6 | 0 | 0 | 0 | 0 |
+| `engine/src/rpc.rs` (R1–R9) | 9 | 5 | 4 | 4 (BK-9) | 0 | 0 |
+| Zig: tool, link, card, transcript, preview (Z1–Z27) | 27 | 20 | 7 | 5 (BK-15 to BK-18) | 1 | 1 |
+| **All** | **110** | **68** | **42** | **36** | **3** | **3** |
+
+(S4, dropping the doc stamp in `close_engine_question`, failed to link on
+its first run and was killed by MP-E12 on its second; it is counted as
+killed by the plan's tests. E31 survived the plan's tests; BK-8 kills it.)
+
+Survivors that are equivalent (no input tells them apart):
+
+- **P15**, `proposal_key` without the length prefix: every entry hashed is
+  a JSON object, which closes its own braces, so two lists of entries can't
+  concatenate to the same bytes.
+- **E18**, no `close_engine_question` in `drive`'s `Gone` arm: every arm is
+  followed by an unconditional `close_engine_question`.
+- **Z21**, no `mcp_proposal == null` guard in `answerProposal`: its only
+  caller is the card, which is drawn only when the field is there.
+
+Survivors with no test, not equivalent:
+
+- **E17**, `waitMs` above 600000 honoured (the `.min(WAIT_MS)` dropped):
+  telling them apart means waiting ten minutes; the engine has no injected
+  clock for the wait. Extracting the wait as a pure function would let a
+  test pin it.
+- **S2**, `raise_engine_question` without the cancelled/interrupted check:
+  only differs in the window between a stop being asked for and the turn's
+  `Done`; no test drives that window deterministically.
+- **Z17**, `proposalEscape` without the open-menu guard: every menu tried
+  (the account menu, the pinned agent-work popover) takes Escape in the
+  window's own keys before the card is drawn, so the guard didn't change an
+  outcome. BK-15 still pins the behaviour.
+
+The plan's MP-E13 failed 3 times in 16 runs on the implementer's commit:
+`question_in` read a proposal part while the run was still writing it (an
+input part with no questions yet, its fields land one at a time) and
+asserted on it. The helper now waits until the part has its questions;
+the assertion is unchanged. 20 runs clean after.
 
 ## Not covered by slice 2
 

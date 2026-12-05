@@ -515,3 +515,34 @@ test "mcp engine link (live): wait_for_turn blocks on the engine's watch until t
     try testing.expectEqualStrings("idle", u.str(turn, "status").?);
     try testing.expect(waited >= 250 and waited < 8000);
 }
+
+test "mcp engine link (live): ProposeMcpServer outlasts the link's ordinary deadline" {
+    var srv: TestServer = undefined;
+    try srv.start(.echo_reversed);
+    srv.batch = 100; // never answers
+    var stopped = false;
+    defer if (!stopped) srv.stop();
+    var l = link.WsEngine.init(testing.allocator, io, srv.port);
+    defer l.deinit();
+    if (comptime !@hasField(link.WsEngine, "call_timeout_ms")) return error.TestUnexpectedResult;
+    // Every other call would give up after 300 ms.
+    setCallTimeout(&l, 300);
+    const Call = struct {
+        done: std.atomic.Value(bool) = .init(false),
+        fn run(self: *@This(), lk: *link.WsEngine) void {
+            var arena = std.heap.ArenaAllocator.init(testing.allocator);
+            defer arena.deinit();
+            _ = lk.engine().call(arena.allocator(), "ProposeMcpServer", "{}") catch {};
+            self.done.store(true, .release);
+        }
+    };
+    var c: Call = .{};
+    const t = try std.Thread.spawn(.{}, Call.run, .{ &c, &l });
+    sleepMs(1500);
+    const still_waiting = !c.done.load(.acquire);
+    // End the call: the engine goes away.
+    srv.stop();
+    stopped = true;
+    t.join();
+    try testing.expect(still_waiting);
+}

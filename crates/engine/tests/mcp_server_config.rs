@@ -1356,3 +1356,26 @@ async fn a_graff_failure_that_echoes_a_secret_in_another_spelling_is_masked() {
         ],
     );
 }
+
+/// Breaker (P15, E32): the token's dismissal refusal keys on a proposal's
+/// request-id prefix, at the start only. Any other question it may still
+/// dismiss, even one whose id holds the prefix further in.
+#[tokio::test]
+async fn an_agent_token_refuses_only_a_dismissal_of_a_proposal_by_its_prefix() {
+    let scoped = McpScopedRpc::new(std::sync::Arc::new(Echo));
+    for request_id in [
+        "branch-drift-mcp-proposal-1",
+        "q-mcp-proposal-",
+        "MCP-PROPOSAL-1",
+    ] {
+        scoped
+            .handle(
+                methods::QUEUE_COMMAND,
+                json!({ "chatId": "chat-synthetic", "command": {
+                    "kind": "dismissInput", "requestId": request_id,
+                } }),
+            )
+            .await
+            .unwrap_or_else(|e| panic!("{request_id}: {e}"));
+    }
+}
