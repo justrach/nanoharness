@@ -388,7 +388,7 @@ on the base.
 | ZV-1 | Each vector row's decisions | "Used by …" and the "Not given to …" lines exactly | UI words, vector | `desktop mcp-agents vectors: each row's Used by line and Not given lines are the vector's` | stub: null |
 | ZV-2 | — | The page's two lines | UI words, vector | `desktop mcp-agents vectors: the page's two lines are the vector's` | stub: blank |
 | ZV-3 | — | The profile's name, value and its one tool | tool, vector | `desktop mcp-agents vectors: the narrowed tool server's profile is the vector's` | always full |
-| ZU-1 | Opens Settings › MCP servers with five rows carrying `agents` | Each row's "Used by" drawn once; four rows have one (not the off one) | UI tree | `mcp agents ui: each row says which agents use it, and an off server says none` | not drawn |
+| ZU-1 | Opens Settings › MCP servers with five rows carrying `agents` | Within each row's own subtree, its vector "Used by" line drawn exactly once and no other "Used by" line; none in the off row; four rows have one and none is drawn outside a row | UI tree | `mcp agents ui: each row says which agents use it, and an off server says none` | not drawn |
 | ZU-2 | Opens acme-board's, acme-calendar's and acme-project's drawers | Each "Not given to" line drawn once at 12 pt, only when open | UI tree | `mcp agents ui: a row's drawer says why each agent that doesn't get it doesn't` | not drawn |
 | ZU-3 | Opens the page (Dark), then fullscreen | Each page line drawn once, 11–13 pt; once again in fullscreen | UI tree | `mcp agents ui: the page says once which agents propose servers and which get them, in a window and in fullscreen` | not drawn |
 | ZU-4 | An engine whose rows have no `agents`; then one whose rows do | No "Used by", "Not given" or page line; then some | UI tree | `mcp agents ui: an engine that doesn't say what agents get draws no agent lines at all` | the second half |
@@ -552,10 +552,17 @@ the agent's own merge decides ("Not verified" 9).
    sign-in.
 9. What each agent does with a handed server whose name its own config
    also has, when that config didn't read (Harness then hands it).
-10. ZU-1 as written can't pass: the vector gives acme-calendar and
-    acme-project the same line, "Used by graff", so it is drawn twice while
-    the test asks each row's line to be drawn once (and four rows in all).
-    The implementer left it failing for the test author to correct.
+10. ZU-1 as first written couldn't pass: the vector gives acme-calendar and
+    acme-project the same line, "Used by graff", so it is drawn twice on the
+    page while the test asked each line to be drawn once. The implementer
+    left it failing; the test author corrected it (the vector unchanged): the
+    count is now per row, inside the subtree that holds the row's name (the
+    child of the container all five rows share). A page-wide count per line
+    would have passed a view drawing acme-calendar's line twice and
+    acme-project's not at all; the per-row count fails it. Checked against
+    four temporary view mutants, none committed: that one, every line drawn
+    twice in its row, acme-board's line dropped, and "Used by graff" drawn on
+    acme-off. ZU-1 failed on each. It is no longer an open item.
 
 ## Commands
 

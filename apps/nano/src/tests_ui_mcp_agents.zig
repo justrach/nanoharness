@@ -116,6 +116,63 @@ fn startsWithCount(h: *Harness, prefix: []const u8) usize {
     return n;
 }
 
+const none = std.math.maxInt(u32);
+
+/// The first node, in drawing order, whose text is exactly `s`.
+fn textNode(h: *Harness, s: []const u8) ?u32 {
+    for (h.t.ctx.nodes.items, 0..) |node, i| switch (node.content) {
+        .text => |tx| if (std.mem.eql(u8, tx.str, s)) return @intCast(i),
+        else => {},
+    };
+    return null;
+}
+
+/// Whether node `at` is `root` or lies inside it.
+fn within(h: *Harness, at: u32, root: u32) bool {
+    var i = at;
+    while (i != none) : (i = h.t.ctx.nodes.items[i].parent) if (i == root) return true;
+    return false;
+}
+
+/// Each `shown` row's own subtree: the child, of the container every row
+/// shares, that holds the row's name. Five rows, five distinct subtrees.
+fn rowRoots(h: *Harness) ![shown.len]u32 {
+    var names: [shown.len]u32 = undefined;
+    for (shown, &names) |name, *n| n.* = textNode(h, name) orelse return error.NoSuchRow;
+    // The rows' container: the nearest ancestor of the first name that
+    // holds every name.
+    var list = h.t.ctx.nodes.items[names[0]].parent;
+    while (list != none) : (list = h.t.ctx.nodes.items[list].parent) {
+        const all = for (names) |n| {
+            if (!within(h, n, list)) break false;
+        } else true;
+        if (all) break;
+    }
+    if (list == none) return error.NoCommonContainer;
+    var roots: [shown.len]u32 = undefined;
+    for (names, &roots) |n, *r| {
+        var at = n;
+        while (h.t.ctx.nodes.items[at].parent != list) at = h.t.ctx.nodes.items[at].parent;
+        r.* = at;
+    }
+    for (roots, 0..) |r, i| for (roots[i + 1 ..]) |o| if (r == o) return error.RowsShareASubtree;
+    return roots;
+}
+
+/// Text nodes inside `root` drawing exactly `s` (or, with `prefix`,
+/// starting with it).
+fn countIn(h: *Harness, root: u32, s: []const u8, prefix: bool) usize {
+    var n: usize = 0;
+    for (h.t.ctx.nodes.items, 0..) |node, i| switch (node.content) {
+        .text => |tx| {
+            const hit = if (prefix) std.mem.startsWith(u8, tx.str, s) else std.mem.eql(u8, tx.str, s);
+            if (hit and within(h, @intCast(i), root)) n += 1;
+        },
+        else => {},
+    };
+    return n;
+}
+
 test "mcp agents ui: each row says which agents use it, and an off server says none" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
@@ -125,12 +182,32 @@ test "mcp agents ui: each row says which agents use it, and an off server says n
     try h.init(false);
     defer h.deinit();
     try openPage(&h, try listReply(ar, v, true));
-    for (shown) |name| {
+    // Per row, not per page: the vector gives acme-calendar and
+    // acme-project the same line ("Used by graff"), so a page-wide count
+    // can't tell one row drawing it twice from each row drawing it once.
+    const roots = try rowRoots(&h);
+    var with_line: usize = 0;
+    for (shown, roots) |name, root| {
         const want = vectorRow(v, name).object.get("usedBy").?;
-        if (want == .string) try expectDrawnOnce(&h, want.string);
+        const any = countIn(&h, root, "Used by ", true);
+        if (want == .string) {
+            with_line += 1;
+            // Its own line, once, and no other "Used by" line in the row.
+            const own = countIn(&h, root, want.string, false);
+            if (own != 1 or any != 1) {
+                std.debug.print("{s}: \"{s}\" drawn {d} times, {d} \"Used by\" lines in the row (want 1 and 1)\n", .{ name, want.string, own, any });
+                return error.TestUnexpectedResult;
+            }
+        } else if (any != 0) {
+            // acme-off is used by nobody.
+            std.debug.print("{s}: {d} \"Used by\" lines in an off row (want none)\n", .{ name, any });
+            return error.TestUnexpectedResult;
+        }
     }
-    // acme-off is used by nobody: four rows say "Used by", not five.
-    try testing.expectEqual(@as(usize, 4), startsWithCount(&h, "Used by "));
+    // Four of the five rows have a line; acme-off has none.
+    try testing.expectEqual(@as(usize, 4), with_line);
+    // And no "Used by" line is drawn outside a row.
+    try testing.expectEqual(with_line, startsWithCount(&h, "Used by "));
 }
 
 test "mcp agents ui: a row's drawer says why each agent that doesn't get it doesn't" {
