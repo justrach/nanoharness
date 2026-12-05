@@ -1,5 +1,5 @@
 {
- "comment": "Which of the person's MCP servers each agent Harness runs is given, and what Settings › MCP servers and the propose_mcp_server tool say about it (docs/test-plans/mcp-agents.md). graff reads the person's files itself; the other ACP agents (Grok, Devin, Hermes, Antigravity) are handed user-level servers in session/new and session/load, and Harness's own tool server narrowed to propose_mcp_server; Exo gets nothing; Claude Code, Codex, Cursor, OpenCode and Pi are later slices. The rule: the first that applies of no mechanism, a later slice, off, graff reads it itself, not user-level (project, imported, session, unknown), a reserved name, an OAuth sign-in, HTTP the agent doesn't take, the agent's own server of that name; else give. Rust runner: crates/proto/tests/mcp_agents_vectors.rs; Zig runner: apps/nano/src/mcp_agents_tests.zig. Synthetic values only.",
+ "comment": "Which of the person's MCP servers each agent Harness runs is given, and what Settings › MCP servers and the propose_mcp_server tool say about it (docs/test-plans/mcp-agents.md). graff reads the person's files itself; the other ACP agents (Grok, Devin, Hermes, Antigravity) are handed user-level servers in session/new and session/load, and Harness's own tool server narrowed to propose_mcp_server; Exo gets nothing; Claude Code, Codex, Cursor, OpenCode and Pi are later slices. The rule: the first that applies of no mechanism, a later slice, off, graff reads it itself, not user-level (project, imported, session, unknown), a reserved name, an OAuth sign-in, HTTP the agent doesn't take, the agent's own server of that name; else give. Rust runner: crates/proto/tests/mcp_agents_vectors.rs; Zig runner: apps/nano/src/mcp_agents_tests.zig. Settings' words (rows, foreignRows, page, words, settingsClauses, rowReasons) are the desktop's alone: the engine decides and the desktop words its decisions. caseDecisions: a name that differs from a reserved one or the agent's own only by letter case clashes as an exact one. Synthetic values only.",
  "version": 1,
  "agents": [
   {
@@ -137,11 +137,16 @@
   "reachOne": "Its tools reach you from the next message in this chat, when Harness starts you again.",
   "reachMany": "Their tools reach you from the next message in this chat, when Harness starts you again.",
   "reachSome": "The tools of {names} reach you from the next message in this chat, when Harness starts you again.",
-  "reachWithheld": "{name} isn't given to you: {clause}."
+  "reachWithheld": "{name} isn't given to you: {clause}.",
+  "usedByOnly": "Used by {agents} only: {why}",
+  "usedByNot": "Used by {agents} · not {withheld}",
+  "usedByNone": "Used by no agent",
+  "onceSignedIn": "{agents} once you sign in",
+  "withheldCommand": "Not given to {agent}: {agent} keeps its own sign-in. Add it to {agent}, then run:"
  },
  "page": [
-  "graff, Grok, Devin, Hermes and Antigravity can propose a server in their chats. Only you can add it.",
-  "Grok, Devin, Hermes and Antigravity get your user-level servers when they start, so a change reaches them at your next message in a chat. Exo gets no MCP servers from Harness. Claude Code, Codex, Cursor, OpenCode and Pi use only their own settings for now."
+  "graff gets every server. Grok, Devin, Hermes and Antigravity get your user-level servers from your next message. Exo, Claude Code, Codex, Cursor, OpenCode and Pi don't get them.",
+  "graff, Grok, Devin, Hermes and Antigravity can propose a server in their chats. Only you can add it."
  ],
  "servers": {
   "acme-wiki": {
@@ -2934,10 +2939,11 @@
      "reason": "no_http"
     }
    ],
-   "usedBy": "Used by graff, Grok and Devin",
+   "usedBy": "Used by graff, Grok and Devin · not Hermes or Antigravity",
    "withheld": [
-    "Not given to Hermes: it's reached over HTTP, which Hermes doesn't take.",
-    "Not given to Antigravity: it's reached over HTTP, which Antigravity doesn't take."
+    {
+     "text": "Not given to Hermes and Antigravity: they can only start local servers, and this one is reached over HTTP."
+    }
    ]
   },
   {
@@ -2946,7 +2952,8 @@
     "transport": "http",
     "source": "global",
     "auth": "oauth",
-    "enabled": true
+    "enabled": true,
+    "state": "needs_login"
    },
    "agents": [
     {
@@ -2974,12 +2981,19 @@
      "reason": "sign_in"
     }
    ],
-   "usedBy": "Used by graff",
+   "usedBy": "Used by graff once you sign in · not Grok, Devin, Hermes or Antigravity",
    "withheld": [
-    "Not given to Grok: it needs a sign-in, which Grok keeps itself; add it to Grok and sign in with grok mcp login acme-calendar.",
-    "Not given to Devin: it needs a sign-in, which Devin keeps itself; add it to Devin and sign in with devin mcp login acme-calendar.",
-    "Not given to Hermes: it needs a sign-in, which Hermes keeps itself; add it in Hermes's own settings and sign in there.",
-    "Not given to Antigravity: it needs a sign-in, which Antigravity keeps itself; add it in Antigravity's own settings and sign in there."
+    {
+     "text": "Not given to Grok: Grok keeps its own sign-in. Add it to Grok, then run:",
+     "command": "grok mcp login acme-calendar"
+    },
+    {
+     "text": "Not given to Devin: Devin keeps its own sign-in. Add it to Devin, then run:",
+     "command": "devin mcp login acme-calendar"
+    },
+    {
+     "text": "Not given to Hermes and Antigravity: they keep their own sign-in. Add it in their own settings and sign in there."
+    }
    ]
   },
   {
@@ -3014,10 +3028,11 @@
      "reason": "no_http"
     }
    ],
-   "usedBy": "Used by graff, Grok and Devin",
+   "usedBy": "Used by graff, Grok and Devin · not Hermes or Antigravity",
    "withheld": [
-    "Not given to Hermes: it's reached over HTTP, which Hermes doesn't take.",
-    "Not given to Antigravity: it's reached over HTTP, which Antigravity doesn't take."
+    {
+     "text": "Not given to Hermes and Antigravity: they can only start local servers, and this one is reached over HTTP."
+    }
    ]
   },
   {
@@ -3092,9 +3107,11 @@
      "reason": "project_scope"
     }
    ],
-   "usedBy": "Used by graff",
+   "usedBy": "Used by graff only: it's saved in this project",
    "withheld": [
-    "Not given to Grok, Devin, Hermes and Antigravity: it's saved in a project, and Harness gives agents other than graff only your user-level servers."
+    {
+     "text": "Not given to Grok, Devin, Hermes and Antigravity: it's saved in a project, and Harness gives agents other than graff only your user-level servers."
+    }
    ]
   },
   {
@@ -3131,9 +3148,11 @@
      "reason": "imported"
     }
    ],
-   "usedBy": "Used by graff",
+   "usedBy": "Used by graff only: graff brought it in from another agent's settings",
    "withheld": [
-    "Not given to Grok, Devin, Hermes and Antigravity: graff brought it in from another agent's settings."
+    {
+     "text": "Not given to Grok, Devin, Hermes and Antigravity: graff brought it in from another agent's settings."
+    }
    ]
   },
   {
@@ -3170,9 +3189,11 @@
      "reason": "session"
     }
    ],
-   "usedBy": "Used by graff",
+   "usedBy": "Used by graff only: graff added it for one session only",
    "withheld": [
-    "Not given to Grok, Devin, Hermes and Antigravity: graff added it for one session only."
+    {
+     "text": "Not given to Grok, Devin, Hermes and Antigravity: graff added it for one session only."
+    }
    ]
   },
   {
@@ -3209,9 +3230,11 @@
      "reason": "unknown_source"
     }
    ],
-   "usedBy": "Used by graff",
+   "usedBy": "Used by graff only: Harness can't tell where it's saved",
    "withheld": [
-    "Not given to Grok, Devin, Hermes and Antigravity: Harness can't tell where it's saved."
+    {
+     "text": "Not given to Grok, Devin, Hermes and Antigravity: Harness can't tell where it's saved."
+    }
    ]
   },
   {
@@ -3248,9 +3271,11 @@
      "reason": "reserved_name"
     }
    ],
-   "usedBy": "Used by graff",
+   "usedBy": "Used by graff only: Harness already gives agents a server called harness",
    "withheld": [
-    "Not given to Grok, Devin, Hermes and Antigravity: Harness already gives agents a server called harness."
+    {
+     "text": "Not given to Grok, Devin, Hermes and Antigravity: Harness already gives agents a server called harness."
+    }
    ]
   },
   {
@@ -3287,9 +3312,11 @@
      "reason": "reserved_name"
     }
    ],
-   "usedBy": "Used by graff",
+   "usedBy": "Used by graff only: Harness already gives agents a server called browse",
    "withheld": [
-    "Not given to Grok, Devin, Hermes and Antigravity: Harness already gives agents a server called browse."
+    {
+     "text": "Not given to Grok, Devin, Hermes and Antigravity: Harness already gives agents a server called browse."
+    }
    ]
   },
   {
@@ -3324,9 +3351,51 @@
      "decision": "give"
     }
    ],
-   "usedBy": "Used by graff, Devin, Hermes and Antigravity",
+   "usedBy": "Used by graff, Devin, Hermes and Antigravity · not Grok",
    "withheld": [
-    "Not given to Grok: Grok has its own server called acme-wiki and uses that one."
+    {
+     "text": "Not given to Grok: Grok has its own server called acme-wiki and uses that one."
+    }
+   ]
+  },
+  {
+   "server": {
+    "name": "acme-docs",
+    "transport": "stdio",
+    "source": "global",
+    "auth": "none",
+    "enabled": true
+   },
+   "note": "Grok and Devin have their own acme-docs",
+   "agents": [
+    {
+     "agent": "graff",
+     "decision": "reads_itself"
+    },
+    {
+     "agent": "grok",
+     "decision": "withhold",
+     "reason": "agent_has_own"
+    },
+    {
+     "agent": "devin",
+     "decision": "withhold",
+     "reason": "agent_has_own"
+    },
+    {
+     "agent": "hermes",
+     "decision": "give"
+    },
+    {
+     "agent": "antigravity",
+     "decision": "give"
+    }
+   ],
+   "usedBy": "Used by graff, Hermes and Antigravity · not Grok or Devin",
+   "withheld": [
+    {
+     "text": "Not given to Grok and Devin: they each have their own server called acme-docs and use that one."
+    }
    ]
   }
  ],
@@ -3483,6 +3552,343 @@
     }
    ],
    "words": "The tools of acme-wiki reach you from the next message in this chat, when Harness starts you again. acme-feed isn't given to you: it's reached over HTTP, which Hermes doesn't take. acme-board isn't given to you: it's reached over HTTP, which Hermes doesn't take."
+  }
+ ],
+ "settingsClauses": {
+  "off": {
+   "one": "it's switched off",
+   "many": "it's switched off"
+  },
+  "project_scope": {
+   "one": "it's saved in a project, and Harness gives agents other than graff only your user-level servers",
+   "many": "it's saved in a project, and Harness gives agents other than graff only your user-level servers"
+  },
+  "imported": {
+   "one": "graff brought it in from another agent's settings",
+   "many": "graff brought it in from another agent's settings"
+  },
+  "session": {
+   "one": "graff added it for one session only",
+   "many": "graff added it for one session only"
+  },
+  "unknown_source": {
+   "one": "Harness can't tell where it's saved",
+   "many": "Harness can't tell where it's saved"
+  },
+  "reserved_name": {
+   "one": "Harness already gives agents a server called {name}",
+   "many": "Harness already gives agents a server called {name}"
+  },
+  "no_mechanism": {
+   "one": "Harness can't hand MCP servers to {agent}",
+   "many": "Harness can't hand them MCP servers"
+  },
+  "not_yet": {
+   "one": "Harness doesn't hand {agent} MCP servers yet",
+   "many": "Harness doesn't hand them MCP servers yet"
+  },
+  "no_http": {
+   "one": "{agent} can only start local servers, and this one is reached over HTTP",
+   "many": "they can only start local servers, and this one is reached over HTTP"
+  },
+  "sign_in": {
+   "one": "{agent} keeps its own sign-in. Add it to {agent}, then run:",
+   "many": null,
+   "note": "an agent whose sign-in command Harness knows gets a line of its own, the command drawn on the next line in the mono face (words.withheldCommand); never shared"
+  },
+  "sign_in_no_login": {
+   "one": "{agent} keeps its own sign-in. Add it in {agent}'s own settings and sign in there",
+   "many": "they keep their own sign-in. Add it in their own settings and sign in there"
+  },
+  "agent_has_own": {
+   "one": "{agent} has its own server called {name} and uses that one",
+   "many": "they each have their own server called {name} and use that one"
+  },
+  "unknown": {
+   "one": "Harness can't tell why",
+   "many": "Harness can't tell why",
+   "note": "a withhold with no reason, or a reason this build doesn't know"
+  }
+ },
+ "rowReasons": {
+  "project_scope": "it's saved in this project",
+  "imported": "graff brought it in from another agent's settings",
+  "session": "graff added it for one session only",
+  "unknown_source": "Harness can't tell where it's saved",
+  "reserved_name": "Harness already gives agents a server called {name}",
+  "unknown": "Harness can't tell why"
+ },
+ "foreignRows": [
+  {
+   "server": {
+    "name": "acme-unsure",
+    "transport": "stdio",
+    "source": "global",
+    "auth": "none",
+    "enabled": true
+   },
+   "note": "withheld with no reason",
+   "agents": [
+    {
+     "agent": "graff",
+     "decision": "reads_itself"
+    },
+    {
+     "agent": "grok",
+     "decision": "withhold"
+    },
+    {
+     "agent": "devin",
+     "decision": "withhold"
+    },
+    {
+     "agent": "hermes",
+     "decision": "withhold"
+    },
+    {
+     "agent": "antigravity",
+     "decision": "withhold"
+    }
+   ],
+   "usedBy": "Used by graff only: Harness can't tell why",
+   "withheld": [
+    {
+     "text": "Not given to Grok, Devin, Hermes and Antigravity: Harness can't tell why."
+    }
+   ]
+  },
+  {
+   "server": {
+    "name": "acme-future",
+    "transport": "http",
+    "source": "global",
+    "auth": "none",
+    "enabled": true
+   },
+   "note": "a reason this build doesn't know",
+   "agents": [
+    {
+     "agent": "graff",
+     "decision": "reads_itself"
+    },
+    {
+     "agent": "grok",
+     "decision": "withhold",
+     "reason": "a_later_reason"
+    },
+    {
+     "agent": "devin",
+     "decision": "give"
+    },
+    {
+     "agent": "hermes",
+     "decision": "withhold",
+     "reason": "no_http"
+    },
+    {
+     "agent": "antigravity",
+     "decision": "withhold",
+     "reason": "no_http"
+    }
+   ],
+   "usedBy": "Used by graff and Devin · not Grok, Hermes or Antigravity",
+   "withheld": [
+    {
+     "text": "Not given to Grok: Harness can't tell why."
+    },
+    {
+     "text": "Not given to Hermes and Antigravity: they can only start local servers, and this one is reached over HTTP."
+    }
+   ]
+  },
+  {
+   "server": {
+    "name": "acme-nobody",
+    "transport": "stdio",
+    "source": "global",
+    "auth": "none",
+    "enabled": true
+   },
+   "note": "on, and no agent uses it",
+   "agents": [
+    {
+     "agent": "graff",
+     "decision": "withhold",
+     "reason": "a_later_reason"
+    },
+    {
+     "agent": "grok",
+     "decision": "withhold",
+     "reason": "a_later_reason"
+    },
+    {
+     "agent": "devin",
+     "decision": "withhold",
+     "reason": "a_later_reason"
+    },
+    {
+     "agent": "hermes",
+     "decision": "withhold",
+     "reason": "a_later_reason"
+    },
+    {
+     "agent": "antigravity",
+     "decision": "withhold",
+     "reason": "a_later_reason"
+    }
+   ],
+   "usedBy": "Used by no agent",
+   "withheld": [
+    {
+     "text": "Not given to graff, Grok, Devin, Hermes and Antigravity: Harness can't tell why."
+    }
+   ]
+  },
+  {
+   "server": {
+    "name": "acme-old",
+    "transport": "stdio",
+    "source": "global",
+    "auth": "none",
+    "enabled": true
+   },
+   "note": "an engine from before this slice reports no agents",
+   "agents": [],
+   "usedBy": null,
+   "withheld": []
+  }
+ ],
+ "caseDecisions": [
+  {
+   "agent": "grok",
+   "server": {
+    "name": "Acme-Wiki",
+    "transport": "stdio",
+    "source": "global",
+    "auth": "none",
+    "enabled": true
+   },
+   "ownNames": [
+    "acme-wiki"
+   ],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "agent_has_own"
+  },
+  {
+   "agent": "grok",
+   "server": {
+    "name": "ACME-WIKI",
+    "transport": "stdio",
+    "source": "global",
+    "auth": "none",
+    "enabled": true
+   },
+   "ownNames": [
+    "acme-wiki"
+   ],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "agent_has_own"
+  },
+  {
+   "agent": "devin",
+   "server": {
+    "name": "acme-wiki",
+    "transport": "stdio",
+    "source": "global",
+    "auth": "none",
+    "enabled": true
+   },
+   "ownNames": [
+    "Acme-Wiki"
+   ],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "agent_has_own"
+  },
+  {
+   "agent": "hermes",
+   "server": {
+    "name": "Harness",
+    "transport": "stdio",
+    "source": "global",
+    "auth": "none",
+    "enabled": true
+   },
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "reserved_name"
+  },
+  {
+   "agent": "antigravity",
+   "server": {
+    "name": "BROWSE",
+    "transport": "stdio",
+    "source": "global",
+    "auth": "none",
+    "enabled": true
+   },
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "reserved_name"
+  },
+  {
+   "agent": "grok",
+   "server": {
+    "name": "Browse",
+    "transport": "http",
+    "source": "global",
+    "auth": "none",
+    "enabled": true
+   },
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "reserved_name"
+  },
+  {
+   "agent": "grok",
+   "server": {
+    "name": "acme-wiki-2",
+    "transport": "stdio",
+    "source": "global",
+    "auth": "none",
+    "enabled": true
+   },
+   "ownNames": [
+    "acme-wiki"
+   ],
+   "httpAdvertised": null,
+   "decision": "give"
+  },
+  {
+   "agent": "grok",
+   "server": {
+    "name": "harness-notes",
+    "transport": "stdio",
+    "source": "global",
+    "auth": "none",
+    "enabled": true
+   },
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "give"
+  },
+  {
+   "agent": "graff",
+   "server": {
+    "name": "Harness",
+    "transport": "stdio",
+    "source": "global",
+    "auth": "none",
+    "enabled": true
+   },
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "reads_itself"
   }
  ]
 }

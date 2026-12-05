@@ -852,13 +852,20 @@ async fn a_run_token_proposes_only_for_its_own_chat_and_does_nothing_else() {
     );
     let (request_id, _) = w.open_proposal(CHAT).await;
 
-    // Another chat: refused, nothing asked there.
-    let other = service
-        .handle(
+    // Another chat: refused, nothing asked there. A refusal answers at
+    // once; a proposal let through would wait on the person there, so the
+    // wait is bounded (generously: the bound only matters on failure).
+    let other = tokio::time::timeout(
+        Duration::from_secs(10),
+        service.handle(
             methods::PROPOSE_MCP_SERVER,
             json!({ "chatId": OTHER_CHAT, "id": "call-other", "text": "npx -y @acme/notes-mcp" }),
-        )
-        .await;
+        ),
+    )
+    .await
+    .unwrap_or_else(|_| {
+        panic!("another chat's proposal was let through: it waited 10 s on the person there")
+    });
     assert!(other.is_err(), "another chat's proposal is refused");
     assert!(w.proposals_in(OTHER_CHAT).is_empty(), "nothing asked there");
 

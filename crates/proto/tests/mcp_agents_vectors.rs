@@ -375,3 +375,78 @@ fn an_agent_not_handed_servers_in_its_frame_is_told_nothing_after_an_add() {
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
+
+/// MG-V5 (design revision B1): a person's server whose name differs from a
+/// name Harness gives agents (`harness`, `browse`) or from the agent's own
+/// server only by letter case clashes as an exact one would: withheld from
+/// that agent with the same reason. A name that differs otherwise is still
+/// given, and graff still reads its own files.
+#[test]
+fn a_name_differing_only_in_letter_case_clashes_as_an_exact_one() {
+    let v = vectors();
+    let mut wrong = Vec::new();
+    let cases = v["caseDecisions"].as_array().unwrap();
+    assert!(cases.len() >= 6, "the vector has its case clashes");
+    for case in cases {
+        let s = &case["server"];
+        let name = s["name"].as_str().unwrap();
+        let facts = ServerFacts {
+            name,
+            transport: s["transport"].as_str().unwrap(),
+            source: s["source"].as_str().unwrap(),
+            auth: s["auth"].as_str().unwrap(),
+            enabled: s["enabled"].as_bool().unwrap(),
+        };
+        let own: Vec<String> = case["ownNames"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|n| n.as_str().unwrap().to_string())
+            .collect();
+        let ctx = AgentContext {
+            own_names: &own,
+            http_advertised: case["httpAdvertised"].as_bool(),
+        };
+        let want = decision(case);
+        let got = decide(&facts, agent(&case["agent"]), &ctx);
+        if got != want {
+            wrong.push(format!(
+                "{} / {name} (own {own:?}): got {got:?}, want {want:?}",
+                case["agent"]
+            ));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} of {} cases differ:\n{}",
+        wrong.len(),
+        cases.len(),
+        wrong.join("\n")
+    );
+}
+
+/// MG-M1 (design revision B2): a handed value an agent echoes back
+/// percent-encoded is masked whichever case its hex digits are in: upper
+/// (`%2F`), lower (`%2f`) or mixed.
+#[test]
+fn a_handed_value_echoed_percent_encoded_in_either_hex_case_is_masked() {
+    use harness_proto::mcp_paste::mask_secret_values;
+    let value = "synthetic/secret+value=1";
+    let upper = "synthetic%2Fsecret%2Bvalue%3D1";
+    let lower = "synthetic%2fsecret%2bvalue%3d1";
+    let mixed = "synthetic%2Fsecret%2bvalue%3D1";
+    let mut shown = Vec::new();
+    for (what, echoed) in [("upper", upper), ("lower", lower), ("mixed", mixed)] {
+        let text = format!("acme-wiki failed: token={echoed} was refused");
+        let masked = mask_secret_values(&text, [value]);
+        if masked.contains(echoed) || masked.contains("secret") {
+            shown.push(format!("{what}: {masked}"));
+        }
+        assert!(masked.contains("acme-wiki"), "the server is still named");
+    }
+    assert!(
+        shown.is_empty(),
+        "the value still shows:\n{}",
+        shown.join("\n")
+    );
+}
