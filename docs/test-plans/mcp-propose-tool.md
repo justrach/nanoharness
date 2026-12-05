@@ -272,9 +272,13 @@ O1 and O3.**
   (MU-P2).
 - **P7. The repeat rule.** A proposal is known by what it would run or
   reach (each server's config entry, hashed, order-free), not its name,
-  spelling or scope. One that ends without an add, in any way (Don't add,
-  Cancel, timeout, stop, the call going away), isn't raised again in that
-  chat; three that end without an add pause all proposals in that chat.
+  spelling or scope. One that ends in the person's no (Don't add, Cancel)
+  or a timeout isn't raised again in that chat; three such ends pause all
+  proposals in that chat. **Changed after the breaker (ruling 3, the
+  orchestrator's ordinary default, reviewer-overturnable):** a proposal
+  that ended because the agent's call went away (the grace ran out), the
+  turn was stopped or the turn ended counts neither against the server nor
+  toward the pause; before, every end without an add counted (IM-4).
   Both lift when **the person sends or queues a message in that chat**;
   another agent's message doesn't count. In memory, per engine; a restart
   clears it (MP-R2, MP-E12, MP-E13).
@@ -481,7 +485,8 @@ already hold.
   waiting call holds a guard. When no call is left it stays open for
   `CALLER_GRACE` (3 s) so the tool server's resend (same `id`) can join,
   then closes as withdrawn and counts as an end without an add.
-- **What counts toward P7.** Declined, Cancel, timeout, stop, turn end and
+- **What counts toward P7** (superseded by ruling 3, below: now only
+  declined, Cancel and timeout count). Declined, Cancel, timeout, stop, turn end and
   the call going away add the proposal's key and count one end; `added`
   and `failed` (the person said yes) don't.
 - **Stopped or turn ended.** Read from the run's cancel flag and its
@@ -647,6 +652,80 @@ Looked at and not a defect here (or not one a test can pin):
 - **Secrets.** No new tracing in the handler; the RPC server logs no
   params; `ProposeParams` has no `Debug`. MP-E17 covers files, journal,
   transcript and reply.
+
+## Implementer: fixes after the breaker
+
+Each ruling is the orchestrator's ordinary default, reviewer-overturnable;
+the decision it changes is named.
+
+- **BR-P1 (ruling 1; changes P2's mechanism, not its rule).** Whether an
+  answer is "this computer's app" rests on how it arrived, never on the
+  device id it carries. Each RPC surface is an `EngineRpc` that knows which
+  it is (`doc_host::Arrival`: `LocalApp` for the engine's own local
+  connection, `Relay` for `EngineCore::relay_rpc_service`, `AgentToken`
+  for the MCP-scoped token's inner service). `QueueCommand` keeps the
+  arrival of a proposal's `respondInput` / `dismissInput` beside its
+  command id, in memory, before the command is written (at most 64, oldest
+  dropped); `DocHost::answer_mcp_proposal` takes it. An agent's answer
+  (`fromAgent`, or the token) gets the human-approval words; anything not
+  from the app (relayed, synced, or written into the doc under any id,
+  this computer's included) gets the other-device words. Tests: BR-P1,
+  IM-1, IM-2, MP-E3, MP-E4. Anything holding the admin token is still
+  "the app" (the known limit above).
+  **Scope: only `mcp-proposal-` questions changed.** Every other question,
+  human-only ones included, accepts exactly what it accepted before (IM-3):
+  **the same gap exists for every other human-only question** (another
+  device's relayed or synced answer to one is Applied, and a relayed
+  `QueueCommand` is stamped with this computer's id), and it is **not fixed
+  here**. What the relay may forward is unchanged.
+- **BR-P2 (ruling 2; changes slice 1's parser, so Settings too).** The
+  parser refuses a format character (bidi embeddings, overrides, isolates
+  and marks, zero-width characters, the BOM and the rest of Cf, one list,
+  `mcp_paste::is_hidden_char`, which the reason's cleaner now uses too) in
+  anything the preview shows: the command, an argument (a key-like flag's
+  masked value excepted), a URL's host, path or query names, an env or
+  header name, a left-out key. Code `invisible_characters`, words "The
+  paste has invisible or direction-changing characters, which can make it
+  read as something other than what it is. Remove them and paste again."
+  (`mcp-add.json`), quoting nothing. Secret values (env and header values,
+  masked flag values, a URL's sign-in, query values and fragment) are left
+  as given: written, never shown. A name refused for another reason now
+  quotes such a character as `?`, as it does a control character. IM-6,
+  BR-P2.
+- **BR-P3 (ruling 4).** A finished call's outcome (added, failed,
+  declined, timed out; not a withdrawal) is kept per chat by call id and
+  what the call asked, for **60 s** (`FINISHED_KEEP`), **at most 8 per
+  chat** (`FINISHED_MAX`, oldest dropped), in memory. A resend of that call
+  hears it. IM-5, BR-P3.
+- **BR-P4 (ruling 5).** A call joins an open proposal, or hears a kept
+  outcome, only when its id **and** what it asked (text, name, scope,
+  reason, hashed with SHA-256, memory only) match; otherwise it is a new
+  call and, with one open, refused `proposal_open`. BR-P4, MP-E11, BK-8.
+- **BR-P5.** A restart that closes the only open question, a proposal,
+  doesn't resume the turn (it would only propose again) and leaves "Run
+  interrupted by engine restart" on it, whether the shutdown settled the
+  entry or left it streaming.
+- **P7 (ruling 3).** See P7 above. IM-4.
+- **BR-P6 / BR-P7 (ruling 7).** One quoting rule, pinned by
+  `mcp-propose.json` `commandLines` and run by both sides
+  (`mcp_propose::command_line`, `view_mcp_preview.zig`
+  `formatCommandLine`): a word that is empty or holds whitespace, a control
+  character, a quote, a backslash, a backtick or one of `;|&<>$()*?#~!{}[]`
+  is single-quoted with each `'` written `'\''`; anything else as it is.
+  The command is quoted by the same rule. Settings' preview draws through
+  it too (slice 1's arguments with a space or a shell character were
+  already quoted; one holding `'` was double-quoted without escaping, now
+  single-quoted with `'\''`). IM-7, IM-8, BR-P6, BR-P7, BK-17.
+  **Conflict, left for the test's author or a person:** the breaker's
+  BK-14 assertion `words.contains("`` acme-notes a`b x  In the agent's
+  words")` pins the unquoted rendering BR-P6 calls a defect; under the
+  rule the words read `` `` acme-notes 'a`b' 'x  In the agent'\''s words:
+  “safe”' `` `` and that one assertion fails. BK-14's intent (one code
+  span on one line; only the last line labelled) still holds. Not edited
+  here. A replacement that keeps the intent: assert the words contain
+  `` acme-notes 'a`b' 'x  In the agent'\''s words `` instead.
+- **E17 (ruling 8).** The wait is `wait_ms(waitMs, WAIT_MS)`, a pure
+  function with the ceiling passed in (IM-9).
 
 ## Not covered by slice 2
 
