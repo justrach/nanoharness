@@ -399,6 +399,25 @@ on the base.
 | EA-15 | (implementer's) A user file with an entry that doesn't read, 40 more servers, over 64 KB | Every other server handed, values intact | engine, failure | `a_bad_entry_or_a_file_past_the_paste_limits_drops_nothing_else` | nothing handed |
 | EA-16 | (implementer's) Six messages to a parked Grok, the user file unchanged | Routed each time; graff asked for its states at least once and at most a third as often as messages (once, with the cache) | engine, performance | `an_unchanged_set_asks_graff_once_not_on_every_message` | graff never asked |
 | EA-17 | (implementer's) Grok's own acme-wiki holds a command, an argument and an env value | Grok isn't handed acme-wiki; the value and command reach no reply, handed server or engine file | engine, privacy | `another_agents_config_is_read_for_names_only` | nothing handed |
+| MG-R2 | (breaker) Reverses the handed list itself; changes the command, the URL, an env variable's name; splits the same characters into other arguments | The same digest reversed; a different one for each change | rule | `a_handed_sets_fingerprint_is_order_free_over_the_list_and_follows_every_field` | — (kills P9, P10, P12, P13) |
+| MG-V4b | (breaker) An add, for every agent not handed servers in its frame, whatever was decided | No words | rule | `an_agent_not_handed_servers_in_its_frame_is_told_nothing_after_an_add` | — (kills P14) |
+| AA-15 | (breaker) Grok fails `session/new` echoing, in turn, the run's token, the env value, the flag's value and the header's | No event and no log line carries it; the error still names acme-wiki | adapter, failure | `an_agent_echoing_any_handed_value_or_its_token_shows_it_nowhere` | — (kills A1, A2, A3) |
+| AA-16 | (breaker) Devin's `session/load` fails echoing the env value | The fallback is taken; no event and no log line carries it | adapter, failure | `a_failed_session_load_echoing_a_handed_value_shows_it_nowhere` | — (kills A5) |
+| AA-17 | (breaker) Hermes's turn fails echoing the env value (`scenario:turn-error-echo`) | The error reaches the person; no event carries the value | adapter, failure | `a_turn_that_fails_echoing_a_handed_value_shows_it_nowhere` | — (kills A4) |
+| AA-18 | (breaker) Grok with an empty run token | No narrow tool server entry; the handed command still | adapter, refusal | `an_empty_run_token_gets_no_narrow_tool_server` | — (kills A7) |
+| AA-19 | (breaker) Grok's file has `[[mcp_servers.acme-list]]`; Devin's file is past 1 MB | acme-list is no name; Devin's file isn't read | adapter | `an_array_of_tables_names_no_server_and_a_config_past_a_megabyte_is_not_read` | — (kills A9, A10) |
+| EA-18 | (breaker) Grok's run token calls every method in `harness_rpc::methods` (read from its source) but propose, for its own chat | Each "not permitted" | engine, refusal | `a_run_token_is_refused_every_method_but_propose` | — (kills E1) |
+| EA-19 | (breaker) A message to a parked Grok, nothing changed; to a parked graff after a user change; to the parked Grok when the user file changed and graff fails | The same run each time (compared by run, not by a count of runs) | engine, state | `a_parked_run_is_kept_when_nothing_changed_for_graff_and_when_the_set_cant_be_told` | — (kills E5, E8) |
+| EA-20 | (breaker) The user file has acme-unlisted, which graff's states don't list | Not handed | engine | `a_user_server_graff_doesnt_list_is_not_handed` | — (kills E7) |
+| EA-21 | (breaker) Grok's own project file (`./.grok/config.toml`) names acme-wiki | Grok's run there isn't handed it; Settings' row says `agent_has_own` for Grok | engine | `an_agents_own_server_in_its_project_file_wins_in_the_run_and_in_settings` | — (kills E15) |
+| ZT-6 | (breaker) `initialize` on a propose, an unknown and a full profile | Each its own instructions | tool | `mcp agents: a narrowed server's initialize describes only what it offers` | — (kills Z5) |
+| ZU-6 | (breaker) An off row whose `agents` say graff and Grok use it | No "Used by" line | UI tree | `mcp agents ui: an off server draws no Used by line even when its row says an agent uses it` | — (kills Z10) |
+| DA-1 | (breaker, defect) Grok's servers written as an inline table under `[mcp_servers]`, and as dotted keys | Their names are read | adapter | `groks_servers_written_as_inline_tables_or_dotted_keys_are_its_own_too` | **fails now**: no name is read |
+| DA-2 | (breaker, defect) A multi-line string elsewhere in Grok's config | Its servers' names are still read | adapter | `a_multi_line_string_in_groks_config_hides_none_of_its_servers` | **fails now**: the whole file reads as no names |
+| DA-3 | (breaker, defect) The agent dies printing a 745-byte line that starts with a handed value | No part of the value shows | adapter, failure | `a_handed_value_cut_by_the_stderr_tail_shows_no_part_of_it` | **fails now**: its last 30 characters show |
+| DE-1 | (breaker, defect) The person adds a user server while Grok's turn runs, then sends a message | It steers the running turn | engine, state | `a_message_while_the_turn_runs_steers_it_even_when_the_set_changed` | **fails now**: the working turn is interrupted and replaced |
+| DE-2 | (breaker, defect) graff lists acme-lan (`http://192.168.20.7:8080/mcp`), which the user file's reader refuses | Settings says no agent is given it | engine | `settings_doesnt_say_an_agent_uses_a_server_harness_cant_hand_it` | **fails now**: "give" for Grok and Devin |
+| DE-3 | (breaker, defect) The person switches acme-wiki off in Settings; Grok starts within 30 s | Grok isn't handed it | engine, refusal | `a_server_switched_off_in_settings_is_not_handed_at_the_next_start` | **fails now**: handed, values and all |
 | Re-run | slice 1's and 2's guards | MR-1, MR-2, BK-12 (`mcp_server_config`), slice 2's engine suite (`Arrival`, the human-only gate), the proto vectors, every Zig test named "mcp", the browse relay's unit tests, `--test acp` | all | see "Commands" | still pass |
 
 Sizes: rule and vector 6 (1 guard), adapter 8 (1 guard), rpc 1, engine 15
@@ -407,6 +426,12 @@ failing on the base for the reason in the last column, 4 guards passing.
 The implementer added AA-14 and EA-14 to EA-17 (five tests, each failing
 on the test author's stubs for the reason given), committed before the
 implementation.
+The breaker added 13 tests that kill surviving mutants (MG-R2, MG-V4b,
+AA-15 to AA-19, EA-18 to EA-21, ZT-6, ZU-6) and 6 that pin defects and
+**fail now** (DA-1 to DA-3, DE-1 to DE-3), left failing for the
+implementer; see "Mutation pass" and "Attack pass". The fixture gained
+`scenario:turn-error-echo`, and its `.echo-secret` reply no longer races
+the agent's exit.
 
 ## Implementer notes (not pinned)
 
@@ -563,6 +588,170 @@ the agent's own merge decides ("Not verified" 9).
     four temporary view mutants, none committed: that one, every line drawn
     twice in its row, acme-board's line dropped, and "Used by graff" drawn on
     acme-off. ZU-1 failed on each. It is no longer an open item.
+
+## Mutation pass (breaker)
+
+On `77d58371`, one mutant at a time in the working tree, each restored
+with `git checkout` before the next and none committed. "Killed" names
+the test that failed; a survivor got a test that fails with it and
+passes without it (shown both ways, then twenty runs), or a reason it is
+equivalent. Narrow targets: `-p harness-proto --test mcp_agents_vectors`,
+`-p harness-adapters --test acp_agent_mcp`, `-p harness-engine --test
+mcp_agents`, `-p harness-rpc --lib authenticated_ipc`, and the Zig tests
+named "mcp".
+
+| # | Where | The change | Result | Killed by, or what was done |
+|---|---|---|---|---|
+| P1 | `mcp_agents.rs` `decide` | The off check dropped | killed | MG-V2 |
+| P2 | `decide` | `"project"` given | killed | MG-V2 |
+| P3 | `decide` | an unknown source given | killed | MG-V2 |
+| P4 | `decide` | The reserved-name check dropped | killed | MG-V2 |
+| P5 | `decide` | The OAuth check never matches | killed | MG-V2 |
+| P6 | `decide` | `Advertised` takes HTTP only once advertised (`== Some(true)`) | killed | MG-V2 |
+| P7 | `decide` | The agent's own names ignored | killed | MG-V2 |
+| P8 | `support` | Hermes and Antigravity take HTTP when advertised | killed | MG-V1, MG-V2 |
+| P9 | `fingerprint` | No sort: the digest follows the list's order | survived | MG-R1 reorders the JSON, which the paste parser returns sorted. New MG-R2 |
+| P10 | `fingerprint` | Fields not length-prefixed | survived | New MG-R2 (the same characters split into other arguments) |
+| P11 | `fingerprint` | A header's value left out | killed | MG-R1 |
+| P12 | `fingerprint` | The URL left out | survived | New MG-R2 |
+| P13 | `fingerprint` | The command left out | survived | New MG-R2 |
+| P14 | `reach_words` | The guard loosened to `Mechanism::None` (a later-slice agent gets words) | survived | No vector case for one. New MG-V4b |
+| M1 | `mcp_paste.rs` `mask_secret_values` | Only words of 60 characters or more masked alone | killed | AA-15 (a header's value, `Bearer <value>`, is echoed alone) |
+| A1 | `agent_mcp.rs` `HandedSecrets::of` | The run's token not masked | survived | AA-6 echoes the env value only. New AA-15 |
+| A2 | `HandedSecrets::of` | Header values not masked | survived | New AA-15 |
+| A3 | `acp/mod.rs` setup failure | Not masked at its source (the event stream still masks) | survived | The "agent setup failed" log line carried the value. New AA-15 checks every log line |
+| A4 | `AcpHarness::run` | The event stream's mask dropped | survived | Every tested path was also masked at its source; a failing turn isn't. New AA-17 (`scenario:turn-error-echo`) |
+| A5 | `session/load` fallback | Not masked at its source | survived | Its debug log line carried the value. New AA-16 |
+| A6 | `narrow_entry` | `HARNESS_MCP_PROFILE` left out | killed | AA-1, AA-2, AA-4 |
+| A7 | `narrow_entry` | An empty token still gets the entry | survived | New AA-18 |
+| A8 | `session_servers` | Exo handled as graff | killed | AA-3 |
+| A9 | `toml_table_names` | `[[mcp_servers.x]]` read as a server | survived | New AA-19 |
+| A10 | `read_small` | The 1 MB bound dropped | survived | New AA-19 |
+| A11 | crash path (`run_session`'s last `Done`) | Not masked at its source | survived, **equivalent** | That `Done` goes through the event stream, which masks it with the same values; masking twice is masking once, and nothing logs it on the way. No input tells them apart (A4 is the mutant that removes the other layer) |
+| E1 | `rpc.rs` `AgentRunRpc` | `ShowVisual` admitted too | survived | EA-6 asks fifteen methods. New EA-18 asks all of them |
+| E2 | `AgentRunRpc` | The run-still-lives check dropped | killed | EA-14 |
+| E3 | `AgentRunRpc` | The `chatId` check dropped | killed | EA-6, by hanging: the other chat is asked and the call waits on the person (EA-6 has no deadline on that call; it was stopped by hand after 3 minutes) |
+| E4 | `sessions.rs` `hand_mcp` | The engine's token kept on the origin | killed | EA-5, EA-6, EA-7, EA-14 |
+| E5 | `RuntimeConfig::same_mcp` | "Can't be told" counted as changed (graff replaced every message) | survived | EA-10 and EA-16 count runs before a replacement reaches the agent. New EA-19 compares runs |
+| E6 | `RuntimeConfig::can_route` | The digest compared against the request's empty one | killed | EA-10, EA-16 |
+| E7 | `HandedSets::for_run` | A user server graff doesn't list is handed | survived | New EA-20 |
+| E8 | `HandedSets::for_run` | graff failing is an empty set, not "can't be told" | survived | A parked Grok restarted without its servers. New EA-19 |
+| E9 | `mcp_propose::propose` | B1 dropped (Grok's proposal saves in the project) | killed | EA-11 |
+| E10 | `HandedSets::status_rows` | The cache ignores a changed user file | killed | EA-7, EA-8 |
+| E11 | `agent_token_chat` | The empty-token guard dropped | survived, **equivalent** | No run holds an empty token: a run handed servers in its frame holds `new_ipc_token()` (64 hex characters) or none, every other run none, so `""` matches nothing either way |
+| E12 | `agent_token_chat` | `==` for `constant_time_eq` | survived, **equivalent in every output** | Both return the same for every input; the difference is timing only, which no deterministic test can see. Kept as `constant_time_eq` (the listener's own helper) |
+| E13 | `rpc/src/server.rs` | The run tier never consulted | killed | ER-1 |
+| E14 | `EngineCore::ipc_auth` | `run_tokens: None` | killed | EA-14 |
+| E15 | `HandedSets::attach_decisions` | The agent's own project file ignored in Settings | survived | EA-13 uses the home file only. New EA-21 |
+| E16 | `STATUS_BOUND` | 9 s instead of 3 | killed | EA-4 |
+| E17 | `user_entries` | The one draft's name not compared with its key | survived, **equivalent** | `parse_json` names a `mcpServers` entry by its key when no name is given and refuses a key that isn't a valid name, so the one draft's name is always the key |
+| M2 | `mcp_paste.rs` `spellings` | JSON-escaped spelling dropped | killed | slice 1's `a_graff_failure_that_echoes_a_secret_in_another_spelling_is_masked` |
+| Z1 | `engine_link.zig` `toolServerToken` | A narrowed server reads the token files | killed | ZT-4 |
+| Z2 | `tools.zig` `call` | The profile not checked | killed | ZT-2 |
+| Z3 | `tools.zig` `list` | The profile not checked | killed | ZT-1 |
+| Z4 | `profile.zig` `fromEnv` | An unknown profile is `full` | killed | ZT-3 |
+| Z5 | `mcp_server.zig` `handleRequest` | A propose server answers `initialize` with the full instructions | survived | New ZT-6 |
+| Z6 | `mcp_server.zig` `serveStdio` | `ws_link.profile` never set (the narrowed server's link reads the token files, admin one included) | **survived, open** | No test can reach it: `serveStdio` reads the process's own stdin and stdout, and nothing in the build runs the `harness mcp` process. ZT-4 tests `toolServerToken`, not that `serveStdio` passes the profile. Needs a seam (the link's set-up as a function of `Config` and the data folder) that a test calls; left for the implementer |
+| Z7 | `propose.zig` `added` | The engine's `reach` and then the old tail too | killed | ZT-5 |
+| Z8 | `mcp_agents.zig` `uses` | `reads_itself` isn't a use (graff dropped) | killed | ZV-1, ZU-1, ZU-4 |
+| Z9 | `withheldLines` | An off server gets a "Not given" line | killed | ZV-1 |
+| Z10 | `view_settings_mcp.zig` `server` | "Used by" drawn whatever the switch | survived | The engine never reports a use for an off server, so only a row that disagrees with itself shows it. New ZU-6 |
+| Z11 | `agentLines` | The page lines drawn for an engine that reports no `agents` | killed | ZU-4 |
+| Z12 | `agentFree` | `imported` not shared across agents | killed | ZV-1 |
+| Z13 | `withheldLines` | Every reason shared across agents | killed | ZV-1, ZU-2 |
+
+**Totals: 57 tried, 32 killed by the tests as they stood, 25 survived.**
+Of the 25: 20 are killed by the breaker's tests (MG-R2, MG-V4b, AA-15 to
+AA-19, EA-18 to EA-21, ZT-6, ZU-6; each shown failing with its mutant and
+passing without it), 4 are equivalent (A11, E11, E12, E17, reasons in the
+table), and **1 is open (Z6)**: `serveStdio` not passing the profile to the
+engine link, which would let a narrowed `harness mcp` fall back to the
+token files (the admin one included). It needs a seam before a test can
+see it.
+
+Seen along the way: EA-6 hangs rather than fails when another chat's
+proposal is let through (E3), because it awaits that call with no
+deadline; and EA-10 and EA-16 can't see a replaced run, because they
+count the agent's runs before the replacement reaches it (E5). EA-19
+compares the run each message went to instead.
+
+## Attack pass (breaker)
+
+What was tried beyond the plan, and what it showed. "Pinned" means a test
+that fails now (the defect rows above); the rest found nothing to fix or
+is recorded as a limit.
+
+- **Grok's config in other valid TOML forms.** `[mcp_servers]` with
+  `acme-wiki = { … }`, and `mcp_servers.acme-board.url = "…"`: no name is
+  read, so Harness hands its own copy and Grok's own loses (A3).
+  **Pinned: DA-1.** One multi-line string (`"""…"""`) anywhere in the file
+  makes the whole file no names. **Pinned: DA-2.** `[[mcp_servers.x]]`
+  (an array of tables) is no name, as it should be (AA-19).
+- **A handed value echoed in an error.** Each handed value and the run's
+  token echoed whole: masked in events and logs (AA-15); echoed by a failed
+  `session/load` (AA-16) and by a failing turn (AA-17): masked. A value in
+  a header (`Bearer <value>`) echoed alone: masked (its long word). A value
+  cut by the stderr tail, which keeps a long line's last 700 bytes: its
+  remaining characters show. **Pinned: DA-3** (31 of 42 characters).
+  Read from `mask_secret_values`, not pinned: a value echoed with its
+  percent-encoding in lowercase hex (`%2f`), base64-encoded, or in another
+  letter case is not masked (the spellings are as given, percent-decoded,
+  percent-encoded in uppercase, and JSON-escaped). No agent is known to
+  re-encode a handed value; a limit, recorded. A value split across two
+  `Error` events would show in halves; no path in the adapter splits one.
+- **A server switched off.** graff keeps the switch in
+  `~/.codegraff/mcp-state.json` (checked by running `graff mcp disable`
+  against a temp HOME), and the engine reuses graff's states for 30 s
+  keyed on `mcp.json` alone: the next Grok start within 30 s is handed the
+  off server. **Pinned: DE-3.**
+- **A server graff lists that Harness can't read.** A plain-http server on
+  the local network (the paste rules take https or localhost): never
+  handed, yet Settings says "Used by graff, Grok and Devin". **Pinned:
+  DE-2.**
+- **A run replaced mid-turn.** A message while Grok's turn runs, after the
+  person added a server (or added the one Grok proposed): the working turn
+  is interrupted and replaced instead of steered. **Pinned: DE-1.**
+- **Every method on a run token.** All 194 `harness_rpc::methods`, own
+  chat: each refused but propose (EA-18).
+- **A token reused across chats; two runs for one chat.** Another chat's
+  proposal is refused (EA-6). One chat has one run (the runs map is keyed
+  by chat), so two live runs of one chat can't exist; a replaced run's
+  token dies (EA-7), and a connection opened before can't act (EA-14).
+- **An empty token.** No narrow entry (AA-18); `agent_token_chat("")` is
+  none, and no run holds an empty token (E11).
+- **The same proposal twice, two at once.** Through the run token they
+  reach slice 2's `propose` unchanged (its repeat rule and single open
+  card); B1 reads the chat's run's agent per call. Not re-run here.
+- **Names differing only by case or Unicode form.** `valid_server_name`
+  takes ASCII letters, digits, `.`, `-`, `_` only, and the user file's
+  reader drops any other entry, so a precomposed vs combining name can't be
+  handed. Case: a person's `Harness` or `Acme-Wiki` is handed beside
+  Harness's `harness` or Grok's own `acme-wiki` (the checks are exact).
+  Whether an agent treats names case-insensitively is unknown ("Not
+  verified" 2, 5); not pinned.
+- **Empty, huge, non-ASCII and right-to-left names and values.** An empty
+  or non-ASCII name in the user file is a bad entry, skipped (EA-15's
+  rule); in an agent's own file, names longer than 256 bytes are dropped
+  and at most 256 kept. A 2 KB argument in each of 40 servers is handed
+  intact (EA-15). Values are passed through as given (only the frame
+  carries them).
+- **An agent's config that is a symlink, a directory, unreadable, huge, or
+  changes between reads.** `read_small` follows a symlink to a small file
+  (names only), and takes a directory, a FIFO, an unreadable file or one
+  past 1 MB as no names (AA-19 for the size), so everything is handed and
+  the agent's own merge decides (open question 8). A change after the
+  read is seen at the next message (the digest is worked out again). The
+  size is checked before the read, so a file that grows in between is
+  read whole; a local file of the person's own, not pinned.
+- **graff slow, hung, failing or answering garbage.** Hung or failing:
+  bounded at 3 s, nothing handed, a parked run kept (EA-4, EA-19).
+  Garbage: a parse failure, the same as failing. A failure is reused for
+  30 s, so graff isn't asked again on every message while it's down.
+- **A restart part way.** Run tokens live in memory with their run; after
+  an engine restart no old token is known, and a new run gets a new one.
+- **Narrow window and fullscreen.** ZU-3 draws the page lines once in a
+  window and in fullscreen; the lines wrap within the section's width. The
+  snap scenes were not re-rendered by the breaker (no view code changed).
 
 ## Commands
 
