@@ -572,7 +572,15 @@ impl EngineCore {
         harness_rpc::HostRelay::spawn(config, self.relay_rpc_service(), on_nudge)
     }
 
+    /// The RPC surface this computer's app uses (the local connection).
     pub fn rpc_service(&self) -> Arc<EngineRpc> {
+        self.rpc_service_arriving(crate::doc_host::Arrival::LocalApp)
+    }
+
+    /// The same handlers, for the surface `arrival` names: an answer to an
+    /// MCP server proposal counts only when it came from this computer's
+    /// app ([`crate::doc_host::Arrival`]).
+    pub fn rpc_service_arriving(&self, arrival: crate::doc_host::Arrival) -> Arc<EngineRpc> {
         let mut rpc = EngineRpc::new(
             self.sessions.clone(),
             self.doc_host.clone(),
@@ -588,6 +596,7 @@ impl EngineCore {
             self.agent_accounts.clone(),
             self.workspace_scope,
         )
+        .arriving(arrival)
         .with_auth(self.auth())
         .with_simulators(self.simulators.clone())
         .with_localhost_view(self.localhost_view.clone())
@@ -618,7 +627,7 @@ impl EngineCore {
             std::sync::Arc::new(move |device_id: &str| doc_host.device_name(device_id));
         std::sync::Arc::new(rpc::RemoteRelayRpc::new(
             crate::rpc::RelayRpc::wrap_named(
-                self.rpc_service(),
+                self.rpc_service_arriving(crate::doc_host::Arrival::Relay),
                 self.registry.clone(),
                 self.device_id.clone(),
                 names,
@@ -1277,7 +1286,11 @@ impl Engine {
             terminals: runtime.core().terminals.clone(),
         });
         let mcp_service: Arc<dyn RpcService> =
-            Arc::new(rpc::McpScopedRpc::new(runtime.core().rpc_service()));
+            Arc::new(rpc::McpScopedRpc::new(
+                runtime
+                    .core()
+                    .rpc_service_arriving(crate::doc_host::Arrival::AgentToken),
+            ));
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", config.ipc_port)).await?;
         let bound_port = listener.local_addr()?.port();
         let admin_token = new_ipc_token();

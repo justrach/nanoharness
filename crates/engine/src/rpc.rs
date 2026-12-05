@@ -1138,6 +1138,10 @@ pub struct EngineRpc {
     engine_info: EngineInfo,
     /// Settings › MCP servers' unconfirmed Add previews, by id (memory only).
     mcp_adds: std::sync::Arc<crate::mcp_servers::PendingAdds>,
+    /// Which surface this instance serves: this computer's app (the local
+    /// connection), the device relay, or an agent's scoped token. Only an
+    /// answer to an MCP server proposal reads it (BR-P1).
+    arrival: crate::doc_host::Arrival,
 }
 
 impl EngineRpc {
@@ -1190,6 +1194,7 @@ impl EngineRpc {
             flint: None,
             engine_info,
             mcp_adds: std::sync::Arc::new(crate::mcp_servers::PendingAdds::new()),
+            arrival: crate::doc_host::Arrival::LocalApp,
         }
     }
 
@@ -1333,6 +1338,13 @@ impl EngineRpc {
     }
 
     /// Attach the auth service (AuthStatus + AuthRpc mutations).
+    /// The surface this instance serves (see [`crate::doc_host::Arrival`]);
+    /// this computer's app unless said otherwise.
+    pub fn arriving(mut self, arrival: crate::doc_host::Arrival) -> Self {
+        self.arrival = arrival;
+        self
+    }
+
     pub fn with_auth(mut self, auth: Auth) -> Self {
         self.auth = Some(auth);
         self
@@ -3145,8 +3157,9 @@ impl RpcService for EngineRpc {
                     self.sessions.mcp_proposals().person_wrote(&p.chat_id);
                 }
                 let host = self.doc_host.clone();
+                let arrival = self.arrival;
                 let command_id = rpc_blocking(move || {
-                    host.queue_command_with_transfers(&p.chat_id, p.command, p.transfers)
+                    host.queue_command_arriving(&p.chat_id, p.command, p.transfers, Some(arrival))
                         .map_err(rpc_failed)
                 })
                 .await?;

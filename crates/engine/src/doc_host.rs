@@ -269,7 +269,28 @@ pub struct DocHostConfig {
     pub edge: Option<EdgeConfig>,
 }
 
+/// How a command reached this engine: what decides whether an answer to an
+/// MCP server proposal is the person's in this computer's app. Never read
+/// from the command itself, whose device id the sender chooses.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Arrival {
+    /// This computer's app, over the engine's own local connection.
+    LocalApp,
+    /// Another device, through the device relay.
+    Relay,
+    /// An agent, through Harness's own tool server's scoped token.
+    AgentToken,
+}
+
+/// How many proposal answers' arrivals are kept until their commands run.
+const PROPOSAL_ARRIVALS_MAX: usize = 64;
+
 struct DocHostInner {
+    /// How each recent answer to an MCP server proposal reached this
+    /// engine, by command id (memory only, at most
+    /// [`PROPOSAL_ARRIVALS_MAX`]). A proposal takes only an answer that came
+    /// over this computer's own app connection.
+    proposal_arrivals: Mutex<std::collections::VecDeque<(String, Arrival)>>,
     store: Arc<DocsStore>,
     config: DocHostConfig,
     /// Set-once (first wins), cleared by `shutdown_workers`: sessions and
@@ -1073,6 +1094,7 @@ impl DocHost {
                 focus_clock: AtomicU64::new(0),
                 opening: Mutex::new(()),
                 seeding: Mutex::new(HashSet::new()),
+                proposal_arrivals: Mutex::new(std::collections::VecDeque::new()),
                 seed_waiting: Mutex::new(HashSet::new()),
                 drain_waiting: Mutex::new(HashSet::new()),
                 uploads: OnceLock::new(),
@@ -3818,6 +3840,21 @@ impl DocHost {
         payload: SessionCommandPayload,
         transfers: Vec<crate::uploads::AttachmentTransfer>,
     ) -> Result<String, EngineError> {
+        self.queue_command_arriving(chat_id, payload, transfers, None)
+    }
+
+    /// [`Self::queue_command_with_transfers`] for a command that came over
+    /// one of the engine's RPC surfaces: for an answer to (or a dismissal
+    /// of) an MCP server proposal, how it arrived is kept beside its id, so
+    /// [`Self::answer_mcp_proposal`] can tell this computer's app from
+    /// another device or an agent. Nothing else changes for any command.
+    pub fn queue_command_arriving(
+        &self,
+        chat_id: &str,
+        payload: SessionCommandPayload,
+        transfers: Vec<crate::uploads::AttachmentTransfer>,
+        arrival: Option<Arrival>,
+    ) -> Result<String, EngineError> {
         // An archived chat takes no peer mail (#498): refuse it here, before
         // anything is staged, so it neither starts a turn nor restores the chat.
         if let SessionCommandPayload::Run {
@@ -3861,6 +3898,18 @@ impl DocHost {
             status: SessionCommandStatus::Pending,
             resolution: None,
         };
+        // Kept before the command is written, so its drain finds it.
+        if let Some(arrival) = arrival
+            && let SessionCommandPayload::RespondInput { request_id, .. }
+            | SessionCommandPayload::DismissInput { request_id } = &entry.payload
+            && crate::mcp_propose::is_proposal(request_id)
+        {
+            let mut arrivals = lock(&self.inner.proposal_arrivals);
+            if arrivals.len() >= PROPOSAL_ARRIVALS_MAX {
+                arrivals.pop_front();
+            }
+            arrivals.push_back((id.clone(), arrival));
+        }
         {
             let _restore = lock(&self.inner.prompt_restore);
             // Stage first: if receipt persistence fails, nothing was accepted.
@@ -6236,16 +6285,25 @@ impl DocHost {
         from_agent: bool,
     ) -> Result<(SessionCommandStatus, Option<String>), EngineError> {
         use harness_proto::mcp_propose::words;
-        if entry.issued_by != self.device_id() {
-            return Ok((
-                SessionCommandStatus::Rejected,
-                Some(words::REMOTE_ANSWER.into()),
-            ));
-        }
-        if from_agent {
+        // How it arrived, not the device id it carries (BR-P1).
+        let arrival = {
+            let mut arrivals = lock(&self.inner.proposal_arrivals);
+            arrivals
+                .iter()
+                .position(|(id, _)| id == &entry.id)
+                .and_then(|at| arrivals.remove(at))
+                .map(|(_, arrival)| arrival)
+        };
+        if from_agent || arrival == Some(Arrival::AgentToken) {
             return Ok((
                 SessionCommandStatus::Rejected,
                 Some(words::AGENT_ANSWER.into()),
+            ));
+        }
+        if entry.issued_by != self.device_id() || arrival != Some(Arrival::LocalApp) {
+            return Ok((
+                SessionCommandStatus::Rejected,
+                Some(words::REMOTE_ANSWER.into()),
             ));
         }
         match sessions.respond_input(chat_id, request_id, answers, false) {
