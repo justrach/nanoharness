@@ -50,6 +50,8 @@ pub fn withAccent(k: theme.Colors, a: *const App) theme.Colors {
     out.accent_strong = out.accent;
     out.on_accent = out.onAccent();
     out.accent_wash = out.accent.alpha(if (k.dark) 0.22 else 0.12);
+    out.selection = out.accent.alpha(0.28);
+    if (out.inline_on_raised) out.selected = out.selection;
     return out;
 }
 

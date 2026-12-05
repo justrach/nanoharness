@@ -227,7 +227,7 @@ pub fn textArea(c: *Context, buffer: *tf.TextBuffer, opts: AreaOptions) tf.Resul
 
     const lo = @min(e.caret, e.anchor);
     const hi = @max(e.caret, e.anchor);
-    if (focused and hi > lo) spanRects(c, s, style, lines, lo, hi, lh, e.scroll_y, opts.selection_color orelse th.accent.alpha(0.28), false);
+    if (focused and hi > lo) spanRects(c, s, style, lines, lo, hi, lh, e.scroll_y, opts.selection_color orelse th.selection, false);
     if (s.len == 0) {
         _ = c.leaf(.{ .absolute = true }, .{ .text = .{ .str = opts.placeholder, .style = style, .color = th.muted } }, null);
     } else for (lines, 0..) |l, n| {

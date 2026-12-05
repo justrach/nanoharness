@@ -265,7 +265,8 @@ pub fn markdown(c: *ui.Context, colors: theme.Colors, src: []const u8, feedback:
 /// The colours inline marks take in a reply. Inline code is set apart by
 /// its face: accent text on the accent's wash (the amber highlight in
 /// Codegraff Light), or body text on the raised surface when the theme
-/// opts in (`inline_on_raised`, Graff Moon). Links read as body text.
+/// opts in (`inline_on_raised`, Graff Moon and Codegraff Dark). Links
+/// read as body text.
 pub fn inlinePalette(colors: theme.Colors) md.Palette {
     if (colors.inline_on_raised) {
         return .{ .code = colors.text, .code_bg = colors.raised, .link = colors.text, .muted = colors.muted };
@@ -1118,19 +1119,30 @@ test "list items sit 8 apart and 8 below their lead-in; other blocks 12" {
 
 test "inline code is accent on the accent wash and list markers are accent; task boxes muted and success" {
     const testing = std.testing;
-    for ([_]bool{ false, true }) |dark| {
-        const colors = theme.builtin(dark);
-        const pal = inlinePalette(colors);
-        try testing.expect(std.meta.eql(pal.code, colors.accent));
-        try testing.expect(std.meta.eql(pal.code_bg, colors.accent_wash));
-        try testing.expect(std.meta.eql(pal.link, colors.text));
-        const paint = listPaint(colors);
-        try testing.expect(std.meta.eql(paint.marker, colors.accent));
-        try testing.expect(std.meta.eql(paint.task_open, colors.muted));
-        try testing.expect(std.meta.eql(paint.task_done, colors.success));
-    }
+    const colors = theme.builtin(false);
+    const pal = inlinePalette(colors);
+    try testing.expect(std.meta.eql(pal.code, colors.accent));
+    try testing.expect(std.meta.eql(pal.code_bg, colors.accent_wash));
+    try testing.expect(std.meta.eql(pal.link, colors.text));
+    const paint = listPaint(colors);
+    try testing.expect(std.meta.eql(paint.marker, colors.accent));
+    try testing.expect(std.meta.eql(paint.task_open, colors.muted));
+    try testing.expect(std.meta.eql(paint.task_done, colors.success));
     try testing.expectEqual(TaskMark.empty_box, taskMark(false));
     try testing.expectEqual(TaskMark.check, taskMark(true));
+}
+
+test "Codegraff Dark inline code is body text on the raised surface, not the accent" {
+    const testing = std.testing;
+    const colors = theme.builtin(true);
+    const pal = inlinePalette(colors);
+    try testing.expect(colors.inline_on_raised);
+    try testing.expect(std.meta.eql(pal.code, colors.text));
+    try testing.expect(std.meta.eql(pal.code_bg, colors.raised));
+    try testing.expect(!std.meta.eql(pal.code, colors.accent));
+    try testing.expect(!std.meta.eql(pal.code_bg, colors.accent_wash));
+    const paint = listPaint(colors);
+    try testing.expect(std.meta.eql(paint.marker, colors.accent));
 }
 
 test "Graff Moon inline code is body text on the raised surface, not the accent" {

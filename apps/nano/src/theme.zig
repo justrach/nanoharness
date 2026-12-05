@@ -36,11 +36,14 @@ pub const Colors = struct {
     accent: Color,
     accent_strong: Color,
     on_accent: Color,
-    /// Accent behind selections. Inline code uses this wash unless
-    /// `inline_on_raised` is set (Graff Moon: raised surface, body text).
+    /// Accent behind search matches. Inline code uses this wash unless
+    /// `inline_on_raised` is set (Graff Moon and Codegraff Dark: raised
+    /// surface, body text).
     accent_wash: Color,
     /// Inline code chips use the raised surface and body text, not accent.
     inline_on_raised: bool = false,
+    /// Text selection fill (`accent.selection`): a tinted wash, not a recolor.
+    selection: Color = .transparent,
     /// The snake spinner's three rows: accent lighter, accent, deeper.
     glyph: [3]Color,
     danger: Color,
@@ -53,7 +56,8 @@ pub const Colors = struct {
     border_strong: Color,
     /// element_hover: a control under the pointer.
     hover: Color,
-    /// The selected session row: wash(.11) dark, wash(.06) light.
+    /// The selected session row. Dusty themes (`inline_on_raised`) use the
+    /// accent selection wash; others use a faint ink wash.
     selected: Color,
     user_bubble: Color,
     /// The composer's fill: `input` flattened on the background.
@@ -185,6 +189,7 @@ pub fn fallback(dark: bool) Colors {
             .accent_strong = accent,
             .on_accent = black,
             .accent_wash = accent.alpha(0.22),
+            .selection = accent.alpha(0.28),
             .glyph = .{ .hex(0xeebd73), accent, .hex(0xbe8632) },
             .danger = .hex(0xd2674f),
             .danger_muted = .hex(0xda8c78),
@@ -227,6 +232,7 @@ pub fn fallback(dark: bool) Colors {
         .accent_strong = accent,
         .on_accent = black,
         .accent_wash = accent.alpha(0.12),
+        .selection = accent.alpha(0.28),
         .glyph = .{ .hex(0xd09346), accent, .hex(0x935d18) },
         .danger = .hex(0xb14228),
         .danger_muted = .hex(0x873622),
@@ -296,6 +302,7 @@ pub fn ui(dark: bool) nanoui.ui.Theme {
     t.muted = k.muted;
     t.border = k.border;
     t.accent = k.accent;
+    t.selection = if (k.inline_on_raised and k.selection.a > 0) k.selection else k.accent.alpha(0.28);
     const adj = @import("model_color.zig").adjustLightnessOklch(k.accent.r, k.accent.g, k.accent.b, if (dark) 0.06 else -0.06);
     t.accent_hover = .{ .r = adj.r, .g = adj.g, .b = adj.b, .a = k.accent.a };
     t.accent_text = k.onAccent();

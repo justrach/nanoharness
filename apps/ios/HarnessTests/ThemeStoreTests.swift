@@ -58,9 +58,12 @@ final class ThemeStoreTests: XCTestCase {
         XCTAssertEqual(moonPal.inlineCodeText, moon.colors.text.color)
         XCTAssertEqual(moonPal.inlineCodeWash, moon.colors.raised.color)
         XCTAssertNotEqual(moonPal.inlineCodeWash, moon.accent.wash.color)
-        let goldPal = ThemePalette(codegraff)
-        XCTAssertEqual(goldPal.inlineCodeText, codegraff.accent.primary.color)
-        XCTAssertEqual(goldPal.inlineCodeWash, codegraff.accent.wash.color)
+        XCTAssertEqual(codegraff.colors.background, HexColor("#27221a")!)
+        XCTAssertEqual(codegraff.accent.primary, HexColor("#b49d7e")!)
+        let darkPal = ThemePalette(codegraff)
+        XCTAssertEqual(darkPal.inlineCodeText, codegraff.colors.text.color)
+        XCTAssertEqual(darkPal.inlineCodeWash, codegraff.colors.raised.color)
+        XCTAssertNotEqual(darkPal.inlineCodeWash, codegraff.accent.wash.color)
         XCTAssertEqual(ThemeStore.defaultDark, "codegraff-dark")
     }
 

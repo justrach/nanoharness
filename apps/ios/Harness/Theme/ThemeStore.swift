@@ -278,9 +278,10 @@ struct ThemePalette {
         warning = colors.warning.color
         statusWorking = accent.activity.color
         statusCompleted = colors.success.color
-        // Graff Moon paints chips on the raised surface in body text so the
-        // dusty blue accent stays on send, caret, focus, spinner and selection.
-        if variant.id == "graff-moon" {
+        // Graff Moon and Codegraff Dark paint chips on the raised surface in
+        // body text so the accent stays on send, caret, focus, spinner and
+        // selection.
+        if variant.id == "graff-moon" || variant.id == "codegraff-dark" {
             inlineCodeText = colors.text.color
             inlineCodeWash = colors.raised.color
         } else {

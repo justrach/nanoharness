@@ -425,9 +425,10 @@ pub fn fadeText(c: *ui.Context, s: []const u8, st: ui.TextStyle, max_w: f32) voi
 }
 
 /// `fadeText` with `query`'s words washed as a search result shows them
-/// (`popover::search_highlight`): the match in the accent (`code_text`) on
-/// its rounded wash (`code_wash`, 1 point past the glyphs, 1.5 in from the
-/// line), case aside; no query or no match is `fadeText`.
+/// (`popover::search_highlight`): the match on its rounded wash (`code_wash`,
+/// 1 point past the glyphs, 1.5 in from the line), case aside. Dusty themes
+/// keep body text on the wash so the highlight is not gold-on-gold; others
+/// paint the match in the accent. No query or no match is `fadeText`.
 pub fn highlightText(c: *ui.Context, k: theme.Colors, s: []const u8, st: ui.TextStyle, max_w: f32, query: []const u8) void {
     if (max_w <= 0) return;
     if (std.mem.trim(u8, query, " \t").len == 0) return fadeText(c, s, st, max_w);
@@ -435,6 +436,7 @@ pub fn highlightText(c: *ui.Context, k: theme.Colors, s: []const u8, st: ui.Text
     if (ranges.len == 0) return fadeText(c, s, st, max_w);
     const base = st.color orelse c.theme.text;
     const wash = k.accent_wash;
+    const match = if (k.inline_on_raised) base else k.accent;
     var plain = st;
     plain.color = base;
     const total = c.text.width(s, st);
@@ -456,7 +458,7 @@ pub fn highlightText(c: *ui.Context, k: theme.Colors, s: []const u8, st: ui.Text
         if (lit or t < 1) appendHighlightSpan(c.alloc(), &spans, .{
             .start = @intCast(at),
             .end = @intCast(at + cp.len),
-            .color = if (lit) k.accent.alpha(t) else base.alpha(t),
+            .color = if (lit) match.alpha(t) else base.alpha(t),
             .background = if (lit) wash.alpha(t) else null,
         }) catch break;
         at += cp.len;

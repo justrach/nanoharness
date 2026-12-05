@@ -37,8 +37,8 @@ window shell show through; elsewhere the shell stays opaque.
 `apps/nano/themes.json` has 38 variants across 23 families:
 
 - Harness Light and Dark
-- Codegraff Light and Dark
-- Graff Moon (opt-in dark; new installs still use Codegraff)
+- Codegraff Light and Dark (Dark is Light's night pair: dusty warm paper-ink, chips on the raised surface)
+- Graff Moon (opt-in cool dark; new installs still use Codegraff)
 - OpenCodex Light and Dark (an independently adapted Codex-inspired palette)
 - VS Code Default: Light+ and Dark+
 - Catppuccin Latte and Mocha

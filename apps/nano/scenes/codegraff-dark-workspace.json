@@ -4,6 +4,7 @@
   "dark": true,
   "darkTheme": "codegraff-dark",
   "scale": 2,
+  "uiMode": "developer",
   "surface": "opaque",
   "workspaceScope": "local",
   "devices": [{"id": "dev-syn", "name": "Studio"}],

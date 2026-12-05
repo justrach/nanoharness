@@ -819,6 +819,18 @@ test "Settings › Appearance: the dark theme's picker lists the dark themes, an
     try testing.expectEqualStrings("codegraff-light", h.a.settings.themeId(false));
 }
 
+test "the default dark theme paints chips on the raised surface" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    const theme = @import("theme.zig");
+    try testing.expectEqualStrings("codegraff-dark", h.a.settings.themeId(true));
+    const dark = @import("themes.zig").find("codegraff-dark").?;
+    const pal = @import("view_markdown.zig").inlinePalette(theme.colors(true));
+    try testing.expect(std.meta.eql(pal.code, dark.colors.text));
+    try testing.expect(std.meta.eql(pal.code_bg, dark.colors.raised));
+}
+
 test "picking Graff Moon from the dark menu leaves the default light theme and Codegraff Dark unselected" {
     var h: Harness = undefined;
     try h.init();

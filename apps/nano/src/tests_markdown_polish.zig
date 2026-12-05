@@ -1,5 +1,6 @@
 //! A reply's Markdown, drawn in Codegraff Light and Dark from synthetic
-//! text: inline code and list markers take the accent, a task box is
+//! text: inline code takes the accent wash in Light and body text on the
+//! raised surface in Dark; list markers take the accent, a task box is
 //! empty until it is done, a code block under an item starts on the item's
 //! text edge, a nested item indented as CommonMark nests it is one level in,
 //! and the compact "Worked for" line sits quieter than the reply it opens.
@@ -74,11 +75,15 @@ test "transcript markdown: inline code takes the accent on the accent wash, in C
             const span = for (tx.spans) |s| {
                 if (s.mono and s.start <= at and s.end >= at + needle.len) break s;
             } else return error.MissingCodeSpan;
-            // Monospace in the accent, on the accent's wash.
             const ink = span.color orelse tx.color;
-            try testing.expect(std.meta.eql(ink, k.accent));
             const tint = span.background orelse return error.MissingTint;
-            try testing.expect(std.meta.eql(tint, k.accent_wash));
+            if (k.inline_on_raised) {
+                try testing.expect(std.meta.eql(ink, k.text));
+                try testing.expect(std.meta.eql(tint, k.raised));
+            } else {
+                try testing.expect(std.meta.eql(ink, k.accent));
+                try testing.expect(std.meta.eql(tint, k.accent_wash));
+            }
         }
     }
 }

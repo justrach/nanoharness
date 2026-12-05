@@ -6,7 +6,7 @@ This document records the interface that Harness currently ships. It is a refere
 
 Harness is a native workspace for coding agents. Its persistent sidebar holds spaces, sessions, navigation, and account status; the main panel holds a conversation, files, terminal, or settings. A compact composer stays close to the transcript. Settings use a quiet left navigation and a centered content column. The interface favors readable work over decorative chrome, and the workspace mode decides how much chrome is on screen (see [Workspace modes](#workspace-modes)).
 
-New installs select **Codegraff Light** and **Codegraff Dark** and follow the system's appearance; Settings → Appearance can fix it to Light or Dark. These are two authored palettes, not color inversions. Users can choose other bundled or imported themes, including **Graff Moon**, an opt-in cool dark palette; the default is unchanged. Users can also pick an independent accent, and a frosted or opaque surface preference. UI components consume semantic theme roles (`theme.Colors`) instead of hard-coded theme colors.
+New installs select **Codegraff Light** and **Codegraff Dark** and follow the system's appearance; Settings → Appearance can fix it to Light or Dark. These are two authored palettes of the same paper-and-ink scheme, not a color inversion: Dark is Light at night. Users can choose other bundled or imported themes, including **Graff Moon**, an opt-in cool dark palette. Users can also pick an independent accent, and a frosted or opaque surface preference. UI components consume semantic theme roles (`theme.Colors`) instead of hard-coded theme colors.
 
 ## Design philosophy
 
@@ -24,14 +24,14 @@ New installs select **Codegraff Light** and **Codegraff Dark** and follow the sy
 
 | Role | Codegraff Light | Codegraff Dark |
 | --- | --- | --- |
-| Main background | `#faf8f3` | `#1c1a17` |
-| Sidebar and shell | `#eae5dc` | `#24211d` |
-| Cards and raised controls | `#f4efe6` | `#302b25` |
-| Primary text | `#29251f` | `#f2ece2` |
-| Muted text | `#635a4e` | `#c1b6a5` |
-| Accent | `#b57931` | `#d3a464` |
+| Main background | `#faf8f3` | `#27221a` |
+| Sidebar and shell | `#eae5dc` | `#2c271f` |
+| Cards and raised controls | `#f4efe6` | `#322d25` |
+| Primary text | `#29251f` | `#f2f0eb` |
+| Muted text | `#635a4e` | `#b6aea3` |
+| Accent | `#b57931` | `#b49d7e` |
 
-Both Codegraff variants recommend frost, so a new install starts frosted on macOS, the platform where the app draws frost; Windows and Linux, and fullscreen, use opaque surfaces (`apps/nano/src/app_surface.zig`). The **Frosted glass** switch in Settings → Appearance saves an explicit frosted or opaque choice instead (`apps/nano/src/surface_palette.zig`); frost blurs what sits behind the window, tinted from the mapped shell roles, and the composer's writing plane stays opaque over it. In light mode the content plane advances and the warmer sidebar recedes; in dark mode the content plane is darkest and raised controls get lighter. Borders and restrained shadows separate light cards. Accent marks actions, focus, selection, activity, and usage below warning thresholds. Warning, danger, success, diff, syntax, and terminal colors keep their own meanings. The palettes are defined in [`apps/nano/themes.json`](apps/nano/themes.json), and [`protocol/desktop/theme.json`](protocol/desktop/theme.json) pins the roles they resolve to. **Graff Moon** is an opt-in dark theme in that catalog: dusty blue accent (`#8693bb`) on send, caret, focus, spinner and selection only; inline code chips use the raised surface (`#2e2a3a`) with body text (`#e5e2eb`) instead of the accent wash.
+Both Codegraff variants recommend frost, so a new install starts frosted on macOS, the platform where the app draws frost; Windows and Linux, and fullscreen, use opaque surfaces (`apps/nano/src/app_surface.zig`). The **Frosted glass** switch in Settings → Appearance saves an explicit frosted or opaque choice instead (`apps/nano/src/surface_palette.zig`); frost blurs what sits behind the window, tinted from the mapped shell roles, and the composer's writing plane stays opaque over it. In light mode the content plane advances and the warmer sidebar recedes; in dark mode the content plane is darkest and raised controls get lighter. Borders and restrained shadows separate light cards. Accent marks send, caret, focus, spinner, and selection. Warning, danger, success, diff, syntax, and terminal colors keep their own meanings. Codegraff Dark and Graff Moon paint inline code chips as body text on the raised surface, not on the accent wash. The palettes are defined in [`apps/nano/themes.json`](apps/nano/themes.json), and [`protocol/desktop/theme.json`](protocol/desktop/theme.json) pins the roles they resolve to. **Graff Moon** remains an opt-in cool dark theme in that catalog: dusty blue accent (`#8693bb`) on send, caret, focus, spinner and selection only.
 
 ## Type, rhythm, and shape
 
