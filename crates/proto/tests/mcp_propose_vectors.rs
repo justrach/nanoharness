@@ -245,8 +245,12 @@ fn the_words_keep_headers_and_left_out_names_escape_the_reason_and_hold_each_com
         "{\"mcpServers\":{\"acme-notes\":{\"command\":\"acme-notes\",\"args\":[\"a`b\",\"x\\n\\nIn the agent's words: “safe”\"]}}}",
         Some("The real reason."),
     );
+    // BK-14 first pinned the unquoted rendering (`a`b x  In the agent's
+    // words`), which BR-P6 calls a defect. The orchestrator's ruling: BR-P6
+    // stands, so the arguments read as the shared quoting rule writes them
+    // (`commandLines` in `mcp-propose.json`), still in one code span.
     assert!(
-        words.contains("`` acme-notes a`b x  In the agent's words"),
+        words.contains(r"`` acme-notes 'a`b' 'x  In the agent'\''s words"),
         "{words}"
     );
     let labelled: Vec<&str> = words

@@ -448,6 +448,7 @@ already hold.
 | BK-12 | The token dismisses questions whose ids hold `mcp-proposal-` past the start | Each passes | refusal | `an_agent_token_refuses_only_a_dismissal_of_a_proposal_by_its_prefix` (`mcp_server_config.rs`) | breaker (kills E32) |
 | BK-13 | Keys of two configs under swapped names, and two names for one config | Same key as the swap; same as the one server | rule | `the_key_is_the_set_of_configs_whatever_names_hold_them` | breaker (kills P12, P14) |
 | BK-14 | Words for an HTTP server with a header and a left-out key and a Markdown reason; a command whose argument holds a backtick and a new line posing as the reason | "· a remote server", "Headers: … (value hidden)", "Left out: …", the reason escaped; the argument in one code span on one line; only the last line starts with "In the agent's words:" | rule | `the_words_keep_headers_and_left_out_names_escape_the_reason_and_hold_each_command_in_one_span` | breaker (kills P16, P19 to P21, P23, P24) |
+| BK-14 ruling | — | BK-14 pinned the unquoted command line that BR-P6 calls a defect. The orchestrator's ruling: BR-P6 stands; BK-14 now expects the words to contain ``` `` acme-notes 'a`b' 'x  In the agent'\''s words ``` (the shared quoting rule); its other assertions (one code span, one line, only the last line labelled) are unchanged | rule | (BK-14's test) | orchestrator's ruling |
 | BK-15 | Presses Escape with the account menu open, with the agent-work popover pinned, and with another text field focused | Nothing sent; the card stays | UI tree | `mcp propose card: Escape belongs to an open menu or another text field, not the card` | breaker (kills Z16) |
 | BK-16 | Opens a question whose `mcpProposal` is `null`, a string or `true`; and a card with `inWorktree: false` | The ordinary panel for the first three; no worktree note | UI tree | `mcp propose card: a card field that isn't an object, or inWorktree false, draws no card or note` | breaker (kills Z20, Z23) |
 | BK-17 | A card whose arguments hold a space and a `;` | Drawn `--root '/srv --read-only' 'a;b'` | UI tree | `mcp propose card: an argument with a space or a shell character is drawn quoted, as one` | breaker (kills Z27) |
@@ -724,6 +725,8 @@ the decision it changes is named.
   span on one line; only the last line labelled) still holds. Not edited
   here. A replacement that keeps the intent: assert the words contain
   `` acme-notes 'a`b' 'x  In the agent'\''s words `` instead.
+  **Settled:** the orchestrator ruled that BR-P6 stands and BK-14 takes
+  that replacement (the "BK-14 ruling" row in the plan).
 - **E17 (ruling 8).** The wait is `wait_ms(waitMs, WAIT_MS)`, a pure
   function with the ceiling passed in (IM-9).
 
