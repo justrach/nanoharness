@@ -750,7 +750,8 @@ test "mcp agents ui: a long name or origin is cut with an ellipsis before the ro
     h.t.settle(1);
     var bad: usize = 0;
     for (cases) |case| {
-        const prefix = case.name[0 .. std.mem.indexOfScalar(u8, case.name, '-').? + 5];
+        // Its first 7 characters: a long name may be cut short at 760 px.
+        const prefix = case.name[0..7];
         const name_at = startingWith(&h, prefix) orelse return error.NoSuchRow;
         const row = rowBox(&h, name_at) orelse return error.NoSuchRow;
         // Where the row's first button begins: its controls, by name (third
@@ -760,7 +761,7 @@ test "mcp agents ui: a long name or origin is cut with an ellipsis before the ro
             return error.NoButtonsInRow;
         };
         for ([_][]const u8{ case.name, case.origin }) |full| {
-            const at = startingWithin(&h, row, full[0..12]) orelse {
+            const at = startingWithin(&h, row, full[0..8]) orelse {
                 std.debug.print("{s}: not drawn: {s}\n", .{ case.name, full });
                 bad += 1;
                 continue;
@@ -948,6 +949,8 @@ test "mcp agents ui: Reconnect's tooltip says it refreshes the tools the next tu
         if (std.mem.startsWith(u8, it.label, "Reconnect")) break it;
     } else return error.NoReconnect;
     const rect = h.t.ctx.rects.get(item.id) orelse return error.MissingControlRect;
+    // The page doesn't say it (before the tooltip, which does, is drawn).
+    try testing.expect(!h.t.containsText("Reconnect refreshes"));
     h.t.moveTo(rect.x + rect.w / 2, rect.y + rect.h / 2);
     h.t.advance(0.75);
     const tip = h.t.tooltipText() orelse {
@@ -955,7 +958,6 @@ test "mcp agents ui: Reconnect's tooltip says it refreshes the tools the next tu
         return error.TestUnexpectedResult;
     };
     try testing.expectEqualStrings(v.object.get("reconnectTip").?.string, tip);
-    try testing.expect(!h.t.containsText("Reconnect refreshes"));
 }
 
 /// A row as JSON with a source and an origin of its own.

@@ -17,20 +17,33 @@ pub const Decision = struct {
     reason: ?[]const u8 = null,
 };
 
-/// The two lines under the page's subtitle, drawn once each, and only when
-/// the engine reports what each agent gets: who gets servers, then who
-/// proposes them (the vector's `page`).
+/// The page's two lines under its title (the vector's `page`, third visit
+/// B1): what the list holds and that each row says which agents use it,
+/// `{project}` the project's name; then who proposes servers and who gets
+/// none. Drawn whole only when the engine reports what each agent gets.
 pub const page_lines = [2][]const u8{
-    "graff gets every server. Grok, Devin, Hermes and Antigravity get your user-level servers from your next message. Exo, Claude Code, Codex, Cursor, OpenCode and Pi don't get them.",
-    "graff, Grok, Devin, Hermes and Antigravity can propose a server in their chats. Only you can add it.",
+    "MCP servers set up for {project}: this project's .mcp.json plus your user-level and imported servers. Each row says which agents use it.",
+    "graff, Grok, Devin, Hermes and Antigravity can propose a server in a chat; only you can add it. Exo, Claude Code, Codex, Cursor, OpenCode and Pi don't get these servers.",
 };
 
-/// Third visit (B1), stubs: the first line without a project, the first
-/// line from an engine that doesn't say what agents get (with a project,
-/// then without), and Reconnect's tooltip.
-pub const page_every_project = "";
-pub const page_without_agents = [2][]const u8{ "", "" };
-pub const reconnect_tip = "";
+/// The first line without a project (`pageEveryProject`).
+pub const page_every_project = "MCP servers set up for every project: your user-level and imported servers. Pick a project to include its .mcp.json. Each row says which agents use it.";
+/// The first line from an engine that doesn't say what agents get, with a
+/// project (`{project}`), then without (`pageWithoutAgents`): no claim the
+/// rows can't back.
+pub const page_without_agents = [2][]const u8{
+    "MCP servers set up for {project}: this project's .mcp.json plus your user-level and imported servers.",
+    "MCP servers set up for every project: your user-level and imported servers. Pick a project to include its .mcp.json.",
+};
+/// What Reconnect does, in its tooltip (`reconnectTip`).
+pub const reconnect_tip = "Reconnect refreshes the tools the next turn sees.";
+
+/// The page's first line: for `project` (none: every project), with the
+/// rows' claim only when the engine `reported` what agents get.
+pub fn pageFirst(a: Allocator, project: ?[]const u8, reported: bool) ![]const u8 {
+    const p = project orelse return if (reported) page_every_project else page_without_agents[1];
+    return std.mem.replaceOwned(u8, a, if (reported) page_lines[0] else page_without_agents[0], "{project}", p);
+}
 
 /// The vector's `words`, as the desktop draws them.
 pub const words = struct {
@@ -41,6 +54,7 @@ pub const words = struct {
     pub const once_signed_in = "{s} once you sign in";
     pub const withheld = "Not given to {s}: {s}.";
     pub const withheld_command = "Not given to {s}: {s} keeps its own sign-in. Add it to {s}, then run:";
+    pub const withheld_commands = "Not given to {s}: each keeps its own sign-in. Add {s} to each, then run:";
 };
 
 /// The heading over a drawer's withheld lines.
@@ -178,20 +192,19 @@ fn settingsClause(a: Allocator, reason: []const u8, agent: []const u8, server: [
     return "Harness can't tell why";
 }
 
-/// One line of a row's drawer: the words, and the agent's own command to
-/// run after them, drawn on a line of its own (design revision M3).
+/// One line of a row's drawer: the words, and the agents' own commands to
+/// run after them, each a chip of its own under them (design revision M3,
+/// third visit B5).
 pub const Line = struct {
     text: []const u8,
-    command: ?[]const u8 = null,
-    /// Third visit (B5), stub: the agents' own commands, one chip each.
     commands: []const []const u8 = &.{},
 };
 
 /// "Not given to <agents>: <clause>." for the agents Harness doesn't give
 /// `server`, in the rows' order: agents left out for one reason share a
-/// line, saying "they"; an agent whose sign-in command Harness knows keeps
-/// a line of its own, its command apart. A server that is off says so on
-/// its row; it gets no line here.
+/// line, saying "they"; the agents whose sign-in command Harness knows
+/// share one of their own ("Grok or Devin: each keeps …"), their commands
+/// apart. A server that is off says so on its row; it gets no line here.
 pub fn withheldLines(a: Allocator, server: []const u8, decisions: []const Decision) ![]const Line {
     var lines: std.ArrayList(Line) = .empty;
     const done = try a.alloc(bool, decisions.len);
@@ -201,11 +214,19 @@ pub fn withheldLines(a: Allocator, server: []const u8, decisions: []const Decisi
         const reason = reasonOf(d);
         if (eql(u8, reason, "off")) continue;
         if (eql(u8, reason, "sign_in")) {
-            const who = agentName(d.agent);
-            try lines.append(a, .{
-                .text = try std.fmt.allocPrint(a, words.withheld_command, .{ who, who, who }),
-                .command = try std.fmt.allocPrint(a, "{s}{s}", .{ login(d.agent).?, server }),
-            });
+            var who: std.ArrayList([]const u8) = .empty;
+            var commands: std.ArrayList([]const u8) = .empty;
+            for (decisions[i..], i..) |other, j| {
+                if (done[j] or !withholds(other) or !eql(u8, reasonOf(other), "sign_in")) continue;
+                try who.append(a, agentName(other.agent));
+                try commands.append(a, try std.fmt.allocPrint(a, "{s}{s}", .{ login(other.agent).?, server }));
+                done[j] = true;
+            }
+            const text = if (who.items.len == 1)
+                try std.fmt.allocPrint(a, words.withheld_command, .{ who.items[0], who.items[0], who.items[0] })
+            else
+                try std.fmt.allocPrint(a, words.withheld_commands, .{ try joinWith(a, who.items, " or "), server });
+            try lines.append(a, .{ .text = text, .commands = commands.items });
             continue;
         }
         var who: std.ArrayList([]const u8) = .empty;
