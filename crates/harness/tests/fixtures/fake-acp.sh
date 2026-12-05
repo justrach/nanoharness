@@ -21,13 +21,26 @@ xnotify() { # $1 = update json object body — grok's extension channel (the
   emit "{\"method\":\"_x.ai/session_notification\",\"params\":{\"sessionId\":\"$SID\",\"update\":$1}}"
 }
 
+# mcp-agents (docs/test-plans/mcp-agents.md): with `.record-session` in the
+# working folder, keep this process's argv and environment and every
+# session/new and session/load line beside it, for the test to read.
+if [ -f .record-session ]; then
+  printf '%s\n' "$0" "$@" > .argv
+  env > .env-dump
+fi
+# Advertise HTTP MCP servers only when asked (`.advertise-http`).
+MCP_CAPS=""
+if [ -f .advertise-http ]; then
+  MCP_CAPS=',"mcpCapabilities":{"http":true}'
+fi
+
 # ---- handshake -------------------------------------------------------------
 read -r line || exit 1 # initialize
 has "$line" '"method":"initialize"' || exit 1
 has "$line" '"protocolVersion":1' || exit 1
 has "$line" '"name":"harness"' || exit 1
 has "$line" '"readTextFile":false' || exit 1
-emit "{\"id\":$(rid "$line"),\"result\":{\"protocolVersion\":1,\"agentCapabilities\":{\"loadSession\":true,\"_meta\":{\"availableCommands\":[{\"name\":\"compact\",\"description\":\"Compact the session\"},{\"name\":\"goal\",\"description\":\"Set a goal\",\"input\":{\"hint\":\"the goal\"}}]}},\"authMethods\":[{\"id\":\"grok.com\",\"name\":\"Grok\"}],\"_meta\":{\"steering\":{\"supported\":true}}}}"
+emit "{\"id\":$(rid "$line"),\"result\":{\"protocolVersion\":1,\"agentCapabilities\":{\"loadSession\":true$MCP_CAPS,\"_meta\":{\"availableCommands\":[{\"name\":\"compact\",\"description\":\"Compact the session\"},{\"name\":\"goal\",\"description\":\"Set a goal\",\"input\":{\"hint\":\"the goal\"}}]}},\"authMethods\":[{\"id\":\"grok.com\",\"name\":\"Grok\"}],\"_meta\":{\"steering\":{\"supported\":true}}}}"
 
 # Grok attaches CLI login on every stdio spawn before session/new.
 read -r line || exit 1
@@ -38,6 +51,20 @@ if has "$line" '"method":"authenticate"'; then
 fi
 
 # ---- session new / load ----------------------------------------------------
+if [ -f .record-session ]; then
+  printf '%s\n' "$line" >> .session-frames
+fi
+# An agent that fails its session and echoes what it was given
+# (`.echo-secret`), or dies printing it (`.stderr-secret`).
+if [ -f .echo-secret ]; then
+  echoed=$(cat .echo-secret)
+  emit "{\"id\":$(rid "$line"),\"error\":{\"code\":-32603,\"message\":\"could not start MCP server acme-wiki: ACME_TOKEN=$echoed rejected\"}}"
+  exit 0
+fi
+if [ -f .stderr-secret ]; then
+  printf 'mcp acme-wiki failed: ACME_TOKEN=%s\n' "$(cat .stderr-secret)" >&2
+  exit 3
+fi
 SID="s-1"
 MODEL_API=0
 if has "$line" '"sessionId":"existing-grok-session"'; then
@@ -72,7 +99,8 @@ if has "$line" '"method":"session/load"'; then
     fi
   fi
 elif has "$line" '"method":"session/new"'; then
-  has "$line" '"mcpServers":[]' || exit 1
+  # What session/new carries is the test's to check (`.record-session`):
+  # since mcp-agents, every ACP agent may be handed servers.
   # Advertise config options: model (current differs from the tests' request,
   # forcing a set) and thought_level (current high). The model config option
   # feeds discovery first; the first-class `models` state (SessionModelState)

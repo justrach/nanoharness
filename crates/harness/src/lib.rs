@@ -62,14 +62,64 @@ pub struct SteerMessage {
     pub attachments: Vec<String>,
 }
 
-/// An MCP server the host adds to a run, over HTTP (Harness's browse relay).
-/// Agents that advertise `mcpCapabilities.http` get it at session start.
+/// An MCP server the host adds to a run: over HTTP (Harness's browse relay,
+/// a person's remote server), which agents that advertise
+/// `mcpCapabilities.http` get at session start; or a command the agent
+/// starts (`stdio`, a person's user-level server, `command`). See
+/// docs/test-plans/mcp-agents.md.
 #[derive(Clone, PartialEq)]
 pub struct McpServer {
     pub name: String,
+    /// The remote server's address; empty for a command.
     pub url: String,
     /// May carry the run's bearer token: never logged ([`Debug`] hides values).
     pub headers: Vec<(String, String)>,
+    /// A command the agent starts; none for a remote server.
+    pub command: Option<McpCommand>,
+}
+
+/// A `stdio` server's command. Its env values and arguments may be secret
+/// (a key-like flag's value): never logged ([`Debug`] hides them).
+#[derive(Clone, PartialEq)]
+pub struct McpCommand {
+    pub program: String,
+    pub args: Vec<String>,
+    pub env: Vec<(String, String)>,
+}
+
+impl McpServer {
+    /// A remote server.
+    pub fn http(
+        name: impl Into<String>,
+        url: impl Into<String>,
+        headers: Vec<(String, String)>,
+    ) -> Self {
+        Self {
+            name: name.into(),
+            url: url.into(),
+            headers,
+            command: None,
+        }
+    }
+
+    /// A command the agent starts.
+    pub fn stdio(
+        name: impl Into<String>,
+        program: impl Into<String>,
+        args: Vec<String>,
+        env: Vec<(String, String)>,
+    ) -> Self {
+        Self {
+            name: name.into(),
+            url: String::new(),
+            headers: Vec::new(),
+            command: Some(McpCommand {
+                program: program.into(),
+                args,
+                env,
+            }),
+        }
+    }
 }
 
 impl std::fmt::Debug for McpServer {
@@ -81,6 +131,24 @@ impl std::fmt::Debug for McpServer {
                 "headers",
                 &self
                     .headers
+                    .iter()
+                    .map(|(name, _)| (name.as_str(), "<redacted>"))
+                    .collect::<Vec<_>>(),
+            )
+            .field("command", &self.command)
+            .finish()
+    }
+}
+
+impl std::fmt::Debug for McpCommand {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("McpCommand")
+            .field("program", &self.program)
+            .field("args", &format_args!("<{} redacted>", self.args.len()))
+            .field(
+                "env",
+                &self
+                    .env
                     .iter()
                     .map(|(name, _)| (name.as_str(), "<redacted>"))
                     .collect::<Vec<_>>(),

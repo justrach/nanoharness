@@ -1,0 +1,295 @@
+{
+  "width": 1280,
+  "height": 800,
+  "scale": 2,
+  "surface": "opaque",
+  "workspaceScope": "local",
+  "openSettings": "mcp",
+  "devices": [
+    {
+      "id": "dev-syn",
+      "name": "Studio"
+    }
+  ],
+  "spaces": [
+    {
+      "id": "s",
+      "deviceId": "dev-syn",
+      "path": "/work/fieldnotes",
+      "gitDetected": true
+    }
+  ],
+  "chats": [
+    {
+      "id": "a",
+      "deviceId": "dev-syn",
+      "title": "Plan the board layout",
+      "archived": false,
+      "spaceId": "s"
+    }
+  ],
+  "open": "a",
+  "dark": true,
+  "replies": {
+    "ListMcpServers": [
+      {
+        "name": "acme-wiki",
+        "source": "global",
+        "transport": "stdio",
+        "origin": "acme-wiki-mcp",
+        "enabled": true,
+        "state": "on_demand",
+        "auth": "none",
+        "toolCount": 1,
+        "tools": [
+          {
+            "name": "search_pages",
+            "description": "Search the synthetic wiki"
+          }
+        ],
+        "agents": [
+          {
+            "agent": "graff",
+            "decision": "reads_itself"
+          },
+          {
+            "agent": "grok",
+            "decision": "give"
+          },
+          {
+            "agent": "devin",
+            "decision": "give"
+          },
+          {
+            "agent": "hermes",
+            "decision": "give"
+          },
+          {
+            "agent": "antigravity",
+            "decision": "give"
+          }
+        ]
+      },
+      {
+        "name": "acme-board",
+        "source": "global",
+        "transport": "http",
+        "origin": "https://board.example.test",
+        "enabled": true,
+        "state": "ready",
+        "auth": "bearer",
+        "toolCount": 2,
+        "tools": [
+          {
+            "name": "list_cards",
+            "description": "List cards"
+          },
+          {
+            "name": "move_card",
+            "description": "Move a card"
+          }
+        ],
+        "agents": [
+          {
+            "agent": "graff",
+            "decision": "reads_itself"
+          },
+          {
+            "agent": "grok",
+            "decision": "give"
+          },
+          {
+            "agent": "devin",
+            "decision": "give"
+          },
+          {
+            "agent": "hermes",
+            "decision": "withhold",
+            "reason": "no_http"
+          },
+          {
+            "agent": "antigravity",
+            "decision": "withhold",
+            "reason": "no_http"
+          }
+        ]
+      },
+      {
+        "name": "acme-calendar",
+        "source": "global",
+        "transport": "http",
+        "origin": "https://calendar.example.test",
+        "enabled": true,
+        "state": "needs_login",
+        "auth": "oauth",
+        "toolCount": 0,
+        "tools": [],
+        "agents": [
+          {
+            "agent": "graff",
+            "decision": "reads_itself"
+          },
+          {
+            "agent": "grok",
+            "decision": "withhold",
+            "reason": "sign_in"
+          },
+          {
+            "agent": "devin",
+            "decision": "withhold",
+            "reason": "sign_in"
+          },
+          {
+            "agent": "hermes",
+            "decision": "withhold",
+            "reason": "sign_in"
+          },
+          {
+            "agent": "antigravity",
+            "decision": "withhold",
+            "reason": "sign_in"
+          }
+        ]
+      },
+      {
+        "name": "acme-project",
+        "source": "project",
+        "transport": "stdio",
+        "origin": "acme-project-mcp",
+        "enabled": true,
+        "state": "on_demand",
+        "auth": "none",
+        "toolCount": 1,
+        "tools": [
+          {
+            "name": "lint",
+            "description": "Lint the synthetic notes"
+          }
+        ],
+        "agents": [
+          {
+            "agent": "graff",
+            "decision": "reads_itself"
+          },
+          {
+            "agent": "grok",
+            "decision": "withhold",
+            "reason": "project_scope"
+          },
+          {
+            "agent": "devin",
+            "decision": "withhold",
+            "reason": "project_scope"
+          },
+          {
+            "agent": "hermes",
+            "decision": "withhold",
+            "reason": "project_scope"
+          },
+          {
+            "agent": "antigravity",
+            "decision": "withhold",
+            "reason": "project_scope"
+          }
+        ]
+      },
+      {
+        "name": "acme-off",
+        "source": "global",
+        "transport": "stdio",
+        "origin": "acme-off-mcp",
+        "enabled": false,
+        "state": "off",
+        "auth": "none",
+        "toolCount": 0,
+        "tools": [],
+        "agents": [
+          {
+            "agent": "graff",
+            "decision": "withhold",
+            "reason": "off"
+          },
+          {
+            "agent": "grok",
+            "decision": "withhold",
+            "reason": "off"
+          },
+          {
+            "agent": "devin",
+            "decision": "withhold",
+            "reason": "off"
+          },
+          {
+            "agent": "hermes",
+            "decision": "withhold",
+            "reason": "off"
+          },
+          {
+            "agent": "antigravity",
+            "decision": "withhold",
+            "reason": "off"
+          }
+        ]
+      }
+    ]
+  },
+  "steps": [
+    {
+      "wait": 0.6
+    },
+    {
+      "expect": "acme-wiki"
+    },
+    {
+      "snap": "mcp-agents-window-dark"
+    },
+    {
+      "press": "ctrl+cmd+f"
+    },
+    {
+      "wait": 0.8
+    },
+    {
+      "snap": "mcp-agents-fullscreen-dark"
+    },
+    {
+      "expect": "graff, Grok, Devin, Hermes and Antigravity can propose a server in their chats. Only you can add it."
+    },
+    {
+      "expect": "Grok, Devin, Hermes and Antigravity get your user-level servers when they start, so a change reaches them at your next message in a chat. Exo gets no MCP servers from Harness. Claude Code, Codex, Cursor, OpenCode and Pi use only their own settings for now."
+    },
+    {
+      "expect": "Used by graff, Grok, Devin, Hermes and Antigravity"
+    },
+    {
+      "expect": "Used by graff, Grok and Devin"
+    },
+    {
+      "expectNot": "Not given to Exo"
+    },
+    {
+      "click": "acme-board"
+    },
+    {
+      "wait": 0.4
+    },
+    {
+      "expect": "Not given to Hermes: it's reached over HTTP, which Hermes doesn't take."
+    },
+    {
+      "snap": "mcp-agents-drawer-fullscreen-dark"
+    },
+    {
+      "press": "ctrl+cmd+f"
+    },
+    {
+      "wait": 0.8
+    },
+    {
+      "expect": "Not given to Antigravity: it's reached over HTTP, which Antigravity doesn't take."
+    },
+    {
+      "snap": "mcp-agents-drawer-window-dark"
+    }
+  ]
+}

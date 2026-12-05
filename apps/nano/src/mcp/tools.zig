@@ -18,6 +18,7 @@ const ids = @import("../ids.zig");
 pub const rooms = @import("rooms.zig");
 pub const bots = @import("bots.zig");
 pub const propose = @import("propose.zig");
+pub const profile = @import("profile.zig");
 const Value = json.Value;
 
 /// The tool catalog, `protocol/mcp-tools.json` (the one shared copy): the
@@ -50,6 +51,8 @@ const sandbox_levels = [_][]const u8{ "read-only", "workspace-write", "danger-fu
 pub const Origin = struct {
     chat_id: ?[]const u8 = null,
     device_id: ?[]const u8 = null,
+    /// What this server offers (`HARNESS_MCP_PROFILE`, mcp/profile.zig).
+    profile: profile.Profile = .full,
 };
 
 /// `Ok` is the tool's structured result; `err` is text the model reads

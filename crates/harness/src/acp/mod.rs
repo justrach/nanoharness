@@ -47,6 +47,7 @@ pub mod graff_login;
 pub mod graff_mcp;
 pub mod graff_extensions;
 pub mod graff_worktree;
+pub mod agent_mcp;
 mod normalize;
 mod preview;
 pub use preview::cancel::PreviewCancelTarget;
@@ -1196,6 +1197,10 @@ pub struct AcpHarness {
     /// Managed local Native Flint loopback server env for graff spawns.
     graff_native_flint: Option<Arc<std::sync::RwLock<Option<NativeFlintEnv>>>>,
     executable: Option<PathBuf>,
+    /// Test seam: the `harness` program the narrow tool server entry runs
+    /// (`harness mcp`) for agents other than graff (mcp-agents A6).
+    #[allow(dead_code)] // STUB (mcp-agents): read once the entry is built.
+    mcp_bridge: Option<PathBuf>,
     /// Override of the agent's on-disk sessions root (grok's
     /// `~/.grok/sessions`), where subagent transcripts are tailed from.
     sessions_root: Option<PathBuf>,
@@ -1239,6 +1244,7 @@ impl AcpHarness {
             graff_compact_at: None,
             graff_native_flint: None,
             executable: None,
+            mcp_bridge: None,
             sessions_root: None,
             interrupt_grace: Duration::from_secs(2),
             kill_grace: Duration::from_secs(3),
@@ -1537,6 +1543,16 @@ impl AcpHarness {
     /// Use a fixed agent binary instead of PATH/known-location resolution.
     pub fn with_executable(mut self, path: impl Into<PathBuf>) -> Self {
         self.executable = Some(path.into());
+        self
+    }
+
+    /// Test seam: the `harness` program whose `mcp` subcommand the agents
+    /// other than graff are given as their narrow tool server, instead of
+    /// the one found beside the running app.
+    #[doc(hidden)]
+    pub fn with_mcp_bridge_program(mut self, path: impl Into<PathBuf>) -> Self {
+        // STUB (mcp-agents): stored, not yet read.
+        self.mcp_bridge = Some(path.into());
         self
     }
 
@@ -3517,7 +3533,11 @@ fn session_mcp_servers(base: Value, init: &Value, servers: &[crate::McpServer]) 
         }
         return Value::Array(all);
     }
-    all.extend(servers.iter().map(|server| {
+    // STUB (mcp-agents): a command the run hands on (`stdio`) isn't given
+    // yet; the implementer gives it to every ACP agent (stdio is the one
+    // transport every agent must take).
+    let remote = servers.iter().filter(|server| server.command.is_none());
+    all.extend(remote.map(|server| {
         json!({
             "type": "http",
             "name": server.name,
@@ -6545,6 +6565,7 @@ mod tests {
             name: "browse".into(),
             url: "http://127.0.0.1:5/mcp".into(),
             headers: vec![("Authorization".into(), "Bearer t".into())],
+            command: None,
         }];
         let browse = json!({
             "type": "http",

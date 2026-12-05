@@ -243,6 +243,17 @@ pub struct IpcAuth {
     pub admin_service: Arc<dyn RpcService>,
     pub mcp_token: String,
     pub mcp_service: Arc<dyn RpcService>,
+    /// Tokens minted for one agent run each, bound to its chat and dying
+    /// with the run (docs/test-plans/mcp-agents.md, A7): the service a
+    /// presented bearer reaches, while its run lives.
+    pub run_tokens: Option<Arc<dyn RunTokens>>,
+}
+
+/// The engine's live per-run tokens (see [`IpcAuth::run_tokens`]).
+pub trait RunTokens: Send + Sync {
+    /// The service `token` reaches, or none once its run has ended (or it
+    /// was never minted). Compares in constant time.
+    fn service(&self, token: &str) -> Option<Arc<dyn RpcService>>;
 }
 
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {

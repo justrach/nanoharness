@@ -14,6 +14,17 @@ const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const ws = @import("../ws.zig");
 
+/// The bearer `harness mcp` dials the engine with (docs/test-plans/
+/// mcp-agents.md, A7): the token its environment carries; for a full
+/// server without one, the MCP token file and then the admin one, as
+/// before; a narrowed server (an agent other than graff) never reads a
+/// token file at all. Owned by `gpa`.
+pub fn toolServerToken(gpa: Allocator, io: Io, explicit_token: ?[]const u8, data_dir: ?[]const u8, port: u16, profile: @import("profile.zig").Profile) ?[]u8 {
+    _ = profile;
+    // STUB (mcp-agents): every profile falls back to the files.
+    return ws.resolveIpcToken(gpa, io, explicit_token, data_dir, port, true);
+}
+
 /// A unary reply, or the error text the tools surface.
 pub const Result = union(enum) {
     ok: json.Value,

@@ -521,6 +521,7 @@ impl BrowseLink {
             name: "browse".into(),
             url: format!("http://127.0.0.1:{port}/mcp"),
             headers: vec![("Authorization".into(), format!("Bearer {token}"))],
+            command: None,
         })
     }
 

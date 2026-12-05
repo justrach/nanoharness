@@ -636,6 +636,20 @@ impl EngineCore {
         ))
     }
 
+    /// The service a per-run agent token reaches (docs/test-plans/mcp-agents.md,
+    /// A6 and A7): minted when a run of an agent other than graff starts,
+    /// handed only to that run's narrow `harness mcp`, acting only for that
+    /// run's chat and only through `ProposeMcpServer`, and gone once the run
+    /// ends. None for any other string.
+    pub fn agent_token_service(
+        &self,
+        token: &str,
+    ) -> Option<std::sync::Arc<dyn harness_rpc::RpcService>> {
+        let _ = token;
+        // STUB (mcp-agents): no run tokens yet.
+        None
+    }
+
     /// Revoke every account-scoped transport before any slower graceful
     /// draining. Connected sockets remain authorized by their handshake, so
     /// clearing credentials alone is not a security boundary.
@@ -1317,6 +1331,8 @@ impl Engine {
                 admin_service: service,
                 mcp_token,
                 mcp_service,
+                // STUB (mcp-agents A7): the engine's live run tokens.
+                run_tokens: None,
             },
         );
         runtime.start_background_services();
