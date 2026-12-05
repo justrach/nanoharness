@@ -300,6 +300,15 @@
           }
         ]
       }
+    ],
+    "McpAppList": [
+      {
+        "resourceUri": "ui://acme-board/board.html",
+        "title": "Acme board",
+        "toolNames": [
+          "list_cards"
+        ]
+      }
     ]
   },
   "steps": [
@@ -359,6 +368,9 @@
     },
     {
       "expect": "Other agents"
+    },
+    {
+      "expect": "Acme board"
     },
     {
       "expect": "Not given to Hermes and Antigravity: they can only start local servers, and this one is reached over HTTP."

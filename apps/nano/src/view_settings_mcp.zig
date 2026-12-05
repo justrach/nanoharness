@@ -663,8 +663,7 @@ fn server(c: *ui.Context, a: *App, k: theme.Colors, s: Server, ix: usize, compac
                 var host_w = host_full;
                 if (name_full + host_full > room) {
                     // The host gives first, down to its least; then the name.
-                    host_w = @max(room - @min(name_full, name_keep), host_min);
-                    host_w = @min(host_w, host_full);
+                    host_w = @min(@max(room - name_full, host_min), host_full);
                     name_w = @min(name_full, room - host_w);
                 }
                 {

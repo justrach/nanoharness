@@ -183,7 +183,7 @@
       "expect": "Used by no agent"
     },
     {
-      "expect": "acme-synthetic-field"
+      "expect": "acme-syn"
     },
     {
       "expectNot": "acme-synthetic-field-notes-calendar-and-board-integration"
