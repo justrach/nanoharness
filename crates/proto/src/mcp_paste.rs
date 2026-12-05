@@ -1491,6 +1491,26 @@ mod tests {
         );
     }
 
+    /// MG-M3 (third visit, A5): when one value's end is another's start,
+    /// no remainder of either shows, whichever order they're given in and
+    /// whichever is longer.
+    #[test]
+    fn overlapping_values_leave_no_remainder_of_either() {
+        let a = "synthetic-abcdef-123456";
+        let b = "123456-ghijkl-synthetic";
+        for values in [[a, b], [b, a]] {
+            assert_eq!(
+                mask_secret_values("x synthetic-abcdef-123456-ghijkl-synthetic y", values),
+                format!("x {MASK} y")
+            );
+        }
+        let short = "123456-gh";
+        assert_eq!(
+            mask_secret_values("x synthetic-abcdef-123456-gh y", [a, short]),
+            format!("x {MASK} y")
+        );
+    }
+
     #[test]
     fn a_dollar_word_is_kept_and_a_substitution_is_refused() {
         let words = split_words(r#"acme --root $HOME "${USER}" '$(x)'"#).unwrap();

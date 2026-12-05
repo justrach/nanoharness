@@ -725,6 +725,43 @@ fn secret_pairs(pairs: &[(String, String)]) -> Vec<(String, SecretValue)> {
 mod tests {
     use super::toml_table_names;
 
+    /// MG-M4 (third visit, A5): a value is masked whole only when it is long
+    /// enough to be a secret (six characters or more) or its name says it
+    /// is one (KEY, TOKEN, SECRET, PASSWORD, PASSWD, AUTH, CREDENTIAL);
+    /// `{"DEBUG":"1"}` no longer masks every "1" in what the agent says.
+    #[test]
+    fn a_short_value_is_masked_only_when_its_name_says_it_is_a_secret() {
+        let servers = [
+            crate::McpServer::stdio(
+                "acme-wiki",
+                "uvx",
+                vec!["acme-wiki-mcp".into(), "--api-key".into(), "k9".into()],
+                vec![
+                    ("DEBUG".into(), "1".into()),
+                    ("LEVEL".into(), "trace".into()),
+                    ("MODE".into(), "verbose".into()),
+                    ("ACME_API_KEY".into(), "42".into()),
+                    ("acme_token".into(), "z7".into()),
+                ],
+            ),
+            crate::McpServer::http(
+                "acme-board",
+                "https://mcp.acme.test/board?v=2",
+                vec![
+                    ("X-Trace".into(), "on".into()),
+                    ("Authorization".into(), "ab".into()),
+                ],
+            ),
+        ];
+        let secrets = super::HandedSecrets::of(&servers, None);
+        assert_eq!(
+            secrets.mask(
+                "exit status: 1; trace on; v2; verbose; key 42; token z7; flag k9; auth ab"
+            ),
+            "exit status: 1; trace on; v2; •••; key •••; token •••; flag •••; auth •••"
+        );
+    }
+
     fn names(text: &str) -> Option<Vec<String>> {
         toml_table_names(text, "mcp_servers")
     }
