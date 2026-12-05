@@ -450,3 +450,29 @@ test "mcp propose card: an argument with a space or a shell character is drawn q
         return error.TestUnexpectedResult;
     }
 }
+// ---- tests_ui_mcp_propose.zig (defect)
+
+// BR-P7 (threat "a malicious command"). DEFECT: the card quotes an
+// argument holding a quote with the other quote and doesn't escape that one
+// inside it (`view_mcp_preview.zig` `commandLine`), so an argument holding
+// both reads as several: `it's" "--read-only` is drawn as "it's" and
+// "--read-only", two arguments, where the agent gave one.
+test "mcp propose card: an argument holding both quotes reads as one argument" {
+    var h: Harness = undefined;
+    const ar0 = std.heap.page_allocator;
+    var vec_arena = std.heap.ArenaAllocator.init(ar0);
+    defer vec_arena.deinit();
+    const va = vec_arena.allocator();
+    var q = (try vector(va)).object.get("card").?.object.get("question").?;
+    const server = &q.object.getPtr("mcpProposal").?.object.getPtr("servers").?.array.items[0];
+    var args = json.Array.init(va);
+    try args.append(.{ .string = "it's\" \"--read-only" });
+    try server.object.put(va, "args", .{ .array = args });
+    try h.init(q, "{}");
+    defer h.deinit();
+    if (h.anywhere("\"it's\" \"--read-only\"")) {
+        std.debug.print("one argument drawn as two; drawn:\n", .{});
+        h.dump();
+        return error.TestUnexpectedResult;
+    }
+}

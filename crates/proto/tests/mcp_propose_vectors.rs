@@ -255,3 +255,22 @@ fn the_words_keep_headers_and_left_out_names_escape_the_reason_and_hold_each_com
         .collect();
     assert_eq!(labelled, [words.lines().last().unwrap()], "{words}");
 }
+
+/// BR-P6 (P5, threat "a malicious command"). DEFECT: the fallback words
+/// join a command's arguments with spaces and no quoting
+/// (`proposal_words`, `std::iter::once(command).chain(args).join(" ")`), so
+/// one argument holding spaces reads as several: here a root of
+/// "/srv --read-only" reads as a root of "/srv" and a read-only flag. The
+/// card quotes it (`view_mcp_preview.zig` `commandLine`); the words, which
+/// every client without the card shows and answers from, must too.
+#[test]
+fn an_argument_with_spaces_reads_as_one_argument_in_the_words() {
+    let words = words_for(
+        r#"{"mcpServers":{"acme-files":{"command":"acme-files","args":["--root","/srv --read-only"]}}}"#,
+        None,
+    );
+    assert!(
+        !words.contains("--root /srv --read-only"),
+        "one argument reads as two:\n{words}"
+    );
+}

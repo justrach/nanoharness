@@ -448,6 +448,13 @@ already hold.
 | BK-16 | Opens a question whose `mcpProposal` is `null`, a string or `true`; and a card with `inWorktree: false` | The ordinary panel for the first three; no worktree note | UI tree | `mcp propose card: a card field that isn't an object, or inWorktree false, draws no card or note` | breaker (kills Z20, Z23) |
 | BK-17 | A card whose arguments hold a space and a `;` | Drawn `--root '/srv --read-only' 'a;b'` | UI tree | `mcp propose card: an argument with a space or a shell character is drawn quoted, as one` | breaker (kills Z27) |
 | BK-18 | A live link, every call's deadline 300 ms, the engine silent; `ProposeMcpServer` | Still waiting after 1.5 s (the link uses the method's own deadline) | tool | `mcp engine link (live): ProposeMcpServer outlasts the link's ordinary deadline` (`engine_link_tests.zig`) | breaker (kills Z2) |
+| BR-P1 | (O3, P2) Another device, remote control on and approved, sends `QueueCommand` `respondInput` Add through the device relay | Rejected with the other-device words; nothing added | engine, refusal | `another_device_cannot_approve_a_proposal_through_a_relayed_queue_command` | **defect, red**: Applied, the server is added |
+| BR-P2 | Proposes a command whose argument holds U+202E, one whose package and flag hold U+200B and U+2066/U+2069, a URL whose path holds U+202E | Refused, or asked with none of those characters in the question or its card field | engine, refusal | `a_command_line_with_bidi_or_invisible_characters_is_not_shown_as_something_else` | **defect, red**: shown as is |
+| BR-P3 | The call goes away, the person presses Add within the grace, the resend arrives | The resend hears `added`; nothing asked again | engine, state | `a_resent_call_after_the_person_answered_hears_that_answer` | **defect, red**: refused `name_taken` |
+| BR-P4 | A different proposal reuses the open call's `id` | Refused `proposal_open`; not joined | engine, refusal | `a_different_proposal_reusing_an_open_calls_id_does_not_join_it` | **defect, red**: joins and hears `added` |
+| BR-P5 | The engine restarts gracefully with only a proposal open | The proposal closes and the transcript says the restart stopped the turn | engine, state | `a_turn_cut_short_by_a_restart_with_only_a_proposal_open_says_so` | **defect, red**: no note |
+| BR-P6 | The P5 words for an argument holding spaces (`--root "/srv --read-only"`) | The argument doesn't read as two | rule | `an_argument_with_spaces_reads_as_one_argument_in_the_words` (`mcp_propose_vectors.rs`) | **defect, red**: `--root /srv --read-only` |
+| BR-P7 | The card for an argument holding both quotes (`it's" "--read-only`) | Drawn as one argument | UI tree | `mcp propose card: an argument holding both quotes reads as one argument` | **defect, red**: drawn `"it's" "--read-only"` |
 
 ## Implementation notes (the implementer's, reviewer-overturnable)
 
@@ -532,6 +539,105 @@ The plan's MP-E13 failed 3 times in 16 runs on the implementer's commit:
 input part with no questions yet, its fields land one at a time) and
 asserted on it. The helper now waits until the part has its questions;
 the assertion is unchanged. 20 runs clean after.
+
+## Breaker: defects
+
+Each has a test that fails on the implementer's commit, on purpose, until
+the implementer fixes it. Line numbers are at `afe4076b`.
+
+1. **BR-P1 (high). Another device adds a server through the relay.**
+   `another_device_cannot_approve_a_proposal_through_a_relayed_queue_command`.
+   `QueueCommand` is forwardable over the device relay
+   (`crates/engine/src/rpc.rs:2156`), and the host stamps every command it
+   queues with its own device id (`crates/engine/src/doc_host.rs:3857`,
+   `queue_command_with_transfers`), so a phone's relayed `respondInput`
+   passes `answer_mcp_proposal`'s `entry.issued_by != self.device_id()`
+   (`doc_host.rs:6239`) as this computer's: Applied, and the server is
+   added. MP-E4 tested `RelayCommand` (which keeps the sender's id) and a
+   doc-synced command, not a relayed `QueueCommand`. This breaks P2 and O3
+   outright: an approved phone, or anything that can drive the relay with
+   remote control on, can add a server that runs a command on this
+   computer. The same path likely lets another device answer every other
+   human-only question; that predates this slice.
+2. **BR-P2 (medium). What the person reads is not what runs.**
+   `a_command_line_with_bidi_or_invisible_characters_is_not_shown_as_something_else`.
+   The reason is cleaned of format characters (P6), but the command, its
+   arguments and a URL are not: the parser refuses only Cc control
+   characters (`crates/proto/src/mcp_paste.rs:289`), and both the P5 words
+   (`crates/proto/src/mcp_propose.rs:256`) and the card
+   (`apps/nano/src/view_mcp_preview.zig:40`) show the rest as given. A
+   right-to-left override or an invisible mark lets an agent show one
+   command line and run another, which the threat "a malicious command
+   with a persuasive reason" relies on the person seeing exactly. Settings'
+   paste has the same gap, but there the person pasted it themselves.
+3. **BR-P3 (low). An Add in the 3 s grace is never heard, and the resend
+   is misreported.** `a_resent_call_after_the_person_answered_hears_that_answer`.
+   After every call went away the proposal stays open for `CALLER_GRACE`
+   (`crates/engine/src/mcp_propose.rs:36`); an Add pressed then adds, but
+   the outcome goes only to callers still attached, and the proposal leaves
+   the chat (`mcp_propose.rs:452`), so the resend finds nothing to join
+   (`:242`) and starts over: Settings' name-in-use refusal for the server
+   it just added (or `declined_here` after a Don't add). Keep a finished
+   proposal's outcome by call id for a while.
+4. **BR-P4 (low). A different proposal with an open call's id joins it.**
+   `a_different_proposal_reusing_an_open_calls_id_does_not_join_it`.
+   `propose` compares only the id (`mcp_propose.rs:242`, `:329`), so the
+   second call is told the first's outcome as its own (here `added` for a
+   server it never proposed). The tool server mints UUIDs, so this takes a
+   caller reusing its own id; compare the proposal's key as well.
+5. **BR-P5 (low). A turn a restart cut short ends without a word.**
+   `a_turn_cut_short_by_a_restart_with_only_a_proposal_open_says_so`.
+   `resume_after_restart`'s Question arm closes the proposal and
+   `continue`s past the restart note (`crates/engine/src/sessions.rs:1767`):
+   the transcript ends on a closed proposal and an aborted turn, neither
+   resumed nor said to be stopped, unlike any other turn a restart cuts
+   short ("Run interrupted by engine restart").
+6. **BR-P6 (low). The words show one argument as several.**
+   `an_argument_with_spaces_reads_as_one_argument_in_the_words`.
+   `proposal_words` joins the command and its arguments with spaces and no
+   quoting (`crates/proto/src/mcp_propose.rs:256-259`), so
+   `--root "/srv --read-only"` reads as a root and a read-only flag in the
+   words every client without the card shows, including an older desktop
+   that can answer.
+7. **BR-P7 (low). The card shows one argument as several.**
+   `mcp propose card: an argument holding both quotes reads as one argument`.
+   `commandLine` quotes an argument holding `'` with `"` and doesn't escape
+   a `"` inside it (`apps/nano/src/view_mcp_preview.zig:122-125`, slice 1's
+   drawing shared with the card): `it's" "--read-only` is drawn
+   `"it's" "--read-only"`.
+
+Looked at and not a defect here (or not one a test can pin):
+
+- **Stopped or turn ended (graff).** Done answers the parked question with
+  nothing (`sessions.rs`, the drain before `finish_segment`) before it
+  clears `turn_interrupted` (`swap(false)`), and `drive` reads `stopped()`
+  as soon as it wakes, so the words are almost always right; a slow wake
+  could report "Your turn ended" for a stop. Nothing is added either way
+  (empty answers never add). No deterministic test without a hook.
+- **A real connection drop** ends the engine's handler: `serve_connection`
+  aborts every running request when its inbound closes
+  (`crates/rpc/src/server.rs`), so the grace starts as on an aborted task
+  (BK-7 drives a real `memory_client` drop).
+- **`person_wrote`** is keyed by the message's own chat id; a relayed
+  message from the person's phone lifts the rule for its chat (it is the
+  person); the token always writes peer turns, a `run`'s nested origin
+  included (BK-9).
+- **Several questions, odd answers.** The engine raises one question per
+  request; `["add"]`, `[" Add"]`, an Add in free text, duplicate answers
+  and `["Add", "Add"]` all decline (MP-E6, BK-1). A question whose
+  `mcpProposal` isn't an object keeps the ordinary panel (BK-16).
+- **Names** are ASCII by slice 1's rule, so bidi or zero-width characters
+  can't reach a server name or the "Add <name>" button.
+- **The scope error** echoes the agent's own `scope` value back to that
+  agent only (JSON-escaped); nothing reaches the screen but the tool call
+  graff already shows.
+- **Self-asserted device ids.** `issuedBy` and `relayDeviceId` are what the
+  sending device says; a device in the person's room that claims this
+  computer's id passes P2 too. That is the remote-control model's limit,
+  like the admin-token file, out of scope here.
+- **Secrets.** No new tracing in the handler; the RPC server logs no
+  params; `ProposeParams` has no `Debug`. MP-E17 covers files, journal,
+  transcript and reply.
 
 ## Not covered by slice 2
 

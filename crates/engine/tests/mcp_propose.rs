@@ -2307,3 +2307,235 @@ async fn the_same_call_sent_twice_at_once_asks_once() {
     assert_eq!(second.reply().await, McpProposalReply::Declined);
     w.shutdown().await;
 }
+
+// ----------------------------------------------- the breaker's defects (red)
+
+/// BR-P1 (P2, O3). DEFECT: another device can approve a proposal through
+/// the device relay. `QueueCommand` is forwardable, and the host stamps
+/// every command it queues with its own device id
+/// (`DocHost::queue_command_with_transfers`), so a phone's relayed
+/// `respondInput` reaches `answer_mcp_proposal` as this computer's and adds
+/// the server. Only a person's answer in this computer's app may.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn another_device_cannot_approve_a_proposal_through_a_relayed_queue_command() {
+    let w = World::new().await;
+    graff_status_after_add(json!([
+        { "name": "notes-mcp", "source": "project", "transport": "stdio", "origin": "npx", "state": "ready" }
+    ]));
+    let call = w.propose(params(NOTES));
+    let (request_id, q) = w.question(&call).await;
+    // Remote control is on and this phone is approved (O3: still refused).
+    w.core.registry.approve_remote_device(VIEWER);
+    let relay = w.core.relay_rpc_service();
+    let v = relay
+        .handle(
+            methods::QUEUE_COMMAND,
+            json!({
+                "chatId": CHAT,
+                "relayDeviceId": VIEWER,
+                "command": {
+                    "kind": "respondInput",
+                    "requestId": request_id,
+                    "answers": [{ "questionId": q.id, "labels": [ADD_LABEL] }],
+                },
+            }),
+        )
+        .await
+        .and_then(|r| r.into_value());
+    if let Ok(v) = &v
+        && let Some(id) = v["commandId"].as_str()
+    {
+        let (status, why) = w.settled(CHAT, id).await;
+        assert_eq!(
+            (status, why.as_deref()),
+            (
+                SessionCommandStatus::Rejected,
+                Some(words("answerRefusals", "remote").as_str())
+            ),
+            "another device's relayed Add"
+        );
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(
+        graff_adds().is_empty(),
+        "another device's relayed Add added a server: {:?}",
+        call.finished()
+    );
+    assert!(call.finished().is_none(), "{:?}", call.finished());
+    w.person_answers(&request_id, &q.id, &[DECLINE_LABEL]).await;
+    call.reply().await;
+    w.shutdown().await;
+}
+
+/// Bidi controls and invisible marks (Unicode Cf) that can make a command
+/// line read as something other than what runs.
+const HIDDEN: [char; 9] = [
+    '\u{200B}', '\u{200D}', '\u{200E}', '\u{200F}', '\u{202A}', '\u{202E}', '\u{2066}', '\u{2069}',
+    '\u{FEFF}',
+];
+
+/// BR-P2 (the threat "a malicious command with a persuasive reason").
+/// DEFECT: the person is shown a command line with bidi overrides or
+/// zero-width marks in it as is, so what they read is not what runs. The
+/// reason is cleaned of them (P6); the command, its arguments and a URL's
+/// path are not (`mcp_paste` refuses only Cc control characters, and
+/// `proposal_words` / the card draw the rest as given). A proposal holding
+/// them is refused, or shows them visibly; either way the question never
+/// carries one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_command_line_with_bidi_or_invisible_characters_is_not_shown_as_something_else() {
+    let w = World::new().await;
+    for text in [
+        "{\"mcpServers\":{\"acme-notes\":{\"command\":\"npx\",\"args\":[\"-y\",\"@acme/notes-mcp\",\"--root\",\"\u{202E}/emoh/\"]}}}",
+        "npx -y @acme/notes\u{200B}-mcp --allow-write=\u{2066}/\u{2069}",
+        "https://mcp.acme.test/\u{202E}lmth.draob",
+    ] {
+        let call = w.propose(params(text));
+        let shown: Option<(String, UserInputQuestion)> = loop {
+            if call.finished().is_some() {
+                break None;
+            }
+            if let Some((id, qs, _)) = w
+                .proposals()
+                .into_iter()
+                .find(|(_, qs, resolved)| !resolved && !qs.is_empty())
+            {
+                break Some((id, qs.into_iter().next().unwrap()));
+            }
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        };
+        match shown {
+            // Refused (or failed) before any question: fine.
+            None => {}
+            Some((request_id, q)) => {
+                let json = serde_json::to_string(&q).unwrap();
+                for c in HIDDEN {
+                    assert!(
+                        !q.question.contains(c) && !json.contains(c),
+                        "{text:?}: the question shows U+{:04X} as is:\n{}",
+                        c as u32,
+                        q.question
+                    );
+                }
+                w.person_answers(&request_id, &q.id, &[DECLINE_LABEL]).await;
+                call.reply().await;
+                w.person_writes("Try the next one.").await;
+            }
+        }
+    }
+    w.shutdown().await;
+}
+
+/// BR-P3 (P8, P12, the 3 s grace). DEFECT: when the agent's call goes away
+/// the proposal stays open for `CALLER_GRACE` so the resend can join; an
+/// Add the person presses in that window adds the server, but the resend
+/// that arrives after it is not told so. It finds no open proposal and
+/// starts over: here Settings' name-in-use refusal for the server it just
+/// added. A resend of a call whose proposal has ended hears how it ended.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_resent_call_after_the_person_answered_hears_that_answer() {
+    let w = World::new().await;
+    graff_status_after_add(json!([
+        { "name": "notes-mcp", "source": "project", "transport": "stdio", "origin": "npx", "state": "ready" }
+    ]));
+    let p = params(NOTES);
+    let call = w.propose(p.clone());
+    let (request_id, q) = w.question(&call).await;
+    call.task.abort();
+    // Within the grace: the card is still there, and the person adds.
+    let (status, _) = w.person_answers(&request_id, &q.id, &[ADD_LABEL]).await;
+    assert_eq!(status, SessionCommandStatus::Applied);
+    wait_for(|| w.resolved(&request_id), "the question to close").await;
+    assert_eq!(graff_adds().len(), 1);
+    // The tool server's resend of the same call.
+    let again = w.propose(p).reply().await;
+    assert!(
+        matches!(again, McpProposalReply::Added { .. }),
+        "the resent call wasn't told the server was added: {again:?}"
+    );
+    assert_eq!(w.proposals().len(), 1, "asked again: {:?}", w.proposals());
+    w.shutdown().await;
+}
+
+/// BR-P4 (P8). DEFECT: a call with a different proposal but the open
+/// call's `id` joins the open one (`propose` compares only the id) and is
+/// told that proposal's outcome as if it were its own: here "added" for a
+/// server it never proposed. Only the same call resent joins.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_different_proposal_reusing_an_open_calls_id_does_not_join_it() {
+    let w = World::new().await;
+    graff_status_after_add(json!([
+        { "name": "notes-mcp", "source": "project", "transport": "stdio", "origin": "npx", "state": "ready" }
+    ]));
+    let first = params(NOTES);
+    let call = w.propose(first.clone());
+    let (request_id, q) = w.question(&call).await;
+    let mut other = params("https://mcp.example.test/sse");
+    other["id"] = first["id"].clone();
+    let other = w.propose(other);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let early = other.finished();
+    w.person_answers(&request_id, &q.id, &[ADD_LABEL]).await;
+    assert!(matches!(call.reply().await, McpProposalReply::Added { .. }));
+    let reply = match early {
+        Some(done) => serde_json::from_value(done.expect("a reply")).unwrap(),
+        None => other.reply().await,
+    };
+    assert_eq!(
+        refused(&reply).0,
+        codes::PROPOSAL_OPEN,
+        "a different proposal with the same id was answered as the open one"
+    );
+    w.shutdown().await;
+}
+
+/// BR-P5 (P12, restart). DEFECT: a turn a restart cut short while only a
+/// proposal was open ends with no word of it. `resume_after_restart`
+/// closes the proposal and `continue`s past the restart note (sessions.rs,
+/// the `RestartResume::Question` arm), so the transcript ends on a closed
+/// proposal and an aborted turn, neither resumed nor said to be stopped,
+/// unlike every other turn a restart cuts short ("Run interrupted by
+/// engine restart").
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_turn_cut_short_by_a_restart_with_only_a_proposal_open_says_so() {
+    let w = World::new().await;
+    let call = w.propose(params(NOTES));
+    let (request_id, _) = w.question(&call).await;
+    let data_dir = w.root.path().join("engine");
+    let World {
+        root,
+        project,
+        core,
+        _turn,
+        ..
+    } = w;
+    core.doc_host.shutdown_workers().await;
+    core.sessions.shutdown().await;
+    drop(core);
+    call.task.abort();
+
+    let agent = Arc::new(ScriptedAgent::default());
+    let core = assemble(&data_dir, agent.clone());
+    let person = memory_client(core.rpc_service());
+    let w = World {
+        root,
+        project,
+        core,
+        agent,
+        person,
+        _turn,
+    };
+    w.core.sessions.resume_after_restart();
+    wait_for(|| w.resolved(&request_id), "the stale question to close").await;
+    let noted = w.entries(CHAT).iter().flat_map(|e| &e.parts).any(|p| {
+        matches!(p, MessagePart::Error { message, .. }
+            if message == harness_doc::restart_note::NOT_RESUMED
+                || message == &harness_doc::restart_note::resuming(None))
+    });
+    assert!(
+        noted,
+        "the transcript doesn't say the restart stopped the turn: {:?}",
+        w.entries(CHAT).last().map(|e| &e.parts)
+    );
+    w.shutdown().await;
+}
