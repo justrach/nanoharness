@@ -4708,7 +4708,16 @@ async fn run_session(session: Session) {
                     // pipe, then append the crash text; the Done carrying it is
                     // journaled, so the cause survives for later inspection. A
                     // still-live child (the timeout) contributes its stderr tail.
-                    let error = match child.try_wait() {
+                    // Its pipe can close a moment before the exit is
+                    // reapable: give it up to half a second, so a child that
+                    // died says so whichever side noticed first.
+                    let mut exited = child.try_wait();
+                    let deadline = tokio::time::Instant::now() + Duration::from_millis(500);
+                    while matches!(exited, Ok(None)) && tokio::time::Instant::now() < deadline {
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                        exited = child.try_wait();
+                    }
+                    let error = match exited {
                         Ok(Some(status)) => {
                             tokio::time::sleep(Duration::from_millis(200)).await;
                             format!(

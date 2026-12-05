@@ -561,6 +561,14 @@ the agent's own merge decides ("Not verified" 9).
   (`TailLine::head_cut`, `tail_cut`), then the joined tail's own cut edge
   again: `mask_secret_values_cut` masks a value's end at a cut head or its
   start at a cut tail however short. DA-3, MG-M2.
+- **DA-3 was flaky under load (5 of 360 parallel runs)**, not in what it
+  pins: the value never showed, but its first assertion ("exited
+  unexpectedly") lost a race when the agent's stdout closed a moment
+  before its exit was reapable, and the setup failure was worded as "app-
+  server exited before responding; stderr: …". The setup-failure path now
+  waits up to 500 ms for the child's exit before wording it, so a child
+  that died says so whichever side noticed first (`acp/mod.rs`, the
+  "agent setup failed" branch). 0 of 360 parallel runs fail after.
 - **Masking matches a percent-encoding in either hex case** by comparing
   the text and the values with the two digits after each `%` upper-cased
   (indices unchanged): MG-M1.
