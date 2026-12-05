@@ -435,6 +435,12 @@ on the base.
 | ZD-9 | (P2) acme-wiki's and acme-project's drawers | "Saved to " then `~/.codegraff/mcp.json` / `<project>/.mcp.json` in mono (a mono span, or mono text beside the words) | UI tree | `mcp agents ui: a drawer says Saved to with the path in the mono face` | **fails now**: "Saved for all your projects (…)" |
 | ZD-10 | (P2) A proposal card saving to `~/.codegraff/mcp.json` | "Saves to " then the path in mono | UI tree (`tests_ui_mcp_propose.zig`) | `mcp agents ui: the proposal card says Saves to with the path in the mono face` | **fails now**: one plain text |
 | MS-A2 | (all) Both themes: the new copy, the sign-in and project drawers, the Off filter, 760 px; a Grok proposal's card | `expect`s for the new copy; snaps `mcp-agents-signin-drawer`, `-project-drawer`, `-off`, `-narrow`, `mcp-agents-propose-card` (and `-dark`) | scene | `scenes/mcp-agents.json`, `-dark.json`, `mcp-agents-propose.json`, `-propose-dark.json` | **fails now** at step 7: the new subtitle (the propose scenes pass: their copy isn't new) |
+| DE-3b | (implementer's) graff switches acme-wiki off itself (`mcp-state.json` changes, not through Harness); Grok starts within 30 s | Grok isn't handed it | engine, refusal | `a_server_switched_off_with_graff_itself_is_not_handed_at_the_next_start` | — (shown failing with the switch file left out of the reuse key) |
+| DE-2b | (implementer's) graff lists acme-lan, which the user file's reader refuses | Settings' row is the vector's `acme-lan` row: `unreadable` for Grok and Devin | engine, vector | `a_server_harness_cant_read_is_listed_as_the_vectors_unreadable_row` | — |
+| AA-20 | (implementer's) Every form TOML gives a table, across multi-line strings and arrays, CRLF, quoted and escaped keys; arrays of tables, an array's inline tables and plain values; ten broken files | The seven server names; none for each broken file | adapter (unit) | `the_toml_reader_names_every_table_toml_can_write_and_nothing_else` | — |
+| MG-M2 | (implementer's, DA-3's rule) A value's end at a cut head, its start at a cut tail, both, a percent-encoded end | Masked however short; uncut text kept | rule (unit) | `a_cut_value_is_masked_at_the_edge_it_was_cut_at` | — |
+| ZT-7 | (implementer's, Z6) `harness mcp`'s engine link set up from its environment (`mcp_server.engineLink`) with both token files present: propose and an unknown profile without a token, propose with one, graff's | No bearer; no bearer; the run's; the MCP file's | tool, refusal | `mcp agents: harness mcp's engine link, set up from its environment, gives a narrowed server no token file` | — (shown failing with Z6 applied) |
+| ZV-5 | (implementer's) Each vector row and foreign row, with the row's name as the page passes it (`usedByFor`) | Its "Used by" line, the reserved names' rows ("a server called harness") included | UI words, vector | `desktop mcp-agents vectors: with the row's name, each row's Used by line is the vector's` | — |
 | Re-run | slice 1's and 2's guards | MR-1, MR-2, BK-12 (`mcp_server_config`), slice 2's engine suite (`Arrival`, the human-only gate), the proto vectors, every Zig test named "mcp", the browse relay's unit tests, `--test acp` | all | see "Commands" | still pass |
 
 Sizes: rule and vector 6 (1 guard), adapter 8 (1 guard), rpc 1, engine 15
@@ -519,6 +525,73 @@ the agent's own merge decides ("Not verified" 9).
   token).
 - **The ACP v2 preview path is unchanged**: only graff runs it; a non-graff
   agent there would get nothing of Harness's (fail closed).
+
+### Second visit (the breaker's defects, Z6, the design revision)
+
+- **graff's reused states** are keyed on the user file's bytes and graff's
+  switch file's (`~/.codegraff/mcp-state.json`, where `graff mcp
+  enable|disable` keeps the switch), and dropped at once by a switch, Add,
+  Remove, sign-in or reconnect through Harness (`McpServerAction`,
+  `AddMcpServer`, `RemoveMcpServer`, a proposal's Add): DE-3, DE-3b. EA-16's
+  shape holds (unchanged messages still ask graff once).
+- **A message while the turn runs** routes as a steer without working the
+  handed set out at all (`dispatch_inner` skips `current_mcp` while
+  `turn_in_flight`): DE-1. The changed set waits for the next start, which
+  is a parked run's next message.
+- **A server Harness can't read** (graff lists it as `global`; the user
+  file's reader refuses its entry) is withheld in Settings with a new
+  reason, `unreadable` ("Harness can't read how it's set up, so it can't
+  hand it on"), the engine's alone: `decide` never gives it (it can't see
+  the file), so MG-V2's "every reason" count stays 11 over `decide`'s
+  reasons. The vector gains `clauses.unreadable`, four `withheldWords`
+  cases, `settingsClauses.unreadable`, `rowReasons.unreadable` and two
+  `rows` (acme-lan, acme-unread); EA-13 skips rows its engine doesn't list.
+  `reach` (after an Add) doesn't apply it: what was just added went through
+  the paste parser. DE-2, DE-2b.
+- **Grok's TOML** is read by a structure reader written here
+  (`agent_mcp::toml`), not a crate: no TOML parser is in the workspace's
+  dependency tree (`Cargo.lock` has none) and nothing may be fetched. It
+  reads the whole document (strings of all four kinds, arrays, inline
+  tables, dotted keys, dates, CRLF, escapes), keeps only key paths and
+  returns only the names; nesting past 64 levels, and anything that isn't
+  TOML, is no names. AA-14, AA-19 and EA-17 hold; the 1 MB bound is
+  unchanged. DA-1, DA-2, AA-20.
+- **The stderr tail** holds the run's handed values (`StderrTail::hide`)
+  and masks them when it is read, each kept line with what was cut from it
+  (`TailLine::head_cut`, `tail_cut`), then the joined tail's own cut edge
+  again: `mask_secret_values_cut` masks a value's end at a cut head or its
+  start at a cut tail however short. DA-3, MG-M2.
+- **Masking matches a percent-encoding in either hex case** by comparing
+  the text and the values with the two digits after each `%` upper-cased
+  (indices unchanged): MG-M1.
+- **Clashes ignore ASCII letter case** (`eq_ignore_ascii_case`) for the
+  reserved names and the agent's own: MG-V5.
+- **Settings' words**: the desktop words a decision this build doesn't
+  know, or one with no reason, as "Harness can't tell why"; Hermes's and
+  Antigravity's sign-in is `sign_in_no_login`; `usedByFor` takes the row's
+  name (for "a server called harness"). The view: "Other agents" is the
+  drawer's first part, under the row's "Used by" line it explains, then
+  Apps and the tools, then "Saved to" and Remove. A sign-in command is a
+  quiet mono chip that copies on click (a control named "Copy <command>",
+  keyboard-activated too) with the tool rows' feedback. While the list
+  loads, the page lines' room is kept with a blank of their measured
+  height, never their words (an older engine can't back them). A stdio
+  server's command is drawn in the mono face (DESIGN: commands shown as
+  code), beside the state when it has 140 px, else on a line of its own;
+  a long name and host share the room, the host capped at 40 % when both
+  must be cut. The meta line, the "Used by" line and the drawer's lines
+  use the muted colour at full strength.
+
+- **A test the implementer believes is wrong: ZV-1 for the `harness` and
+  `browse` rows.** Its runner calls `usedBy(a, decisions, state)` with no
+  server name, but the vector's `rowReasons.reserved_name` is "Harness
+  already gives agents a server called {name}": the two rows' inputs are
+  identical (graff reads it, four `reserved_name`), their expected lines
+  differ by the name, so no function of those inputs passes both. Left
+  failing, not edited (2 of the vector's rows). The page passes the name
+  (`usedByFor`), which ZV-5 shows gives every row's line; the fix is for
+  the runner to call `usedByFor(a, name, …)` (or for the vector's words not
+  to name the server).
 
 ## Later slices (no tests here)
 
@@ -668,7 +741,7 @@ named "mcp".
 | Z3 | `tools.zig` `list` | The profile not checked | killed | ZT-1 |
 | Z4 | `profile.zig` `fromEnv` | An unknown profile is `full` | killed | ZT-3 |
 | Z5 | `mcp_server.zig` `handleRequest` | A propose server answers `initialize` with the full instructions | survived | New ZT-6 |
-| Z6 | `mcp_server.zig` `serveStdio` | `ws_link.profile` never set (the narrowed server's link reads the token files, admin one included) | **survived, open** | No test can reach it: `serveStdio` reads the process's own stdin and stdout, and nothing in the build runs the `harness mcp` process. ZT-4 tests `toolServerToken`, not that `serveStdio` passes the profile. Needs a seam (the link's set-up as a function of `Config` and the data folder) that a test calls; left for the implementer |
+| Z6 | `mcp_server.zig` `serveStdio` | `ws_link.profile` never set (the narrowed server's link reads the token files, admin one included) | survived, **now killed** | No test could reach it: `serveStdio` reads the process's own stdin and stdout. The implementer's seam: `mcp_server.engineLink(gpa, io, Config, data_dir)` sets the link up (`serveStdio` calls it) and `WsEngine.bearer` says what it would dial with. New ZT-7 fails with the mutant applied in `engineLink` (the propose case dials with "mcp-tok") and passes without it |
 | Z7 | `propose.zig` `added` | The engine's `reach` and then the old tail too | killed | ZT-5 |
 | Z8 | `mcp_agents.zig` `uses` | `reads_itself` isn't a use (graff dropped) | killed | ZV-1, ZU-1, ZU-4 |
 | Z9 | `withheldLines` | An off server gets a "Not given" line | killed | ZV-1 |
@@ -681,10 +754,10 @@ named "mcp".
 Of the 25: 20 are killed by the breaker's tests (MG-R2, MG-V4b, AA-15 to
 AA-19, EA-18 to EA-21, ZT-6, ZU-6; each shown failing with its mutant and
 passing without it), 4 are equivalent (A11, E11, E12, E17, reasons in the
-table), and **1 is open (Z6)**: `serveStdio` not passing the profile to the
-engine link, which would let a narrowed `harness mcp` fall back to the
-token files (the admin one included). It needs a seam before a test can
-see it.
+table), and 1 (Z6), `serveStdio` not passing the profile to the engine
+link, which would let a narrowed `harness mcp` fall back to the token
+files (the admin one included), was open until the implementer's seam
+(`mcp_server.engineLink`, `WsEngine.bearer`): ZT-7 now kills it.
 
 Seen along the way: EA-6 hangs rather than fails when another chat's
 proposal is let through (E3), because it awaits that call with no

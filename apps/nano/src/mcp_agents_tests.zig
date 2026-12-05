@@ -112,3 +112,26 @@ test "desktop mcp-agents vectors: the narrowed tool server's profile is the vect
     try testing.expect(profile.allows(.propose, tools[0].string));
     try testing.expect(!profile.allows(.propose, "send_message"));
 }
+
+// ZV-5 (implementer's): with the row's name, as the page draws it
+// (`usedByFor`), every row's Used by line is the vector's, the reserved
+// names' rows ("a server called harness") included, and the foreign rows'.
+test "desktop mcp-agents vectors: with the row's name, each row's Used by line is the vector's" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const v = try vectors(a);
+    var wrong: usize = 0;
+    for ([_][]const u8{ "rows", "foreignRows" }) |set| for (v.object.get(set).?.array.items) |row| {
+        const server = row.object.get("server").?;
+        const name = str(server, "name").?;
+        const want = str(row, "usedBy");
+        const got = try agents.usedByFor(a, name, try decisions(a, row), str(server, "state") orelse "");
+        const same = if (want) |w| (got != null and std.mem.eql(u8, w, got.?)) else got == null;
+        if (!same) {
+            std.debug.print("{s}: want {?s}, got {?s}\n", .{ name, want, got });
+            wrong += 1;
+        }
+    };
+    try testing.expectEqual(@as(usize, 0), wrong);
+}

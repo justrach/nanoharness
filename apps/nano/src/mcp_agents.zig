@@ -18,11 +18,26 @@ pub const Decision = struct {
 };
 
 /// The two lines under the page's subtitle, drawn once each, and only when
-/// the engine reports what each agent gets.
+/// the engine reports what each agent gets: who gets servers, then who
+/// proposes them (the vector's `page`).
 pub const page_lines = [2][]const u8{
+    "graff gets every server. Grok, Devin, Hermes and Antigravity get your user-level servers from your next message. Exo, Claude Code, Codex, Cursor, OpenCode and Pi don't get them.",
     "graff, Grok, Devin, Hermes and Antigravity can propose a server in their chats. Only you can add it.",
-    "Grok, Devin, Hermes and Antigravity get your user-level servers when they start, so a change reaches them at your next message in a chat. Exo gets no MCP servers from Harness. Claude Code, Codex, Cursor, OpenCode and Pi use only their own settings for now.",
 };
+
+/// The vector's `words`, as the desktop draws them.
+pub const words = struct {
+    pub const used_by = "Used by {s}";
+    pub const used_by_only = "Used by {s} only: {s}";
+    pub const used_by_not = "Used by {s} · not {s}";
+    pub const used_by_none = "Used by no agent";
+    pub const once_signed_in = "{s} once you sign in";
+    pub const withheld = "Not given to {s}: {s}.";
+    pub const withheld_command = "Not given to {s}: {s} keeps its own sign-in. Add it to {s}, then run:";
+};
+
+/// The heading over a drawer's withheld lines.
+pub const other_agents = "Other agents";
 
 const eql = std.mem.eql;
 
@@ -49,55 +64,111 @@ fn uses(d: Decision) bool {
     return eql(u8, d.decision, "give") or eql(u8, d.decision, "reads_itself");
 }
 
-/// `a`, `a and b`, `a, b and c`.
-fn join(a: Allocator, items: []const []const u8) ![]const u8 {
+fn withholds(d: Decision) bool {
+    return eql(u8, d.decision, "withhold");
+}
+
+/// A withhold's reason as the desktop words it: one this build doesn't
+/// know, or none, is `unknown` ("Harness can't tell why"); a sign-in whose
+/// command Harness doesn't know is `sign_in_no_login`.
+fn reasonOf(d: Decision) []const u8 {
+    const r = d.reason orelse return "unknown";
+    if (eql(u8, r, "sign_in") and login(d.agent) == null) return "sign_in_no_login";
+    for (known_reasons) |k| if (eql(u8, k, r)) return r;
+    return "unknown";
+}
+
+const known_reasons = [_][]const u8{
+    "no_mechanism",   "not_yet",       "off",     "project_scope", "imported",      "session",
+    "unknown_source", "reserved_name", "sign_in", "no_http",       "agent_has_own", "unreadable",
+};
+
+/// `a`, `a and b`, `a, b and c`; with `or` in place of `and`: `a or b`.
+fn joinWith(a: Allocator, items: []const []const u8, last: []const u8) ![]const u8 {
     var out: std.ArrayList(u8) = .empty;
     for (items, 0..) |item, i| {
-        if (i > 0) try out.appendSlice(a, if (i + 1 == items.len) " and " else ", ");
+        if (i > 0) try out.appendSlice(a, if (i + 1 == items.len) last else ", ");
         try out.appendSlice(a, item);
     }
     return out.items;
 }
 
-/// "Used by graff, Grok and Devin", or none when no agent uses it.
-/// `state` is the row's (`needs_login` words a server not signed in yet;
-/// docs/test-plans/mcp-agents.md, "Design revision", S6). Stub: unread.
+fn join(a: Allocator, items: []const []const u8) ![]const u8 {
+    return joinWith(a, items, " and ");
+}
+
+/// What a row whose every withheld agent shares one reason says after
+/// "only:" (the vector's `rowReasons`); none for a reason that names an
+/// agent or a sign-in, or one that names the server when it isn't known.
+fn rowReason(a: Allocator, reason: []const u8, server: ?[]const u8) !?[]const u8 {
+    if (eql(u8, reason, "project_scope")) return "it's saved in this project";
+    if (eql(u8, reason, "imported")) return "graff brought it in from another agent's settings";
+    if (eql(u8, reason, "session")) return "graff added it for one session only";
+    if (eql(u8, reason, "unknown_source")) return "Harness can't tell where it's saved";
+    if (eql(u8, reason, "reserved_name")) return if (server) |name| try std.fmt.allocPrint(a, "Harness already gives agents a server called {s}", .{name}) else null;
+    if (eql(u8, reason, "unreadable")) return "Harness can't read how it's set up";
+    if (eql(u8, reason, "unknown")) return "Harness can't tell why";
+    return null;
+}
+
+/// `usedByFor` without the server's name: a row left out of every other
+/// agent for its reserved name then says who it isn't given to instead.
 pub fn usedBy(a: Allocator, decisions: []const Decision, state: []const u8) !?[]const u8 {
-    _ = state;
-    var names: std.ArrayList([]const u8) = .empty;
-    for (decisions) |d| if (uses(d)) try names.append(a, agentName(d.agent));
-    if (names.items.len == 0) return null;
-    return try std.fmt.allocPrint(a, "Used by {s}", .{try join(a, names.items)});
+    return usedByFor(a, null, decisions, state);
 }
 
-/// Whether `reason`'s clause names no agent, so agents sharing it share a
-/// line.
-fn agentFree(reason: []const u8) bool {
-    for ([_][]const u8{ "off", "project_scope", "imported", "session", "unknown_source", "reserved_name" }) |r| {
-        if (eql(u8, r, reason)) return true;
+/// The line under row `server`: "Used by graff, Grok and Devin", "… · not
+/// Hermes or Antigravity" when some are left out, "Used by graff only:
+/// <why>" when every one left out is left out for one reason that names no
+/// agent, "… once you sign in" while the server waits for a sign-in
+/// (`state` `needs_login`), "Used by no agent"; none when the engine
+/// reported no agents, or every one is left out because the server is off
+/// (its row says so). An agent left out because it's off isn't named.
+pub fn usedByFor(a: Allocator, server: ?[]const u8, decisions: []const Decision, state: []const u8) !?[]const u8 {
+    if (decisions.len == 0) return null;
+    var users: std.ArrayList([]const u8) = .empty;
+    var left: std.ArrayList([]const u8) = .empty;
+    var shared: ?[]const u8 = null;
+    var one_reason = true;
+    for (decisions) |d| {
+        if (uses(d)) {
+            try users.append(a, agentName(d.agent));
+        } else if (withholds(d)) {
+            const reason = reasonOf(d);
+            if (eql(u8, reason, "off")) continue;
+            try left.append(a, agentName(d.agent));
+            if (shared) |r| {
+                if (!eql(u8, r, reason)) one_reason = false;
+            } else shared = reason;
+        }
     }
-    return false;
+    if (users.items.len == 0) return if (left.items.len == 0) null else words.used_by_none;
+    var who = try join(a, users.items);
+    if (eql(u8, state, "needs_login")) who = try std.fmt.allocPrint(a, words.once_signed_in, .{who});
+    if (left.items.len == 0) return try std.fmt.allocPrint(a, words.used_by, .{who});
+    if (one_reason) if (try rowReason(a, shared.?, server)) |why| return try std.fmt.allocPrint(a, words.used_by_only, .{ who, why });
+    return try std.fmt.allocPrint(a, words.used_by_not, .{ who, try joinWith(a, left.items, " or ") });
 }
 
-/// The clause after "Not given to <agent>: " (the vector's `clauses`),
-/// without its full stop.
-pub fn clause(a: Allocator, agent: []const u8, server: []const u8, reason: []const u8) ![]const u8 {
+/// The clause after "Not given to <agents>: " in a drawer (the vector's
+/// `settingsClauses`), without its full stop: `many` for several agents
+/// sharing it, whose words then say "they".
+fn settingsClause(a: Allocator, reason: []const u8, agent: []const u8, server: []const u8, many: bool) ![]const u8 {
     const who = agentName(agent);
-    if (eql(u8, reason, "no_mechanism")) return std.fmt.allocPrint(a, "Harness can't hand MCP servers to {s}", .{who});
-    if (eql(u8, reason, "not_yet")) return std.fmt.allocPrint(a, "Harness doesn't hand {s} MCP servers yet", .{who});
     if (eql(u8, reason, "off")) return "it's switched off";
     if (eql(u8, reason, "project_scope")) return "it's saved in a project, and Harness gives agents other than graff only your user-level servers";
     if (eql(u8, reason, "imported")) return "graff brought it in from another agent's settings";
     if (eql(u8, reason, "session")) return "graff added it for one session only";
+    if (eql(u8, reason, "unknown_source")) return "Harness can't tell where it's saved";
     if (eql(u8, reason, "reserved_name")) return std.fmt.allocPrint(a, "Harness already gives agents a server called {s}", .{server});
-    if (eql(u8, reason, "sign_in")) {
-        if (login(agent)) |cmd| return std.fmt.allocPrint(a, "it needs a sign-in, which {s} keeps itself; add it to {s} and sign in with {s}{s}", .{ who, who, cmd, server });
-        return std.fmt.allocPrint(a, "it needs a sign-in, which {s} keeps itself; add it in {s}'s own settings and sign in there", .{ who, who });
-    }
-    if (eql(u8, reason, "no_http")) return std.fmt.allocPrint(a, "it's reached over HTTP, which {s} doesn't take", .{who});
-    if (eql(u8, reason, "agent_has_own")) return std.fmt.allocPrint(a, "{s} has its own server called {s} and uses that one", .{ who, server });
-    // `unknown_source`, and a reason this build doesn't know.
-    return "Harness can't tell where it's saved";
+    if (eql(u8, reason, "unreadable")) return "Harness can't read how it's set up, so it can't hand it on";
+    if (eql(u8, reason, "no_mechanism")) return if (many) "Harness can't hand them MCP servers" else std.fmt.allocPrint(a, "Harness can't hand MCP servers to {s}", .{who});
+    if (eql(u8, reason, "not_yet")) return if (many) "Harness doesn't hand them MCP servers yet" else std.fmt.allocPrint(a, "Harness doesn't hand {s} MCP servers yet", .{who});
+    if (eql(u8, reason, "no_http")) return if (many) "they can only start local servers, and this one is reached over HTTP" else std.fmt.allocPrint(a, "{s} can only start local servers, and this one is reached over HTTP", .{who});
+    if (eql(u8, reason, "sign_in_no_login")) return if (many) "they keep their own sign-in. Add it in their own settings and sign in there" else std.fmt.allocPrint(a, "{s} keeps its own sign-in. Add it in {s}'s own settings and sign in there", .{ who, who });
+    if (eql(u8, reason, "agent_has_own")) return if (many) std.fmt.allocPrint(a, "they each have their own server called {s} and use that one", .{server}) else std.fmt.allocPrint(a, "{s} has its own server called {s} and uses that one", .{ who, server });
+    // `unknown`: no reason, or one this build doesn't know.
+    return "Harness can't tell why";
 }
 
 /// One line of a row's drawer: the words, and the agent's own command to
@@ -107,28 +178,36 @@ pub const Line = struct {
     command: ?[]const u8 = null,
 };
 
-/// "Not given to <agents>: <clause>." for each agent Harness doesn't give
-/// `server` (agents sharing a clause in one line), in the rows' order. A
-/// server that is off says so on its row; it gets no line here.
+/// "Not given to <agents>: <clause>." for the agents Harness doesn't give
+/// `server`, in the rows' order: agents left out for one reason share a
+/// line, saying "they"; an agent whose sign-in command Harness knows keeps
+/// a line of its own, its command apart. A server that is off says so on
+/// its row; it gets no line here.
 pub fn withheldLines(a: Allocator, server: []const u8, decisions: []const Decision) ![]const Line {
     var lines: std.ArrayList(Line) = .empty;
-    var done = try a.alloc(bool, decisions.len);
+    const done = try a.alloc(bool, decisions.len);
     @memset(done, false);
     for (decisions, 0..) |d, i| {
-        if (done[i] or !eql(u8, d.decision, "withhold")) continue;
-        const reason = d.reason orelse "unknown_source";
+        if (done[i] or !withholds(d)) continue;
+        const reason = reasonOf(d);
         if (eql(u8, reason, "off")) continue;
+        if (eql(u8, reason, "sign_in")) {
+            const who = agentName(d.agent);
+            try lines.append(a, .{
+                .text = try std.fmt.allocPrint(a, words.withheld_command, .{ who, who, who }),
+                .command = try std.fmt.allocPrint(a, "{s}{s}", .{ login(d.agent).?, server }),
+            });
+            continue;
+        }
         var who: std.ArrayList([]const u8) = .empty;
         try who.append(a, agentName(d.agent));
-        if (agentFree(reason)) {
-            for (decisions[i + 1 ..], i + 1..) |other, j| {
-                if (!eql(u8, other.decision, "withhold")) continue;
-                if (!eql(u8, other.reason orelse "unknown_source", reason)) continue;
-                try who.append(a, agentName(other.agent));
-                done[j] = true;
-            }
+        for (decisions[i + 1 ..], i + 1..) |other, j| {
+            if (done[j] or !withholds(other) or !eql(u8, reasonOf(other), reason)) continue;
+            try who.append(a, agentName(other.agent));
+            done[j] = true;
         }
-        try lines.append(a, .{ .text = try std.fmt.allocPrint(a, "Not given to {s}: {s}.", .{ try join(a, who.items), try clause(a, d.agent, server, reason) }) });
+        const words_of = try settingsClause(a, reason, d.agent, server, who.items.len > 1);
+        try lines.append(a, .{ .text = try std.fmt.allocPrint(a, words.withheld, .{ try join(a, who.items), words_of }) });
     }
     return lines.items;
 }

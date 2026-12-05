@@ -351,9 +351,9 @@ pub fn page(c: *ui.Context, a: *App, k: theme.Colors) void {
         if (b.clicked() and actionable) act(a, "reconnect", null);
     }
     const copy = if (project(a)) |p|
-        c.print("Servers graff starts for agents in {s}: this project's .mcp.json plus your user-level and imported servers. Reconnect runs a fresh handshake and refreshes the tools the next turn sees.", .{p.name})
+        c.print("Servers your agents use in {s}: this project's .mcp.json plus your user-level and imported servers. Reconnect refreshes the tools the next turn sees.", .{p.name})
     else
-        "Servers graff starts for agents in every project: your user-level and imported servers. Pick a project to include its .mcp.json. Reconnect runs a fresh handshake and refreshes the tools the next turn sees.";
+        "Servers your agents use in every project: your user-level and imported servers. Pick a project to include its .mcp.json. Reconnect refreshes the tools the next turn sees.";
     set.subtitle(c, k, copy, false);
     agentLines(c, a, k);
     if (m.notice.items.len > 0) if (errorStrip(c, k, m.notice.items)) m.notice.clearRetainingCapacity();
@@ -389,15 +389,28 @@ pub fn page(c: *ui.Context, a: *App, k: theme.Colors) void {
 /// subtitle (mcp-agents A9): only when the engine says what each agent
 /// gets (an older engine can't back the claim).
 fn agentLines(c: *ui.Context, a: *const App, k: theme.Colors) void {
+    const style: ui.TextStyle = set.st(c, 12, .{ .wrap = true, .color = k.muted });
+    // While the list loads, their room is kept (not their words, which
+    // the engine hasn't backed yet), so the list doesn't jump down when
+    // the servers arrive (design revision S8).
+    if (a.mcp.phase == .idle or a.mcp.phase == .loading) {
+        var h: f32 = 0;
+        for (mcp_agents.page_lines) |line| {
+            const lines: f32 = @floatFromInt(@max(c.text.wrapAttributed(line, style, &.{}, set.inner_w).len, 1));
+            h += 4 + lines * style.line_height;
+        }
+        set.space(c, h);
+        return;
+    }
     const reported = for (a.mcp.servers.items) |s| {
         if (s.agents.len > 0) break true;
     } else false;
     if (!reported or retargeted(a)) return;
     for (mcp_agents.page_lines) |line| {
-        set.space(c, 6);
+        set.space(c, 4);
         const w = ui.div(c).column().w(set.inner_w);
         defer w.end();
-        ui.text(c, line, .{ .size = 12, .line_height = 12 * phi, .wrap = true, .color = k.muted.alpha(0.8) });
+        ui.text(c, line, style);
     }
 }
 
@@ -559,9 +572,13 @@ fn server(c: *ui.Context, a: *App, k: theme.Colors, s: Server, ix: usize) void {
     const box = ui.div(c).column().wFull().rounded(12).border(edge_col).borderW(1).bg(fill).clip().motion(enter);
     defer box.end();
 
-    const r = ui.div(c).row().wFull().px(18).py(14).gap(14).itemsCenter().hover(k.hover);
+    // The row: its main line (the tile, the words, the buttons), then the
+    // "Used by" line, under the words and as wide as the row, so it reads
+    // on one line beside buttons that leave the words little room.
+    const r = ui.div(c).column().wFull().px(18).py(14).hover(k.hover);
+    const top = ui.div(c).row().wFull().gap(14).itemsCenter();
     {
-        defer r.end();
+        defer top.end();
         logoTile(c, a, k, s);
         // Wrapped text needs its width up front: the row less its edge,
         // insets, tile, trailing buttons, toggle, chevron, and gaps.
@@ -576,41 +593,89 @@ fn server(c: *ui.Context, a: *App, k: theme.Colors, s: Server, ix: usize) void {
         const words = ui.div(c).column().w(words_w);
         {
             defer words.end();
-            const t = ui.div(c).row().gap(7).itemsCenter();
+            // A long name, host or command is cut with "…" before the
+            // buttons, the name first (design revision S7): a host that
+            // would leave the name too little room moves to the line
+            // under it, as a command does.
+            const name_st = set.st(c, 13, .{ .weight = .medium, .color = k.text, .truncate = .ellipsis });
+            const real_host = mcp_logos.extractHost(s.origin);
+            const host: ?[]const u8 = real_host orelse if (std.mem.eql(u8, s.transport, "stdio")) "stdio" else null;
+            var host_in_title = host != null;
             {
+                const t = ui.div(c).row().wFull().gap(7).itemsCenter();
                 defer t.end();
-                ui.text(c, s.name, set.st(c, 13, .{ .weight = .medium, .color = k.text }));
-                if (s.source.len > 0) badge(c, k, s.source);
-                if (mcp_logos.extractHost(s.origin)) |host| {
-                    domainBadge(c, k, host);
-                } else if (std.mem.eql(u8, s.transport, "stdio")) {
-                    domainBadge(c, k, "stdio");
+                const source_w: f32 = if (s.source.len > 0) 7 + badgeW(c, s.source) else 0;
+                var show_source = s.source.len > 0;
+                var room = words_w - source_w;
+                const host_full: f32 = if (host) |h| 7 + domainBadgeW(c, h) else 0;
+                const name_full = @ceil(c.text.width(s.name, name_st));
+                // At least this much of the name stays, whatever else gives.
+                const keep = @min(name_full, 120);
+                var name_w = name_full;
+                if (name_full + host_full > room) {
+                    if (room - host_full >= keep) {
+                        name_w = room - host_full;
+                    } else {
+                        host_in_title = false;
+                        // In the narrowest rows the source pill gives way
+                        // too; the drawer says where the server is saved.
+                        if (show_source and room < keep) {
+                            show_source = false;
+                            room += source_w;
+                        }
+                        name_w = @min(name_full, room);
+                    }
                 }
+                {
+                    const n = ui.div(c).row().w(@max(name_w, 24));
+                    defer n.end();
+                    ui.text(c, s.name, name_st);
+                }
+                if (show_source) badge(c, k, s.source);
+                if (host_in_title) domainBadge(c, k, host.?);
             }
-            set.space(c, 3);
-            const meta = ui.div(c).row().gap(7).itemsCenter();
+            set.space(c, 4);
+            // The tool count and a command (or a host that left the
+            // name's line) beside the state when they have the room, else
+            // on a line of their own under it.
+            const origin: ?[]const u8 = if (real_host) |h| (if (host_in_title) null else h) else if (s.origin.len > 0) s.origin else null;
+            const origin_st = set.st(c, 12, .{ .mono = true, .truncate = .ellipsis, .color = k.muted });
+            const dot_st = set.st(c, 12, .{ .color = k.muted.alpha(0.3) });
+            const count_st = set.st(c, 12, .{ .color = k.muted, .tabular = true });
+            const tools_words = if (s.tool_count > 0) c.print("{d} {s}", .{ s.tool_count, if (s.tool_count == 1) "tool" else "tools" }) else "";
+            const sep_w = 2 * 7 + c.text.width("·", dot_st);
+            var beside = words_w - chipW(c, s.state);
+            const tools_beside = tools_words.len == 0 or sep_w + c.text.width(tools_words, count_st) <= beside;
+            if (tools_words.len > 0 and tools_beside) beside -= sep_w + c.text.width(tools_words, count_st);
+            beside -= sep_w;
+            const origin_beside = origin == null or (tools_beside and (beside >= 140 or c.text.width(origin.?, origin_st) <= beside));
             {
+                const meta = ui.div(c).row().wFull().gap(7).itemsCenter();
                 defer meta.end();
-                const st = set.st(c, 12, .{ .color = k.muted.alpha(0.7), .tabular = true });
                 statusChip(c, a, k, s.state, busy);
-                if (s.tool_count > 0) {
-                    ui.text(c, "·", set.st(c, 12, .{ .color = k.muted.alpha(0.3) }));
-                    ui.text(c, c.print("{d} {s}", .{ s.tool_count, if (s.tool_count == 1) "tool" else "tools" }), st);
+                if (tools_words.len > 0 and tools_beside) {
+                    ui.text(c, "·", dot_st);
+                    ui.text(c, tools_words, count_st);
                 }
-                if (s.origin.len > 0 and mcp_logos.extractHost(s.origin) == null) {
-                    ui.text(c, "·", set.st(c, 12, .{ .color = k.muted.alpha(0.3) }));
-                    ui.text(c, s.origin, st);
-                }
+                if (origin) |o| if (origin_beside) {
+                    ui.text(c, "·", dot_st);
+                    ui.text(c, o, origin_st);
+                };
+            }
+            if (!tools_beside or !origin_beside) {
+                set.space(c, 2);
+                const line = ui.div(c).row().wFull().gap(7).itemsCenter();
+                defer line.end();
+                if (!tools_beside) ui.text(c, tools_words, count_st);
+                if (origin) |o| if (!origin_beside) {
+                    if (!tools_beside) ui.text(c, "·", dot_st);
+                    ui.text(c, o, origin_st);
+                };
             }
             if (s.problem) |p| {
                 set.space(c, 4);
                 ui.text(c, p, .{ .size = 12, .line_height = 12 * phi, .wrap = true, .color = k.danger_muted.alpha(0.95) });
             }
-            // Which agents use it (none for an off server).
-            if (s.enabled) if (mcp_agents.usedBy(c.alloc(), s.agents, s.state) catch null) |used| {
-                set.space(c, 3);
-                ui.text(c, used, .{ .size = 12, .line_height = 12 * phi, .wrap = true, .color = k.muted.alpha(0.7) });
-            };
         }
         if (with_apps) {
             // The server's apps, listed in its drawer; each opens from there.
@@ -635,6 +700,14 @@ fn server(c: *ui.Context, a: *App, k: theme.Colors, s: Server, ix: usize) void {
         defer chev.end();
         icons.icon(c, .@"alt-arrow-right", 13, if (r.hovered() or open) k.text.alpha(0.8) else k.muted.alpha(0.55), 0);
     }
+    // Which agents use it (none for an off server), 4 px under the main
+    // line, from the words' edge, in the muted colour at full strength
+    // (4.5:1 on the card in both themes).
+    if (s.enabled) if (mcp_agents.usedByFor(c.alloc(), s.name, s.agents, s.state) catch null) |used| {
+        set.space(c, 4);
+        _ = c.leaf(.{ .width = .fill, .padding = .{ .left = 36 + 14 } }, .{ .text = .{ .str = used, .style = set.st(c, 12, .{ .wrap = true, .color = k.muted }), .color = k.muted } }, null);
+    };
+    r.end();
     if (r.clicked()) toggleOpen(a, s.name);
     if (!open) return;
 
@@ -649,12 +722,12 @@ fn server(c: *ui.Context, a: *App, k: theme.Colors, s: Server, ix: usize) void {
         .bg(k.ink(if (k.dark) 0.024 else 0.016))
         .motion(drawer_enter);
     defer tools.end();
-    // Last in the drawer, after whatever the tools part draws.
+    // Last in the drawer, after whatever the tools part draws: where it's
+    // saved, and Remove.
     defer mcp_add.removeRow(c, a, k, s, actionable);
-    // Why each agent that doesn't get it doesn't, first.
-    const withheld = mcp_agents.withheldLines(c.alloc(), s.name, s.agents) catch &.{};
-    for (withheld) |line| ui.text(c, line.text, .{ .size = 12, .line_height = 12 * phi, .wrap = true, .color = k.muted.alpha(0.8) });
-    if (withheld.len > 0) set.space(c, 6);
+    // First, under the row's "Used by" line it explains: why each other
+    // agent doesn't get it.
+    if (otherAgents(c, a, k, s)) set.space(c, 4);
     if (mayHaveApps(s)) appsSection(c, a, k, s, actionable);
     if (s.tools.len == 0) {
         ui.text(c, "No tools known yet. Reconnect lists them.", .{ .size = 12, .line_height = 12 * phi, .color = k.muted.alpha(0.65) });
@@ -686,6 +759,52 @@ fn server(c: *ui.Context, a: *App, k: theme.Colors, s: Server, ix: usize) void {
             c.clipboard.write(c.clipboard.ctx, t.name);
             a.mcp.copy_feedback.confirm(c, rid);
         }
+    }
+}
+
+/// A drawer's "Other agents": why each agent that doesn't get the server
+/// doesn't, under a heading drawn as "Available tools" is, the first line
+/// 8 px under it; an agent's own sign-in command on a line of its own, in
+/// the mono face, copied by a click (design revision S4, M3).
+fn otherAgents(c: *ui.Context, a: *App, k: theme.Colors, s: Server) bool {
+    const lines = mcp_agents.withheldLines(c.alloc(), s.name, s.agents) catch &.{};
+    if (lines.len == 0) return false;
+    {
+        const hdr = ui.div(c).row().wFull().pb(4).itemsCenter();
+        defer hdr.end();
+        ui.text(c, mcp_agents.other_agents, .{ .size = 11, .line_height = 11 * phi, .weight = .medium, .color = k.muted.alpha(0.7) });
+    }
+    for (lines, 0..) |line, i| {
+        const cmd = line.command orelse {
+            ui.text(c, line.text, set.st(c, 12, .{ .wrap = true, .color = k.muted }));
+            continue;
+        };
+        // The sentence and its command read as one: 2 px apart, and the
+        // next line 12 px below.
+        ui.key(c, c.print("mcp-command-{d}", .{i}));
+        const pair = ui.div(c).column().wFull().gap(2).pb(if (i + 1 < lines.len) 8 else 0);
+        defer pair.end();
+        ui.text(c, line.text, set.st(c, 12, .{ .wrap = true, .color = k.muted }));
+        commandChip(c, a, k, cmd);
+    }
+    return true;
+}
+
+/// An agent's own command, to copy and run in a terminal: mono, on a quiet
+/// chip, copied whole by a click with the tool rows' feedback.
+fn commandChip(c: *ui.Context, a: *App, k: theme.Colors, cmd: []const u8) void {
+    const line = ui.div(c).row();
+    defer line.end();
+    const b = kit.pressFeedback(ui.div(c).row().px(8).py(3).gap(8).itemsCenter().rounded(6)
+        .bg(k.ink(if (k.dark) 0.06 else 0.045)).hover(k.ink(if (k.dark) 0.1 else 0.075)).control());
+    const clicked = @import("control_behavior.zig").activate(c, b, k, c.print("Copy {s}", .{cmd}), true, false);
+    defer b.end();
+    const copied = a.mcp.copy_feedback.shown(c, b.id());
+    ui.text(c, cmd, .{ .size = 12, .line_height = 18, .mono = true, .color = k.text });
+    icons.icon(c, if (copied) .check else .copy, 12, if (copied) k.success else k.muted, 0);
+    if (clicked) {
+        c.clipboard.write(c.clipboard.ctx, cmd);
+        a.mcp.copy_feedback.confirm(c, b.id());
     }
 }
 
@@ -904,6 +1023,21 @@ pub fn badge(c: *ui.Context, k: theme.Colors, label: []const u8) void {
     const b = ui.div(c).row().px(8).py(2).roundedFull().bg(k.ink(if (k.dark) 0.055 else 0.04));
     defer b.end();
     ui.text(c, label, .{ .size = 10.5, .line_height = 10.5 * phi, .color = k.muted.alpha(0.85) });
+}
+
+const domain_st: ui.TextStyle = .{ .size = 10.5, .line_height = 10.5 * phi, .mono = true };
+
+fn domainBadgeW(c: *ui.Context, label: []const u8) f32 {
+    return 2 * 7 + 2 + @ceil(c.text.width(label, domain_st));
+}
+
+fn badgeW(c: *ui.Context, label: []const u8) f32 {
+    return 2 * 8 + @ceil(c.text.width(label, .{ .size = 10.5, .line_height = 10.5 * phi }));
+}
+
+/// `statusChip`'s width for `state`.
+fn chipW(c: *ui.Context, state: []const u8) f32 {
+    return 2 * 7 + 6 + 5 + @ceil(c.text.width(stateLabel(state), .{ .size = 11, .line_height = 11 * phi, .weight = .medium }));
 }
 
 fn domainBadge(c: *ui.Context, k: theme.Colors, label: []const u8) void {

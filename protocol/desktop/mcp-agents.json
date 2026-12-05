@@ -1,5 +1,5 @@
 {
- "comment": "Which of the person's MCP servers each agent Harness runs is given, and what Settings › MCP servers and the propose_mcp_server tool say about it (docs/test-plans/mcp-agents.md). graff reads the person's files itself; the other ACP agents (Grok, Devin, Hermes, Antigravity) are handed user-level servers in session/new and session/load, and Harness's own tool server narrowed to propose_mcp_server; Exo gets nothing; Claude Code, Codex, Cursor, OpenCode and Pi are later slices. The rule: the first that applies of no mechanism, a later slice, off, graff reads it itself, not user-level (project, imported, session, unknown), a reserved name, an OAuth sign-in, HTTP the agent doesn't take, the agent's own server of that name; else give. Rust runner: crates/proto/tests/mcp_agents_vectors.rs; Zig runner: apps/nano/src/mcp_agents_tests.zig. Settings' words (rows, foreignRows, page, words, settingsClauses, rowReasons) are the desktop's alone: the engine decides and the desktop words its decisions. caseDecisions: a name that differs from a reserved one or the agent's own only by letter case clashes as an exact one. Synthetic values only.",
+ "comment": "Which of the person's MCP servers each agent Harness runs is given, and what Settings › MCP servers and the propose_mcp_server tool say about it (docs/test-plans/mcp-agents.md). graff reads the person's files itself; the other ACP agents (Grok, Devin, Hermes, Antigravity) are handed user-level servers in session/new and session/load, and Harness's own tool server narrowed to propose_mcp_server; Exo gets nothing; Claude Code, Codex, Cursor, OpenCode and Pi are later slices. The rule: the first that applies of no mechanism, a later slice, off, graff reads it itself, not user-level (project, imported, session, unknown), a reserved name, an OAuth sign-in, HTTP the agent doesn't take, the agent's own server of that name; else give. Rust runner: crates/proto/tests/mcp_agents_vectors.rs; Zig runner: apps/nano/src/mcp_agents_tests.zig. Settings' words (rows, foreignRows, page, words, settingsClauses, rowReasons) are the desktop's alone: the engine decides and the desktop words its decisions. caseDecisions: a name that differs from a reserved one or the agent's own only by letter case clashes as an exact one. unreadable is the engine's alone (decide never gives it): a user-level server graff lists whose entry Harness can't read is withheld so, never said to be used. Synthetic values only.",
  "version": 1,
  "agents": [
   {
@@ -129,7 +129,8 @@
   "sign_in": "it needs a sign-in, which {agent} keeps itself; add it to {agent} and sign in with {login}",
   "sign_in_no_login": "it needs a sign-in, which {agent} keeps itself; add it in {agent}'s own settings and sign in there",
   "no_http": "it's reached over HTTP, which {agent} doesn't take",
-  "agent_has_own": "{agent} has its own server called {name} and uses that one"
+  "agent_has_own": "{agent} has its own server called {name} and uses that one",
+  "unreadable": "Harness can't read how it's set up, so it can't hand it on"
  },
  "words": {
   "withheld": "Not given to {agents}: {clause}.",
@@ -2871,6 +2872,30 @@
    "server": "acme-board",
    "reason": "no_http",
    "clause": "it's reached over HTTP, which Devin doesn't take"
+  },
+  {
+   "agent": "grok",
+   "server": "acme-lan",
+   "reason": "unreadable",
+   "clause": "Harness can't read how it's set up, so it can't hand it on"
+  },
+  {
+   "agent": "devin",
+   "server": "acme-lan",
+   "reason": "unreadable",
+   "clause": "Harness can't read how it's set up, so it can't hand it on"
+  },
+  {
+   "agent": "hermes",
+   "server": "acme-lan",
+   "reason": "unreadable",
+   "clause": "Harness can't read how it's set up, so it can't hand it on"
+  },
+  {
+   "agent": "antigravity",
+   "server": "acme-lan",
+   "reason": "unreadable",
+   "clause": "Harness can't read how it's set up, so it can't hand it on"
   }
  ],
  "rows": [
@@ -3397,6 +3422,93 @@
      "text": "Not given to Grok and Devin: they each have their own server called acme-docs and use that one."
     }
    ]
+  },
+  {
+   "server": {
+    "name": "acme-lan",
+    "transport": "http",
+    "source": "global",
+    "auth": "none",
+    "enabled": true
+   },
+   "note": "graff lists it, but Harness can't read its entry in the user file (plain http off this machine): never handed, never said to be used",
+   "agents": [
+    {
+     "agent": "graff",
+     "decision": "reads_itself"
+    },
+    {
+     "agent": "grok",
+     "decision": "withhold",
+     "reason": "unreadable"
+    },
+    {
+     "agent": "devin",
+     "decision": "withhold",
+     "reason": "unreadable"
+    },
+    {
+     "agent": "hermes",
+     "decision": "withhold",
+     "reason": "no_http"
+    },
+    {
+     "agent": "antigravity",
+     "decision": "withhold",
+     "reason": "no_http"
+    }
+   ],
+   "usedBy": "Used by graff · not Grok, Devin, Hermes or Antigravity",
+   "withheld": [
+    {
+     "text": "Not given to Grok and Devin: Harness can't read how it's set up, so it can't hand it on."
+    },
+    {
+     "text": "Not given to Hermes and Antigravity: they can only start local servers, and this one is reached over HTTP."
+    }
+   ]
+  },
+  {
+   "server": {
+    "name": "acme-unread",
+    "transport": "stdio",
+    "source": "global",
+    "auth": "none",
+    "enabled": true
+   },
+   "note": "a command Harness can't read in the user file",
+   "agents": [
+    {
+     "agent": "graff",
+     "decision": "reads_itself"
+    },
+    {
+     "agent": "grok",
+     "decision": "withhold",
+     "reason": "unreadable"
+    },
+    {
+     "agent": "devin",
+     "decision": "withhold",
+     "reason": "unreadable"
+    },
+    {
+     "agent": "hermes",
+     "decision": "withhold",
+     "reason": "unreadable"
+    },
+    {
+     "agent": "antigravity",
+     "decision": "withhold",
+     "reason": "unreadable"
+    }
+   ],
+   "usedBy": "Used by graff only: Harness can't read how it's set up",
+   "withheld": [
+    {
+     "text": "Not given to Grok, Devin, Hermes and Antigravity: Harness can't read how it's set up, so it can't hand it on."
+    }
+   ]
   }
  ],
  "reach": [
@@ -3604,6 +3716,11 @@
    "one": "{agent} has its own server called {name} and uses that one",
    "many": "they each have their own server called {name} and use that one"
   },
+  "unreadable": {
+   "one": "Harness can't read how it's set up, so it can't hand it on",
+   "many": "Harness can't read how it's set up, so it can't hand it on",
+   "note": "the engine's: graff lists it as a user-level server, but Harness can't read its entry in the user file, so it never hands it on"
+  },
   "unknown": {
    "one": "Harness can't tell why",
    "many": "Harness can't tell why",
@@ -3616,6 +3733,7 @@
   "session": "graff added it for one session only",
   "unknown_source": "Harness can't tell where it's saved",
   "reserved_name": "Harness already gives agents a server called {name}",
+  "unreadable": "Harness can't read how it's set up",
   "unknown": "Harness can't tell why"
  },
  "foreignRows": [

@@ -1675,3 +1675,40 @@ async fn a_server_switched_off_with_graff_itself_is_not_handed_at_the_next_start
     );
     w.shutdown().await;
 }
+
+/// DE-2b (implementer's): what Settings says of a server Harness can't
+/// read is the vector's `acme-lan` row: withheld from Grok and Devin as
+/// `unreadable` (Hermes and Antigravity take no HTTP anyway), graff still
+/// reading it itself.
+#[tokio::test]
+async fn a_server_harness_cant_read_is_listed_as_the_vectors_unreadable_row() {
+    let w = World::new().await;
+    let path = graff_home().join(".codegraff/mcp.json");
+    let mut config: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    config["mcpServers"]["acme-lan"] = json!({ "url": "http://192.168.20.7:8080/mcp" });
+    std::fs::write(&path, config.to_string()).unwrap();
+    let mut rows = status_rows();
+    rows.as_array_mut()
+        .unwrap()
+        .push(row("acme-lan", "global", "http", "none", true));
+    graff_status(rows);
+    let listed = w
+        .person
+        .call(methods::LIST_MCP_SERVERS, json!({ "cwd": w.project }))
+        .await
+        .expect("ListMcpServers");
+    let lan = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["name"] == "acme-lan")
+        .expect("acme-lan is listed");
+    let want = vectors()["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["server"]["name"] == "acme-lan")
+        .expect("the vector's acme-lan row");
+    assert_eq!(lan["agents"], want["agents"]);
+    w.shutdown().await;
+}

@@ -80,17 +80,33 @@ decisions):
 | Agent | Harness's own tool server (`harness mcp`) | The person's servers |
 | --- | --- | --- |
 | graff | Every tool, with the engine-wide MCP token (or, without one in its environment, the token files) | Reads its files itself: user-level, the project's `.mcp.json`, imported |
-| Grok, Devin | Only `propose_mcp_server` (`HARNESS_MCP_PROFILE=propose`), with a token of its own run that acts only for its chat and dies with the run; none without that token | User-level servers in `session/new` and `session/load`: commands always, remote (HTTP) servers when the agent advertises `mcpCapabilities.http`. Not off, not a project's, imported or one-session server, not one named `harness` or `browse`, not one that signs in with OAuth, not one of the agent's own names |
+| Grok, Devin | Only `propose_mcp_server` (`HARNESS_MCP_PROFILE=propose`), with a token of its own run that acts only for its chat and dies with the run; none without that token (it never reads a token file) | User-level servers in `session/new` and `session/load`: commands always, remote (HTTP) servers when the agent advertises `mcpCapabilities.http`. Not off, not a project's, imported or one-session server, not one named `harness` or `browse`, not one that signs in with OAuth, not one of the agent's own names (names compared whatever their letter case), not one whose entry in `~/.codegraff/mcp.json` Harness can't read (Settings says so: "Harness can't read how it's set up") |
 | Hermes, Antigravity | As Grok | As Grok, commands only (they take no HTTP server) |
 | Exo | None | None (its bridge passes no servers on) |
 | Claude Code, Codex, Cursor, OpenCode, Pi | None | None yet: their own settings only (`claude --strict-mcp-config`, codex `mcp_servers.*.enabled = false`, and the others' own config) |
 
 Values (env, headers, a key-like flag's value) travel only in the ACP frame:
 never argv, the agent's environment, a log line or an error the person sees
-(an agent that echoes one has it masked). A changed set reaches a parked
-agent at the person's next message: its run is replaced and resumes its
-session with the new set. Settings says, per server, which agents use it
-and why the others don't.
+(an agent that echoes one has it masked: as given, percent-decoded or
+percent-encoded in either hex case, JSON-escaped, and in the crash message's
+stderr tail before it is cut, so a cut never shows part of one). A changed
+set reaches a parked agent at the person's next message: its run is replaced
+and resumes its session with the new set. A message while the agent's turn
+is still running steers that turn; the changed set waits for its next
+start. graff's server states, which say what is on, are reused for up to
+30 s while `~/.codegraff/mcp.json` and graff's switch file
+(`~/.codegraff/mcp-state.json`) are unchanged; a switch, add, remove or
+sign-in made through Harness drops them at once. Settings says, per server,
+which agents use it ("Used by graff, Grok and Devin · not Hermes or
+Antigravity", "Used by graff only: it's saved in this project", "Used by no
+agent") and, in the row's drawer under "Other agents", why the others don't,
+with an agent's own sign-in command on a line of its own to copy.
+
+Each agent's own servers are read for their names only: Grok's TOML
+(`[mcp_servers.<name>]` tables, inline tables and dotted keys, read by a
+structure reader that keeps key paths and drops every value), Devin's and
+Antigravity's JSON (`mcpServers` keys), Hermes's YAML (`mcp_servers` keys).
+A file past 1 MB, or one that doesn't parse, is no names.
 
 ## Tools
 
