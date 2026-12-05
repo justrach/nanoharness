@@ -441,6 +441,25 @@ on the base.
 | ZT-7 | (implementer's, Z6) `harness mcp`'s engine link set up from its environment (`mcp_server.engineLink`) with both token files present: propose and an unknown profile without a token, propose with one, graff's | No bearer; no bearer; the run's; the MCP file's | tool, refusal | `mcp agents: harness mcp's engine link, set up from its environment, gives a narrowed server no token file` | — (shown failing with Z6 applied) |
 | ZV-5 | (implementer's) Each vector row and foreign row, with the row's name as the page passes it (`usedByFor`) | Its "Used by" line, the reserved names' rows ("a server called harness") included | UI words, vector | `desktop mcp-agents vectors: with the row's name, each row's Used by line is the vector's` | — |
 | ZU-7 | (test author's correction) A page with `harness`, `browse` (identical decisions, four `reserved_name`) and acme-wiki | In each row's own subtree, its vector "Used by" line ("… a server called harness", "… called browse") exactly once and no other; three lines on the page | UI tree | `mcp agents ui: a row withheld for a reserved name names that server in its Used by line` | — (shown failing with the view calling the name-less `usedBy`, which no other test caught) |
+| AA-21 | (third visit, A1) Grok's config near the 1 MB cap: a 32-part header then plain lines; 32-part dotted keys on every line; arrays 32 parts deep; a 3000-part header; a 33-part key; a key part past 4 KiB | The first three read their one name within ten times a plain file of the same size and 5 s; the last three are refused at once; a 4 KiB part (a long path as a key) is read | adapter (unit), performance | `a_deep_or_long_key_near_the_size_cap_reads_in_time_linear_in_the_file` | **failed on `88006460`**: "a 32-part header, then plain lines: the read took longer than 5s" |
+| EA-22 | (third visit, A2) Grok parked; the person switches acme-wiki off through Harness; graff then fails; the next message | The parked run is replaced, the new one handed nothing | engine, state | `a_graff_failure_after_a_change_through_harness_replaces_the_parked_run_and_hands_nothing` | **failed on `88006460`**: the same run (it kept acme-wiki) |
+| EA-23 | (third visit, A2) graff fails at a start, then answers; a second start | The second start is handed acme-board and acme-wiki | engine, state | `a_graff_failure_is_not_reused_once_graff_answers` | **failed on `88006460`**: handed `[]` (the failure reused) |
+| EA-24 | (third visit, A3) graff's answer to a start's question is held (a FIFO gate) while the person switches acme-wiki off through Harness, then released; a second start | The second start is handed acme-board only | engine, state | `a_states_answer_that_lands_after_a_change_through_harness_is_not_reused` | **failed on `88006460`**: handed acme-wiki too |
+| EA-25 | (third visit, A6) Two messages to Grok in a chat with no run, the first's start held on graff (the gate) | One run drives the chat; any other is stopped | engine, state | `two_messages_racing_into_a_chat_leave_one_run_driving_it` | **failed on `88006460`**: timed out, two live runs (the first orphaned) |
+| AA-22 | (third visit, A4) Grok refuses a setting (`session/set_config_option`), refuses a steer (`_session/steering`), and sends a request Harness doesn't handle, each echoing a handed value | No event and no log line carries the value; each refusal is still logged | adapter, failure | `an_agents_refusal_of_a_setting_or_a_steer_or_its_odd_request_logs_no_handed_value` | **failed on `88006460`**: each of the three log lines carried it |
+| MG-M3 | (third visit, A5) Two values, one's end the other's start, in either order; a shorter one | One mask over both, no remainder | rule (unit) | `overlapping_values_leave_no_remainder_of_either` | **failed on `88006460`**: `x synthetic-abcdef-••• y` |
+| MG-M4 | (third visit, A5) Env `DEBUG=1`, `LEVEL=trace`, `MODE=verbose`, `ACME_API_KEY=42`, `acme_token=z7`, a key-like flag's `k9`, headers `X-Trace: on`, `Authorization: ab`, a URL's `v=2` | "1", "trace", "on", "2" kept; "verbose", "42", "z7", "k9", "ab" masked | adapter (unit) | `a_short_value_is_masked_only_when_its_name_says_it_is_a_secret` | **failed on `88006460`**: `exit status: •••; ••• •••; v•••; …` |
+| ZV-2 (changed) | (third visit, B1) — | The vector's two new lines, `pageEveryProject`, `pageWithoutAgents`, `reconnectTip` | UI words, vector | `desktop mcp-agents vectors: the page's two lines are the vector's` | **failed on `88006460`**: the old lines |
+| ZV-1 (changed) | (third visit, B5) acme-calendar's row | One line for Grok and Devin with both commands | UI words, vector | `desktop mcp-agents vectors: each row's Used by line and Not given lines are the vector's` | **failed on `88006460`**: three lines, no commands |
+| ZD-11 | (third visit, B1) Hover Reconnect | Its tooltip is the vector's `reconnectTip`; the page doesn't say it | UI tree | `mcp agents ui: Reconnect's tooltip says it refreshes the tools the next turn sees` | **failed on `88006460`**: no tooltip |
+| ZD-12 | (third visit, B2) 760 px; acme-wiki, acme-board, acme-calendar (Sign in), acme-project | Every row: its scope pill and host (or "stdio") on the name's line, the host 8 characters at least; Reconnect a 32 pt target, named "Reconnect <name>" when its icon alone | UI tree | `mcp agents ui: in the narrowest window every row keeps its scope and at least 8 characters of its host` | **failed on `88006460`** |
+| ZD-13 | (third visit, B3) acme-wiki's drawer, Light and Dark | The drawer's fill darker than its row's; a button's border contrasts with the drawer at least as with the row | UI tree | `mcp agents ui: an open drawer recedes from its row in Light and Dark, and its buttons' borders stay visible` | **failed on `88006460`**: Dark's drawer lighter |
+| ZD-2 (extended) | (third visit, B4) acme-board's drawer with a tool | "Other agents" and "Available tools" ≥ 4.5:1 too | UI tree | `mcp agents ui: the agent lines reach 4.5 to 1 on their surface in Light and Dark` | **failed on `88006460`**: about 3.1:1 and 3.8:1 |
+| ZD-14 | (third visit, B5) acme-calendar's drawer | Each command's control ≥ 32 pt tall, the chip 24, its words 5 px under the sentence; the two chips 4 px apart | UI tree | `mcp agents ui: a sign-in command is a 32 pt target, its words unmoved, and two chips stand 4 px apart` | **failed on `88006460`** |
+| ZD-15 | (third visit, B6) An older engine's list held, then delivered | The filters move no more than 4 px either way | UI tree, state | `mcp agents ui: an older engine's list doesn't move when it arrives` | **failed on `88006460`**: moved up |
+| ZD-16 | (third visit, B7) 3 tools on, 1 off; the Off filter | "1 tool", not "4 tools" | UI tree | `mcp agents ui: the tools count counts the rows the filter shows` | **failed on `88006460`** |
+| MA-B9 | (third visit, B9) A row with apps | No Apps control or text on the row; opening its drawer by pointer lists its apps (`McpAppList`); closed, then opened by keyboard on its disclosure control ("Show <name>'s details") | UI tree | `settings audit MCP a row has no Apps button: opening its drawer lists its apps, by pointer or keyboard` (`view_settings_mcp.zig`) | **failed on `88006460`** |
+| MS-A3 | (third visit, B1, B5, B7, B8) Both themes: the new copy and sign-in line, the Off count; a page of acme-nobody, acme-unsure and a long name, its drawer, 760 px | `expect`s; snaps `mcp-agents-edge`, `-edge-unsure`, `-edge-narrow` (and `-dark`) | scene | `scenes/mcp-agents.json`, `-dark.json`, `mcp-agents-edge.json`, `-edge-dark.json` | **failed on `88006460`** at the new copy |
 | Re-run | slice 1's and 2's guards | MR-1, MR-2, BK-12 (`mcp_server_config`), slice 2's engine suite (`Arrival`, the human-only gate), the proto vectors, every Zig test named "mcp", the browse relay's unit tests, `--test acp` | all | see "Commands" | still pass |
 
 Sizes: rule and vector 6 (1 guard), adapter 8 (1 guard), rpc 1, engine 15
@@ -455,6 +474,12 @@ AA-15 to AA-19, EA-18 to EA-21, ZT-6, ZU-6) and 6 that pin defects and
 implementer; see "Mutation pass" and "Attack pass". The fixture gained
 `scenario:turn-error-echo`, and its `.echo-secret` reply no longer races
 the agent's exit.
+The third visit added 18 rows (AA-21, AA-22, EA-22 to EA-25, MG-M3,
+MG-M4, ZD-11 to ZD-16, MA-B9, MS-A3, and ZV-1, ZV-2 and ZD-2 changed),
+each committed failing on `88006460` before its fix (see "Third visit").
+The fixtures gained `.config-echo`, `.steer-echo` and
+`scenario:server-request-echo` (fake ACP agent) and a FIFO gate on
+`graff mcp status` (fake graff), so a race is ordered by the test.
 
 ## Implementer notes (not pinned)
 
@@ -604,6 +629,106 @@ the agent's own merge decides ("Not verified" 9).
   `usedByFor` ignoring the name, ZV-1 and ZV-5 fail (the two rows); with
   the view calling the name-less `usedBy`, no vector test can see it and
   no UI test drew those rows, so ZU-7 was added and fails with it.
+
+### Third visit (a code review and a second design review)
+
+Each finding was checked before it was fixed, and each fix came after a
+test that failed on `88006460` for the finding's reason (the rows above,
+"third visit"). What was decided:
+
+- **A1, Grok's TOML.** The structure reader keeps, of each table path,
+  only its first two parts (as ids of the key parts it read, each kept
+  once) and its length: nothing is cloned per line or hashed twice, so the
+  read is linear in the file's size. A key of more than 32 parts, or a part
+  past 4 KiB, refuses the file (no names, as a file that isn't TOML); 4 KiB
+  keeps a long project path as a key readable. Every agent config, the
+  user file and graff's switch file are read on tokio's blocking pool
+  (`mcp_agents::off_worker`), from `for_run`, `attach_decisions` (now
+  async, as `with_agents` is) and `reach`. AA-21 is the shape test; no
+  test pins the blocking pool itself.
+- **A2, a failing graff.** A failure is never reused: the next start asks
+  graff again (bounded at 3 s), so a hung graff now costs each message to a
+  parked agent up to 3 s instead of being remembered for 30 s. Open
+  question 4's decision stands (silent, nothing handed): "can't tell" keeps
+  a parked run only while nothing was changed through Harness since the
+  run was handed its set (`HandedSets::generation`, counted by
+  `forget_states`, kept in `RuntimeConfig::mcp_generation`); after such a
+  change it reads as the empty set, so a run holding servers is replaced
+  and the new one handed nothing. A change made outside Harness (EA-19's
+  third case) still keeps the parked run.
+- **A3, a late answer.** `status_rows` keeps graff's answer only if the
+  generation is the one it asked at. The test holds graff's answer on a
+  FIFO the fake reads (`status-gate`), so the order is the test's, with no
+  sleep.
+- **A4, log lines.** The refused `session/set_config_option` and
+  `_session/steering` lines are masked with the run's handed values. A
+  sweep of `acp/mod.rs`, `agent_mcp.rs` and `stdio.rs` found one more
+  agent-supplied string reaching a log: an unhandled request's method,
+  logged by `handle_server_request`, which has no mask; it now logs no
+  method. Every other error an agent's words reach (setup, the
+  `session/load` fallback, a turn's `Done`/`Error`, a crash) was already
+  masked.
+- **A5, what is masked.** A handed value is masked whole when it has 6
+  characters or more, or its name looks like a secret's (`key_like`: key,
+  token, secret, password, passwd, auth, credential, any case); a key-like
+  flag's value, a URL's sign-in and the run's token always
+  (`McpServerDraft::values_to_mask`, `mcp_paste::worth_masking`). The
+  stderr tail's cut-aware masking uses the same values. Masking is now by
+  stretches: every match of every spelling, and a cut edge, is a stretch,
+  and overlapping or touching stretches are masked as one, so when one
+  value's end is another's start nothing of either shows. Slice 1's
+  masking of graff's own errors still masks every secret value whatever
+  its length (unchanged here; a follow-up).
+- **A6, two dispatches for one chat** were not serialised: both could find
+  no run, both start one, and the first's handle was overwritten (its
+  process left running, out of Stop's reach). A per-chat async lock
+  (`Inner::dispatch_turns`) is held from the routing decision to the run's
+  insert; a routed steer lets go as it returns. It is held across
+  `interrupt_for` (bounded at 5 s), so a replacement waits for the old run
+  to settle; the whole engine suite passes with it.
+- **A7.** The plan names no local scratch path.
+- **B1.** The page's copy is the vector's two lines (`page`, `{project}`
+  filled; `pageEveryProject` without a project). Reconnect's tooltip says
+  what it refreshes (`reconnectTip`).
+- **B2, B9.** The row's Apps button is gone (DESIGN rule 3: the drawer's
+  apps section does the same). What it did is kept: opening a drawer, by
+  its row or by its disclosure, lists the server's apps once (again after
+  a failure), as the button did, while the page can act; "Look for apps"
+  stays in the drawer. The disclosure is now a control of its own (32 pt,
+  "Show <name>'s details"), so the drawer, and so the apps, open by
+  keyboard too: before, only the Apps button reached them by keyboard.
+  One layout rule for every row: the name, the scope pill and the host (or
+  "stdio") on the first line; a long host is cut with "…" first, to 8
+  characters at least, then the name; the pill never gives. When any row
+  shown can't keep 120 pt of its name, its pill and 8 characters of its
+  host beside whole buttons, every row's Reconnect (and a waiting row's
+  Sign in) is its icon alone, 32 pt, named and tipped "Reconnect <name>"
+  ("Sign in to <name>"), so the rows at one width look alike. Reconnect
+  alone wasn't enough: at 760 px a row waiting for a sign-in still cut
+  acme-calendar to "ac…". A stdio row keeps its command on the line under
+  the state when it has less than 140 pt beside it, as before.
+- **B3.** The drawer's fill darkens in Dark (black at 16 %), as Light's
+  does, so it recedes in both; ZD-13 measures it and compares a drawer
+  button's edge with a row button's.
+- **B4.** "Other agents" and "Available tools" use the muted colour at full
+  strength. The tools count beside "Available tools", the drawer's "Apps"
+  heading, the badges and the filter counts predate this slice and are
+  left as they were (follow-ups).
+- **B5.** Agents whose sign-in command Harness knows share one sentence
+  ("Not given to Grok or Devin: each keeps its own sign-in. Add
+  acme-calendar to each, then run:"), their commands as chips under it, 4 px
+  apart side by side; where they don't fit side by side, one under the
+  other 8 px apart, so their 32 pt targets don't overlap. Each chip is
+  still drawn 24 pt tall: its target is 4 pt taller above and below,
+  offset back by 4, so nothing moved. The vector's withheld lines carry
+  `commands` (a list) instead of `command`.
+- **B6.** From an engine that reports no `agents`, the first line is drawn
+  without its claim about the rows (`pageWithoutAgents`) and the rest of
+  the two lines' room is kept as a blank, so the list stays where the
+  loading cards stood; the same while loading.
+- **B7.** The tools count counts the rows the filter shows.
+- **B8.** `scenes/mcp-agents-edge.json` (and `-dark`): "Used by no agent",
+  "Harness can't tell why" and its drawer, and a long name cut at 760 px.
 
 ## Later slices (no tests here)
 
@@ -907,6 +1032,7 @@ scripts/heavy-build.sh cargo test -p harness-proto --test mcp_agents_vectors
 scripts/heavy-build.sh cargo test -p harness-adapters --test acp_agent_mcp
 scripts/heavy-build.sh cargo test -p harness-rpc --lib authenticated_ipc
 scripts/heavy-build.sh cargo test -p harness-engine --test mcp_agents
+scripts/heavy-build.sh cargo test -p harness-proto --lib mcp_paste   # MG-M2, MG-M3
 # guards
 scripts/heavy-build.sh cargo test -p harness-adapters --test acp
 scripts/heavy-build.sh cargo test -p harness-adapters --lib acp::
@@ -918,6 +1044,9 @@ scripts/heavy-build.sh cargo test -p harness-proto --test mcp_propose_vectors --
 cd apps/nano
 ../../scripts/heavy-build.sh zig build test-build -Dtest-filter="mcp"   # the new tests and every MCP one
 zig-out/bin/test 2>&1 | cat
+../../scripts/heavy-build.sh zig build test-build -Dtest-filter="settings audit MCP"   # the apps rows (B9)
+zig-out/bin/test 2>&1 | cat
+../../scripts/heavy-build.sh zig build snap -- scenes/mcp-apps-settings.json <out-dir>/apps
 ../../scripts/heavy-build.sh zig build snap -- scenes/mcp-agents.json <out-dir>/light
 ../../scripts/heavy-build.sh zig build snap -- scenes/mcp-agents-dark.json <out-dir>/dark
 ../../scripts/heavy-build.sh zig build snap -- scenes/mcp-agents-edge.json <out-dir>/edge
