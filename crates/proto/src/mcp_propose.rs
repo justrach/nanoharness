@@ -13,7 +13,9 @@
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::mcp_paste::{McpPreviewNote, McpServerDraft, McpServerPreview, McpServerScope};
+use crate::mcp_paste::{
+    McpPreviewNote, McpServerDraft, McpServerPreview, McpServerScope, is_hidden_char,
+};
 use crate::mcp_servers::McpServerState;
 
 /// The engine method behind the `propose_mcp_server` tool.
@@ -165,7 +167,7 @@ pub fn clean_reason(raw: Option<&str>) -> Result<Option<String>, McpProposalProb
     let mut out = String::with_capacity(raw.len());
     let mut space = false;
     for c in raw.chars() {
-        if is_format_char(c) {
+        if is_hidden_char(c) {
             continue;
         }
         if c.is_control() || c.is_whitespace() {
@@ -188,35 +190,6 @@ pub fn clean_reason(raw: Option<&str>) -> Result<Option<String>, McpProposalProb
         });
     }
     Ok(Some(out))
-}
-
-/// Unicode format characters (category Cf) that can hide text or turn it
-/// around: bidi embeddings, overrides, isolates and marks, zero-width
-/// characters, the BOM, invisible operators and the like.
-fn is_format_char(c: char) -> bool {
-    matches!(
-        c,
-        '\u{00AD}'
-            | '\u{0600}'..='\u{0605}'
-            | '\u{061C}'
-            | '\u{06DD}'
-            | '\u{070F}'
-            | '\u{08E2}'
-            | '\u{180E}'
-            | '\u{200B}'..='\u{200F}'
-            | '\u{202A}'..='\u{202E}'
-            | '\u{2060}'..='\u{2064}'
-            | '\u{2066}'..='\u{206F}'
-            | '\u{FEFF}'
-            | '\u{FFF9}'..='\u{FFFB}'
-            | '\u{110BD}'
-            | '\u{110CD}'
-            | '\u{13430}'..='\u{1343F}'
-            | '\u{1BCA0}'..='\u{1BCA3}'
-            | '\u{1D173}'..='\u{1D17A}'
-            | '\u{E0001}'
-            | '\u{E0020}'..='\u{E007F}'
-    )
 }
 
 /// What makes two proposals "the same server" for the repeat rule: what
