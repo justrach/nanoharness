@@ -3614,7 +3614,9 @@ fn handle_server_request(
             Vec::new()
         }
         _ => {
-            tracing::debug!(target: "harness_adapters::acp", "unhandled server request: {method}");
+            // The method is the agent's own text, which may echo a value
+            // it was handed; this function has no mask, so it isn't logged.
+            tracing::debug!(target: "harness_adapters::acp", "unhandled server request (method not found)");
             client.respond_error(&id, -32601, &format!("unsupported method: {method}"));
             Vec::new()
         }
@@ -4634,6 +4636,8 @@ async fn run_session(session: Session) {
                                 requested_model.as_deref().unwrap_or_default()
                             )));
                         }
+                        // The agent's words may echo a handed value.
+                        let e = handed_secrets.mask(&e.to_string());
                         tracing::debug!(
                             target: "harness_adapters::acp",
                             "session/set_config_option {config_id}={payload} rejected (agent default runs): {e}"
@@ -5389,6 +5393,8 @@ async fn run_session(session: Session) {
                         .unwrap_or("injected")
                         .to_owned(),
                     Err(e) => {
+                        // The agent's words may echo a handed value.
+                        let e = handed_secrets.mask(&e.to_string());
                         tracing::debug!(
                             target: "harness_adapters::acp",
                             "_session/steering failed (redelivering): {e}"
