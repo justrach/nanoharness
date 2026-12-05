@@ -59,6 +59,9 @@ fi
 if [ -f .echo-secret ]; then
   echoed=$(cat .echo-secret)
   emit "{\"id\":$(rid "$line"),\"error\":{\"code\":-32603,\"message\":\"could not start MCP server acme-wiki: ACME_TOKEN=$echoed rejected\"}}"
+  # Exit only once Harness has read the reply (its next line, or stdin
+  # closing), so the reply, not the exit, is what it acts on.
+  read -r _ || true
   exit 0
 fi
 if [ -f .stderr-secret ]; then
@@ -152,6 +155,13 @@ case "$promptline" in
   fi
   update "{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"$state\"}}"
   emit "{\"id\":$pid,\"result\":{\"stopReason\":\"end_turn\"}}"
+  exit 0
+  ;;
+
+*scenario:turn-error-echo*)
+  # mcp-agents (breaker): the turn fails echoing a handed value
+  # (`.turn-echo`), as an agent whose MCP server failed mid-turn may.
+  emit "{\"id\":$pid,\"error\":{\"code\":-32603,\"message\":\"tool acme-wiki failed: ACME_TOKEN=$(cat .turn-echo) rejected\"}}"
   exit 0
   ;;
 

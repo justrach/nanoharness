@@ -654,3 +654,208 @@ fn only_server_names_come_back_from_an_agents_own_file() {
         "a log line carries it"
     );
 }
+
+// ------------------------------------------------------------------ breaker
+
+/// Every log line written so far in this binary.
+fn logged() -> String {
+    String::from_utf8_lossy(&logs().lock().unwrap()).into_owned()
+}
+
+/// AA-15 (breaker): an agent that fails its session echoing any one value
+/// it was handed (the run's token, the env value, the key-like flag's
+/// value, the header's) shows none of them, in its events or in a log line.
+#[tokio::test]
+async fn an_agent_echoing_any_handed_value_or_its_token_shows_it_nowhere() {
+    for echoed in [TOKEN, ENV_SECRET, ARG_SECRET, HEADER_SECRET] {
+        let dir = folder(false);
+        std::fs::write(dir.path().join(".echo-secret"), echoed).unwrap();
+        let events = run(
+            &agent(HarnessId::Grok),
+            request(dir.path(), None),
+            controls(Some(origin(Some(TOKEN))), handed()),
+        )
+        .await;
+        let shown = format!("{events:?}");
+        assert!(
+            shown.contains("acme-wiki"),
+            "{echoed}: the error still names what failed: {shown}"
+        );
+        assert!(
+            !shown.contains(echoed),
+            "{echoed}: an event carries it: {shown}"
+        );
+        assert!(
+            !logged().contains(echoed),
+            "{echoed}: a log line carries it"
+        );
+    }
+}
+
+/// AA-16 (breaker): a `session/load` that fails echoing a handed value
+/// falls back to a new session (Devin keeps that fallback) and neither the
+/// fallback's words nor its log line carry the value.
+#[tokio::test]
+async fn a_failed_session_load_echoing_a_handed_value_shows_it_nowhere() {
+    let dir = folder(false);
+    std::fs::write(dir.path().join(".echo-secret"), ENV_SECRET).unwrap();
+    let events = run(
+        &agent(HarnessId::Devin),
+        request(dir.path(), Some("hs-synthetic-previous")),
+        controls(Some(origin(Some(TOKEN))), handed()),
+    )
+    .await;
+    let shown = format!("{events:?}");
+    assert!(
+        shown.contains("could not restore session"),
+        "the fallback was taken: {shown}"
+    );
+    assert!(!shown.contains(ENV_SECRET), "an event carries it: {shown}");
+    assert!(!logged().contains(ENV_SECRET), "a log line carries it");
+}
+
+/// AA-17 (breaker): a turn that fails echoing a handed value (an agent
+/// whose MCP server failed mid-turn) shows the failure, not the value.
+#[tokio::test]
+async fn a_turn_that_fails_echoing_a_handed_value_shows_it_nowhere() {
+    let dir = folder(false);
+    std::fs::write(dir.path().join(".turn-echo"), ENV_SECRET).unwrap();
+    let mut req = request(dir.path(), None);
+    req.prompt = "scenario:turn-error-echo".into();
+    let events = run(
+        &agent(HarnessId::Hermes),
+        req,
+        controls(Some(origin(Some(TOKEN))), handed()),
+    )
+    .await;
+    let shown = format!("{events:?}");
+    assert!(
+        shown.contains("tool acme-wiki failed"),
+        "the turn's error reached the person: {shown}"
+    );
+    assert!(!shown.contains(ENV_SECRET), "an event carries it: {shown}");
+}
+
+/// AA-18 (breaker): an empty token is no token: no narrow tool server
+/// entry (it would dial the engine with nothing), the handed command still.
+#[tokio::test]
+async fn an_empty_run_token_gets_no_narrow_tool_server() {
+    let sent = servers_sent(
+        HarnessId::Grok,
+        false,
+        Some(origin(Some(""))),
+        handed(),
+        None,
+    )
+    .await;
+    assert_eq!(names(&sent), ["acme-wiki"], "{sent}");
+}
+
+/// AA-19 (breaker): `[[mcp_servers.<name>]]` (an array of tables) names no
+/// server of Grok's (its servers are tables), and an agent's config past
+/// 1 MB isn't read at all.
+#[test]
+fn an_array_of_tables_names_no_server_and_a_config_past_a_megabyte_is_not_read() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("home");
+    write(
+        &home,
+        ".grok/config.toml",
+        "[[mcp_servers.acme-list]]\ncommand = \"acme-list-mcp\"\n\n[mcp_servers.acme-wiki]\ncommand = \"uvx\"\n",
+    );
+    assert_eq!(
+        own_server_names(HarnessId::Grok, &home, None),
+        ["acme-wiki"]
+    );
+    let pad = "x".repeat(1024 * 1024);
+    write(
+        &home,
+        ".config/devin/mcp_config.json",
+        &format!(r#"{{"pad":"{pad}","mcpServers":{{"acme-wiki":{{"command":"uvx"}}}}}}"#),
+    );
+    assert!(own_server_names(HarnessId::Devin, &home, None).is_empty());
+}
+
+/// DA-1 (breaker, defect): Grok's servers written as TOML a TOML reader
+/// accepts, but not as `[mcp_servers.<name>]` headers: an inline table
+/// under `[mcp_servers]`, and dotted keys. Grok's own server of that name
+/// must still win (A3), so its name must be read.
+#[test]
+fn groks_servers_written_as_inline_tables_or_dotted_keys_are_its_own_too() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("home");
+    let project = root.path().join("project");
+    write(
+        &home,
+        ".grok/config.toml",
+        "model = \"grok-4.5\"\n\n[mcp_servers]\nacme-wiki = { command = \"uvx\", args = [\"acme-wiki-mcp\"] }\n",
+    );
+    write(
+        &project,
+        ".grok/config.toml",
+        "mcp_servers.acme-board.url = \"https://mcp.acme.test/board\"\n",
+    );
+    assert_eq!(
+        own_server_names(HarnessId::Grok, &home, Some(&project)),
+        ["acme-board", "acme-wiki"]
+    );
+}
+
+/// DA-2 (breaker, defect): a multi-line string elsewhere in Grok's config
+/// (custom instructions, say) is ordinary TOML; it mustn't hide the
+/// servers' names.
+#[test]
+fn a_multi_line_string_in_groks_config_hides_none_of_its_servers() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("home");
+    write(
+        &home,
+        ".grok/config.toml",
+        "instructions = \"\"\"\nKeep answers short.\nCite the synthetic notes.\n\"\"\"\n\n[mcp_servers.acme-wiki]\ncommand = \"uvx\"\n",
+    );
+    assert_eq!(
+        own_server_names(HarnessId::Grok, &home, None),
+        ["acme-wiki"]
+    );
+}
+
+/// DA-3 (breaker, defect): an agent that dies printing a long line that
+/// starts with a handed value: the stderr tail keeps the last 700 bytes of
+/// a line (`stdio::drain_stderr`), which cuts the value's head off, and
+/// the cut value is no longer the value the mask looks for. No part of it
+/// may show.
+#[tokio::test]
+async fn a_handed_value_cut_by_the_stderr_tail_shows_no_part_of_it() {
+    const LONG: &str = "synthetic-long-env-secret-0123456789abcdef";
+    let servers = vec![McpServer::stdio(
+        "acme-wiki",
+        "uvx",
+        vec!["acme-wiki-mcp".into()],
+        vec![("ACME_TOKEN".into(), LONG.into())],
+    )];
+    let dir = folder(false);
+    // The fixture prints "mcp acme-wiki failed: ACME_TOKEN=" (33 bytes),
+    // then this and a newline: 745 bytes, so the kept 700 start 12 bytes
+    // into the value and hold its last 30.
+    std::fs::write(
+        dir.path().join(".stderr-secret"),
+        format!("{LONG} {}", "x".repeat(668)),
+    )
+    .unwrap();
+    let events = run(
+        &agent(HarnessId::Grok),
+        request(dir.path(), None),
+        controls(Some(origin(Some(TOKEN))), servers),
+    )
+    .await;
+    let shown = format!("{events:?}");
+    assert!(shown.contains("exited unexpectedly"), "{shown}");
+    let leaked: Vec<&str> = (0..=LONG.len() - 12)
+        .map(|at| &LONG[at..at + 12])
+        .filter(|part| shown.contains(part))
+        .collect();
+    assert!(
+        leaked.is_empty(),
+        "part of the value shows: {leaked:?} in {shown}"
+    );
+}
