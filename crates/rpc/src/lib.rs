@@ -46,7 +46,8 @@ pub use remote_control::{
     relay_caller_identified, relay_first_action_method, relay_refusal_reason, relay_refusal_text,
 };
 pub use server::{
-    IpcAuth, RunTokens, serve_connection, serve_ws_listener, serve_ws_listener_authenticated,
+    IpcAuth, RunTokens, constant_time_eq, serve_connection, serve_ws_listener,
+    serve_ws_listener_authenticated,
 };
 
 /// RPC method names — single source of truth for both ends.

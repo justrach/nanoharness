@@ -69,10 +69,28 @@ require `parent_chat_id == None`. Children remain addressable by id, deep
 link, and every MCP tool; `list_chats { parent }` is how an orchestrator
 finds them.
 
-Nothing is injected yet: every harness still launches with an empty MCP config
-(`claude/mod.rs --strict-mcp-config`, ACP `session/new mcpServers: []`, codex
-`mcp_servers.*.enabled = false`). Wiring the injection per harness is the
-follow-up; the env contract above is what it will set.
+### What each agent is launched with
+
+The person's MCP servers live in graff's files (Settings › MCP servers, and
+`propose_mcp_server` after the person's Add). Which agent gets which is one
+rule, `harness_proto::mcp_agents::decide` (pinned by
+`protocol/desktop/mcp-agents.json`; `docs/test-plans/mcp-agents.md` has the
+decisions):
+
+| Agent | Harness's own tool server (`harness mcp`) | The person's servers |
+| --- | --- | --- |
+| graff | Every tool, with the engine-wide MCP token (or, without one in its environment, the token files) | Reads its files itself: user-level, the project's `.mcp.json`, imported |
+| Grok, Devin | Only `propose_mcp_server` (`HARNESS_MCP_PROFILE=propose`), with a token of its own run that acts only for its chat and dies with the run; none without that token | User-level servers in `session/new` and `session/load`: commands always, remote (HTTP) servers when the agent advertises `mcpCapabilities.http`. Not off, not a project's, imported or one-session server, not one named `harness` or `browse`, not one that signs in with OAuth, not one of the agent's own names |
+| Hermes, Antigravity | As Grok | As Grok, commands only (they take no HTTP server) |
+| Exo | None | None (its bridge passes no servers on) |
+| Claude Code, Codex, Cursor, OpenCode, Pi | None | None yet: their own settings only (`claude --strict-mcp-config`, codex `mcp_servers.*.enabled = false`, and the others' own config) |
+
+Values (env, headers, a key-like flag's value) travel only in the ACP frame:
+never argv, the agent's environment, a log line or an error the person sees
+(an agent that echoes one has it masked). A changed set reaches a parked
+agent at the person's next message: its run is replaced and resumes its
+session with the new set. Settings says, per server, which agents use it
+and why the others don't.
 
 ## Tools
 

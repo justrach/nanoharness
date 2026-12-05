@@ -256,7 +256,9 @@ pub trait RunTokens: Send + Sync {
     fn service(&self, token: &str) -> Option<Arc<dyn RpcService>>;
 }
 
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+/// Whether `a` and `b` are equal, in time that depends only on their
+/// lengths (bearer tokens).
+pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
     }
@@ -294,7 +296,8 @@ pub async fn serve_ws_listener(listener: TcpListener, service: Arc<dyn RpcServic
 }
 
 /// Accept WebSocket connections forever, authenticating each client with a
-/// bearer token (`admin_token` or `mcp_token`) before upgrading.
+/// bearer token (`admin_token`, `mcp_token`, or a live run's token from
+/// `run_tokens`) before upgrading.
 pub async fn serve_ws_listener_authenticated(listener: TcpListener, auth: IpcAuth) {
     let auth = Arc::new(auth);
     loop {
@@ -348,7 +351,9 @@ async fn serve_ws_socket(
                 {
                     Some(auth.mcp_service.clone())
                 } else {
-                    None
+                    auth.run_tokens
+                        .as_ref()
+                        .and_then(|tokens| tokens.service(presented))
                 }
             });
             let Some(service) = service else {

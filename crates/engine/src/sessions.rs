@@ -105,6 +105,11 @@ struct RuntimeConfig {
     sandbox: harness_proto::SandboxLevel,
     auto_approve: bool,
     worktree: Option<harness_proto::WorktreeSpec>,
+    /// The digest of the MCP servers the run was handed in its frame
+    /// (`mcp_agents::fingerprint`; empty for none and for every agent
+    /// Harness doesn't hand servers). A different set replaces a parked
+    /// run at the next message (mcp-agents A8).
+    mcp: String,
 }
 
 impl RuntimeConfig {
@@ -118,7 +123,21 @@ impl RuntimeConfig {
             sandbox: request.sandbox,
             auto_approve: request.auto_approve,
             worktree: request.worktree.clone(),
+            mcp: String::new(),
         }
+    }
+
+    /// This configuration, for a run handed the set `mcp` digests.
+    fn with_mcp(mut self, mcp: String) -> Self {
+        self.mcp = mcp;
+        self
+    }
+
+    /// Whether a run with this configuration still has the handed set
+    /// `current` digests; none (it couldn't be told, or the agent is
+    /// handed nothing in its frame) keeps the run.
+    fn same_mcp(&self, current: Option<&str>) -> bool {
+        current.is_none_or(|current| self.mcp == current)
     }
 
     /// `steers_attachments`: the harness delivers a steer's images to the
@@ -130,7 +149,10 @@ impl RuntimeConfig {
         steers_attachments: bool,
     ) -> bool {
         (steers_attachments || request.attachments.is_empty())
-            && self == &Self::from_request(harness_id, request)
+            && Self {
+                mcp: String::new(),
+                ..self.clone()
+            } == Self::from_request(harness_id, request)
     }
 }
 
@@ -173,6 +195,10 @@ struct RunHandle {
     /// or "question dismissed"). The run task takes it when the turn ends,
     /// to explain a stop that landed right after an answer (#149).
     stop_reason: Arc<Mutex<Option<String>>>,
+    /// The token of this run's own narrow tool server (an agent handed
+    /// servers in its frame; mcp-agents A7): good while this handle is
+    /// the chat's run, a parked one included, and never after.
+    agent_token: Option<String>,
 }
 
 /// One accepted-but-unconfirmed steer: enough to re-dispatch it verbatim.
@@ -375,6 +401,10 @@ struct Inner {
     /// Agents' MCP server proposals waiting on the person, and each chat's
     /// repeat rule (`crate::mcp_propose`). Memory only.
     mcp_proposals: crate::mcp_propose::Proposals,
+    /// The person's user-level MCP servers the agents other than graff are
+    /// handed (`crate::mcp_agents`; wired at engine assembly, absent in
+    /// bare tests, which hand nothing).
+    mcp_agents: OnceLock<Arc<crate::mcp_agents::HandedSets>>,
     /// chat_id → when the current wait on the user began. Leaving the wait
     /// moves `started_at` forward by its length, so the elapsed timer bills
     /// only the agent's work, never the user's think-time.
@@ -462,6 +492,7 @@ impl SessionsEngine {
                 statuses: Mutex::new(HashMap::new()),
                 background_open: Mutex::new(HashMap::new()),
                 mcp_proposals: crate::mcp_propose::Proposals::default(),
+                mcp_agents: OnceLock::new(),
                 awaiting_since: Mutex::new(HashMap::new()),
                 tool_progress: Mutex::new(HashMap::new()),
                 sessions_tx,
@@ -729,12 +760,16 @@ impl SessionsEngine {
         {
             request.turn_origin = TurnOrigin::Peer;
         }
+        // mcp-agents A8: a parked agent handed servers in its frame keeps
+        // them; a different set at this message replaces it.
+        let current_mcp = self.current_mcp(chat_id, harness_id, &request.cwd).await;
         let routed = lock(&self.inner.runs).get(chat_id).map(|h| {
             (
                 h.run_id.clone(),
                 h.steerable,
                 h.runtime_config
-                    .can_route(harness_id, &request, h.steers_attachments),
+                    .can_route(harness_id, &request, h.steers_attachments)
+                    && h.runtime_config.same_mcp(current_mcp.as_deref()),
                 h.steer_tx.clone(),
                 h.routed_steers.clone(),
             )
@@ -962,6 +997,8 @@ impl SessionsEngine {
             interrupt: interrupt_token.clone(),
             mcp_servers,
         };
+        let (controls, agent_token, handed_mcp) =
+            self.hand_mcp(controls, harness_id, &request.cwd).await;
 
         lock(&self.inner.runs).insert(
             chat_id.to_string(),
@@ -969,7 +1006,8 @@ impl SessionsEngine {
                 run_id: run_id.clone(),
                 steerable: harness.supports_steering_for(&request),
                 steers_attachments: harness.steers_attachments(),
-                runtime_config: RuntimeConfig::from_request(harness_id, &request),
+                runtime_config: RuntimeConfig::from_request(harness_id, &request)
+                    .with_mcp(handed_mcp),
                 steer_tx,
                 interrupt_token,
                 cancel: cancel_tx,
@@ -982,6 +1020,7 @@ impl SessionsEngine {
                 harness: harness.clone(),
                 turn_interrupted: Arc::new(std::sync::atomic::AtomicBool::new(false)),
                 stop_reason: Arc::new(Mutex::new(None)),
+                agent_token,
             },
         );
         self.set_status(chat_id, SessionStatus::Working, true);
@@ -1330,6 +1369,37 @@ impl SessionsEngine {
     /// Agents' MCP server proposals on this engine (`ProposeMcpServer`).
     pub fn mcp_proposals(&self) -> &crate::mcp_propose::Proposals {
         &self.inner.mcp_proposals
+    }
+
+    /// Wire the handed MCP servers (called once at engine assembly).
+    pub fn set_mcp_agents(&self, sets: Arc<crate::mcp_agents::HandedSets>) {
+        let _ = self.inner.mcp_agents.set(sets);
+    }
+
+    /// The handed MCP servers' rules, when wired.
+    pub fn mcp_agents(&self) -> Option<&Arc<crate::mcp_agents::HandedSets>> {
+        self.inner.mcp_agents.get()
+    }
+
+    /// The agent of `chat_id`'s run (running or parked), if it has one.
+    pub fn run_harness(&self, chat_id: &str) -> Option<HarnessId> {
+        lock(&self.inner.runs)
+            .get(chat_id)
+            .map(|h| h.runtime_config.harness_id)
+    }
+
+    /// The chat whose live run (a parked one included) holds `token`, its
+    /// own narrow tool server's token; none for any other string.
+    pub fn agent_token_chat(&self, token: &str) -> Option<String> {
+        if token.is_empty() {
+            return None;
+        }
+        lock(&self.inner.runs).iter().find_map(|(chat_id, h)| {
+            h.agent_token
+                .as_deref()
+                .filter(|own| harness_rpc::constant_time_eq(own.as_bytes(), token.as_bytes()))
+                .map(|_| chat_id.clone())
+        })
     }
 
     /// Raise a human-only question of the engine's own (not the harness's)
@@ -1871,6 +1941,58 @@ impl SessionsEngine {
             }
         }))
         .await;
+    }
+
+    /// The digest of what `harness` would be handed now in `cwd`, when
+    /// `chat_id` has a run of it to route to and the agent is handed
+    /// servers in its frame; none otherwise, or when it can't be told.
+    async fn current_mcp(&self, chat_id: &str, harness_id: HarnessId, cwd: &str) -> Option<String> {
+        let sets = self.inner.mcp_agents.get()?;
+        if !harness_proto::mcp_agents::hands_in_frame(harness_id) {
+            return None;
+        }
+        let parked = lock(&self.inner.runs)
+            .get(chat_id)
+            .is_some_and(|h| h.runtime_config.harness_id == harness_id);
+        if !parked {
+            return None;
+        }
+        let cwd = (!cwd.is_empty()).then(|| std::path::Path::new(cwd));
+        sets.for_run(harness_id, cwd).await.map(|h| h.fingerprint)
+    }
+
+    /// A run of an agent handed servers in its frame (mcp-agents A5, A7):
+    /// the person's user-level servers join its controls, and its origin
+    /// carries a token of its own run instead of the engine's (only while
+    /// the engine serves the IPC MCP tier). Returns the controls, that
+    /// token, and the handed set's digest. graff and the rest: unchanged.
+    async fn hand_mcp(
+        &self,
+        mut controls: RunControls,
+        harness_id: HarnessId,
+        cwd: &str,
+    ) -> (RunControls, Option<String>, String) {
+        if !harness_proto::mcp_agents::hands_in_frame(harness_id) {
+            return (controls, None, String::new());
+        }
+        let handed = match self.inner.mcp_agents.get() {
+            Some(sets) => {
+                let cwd = (!cwd.is_empty()).then(|| std::path::Path::new(cwd));
+                sets.for_run(harness_id, cwd).await.unwrap_or_default()
+            }
+            None => crate::mcp_agents::Handed::default(),
+        };
+        controls.mcp_servers.extend(handed.servers);
+        let token = self
+            .inner
+            .ipc_mcp_token
+            .get()
+            .is_some()
+            .then(crate::new_ipc_token);
+        if let Some(origin) = controls.origin.as_mut() {
+            origin.ipc_token = token.clone();
+        }
+        (controls, token, handed.fingerprint)
     }
 
     fn is_live(&self, chat_id: &str, run_id: &str) -> bool {

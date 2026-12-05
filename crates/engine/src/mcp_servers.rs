@@ -15,7 +15,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use harness_proto::mcp_paste::{
-    MASK, McpAddPreview, McpAddPreviewReply, McpPasteError, McpPasteErrorCode, McpServerDraft,
+    McpAddPreview, McpAddPreviewReply, McpPasteError, McpPasteErrorCode, McpServerDraft,
     McpServerScope, bad_name_error, parse_mcp_paste, preview_notes, valid_server_name,
 };
 use harness_proto::{McpServerList, McpServerRow, McpServerVerb};
@@ -35,7 +35,17 @@ pub async fn list(
     cwd: Option<&Path>,
     names: &[String],
 ) -> Result<Vec<McpServerRow>, EngineError> {
-    let out = run("status", names, graff_home, cwd, STATUS_TIMEOUT).await?;
+    list_within(graff_home, cwd, names, STATUS_TIMEOUT).await
+}
+
+/// [`list`], given up on after `timeout`.
+pub async fn list_within(
+    graff_home: &Path,
+    cwd: Option<&Path>,
+    names: &[String],
+    timeout: Duration,
+) -> Result<Vec<McpServerRow>, EngineError> {
+    let out = run("status", names, graff_home, cwd, timeout).await?;
     parse(&out)
 }
 
@@ -292,6 +302,7 @@ fn unchecked_row(draft: &McpServerDraft, scope: McpServerScope) -> McpServerRow 
         auth: String::new(),
         tool_count: 0,
         tools: Vec::new(),
+        agents: Vec::new(),
     }
 }
 
@@ -362,88 +373,13 @@ async fn write_through_graff(graff_home: &Path, entry: &PendingAdd) -> Result<()
     )))
 }
 
-/// `text` with every secret value of `drafts` replaced by the mask: in
-/// each spelling another program may echo it in (see [`spellings`]), and
-/// each long word of one, in case only part of it is echoed.
+/// `text` with every secret value of `drafts` replaced by the mask (the
+/// shared rule, [`harness_proto::mcp_paste::mask_secret_values`]).
 fn mask_secrets(text: &str, drafts: &[McpServerDraft]) -> String {
-    let mut secrets: Vec<String> = Vec::new();
-    for value in drafts.iter().flat_map(McpServerDraft::secret_values) {
-        for (spelling, split) in spellings(value) {
-            if split {
-                secrets.extend(
-                    spelling
-                        .split_whitespace()
-                        .filter(|w| w.len() >= 6)
-                        .map(String::from),
-                );
-            }
-            secrets.push(spelling);
-        }
-    }
-    secrets.retain(|s| !s.is_empty());
-    secrets.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
-    secrets.dedup();
-    let mut out = text.to_string();
-    for secret in secrets {
-        out = out.replace(&secret, MASK);
-    }
-    out
-}
-
-/// The ways a secret can come back in another program's words, and whether
-/// its long words are masked alone too: as pasted, percent-decoded (with a
-/// `+` kept, and read as a space), percent-encoded, and JSON-escaped.
-fn spellings(value: &str) -> Vec<(String, bool)> {
-    let mut out = vec![(value.to_string(), true)];
-    if let Some(decoded) = percent_decoded(value) {
-        out.push((decoded.replace('+', " "), false));
-        out.push((decoded, true));
-    }
-    out.push((percent_encoded(value), true));
-    if let Ok(quoted) = serde_json::to_string(value) {
-        let escaped = &quoted[1..quoted.len() - 1];
-        out.push((escaped.to_string(), true));
-    }
-    out
-}
-
-/// `value` with each `%XX` decoded; none when it has none or the result
-/// isn't text.
-fn percent_decoded(value: &str) -> Option<String> {
-    if !value.contains('%') {
-        return None;
-    }
-    let bytes = value.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        let hex = |b: u8| (b as char).to_digit(16);
-        match (bytes[i], bytes.get(i + 1), bytes.get(i + 2)) {
-            (b'%', Some(&h), Some(&l)) if hex(h).is_some() && hex(l).is_some() => {
-                out.push((hex(h)? * 16 + hex(l)?) as u8);
-                i += 3;
-            }
-            (b, _, _) => {
-                out.push(b);
-                i += 1;
-            }
-        }
-    }
-    String::from_utf8(out).ok()
-}
-
-/// `value` with every byte but an unreserved one (`A-Z a-z 0-9 - . _ ~`)
-/// written `%XX`.
-fn percent_encoded(value: &str) -> String {
-    let mut out = String::with_capacity(value.len());
-    for b in value.bytes() {
-        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
-            out.push(b as char);
-        } else {
-            out.push_str(&format!("%{b:02X}"));
-        }
-    }
-    out
+    harness_proto::mcp_paste::mask_secret_values(
+        text,
+        drafts.iter().flat_map(McpServerDraft::secret_values),
+    )
 }
 
 /// `RemoveMcpServer`: deletes `name` from the scope's config file (the

@@ -1199,7 +1199,6 @@ pub struct AcpHarness {
     executable: Option<PathBuf>,
     /// Test seam: the `harness` program the narrow tool server entry runs
     /// (`harness mcp`) for agents other than graff (mcp-agents A6).
-    #[allow(dead_code)] // STUB (mcp-agents): read once the entry is built.
     mcp_bridge: Option<PathBuf>,
     /// Override of the agent's on-disk sessions root (grok's
     /// `~/.grok/sessions`), where subagent transcripts are tailed from.
@@ -1551,7 +1550,6 @@ impl AcpHarness {
     /// the one found beside the running app.
     #[doc(hidden)]
     pub fn with_mcp_bridge_program(mut self, path: impl Into<PathBuf>) -> Self {
-        // STUB (mcp-agents): stored, not yet read.
         self.mcp_bridge = Some(path.into());
         self
     }
@@ -2664,6 +2662,9 @@ impl Harness for AcpHarness {
             }
         }
         let (event_tx, event_rx) = mpsc::channel::<Result<AgentEvent, HarnessError>>(256);
+        // mcp-agents: what an agent echoes of a handed value is masked.
+        let handed_secrets =
+            agent_mcp::HandedSecrets::of(&controls.mcp_servers, controls.origin.as_ref());
         let session = Session {
             child,
             scratch,
@@ -2687,6 +2688,8 @@ impl Harness for AcpHarness {
             kill_grace: self.kill_grace,
             handshake_timeout: self.handshake_timeout,
             stderr_tail,
+            mcp_bridge: self.mcp_bridge.clone(),
+            handed_secrets: handed_secrets.clone(),
         };
         if let Some(init) = preview_init {
             tokio::spawn(preview::run(session, init, self.preview_targets.clone()));
@@ -2698,6 +2701,13 @@ impl Harness for AcpHarness {
             rx.recv().await.map(|ev| (ev, rx))
         })
         .boxed();
+        let events = if handed_secrets.is_empty() {
+            events
+        } else {
+            events
+                .map(move |ev| ev.map(|ev| handed_secrets.mask_event(ev)))
+                .boxed()
+        };
         Ok(if self.spec.id == HarnessId::Antigravity {
             system_message::strip_system_message_echoes(events)
         } else {
@@ -2734,6 +2744,10 @@ struct Session {
     kill_grace: Duration,
     handshake_timeout: Duration,
     stderr_tail: crate::StderrTail,
+    /// Test seam: the narrow tool server's program (mcp-agents).
+    mcp_bridge: Option<PathBuf>,
+    /// The values the run was handed, masked in what the agent says back.
+    handed_secrets: agent_mcp::HandedSecrets,
 }
 
 fn graff_draft_subagents_enabled() -> bool {
@@ -3514,9 +3528,9 @@ fn prompt_turn(
     })
 }
 
-/// `session/new`'s `mcpServers`: Harness's own stdio servers (`base`, from
-/// [`harness_mcp_servers`]) and then the run's HTTP servers (the browse
-/// relay), the latter only for an agent that advertised
+/// `session/new`'s `mcpServers`: Harness's own stdio servers (`base`), then
+/// the run's servers in order: a command (`stdio`, which every ACP agent
+/// takes) always, a remote server only for an agent that advertised
 /// `agentCapabilities.mcpCapabilities.http`.
 fn session_mcp_servers(base: Value, init: &Value, servers: &[crate::McpServer]) -> Value {
     let mut all = match base {
@@ -3527,28 +3541,32 @@ fn session_mcp_servers(base: Value, init: &Value, servers: &[crate::McpServer]) 
         .pointer("/agentCapabilities/mcpCapabilities/http")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    if !http {
-        if !servers.is_empty() {
-            tracing::debug!(target: "harness_adapters::acp", "agent takes no HTTP MCP servers; skipping {}", servers.len());
+    let pairs = |list: &[(String, String)]| -> Vec<Value> {
+        list.iter()
+            .map(|(name, value)| json!({ "name": name, "value": value }))
+            .collect()
+    };
+    let mut skipped = 0usize;
+    for server in servers {
+        match &server.command {
+            Some(command) => all.push(json!({
+                "name": server.name,
+                "command": command.program,
+                "args": command.args,
+                "env": pairs(&command.env),
+            })),
+            None if http => all.push(json!({
+                "type": "http",
+                "name": server.name,
+                "url": server.url,
+                "headers": pairs(&server.headers),
+            })),
+            None => skipped += 1,
         }
-        return Value::Array(all);
     }
-    // STUB (mcp-agents): a command the run hands on (`stdio`) isn't given
-    // yet; the implementer gives it to every ACP agent (stdio is the one
-    // transport every agent must take).
-    let remote = servers.iter().filter(|server| server.command.is_none());
-    all.extend(remote.map(|server| {
-        json!({
-            "type": "http",
-            "name": server.name,
-            "url": server.url,
-            "headers": server
-                .headers
-                .iter()
-                .map(|(name, value)| json!({ "name": name, "value": value }))
-                .collect::<Vec<_>>(),
-        })
-    }));
+    if skipped > 0 {
+        tracing::debug!(target: "harness_adapters::acp", "agent takes no HTTP MCP servers; skipping {skipped}");
+    }
     Value::Array(all)
 }
 
@@ -4271,6 +4289,8 @@ async fn run_session(session: Session) {
         kill_grace,
         handshake_timeout,
         stderr_tail,
+        mcp_bridge,
+        handed_secrets,
     } = session;
     let ask_permission = asks_permission(&request);
     let RunControls {
@@ -4314,8 +4334,10 @@ async fn run_session(session: Session) {
 
         let session_params = json!({
             "cwd": request.cwd,
-            "mcpServers": session_mcp_servers(
-                harness_mcp_servers(harness, origin.as_ref()),
+            "mcpServers": agent_mcp::session_servers(
+                harness,
+                origin.as_ref(),
+                mcp_bridge.as_deref(),
                 &init,
                 &mcp_servers,
             ),
@@ -4342,6 +4364,7 @@ async fn run_session(session: Session) {
                 }
                 // Other agents retain their missing/foreign-session fallback.
                 Err(e) => {
+                    let e = handed_secrets.mask(&e.to_string());
                     tracing::debug!(
                         target: "harness_adapters::acp",
                         "session/load failed (starting fresh): {e}"
@@ -4694,6 +4717,7 @@ async fn run_session(session: Session) {
                             None => e.to_string(),
                         },
                     };
+                    let error = handed_secrets.mask(&error);
                     tracing::warn!(target: "harness_adapters::acp", %error, "agent setup failed");
                     let _ = event_tx
                         .send(Ok(AgentEvent::Done {
@@ -5846,7 +5870,11 @@ async fn run_session(session: Session) {
                 .send(Ok(AgentEvent::Done {
                     status: DoneStatus::Errored,
                     result: None,
-                    error: Some(crate::crash_message(agent_name, status, &stderr_tail)),
+                    error: Some(handed_secrets.mask(&crate::crash_message(
+                        agent_name,
+                        status,
+                        &stderr_tail,
+                    ))),
                     session_id: Some(session_id.clone()),
                 }))
                 .await;

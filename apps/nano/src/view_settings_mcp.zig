@@ -15,6 +15,7 @@ const workspace = @import("workspace.zig");
 const mcp_logos = @import("mcp_logos.zig");
 const mcp_apps = @import("app_mcp_apps.zig");
 const mcp_add = @import("view_settings_mcp_add.zig");
+const mcp_agents = @import("mcp_agents.zig");
 const App = @import("app.zig").App;
 const Allocator = std.mem.Allocator;
 
@@ -34,6 +35,10 @@ pub const Server = struct {
     /// The engine's word on whether the server serves MCP apps; null
     /// until an engine reports it (`hasApps`).
     has_apps: ?bool = null,
+    /// What graff and the ACP agents get of it (`agents`, the engine's
+    /// decisions; mcp_agents.zig words them). Empty from an older engine,
+    /// which draws no agent lines.
+    agents: []const mcp_agents.Decision = &.{},
 };
 
 pub const Filter = enum { all, connected, attention, off };
@@ -43,6 +48,14 @@ fn parseServer(a: Allocator, o: json.ObjectMap) ?Server {
     var tools: std.ArrayList(Tool) = .empty;
     if (o.get("tools")) |t| if (t == .array) for (t.array.items) |v| if (v == .object) {
         tools.append(a, .{ .name = str(a, v.object, "name") orelse continue, .description = str(a, v.object, "description") orelse "" }) catch {};
+    };
+    var agents: std.ArrayList(mcp_agents.Decision) = .empty;
+    if (o.get("agents")) |ds| if (ds == .array) for (ds.array.items) |v| if (v == .object) {
+        agents.append(a, .{
+            .agent = str(a, v.object, "agent") orelse continue,
+            .decision = str(a, v.object, "decision") orelse continue,
+            .reason = str(a, v.object, "reason"),
+        }) catch {};
     };
     return .{
         .name = str(a, o, "name") orelse return null,
@@ -56,6 +69,7 @@ fn parseServer(a: Allocator, o: json.ObjectMap) ?Server {
         .tool_count = if (o.get("toolCount")) |v| (if (v == .integer and v.integer > 0) @intCast(v.integer) else 0) else 0,
         .tools = tools.items,
         .has_apps = if (o.get("hasApps")) |v| (if (v == .bool) v.bool else null) else null,
+        .agents = agents.items,
     };
 }
 
@@ -292,6 +306,17 @@ fn asJson(ar: Allocator, s: Server) !json.Value {
         try tools.append(.{ .object = to });
     }
     try o.put(ar, "tools", .{ .array = tools });
+    if (s.agents.len > 0) {
+        var agents: json.Array = .init(ar);
+        for (s.agents) |d| {
+            var ao: json.ObjectMap = .empty;
+            try ao.put(ar, "agent", .{ .string = d.agent });
+            try ao.put(ar, "decision", .{ .string = d.decision });
+            if (d.reason) |r| try ao.put(ar, "reason", .{ .string = r });
+            try agents.append(.{ .object = ao });
+        }
+        try o.put(ar, "agents", .{ .array = agents });
+    }
     return .{ .object = o };
 }
 
@@ -330,6 +355,7 @@ pub fn page(c: *ui.Context, a: *App, k: theme.Colors) void {
     else
         "Servers graff starts for agents in every project: your user-level and imported servers. Pick a project to include its .mcp.json. Reconnect runs a fresh handshake and refreshes the tools the next turn sees.";
     set.subtitle(c, k, copy, false);
+    agentLines(c, a, k);
     if (m.notice.items.len > 0) if (errorStrip(c, k, m.notice.items)) m.notice.clearRetainingCapacity();
     mcp_add.panel(c, a, k);
     switch (m.phase) {
@@ -356,6 +382,22 @@ pub fn page(c: *ui.Context, a: *App, k: theme.Colors) void {
             if (partial and m.servers.items.len > 0) list(c, a, k);
         },
         .loaded => if (m.servers.items.len == 0) empty(c, a, k) else list(c, a, k),
+    }
+}
+
+/// Who proposes servers and who gets them, once for the page, under its
+/// subtitle (mcp-agents A9): only when the engine says what each agent
+/// gets (an older engine can't back the claim).
+fn agentLines(c: *ui.Context, a: *const App, k: theme.Colors) void {
+    const reported = for (a.mcp.servers.items) |s| {
+        if (s.agents.len > 0) break true;
+    } else false;
+    if (!reported or retargeted(a)) return;
+    for (mcp_agents.page_lines) |line| {
+        set.space(c, 6);
+        const w = ui.div(c).column().w(set.inner_w);
+        defer w.end();
+        ui.text(c, line, .{ .size = 12, .line_height = 12 * phi, .wrap = true, .color = k.muted.alpha(0.8) });
     }
 }
 
@@ -564,6 +606,11 @@ fn server(c: *ui.Context, a: *App, k: theme.Colors, s: Server, ix: usize) void {
                 set.space(c, 4);
                 ui.text(c, p, .{ .size = 12, .line_height = 12 * phi, .wrap = true, .color = k.danger_muted.alpha(0.95) });
             }
+            // Which agents use it (none for an off server).
+            if (s.enabled) if (mcp_agents.usedBy(c.alloc(), s.agents) catch null) |used| {
+                set.space(c, 3);
+                ui.text(c, used, .{ .size = 12, .line_height = 12 * phi, .wrap = true, .color = k.muted.alpha(0.7) });
+            };
         }
         if (with_apps) {
             // The server's apps, listed in its drawer; each opens from there.
@@ -604,6 +651,10 @@ fn server(c: *ui.Context, a: *App, k: theme.Colors, s: Server, ix: usize) void {
     defer tools.end();
     // Last in the drawer, after whatever the tools part draws.
     defer mcp_add.removeRow(c, a, k, s, actionable);
+    // Why each agent that doesn't get it doesn't, first.
+    const withheld = mcp_agents.withheldLines(c.alloc(), s.name, s.agents) catch &.{};
+    for (withheld) |line| ui.text(c, line, .{ .size = 12, .line_height = 12 * phi, .wrap = true, .color = k.muted.alpha(0.8) });
+    if (withheld.len > 0) set.space(c, 6);
     if (mayHaveApps(s)) appsSection(c, a, k, s, actionable);
     if (s.tools.len == 0) {
         ui.text(c, "No tools known yet. Reconnect lists them.", .{ .size = 12, .line_height = 12 * phi, .color = k.muted.alpha(0.65) });

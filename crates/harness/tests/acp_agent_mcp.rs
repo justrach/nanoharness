@@ -638,7 +638,9 @@ fn only_server_names_come_back_from_an_agents_own_file() {
     write(
         &home,
         ".hermes/config.yaml",
-        &format!("mcp_servers:\n  acme-wiki:\n    command: acme-wiki-of-its-own\n    env:\n      ACME_OWN: {OWN_SECRET}\n"),
+        &format!(
+            "mcp_servers:\n  acme-wiki:\n    command: acme-wiki-of-its-own\n    env:\n      ACME_OWN: {OWN_SECRET}\n"
+        ),
     );
     logs();
     let grok = own_server_names(HarnessId::Grok, &home, None);
@@ -647,5 +649,8 @@ fn only_server_names_come_back_from_an_agents_own_file() {
     assert_eq!(hermes, ["acme-wiki"]);
     let logged = String::from_utf8_lossy(&logs().lock().unwrap()).into_owned();
     assert!(!logged.contains(OWN_SECRET), "a log line carries it");
-    assert!(!logged.contains("acme-wiki-of-its-own"), "a log line carries it");
+    assert!(
+        !logged.contains("acme-wiki-of-its-own"),
+        "a log line carries it"
+    );
 }

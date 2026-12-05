@@ -1269,6 +1269,92 @@ impl McpServerDraft {
     }
 }
 
+/// `text` with every one of `values` replaced by the mask: in each
+/// spelling another program may echo it in (see [`spellings`]), and each
+/// long word of one, in case only part of it is echoed. For what a
+/// program that was handed secrets says back (graff's error text, an
+/// agent's error or crash), before a person or a log sees it.
+pub fn mask_secret_values<'a>(text: &str, values: impl IntoIterator<Item = &'a str>) -> String {
+    let mut secrets: Vec<String> = Vec::new();
+    for value in values {
+        for (spelling, split) in spellings(value) {
+            if split {
+                secrets.extend(
+                    spelling
+                        .split_whitespace()
+                        .filter(|w| w.len() >= 6)
+                        .map(String::from),
+                );
+            }
+            secrets.push(spelling);
+        }
+    }
+    secrets.retain(|s| !s.is_empty());
+    secrets.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+    secrets.dedup();
+    let mut out = text.to_string();
+    for secret in secrets {
+        out = out.replace(&secret, MASK);
+    }
+    out
+}
+
+/// The ways a secret can come back in another program's words, and whether
+/// its long words are masked alone too: as pasted, percent-decoded (with a
+/// `+` kept, and read as a space), percent-encoded, and JSON-escaped.
+fn spellings(value: &str) -> Vec<(String, bool)> {
+    let mut out = vec![(value.to_string(), true)];
+    if let Some(decoded) = percent_decoded(value) {
+        out.push((decoded.replace('+', " "), false));
+        out.push((decoded, true));
+    }
+    out.push((percent_encoded(value), true));
+    if let Ok(quoted) = serde_json::to_string(value) {
+        let escaped = &quoted[1..quoted.len() - 1];
+        out.push((escaped.to_string(), true));
+    }
+    out
+}
+
+/// `value` with each `%XX` decoded; none when it has none or the result
+/// isn't text.
+fn percent_decoded(value: &str) -> Option<String> {
+    if !value.contains('%') {
+        return None;
+    }
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let hex = |b: u8| (b as char).to_digit(16);
+        match (bytes[i], bytes.get(i + 1), bytes.get(i + 2)) {
+            (b'%', Some(&h), Some(&l)) if hex(h).is_some() && hex(l).is_some() => {
+                out.push((hex(h)? * 16 + hex(l)?) as u8);
+                i += 3;
+            }
+            (b, _, _) => {
+                out.push(b);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+/// `value` with every byte but an unreserved one (`A-Z a-z 0-9 - . _ ~`)
+/// written `%XX`.
+fn percent_encoded(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for b in value.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
 /// What a preview of `drafts` saved at `scope` warns about, in this order:
 /// `RunsCommand`, then `SecretsInProjectFile`.
 pub fn preview_notes(drafts: &[McpServerDraft], scope: McpServerScope) -> Vec<McpPreviewNote> {

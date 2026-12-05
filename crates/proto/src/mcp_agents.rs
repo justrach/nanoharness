@@ -12,14 +12,12 @@
 //! slice, off, graff reads it itself, not user-level (project, imported,
 //! session, unknown), a reserved name, an OAuth sign-in, HTTP the agent
 //! doesn't take, the agent's own server of that name; else give.
-//!
-//! STUB (test author): the wire types and constants are written in full;
-//! every function returns a wrong value until the implementer writes it.
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use crate::HarnessId;
-use crate::mcp_paste::McpServerDraft;
+use crate::mcp_paste::{McpDraftTransport, McpServerDraft};
 
 /// The environment variable that narrows `harness mcp`'s catalog, and its
 /// one value: only `propose_mcp_server` (A6).
@@ -134,51 +132,253 @@ pub struct AgentContext<'a> {
     pub http_advertised: Option<bool>,
 }
 
+/// The agents Settings words decisions for, in the order it names them:
+/// graff, then the ACP agents Harness hands servers to.
+pub const SETTINGS_AGENTS: [HarnessId; 5] = [
+    HarnessId::Graff,
+    HarnessId::Grok,
+    HarnessId::Devin,
+    HarnessId::Hermes,
+    HarnessId::Antigravity,
+];
+
+/// The agent's name as a person reads it.
+pub fn agent_name(agent: HarnessId) -> &'static str {
+    match agent {
+        HarnessId::ClaudeCode => "Claude Code",
+        HarnessId::Codex => "Codex",
+        HarnessId::Cursor => "Cursor",
+        HarnessId::Devin => "Devin",
+        HarnessId::Grok => "Grok",
+        HarnessId::Hermes => "Hermes",
+        HarnessId::Graff => "graff",
+        HarnessId::Pi => "Pi",
+        HarnessId::Opencode => "OpenCode",
+        HarnessId::Antigravity => "Antigravity",
+        HarnessId::Exo => "Exo",
+        HarnessId::Mock => "Mock",
+    }
+}
+
 /// What Harness knows about `agent`.
 pub fn support(agent: HarnessId) -> AgentSupport {
-    // STUB: every agent reads as one Harness can't hand anything.
+    let (mechanism, http, login) = match agent {
+        HarnessId::Graff => (Mechanism::ReadsFiles, HttpSupport::Yes, None),
+        HarnessId::Grok => (
+            Mechanism::AcpFrame,
+            HttpSupport::Advertised,
+            Some("grok mcp login {name}"),
+        ),
+        HarnessId::Devin => (
+            Mechanism::AcpFrame,
+            HttpSupport::Advertised,
+            Some("devin mcp login {name}"),
+        ),
+        HarnessId::Hermes | HarnessId::Antigravity => (Mechanism::AcpFrame, HttpSupport::No, None),
+        HarnessId::Exo | HarnessId::Mock => (Mechanism::None, HttpSupport::No, None),
+        HarnessId::ClaudeCode
+        | HarnessId::Codex
+        | HarnessId::Cursor
+        | HarnessId::Opencode
+        | HarnessId::Pi => (Mechanism::Later, HttpSupport::No, None),
+    };
     AgentSupport {
         id: agent,
-        name: String::new(),
-        mechanism: Mechanism::None,
-        http: HttpSupport::No,
-        proposes: false,
-        login: None,
+        name: agent_name(agent).to_string(),
+        mechanism,
+        http,
+        proposes: matches!(mechanism, Mechanism::ReadsFiles | Mechanism::AcpFrame),
+        login: login.map(str::to_string),
     }
+}
+
+/// Whether Harness hands `agent` servers in its ACP frame (and the narrow
+/// tool server with a run token).
+pub fn hands_in_frame(agent: HarnessId) -> bool {
+    support(agent).mechanism == Mechanism::AcpFrame
 }
 
 /// What `agent` gets of `server`.
 pub fn decide(server: &ServerFacts<'_>, agent: HarnessId, ctx: &AgentContext<'_>) -> Decision {
-    let _ = (server, agent, ctx);
-    // STUB
-    Decision::Withhold {
-        reason: Reason::NoMechanism,
+    let withhold = |reason| Decision::Withhold { reason };
+    let agent_support = support(agent);
+    match agent_support.mechanism {
+        Mechanism::None => return withhold(Reason::NoMechanism),
+        Mechanism::Later => return withhold(Reason::NotYet),
+        Mechanism::ReadsFiles | Mechanism::AcpFrame => {}
     }
+    if !server.enabled {
+        return withhold(Reason::Off);
+    }
+    if agent_support.mechanism == Mechanism::ReadsFiles {
+        return Decision::ReadsItself;
+    }
+    match server.source {
+        "global" => {}
+        "project" => return withhold(Reason::ProjectScope),
+        "imported" => return withhold(Reason::Imported),
+        "session" => return withhold(Reason::Session),
+        _ => return withhold(Reason::UnknownSource),
+    }
+    if RESERVED_NAMES.contains(&server.name) {
+        return withhold(Reason::ReservedName);
+    }
+    if server.auth == "oauth" {
+        return withhold(Reason::SignIn);
+    }
+    if server.transport == "http" {
+        let takes = match agent_support.http {
+            HttpSupport::Yes => true,
+            HttpSupport::No => false,
+            // Before the handshake (Settings, the engine) it may; the
+            // adapter keeps the advertised gate for the frame itself.
+            HttpSupport::Advertised => ctx.http_advertised != Some(false),
+        };
+        if !takes {
+            return withhold(Reason::NoHttp);
+        }
+    }
+    if ctx.own_names.iter().any(|own| own == server.name) {
+        return withhold(Reason::AgentHasOwn);
+    }
+    Decision::Give
 }
 
 /// The clause after "Not given to <agent>: " (the vector's `clauses`,
 /// filled in), without its full stop.
 pub fn clause(agent: HarnessId, server: &str, reason: Reason) -> String {
-    let _ = (agent, server, reason);
-    // STUB
-    String::new()
+    let who = agent_name(agent);
+    match reason {
+        Reason::NoMechanism => format!("Harness can't hand MCP servers to {who}"),
+        Reason::NotYet => format!("Harness doesn't hand {who} MCP servers yet"),
+        Reason::Off => "it's switched off".to_string(),
+        Reason::ProjectScope => "it's saved in a project, and Harness gives agents other than \
+             graff only your user-level servers"
+            .to_string(),
+        Reason::Imported => "graff brought it in from another agent's settings".to_string(),
+        Reason::Session => "graff added it for one session only".to_string(),
+        Reason::UnknownSource => "Harness can't tell where it's saved".to_string(),
+        Reason::ReservedName => format!("Harness already gives agents a server called {server}"),
+        Reason::SignIn => match support(agent).login {
+            Some(login) => format!(
+                "it needs a sign-in, which {who} keeps itself; add it to {who} and sign in \
+                 with {}",
+                login.replace("{name}", server)
+            ),
+            None => format!(
+                "it needs a sign-in, which {who} keeps itself; add it in {who}'s own \
+                 settings and sign in there"
+            ),
+        },
+        Reason::NoHttp => format!("it's reached over HTTP, which {who} doesn't take"),
+        Reason::AgentHasOwn => {
+            format!("{who} has its own server called {server} and uses that one")
+        }
+    }
 }
+
+/// `a`, `a and b`, `a, b and c`: how a list is said.
+pub fn join_words<S: AsRef<str>>(items: &[S]) -> String {
+    match items {
+        [] => String::new(),
+        [one] => one.as_ref().to_string(),
+        [rest @ .., last] => format!(
+            "{} and {}",
+            rest.iter()
+                .map(|s| s.as_ref())
+                .collect::<Vec<_>>()
+                .join(", "),
+            last.as_ref()
+        ),
+    }
+}
+
+const REACH_TAIL: &str =
+    "reach you from the next message in this chat, when Harness starts you again.";
 
 /// What the tool tells `agent` after the person added `servers` (each
 /// with what that agent gets of it): the words that replace "from your
 /// next step". None for graff, which picks up a new server itself, and
 /// for the test agent.
 pub fn reach_words(agent: HarnessId, servers: &[(&str, Decision)]) -> Option<String> {
-    let _ = (agent, servers);
-    // STUB
-    None
+    if support(agent).mechanism != Mechanism::AcpFrame || servers.is_empty() {
+        return None;
+    }
+    let given: Vec<&str> = servers
+        .iter()
+        .filter(|(_, d)| matches!(d, Decision::Give))
+        .map(|(n, _)| *n)
+        .collect();
+    let mut parts = Vec::new();
+    if !given.is_empty() {
+        parts.push(if given.len() == servers.len() {
+            if given.len() == 1 {
+                format!("Its tools {REACH_TAIL}")
+            } else {
+                format!("Their tools {REACH_TAIL}")
+            }
+        } else {
+            format!("The tools of {} {REACH_TAIL}", join_words(&given))
+        });
+    }
+    for (name, d) in servers {
+        let reason = match d {
+            Decision::Give => continue,
+            // An agent handed servers in its frame never reads the file
+            // itself; say nothing rather than something untrue.
+            Decision::ReadsItself => continue,
+            Decision::Withhold { reason } => *reason,
+        };
+        parts.push(format!(
+            "{name} isn't given to you: {}.",
+            clause(agent, name, reason)
+        ));
+    }
+    (!parts.is_empty()).then(|| parts.join(" "))
 }
 
 /// A digest of the servers handed to a run, for the runtime's
 /// configuration: the same for the same set in any order, different when
 /// any name or value differs, empty for none, and never holding a value.
 pub fn fingerprint(servers: &[McpServerDraft]) -> String {
-    let _ = servers;
-    // STUB
-    String::new()
+    if servers.is_empty() {
+        return String::new();
+    }
+    let mut sorted: Vec<&McpServerDraft> = servers.iter().collect();
+    sorted.sort_by(|a, b| a.name.cmp(&b.name));
+    let mut hash = Sha256::new();
+    // Every field length-prefixed, so no two sets share an encoding.
+    let mut field = |bytes: &[u8]| {
+        hash.update((bytes.len() as u64).to_le_bytes());
+        hash.update(bytes);
+    };
+    for server in sorted {
+        field(server.name.as_bytes());
+        match &server.transport {
+            McpDraftTransport::Stdio { command, args, env } => {
+                field(b"stdio");
+                field(command.as_bytes());
+                field(&(args.len() as u64).to_le_bytes());
+                for arg in args {
+                    field(arg.as_bytes());
+                }
+                field(&(env.len() as u64).to_le_bytes());
+                for (key, value) in env {
+                    field(key.as_bytes());
+                    field(value.expose().as_bytes());
+                }
+            }
+            McpDraftTransport::Http { url, headers } => {
+                field(b"http");
+                field(url.as_bytes());
+                field(&(headers.len() as u64).to_le_bytes());
+                for (key, value) in headers {
+                    field(key.as_bytes());
+                    field(value.expose().as_bytes());
+                }
+            }
+        }
+    }
+    let digest = hash.finalize();
+    digest.iter().map(|b| format!("{b:02x}")).collect()
 }

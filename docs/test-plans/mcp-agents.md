@@ -432,6 +432,52 @@ implementation.
 - `docs/mcp.md` `:72-75` is stale (it says every harness launches with an
   empty config); rewrite it with the per-agent table.
 
+## What the implementer did beyond the plan (reviewer-overturnable)
+
+The orchestrator's rulings on the open questions, each an ordinary default
+a reviewer may overturn (A2, A6 and B1 are still for the owner): 1. project
+servers are not handed (A2); 2. the narrow server only proposes (A6); 3. B1
+stands, and the card shows "Saves to ~/.codegraff/mcp.json" with the usual
+user-level note; 4. a graff that hangs or fails hands nothing, silent in the
+chat (a log line without values); 5. Settings always names graff and the
+four ACP agents; 6. `EngineCore::ipc_auth` builds the listener's bearers and
+EA-14 tests it; 7. graff keeps its engine-wide token and file fallback; 8.
+an agent config that doesn't read is no names, so everything is handed and
+the agent's own merge decides ("Not verified" 9).
+
+- **graff's states are reused**, keyed by the user file's SHA-256 and for at
+  most 30 s (`mcp_agents::STATUS_REUSE`): the fingerprint is worked out on
+  every message to a parked Grok, Devin, Hermes or Antigravity, from the
+  user file (read every time), the agent's own names (read every time) and
+  the cached states. A changed user file asks graff again. Asking graff is
+  bounded at 3 s (`STATUS_BOUND`). EA-16 holds the shape.
+- **When the set can't be told** (graff failed or hung, the user file
+  doesn't read) a parked run is kept, not replaced: a passing graff failure
+  must not restart an agent without its servers. A fresh start is handed
+  nothing.
+- **B1 applies to the agents handed servers in their frame** (Grok, Devin,
+  Hermes, Antigravity), not to every agent other than graff: the test agent
+  (slice 2's suite) keeps slice 2's project default.
+- **A run token lives as long as its `RunHandle`**: liveness is "this handle
+  is the chat's run" (`SessionsEngine::agent_token_chat`), so nothing is
+  added to `remove_run` (#330's hunk); a connection opened during the run is
+  refused once the run ends (`AgentRunRpc` checks on every call). Tokens are
+  minted only while the engine serves the IPC MCP tier.
+- **An off server gets no "Not given" line** (its row already says it is
+  off), matching the vector's empty `withheld` for acme-off.
+- **Rows from Check all, an action, Remove and Add carry `agents` too**, so
+  the lines don't vanish after an action (Add's with the user-level own
+  names only: its reply has no project folder).
+- **A narrowed `harness mcp` answers `initialize` with its own short
+  instructions** (the full ones describe tools it doesn't offer).
+- **Masking** moved slice 1's `mask_secrets` rule to
+  `harness_proto::mcp_paste::mask_secret_values`, shared by the engine and
+  the ACP adapter (which masks `Done`/`Error` events, the setup failure log
+  line and the `session/load` fallback with the run's handed values and its
+  token).
+- **The ACP v2 preview path is unchanged**: only graff runs it; a non-graff
+  agent there would get nothing of Harness's (fail closed).
+
 ## Later slices (no tests here)
 
 - **Slice 4: Claude Code and Codex.** Mechanism: Claude `--mcp-config` with
@@ -504,6 +550,12 @@ implementation.
 8. That `graff mcp status --json`'s `source` is `global` for every server
    in the user file, and `auth: oauth` for every server that needs a
    sign-in.
+9. What each agent does with a handed server whose name its own config
+   also has, when that config didn't read (Harness then hands it).
+10. ZU-1 as written can't pass: the vector gives acme-calendar and
+    acme-project the same line, "Used by graff", so it is drawn twice while
+    the test asks each row's line to be drawn once (and four rows in all).
+    The implementer left it failing for the test author to correct.
 
 ## Commands
 

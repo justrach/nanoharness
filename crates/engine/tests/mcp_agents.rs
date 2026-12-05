@@ -1270,7 +1270,11 @@ async fn a_bad_entry_or_a_file_past_the_paste_limits_drops_nothing_else() {
         pads.push(name);
     }
     let text = config.to_string();
-    assert!(text.len() > 64 * 1024, "past the paste limit: {}", text.len());
+    assert!(
+        text.len() > 64 * 1024,
+        "past the paste limit: {}",
+        text.len()
+    );
     std::fs::write(graff_home().join(".codegraff/mcp.json"), text).unwrap();
     graff_status(rows);
 

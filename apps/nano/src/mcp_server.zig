@@ -30,6 +30,13 @@ const Value = json.Value;
 pub const protocol_versions = [_][]const u8{ "2025-06-18", "2025-03-26", "2024-11-05" };
 pub const latest_protocol = "2025-06-18";
 
+/// A narrowed server's (an agent other than graff, mcp-agents A6).
+pub const propose_instructions =
+    "This Harness tool server offers one tool, `propose_mcp_server`: it asks the person " ++
+    "in this chat to add an MCP server to their settings. Only the person can add it.";
+/// A server whose profile this build doesn't know: it offers nothing.
+pub const none_instructions = "This Harness tool server offers no tools to this agent.";
+
 pub const instructions =
     "Harness runs coding agents in chats, each hosted on a device inside a project " ++
     "(a folder on that device). These tools operate the local Harness engine: " ++
@@ -70,7 +77,11 @@ pub const Config = struct {
         }.f;
         return .{
             .ipc_port = if (env.get("HARNESS_IPC_PORT")) |p| std.fmt.parseInt(u16, p, 10) catch 27664 else 27664,
-            .origin = .{ .chat_id = read(env, "HARNESS_CHAT_ID"), .device_id = read(env, "HARNESS_DEVICE_ID") },
+            .origin = .{
+                .chat_id = read(env, "HARNESS_CHAT_ID"),
+                .device_id = read(env, "HARNESS_DEVICE_ID"),
+                .profile = tools.profile.fromEnv(env.get(tools.profile.env_name)),
+            },
             .home = env.get("HOME"),
             .graff_executable = env.get("GRAFF_EXECUTABLE"),
             .ipc_token = read(env, "HARNESS_IPC_TOKEN"),
@@ -120,7 +131,11 @@ pub fn handleRequest(t: *tools.Tools, a: Allocator, id: Value, method: []const u
         try r.put("protocolVersion", u.s(version));
         try r.put("capabilities", caps.value());
         try r.put("serverInfo", info.value());
-        try r.put("instructions", u.s(instructions));
+        try r.put("instructions", u.s(switch (t.origin.profile) {
+            .full => instructions,
+            .propose => propose_instructions,
+            .none => none_instructions,
+        }));
         return okResponse(a, id, r.value());
     }
     if (eq(u8, method, "ping")) return okResponse(a, id, u.obj(a).value());
@@ -356,6 +371,7 @@ pub fn serveStdio(gpa: Allocator, io: Io, env: *const std.process.Environ.Map) !
     const data_dir = @import("engine_cli.zig").resolveDataDir(gpa, io, env) catch null;
     defer if (data_dir) |d| gpa.free(d);
     try ws_link.setAuth(data_dir, config.ipc_token);
+    ws_link.profile = config.origin.profile;
     const graff = try peer.graffExecutable(arena, io, config.graff_executable, config.home);
     var graff_peer: peer.GraffPeer = .{ .io = io, .graff = graff };
     var graff_bots: tools.bots.GraffBots = .{ .io = io, .graff = graff };

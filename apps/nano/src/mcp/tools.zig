@@ -90,12 +90,14 @@ pub const Tools = struct {
 
     /// `tools/list`: the catalog, without `show_image`/`show_visual` /
     /// `create_artifact`/`update_artifact`/`propose_mcp_server` when there
-    /// is no origin chat (nobody to publish to or to ask).
+    /// is no origin chat (nobody to publish to or to ask), and only what the
+    /// server's profile offers (mcp/profile.zig).
     pub fn list(self: *const Tools, a: Allocator) !Value {
         const all = try json.parseFromSliceLeaky(Value, a, catalog_json, .{});
         var out = u.arr(a);
         for (all.array.items) |t| {
             const name = u.str(t, "name").?;
+            if (!profile.allows(self.origin.profile, name)) continue;
             if (self.origin.chat_id == null and isChatOnlyTool(name)) continue;
             try out.append(t);
         }
@@ -117,6 +119,12 @@ pub const Tools = struct {
     }
 
     pub fn call(self: *Tools, a: Allocator, name: []const u8, args: Value) !Outcome {
+        // A narrowed server runs only what it lists, and says so without
+        // asking the engine anything.
+        if (!profile.allows(self.origin.profile, name)) return .{ .err = try std.fmt.allocPrint(a, "{s} isn't offered to this agent. This Harness tool server only offers {s}.", .{ name, switch (self.origin.profile) {
+            .propose => profile.propose_tool,
+            .full, .none => "nothing",
+        } }) };
         var c: Ctx = .{ .t = self, .a = a };
         const v = dispatch(&c, name, args) catch |err| switch (err) {
             error.ToolFailed => return .{ .err = c.msg },

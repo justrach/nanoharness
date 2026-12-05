@@ -20,9 +20,11 @@ const ws = @import("../ws.zig");
 /// before; a narrowed server (an agent other than graff) never reads a
 /// token file at all. Owned by `gpa`.
 pub fn toolServerToken(gpa: Allocator, io: Io, explicit_token: ?[]const u8, data_dir: ?[]const u8, port: u16, profile: @import("profile.zig").Profile) ?[]u8 {
-    _ = profile;
-    // STUB (mcp-agents): every profile falls back to the files.
-    return ws.resolveIpcToken(gpa, io, explicit_token, data_dir, port, true);
+    return switch (profile) {
+        .full => ws.resolveIpcToken(gpa, io, explicit_token, data_dir, port, true),
+        // Its run's token or none: the files hold broader ones.
+        .propose, .none => ws.resolveIpcToken(gpa, io, explicit_token, null, port, true),
+    };
 }
 
 /// A unary reply, or the error text the tools surface.
@@ -146,6 +148,9 @@ pub const WsEngine = struct {
     live_readers: usize = 0,
     data_dir: ?[]u8 = null,
     explicit_token: ?[]u8 = null,
+    /// What this tool server offers: a narrowed one never reads a token
+    /// file (`toolServerToken`).
+    profile: @import("profile.zig").Profile = .full,
 
     const Slot = struct {
         generation: u64,
@@ -258,7 +263,7 @@ pub const WsEngine = struct {
         self.dialing = true;
         self.mutex.unlock(self.io);
 
-        const tok = ws.resolveIpcToken(self.gpa, self.io, self.explicit_token, self.data_dir, self.port, true);
+        const tok = toolServerToken(self.gpa, self.io, self.explicit_token, self.data_dir, self.port, self.profile);
         defer if (tok) |t| self.gpa.free(t);
         const dialed = ws.Client.connectWithBearer(self.gpa, self.io, self.port, "/", tok);
 
