@@ -265,6 +265,8 @@ struct Seen {
     request: RunRequest,
     origin: Option<RunOrigin>,
     servers: Vec<McpServer>,
+    /// The run's interrupt: cancelled once the engine stops the run.
+    interrupt: harness_adapters::CancellationToken,
 }
 
 /// A steerable agent registered under `id` that records each run and stays
@@ -344,6 +346,7 @@ impl Harness for RecordingAgent {
             request: request.clone(),
             origin: controls.origin.clone(),
             servers: controls.mcp_servers.clone(),
+            interrupt: controls.interrupt.clone(),
         });
         let interrupt = controls.interrupt.clone();
         tokio::spawn(async move {
@@ -1844,5 +1847,62 @@ async fn a_states_answer_that_lands_after_a_change_through_harness_is_not_reused
         ["acme-board"],
         "the next start was handed acme-wiki from graff's answer from before the switch"
     );
+    w.shutdown().await;
+}
+
+/// A6 (third visit, deterministic: graff answers when the test opens its
+/// gate): two messages racing into a chat with no run, while the first's
+/// start waits on graff for the handed set. Never two runtimes driving
+/// one chat: when both are dispatched, one run drives the chat and any
+/// other is stopped, not left running where no Stop reaches it.
+#[tokio::test]
+async fn two_messages_racing_into_a_chat_leave_one_run_driving_it() {
+    let w = World::new().await;
+    let gate = graff_home().join("status-gate");
+    std::fs::write(
+        graff_home().join("status-gated.json"),
+        json!({ "version": 1, "servers": status_rows() }).to_string(),
+    )
+    .unwrap();
+    let made = std::process::Command::new("mkfifo")
+        .arg(&gate)
+        .status()
+        .expect("mkfifo runs");
+    assert!(made.success(), "the gate is made");
+    let asked = graff_status_calls();
+    let first = w
+        .core
+        .sessions
+        .dispatch(CHAT, HarnessId::Grok, run_request(&w.project), None);
+    let second = w
+        .core
+        .sessions
+        .dispatch(CHAT, HarnessId::Grok, run_request(&w.project), None);
+    let release = async {
+        wait_for(
+            || graff_status_calls() > asked,
+            "graff to be asked for its states",
+        )
+        .await;
+        std::fs::write(&gate, "go\n").unwrap();
+        std::fs::remove_file(&gate).unwrap();
+    };
+    let (first, second, ()) = tokio::join!(first, second, release);
+    let (first, second) = (first.unwrap(), second.unwrap());
+    let started = if first == second { 1 } else { 2 };
+    let agent = w.agent(HarnessId::Grok);
+    wait_for(|| agent.runs().len() == started, "each run to start").await;
+    wait_for(
+        || {
+            agent
+                .runs()
+                .iter()
+                .filter(|seen| !seen.interrupt.is_cancelled())
+                .count()
+                == 1
+        },
+        "one run, and only one, to drive the chat (the other is never stopped)",
+    )
+    .await;
     w.shutdown().await;
 }
