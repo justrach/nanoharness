@@ -1242,6 +1242,47 @@ fn a11yItem(c: *ui.Context, label: []const u8) ?ui.A11yItem {
     return null;
 }
 
+// B9 (mcp-agents, third visit; DESIGN rule 3, one action, one control):
+// a row has no Apps button, since its drawer's apps section does the same.
+// Opening the drawer lists the server's apps, as the row button did, by
+// pointer or by keyboard (the disclosure is a control of its own).
+test "mcp agents ui: a row has no Apps button; opening its drawer lists its apps, by pointer or keyboard" {
+    const Harness = @import("tests_ui_tab_strip.zig").Harness;
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    try openAppScene(&h,
+        \\[{"resourceUri":"ui://demo-board/board.html","title":"Demo board","toolNames":["show_board"]}]
+    );
+    try testing.expect(a11yItem(&h.t.ctx, "Apps") == null);
+    for (h.t.ctx.nodes.items) |node| switch (node.content) {
+        .text => |tx| try testing.expect(!std.mem.eql(u8, tx.str, "Apps")),
+        else => {},
+    };
+    // By pointer: the row opens and its apps are listed.
+    const before = h.a.engine.sent.items.len;
+    try h.t.clickText("demo-board");
+    h.t.advance(0.2);
+    try testing.expect(h.a.mcp.open.contains("demo-board"));
+    var listed = false;
+    for (h.a.engine.sent.items[before..]) |frame| if (std.mem.indexOf(u8, frame, "McpAppList") != null and std.mem.indexOf(u8, frame, "demo-board") != null) {
+        listed = true;
+    };
+    try testing.expect(listed);
+    try testing.expect(h.t.hasText("Demo board"));
+    // Closed, then opened by keyboard.
+    try h.t.clickText("demo-board");
+    h.t.advance(0.2);
+    try testing.expect(!h.a.mcp.open.contains("demo-board"));
+    const disclosure = a11yItem(&h.t.ctx, "Show demo-board's details") orelse return error.MissingDisclosureControl;
+    h.t.ctx.focus = disclosure.id;
+    h.t.ctx.keyboard_modality = true;
+    h.t.key(.enter);
+    h.t.advance(0.2);
+    try testing.expect(h.a.mcp.open.contains("demo-board"));
+    try testing.expect(h.t.hasText("Demo board"));
+}
+
 test "settings audit MCP Apps shows only on enabled, signed-in HTTP servers, with a tooltip and a 32pt target" {
     const Harness = @import("tests_ui_tab_strip.zig").Harness;
     var h: Harness = undefined;

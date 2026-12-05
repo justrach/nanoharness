@@ -61,6 +61,17 @@ fn listReply(ar: std.mem.Allocator, v: json.Value, with_agents: bool) ![]const u
     return out.items;
 }
 
+/// The vector's two page lines, `{project}` filled with the page's project
+/// (third visit, B1).
+fn pageLines(ar: std.mem.Allocator, h: *Harness, v: json.Value) ![2][]const u8 {
+    const p = @import("view_settings_mcp.zig").project(&h.a) orelse return error.NoProject;
+    const page = v.object.get("page").?.array.items;
+    return .{
+        try std.mem.replaceOwned(u8, ar, page[0].string, "{project}", p.name),
+        page[1].string,
+    };
+}
+
 fn openPage(h: *Harness, scene: []const u8) !void {
     h.a.select("a", "local-project");
     // A second page in one test replaces the first one's replies.
@@ -238,8 +249,8 @@ test "mcp agents ui: a row's drawer says why each agent that doesn't get it does
             const text = l.object.get("text").?.string;
             try expectDrawnOnce(&h, text);
             try testing.expectEqual(@as(?f32, 12), sizeOf(&h, text));
-            // A sign-in's command, on its own line (ZD-3 checks how).
-            if (l.object.get("command")) |cmd| try expectDrawnOnce(&h, cmd.string);
+            // A sign-in's commands, under it (ZD-3 checks how).
+            if (l.object.get("commands")) |cmds| for (cmds.array.items) |cmd| try expectDrawnOnce(&h, cmd.string);
         }
         try openRow(&h, name);
     }
@@ -254,15 +265,15 @@ test "mcp agents ui: the page says once which agents propose servers and which g
     try h.init(true);
     defer h.deinit();
     try openPage(&h, try listReply(ar, v, true));
-    const page = v.object.get("page").?.array.items;
+    const page = try pageLines(ar, &h, v);
     for (page) |line| {
-        try expectDrawnOnce(&h, line.string);
-        const size = sizeOf(&h, line.string).?;
+        try expectDrawnOnce(&h, line);
+        const size = sizeOf(&h, line).?;
         try testing.expect(size == 11 or size == 12 or size == 13);
     }
     h.a.view.full_screen = true;
     h.t.settle(1);
-    for (page) |line| try expectDrawnOnce(&h, line.string);
+    for (page) |line| try expectDrawnOnce(&h, line);
 }
 
 test "mcp agents ui: an engine that doesn't say what agents get draws no agent lines at all" {
@@ -277,7 +288,7 @@ test "mcp agents ui: an engine that doesn't say what agents get draws no agent l
     try testing.expect(h.t.findText("acme-wiki") != null);
     try testing.expectEqual(@as(usize, 0), startsWithCount(&h, "Used by "));
     try testing.expectEqual(@as(usize, 0), startsWithCount(&h, "Not given to "));
-    for (v.object.get("page").?.array.items) |line| try testing.expectEqual(@as(usize, 0), countText(&h, line.string));
+    for (try pageLines(ar, &h, v)) |line| try testing.expectEqual(@as(usize, 0), countText(&h, line));
     // The positive half, so this isn't vacuous on a build without the lines.
     try openPage(&h, try listReply(ar, v, true));
     try testing.expect(startsWithCount(&h, "Used by ") > 0);
@@ -461,7 +472,7 @@ fn surfaceUnder(h: *Harness, at: u32, base: ui.Color) ui.Color {
 /// page line, against the surface it's drawn on (the Design Canvas's own
 /// measure); the number below 4.5:1, each printed. `checked` counts those
 /// measured.
-fn lowContrast(h: *Harness, prefixes: []const []const u8, page: []const json.Value, dark: bool, checked: *usize) usize {
+fn lowContrast(h: *Harness, prefixes: []const []const u8, page: []const []const u8, dark: bool, checked: *usize) usize {
     const canvas = @import("design_canvas.zig");
     const base = @import("theme.zig").colors(dark).background;
     var low: usize = 0;
@@ -469,7 +480,7 @@ fn lowContrast(h: *Harness, prefixes: []const []const u8, page: []const json.Val
         .text => |tx| {
             var ours = false;
             for (prefixes) |p| ours = ours or std.mem.startsWith(u8, tx.str, p);
-            for (page) |p| ours = ours or std.mem.eql(u8, p.string, tx.str);
+            for (page) |p| ours = ours or std.mem.eql(u8, p, tx.str);
             if (!ours) continue;
             checked.* += 1;
             const m = canvas.measure(tx.str, tx.color, surfaceUnder(h, @intCast(i), base));
@@ -492,7 +503,6 @@ test "mcp agents ui: the agent lines reach 4.5 to 1 on their surface in Light an
     defer arena.deinit();
     const ar = arena.allocator();
     const v = try loadVector(ar);
-    const page = v.object.get("page").?.array.items;
     var low: usize = 0;
     for ([_]bool{ false, true }) |dark| {
         var h: Harness = undefined;
@@ -500,11 +510,12 @@ test "mcp agents ui: the agent lines reach 4.5 to 1 on their surface in Light an
         defer h.deinit();
         h.a.settings.setText("surface", "opaque");
         try openPage(&h, try listReply(ar, v, true));
+        const page = try pageLines(ar, &h, v);
         // Away from every row, so none is drawn hovered.
         h.t.moveTo(2, 2);
         h.t.advance(0.3);
         var rows: usize = 0;
-        low += lowContrast(&h, &.{"Used by "}, page, dark, &rows);
+        low += lowContrast(&h, &.{"Used by "}, &page, dark, &rows);
         // The four rows' lines (the page's lines, once drawn, too).
         try testing.expect(rows >= 4);
         // Each drawer's lines, one drawer open at a time.
@@ -517,8 +528,23 @@ test "mcp agents ui: the agent lines reach 4.5 to 1 on their surface in Light an
             try openRow(&h, name);
         }
         try testing.expect(lines >= 3);
+        // Third visit (B4): the drawer's headings, "Other agents" and
+        // "Available tools", are text a person reads too.
+        try openPage(&h, try boardWithTools(ar, v));
+        try openRow(&h, "acme-board");
+        h.t.moveTo(2, 2);
+        h.t.advance(0.3);
+        var headings: usize = 0;
+        low += lowContrast(&h, &.{ "Other agents", "Available tools" }, &.{}, dark, &headings);
+        try testing.expect(headings >= 2);
     }
     try testing.expectEqual(@as(usize, 0), low);
+}
+
+/// A page of acme-board alone, with one tool and the vector's `agents`.
+fn boardWithTools(ar: std.mem.Allocator, v: json.Value) ![]const u8 {
+    const board = try std.fmt.allocPrint(ar, "{{\"name\":\"acme-board\",\"source\":\"global\",\"transport\":\"http\",\"origin\":\"https://board.example.test\",\"enabled\":true,\"state\":\"ready\",\"auth\":\"bearer\",\"hasApps\":false,\"toolCount\":1,\"tools\":[{{\"name\":\"list_cards\",\"description\":\"List cards\"}}],\"agents\":{s}}}", .{try agentsOf(ar, vectorRow(v, "acme-board"))});
+    return std.fmt.allocPrint(ar, "{{\"ListMcpServers\":[{s}]}}", .{board});
 }
 
 /// Whether node `at` lies inside a box with id `id`.
@@ -563,13 +589,13 @@ test "mcp agents ui: a sign-in's command is drawn on its own line in mono and co
         dumpTexts(&h, "Not given to");
         return error.TestUnexpectedResult;
     }
-    for ([_][2][]const u8{
-        .{ "Not given to Grok: Grok keeps its own sign-in. Add it to Grok, then run:", "grok mcp login acme-calendar" },
-        .{ "Not given to Devin: Devin keeps its own sign-in. Add it to Devin, then run:", "devin mcp login acme-calendar" },
-    }) |pair| {
-        const sentence = try rectOf(&h, pair[0]);
-        const cmd_at = textNode(&h, pair[1]) orelse {
-            std.debug.print("the command isn't drawn as its own text: \"{s}\"\n", .{pair[1]});
+    // Third visit (B5): Grok and Devin share one sentence, each command a
+    // chip of its own under it.
+    const sentence_text = "Not given to Grok or Devin: each keeps its own sign-in. Add acme-calendar to each, then run:";
+    const sentence = try rectOf(&h, sentence_text);
+    for ([_][]const u8{ "grok mcp login acme-calendar", "devin mcp login acme-calendar" }) |command| {
+        const cmd_at = textNode(&h, command) orelse {
+            std.debug.print("the command isn't drawn as its own text: \"{s}\"\n", .{command});
             return error.TextNotDrawn;
         };
         const cmd = h.t.ctx.nodes.items[cmd_at];
@@ -578,10 +604,10 @@ test "mcp agents ui: a sign-in's command is drawn on its own line in mono and co
         try testing.expect(cmd.rect.y >= sentence.y + sentence.h - 0.5);
         h.t.click(cmd.rect.x + cmd.rect.w / 2, cmd.rect.y + cmd.rect.h / 2);
         h.t.frame();
-        try testing.expectEqualStrings(pair[1], h.t.clipboard.items);
+        try testing.expectEqualStrings(command, h.t.clipboard.items);
         const fb = h.a.mcp.copy_feedback;
         try testing.expect(fb.active(fb.button, h.t.ctx.time));
-        const box = insideId(&h, textNode(&h, pair[1]).?, fb.button) orelse {
+        const box = insideId(&h, textNode(&h, command).?, fb.button) orelse {
             std.debug.print("the copy feedback isn't on the command's box\n", .{});
             return error.TestUnexpectedResult;
         };
@@ -640,10 +666,8 @@ test "mcp agents ui: the page explains itself in three lines: the subtitle, who 
     try h.init(false);
     defer h.deinit();
     try openPage(&h, try listReply(ar, v, true));
-    const p = @import("view_settings_mcp.zig").project(&h.a) orelse return error.NoProject;
-    const subtitle = try std.fmt.allocPrint(ar, "Servers your agents use in {s}: this project's .mcp.json plus your user-level and imported servers. Reconnect refreshes the tools the next turn sees.", .{p.name});
-    const page = v.object.get("page").?.array.items;
-    const want = [_][]const u8{ subtitle, page[0].string, page[1].string };
+    // Third visit (B1): the vector's two lines, nothing else.
+    const want = try pageLines(ar, &h, v);
     // The page's title (16 pt), not the sidebar's entry of the same name.
     const header = for (h.t.ctx.nodes.items) |node| switch (node.content) {
         .text => |tx| if (std.mem.eql(u8, tx.str, "MCP servers") and tx.style.size == 16) break node.rect,
@@ -692,18 +716,6 @@ fn startingWithin(h: *Harness, root: u32, prefix: []const u8) ?u32 {
     return null;
 }
 
-/// The smallest box holding the text at `at` and every one of `labels`.
-fn rowHolding(h: *Harness, at: u32, labels: []const []const u8) ?u32 {
-    var row = h.t.ctx.nodes.items[at].parent;
-    while (row != none) : (row = h.t.ctx.nodes.items[row].parent) {
-        const all = for (labels) |l| {
-            if (countIn(h, row, l, false) == 0) break false;
-        } else true;
-        if (all) return row;
-    }
-    return null;
-}
-
 // ZD-6 (S7): at the narrowest window (760 px), a long name, a long `npx`
 // command and a long URL's host are cut with an ellipsis inside their
 // column and never run under the row's buttons: Apps and Reconnect, Sign
@@ -725,7 +737,7 @@ test "mcp agents ui: a long name or origin is cut with an ellipsis before the ro
     const Case = struct { name: []const u8, origin: []const u8, buttons: []const []const u8 };
     const cases = [_]Case{
         .{ .name = "stdio" ++ long, .origin = npx, .buttons = &.{"Reconnect"} },
-        .{ .name = "apps" ++ long, .origin = host, .buttons = &.{ "Apps", "Reconnect" } },
+        .{ .name = "apps" ++ long, .origin = host, .buttons = &.{"Reconnect"} },
         .{ .name = "signin" ++ long, .origin = host, .buttons = &.{ "Sign in", "Reconnect" } },
     };
     const rows = [_][]const u8{
@@ -740,17 +752,12 @@ test "mcp agents ui: a long name or origin is cut with an ellipsis before the ro
     for (cases) |case| {
         const prefix = case.name[0 .. std.mem.indexOfScalar(u8, case.name, '-').? + 5];
         const name_at = startingWith(&h, prefix) orelse return error.NoSuchRow;
-        const row = rowHolding(&h, name_at, case.buttons) orelse {
+        const row = rowBox(&h, name_at) orelse return error.NoSuchRow;
+        // Where the row's first button begins: its controls, by name (third
+        // visit: Reconnect may be drawn as its icon alone).
+        const left = buttonsLeft(&h, row, case.buttons) orelse {
             std.debug.print("{s}: no row holds its buttons\n", .{case.name});
             return error.NoButtonsInRow;
-        };
-        // Where the row's first button begins.
-        var left: f32 = std.math.floatMax(f32);
-        for (h.t.ctx.nodes.items, 0..) |node, i| switch (node.content) {
-            .text => |tx| for (case.buttons) |b| if (std.mem.eql(u8, tx.str, b) and within(&h, @intCast(i), row)) {
-                left = @min(left, h.t.ctx.nodes.items[node.parent].rect.x);
-            },
-            else => {},
         };
         for ([_][]const u8{ case.name, case.origin }) |full| {
             const at = startingWithin(&h, row, full[0..12]) orelse {
@@ -767,6 +774,34 @@ test "mcp agents ui: a long name or origin is cut with an ellipsis before the ro
         }
     }
     try testing.expectEqual(@as(usize, 0), bad);
+}
+
+/// The row's box holding the text at `at`: the bordered card a server is
+/// drawn in.
+fn rowBox(h: *Harness, at: u32) ?u32 {
+    var i = h.t.ctx.nodes.items[at].parent;
+    while (i != none) : (i = h.t.ctx.nodes.items[i].parent) {
+        const st = h.t.ctx.nodes.items[i].style;
+        if (st.border != null and st.border_width == 1 and st.radius == 12) return i;
+    }
+    return null;
+}
+
+/// The left edge of the first of `row`'s controls whose accessible name
+/// starts with one of `names`; none when there is none.
+fn buttonsLeft(h: *Harness, row: u32, names: []const []const u8) ?f32 {
+    const rr = h.t.ctx.nodes.items[row].rect;
+    var left: ?f32 = null;
+    for (h.t.ctx.a11y_items.items) |item| {
+        const named = for (names) |n| {
+            if (std.mem.startsWith(u8, item.label, n)) break true;
+        } else false;
+        if (!named) continue;
+        const r = h.t.ctx.rects.get(item.id) orelse continue;
+        if (r.y < rr.y or r.y + r.h > rr.y + rr.h) continue;
+        left = @min(left orelse r.x, r.x);
+    }
+    return left;
 }
 
 /// The first text node starting with `prefix`.
@@ -890,5 +925,293 @@ test "mcp agents ui: a drawer says Saved to with the path in the mono face" {
             return error.TestUnexpectedResult;
         }
         try openRow(&h, case[0]);
+    }
+}
+
+// ------------------------------------------------------------ third visit
+// docs/test-plans/mcp-agents.md, "Third visit": the second design review
+// of the page (B1 to B9), each pinned here.
+
+// ZD-11 (B1): what Reconnect does is said where Reconnect is, in its
+// tooltip, not in the page's copy.
+test "mcp agents ui: Reconnect's tooltip says it refreshes the tools the next turn sees" {
+    if (!@import("view_tooltip.zig").has) return;
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    const v = try loadVector(ar);
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    try openPage(&h, try listReply(ar, v, true));
+    const item = for (h.t.ctx.a11y_items.items) |it| {
+        if (std.mem.startsWith(u8, it.label, "Reconnect")) break it;
+    } else return error.NoReconnect;
+    const rect = h.t.ctx.rects.get(item.id) orelse return error.MissingControlRect;
+    h.t.moveTo(rect.x + rect.w / 2, rect.y + rect.h / 2);
+    h.t.advance(0.75);
+    const tip = h.t.tooltipText() orelse {
+        std.debug.print("Reconnect has no tooltip\n", .{});
+        return error.TestUnexpectedResult;
+    };
+    try testing.expectEqualStrings(v.object.get("reconnectTip").?.string, tip);
+    try testing.expect(!h.t.containsText("Reconnect refreshes"));
+}
+
+/// A row as JSON with a source and an origin of its own.
+fn sourcedRow(ar: std.mem.Allocator, name: []const u8, source: []const u8, transport: []const u8, origin: []const u8, state: []const u8, agents: []const u8) ![]const u8 {
+    return std.fmt.allocPrint(ar, "{{\"name\":\"{s}\",\"source\":\"{s}\",\"transport\":\"{s}\",\"origin\":\"{s}\",\"enabled\":true,\"state\":\"{s}\",\"auth\":\"none\",\"toolCount\":0,\"tools\":[],\"hasApps\":false,\"agents\":{s}}}", .{ name, source, transport, origin, state, agents });
+}
+
+// ZD-12 (B2): at the narrowest window (760 px) every row is laid out by
+// one rule: its name, its scope pill and its host (or "stdio") on its first
+// line, the pill never dropped and a host never cut below 8 characters;
+// before either would give, Reconnect is its icon alone (a 32 px target,
+// named and tipped "Reconnect <name>").
+test "mcp agents ui: in the narrowest window every row keeps its scope and at least 8 characters of its host" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    const v = try loadVector(ar);
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    const agents_json = try agentsOf(ar, vectorRow(v, "acme-wiki"));
+    const Case = struct { name: []const u8, source: []const u8, badge: []const u8 };
+    const cases = [_]Case{
+        .{ .name = "acme-wiki", .source = "global", .badge = "stdio" },
+        .{ .name = "acme-board", .source = "global", .badge = "board.example.test" },
+        .{ .name = "acme-calendar", .source = "global", .badge = "calendar.example.test" },
+        .{ .name = "acme-project", .source = "project", .badge = "stdio" },
+    };
+    const rows = [_][]const u8{
+        try sourcedRow(ar, "acme-wiki", "global", "stdio", "acme-wiki-mcp", "on_demand", agents_json),
+        try sourcedRow(ar, "acme-board", "global", "http", "https://board.example.test/mcp", "ready", agents_json),
+        try sourcedRow(ar, "acme-calendar", "global", "http", "https://calendar.example.test/mcp", "needs_login", agents_json),
+        try sourcedRow(ar, "acme-project", "project", "stdio", "acme-project-mcp", "on_demand", agents_json),
+    };
+    try openPage(&h, try std.fmt.allocPrint(ar, "{{\"ListMcpServers\":[{s},{s},{s},{s}]}}", .{ rows[0], rows[1], rows[2], rows[3] }));
+    h.t.resize(760, 900);
+    h.t.settle(1);
+    var bad: usize = 0;
+    for (cases) |case| {
+        const name_at = startingWith(&h, case.name[0..6]) orelse return error.NoSuchRow;
+        const row = rowBox(&h, name_at) orelse return error.NoSuchRow;
+        const name_r = h.t.ctx.nodes.items[name_at].rect;
+        const mid = name_r.y + name_r.h / 2;
+        // The scope pill, on the name's line.
+        if (startingWithin(&h, row, case.source)) |at| {
+            const r = h.t.ctx.nodes.items[at].rect;
+            if (@abs(r.y + r.h / 2 - mid) > 4) {
+                std.debug.print("{s}: its scope pill isn't on the name's line\n", .{case.name});
+                bad += 1;
+            }
+        } else {
+            std.debug.print("{s}: its scope pill ({s}) was dropped\n", .{ case.name, case.source });
+            bad += 1;
+        }
+        // The host (or "stdio"), on the name's line, 8 characters at least.
+        if (startingWithin(&h, row, case.badge[0..@min(case.badge.len, 5)])) |at| {
+            const node = h.t.ctx.nodes.items[at];
+            const str = node.content.text.str;
+            const kept = if (std.mem.endsWith(u8, str, "…")) str.len - "…".len else if (node.content.text.style.truncate == .ellipsis) visibleChars(&h, at) else str.len;
+            if (@abs(node.rect.y + node.rect.h / 2 - mid) > 4) {
+                std.debug.print("{s}: \"{s}\" isn't on the name's line\n", .{ case.name, str });
+                bad += 1;
+            } else if (kept < @min(case.badge.len, 8)) {
+                std.debug.print("{s}: \"{s}\" is cut to {d} characters (want 8 at least)\n", .{ case.name, str, kept });
+                bad += 1;
+            }
+        } else {
+            std.debug.print("{s}: its host ({s}) isn't drawn\n", .{ case.name, case.badge });
+            bad += 1;
+        }
+        // Reconnect, whole or its icon alone: a 32 px target at least.
+        const recon = for (h.t.ctx.a11y_items.items) |it| {
+            if (!std.mem.startsWith(u8, it.label, "Reconnect")) continue;
+            const r = h.t.ctx.rects.get(it.id) orelse continue;
+            if (r.y >= h.t.ctx.nodes.items[row].rect.y and r.y + r.h <= h.t.ctx.nodes.items[row].rect.y + h.t.ctx.nodes.items[row].rect.h) break it;
+        } else return error.NoReconnect;
+        const rr = h.t.ctx.rects.get(recon.id).?;
+        if (rr.h < 32 or rr.w < 32) {
+            std.debug.print("{s}: Reconnect is {d}x{d} (want 32 at least)\n", .{ case.name, rr.w, rr.h });
+            bad += 1;
+        }
+        if (!std.mem.eql(u8, recon.label, "Reconnect")) {
+            const want = try std.fmt.allocPrint(ar, "Reconnect {s}", .{case.name});
+            if (!std.mem.eql(u8, recon.label, want)) {
+                std.debug.print("{s}: the icon's name is \"{s}\" (want \"{s}\")\n", .{ case.name, recon.label, want });
+                bad += 1;
+            }
+        }
+    }
+    try testing.expectEqual(@as(usize, 0), bad);
+}
+
+/// How many characters of the text at `at` are drawn when its style cuts
+/// it to its box (an ellipsis takes one).
+fn visibleChars(h: *Harness, at: u32) usize {
+    const node = h.t.ctx.nodes.items[at];
+    const tx = node.content.text;
+    if (h.t.ctx.text.width(tx.str, tx.style) <= node.rect.w + 0.5) return tx.str.len;
+    var n: usize = tx.str.len;
+    while (n > 0) : (n -= 1) {
+        const cut = std.fmt.allocPrint(testing.allocator, "{s}…", .{tx.str[0..n]}) catch return 0;
+        defer testing.allocator.free(cut);
+        if (h.t.ctx.text.width(cut, tx.style) <= node.rect.w + 0.5) return n;
+    }
+    return 0;
+}
+
+/// The border colour of the box around the first text `label` (a button).
+fn buttonEdge(h: *Harness, label: []const u8) ?ui.Color {
+    var i = h.t.ctx.nodes.items[textNode(h, label) orelse return null].parent;
+    while (i != none) : (i = h.t.ctx.nodes.items[i].parent) {
+        if (h.t.ctx.nodes.items[i].style.border) |b| return b;
+    }
+    return null;
+}
+
+fn luminance(col: ui.Color) u32 {
+    return @import("design_canvas.zig").relativeLuminance10000(col);
+}
+
+/// The contrast of `a` against `b`, times 100.
+fn contrast100(a: ui.Color, b: ui.Color) u32 {
+    const la = luminance(a) + 500;
+    const lb = luminance(b) + 500;
+    return @max(la, lb) * 100 / @min(la, lb);
+}
+
+// ZD-13 (B3): an open drawer recedes from the row it opens from in both
+// themes (its fill darker than the row's), and its buttons' borders stand
+// out from its fill at least as much as the row's buttons' borders from
+// the row's.
+test "mcp agents ui: an open drawer recedes from its row in Light and Dark, and its buttons' borders stay visible" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    const v = try loadVector(ar);
+    var bad: usize = 0;
+    for ([_]bool{ false, true }) |dark| {
+        var h: Harness = undefined;
+        try h.init(dark);
+        defer h.deinit();
+        h.a.settings.setText("surface", "opaque");
+        try openPage(&h, try listReply(ar, v, true));
+        try openRow(&h, "acme-wiki");
+        h.t.moveTo(2, 2);
+        h.t.advance(0.3);
+        const base = @import("theme.zig").colors(dark).background;
+        const row = surfaceUnder(&h, textNode(&h, "acme-wiki") orelse return error.NoSuchRow, base);
+        const drawer = surfaceUnder(&h, textNode(&h, "Remove") orelse return error.NoRemove, base);
+        const theme_name = if (dark) "Dark" else "Light";
+        if (luminance(drawer) >= luminance(row)) {
+            std.debug.print("{s}: the drawer ({d}) is no darker than its row ({d})\n", .{ theme_name, luminance(drawer), luminance(row) });
+            bad += 1;
+        }
+        // A button's edge as drawn: Reconnect's on the row, Remove's in
+        // the drawer.
+        const row_edge = buttonEdge(&h, "Reconnect") orelse return error.NoReconnect;
+        const drawer_edge = buttonEdge(&h, "Remove") orelse return error.NoRemove;
+        const on_row = contrast100(@import("design_canvas.zig").over(row_edge, row), row);
+        const on_drawer = contrast100(@import("design_canvas.zig").over(drawer_edge, drawer), drawer);
+        if (on_drawer < on_row) {
+            std.debug.print("{s}: a button's border is {d}/100:1 on the drawer, {d}/100:1 on the row\n", .{ theme_name, on_drawer, on_row });
+            bad += 1;
+        }
+    }
+    try testing.expectEqual(@as(usize, 0), bad);
+}
+
+// ZD-14 (B5): each sign-in command is a 32 px target whose words sit where
+// a 24 px chip puts them (5 px under the sentence), and Grok's and
+// Devin's chips stand 4 px apart.
+test "mcp agents ui: a sign-in command is a 32 px target, its words unmoved, and two chips stand 4 px apart" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    const v = try loadVector(ar);
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    try openPage(&h, try listReply(ar, v, true));
+    try openRow(&h, "acme-calendar");
+    const sentence = try rectOf(&h, "Not given to Grok or Devin: each keeps its own sign-in. Add acme-calendar to each, then run:");
+    var chips: [2]ui.Rect = undefined;
+    for ([_][]const u8{ "grok mcp login acme-calendar", "devin mcp login acme-calendar" }, 0..) |command, i| {
+        const label = try std.fmt.allocPrint(ar, "Copy {s}", .{command});
+        const item = for (h.t.ctx.a11y_items.items) |it| {
+            if (std.mem.eql(u8, it.label, label)) break it;
+        } else return error.NoCopyControl;
+        const target = h.t.ctx.rects.get(item.id) orelse return error.MissingControlRect;
+        try testing.expect(target.h >= 32);
+        const text = h.t.ctx.nodes.items[textNode(&h, command).?].rect;
+        // The chip as drawn: the box with a fill holding the command.
+        var at = h.t.ctx.nodes.items[textNode(&h, command).?].parent;
+        while (h.t.ctx.nodes.items[at].style.background == null) at = h.t.ctx.nodes.items[at].parent;
+        chips[i] = h.t.ctx.nodes.items[at].rect;
+        if (i == 0 and @abs(text.y - (sentence.y + sentence.h) - 5) > 0.5) {
+            std.debug.print("the command's words are {d} px under the sentence (want 5)\n", .{text.y - (sentence.y + sentence.h)});
+            return error.TestUnexpectedResult;
+        }
+        try testing.expectEqual(@as(f32, 24), chips[i].h);
+    }
+    const gap = if (@abs(chips[0].y - chips[1].y) < 0.5) chips[1].x - (chips[0].x + chips[0].w) else chips[1].y - (chips[0].y + chips[0].h);
+    if (@abs(gap - 4) > 0.5) {
+        std.debug.print("the two chips are {d} px apart (want 4)\n", .{gap});
+        return error.TestUnexpectedResult;
+    }
+}
+
+// ZD-15 (B6): from an engine that doesn't say what agents get, the list
+// doesn't move between loading and loaded either.
+test "mcp agents ui: an older engine's list doesn't move when it arrives" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    const v = try loadVector(ar);
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    h.a.select("a", "local-project");
+    h.a.engine.scene = try json.parseFromSlice(json.Value, testing.allocator, try listReply(ar, v, false), .{});
+    h.a.engine.state = .connected;
+    h.a.engine.hold = true;
+    h.a.mcp.phase = .idle;
+    h.a.settings.section = .mcp;
+    set.open(&h.a);
+    h.t.advance(0.3);
+    const skeleton = keyed(&h, "mcp-skel-0") orelse return error.NoLoadingCards;
+    const loading_y = h.t.ctx.nodes.items[skeleton].rect.y;
+    const held = try h.a.engine.held.toOwnedSlice(h.a.engine.gpa);
+    defer h.a.engine.gpa.free(held);
+    h.a.engine.hold = false;
+    for (held) |r| try h.a.engine.queued.append(h.a.engine.gpa, r);
+    h.t.advance(0.3);
+    try testing.expect(h.t.findText("acme-wiki") != null);
+    const loaded_y = pillsTop(&h) orelse return error.NoFilters;
+    if (@abs(loaded_y - loading_y) > 4) {
+        std.debug.print("the list moved {d} px when an older engine's servers arrived (loading cards at {d}, filters at {d})\n", .{ loaded_y - loading_y, loading_y, loaded_y });
+        return error.TestUnexpectedResult;
+    }
+}
+
+// ZD-16 (B7): the tools count beside the filters counts the rows shown.
+test "mcp agents ui: the tools count counts the rows the filter shows" {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    try openPage(&h,
+        \\{"ListMcpServers":[{"name":"acme-wiki","source":"global","transport":"stdio","origin":"acme-wiki-mcp","enabled":true,"state":"ready","auth":"none","toolCount":3,"tools":[]},
+        \\ {"name":"acme-off","source":"global","transport":"stdio","origin":"acme-off-mcp","enabled":false,"state":"off","auth":"none","toolCount":1,"tools":[]}]}
+    );
+    try testing.expect(h.t.hasText("4 tools"));
+    try h.t.clickText("Off");
+    h.t.advance(0.3);
+    if (!h.t.hasText("1 tool") or h.t.hasText("4 tools")) {
+        std.debug.print("with Off on, the count says:\n", .{});
+        dumpTexts(&h, "");
+        return error.TestUnexpectedResult;
     }
 }

@@ -143,12 +143,20 @@
   "usedByNot": "Used by {agents} · not {withheld}",
   "usedByNone": "Used by no agent",
   "onceSignedIn": "{agents} once you sign in",
-  "withheldCommand": "Not given to {agent}: {agent} keeps its own sign-in. Add it to {agent}, then run:"
+  "withheldCommand": "Not given to {agent}: {agent} keeps its own sign-in. Add it to {agent}, then run:",
+  "withheldCommands": "Not given to {agents}: each keeps its own sign-in. Add {name} to each, then run:"
  },
  "page": [
-  "graff gets every server. Grok, Devin, Hermes and Antigravity get your user-level servers from your next message. Exo, Claude Code, Codex, Cursor, OpenCode and Pi don't get them.",
-  "graff, Grok, Devin, Hermes and Antigravity can propose a server in their chats. Only you can add it."
+  "MCP servers set up for {project}: this project's .mcp.json plus your user-level and imported servers. Each row says which agents use it.",
+  "graff, Grok, Devin, Hermes and Antigravity can propose a server in a chat; only you can add it. Exo, Claude Code, Codex, Cursor, OpenCode and Pi don't get these servers."
  ],
+ "pageEveryProject": "MCP servers set up for every project: your user-level and imported servers. Pick a project to include its .mcp.json. Each row says which agents use it.",
+ "pageWithoutAgents": {
+  "note": "the first line from an engine that doesn't say what each agent gets (no row has agents): no claim about the rows, and no second line; the room of the rest is kept so the list doesn't move",
+  "project": "MCP servers set up for {project}: this project's .mcp.json plus your user-level and imported servers.",
+  "everyProject": "MCP servers set up for every project: your user-level and imported servers. Pick a project to include its .mcp.json."
+ },
+ "reconnectTip": "Reconnect refreshes the tools the next turn sees.",
  "servers": {
   "acme-wiki": {
    "transport": "stdio",
@@ -3009,12 +3017,11 @@
    "usedBy": "Used by graff once you sign in · not Grok, Devin, Hermes or Antigravity",
    "withheld": [
     {
-     "text": "Not given to Grok: Grok keeps its own sign-in. Add it to Grok, then run:",
-     "command": "grok mcp login acme-calendar"
-    },
-    {
-     "text": "Not given to Devin: Devin keeps its own sign-in. Add it to Devin, then run:",
-     "command": "devin mcp login acme-calendar"
+     "text": "Not given to Grok or Devin: each keeps its own sign-in. Add acme-calendar to each, then run:",
+     "commands": [
+      "grok mcp login acme-calendar",
+      "devin mcp login acme-calendar"
+     ]
     },
     {
      "text": "Not given to Hermes and Antigravity: they keep their own sign-in. Add it in their own settings and sign in there."
@@ -3706,7 +3713,7 @@
   "sign_in": {
    "one": "{agent} keeps its own sign-in. Add it to {agent}, then run:",
    "many": null,
-   "note": "an agent whose sign-in command Harness knows gets a line of its own, the command drawn on the next line in the mono face (words.withheldCommand); never shared"
+   "note": "agents whose sign-in command Harness knows share one line, its commands drawn under it in the mono face, one chip each (words.withheldCommands; words.withheldCommand when there is one); never shared with an agent whose command Harness doesn't know"
   },
   "sign_in_no_login": {
    "one": "{agent} keeps its own sign-in. Add it in {agent}'s own settings and sign in there",

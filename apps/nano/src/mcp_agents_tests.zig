@@ -51,15 +51,18 @@ fn rowWrong(a: Allocator, row: json.Value) !usize {
     var same = want_lines.len == got_lines.len;
     if (same) for (want_lines, got_lines) |w, g| {
         if (!std.mem.eql(u8, str(w, "text").?, g.text)) same = false;
-        const wc = str(w, "command");
-        if (wc) |c| {
-            if (g.command == null or !std.mem.eql(u8, c, g.command.?)) same = false;
-        } else if (g.command != null) same = false;
+        // Third visit (B5): a line's commands, one chip each.
+        const wc: []const json.Value = if (w.object.get("commands")) |c| c.array.items else &.{};
+        if (wc.len != g.commands.len) {
+            same = false;
+        } else for (wc, g.commands) |c, gc| {
+            if (!std.mem.eql(u8, c.string, gc)) same = false;
+        }
     };
     if (!same) {
         std.debug.print("{s}: Not given lines differ: want {d}, got {d}\n", .{ name, want_lines.len, got_lines.len });
-        for (want_lines) |w| std.debug.print("  want: {s} | command {?s}\n", .{ str(w, "text").?, str(w, "command") });
-        for (got_lines) |g| std.debug.print("  got:  {s} | command {?s}\n", .{ g.text, g.command });
+        for (want_lines) |w| std.debug.print("  want: {s} | {d} commands\n", .{ str(w, "text").?, if (w.object.get("commands")) |c| c.array.items.len else 0 });
+        for (got_lines) |g| std.debug.print("  got:  {s} | {d} commands\n", .{ g.text, g.commands.len });
         wrong += 1;
     }
     return wrong;
@@ -99,6 +102,13 @@ test "desktop mcp-agents vectors: the page's two lines are the vector's" {
     const page = v.object.get("page").?.array.items;
     try testing.expectEqual(@as(usize, 2), page.len);
     for (page, agents.page_lines) |want, got| try testing.expectEqualStrings(want.string, got);
+    // Third visit (B1): the first line without a project, from an engine
+    // that doesn't say what agents get, and Reconnect's tooltip.
+    try testing.expectEqualStrings(str(v, "pageEveryProject").?, agents.page_every_project);
+    const bare = v.object.get("pageWithoutAgents").?;
+    try testing.expectEqualStrings(str(bare, "project").?, agents.page_without_agents[0]);
+    try testing.expectEqualStrings(str(bare, "everyProject").?, agents.page_without_agents[1]);
+    try testing.expectEqualStrings(str(v, "reconnectTip").?, agents.reconnect_tip);
 }
 
 test "desktop mcp-agents vectors: the narrowed tool server's profile is the vector's" {

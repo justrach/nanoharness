@@ -25,6 +25,13 @@ pub const page_lines = [2][]const u8{
     "graff, Grok, Devin, Hermes and Antigravity can propose a server in their chats. Only you can add it.",
 };
 
+/// Third visit (B1), stubs: the first line without a project, the first
+/// line from an engine that doesn't say what agents get (with a project,
+/// then without), and Reconnect's tooltip.
+pub const page_every_project = "";
+pub const page_without_agents = [2][]const u8{ "", "" };
+pub const reconnect_tip = "";
+
 /// The vector's `words`, as the desktop draws them.
 pub const words = struct {
     pub const used_by = "Used by {s}";
@@ -176,6 +183,8 @@ fn settingsClause(a: Allocator, reason: []const u8, agent: []const u8, server: [
 pub const Line = struct {
     text: []const u8,
     command: ?[]const u8 = null,
+    /// Third visit (B5), stub: the agents' own commands, one chip each.
+    commands: []const []const u8 = &.{},
 };
 
 /// "Not given to <agents>: <clause>." for the agents Harness doesn't give

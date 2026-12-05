@@ -322,13 +322,13 @@
       "snap": "mcp-agents-fullscreen-dark"
     },
     {
-      "expect": "Servers your agents use in fieldnotes: this project's .mcp.json plus your user-level and imported servers. Reconnect refreshes the tools the next turn sees."
+      "expect": "MCP servers set up for fieldnotes: this project's .mcp.json plus your user-level and imported servers. Each row says which agents use it."
     },
     {
-      "expect": "graff gets every server. Grok, Devin, Hermes and Antigravity get your user-level servers from your next message. Exo, Claude Code, Codex, Cursor, OpenCode and Pi don't get them."
+      "expect": "graff, Grok, Devin, Hermes and Antigravity can propose a server in a chat; only you can add it. Exo, Claude Code, Codex, Cursor, OpenCode and Pi don't get these servers."
     },
     {
-      "expect": "graff, Grok, Devin, Hermes and Antigravity can propose a server in their chats. Only you can add it."
+      "expectNot": "Reconnect refreshes"
     },
     {
       "expectNot": "graff starts"
@@ -391,13 +391,10 @@
       "wait": 0.4
     },
     {
-      "expect": "Not given to Grok: Grok keeps its own sign-in. Add it to Grok, then run:"
+      "expect": "Not given to Grok or Devin: each keeps its own sign-in. Add acme-calendar to each, then run:"
     },
     {
       "expect": "grok mcp login acme-calendar"
-    },
-    {
-      "expect": "Not given to Devin: Devin keeps its own sign-in. Add it to Devin, then run:"
     },
     {
       "expect": "devin mcp login acme-calendar"
@@ -449,6 +446,9 @@
     },
     {
       "expectNot": "Used by"
+    },
+    {
+      "expectNot": "4 tools"
     },
     {
       "snap": "mcp-agents-off-dark"
