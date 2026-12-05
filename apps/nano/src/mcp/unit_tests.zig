@@ -469,7 +469,7 @@ test "mcp protocol: initialize, ping, list, and protocol errors match the Rust s
     try testing.expectEqual(@as(usize, 29), u.array(u.get(listed, "result").?, "tools").?.len);
     f.t.origin = .{ .chat_id = "chat-beta-2" };
     const listed2 = try json.parseFromSliceLeaky(Value, a, try mcp.handleRequest(&f.t, a, u.i(8), "tools/list", .null), .{});
-    try testing.expectEqual(@as(usize, 33), u.array(u.get(listed2, "result").?, "tools").?.len);
+    try testing.expectEqual(@as(usize, 34), u.array(u.get(listed2, "result").?, "tools").?.len);
 
     // A tool error is a result with isError, never a protocol error.
     const failed = try json.parseFromSliceLeaky(Value, a, try mcp.handleRequest(&f.t, a, u.i(9), "tools/call", try json.parseFromSliceLeaky(Value, a, "{\"name\":\"get_chat\",\"arguments\":{\"chat\":\"nope\"}}", .{})), .{});
