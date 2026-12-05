@@ -1832,6 +1832,12 @@ async fn a_states_answer_that_lands_after_a_change_through_harness_is_not_reused
     };
     let (started, ()) = tokio::join!(start, change);
     started.unwrap();
+    // The start that asked runs first, so the next one is told apart.
+    wait_for(
+        || w.agent(HarnessId::Grok).runs().len() == 1,
+        "the start that asked to run",
+    )
+    .await;
     let seen = w.start(CHAT, HarnessId::Grok).await;
     assert_eq!(
         names(&seen.servers),
