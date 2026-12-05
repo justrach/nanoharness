@@ -299,3 +299,14 @@ test "mcp agents ui: the agent lines add no control, and stay through leaving Se
     const wiki = vectorRow(v, "acme-wiki").object.get("usedBy").?.string;
     try expectDrawnOnce(&h, wiki);
 }
+
+test "mcp agents ui: an off server draws no Used by line even when its row says an agent uses it" {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    // An engine whose row disagrees with itself (or a stale one): off, yet
+    // used. The switch is what the person set; "Used by" would contradict it.
+    try openPage(&h, "{\"ListMcpServers\":[{\"name\":\"acme-off\",\"source\":\"global\",\"transport\":\"stdio\",\"origin\":\"acme-off\",\"enabled\":false,\"state\":\"off\",\"auth\":\"none\",\"toolCount\":0,\"tools\":[],\"agents\":[{\"agent\":\"graff\",\"decision\":\"reads_itself\"},{\"agent\":\"grok\",\"decision\":\"give\"}]}]}");
+    try testing.expect(h.t.findText("acme-off") != null);
+    try testing.expectEqual(@as(usize, 0), startsWithCount(&h, "Used by "));
+}

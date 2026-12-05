@@ -145,3 +145,20 @@ test "mcp agents: an add is worded by what the engine says reaches this agent, n
     const before = (try unit.ok(try g.call("propose_mcp_server", "{\"text\":\"npx -y @acme/notes-mcp\"}"))).string;
     try testing.expect(std.mem.endsWith(u8, before, " Its tools reach you once it connects, from your next step."));
 }
+
+test "mcp agents: a narrowed server's initialize describes only what it offers" {
+    const Case = struct { p: profile.Profile, want: []const u8 };
+    for ([_]Case{
+        .{ .p = .propose, .want = mcp.propose_instructions },
+        .{ .p = .none, .want = mcp.none_instructions },
+        .{ .p = .full, .want = mcp.instructions },
+    }) |case| {
+        const f = try unit.WorldFixture.create(.{ .chat_id = "chat-alpha-1", .profile = case.p });
+        defer f.destroy();
+        const a = f.arena.allocator();
+        const params = try json.parseFromSliceLeaky(Value, a, "{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{},\"clientInfo\":{\"name\":\"synthetic-agent\",\"version\":\"1\"}}", .{});
+        const raw = try mcp.handleRequest(&f.t, a, u.i(1), "initialize", params);
+        const result = u.get(try json.parseFromSliceLeaky(Value, a, raw, .{}), "result").?;
+        try testing.expectEqualStrings(case.want, u.str(result, "instructions").?);
+    }
+}
