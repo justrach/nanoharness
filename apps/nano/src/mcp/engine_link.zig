@@ -200,6 +200,12 @@ pub const WsEngine = struct {
         return .{ .ptr = self, .vtable = &.{ .call = callFn, .subscribe = subscribeFn } };
     }
 
+    /// The bearer this link dials with (owned by the caller), none for a
+    /// narrowed server without a token in its environment.
+    pub fn bearer(self: *WsEngine) ?[]u8 {
+        return toolServerToken(self.gpa, self.io, self.explicit_token, self.data_dir, self.port, self.profile);
+    }
+
     /// Reader threads still running: at most one, whatever the reconnects.
     pub fn readerCount(self: *WsEngine) usize {
         self.mutex.lockUncancelable(self.io);
@@ -263,7 +269,7 @@ pub const WsEngine = struct {
         self.dialing = true;
         self.mutex.unlock(self.io);
 
-        const tok = toolServerToken(self.gpa, self.io, self.explicit_token, self.data_dir, self.port, self.profile);
+        const tok = self.bearer();
         defer if (tok) |t| self.gpa.free(t);
         const dialed = ws.Client.connectWithBearer(self.gpa, self.io, self.port, "/", tok);
 

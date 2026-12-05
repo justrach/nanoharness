@@ -358,20 +358,31 @@ pub const Server = struct {
 };
 
 /// `harness-engine mcp`: serve MCP on stdin/stdout until stdin closes.
+/// The engine link `harness mcp` dials with, set up from its `Config` and
+/// data directory: the token from its environment, and the profile, so a
+/// narrowed server (mcp-agents A7) never falls back to a token file. A
+/// function of its inputs, so a test can see what it would dial with
+/// (`WsEngine.bearer`) without running the process.
+pub fn engineLink(gpa: Allocator, io: Io, config: Config, data_dir: ?[]const u8) !engine_link.WsEngine {
+    var ws_link = engine_link.WsEngine.init(gpa, io, config.ipc_port);
+    errdefer ws_link.deinit();
+    try ws_link.setAuth(data_dir, config.ipc_token);
+    ws_link.profile = config.origin.profile;
+    return ws_link;
+}
+
 pub fn serveStdio(gpa: Allocator, io: Io, env: *const std.process.Environ.Map) !void {
     const config = Config.fromEnv(env);
     var arena_state = std.heap.ArenaAllocator.init(gpa);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
 
-    // Lazy: nothing dials until the first tool call, so `initialize`
-    // answers even before the engine is up.
-    var ws_link = engine_link.WsEngine.init(gpa, io, config.ipc_port);
-    defer ws_link.deinit();
     const data_dir = @import("engine_cli.zig").resolveDataDir(gpa, io, env) catch null;
     defer if (data_dir) |d| gpa.free(d);
-    try ws_link.setAuth(data_dir, config.ipc_token);
-    ws_link.profile = config.origin.profile;
+    // Lazy: nothing dials until the first tool call, so `initialize`
+    // answers even before the engine is up.
+    var ws_link = try engineLink(gpa, io, config, data_dir);
+    defer ws_link.deinit();
     const graff = try peer.graffExecutable(arena, io, config.graff_executable, config.home);
     var graff_peer: peer.GraffPeer = .{ .io = io, .graff = graff };
     var graff_bots: tools.bots.GraffBots = .{ .io = io, .graff = graff };

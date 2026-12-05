@@ -117,6 +117,45 @@ test "mcp agents: a narrowed server never reads a token file; graff's still fall
     try testing.expectEqualStrings("mcp-tok", full);
 }
 
+test "mcp agents: harness mcp's engine link, set up from its environment, gives a narrowed server no token file" {
+    const gpa = testing.allocator;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try std.fmt.allocPrint(gpa, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    defer gpa.free(dir);
+    for ([_][2][]const u8{ .{ "ipc-token-27664", "admin-tok\n" }, .{ "ipc-mcp-token-27664", "mcp-tok\n" } }) |file| {
+        const path = try std.fs.path.join(gpa, &.{ dir, file[0] });
+        defer gpa.free(path);
+        try std.Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = path, .data = file[1] });
+    }
+    const Case = struct { profile: ?[]const u8, token: ?[]const u8, want: ?[]const u8 };
+    for ([_]Case{
+        // A narrowed server: its run's token, or nothing at all.
+        .{ .profile = "propose", .token = null, .want = null },
+        .{ .profile = "everything", .token = null, .want = null },
+        .{ .profile = "propose", .token = "run-tok", .want = "run-tok" },
+        // graff's: unchanged, the MCP file (A7's recorded gap).
+        .{ .profile = null, .token = null, .want = "mcp-tok" },
+    }) |case| {
+        var env = std.process.Environ.Map.init(gpa);
+        defer env.deinit();
+        try env.put("HARNESS_IPC_PORT", "27664");
+        try env.put("HARNESS_CHAT_ID", "chat-alpha-1");
+        if (case.profile) |p| try env.put("HARNESS_MCP_PROFILE", p);
+        if (case.token) |t| try env.put("HARNESS_IPC_TOKEN", t);
+        var engine = try mcp.engineLink(gpa, testing.io, mcp.Config.fromEnv(&env), dir);
+        defer engine.deinit();
+        const got = engine.bearer();
+        defer if (got) |t| gpa.free(t);
+        if (case.want) |want| {
+            try testing.expectEqualStrings(want, got orelse "none");
+        } else if (got) |t| {
+            std.debug.print("profile {s} dials with a token file's {s}\n", .{ case.profile.?, t });
+            return error.TestUnexpectedResult;
+        }
+    }
+}
+
 fn reachCase(a: Allocator) ![]const u8 {
     const protocol_dir = @import("parity_options").protocol_dir;
     const path = try std.fs.path.join(a, &.{ protocol_dir, "mcp-agents.json" });
