@@ -1247,6 +1247,44 @@ impl McpServerDraft {
         !self.secret_values().is_empty()
     }
 
+    /// The values to mask in what a program handed this draft says back
+    /// (an agent's error, crash or log line): each secret value that is
+    /// long enough to be one, or whose name says it is one
+    /// ([`worth_masking`]); a key-like flag's value and a URL's sign-in
+    /// always. A short value under an ordinary name (`DEBUG=1`) isn't: it
+    /// would mask every "1" the program says. Never show or log what this
+    /// returns.
+    pub fn values_to_mask(&self) -> Vec<&str> {
+        let mut out: Vec<&str> = Vec::new();
+        match &self.transport {
+            McpDraftTransport::Stdio { args, env, .. } => {
+                out.extend(
+                    env.iter()
+                        .filter(|(k, v)| worth_masking(Some(k), v.expose()))
+                        .map(|(_, v)| v.expose()),
+                );
+                out.extend(mask_args(args).1);
+            }
+            McpDraftTransport::Http { url, headers } => {
+                out.extend(
+                    headers
+                        .iter()
+                        .filter(|(k, v)| worth_masking(Some(k), v.expose()))
+                        .map(|(_, v)| v.expose()),
+                );
+                if let Ok(parts) = parse_url(url) {
+                    let signin = parts.userinfo.map(|u| (u, u.split_once(':')));
+                    out.extend(parts.secrets().into_iter().filter(|s| {
+                        signin.is_some_and(|(u, p)| *s == u || p.is_some_and(|(_, p)| *s == p))
+                            || worth_masking(None, s)
+                    }));
+                }
+            }
+        }
+        out.retain(|s| !s.is_empty());
+        out
+    }
+
     /// Every secret value in this draft, for masking what another program
     /// says back (graff's error text) before a person sees it. Never show
     /// or log what this returns.
@@ -1267,6 +1305,18 @@ impl McpServerDraft {
         out.retain(|s| !s.is_empty());
         out
     }
+}
+
+/// A value this short is masked whole only when its name says it is a
+/// secret ([`worth_masking`]).
+pub const MIN_SECRET_CHARS: usize = 6;
+
+/// Whether a value named `name` (an env variable, a header) is masked in
+/// what a program handed it says back: when it has at least
+/// [`MIN_SECRET_CHARS`] characters, or its name looks like a secret's
+/// (key, token, secret, password, passwd, auth, credential, in any case).
+pub fn worth_masking(name: Option<&str>, value: &str) -> bool {
+    value.chars().count() >= MIN_SECRET_CHARS || name.is_some_and(key_like)
 }
 
 /// `text` with every one of `values` replaced by the mask: in each
@@ -1313,9 +1363,14 @@ pub fn mask_secret_values_cut<'a>(
     }
     secrets.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
     secrets.dedup();
-    let mut out = text.to_string();
+    // `norm` and `text` differ only in ASCII hex digits, so an index into
+    // one is the same character boundary in the other.
+    let norm = hex_upper(text);
+    // Every stretch a value (or a cut part of one) covers; overlapping or
+    // touching stretches are masked as one, so when one value's end is
+    // another's start no remainder of either shows.
+    let mut spans: Vec<(usize, usize)> = Vec::new();
     if head_cut {
-        let norm = hex_upper(&out);
         // The longest end of a value the text starts with.
         let cut = secrets
             .iter()
@@ -1327,11 +1382,10 @@ pub fn mask_secret_values_cut<'a>(
             .map(|(_, k)| k)
             .max();
         if let Some(k) = cut {
-            out = format!("{MASK}{}", &out[k..]);
+            spans.push((0, k));
         }
     }
     if tail_cut {
-        let norm = hex_upper(&out);
         // The longest beginning of a value the text ends with.
         let cut = secrets
             .iter()
@@ -1340,26 +1394,44 @@ pub fn mask_secret_values_cut<'a>(
             .map(|(_, k)| k)
             .max();
         if let Some(k) = cut {
-            out = format!("{}{MASK}", &out[..out.len() - k]);
+            spans.push((norm.len() - k, norm.len()));
         }
     }
-    for secret in secrets {
-        let norm = hex_upper(&out);
-        if !norm.contains(&secret) {
-            continue;
+    for secret in &secrets {
+        // Overlapping occurrences too.
+        let mut from = 0;
+        while let Some(at) = norm[from..].find(secret.as_str()) {
+            let at = from + at;
+            spans.push((at, at + secret.len()));
+            from = at + norm[at..].chars().next().map_or(1, char::len_utf8);
         }
-        // `norm` and `out` differ only in ASCII hex digits, so an index
-        // into one is the same character boundary in the other.
-        let mut masked = String::with_capacity(out.len());
-        let mut last = 0;
-        for (at, _) in norm.match_indices(&secret) {
-            masked.push_str(&out[last..at]);
-            masked.push_str(MASK);
-            last = at + secret.len();
-        }
-        masked.push_str(&out[last..]);
-        out = masked;
     }
+    if spans.is_empty() {
+        return text.to_string();
+    }
+    spans.sort();
+    let mut out = String::with_capacity(text.len());
+    let mut last = 0;
+    let mut open: Option<(usize, usize)> = None;
+    for (start, end) in spans {
+        match open {
+            Some((s, e)) if start <= e => open = Some((s, e.max(end))),
+            _ => {
+                if let Some((s, e)) = open {
+                    out.push_str(&text[last..s]);
+                    out.push_str(MASK);
+                    last = e;
+                }
+                open = Some((start, end));
+            }
+        }
+    }
+    if let Some((s, e)) = open {
+        out.push_str(&text[last..s]);
+        out.push_str(MASK);
+        last = e;
+    }
+    out.push_str(&text[last..]);
     out
 }
 

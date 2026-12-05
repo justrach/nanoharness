@@ -665,7 +665,8 @@ impl HandedSecrets {
                 transport,
                 ignored: Vec::new(),
             };
-            values.extend(draft.secret_values().into_iter().map(str::to_string));
+            // Long enough to be a secret, or named as one (A5).
+            values.extend(draft.values_to_mask().into_iter().map(str::to_string));
         }
         if let Some(token) = origin.and_then(|o| o.ipc_token.as_deref()) {
             values.push(token.to_string());
@@ -755,9 +756,8 @@ mod tests {
         ];
         let secrets = super::HandedSecrets::of(&servers, None);
         assert_eq!(
-            secrets.mask(
-                "exit status: 1; trace on; v2; verbose; key 42; token z7; flag k9; auth ab"
-            ),
+            secrets
+                .mask("exit status: 1; trace on; v2; verbose; key 42; token z7; flag k9; auth ab"),
             "exit status: 1; trace on; v2; •••; key •••; token •••; flag •••; auth •••"
         );
     }
