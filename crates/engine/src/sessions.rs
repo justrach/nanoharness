@@ -1764,14 +1764,33 @@ impl SessionsEngine {
             if kind == RestartResume::Question {
                 // A proposal the shutdown left open is closed instead: it
                 // never outlives its wait, so there is nothing to answer.
-                if close_open_proposals(&chat_id, &handle) > 0
-                    && !handle
-                        .doc()
-                        .read_entries()
-                        .unwrap_or_default()
-                        .iter()
-                        .any(has_open_question)
-                {
+                // With nothing else open, the turn it was part of isn't
+                // resumed either (it would only propose again): say so, as
+                // for any other turn a restart cuts short (BR-P5).
+                // (The proposal may already be closed: the shutdown's
+                // interrupt ends its wait before the engine stops.)
+                let closed = close_open_proposals(&chat_id, &handle);
+                let entries = handle.doc().read_entries().unwrap_or_default();
+                let proposal_turn = entries.last().is_some_and(|e| {
+                    e.parts.iter().any(|p| {
+                        matches!(p, MessagePart::Input { request_id, .. }
+                            if crate::mcp_propose::is_proposal(request_id))
+                    })
+                });
+                if (closed > 0 || proposal_turn) && !entries.iter().any(has_open_question) {
+                    // The entry the shutdown settled, or (when its last
+                    // writes didn't land) the one it left streaming.
+                    let note = harness_doc::restart_note::NOT_RESUMED;
+                    let noted = handle.note_restart(note, false).and_then(|noted| {
+                        if noted {
+                            Ok(true)
+                        } else {
+                            handle.mark_abandoned_streams(note).map(|s| !s.is_empty())
+                        }
+                    });
+                    if let Err(err) = noted {
+                        tracing::warn!(chat = %chat_id, error = %err, "restart note failed");
+                    }
                     continue;
                 }
                 if let Err(err) =
