@@ -418,6 +418,23 @@ on the base.
 | DE-1 | (breaker, defect) The person adds a user server while Grok's turn runs, then sends a message | It steers the running turn | engine, state | `a_message_while_the_turn_runs_steers_it_even_when_the_set_changed` | **fails now**: the working turn is interrupted and replaced |
 | DE-2 | (breaker, defect) graff lists acme-lan (`http://192.168.20.7:8080/mcp`), which the user file's reader refuses | Settings says no agent is given it | engine | `settings_doesnt_say_an_agent_uses_a_server_harness_cant_hand_it` | **fails now**: "give" for Grok and Devin |
 | DE-3 | (breaker, defect) The person switches acme-wiki off in Settings; Grok starts within 30 s | Grok isn't handed it | engine, refusal | `a_server_switched_off_in_settings_is_not_handed_at_the_next_start` | **fails now**: handed, values and all |
+| MG-V5 | (design revision B1) A person's `Acme-Wiki`/`ACME-WIKI` beside Grok's own `acme-wiki`, `acme-wiki` beside Devin's `Acme-Wiki`, `Harness`, `BROWSE`, `Browse`; guards `acme-wiki-2`, `harness-notes`, graff | `agent_has_own` / `reserved_name` as an exact clash; the guards given or read | rule, vector (`caseDecisions`) | `a_name_differing_only_in_letter_case_clashes_as_an_exact_one` | **fails now**: 6 of 9 given |
+| MG-M1 | (design revision B2) An agent echoes a handed value percent-encoded with upper, lower and mixed hex digits | Masked every time; the server still named | rule | `a_handed_value_echoed_percent_encoded_in_either_hex_case_is_masked` | **fails now**: lower and mixed show |
+| EA-6 (repaired) | Another chat's proposal on a run token | Refused at once; a let-through call fails after 10 s instead of hanging | engine, refusal | `a_run_token_proposes_only_for_its_own_chat_and_does_nothing_else` | guard (shown failing in 10.3 s with E3, the `chatId` check dropped) |
+| ZV-1 (changed) | (M1, M3, S3, S6) Each vector row's decisions and state | The revised "Used by" line and the drawer's lines, a sign-in's command apart | UI words, vector | `desktop mcp-agents vectors: each row's Used by line and Not given lines are the vector's` | **fails now**: 15 differences |
+| ZV-2 (changed) | (S5) — | The page's two new lines, who gets servers first | UI words, vector | `desktop mcp-agents vectors: the page's two lines are the vector's` | **fails now**: the old lines |
+| ZV-4 | (S1, S2) `foreignRows`: no reason, an unknown reason, none used, none reported | "Harness can't tell why", "Used by no agent", no line | UI words, vector | `desktop mcp-agents vectors: a row from another engine's version is worded as the vector's foreign rows` | **fails now**: "can't tell where it's saved", no "Used by no agent" |
+| ZD-1 | (S2) A page with acme-nobody (agents reported, none uses it), acme-old (no `agents`), acme-wiki | "Used by no agent" once; no line for acme-old | UI tree | `mcp agents ui: an enabled server no agent uses says Used by no agent, and an older engine's row says nothing` | **fails now**: not drawn |
+| ZD-2 | (M2) Light and Dark, opaque surface; the rows, then each of three drawers | Every "Used by", "Not given to" and page line ≥ 4.5:1 on the surface it's drawn on (`design_canvas.measure`, backgrounds composited from the window down) | UI tree | `mcp agents ui: the agent lines reach 4.5 to 1 on their surface in Light and Dark` | **fails now**: Light 3.19:1 (rows), 3.84:1 (drawers); Dark 3.96:1, 4.40:1 |
+| ZD-3 | (M3) acme-calendar's drawer; click each command | No command inside a sentence; each command its own mono text below its sentence; a click copies exactly it, `copy_feedback` on its box with the success mark; Hermes and Antigravity share one line with none | UI tree | `mcp agents ui: a sign-in's command is drawn on its own line in mono and copies on click` | **fails now**: the command is in the sentence |
+| ZD-4 | (S4) acme-board with a tool, its drawer open | "Other agents" once, size, weight and colour of "Available tools"; the first line 8 px below it | UI tree | `mcp agents ui: a drawer's withheld lines sit under an Other agents heading styled as Available tools` | **fails now**: no heading |
+| ZD-5 | (S5) The page in a project | Between the title and the filters, exactly the new subtitle and the two page lines, in order; nothing says "graff starts" or "for now" | UI tree | `mcp agents ui: the page explains itself in three lines: the subtitle, who gets servers, who proposes them` | **fails now**: the old three |
+| ZD-6 | (S7) 760 px window; long names with a long `npx` command (Reconnect), a long URL with Apps and Reconnect, with Sign in and Reconnect | Each name and origin ends before the row's first button and, if cut, ends in "…" (or an ellipsis truncation) | UI tree | `mcp agents ui: a long name or origin is cut with an ellipsis before the row's buttons in the narrowest window` | **fails now**: 6 texts run under the buttons |
+| ZD-7 | (S8) The list's answer held, then delivered | The filters land no more than 4 px below where the loading cards stood | UI tree, state | `mcp agents ui: the page lines keep their room while the list loads, so the list doesn't jump down` | **fails now**: moves down 87.5 px |
+| ZD-8 | (P1) The page | "Used by" 4 px under the line above it | UI tree | `mcp agents ui: the Used by line is 4 px under the line above it` | **fails now**: 3 px |
+| ZD-9 | (P2) acme-wiki's and acme-project's drawers | "Saved to " then `~/.codegraff/mcp.json` / `<project>/.mcp.json` in mono (a mono span, or mono text beside the words) | UI tree | `mcp agents ui: a drawer says Saved to with the path in the mono face` | **fails now**: "Saved for all your projects (…)" |
+| ZD-10 | (P2) A proposal card saving to `~/.codegraff/mcp.json` | "Saves to " then the path in mono | UI tree (`tests_ui_mcp_propose.zig`) | `mcp agents ui: the proposal card says Saves to with the path in the mono face` | **fails now**: one plain text |
+| MS-A2 | (all) Both themes: the new copy, the sign-in and project drawers, the Off filter, 760 px; a Grok proposal's card | `expect`s for the new copy; snaps `mcp-agents-signin-drawer`, `-project-drawer`, `-off`, `-narrow`, `mcp-agents-propose-card` (and `-dark`) | scene | `scenes/mcp-agents.json`, `-dark.json`, `mcp-agents-propose.json`, `-propose-dark.json` | **fails now** at step 7: the new subtitle (the propose scenes pass: their copy isn't new) |
 | Re-run | slice 1's and 2's guards | MR-1, MR-2, BK-12 (`mcp_server_config`), slice 2's engine suite (`Arrival`, the human-only gate), the proto vectors, every Zig test named "mcp", the browse relay's unit tests, `--test acp` | all | see "Commands" | still pass |
 
 Sizes: rule and vector 6 (1 guard), adapter 8 (1 guard), rpc 1, engine 15
@@ -753,6 +770,48 @@ is recorded as a limit.
   window and in fullscreen; the lines wrap within the section's width. The
   snap scenes were not re-rendered by the breaker (no view code changed).
 
+## Design revision
+
+A design reviewer looked at the rendered page; the owner wants its
+findings fixed before this ships. Each is pinned by a failing test (the
+rows above), or marked by eye. Stubs only: `mcp_agents.usedBy` takes the
+row's state (unread), `withheldLines` returns `Line{text, command}`
+(command always none), and `design_canvas.measure` / `over` are public.
+
+| Finding | What is pinned | Tests |
+|---|---|---|
+| M1 | A row withheld from some agents says so: "Used by graff only: it's saved in this project" when one agent-free reason covers everyone withheld (`rowReasons`), else "Used by graff, Grok and Devin · not Hermes or Antigravity". Off withholds aren't named | ZV-1, ZU-1 |
+| M2 | 12 px agent lines ≥ 4.5:1, measured. Checked: the muted colour at full alpha passes both themes (a temporary mutant, not committed) | ZD-2 |
+| M3 | "Not given to Grok: Grok keeps its own sign-in. Add it to Grok, then run:", then `grok mcp login acme-calendar` on its own line, mono, copies with the tool rows' feedback | ZV-1, ZU-2, ZD-3 |
+| S1 | A withhold with no reason or an unknown one: "Harness can't tell why" (`unknown_source` keeps "can't tell where it's saved") | ZV-4 |
+| S2 | Agents reported, none uses it: "Used by no agent"; none reported: no line | ZV-4, ZD-1 |
+| S3 | Agents withheld for one reason share a line, with a plural clause (`settingsClauses.*.many`). Exception: an agent whose sign-in command Harness knows keeps its own line, since each has its own command | ZV-1, ZU-2 |
+| S4 | "Other agents" heading, styled as "Available tools", the first line 8 px below it (read as heading-to-lines; the reviewer's "8 px above the lines") | ZD-4 |
+| S5 | The new subtitle and the two page lines (`page`), nothing else between the title and the filters; no "graff starts", no "for now". The every-project subtitle isn't pinned (the reviewer gave the project one); by eye, it should follow the same wording | ZV-2, ZU-3, ZD-5 |
+| S6 | `needs_login`: "Used by graff once you sign in · not …" | ZV-1, ZU-1 |
+| S7 | Names and origins cut with "…" before the buttons at 760 px. A row can't carry both Apps and Sign in (`mayHaveApps` is false while a sign-in is needed); each pair it can carry is checked | ZD-6 |
+| S8 | The list doesn't move down when servers arrive | ZD-7 |
+| P1 | 4 px before "Used by" | ZD-8 |
+| P2 | "Saves to" / "Saved to" with the path in mono, card and drawer. A mono span keeps one text node, so slice 1's and 2's `Saves to …` assertions keep passing | ZD-9, ZD-10 |
+| B1 | Case-insensitive clashes with the agent's own names and the reserved ones | MG-V5 |
+| B2 | Lowercase and mixed-case percent-encoding masked | MG-M1 |
+| EA-6 | Its wait on another chat's proposal bounded at 10 s | EA-6 |
+
+The vector gains `words.usedByOnly`, `usedByNot`, `usedByNone`,
+`onceSignedIn`, `withheldCommand`; `settingsClauses` (one and many per
+reason), `rowReasons`, `foreignRows` (rows an engine of another version may
+send; kept out of `rows` because the Rust wire type can't read a missing
+or unknown reason, and EA-13 compares `rows` with the engine's), and
+`caseDecisions`. Each row's `withheld` is now `{text, command?}`. The
+agent-facing `clauses` and `reach` are unchanged: they are what an agent is
+told, and Rust words them. Settings' lines are the desktop's alone (A1), so
+the Zig runners are the ones that run them; Rust runs `caseDecisions`.
+
+A9 says "no new control", and gives the reason as no per-agent switch. M3's
+copyable command is a new control in the drawer, drawn the way the tool rows
+already are. I read A9 as ruling out a switch, not this. ZU-5 compares the
+collapsed page's controls and still holds. The owner may overrule this.
+
 ## Commands
 
 From the worktree's root (Rust, each its own call) and `apps/nano` (Zig):
@@ -776,4 +835,6 @@ cd apps/nano
 zig-out/bin/test 2>&1 | cat
 ../../scripts/heavy-build.sh zig build snap -- scenes/mcp-agents.json /tmp/mcp-agents-snap
 ../../scripts/heavy-build.sh zig build snap -- scenes/mcp-agents-dark.json /tmp/mcp-agents-snap-dark
+../../scripts/heavy-build.sh zig build snap -- scenes/mcp-agents-propose.json /tmp/mcp-agents-propose-snap
+../../scripts/heavy-build.sh zig build snap -- scenes/mcp-agents-propose-dark.json /tmp/mcp-agents-propose-snap-dark
 ```
