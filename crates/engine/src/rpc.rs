@@ -3132,6 +3132,18 @@ impl RpcService for EngineRpc {
             }
             methods::QUEUE_COMMAND => {
                 let p: QueueCommandParams = parse_params(params)?;
+                let person_writes = match &p.command {
+                    SessionCommandPayload::Run { request, .. } => {
+                        request.turn_origin == harness_proto::TurnOrigin::Human
+                    }
+                    SessionCommandPayload::Steer { turn_origin, .. } => {
+                        *turn_origin == harness_proto::TurnOrigin::Human
+                    }
+                    _ => false,
+                };
+                if person_writes {
+                    self.sessions.mcp_proposals().person_wrote(&p.chat_id);
+                }
                 let host = self.doc_host.clone();
                 let command_id = rpc_blocking(move || {
                     host.queue_command_with_transfers(&p.chat_id, p.command, p.transfers)
@@ -3533,6 +3545,9 @@ impl RpcService for EngineRpc {
             }
             methods::QUEUE_MESSAGE => {
                 let p: QueueMessageParams = parse_params(params)?;
+                if p.turn_origin == harness_proto::TurnOrigin::Human && p.peer_chat_id.is_none() {
+                    self.sessions.mcp_proposals().person_wrote(&p.chat_id);
+                }
                 let host = self.doc_host.clone();
                 let id = rpc_blocking(move || {
                     host.queue_message_with_origin(
@@ -5201,6 +5216,40 @@ impl RpcService for EngineRpc {
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
                 RpcReply::value(&rows)
             }
+            // An agent's proposal (the one MCP method its token may call):
+            // only raises a human-only question in its own chat and waits;
+            // the person's Add writes it. Never logs its params (the text
+            // can hold secrets).
+            methods::PROPOSE_MCP_SERVER => {
+                let p = crate::mcp_propose::params(params).map_err(RpcError::BadParams)?;
+                let chat = self
+                    .workspace
+                    .chat(&p.chat_id)
+                    .map_err(|e| RpcError::Failed(e.to_string()))?
+                    .ok_or_else(|| RpcError::BadParams("chat not found".into()))?;
+                if chat.device_id != self.doc_host.device_id() {
+                    return Err(RpcError::BadParams("chat belongs to another device".into()));
+                }
+                let project = match chat.space_id.as_deref() {
+                    Some(space_id) => self
+                        .workspace
+                        .space(space_id)
+                        .map_err(|e| RpcError::Failed(e.to_string()))?
+                        .map(|s| crate::repos::expand_home(&s.path)),
+                    None => None,
+                };
+                let chat_cwd = chat.cwd.as_deref().map(crate::repos::expand_home);
+                let place = crate::mcp_propose::Place::of(chat_cwd.as_deref(), project.as_deref());
+                let reply = crate::mcp_propose::propose(
+                    &self.sessions,
+                    self.agent_accounts.graff_home(),
+                    place,
+                    p,
+                )
+                .await
+                .map_err(|e| RpcError::Failed(e.to_string()))?;
+                RpcReply::value(&reply)
+            }
             methods::REMOVE_MCP_SERVER => {
                 let p: RemoveMcpServerParams = mcp_add_params(method, params)?;
                 let home = self.agent_accounts.graff_home();
@@ -5470,7 +5519,9 @@ impl RpcService for McpScopedRpc {
             | methods::SHOW_VISUAL
             | methods::CREATE_ARTIFACT
             | methods::UPDATE_ARTIFACT
-            | methods::RUN_BOT => true,
+            | methods::RUN_BOT
+            // Only asks the person; slice 1's Preview/Add/Remove stay off.
+            | methods::PROPOSE_MCP_SERVER => true,
             methods::QUEUE_MESSAGE => {
                 let Some(obj) = params.as_object_mut() else {
                     return Err(RpcError::BadParams("params object required".into()));
@@ -5501,7 +5552,13 @@ impl RpcService for McpScopedRpc {
                         cmd.insert("turnOrigin".into(), serde_json::json!("peer"));
                         true
                     }
-                    Some("interrupt" | "dismissInput") => true,
+                    Some("interrupt") => true,
+                    // A proposal is the person's to close (and a dismissal
+                    // would stop the turn): never the agent's.
+                    Some("dismissInput") => !cmd
+                        .get("requestId")
+                        .and_then(|v| v.as_str())
+                        .is_some_and(crate::mcp_propose::is_proposal),
                     _ => false,
                 }
             }

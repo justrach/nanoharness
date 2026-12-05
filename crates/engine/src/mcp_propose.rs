@@ -1,0 +1,496 @@
+//! An agent's proposal of an MCP server (`ProposeMcpServer`, behind the
+//! `propose_mcp_server` tool on Harness's own tool server). The engine reads
+//! the text with Settings' parser and preview (`mcp_servers::preview_add`),
+//! raises a human-only question in the agent's own chat carrying the same
+//! masked preview, and waits. Only the person's exact Add, answered in this
+//! computer's app, writes it, through Settings' write (`mcp_servers::add`),
+//! using the drafts read when the question was raised.
+//!
+//! `docs/test-plans/mcp-propose-tool.md` has the rules (P1 to P15, O6);
+//! `protocol/desktop/mcp-propose.json` the words. Nothing here logs the
+//! agent's text: it can hold secrets.
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use harness_proto::UserInputQuestion;
+use harness_proto::mcp_paste::{McpAddPreviewReply, McpServerScope, parse_mcp_paste};
+use harness_proto::mcp_propose::{
+    ADD_LABEL, CLOSES_BEFORE_PAUSE, DECLINE_LABEL, HEADER, McpProposalCard, McpProposalProblem,
+    McpProposalReply, McpProposalServer, QUESTION_ID, REQUEST_PREFIX, WAIT_MS, answer_adds,
+    clean_reason, codes, proposal_key, proposal_words, words,
+};
+use serde::Deserialize;
+use tokio::sync::{Notify, watch};
+
+use crate::mcp_servers::PendingAdds;
+use crate::sessions::SessionsEngine;
+use crate::{EngineError, new_id};
+
+/// After every call waiting on a proposal went away, how long it stays open
+/// for the same call to come back (the tool server redials and resends its
+/// call once when its connection drops) before it is closed.
+pub const CALLER_GRACE: Duration = Duration::from_secs(3);
+
+/// `ProposeMcpServer`'s params. Where it is saved comes from the chat, never
+/// from the caller: `cwd`, `previewId` and `targetDeviceId` are unknown.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProposeParams {
+    pub chat_id: String,
+    /// The tool call's id: a resent call with the same id joins the open
+    /// proposal instead of asking twice.
+    pub id: String,
+    pub text: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub scope: Option<McpServerScope>,
+    #[serde(default)]
+    pub reason: Option<String>,
+    /// Shortens the wait for the person (tests); never lengthens it.
+    #[serde(default)]
+    pub wait_ms: Option<u64>,
+}
+
+const FIELDS: [&str; 7] = ["chatId", "id", "text", "name", "scope", "reason", "waitMs"];
+
+/// Reads the params. A refusal names the field or the shape, never serde's
+/// words, which can quote a value (the text holds secrets).
+pub fn params(params: serde_json::Value) -> Result<ProposeParams, String> {
+    if let Some(obj) = params.as_object()
+        && let Some(key) = obj.keys().find(|k| !FIELDS.contains(&k.as_str()))
+    {
+        let shown: String = key
+            .chars()
+            .take(64)
+            .map(|c| if c.is_control() { '?' } else { c })
+            .collect();
+        return Err(format!("ProposeMcpServer: unknown field `{shown}`."));
+    }
+    let p: ProposeParams = serde_json::from_value(params).map_err(|_| shape())?;
+    if p.id.is_empty() || p.id.chars().count() > 128 || p.id.chars().any(char::is_control) {
+        return Err(shape());
+    }
+    Ok(p)
+}
+
+fn shape() -> String {
+    r#"ProposeMcpServer takes { "chatId": string, "id": string, "text": string, "name"?: string, "scope"?: "project" | "user", "reason"?: string, "waitMs"?: number }."#
+        .to_string()
+}
+
+/// Where a proposal from this chat is saved: the chat's working folder (its
+/// project's, or the worktree its agent runs in, O6), and whether it has a
+/// project at all.
+pub struct Place {
+    pub has_project: bool,
+    /// The folder the chat's agent works in; its `.mcp.json` is the one
+    /// graff reads.
+    pub folder: Option<PathBuf>,
+    /// That folder is a worktree other than the project's main folder.
+    pub in_worktree: bool,
+}
+
+impl Place {
+    /// From the chat's working folder and its project's folder.
+    pub fn of(chat_cwd: Option<&str>, project_path: Option<&str>) -> Self {
+        let project = project_path.map(PathBuf::from);
+        let folder = chat_cwd.map(PathBuf::from).or_else(|| project.clone());
+        let in_worktree = match (&folder, &project) {
+            (Some(folder), Some(project)) => !same_folder(folder, project) && is_worktree(folder),
+            _ => false,
+        };
+        Self {
+            has_project: project.is_some(),
+            folder,
+            in_worktree,
+        }
+    }
+}
+
+fn same_folder(a: &Path, b: &Path) -> bool {
+    a == b
+        || matches!(
+            (std::fs::canonicalize(a), std::fs::canonicalize(b)),
+            (Ok(a), Ok(b)) if a == b
+        )
+}
+
+/// A linked git worktree (its `.git` is a file pointing at the main
+/// repository), or one of graff's own worktrees.
+fn is_worktree(folder: &Path) -> bool {
+    folder.join(".git").is_file()
+        || harness_proto::graff_worktree::GraffWorktree::from_path(&folder.to_string_lossy())
+            .is_some()
+}
+
+/// Every chat's open proposal and repeat rule. In memory, per engine: a
+/// restart clears it (and closes any open proposal's question).
+#[derive(Default)]
+pub struct Proposals {
+    chats: Mutex<HashMap<String, ChatProposals>>,
+}
+
+#[derive(Default)]
+struct ChatProposals {
+    open: Option<Arc<Open>>,
+    /// Keys (`proposal_key`) of proposals that ended without an add.
+    not_added: HashSet<String>,
+    /// How many proposals ended without an add since the person last wrote.
+    ended: usize,
+}
+
+/// A proposal waiting for the person.
+struct Open {
+    call_id: String,
+    callers: AtomicUsize,
+    gone: Notify,
+    outcome: watch::Sender<Option<McpProposalReply>>,
+}
+
+/// One call waiting on a proposal; the proposal closes once none is left.
+struct Caller(Arc<Open>);
+
+impl Caller {
+    fn new(open: Arc<Open>) -> Self {
+        open.callers.fetch_add(1, Ordering::SeqCst);
+        Self(open)
+    }
+
+    async fn outcome(self) -> McpProposalReply {
+        let mut rx = self.0.outcome.subscribe();
+        loop {
+            if let Some(reply) = rx.borrow_and_update().clone() {
+                return reply;
+            }
+            if rx.changed().await.is_err() {
+                return McpProposalReply::Withdrawn {
+                    message: words::TURN_ENDED.into(),
+                };
+            }
+        }
+    }
+}
+
+impl Drop for Caller {
+    fn drop(&mut self) {
+        if self.0.callers.fetch_sub(1, Ordering::SeqCst) == 1 {
+            self.0.gone.notify_one();
+        }
+    }
+}
+
+impl Proposals {
+    fn with<T>(&self, chat_id: &str, f: impl FnOnce(&mut ChatProposals) -> T) -> T {
+        let mut chats = self.chats.lock().unwrap_or_else(|e| e.into_inner());
+        f(chats.entry(chat_id.to_string()).or_default())
+    }
+
+    /// The person sent or queued a message in `chat_id`: proposals not
+    /// added there may be asked again, and a pause lifts.
+    pub fn person_wrote(&self, chat_id: &str) {
+        let mut chats = self.chats.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(chat) = chats.get_mut(chat_id) {
+            chat.not_added.clear();
+            chat.ended = 0;
+        }
+    }
+}
+
+/// The parser's (or Settings' name-in-use) problem, in its own code and
+/// words.
+fn paste_problem(problem: harness_proto::mcp_paste::McpPasteError) -> McpProposalReply {
+    let code = serde_json::to_value(problem.code)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_string))
+        .unwrap_or_default();
+    McpProposalReply::Refused {
+        problem: McpProposalProblem {
+            code,
+            message: problem.message,
+        },
+    }
+}
+
+fn refused(code: &str, message: &str) -> McpProposalReply {
+    McpProposalReply::Refused {
+        problem: McpProposalProblem {
+            code: code.into(),
+            message: message.into(),
+        },
+    }
+}
+
+/// `ProposeMcpServer`: asks the person in `p.chat_id` and returns how it
+/// ended. The chat has been checked to be this device's.
+pub async fn propose(
+    sessions: &SessionsEngine,
+    graff_home: PathBuf,
+    place: Place,
+    p: ProposeParams,
+) -> Result<McpProposalReply, EngineError> {
+    let state = sessions.mcp_proposals();
+    let chat_id = p.chat_id.clone();
+
+    // The same call resent (the tool server's retry) joins the open one.
+    let open = state.with(&chat_id, |c| c.open.clone());
+    if let Some(open) = &open
+        && open.call_id == p.id
+    {
+        return Ok(Caller::new(open.clone()).outcome().await);
+    }
+    if !sessions.turn_in_flight(&chat_id) {
+        return Ok(refused(codes::NO_TURN, words::NO_TURN));
+    }
+    if open.is_some() {
+        return Ok(refused(codes::PROPOSAL_OPEN, words::PROPOSAL_OPEN));
+    }
+    if state.with(&chat_id, |c| c.ended >= CLOSES_BEFORE_PAUSE) {
+        return Ok(refused(codes::PAUSED_HERE, words::PAUSED_HERE));
+    }
+    let reason = match clean_reason(p.reason.as_deref()) {
+        Ok(reason) => reason,
+        Err(problem) => return Ok(McpProposalReply::Refused { problem }),
+    };
+    let scope = p.scope.unwrap_or(if place.has_project {
+        McpServerScope::Project
+    } else {
+        McpServerScope::User
+    });
+    if scope == McpServerScope::Project && (!place.has_project || place.folder.is_none()) {
+        return Ok(refused(codes::NEEDS_PROJECT, words::NEEDS_PROJECT));
+    }
+    let name = p.name.as_deref();
+    let drafts = match parse_mcp_paste(&p.text, name) {
+        Ok(drafts) => drafts,
+        Err(problem) => {
+            return Ok(paste_problem(problem));
+        }
+    };
+    let key = proposal_key(&drafts);
+    drop(drafts);
+    if state.with(&chat_id, |c| c.not_added.contains(&key)) {
+        return Ok(refused(codes::DECLINED_HERE, words::DECLINED_HERE));
+    }
+
+    // Settings' own preview, kept apart from Settings' pending adds so
+    // Settings can't confirm it and its eviction can't drop it.
+    let pending = PendingAdds::new();
+    let preview = match crate::mcp_servers::preview_add(
+        &graff_home,
+        place.folder.as_deref(),
+        &p.text,
+        name,
+        scope,
+        &pending,
+    )
+    .await?
+    {
+        McpAddPreviewReply::Preview(preview) => preview,
+        McpAddPreviewReply::Problem { problem } => {
+            return Ok(paste_problem(problem));
+        }
+    };
+    let card = McpProposalCard {
+        scope,
+        saved_to: preview.saved_to.clone(),
+        servers: preview.servers.clone(),
+        notes: preview.notes.clone(),
+        reason,
+        in_worktree: scope == McpServerScope::Project && place.in_worktree,
+    };
+    let question = UserInputQuestion {
+        id: QUESTION_ID.into(),
+        header: HEADER.into(),
+        question: proposal_words(&card),
+        options: vec![ADD_LABEL.into(), DECLINE_LABEL.into()],
+        multi_select: false,
+        prefill: None,
+        multiline: false,
+        requires_human_ui: true,
+        mcp_proposal: Some(card),
+    };
+    let request_id = format!("{REQUEST_PREFIX}{}", new_id());
+
+    // Claim the chat's one open slot, then raise the question.
+    let (outcome, _) = watch::channel(None);
+    let open = Arc::new(Open {
+        call_id: p.id.clone(),
+        callers: AtomicUsize::new(0),
+        gone: Notify::new(),
+        outcome,
+    });
+    let caller = Caller::new(open.clone());
+    let claimed = state.with(&chat_id, |c| match &c.open {
+        Some(other) if other.call_id == p.id => Err(Some(other.clone())),
+        Some(_) => Err(None),
+        None => {
+            c.open = Some(open.clone());
+            Ok(())
+        }
+    });
+    match claimed {
+        Ok(()) => {}
+        Err(Some(other)) => {
+            drop(caller);
+            return Ok(Caller::new(other).outcome().await);
+        }
+        Err(None) => return Ok(refused(codes::PROPOSAL_OPEN, words::PROPOSAL_OPEN)),
+    }
+    let Some(question) = sessions.raise_engine_question(&chat_id, &request_id, vec![question])
+    else {
+        state.with(&chat_id, |c| {
+            if c.open.as_ref().is_some_and(|o| Arc::ptr_eq(o, &open)) {
+                c.open = None;
+            }
+        });
+        return Ok(refused(codes::NO_TURN, words::NO_TURN));
+    };
+
+    let wait = Duration::from_millis(p.wait_ms.unwrap_or(WAIT_MS).min(WAIT_MS));
+    tokio::spawn(drive(
+        sessions.clone(),
+        graff_home,
+        chat_id,
+        request_id,
+        key,
+        preview.preview_id,
+        pending,
+        scope,
+        preview.saved_to,
+        question,
+        open,
+        wait,
+    ));
+    Ok(caller.outcome().await)
+}
+
+/// Waits for the person (or the end of the wait, the turn, or every caller),
+/// adds on an exact Add, closes the question, applies the repeat rule and
+/// tells every caller.
+#[allow(clippy::too_many_arguments)]
+async fn drive(
+    sessions: SessionsEngine,
+    graff_home: PathBuf,
+    chat_id: String,
+    request_id: String,
+    key: String,
+    preview_id: String,
+    pending: PendingAdds,
+    scope: McpServerScope,
+    saved_to: String,
+    question: crate::sessions::EngineQuestion,
+    open: Arc<Open>,
+    wait: Duration,
+) {
+    let mut question = question;
+    let ended = tokio::select! {
+        answers = &mut question.answers => Ended::Answers(answers.ok()),
+        _ = tokio::time::sleep(wait) => Ended::TimedOut,
+        _ = callers_gone(&open) => Ended::Gone,
+    };
+    let reply = match ended {
+        Ended::TimedOut => {
+            sessions.close_engine_question(&chat_id, &request_id);
+            McpProposalReply::TimedOut
+        }
+        // Nobody is left to hear it: close it, as if withdrawn.
+        Ended::Gone => {
+            sessions.close_engine_question(&chat_id, &request_id);
+            McpProposalReply::Withdrawn {
+                message: words::TURN_ENDED.into(),
+            }
+        }
+        Ended::Answers(Some(answers)) if !answers.is_empty() => {
+            if answer_adds(&answers) {
+                match crate::mcp_servers::add(&graff_home, &preview_id, &pending).await {
+                    Ok(rows) => McpProposalReply::Added {
+                        scope,
+                        saved_to,
+                        servers: rows
+                            .into_iter()
+                            .map(|row| McpProposalServer {
+                                name: row.name,
+                                state: row.state,
+                            })
+                            .collect(),
+                    },
+                    Err(err) => McpProposalReply::Failed {
+                        message: err.to_string(),
+                    },
+                }
+            } else {
+                McpProposalReply::Declined
+            }
+        }
+        // The turn ended or was stopped under it (empty answers), or the
+        // run went away.
+        Ended::Answers(_) => {
+            let message = if question.stopped() {
+                words::STOPPED
+            } else {
+                words::TURN_ENDED
+            };
+            sessions.close_engine_question(&chat_id, &request_id);
+            McpProposalReply::Withdrawn {
+                message: message.into(),
+            }
+        }
+    };
+    // Answered too: the transcript shows it closed before the agent hears.
+    sessions.close_engine_question(&chat_id, &request_id);
+    let added = matches!(
+        reply,
+        McpProposalReply::Added { .. } | McpProposalReply::Failed { .. }
+    );
+    sessions.mcp_proposals().with(&chat_id, |c| {
+        if c.open.as_ref().is_some_and(|o| Arc::ptr_eq(o, &open)) {
+            c.open = None;
+        }
+        if !added {
+            c.not_added.insert(key);
+            c.ended += 1;
+        }
+    });
+    let _ = open.outcome.send(Some(reply));
+}
+
+/// How a proposal's wait ended.
+enum Ended {
+    /// The person's answers; empty or none when the turn ended or was
+    /// stopped, or the run went away.
+    Answers(Option<Vec<harness_proto::UserInputAnswer>>),
+    TimedOut,
+    /// Every call waiting on it went away.
+    Gone,
+}
+
+/// Resolves once no call has waited on `open` for [`CALLER_GRACE`].
+async fn callers_gone(open: &Open) {
+    loop {
+        if open.callers.load(Ordering::SeqCst) == 0 {
+            tokio::time::sleep(CALLER_GRACE).await;
+            if open.callers.load(Ordering::SeqCst) == 0 {
+                return;
+            }
+        }
+        open.gone.notified().await;
+    }
+}
+
+/// Whether `request_id` is an agent's MCP server proposal question.
+pub fn is_proposal(request_id: &str) -> bool {
+    request_id.starts_with(REQUEST_PREFIX)
+}
+
+/// The answer a dismissal of a proposal stands for: Don't add.
+pub fn dismissal_answer() -> Vec<harness_proto::UserInputAnswer> {
+    vec![harness_proto::UserInputAnswer {
+        question_id: QUESTION_ID.into(),
+        labels: vec![DECLINE_LABEL.into()],
+    }]
+}

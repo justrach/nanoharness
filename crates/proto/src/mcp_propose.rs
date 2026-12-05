@@ -11,8 +11,9 @@
 //! them; the engine and the tool server each run it.
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
-use crate::mcp_paste::{McpServerDraft, McpServerScope};
+use crate::mcp_paste::{McpPreviewNote, McpServerDraft, McpServerPreview, McpServerScope};
 use crate::mcp_servers::McpServerState;
 
 /// The engine method behind the `propose_mcp_server` tool.
@@ -36,6 +37,33 @@ pub const WAIT_MS: u64 = 600_000;
 /// Said under "Saves to" when the chat's agent works in its own worktree,
 /// which is where a project-level server is saved (O6).
 pub const WORKTREE_NOTE: &str = "This chat works in its own worktree; the server is saved there, not in the project's main folder.";
+
+/// The proposal question's id (one question per proposal).
+pub const QUESTION_ID: &str = "mcp-proposal";
+/// What labels the agent's reason, on the card and in the words.
+pub const REASON_LABEL: &str = "In the agent's words:";
+
+/// The refusal words for [`codes`], as the agent hears them.
+pub mod words {
+    pub const PROPOSAL_OPEN: &str = "A server proposal is already waiting for the person in this chat. Wait for their answer before proposing another.";
+    pub const DECLINED_HERE: &str = "This server was already proposed in this chat and not added. Don't propose it again unless the person asks for it.";
+    pub const PAUSED_HERE: &str = "Three server proposals in this chat ended without an add. Don't propose another unless the person asks for one.";
+    pub const NO_TURN: &str =
+        "A server can only be proposed while your turn is running in this chat.";
+    pub const NEEDS_PROJECT: &str =
+        "Pick a project first: a project-level server is saved in its .mcp.json.";
+    pub const REASON_TOO_LONG: &str = "The reason is limited to 280 characters.";
+    /// An answer from an agent (the existing human-only words).
+    pub const AGENT_ANSWER: &str = "this prompt requires human approval in the Harness UI";
+    /// An answer or a dismissal from another device.
+    pub const REMOTE_ANSWER: &str = "An MCP server can only be added from Harness on the computer the agent runs on. Answer it there.";
+    /// An answer to a proposal that is no longer open.
+    pub const CLOSED: &str = "This proposal is no longer open, so nothing was added.";
+    /// The turn was stopped while the person was deciding.
+    pub const STOPPED: &str = "The turn was stopped before the person answered. Nothing was added.";
+    /// The turn ended while the person was deciding.
+    pub const TURN_ENDED: &str = "Your turn ended before the person answered. Nothing was added.";
+}
 
 /// Problem codes the engine adds to the parser's (`McpPasteErrorCode`,
 /// whose snake-case names travel in the same `code` field).
@@ -93,14 +121,102 @@ pub enum McpProposalReply {
     Refused { problem: McpProposalProblem },
 }
 
+/// The card the desktop draws for a proposal question
+/// (`UserInputQuestion::mcp_proposal`): Settings' preview without its
+/// `previewId`, where it is saved, the notes, and the agent's reason apart
+/// from them. Masked: nothing in it is a secret.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpProposalCard {
+    pub scope: McpServerScope,
+    pub saved_to: String,
+    pub servers: Vec<McpServerPreview>,
+    #[serde(default)]
+    pub notes: Vec<McpPreviewNote>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// The chat's agent works in its own worktree, which is where a
+    /// project-level server is saved (O6). Absent when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub in_worktree: bool,
+}
+
+/// Settings' words for a preview note (`mcp-add.json` `noteWords`).
+pub fn note_words(note: McpPreviewNote) -> &'static str {
+    match note {
+        McpPreviewNote::RunsCommand => {
+            "Adding it starts this command on this computer, with your permissions, to check that it works. Agents start it again in each chat."
+        }
+        McpPreviewNote::SecretsInProjectFile => {
+            "Its secret values will be written into this project's .mcp.json, where anyone with the project can read them."
+        }
+    }
+}
+
 /// The agent's reason as the person sees it: one line, no control or
 /// format characters (newlines, tabs, bidi overrides, zero-width marks
 /// become a space or go), runs of spaces as one, trimmed, at most
 /// [`REASON_MAX_CHARS`]. Blank is `None`; longer is refused
 /// ([`codes::REASON_TOO_LONG`]).
 pub fn clean_reason(raw: Option<&str>) -> Result<Option<String>, McpProposalProblem> {
-    // Stub for the test author's commit: no cleaning, no limit.
-    Ok(raw.map(str::to_string))
+    let Some(raw) = raw else {
+        return Ok(None);
+    };
+    let mut out = String::with_capacity(raw.len());
+    let mut space = false;
+    for c in raw.chars() {
+        if is_format_char(c) {
+            continue;
+        }
+        if c.is_control() || c.is_whitespace() {
+            space = true;
+            continue;
+        }
+        if space && !out.is_empty() {
+            out.push(' ');
+        }
+        space = false;
+        out.push(c);
+    }
+    if out.is_empty() {
+        return Ok(None);
+    }
+    if out.chars().count() > REASON_MAX_CHARS {
+        return Err(McpProposalProblem {
+            code: codes::REASON_TOO_LONG.into(),
+            message: words::REASON_TOO_LONG.into(),
+        });
+    }
+    Ok(Some(out))
+}
+
+/// Unicode format characters (category Cf) that can hide text or turn it
+/// around: bidi embeddings, overrides, isolates and marks, zero-width
+/// characters, the BOM, invisible operators and the like.
+fn is_format_char(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00AD}'
+            | '\u{0600}'..='\u{0605}'
+            | '\u{061C}'
+            | '\u{06DD}'
+            | '\u{070F}'
+            | '\u{08E2}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{206F}'
+            | '\u{FEFF}'
+            | '\u{FFF9}'..='\u{FFFB}'
+            | '\u{110BD}'
+            | '\u{110CD}'
+            | '\u{13430}'..='\u{1343F}'
+            | '\u{1BCA0}'..='\u{1BCA3}'
+            | '\u{1D173}'..='\u{1D17A}'
+            | '\u{E0001}'
+            | '\u{E0020}'..='\u{E007F}'
+    )
 }
 
 /// What makes two proposals "the same server" for the repeat rule: what
@@ -108,7 +224,125 @@ pub fn clean_reason(raw: Option<&str>) -> Result<Option<String>, McpProposalProb
 /// or where it is saved. Order-free across a paste of several. Never
 /// shown or logged (it is derived from secrets).
 pub fn proposal_key(drafts: &[McpServerDraft]) -> String {
-    // Stub for the test author's commit: every proposal is the same.
-    let _ = drafts;
-    String::new()
+    let mut entries: Vec<String> = drafts
+        .iter()
+        .map(|d| d.config_entry().to_string())
+        .collect();
+    entries.sort();
+    entries.dedup();
+    let mut hash = Sha256::new();
+    for entry in &entries {
+        hash.update((entry.len() as u64).to_le_bytes());
+        hash.update(entry.as_bytes());
+    }
+    hash.finalize().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// The proposal question's `question` text (P5): everything the card shows,
+/// in words, for every client that doesn't draw the card (older desktops,
+/// the phone). Markdown, with the agent's reason escaped and last.
+pub fn proposal_words(card: &McpProposalCard) -> String {
+    let mut paragraphs: Vec<String> = Vec::new();
+    for server in &card.servers {
+        let what = if server.transport == "http" {
+            "a remote server"
+        } else {
+            "a command on this computer"
+        };
+        paragraphs.push(format!("**{}** · {what}", server.name));
+        if let Some(url) = &server.url {
+            paragraphs.push(code(url));
+        } else if let Some(command) = &server.command {
+            let line = std::iter::once(command.as_str())
+                .chain(server.args.iter().map(String::as_str))
+                .collect::<Vec<_>>()
+                .join(" ");
+            paragraphs.push(code(&line));
+        }
+        if let Some(line) = names_line("Settings", &server.env_names) {
+            paragraphs.push(line);
+        }
+        if let Some(line) = names_line("Headers", &server.header_names) {
+            paragraphs.push(line);
+        }
+        if !server.ignored.is_empty() {
+            let names: Vec<String> = server.ignored.iter().map(|n| code(n)).collect();
+            paragraphs.push(format!("Left out: {}", names.join(", ")));
+        }
+    }
+    let place = match card.scope {
+        McpServerScope::Project => "for this project",
+        McpServerScope::User => "for all projects",
+    };
+    paragraphs.push(format!("Saves to {}, {place}", code(&card.saved_to)));
+    if card.in_worktree {
+        paragraphs.push(WORKTREE_NOTE.to_string());
+    }
+    for note in &card.notes {
+        paragraphs.push(note_words(*note).to_string());
+    }
+    if let Some(reason) = &card.reason {
+        paragraphs.push(format!("{REASON_LABEL} “{}”", escape_markdown(reason)));
+    }
+    paragraphs.join("\n\n")
+}
+
+/// "Settings: `A`, `B` (values hidden)"; none for no names.
+fn names_line(label: &str, names: &[String]) -> Option<String> {
+    if names.is_empty() {
+        return None;
+    }
+    let hidden = if names.len() == 1 {
+        "(value hidden)"
+    } else {
+        "(values hidden)"
+    };
+    let names: Vec<String> = names.iter().map(|n| code(n)).collect();
+    Some(format!("{label}: {} {hidden}", names.join(", ")))
+}
+
+/// `text` as one Markdown code span, fenced longer than any run of
+/// backticks inside it, on one line.
+fn code(text: &str) -> String {
+    let text: String = text
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    let mut longest = 0;
+    let mut run = 0;
+    for c in text.chars() {
+        run = if c == '`' { run + 1 } else { 0 };
+        longest = longest.max(run);
+    }
+    let fence = "`".repeat(longest + 1);
+    if longest == 0 {
+        format!("{fence}{text}{fence}")
+    } else {
+        format!("{fence} {text} {fence}")
+    }
+}
+
+/// The agent's reason with Markdown's syntax characters escaped, so it reads
+/// as written wherever `question` is rendered as Markdown.
+fn escape_markdown(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if matches!(
+            c,
+            '\\' | '`' | '*' | '_' | '[' | ']' | '<' | '>' | '#' | '~' | '|' | '!' | '$'
+        ) {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// The tool's view of how a proposal question was answered: only exactly
+/// one answer, to [`QUESTION_ID`], labelled exactly [`ADD_LABEL`], adds.
+pub fn answer_adds(answers: &[crate::UserInputAnswer]) -> bool {
+    matches!(
+        answers,
+        [only] if only.question_id == QUESTION_ID && only.labels.len() == 1 && only.labels[0] == ADD_LABEL
+    )
 }

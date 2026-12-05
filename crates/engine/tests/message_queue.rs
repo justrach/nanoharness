@@ -126,6 +126,7 @@ impl Harness for HeldHarness {
                 multiline: false,
                 multi_select: false,
                 requires_human_ui: false,
+                mcp_proposal: None,
             }])
         });
         let mut steering = controls.steering;

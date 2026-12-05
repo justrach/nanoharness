@@ -2956,6 +2956,7 @@ async fn handle_bus_event(ctx: BusCtx<'_>) -> BusOutcome {
                 multiline: false,
                 multi_select: false,
                 requires_human_ui: true,
+                mcp_proposal: None,
             };
             tasks.spawn(async move {
                 let server = Server {
@@ -3536,6 +3537,7 @@ fn map_questions(props: &Value) -> Vec<(String, UserInputQuestion)> {
                                 .and_then(Value::as_bool)
                                 .unwrap_or(false),
                             requires_human_ui: false,
+                            mcp_proposal: None,
                         },
                     ))
                 })

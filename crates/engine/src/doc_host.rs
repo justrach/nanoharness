@@ -6060,6 +6060,33 @@ impl DocHost {
                 self.interrupt_and_pause_queue(sessions, handle).await?;
                 Ok((SessionCommandStatus::Applied, None))
             }
+            // An agent's MCP server proposal: only a person's answer in this
+            // computer's app counts, a dismissal only declines (never stops
+            // the turn), and a closed one is never answered as a new turn.
+            SessionCommandPayload::DismissInput { request_id }
+                if crate::mcp_propose::is_proposal(request_id) =>
+            {
+                self.answer_mcp_proposal(
+                    sessions,
+                    chat_id,
+                    entry,
+                    request_id,
+                    crate::mcp_propose::dismissal_answer(),
+                    false,
+                )
+            }
+            SessionCommandPayload::RespondInput {
+                request_id,
+                answers,
+                from_agent,
+            } if crate::mcp_propose::is_proposal(request_id) => self.answer_mcp_proposal(
+                sessions,
+                chat_id,
+                entry,
+                request_id,
+                answers.clone(),
+                *from_agent,
+            ),
             SessionCommandPayload::DismissInput { request_id }
                 if request_id.starts_with(branch_drift::REQUEST_PREFIX) =>
             {
@@ -6193,6 +6220,38 @@ impl DocHost {
                     Some("answered as new turn".into()),
                 ))
             }
+        }
+    }
+
+    /// An answer (or a dismissal, as Don't add) to an agent's MCP server
+    /// proposal: refused from another device or an agent, and once the
+    /// proposal is no longer open; otherwise handed to the waiting proposal.
+    fn answer_mcp_proposal(
+        &self,
+        sessions: &SessionsEngine,
+        chat_id: &str,
+        entry: &SessionCommandEntry,
+        request_id: &str,
+        answers: Vec<harness_proto::UserInputAnswer>,
+        from_agent: bool,
+    ) -> Result<(SessionCommandStatus, Option<String>), EngineError> {
+        use harness_proto::mcp_propose::words;
+        if entry.issued_by != self.device_id() {
+            return Ok((
+                SessionCommandStatus::Rejected,
+                Some(words::REMOTE_ANSWER.into()),
+            ));
+        }
+        if from_agent {
+            return Ok((
+                SessionCommandStatus::Rejected,
+                Some(words::AGENT_ANSWER.into()),
+            ));
+        }
+        match sessions.respond_input(chat_id, request_id, answers, false) {
+            Ok(true) => Ok((SessionCommandStatus::Applied, None)),
+            Ok(false) => Ok((SessionCommandStatus::Rejected, Some(words::CLOSED.into()))),
+            Err(err) => Ok((SessionCommandStatus::Rejected, Some(err.to_string()))),
         }
     }
 

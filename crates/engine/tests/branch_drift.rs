@@ -333,6 +333,7 @@ fn seed_old_question(core: &EngineCore, held: &str, options: &[&str]) -> String 
                     prefill: None,
                     multiline: false,
                     requires_human_ui: false,
+                    mcp_proposal: None,
                 }],
                 resolved: false,
             }],

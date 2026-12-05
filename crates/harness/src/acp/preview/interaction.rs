@@ -67,6 +67,7 @@ pub(super) fn form(params: &Value) -> Option<Vec<UserInputQuestion>> {
                 prefill: None,
                 multiline: false,
                 requires_human_ui: true,
+                mcp_proposal: None,
             })
         })
         .collect()
