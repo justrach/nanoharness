@@ -20,8 +20,8 @@ use std::time::{Duration, Instant};
 use harness_adapters::McpServer;
 use harness_adapters::acp::agent_mcp::own_server_names;
 use harness_proto::mcp_agents::{
-    AgentContext, Decision, McpAgentDecision, SETTINGS_AGENTS, ServerFacts, decide, fingerprint,
-    hands_in_frame, reach_words,
+    AgentContext, Decision, McpAgentDecision, Reason, SETTINGS_AGENTS, ServerFacts, decide,
+    fingerprint, hands_in_frame, reach_words,
 };
 use harness_proto::mcp_paste::{McpDraftTransport, McpServerDraft, parse_mcp_paste};
 use harness_proto::{HarnessId, McpServerRow};
@@ -47,10 +47,12 @@ pub struct Handed {
     pub fingerprint: String,
 }
 
-/// graff's states, kept for [`STATUS_REUSE`] while the user file's bytes
-/// are the same. None when graff failed or hung.
+/// graff's states, kept for [`STATUS_REUSE`] while what they depend on is
+/// the same: the user file's bytes and graff's switch file's
+/// (`mcp-state.json`, where `graff mcp enable|disable` keeps a server's
+/// switch). None when graff failed or hung.
 struct Cached {
-    file: [u8; 32],
+    key: [u8; 32],
     at: Instant,
     rows: Option<Vec<McpServerRow>>,
 }
@@ -74,6 +76,27 @@ impl HandedSets {
 
     fn user_file(&self) -> PathBuf {
         self.graff_home.join(".codegraff").join("mcp.json")
+    }
+
+    /// Where graff keeps each server's on/off switch.
+    fn switch_file(&self) -> PathBuf {
+        self.graff_home.join(".codegraff").join("mcp-state.json")
+    }
+
+    /// Drops graff's reused states: the person changed a server through
+    /// Harness (switched, added, removed, signed in), so the next start
+    /// asks graff again rather than hand what was true before.
+    pub fn forget_states(&self) {
+        *self.cached.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    /// The names of the user file's entries Harness can read (and so hand
+    /// on); empty when the file is missing or doesn't read.
+    fn readable_names(&self) -> Vec<String> {
+        match read_user_file(&self.user_file()) {
+            Ok(Some(bytes)) => user_entries(&bytes).into_iter().map(|d| d.name).collect(),
+            _ => Vec::new(),
+        }
     }
 
     /// What a run of `harness` in `cwd` is handed. Nothing for an agent
@@ -128,15 +151,31 @@ impl HandedSets {
         })
     }
 
-    /// graff's states for the user file `bytes` holds: reused while the
-    /// bytes are the same and [`STATUS_REUSE`] hasn't passed, else asked
-    /// for, bounded by [`STATUS_BOUND`].
+    /// graff's states for the user file `bytes` holds: reused while those
+    /// bytes and graff's switch file are the same, nothing was changed
+    /// through Harness, and [`STATUS_REUSE`] hasn't passed; else asked for,
+    /// bounded by [`STATUS_BOUND`].
     async fn status_rows(&self, bytes: &[u8]) -> Option<Vec<McpServerRow>> {
-        let file: [u8; 32] = Sha256::digest(bytes).into();
+        let mut digest = Sha256::new();
+        // Each part length-prefixed, so no two pairs share a key.
+        for part in [
+            Some(bytes.to_vec()),
+            read_user_file(&self.switch_file()).ok().flatten(),
+        ] {
+            match part {
+                Some(part) => {
+                    digest.update([1]);
+                    digest.update((part.len() as u64).to_le_bytes());
+                    digest.update(&part);
+                }
+                None => digest.update([0]),
+            }
+        }
+        let key: [u8; 32] = digest.finalize().into();
         {
             let cached = self.cached.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(c) = cached.as_ref()
-                && c.file == file
+                && c.key == key
                 && c.at.elapsed() < STATUS_REUSE
             {
                 return c.rows.clone();
@@ -154,7 +193,7 @@ impl HandedSets {
             );
         }
         *self.cached.lock().unwrap_or_else(|e| e.into_inner()) = Some(Cached {
-            file,
+            key,
             at: Instant::now(),
             rows: rows.clone(),
         });
@@ -162,24 +201,31 @@ impl HandedSets {
     }
 
     /// Each row's `agents`: what graff and the ACP agents get of it, the
-    /// agents' own servers (under `cwd` too) included. For Settings.
+    /// agents' own servers (under `cwd` too) included. For Settings, which
+    /// says an agent uses a server only when Harness can hand it: a
+    /// user-level server whose entry Harness can't read is withheld.
     pub fn attach_decisions(&self, rows: &mut [McpServerRow], cwd: Option<&Path>) {
         let own: Vec<(HarnessId, Vec<String>)> = SETTINGS_AGENTS
             .iter()
             .map(|&agent| (agent, own_server_names(agent, &self.home, cwd)))
             .collect();
+        let readable = self.readable_names();
         for row in rows {
             row.agents = own
                 .iter()
                 .map(|(agent, names)| McpAgentDecision {
                     agent: *agent,
-                    decision: decide(
-                        &row_facts(row),
-                        *agent,
-                        &AgentContext {
-                            own_names: names,
-                            http_advertised: None,
-                        },
+                    decision: handable(
+                        decide(
+                            &row_facts(row),
+                            *agent,
+                            &AgentContext {
+                                own_names: names,
+                                http_advertised: None,
+                            },
+                        ),
+                        &row.name,
+                        &readable,
                     ),
                 })
                 .collect();
@@ -202,11 +248,24 @@ impl HandedSets {
             own_names: &own,
             http_advertised: None,
         };
+        // What the person just added went through the paste parser, so
+        // its entry reads: no `handable` check here.
         let decided: Vec<(&str, Decision)> = rows
             .iter()
             .map(|row| (row.name.as_str(), decide(&row_facts(row), agent, &ctx)))
             .collect();
         reach_words(agent, &decided)
+    }
+}
+
+/// `decision`, unless it gives a server whose user-file entry Harness
+/// can't read: [`HandedSets::for_run`] never hands one, so it isn't given.
+fn handable(decision: Decision, name: &str, readable: &[String]) -> Decision {
+    match decision {
+        Decision::Give if !readable.iter().any(|n| n == name) => Decision::Withhold {
+            reason: Reason::Unreadable,
+        },
+        other => other,
     }
 }
 

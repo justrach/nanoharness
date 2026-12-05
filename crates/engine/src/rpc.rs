@@ -5191,9 +5191,11 @@ impl RpcService for EngineRpc {
                 let p: McpServerActionParams = parse_params(params)?;
                 let home = self.agent_accounts.graff_home();
                 let cwd = p.cwd.as_deref().map(std::path::Path::new);
-                let rows = crate::mcp_servers::act(&home, cwd, p.action, p.name)
-                    .await
-                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                let rows = crate::mcp_servers::act(&home, cwd, p.action, p.name).await;
+                // A switch, a sign-in or a reconnect may have changed what
+                // the next start is handed, failed or not.
+                self.forget_mcp_states();
+                let rows = rows.map_err(|e| RpcError::Failed(e.to_string()))?;
                 RpcReply::value(&self.with_agents(rows, cwd))
             }
             // The person's own page only: none of the three is on an MCP
@@ -5217,9 +5219,9 @@ impl RpcService for EngineRpc {
             methods::ADD_MCP_SERVER => {
                 let p: AddMcpServerParams = mcp_add_params(method, params)?;
                 let home = self.agent_accounts.graff_home();
-                let rows = crate::mcp_servers::add(&home, &p.preview_id, &self.mcp_adds)
-                    .await
-                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                let rows = crate::mcp_servers::add(&home, &p.preview_id, &self.mcp_adds).await;
+                self.forget_mcp_states();
+                let rows = rows.map_err(|e| RpcError::Failed(e.to_string()))?;
                 RpcReply::value(&self.with_agents(rows, None))
             }
             // An agent's proposal (the one MCP method its token may call):
@@ -5262,9 +5264,9 @@ impl RpcService for EngineRpc {
                 let p: RemoveMcpServerParams = mcp_add_params(method, params)?;
                 let home = self.agent_accounts.graff_home();
                 let cwd = p.cwd.as_deref().map(std::path::Path::new);
-                let rows = crate::mcp_servers::remove(&home, cwd, &p.name, p.scope)
-                    .await
-                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                let rows = crate::mcp_servers::remove(&home, cwd, &p.name, p.scope).await;
+                self.forget_mcp_states();
+                let rows = rows.map_err(|e| RpcError::Failed(e.to_string()))?;
                 RpcReply::value(&self.with_agents(rows, cwd))
             }
             methods::MCP_APP_LIST => {
@@ -5486,6 +5488,14 @@ impl RpcService for EngineRpc {
 }
 
 impl EngineRpc {
+    /// The person changed a server through Harness: graff's reused states
+    /// no longer hold (mcp-agents DE-3).
+    fn forget_mcp_states(&self) {
+        if let Some(sets) = self.sessions.mcp_agents() {
+            sets.forget_states();
+        }
+    }
+
     /// `rows` with what graff and the ACP agents get of each (Settings'
     /// "Used by" and "Not given to" lines, mcp-agents A9).
     fn with_agents(

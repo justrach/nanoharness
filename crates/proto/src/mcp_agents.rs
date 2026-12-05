@@ -84,6 +84,11 @@ pub enum Reason {
     SignIn,
     NoHttp,
     AgentHasOwn,
+    /// graff lists it as a user-level server, but Harness can't read its
+    /// entry in the user file (the paste rules refuse it: plain http off
+    /// this machine, say), so it can't hand it on. The engine's, never
+    /// [`decide`]'s: only the engine reads the file.
+    Unreadable,
 }
 
 /// What an agent gets of one server.
@@ -220,7 +225,12 @@ pub fn decide(server: &ServerFacts<'_>, agent: HarnessId, ctx: &AgentContext<'_>
         "session" => return withhold(Reason::Session),
         _ => return withhold(Reason::UnknownSource),
     }
-    if RESERVED_NAMES.contains(&server.name) {
+    // Names clash whatever their letter case (design revision B1): an
+    // agent or a server may read `Acme-Wiki` and `acme-wiki` as one.
+    if RESERVED_NAMES
+        .iter()
+        .any(|reserved| reserved.eq_ignore_ascii_case(server.name))
+    {
         return withhold(Reason::ReservedName);
     }
     if server.auth == "oauth" {
@@ -238,7 +248,11 @@ pub fn decide(server: &ServerFacts<'_>, agent: HarnessId, ctx: &AgentContext<'_>
             return withhold(Reason::NoHttp);
         }
     }
-    if ctx.own_names.iter().any(|own| own == server.name) {
+    if ctx
+        .own_names
+        .iter()
+        .any(|own| own.eq_ignore_ascii_case(server.name))
+    {
         return withhold(Reason::AgentHasOwn);
     }
     Decision::Give
@@ -274,6 +288,7 @@ pub fn clause(agent: HarnessId, server: &str, reason: Reason) -> String {
         Reason::AgentHasOwn => {
             format!("{who} has its own server called {server} and uses that one")
         }
+        Reason::Unreadable => "Harness can't read how it's set up, so it can't hand it on".into(),
     }
 }
 

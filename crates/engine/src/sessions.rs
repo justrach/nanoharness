@@ -761,8 +761,14 @@ impl SessionsEngine {
             request.turn_origin = TurnOrigin::Peer;
         }
         // mcp-agents A8: a parked agent handed servers in its frame keeps
-        // them; a different set at this message replaces it.
-        let current_mcp = self.current_mcp(chat_id, harness_id, &request.cwd).await;
+        // them; a different set at this message replaces it. A message
+        // while its turn is still running steers that turn (DE-1): the
+        // changed set waits for the next start.
+        let current_mcp = if self.turn_in_flight(chat_id) {
+            None
+        } else {
+            self.current_mcp(chat_id, harness_id, &request.cwd).await
+        };
         let routed = lock(&self.inner.runs).get(chat_id).map(|h| {
             (
                 h.run_id.clone(),

@@ -2665,6 +2665,10 @@ impl Harness for AcpHarness {
         // mcp-agents: what an agent echoes of a handed value is masked.
         let handed_secrets =
             agent_mcp::HandedSecrets::of(&controls.mcp_servers, controls.origin.as_ref());
+        if !handed_secrets.is_empty() {
+            // Masked in the tail itself, before a cut can leave part of one.
+            stderr_tail.hide(handed_secrets.values());
+        }
         let session = Session {
             child,
             scratch,

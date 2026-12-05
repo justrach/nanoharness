@@ -467,7 +467,11 @@ async fn drive(
         }
         Ended::Answers(Some(answers)) if !answers.is_empty() => {
             if answer_adds(&answers) {
-                match crate::mcp_servers::add(&graff_home, &preview_id, &pending).await {
+                let added = crate::mcp_servers::add(&graff_home, &preview_id, &pending).await;
+                if let Some(sets) = sessions.mcp_agents() {
+                    sets.forget_states();
+                }
+                match added {
                     Ok(rows) => McpProposalReply::Added {
                         scope,
                         saved_to,

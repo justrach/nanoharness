@@ -462,9 +462,20 @@ fn composed_path<'a>(
 /// the proper background-crash message old harness showed (user requirement).
 #[derive(Clone, Default)]
 pub(crate) struct StderrTail(
-    std::sync::Arc<std::sync::Mutex<std::collections::VecDeque<String>>>,
+    std::sync::Arc<std::sync::Mutex<std::collections::VecDeque<TailLine>>>,
     std::sync::Arc<tokio::sync::Notify>,
+    /// Values the run was handed (mcp-agents): masked in the snapshot,
+    /// including any part a cut left at a line's or the tail's edge.
+    std::sync::Arc<std::sync::Mutex<std::sync::Arc<Vec<String>>>>,
 );
+
+/// One kept stderr line, and whether its beginning or end was cut off.
+#[derive(Clone)]
+pub(crate) struct TailLine {
+    text: String,
+    head_cut: bool,
+    tail_cut: bool,
+}
 
 impl StderrTail {
     pub(crate) fn close(&self) {
@@ -477,18 +488,39 @@ impl StderrTail {
     }
 
     const KEEP_LINES: usize = 6;
-    const KEEP_BYTES: usize = 700;
+    pub(crate) const KEEP_BYTES: usize = 700;
+
+    /// Masks `values` (and what a cut leaves of one) in every snapshot,
+    /// lines already kept included.
+    pub(crate) fn hide(&self, values: Vec<String>) {
+        *self
+            .2
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = std::sync::Arc::new(values);
+    }
 
     pub(crate) fn push(&self, line: &str) {
-        let line = line.trim();
-        if line.is_empty() {
+        self.push_cut(line, false);
+    }
+
+    /// Keeps `line`; `head_cut` when the reader already dropped its
+    /// beginning.
+    pub(crate) fn push_cut(&self, line: &str, head_cut: bool) {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
             return;
         }
+        let text: String = trimmed.chars().take(Self::KEEP_BYTES).collect();
+        let tail_cut = text.len() < trimmed.len();
         let mut tail = self
             .0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        tail.push_back(line.chars().take(Self::KEEP_BYTES).collect());
+        tail.push_back(TailLine {
+            text,
+            head_cut,
+            tail_cut,
+        });
         while tail.len() > Self::KEEP_LINES {
             tail.pop_front();
         }
@@ -503,13 +535,39 @@ impl StderrTail {
         if tail.is_empty() {
             return None;
         }
-        let mut joined = tail.iter().cloned().collect::<Vec<_>>().join("\n");
+        let hidden = self
+            .2
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let mask = |text: &str, head_cut: bool, tail_cut: bool| {
+            if hidden.is_empty() {
+                text.to_string()
+            } else {
+                harness_proto::mcp_paste::mask_secret_values_cut(
+                    text,
+                    hidden.iter().map(String::as_str),
+                    head_cut,
+                    tail_cut,
+                )
+            }
+        };
+        // Masked before the joined tail is cut, then its new edge again.
+        let mut joined = tail
+            .iter()
+            .map(|line| mask(&line.text, line.head_cut, line.tail_cut))
+            .collect::<Vec<_>>()
+            .join("\n");
         let mut start = joined.len().saturating_sub(Self::KEEP_BYTES * 2);
         while !joined.is_char_boundary(start) {
             start += 1;
         }
         joined.drain(..start);
-        Some(joined)
+        Some(if start > 0 {
+            mask(&joined, true, false)
+        } else {
+            joined
+        })
     }
 }
 

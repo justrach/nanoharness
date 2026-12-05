@@ -111,113 +111,392 @@ fn yaml_keys(text: &str, key: &str) -> Option<Vec<String>> {
     )
 }
 
-/// The names `<name>` of a TOML file's `[<table>.<name>]` headers (and
-/// their sub-tables). Only headers are read; a file whose headers or
-/// assignments don't parse is none, as a TOML reader would refuse it.
+/// The names `<name>` of the tables a TOML file defines under `<table>`:
+/// `[<table>.<name>]` headers (and their sub-tables), `<name> = { … }`
+/// inline tables under `[<table>]`, and dotted keys (`<table>.<name>.url =
+/// …`, or `<name>.url = …` under `[<table>]`). An array of tables
+/// (`[[<table>.<name>]]`) is no server. The whole document is read, values
+/// included, so a multi-line string or array can't be mistaken for a
+/// header; but only key paths are kept, and only names come back. A file
+/// that isn't TOML is none, as a TOML reader would refuse it.
 fn toml_table_names(text: &str, table: &str) -> Option<Vec<String>> {
-    let mut names = Vec::new();
-    let mut open_brackets: i32 = 0;
-    for raw in text.lines() {
-        let line = raw.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
+    let tables = toml::table_paths(text)?;
+    let mut names: Vec<String> = tables
+        .iter()
+        .filter(|path| path.len() >= 2 && path[0] == table)
+        .map(|path| path[1].clone())
+        .collect();
+    names.dedup();
+    Some(names)
+}
+
+/// A reader of TOML's structure (TOML 1.0, with 1.1's newlines in inline
+/// tables tolerated) that keeps table paths and drops every value.
+mod toml {
+    use std::collections::HashSet;
+
+    /// Nesting deeper than this (arrays, inline tables) is refused.
+    const MAX_DEPTH: usize = 64;
+
+    /// Every table path the document defines (explicitly, by a header's
+    /// prefix, by a dotted key's prefix, or as an inline table), except
+    /// those under an array of tables; none when it isn't TOML.
+    pub(super) fn table_paths(text: &str) -> Option<Vec<Vec<String>>> {
+        let mut reader = Reader {
+            chars: text.chars().collect(),
+            at: 0,
+            tables: HashSet::new(),
+            arrays: HashSet::new(),
+        };
+        reader.document()?;
+        let Reader { tables, arrays, .. } = reader;
+        let mut paths: Vec<Vec<String>> = tables
+            .into_iter()
+            .filter(|path| !(1..=path.len()).any(|len| arrays.contains(&path[..len])))
+            .collect();
+        paths.sort();
+        Some(paths)
+    }
+
+    struct Reader {
+        chars: Vec<char>,
+        at: usize,
+        tables: HashSet<Vec<String>>,
+        /// Paths of arrays of tables, and of keys whose value is an array.
+        arrays: HashSet<Vec<String>>,
+    }
+
+    impl Reader {
+        fn peek(&self) -> Option<char> {
+            self.chars.get(self.at).copied()
         }
-        if open_brackets > 0 {
-            // Inside a multi-line array: count until it closes.
-            open_brackets += bracket_balance(line);
-            continue;
+
+        fn peek_at(&self, ahead: usize) -> Option<char> {
+            self.chars.get(self.at + ahead).copied()
         }
-        if let Some(rest) = line.strip_prefix('[') {
-            let array = rest.starts_with('[');
-            let header = strip_comment(rest);
-            let inner = if array {
-                header.strip_prefix('[')?.strip_suffix("]]")?
-            } else {
-                header.strip_suffix(']')?
-            };
-            let keys = toml_dotted_keys(inner)?;
-            if !array && keys.len() >= 2 && keys[0] == table {
-                names.push(keys[1].clone());
+
+        fn starts_with(&self, s: &str) -> bool {
+            s.chars()
+                .enumerate()
+                .all(|(i, c)| self.peek_at(i) == Some(c))
+        }
+
+        fn define(&mut self, path: &[String]) {
+            for len in 1..=path.len() {
+                let prefix = &path[..len];
+                if !self.tables.contains(prefix) {
+                    self.tables.insert(prefix.to_vec());
+                }
             }
-            continue;
         }
-        let (key, value) = line.split_once('=')?;
-        if key.trim().is_empty() {
-            return None;
-        }
-        let value = strip_comment(value).trim();
-        if value.is_empty() {
-            return None;
-        }
-        open_brackets = bracket_balance(value).max(0);
-    }
-    (open_brackets == 0).then_some(names)
-}
 
-/// `[` minus `]` outside quotes.
-fn bracket_balance(text: &str) -> i32 {
-    let mut balance = 0;
-    let mut quote: Option<char> = None;
-    for c in text.chars() {
-        match (quote, c) {
-            (Some(q), c) if c == q => quote = None,
-            (Some(_), _) => {}
-            (None, '"' | '\'') => quote = Some(c),
-            (None, '#') => break,
-            (None, '[') => balance += 1,
-            (None, ']') => balance -= 1,
-            _ => {}
+        /// Spaces and tabs.
+        fn blank(&mut self) {
+            while matches!(self.peek(), Some(' ' | '\t')) {
+                self.at += 1;
+            }
         }
-    }
-    balance
-}
 
-/// `text` up to a `#` outside quotes, trimmed at the end.
-fn strip_comment(text: &str) -> &str {
-    let mut quote: Option<char> = None;
-    for (at, c) in text.char_indices() {
-        match (quote, c) {
-            (Some(q), c) if c == q => quote = None,
-            (Some(_), _) => {}
-            (None, '"' | '\'') => quote = Some(c),
-            (None, '#') => return text[..at].trim_end(),
-            _ => {}
+        /// A comment to the line's end, if there is one.
+        fn comment(&mut self) {
+            if self.peek() == Some('#') {
+                while !matches!(self.peek(), None | Some('\n')) {
+                    self.at += 1;
+                }
+            }
         }
-    }
-    text.trim_end()
-}
 
-/// A TOML dotted key (`a."b c".d`) as its parts; none when it doesn't read.
-fn toml_dotted_keys(text: &str) -> Option<Vec<String>> {
-    let mut keys = Vec::new();
-    let mut rest = text.trim();
-    loop {
-        let (key, after) = if let Some(quoted) = rest.strip_prefix('"') {
-            let end = quoted.find('"')?;
-            (quoted[..end].to_string(), &quoted[end + 1..])
-        } else if let Some(quoted) = rest.strip_prefix('\'') {
-            let end = quoted.find('\'')?;
-            (quoted[..end].to_string(), &quoted[end + 1..])
-        } else {
-            let end = rest
-                .find(|c: char| c == '.' || c.is_whitespace())
-                .unwrap_or(rest.len());
-            let key = &rest[..end];
-            if key.is_empty()
-                || !key
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-            {
+        /// The end of a line: blanks, a comment, then a newline or the end.
+        fn line_end(&mut self) -> Option<()> {
+            self.blank();
+            self.comment();
+            match self.peek() {
+                None => Some(()),
+                Some('\n') => {
+                    self.at += 1;
+                    Some(())
+                }
+                Some('\r') if self.peek_at(1) == Some('\n') => {
+                    self.at += 2;
+                    Some(())
+                }
+                _ => None,
+            }
+        }
+
+        /// Blanks, comments and newlines (between an array's values).
+        fn space(&mut self) {
+            loop {
+                self.blank();
+                self.comment();
+                match self.peek() {
+                    Some('\n' | '\r') => self.at += 1,
+                    _ => return,
+                }
+            }
+        }
+
+        fn document(&mut self) -> Option<()> {
+            let mut current: Vec<String> = Vec::new();
+            while self.peek().is_some() {
+                self.blank();
+                match self.peek() {
+                    None => break,
+                    Some('#' | '\n' | '\r') => self.line_end()?,
+                    Some('[') => {
+                        let array = self.peek_at(1) == Some('[');
+                        self.at += if array { 2 } else { 1 };
+                        self.blank();
+                        current = self.key()?;
+                        self.blank();
+                        let close = if array { "]]" } else { "]" };
+                        if !self.starts_with(close) {
+                            return None;
+                        }
+                        self.at += close.len();
+                        self.line_end()?;
+                        if array {
+                            self.define(&current[..current.len() - 1]);
+                            self.arrays.insert(current.clone());
+                        } else {
+                            self.define(&current);
+                        }
+                    }
+                    Some(_) => {
+                        self.pair(&current, 0)?;
+                        self.line_end()?;
+                    }
+                }
+            }
+            Some(())
+        }
+
+        /// `key = value` under `table`.
+        fn pair(&mut self, table: &[String], depth: usize) -> Option<()> {
+            let key = self.key()?;
+            self.blank();
+            if self.peek() != Some('=') {
                 return None;
             }
-            (key.to_string(), &rest[end..])
-        };
-        keys.push(key);
-        let after = after.trim_start();
-        if after.is_empty() {
-            return Some(keys);
+            self.at += 1;
+            self.blank();
+            let mut path = table.to_vec();
+            path.extend(key);
+            // A dotted key's prefixes are tables.
+            self.define(&path[..path.len() - 1]);
+            self.value(&path, depth)
         }
-        rest = after.strip_prefix('.')?.trim_start();
+
+        /// A key, dotted or not, as its parts.
+        fn key(&mut self) -> Option<Vec<String>> {
+            let mut parts = Vec::new();
+            loop {
+                self.blank();
+                if self.starts_with("\"\"\"") || self.starts_with("'''") {
+                    return None;
+                }
+                let part = match self.peek()? {
+                    '"' => self.basic_string()?,
+                    '\'' => self.literal_string()?,
+                    _ => {
+                        let start = self.at;
+                        while self
+                            .peek()
+                            .is_some_and(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+                        {
+                            self.at += 1;
+                        }
+                        if self.at == start {
+                            return None;
+                        }
+                        self.chars[start..self.at].iter().collect()
+                    }
+                };
+                parts.push(part);
+                self.blank();
+                if self.peek() == Some('.') {
+                    self.at += 1;
+                } else {
+                    return Some(parts);
+                }
+            }
+        }
+
+        fn value(&mut self, path: &[String], depth: usize) -> Option<()> {
+            if depth > MAX_DEPTH {
+                return None;
+            }
+            match self.peek()? {
+                '"' => self.basic_string().map(drop),
+                '\'' => self.literal_string().map(drop),
+                '[' => {
+                    self.arrays.insert(path.to_vec());
+                    self.at += 1;
+                    loop {
+                        self.space();
+                        if self.peek()? == ']' {
+                            self.at += 1;
+                            return Some(());
+                        }
+                        // An array's inline tables are no tables of
+                        // `path` (it is listed as an array).
+                        self.value(path, depth + 1)?;
+                        self.space();
+                        match self.peek()? {
+                            ',' => self.at += 1,
+                            ']' => {}
+                            _ => return None,
+                        }
+                    }
+                }
+                '{' => {
+                    self.define(path);
+                    self.at += 1;
+                    let mut first = true;
+                    loop {
+                        self.space();
+                        if self.peek()? == '}' {
+                            self.at += 1;
+                            return Some(());
+                        }
+                        if !first {
+                            if self.peek()? != ',' {
+                                return None;
+                            }
+                            self.at += 1;
+                            self.space();
+                            if self.peek()? == '}' {
+                                self.at += 1;
+                                return Some(());
+                            }
+                        }
+                        first = false;
+                        self.pair(path, depth + 1)?;
+                    }
+                }
+                _ => {
+                    // A number, boolean or date: up to what ends a value.
+                    let start = self.at;
+                    while self
+                        .peek()
+                        .is_some_and(|c| !matches!(c, ',' | ']' | '}' | '#' | '\n' | '\r'))
+                    {
+                        self.at += 1;
+                    }
+                    let token: String = self.chars[start..self.at].iter().collect();
+                    let token = token.trim_end();
+                    self.at = start + token.chars().count();
+                    // One space only between a date and a time.
+                    let spaces = token.matches(' ').count();
+                    let ok = !token.is_empty()
+                        && token.chars().all(|c| {
+                            c.is_ascii_alphanumeric()
+                                || matches!(c, '+' | '-' | '.' | '_' | ':' | ' ')
+                        })
+                        && (spaces == 0
+                            || (spaces == 1 && token.contains([':']) && token.contains(['-'])));
+                    ok.then_some(())
+                }
+            }
+        }
+
+        /// `"…"` or `"""…"""`, its text unescaped enough to be a key.
+        fn basic_string(&mut self) -> Option<String> {
+            if self.starts_with("\"\"\"") {
+                self.at += 3;
+                loop {
+                    match self.peek()? {
+                        '\\' => self.at += 2,
+                        '"' if self.starts_with("\"\"\"") => {
+                            self.at += 3;
+                            // Up to two quotes may end the text itself.
+                            for _ in 0..2 {
+                                if self.peek() == Some('"') {
+                                    self.at += 1;
+                                }
+                            }
+                            return Some(String::new());
+                        }
+                        _ => self.at += 1,
+                    }
+                }
+            }
+            self.at += 1;
+            let mut text = String::new();
+            loop {
+                match self.peek()? {
+                    '"' => {
+                        self.at += 1;
+                        return Some(text);
+                    }
+                    '\n' => return None,
+                    '\\' => {
+                        self.at += 1;
+                        text.push(self.escape()?);
+                    }
+                    c => {
+                        text.push(c);
+                        self.at += 1;
+                    }
+                }
+            }
+        }
+
+        /// One escape after a backslash in a basic string.
+        fn escape(&mut self) -> Option<char> {
+            let c = self.peek()?;
+            self.at += 1;
+            let hex = |reader: &mut Self, n: usize| {
+                let digits: String = reader.chars.get(reader.at..reader.at + n)?.iter().collect();
+                reader.at += n;
+                char::from_u32(u32::from_str_radix(&digits, 16).ok()?)
+            };
+            match c {
+                'b' => Some('\u{8}'),
+                't' => Some('\t'),
+                'n' => Some('\n'),
+                'f' => Some('\u{c}'),
+                'r' => Some('\r'),
+                'e' => Some('\u{1b}'),
+                '"' | '\\' => Some(c),
+                'u' => hex(self, 4),
+                'U' => hex(self, 8),
+                _ => None,
+            }
+        }
+
+        /// `'…'` or `'''…'''`.
+        fn literal_string(&mut self) -> Option<String> {
+            if self.starts_with("'''") {
+                self.at += 3;
+                loop {
+                    if self.starts_with("'''") {
+                        self.at += 3;
+                        for _ in 0..2 {
+                            if self.peek() == Some('\'') {
+                                self.at += 1;
+                            }
+                        }
+                        return Some(String::new());
+                    }
+                    self.peek()?;
+                    self.at += 1;
+                }
+            }
+            self.at += 1;
+            let start = self.at;
+            loop {
+                match self.peek()? {
+                    '\'' => {
+                        let text = self.chars[start..self.at].iter().collect();
+                        self.at += 1;
+                        return Some(text);
+                    }
+                    '\n' => return None,
+                    _ => self.at += 1,
+                }
+            }
+        }
     }
 }
 
@@ -320,6 +599,11 @@ impl HandedSecrets {
         self.0.is_empty()
     }
 
+    /// The values, for the stderr tail to hide ([`crate::StderrTail::hide`]).
+    pub(crate) fn values(&self) -> Vec<String> {
+        self.0.as_ref().clone()
+    }
+
     /// `text` with every handed value masked.
     pub(crate) fn mask(&self, text: &str) -> String {
         if self.0.is_empty() {
@@ -356,4 +640,71 @@ fn secret_pairs(pairs: &[(String, String)]) -> Vec<(String, SecretValue)> {
         .iter()
         .map(|(k, v)| (k.clone(), SecretValue::new(v.clone())))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::toml_table_names;
+
+    fn names(text: &str) -> Option<Vec<String>> {
+        toml_table_names(text, "mcp_servers")
+    }
+
+    /// AA-20 (implementer's): the TOML reader takes every form TOML gives a
+    /// table (headers, sub-tables, inline tables, dotted keys at the top
+    /// and under `[mcp_servers]`), across multi-line strings of both kinds,
+    /// multi-line arrays with comments, CRLF lines, quoted and escaped
+    /// keys; an array of tables, an array's inline tables and a key with a
+    /// plain value are no server; what isn't TOML is none.
+    #[test]
+    fn the_toml_reader_names_every_table_toml_can_write_and_nothing_else() {
+        let text = concat!(
+            "# a synthetic config\r\n",
+            "model = \"grok-4.5\" # trailing\r\n",
+            "notes = '''\n[mcp_servers.not-a-header]\n'''\n",
+            "prompt = \"\"\"\nmcp_servers.also-not = 1\n\"\"\"\"\n",
+            "list = [\n  \"a\", # comment\n  [1, 2],\n  { k = \"[mcp_servers.inside]\" },\n]\n",
+            "when = 1979-05-27 07:32:00Z\n",
+            "mcp_servers.acme-dotted.url = \"https://mcp.acme.test/d\"\n",
+            "\n[mcp_servers]\n",
+            "acme-inline = { command = \"uvx\", env = { K = \"v\" } }\n",
+            "acme-sub.command = \"uvx\"\n",
+            "plain = \"not a server\"\n",
+            "listed = [{ command = \"uvx\" }]\n",
+            "\"acme quoted\" = {}\n",
+            "\"acme-\\u0065sc\" = {}\n",
+            "\n[mcp_servers.acme-header]\ncommand = \"uvx\"\n",
+            "[mcp_servers.acme-header.env]\nK = \"v\"\n",
+            "[ mcp_servers . 'acme-literal' ]\n",
+            "[[mcp_servers.acme-array]]\ncommand = \"uvx\"\n",
+            "[[agents]]\n[agents.mcp_servers]\n",
+            "[other.mcp_servers.acme-elsewhere]\n",
+        );
+        assert_eq!(
+            names(text).unwrap(),
+            [
+                "acme quoted",
+                "acme-dotted",
+                "acme-esc",
+                "acme-header",
+                "acme-inline",
+                "acme-literal",
+                "acme-sub",
+            ]
+        );
+        for broken in [
+            "[mcp_servers.acme",
+            "[mcp_servers.acme]] \n",
+            "key = \n",
+            "key = \"unclosed\n",
+            "key = '''never closed\n",
+            "key = [1, 2\n",
+            "key = { a = 1 \n",
+            "= 1\n",
+            "key = 1 2\n",
+            &format!("x = {}{}\n", "[".repeat(100), "]".repeat(100)),
+        ] {
+            assert_eq!(names(broken), None, "{broken:?}");
+        }
+    }
 }

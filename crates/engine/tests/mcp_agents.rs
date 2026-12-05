@@ -1645,3 +1645,33 @@ async fn a_server_switched_off_in_settings_is_not_handed_at_the_next_start() {
     );
     w.shutdown().await;
 }
+
+/// DE-3b (implementer's): a server switched off with graff itself
+/// (`graff mcp disable` in a terminal, not through Harness) is not handed
+/// at the next start either: graff keeps the switch in
+/// `~/.codegraff/mcp-state.json`, and the reused states are keyed on that
+/// file as well as the user file.
+#[tokio::test]
+async fn a_server_switched_off_with_graff_itself_is_not_handed_at_the_next_start() {
+    let w = World::new().await;
+    let switches = graff_home().join(".codegraff/mcp-state.json");
+    let _ = std::fs::remove_file(&switches);
+    let seen = w.start(CHAT, HarnessId::Grok).await;
+    assert!(names(&seen.servers).contains(&"acme-wiki".to_string()));
+    w.core.sessions.interrupt(CHAT).await.ok();
+    wait_for(|| !w.core.sessions.turn_in_flight(CHAT), "the run to stop").await;
+
+    let mut rows = status_rows();
+    rows.as_array_mut().unwrap()[0] = row("acme-wiki", "global", "stdio", "none", false);
+    graff_status(rows);
+    std::fs::write(&switches, r#"{"disabled":["acme-wiki"]}"#).unwrap();
+
+    let seen = w.start(OTHER_CHAT, HarnessId::Grok).await;
+    let _ = std::fs::remove_file(&switches);
+    assert_eq!(
+        names(&seen.servers),
+        ["acme-board"],
+        "a server switched off with graff is handed anyway"
+    );
+    w.shutdown().await;
+}

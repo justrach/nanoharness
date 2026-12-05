@@ -82,35 +82,41 @@ pub(crate) async fn drain_stderr_observing(
         }
     }
     let tail = CloseOnDrop(tail);
-    let record = |line: &[u8]| {
+    // `cut`: the line's beginning was already dropped. The tail keeps a
+    // long line's end; it masks a handed value cut at that edge too.
+    let record = |line: &[u8], cut: bool| {
         let text = String::from_utf8_lossy(line);
         observe(&text);
-        let mut start = text.len().saturating_sub(700);
+        let mut start = text.len().saturating_sub(crate::StderrTail::KEEP_BYTES);
         while !text.is_char_boundary(start) {
             start += 1;
         }
-        tail.0.push(&text[start..]);
+        tail.0.push_cut(&text[start..], cut || start > 0);
     };
     const LINE_TAIL: usize = 2048;
     let mut line = Vec::with_capacity(LINE_TAIL);
+    let mut cut = false;
     let mut buf = [0; 4096];
     while let Ok(n @ 1..) = reader.read(&mut buf).await {
         for chunk in buf[..n].split_inclusive(|b| *b == b'\n') {
             if chunk.len() >= LINE_TAIL {
+                cut |= !line.is_empty() || chunk.len() > LINE_TAIL;
                 line.clear();
                 line.extend_from_slice(&chunk[chunk.len() - LINE_TAIL..]);
             } else {
                 let excess = (line.len() + chunk.len()).saturating_sub(LINE_TAIL);
+                cut |= excess > 0;
                 line.drain(..excess);
                 line.extend_from_slice(chunk);
             }
             if chunk.last() == Some(&b'\n') {
-                record(&line);
+                record(&line, cut);
                 line.clear();
+                cut = false;
             }
         }
     }
-    record(&line);
+    record(&line, cut);
 }
 
 #[cfg(test)]
