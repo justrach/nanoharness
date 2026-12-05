@@ -59,6 +59,13 @@ status)
   [ -f "$HOME/status-fails" ] && { echo "graff mcp: config unreadable" >&2; exit 1; }
   if [ -f "$HOME/status.json" ]; then cat "$HOME/status.json"; else printf '{"version":1,"servers":[]}\n'; fi
   ;;
+enable|disable)
+  # graff keeps the switch in ~/.codegraff/mcp-state.json, not in
+  # mcp.json (graff mcp disable, run against a temp HOME): the user
+  # file is unchanged; only the states change.
+  [ -f "$HOME/status-after-switch.json" ] && cp "$HOME/status-after-switch.json" "$HOME/status.json"
+  cat "$HOME/status.json"
+  ;;
 add)
   cat > "$HOME/add-stdin.json"
   if [ -f "$HOME/status-after-add.json" ]; then cp "$HOME/status-after-add.json" "$HOME/status.json"; fi
@@ -151,6 +158,7 @@ fn reset_home(home: &Path) {
         "add-stdin.json",
         "status.json",
         "status-after-add.json",
+        "status-after-switch.json",
         "status-hangs",
         "status-fails",
     ] {
@@ -1535,5 +1543,98 @@ async fn a_message_while_the_turn_runs_steers_it_even_when_the_set_changed() {
         "the working turn was replaced, not steered"
     );
     assert_eq!(w.agent(HarnessId::Grok).runs().len(), 1);
+    w.shutdown().await;
+}
+
+/// DE-2 (breaker, defect): Settings says what an agent gets only of what
+/// Harness can hand it. A user-level server graff lists (here a remote one
+/// on the local network, over plain http) but that the user file's reader
+/// refuses (the paste rules take https or localhost only) is never handed;
+/// Settings must not say Grok and Devin use it.
+#[tokio::test]
+async fn settings_doesnt_say_an_agent_uses_a_server_harness_cant_hand_it() {
+    let w = World::new().await;
+    let path = graff_home().join(".codegraff/mcp.json");
+    let mut config: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    config["mcpServers"]["acme-lan"] = json!({ "url": "http://192.168.20.7:8080/mcp" });
+    std::fs::write(&path, config.to_string()).unwrap();
+    let mut rows = status_rows();
+    rows.as_array_mut()
+        .unwrap()
+        .push(row("acme-lan", "global", "http", "none", true));
+    graff_status(rows);
+
+    let seen = w.start(CHAT, HarnessId::Devin).await;
+    assert!(
+        !names(&seen.servers).contains(&"acme-lan".to_string()),
+        "the premise: Harness doesn't hand it"
+    );
+    let listed = w
+        .person
+        .call(methods::LIST_MCP_SERVERS, json!({ "cwd": w.project }))
+        .await
+        .expect("ListMcpServers");
+    let lan = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["name"] == "acme-lan")
+        .expect("acme-lan is listed");
+    let said_given: Vec<&Value> = lan["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|d| d["decision"] == "give")
+        .map(|d| &d["agent"])
+        .collect();
+    assert!(
+        said_given.is_empty(),
+        "Settings says {said_given:?} get acme-lan, which Harness never hands: {lan}"
+    );
+    w.shutdown().await;
+}
+
+/// DE-3 (breaker, defect): a server the person switches off in Settings
+/// is not handed at the next start. graff keeps the switch outside the
+/// user file, and graff's states are reused for 30 s while the user file's
+/// bytes are unchanged, so the next Grok start is still handed it, values
+/// and all, while Settings shows it off.
+#[tokio::test]
+async fn a_server_switched_off_in_settings_is_not_handed_at_the_next_start() {
+    let w = World::new().await;
+    let seen = w.start(CHAT, HarnessId::Grok).await;
+    assert!(names(&seen.servers).contains(&"acme-wiki".to_string()));
+    w.core.sessions.interrupt(CHAT).await.ok();
+    wait_for(|| !w.core.sessions.turn_in_flight(CHAT), "the run to stop").await;
+
+    let mut rows = status_rows();
+    rows.as_array_mut().unwrap()[0] = row("acme-wiki", "global", "stdio", "none", false);
+    std::fs::write(
+        graff_home().join("status-after-switch.json"),
+        json!({ "version": 1, "servers": rows }).to_string(),
+    )
+    .unwrap();
+    let switched = w
+        .person
+        .call(
+            methods::MCP_SERVER_ACTION,
+            json!({ "action": "disable", "name": "acme-wiki" }),
+        )
+        .await
+        .expect("McpServerAction disable");
+    let wiki = switched
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["name"] == "acme-wiki")
+        .expect("acme-wiki's row");
+    assert_eq!(wiki["enabled"], false, "Settings shows it off: {wiki}");
+
+    let seen = w.start(OTHER_CHAT, HarnessId::Grok).await;
+    assert_eq!(
+        names(&seen.servers),
+        ["acme-board"],
+        "a server switched off is handed anyway"
+    );
     w.shutdown().await;
 }
