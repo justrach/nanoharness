@@ -226,11 +226,8 @@ pub fn proposal_words(card: &McpProposalCard) -> String {
         if let Some(url) = &server.url {
             paragraphs.push(code(url));
         } else if let Some(command) = &server.command {
-            let line = std::iter::once(command.as_str())
-                .chain(server.args.iter().map(String::as_str))
-                .collect::<Vec<_>>()
-                .join(" ");
-            paragraphs.push(code(&line));
+            // Quoted by the card's rule, so one argument reads as one.
+            paragraphs.push(code(&command_line(command, &server.args)));
         }
         if let Some(line) = names_line("Settings", &server.env_names) {
             paragraphs.push(line);
