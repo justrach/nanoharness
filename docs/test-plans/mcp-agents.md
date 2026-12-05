@@ -26,8 +26,7 @@ Claude Code and Codex are slice 4; Cursor, OpenCode and Pi slice 5 ("Later
 slices", no tests here). Nothing here starts a real agent: every test runs
 against fakes, and what only a real agent can show is in "Not verified".
 
-Sources: the research pass
-(`/private/tmp/claude-501/s/641013686431/scratchpad/mcp-agents/research.md`,
+Sources: the research pass (a scratch note, not kept in the repository,
 read with its [read]/[ran]/[web-doc] marks; only [read] and [ran] are leaned
 on below, anything else is in "Not verified"), the code, and draft #330's
 diff.
@@ -919,8 +918,10 @@ scripts/heavy-build.sh cargo test -p harness-proto --test mcp_propose_vectors --
 cd apps/nano
 ../../scripts/heavy-build.sh zig build test-build -Dtest-filter="mcp"   # the new tests and every MCP one
 zig-out/bin/test 2>&1 | cat
-../../scripts/heavy-build.sh zig build snap -- scenes/mcp-agents.json /tmp/mcp-agents-snap
-../../scripts/heavy-build.sh zig build snap -- scenes/mcp-agents-dark.json /tmp/mcp-agents-snap-dark
-../../scripts/heavy-build.sh zig build snap -- scenes/mcp-agents-propose.json /tmp/mcp-agents-propose-snap
-../../scripts/heavy-build.sh zig build snap -- scenes/mcp-agents-propose-dark.json /tmp/mcp-agents-propose-snap-dark
+../../scripts/heavy-build.sh zig build snap -- scenes/mcp-agents.json <out-dir>/light
+../../scripts/heavy-build.sh zig build snap -- scenes/mcp-agents-dark.json <out-dir>/dark
+../../scripts/heavy-build.sh zig build snap -- scenes/mcp-agents-edge.json <out-dir>/edge
+../../scripts/heavy-build.sh zig build snap -- scenes/mcp-agents-edge-dark.json <out-dir>/edge-dark
+../../scripts/heavy-build.sh zig build snap -- scenes/mcp-agents-propose.json <out-dir>/propose
+../../scripts/heavy-build.sh zig build snap -- scenes/mcp-agents-propose-dark.json <out-dir>/propose-dark
 ```
