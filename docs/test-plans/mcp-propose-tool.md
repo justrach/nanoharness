@@ -431,6 +431,37 @@ already hold.
 | MU-P10 | (O6) Opens the ordinary card (no `inWorktree`) | No worktree note | UI tree | `mcp propose card: an ordinary chat's card has no worktree note` | no card ("Add notes-mcp" missing) |
 | MS-P0 / MS-P1 | Renders a chat with the card question, in a window and in fullscreen, Light and Dark; then checks the card | Snaps `mcp-propose-window` and `mcp-propose-fullscreen` first (on the base they are the Before images; after the card, the After), then in fullscreen and in the window: Add notes-mcp, Don't add, "In the agent's words", the reason, the Env and Saves-to lines drawn; no Cancel question, answer field, `**` or secret | scene | `scenes/mcp-propose.json`, `scenes/mcp-propose-dark.json` | "step 7: not drawn: Add notes-mcp" |
 
+## Implementation notes (the implementer's, reviewer-overturnable)
+
+- **Where it lives.** Pure rules and words: `crates/proto/src/mcp_propose.rs`
+  (`clean_reason`, `proposal_key` as SHA-256 over the sorted config
+  entries, `proposal_words` for P5, `answer_adds`, `McpProposalCard`).
+  Engine: `crates/engine/src/mcp_propose.rs` (params, `Place`, the per-chat
+  state, the driver task), `SessionsEngine::raise_engine_question` /
+  `close_engine_question` (the question is the run's pending input, so
+  `Done`, an interrupt and the parked gate end it as they end any other),
+  `DocHost::answer_mcp_proposal` (routed by prefix before branch drift and
+  the generic path), the restart close in `recover_stale` and
+  `resume_after_restart`.
+- **The call going away.** The proposal is driven by its own task; each
+  waiting call holds a guard. When no call is left it stays open for
+  `CALLER_GRACE` (3 s) so the tool server's resend (same `id`) can join,
+  then closes as withdrawn and counts as an end without an add.
+- **What counts toward P7.** Declined, Cancel, timeout, stop, turn end and
+  the call going away add the proposal's key and count one end; `added`
+  and `failed` (the person said yes) don't.
+- **Stopped or turn ended.** Read from the run's cancel flag and its
+  turn-interrupt flag when empty answers arrive. A harness that ends only
+  the turn (graff) clears its flag at `Done`, so a stop can be reported as
+  "Your turn ended…" instead of "The turn was stopped…"; both say nothing
+  was added.
+- **The call id** must be 1 to 128 characters with no control characters.
+- **The person writes** = `QueueMessage` with a human origin and no peer
+  chat, or `QueueCommand` `run`/`steer` with a human origin.
+- **Worktree (O6).** The folder is the chat's working folder (falling back
+  to its project's); it is a worktree when it differs from the project's
+  folder and its `.git` is a file or it is one of graff's worktrees.
+
 ## Not covered by slice 2
 
 - Giving `harness mcp` to agents other than graff (slice 3), and how each
