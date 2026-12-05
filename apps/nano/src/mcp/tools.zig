@@ -17,6 +17,7 @@ const peer_delivery = @import("peer_delivery.zig");
 const ids = @import("../ids.zig");
 pub const rooms = @import("rooms.zig");
 pub const bots = @import("bots.zig");
+pub const propose = @import("propose.zig");
 const Value = json.Value;
 
 /// The tool catalog, `protocol/mcp-tools.json` (the one shared copy): the
@@ -85,7 +86,8 @@ pub const Tools = struct {
     }
 
     /// `tools/list`: the catalog, without `show_image`/`show_visual` /
-    /// `create_artifact`/`update_artifact` when there is no origin chat.
+    /// `create_artifact`/`update_artifact`/`propose_mcp_server` when there
+    /// is no origin chat (nobody to publish to or to ask).
     pub fn list(self: *const Tools, a: Allocator) !Value {
         const all = try json.parseFromSliceLeaky(Value, a, catalog_json, .{});
         var out = u.arr(a);
@@ -101,7 +103,8 @@ pub const Tools = struct {
         return std.mem.eql(u8, name, "show_image") or
             std.mem.eql(u8, name, "show_visual") or
             std.mem.eql(u8, name, "create_artifact") or
-            std.mem.eql(u8, name, "update_artifact");
+            std.mem.eql(u8, name, "update_artifact") or
+            std.mem.eql(u8, name, propose.name);
     }
 
     pub fn has(name: []const u8) bool {
@@ -144,6 +147,7 @@ fn dispatch(c: *Ctx, name: []const u8, args: Value) !Value {
     if (eq(u8, name, "show_visual")) return showVisual(c, args);
     if (eq(u8, name, "create_artifact")) return createArtifact(c, args);
     if (eq(u8, name, "update_artifact")) return updateArtifact(c, args);
+    if (eq(u8, name, propose.name)) return propose.call(c, args);
     if (rooms.handles(name)) return rooms.call(c, name, args);
     if (bots.handles(name)) return bots.call(c, name, args);
     return c.fail("unknown tool: {s}", .{name});

@@ -49,6 +49,7 @@ pub const Wizard = struct {
                 .multi_select = q.multi_select,
                 .multiline = q.multiline,
                 .prefill = if (q.prefill) |pf| try a.dupe(u8, pf) else null,
+                .mcp_proposal = if (q.mcp_proposal) |mp| try a.dupe(u8, mp) else null,
             };
         }
         const picks = try gpa.alloc(std.ArrayList(u8), questions.len);

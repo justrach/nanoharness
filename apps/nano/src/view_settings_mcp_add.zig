@@ -12,13 +12,13 @@ const std = @import("std");
 const json = std.json;
 const ui = @import("nanoui").ui;
 const theme = @import("theme.zig");
-const icons = @import("icons.zig");
 const kit = @import("view_kit.zig");
 const set = @import("view_settings.zig");
 const control_group = @import("control_group.zig");
 const requests = @import("requests.zig");
 const rpc = @import("rpc.zig");
 const page_mcp = @import("view_settings_mcp.zig");
+const preview = @import("view_mcp_preview.zig");
 const App = @import("app.zig").App;
 
 /// The paste field's words, and its accessible name.
@@ -214,19 +214,8 @@ fn keepPreview(a: *App, v: json.Value) !void {
     a.mcp.add.problem.clearRetainingCapacity();
 }
 
-fn previewField(pv: json.Value, key: []const u8) ?json.Value {
-    return if (pv == .object) pv.object.get(key) else null;
-}
-
-fn previewStr(pv: json.Value, key: []const u8) []const u8 {
-    const v = previewField(pv, key) orelse return "";
-    return if (v == .string) v.string else "";
-}
-
-fn previewList(pv: json.Value, key: []const u8) []const json.Value {
-    const v = previewField(pv, key) orelse return &.{};
-    return if (v == .array) v.array.items else &.{};
-}
+const previewStr = preview.str;
+const previewList = preview.list;
 
 // ------------------------------------------------------------------- adds
 
@@ -331,9 +320,8 @@ fn edited(a: *App, c: *ui.Context) void {
     c.frameIn(@floatCast(settle_s));
 }
 
-/// What the engine read, masked: each server's name, how it is reached,
-/// the names (never the values) of its settings, and what is left out;
-/// then where it is saved and what adding it does.
+/// What the engine read, masked (view_mcp_preview.zig, the drawing an
+/// agent's proposal card shares), under its heading and Edit paste.
 fn previewBlock(c: *ui.Context, a: *App, k: theme.Colors, pv: json.Value, w: f32) void {
     const p = &a.mcp.add;
     {
@@ -347,101 +335,7 @@ fn previewBlock(c: *ui.Context, a: *App, k: theme.Colors, pv: json.Value, w: f32
             a.redraw();
         };
     }
-    for (previewList(pv, "servers"), 0..) |s, i| {
-        if (s != .object) continue;
-        ui.key(c, c.print("mcp-add-server-{d}", .{i}));
-        const col = ui.div(c).column().w(w).gap(3);
-        defer col.end();
-        {
-            const t = ui.div(c).row().gap(7).itemsCenter();
-            defer t.end();
-            ui.text(c, previewStr(s, "name"), .{ .size = 13, .line_height = 18, .weight = .medium, .color = k.text });
-            const transport = previewStr(s, "transport");
-            if (transport.len > 0) kit.statusChip(c, k, transport, .{ .mono = true });
-        }
-        const mono: ui.TextStyle = .{ .size = 12, .line_height = 18, .mono = true, .wrap = true, .color = k.text.alpha(0.9) };
-        const quiet: ui.TextStyle = .{ .size = 12, .line_height = 18, .wrap = true, .color = k.muted };
-        const url = previewStr(s, "url");
-        if (url.len > 0) ui.text(c, url, mono);
-        const command = previewStr(s, "command");
-        if (command.len > 0) ui.text(c, commandLine(c, command, previewList(s, "args")), mono);
-        if (namesLine(c, "Env", previewList(s, "envNames"), "values hidden")) |line| ui.text(c, line, quiet);
-        if (namesLine(c, "Headers", previewList(s, "headerNames"), "values hidden")) |line| ui.text(c, line, quiet);
-        if (namesLine(c, "Left out", previewList(s, "ignored"), null)) |line| ui.text(c, line, .{ .size = 11, .line_height = 16, .wrap = true, .color = k.muted.alpha(0.8) });
-    }
-    {
-        const col = ui.div(c).column().w(w);
-        defer col.end();
-        ui.text(c, c.print("Saves to {s}", .{previewStr(pv, "savedTo")}), .{ .size = 12, .line_height = 18, .wrap = true, .color = k.muted });
-    }
-    for (previewList(pv, "notes")) |n| {
-        if (n != .string) continue;
-        const note = noteOf(n.string) orelse continue;
-        const row = ui.div(c).row().w(w).gap(8);
-        defer row.end();
-        {
-            const ic = ui.div(c).column().pt(2);
-            defer ic.end();
-            icons.icon(c, note.icon, 14, if (note.warn) k.warning else k.muted, 0);
-        }
-        const col = ui.div(c).column().w(@max(w - 22, 80));
-        defer col.end();
-        ui.text(c, note.words, .{ .size = 12, .line_height = 18, .wrap = true, .color = if (note.warn) k.text else k.muted });
-    }
-}
-
-/// A preview note's words (`protocol/desktop/mcp-add.json` `noteWords`),
-/// its glyph, and whether it warns.
-const Note = struct { words: []const u8, icon: icons.Name, warn: bool };
-
-fn noteOf(code: []const u8) ?Note {
-    if (std.mem.eql(u8, code, "runs_command")) return .{
-        .words = "Adding it starts this command on this computer, with your permissions, to check that it works. Agents start it again in each chat.",
-        .icon = .terminal,
-        .warn = false,
-    };
-    if (std.mem.eql(u8, code, "secrets_in_project_file")) return .{
-        .words = "Its secret values will be written into this project's .mcp.json, where anyone with the project can read them.",
-        .icon = .@"danger-triangle",
-        .warn = true,
-    };
-    return null;
-}
-
-/// `command args…` as a person would type it, quoting an argument with a
-/// space or a shell character in it.
-fn commandLine(c: *ui.Context, command: []const u8, args: []const json.Value) []const u8 {
-    var out: std.ArrayList(u8) = .empty;
-    const ar = c.alloc();
-    out.appendSlice(ar, command) catch return command;
-    for (args) |arg| {
-        if (arg != .string) continue;
-        out.append(ar, ' ') catch break;
-        const plain = arg.string.len > 0 and std.mem.indexOfAny(u8, arg.string, " \t'\"\\;|&<>`$()*?#~") == null;
-        if (plain) {
-            out.appendSlice(ar, arg.string) catch break;
-        } else {
-            const q: u8 = if (std.mem.indexOfScalar(u8, arg.string, '\'') == null) '\'' else '"';
-            out.append(ar, q) catch break;
-            out.appendSlice(ar, arg.string) catch break;
-            out.append(ar, q) catch break;
-        }
-    }
-    return out.items;
-}
-
-/// `label: a, b · tail`, or null for no names.
-fn namesLine(c: *ui.Context, label: []const u8, names: []const json.Value, tail: ?[]const u8) ?[]const u8 {
-    var out: std.ArrayList(u8) = .empty;
-    const ar = c.alloc();
-    var n: usize = 0;
-    for (names) |v| if (v == .string) {
-        out.appendSlice(ar, if (n == 0) "" else ", ") catch return null;
-        out.appendSlice(ar, v.string) catch return null;
-        n += 1;
-    };
-    if (n == 0) return null;
-    return if (tail) |t| c.print("{s}: {s} · {s}", .{ label, out.items, t }) else c.print("{s}: {s}", .{ label, out.items });
+    preview.draw(c, k, pv, w, .{});
 }
 
 /// Where it is saved, Cancel, and the one lit control: Add.
@@ -468,13 +362,7 @@ fn bar(c: *ui.Context, a: *App, k: theme.Colors) void {
         return;
     }
     const servers = if (p.preview) |pv| previewList(pv.value, "servers") else &.{};
-    const label = if (p.adding != null)
-        "Adding…"
-    else switch (servers.len) {
-        0 => "Add",
-        1 => c.print("Add {s}", .{previewStr(servers[0], "name")}),
-        else => c.print("Add {d} servers", .{servers.len}),
-    };
+    const label = if (p.adding != null) "Adding…" else preview.addLabel(c, servers);
     const ready = servers.len > 0 and p.adding == null and p.reading == null and p.edited_at == null;
     if (kit.actionButton(c, k, label, .{ .kind = .primary, .enabled = ready, .key = "mcp-add-confirm" }) and ready) confirm(a);
 }

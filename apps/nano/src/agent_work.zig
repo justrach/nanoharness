@@ -257,10 +257,8 @@ pub fn derive(
         var gated: ?[]const u8 = null;
         for (e.parts.items) |p| {
             if (p.kind == .input and !p.resolved) {
-                gated = if (p.questions.len > 0 and p.questions[0].question.len > 0)
-                    p.questions[0].question
-                else if (p.questions.len > 0 and p.questions[0].header.len > 0)
-                    p.questions[0].header
+                gated = if (p.questions.len > 0 and p.questions[0].label().len > 0)
+                    p.questions[0].label()
                 else
                     "Needs you";
                 break;
