@@ -1285,12 +1285,11 @@ impl Engine {
             #[cfg(unix)]
             terminals: runtime.core().terminals.clone(),
         });
-        let mcp_service: Arc<dyn RpcService> =
-            Arc::new(rpc::McpScopedRpc::new(
-                runtime
-                    .core()
-                    .rpc_service_arriving(crate::doc_host::Arrival::AgentToken),
-            ));
+        let mcp_service: Arc<dyn RpcService> = Arc::new(rpc::McpScopedRpc::new(
+            runtime
+                .core()
+                .rpc_service_arriving(crate::doc_host::Arrival::AgentToken),
+        ));
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", config.ipc_port)).await?;
         let bound_port = listener.local_addr()?.port();
         let admin_token = new_ipc_token();
