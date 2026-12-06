@@ -1,0 +1,6 @@
+{
+  "cli-legacy-protocol": {
+    "reason": "0.2.263 renamed the harness CLI's update lines to CodeGraff. The 0.2.262 app runs the on-disk CLI after it swaps the bundle and only recognizes the Harness lines, so Try again after a swap shows 'The installer found no matching update' until the app is relaunched (the update is already installed). Fix: have the CLI print the Harness lines when stdout is not a terminal.",
+    "expires": "2027-03-31"
+  }
+}
