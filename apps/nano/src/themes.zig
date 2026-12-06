@@ -266,7 +266,11 @@ fn derive(o: json.ObjectMap, dark: bool, curated: bool) ?theme.Colors {
     // accent on `accent.wash`. `col.get` would treat a missing key as
     // opaque black, so presence has to be the JSON key.
     const chip = if (acc.get("chip")) |v| (if (v == .string) hex(v.string) orelse accent else accent) else accent;
-    const chip_wash = if (acc.get("chip") != null) over(raised, accent.alpha(chip_tint_alpha)) else accent_wash;
+    const derived_chip_wash = if (acc.get("chip") != null) over(raised, accent.alpha(chip_tint_alpha)) else accent_wash;
+    const chip_wash = if (acc.get("chipWash")) |v|
+        (if (v == .string) hex(v.string) orelse derived_chip_wash else derived_chip_wash)
+    else
+        derived_chip_wash;
     const selection = blk: {
         const s = col.get(acc, "selection");
         break :blk if (s.a > 0) s else col.get(acc, "primary").alpha(0.28);
