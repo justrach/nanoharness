@@ -178,6 +178,9 @@ pub const Button = struct {
     icon_only: bool = false,
     tip: ?[]const u8 = null,
     key: ?[]const u8 = null,
+    /// Its accessible name when the words alone don't say enough (a row's
+    /// "Remove" is "Remove <server>"); else `label`.
+    name: ?[]const u8 = null,
     /// Its words are a number that changes (a zoom level, a count): tabular
     /// figures, so a new value doesn't shift the digits beside it.
     tabular: bool = false,
@@ -205,7 +208,7 @@ pub fn actionButton(c: *ui.Context, k: theme.Colors, label: []const u8, o: Butto
     const tip_text = o.tip orelse if (o.icon_only) label else null;
     if (tip_text) |t| b = @import("view_tooltip.zig").on(b, k, .{ .text = t });
     if (on) b = pressFeedback(b.control());
-    const clicked = @import("control_behavior.zig").activate(c, b, k, label, on, o.selected);
+    const clicked = @import("control_behavior.zig").activate(c, b, k, o.name orelse label, on, o.selected);
     defer b.end();
     if (on and o.kind == .primary and b.hovered()) b = b.opacity(0.92);
     const fg: ui.Color = if (!on) k.faint else switch (o.kind) {

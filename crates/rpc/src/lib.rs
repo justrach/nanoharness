@@ -375,6 +375,18 @@ pub mod methods {
     pub const MCP_APP_LIST: &str = "McpAppList";
     pub const MCP_APP_FETCH_RESOURCE: &str = "McpAppFetchResource";
     pub const MCP_APP_CALL_TOOL: &str = "McpAppCallTool";
+    /// Settings › MCP servers › Add server and each row's Remove
+    /// (`protocol/desktop/mcp-add.json`). `PreviewMcpServer { text, name?,
+    /// scope, cwd? }` reads a paste and replies with a masked preview and its
+    /// `previewId`, or `{ problem }`; `AddMcpServer { previewId }` writes
+    /// exactly that preview and replies with its rows; `RemoveMcpServer {
+    /// name, scope, cwd? }` deletes one server and replies with the whole list
+    /// after. The person's own app only: refused on `McpScopedRpc` (an
+    /// agent never adds or removes a server) and never relay-forwarded (a
+    /// paste carries secrets).
+    pub const PREVIEW_MCP_SERVER: &str = "PreviewMcpServer";
+    pub const ADD_MCP_SERVER: &str = "AddMcpServer";
+    pub const REMOVE_MCP_SERVER: &str = "RemoveMcpServer";
     // graff's Bots on a device (`graff bot --user …`): standing roles with
     // their own memory and routines; per-device like the MCP servers.
     pub const BOTS_STATE: &str = "BotsState";
