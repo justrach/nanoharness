@@ -488,6 +488,8 @@ fn buildColors(dark: bool, shell_in: mc.Rgba, sidebar_in: mc.Rgba, bg_in: mc.Rgb
     c.accent_strong = c.accent;
     c.on_accent = accent_in.bestOn().color();
     c.accent_wash = c.accent.alpha(if (dark) 0.22 else 0.13);
+    c.chip = c.accent;
+    c.chip_wash = c.accent_wash;
     c.selection = c.accent.alpha(0.28);
     c.caret = c.accent;
     c.glyph = .{ c.accent, c.accent.mix(c.text, 0.35), c.accent.mix(c.muted, 0.5) };

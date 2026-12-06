@@ -36,11 +36,19 @@ pub const Colors = struct {
     accent: Color,
     accent_strong: Color,
     on_accent: Color,
-    /// Accent behind search matches. Inline code uses this wash unless
-    /// `inline_on_raised` is set (Graff Moon and Codegraff Dark: raised
-    /// surface, body text).
+    /// Accent behind search matches. Inline code uses `chip` on `chip_wash`
+    /// instead: Light's amber chips, and the dark mirror of those chips
+    /// (a translucent accent tint over raised, with brighter accent-hue text).
     accent_wash: Color,
-    /// Inline code chips use the raised surface and body text, not accent.
+    /// Inline code chip text. Defaults to `accent`. Codegraff Dark and Graff
+    /// Moon use a lighter gold / blue than send so chips stay 7:1 on the wash
+    /// without the old muddy gold-on-gold look.
+    chip: Color = .transparent,
+    /// Inline code chip fill. Defaults to `accent_wash`. Dark A/B composite
+    /// a Light-alpha accent tint over the raised surface.
+    chip_wash: Color = .transparent,
+    /// Legacy opt-in for body text on raised. Bundled Codegraff Dark and
+    /// Graff Moon no longer set this; they use tinted chips like Light.
     inline_on_raised: bool = false,
     /// Text selection fill (`accent.selection`): a tinted wash, not a recolor.
     selection: Color = .transparent,
@@ -196,6 +204,8 @@ pub fn fallback(dark: bool) Colors {
             .accent_strong = accent,
             .on_accent = black,
             .accent_wash = accent.alpha(0.22),
+            .chip = accent,
+            .chip_wash = accent.alpha(0.22),
             .selection = accent.alpha(0.28),
             .glyph = .{ .hex(0xeebd73), accent, .hex(0xbe8632) },
             .danger = .hex(0xd2674f),
@@ -239,6 +249,8 @@ pub fn fallback(dark: bool) Colors {
         .accent_strong = accent,
         .on_accent = black,
         .accent_wash = accent.alpha(0.12),
+        .chip = accent,
+        .chip_wash = accent.alpha(0.12),
         .selection = accent.alpha(0.28),
         .glyph = .{ .hex(0xd09346), accent, .hex(0x935d18) },
         .danger = .hex(0xb14228),

@@ -43,7 +43,7 @@ final class ThemeStoreTests: XCTestCase {
         XCTAssertNil(store.preferredScheme, "System mode leaves the scheme to the device")
     }
 
-    func testGraffMoonIsOptInAndPaintsChipsOnRaised() {
+    func testGraffMoonIsOptInAndPaintsTintedChips() {
         let moon = ThemeCatalog.builtin.variant("graff-moon")!
         let codegraff = ThemeCatalog.builtin.variant("codegraff-dark")!
         XCTAssertEqual(moon.colors.background, HexColor("#231f2d")!)
@@ -52,19 +52,33 @@ final class ThemeStoreTests: XCTestCase {
         XCTAssertEqual(moon.colors.text, HexColor("#eae6df")!)
         XCTAssertEqual(moon.colors.textMuted, HexColor("#afabba")!)
         XCTAssertEqual(moon.accent.primary, HexColor("#8693bb")!)
+        XCTAssertEqual(moon.accent.chip, HexColor("#c4ceee")!)
         XCTAssertEqual(moon.accent.caret, HexColor("#c9a46e")!)
         XCTAssertEqual(moon.colors.danger, HexColor("#c3989f")!)
         XCTAssertEqual(moon.colors.success, HexColor("#99b5b8")!)
         let moonPal = ThemePalette(moon)
-        XCTAssertEqual(moonPal.inlineCodeText, moon.colors.text.color)
-        XCTAssertEqual(moonPal.inlineCodeWash, moon.colors.raised.color)
+        let moonWash = moon.colors.raised.overlaid(with: moon.accent.primary.withAlpha(31.0 / 255.0))
+        XCTAssertEqual(moonPal.inlineCodeText, moon.accent.chip!.color)
+        XCTAssertEqual(moonPal.inlineCodeWash, moonWash.color)
+        XCTAssertNotEqual(moonPal.inlineCodeText, moon.colors.text.color)
+        XCTAssertNotEqual(moonPal.inlineCodeWash, moon.colors.raised.color)
         XCTAssertNotEqual(moonPal.inlineCodeWash, moon.accent.wash.color)
+        XCTAssertGreaterThanOrEqual(
+            Theme.contrastRatio(UIColor(moonPal.inlineCodeText), UIColor(moonPal.inlineCodeWash)),
+            7.0)
         XCTAssertEqual(codegraff.colors.background, HexColor("#231f2d")!)
         XCTAssertEqual(codegraff.accent.primary, HexColor("#c9a46e")!)
+        XCTAssertEqual(codegraff.accent.chip, HexColor("#e8c99a")!)
         let darkPal = ThemePalette(codegraff)
-        XCTAssertEqual(darkPal.inlineCodeText, codegraff.colors.text.color)
-        XCTAssertEqual(darkPal.inlineCodeWash, codegraff.colors.raised.color)
+        let darkWash = codegraff.colors.raised.overlaid(with: codegraff.accent.primary.withAlpha(31.0 / 255.0))
+        XCTAssertEqual(darkPal.inlineCodeText, codegraff.accent.chip!.color)
+        XCTAssertEqual(darkPal.inlineCodeWash, darkWash.color)
+        XCTAssertNotEqual(darkPal.inlineCodeText, codegraff.colors.text.color)
+        XCTAssertNotEqual(darkPal.inlineCodeWash, codegraff.colors.raised.color)
         XCTAssertNotEqual(darkPal.inlineCodeWash, codegraff.accent.wash.color)
+        XCTAssertGreaterThanOrEqual(
+            Theme.contrastRatio(UIColor(darkPal.inlineCodeText), UIColor(darkPal.inlineCodeWash)),
+            7.0)
         XCTAssertEqual(ThemeStore.defaultDark, "codegraff-dark")
     }
 

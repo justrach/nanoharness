@@ -279,12 +279,13 @@ struct ThemePalette {
         warning = colors.warning.color
         statusWorking = accent.activity.color
         statusCompleted = colors.success.color
-        // Graff Moon and Codegraff Dark paint chips on the raised surface in
-        // body text so the accent stays on send, spinner and selection.
-        // Graff Moon's caret/focus is Light's gold instead.
-        if variant.id == "graff-moon" || variant.id == "codegraff-dark" {
-            inlineCodeText = colors.text.color
-            inlineCodeWash = colors.raised.color
+        // Light paints accent on accent.wash. Codegraff Dark and Graff Moon
+        // author a lighter chip hue and composite a Light-alpha accent tint
+        // over raised — the dark mirror of Light's amber chips, not body
+        // text on raised and not muddy gold-on-gold.
+        if let chip = accent.chip {
+            inlineCodeText = chip.color
+            inlineCodeWash = colors.raised.overlaid(with: accent.primary.withAlpha(31.0 / 255.0)).color
         } else {
             inlineCodeText = accent.primary.color
             inlineCodeWash = accent.wash.color

@@ -365,6 +365,7 @@
           "accent": {
             "primary": "#c9a46e",
             "strong": "#c9a46e",
+            "chip": "#e8c99a",
             "wash": "#c9a46e47",
             "on": "#000000",
             "selection": "#c9a46e47",
@@ -477,6 +478,7 @@
           "accent": {
             "primary": "#8693bb",
             "strong": "#8693bb",
+            "chip": "#c4ceee",
             "wash": "#8693bb47",
             "on": "#000000",
             "selection": "#8693bb52",

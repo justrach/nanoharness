@@ -819,7 +819,7 @@ test "Settings › Appearance: the dark theme's picker lists the dark themes, an
     try testing.expectEqualStrings("codegraff-light", h.a.settings.themeId(false));
 }
 
-test "the default dark theme paints chips on the raised surface" {
+test "the default dark theme paints chips as gold-family text on a gold wash" {
     var h: Harness = undefined;
     try h.init();
     defer h.deinit();
@@ -827,8 +827,11 @@ test "the default dark theme paints chips on the raised surface" {
     try testing.expectEqualStrings("codegraff-dark", h.a.settings.themeId(true));
     const dark = @import("themes.zig").find("codegraff-dark").?;
     const pal = @import("view_markdown.zig").inlinePalette(theme.colors(true));
-    try testing.expect(std.meta.eql(pal.code, dark.colors.text));
-    try testing.expect(std.meta.eql(pal.code_bg, dark.colors.raised));
+    try testing.expect(std.meta.eql(pal.code, dark.colors.chip));
+    try testing.expect(std.meta.eql(pal.code_bg, dark.colors.chip_wash));
+    try testing.expect(!std.meta.eql(pal.code, dark.colors.text));
+    try testing.expect(!std.meta.eql(pal.code_bg, dark.colors.raised));
+    try testing.expect(theme.contrast(pal.code, pal.code_bg) >= 7);
 }
 
 test "picking Graff Moon from the dark menu leaves the default light theme and Codegraff Dark unselected" {
@@ -856,8 +859,11 @@ test "picking Graff Moon from the dark menu leaves the default light theme and C
     try testing.expectEqual(moon.colors.shell, theme.colors(true).shell);
     try testing.expect(h.t.hasText("Graff Moon"));
     const pal = @import("view_markdown.zig").inlinePalette(theme.colors(true));
-    try testing.expect(std.meta.eql(pal.code, moon.colors.text));
-    try testing.expect(std.meta.eql(pal.code_bg, moon.colors.raised));
+    try testing.expect(std.meta.eql(pal.code, moon.colors.chip));
+    try testing.expect(std.meta.eql(pal.code_bg, moon.colors.chip_wash));
+    try testing.expect(!std.meta.eql(pal.code, moon.colors.text));
+    try testing.expect(!std.meta.eql(pal.code_bg, moon.colors.raised));
+    try testing.expect(theme.contrast(pal.code, pal.code_bg) >= 7);
 }
 
 test "a session dragged from the sidebar onto the right target opens in a new pane to the right" {

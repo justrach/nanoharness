@@ -133,6 +133,10 @@ pub fn hex(s: []const u8) ?Color {
     };
 }
 
+/// Light's chip wash is accent at 31/255 over the page. Dark A/B use the
+/// same alpha over the raised surface so chips read as a tinted fill.
+pub const chip_tint_alpha: f32 = 31.0 / 255.0;
+
 /// `top` laid over the opaque `base` as the GPU blends it: its alpha in
 /// 8 bits, the result to the byte.
 pub fn over(base: Color, top: Color) Color {
@@ -164,7 +168,15 @@ fn derive(o: json.ObjectMap, dark: bool, curated: bool) ?theme.Colors {
     const wash: Color = if (dark) Color.hex(0xebebeb) else Color.hex(0x1a1a1a);
     const shell = col.get(cs, "shell");
     const background = col.get(cs, "background");
-    const inline_on_raised = std.mem.eql(u8, str(o, "id"), "graff-moon") or std.mem.eql(u8, str(o, "id"), "codegraff-dark");
+    const raised = col.get(cs, "raised");
+    const accent = col.get(acc, "primary");
+    const accent_wash = col.get(acc, "wash");
+    // An authored `accent.chip` is the lighter hue on a Light-style wash
+    // over raised (Codegraff Dark gold, Graff Moon blue). Other variants
+    // keep send accent on `accent.wash`. `col.get` would treat a missing
+    // key as opaque black, so presence has to be the JSON key.
+    const chip = if (acc.get("chip")) |v| (if (v == .string) hex(v.string) orelse accent else accent) else accent;
+    const chip_wash = if (acc.get("chip") != null) over(raised, accent.alpha(chip_tint_alpha)) else accent_wash;
     const selection = blk: {
         const s = col.get(acc, "selection");
         break :blk if (s.a > 0) s else col.get(acc, "primary").alpha(0.28);
@@ -209,7 +221,6 @@ fn derive(o: json.ObjectMap, dark: bool, curated: bool) ?theme.Colors {
         .dark = dark,
         .is_harp = curated and (std.mem.eql(u8, str(o, "id"), "harp-light") or std.mem.eql(u8, str(o, "id"), "harp-dark") or std.mem.eql(u8, str(o, "id"), "warm-harp-light") or std.mem.eql(u8, str(o, "id"), "warm-harp-dark") or std.mem.eql(u8, str(o, "id"), "codegraff-light") or std.mem.eql(u8, str(o, "id"), "codegraff-dark")),
         .is_warm_harp = curated and (std.mem.eql(u8, str(o, "id"), "warm-harp-light") or std.mem.eql(u8, str(o, "id"), "warm-harp-dark") or std.mem.eql(u8, str(o, "id"), "codegraff-light") or std.mem.eql(u8, str(o, "id"), "codegraff-dark")),
-        .inline_on_raised = inline_on_raised,
         .active = col.get(cs, "active"),
         .recommended_frosted = std.mem.eql(u8, str(o, "recommendedSurfaceTreatment"), "frosted"),
         .input_tint = col.get(cs, "input"),
@@ -219,12 +230,12 @@ fn derive(o: json.ObjectMap, dark: bool, curated: bool) ?theme.Colors {
         .background = background,
         .shell = shell,
         .sidebar = shell,
-        .raised = col.get(cs, "raised"),
+        .raised = raised,
         .text = text,
         .muted = muted,
         .faint = col.get(cs, "textFaint"),
         .subline = over(shell, muted.alpha(0.5)),
-        .accent = col.get(acc, "primary"),
+        .accent = accent,
         .accent_strong = blk: {
             const strong = col.get(acc, "strong");
             break :blk if (strong.a > 0) strong else col.get(acc, "primary");
@@ -233,7 +244,9 @@ fn derive(o: json.ObjectMap, dark: bool, curated: bool) ?theme.Colors {
             const on = col.get(acc, "on");
             break :blk if (on.a > 0) on else white;
         },
-        .accent_wash = col.get(acc, "wash"),
+        .accent_wash = accent_wash,
+        .chip = chip,
+        .chip_wash = chip_wash,
         .selection = selection,
         .caret = caret,
         .glyph = glyph,
@@ -297,6 +310,8 @@ test "Codegraff uses the desktop palette rather than the mobile palette" {
     try testing.expect(same(dark.accent, .hex(0xc9a46e)));
     try testing.expect(same(light.shell, .hex(0xeae5dc)));
     try testing.expect(same(light.accent, .hex(0xb57931)));
+    try testing.expect(same(light.chip, light.accent));
+    try testing.expect(same(light.chip_wash, light.accent_wash));
     try testing.expectEqual(dark.shell, dark.sidebar);
     try testing.expectEqual(light.shell, light.sidebar);
 }
@@ -317,8 +332,8 @@ test "Graff Moon is an opt-in dark theme and is not the default" {
     const dark = find("codegraff-dark") orelse return error.Missing;
     const light = find("codegraff-light") orelse return error.Missing;
     try testing.expect(moon.dark);
-    try testing.expect(moon.colors.inline_on_raised);
-    try testing.expect(dark.colors.inline_on_raised);
+    try testing.expect(!moon.colors.inline_on_raised);
+    try testing.expect(!dark.colors.inline_on_raised);
     try testing.expect(!light.colors.inline_on_raised);
     try testing.expectEqualStrings("codegraff-dark", @import("view_settings_appearance.zig").default_dark_id);
     try testing.expectEqualStrings("codegraff-light", @import("view_settings_appearance.zig").default_light_id);
@@ -336,13 +351,19 @@ test "Graff Moon is an opt-in dark theme and is not the default" {
     try testing.expect(!same(moon.colors.caret, moon.colors.accent));
     try testing.expect(same(moon.colors.danger, .hex(0xc3989f)));
     try testing.expect(same(moon.colors.success, .hex(0x99b5b8)));
+    try testing.expect(same(moon.colors.chip, .hex(0xc4ceee)));
+    try testing.expect(!same(moon.colors.chip, moon.colors.accent));
+    try testing.expect(!same(moon.colors.chip, moon.colors.text));
+    try testing.expect(same(moon.colors.chip_wash, over(moon.colors.raised, moon.colors.accent.alpha(chip_tint_alpha))));
+    try testing.expect(!same(moon.colors.chip_wash, moon.colors.raised));
+    try testing.expect(!same(moon.colors.chip_wash, moon.colors.accent_wash));
     const t = @import("theme.zig");
     const text_c = t.contrast(moon.colors.text, moon.colors.background);
     const muted_c = t.contrast(moon.colors.muted, moon.colors.background);
-    const chip_c = t.contrast(moon.colors.text, moon.colors.raised);
+    const chip_c = t.contrast(moon.colors.chip, moon.colors.chip_wash);
     try testing.expect(text_c > 12.7 and text_c < 13.2);
     try testing.expect(muted_c > 7.0 and muted_c < 7.4);
-    try testing.expect(chip_c > 10.9 and chip_c < 11.4);
+    try testing.expect(chip_c >= 7);
     const moon_sel = over(moon.colors.background, moon.colors.selection);
     try testing.expect(t.contrast(moon.colors.text, moon_sel) >= 7);
 }
@@ -352,7 +373,7 @@ test "Codegraff Dark is Light's night pair and the default dark" {
     const light = find("codegraff-light") orelse return error.Missing;
     const moon = find("graff-moon") orelse return error.Missing;
     try testing.expect(dark.dark);
-    try testing.expect(dark.colors.inline_on_raised);
+    try testing.expect(!dark.colors.inline_on_raised);
     try testing.expectEqualStrings("codegraff-dark", @import("view_settings_appearance.zig").default_dark_id);
     try testing.expectEqualStrings("Codegraff Dark", dark.name);
     try testing.expect(same(dark.colors.background, .hex(0x231f2d)));
@@ -368,6 +389,12 @@ test "Codegraff Dark is Light's night pair and the default dark" {
     try testing.expect(same(dark.colors.caret, .hex(0xc9a46e)));
     try testing.expect(same(dark.colors.danger, .hex(0xc3989f)));
     try testing.expect(same(dark.colors.success, .hex(0x99b5b8)));
+    try testing.expect(same(dark.colors.chip, .hex(0xe8c99a)));
+    try testing.expect(!same(dark.colors.chip, dark.colors.accent));
+    try testing.expect(!same(dark.colors.chip, dark.colors.text));
+    try testing.expect(same(dark.colors.chip_wash, over(dark.colors.raised, dark.colors.accent.alpha(chip_tint_alpha))));
+    try testing.expect(!same(dark.colors.chip_wash, dark.colors.raised));
+    try testing.expect(!same(dark.colors.chip_wash, dark.colors.accent_wash));
     try testing.expect(!same(dark.colors.accent, light.colors.accent));
     try testing.expect(!same(dark.colors.syntax.keyword, dark.colors.accent));
     try testing.expect(!same(moon.colors.syntax.keyword, moon.colors.accent));
@@ -375,10 +402,10 @@ test "Codegraff Dark is Light's night pair and the default dark" {
     const t = @import("theme.zig");
     const text_c = t.contrast(dark.colors.text, dark.colors.background);
     const muted_c = t.contrast(dark.colors.muted, dark.colors.background);
-    const chip_c = t.contrast(dark.colors.text, dark.colors.raised);
+    const chip_c = t.contrast(dark.colors.chip, dark.colors.chip_wash);
     try testing.expect(text_c > 12.0);
     try testing.expect(muted_c > 7.0);
-    try testing.expect(chip_c > 10.0);
+    try testing.expect(chip_c >= 7);
     const sel = over(dark.colors.background, dark.colors.selection);
     try testing.expect(t.contrast(dark.colors.text, sel) >= 7);
     try testing.expectEqual(dark.colors.selection, dark.colors.selected);
