@@ -13,9 +13,9 @@
 # client-id configuration needed. Overrides (if any) go in ~/.harness/env.
 set -eu
 
-# The same feed `harness update` reads: the latest stable GitHub release, whose
-# manifest.json carries the version and a sha256 for every artifact.
-RELEASES="${HARNESS_RELEASES_URL:-https://github.com/justrach/harness/releases/latest/download}"
+# The signed release feed at edge.codegraff.com (version + per-artifact sha256).
+# Override with HARNESS_RELEASES_URL.
+RELEASES="${HARNESS_RELEASES_URL:-https://edge.codegraff.com/releases}"
 RELEASES="${RELEASES%/}"
 
 # --- platform ---------------------------------------------------------------
