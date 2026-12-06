@@ -158,6 +158,14 @@ class PackageMacosWiringTests(unittest.TestCase):
         self.assertIn("hdiutil_attach_args", self.src)
         self.assertIn("--well-known", self.src)
 
+    def test_dmgbuild_is_pinned_to_hdiutil_release(self) -> None:
+        # dmgbuild 2.x attaches with diskutil at /Volumes/<name> and ignores
+        # the mountroot patch; the self-hosted runner can't write there.
+        self.assertIn('DMGBUILD_VERSION="1.6.7"', self.src)
+        self.assertIn('"dmgbuild==$DMGBUILD_VERSION"', self.src)
+        self.assertNotIn("pip install --quiet --user dmgbuild", self.src)
+        self.assertIn("dmgbuild has no core.hdiutil", self.src)
+
     def test_release_and_gui_sync_use_the_same_packaging_script(self) -> None:
         sync = SYNC.read_text(encoding="utf-8")
         release = RELEASE.read_text(encoding="utf-8")

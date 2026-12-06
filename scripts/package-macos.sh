@@ -313,15 +313,20 @@ echo "packaged: $APP_TARBALL"
 # Codegraff workshop artwork (committed renders from scripts/dmg-background.swift).
 # dmgbuild writes the .DS_Store (background, icon view, icon positions)
 # directly — no Finder scripting, so it also works on headless CI runners.
-PY_BIN=python3
-if ! python3 -c 'import dmgbuild' 2>/dev/null &&
-  ! python3 -m pip install --quiet --user dmgbuild 2>/dev/null &&
-  ! python3 -m pip install --quiet --user --break-system-packages dmgbuild 2>/dev/null; then
-  # An active virtualenv refuses --user installs; use a throwaway venv.
-  python3 -m venv "$OUT_DIR/dmgbuild-venv"
-  "$OUT_DIR/dmgbuild-venv/bin/pip" install --quiet dmgbuild
-  PY_BIN="$OUT_DIR/dmgbuild-venv/bin/python"
-fi
+# Always build with a pinned dmgbuild in a private venv. A user-local or
+# system dmgbuild may be 2.x, which attaches through `diskutil image attach`
+# at /Volumes/<volume_name> and ignores the private mountroot below; on the
+# self-hosted Mac the runner may not write to /Volumes (macOS privacy
+# controls), so copying `.VolumeIcon.icns` fails with EPERM. dmgbuild 1.6.x
+# attaches with hdiutil, which honours `-mountroot`.
+DMGBUILD_VERSION="1.6.7"
+DMGBUILD_VENV="$OUT_DIR/dmgbuild-venv"
+rm -rf "$DMGBUILD_VENV"
+python3 -m venv "$DMGBUILD_VENV"
+"$DMGBUILD_VENV/bin/pip" install --quiet --disable-pip-version-check \
+  "dmgbuild==$DMGBUILD_VERSION"
+PY_BIN="$DMGBUILD_VENV/bin/python"
+"$PY_BIN" -c 'import dmgbuild, dmgbuild.core as c; print("dmgbuild", dmgbuild.__file__); assert hasattr(c, "hdiutil"), "dmgbuild without core.hdiutil"'
 
 # dmgbuild writes `.VolumeIcon.icns` onto the attached volume. A leftover
 # read-only /Volumes/CodeGraff (self-hosted Mac, including Codegraff GUI
@@ -397,6 +402,8 @@ if dmg_core is not None and hasattr(dmg_core, "hdiutil"):
 
     dmg_core.hdiutil = hdiutil
     print("dmgbuild attach mountroot:", mountroot)
+else:
+    raise SystemExit("dmgbuild has no core.hdiutil; cannot attach under the private mountroot")
 
 app = os.environ["APP"]
 dmgbuild.build_dmg(
@@ -424,7 +431,7 @@ dmgbuild.build_dmg(
 PY
 trap - EXIT
 detach_stale_codegraff_volumes
-rm -rf "$DMG_MOUNTROOT"
+rm -rf "$DMG_MOUNTROOT" "$DMGBUILD_VENV"
 rm -f "$BG_TIFF"
 if [[ -n "${CODESIGN_IDENTITY:-}" ]]; then
   # Gatekeeper assesses the dmg's own signature too, not just the app inside.
