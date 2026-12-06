@@ -50,7 +50,7 @@ teardown uses `destroyNow` after close decisions have been resolved, matching
 Windows' forced-disposal path and avoiding a vetoed-close teardown loop.
 This supplies the same dirty-document veto contract to all desktop windows.
 
-NanoHarness-local selection changes port the unmerged Harness proposals
+CodeGraff-local selection changes port the unmerged Harness proposals
 https://github.com/justrach/harness/pull/831 and
 https://github.com/justrach/harness/pull/843 to this dependency's current path.
 `src/ui/{selection,text_selection,textedit,textfield,textfield_lines,textarea,types}.zig`
@@ -157,7 +157,7 @@ All Harness-local patches above (including `scroll_fade`, `d3d11_texture`,
 `after_frame`) are retained, and HDR files (`d3d11_hdr.zig`, `hdr.hlsl`,
 `hdr_output.zig`) remain excluded.
 
-NanoHarness-local layout reuse in `src/ui/{layout,context}.zig`: `measure`
+CodeGraff-local layout reuse in `src/ui/{layout,context}.zig`: `measure`
 returns a box's size without working it out again when it is asked for the
 width it was last measured at in the same layout (`Node.measured_at`, reset
 when the root is measured). `fitRow` and `arrange` measure a flexible child

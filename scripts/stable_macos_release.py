@@ -358,7 +358,7 @@ def upload(args: argparse.Namespace) -> None:
         require(notes.is_file(), f"missing release notes: {notes}")
         run(
             "gh", "release", "create", f"v{version}", "-R", REPO, "--draft",
-            "--verify-tag", "--title", f"NanoHarness v{version}", "--notes-file", notes,
+            "--verify-tag", "--title", f"CodeGraff v{version}", "--notes-file", notes,
         )
         release = release_state(version)
     require(release is not None and release["tagName"] == f"v{version}", "release tag mismatch")

@@ -47,7 +47,7 @@ class BundleVersionTests(unittest.TestCase):
             zig.write_text('#!/bin/sh\nmkdir -p zig-out/bin\nprintf synthetic > zig-out/bin/harness-nano\n')
             zig.chmod(0o755)
             signer = root / "bin/codesign"
-            signer.write_text('#!/bin/sh\ntest -f "zig-out/Harness Nano.app/Contents/Info.plist"\n')
+            signer.write_text('#!/bin/sh\ntest -f "zig-out/CodeGraff Nano.app/Contents/Info.plist"\n')
             signer.chmod(0o755)
             result = subprocess.run(
                 ["sh", str(script)],
@@ -55,7 +55,7 @@ class BundleVersionTests(unittest.TestCase):
                 capture_output=True,
                 text=True,
             )
-            info = nano / "zig-out/Harness Nano.app/Contents/Info.plist"
+            info = nano / "zig-out/CodeGraff Nano.app/Contents/Info.plist"
             return result, plistlib.loads(info.read_bytes()) if info.exists() else None
 
     def test_bundle_versions_match_the_workspace_not_another_package(self):

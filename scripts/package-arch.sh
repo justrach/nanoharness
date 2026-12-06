@@ -52,7 +52,7 @@ arch: $NFPM_ARCH
 platform: linux
 version: "$VERSION"
 release: "1"
-maintainer: Harness maintainers
+maintainer: Standard Harness
 homepage: https://github.com/justrach/nanoharness
 description: One native workspace for your coding agents
 license: custom

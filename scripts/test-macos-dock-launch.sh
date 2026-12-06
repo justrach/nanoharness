@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run with a built NanoHarness CLI; all GUI registration belongs to a
+# Run with a built CodeGraff CLI; all GUI registration belongs to a
 # short-lived synthetic accessory app with no windows or activation calls.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"

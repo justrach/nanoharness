@@ -211,7 +211,7 @@ pub fn failureNotice(kind: FailureKind) []const u8 {
         .not_local_file => "Only local files and images can be attached. Use Attach files to choose one.",
         .url_resolution => "Couldn't resolve the dropped file reference. Try dragging it again or use Attach files.",
         .is_directory => "Folders can't be attached directly. Drop individual files or use Attach files.",
-        .permission_denied => "Harness doesn't have permission to read the dropped file. Save it to Downloads or Desktop, or use Attach files.",
+        .permission_denied => "CodeGraff doesn't have permission to read the dropped file. Save it to Downloads or Desktop, or use Attach files.",
         .unreadable_file => "Couldn't read the dropped file. Check that it exists and is readable, or use Attach files.",
         .empty_file => "Empty files can't be attached. Choose a non-empty file.",
         .oversize_file => "The dropped file is larger than the 24 MB attachment limit.",

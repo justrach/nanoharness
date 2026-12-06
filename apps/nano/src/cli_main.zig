@@ -21,7 +21,7 @@ const default_ipc_port: u16 = 27664;
 const default_edge_url = "https://edge.codegraff.com";
 
 pub const usage =
-    \\Harness — native workspace & multi-device controller for coding agents
+    \\CodeGraff: native workspace for coding agents, by Standard Harness
     \\
     \\Usage: harness [OPTIONS] [FOLDER|URL]
     \\       harness <COMMAND>
@@ -33,7 +33,7 @@ pub const usage =
     \\  logout           Remove the saved session and return to local-only
     \\  status           Show workspace mode, optional auth, and engine status
     \\  sync             Show live sync state from the running engine
-    \\  mcp              Serve the Harness MCP server on stdin/stdout
+    \\  mcp              Serve the CodeGraff MCP server on stdin/stdout
     \\  daemon           install | uninstall | start | stop | restart | status
     \\  update [--check] Check for or apply a release update
     \\  visual-check     Validate a Luau show_visual script on stdin
@@ -67,7 +67,7 @@ pub const Action = union(enum) {
         port: u16 = preview_catalog.proxy_port_default,
         catalog_file: ?[]const u8 = null,
         device_id: []const u8 = "local",
-        device_name: []const u8 = "Harness",
+        device_name: []const u8 = "CodeGraff",
     },
     update_daemon: struct { edge_url: ?[]const u8 = null },
 };
@@ -160,7 +160,7 @@ pub fn parseArgs(args: []const []const u8) ParseOutcome {
         var port: u16 = preview_catalog.proxy_port_default;
         var catalog_file: ?[]const u8 = null;
         var device_id: []const u8 = "local";
-        var device_name: []const u8 = "Harness";
+        var device_name: []const u8 = "CodeGraff";
         var i: usize = 0;
         while (i < rest.len) : (i += 1) {
             const flag = rest[i];
@@ -523,7 +523,7 @@ fn runAppshot(gpa: Allocator, io: Io, env: *const Map, err_w: *Io.Writer) !u8 {
     switch (linux.errno(send_rc)) {
         .SUCCESS => return 0,
         else => |eno| {
-            try err_w.print("no running headed Harness at {s}: {t}\n", .{ sock_path, eno });
+            try err_w.print("no running headed CodeGraff at {s}: {t}\n", .{ sock_path, eno });
             try err_w.flush();
             return 1;
         },

@@ -373,7 +373,11 @@ impl WorkspaceHost {
     /// server through this. Production always goes through [`Self::join_room`].
     #[doc(hidden)]
     pub fn connect_registry_url(&self, url: &str) {
-        self.spawn_join(Arc::new(harness_sync::StaticUrl(url.to_string())), None, None);
+        self.spawn_join(
+            Arc::new(harness_sync::StaticUrl(url.to_string())),
+            None,
+            None,
+        );
     }
 
     fn spawn_join(
@@ -1142,11 +1146,18 @@ impl WorkspaceHost {
     }
 
     /// Publish the desktop's appearance choice for other devices to follow.
-    pub fn set_appearance(&self, appearance: &harness_doc::SyncedAppearance) -> Result<(), EngineError> {
+    pub fn set_appearance(
+        &self,
+        appearance: &harness_doc::SyncedAppearance,
+    ) -> Result<(), EngineError> {
         Ok(self.mutate(|doc| doc.set_appearance(appearance))?)
     }
 
-    pub(crate) fn archive_chat_at(&self, chat_id: &str, requested_at_ms: i64) -> Result<bool, EngineError> {
+    pub(crate) fn archive_chat_at(
+        &self,
+        chat_id: &str,
+        requested_at_ms: i64,
+    ) -> Result<bool, EngineError> {
         Ok(self.mutate(|doc| doc.archive_chat_at(chat_id, requested_at_ms))?)
     }
 
@@ -1161,7 +1172,8 @@ impl WorkspaceHost {
         clock: &str,
         archive_basis: Option<&str>,
     ) -> Result<bool, EngineError> {
-        let restored = self.mutate(|doc| doc.restore_chat_on_send_from(chat_id, clock, archive_basis))?;
+        let restored =
+            self.mutate(|doc| doc.restore_chat_on_send_from(chat_id, clock, archive_basis))?;
         if restored {
             self.inner.persist_snapshot()?;
         }
@@ -1200,7 +1212,7 @@ impl WorkspaceHost {
         }
         if self.peer_liveness(device_id) == harness_rpc::PeerLiveness::Live {
             return Err(EngineError::Other(
-                "That device is online. Quit Harness on it first.".into(),
+                "That device is online. Quit CodeGraff on it first.".into(),
             ));
         }
         Ok(self.mutate(|doc| doc.forget_device(device_id))?)
@@ -1614,7 +1626,8 @@ fn merge_sessions(device_id: &str, rows: &[Session], local: &[Session]) -> Vec<S
         .filter(|s| {
             s.device_id != device_id
                 || s.status == harness_proto::SessionStatus::Errored
-                || (s.status == harness_proto::SessionStatus::Idle && s.last_completed_turn.is_some())
+                || (s.status == harness_proto::SessionStatus::Idle
+                    && s.last_completed_turn.is_some())
         })
         .map(|s| (s.chat_id.clone(), s.clone()))
         .collect();

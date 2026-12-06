@@ -210,7 +210,7 @@ pub fn steerUnavailable(live: bool, has_text: bool, has_attachments: bool, queue
     if (!live) return "Steer is available while a run is active";
     if (!has_text) return "Steer needs text in the composer";
     if (has_attachments) return "Steer only supports text; remove attachments or screenshots";
-    if (!queue_actions) return "Update Harness on this device and the chat host to use this action";
+    if (!queue_actions) return "Update CodeGraff on this device and the chat host to use this action";
     if (!step_boundary) return "This agent does not support steering during a turn";
     return null;
 }
@@ -219,7 +219,7 @@ test "follow-ups check opposite behavior and steer blockers" {
     const t = std.testing;
     try t.expectEqual(FollowUp.steer, opposite(.queue));
     try t.expectEqualStrings("Steer only supports text; remove attachments or screenshots", steerUnavailable(true, true, true, true, true).?);
-    try t.expectEqualStrings("Update Harness on this device and the chat host to use this action", steerUnavailable(true, true, false, false, true).?);
+    try t.expectEqualStrings("Update CodeGraff on this device and the chat host to use this action", steerUnavailable(true, true, false, false, true).?);
     try t.expectEqualStrings("This agent does not support steering during a turn", steerUnavailable(true, true, false, true, false).?);
     try t.expect(steerUnavailable(true, true, false, true, true) == null);
 }

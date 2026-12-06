@@ -1,9 +1,9 @@
 # harness-nano
 
-Harness's desktop app, in Zig on [nanoui](https://github.com/justrach/nanoui).
+The CodeGraff desktop app, in Zig on [nanoui](https://github.com/justrach/nanoui).
 nanoui is vendored in `nanoui/`, pinned and described in `nanoui/PROVENANCE.md`.
 
-The engine (the Harness daemon, or `harness headless`) keeps the workspaces,
+The engine (the CodeGraff daemon, or `harness headless`) keeps the workspaces,
 sessions and agents; harness-nano talks to it over the engine's local
 WebSocket RPC (`crates/rpc`). Other windows and clients on the machine attach
 to the same engine.
@@ -38,7 +38,7 @@ The same build makes `harness`, the command-line launcher (`src/cli_main.zig`):
   back to the document feed if the snapshot is unavailable.
 - On macOS, a native Browser side tab opens websites, localhost previews and
   generated HTML/MCP App pages. A plain click on a transcript link opens the
-  system browser; the link's menu has **Open in Harness**. See
+  system browser; the link's menu has **Open in CodeGraff**. See
   [the browser's boundaries and checks](../../docs/nano-browser.md).
 - Three workspace modes, Zen (the default), Developer and Design, decide how
   much chrome the window shows. See "Workspace modes" in
@@ -70,13 +70,13 @@ zig build snap -- scenes/narrow-panes.json /tmp/nano-snap   # draw a scene offsc
 
 For a full development bundle with its own engine, data folder and port, run
 `./scripts/run-macos-dev.sh` from the repository root. `sh scripts/bundle.sh`
-wraps a release build of the window alone as `zig-out/Harness Nano.app`, ad-hoc
+wraps a release build of the window alone as `zig-out/CodeGraff Nano.app`, ad-hoc
 signed; it forwards Zig build arguments.
 
-harness-nano needs an engine. With Harness open, its engine is already
+harness-nano needs an engine. With CodeGraff open, its engine is already
 running, so harness-nano shows your chats. When nothing answers, harness-nano
 starts `harness headless` itself, with its own environment, and writes the
-engine's output to `harness-nano-engine.log` in Harness's logs folder. It looks
+engine's output to `harness-nano-engine.log` in the app's logs folder. It looks
 for `harness` in `HARNESS_NANO_ENGINE_BIN`, beside its own executable, in
 `/Applications/Harness.app`, in `~/Applications/Harness.app`, then on `PATH`
 (`src/engine_start.zig`). It never stops an engine, the one it started
@@ -132,7 +132,7 @@ at build time and read by `src/themes.zig`. Codegraff Light and Dark are its
 defaults; `protocol/desktop/theme.json` pins the roles they resolve to. A
 change to a Codegraff colour changes both files.
 
-The interface icons are Harness's own SVGs in `assets/icons` (Solar Linear by
+The interface icons are the app's own SVGs in `assets/icons` (Solar Linear by
 480 Design, CC BY 4.0, plus the agents' marks). File badges, explorer rows,
 tabs and diffs use the Symbols artwork in `assets/file-icons` and its
 `assets/file-icons.json` manifest, including exact filenames, compound
@@ -151,7 +151,7 @@ build time rather than parsing it at launch.
 | `src/app.zig` | The state, and the calls that open a chat, create one and send. |
 | `src/view*.zig`, `src/theme.zig` | The window: title bar, sidebar, transcript, composer, new-chat canvas, menus and pickers. |
 | `src/tabs.zig`, `src/rules.zig`, `src/tools.zig` | Tabs; relative times, project monograms and reasoning labels; how tool calls fold and what their groups say. |
-| `src/icons.zig`, `src/icons/` | Harness's icons and agent marks, tinted as drawn. |
+| `src/icons.zig`, `src/icons/` | CodeGraff's icons and agent marks, tinted as drawn. |
 | `src/markdown.zig`, `markdown_html.zig`, `highlight.zig` | nanoterm's Markdown parser and code highlighting. |
 | `src/cli_main.zig` | The `harness` command-line launcher. |
 | `src/release.zig` | The newest release, over HTTP/2. |

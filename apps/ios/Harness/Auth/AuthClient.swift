@@ -72,7 +72,7 @@ struct AuthClient {
         ]
         if requestGraffKey {
             body["graffKey"] = true
-            body["deviceLabel"] = "Harness iPhone"
+            body["deviceLabel"] = "CodeGraff iPhone"
         }
         let r: AuthExchangeResponse = try await post("auth/exchange", body: body)
         let key = r.graffKey?.isUsable == true ? r.graffKey : nil

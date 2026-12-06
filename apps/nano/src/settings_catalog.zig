@@ -4,7 +4,7 @@ const Section = @import("settings.zig").Section;
 
 pub fn description(section: Section) []const u8 {
     return switch (section) {
-        .account => "Harness profile, member card and sync",
+        .account => "CodeGraff profile, member card and sync",
         .appearance => "Fonts, text size, themes and motion",
         .notifications => "Sounds, alerts and anonymous performance sharing",
         .shortcuts => "Keyboard shortcuts, sending and completion",
@@ -16,7 +16,7 @@ pub fn description(section: Section) []const u8 {
         .extensions => "Trusted native plugin panels and actions",
         .github_ci => "Repositories, CI runners and checks",
         .devices => "Connected computers and app updates",
-        .usage => "Local model usage, token counts by Harness, Codex and Antigravity",
+        .usage => "Local model usage, token counts by CodeGraff, Codex and Antigravity",
         .archived => "Find and restore archived conversations",
     };
 }

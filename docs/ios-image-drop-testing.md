@@ -26,7 +26,7 @@ information.
 
 1. Open an existing Harness chat and type `Describe this screenshot` without
    sending it.
-2. Take a screenshot while Harness is visible.
+2. Take a screenshot while CodeGraff is visible.
 3. When the floating screenshot thumbnail appears, **press and hold it, then
    drag** it into the chat. Try both the transcript and directly over the text
    editor. Do not just tap the thumbnail, which opens the screenshot editor.

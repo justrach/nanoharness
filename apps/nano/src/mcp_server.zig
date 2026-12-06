@@ -31,8 +31,8 @@ pub const protocol_versions = [_][]const u8{ "2025-06-18", "2025-03-26", "2024-1
 pub const latest_protocol = "2025-06-18";
 
 pub const instructions =
-    "Harness runs coding agents in chats, each hosted on a device inside a project " ++
-    "(a folder on that device). These tools operate the local Harness engine: " ++
+    "CodeGraff runs coding agents in chats, each hosted on a device inside a project " ++
+    "(a folder on that device). These tools operate the local CodeGraff engine: " ++
     "discover devices/projects/chats, create chats with a chosen harness and " ++
     "model, read transcripts, and send messages between chats.\n" ++
     "\n" ++

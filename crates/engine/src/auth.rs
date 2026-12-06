@@ -23,8 +23,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
-use futures::FutureExt;
 use base64::Engine as _;
+use futures::FutureExt;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -365,7 +365,10 @@ pub async fn sandbox_sign_in(
         )));
     }
     let reply: Reply = res.json().await.map_err(|e| {
-        EngineError::Other(format!("malformed sandbox sign-in response: {}", describe_http_error(e)))
+        EngineError::Other(format!(
+            "malformed sandbox sign-in response: {}",
+            describe_http_error(e)
+        ))
     })?;
     Ok(Some(SandboxSession {
         user: reply.user,
@@ -502,24 +505,31 @@ impl Auth {
             .sandbox_token_file
             .as_deref()
             .and_then(read_sandbox_token);
-        let stored: Option<StoredSession> = if codegraff.is_some() && config.sandbox_token_file.is_some() {
-            // A sandbox's identity is its lease token, never a session file.
-            config.sandbox_session.as_ref().zip(sandbox_token).map(|(session, token)| StoredSession {
-                refresh_token: token,
-                user: session.user.clone(),
-                org_id: session.org_id.clone(),
-            })
-        } else if codegraff.is_some() {
-            std::fs::read_to_string(&session_file)
-                .ok()
-                .and_then(|raw| serde_json::from_str(&raw).ok())
-                .filter(|session: &StoredSession| {
-                    !codegraff.as_deref().is_some_and(|id| id.starts_with("cg_client_"))
-                        || session.refresh_token.starts_with("harness_rt_")
-                })
-        } else {
-            None
-        };
+        let stored: Option<StoredSession> =
+            if codegraff.is_some() && config.sandbox_token_file.is_some() {
+                // A sandbox's identity is its lease token, never a session file.
+                config
+                    .sandbox_session
+                    .as_ref()
+                    .zip(sandbox_token)
+                    .map(|(session, token)| StoredSession {
+                        refresh_token: token,
+                        user: session.user.clone(),
+                        org_id: session.org_id.clone(),
+                    })
+            } else if codegraff.is_some() {
+                std::fs::read_to_string(&session_file)
+                    .ok()
+                    .and_then(|raw| serde_json::from_str(&raw).ok())
+                    .filter(|session: &StoredSession| {
+                        !codegraff
+                            .as_deref()
+                            .is_some_and(|id| id.starts_with("cg_client_"))
+                            || session.refresh_token.starts_with("harness_rt_")
+                    })
+            } else {
+                None
+            };
         let initial = match (&codegraff, &stored) {
             (None, _) => AuthState::SignedIn {
                 user: AuthUser {
@@ -816,7 +826,7 @@ impl Auth {
             return Ok(());
         }
         for (name, raw) in [
-            ("Harness edge", self.inner.config.edge_url.as_str()),
+            ("CodeGraff edge", self.inner.config.edge_url.as_str()),
             (
                 "CodeGraff OAuth",
                 self.inner.config.codegraff_api_base.as_str(),
@@ -967,11 +977,14 @@ impl Auth {
             sign_in
                 .pending
                 .retain(|_, pending| cutoff.duration_since(pending.at) < SIGN_IN_TTL);
-            sign_in.pending.insert(state.clone(), PendingSignIn {
-                at: cutoff,
-                verifier,
-                redirect_uri: redirect_uri.to_owned(),
-            });
+            sign_in.pending.insert(
+                state.clone(),
+                PendingSignIn {
+                    at: cutoff,
+                    verifier,
+                    redirect_uri: redirect_uri.to_owned(),
+                },
+            );
         }
         let client_id = self.inner.codegraff.clone().unwrap_or_default();
         format!(
@@ -996,7 +1009,12 @@ impl Auth {
         Some((sign_in.generation, sign_in.pending.remove(state)?))
     }
 
-    async fn exchange_code(&self, code: &str, pending: &PendingSignIn, nonce: &str) -> Result<SignInResult, EngineError> {
+    async fn exchange_code(
+        &self,
+        code: &str,
+        pending: &PendingSignIn,
+        nonce: &str,
+    ) -> Result<SignInResult, EngineError> {
         self.ensure_secure_transport()?;
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase")]
@@ -1109,7 +1127,7 @@ impl Auth {
         let sign_in = lock(&self.inner.sign_in);
         if sign_in.generation != generation {
             return Err(EngineError::Other(
-                "sign-in was canceled — start again from Harness".into(),
+                "sign-in was canceled. Start again from CodeGraff".into(),
             ));
         }
         let org_id = jwt_claims(&result.access_token).and_then(|c| c.org_id);
@@ -1475,7 +1493,7 @@ impl Auth {
         Ok(port)
     }
 
-    /// Best-effort refresh of Harness member card fields (`GET /auth/me`).
+    /// Best-effort refresh of CodeGraff member card fields (`GET /auth/me`).
     /// Failures or 404s never revoke or disrupt the live auth session.
     pub async fn refresh_member_profile(&self) -> Result<(), EngineError> {
         if self.inner.codegraff.is_none() {
@@ -1698,35 +1716,39 @@ async fn handle_loopback_conn(
         let invalid_callback = || {
             (
                 "400 Bad Request",
-                page("Invalid or expired sign-in link. Start again from Harness."),
+                page("Invalid or expired sign-in link. Start again from CodeGraff."),
             )
         };
         match (code, state) {
             (Some(code), Some(state)) => match auth.take_pending(state) {
-                Some((generation, pending)) => match auth.exchange_code(code, &pending, state).await {
-                    Ok(result) => match auth.finish_sign_in(result, generation) {
-                        Ok(()) => (
-                            "200 OK",
-                            page("Signed in. You can close this tab and return to Harness."),
-                        ),
+                Some((generation, pending)) => {
+                    match auth.exchange_code(code, &pending, state).await {
+                        Ok(result) => match auth.finish_sign_in(result, generation) {
+                            Ok(()) => (
+                                "200 OK",
+                                page("Signed in. You can close this tab and return to CodeGraff."),
+                            ),
+                            Err(err) => {
+                                tracing::info!(error = %err, "auth: discarded canceled callback exchange");
+                                (
+                                    "409 Conflict",
+                                    page(
+                                        "This sign-in was canceled. Start again from CodeGraff if you still want to enable sync.",
+                                    ),
+                                )
+                            }
+                        },
                         Err(err) => {
-                            tracing::info!(error = %err, "auth: discarded canceled callback exchange");
+                            tracing::warn!(error = %err, "auth: loopback code exchange failed");
                             (
-                                "409 Conflict",
+                                "502 Bad Gateway",
                                 page(
-                                    "This sign-in was canceled. Start again from Harness if you still want to enable sync.",
+                                    "Sign-in failed during token exchange. Check the CodeGraff logs.",
                                 ),
                             )
                         }
-                    },
-                    Err(err) => {
-                        tracing::warn!(error = %err, "auth: loopback code exchange failed");
-                        (
-                            "502 Bad Gateway",
-                            page("Sign-in failed during token exchange — check the Harness logs."),
-                        )
                     }
-                },
+                }
                 None => invalid_callback(),
             },
             _ => invalid_callback(),
@@ -2333,5 +2355,3 @@ mod tests {
         server.abort();
     }
 }
-
-

@@ -3,7 +3,7 @@
 A Bot is a standing role you message from any project: one job, its own
 memory, routines it starts by itself, and one standing chat. Bots are graff's
 (codegraff ADR 0333 and 0334). graff keeps them in its home
-(`~/.graff/bots`) and owns the wording of every prompt; Harness runs
+(`~/.graff/bots`) and owns the wording of every prompt; CodeGraff runs
 `graff bot --user …` and keeps nothing itself.
 
 ## Experimental, and off until you turn them on
@@ -58,7 +58,7 @@ Approvals follow the chat. A bot created with `graff bot create --yolo` skips
 approvals in headless `graff bot` runs only; the engine never passes that to
 a chat.
 
-## Routines run only while Harness is open
+## Routines run only while CodeGraff is open
 
 The engine checks routines once a minute for as long as it runs. Nothing
 checks them when it is not running or the machine is asleep.

@@ -101,7 +101,7 @@ mod tests {
             "engine/src/agent_accounts.rs",
             "agent sign-in and usage the accounts screen asks for",
         ),
-        ("engine/src/auth.rs", "Harness sign-in and token refresh"),
+        ("engine/src/auth.rs", "CodeGraff sign-in and token refresh"),
         (
             "engine/src/browse_link/mod.rs",
             "the paired local browser, at the user's request",

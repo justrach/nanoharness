@@ -153,9 +153,9 @@ pub fn screenAccessFor(c: *ui.Context, a: *App, k: theme.Colors, granted: bool) 
     const description = if (granted)
         "Agents can take screenshots, for example to check a UI they built."
     else if (p.screen_requested)
-        "Turn on Harness under Screen Recording, then quit and reopen Harness. Running agents stop when Harness quits; your chats are kept."
+        "Turn on CodeGraff under Screen Recording, then quit and reopen CodeGraff. Running agents stop when CodeGraff quits; your chats are kept."
     else
-        "Lets agents take screenshots, for example to check a UI they built. macOS asks once, and the change applies after you quit and reopen Harness.";
+        "Lets agents take screenshots, for example to check a UI they built. macOS asks once, and the change applies after you quit and reopen CodeGraff.";
     const inner = cardInner();
     // The words take what the controls leave, at least 200; less, and
     // the controls wrap under them.
@@ -447,7 +447,7 @@ pub fn botsCard(c: *ui.Context, a: *App, k: theme.Colors) void {
             const col = ui.div(c).column().w(w);
             defer col.end();
             title(c, k, "Experimental: Bots", w);
-            subtitleIn(c, k, "Standing roles with one job, their own memory, and routines that start by themselves while Harness is open. They appear under your chats. Turning this off keeps every bot and runs nothing.", w);
+            subtitleIn(c, k, "Standing roles with one job, their own memory, and routines that start by themselves while CodeGraff is open. They appear under your chats. Turning this off keeps every bot and runs nothing.", w);
         }
         ui.key(c, "bots-enabled");
         if (toggle(c, k, ready and b.enabled, ready and !b.busy)) bots.act(a, .{ .action = if (b.enabled) "disable" else "enable" });
@@ -494,7 +494,7 @@ pub fn autonomyCard(c: *ui.Context, a: *App, k: theme.Colors) void {
         }
         const note: []const u8 = switch (p.autonomy) {
             .ready => if (p.autonomy_chosen) p.autonomy_level.blurb() else c.print("{s} The default until you pick one.", .{p.autonomy_level.blurb()}),
-            .failed => "Update Harness on that computer to set this.",
+            .failed => "Update CodeGraff on that computer to set this.",
             else => "",
         };
         if (note.len > 0) {

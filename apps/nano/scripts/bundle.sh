@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds harness-nano for release and wraps it as zig-out/Harness Nano.app.
+# Builds harness-nano for release and wraps it as zig-out/CodeGraff Nano.app.
 set -eu
 cd "$(dirname "$0")/.."
 # ReleaseSafe: a bug panics with a stack trace in the crash log instead of
@@ -16,10 +16,10 @@ version=$(awk '
     }
 ' ../../Cargo.toml)
 if [ -z "$version" ]; then
-    echo "Cannot package Harness Nano: missing workspace version in Cargo.toml" >&2
+    echo "Cannot package CodeGraff Nano: missing workspace version in Cargo.toml" >&2
     exit 1
 fi
-app="zig-out/Harness Nano.app/Contents"
+app="zig-out/CodeGraff Nano.app/Contents"
 mkdir -p "$app/MacOS" "$app/Resources"
 cp zig-out/bin/harness-nano "$app/MacOS/"
 icon=/Applications/Harness.app/Contents/Resources/harness.icns
@@ -28,7 +28,7 @@ cat > "$app/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
-<key>CFBundleName</key><string>Harness Nano</string>
+<key>CFBundleName</key><string>CodeGraff Nano</string>
 <key>CFBundleIdentifier</key><string>com.justrach.harness-nano</string>
 <key>CFBundleExecutable</key><string>harness-nano</string>
 <key>CFBundleIconFile</key><string>AppIcon</string>
@@ -41,5 +41,5 @@ cat > "$app/Info.plist" <<PLIST
 PLIST
 # Copying over a linker-signed executable can invalidate its mapped pages.
 # Re-seal the complete bundle after the executable, icon and plist are final.
-codesign --force --sign - "zig-out/Harness Nano.app"
-echo "zig-out/Harness Nano.app"
+codesign --force --sign - "zig-out/CodeGraff Nano.app"
+echo "zig-out/CodeGraff Nano.app"

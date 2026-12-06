@@ -304,7 +304,7 @@ pub fn page(c: *ui.Context, a: *App, k: theme.Colors) void {
                 .check, .downloading => 148,
                 .update, .restart, .retry => 156,
             };
-            set.words(c, k, c.print("Harness v{s}", .{@import("build_info").version}), c.print("{s}", .{summary.line}), reserve);
+            set.words(c, k, c.print("CodeGraff v{s}", .{@import("build_info").version}), c.print("{s}", .{summary.line}), reserve);
             switch (summary.action) {
                 .none => {},
                 .check => if (updateButton(c, k, "check-for-updates", "Check for updates", false, false)) upd.checkForUpdates(a),
@@ -323,7 +323,7 @@ pub fn page(c: *ui.Context, a: *App, k: theme.Colors) void {
                 c,
                 k,
                 "Automatic update checks",
-                "Harness checks for new releases every hour, including across sleep. Checks never restart the app or interrupt agents.",
+                "CodeGraff checks for new releases every hour, including across sleep. Checks never restart the app or interrupt agents.",
                 0,
             );
         }
@@ -355,7 +355,7 @@ pub fn page(c: *ui.Context, a: *App, k: theme.Colors) void {
         const r = set.row(c, k, true, false);
         defer r.end();
         set.tile(c, k, .refresh);
-        set.words(c, k, c.print("Harness v{s}", .{@import("build_info").version}), c.print("{s}", .{summary.line}), 0);
+        set.words(c, k, c.print("CodeGraff v{s}", .{@import("build_info").version}), c.print("{s}", .{summary.line}), 0);
     }
     {
         ui.key(c, "allow-remote-control");
@@ -652,7 +652,7 @@ test "Windows updater settings offer restart only after staging" {
     try testing.expect(!t.hasText("Restart to update"));
     a.updates.setAppInstalled(version);
     t.settle(0.1);
-    try testing.expect(t.hasText("Harness v99.0.1 is ready. Restart to update."));
+    try testing.expect(t.hasText("CodeGraff v99.0.1 is ready. Restart to update."));
     try testing.expect(t.hasText("Restart to update"));
     try snapshotUpdaterSettings(&t, "windows-update-after.png");
 }

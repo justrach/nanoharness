@@ -29,7 +29,7 @@ use serde::{Deserialize, Serialize};
 use keystore::KeyStore;
 
 const STATE_FILE: &str = "browse-link.json";
-const APP_NAME: &str = "Harness";
+const APP_NAME: &str = "CodeGraff";
 
 /// Where browse says where it is while Connected apps is on.
 /// `HARNESS_BROWSE_CONNECT` points at a test world's file.
@@ -147,11 +147,11 @@ impl std::fmt::Display for LinkError {
             ),
             Self::UnknownClient => write!(
                 f,
-                "browse no longer knows Harness; connect again in Settings"
+                "browse no longer knows CodeGraff; connect again in Settings"
             ),
             Self::Untrusted => write!(
                 f,
-                "the answer wasn't signed by the browse Harness paired with"
+                "the answer wasn't signed by the browse CodeGraff paired with"
             ),
             Self::Refused(status, code, body) => {
                 let tool = body.get("tool").and_then(|v| v.as_str());
@@ -162,13 +162,13 @@ impl std::fmt::Display for LinkError {
                     }
                     ("out_of_scope", Some(tool), Some(scope)) => write!(
                         f,
-                        "{tool} needs the {scope} scope, which Harness wasn't given; \
+                        "{tool} needs the {scope} scope, which CodeGraff wasn't given; \
                          the user can allow it in browse › Settings › Agent › Connected apps"
                     ),
                     ("declined", ..) => {
                         write!(
                             f,
-                            "the user didn't allow Harness to use their tabs in browse"
+                            "the user didn't allow CodeGraff to use their tabs in browse"
                         )
                     }
                     ("stale", ..) => write!(
@@ -460,7 +460,7 @@ impl BrowseLink {
         if matches!(result, Err(LinkError::UnknownClient)) {
             self.save(None);
             *self.last_error.lock().unwrap() = Some(
-                "browse no longer knows Harness (revoked, or unused for 30 days). Connect again."
+                "browse no longer knows CodeGraff (revoked, or unused for 30 days). Connect again."
                     .into(),
             );
         }

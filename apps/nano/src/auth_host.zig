@@ -546,7 +546,7 @@ pub const AuthManager = struct {
     pub fn ensureSecureTransport(self: *AuthManager) !void {
         if (self.codegraff_client_id == null) return;
         const pairs = [_][2][]const u8{
-            .{ "Harness edge", self.edge_url orelse default_edge_url },
+            .{ "CodeGraff edge", self.edge_url orelse default_edge_url },
             .{ "CodeGraff OAuth", self.codegraff_api_base },
         };
         for (pairs) |pair| {
@@ -1126,7 +1126,6 @@ pub const AuthManager = struct {
         extra_headers: []const http_zig.Header,
         req_body: ?[]const u8,
     ) !EdgeReply {
-
         var rbuf: [8192]u8 = undefined;
         var wbuf: [4096]u8 = undefined;
         var reader = stream.reader(io, &rbuf);
@@ -1268,7 +1267,7 @@ pub const AuthManager = struct {
         const expected_state = self.pending_state orelse return self.fail(invalid, .{});
         if (!std.mem.eql(u8, expected_state, submitted_state)) return self.fail(invalid, .{});
         if (self.pending_generation != self.generation) {
-            return self.fail("sign-in was canceled \u{2014} start again from Harness", .{});
+            return self.fail("sign-in was canceled. Start again from CodeGraff", .{});
         }
         const gen_at_start = self.generation;
         const verifier = try self.gpa.dupe(u8, self.pending_verifier orelse "");
@@ -1290,7 +1289,7 @@ pub const AuthManager = struct {
         const want_graff_key = (self.codegraff_api_key == null);
         const req_body = try std.fmt.allocPrint(
             self.gpa,
-            "{{\"code\":{f},\"codeVerifier\":{f},\"redirectUri\":{f},\"nonce\":{f},\"graffKey\":{},\"deviceLabel\":\"Harness Nano\"}}",
+            "{{\"code\":{f},\"codeVerifier\":{f},\"redirectUri\":{f},\"nonce\":{f},\"graffKey\":{},\"deviceLabel\":\"CodeGraff Nano\"}}",
             .{ json.fmt(raw_code, .{}), json.fmt(verifier, .{}), json.fmt(redirect_uri, .{}), json.fmt(nonce, .{}), want_graff_key },
         );
         defer self.gpa.free(req_body);
@@ -1304,7 +1303,7 @@ pub const AuthManager = struct {
 
         // Generation fence: if SignOut occurred while exchange was in flight, abort.
         if (self.generation != gen_at_start) {
-            return self.fail("sign-in was canceled \u{2014} start again from Harness", .{});
+            return self.fail("sign-in was canceled. Start again from CodeGraff", .{});
         }
 
         const malformed = "malformed exchange response: {s}";

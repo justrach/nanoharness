@@ -20,6 +20,9 @@ const coinit_apartment_threaded: u32 = 0x2;
 
 pub const Options = struct {
     name: []const u8 = "nanoui",
+    /// Shown in window chrome. Defaults to `name`. Keep `name` stable when it
+    /// is also a data-directory folder.
+    display_name: ?[]const u8 = null,
     quit_on_last_window_closed: bool = true,
     ctx: ?*anyopaque = null,
     /// URLs the app was launched with (a registered scheme's handler is
@@ -37,6 +40,10 @@ pub const Options = struct {
     /// `.regular`, and one with `skip_taskbar` windows and a tray is the
     /// accessory kind.
     activation: Activation = .regular,
+
+    pub fn shownName(o: Options) []const u8 {
+        return o.display_name orelse o.name;
+    }
 };
 
 pub const Activation = enum { regular, accessory };
@@ -416,7 +423,7 @@ pub const App = struct {
     pub fn newTray(self: *App, opts: tray_mod.Options) !*tray_mod.Tray {
         if (self.flags.hidden or !self.gui) return error.Hidden;
         try self.trays.ensureUnusedCapacity(self.gpa, 1);
-        const t = try tray_mod.Tray.create(self.gpa, self.options.name, opts);
+        const t = try tray_mod.Tray.create(self.gpa, self.options.shownName(), opts);
         t.owner = .{ .ctx = self, .quit = trayQuit, .forget = trayForget };
         self.trays.appendAssumeCapacity(t);
         return t;
