@@ -179,8 +179,30 @@ pub fn planeEdge(k: theme.Colors, focused: bool) ui.Color {
 /// shadow and `corner` radius. The caller sizes it and lays it out.
 pub fn plane(c: *ui.Context, k: theme.Colors, focused: bool, corner: f32) ui.Div {
     const fill = planeFill(k);
-    const ring_w: f32 = @import("themes.zig").snapFocusRingPx();
-    return kit.shadowLg(ui.div(c).bg(fill).border(planeEdge(k, focused)).borderW(ring_w).rounded(corner).p(1)).bg(fill).clip();
+    const themes = @import("themes.zig");
+    const ring_w: f32 = themes.snapFocusRingPx();
+    const corner_px = corner + themes.snapRadiusDelta();
+    var box = ui.div(c).bg(fill).border(planeEdge(k, focused)).borderW(ring_w).rounded(corner_px).p(1);
+    if (themes.snapPolishOn()) {
+        const tint = if (focused) k.caretColor() else k.accent;
+        const amount: f32 = if (themes.snapGlowOn() and focused) 0.10 else 0.05;
+        if (c.alloc().alloc(ui.GradientStop, 3)) |stops| {
+            stops[0] = .{ .at = 0, .color = ui.Color.mix(fill, tint, amount) };
+            stops[1] = .{ .at = 0.16, .color = fill };
+            stops[2] = .{ .at = 1, .color = fill };
+            box = box.gradientStops(stops, null);
+        } else |_| {}
+    }
+    if (themes.snapGlowOn() and focused) {
+        const glow = c.alloc().alloc(ui.Shadow, 3) catch {
+            return kit.shadowLg(box).bg(fill).clip();
+        };
+        glow[0] = .{ .color = k.caretColor().alpha(0.22), .blur = 18, .y = 0, .spread = 1 };
+        glow[1] = ui.Shadow.lg[0];
+        glow[2] = ui.Shadow.lg[1];
+        return box.shadows(glow).bg(fill).clip();
+    }
+    return kit.shadowLg(box).bg(fill).clip();
 }
 
 /// A one-line prompt in the compact composer's plane, for a field that
@@ -868,6 +890,13 @@ fn send(c: *ui.Context, a: *App, k: theme.Colors, pad_left: f32) void {
 /// a click (or the keyboard) pressed it while it acts.
 pub fn sendCircle(c: *ui.Context, k: theme.Colors, state: SendButton, tip: []const u8, label: []const u8) bool {
     var b = ui.div(c).row().size(control_size, control_size).center().roundedFull().circular().bg(k.accent);
+    if (@import("themes.zig").snapGlowOn() and !state.dimmed) {
+        if (c.alloc().alloc(ui.Shadow, 2)) |list| {
+            list[0] = .{ .color = k.accent.alpha(0.32), .blur = 12, .y = 0, .spread = 1 };
+            list[1] = .{ .color = k.accent.alpha(0.14), .blur = 20, .y = 1, .spread = 2 };
+            b = b.shadows(list);
+        } else |_| {}
+    }
     b = @import("view_tooltip.zig").on(b, k, .{ .text = tip });
     b = b.opacity(if (state.dimmed) 0.35 else if (b.hovered()) 0.85 else 1);
     defer b.end();

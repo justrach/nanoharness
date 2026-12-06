@@ -1801,7 +1801,8 @@ fn sessionRowWith(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, 
     const zen = a.settings.uiMode() == .zen;
     const selected = a.selected != null and std.mem.eql(u8, a.selected.?, ch.id);
     const l = Look.of(a);
-    var r = ui.div(c).column().wFull().h(rowHeight(a, ch)).px(8).py(if (zen) @as(f32, 5) else 6).gap(2).rounded(if (zen) @as(f32, 7) else 8).clip();
+    const row_radius: f32 = (if (zen) @as(f32, 7) else 8) + @import("themes.zig").snapRadiusDelta();
+    var r = ui.div(c).column().wFull().h(rowHeight(a, ch)).px(8).py(if (zen) @as(f32, 5) else 6).gap(2).rounded(row_radius).clip();
     // Compact rows reserve extra context height; center their single line
     // inside the whole box rather than leaving that space below the title.
     if (zen or l.compact) r = r.justifyCenter();
@@ -1815,6 +1816,10 @@ fn sessionRowWith(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, 
     const lh = kit.listenerHover(&a.view.hovers, if (selected) r.bg(k.selected) else r, if (selected) k.selected else if (waiting) k.accent.alpha(0.13) else k.hover);
     r = lh.div;
     defer r.end();
+    if (selected and @import("themes.zig").snapPolishOn()) {
+        const h = rowHeight(a, ch);
+        _ = ui.div(c).absolute().offset(0, 6).size(2, @max(8, h - 12)).rounded(1).bg(k.accent).end();
+    }
     // No hover while a session is dragged over the rows.
     const hovered = lh.hovered and !@import("view_drag.zig").dragging(a);
     var archive = false;

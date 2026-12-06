@@ -90,11 +90,16 @@ var snap_overlay: ?Variant = null;
 var snap_focus_ring_px: f32 = 1;
 var snap_focus_opaque: bool = false;
 
+/// Snap-only paint extras. The default catalog never sets this.
+pub const SnapPolish = enum { none, polished, glow };
+var snap_polish: SnapPolish = .none;
+
 /// Paint `o` (a catalog variant object) over `id` for this process.
 pub fn setSnapOverlay(id: []const u8, o: json.ObjectMap) void {
     snap_overlay = null;
     snap_focus_ring_px = 1;
     snap_focus_opaque = false;
+    snap_polish = .none;
     const base = find(id) orelse return;
     const dark = std.mem.eql(u8, str(o, "appearance"), "dark");
     var colors = derive(o, dark, true) orelse return;
@@ -118,12 +123,16 @@ pub fn setSnapOverlay(id: []const u8, o: json.ObjectMap) void {
         snap_focus_ring_px = px;
         snap_focus_opaque = px >= 2;
     }
+    if (o.get("snapPolish")) |v| if (v == .string) {
+        if (std.mem.eql(u8, v.string, "polished")) snap_polish = .polished else if (std.mem.eql(u8, v.string, "glow")) snap_polish = .glow;
+    };
 }
 
 pub fn clearSnapOverlay() void {
     snap_overlay = null;
     snap_focus_ring_px = 1;
     snap_focus_opaque = false;
+    snap_polish = .none;
 }
 
 pub fn snapOverlayActive() bool {
@@ -136,6 +145,23 @@ pub fn snapFocusRingPx() f32 {
 
 pub fn snapFocusOpaque() bool {
     return snap_focus_opaque;
+}
+
+pub fn snapPolish() SnapPolish {
+    return snap_polish;
+}
+
+pub fn snapPolishOn() bool {
+    return snap_polish != .none;
+}
+
+pub fn snapGlowOn() bool {
+    return snap_polish == .glow;
+}
+
+/// Corner bump for snap-only OLED polish (composer, code fences, rows).
+pub fn snapRadiusDelta() f32 {
+    return if (snap_polish == .none) 0 else 2;
 }
 
 pub fn find(id: []const u8) ?*const Variant {
@@ -414,11 +440,35 @@ test "a snap overlay paints over Codegraff Dark without adding a picker row" {
     try testing.expect(overlaid.colors.is_warm_harp);
     try testing.expectEqual(@as(f32, 1), snapFocusRingPx());
     try testing.expect(!snapFocusOpaque());
+    try testing.expectEqual(SnapPolish.none, snapPolish());
     var plum: usize = 0;
     for (all()) |v| {
         if (std.mem.eql(u8, v.id, "codegraff-dark") and same(v.colors.background, .hex(0x231f2d))) plum += 1;
     }
     try testing.expectEqual(@as(usize, 1), plum);
+}
+
+test "a snap overlay can ask for OLED polish paint without changing the catalog" {
+    const n = all().len;
+    const orig = find("codegraff-dark") orelse return error.Missing;
+    try testing.expectEqual(SnapPolish.none, snapPolish());
+    const doc = try json.parseFromSlice(json.Value, testing.allocator,
+        \\{"appearance":"dark","snapPolish":"glow","snapFocusRing":2,"colors":{"background":"#000000","shell":"#0a0a10","raised":"#111219","card":"#111219","dialog":"#111219","overlay":"#111219","hover":"#1a1b28","active":"#1a1b28","border":"#4d4a54","borderStrong":"#6a636c","text":"#faf8f3","textMuted":"#b4b0aa","textFaint":"#b4b0aa","solid":"#faf8f3","onSolid":"#000000","danger":"#b98086","dangerMuted":"#c7969b","warning":"#c5b59b","warningMuted":"#b0a38c","success":"#8ec3c5","successMuted":"#a7ccce","input":"#111219","cursor":"#faf8f366","diffAdd":"#8ec3c5","diffDelete":"#b98086","diffHunk":"#f0926f14"},"accent":{"primary":"#f0926f","strong":"#f0926f","chip":"#ffe5db","wash":"#f0926f47","on":"#000000","selection":"#f0926f47","caret":"#fca585","activity":"#f0926f","glyph":["#f9b59c","#f0926f","#cc7e61"]},"syntax":{},"terminal":{}}
+    , .{});
+    defer doc.deinit();
+    defer clearSnapOverlay();
+    setSnapOverlay("codegraff-dark", doc.value.object);
+    try testing.expectEqual(n, all().len);
+    try testing.expectEqual(SnapPolish.glow, snapPolish());
+    try testing.expect(snapGlowOn());
+    try testing.expectEqual(@as(f32, 2), snapRadiusDelta());
+    try testing.expectEqual(@as(f32, 2), snapFocusRingPx());
+    const overlaid = find("codegraff-dark") orelse return error.Missing;
+    try testing.expect(same(overlaid.colors.background, .hex(0x000000)));
+    try testing.expect(same(orig.colors.background, .hex(0x231f2d)));
+    clearSnapOverlay();
+    try testing.expectEqual(SnapPolish.none, snapPolish());
+    try testing.expectEqual(@as(f32, 0), snapRadiusDelta());
 }
 
 test "a saved graff-moon id aliases to Codegraff Dark" {

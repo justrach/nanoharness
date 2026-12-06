@@ -177,8 +177,7 @@ pub fn main(init: std.process.Init) !void {
             t.typeText(s);
         } else if (str(o, "click")) |s| {
             t.clickText(s) catch return fail(n, "no text to click: {s}", .{s});
-        } else if (workspaceStep(&t, &a, o) catch return fail(n, "step failed: {s}", .{"workspace step"})) {
-        } else if (point(o, "clickAt")) |p| {
+        } else if (workspaceStep(&t, &a, o) catch return fail(n, "step failed: {s}", .{"workspace step"})) {} else if (point(o, "clickAt")) |p| {
             t.click(p[0], p[1]);
         } else if (point(o, "hover")) |p| {
             t.moveTo(p[0], p[1]);
@@ -559,6 +558,32 @@ fn applyPostOpenExtras(a: *App, scene: json.ObjectMap) void {
         } else if (std.mem.eql(u8, bs, "discovered")) {
             bc.state = .discovered;
         }
+    }
+    if (scene.get("attachments")) |v| {
+        if (v == .array) {
+            for (v.array.items) |it| {
+                if (it != .object) continue;
+                const name = str(it.object, "name") orelse continue;
+                const text = str(it.object, "text") orelse "synthetic attachment";
+                @import("app_attachments.zig").stage(a, name, text) catch {};
+            }
+            if (a.attachments.items.items.len > 0) {
+                a.attachments.items.items[a.attachments.items.items.len - 1].status = .ready;
+            }
+            a.clearNotice();
+        }
+    }
+    if (flag(scene, "undoToast")) {
+        const cid = str(scene, "open") orelse a.selected orelse "a";
+        a.optimistic.setUndo(a.gpa, cid, "Session archived", true, 9999);
+    }
+    if (flag(scene, "openPalette")) {
+        @import("view_palette.zig").toggle(a, .preserve_tabs);
+        if (str(scene, "paletteQuery")) |q| a.view.palette.query.set(q);
+    }
+    if (str(scene, "sidebarSearch")) |q| {
+        @import("view_sidebar_search.zig").toggle(a);
+        a.view.search.query.set(q);
     }
 }
 
