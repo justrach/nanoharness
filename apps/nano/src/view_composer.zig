@@ -430,26 +430,30 @@ fn noticeBanner(c: *ui.Context, a: *App, k: theme.Colors, w: f32, has_gap: bool)
     const show_icon = w >= 160;
     const chrome_w = border_w + pad_x * 2 + (if (show_icon) icon_w + gap else 0) + gap + close_w;
     const text_w = @max(1, w - chrome_w);
+    // Progress (an answer the host still holds) is not an error: no danger
+    // colour or warning sign for something that hasn't failed (#241).
+    const calm = a.notice_calm;
+    const tone = if (calm) k.muted else k.danger;
     const card = ui.div(c).row().wFull().px(pad_x).py(6).gap(gap).itemsStart().rounded(10)
-        .bg(k.danger.alpha(if (k.dark) 0.14 else 0.08))
-        .border(k.danger.alpha(if (k.dark) 0.30 else 0.22)).borderW(1);
+        .bg(if (calm) k.ink(if (k.dark) 0.08 else 0.05) else k.danger.alpha(if (k.dark) 0.14 else 0.08))
+        .border(if (calm) k.border else k.danger.alpha(if (k.dark) 0.30 else 0.22)).borderW(1);
     defer card.end();
     if (show_icon) {
         const ic = ui.div(c).row().pt(1.5);
         defer ic.end();
-        icons.icon(c, .@"danger-triangle", icon_w, k.danger, 0);
+        icons.icon(c, if (calm) .@"clock-circle" else .@"danger-triangle", icon_w, tone, 0);
     }
     {
         const body = ui.div(c).column().w(text_w).maxH(96).scrollY();
         defer body.end();
-        ui.text(c, text, .{ .size = 12, .line_height = 17, .color = k.danger, .wrap = true });
+        ui.text(c, text, .{ .size = 12, .line_height = 17, .color = tone, .wrap = true });
     }
     ui.key(c, "composer-notice-dismiss");
     if (kit.iconButton(c, k, .close, .{
         .size = close_w,
         .radius = 4,
         .icon = 11,
-        .color = k.danger.alpha(0.78),
+        .color = tone.alpha(0.78),
         .label = "Dismiss notice",
     })) {
         a.clearNotice();
