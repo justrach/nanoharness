@@ -87,10 +87,14 @@ pub fn canonicalId(id: []const u8) []const u8 {
 /// unchanged; `zig build snap` uses this so candidate re-hues can be
 /// drawn without adding rows.
 var snap_overlay: ?Variant = null;
+var snap_focus_ring_px: f32 = 1;
+var snap_focus_opaque: bool = false;
 
 /// Paint `o` (a catalog variant object) over `id` for this process.
 pub fn setSnapOverlay(id: []const u8, o: json.ObjectMap) void {
     snap_overlay = null;
+    snap_focus_ring_px = 1;
+    snap_focus_opaque = false;
     const base = find(id) orelse return;
     const dark = std.mem.eql(u8, str(o, "appearance"), "dark");
     var colors = derive(o, dark, true) orelse return;
@@ -105,10 +109,33 @@ pub fn setSnapOverlay(id: []const u8, o: json.ObjectMap) void {
         .dark = base.dark,
         .colors = colors,
     };
+    if (o.get("snapFocusRing")) |v| {
+        const px: f32 = switch (v) {
+            .integer => @floatFromInt(v.integer),
+            .float => @floatCast(v.float),
+            else => 1,
+        };
+        snap_focus_ring_px = px;
+        snap_focus_opaque = px >= 2;
+    }
 }
 
 pub fn clearSnapOverlay() void {
     snap_overlay = null;
+    snap_focus_ring_px = 1;
+    snap_focus_opaque = false;
+}
+
+pub fn snapOverlayActive() bool {
+    return snap_overlay != null;
+}
+
+pub fn snapFocusRingPx() f32 {
+    return snap_focus_ring_px;
+}
+
+pub fn snapFocusOpaque() bool {
+    return snap_focus_opaque;
 }
 
 pub fn find(id: []const u8) ?*const Variant {
@@ -385,6 +412,8 @@ test "a snap overlay paints over Codegraff Dark without adding a picker row" {
     try testing.expectEqualStrings("codegraff-dark", overlaid.id);
     try testing.expect(overlaid.colors.is_harp);
     try testing.expect(overlaid.colors.is_warm_harp);
+    try testing.expectEqual(@as(f32, 1), snapFocusRingPx());
+    try testing.expect(!snapFocusOpaque());
     var plum: usize = 0;
     for (all()) |v| {
         if (std.mem.eql(u8, v.id, "codegraff-dark") and same(v.colors.background, .hex(0x231f2d))) plum += 1;

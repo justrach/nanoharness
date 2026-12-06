@@ -167,7 +167,11 @@ pub fn planeFill(k: theme.Colors) ui.Color {
 /// The plane's hairline, the accent at 0.55 while its field has the keys
 /// (`pill_border`).
 pub fn planeEdge(k: theme.Colors, focused: bool) ui.Color {
-    return if (focused) k.caretColor().alpha(0.55) else k.border;
+    if (!focused) return k.border;
+    const caret = k.caretColor();
+    // Snapshot-only candidates can ask for an opaque 3:1 ring.
+    if (@import("themes.zig").snapFocusOpaque()) return caret;
+    return caret.alpha(0.55);
 }
 
 /// The composer's writing plane, the one box every prompt field draws:
@@ -175,7 +179,8 @@ pub fn planeEdge(k: theme.Colors, focused: bool) ui.Color {
 /// shadow and `corner` radius. The caller sizes it and lays it out.
 pub fn plane(c: *ui.Context, k: theme.Colors, focused: bool, corner: f32) ui.Div {
     const fill = planeFill(k);
-    return kit.shadowLg(ui.div(c).bg(fill).border(planeEdge(k, focused)).borderW(1).rounded(corner).p(1)).bg(fill).clip();
+    const ring_w: f32 = @import("themes.zig").snapFocusRingPx();
+    return kit.shadowLg(ui.div(c).bg(fill).border(planeEdge(k, focused)).borderW(ring_w).rounded(corner).p(1)).bg(fill).clip();
 }
 
 /// A one-line prompt in the compact composer's plane, for a field that
