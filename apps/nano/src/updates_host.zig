@@ -321,6 +321,12 @@ pub const Updater = struct {
     /// (`privacy.updateChecksOff`): every check fails with this message
     /// instead of reaching the network or staying silent.
     network_block: ?[]const u8 = null,
+    /// `harness update` prints the product name its output has always carried
+    /// ("Harness") when stdout is not a terminal. Apps through 0.2.262 run this
+    /// CLI over a pipe and match those exact lines (`classifyUpdateOutput`,
+    /// `confirmedAppVersion`); the CodeGraff lines make their retry after a
+    /// bundle swap fail with "The installer found no matching update".
+    legacy_cli_lines: bool = false,
     http: Http,
     runner: proc.Runner,
     restarter: Restarter,
@@ -1130,6 +1136,12 @@ pub fn updateCommand(u: *Updater, arena: Allocator, data_dir: ?[]const u8, out: 
     return updateCommandOpts(u, arena, data_dir, false, out, err_w);
 }
 
+/// True when stdout is not a terminal: a calling app reading our lines over a pipe.
+fn stdoutIsPipe() bool {
+    if (comptime builtin.os.tag == .windows) return false;
+    return std.c.isatty(1) == 0;
+}
+
 pub fn updateCommandOpts(u: *Updater, arena: Allocator, data_dir: ?[]const u8, check_only: bool, out: *std.Io.Writer, err_w: *std.Io.Writer) !u8 {
     const m = switch (try u.fetchLatest(arena)) {
         .ok => |m| m,
@@ -1139,10 +1151,18 @@ pub fn updateCommandOpts(u: *Updater, arena: Allocator, data_dir: ?[]const u8, c
         },
     };
     if (!versionNewer(m.version, u.current_version)) {
-        try out.print("CodeGraff {s} is up to date (latest: {s}).\n", .{ u.current_version, m.version });
+        // Each line is spelled out whole, so release CI can find the legacy
+        // text in the built CLI (scripts/check_update_feed.py).
+        if (u.legacy_cli_lines)
+            try out.print("Harness {s} is up to date (latest: {s}).\n", .{ u.current_version, m.version })
+        else
+            try out.print("CodeGraff {s} is up to date (latest: {s}).\n", .{ u.current_version, m.version });
         return 0;
     }
-    try out.print("CodeGraff {s} \u{2192} {s} available\n", .{ u.current_version, m.version });
+    if (u.legacy_cli_lines)
+        try out.print("Harness {s} \u{2192} {s} available\n", .{ u.current_version, m.version })
+    else
+        try out.print("CodeGraff {s} \u{2192} {s} available\n", .{ u.current_version, m.version });
     if (check_only) return 1;
     switch (u.install.kind) {
         .mac_app => {
@@ -1163,7 +1183,10 @@ pub fn updateCommandOpts(u: *Updater, arena: Allocator, data_dir: ?[]const u8, c
                 try err_w.print("error: {s}\n", .{e});
                 return 1;
             }
-            try out.print("updated {s} \u{2014} relaunch CodeGraff to finish.\n", .{u.install.path});
+            if (u.legacy_cli_lines)
+                try out.print("updated {s} \u{2014} relaunch Harness to finish.\n", .{u.install.path})
+            else
+                try out.print("updated {s} \u{2014} relaunch CodeGraff to finish.\n", .{u.install.path});
         },
         .managed => {
             try out.print("downloading {s}\u{2026}\n", .{try headlessArtifactAlloc(arena, m.version)});
@@ -1225,6 +1248,7 @@ pub fn runUpdateCli(gpa: Allocator, io: std.Io, edge_url: []const u8, data_dir: 
         .edge_url = edge_url,
         .current_version = @import("build_info").version,
         .releases_override = override,
+        .legacy_cli_lines = stdoutIsPipe(),
         .http = .{ .ctx = &io_slot, .get_fn = stdGet, .download_fn = stdDownload },
         .runner = sys.runner(),
         .restarter = .{ .restart_fn = noRestart },
@@ -2449,6 +2473,78 @@ test "updates: `harness-engine update` swaps a macOS app for the verified releas
     try testing.expectEqual(@as(u8, 0), try updateCommand(&u, a, data_dir, &out.writer, &err_out.writer));
     try testing.expectEqualStrings("CodeGraff 0.2.101 is up to date (latest: 0.2.101).\n", out.written());
     try testing.expectEqual(@import("view_updates.zig").UpdateCommandOutcome.up_to_date, @import("view_updates.zig").classifyUpdateOutput(true, out.written(), ""));
+
+    // Over a pipe the legacy lines come out: the 0.2.262 app matches them exactly.
+    u.legacy_cli_lines = true;
+    out.clearRetainingCapacity();
+    try testing.expectEqual(@as(u8, 0), try updateCommand(&u, a, data_dir, &out.writer, &err_out.writer));
+    try testing.expectEqualStrings("Harness 0.2.101 is up to date (latest: 0.2.101).\n", out.written());
+    try testing.expect(legacy262Confirms(out.written(), "0.2.101"));
+}
+
+/// The 0.2.262 app's `classifyUpdateOutput` + `confirmedAppVersion` (view_updates.zig at
+/// v0.2.262): the app swaps nothing itself, it reads `harness update`'s stdout.
+fn legacy262Classify(stdout: []const u8) enum { installed, up_to_date, failed } {
+    if (std.mem.indexOf(u8, stdout, "relaunch Harness to finish") != null) return .installed;
+    if (std.mem.indexOf(u8, stdout, "is up to date") != null) return .up_to_date;
+    return .failed;
+}
+
+fn legacy262Confirms(stdout: []const u8, disk_version: []const u8) bool {
+    switch (legacy262Classify(stdout)) {
+        .installed => return true,
+        .failed => return false,
+        .up_to_date => {
+            var it = std.mem.splitScalar(u8, stdout, '\n');
+            var first: []const u8 = "";
+            while (it.next()) |raw| {
+                const t = std.mem.trim(u8, raw, " \t\r");
+                if (t.len > 0) {
+                    first = t;
+                    break;
+                }
+            }
+            var buf: [160]u8 = undefined;
+            const expected = std.fmt.bufPrint(&buf, "Harness {s} is up to date (latest: {s}).", .{ disk_version, disk_version }) catch return false;
+            return std.mem.eql(u8, first, expected);
+        },
+    }
+}
+
+test "updates: piped output keeps the lines the 0.2.262 app matches, terminals see CodeGraff" {
+    var fh: FakeHttp = .{ .routes = &.{.{ .suffix = "/manifest.json", .status = 200, .body = "{\"version\":\"0.2.101\",\"files\":{}}" }} };
+    var fr: FakeRestart = .{};
+    var noop = proc.FakeRunner.init(testing.allocator, &.{});
+    defer noop.deinit();
+    var u = testUpdater(.unmanaged, "", fh.http(), noop.runner(), fr.restarter(), null);
+    defer u.deinit();
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var out: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer out.deinit();
+    var err_out: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer err_out.deinit();
+
+    // Up to date, at a terminal and over a pipe.
+    u.current_version = "0.2.101";
+    try testing.expectEqual(@as(u8, 0), try updateCommand(&u, arena.allocator(), null, &out.writer, &err_out.writer));
+    try testing.expectEqualStrings("CodeGraff 0.2.101 is up to date (latest: 0.2.101).\n", out.written());
+    try testing.expect(!legacy262Confirms(out.written(), "0.2.101"));
+    u.legacy_cli_lines = true;
+    out.clearRetainingCapacity();
+    try testing.expectEqual(@as(u8, 0), try updateCommand(&u, arena.allocator(), null, &out.writer, &err_out.writer));
+    try testing.expectEqualStrings("Harness 0.2.101 is up to date (latest: 0.2.101).\n", out.written());
+    try testing.expect(legacy262Confirms(out.written(), "0.2.101"));
+
+    // An update is available: the "available" line names Harness over a pipe.
+    u.current_version = "0.2.100";
+    out.clearRetainingCapacity();
+    _ = try updateCommand(&u, arena.allocator(), null, &out.writer, &err_out.writer);
+    try testing.expect(std.mem.startsWith(u8, out.written(), "Harness 0.2.100 \u{2192} 0.2.101 available\n"));
+    u.legacy_cli_lines = false;
+    out.clearRetainingCapacity();
+    _ = try updateCommand(&u, arena.allocator(), null, &out.writer, &err_out.writer);
+    try testing.expect(std.mem.startsWith(u8, out.written(), "CodeGraff 0.2.100 \u{2192} 0.2.101 available\n"));
 }
 
 test "updates: a generated Ed25519 key signs and verifies a manifest message" {
@@ -2583,8 +2679,10 @@ const MacInstall = struct {
         var err_out: std.Io.Writer.Allocating = .init(testing.allocator);
         defer err_out.deinit();
         try testing.expectEqual(@as(u8, 0), try updateCommand(&self.u, self.arena.allocator(), self.data_dir, &out.writer, &err_out.writer));
-        try testing.expect(std.mem.indexOf(u8, out.written(), "relaunch CodeGraff to finish.") != null);
+        const needle = if (self.u.legacy_cli_lines) "relaunch Harness to finish." else "relaunch CodeGraff to finish.";
+        try testing.expect(std.mem.indexOf(u8, out.written(), needle) != null);
         try testing.expectEqualStrings("", err_out.written());
+        if (self.u.legacy_cli_lines) try testing.expect(legacy262Classify(out.written()) == .installed);
     }
 
     /// The background release check every app install runs after it starts, then hourly.
@@ -2632,6 +2730,16 @@ test "updates: #173 an applied macOS update keeps the bundle the running app was
     const kept = try m.replaced();
     try testing.expectEqual(@as(usize, 1), kept.len);
     try testing.expectEqualStrings("old release\n", try m.contents(kept[0]));
+}
+
+test "updates: a macOS update over a pipe says relaunch Harness, which the 0.2.262 app reads as installed" {
+    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    var m: MacInstall = undefined;
+    try m.init();
+    defer m.deinit();
+    m.u.legacy_cli_lines = true;
+    try m.update("0.2.101");
+    try testing.expectEqualStrings("new release\n", try m.contents("Harness.app"));
 }
 
 test "updates: #173 a replaced bundle goes at the next check once nothing runs from it, and nothing else does" {
