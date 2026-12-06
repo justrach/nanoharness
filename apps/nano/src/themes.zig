@@ -83,8 +83,37 @@ pub fn canonicalId(id: []const u8) []const u8 {
     return if (std.mem.eql(u8, id, "graff-moon")) "codegraff-dark" else id;
 }
 
+/// A snap-only palette painted over a bundled id. The picker catalog is
+/// unchanged; `zig build snap` uses this so candidate re-hues can be
+/// drawn without adding rows.
+var snap_overlay: ?Variant = null;
+
+/// Paint `o` (a catalog variant object) over `id` for this process.
+pub fn setSnapOverlay(id: []const u8, o: json.ObjectMap) void {
+    snap_overlay = null;
+    const base = find(id) orelse return;
+    const dark = std.mem.eql(u8, str(o, "appearance"), "dark");
+    var colors = derive(o, dark, true) orelse return;
+    // Keep Codegraff's sidebar and frost behaviour even when the overlay
+    // object has no catalog id.
+    colors.is_harp = base.colors.is_harp;
+    colors.is_warm_harp = base.colors.is_warm_harp;
+    snap_overlay = .{
+        .id = base.id,
+        .family = base.family,
+        .name = base.name,
+        .dark = base.dark,
+        .colors = colors,
+    };
+}
+
+pub fn clearSnapOverlay() void {
+    snap_overlay = null;
+}
+
 pub fn find(id: []const u8) ?*const Variant {
     const want = canonicalId(id);
+    if (snap_overlay) |*v| if (std.mem.eql(u8, v.id, want)) return v;
     for (all()) |*v| if (std.mem.eql(u8, v.id, want)) return v;
     return @import("custom_themes.zig").findVariant(id);
 }
@@ -336,6 +365,31 @@ test "every built-in variant is offered, Codegraff among them" {
     try testing.expectEqual(@as(usize, 0), named_moon);
     try testing.expectEqualStrings("Codegraff Dark", find("codegraff-dark").?.name);
     try testing.expectEqualStrings("codegraff-dark", find("graff-moon").?.id);
+}
+
+test "a snap overlay paints over Codegraff Dark without adding a picker row" {
+    const n = all().len;
+    const orig = find("codegraff-dark") orelse return error.Missing;
+    try testing.expect(same(orig.colors.background, .hex(0x231f2d)));
+    const doc = try json.parseFromSlice(json.Value, testing.allocator,
+        \\{"appearance":"dark","colors":{"background":"#1c212f","shell":"#202735","raised":"#262d3c","card":"#262d3c","dialog":"#262d3c","overlay":"#262d3c","hover":"#2f3647","active":"#2f3647","border":"#353d4f","borderStrong":"#4f586b","text":"#eae6df","textMuted":"#a7aebc","textFaint":"#a7aebc","solid":"#eae6df","onSolid":"#000000","danger":"#c3989f","dangerMuted":"#d5b7bc","warning":"#c4b49a","warningMuted":"#d6cab8","success":"#99b5b8","successMuted":"#b8cbcd","input":"#262d3c","cursor":"#eae6df66","diffAdd":"#99b5b8","diffDelete":"#c3989f","diffHunk":"#8394bb14"},"accent":{"primary":"#8394bb","strong":"#8394bb","chip":"#c1cfee","wash":"#8394bb47","on":"#000000","selection":"#8394bb52","caret":"#c9a46e","activity":"#8394bb","glyph":["#a7b3d0","#8394bb","#687798"]},"syntax":{"attribute":"#c8bc8e","boolean":"#c8bc8e","comment":"#9a96a5","constant":"#c8bc8e","constructor":"#d8a894","embedded":"#afabba","escape":"#c8bc8e","function":"#70a8c4","functionBuiltin":"#70a8c4","invalid":"#c3989f","keyword":"#c4b4d4","label":"#70a8c4","macro":"#c4b4d4","number":"#c8bc8e","operator":"#c4b4d4","parameter":"#eae6df","property":"#eae6df","punctuation":"#afabba","string":"#8fb8a8","stringSpecial":"#c8bc8e","tag":"#c3989f","type":"#d8a894","typeBuiltin":"#d8a894","variable":"#eae6df","variableSpecial":"#c4b4d4"},"terminal":{"background":"#1c212f","foreground":"#eae6df","selection":"#8394bb52","ansi":["#1c212f","#c3989f","#99b5b8","#c4b49a","#8394bb","#b4a3c4","#8bb7aa","#eae6df","#6e6a78","#d5b7bc","#b8cbcd","#d6cab8","#a7b3d0","#cbb8d8","#a2c8bd","#f4f2f8"]}}
+    , .{});
+    defer doc.deinit();
+    defer clearSnapOverlay();
+    setSnapOverlay("codegraff-dark", doc.value.object);
+    try testing.expectEqual(n, all().len);
+    const overlaid = find("codegraff-dark") orelse return error.Missing;
+    try testing.expect(same(overlaid.colors.background, .hex(0x1c212f)));
+    try testing.expect(same(overlaid.colors.accent, .hex(0x8394bb)));
+    try testing.expectEqualStrings("Codegraff Dark", overlaid.name);
+    try testing.expectEqualStrings("codegraff-dark", overlaid.id);
+    try testing.expect(overlaid.colors.is_harp);
+    try testing.expect(overlaid.colors.is_warm_harp);
+    var plum: usize = 0;
+    for (all()) |v| {
+        if (std.mem.eql(u8, v.id, "codegraff-dark") and same(v.colors.background, .hex(0x231f2d))) plum += 1;
+    }
+    try testing.expectEqual(@as(usize, 1), plum);
 }
 
 test "a saved graff-moon id aliases to Codegraff Dark" {

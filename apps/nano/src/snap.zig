@@ -441,6 +441,16 @@ fn applySceneExtras(a: *App, arena: std.mem.Allocator, scene: json.ObjectMap) !v
     }
     if (str(scene, "darkTheme")) |id| a.settings.setTheme(true, id);
     if (str(scene, "lightTheme")) |id| a.settings.setTheme(false, id);
+    // Snap-only re-hue: paint a candidate over the selected id without
+    // adding a picker row. `themeOverride` is a key in themeOverrideFile.
+    if (str(scene, "themeOverride")) |key| {
+        const file = str(scene, "themeOverrideFile") orelse "scenes/brand-rehue-candidates.json";
+        const text = try std.Io.Dir.cwd().readFileAlloc(a.io, file, arena, .limited(4 << 20));
+        const parsed = try json.parseFromSlice(json.Value, arena, text, .{});
+        const v = parsed.value.object.get(key) orelse return error.UnknownThemeOverride;
+        if (v != .object) return error.UnknownThemeOverride;
+        @import("themes.zig").setSnapOverlay(a.settings.themeId(true), v.object);
+    }
     // "transcriptCompactMode": false draws the transcript expanded.
     if (scene.get("transcriptCompactMode")) |v| if (v == .bool) a.settings.set(.transcript_compact_mode, v.bool);
     if (str(scene, "uiFontFamily")) |f| {
