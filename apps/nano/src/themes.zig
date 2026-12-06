@@ -78,15 +78,22 @@ pub fn colorsOf(o: json.ObjectMap) ?theme.Colors {
     return derive(o, std.mem.eql(u8, str(o, "appearance"), "dark"), false);
 }
 
+/// Saved `graff-moon` is the old opt-in id for today's default dark.
+pub fn canonicalId(id: []const u8) []const u8 {
+    return if (std.mem.eql(u8, id, "graff-moon")) "codegraff-dark" else id;
+}
+
 pub fn find(id: []const u8) ?*const Variant {
-    for (all()) |*v| if (std.mem.eql(u8, v.id, id)) return v;
+    const want = canonicalId(id);
+    for (all()) |*v| if (std.mem.eql(u8, v.id, want)) return v;
     return @import("custom_themes.zig").findVariant(id);
 }
 
 /// True when `id` is present in the bundled `themes.json` catalog (requiring
 /// no disk read of `theme-library.json` or custom user themes for frame 1).
 pub fn hasBuiltin(id: []const u8) bool {
-    for (all()) |v| if (std.mem.eql(u8, v.id, id)) return true;
+    const want = canonicalId(id);
+    for (all()) |v| if (std.mem.eql(u8, v.id, want)) return true;
     return false;
 }
 
@@ -133,8 +140,9 @@ pub fn hex(s: []const u8) ?Color {
     };
 }
 
-/// Light's chip wash is accent at 31/255 over the page. Dark A/B use the
-/// same alpha over the raised surface so chips read as a tinted fill.
+/// Light's chip wash is accent at 31/255 over the page. Codegraff Dark
+/// uses the same alpha over the raised surface so chips read as a tinted
+/// fill.
 pub const chip_tint_alpha: f32 = 31.0 / 255.0;
 
 /// `top` laid over the opaque `base` as the GPU blends it: its alpha in
@@ -172,9 +180,9 @@ fn derive(o: json.ObjectMap, dark: bool, curated: bool) ?theme.Colors {
     const accent = col.get(acc, "primary");
     const accent_wash = col.get(acc, "wash");
     // An authored `accent.chip` is the lighter hue on a Light-style wash
-    // over raised (Codegraff Dark gold, Graff Moon blue). Other variants
-    // keep send accent on `accent.wash`. `col.get` would treat a missing
-    // key as opaque black, so presence has to be the JSON key.
+    // over raised (Codegraff Dark's blue chips). Other variants keep send
+    // accent on `accent.wash`. `col.get` would treat a missing key as
+    // opaque black, so presence has to be the JSON key.
     const chip = if (acc.get("chip")) |v| (if (v == .string) hex(v.string) orelse accent else accent) else accent;
     const chip_wash = if (acc.get("chip") != null) over(raised, accent.alpha(chip_tint_alpha)) else accent_wash;
     const selection = blk: {
@@ -307,7 +315,7 @@ test "Codegraff uses the desktop palette rather than the mobile palette" {
     const dark = (find("codegraff-dark") orelse return error.Missing).colors;
     const light = (find("codegraff-light") orelse return error.Missing).colors;
     try testing.expect(same(dark.background, .hex(0x231f2d)));
-    try testing.expect(same(dark.accent, .hex(0xc9a46e)));
+    try testing.expect(same(dark.accent, .hex(0x8693bb)));
     try testing.expect(same(light.shell, .hex(0xeae5dc)));
     try testing.expect(same(light.accent, .hex(0xb57931)));
     try testing.expect(same(light.chip, light.accent));
@@ -319,62 +327,33 @@ test "Codegraff uses the desktop palette rather than the mobile palette" {
 test "every built-in variant is offered, Codegraff among them" {
     try testing.expect(all().len >= 30);
     var light: usize = 0;
-    for (all()) |v| if (!v.dark) {
-        light += 1;
-    };
+    var named_moon: usize = 0;
+    for (all()) |v| {
+        if (!v.dark) light += 1;
+        if (std.mem.eql(u8, v.id, "graff-moon") or std.mem.eql(u8, v.name, "Graff Moon")) named_moon += 1;
+    }
     try testing.expect(light >= 10);
+    try testing.expectEqual(@as(usize, 0), named_moon);
     try testing.expectEqualStrings("Codegraff Dark", find("codegraff-dark").?.name);
-    try testing.expectEqualStrings("Graff Moon", find("graff-moon").?.name);
+    try testing.expectEqualStrings("codegraff-dark", find("graff-moon").?.id);
 }
 
-test "Graff Moon is an opt-in dark theme and is not the default" {
+test "a saved graff-moon id aliases to Codegraff Dark" {
     const moon = find("graff-moon") orelse return error.Missing;
     const dark = find("codegraff-dark") orelse return error.Missing;
-    const light = find("codegraff-light") orelse return error.Missing;
-    try testing.expect(moon.dark);
-    try testing.expect(!moon.colors.inline_on_raised);
-    try testing.expect(!dark.colors.inline_on_raised);
-    try testing.expect(!light.colors.inline_on_raised);
-    try testing.expectEqualStrings("codegraff-dark", @import("view_settings_appearance.zig").default_dark_id);
-    try testing.expectEqualStrings("codegraff-light", @import("view_settings_appearance.zig").default_light_id);
-    try testing.expect(same(moon.colors.background, .hex(0x231f2d)));
-    try testing.expect(same(moon.colors.shell, .hex(0x282433)));
-    try testing.expectEqual(moon.colors.shell, moon.colors.sidebar);
-    try testing.expect(same(moon.colors.raised, .hex(0x2e2a3a)));
-    try testing.expect(same(moon.colors.active, .hex(0x383345)));
-    try testing.expect(same(moon.colors.hover, .hex(0x383345)));
-    try testing.expect(same(moon.colors.border, .hex(0x3f3a4d)));
-    try testing.expect(same(moon.colors.text, .hex(0xeae6df)));
-    try testing.expect(same(moon.colors.muted, .hex(0xafabba)));
-    try testing.expect(same(moon.colors.accent, .hex(0x8693bb)));
-    try testing.expect(same(moon.colors.caret, .hex(0xc9a46e)));
-    try testing.expect(!same(moon.colors.caret, moon.colors.accent));
-    try testing.expect(same(moon.colors.danger, .hex(0xc3989f)));
-    try testing.expect(same(moon.colors.success, .hex(0x99b5b8)));
-    try testing.expect(same(moon.colors.chip, .hex(0xc4ceee)));
-    try testing.expect(!same(moon.colors.chip, moon.colors.accent));
-    try testing.expect(!same(moon.colors.chip, moon.colors.text));
-    try testing.expect(same(moon.colors.chip_wash, over(moon.colors.raised, moon.colors.accent.alpha(chip_tint_alpha))));
-    try testing.expect(!same(moon.colors.chip_wash, moon.colors.raised));
-    try testing.expect(!same(moon.colors.chip_wash, moon.colors.accent_wash));
-    const t = @import("theme.zig");
-    const text_c = t.contrast(moon.colors.text, moon.colors.background);
-    const muted_c = t.contrast(moon.colors.muted, moon.colors.background);
-    const chip_c = t.contrast(moon.colors.chip, moon.colors.chip_wash);
-    try testing.expect(text_c > 12.7 and text_c < 13.2);
-    try testing.expect(muted_c > 7.0 and muted_c < 7.4);
-    try testing.expect(chip_c >= 7);
-    const moon_sel = over(moon.colors.background, moon.colors.selection);
-    try testing.expect(t.contrast(moon.colors.text, moon_sel) >= 7);
+    try testing.expectEqualStrings("codegraff-dark", moon.id);
+    try testing.expectEqualStrings(dark.id, moon.id);
+    try testing.expect(same(moon.colors.accent, dark.colors.accent));
+    try testing.expect(same(moon.colors.chip, dark.colors.chip));
 }
 
-test "Codegraff Dark is Light's night pair and the default dark" {
+test "Codegraff Dark is Moon plum with dusty blue send and the default dark" {
     const dark = find("codegraff-dark") orelse return error.Missing;
     const light = find("codegraff-light") orelse return error.Missing;
-    const moon = find("graff-moon") orelse return error.Missing;
     try testing.expect(dark.dark);
     try testing.expect(!dark.colors.inline_on_raised);
     try testing.expectEqualStrings("codegraff-dark", @import("view_settings_appearance.zig").default_dark_id);
+    try testing.expectEqualStrings("codegraff-light", @import("view_settings_appearance.zig").default_light_id);
     try testing.expectEqualStrings("Codegraff Dark", dark.name);
     try testing.expect(same(dark.colors.background, .hex(0x231f2d)));
     try testing.expect(same(dark.colors.shell, .hex(0x282433)));
@@ -383,13 +362,14 @@ test "Codegraff Dark is Light's night pair and the default dark" {
     try testing.expect(same(dark.colors.active, .hex(0x383345)));
     try testing.expect(same(dark.colors.hover, .hex(0x383345)));
     try testing.expect(same(dark.colors.border, .hex(0x3f3a4d)));
-    try testing.expect(same(dark.colors.text, .hex(0xe5e2eb)));
+    try testing.expect(same(dark.colors.text, .hex(0xeae6df)));
     try testing.expect(same(dark.colors.muted, .hex(0xafabba)));
-    try testing.expect(same(dark.colors.accent, .hex(0xc9a46e)));
+    try testing.expect(same(dark.colors.accent, .hex(0x8693bb)));
     try testing.expect(same(dark.colors.caret, .hex(0xc9a46e)));
+    try testing.expect(!same(dark.colors.caret, dark.colors.accent));
     try testing.expect(same(dark.colors.danger, .hex(0xc3989f)));
     try testing.expect(same(dark.colors.success, .hex(0x99b5b8)));
-    try testing.expect(same(dark.colors.chip, .hex(0xe8c99a)));
+    try testing.expect(same(dark.colors.chip, .hex(0xc4ceee)));
     try testing.expect(!same(dark.colors.chip, dark.colors.accent));
     try testing.expect(!same(dark.colors.chip, dark.colors.text));
     try testing.expect(same(dark.colors.chip_wash, over(dark.colors.raised, dark.colors.accent.alpha(chip_tint_alpha))));
@@ -397,14 +377,13 @@ test "Codegraff Dark is Light's night pair and the default dark" {
     try testing.expect(!same(dark.colors.chip_wash, dark.colors.accent_wash));
     try testing.expect(!same(dark.colors.accent, light.colors.accent));
     try testing.expect(!same(dark.colors.syntax.keyword, dark.colors.accent));
-    try testing.expect(!same(moon.colors.syntax.keyword, moon.colors.accent));
     try testing.expect(!same(light.colors.syntax.keyword, light.colors.accent));
     const t = @import("theme.zig");
     const text_c = t.contrast(dark.colors.text, dark.colors.background);
     const muted_c = t.contrast(dark.colors.muted, dark.colors.background);
     const chip_c = t.contrast(dark.colors.chip, dark.colors.chip_wash);
-    try testing.expect(text_c > 12.0);
-    try testing.expect(muted_c > 7.0);
+    try testing.expect(text_c > 12.7 and text_c < 13.2);
+    try testing.expect(muted_c > 7.0 and muted_c < 7.4);
     try testing.expect(chip_c >= 7);
     const sel = over(dark.colors.background, dark.colors.selection);
     try testing.expect(t.contrast(dark.colors.text, sel) >= 7);
@@ -423,9 +402,9 @@ test "every bundled theme has a tinted selection wash and Light's text stays rea
     try testing.expect(t.contrast(light.colors.text, light_sel) >= 7);
 }
 
-test "Light, variant A and variant B split dusty syntax roles at 4.5:1 on the code surface" {
+test "Light and Codegraff Dark split dusty syntax roles at 4.5:1 on the code surface" {
     const t = @import("theme.zig");
-    for ([_][]const u8{ "codegraff-light", "codegraff-dark", "graff-moon" }) |id| {
+    for ([_][]const u8{ "codegraff-light", "codegraff-dark" }) |id| {
         const v = find(id) orelse return error.Missing;
         const k = v.colors;
         const surface = over(k.background, k.code_bg);
@@ -474,7 +453,7 @@ test "a custom theme from the library joins the built-ins, its words made readab
     for ([_][2][]const u8{
         .{ "\"id\":\"codegraff-dark\"", "\"id\":\"custom-dim-dark\"" },
         .{ "\"name\":\"Codegraff Dark\"", "\"name\":\"Dim Dark\"" },
-        .{ "\"text\":\"#e5e2eb\"", "\"text\":\"#3a3a3a\"" },
+        .{ "\"text\":\"#eae6df\"", "\"text\":\"#3a3a3a\"" },
     }) |r| {
         const at = std.mem.indexOf(u8, edited.items, r[0]) orelse return error.NoField;
         try edited.replaceRange(testing.allocator, at, r[0].len, r[1]);

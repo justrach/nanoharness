@@ -36,7 +36,7 @@ enum Theme {
     // ---- paint: accents ----
     static var accent: Color { palette.accent }
     static var accentStrong: Color { palette.accentStrong }
-    /// Caret and focus. Graff Moon uses Light's gold here; send stays blue.
+    /// Caret and focus. Codegraff Dark uses Light's gold here; send stays blue.
     static var caret: Color { palette.caret }
     static var danger: Color { palette.danger }
     static var dangerSoft: Color { palette.dangerSoft }

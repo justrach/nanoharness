@@ -34,11 +34,10 @@ window shell show through; elsewhere the shell stays opaque.
 
 ## Built-in themes
 
-`apps/nano/themes.json` has 38 variants across 23 families:
+`apps/nano/themes.json` has 37 variants across 22 families:
 
 - Harness Light and Dark
-- Codegraff Light and Dark (Dark is Moon plum with Light's gold accent; tinted gold chips over raised)
-- Graff Moon (opt-in Moon plum with dusty blue send and gold caret; new installs still use Codegraff)
+- Codegraff Light and Dark (Dark is Moon plum with dusty blue send, gold caret, and tinted blue chips over raised; a saved `graff-moon` id aliases here)
 - OpenCodex Light and Dark (an independently adapted Codex-inspired palette)
 - VS Code Default: Light+ and Dark+
 - Catppuccin Latte and Mocha

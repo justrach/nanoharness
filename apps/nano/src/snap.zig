@@ -4,7 +4,7 @@
 //! (nanoui's Tester), and `expect` fails the run when text isn't drawn.
 //!
 //!     {"width": 1200, "height": 780, "dark": false, "scale": 2,
-//!      "darkTheme": "graff-moon", "lightTheme": "codegraff-light", // optional; catalog ids
+//!      "darkTheme": "codegraff-dark", "lightTheme": "codegraff-light", // optional; catalog ids
 //!      "spaces": [...], "chats": [...], "devices": [...], "sessions": [...],
 //!      "open": "chat id", "surface": "frosted", // optional surface treatment
 //!      "sessionsBefore": [[...], ...], // earlier session snapshots, in order

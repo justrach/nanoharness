@@ -12,16 +12,16 @@ final class ThemeStoreTests: XCTestCase {
 
     func testBundledCatalogIsTheDesktopRegistry() {
         let catalog = ThemeCatalog.builtin
-        XCTAssertEqual(catalog.families.count, 21)
-        XCTAssertEqual(catalog.variants.count, 34)
-        XCTAssertEqual(Set(catalog.variants.map(\.id)).count, 34, "variant ids are unique")
+        XCTAssertEqual(catalog.families.count, 20)
+        XCTAssertEqual(catalog.variants.count, 33)
+        XCTAssertEqual(Set(catalog.variants.map(\.id)).count, 33, "variant ids are unique")
         XCTAssertNotNil(catalog.variant("opencodex-light"))
         XCTAssertNotNil(catalog.variant("opencodex-dark"))
         XCTAssertNotNil(catalog.variant("codegraff-dark"))
         XCTAssertNotNil(catalog.variant("harnesser-light"))
-        XCTAssertNotNil(catalog.variant("graff-moon"))
-        XCTAssertEqual(catalog.variant("graff-moon")?.name, "Graff Moon")
-        XCTAssertEqual(catalog.variant("graff-moon")?.appearance, .dark)
+        XCTAssertNil(catalog.variant("graff-moon"))
+        XCTAssertEqual(catalog.variant("codegraff-dark")?.name, "Codegraff Dark")
+        XCTAssertEqual(catalog.variant("codegraff-dark")?.appearance, .dark)
     }
 
     func testHexColorsDecodeEveryCssLength() {
@@ -43,32 +43,19 @@ final class ThemeStoreTests: XCTestCase {
         XCTAssertNil(store.preferredScheme, "System mode leaves the scheme to the device")
     }
 
-    func testGraffMoonIsOptInAndPaintsTintedChips() {
-        let moon = ThemeCatalog.builtin.variant("graff-moon")!
+    func testCodegraffDarkPaintsTintedBlueChips() {
         let codegraff = ThemeCatalog.builtin.variant("codegraff-dark")!
-        XCTAssertEqual(moon.colors.background, HexColor("#231f2d")!)
-        XCTAssertEqual(moon.colors.shell, HexColor("#282433")!)
-        XCTAssertEqual(moon.colors.raised, HexColor("#2e2a3a")!)
-        XCTAssertEqual(moon.colors.text, HexColor("#eae6df")!)
-        XCTAssertEqual(moon.colors.textMuted, HexColor("#afabba")!)
-        XCTAssertEqual(moon.accent.primary, HexColor("#8693bb")!)
-        XCTAssertEqual(moon.accent.chip, HexColor("#c4ceee")!)
-        XCTAssertEqual(moon.accent.caret, HexColor("#c9a46e")!)
-        XCTAssertEqual(moon.colors.danger, HexColor("#c3989f")!)
-        XCTAssertEqual(moon.colors.success, HexColor("#99b5b8")!)
-        let moonPal = ThemePalette(moon)
-        let moonWash = moon.colors.raised.overlaid(with: moon.accent.primary.withAlpha(31.0 / 255.0))
-        XCTAssertEqual(moonPal.inlineCodeText, moon.accent.chip!.color)
-        XCTAssertEqual(moonPal.inlineCodeWash, moonWash.color)
-        XCTAssertNotEqual(moonPal.inlineCodeText, moon.colors.text.color)
-        XCTAssertNotEqual(moonPal.inlineCodeWash, moon.colors.raised.color)
-        XCTAssertNotEqual(moonPal.inlineCodeWash, moon.accent.wash.color)
-        XCTAssertGreaterThanOrEqual(
-            Theme.contrastRatio(UIColor(moonPal.inlineCodeText), UIColor(moonPal.inlineCodeWash)),
-            7.0)
         XCTAssertEqual(codegraff.colors.background, HexColor("#231f2d")!)
-        XCTAssertEqual(codegraff.accent.primary, HexColor("#c9a46e")!)
-        XCTAssertEqual(codegraff.accent.chip, HexColor("#e8c99a")!)
+        XCTAssertEqual(codegraff.colors.shell, HexColor("#282433")!)
+        XCTAssertEqual(codegraff.colors.raised, HexColor("#2e2a3a")!)
+        XCTAssertEqual(codegraff.colors.text, HexColor("#eae6df")!)
+        XCTAssertEqual(codegraff.colors.textMuted, HexColor("#afabba")!)
+        XCTAssertEqual(codegraff.accent.primary, HexColor("#8693bb")!)
+        XCTAssertEqual(codegraff.accent.chip, HexColor("#c4ceee")!)
+        XCTAssertEqual(codegraff.accent.caret, HexColor("#c9a46e")!)
+        XCTAssertNotEqual(codegraff.accent.caret, codegraff.accent.primary)
+        XCTAssertEqual(codegraff.colors.danger, HexColor("#c3989f")!)
+        XCTAssertEqual(codegraff.colors.success, HexColor("#99b5b8")!)
         let darkPal = ThemePalette(codegraff)
         let darkWash = codegraff.colors.raised.overlaid(with: codegraff.accent.primary.withAlpha(31.0 / 255.0))
         XCTAssertEqual(darkPal.inlineCodeText, codegraff.accent.chip!.color)
@@ -80,6 +67,20 @@ final class ThemeStoreTests: XCTestCase {
             Theme.contrastRatio(UIColor(darkPal.inlineCodeText), UIColor(darkPal.inlineCodeWash)),
             7.0)
         XCTAssertEqual(ThemeStore.defaultDark, "codegraff-dark")
+    }
+
+    func testSavedGraffMoonAliasesToCodegraffDark() {
+        let defaults = freshDefaults()
+        defaults.set("dark", forKey: "theme.mode")
+        defaults.set("graff-moon", forKey: "theme.dark")
+        let store = ThemeStore(defaults: defaults)
+        XCTAssertEqual(store.active.id, "codegraff-dark")
+        XCTAssertEqual(store.selectedId(for: .dark), "codegraff-dark")
+        XCTAssertEqual(ThemeStore.canonicalId("graff-moon"), "codegraff-dark")
+
+        store.applyDesktop(DesktopAppearance(mode: "dark", light: "codegraff-light", dark: "graff-moon"))
+        XCTAssertEqual(store.active.id, "codegraff-dark")
+        XCTAssertEqual(store.selectedId(for: .dark), "codegraff-dark")
     }
 
     func testPinnedModesResolveTheirVariantAndPersist() {

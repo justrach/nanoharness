@@ -60,7 +60,7 @@ struct ThemeVariant: Decodable, Identifiable, Equatable {
     struct Accent: Decodable, Equatable {
         let primary, strong, wash, on, selection, caret, activity: HexColor
         /// Lighter chip text in the accent family. Present on Codegraff Dark
-        /// and Graff Moon so inline code can stay 7:1 on a tinted wash.
+        /// so inline code can stay 7:1 on a tinted wash.
         let chip: HexColor?
         /// The accent family's light, mid and deep tones (the desktop's `GlyphPalette`), top row first.
         let glyph: [HexColor]?

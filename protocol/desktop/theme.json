@@ -9,7 +9,7 @@
         "shell": "#282433",
         "raised": "#2e2a3a",
         "card": "#2e2a3a",
-        "text": "#e5e2eb",
+        "text": "#eae6df",
         "textMuted": "#afabba",
         "textFaint": "#afabba",
         "hover": "#383345",
@@ -19,18 +19,18 @@
         "dangerMuted": "#d5b7bc",
         "warning": "#c4b49a",
         "success": "#99b5b8",
-        "solid": "#e5e2eb",
+        "solid": "#eae6df",
         "onSolid": "#000000",
         "diffAdd": "#99b5b8",
         "diffDelete": "#c3989f"
       },
       "accent": {
-        "primary": "#c9a46e",
-        "wash": "#c9a46e47",
+        "primary": "#8693bb",
+        "wash": "#8693bb47",
         "glyph": [
-          "#d8bc8a",
-          "#c9a46e",
-          "#a48454"
+          "#a8b3d0",
+          "#8693bb",
+          "#6a7698"
         ]
       },
       "ansi": [
@@ -41,7 +41,7 @@
         "#8693bb",
         "#b4a3c4",
         "#8bb7aa",
-        "#e5e2eb",
+        "#eae6df",
         "#6e6a78",
         "#d5b7bc",
         "#b8cbcd",

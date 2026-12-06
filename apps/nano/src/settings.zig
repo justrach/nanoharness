@@ -538,8 +538,9 @@ pub const Store = struct {
 
     /// The variant picked for the appearance (`themeSelection`), by id.
     pub fn themeId(s: *const Store, dark: bool) []const u8 {
-        return s.text(if (dark) "themeSelection.dark" else "themeSelection.light") orelse
+        const id = s.text(if (dark) "themeSelection.dark" else "themeSelection.light") orelse
             (if (dark) "codegraff-dark" else "codegraff-light");
+        return @import("themes.zig").canonicalId(id);
     }
 
     /// Picks `id` for the appearance; the file keeps both, as the GPUI app

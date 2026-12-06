@@ -1,5 +1,5 @@
 //! A reply's Markdown, drawn in Codegraff Light and Dark from synthetic
-//! text: inline code takes the chip wash (Light amber, Dark gold over
+//! text: inline code takes the chip wash (Light amber, Dark blue over
 //! raised); list markers take the accent, a task box is
 //! empty until it is done, a code block under an item starts on the item's
 //! text edge, a nested item indented as CommonMark nests it is one level in,
@@ -308,7 +308,7 @@ test "transcript markdown: a zig fence paints distinct tokens and a diff fence w
     try testing.expect(view_markdown.diffLineWash(theme.builtin(true), "--- a/file") == null);
     try testing.expect(view_markdown.diffLineWash(theme.builtin(true), "+added") != null);
     try testing.expect(view_markdown.diffLineWash(theme.builtin(true), "-removed") != null);
-    for ([_][]const u8{ "codegraff-light", "codegraff-dark", "graff-moon" }) |id| {
+    for ([_][]const u8{ "codegraff-light", "codegraff-dark" }) |id| {
         const v = themes.find(id) orelse return error.Missing;
         var f: Fixture = .{ .colors = v.colors, .src = src };
         var t: ui.Tester = undefined;

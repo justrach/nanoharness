@@ -264,8 +264,8 @@ pub fn markdown(c: *ui.Context, colors: theme.Colors, src: []const u8, feedback:
 }
 
 /// The colours inline marks take in a reply. Inline code is set apart by
-/// its face: chip text on the chip wash (Light's amber chips; Dark A/B
-/// the same idea in gold / blue over raised). Links read as body text.
+/// its face: chip text on the chip wash (Light's amber chips; Codegraff
+/// Dark the same idea in blue over raised). Links read as body text.
 pub fn inlinePalette(colors: theme.Colors) md.Palette {
     const code = if (colors.chip.a > 0) colors.chip else colors.accent;
     const code_bg = if (colors.chip_wash.a > 0) colors.chip_wash else colors.accent_wash;
@@ -1148,7 +1148,7 @@ test "inline code is accent on the accent wash and list markers are accent; task
     try testing.expectEqual(TaskMark.check, taskMark(true));
 }
 
-test "Codegraff Dark inline code is gold-family text on a gold wash over raised, not body text" {
+test "Codegraff Dark inline code is blue-family text on a blue wash over raised, not body text" {
     const testing = std.testing;
     const dark = @import("themes.zig").find("codegraff-dark") orelse return error.Missing;
     const colors = dark.colors;
@@ -1163,23 +1163,9 @@ test "Codegraff Dark inline code is gold-family text on a gold wash over raised,
     try testing.expect(theme.contrast(pal.code, pal.code_bg) >= 7);
     const paint = listPaint(colors);
     try testing.expect(std.meta.eql(paint.marker, colors.accent));
-}
-
-test "Graff Moon inline code is blue-family text on a blue wash over raised, not body text" {
-    const testing = std.testing;
-    const moon = @import("themes.zig").find("graff-moon") orelse return error.Missing;
-    const pal = inlinePalette(moon.colors);
-    try testing.expect(!moon.colors.inline_on_raised);
-    try testing.expect(std.meta.eql(pal.code, moon.colors.chip));
-    try testing.expect(std.meta.eql(pal.code_bg, moon.colors.chip_wash));
-    try testing.expect(!std.meta.eql(pal.code, moon.colors.text));
-    try testing.expect(!std.meta.eql(pal.code, moon.colors.accent));
-    try testing.expect(!std.meta.eql(pal.code_bg, moon.colors.raised));
-    try testing.expect(!std.meta.eql(pal.code_bg, moon.colors.accent_wash));
-    try testing.expect(std.meta.eql(pal.link, moon.colors.text));
-    try testing.expect(theme.contrast(pal.code, pal.code_bg) >= 7);
-    const paint = listPaint(moon.colors);
-    try testing.expect(std.meta.eql(paint.marker, moon.colors.accent));
+    const aliased = @import("themes.zig").find("graff-moon") orelse return error.Missing;
+    try testing.expect(std.meta.eql(inlinePalette(aliased.colors).code, pal.code));
+    try testing.expect(std.meta.eql(inlinePalette(aliased.colors).code_bg, pal.code_bg));
 }
 
 test "code in a list item starts on that item's text edge; other blocks on the paragraph's" {

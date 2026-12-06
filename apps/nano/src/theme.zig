@@ -40,20 +40,19 @@ pub const Colors = struct {
     /// instead: Light's amber chips, and the dark mirror of those chips
     /// (a translucent accent tint over raised, with brighter accent-hue text).
     accent_wash: Color,
-    /// Inline code chip text. Defaults to `accent`. Codegraff Dark and Graff
-    /// Moon use a lighter gold / blue than send so chips stay 7:1 on the wash
-    /// without the old muddy gold-on-gold look.
+    /// Inline code chip text. Defaults to `accent`. Codegraff Dark uses a
+    /// lighter blue than send so chips stay 7:1 on the wash.
     chip: Color = .transparent,
-    /// Inline code chip fill. Defaults to `accent_wash`. Dark A/B composite
-    /// a Light-alpha accent tint over the raised surface.
+    /// Inline code chip fill. Defaults to `accent_wash`. Codegraff Dark
+    /// composites a Light-alpha accent tint over the raised surface.
     chip_wash: Color = .transparent,
-    /// Legacy opt-in for body text on raised. Bundled Codegraff Dark and
-    /// Graff Moon no longer set this; they use tinted chips like Light.
+    /// Legacy opt-in for body text on raised. Bundled Codegraff Dark no
+    /// longer sets this; it uses tinted chips like Light.
     inline_on_raised: bool = false,
     /// Text selection fill (`accent.selection`): a tinted wash, not a recolor.
     selection: Color = .transparent,
-    /// Caret and focus ring. Defaults to `accent` when unset. Graff Moon
-    /// (variant B) uses Light's gold here while send stays dusty blue.
+    /// Caret and focus ring. Defaults to `accent` when unset. Codegraff Dark
+    /// uses Light's gold here while send stays dusty blue.
     caret: Color = .transparent,
     /// The snake spinner's three rows: accent lighter, accent, deeper.
     glyph: [3]Color,
