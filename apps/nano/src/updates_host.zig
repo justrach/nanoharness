@@ -1139,10 +1139,10 @@ pub fn updateCommandOpts(u: *Updater, arena: Allocator, data_dir: ?[]const u8, c
         },
     };
     if (!versionNewer(m.version, u.current_version)) {
-        try out.print("Harness {s} is up to date (latest: {s}).\n", .{ u.current_version, m.version });
+        try out.print("CodeGraff {s} is up to date (latest: {s}).\n", .{ u.current_version, m.version });
         return 0;
     }
-    try out.print("Harness {s} \u{2192} {s} available\n", .{ u.current_version, m.version });
+    try out.print("CodeGraff {s} \u{2192} {s} available\n", .{ u.current_version, m.version });
     if (check_only) return 1;
     switch (u.install.kind) {
         .mac_app => {
@@ -1163,7 +1163,7 @@ pub fn updateCommandOpts(u: *Updater, arena: Allocator, data_dir: ?[]const u8, c
                 try err_w.print("error: {s}\n", .{e});
                 return 1;
             }
-            try out.print("updated {s} \u{2014} relaunch Harness to finish.\n", .{u.install.path});
+            try out.print("updated {s} \u{2014} relaunch CodeGraff to finish.\n", .{u.install.path});
         },
         .managed => {
             try out.print("downloading {s}\u{2026}\n", .{try headlessArtifactAlloc(arena, m.version)});
@@ -2427,7 +2427,7 @@ test "updates: `harness-engine update` swaps a macOS app for the verified releas
     var err_out: std.Io.Writer.Allocating = .init(gpa);
     defer err_out.deinit();
     try testing.expectEqual(@as(u8, 0), try updateCommand(&u, a, data_dir, &out.writer, &err_out.writer));
-    try testing.expect(std.mem.indexOf(u8, out.written(), "relaunch Harness to finish.") != null);
+    try testing.expect(std.mem.indexOf(u8, out.written(), "relaunch CodeGraff to finish.") != null);
     try testing.expectEqualStrings("", err_out.written());
     // The installed bundle is the new one, and no second app shows beside it.
     const now = try tmp.dir.readFileAlloc(testing.io, "Applications/Harness.app/Contents/MacOS/" ++ app_bin, a, .limited(64));
@@ -2447,7 +2447,7 @@ test "updates: `harness-engine update` swaps a macOS app for the verified releas
     u.current_version = "0.2.101";
     out.clearRetainingCapacity();
     try testing.expectEqual(@as(u8, 0), try updateCommand(&u, a, data_dir, &out.writer, &err_out.writer));
-    try testing.expectEqualStrings("Harness 0.2.101 is up to date (latest: 0.2.101).\n", out.written());
+    try testing.expectEqualStrings("CodeGraff 0.2.101 is up to date (latest: 0.2.101).\n", out.written());
     try testing.expectEqual(@import("view_updates.zig").UpdateCommandOutcome.up_to_date, @import("view_updates.zig").classifyUpdateOutput(true, out.written(), ""));
 }
 
@@ -2583,7 +2583,7 @@ const MacInstall = struct {
         var err_out: std.Io.Writer.Allocating = .init(testing.allocator);
         defer err_out.deinit();
         try testing.expectEqual(@as(u8, 0), try updateCommand(&self.u, self.arena.allocator(), self.data_dir, &out.writer, &err_out.writer));
-        try testing.expect(std.mem.indexOf(u8, out.written(), "relaunch Harness to finish.") != null);
+        try testing.expect(std.mem.indexOf(u8, out.written(), "relaunch CodeGraff to finish.") != null);
         try testing.expectEqualStrings("", err_out.written());
     }
 

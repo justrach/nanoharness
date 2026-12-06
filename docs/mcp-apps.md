@@ -1,6 +1,6 @@
 # MCP Apps Host Specification (SEP-1865 `2026-01-26`)
 
-NanoHarness supports interactive MCP Apps (SEP-1865 / `io.modelcontextprotocol/ui`) alongside offline `~/.graff/mcp-apps/<32-hex>.html` snapshots. See [ADR 0010](adr/0010-mcp-apps-host.md) for isolation guarantees.
+CodeGraff supports interactive MCP Apps (SEP-1865 / `io.modelcontextprotocol/ui`) alongside offline `~/.graff/mcp-apps/<32-hex>.html` snapshots. See [ADR 0010](adr/0010-mcp-apps-host.md) for isolation guarantees.
 
 ## Architecture Overview
 
@@ -22,7 +22,7 @@ NanoHarness supports interactive MCP Apps (SEP-1865 / `io.modelcontextprotocol/u
 
 ## Server Configuration & Capabilities
 
-NanoHarness resolves Streamable HTTP server entries by `serverName` from two files:
+CodeGraff resolves Streamable HTTP server entries by `serverName` from two files:
 - the user's `<graff_home>/.codegraff/mcp.json` (`mcpServers.<name>`), and
 - the project's `<project_cwd>/.mcp.json` (`mcpServers.<name>`), which arrives with a cloned repository or can be written by an agent, so it is trusted less.
 
@@ -65,7 +65,7 @@ During Streamable HTTP `initialize`, the engine advertises:
 ```json
 {
   "protocolVersion": "2025-03-26",
-  "clientInfo": { "name": "NanoHarness", "version": "0.2.x" },
+  "clientInfo": { "name": "NanoHarness", "title": "CodeGraff", "version": "0.2.x" },
   "capabilities": {
     "extensions": {
       "io.modelcontextprotocol/ui": {
@@ -135,7 +135,7 @@ Added to `HeadlessRpc` / `EngineRpc` only (refused by `McpScopedRpc` and exclude
 "On screen" below means: the app's tab is the active tab of the open side panel, in the chat the window shows, with Settings closed. "A recent click" means a press or key in the app's own web view within the last 5 seconds.
 
 ### Supported JSON-RPC 2.0 Methods (App -> Host)
-- `ui/initialize`: Returns `protocolVersion: "2026-01-26"`, `hostInfo` (`NanoHarness` and Harness's own version), `hostCapabilities` (`openLinks`, `serverTools`, `message`), and `hostContext` (`theme`, `displayMode`, `styles.variables` mapped from `theme.zig` tokens). `account` (`{ codegraffEmail?, harnessEmail?, activeHarness?, activeModel? }`) is sent only to a server the person shared their account with in Settings → MCP servers (off by default); otherwise the field is absent.
+- `ui/initialize`: Returns `protocolVersion: "2026-01-26"`, `hostInfo` (`CodeGraff` and Harness's own version), `hostCapabilities` (`openLinks`, `serverTools`, `message`), and `hostContext` (`theme`, `displayMode`, `styles.variables` mapped from `theme.zig` tokens). `account` (`{ codegraffEmail?, harnessEmail?, activeHarness?, activeModel? }`) is sent only to a server the person shared their account with in Settings → MCP servers (off by default); otherwise the field is absent.
 - `ui/notifications/initialized`: Triggers host delivery of `ui/notifications/tool-input` and `ui/notifications/tool-result` when present.
 - `tools/call`: Verified against `allowedAppTools` (`_meta.ui.visibility` including `"app"` or default visible); disallowed tools fail with `-32602`, and so do `arguments` nested deeper than 64 levels or holding more than 50,000 values. A tool the engine lists in `readOnlyAppTools` runs at once, and says so: once it answers, the panel's line reads "`x` ran · read-only" and the app's tool row in the chat gets a quiet line, "`x` ran · read-only" ("ran 3 times", or "failed" when it failed), which stays after the app's tab closes (in memory, not across a restart). Any other tool asks the person first, naming the server and the tool (Allow once, Always for this app, Deny → `-32001`); nothing the page sends (its params, `annotations`, another method) changes which. The desktop keeps the engine's own limits, so the app hears them first: at most 4 calls at a time, and a bucket of 8 refilled at 2 a second (`-32002` past either). Each call presents the fetch's `appSessionId`. The panel shows the latest call: "Running `x`…", "`x` failed: <the engine's sentence>", or "Blocked: `x` …". The app gets only the engine's code (`-32602` for `mcp_app_arguments_rejected` and `mcp_app_tool_not_allowed`, else `-32000`, with the code as the message). `mcp_app_server_changed` also puts "Reopen app" in the panel; `mcp_app_unknown_session` fetches the app again by itself once, and a second one in a row is shown instead.
 - `ui/update-model-context`: Not supported. Nothing reaches the model: the host answers `-32601` saying so, keeps the text on the session only (cleared on reload), and shows nothing that suggests it was sent.

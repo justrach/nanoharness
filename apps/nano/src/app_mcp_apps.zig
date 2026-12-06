@@ -373,19 +373,19 @@ pub fn headline(kind: ErrorKind) []const u8 {
         .none => "",
         .engine_down => "The engine isn't connected. The app loads again when it's back.",
         .signed_out => "This server signs in with Codegraff, and you're signed out.",
-        .auth_refused => "Harness won't connect this server as it's set up.",
+        .auth_refused => "CodeGraff won't connect this server as it's set up.",
         .disabled => "This server is switched off.",
         .not_configured => "This server isn't set up for this project.",
         .shadowed => "This project's .mcp.json points the server somewhere else, so the app wasn't loaded.",
         .server_changed => "The server's configuration changed since the app opened. Reopen the app.",
         .unknown_session => "The engine no longer knows this app (it may have restarted).",
         .payload_mismatch => "The tool row doesn't match this app, so it wasn't loaded.",
-        .rejected => "The server's app isn't one Harness can show safely.",
-        .too_large => "The server sent more than Harness accepts.",
+        .rejected => "The server's app isn't one CodeGraff can show safely.",
+        .too_large => "The server sent more than CodeGraff accepts.",
         .upstream => "The server returned an error.",
         .busy => "The app has too many calls running.",
         .rate_limited => "The app is calling its server too often.",
-        .arguments_rejected => "The app sent arguments Harness won't pass on.",
+        .arguments_rejected => "The app sent arguments CodeGraff won't pass on.",
         .tool_not_allowed => "The app asked for a tool it may not use.",
         .timeout => "The server didn't answer in time.",
         .navigated => "The app tried to load another page and was stopped. Reload to start it again.",
@@ -1862,11 +1862,11 @@ test "Session bridge handles SEP-1865 allowlists, link validation, context, disp
     // ui/message is a proposal; inserted, it fills the empty draft.
     s.last_message_ms = 0;
     s.handleBridgeMessage(
-        \\{"jsonrpc":"2.0","id":7,"method":"ui/message","params":{"role":"user","content":[{"type":"text","text":"Run stage locally in NanoHarness"}]}}
+        \\{"jsonrpc":"2.0","id":7,"method":"ui/message","params":{"role":"user","content":[{"type":"text","text":"Run stage locally in CodeGraff"}]}}
     );
     try testing.expectEqualStrings("", a.composer.text());
     s.answer(.accept);
-    try testing.expectEqualStrings("Run stage locally in NanoHarness", a.composer.text());
+    try testing.expectEqualStrings("Run stage locally in CodeGraff", a.composer.text());
 
     // Unknown method returns -32601.
     s.handleBridgeMessage(
@@ -2164,7 +2164,7 @@ test "an unknown app session fetches the app again by itself, once" {
     try f.init();
     defer f.deinit();
     try engineScene(&f,
-        \\{"McpAppCallTool":{"$err":"mcp_app_unknown_session: Harness doesn't know this app session."},
+        \\{"McpAppCallTool":{"$err":"mcp_app_unknown_session: CodeGraff doesn't know this app session."},
         \\ "McpAppFetchResource":{"html":"<p>app</p>","mimeType":"text/html;profile=mcp-app","csp":{},"allowedAppTools":["ping"],"appSessionId":"sess-2"}}
     );
     const fetches_before = countSent(&f.a, "McpAppFetchResource");

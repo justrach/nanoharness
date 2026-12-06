@@ -297,7 +297,7 @@ pub fn activateWith(ctx: ?*ui.Context, a: *App, e: Entry) void {
             var buf: [512]u8 = undefined;
             if (a.external_navigation.conversationLink(&buf, a, cid)) |link| {
                 ui_ctx.clipboard.write(ui_ctx.clipboard.ctx, link);
-                a.setNotice("Harness conversation link copied");
+                a.setNotice("CodeGraff conversation link copied");
                 a.redraw();
             }
         },

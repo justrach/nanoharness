@@ -28,7 +28,7 @@ pub fn mode(a: *const App) Mode {
 /// (`AccentPreset`, theme/src/lib.rs).
 pub const Preset = struct { name: []const u8, label: []const u8, dark: u24, light: u24 };
 pub const presets = [_]Preset{
-    .{ .name = "harness", .label = "Harness", .dark = 0x8b7cf6, .light = 0x5b43e8 },
+    .{ .name = "harness", .label = "CodeGraff", .dark = 0x8b7cf6, .light = 0x5b43e8 },
     .{ .name = "orange", .label = "Orange", .dark = 0xfb923c, .light = 0xc2410c },
     .{ .name = "amber", .label = "Amber", .dark = 0xfbbf24, .light = 0xa16207 },
     .{ .name = "green", .label = "Green", .dark = 0x4ade80, .light = 0x15803d },
@@ -76,7 +76,7 @@ const phi: f32 = 1.618;
 
 pub fn page(c: *ui.Context, a: *App, k: theme.Colors) void {
     set.header(c, k, "Appearance", null);
-    set.subtitle(c, k, "Choose how Harness looks. These settings stay on this device.", true);
+    set.subtitle(c, k, "Choose how CodeGraff looks. These settings stay on this device.", true);
     caption(c, k, "Typography");
     typographyCard(c, a, k);
     caption(c, k, "Appearance");
@@ -355,7 +355,7 @@ fn themeCard(c: *ui.Context, a: *App, k: theme.Colors) void {
         const r = set.row(c, k, true, false);
         defer r.end();
         set.tile(c, k, .monitor);
-        words(c, k, "Default system theme", "Follow macOS Light and Dark automatically with Harness's built-in desktop palette.", 124);
+        words(c, k, "Default system theme", "Follow macOS Light and Dark automatically with CodeGraff's built-in desktop palette.", 124);
         ui.spacer(c);
         ui.key(c, "settings-default-system-theme");
         if (isSystemDefault(a)) {
@@ -569,7 +569,7 @@ fn windowCard(c: *ui.Context, a: *App, k: theme.Colors) void {
     const r = set.row(c, k, false, false);
     defer r.end();
     set.tile(c, k, .@"file-image");
-    words(c, k, "New thread composer background", "Custom images for empty new threads aren't available in Harness.", 0);
+    words(c, k, "New thread composer background", "Custom images for empty new threads aren't available in CodeGraff.", 0);
 }
 
 /// `compact_action`: a small bordered button.
@@ -1100,7 +1100,7 @@ test "appearance: a row that only says a setting can't change is gone" {
         \\{"uiFontFamily":"installed:Fixture UI","terminalFontFamily":"installed:Fixture Terminal","codeFontFamily":"installed:Fixture Code","terminalFontSize":13,"codeFontSize":12.5}
     );
     f.t.settle(0.2);
-    try testing.expect(f.t.hasText("Custom images for empty new threads aren't available in Harness."));
+    try testing.expect(f.t.hasText("Custom images for empty new threads aren't available in CodeGraff."));
     for ([_][]const u8{ "Terminal font", "Code & diff font", "Choose image", "Fixture UI", "Fixture Terminal", "Fixture Code", "13 px", "12.5 px", "Cycle size · 16 px" }) |label| {
         try testing.expect(!f.t.hasText(label));
     }

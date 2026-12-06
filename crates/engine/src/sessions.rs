@@ -228,7 +228,7 @@ const SHOW_IMAGE_ATTACH_ERROR: &str = "show_image could not attach the file; use
 
 /// Sent to an agent whose background work a Harness restart (quit, update)
 /// stopped: the conversation resumes, but those processes are gone.
-const RESTART_BACKGROUND_NOTE: &str = "Harness restarted (quit or update) while background work you started was still running, and the restart stopped it. Check what was in progress, then start again whatever still needs to finish.";
+const RESTART_BACKGROUND_NOTE: &str = "CodeGraff restarted (quit or update) while background work you started was still running, and the restart stopped it. Check what was in progress, then start again whatever still needs to finish.";
 
 /// The interrupt reason a graceful shutdown stops runs with.
 const SHUTDOWN_REASON: &str = "engine shutdown";
@@ -499,7 +499,10 @@ impl SessionsEngine {
 
     /// Live output of `chat_id`'s running tools (graff's subagent logs):
     /// the current list first, then every change.
-    pub fn watch_tool_progress(&self, chat_id: &str) -> watch::Receiver<Vec<harness_proto::ToolProgressItem>> {
+    pub fn watch_tool_progress(
+        &self,
+        chat_id: &str,
+    ) -> watch::Receiver<Vec<harness_proto::ToolProgressItem>> {
         self.inner.tool_progress_channel(chat_id).subscribe()
     }
 
@@ -719,10 +722,16 @@ impl SessionsEngine {
                         issued_at: now_ms(),
                     });
                     self.inner.journal.record_pending_turn_origin(
-                        chat_id, &user_id, request.turn_origin,
-                        pending.len() > 1 || self.session_status(chat_id).is_some_and(|s| matches!(
-                            s.status, SessionStatus::Working | SessionStatus::AwaitingInput
-                        )),
+                        chat_id,
+                        &user_id,
+                        request.turn_origin,
+                        pending.len() > 1
+                            || self.session_status(chat_id).is_some_and(|s| {
+                                matches!(
+                                    s.status,
+                                    SessionStatus::Working | SessionStatus::AwaitingInput
+                                )
+                            }),
                     );
                     // Boundary consumption shares the guard: publish the User
                     // row before its prompt-bound provenance can be retired.
@@ -809,14 +818,21 @@ impl SessionsEngine {
                     .filter(|entry| entry.id != user_id)
                     .collect::<Vec<_>>()
             });
-        self.inner.journal.record_pending_turn_origin(chat_id, &user_id, request.turn_origin, false);
+        self.inner.journal.record_pending_turn_origin(
+            chat_id,
+            &user_id,
+            request.turn_origin,
+            false,
+        );
         handle.write_user_message_with_quotes(
             &user_id,
             &request.prompt,
             now_ms(),
             &request.prompt_quotes,
         )?;
-        self.inner.journal.record_confirmed_turn_origin(chat_id, &user_id, request.turn_origin);
+        self.inner
+            .journal
+            .record_confirmed_turn_origin(chat_id, &user_id, request.turn_origin);
 
         // Engine-owned resume (harness sessions.ts:736 — every dispatch read the
         // chat's stored harness session): callers always send `resume: None`;
@@ -995,7 +1011,8 @@ impl SessionsEngine {
         } else {
             TurnOrigin::Human
         };
-        self.steer_with_origin(chat_id, prompt, message_id, attachments, origin).await
+        self.steer_with_origin(chat_id, prompt, message_id, attachments, origin)
+            .await
     }
 
     /// Deliver coordination without inferring its owner from display text.
@@ -1071,10 +1088,16 @@ impl SessionsEngine {
                 issued_at: now_ms(),
             });
             self.inner.journal.record_pending_turn_origin(
-                chat_id, &user_id, turn_origin,
-                pending.len() > 1 || self.session_status(chat_id).is_some_and(|s| matches!(
-                    s.status, SessionStatus::Working | SessionStatus::AwaitingInput
-                )),
+                chat_id,
+                &user_id,
+                turn_origin,
+                pending.len() > 1
+                    || self.session_status(chat_id).is_some_and(|s| {
+                        matches!(
+                            s.status,
+                            SessionStatus::Working | SessionStatus::AwaitingInput
+                        )
+                    }),
             );
             self.doc_handle(chat_id)?.write_user_message_with_quotes(
                 &user_id,
@@ -1239,7 +1262,7 @@ impl SessionsEngine {
                     .is_some_and(|entry| entry.requires_human_ui)
             {
                 return Err(EngineError::Other(
-                    "this prompt requires human approval in the Harness UI".into(),
+                    "this prompt requires human approval in the CodeGraff UI".into(),
                 ));
             }
             let Some(resolver) = guard.remove(request_id) else {
@@ -1589,7 +1612,10 @@ impl SessionsEngine {
                 request.harness = sessions.inner.journal_harness(&chat_id);
             }
             request.prompt = prompt_text;
-            request.turn_origin = sessions.inner.journal.turn_origin_for_prompt(&chat_id, &user_id);
+            request.turn_origin = sessions
+                .inner
+                .journal
+                .turn_origin_for_prompt(&chat_id, &user_id);
             request.resume = None; // dispatch re-injects the remembered session
             request.attachments = Vec::new();
             let harness_id = host.harness_for_request(&chat_id, &request);
@@ -2071,7 +2097,8 @@ impl Inner {
                     // Back to work after a question (answered, or steered past
                     // it): skip the timer base over the wait.
                     if let (Some(since), Some(started)) = (waited_since, entry.started_at) {
-                        entry.started_at = Some((started + (now - since).max(chrono::Duration::zero())).min(now));
+                        entry.started_at =
+                            Some((started + (now - since).max(chrono::Duration::zero())).min(now));
                     }
                 }
                 SessionStatus::AwaitingInput => {}
@@ -2105,7 +2132,10 @@ impl Inner {
         }
     }
 
-    fn tool_progress_channel(&self, chat_id: &str) -> watch::Sender<Vec<harness_proto::ToolProgressItem>> {
+    fn tool_progress_channel(
+        &self,
+        chat_id: &str,
+    ) -> watch::Sender<Vec<harness_proto::ToolProgressItem>> {
         lock(&self.tool_progress)
             .entry(chat_id.to_string())
             .or_insert_with(|| watch::channel(Vec::new()).0)
@@ -2116,7 +2146,8 @@ impl Inner {
     /// state-only update (`output` empty, `state` present) preserves any
     /// already-streamed log tail while advancing the child's lifecycle state.
     fn set_tool_progress(&self, chat_id: &str, tool_id: &str, output: &str, state: Option<&str>) {
-        if tool_id.starts_with(harness_proto::ACP_PREVIEW_STATUS_PREFIX) && state == Some("cleared") {
+        if tool_id.starts_with(harness_proto::ACP_PREVIEW_STATUS_PREFIX) && state == Some("cleared")
+        {
             self.clear_tool_progress(chat_id, Some(tool_id));
             return;
         }
@@ -2187,7 +2218,10 @@ impl Inner {
             return;
         }
         let expected = previous.and_then(acp_effort_level);
-        if config.reasoning.is_some_and(|selected| Some(selected) != expected) {
+        if config
+            .reasoning
+            .is_some_and(|selected| Some(selected) != expected)
+        {
             // A manual change to the chat row while Jev was running wins.
             return;
         }
@@ -2208,7 +2242,10 @@ impl Inner {
                 if let Some(request) = lock(&self.last_requests).get_mut(chat_id) {
                     request.reasoning = Some(level);
                 }
-                if let Some(run) = lock(&self.runs).get_mut(chat_id).filter(|run| run.run_id == run_id) {
+                if let Some(run) = lock(&self.runs)
+                    .get_mut(chat_id)
+                    .filter(|run| run.run_id == run_id)
+                {
                     run.runtime_config.reasoning = Some(level);
                 }
             }
@@ -2546,13 +2583,21 @@ impl SubagentSink {
     /// reads like any steered chat.
     fn push_user(&mut self, device_id: &str, text: &str) {
         let rendered = render_parts(&self.folded);
-        let elapsed_ms = self.started_instant.elapsed().as_millis().min(i64::MAX as u128) as i64;
+        let elapsed_ms = self
+            .started_instant
+            .elapsed()
+            .as_millis()
+            .min(i64::MAX as u128) as i64;
         let closed = match self.entry_index.take() {
             Some(ix) => SegmentWriter::resume(&self.doc, ix, std::mem::take(&mut self.written))
                 .finish_cows_with_duration(&rendered, MessageStatus::Complete, Some(elapsed_ms)),
             None if !self.folded.is_empty() => {
                 match SegmentWriter::begin(&self.doc, &self.entry_id, device_id, self.started_at) {
-                    Ok(w) => w.finish_cows_with_duration(&rendered, MessageStatus::Complete, Some(elapsed_ms)),
+                    Ok(w) => w.finish_cows_with_duration(
+                        &rendered,
+                        MessageStatus::Complete,
+                        Some(elapsed_ms),
+                    ),
                     Err(e) => Err(e),
                 }
             }
@@ -2590,7 +2635,11 @@ impl SubagentSink {
     /// frozen blob (entries as the client renders them).
     fn finish(mut self, device_id: &str, status: MessageStatus) -> Option<String> {
         let rendered = render_parts(&self.folded);
-        let elapsed_ms = self.started_instant.elapsed().as_millis().min(i64::MAX as u128) as i64;
+        let elapsed_ms = self
+            .started_instant
+            .elapsed()
+            .as_millis()
+            .min(i64::MAX as u128) as i64;
         let finished = match self.entry_index {
             Some(ix) => SegmentWriter::resume(&self.doc, ix, std::mem::take(&mut self.written))
                 .finish_cows_with_duration(&rendered, status, Some(elapsed_ms)),
@@ -2739,7 +2788,11 @@ fn sync_segment<'a>(
 /// resolves): a command still running, or a call its agent never closed.
 fn open_tool(folded: &[MessagePart]) -> bool {
     folded.iter().any(|p| match p {
-        MessagePart::Tool { id, resolved: false, .. } => id != harness_proto::LIVE_PLAN_TOOL_ID,
+        MessagePart::Tool {
+            id,
+            resolved: false,
+            ..
+        } => id != harness_proto::LIVE_PLAN_TOOL_ID,
         _ => false,
     })
 }
@@ -2757,10 +2810,8 @@ fn finish_segment<'a>(
     let rendered = render_parts(folded);
     match writer {
         Some(w) => w.finish_cows_with_duration(&rendered, status, Some(duration_ms)),
-        None if !folded.is_empty() => {
-            SegmentWriter::begin(doc, entry_id, device_id, started_at)?
-                .finish_cows_with_duration(&rendered, status, Some(duration_ms))
-        }
+        None if !folded.is_empty() => SegmentWriter::begin(doc, entry_id, device_id, started_at)?
+            .finish_cows_with_duration(&rendered, status, Some(duration_ms)),
         None => Ok(()),
     }
 }
@@ -2858,11 +2909,9 @@ fn apply_reasoning_update(
 
 /// Only the bounded visual runtime evaluates source; never on an async executor thread.
 async fn check_visual_script(script: String) -> Result<(), EngineError> {
-    crate::zig_helper::visual_check(&script)
-        .await
-        .map_err(|_| {
-            EngineError::Other("visual script failed bounded first-render validation".into())
-        })
+    crate::zig_helper::visual_check(&script).await.map_err(|_| {
+        EngineError::Other("visual script failed bounded first-render validation".into())
+    })
 }
 
 /// How long a run of streaming deltas may sit in [`DeltaCoalescer`] before
@@ -3405,7 +3454,11 @@ async fn drive_run(
 
     let chat_archived = || {
         workspace.as_ref().is_some_and(|workspace| {
-            workspace.chat(&chat_id).ok().flatten().is_some_and(|chat| chat.archived)
+            workspace
+                .chat(&chat_id)
+                .ok()
+                .flatten()
+                .is_some_and(|chat| chat.archived)
         })
     };
     let mut final_completed_turn = None;
@@ -4107,7 +4160,8 @@ async fn drive_run(
                         );
                     }
                     if (first_content || done)
-                        && let Some((doc_id, status)) = preview_child_docs.get_mut(parent_tool_use_id)
+                        && let Some((doc_id, status)) =
+                            preview_child_docs.get_mut(parent_tool_use_id)
                     {
                         let wire_status = if let AgentEvent::Done {
                             status: outcome, ..
@@ -4131,7 +4185,12 @@ async fn drive_run(
                             );
                         }
                         for part in &mut folded {
-                            if let MessagePart::Tool { call: harness_proto::ToolCall::AgentCommunication { child_key, .. }, subagent_ref, subagent_status, .. } = part
+                            if let MessagePart::Tool {
+                                call: harness_proto::ToolCall::AgentCommunication { child_key, .. },
+                                subagent_ref,
+                                subagent_status,
+                                ..
+                            } = part
                                 && child_key == parent_tool_use_id
                             {
                                 *subagent_ref = Some(doc_id.clone());
@@ -4598,7 +4657,10 @@ async fn drive_run(
                 &entry_id,
                 &device_id,
                 segment_started,
-                segment_started_instant.elapsed().as_millis().min(i64::MAX as u128) as i64,
+                segment_started_instant
+                    .elapsed()
+                    .as_millis()
+                    .min(i64::MAX as u128) as i64,
                 &folded,
                 MessageStatus::Complete,
             ) {
@@ -4623,13 +4685,18 @@ async fn drive_run(
             // A boundary with no accepted steer behind it is the agent
             // continuing on its own: it keeps the last prompt's owner.
             let incoming_origin = incoming.as_ref().map_or(turn_origin, |s| s.turn_origin);
-            turn_origin = if carry_human_work || (turn_was_active && turn_origin == TurnOrigin::Human) {
-                TurnOrigin::Human
-            } else {
-                incoming_origin
-            };
+            turn_origin =
+                if carry_human_work || (turn_was_active && turn_origin == TurnOrigin::Human) {
+                    TurnOrigin::Human
+                } else {
+                    incoming_origin
+                };
             if let Some(steer) = incoming {
-                inner.journal.record_confirmed_turn_origin(&chat_id, &steer.message_id, turn_origin);
+                inner.journal.record_confirmed_turn_origin(
+                    &chat_id,
+                    &steer.message_id,
+                    turn_origin,
+                );
             } else {
                 inner.journal.record_turn_origin(&chat_id, turn_origin);
             }
@@ -4692,14 +4759,25 @@ async fn drive_run(
         let skip_fold = matches!(&event, AgentEvent::SessionStarted { .. }) && !folded.is_empty();
         if !skip_fold {
             fold_event_into_parts(&mut folded, &event);
-            if let AgentEvent::ToolCall { id, call: harness_proto::ToolCall::AgentCommunication { child_key, .. } } = &event
-                && preview_rows.len() < 256 && !preview_rows.iter().any(|(row, _)| row == id)
+            if let AgentEvent::ToolCall {
+                id,
+                call: harness_proto::ToolCall::AgentCommunication { child_key, .. },
+            } = &event
+                && preview_rows.len() < 256
+                && !preview_rows.iter().any(|(row, _)| row == id)
             {
                 preview_rows.push((id.clone(), child_key.clone()));
             }
-            if let AgentEvent::ToolCall { id, call: harness_proto::ToolCall::AgentCommunication { child_key, .. } } = &event
+            if let AgentEvent::ToolCall {
+                id,
+                call: harness_proto::ToolCall::AgentCommunication { child_key, .. },
+            } = &event
                 && let Some((doc_id, status)) = preview_child_docs.get(child_key)
-                && let Some(MessagePart::Tool { subagent_ref, subagent_status, .. }) = folded.iter_mut().find(|part| part.id() == id)
+                && let Some(MessagePart::Tool {
+                    subagent_ref,
+                    subagent_status,
+                    ..
+                }) = folded.iter_mut().find(|part| part.id() == id)
             {
                 *subagent_ref = Some(doc_id.clone());
                 *subagent_status = Some(*status);
@@ -4868,7 +4946,10 @@ async fn drive_run(
                     &entry_id,
                     &device_id,
                     segment_started,
-                    segment_started_instant.elapsed().as_millis().min(i64::MAX as u128) as i64,
+                    segment_started_instant
+                        .elapsed()
+                        .as_millis()
+                        .min(i64::MAX as u128) as i64,
                     &folded,
                     message_status,
                 ) {
@@ -5589,23 +5670,71 @@ mod tests {
             feed: std::sync::Mutex::new(Some(rx)),
         }));
         let dir = tempfile::tempdir().unwrap();
-        let core = crate::EngineCore::assemble(dir.path(), std::sync::Arc::new(registry), HarnessId::Mock, None).unwrap();
+        let core = crate::EngineCore::assemble(
+            dir.path(),
+            std::sync::Arc::new(registry),
+            HarnessId::Mock,
+            None,
+        )
+        .unwrap();
         let chat = "synthetic-parent";
         let key = "acp2-child:synthetic";
-        core.sessions.dispatch(chat, HarnessId::Mock, request(), None).await.unwrap();
+        core.sessions
+            .dispatch(chat, HarnessId::Mock, request(), None)
+            .await
+            .unwrap();
         let parent = core.doc_host.open(chat).unwrap();
-        let done = || AgentEvent::Done { status: DoneStatus::Completed, result: None, error: None, session_id: None };
-        feed.send(AgentEvent::ToolCall { id: "communication".into(), call: harness_proto::ToolCall::AgentCommunication { child_key: key.into(), outgoing: true } }).unwrap();
+        let done = || AgentEvent::Done {
+            status: DoneStatus::Completed,
+            result: None,
+            error: None,
+            session_id: None,
+        };
+        feed.send(AgentEvent::ToolCall {
+            id: "communication".into(),
+            call: harness_proto::ToolCall::AgentCommunication {
+                child_key: key.into(),
+                outgoing: true,
+            },
+        })
+        .unwrap();
         feed.send(done()).unwrap();
-        let row = || parent.doc().read_entries().unwrap().into_iter().flat_map(|e| e.parts).find(|p| p.id() == "communication");
+        let row = || {
+            parent
+                .doc()
+                .read_entries()
+                .unwrap()
+                .into_iter()
+                .flat_map(|e| e.parts)
+                .find(|p| p.id() == "communication")
+        };
         tokio::time::timeout(Duration::from_secs(3), async {
-            while row().is_none() { tokio::time::sleep(Duration::from_millis(15)).await; }
-        }).await.unwrap();
-        assert!(matches!(row(), Some(MessagePart::Tool { subagent_ref: None, .. })));
-        let child = |event| AgentEvent::Subagent { parent_tool_use_id: key.into(), event: Box::new(event) };
-        feed.send(child(AgentEvent::TextDelta { text: "Synthetic child content".into() })).unwrap();
+            while row().is_none() {
+                tokio::time::sleep(Duration::from_millis(15)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(matches!(
+            row(),
+            Some(MessagePart::Tool {
+                subagent_ref: None,
+                ..
+            })
+        ));
+        let child = |event| AgentEvent::Subagent {
+            parent_tool_use_id: key.into(),
+            event: Box::new(event),
+        };
+        feed.send(child(AgentEvent::TextDelta {
+            text: "Synthetic child content".into(),
+        }))
+        .unwrap();
         feed.send(child(done())).unwrap();
-        feed.send(child(AgentEvent::TextDelta { text: "Late straggler".into() })).unwrap();
+        feed.send(child(AgentEvent::TextDelta {
+            text: "Late straggler".into(),
+        }))
+        .unwrap();
         let id = subagent_doc_id(chat, key);
         tokio::time::timeout(Duration::from_secs(3), async {
             loop {
@@ -5998,7 +6127,8 @@ mod tests {
     fn finish_segment_records_awake_duration_even_with_skewed_started_at() {
         let doc = harness_doc::SessionDoc::init("finish-segment-awake-duration").unwrap();
         let skewed_started_at = super::now_ms() - 54 * 60 * 1000;
-        let writer = harness_doc::SegmentWriter::begin(&doc, "e-skew", "dev-1", skewed_started_at).unwrap();
+        let writer =
+            harness_doc::SegmentWriter::begin(&doc, "e-skew", "dev-1", skewed_started_at).unwrap();
         let folded = vec![harness_doc::MessagePart::Text {
             id: "t0".into(),
             text: "finished".into(),

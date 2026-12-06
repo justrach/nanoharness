@@ -90,7 +90,7 @@ class DemoTests(unittest.TestCase):
         profile = self.base / 'demo.sb'
         with mock.patch.object(demo, 'run') as run:
             app, binary = demo.stage_bundle(self.base, nano, self.env, profile)
-        self.assertEqual(app.name, 'Harness Nano Demo.app')
+        self.assertEqual(app.name, 'CodeGraff Nano Demo.app')
         self.assertEqual(binary.read_bytes(), nano.read_bytes())
         with (app / 'Contents/Info.plist').open('rb') as file:
             plist = demo.plistlib.load(file)

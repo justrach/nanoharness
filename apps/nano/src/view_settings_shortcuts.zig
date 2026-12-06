@@ -202,7 +202,7 @@ fn completion(c: *ui.Context, a: *App, k: theme.Colors) void {
     }
     if (a.harnesses.items.len > 0) {
         // Per-agent switches ($ for skills, / commands) aren't here yet.
-        set.subtitle(c, k, "Completion for each agent isn't in Harness Nano yet: set it in Harness.", false);
+        set.subtitle(c, k, "Completion for each agent isn't in the CodeGraff app yet: set it in CodeGraff.", false);
         return;
     }
     const r = ui.div(c).row().wFull().gap(12).itemsCenter();

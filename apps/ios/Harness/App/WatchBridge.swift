@@ -131,7 +131,7 @@ final class WatchBridge: NSObject {
         guard !draining, let model, !saved.inbox.isEmpty else { return }
         guard model.phase.isReady else {
             if UIApplication.shared.isProtectedDataAvailable, model.demo == nil, model.storedUserId.isEmpty {
-                failAll("Sign in to Harness on your iPhone.")
+                failAll("Sign in to CodeGraff on your iPhone.")
             } else {
                 // A background launch has no window to restore the account from.
                 model.restore()
@@ -233,7 +233,7 @@ final class WatchBridge: NSObject {
             case .failure(let reason): return failed(reason.sentence)
             }
         }
-        guard let store = model.sessionStore(for: chat) else { return failed("Sign in to Harness on your iPhone.") }
+        guard let store = model.sessionStore(for: chat) else { return failed("Sign in to CodeGraff on your iPhone.") }
         let indicator = model.indicator(for: chat)
         let runLive = indicator == .working || indicator == .awaitingInput
         let delivery = WatchLink.delivery(mode: dictation.mode, runLive: runLive,
@@ -401,7 +401,7 @@ enum WatchTranscriber {
             }
         }
         guard status == .authorized else {
-            return .failed("Allow speech recognition for Harness in the iPhone's Settings.")
+            return .failed("Allow speech recognition for CodeGraff in the iPhone's Settings.")
         }
         guard let recognizer = SFSpeechRecognizer(), recognizer.isAvailable else {
             return .failed("Speech recognition isn't available on your iPhone right now.")

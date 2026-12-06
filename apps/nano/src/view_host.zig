@@ -227,7 +227,7 @@ pub fn submitSubagentSteer(a: *App, s: *const @import("app_subagents.zig").Agent
     // As the composer's send: never silent with the engine down, and the
     // draft stays for when it reconnects.
     if (a.engine.state != .connected) {
-        a.setNotice("The engine isn't connected yet, so nothing was sent. Your message is kept; send it once Harness reconnects.");
+        a.setNotice("The engine isn't connected yet, so nothing was sent. Your message is kept; send it once CodeGraff reconnects.");
         a.redraw();
         return;
     }

@@ -193,7 +193,7 @@ final class DemoDataset {
     }
 
     func isPhoneCloudDevice(_ deviceId: String) -> Bool {
-        devices.first(where: { $0.id == deviceId })?.name.hasPrefix("Harness phone ") == true
+        devices.first(where: { $0.id == deviceId })?.name.hasPrefix("CodeGraff phone ") == true
     }
 
     func homePath(deviceId: String) -> String {

@@ -344,8 +344,8 @@ fn setStatus(a: *App, status: Status) void {
     const text = switch (status) {
         .idle => "",
         .starting => "Starting the engine…",
-        .missing => "Harness isn't installed: install it, or start an engine with `harness headless`",
-        .failed => std.fmt.bufPrint(&s.message, "The engine didn't start: see {s} in {s}/logs", .{ log_name, a.settings.dataDir() orelse "Harness's data folder" }) catch "The engine didn't start",
+        .missing => "CodeGraff isn't installed: install it, or start an engine with `harness headless`",
+        .failed => std.fmt.bufPrint(&s.message, "The engine didn't start: see {s} in {s}/logs", .{ log_name, a.settings.dataDir() orelse "the data folder" }) catch "The engine didn't start",
     };
     if (text.ptr != @as([*]const u8, &s.message)) @memcpy(s.message[0..text.len], text);
     s.message_len = text.len;

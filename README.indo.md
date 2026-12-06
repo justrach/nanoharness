@@ -1,21 +1,21 @@
-<p align="center"><img src="dist/macos/icon-1024.png" alt="Ikon aplikasi Harness" width="112"></p>
+<p align="center"><img src="dist/macos/icon-1024.png" alt="Ikon aplikasi CodeGraff" width="112"></p>
 
-<h1 align="center">Harness</h1>
+<h1 align="center">CodeGraff</h1>
 
 <p align="center">Ruang kerja native untuk agen pemrograman di perangkat Anda.</p>
 
 <p align="center"><a href="README.md">English</a> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.de.md">Deutsch</a> · <a href="README.es.md">Español</a> · <a href="README.hindi.md">हिन्दी</a> · <a href="README.thai.md">ไทย</a> · Bahasa Indonesia · <a href="README.malay.md">Bahasa Melayu</a></p>
 
-Harness menyatukan **CodeGraff (graff)**, Claude Code, Codex, Cursor, Devin,
+CodeGraff menyatukan **graff**, Claude Code, Codex, Cursor, Devin,
 Grok, Hermes, Pi, OpenCode, dan Antigravity dalam satu aplikasi desktop.
 Mulai secara lokal tanpa akun. Aktifkan sinkronisasi saat Anda ingin mengikuti
 sesi dari perangkat lain yang tepercaya.
 
-## Di dalam Harness
+## Di dalam CodeGraff
 
 | Pilih agen | Bekerja dengan graff |
 | :---: | :---: |
-| <img src="docs/media/readme/nanoharness-agents-light.png" alt="Pengaturan agen Harness terbaru dalam tema Light Mode" width="520"> | <img src="docs/media/readme/nanoharness-workspace-light.png" alt="Contoh percakapan graff dalam tema Light Mode" width="520"> |
+| <img src="docs/media/readme/nanoharness-agents-light.png" alt="Pengaturan agen CodeGraff terbaru dalam tema Light Mode" width="520"> | <img src="docs/media/readme/nanoharness-workspace-light.png" alt="Contoh percakapan graff dalam tema Light Mode" width="520"> |
 
 Pilih model, tinjau perubahan di samping percakapan, serta buka berkas dan
 peramban tanpa meninggalkan aplikasi. Desktop dibuat dengan Zig di atas nanoui
@@ -24,7 +24,7 @@ tersinkron.
 
 ### Terhubung dengan CodeGraff
 
-Harness memiliki adaptor khusus untuk [CodeGraff](https://github.com/justrach/codegraff).
+CodeGraff memiliki adaptor khusus untuk [CodeGraff](https://github.com/justrach/codegraff).
 Lambang dan ilustrasi di bawah berasal dari proyek CodeGraff. Atribusinya ada
 di [pemberitahuan pihak ketiga](THIRD_PARTY_NOTICES.md).
 
@@ -67,12 +67,12 @@ kembali ke profil tersebut.
 
 ## Lisensi
 
-Harness tersedia dengan [GNU Affero General Public License versi 3 yang
+CodeGraff tersedia dengan [GNU Affero General Public License versi 3 yang
 dimodifikasi](LICENSE) (AGPL-3.0 dengan ketentuan tambahan), disusun dengan cara
 yang sama seperti lisensi [CodeGraff](https://github.com/justrach/codegraff).
 Penggunaan lewat jaringan memicu Pasal 13. Standard Harness Pte. Ltd., Rach
 Pradhan (justrach) dan Yu Xi Lim (yxlyx) mencadangkan hak untuk menawarkan versi
-proprietari atau hosted atas kontribusi Harness asli yang mereka miliki. Lisensi
+proprietari atau hosted atas kontribusi CodeGraff asli yang mereka miliki. Lisensi
 AGPL penerima bersifat permanen kecuali penerima sendiri melanggarnya. Izin
 komersial tanpa copyleft hanya ada jika ketiganya memberikannya bersama secara
 tertulis, dan dapat dicabut. Materi lain tetap membawa hak cipta dan lisensi
@@ -82,7 +82,7 @@ asalnya. Lihat [pemberitahuan pihak ketiga](THIRD_PARTY_NOTICES.md).
 menambahkan satu ketentuan. Organisasi Anda, dihitung bersama organisasi yang
 mengendalikannya, yang dikendalikannya, atau yang berada di bawah pengendalian
 yang sama dengannya,
-memerlukan lisensi komersial untuk penggunaan Harness apa pun (termasuk di
+memerlukan lisensi komersial untuk penggunaan CodeGraff apa pun (termasuk di
 mesin, cloud, CI, dan jaringannya sendiri) jika memenuhi **salah satu** dari:
 
 - telah menghimpun lebih dari **US$500 ribu** secara total dari investor atau
@@ -92,7 +92,7 @@ mesin, cloud, CI, dan jaringannya sendiri) jika memenuhi **salah satu** dari:
   atau dalam periode 12 bulan mana pun.
 
 Perusahaan yang melewati salah satu batas wajib menghubungi kami dalam 5 hari
-kerja. Perorangan selalu memakai Harness di bawah AGPL, berapa pun
+kerja. Perorangan selalu memakai CodeGraff di bawah AGPL, berapa pun
 penghasilannya, begitu pula organisasi yang tidak memenuhi satu pun ketentuan
 ini. Versi hingga v0.2.108 tetap memakai lisensi yang menyertainya saat rilis.
 Ragu? Anggap Anda tercakup dan hubungi [rach@standardharness.com](mailto:rach@standardharness.com).

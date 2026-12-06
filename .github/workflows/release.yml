@@ -324,8 +324,10 @@ jobs:
           # This is a byte-for-byte alias of the notarized, stapled DMG from
           # the macOS job. The stable download link does not change per tag.
           cp "dist/harness-$ver-macos-arm64.dmg" dist/Harness-macos-arm64.dmg
+          cp "dist/harness-$ver-macos-arm64.dmg" dist/CodeGraff-macos-arm64.dmg
           # The stable Windows link the site and the Windows updater use.
           cp "dist/harness-$ver-windows-x86_64.zip" dist/Harness-windows-x86_64.zip
+          cp "dist/harness-$ver-windows-x86_64.zip" dist/CodeGraff-windows-x86_64.zip
           test -f "docs/releases/v$ver.md" \
             || { echo "missing docs/releases/v$ver.md (the release notes)"; exit 1; }
           echo "VERSION=$ver" >> "$GITHUB_ENV"
@@ -353,7 +355,7 @@ jobs:
           printf '%s' "$VERSION" > latest.txt
       - uses: softprops/action-gh-release@v2
         with:
-          name: NanoHarness v${{ env.VERSION }}
+          name: CodeGraff v${{ env.VERSION }}
           body_path: docs/releases/v${{ env.VERSION }}.md
           files: |
             dist/*

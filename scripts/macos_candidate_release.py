@@ -346,7 +346,7 @@ def upload(args: argparse.Namespace) -> None:
         require(notes.is_file(), f"missing release notes: {notes}")
         run(
             "gh", "release", "create", f"v{version}", "-R", REPO, "--draft",
-            "--verify-tag", "--latest=false", "--title", f"Harness v{version} (macOS)", "--notes-file", notes,
+            "--verify-tag", "--latest=false", "--title", f"CodeGraff v{version} (macOS)", "--notes-file", notes,
         )
         release = release_state(version)
     validate_draft_scope(release, version)

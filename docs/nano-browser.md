@@ -13,9 +13,9 @@ native toolbar. Each Browser tab belongs to its conversation. Switching away
 or closing the pane hides its native view; closing the tab destroys it at a
 safe frame boundary.
 
-**Open in Harness** on a link's context menu opens it in a new Browser tab
+**Open in CodeGraff** on a link's context menu opens it in a new Browser tab
 of that conversation; a plain click opens the system browser, except GitHub
-links, which follow **Open GitHub links in Harness** (see
+links, which follow **Open GitHub links in CodeGraff** (see
 [transcript links](transcript-browser-links.md)). Links in a subagent or a
 Markdown file preview keep the containing chat as their owner. Privileged
 schemes, malformed URLs and embedded credentials are rejected; they never fall
