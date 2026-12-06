@@ -55,7 +55,7 @@ const Harness = struct {
         var count: usize = 0;
         for (h.t.ctx.nodes.items) |n| {
             // The composer's message caret (`composer.message_caret`), in the
-            // caret color (Codegraff Dark's gold, not the dusty-blue send).
+            // caret color (Codegraff Dark's brighter orange, not the send accent).
             if (n.content == .none and n.style.absolute and
                 n.style.width == .px and n.style.width.px == composer.message_caret.width and
                 n.style.height == .px and n.style.height.px == 22.75 - 2 * composer.message_caret.inset)

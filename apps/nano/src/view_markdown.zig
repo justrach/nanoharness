@@ -265,12 +265,11 @@ pub fn markdown(c: *ui.Context, colors: theme.Colors, src: []const u8, feedback:
 
 /// The colours inline marks take in a reply. Inline code is set apart by
 /// its face: chip text on the chip wash (Light's amber chips; Codegraff
-/// Dark the same idea in blue over raised). Links read as body text.
+/// Dark the same idea in peach over a dark warm wash). Links read as body text.
 pub fn inlinePalette(colors: theme.Colors) md.Palette {
     const code = if (colors.chip.a > 0) colors.chip else colors.accent;
     const code_bg = if (colors.chip_wash.a > 0) colors.chip_wash else colors.accent_wash;
-    const link = if (@import("themes.zig").snapPolishOn() and colors.glyph[0].a > 0) colors.glyph[0] else colors.text;
-    return .{ .code = code, .code_bg = code_bg, .link = link, .muted = colors.muted };
+    return .{ .code = code, .code_bg = code_bg, .link = colors.text, .muted = colors.muted };
 }
 
 /// Whether a block is part of a list's run: an item, or code in one.
@@ -377,10 +376,7 @@ fn rich(c: *ui.Context, in: md.Inline, style: ui.TextStyle) void {
     // round (`INLINE_CODE_PAD_X`, `INLINE_CODE_INSET_Y`,
     // `INLINE_CODE_RADIUS`; nanoui's `span_box`).
     if (comptime @hasField(ui.TextStyle, "span_box")) {
-        st.span_box = if (@import("themes.zig").snapPolishOn())
-            .{ .pad_x = 1.5, .inset_y = 2.5, .radius = 3.5 }
-        else
-            .{ .pad_x = 2, .inset_y = 2, .radius = 4.5 };
+        st.span_box = .{ .pad_x = 2, .inset_y = 2, .radius = 4.5 };
     }
     if (in.maths.len > 0) return @import("native_math_flow.zig").draw(c, in, st, k.text, rich);
     const spans: []const ui.Span = if (active_veil) |v| blk: {
@@ -605,16 +601,7 @@ fn codeBlock(c: *ui.Context, lang: []const u8, src: []const u8, feedback: *kit.C
     const block_id = c.peekId("code-block");
     const show_source = !can_draw_mermaid or mermaidShowsSource(block_id);
     // GPUI's `border_1` is inside the box: header and code a point in.
-    const fence_r = 10 + @import("themes.zig").snapRadiusDelta();
-    var box = ui.div(c).column().wFull().bg(k.code_bg).rounded(fence_r).border(k.border).borderW(1).p(1).clip();
-    if (@import("themes.zig").snapPolishOn()) {
-        if (c.alloc().alloc(ui.GradientStop, 3)) |stops| {
-            stops[0] = .{ .at = 0, .color = ui.Color.mix(k.code_bg, k.accent, 0.06) };
-            stops[1] = .{ .at = 0.14, .color = k.code_bg };
-            stops[2] = .{ .at = 1, .color = k.code_bg };
-            box = box.gradientStops(stops, null);
-        } else |_| {}
-    }
+    var box = ui.div(c).column().wFull().bg(k.code_bg).rounded(10).border(k.border).borderW(1).p(1).clip();
     defer box.end();
     {
         // `CODE_HEADER_HEIGHT` 28 with its `border_b_1`, the hairline under it.
@@ -1163,7 +1150,7 @@ test "inline code is accent on the accent wash and list markers are accent; task
     try testing.expectEqual(TaskMark.check, taskMark(true));
 }
 
-test "Codegraff Dark inline code is blue-family text on a blue wash over raised, not body text" {
+test "Codegraff Dark inline code is warm chip text on a warm wash over raised, not body text" {
     const testing = std.testing;
     const dark = @import("themes.zig").find("codegraff-dark") orelse return error.Missing;
     const colors = dark.colors;
@@ -1175,7 +1162,7 @@ test "Codegraff Dark inline code is blue-family text on a blue wash over raised,
     try testing.expect(!std.meta.eql(pal.code, colors.accent));
     try testing.expect(!std.meta.eql(pal.code_bg, colors.raised));
     try testing.expect(!std.meta.eql(pal.code_bg, colors.accent_wash));
-    try testing.expect(theme.contrast(pal.code, pal.code_bg) >= 7);
+    try testing.expect(theme.contrast(pal.code, pal.code_bg) >= 9);
     const paint = listPaint(colors);
     try testing.expect(std.meta.eql(paint.marker, colors.accent));
     const aliased = @import("themes.zig").find("graff-moon") orelse return error.Missing;

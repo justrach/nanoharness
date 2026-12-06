@@ -52,7 +52,7 @@ pub const Colors = struct {
     /// Text selection fill (`accent.selection`): a tinted wash, not a recolor.
     selection: Color = .transparent,
     /// Caret and focus ring. Defaults to `accent` when unset. Codegraff Dark
-    /// uses Light's gold here while send stays dusty blue.
+    /// uses a brighter orange here while send stays the Flame robin accent.
     caret: Color = .transparent,
     /// The snake spinner's three rows: accent lighter, accent, deeper.
     glyph: [3]Color,

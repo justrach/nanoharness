@@ -805,6 +805,9 @@ test "Settings › Appearance: the dark theme's picker lists the dark themes, an
     try testing.expect(h.t.containsText("D\u{200A}A\u{200A}R\u{200A}K"));
     try testing.expect(h.t.hasText("Dracula"));
     try testing.expect(!h.t.hasText("Graff Moon"));
+    try testing.expect(!h.t.hasText("Flame robin"));
+    try testing.expect(!h.t.hasText("Indigo Dusk"));
+    try testing.expect(!h.t.hasText("Ember OLED"));
     // A light theme isn't among the dark ones.
     try testing.expect(!h.t.hasText("Catppuccin Latte"));
     try h.t.clickText("Dracula");
@@ -819,7 +822,7 @@ test "Settings › Appearance: the dark theme's picker lists the dark themes, an
     try testing.expectEqualStrings("codegraff-light", h.a.settings.themeId(false));
 }
 
-test "the default dark theme paints chips as blue-family text on a blue wash" {
+test "the default dark theme paints chips as warm chip text on a warm wash" {
     var h: Harness = undefined;
     try h.init();
     defer h.deinit();
@@ -831,7 +834,7 @@ test "the default dark theme paints chips as blue-family text on a blue wash" {
     try testing.expect(std.meta.eql(pal.code_bg, dark.colors.chip_wash));
     try testing.expect(!std.meta.eql(pal.code, dark.colors.text));
     try testing.expect(!std.meta.eql(pal.code_bg, dark.colors.raised));
-    try testing.expect(theme.contrast(pal.code, pal.code_bg) >= 7);
+    try testing.expect(theme.contrast(pal.code, pal.code_bg) >= 9);
 }
 
 test "a saved graff-moon selection aliases to Codegraff Dark" {
@@ -855,7 +858,7 @@ test "a saved graff-moon selection aliases to Codegraff Dark" {
     try testing.expect(std.meta.eql(pal.code_bg, dark.colors.chip_wash));
     try testing.expect(!std.meta.eql(pal.code, dark.colors.text));
     try testing.expect(!std.meta.eql(pal.code_bg, dark.colors.raised));
-    try testing.expect(theme.contrast(pal.code, pal.code_bg) >= 7);
+    try testing.expect(theme.contrast(pal.code, pal.code_bg) >= 9);
 }
 
 test "a session dragged from the sidebar onto the right target opens in a new pane to the right" {

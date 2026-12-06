@@ -43,19 +43,19 @@ final class ThemeStoreTests: XCTestCase {
         XCTAssertNil(store.preferredScheme, "System mode leaves the scheme to the device")
     }
 
-    func testCodegraffDarkPaintsTintedBlueChips() {
+    func testCodegraffDarkPaintsTintedWarmChips() {
         let codegraff = ThemeCatalog.builtin.variant("codegraff-dark")!
-        XCTAssertEqual(codegraff.colors.background, HexColor("#231f2d")!)
-        XCTAssertEqual(codegraff.colors.shell, HexColor("#282433")!)
-        XCTAssertEqual(codegraff.colors.raised, HexColor("#2e2a3a")!)
-        XCTAssertEqual(codegraff.colors.text, HexColor("#eae6df")!)
-        XCTAssertEqual(codegraff.colors.textMuted, HexColor("#afabba")!)
-        XCTAssertEqual(codegraff.accent.primary, HexColor("#8693bb")!)
-        XCTAssertEqual(codegraff.accent.chip, HexColor("#c4ceee")!)
-        XCTAssertEqual(codegraff.accent.caret, HexColor("#c9a46e")!)
+        XCTAssertEqual(codegraff.colors.background, HexColor("#000000")!)
+        XCTAssertEqual(codegraff.colors.shell, HexColor("#100f0e")!)
+        XCTAssertEqual(codegraff.colors.raised, HexColor("#1A1816")!)
+        XCTAssertEqual(codegraff.colors.text, HexColor("#FAF8F3")!)
+        XCTAssertEqual(codegraff.colors.textMuted, HexColor("#B4A99F")!)
+        XCTAssertEqual(codegraff.accent.primary, HexColor("#ED8723")!)
+        XCTAssertEqual(codegraff.accent.chip, HexColor("#F5D8BF")!)
+        XCTAssertEqual(codegraff.accent.caret, HexColor("#F78B2C")!)
         XCTAssertNotEqual(codegraff.accent.caret, codegraff.accent.primary)
-        XCTAssertEqual(codegraff.colors.danger, HexColor("#c3989f")!)
-        XCTAssertEqual(codegraff.colors.success, HexColor("#99b5b8")!)
+        XCTAssertEqual(codegraff.colors.danger, HexColor("#b98086")!)
+        XCTAssertEqual(codegraff.colors.success, HexColor("#8ec3c5")!)
         let darkPal = ThemePalette(codegraff)
         let darkWash = codegraff.colors.raised.overlaid(with: codegraff.accent.primary.withAlpha(31.0 / 255.0))
         XCTAssertEqual(darkPal.inlineCodeText, codegraff.accent.chip!.color)
@@ -65,7 +65,7 @@ final class ThemeStoreTests: XCTestCase {
         XCTAssertNotEqual(darkPal.inlineCodeWash, codegraff.accent.wash.color)
         XCTAssertGreaterThanOrEqual(
             Theme.contrastRatio(UIColor(darkPal.inlineCodeText), UIColor(darkPal.inlineCodeWash)),
-            7.0)
+            9.0)
         XCTAssertEqual(ThemeStore.defaultDark, "codegraff-dark")
     }
 
