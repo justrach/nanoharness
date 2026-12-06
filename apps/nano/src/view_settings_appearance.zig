@@ -1099,8 +1099,8 @@ test "appearance: a row that only says a setting can't change is gone" {
     for ([_][]const u8{ "Terminal font", "Code & diff font", "Choose image", "Fixture UI", "Fixture Terminal", "Fixture Code", "13 px", "12.5 px", "Cycle size · 16 px" }) |label| {
         try testing.expect(!f.t.hasText(label));
     }
-    try testing.expect(!f.t.containsText("CodeGraff"));
-    try testing.expect(!f.t.containsText("CodeGraff Nano"));
+    try testing.expect(!f.t.containsText("NanoHarness"));
+    try testing.expect(!f.t.containsText("Harness Nano"));
     try testing.expect(!f.t.containsText("can't be changed"));
 }
 

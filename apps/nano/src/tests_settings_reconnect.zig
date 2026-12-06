@@ -38,7 +38,7 @@ test "perceived speed: Usage opened offline loads once the engine connects" {
         \\ {"runtime":"Harness","model":"sample-reconnect-model","inputTokens":1200,"outputTokens":300}]}}
     );
     try testing.expect(h.a.view.usage.phase == .ready);
-    try testing.expect(h.t.containsText("sample-reconnect-model (Harness)"));
+    try testing.expect(h.t.containsText("sample-reconnect-model (CodeGraff)"));
     try testing.expect(!h.t.containsText("Engine not connected"));
 }
 
