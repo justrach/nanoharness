@@ -189,6 +189,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--asset-base", help="URL prefix to download assets from")
     ap.add_argument("--app-tarball")
     ap.add_argument("--updates-host", default=UPDATES_HOST)
+    ap.add_argument("--waivers", default=WAIVERS, help="waiver file (default: scripts/update-compat-waivers.json)")
     a = ap.parse_args(argv)
     if a.manifest:
         manifest = json.load(open(a.manifest, encoding="utf-8"))
@@ -209,7 +210,8 @@ def main(argv: list[str] | None = None) -> int:
                 return None
     else:
         ap.error("need --assets or --asset-base")
-    errors, warnings = check(manifest, a.version, hash_of, release_verify_key(a.updates_host), a.app_tarball)
+    errors, warnings = check(manifest, a.version, hash_of, release_verify_key(a.updates_host), a.app_tarball,
+                             load_waivers(a.waivers))
     for w in warnings:
         print(f"warning: {w}")
     for e in errors:
