@@ -323,11 +323,40 @@ if ! python3 -c 'import dmgbuild' 2>/dev/null &&
   PY_BIN="$OUT_DIR/dmgbuild-venv/bin/python"
 fi
 
+# dmgbuild writes `.VolumeIcon.icns` to `/Volumes/CodeGraff`. A leftover
+# read-only mount at that path (self-hosted Mac, including Codegraff GUI
+# sync, which uses this same script) makes that copy raise PermissionError.
+# Detach any /Volumes/CodeGraff* image before building, and again if the
+# build fails, so a stale volume cannot capture the next run.
+detach_stale_codegraff_volumes() {
+  local mp p info
+  if ! command -v hdiutil >/dev/null 2>&1; then
+    return 0
+  fi
+  info="$(hdiutil info 2>/dev/null || true)"
+  while IFS= read -r mp; do
+    [[ -n "$mp" ]] || continue
+    echo "detaching leftover DMG volume: $mp"
+    hdiutil detach -force "$mp" >/dev/null 2>&1 || true
+  done < <(printf '%s\n' "$info" | python3 "$ROOT/scripts/macos_dmg_volume.py" --from-hdiutil || true)
+  (
+    shopt -s nullglob
+    for p in /Volumes/CodeGraff*; do
+      echo "detaching leftover DMG volume: $p"
+      hdiutil detach -force "$p" >/dev/null 2>&1 || true
+    done
+  )
+  return 0
+}
+
 # Pair the 1x/2x background renders into a hidpi tiff so the artwork stays
 # crisp on retina displays.
 BG_TIFF="$OUT_DIR/dmg-background.tiff"
 tiffutil -cathidpicheck "$ROOT/dist/macos/dmg-background.png" \
   "$ROOT/dist/macos/dmg-background@2x.png" -out "$BG_TIFF" >/dev/null 2>&1
+
+detach_stale_codegraff_volumes
+trap 'detach_stale_codegraff_volumes' EXIT
 
 APP="$APP" DMG="$DMG" BG_TIFF="$BG_TIFF" "$PY_BIN" - <<'PY'
 import os
@@ -357,6 +386,8 @@ dmgbuild.build_dmg(
     },
 )
 PY
+trap - EXIT
+detach_stale_codegraff_volumes
 rm -f "$BG_TIFF"
 if [[ -n "${CODESIGN_IDENTITY:-}" ]]; then
   # Gatekeeper assesses the dmg's own signature too, not just the app inside.
