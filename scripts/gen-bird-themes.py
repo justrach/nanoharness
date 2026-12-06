@@ -228,7 +228,6 @@ def build(bird: dict, chip_style: str) -> dict:
             ],
         },
         "snapFocusRing": 2,
-        "snapPolish": "polished",
     }
     if chip_style == "loud":
         overlay["accent"]["chipWash"] = chip_wash_hex

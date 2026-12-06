@@ -99,8 +99,7 @@
         "#FAF8F3"
       ]
     },
-    "snapFocusRing": 2,
-    "snapPolish": "polished"
+    "snapFocusRing": 2
   },
   "bird-2-bullocks-oriole": {
     "id": "codegraff-dark",
@@ -201,8 +200,7 @@
         "#FAF8F3"
       ]
     },
-    "snapFocusRing": 2,
-    "snapPolish": "polished"
+    "snapFocusRing": 2
   },
   "bird-3-hooded-oriole": {
     "id": "codegraff-dark",
@@ -303,8 +301,7 @@
         "#F6F3EB"
       ]
     },
-    "snapFocusRing": 2,
-    "snapPolish": "polished"
+    "snapFocusRing": 2
   },
   "bird-4-american-redstart": {
     "id": "codegraff-dark",
@@ -405,8 +402,7 @@
         "#FAF8F3"
       ]
     },
-    "snapFocusRing": 2,
-    "snapPolish": "polished"
+    "snapFocusRing": 2
   },
   "bird-5-blackburnian-warbler": {
     "id": "codegraff-dark",
@@ -507,8 +503,7 @@
         "#FAF8F3"
       ]
     },
-    "snapFocusRing": 2,
-    "snapPolish": "polished"
+    "snapFocusRing": 2
   },
   "bird-6-black-headed-grosbeak": {
     "id": "codegraff-dark",
@@ -609,8 +604,7 @@
         "#F1F1F5"
       ]
     },
-    "snapFocusRing": 2,
-    "snapPolish": "polished"
+    "snapFocusRing": 2
   },
   "bird-7-spotted-towhee": {
     "id": "codegraff-dark",
@@ -711,8 +705,7 @@
         "#F2F0F0"
       ]
     },
-    "snapFocusRing": 2,
-    "snapPolish": "polished"
+    "snapFocusRing": 2
   },
   "bird-8-varied-thrush": {
     "id": "codegraff-dark",
@@ -813,8 +806,7 @@
         "#F4F0EB"
       ]
     },
-    "snapFocusRing": 2,
-    "snapPolish": "polished"
+    "snapFocusRing": 2
   },
   "bird-9-flame-robin": {
     "id": "codegraff-dark",
@@ -915,8 +907,7 @@
         "#FAF8F3"
       ]
     },
-    "snapFocusRing": 2,
-    "snapPolish": "polished"
+    "snapFocusRing": 2
   },
   "bird-10-guianan-cock-of-the-rock": {
     "id": "codegraff-dark",
@@ -1017,8 +1008,7 @@
         "#FAF8F3"
       ]
     },
-    "snapFocusRing": 2,
-    "snapPolish": "polished"
+    "snapFocusRing": 2
   },
   "bird-1-baltimore-oriole-loud": {
     "id": "codegraff-dark",
@@ -1120,7 +1110,6 @@
         "#FAF8F3"
       ]
     },
-    "snapFocusRing": 2,
-    "snapPolish": "polished"
+    "snapFocusRing": 2
   }
 }
