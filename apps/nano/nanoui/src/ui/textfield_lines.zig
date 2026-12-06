@@ -208,7 +208,7 @@ pub fn draw(c: *Context, s: []const u8, e: *EditState, style: types.TextStyle, l
             // A selection across the line's end covers a space's width past it.
             const past: f32 = if (hi > l.stop or (hi == l.stop and l.stop < s.len)) 4 else 0;
             const x1 = caretX(c, s, style, l, @min(hi, l.end)) + past;
-            if (x1 > x0) _ = c.leaf(.{ .absolute = true, .width = .{ .px = x1 - x0 }, .height = .{ .px = lh }, .radius = 2, .background = th.accent.alpha(0.3), .offset = .{ .x = x0, .y = y } }, .none, null);
+            if (x1 > x0) _ = c.leaf(.{ .absolute = true, .width = .{ .px = x1 - x0 }, .height = .{ .px = lh }, .radius = 2, .background = th.selection, .offset = .{ .x = x0, .y = y } }, .none, null);
         }
         if (l.end > l.start) _ = c.leaf(.{ .absolute = true, .offset = .{ .y = y } }, .{ .text = .{ .str = s[l.start..l.end], .style = style, .color = th.text } }, null);
         if (focused) if (e.marked) |m| if (m[1] > l.start and m[0] < l.stop) {
