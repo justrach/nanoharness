@@ -86,6 +86,49 @@ class MountMatcherTests(unittest.TestCase):
         self.assertEqual(result.stdout.splitlines(), ["/Volumes/CodeGraff", "/Volumes/CodeGraff 1"])
         self.assertEqual(result.stderr, "")
 
+    def test_well_known_paths_include_numbered_leftovers(self) -> None:
+        paths = vol.well_known_codegraff_mounts()
+        self.assertEqual(paths[0], "/Volumes/CodeGraff")
+        self.assertIn("/Volumes/CodeGraff 1", paths)
+        self.assertIn("/Volumes/CodeGraff 5", paths)
+
+    def test_plist_selects_codegraff_mounts_only(self) -> None:
+        import plistlib
+
+        blob = plistlib.dumps({
+            "images": [
+                {"system-entities": [
+                    {"dev-entry": "/dev/disk4"},
+                    {"dev-entry": "/dev/disk4s1", "mount-point": "/Volumes/CodeGraff"},
+                ]},
+                {"system-entities": [
+                    {"dev-entry": "/dev/disk5s1", "mount-point": "/Volumes/Applications"},
+                ]},
+                {"system-entities": [
+                    {"dev-entry": "/dev/disk6s1", "mount-point": "/Volumes/CodeGraff 1"},
+                ]},
+            ]
+        })
+        self.assertEqual(
+            vol.mount_points_from_hdiutil_plist(blob),
+            ["/Volumes/CodeGraff", "/Volumes/CodeGraff 1"],
+        )
+        self.assertEqual(vol.mount_points_from_hdiutil_plist(b"not a plist"), [])
+
+    def test_attach_args_insert_mountroot(self) -> None:
+        self.assertEqual(
+            vol.hdiutil_attach_args("attach", ("-nobrowse", "tmp.dmg"), "/tmp/dmg-mnt"),
+            ("-mountroot", "/tmp/dmg-mnt", "-nobrowse", "tmp.dmg"),
+        )
+        self.assertEqual(
+            vol.hdiutil_attach_args("attach", ("-mountroot", "/keep", "tmp.dmg"), "/tmp/dmg-mnt"),
+            ("-mountroot", "/keep", "tmp.dmg"),
+        )
+        self.assertEqual(
+            vol.hdiutil_attach_args("info", (), "/tmp/dmg-mnt"),
+            (),
+        )
+
 
 class PackageMacosWiringTests(unittest.TestCase):
     def setUp(self) -> None:
@@ -109,6 +152,11 @@ class PackageMacosWiringTests(unittest.TestCase):
     def test_user_visible_volume_name_stays_codegraff(self) -> None:
         self.assertIn('volume_name="CodeGraff"', self.src)
         self.assertNotIn('volume_name="Harness"', self.src)
+
+    def test_dmgbuild_attach_uses_private_mountroot(self) -> None:
+        self.assertIn('DMG_MOUNTROOT="$OUT_DIR/dmg-mnt"', self.src)
+        self.assertIn("hdiutil_attach_args", self.src)
+        self.assertIn("--well-known", self.src)
 
     def test_release_and_gui_sync_use_the_same_packaging_script(self) -> None:
         sync = SYNC.read_text(encoding="utf-8")

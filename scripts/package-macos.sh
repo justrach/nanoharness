@@ -323,27 +323,37 @@ if ! python3 -c 'import dmgbuild' 2>/dev/null &&
   PY_BIN="$OUT_DIR/dmgbuild-venv/bin/python"
 fi
 
-# dmgbuild writes `.VolumeIcon.icns` to `/Volumes/CodeGraff`. A leftover
-# read-only mount at that path (self-hosted Mac, including Codegraff GUI
-# sync, which uses this same script) makes that copy raise PermissionError.
-# Detach any /Volumes/CodeGraff* image before building, and again if the
-# build fails, so a stale volume cannot capture the next run.
+# dmgbuild writes `.VolumeIcon.icns` onto the attached volume. A leftover
+# read-only /Volumes/CodeGraff (self-hosted Mac, including Codegraff GUI
+# sync) makes that copy raise PermissionError. Detach well-known paths even
+# when `hdiutil info` lists none, and attach the build image under a private
+# mountroot so packaging never opens /Volumes/CodeGraff.
 detach_stale_codegraff_volumes() {
-  local mp p info
+  local mp p info plist
   if ! command -v hdiutil >/dev/null 2>&1; then
     return 0
   fi
+  echo "detaching leftover CodeGraff DMG volumes"
+  ls -la /Volumes 2>/dev/null || true
   info="$(hdiutil info 2>/dev/null || true)"
+  plist="$(hdiutil info -plist 2>/dev/null || true)"
   while IFS= read -r mp; do
     [[ -n "$mp" ]] || continue
     echo "detaching leftover DMG volume: $mp"
     hdiutil detach -force "$mp" >/dev/null 2>&1 || true
-  done < <(printf '%s\n' "$info" | python3 "$ROOT/scripts/macos_dmg_volume.py" --from-hdiutil || true)
+    diskutil unmount force "$mp" >/dev/null 2>&1 || true
+  done < <(
+    { printf '%s\n' "$info" | python3 "$ROOT/scripts/macos_dmg_volume.py" --from-hdiutil || true
+      printf '%s' "$plist" | python3 "$ROOT/scripts/macos_dmg_volume.py" --from-hdiutil-plist || true
+      python3 "$ROOT/scripts/macos_dmg_volume.py" --well-known || true
+    } | awk 'NF && !seen[$0]++'
+  )
   (
     shopt -s nullglob
     for p in /Volumes/CodeGraff*; do
       echo "detaching leftover DMG volume: $p"
       hdiutil detach -force "$p" >/dev/null 2>&1 || true
+      diskutil unmount force "$p" >/dev/null 2>&1 || true
     done
   )
   return 0
@@ -358,9 +368,35 @@ tiffutil -cathidpicheck "$ROOT/dist/macos/dmg-background.png" \
 detach_stale_codegraff_volumes
 trap 'detach_stale_codegraff_volumes' EXIT
 
-APP="$APP" DMG="$DMG" BG_TIFF="$BG_TIFF" "$PY_BIN" - <<'PY'
+DMG_MOUNTROOT="$OUT_DIR/dmg-mnt"
+mkdir -p "$DMG_MOUNTROOT"
+APP="$APP" DMG="$DMG" BG_TIFF="$BG_TIFF" DMG_MOUNTROOT="$DMG_MOUNTROOT" ROOT="$ROOT" "$PY_BIN" - <<'PY'
+import importlib.util
 import os
 import dmgbuild
+
+# dmgbuild 1.6 attaches at /Volumes/<volume_name>. A leftover CodeGraff
+# volume that bash did not list still captures that path. Point attach at a
+# private mountroot; the HFS volume name stays CodeGraff.
+mountroot = os.environ["DMG_MOUNTROOT"]
+spec = importlib.util.spec_from_file_location(
+    "macos_dmg_volume",
+    os.path.join(os.environ["ROOT"], "scripts/macos_dmg_volume.py"),
+)
+vol = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(vol)
+try:
+    from dmgbuild import core as dmg_core
+except ImportError:
+    dmg_core = None
+if dmg_core is not None and hasattr(dmg_core, "hdiutil"):
+    _hdiutil = dmg_core.hdiutil
+
+    def hdiutil(cmd, *args, **kwargs):
+        return _hdiutil(cmd, *vol.hdiutil_attach_args(cmd, args, mountroot), **kwargs)
+
+    dmg_core.hdiutil = hdiutil
+    print("dmgbuild attach mountroot:", mountroot)
 
 app = os.environ["APP"]
 dmgbuild.build_dmg(
@@ -388,6 +424,7 @@ dmgbuild.build_dmg(
 PY
 trap - EXIT
 detach_stale_codegraff_volumes
+rm -rf "$DMG_MOUNTROOT"
 rm -f "$BG_TIFF"
 if [[ -n "${CODESIGN_IDENTITY:-}" ]]; then
   # Gatekeeper assesses the dmg's own signature too, not just the app inside.
