@@ -303,6 +303,7 @@ jobs:
           sparse-checkout: |
             docs/releases
             scripts
+            apps/nano/src/updates_host.zig
       - uses: actions/download-artifact@v4
         with:
           path: dist
@@ -353,6 +354,15 @@ jobs:
           jq -e '.sig | type == "string" and length == 128' manifest.json >/dev/null \
             || { echo "::error::manifest.json missing 128-char hex Ed25519 sig"; exit 1; }
           printf '%s' "$VERSION" > latest.txt
+      # Nothing is published until the updaters already in the wild can match
+      # and install from this manifest (scripts/check_update_feed.py).
+      - name: update compatibility gate
+        run: |
+          set -euo pipefail
+          python3 -m pip install --quiet cryptography
+          python3 scripts/check_update_feed.py \
+            --manifest manifest.json --version "$VERSION" --assets dist \
+            --app-tarball "dist/harness-$VERSION-macos-arm64-app.tar.gz"
       - uses: softprops/action-gh-release@v2
         with:
           name: CodeGraff v${{ env.VERSION }}
@@ -376,3 +386,22 @@ jobs:
           printf '%s' "$VERSION" > latest.txt
           npx wrangler@4 r2 object put harness-releases/latest.txt \
             --file latest.txt --remote
+      # Re-check what clients will actually download, once it is live.
+      - name: verify the published feed
+        run: |
+          set -euo pipefail
+          base="https://github.com/$GITHUB_REPOSITORY/releases/download/v$VERSION"
+          python3 scripts/check_update_feed.py \
+            --manifest-url "$base/manifest.json" --version "$VERSION" --asset-base "$base"
+          if [ -n "${CLOUDFLARE_API_TOKEN:-}" ]; then
+            for attempt in 1 2 3 4 5; do
+              if python3 scripts/check_update_feed.py \
+                  --manifest-url "https://edge.codegraff.com/releases/manifest.json?v=$VERSION-$attempt" \
+                  --version "$VERSION" --asset-base "https://edge.codegraff.com/releases"; then
+                exit 0
+              fi
+              sleep 30
+            done
+            echo "::error::the edge feed does not serve v$VERSION correctly"
+            exit 1
+          fi
