@@ -804,6 +804,10 @@ test "Settings › Appearance: the dark theme's picker lists the dark themes, an
     try testing.expectEqual(@as(?bool, true), h.a.view.theme_menu);
     try testing.expect(h.t.containsText("D\u{200A}A\u{200A}R\u{200A}K"));
     try testing.expect(h.t.hasText("Dracula"));
+    try testing.expect(!h.t.hasText("Graff Moon"));
+    try testing.expect(!h.t.hasText("Flame robin"));
+    try testing.expect(!h.t.hasText("Indigo Dusk"));
+    try testing.expect(!h.t.hasText("Ember OLED"));
     // A light theme isn't among the dark ones.
     try testing.expect(!h.t.hasText("Catppuccin Latte"));
     try h.t.clickText("Dracula");
@@ -816,6 +820,45 @@ test "Settings › Appearance: the dark theme's picker lists the dark themes, an
     // The trigger names it now, and the light theme stays Codegraff's.
     try testing.expect(h.t.hasText("Dracula"));
     try testing.expectEqualStrings("codegraff-light", h.a.settings.themeId(false));
+}
+
+test "the default dark theme paints chips as warm chip text on a warm wash" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    const theme = @import("theme.zig");
+    try testing.expectEqualStrings("codegraff-dark", h.a.settings.themeId(true));
+    const dark = @import("themes.zig").find("codegraff-dark").?;
+    const pal = @import("view_markdown.zig").inlinePalette(theme.colors(true));
+    try testing.expect(std.meta.eql(pal.code, dark.colors.chip));
+    try testing.expect(std.meta.eql(pal.code_bg, dark.colors.chip_wash));
+    try testing.expect(!std.meta.eql(pal.code, dark.colors.text));
+    try testing.expect(!std.meta.eql(pal.code_bg, dark.colors.raised));
+    try testing.expect(theme.contrast(pal.code, pal.code_bg) >= 9);
+}
+
+test "a saved graff-moon selection aliases to Codegraff Dark" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    const theme = @import("theme.zig");
+    defer {
+        theme.light_id = "codegraff-light";
+        theme.dark_id = "codegraff-dark";
+    }
+    h.a.settings.setTheme(true, "graff-moon");
+    try testing.expectEqualStrings("codegraff-dark", h.a.settings.themeId(true));
+    theme.dark_id = h.a.settings.themeId(true);
+    try testing.expectEqualStrings("codegraff-light", h.a.settings.themeId(false));
+    const dark = @import("themes.zig").find("graff-moon").?;
+    try testing.expectEqualStrings("codegraff-dark", dark.id);
+    try testing.expectEqual(dark.colors.shell, theme.colors(true).shell);
+    const pal = @import("view_markdown.zig").inlinePalette(theme.colors(true));
+    try testing.expect(std.meta.eql(pal.code, dark.colors.chip));
+    try testing.expect(std.meta.eql(pal.code_bg, dark.colors.chip_wash));
+    try testing.expect(!std.meta.eql(pal.code, dark.colors.text));
+    try testing.expect(!std.meta.eql(pal.code_bg, dark.colors.raised));
+    try testing.expect(theme.contrast(pal.code, pal.code_bg) >= 9);
 }
 
 test "a session dragged from the sidebar onto the right target opens in a new pane to the right" {

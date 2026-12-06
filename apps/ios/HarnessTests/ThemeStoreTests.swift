@@ -1,4 +1,5 @@
 import XCTest
+import SwiftUI
 @testable import Harness
 
 final class ThemeStoreTests: XCTestCase {
@@ -18,6 +19,9 @@ final class ThemeStoreTests: XCTestCase {
         XCTAssertNotNil(catalog.variant("opencodex-dark"))
         XCTAssertNotNil(catalog.variant("codegraff-dark"))
         XCTAssertNotNil(catalog.variant("harnesser-light"))
+        XCTAssertNil(catalog.variant("graff-moon"))
+        XCTAssertEqual(catalog.variant("codegraff-dark")?.name, "Codegraff Dark")
+        XCTAssertEqual(catalog.variant("codegraff-dark")?.appearance, .dark)
     }
 
     func testHexColorsDecodeEveryCssLength() {
@@ -37,6 +41,46 @@ final class ThemeStoreTests: XCTestCase {
         XCTAssertEqual(store.selectedId(for: .dark), "codegraff-dark")
         XCTAssertEqual(store.selectedId(for: .light), "codegraff-light")
         XCTAssertNil(store.preferredScheme, "System mode leaves the scheme to the device")
+    }
+
+    func testCodegraffDarkPaintsTintedWarmChips() {
+        let codegraff = ThemeCatalog.builtin.variant("codegraff-dark")!
+        XCTAssertEqual(codegraff.colors.background, HexColor("#000000")!)
+        XCTAssertEqual(codegraff.colors.shell, HexColor("#100f0e")!)
+        XCTAssertEqual(codegraff.colors.raised, HexColor("#1A1816")!)
+        XCTAssertEqual(codegraff.colors.text, HexColor("#FAF8F3")!)
+        XCTAssertEqual(codegraff.colors.textMuted, HexColor("#B4A99F")!)
+        XCTAssertEqual(codegraff.accent.primary, HexColor("#ED8723")!)
+        XCTAssertEqual(codegraff.accent.chip, HexColor("#F5D8BF")!)
+        XCTAssertEqual(codegraff.accent.caret, HexColor("#F78B2C")!)
+        XCTAssertNotEqual(codegraff.accent.caret, codegraff.accent.primary)
+        XCTAssertEqual(codegraff.colors.danger, HexColor("#b98086")!)
+        XCTAssertEqual(codegraff.colors.success, HexColor("#8ec3c5")!)
+        let darkPal = ThemePalette(codegraff)
+        let darkWash = codegraff.colors.raised.overlaid(with: codegraff.accent.primary.withAlpha(31.0 / 255.0))
+        XCTAssertEqual(darkPal.inlineCodeText, codegraff.accent.chip!.color)
+        XCTAssertEqual(darkPal.inlineCodeWash, darkWash.color)
+        XCTAssertNotEqual(darkPal.inlineCodeText, codegraff.colors.text.color)
+        XCTAssertNotEqual(darkPal.inlineCodeWash, codegraff.colors.raised.color)
+        XCTAssertNotEqual(darkPal.inlineCodeWash, codegraff.accent.wash.color)
+        XCTAssertGreaterThanOrEqual(
+            Theme.contrastRatio(UIColor(darkPal.inlineCodeText), UIColor(darkPal.inlineCodeWash)),
+            9.0)
+        XCTAssertEqual(ThemeStore.defaultDark, "codegraff-dark")
+    }
+
+    func testSavedGraffMoonAliasesToCodegraffDark() {
+        let defaults = freshDefaults()
+        defaults.set("dark", forKey: "theme.mode")
+        defaults.set("graff-moon", forKey: "theme.dark")
+        let store = ThemeStore(defaults: defaults)
+        XCTAssertEqual(store.active.id, "codegraff-dark")
+        XCTAssertEqual(store.selectedId(for: .dark), "codegraff-dark")
+        XCTAssertEqual(ThemeStore.canonicalId("graff-moon"), "codegraff-dark")
+
+        store.applyDesktop(DesktopAppearance(mode: "dark", light: "codegraff-light", dark: "graff-moon"))
+        XCTAssertEqual(store.active.id, "codegraff-dark")
+        XCTAssertEqual(store.selectedId(for: .dark), "codegraff-dark")
     }
 
     func testPinnedModesResolveTheirVariantAndPersist() {

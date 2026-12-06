@@ -36,8 +36,24 @@ pub const Colors = struct {
     accent: Color,
     accent_strong: Color,
     on_accent: Color,
-    /// Accent behind inline code and selections.
+    /// Accent behind search matches. Inline code uses `chip` on `chip_wash`
+    /// instead: Light's amber chips, and the dark mirror of those chips
+    /// (a translucent accent tint over raised, with brighter accent-hue text).
     accent_wash: Color,
+    /// Inline code chip text. Defaults to `accent`. Codegraff Dark uses a
+    /// lighter blue than send so chips stay 7:1 on the wash.
+    chip: Color = .transparent,
+    /// Inline code chip fill. Defaults to `accent_wash`. Codegraff Dark
+    /// composites a Light-alpha accent tint over the raised surface.
+    chip_wash: Color = .transparent,
+    /// Legacy opt-in for body text on raised. Bundled Codegraff Dark no
+    /// longer sets this; it uses tinted chips like Light.
+    inline_on_raised: bool = false,
+    /// Text selection fill (`accent.selection`): a tinted wash, not a recolor.
+    selection: Color = .transparent,
+    /// Caret and focus ring. Defaults to `accent` when unset. Codegraff Dark
+    /// uses a brighter orange here while send stays the Flame robin accent.
+    caret: Color = .transparent,
     /// The snake spinner's three rows: accent lighter, accent, deeper.
     glyph: [3]Color,
     danger: Color,
@@ -50,7 +66,7 @@ pub const Colors = struct {
     border_strong: Color,
     /// element_hover: a control under the pointer.
     hover: Color,
-    /// The selected session row: wash(.11) dark, wash(.06) light.
+    /// The selected session row: the same tinted accent wash as text selection.
     selected: Color,
     user_bubble: Color,
     /// The composer's fill: `input` flattened on the background.
@@ -97,6 +113,11 @@ pub const Colors = struct {
     /// the input tint toward white; dark ones keep the raised input.
     pub fn pill(k: Colors) Color {
         return if (k.dark) k.composer else k.composer.mix(white, 0.82);
+    }
+
+    /// Caret and focus: the authored caret, or the accent when unset.
+    pub fn caretColor(k: Colors) Color {
+        return if (k.caret.a > 0) k.caret else k.accent;
     }
 
     /// Words and glyphs on an accent fill (`on_primary_accent`): the
@@ -182,6 +203,9 @@ pub fn fallback(dark: bool) Colors {
             .accent_strong = accent,
             .on_accent = black,
             .accent_wash = accent.alpha(0.22),
+            .chip = accent,
+            .chip_wash = accent.alpha(0.22),
+            .selection = accent.alpha(0.28),
             .glyph = .{ .hex(0xeebd73), accent, .hex(0xbe8632) },
             .danger = .hex(0xd2674f),
             .danger_muted = .hex(0xda8c78),
@@ -224,6 +248,9 @@ pub fn fallback(dark: bool) Colors {
         .accent_strong = accent,
         .on_accent = black,
         .accent_wash = accent.alpha(0.12),
+        .chip = accent,
+        .chip_wash = accent.alpha(0.12),
+        .selection = accent.alpha(0.28),
         .glyph = .{ .hex(0xd09346), accent, .hex(0x935d18) },
         .danger = .hex(0xb14228),
         .danger_muted = .hex(0x873622),
@@ -293,6 +320,8 @@ pub fn ui(dark: bool) nanoui.ui.Theme {
     t.muted = k.muted;
     t.border = k.border;
     t.accent = k.accent;
+    t.selection = if (k.selection.a > 0) k.selection else k.accent.alpha(0.28);
+    t.caret = if (k.caret.a > 0) k.caret else k.accent;
     const adj = @import("model_color.zig").adjustLightnessOklch(k.accent.r, k.accent.g, k.accent.b, if (dark) 0.06 else -0.06);
     t.accent_hover = .{ .r = adj.r, .g = adj.g, .b = adj.b, .a = k.accent.a };
     t.accent_text = k.onAccent();

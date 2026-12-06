@@ -1462,7 +1462,7 @@ fn search(c: *ui.Context, a: *App, k: theme.Colors) void {
             ui.text(c, if (query.len > 0) query else placeholder, .{ .size = 14, .weight = .medium, .line_height = 22.75, .color = if (query.len > 0) k.text else k.faint });
         } else {
             const at = c.nodes.items.len;
-            const r = ui.textField(c, &p.query, .{ .placeholder = placeholder, .placeholder_color = k.faint, .width = .fill, .bare = true, .size = 14, .weight = .medium, .line_height = 22.75, .caret = @import("view_composer.zig").message_caret, .caret_color = k.accent });
+            const r = ui.textField(c, &p.query, .{ .placeholder = placeholder, .placeholder_color = k.faint, .width = .fill, .bare = true, .size = 14, .weight = .medium, .line_height = 22.75, .caret = @import("view_composer.zig").message_caret, .caret_color = k.caretColor() });
             const id = c.node(@intCast(at)).id;
             if (p.focus or c.focus != id) {
                 c.focus = id;

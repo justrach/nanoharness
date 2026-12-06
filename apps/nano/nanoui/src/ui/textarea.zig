@@ -111,7 +111,7 @@ pub fn textArea(c: *Context, buffer: *tf.TextBuffer, opts: AreaOptions) tf.Resul
     if (!opts.bare) {
         const focus_t = c.animate(it.id, 0, if (it.focused) 1 else 0, 20);
         const n = c.node(i);
-        n.style.border = th.border.mix(th.accent, focus_t);
+        n.style.border = th.border.mix(th.caret, focus_t);
         n.style.border_width = 1 + focus_t;
     }
     var result: tf.Result = .{ .focused = it.focused };
@@ -227,7 +227,7 @@ pub fn textArea(c: *Context, buffer: *tf.TextBuffer, opts: AreaOptions) tf.Resul
 
     const lo = @min(e.caret, e.anchor);
     const hi = @max(e.caret, e.anchor);
-    if (focused and hi > lo) spanRects(c, s, style, lines, lo, hi, lh, e.scroll_y, opts.selection_color orelse th.accent.alpha(0.28), false);
+    if (focused and hi > lo) spanRects(c, s, style, lines, lo, hi, lh, e.scroll_y, opts.selection_color orelse th.selection, false);
     if (s.len == 0) {
         _ = c.leaf(.{ .absolute = true }, .{ .text = .{ .str = opts.placeholder, .style = style, .color = th.muted } }, null);
     } else for (lines, 0..) |l, n| {
@@ -237,7 +237,7 @@ pub fn textArea(c: *Context, buffer: *tf.TextBuffer, opts: AreaOptions) tf.Resul
     }
     if (focused) if (e.marked) |m| spanRects(c, s, style, lines, m[0], m[1], lh, e.scroll_y, opts.color orelse th.text, true);
     if (focused and hi == lo and textedit.caretVisible(c))
-        _ = c.leaf(.{ .absolute = true, .width = .{ .px = 1.5 }, .height = .{ .px = lh }, .background = opts.caret_color orelse th.accent, .offset = .{ .x = caret_x, .y = caret_y - e.scroll_y } }, .none, null);
+        _ = c.leaf(.{ .absolute = true, .width = .{ .px = 1.5 }, .height = .{ .px = lh }, .background = opts.caret_color orelse th.caret, .offset = .{ .x = caret_x, .y = caret_y - e.scroll_y } }, .none, null);
     if (focused) {
         c.focused_multiline = true;
         c.focused_password = false;

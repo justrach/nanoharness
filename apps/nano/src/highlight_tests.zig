@@ -40,7 +40,7 @@ test "Markdown: a heading's #s punctuation and its text the heading's; list mark
     try expectKind(null, &src, "md", 0, " ");
     try expectKind(.punctuation, &src, "md", 1, "-");
     try expectKind(null, &src, "md", 1, "Nested lists");
-    // The colors GPUI paints them in (Codegraff Dark): muted #s, an
+    // The colors GPUI paints them in (Codegraff Dark): punctuation #s, an
     // indigo heading.
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
@@ -48,7 +48,7 @@ test "Markdown: a heading's #s punctuation and its text the heading's; list mark
     var st: hl.State = .{};
     const spans = hl.line(arena.allocator(), "## Parser", "md", pal, &st);
     try testing.expectEqual(@as(usize, 2), spans.len);
-    try testing.expectEqual(nanoColor(0xb9ae9d), spans[0].color.?);
+    try testing.expectEqual(nanoColor(0xbabbc4), spans[0].color.?);
     try testing.expectEqual(nanoColor(0x8f96ed), spans[1].color.?);
     try testing.expectEqual(@as(u32, 3), spans[1].start);
 }
@@ -214,12 +214,51 @@ test "a language GPUI doesn't bundle stays plain; aliases are GPUI's" {
     defer arena.deinit();
     var st: hl.State = .{};
     const pal = @import("theme.zig").colors(true).syntax;
-    try testing.expectEqual(@as(usize, 0), hl.line(arena.allocator(), "const x = 1; // zig", "zig", pal, &st).len);
-    try testing.expectEqual(@as(usize, 0), hl.line(arena.allocator(), "+added", "diff", pal, &st).len);
+    try testing.expectEqual(hl.Language.zig, hl.language("zig").?);
+    try testing.expectEqual(hl.Language.zig, hl.language("zon").?);
+    try testing.expectEqual(hl.Language.diff, hl.language("patch").?);
+    try testing.expect(hl.line(arena.allocator(), "const x = 1; // zig", "zig", pal, &st).len > 0);
+    st = .{};
+    try testing.expect(hl.line(arena.allocator(), "+added", "diff", pal, &st).len > 0);
+    try testing.expectEqual(@as(usize, 0), hl.line(arena.allocator(), "const x = 1;", "text", pal, &st).len);
     try testing.expectEqual(hl.Language.bash, hl.language("Console").?);
     try testing.expectEqual(hl.Language.markdown, hl.language("md title=x").?);
     try testing.expectEqual(hl.Language.cpp, hl.language("c++").?);
     try testing.expect(hl.language("text") == null);
+}
+
+test "zig and diff fences paint the workspace scene's tokens" {
+    const zig = [_][]const u8{
+        "fn next(it: *Iter) ?Row {",
+        "    const line = it.lines.next() orelse return null;",
+        "    const n: u32 = 64;",
+        "    return Row.parse(line, \"once\") catch null; // Il1 O0 {}[]",
+    };
+    try expectKind(.keyword, &zig, "zig", 0, "fn");
+    try expectKind(.function, &zig, "zig", 0, "next");
+    try expectKind(.constructor, &zig, "zig", 0, "Iter");
+    try expectKind(.constructor, &zig, "zig", 0, "Row");
+    try expectKind(.keyword, &zig, "zig", 1, "const");
+    try expectKind(.keyword, &zig, "zig", 1, "orelse");
+    try expectKind(.constant, &zig, "zig", 1, "null");
+    try expectKind(.type_builtin, &zig, "zig", 2, "u32");
+    try expectKind(.number, &zig, "zig", 2, "64");
+    try expectKind(.string, &zig, "zig", 3, "\"once\"");
+    try expectKind(.keyword, &zig, "zig", 3, "catch");
+    try expectKind(.comment, &zig, "zig", 3, "// Il1 O0 {}[]");
+    try expectKind(.function, &zig, "zig", 3, "parse");
+
+    const diff = [_][]const u8{
+        "@@ -1,4 +1,4 @@",
+        " fn load(text: []const u8) ![]Row {",
+        "-    const rows = try parseTwice(text);",
+        "+    const rows = try parseOnce(text);",
+    };
+    try expectKind(.keyword, &diff, "diff", 0, "@@");
+    try expectKind(.tag, &diff, "diff", 2, "-");
+    try expectKind(null, &diff, "diff", 2, "    const rows");
+    try expectKind(.string, &diff, "diff", 3, "+");
+    try expectKind(null, &diff, "diff", 3, "    const rows");
 }
 
 test "the palette maps kinds as the theme's roles: operators in the keyword's color, booleans the number's" {
