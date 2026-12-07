@@ -102,14 +102,26 @@ fn candidatesFor(gpa: Allocator, env: *const Map, self_exe: ?[]const u8, os: @Ty
     if (self_exe) |exe| if (std.fs.path.dirname(exe)) |dir| {
         try out.append(gpa, try std.fs.path.join(gpa, &.{ dir, engine_name }));
     };
-    const in_app = "Applications/Harness.app/Contents/MacOS/harness";
-    try out.append(gpa, try gpa.dupe(u8, "/" ++ in_app));
-    if (env.get("HOME")) |home| if (home.len > 0) try out.append(gpa, try std.fs.path.join(gpa, &.{ home, in_app }));
+    try appendInstalledApps(gpa, &out, env, "harness");
     if (env.get("PATH")) |path| {
         var dirs = std.mem.tokenizeScalar(u8, path, if (os == .windows) ';' else ':');
         while (dirs.next()) |dir| try out.append(gpa, try std.fs.path.join(gpa, &.{ dir, engine_name }));
     }
     return out.toOwnedSlice(gpa);
+}
+
+/// The installed app's copies of `exe`: CodeGraff.app before Harness.app
+/// (the name before the first-launch rename), in /Applications, then
+/// ~/Applications.
+fn appendInstalledApps(gpa: Allocator, out: *std.ArrayList([]u8), env: *const Map, comptime exe: []const u8) !void {
+    inline for (@import("brand.zig").bundle_folders) |folder| {
+        try out.append(gpa, try gpa.dupe(u8, "/Applications/" ++ folder ++ "/Contents/MacOS/" ++ exe));
+    }
+    if (env.get("HOME")) |home| if (home.len > 0) {
+        inline for (@import("brand.zig").bundle_folders) |folder| {
+            try out.append(gpa, try std.fs.path.join(gpa, &.{ home, "Applications/" ++ folder ++ "/Contents/MacOS/" ++ exe }));
+        }
+    };
 }
 
 /// Direct `harness-engine` binary paths (skips the `harness` CLI wrapper exec hop).
@@ -124,9 +136,7 @@ fn directEngineCandidatesFor(gpa: Allocator, env: *const Map, self_exe: ?[]const
     if (self_exe) |exe| if (std.fs.path.dirname(exe)) |dir| {
         try out.append(gpa, try std.fs.path.join(gpa, &.{ dir, engine_name }));
     };
-    const in_app = "Applications/Harness.app/Contents/MacOS/harness-engine";
-    try out.append(gpa, try gpa.dupe(u8, "/" ++ in_app));
-    if (env.get("HOME")) |home| if (home.len > 0) try out.append(gpa, try std.fs.path.join(gpa, &.{ home, in_app }));
+    try appendInstalledApps(gpa, &out, env, "harness-engine");
     if (env.get("PATH")) |path| {
         var dirs = std.mem.tokenizeScalar(u8, path, if (os == .windows) ';' else ':');
         while (dirs.next()) |dir| try out.append(gpa, try std.fs.path.join(gpa, &.{ dir, engine_name }));
@@ -400,7 +410,9 @@ test "harness is looked for in the override, the app, ~/Applications, then PATH"
     }
     const want = [_][]const u8{
         "/tmp/fake-harness",
+        "/Applications/CodeGraff.app/Contents/MacOS/harness",
         "/Applications/Harness.app/Contents/MacOS/harness",
+        "/Users/synthetic" ++ std.fs.path.sep_str ++ "Applications/CodeGraff.app/Contents/MacOS/harness",
         "/Users/synthetic" ++ std.fs.path.sep_str ++ "Applications/Harness.app/Contents/MacOS/harness",
         "/opt/a" ++ std.fs.path.sep_str ++ "harness",
         "/usr/local/bin" ++ std.fs.path.sep_str ++ "harness",
@@ -425,10 +437,10 @@ test "Windows portable Nano finds its sibling and PATH harness executables" {
     defer testing.allocator.free(path_first);
     const path_second = try std.fs.path.join(testing.allocator, &.{ "D:\\Harness", "harness.exe" });
     defer testing.allocator.free(path_second);
-    try testing.expectEqual(@as(usize, 5), got.len);
+    try testing.expectEqual(@as(usize, 7), got.len);
     try testing.expectEqualStrings(sibling, got[0]);
-    try testing.expectEqualStrings(path_first, got[3]);
-    try testing.expectEqualStrings(path_second, got[4]);
+    try testing.expectEqualStrings(path_first, got[5]);
+    try testing.expectEqualStrings(path_second, got[6]);
 }
 
 test "direct engine candidates prefer sibling harness-engine binary" {

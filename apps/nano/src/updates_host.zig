@@ -14,6 +14,7 @@
 //! (`Http`, `proc_seam.Runner`, `Restarter`, `Processes`) so tests answer from
 //! made-up releases and never install or restart anything.
 const std = @import("std");
+const brand = @import("brand.zig");
 const Io = std.Io;
 const builtin = @import("builtin");
 const json = std.json;
@@ -210,6 +211,15 @@ pub fn isReplacedBundle(entry: []const u8, bundle_name: []const u8) bool {
         else => return false,
     };
     return true;
+}
+
+/// `isReplacedBundle` for the installed bundle's own name and both of the
+/// app's names: a swap before the first-launch rename left
+/// `.Harness.app.old-*` beside what is now CodeGraff.app.
+pub fn isReplacedAppBundle(entry: []const u8, installed_name: []const u8) bool {
+    if (isReplacedBundle(entry, installed_name)) return true;
+    for (brand.bundle_folders) |name| if (isReplacedBundle(entry, name)) return true;
+    return false;
 }
 
 /// Whether any of `executables` is inside a folder called `dir_name`. Replaced
@@ -610,11 +620,14 @@ pub const Updater = struct {
         }
         std.Io.Dir.cwd().deleteFile(io, tarball) catch {};
         if (try stagedMacApp(arena, io, dir)) |staged| return .{ .ok = staged };
-        return .{ .err = try std.fmt.allocPrint(arena, "app tarball {s} did not contain Harness.app", .{file}) };
+        return .{ .err = try std.fmt.allocPrint(arena, "app tarball {s} did not contain CodeGraff.app or Harness.app", .{file}) };
     }
 
+    /// The release tarball holds `Harness.app`, the only name shipped
+    /// updaters stage; CodeGraff.app is accepted too. The staged name never
+    /// decides the installed one: `applyMacApp` swaps into the installed path.
     fn stagedMacApp(arena: Allocator, io: std.Io, dir: []const u8) !?[]const u8 {
-        for ([_][]const u8{ "Harness.app", "Harnesser.app" }) |name| {
+        for ([_][]const u8{ brand.bundle_folder, brand.legacy_bundle_folder, "Harnesser.app" }) |name| {
             const bundle = try std.fmt.allocPrint(arena, "{s}/{s}", .{ dir, name });
             if (exists(io, try std.fmt.allocPrint(arena, "{s}/Contents/MacOS/" ++ app_bin, .{bundle}))) return bundle;
         }
@@ -674,7 +687,7 @@ pub const Updater = struct {
         var replaced: std.ArrayList([]const u8) = .empty;
         var it = parent.iterate();
         while (it.next(io) catch return) |e| {
-            if (e.kind != .directory or !isReplacedBundle(e.name, std.fs.path.basename(bundle))) continue;
+            if (e.kind != .directory or !isReplacedAppBundle(e.name, std.fs.path.basename(bundle))) continue;
             const name = arena.dupe(u8, e.name) catch return;
             replaced.append(arena, name) catch return;
         }
@@ -2698,9 +2711,18 @@ const MacInstall = struct {
         var names: std.ArrayList([]const u8) = .empty;
         var it = apps.iterate();
         while (try it.next(testing.io)) |e| {
-            if (std.mem.startsWith(u8, e.name, ".Harness.app.old-")) try names.append(a, try a.dupe(u8, e.name));
+            if (std.mem.startsWith(u8, e.name, ".Harness.app.old-") or std.mem.startsWith(u8, e.name, ".CodeGraff.app.old-"))
+                try names.append(a, try a.dupe(u8, e.name));
         }
         return names.items;
+    }
+
+    /// The first-launch rename: the installed bundle is now `name`.
+    fn renameInstalled(self: *MacInstall, name: []const u8) !void {
+        const a = self.arena.allocator();
+        try self.tmp.dir.rename("Applications/Harness.app", self.tmp.dir, try std.fmt.allocPrint(a, "Applications/{s}", .{name}), testing.io);
+        self.bundle = try std.fs.path.join(a, &.{ std.fs.path.dirname(self.bundle).?, name });
+        self.u.install.path = self.bundle;
     }
 
     /// A process launched from the bundle now called `name`, as the kernel lists it.
@@ -2761,6 +2783,36 @@ test "updates: #173 a replaced bundle goes at the next check once nothing runs f
     try testing.expect(!try m.has(ours));
     for (others) |name| try testing.expect(try m.has(name));
     try testing.expectEqualStrings("old release\n", try m.contents("Harness.app"));
+}
+
+test "updates: replaced bundles of either app name are ours to clean up" {
+    try testing.expect(isReplacedAppBundle(".Harness.app.old-0123456789ab", "CodeGraff.app"));
+    try testing.expect(isReplacedAppBundle(".CodeGraff.app.old-0123456789ab", "CodeGraff.app"));
+    try testing.expect(isReplacedAppBundle(".CodeGraff.app.old-0123456789ab", "Harness.app"));
+    try testing.expect(isReplacedAppBundle(".Custom.app.old-0123456789ab", "Custom.app"));
+    try testing.expect(!isReplacedAppBundle(".Other.app.old-0123456789ab", "CodeGraff.app"));
+    try testing.expect(!isReplacedAppBundle(".CodeGraff.app.old-mine", "CodeGraff.app"));
+    try testing.expect(!isReplacedAppBundle("CodeGraff.app", "CodeGraff.app"));
+}
+
+test "updates: after the rename an update from the Harness.app tarball swaps CodeGraff.app in place" {
+    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    var m: MacInstall = undefined;
+    try m.init();
+    defer m.deinit();
+    // A swap before the rename left its old bundle under the old name.
+    try m.update("0.2.101");
+    try testing.expectEqual(@as(usize, 1), (try m.replaced()).len);
+    try m.renameInstalled("CodeGraff.app");
+    // The tarball still holds Harness.app (AppTarEffect); it lands as CodeGraff.app.
+    try m.update("0.2.102");
+    try testing.expectEqualStrings("new release\n", try m.contents("CodeGraff.app"));
+    try testing.expect(!try m.has("Harness.app"));
+    // Nothing runs from either replaced bundle: the next check removes
+    // `.Harness.app.old-*` and `.CodeGraff.app.old-*` alike.
+    m.running = &.{};
+    try m.check();
+    try testing.expectEqual(@as(usize, 0), (try m.replaced()).len);
 }
 
 test "updates: #173 a replaced bundle stays while a process runs from it, through checks and another update" {

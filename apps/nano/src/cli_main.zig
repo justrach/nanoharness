@@ -694,14 +694,22 @@ fn runHeaded(
             // including from a script without a TTY, must reopen that same app
             // through LaunchServices rather than spawning a second Dock app.
             var handoff_bundle = if (self_exe) |p| @import("mac_bundle.zig").ancestor(p) else null;
+            // CodeGraff.app first, then Harness.app (the name before the
+            // first-launch rename), in /Applications, then ~/Applications.
             if (handoff_bundle == null) {
-                if (macBundleExists(io, arena, "/Applications/Harness.app")) {
-                    handoff_bundle = "/Applications/Harness.app";
-                } else if (env.get("HOME")) |home| {
-                    const user_app = try std.fs.path.join(arena, &.{ home, "Applications", "Harness.app" });
-                    if (macBundleExists(io, arena, user_app)) handoff_bundle = user_app;
+                inline for (@import("brand.zig").bundle_folders) |folder| {
+                    if (handoff_bundle == null and macBundleExists(io, arena, "/Applications/" ++ folder))
+                        handoff_bundle = "/Applications/" ++ folder;
                 }
             }
+            if (handoff_bundle == null) if (env.get("HOME")) |home| {
+                inline for (@import("brand.zig").bundle_folders) |folder| {
+                    if (handoff_bundle == null) {
+                        const user_app = try std.fs.path.join(arena, &.{ home, "Applications", folder });
+                        if (macBundleExists(io, arena, user_app)) handoff_bundle = user_app;
+                    }
+                }
+            };
             if (handoff_bundle) |bundle| {
                 var open_argv: std.ArrayList([]const u8) = .empty;
                 try open_argv.appendSlice(arena, &.{ "/usr/bin/open", "-a", bundle });

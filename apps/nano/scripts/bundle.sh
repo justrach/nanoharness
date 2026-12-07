@@ -22,8 +22,9 @@ fi
 app="zig-out/CodeGraff Nano.app/Contents"
 mkdir -p "$app/MacOS" "$app/Resources"
 cp zig-out/bin/harness-nano "$app/MacOS/"
-icon=/Applications/Harness.app/Contents/Resources/harness.icns
-[ -f "$icon" ] && cp "$icon" "$app/Resources/AppIcon.icns"
+for icon in /Applications/CodeGraff.app/Contents/Resources/harness.icns /Applications/Harness.app/Contents/Resources/harness.icns; do
+  [ -f "$icon" ] && { cp "$icon" "$app/Resources/AppIcon.icns"; break; }
+done
 cat > "$app/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

@@ -44,6 +44,27 @@ def legacy_confirmed(outcome: str, disk_version: str | None, stdout: str) -> str
     return None
 
 
+def app_plist(bundle_id: str = "harness.codegraff.app", executable: str = "harness-nano") -> bytes:
+    import plistlib
+    return plistlib.dumps({"CFBundleIdentifier": bundle_id, "CFBundleExecutable": executable,
+                           "CFBundleName": "CodeGraff"})
+
+
+def write_app_tarball(path: str, cli: bytes = b"relaunch Harness to finish.", top: str = "Harness.app",
+                      plist: bytes | None = None, nano: bool = True, extra: str | None = None):
+    plist = app_plist() if plist is None else plist
+    entries = [(f"{top}/Contents/MacOS/harness", cli), (f"{top}/Contents/Info.plist", plist)]
+    if nano:
+        entries.append((f"{top}/Contents/MacOS/harness-nano", b"nano"))
+    if extra:
+        entries.append((extra, b"x"))
+    with tarfile.open(path, "w:gz") as tar:
+        for name, data in entries:
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+
+
 def make_feed(tmp: str, version: str = VERSION, cli: bytes = b"relaunch Harness to finish.", drop=None,
               bad_sig=False, key: Ed25519PrivateKey | None = None):
     key = key or Ed25519PrivateKey.generate()
@@ -51,10 +72,7 @@ def make_feed(tmp: str, version: str = VERSION, cli: bytes = b"relaunch Harness 
     os.makedirs(assets, exist_ok=True)
     names = [p.format(v=version) for p in feed.LEGACY_ASSETS] + [f"CodeGraff-macos-arm64.dmg"]
     app = os.path.join(assets, f"harness-{version}-macos-arm64-app.tar.gz")
-    with tarfile.open(app, "w:gz") as tar:
-        info = tarfile.TarInfo("Harness.app/Contents/MacOS/harness")
-        info.size = len(cli)
-        tar.addfile(info, io.BytesIO(cli))
+    write_app_tarball(app, cli)
     files = {}
     for n in names:
         p = os.path.join(assets, n)
@@ -75,6 +93,48 @@ def hasher(assets):
         hashlib.sha256(open(os.path.join(assets, name), "rb").read()).hexdigest()
         if os.path.isfile(os.path.join(assets, name)) else None
     )
+
+
+class TarballLayoutTests(unittest.TestCase):
+    """Shipped updaters (0.2.262 on) stage only a top-level Harness.app."""
+
+    def errors_for(self, **kw):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "app.tar.gz")
+            write_app_tarball(path, **kw)
+            return feed.tarball_layout_errors(path)
+
+    def test_harness_app_layout_passes(self):
+        self.assertEqual(self.errors_for(), [])
+
+    def test_codegraff_app_top_level_fails(self):
+        errors = self.errors_for(top="CodeGraff.app")
+        self.assertTrue(any("top-level Harness.app" in e for e in errors), errors)
+        self.assertTrue(any("harness-nano" in e for e in errors), errors)
+
+    def test_second_top_level_entry_fails(self):
+        errors = self.errors_for(extra="CodeGraff.app/Contents/Info.plist")
+        self.assertTrue(any("CodeGraff.app" in e for e in errors), errors)
+
+    def test_missing_gui_executable_fails(self):
+        errors = self.errors_for(nano=False)
+        self.assertTrue(any("harness-nano" in e for e in errors), errors)
+
+    def test_changed_bundle_id_fails(self):
+        errors = self.errors_for(plist=app_plist(bundle_id="com.codegraff.app"))
+        self.assertTrue(any("bundle ID" in e for e in errors), errors)
+
+    def test_changed_executable_fails(self):
+        errors = self.errors_for(plist=app_plist(executable="codegraff"))
+        self.assertTrue(any("CFBundleExecutable" in e for e in errors), errors)
+
+    def test_layout_error_fails_the_feed_check_without_a_waiver(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            m, assets, app, pub = make_feed(tmp)
+            write_app_tarball(app, top="CodeGraff.app")
+            errors, _ = feed.check(m, VERSION, lambda _n: None, pub, app_tarball=app,
+                                   waivers={"cli-legacy-protocol": {"expires": "2999-01-01", "reason": "t"}})
+        self.assertTrue(any("top-level Harness.app" in e for e in errors), errors)
 
 
 class FeedCheckTests(unittest.TestCase):

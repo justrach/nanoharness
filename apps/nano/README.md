@@ -78,7 +78,8 @@ running, so harness-nano shows your chats. When nothing answers, harness-nano
 starts `harness headless` itself, with its own environment, and writes the
 engine's output to `harness-nano-engine.log` in the app's logs folder. It looks
 for `harness` in `HARNESS_NANO_ENGINE_BIN`, beside its own executable, in
-`/Applications/Harness.app`, in `~/Applications/Harness.app`, then on `PATH`
+`/Applications/CodeGraff.app` or `/Applications/Harness.app`, in the same two
+under `~/Applications`, then on `PATH`
 (`src/engine_start.zig`). It never stops an engine, the one it started
 included: once started, that engine is the machine's engine, and every other
 window attaches to it. Set `HARNESS_NANO_NO_ENGINE_START` to wait for an engine
@@ -95,7 +96,7 @@ and home:
 ```sh
 dir=$(mktemp -d)
 HARNESS_IPC_PORT=27990 HARNESS_DATA_DIR="$dir/data" HOME="$dir/home" \
-  /Applications/Harness.app/Contents/MacOS/harness headless &
+  /Applications/CodeGraff.app/Contents/MacOS/harness headless &
 HARNESS_IPC_PORT=27990 HARNESS_NANO_HARNESS=mock zig build run
 ```
 

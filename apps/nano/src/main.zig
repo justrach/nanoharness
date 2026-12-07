@@ -16,6 +16,11 @@ pub const std_options: std.Options = .{ .log_level = .warn, .enable_segfault_han
 
 pub fn main(init: std.process.Init) !void {
     if (comptime @import("builtin").os.tag == .macos) {
+        // An installed Harness.app renames itself to CodeGraff.app once and
+        // relaunches from there; this returns when there is nothing to do.
+        var args = init.minimal.args.iterate();
+        _ = args.skip();
+        @import("bundle_rename.zig").run(init.gpa, init.io, init.environ_map, args.next() != null);
         @import("mac_bundle.zig").seed(init.gpa, init.io, init.environ_map);
     }
     theme.registerFonts();

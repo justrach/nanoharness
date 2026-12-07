@@ -18,6 +18,12 @@ Checked against the manifest the release workflow just generated:
      says CodeGraff makes a second "Try again" fail with "The installer found
      no matching update". A reviewed waiver in scripts/update-compat-waivers.json
      acknowledges a known break until it expires.
+  5. The macOS app tarball holds exactly one top-level `Harness.app` with
+     `Contents/MacOS/harness-nano`, bundle ID `harness.codegraff.app` and
+     CFBundleExecutable `harness-nano`. Every shipped updater (0.2.262 on)
+     stages only a top-level `Harness.app` and swaps it in under the installed
+     name, so the DMG may say CodeGraff.app but the tarball must not. No
+     waiver applies.
 
 Usage:
   check_update_feed.py --manifest manifest.json --version 0.2.267 --assets dist \
@@ -33,6 +39,7 @@ import datetime
 import hashlib
 import json
 import os
+import plistlib
 import re
 import sys
 import tarfile
@@ -133,6 +140,40 @@ def load_waivers(path: str = WAIVERS, today: datetime.date | None = None) -> dic
     return live
 
 
+# The updater tarball's layout (see 5. above).
+TARBALL_APP = "Harness.app"
+APP_BUNDLE_ID = "harness.codegraff.app"
+APP_EXECUTABLE = "harness-nano"
+
+
+def tarball_layout_errors(app_tarball: str) -> list[str]:
+    errors: list[str] = []
+    with tarfile.open(app_tarball) as tar:
+        members = {m.name.removeprefix("./").rstrip("/"): m for m in tar.getmembers()}
+        members.pop("", None)
+        if not members:
+            return [f"{app_tarball}: empty app tarball"]
+        outside = sorted(n for n in members if n != TARBALL_APP and not n.startswith(TARBALL_APP + "/"))
+        if outside:
+            errors.append(
+                f"{app_tarball}: shipped updaters only stage a top-level {TARBALL_APP}, "
+                f"but the tarball also holds {', '.join(outside[:3])}"
+            )
+        exe = members.get(f"{TARBALL_APP}/Contents/MacOS/{APP_EXECUTABLE}")
+        if exe is None or not exe.isfile():
+            errors.append(f"{app_tarball}: no {TARBALL_APP}/Contents/MacOS/{APP_EXECUTABLE}")
+        plist = members.get(f"{TARBALL_APP}/Contents/Info.plist")
+        if plist is None or not plist.isfile():
+            errors.append(f"{app_tarball}: no {TARBALL_APP}/Contents/Info.plist")
+        else:
+            info = plistlib.loads(tar.extractfile(plist).read())
+            if info.get("CFBundleIdentifier") != APP_BUNDLE_ID:
+                errors.append(f"{app_tarball}: bundle ID {info.get('CFBundleIdentifier')!r} is not {APP_BUNDLE_ID!r}")
+            if info.get("CFBundleExecutable") != APP_EXECUTABLE:
+                errors.append(f"{app_tarball}: CFBundleExecutable {info.get('CFBundleExecutable')!r} is not {APP_EXECUTABLE!r}")
+    return errors
+
+
 def cli_has(app_tarball: str, needle: bytes) -> bool:
     with tarfile.open(app_tarball) as tar:
         member = next(
@@ -167,6 +208,7 @@ def check(manifest: dict, version: str, hash_of, pubkey: bytes,
         if name not in files:
             errors.append(f"{name}: an updater in the wild asks for it, but the manifest does not list it")
     if app_tarball:
+        errors.extend(tarball_layout_errors(app_tarball))
         waivers = load_waivers() if waivers is None else waivers
         for wid, needle in LEGACY_CLI_MARKERS.items():
             if cli_has(app_tarball, needle):
