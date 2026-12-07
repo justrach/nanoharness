@@ -1,4 +1,4 @@
-//! Managed NanoAttention (`justrach/nanoattention`: Flint INT4 & Inkling 2 Mini)
+//! Managed NanoAttention (`justrach/nanoattention`: Flint INT4, Inkling 2 Mini, & Qwen4-35B-A3B)
 //! status model and pure unified-memory rules for Settings › Agents (macOS Apple Silicon only).
 const std = @import("std");
 const json = std.json;
@@ -8,23 +8,29 @@ pub const name = "NanoAttention";
 pub const provider = "nanoattention";
 pub const model = provider ++ "/flint";
 pub const inkling_model = provider ++ "/inkling-2-mini";
+pub const qwen4_model = provider ++ "/qwen4-35b-a3b";
 pub const download_label = "Download weights";
 pub const download_url = "https://codegraff.com/flint";
 pub const inkling_download_url = "https://huggingface.co/thinkingmachines/Inkling-2-Mini";
-pub const description = "Run Flint INT4 or Inkling 2 Mini locally on Apple Silicon Metal with managed start and stop.";
-pub const setup = "Download the model weights, pick a context window that fits your Mac's unified memory, then turn the local server on. Choose " ++ model ++ " or " ++ inkling_model ++ " from Graff's model picker.";
+pub const qwen4_download_url = "https://huggingface.co/mlx-community/Qwen4-35B-A3B-4bit";
+pub const description = "Run Flint INT4, Inkling 2 Mini, or Qwen4-35B-A3B locally on Apple Silicon Metal with managed start and stop.";
+pub const setup = "Download the model weights, pick a context window that fits your Mac's unified memory, then turn the local server on. Choose " ++ model ++ ", " ++ inkling_model ++ ", or " ++ qwen4_model ++ " from Graff's model picker.";
 
 pub const context_presets = [_]u32{ 8_192, 16_384, 32_768, 65_536, 131_072 };
 
 pub const ModelKind = enum {
     flint,
     inkling,
+    qwen4,
 
-    pub const all = [_]ModelKind{ .flint, .inkling };
+    pub const all = [_]ModelKind{ .flint, .inkling, .qwen4 };
 
     pub fn parse(raw: []const u8) ModelKind {
         if (std.mem.eql(u8, raw, "inkling") or std.mem.eql(u8, raw, "inkling-2-mini") or std.mem.eql(u8, raw, "inkling2_loop")) {
             return .inkling;
+        }
+        if (std.mem.eql(u8, raw, "qwen4") or std.mem.eql(u8, raw, "qwen4-35b-a3b") or std.mem.eql(u8, raw, "qwen4_moe") or std.mem.eql(u8, raw, "qwen4_moe_text")) {
+            return .qwen4;
         }
         return .flint;
     }
@@ -33,6 +39,7 @@ pub const ModelKind = enum {
         return switch (self) {
             .flint => "flint",
             .inkling => "inkling",
+            .qwen4 => "qwen4",
         };
     }
 
@@ -40,6 +47,7 @@ pub const ModelKind = enum {
         return switch (self) {
             .flint => "Flint INT4",
             .inkling => "Inkling 2 Mini",
+            .qwen4 => "Qwen4-35B-A3B",
         };
     }
 
@@ -47,20 +55,21 @@ pub const ModelKind = enum {
         return switch (self) {
             .flint => model,
             .inkling => inkling_model,
+            .qwen4 => qwen4_model,
         };
     }
 
     pub fn binaryName(self: ModelKind) []const u8 {
         return switch (self) {
             .flint => "flint",
-            .inkling => "nano",
+            .inkling, .qwen4 => "nano",
         };
     }
 
     pub fn envVar(self: ModelKind) []const u8 {
         return switch (self) {
             .flint => "FLINT_BINARY",
-            .inkling => "NANO_BINARY",
+            .inkling, .qwen4 => "NANO_BINARY",
         };
     }
 
@@ -68,6 +77,7 @@ pub const ModelKind = enum {
         return switch (self) {
             .flint => download_url,
             .inkling => inkling_download_url,
+            .qwen4 => qwen4_download_url,
         };
     }
 
@@ -75,6 +85,7 @@ pub const ModelKind = enum {
         return switch (self) {
             .flint => "Download the INT4 weights (about 23 GB), pick a context window that fits your Mac's unified memory, then turn the local server on. Choose " ++ model ++ " from Graff's model picker.",
             .inkling => "Download the Inkling 2 Mini weights (about 20 GB), pick a context window, then turn the local server on. Choose " ++ inkling_model ++ " from Graff's model picker.",
+            .qwen4 => "Download the Qwen4-35B-A3B 4-bit weights (about 32 GB) with optional DFlash2 draft, pick a context window, then turn the local server on. Choose " ++ qwen4_model ++ " from Graff's model picker.",
         };
     }
 
@@ -84,6 +95,7 @@ pub const ModelKind = enum {
         return switch (self) {
             .flint => "Opens " ++ download_url ++ " in your browser. The weights are about 23 GB; running them needs 32 GB of unified memory or more.",
             .inkling => "Opens " ++ inkling_download_url ++ " in your browser. The weights are about 20 GB; running them needs 32 GB of unified memory or more.",
+            .qwen4 => "Opens " ++ qwen4_download_url ++ " in your browser. The weights are about 32 GB; running them needs 32 GB of unified memory or more.",
         };
     }
 
@@ -91,6 +103,7 @@ pub const ModelKind = enum {
         return switch (self) {
             .flint => "Choose Flint INT4 weights folder",
             .inkling => "Choose Inkling 2 Mini weights folder",
+            .qwen4 => "Choose Qwen4-35B-A3B weights folder",
         };
     }
 };
@@ -141,6 +154,8 @@ pub const Status = struct {
     checkpoint_valid: bool = false,
     flint_checkpoint_valid: bool = false,
     inkling_checkpoint_valid: bool = false,
+    qwen4_checkpoint_valid: bool = false,
+    qwen4_draft_detected: bool = false,
     state: State = .stopped,
     context: u32 = 32_768,
     checkpoint_dir: std.ArrayList(u8) = .empty,
@@ -149,6 +164,8 @@ pub const Status = struct {
     flint_checkpoint_hint: std.ArrayList(u8) = .empty,
     inkling_checkpoint_dir: std.ArrayList(u8) = .empty,
     inkling_checkpoint_hint: std.ArrayList(u8) = .empty,
+    qwen4_checkpoint_dir: std.ArrayList(u8) = .empty,
+    qwen4_checkpoint_hint: std.ArrayList(u8) = .empty,
     endpoint_url: std.ArrayList(u8) = .empty,
     err: std.ArrayList(u8) = .empty,
 
@@ -159,6 +176,8 @@ pub const Status = struct {
         self.flint_checkpoint_hint.deinit(gpa);
         self.inkling_checkpoint_dir.deinit(gpa);
         self.inkling_checkpoint_hint.deinit(gpa);
+        self.qwen4_checkpoint_dir.deinit(gpa);
+        self.qwen4_checkpoint_hint.deinit(gpa);
         self.endpoint_url.deinit(gpa);
         self.err.deinit(gpa);
     }
@@ -177,10 +196,12 @@ pub const Status = struct {
         self.model_kind = ModelKind.parse(strField(o, "modelKind") orelse "flint");
         self.binary_available = boolField(o, "binaryAvailable", false);
         self.flint_binary_available = boolField(o, "flintBinaryAvailable", if (self.model_kind == .flint) self.binary_available else false);
-        self.nano_binary_available = boolField(o, "nanoBinaryAvailable", if (self.model_kind == .inkling) self.binary_available else false);
+        self.nano_binary_available = boolField(o, "nanoBinaryAvailable", if (self.model_kind == .inkling or self.model_kind == .qwen4) self.binary_available else false);
         self.checkpoint_valid = boolField(o, "checkpointValid", false);
         self.flint_checkpoint_valid = boolField(o, "flintCheckpointValid", if (self.model_kind == .flint) self.checkpoint_valid else false);
         self.inkling_checkpoint_valid = boolField(o, "inklingCheckpointValid", if (self.model_kind == .inkling) self.checkpoint_valid else false);
+        self.qwen4_checkpoint_valid = boolField(o, "qwen4CheckpointValid", if (self.model_kind == .qwen4) self.checkpoint_valid else false);
+        self.qwen4_draft_detected = boolField(o, "qwen4DraftDetected", false);
         self.state = State.parse(strField(o, "state") orelse "stopped");
         self.context = u32Field(o, "context", self.recommended_context);
         const dir = strField(o, "checkpointDir") orelse "";
@@ -191,6 +212,8 @@ pub const Status = struct {
         try setSlice(gpa, &self.flint_checkpoint_hint, strField(o, "flintCheckpointHint") orelse if (self.model_kind == .flint) hint else "");
         try setSlice(gpa, &self.inkling_checkpoint_dir, strField(o, "inklingCheckpointDir") orelse if (self.model_kind == .inkling) dir else "");
         try setSlice(gpa, &self.inkling_checkpoint_hint, strField(o, "inklingCheckpointHint") orelse if (self.model_kind == .inkling) hint else "");
+        try setSlice(gpa, &self.qwen4_checkpoint_dir, strField(o, "qwen4CheckpointDir") orelse if (self.model_kind == .qwen4) dir else "");
+        try setSlice(gpa, &self.qwen4_checkpoint_hint, strField(o, "qwen4CheckpointHint") orelse if (self.model_kind == .qwen4) hint else "");
         try setSlice(gpa, &self.endpoint_url, strField(o, "endpointUrl") orelse "");
         try setSlice(gpa, &self.err, strField(o, "error") orelse "");
     }
@@ -241,6 +264,16 @@ pub fn estimatedFootprintGbFor(kind: ModelKind, context: u32) u32 {
             31
         else
             39,
+        .qwen4 => if (context <= 8_192)
+            24
+        else if (context <= 16_384)
+            25
+        else if (context <= 32_768)
+            26
+        else if (context <= 65_536)
+            28
+        else
+            32,
     };
 }
 
@@ -267,7 +300,7 @@ pub fn effectiveModel(st: *const Status, chosen: ?ModelKind) ModelKind {
 pub fn binaryAvailableFor(st: *const Status, kind: ModelKind) bool {
     return switch (kind) {
         .flint => st.flint_binary_available or (st.model_kind == .flint and st.binary_available),
-        .inkling => st.nano_binary_available or (st.model_kind == .inkling and st.binary_available),
+        .inkling, .qwen4 => st.nano_binary_available or (st.model_kind == kind and st.binary_available),
     };
 }
 
@@ -275,6 +308,7 @@ pub fn checkpointDirFor(st: *const Status, kind: ModelKind) []const u8 {
     return switch (kind) {
         .flint => if (st.flint_checkpoint_dir.items.len > 0) st.flint_checkpoint_dir.items else st.checkpoint_dir.items,
         .inkling => st.inkling_checkpoint_dir.items,
+        .qwen4 => st.qwen4_checkpoint_dir.items,
     };
 }
 
@@ -282,6 +316,7 @@ pub fn checkpointValidFor(st: *const Status, kind: ModelKind) bool {
     return switch (kind) {
         .flint => st.flint_checkpoint_valid or (st.model_kind == .flint and st.checkpoint_valid),
         .inkling => st.inkling_checkpoint_valid or (st.model_kind == .inkling and st.checkpoint_valid),
+        .qwen4 => st.qwen4_checkpoint_valid or (st.model_kind == .qwen4 and st.checkpoint_valid),
     };
 }
 
@@ -289,6 +324,7 @@ pub fn checkpointHintFor(st: *const Status, kind: ModelKind) []const u8 {
     return switch (kind) {
         .flint => if (st.flint_checkpoint_hint.items.len > 0) st.flint_checkpoint_hint.items else st.checkpoint_hint.items,
         .inkling => st.inkling_checkpoint_hint.items,
+        .qwen4 => st.qwen4_checkpoint_hint.items,
     };
 }
 
@@ -380,15 +416,17 @@ pub fn ramSummary(buf: []u8, st: *const Status, selected_context: u32) []const u
 pub fn ramAdviceFor(st: *const Status, kind: ModelKind) []const u8 {
     return switch (st.ram_tier) {
         .unsupported_platform => "NanoAttention local models run on Apple Silicon Macs only for now.",
-        .insufficient_ram => "Local Flint INT4 / Inkling 2 Mini need at least 32 GB of unified memory.",
+        .insufficient_ram => "Local NanoAttention models need at least 32 GB of unified memory.",
         .tight => "Tight fit on 32 GB Macs — close memory-heavy apps before starting. Context is capped at 16K.",
         .good => switch (kind) {
             .flint => "Fits comfortably in unified memory up to 64K context (32K recommended).",
             .inkling => "Inkling 2 Mini (~19.5 GB) fits comfortably up to 64K context.",
+            .qwen4 => "Qwen4-35B-A3B (~20 GB active residency) fits comfortably up to 64K context.",
         },
         .optimal => switch (kind) {
             .flint => "Full unified memory headroom for Flint INT4 across 8K–128K context.",
             .inkling => "Full unified memory headroom for Inkling 2 Mini across 8K–128K context.",
+            .qwen4 => "Full unified memory headroom for Qwen4-35B-A3B across 8K–128K context.",
         },
     };
 }
@@ -530,4 +568,22 @@ test "NanoAttention reads an engine without Inkling as Flint only" {
     try testing.expectEqualStrings("", checkpointDirFor(&st, .inkling));
     try testing.expectEqualStrings("Runtime missing", statusBadgeFor(&st, .inkling, false, true));
     try testing.expect(!canStartFor(&st, .inkling, 32_768, true));
+}
+
+test "NanoAttention parses Qwen4 status fields including DFlash2 draft detection" {
+    const testing = std.testing;
+    const raw =
+        \\{"platformSupported":true,"ramSupported":true,"ramTier":"optimal","totalRamGb":128,"minRamGb":32,"recommendedContext":65536,"maxContext":131072,"estimatedFootprintGb":28,"modelKind":"qwen4","modelId":"qwen4-35b-a3b","binaryAvailable":true,"flintBinaryAvailable":true,"nanoBinaryAvailable":true,"checkpointDir":"/tmp/qwen4","checkpointValid":true,"qwen4CheckpointDir":"/tmp/qwen4","qwen4CheckpointValid":true,"qwen4DraftDetected":true,"state":"stopped","context":65536}
+    ;
+    const parsed = try json.parseFromSlice(json.Value, testing.allocator, raw, .{});
+    defer parsed.deinit();
+    var st: Status = .{};
+    defer st.deinit(testing.allocator);
+    try st.replaceFromJson(testing.allocator, parsed.value);
+    try testing.expectEqual(ModelKind.qwen4, st.model_kind);
+    try testing.expectEqualStrings("nanoattention/qwen4-35b-a3b", st.model_kind.modelId());
+    try testing.expect(st.qwen4_draft_detected);
+    try testing.expectEqualStrings("/tmp/qwen4", checkpointDirFor(&st, .qwen4));
+    try testing.expect(canStartFor(&st, .qwen4, 65_536, false));
+    try testing.expectEqual(@as(u32, 32), estimatedFootprintGbFor(.qwen4, 131_072));
 }

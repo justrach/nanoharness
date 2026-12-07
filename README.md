@@ -100,9 +100,9 @@ The CodeGraff app supports **graff**, Claude Code, Codex, Cursor, Devin, Grok, H
   <br><sub>Installed agents appear in <strong>Settings → Agents</strong>, including Graff's context compaction threshold and one-click CLI updates.</sub>
 </p>
 
-### Native Flint & Inkling 2 Mini
+### Native Flint, Inkling 2 Mini & Qwen4-35B-A3B
 
-Run **Flint INT4** (`nanoattention/flint`) or **Inkling 2 Mini** (`nanoattention/inkling-2-mini`) locally on Apple Silicon powered by [justrach/nanoattention](https://github.com/justrach/nanoattention) inside **Settings → Agents**. Licensed Flint weights and SHA-256 checksums are at **[codegraff.com/flint](https://codegraff.com/flint)**, and Inkling 2 Mini weights are on **[Hugging Face](https://huggingface.co/thinkingmachines/Inkling-2-Mini)**.
+Run **Flint INT4** (`nanoattention/flint`), **Inkling 2 Mini** (`nanoattention/inkling-2-mini`), or **Qwen4-35B-A3B** (`nanoattention/qwen4-35b-a3b` with optional DFlash2 speculative draft) locally on Apple Silicon powered by [justrach/nanoattention](https://github.com/justrach/nanoattention) inside **Settings → Agents**. Licensed Flint weights and SHA-256 checksums are at **[codegraff.com/flint](https://codegraff.com/flint)**, Inkling 2 Mini weights are on **[Hugging Face](https://huggingface.co/thinkingmachines/Inkling-2-Mini)**, and Qwen4-35B-A3B weights are at **[mlx-community/Qwen4-35B-A3B-4bit](https://huggingface.co/mlx-community/Qwen4-35B-A3B-4bit)**.
 
 ## Build from source
 
