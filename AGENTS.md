@@ -172,8 +172,9 @@ The expected behavior, or the proposed change.
 
 - **CodeGraff:** About CodeGraff on macOS, or Settings → Devices. From a shell on
   macOS, run
-  `plutil -extract CFBundleShortVersionString raw /Applications/Harness.app/Contents/Info.plist`
-  (the bundle folder is still `Harness.app` so existing installs upgrade in place).
+  `plutil -extract CFBundleShortVersionString raw /Applications/CodeGraff.app/Contents/Info.plist`
+  (installs from before 0.2.268 are `Harness.app` until the app's first launch
+  renames them; a hidden `Harness.app` link then points at `CodeGraff.app`).
   For the latest release, run `gh release view --repo justrach/nanoharness --json tagName`.
 - **graff:** The CodeGraff app runs its managed copy, not the `graff` on `PATH`:
   `~/.harness/bin/graff --version` (macOS and Linux).

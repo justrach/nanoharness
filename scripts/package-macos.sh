@@ -2,7 +2,11 @@
 # macOS packaging: build the release binary for the host arch and produce
 #   target/package/harness-<version>-macos-<arch>.dmg          (user download)
 #   target/package/harness-<version>-macos-<arch>-app.tar.gz   (auto-updater)
-# containing Harness.app (unsigned unless CODESIGN_IDENTITY is set).
+# (unsigned unless CODESIGN_IDENTITY is set). The DMG holds CodeGraff.app; the
+# updater tarball holds the same signed bundle as Harness.app, because every
+# shipped updater (0.2.262 on) stages only a top-level Harness.app. The app
+# renames its installed copy to CodeGraff.app on first launch
+# (apps/nano/src/bundle_rename.zig).
 #
 # Usage: scripts/package-macos.sh
 # Env:   CODESIGN_IDENTITY="Developer ID Application: …" to sign the bundle.
@@ -33,6 +37,8 @@ ZIG_ARCH="$ARCH"
 MIN_MACOS="${MIN_MACOS:-12.0}"
 OUT_DIR="$ROOT/target/package"
 APP="$OUT_DIR/Harness.app"
+DMG_APP_NAME="CodeGraff.app"
+DMG_STAGE="$OUT_DIR/dmg-stage"
 DMG="$OUT_DIR/harness-$VERSION-macos-$ARCH.dmg"
 APP_TARBALL="$OUT_DIR/harness-$VERSION-macos-$ARCH-app.tar.gz"
 if [[ -n "${GRAFF_BINARY:-}" ]]; then
@@ -51,7 +57,7 @@ else
   ENGINE_BINARY="$TARGET_DIR/$PROFILE/harness-engine"
 fi
 
-rm -rf "$APP" "$OUT_DIR"/harness-*-macos-*.dmg "$OUT_DIR"/harness-*-macos-*-app.tar.gz
+rm -rf "$APP" "$DMG_STAGE" "$OUT_DIR"/harness-*-macos-*.dmg "$OUT_DIR"/harness-*-macos-*-app.tar.gz
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/bin"
 (cd "$ROOT/apps/nano" && "$ROOT/scripts/heavy-build.sh" zig build -Doptimize=ReleaseSafe -Dtarget="${ZIG_ARCH}-macos.${MIN_MACOS}")
 install -m 755 "$ENGINE_BINARY" "$APP/Contents/MacOS/harness-engine"
@@ -259,7 +265,7 @@ fi
 if [[ "${CI:-}" != "true" && "${SKIP_SMOKE_LAUNCH:-0}" != "1" ]]; then
   SMOKE_HOME="$(mktemp -d)"
   echo "running 3s live smoke check on $APP/Contents/MacOS/harness-nano..."
-  HOME="$SMOKE_HOME" HARNESS_IPC_PORT=49877 "$APP/Contents/MacOS/harness-nano" >/dev/null 2>&1 &
+  HOME="$SMOKE_HOME" HARNESS_IPC_PORT=49877 HARNESS_NO_BUNDLE_RENAME=1 "$APP/Contents/MacOS/harness-nano" >/dev/null 2>&1 &
   SMOKE_PID=$!
   sleep 3
   if ! kill -0 "$SMOKE_PID" 2>/dev/null; then
@@ -308,6 +314,14 @@ fi
 # AppleDouble `._Harness.app` entries (extended attributes) beside the bundle.
 COPYFILE_DISABLE=1 tar -czf "$APP_TARBALL" -C "$OUT_DIR" Harness.app
 echo "packaged: $APP_TARBALL"
+
+# The DMG's copy carries the user-facing name. `ditto` keeps the signature
+# and stapled ticket intact: neither covers the bundle's folder name.
+rm -rf "$DMG_STAGE" && mkdir -p "$DMG_STAGE"
+ditto "$APP" "$DMG_STAGE/$DMG_APP_NAME"
+if [[ -n "${CODESIGN_IDENTITY:-}" ]]; then
+  codesign --verify --strict --deep "$DMG_STAGE/$DMG_APP_NAME"
+fi
 
 # The dmg presents the classic drag-into-Applications layout over the
 # Codegraff workshop artwork (committed renders from scripts/dmg-background.swift).
@@ -375,7 +389,7 @@ trap 'detach_stale_codegraff_volumes' EXIT
 
 DMG_MOUNTROOT="$OUT_DIR/dmg-mnt"
 mkdir -p "$DMG_MOUNTROOT"
-APP="$APP" DMG="$DMG" BG_TIFF="$BG_TIFF" DMG_MOUNTROOT="$DMG_MOUNTROOT" ROOT="$ROOT" "$PY_BIN" - <<'PY'
+APP="$DMG_STAGE/$DMG_APP_NAME" DMG="$DMG" BG_TIFF="$BG_TIFF" DMG_MOUNTROOT="$DMG_MOUNTROOT" ROOT="$ROOT" "$PY_BIN" - <<'PY'
 import importlib.util
 import os
 import dmgbuild
@@ -425,13 +439,13 @@ dmgbuild.build_dmg(
         "window_rect": ((200, 120), (660, 400)),
         "icon_size": 104,
         "text_size": 12,
-        "icon_locations": {"Harness.app": (165, 195), "Applications": (495, 195)},
+        "icon_locations": {os.path.basename(app): (165, 195), "Applications": (495, 195)},
     },
 )
 PY
 trap - EXIT
 detach_stale_codegraff_volumes
-rm -rf "$DMG_MOUNTROOT" "$DMGBUILD_VENV"
+rm -rf "$DMG_MOUNTROOT" "$DMGBUILD_VENV" "$DMG_STAGE"
 rm -f "$BG_TIFF"
 if [[ -n "${CODESIGN_IDENTITY:-}" ]]; then
   # Gatekeeper assesses the dmg's own signature too, not just the app inside.

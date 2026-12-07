@@ -228,6 +228,19 @@ jobs:
           codesign --verify --strict --deep --verbose=2 target/package/Harness.app
           xcrun stapler validate target/package/Harness.app
           xcrun stapler validate target/package/harness-*-macos-arm64.dmg
+          # The updater tarball keeps Harness.app (shipped updaters stage only
+          # that name); the DMG ships the same bundle as CodeGraff.app.
+          tar -tzf target/package/harness-*-macos-arm64-app.tar.gz \
+            | awk -F/ '$1 != "Harness.app" { bad = 1; print "unexpected tarball entry: " $0 } END { exit bad }'
+          mnt="$(mktemp -d)"
+          hdiutil attach -readonly -nobrowse -mountpoint "$mnt" target/package/harness-*-macos-arm64.dmg
+          trap 'hdiutil detach "$mnt" >/dev/null 2>&1 || true' EXIT
+          test -d "$mnt/CodeGraff.app" || { echo "::error::DMG has no CodeGraff.app"; exit 1; }
+          test ! -e "$mnt/Harness.app" || { echo "::error::DMG still ships Harness.app"; exit 1; }
+          test "$(plutil -extract CFBundleIdentifier raw "$mnt/CodeGraff.app/Contents/Info.plist")" = harness.codegraff.app
+          test "$(plutil -extract CFBundleExecutable raw "$mnt/CodeGraff.app/Contents/Info.plist")" = harness-nano
+          codesign --verify --strict --deep --verbose=2 "$mnt/CodeGraff.app"
+          xcrun stapler validate "$mnt/CodeGraff.app"
       - uses: actions/upload-artifact@v4
         if: steps.signing.outputs.enabled == 'true'
         with:

@@ -179,5 +179,13 @@ class MacosCandidateReleaseTests(unittest.TestCase):
         self.assertFalse(has_exact_graff_version("graff v0.0.302.4\n", "0.0.302.5"))
 
 
+class BundleNameTests(unittest.TestCase):
+    def test_tarball_keeps_harness_app_and_dmg_ships_codegraff_app(self):
+        import macos_candidate_release as release
+        # Shipped updaters stage only a top-level Harness.app.
+        self.assertEqual(release.TARBALL_APP, "Harness.app")
+        self.assertEqual(release.DMG_APP, "CodeGraff.app")
+
+
 if __name__ == "__main__":
     unittest.main()

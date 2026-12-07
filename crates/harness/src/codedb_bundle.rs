@@ -1,6 +1,6 @@
 //! The codedb CLI that Harness keeps for its agents, the way it keeps graff.
 //!
-//! - Bundled: `Harness.app/Contents/Resources/bin/codedb`, fixed per app
+//! - Bundled: `CodeGraff.app/Contents/Resources/bin/codedb`, fixed per app
 //!   build (`scripts/package-macos.sh`), so agents have codedb from the first
 //!   launch, offline included.
 //! - Managed: `~/.harness/tools/bin/codedb`, seeded from the bundle when the
