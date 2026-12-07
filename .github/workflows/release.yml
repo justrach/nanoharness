@@ -221,6 +221,11 @@ jobs:
           FLINT_BINARY: ''
           NANO_BINARY: ''
           FLINT_RELEASES_URL: ''
+          # The self-hosted runner runs one job at a time, so a signed release
+          # must never queue behind a stale holder of the machine-wide lock
+          # (v0.2.268 waited 90 minutes on a package-macos.sh left over from
+          # earlier). Use a lock of its own.
+          HARNESS_HEAVY_BUILD_LOCK: ${{ runner.temp }}/release-package-macos.lock
         run: ./scripts/heavy-build.sh scripts/package-macos.sh
       - name: verify signed stable macOS distribution
         if: steps.signing.outputs.enabled == 'true'
