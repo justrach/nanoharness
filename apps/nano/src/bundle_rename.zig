@@ -361,11 +361,16 @@ test "bundle rename: the marker follows HARNESS_DATA_DIR, else ~/.harness" {
     try env.put("HOME", "/Users/synthetic");
     const home = (try markerPath(testing.allocator, &env)).?;
     defer testing.allocator.free(home);
-    try testing.expectEqualStrings("/Users/synthetic/.harness/" ++ marker_name, home);
+    // path.join uses the host separator, so this assertion holds on Windows too.
+    const want_home = try std.fs.path.join(testing.allocator, &.{ "/Users/synthetic", ".harness", marker_name });
+    defer testing.allocator.free(want_home);
+    try testing.expectEqualStrings(want_home, home);
     try env.put("HARNESS_DATA_DIR", "/tmp/synthetic-data");
     const data = (try markerPath(testing.allocator, &env)).?;
     defer testing.allocator.free(data);
-    try testing.expectEqualStrings("/tmp/synthetic-data/" ++ marker_name, data);
+    const want_data = try std.fs.path.join(testing.allocator, &.{ "/tmp/synthetic-data", marker_name });
+    defer testing.allocator.free(want_data);
+    try testing.expectEqualStrings(want_data, data);
 }
 
 test "bundle rename: the relaunch opens the new bundle and keeps the launch's route, data and port" {
