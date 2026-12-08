@@ -27,6 +27,11 @@ const preview_scene =
     \\}
 ;
 
+const embedded_browser_label = if (@import("builtin").os.tag == .macos)
+    "Integrated browser"
+else
+    "The integrated browser is available on macOS.";
+
 test "loopback URLs render in embedded WKWebView while public URLs stay on browse.app" {
     var h: Harness = undefined;
     try h.init(true);
@@ -39,7 +44,7 @@ test "loopback URLs render in embedded WKWebView while public URLs stay on brows
     const local_browser = local_tab.browser orelse return error.MissingLocalBrowser;
     try testing.expectEqual(ux.BrowserRoute.local_preview, ux.routeUrl(local_browser.url));
     try testing.expect(local_browser.usesEmbeddedWebView());
-    try testing.expect(h.t.hasText("Integrated browser"));
+    try testing.expect(h.t.hasText(embedded_browser_label));
     try testing.expect(!h.t.hasText("Open externally"));
 
     // Navigate the same tab to a public website: must route to browse.app, never local WKWebView.
@@ -47,7 +52,7 @@ test "loopback URLs render in embedded WKWebView while public URLs stay on brows
     h.t.settle(1);
     try testing.expectEqual(ux.BrowserRoute.external_browse, ux.routeUrl(local_browser.url));
     try testing.expect(!local_browser.usesEmbeddedWebView());
-    try testing.expect(!h.t.hasText("Integrated browser"));
+    try testing.expect(!h.t.hasText(embedded_browser_label));
     try testing.expect(h.t.hasText("Open externally") or h.t.hasText("Open in browse"));
 }
 
@@ -119,7 +124,7 @@ test "WatchPreviews populates side-panel picker, opens embedded preview, and exp
     try testing.expectEqual(app_panels.TabKind.browser, btab.kind);
     try testing.expect(btab.browser.?.usesEmbeddedWebView());
     try testing.expectEqualStrings("http://acme-web.localhost:7331/", btab.browser.?.url);
-    try testing.expect(h.t.hasText("Integrated browser"));
+    try testing.expect(h.t.hasText(embedded_browser_label));
     try testing.expect(!h.t.hasText("Open externally"));
 
     // Re-opening the same preview reuses the existing tab instead of duplicating it.

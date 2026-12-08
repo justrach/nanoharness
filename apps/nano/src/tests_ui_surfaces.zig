@@ -505,8 +505,12 @@ test "in-app browser routes loopback previews locally and public http/https URLs
     browser.openInternalLink(&h.a, "synthetic-parent", "http://localhost:31997/preview");
     h.t.settle(0.2);
     const b = h.a.panels.tabs.items[0].browser.?;
+    const embedded_label = if (@import("builtin").os.tag == .macos)
+        "Integrated browser"
+    else
+        "The integrated browser is available on macOS.";
     try testing.expect(b.usesEmbeddedWebView());
-    try testing.expect(h.t.hasText("Integrated browser"));
+    try testing.expect(h.t.hasText(embedded_label));
 
     b.navigate("https://auth.openai.com/log-in?synthetic=1");
     h.t.settle(0.2);
