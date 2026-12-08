@@ -118,14 +118,14 @@ fi
 echo "bundled $("$APP/Contents/Resources/bin/codedb" --version | head -1)"
 # flint and nano (justrach/nanoattention) ship inside Apple Silicon macOS
 # bundles only (Contents/Resources/bin/{flint,nano}) for managed local
-# inference. v0.3.2 targets macOS 15; later builds (including nano >= v0.3.7
-# for Qwen4-35B-A3B) currently stamp minos 27.0 until a macOS 15 archive is cut.
+# inference. v0.3.75 is the first archive that runs Qwen4-35B-A3B (v0.3.2's
+# nano exits with FileMappingFailed on its weights) and still targets macOS 15.
 # Pin each archive as well as the tag; FLINT_BINARY / NANO_BINARY are local
 # development overrides.
 if [[ "$ARCH" == "arm64" ]]; then
-  NANOATTENTION_URL="${FLINT_RELEASES_URL:-https://github.com/justrach/nanoattention/releases/download/v0.3.2}"
-  FLINT_SHA256="ae5108ee9cb4e6efcf414b2bdab597594b78076413e6b6a77a97bf77b9f25119"
-  NANO_SHA256="fa8e4a0eea790a4f171bb18a63cdf5fdfacb42a5597f04758ac6e00885e6d0e3"
+  NANOATTENTION_URL="${FLINT_RELEASES_URL:-https://github.com/justrach/nanoattention/releases/download/v0.3.75}"
+  FLINT_SHA256="46ca80a8c4893483724f5542d55c58e632e26c2eb98194937ccf127e573c50ec"
+  NANO_SHA256="9d3feea70a73c7e5623c6f7e0c8d59e8b255b34b043b7b18b4389f5ab18a152f"
   install_nanoattention_bin() {
     local name="$1"
     local override="$2"
