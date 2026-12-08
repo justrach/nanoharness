@@ -1,0 +1,27 @@
+{
+ "name": "model-picker-chatgpt-plan",
+ "appearance": "dark",
+ "width": 1200,
+ "height": 780,
+ "spaces": [{"id": "s", "deviceId": "scene-device", "path": "/work/fieldnotes", "gitDetected": true, "createdAt": "2026-09-24T14:41:22.685Z"}],
+ "selectedSpace": "s",
+ "replies": {
+  "ListHarnesses": [
+   {"id": "graff", "name": "graff", "installed": true, "canInstall": false, "enabled": true,
+    "reasoningLevels": ["low", "high"], "steeringMode": "step-boundary", "supportsSteering": true}],
+  "ListModels": [
+   {"id": "chatgpt-new/synthetic-plan", "label": "Synthetic Plan", "description": "chatgpt-new · 500k context",
+    "maker": "openai", "billing": "plan", "reasoningLevels": ["low", "high"]},
+   {"id": "codex/synthetic-saved", "label": "Synthetic Saved", "description": "codex · 272k context",
+    "maker": "openai", "billing": "plan", "reasoningLevels": ["low", "high"]},
+   {"id": "anthropic/synthetic-thought", "label": "Synthetic Thought", "description": "anthropic · 200k context",
+    "maker": "anthropic", "billing": "credits", "reasoningLevels": ["low", "high"]}]
+ },
+ "steps": [
+  {"do": "wait", "ms": 200},
+  {"do": "click", "x": 515, "y": 754},
+  {"do": "wait", "ms": 500},
+  {"do": "click", "x": 580, "y": 622},
+  {"do": "wait", "ms": 500}
+ ]
+}
