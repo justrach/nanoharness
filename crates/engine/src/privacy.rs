@@ -124,6 +124,10 @@ mod tests {
             "engine/src/mcp_apps.rs",
             "MCP servers the user configured, when they list or open an app",
         ),
+        (
+            "engine/src/model_download.rs",
+            "model weights, only when the user starts a download",
+        ),
         ("engine/src/simulators/mod.rs", "loopback simulator helper"),
         (
             "engine/src/workspace_host.rs",
