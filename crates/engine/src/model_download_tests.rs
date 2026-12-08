@@ -113,6 +113,7 @@ fn fixture() -> Fixture {
                 repo: REPO.into(),
                 revision: REV.into(),
                 folder: WEIGHTS_FOLDER.into(),
+                base_url: None,
                 files: weights.iter().map(|(p, b)| manifest_file(p, b)).collect(),
             },
             ManifestPart {
@@ -120,6 +121,7 @@ fn fixture() -> Fixture {
                 repo: DRAFT_REPO.into(),
                 revision: DRAFT_REV.into(),
                 folder: DRAFT_FOLDER.into(),
+                base_url: None,
                 files: draft.iter().map(|(p, b)| manifest_file(p, b)).collect(),
             },
         ],
@@ -784,6 +786,7 @@ fn download_manifest_refuses_paths_that_leave_the_folder() {
             repo: REPO.into(),
             revision: REV.into(),
             folder: folder.into(),
+            base_url: None,
             files: vec![ManifestFile {
                 path: path.into(),
                 size: 9,
@@ -848,6 +851,10 @@ fn download_shipped_manifest_pins_qwen4_weights_and_draft() {
     assert_eq!(weights.repo, "mlx-community/Qwen4-35B-A3B-4bit");
     assert_eq!(weights.revision, "8f55c0174eea7d6ee46ccaefdc1b59b219800209");
     assert_eq!(weights.folder, "qwen4-35b-a3b-mlx-4bit");
+    assert_eq!(
+        weights.base_url.as_deref(),
+        Some("https://codegraff.com/qwen4/files/weights/")
+    );
     let size_of = |part: &ManifestPart, path: &str| -> u64 {
         part.files
             .iter()
@@ -882,6 +889,8 @@ fn download_shipped_manifest_pins_qwen4_weights_and_draft() {
         "vocab.json",
         "merges.txt",
         "README.md",
+        "LICENSE",
+        "NOTICE",
     ] {
         assert!(size_of(weights, path) > 0, "{path}");
     }
@@ -890,6 +899,10 @@ fn download_shipped_manifest_pins_qwen4_weights_and_draft() {
     assert_eq!(draft.repo, "RadixArk/Qwen4-35B-A3B-Dflash2");
     assert_eq!(draft.revision, "cb9d9b21871526620506c9a6fb4d3f5ffff1bdc7");
     assert_eq!(draft.folder, "qwen4-35b-a3b-dflash2");
+    assert_eq!(
+        draft.base_url.as_deref(),
+        Some("https://codegraff.com/qwen4/files/draft/")
+    );
     assert_eq!(size_of(draft, "model.safetensors"), 790_326_352);
     let draft_weights = draft
         .files
@@ -902,12 +915,8 @@ fn download_shipped_manifest_pins_qwen4_weights_and_draft() {
     );
     assert!(size_of(draft, "config.json") > 0);
     assert!(size_of(draft, "README.md") > 0);
-    // The pinned draft revision predates the repository's LICENSE file, so
-    // the manifest lists exactly what that revision holds.
-    assert!(
-        !draft.files.iter().any(|f| f.path.starts_with("LICENSE")),
-        "the pinned draft revision has no LICENSE file to fetch"
-    );
+    assert!(size_of(draft, "LICENSE") > 0);
+    assert!(size_of(draft, "NOTICE") > 0);
 
     let mut total = 0u64;
     for part in &manifest.parts {
@@ -1075,9 +1084,15 @@ async fn download_interrupted_resumes_from_the_bytes_on_disk() {
     let status = r.run().await;
     assert_eq!(status.state, DownloadState::Complete);
     assert_eq!(r.net.requests_for(&shard_url), [None, Some(1536)]);
-    // No other file was fetched twice across the two runs.
+    // No sibling file re-fetched from byte 0 (either finished/unstarted [None]
+    // or resumed cleanly from its .part [None, Some(offset > 0)]).
     for u in r.fx.bodies.keys().filter(|u| **u != shard_url) {
-        assert_eq!(r.net.requests_for(u), [None], "{u}");
+        let reqs = r.net.requests_for(u);
+        assert!(
+            reqs == [None]
+                || (reqs.len() == 2 && reqs[0].is_none() && matches!(reqs[1], Some(n) if n > 0)),
+            "{u}: {reqs:?}"
+        );
     }
     assert_eq!(r.net.bytes_served(), r.fx.total);
     r.assert_all_files_final();
@@ -1248,6 +1263,7 @@ async fn download_refuses_manifest_paths_outside_the_destination() {
                 repo: REPO.into(),
                 revision: REV.into(),
                 folder: folder.into(),
+                base_url: None,
                 files: vec![manifest_file(path, &body)],
             }],
         };
@@ -1602,6 +1618,7 @@ async fn download_resume_fetches_only_the_remainder() {
             repo: REPO.into(),
             revision: REV.into(),
             folder: WEIGHTS_FOLDER.into(),
+            base_url: None,
             files: vec![manifest_file("big.safetensors", &body)],
         }],
     };
@@ -1822,4 +1839,173 @@ async fn native_download_pause_and_cancel_answer_with_the_new_state() {
         mgr.status().downloads[0].state,
         DownloadState::NotDownloaded
     );
+}
+
+/// ND-71
+#[test]
+fn download_part_file_url_prefers_base_url_and_validates_https() {
+    let mut part = ManifestPart {
+        role: "weights".into(),
+        repo: "mlx-community/Qwen4-35B-A3B-4bit".into(),
+        revision: "8f55c0174eea7d6ee46ccaefdc1b59b219800209".into(),
+        folder: WEIGHTS_FOLDER.into(),
+        base_url: None,
+        files: vec![ManifestFile {
+            path: "config.json".into(),
+            size: 2,
+            sha256: sha_hex(b"{}"),
+        }],
+    };
+    assert_eq!(
+        part_file_url(&part, "config.json"),
+        "https://huggingface.co/mlx-community/Qwen4-35B-A3B-4bit/resolve/8f55c0174eea7d6ee46ccaefdc1b59b219800209/config.json"
+    );
+
+    part.base_url = Some("https://codegraff.com/qwen4/files/weights/".into());
+    assert_eq!(
+        part_file_url(&part, "config.json"),
+        "https://codegraff.com/qwen4/files/weights/config.json"
+    );
+
+    let check = |base_url: &str| {
+        let mut p = part.clone();
+        p.base_url = Some(base_url.into());
+        validate_manifest(&ModelManifest {
+            model: MODEL.into(),
+            parts: vec![p],
+        })
+    };
+    assert_eq!(check("https://codegraff.com/qwen4/files/weights/"), Ok(()));
+    for bad in [
+        "http://codegraff.com/qwen4/files/weights/",
+        "https://codegraff.com/qwen4/files/weights",
+        "https://codegraff.com/qwen4/files/weights/?x=1",
+        "https://codegraff.com/qwen4/files/weights/#frag",
+        "not-a-url/",
+    ] {
+        let err = check(bad).expect_err(&format!("bad baseUrl {bad:?} must be refused"));
+        assert!(err.contains(bad), "{err:?}");
+    }
+}
+
+/// ND-72
+#[tokio::test]
+async fn download_fetches_multiple_files_concurrently_up_to_limit() {
+    struct BarrierTransport {
+        bodies: HashMap<String, Vec<u8>>,
+        barrier: Arc<tokio::sync::Barrier>,
+        calls: AtomicUsize,
+        in_flight: Arc<AtomicUsize>,
+        peak_in_flight: Arc<AtomicUsize>,
+    }
+
+    struct TrackedBody {
+        data: Vec<u8>,
+        pos: usize,
+        in_flight: Arc<AtomicUsize>,
+        done: bool,
+    }
+
+    impl Drop for TrackedBody {
+        fn drop(&mut self) {
+            if !self.done {
+                self.in_flight.fetch_sub(1, Ordering::SeqCst);
+                self.done = true;
+            }
+        }
+    }
+
+    #[async_trait]
+    impl BodyStream for TrackedBody {
+        async fn chunk(&mut self) -> Result<Option<Vec<u8>>, String> {
+            if self.pos >= self.data.len() {
+                if !self.done {
+                    self.in_flight.fetch_sub(1, Ordering::SeqCst);
+                    self.done = true;
+                }
+                return Ok(None);
+            }
+            let end = (self.pos + CHUNK).min(self.data.len());
+            let out = self.data[self.pos..end].to_vec();
+            self.pos = end;
+            Ok(Some(out))
+        }
+    }
+
+    #[async_trait]
+    impl DownloadTransport for BarrierTransport {
+        async fn get(
+            &self,
+            url: &str,
+            _range_from: Option<u64>,
+        ) -> Result<TransportResponse, String> {
+            let now = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+            self.peak_in_flight.fetch_max(now, Ordering::SeqCst);
+            if self.calls.fetch_add(1, Ordering::SeqCst) < DEFAULT_MAX_CONCURRENT_FILES {
+                tokio::time::timeout(std::time::Duration::from_secs(5), self.barrier.wait())
+                    .await
+                    .expect("expected files to download concurrently up to the default limit");
+            }
+            let data = self.bodies.get(url).cloned().unwrap_or_default();
+            Ok(TransportResponse {
+                status: 200,
+                location: None,
+                body: Box::new(TrackedBody {
+                    data,
+                    pos: 0,
+                    in_flight: self.in_flight.clone(),
+                    done: false,
+                }),
+            })
+        }
+    }
+
+    let base_url = "https://codegraff.com/qwen4/files/weights/";
+    let mut files = Vec::new();
+    let mut bodies = HashMap::new();
+    let mut total = 0u64;
+    for i in 0..(DEFAULT_MAX_CONCURRENT_FILES + 2) {
+        let name = format!("f{i}.bin");
+        let body = seeded(100 + i as u64, 1024);
+        total += body.len() as u64;
+        bodies.insert(format!("{base_url}{name}"), body.clone());
+        files.push(manifest_file(&name, &body));
+    }
+    let manifest = ModelManifest {
+        model: MODEL.into(),
+        parts: vec![ManifestPart {
+            role: "weights".into(),
+            repo: REPO.into(),
+            revision: REV.into(),
+            folder: WEIGHTS_FOLDER.into(),
+            base_url: Some(base_url.into()),
+            files,
+        }],
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("models");
+    let peak = Arc::new(AtomicUsize::new(0));
+    let transport = Arc::new(BarrierTransport {
+        bodies,
+        barrier: Arc::new(tokio::sync::Barrier::new(DEFAULT_MAX_CONCURRENT_FILES)),
+        calls: AtomicUsize::new(0),
+        in_flight: Arc::new(AtomicUsize::new(0)),
+        peak_in_flight: peak.clone(),
+    });
+    let dl = Arc::new(ModelDownloader::new(
+        root.clone(),
+        vec![manifest.clone()],
+        transport,
+        Arc::new(FakeDisk(AtomicU64::new(500_000_000_000))),
+    ));
+    dl.start(MODEL).unwrap();
+    dl.wait_idle().await;
+    let status = dl.status(MODEL).unwrap();
+    assert_eq!(status.state, DownloadState::Complete, "{:?}", status.error);
+    assert_eq!(status.bytes_done, total);
+    assert_eq!(dl.hashed_bytes(), total);
+    assert_eq!(peak.load(Ordering::SeqCst), DEFAULT_MAX_CONCURRENT_FILES);
+    for file in &manifest.parts[0].files {
+        assert!(root.join(WEIGHTS_FOLDER).join(&file.path).exists());
+    }
 }

@@ -12,7 +12,7 @@ pub const qwen4_model = provider ++ "/qwen4-35b-a3b";
 pub const download_label = "Download weights";
 pub const download_url = "https://codegraff.com/flint";
 pub const inkling_download_url = "https://huggingface.co/thinkingmachines/Inkling-2-Mini";
-pub const qwen4_download_url = "https://huggingface.co/mlx-community/Qwen4-35B-A3B-4bit";
+pub const qwen4_download_url = "https://codegraff.com/qwen4";
 pub const description = "Run Flint INT4, Inkling 2 Mini, or Qwen4-35B-A3B locally on Apple Silicon Metal with managed start and stop.";
 pub const setup = "Download the model weights, pick a context window that fits your Mac's unified memory, then turn the local server on. Choose " ++ model ++ ", " ++ inkling_model ++ ", or " ++ qwen4_model ++ " from Graff's model picker.";
 

@@ -82,7 +82,7 @@ impl NativeModelKind {
         match self {
             Self::Flint => "https://codegraff.com/flint",
             Self::Inkling => "https://huggingface.co/thinkingmachines/Inkling-2-Mini",
-            Self::Qwen4 => "https://huggingface.co/mlx-community/Qwen4-35B-A3B-4bit",
+            Self::Qwen4 => "https://codegraff.com/qwen4",
         }
     }
 

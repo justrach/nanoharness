@@ -29,6 +29,9 @@ use sha2::{Digest, Sha256};
 /// Free space kept beyond the bytes still to fetch before a download starts.
 pub const FREE_SPACE_MARGIN_BYTES: u64 = 2_000_000_000;
 
+/// Default number of files downloaded concurrently for one model.
+pub const DEFAULT_MAX_CONCURRENT_FILES: usize = 4;
+
 /// Redirects followed for one file before giving up.
 const MAX_REDIRECTS: usize = 5;
 
@@ -56,6 +59,10 @@ pub struct ManifestPart {
     pub repo: String,
     pub revision: String,
     pub folder: String,
+    /// Optional HTTPS directory URL (`https://.../`), overriding the
+    /// `https://huggingface.co/<repo>/resolve/<revision>/` default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_url: Option<String>,
     pub files: Vec<ManifestFile>,
 }
 
@@ -113,6 +120,20 @@ pub fn validate_manifest(manifest: &ModelManifest) -> Result<(), String> {
             }
             .message());
         }
+        if let Some(base) = part.base_url.as_deref() {
+            let valid = reqwest::Url::parse(base).ok().is_some_and(|parsed| {
+                parsed.scheme() == "https"
+                    && parsed.host_str().is_some()
+                    && base.ends_with('/')
+                    && parsed.query().is_none()
+                    && parsed.fragment().is_none()
+            });
+            if !valid {
+                return Err(format!(
+                    "The download's manifest has a baseUrl that isn't a plain HTTPS folder URL ending in '/': {base:?}"
+                ));
+            }
+        }
         for file in &part.files {
             if file.path.is_empty() {
                 return Err(format!(
@@ -163,6 +184,14 @@ pub fn default_models_root(data_dir: &Path) -> PathBuf {
 /// `https://huggingface.co/<repo>/resolve/<revision>/<path>`.
 pub fn file_url(repo: &str, revision: &str, path: &str) -> String {
     format!("https://huggingface.co/{repo}/resolve/{revision}/{path}")
+}
+
+/// Uses `part.base_url` (`<base><path>`) when configured, else `file_url`.
+pub fn part_file_url(part: &ManifestPart, path: &str) -> String {
+    match part.base_url.as_deref() {
+        Some(base) => format!("{base}{path}"),
+        None => file_url(&part.repo, &part.revision, path),
+    }
 }
 
 /// The `Range` header value that asks for a file from byte `from` on.
@@ -395,10 +424,12 @@ pub struct ModelDownloadStatus {
 
 pub type DownloadObserver = Arc<dyn Fn(&ModelDownloadStatus) + Send + Sync>;
 
-/// What a running download was last told: keep going, pause, or cancel.
+/// What a running download was last told: keep going, pause, cancel, or abort
+/// siblings after another file failed.
 const RUN: u8 = 0;
 const PAUSE: u8 = 1;
 const CANCEL: u8 = 2;
+const ABORT: u8 = 3;
 
 /// One run of a model's download.
 struct Job {
@@ -411,7 +442,10 @@ struct Job {
 struct Live {
     state: DownloadState,
     current_file: Option<String>,
+    file_bytes: Vec<u64>,
     bytes_done: u64,
+    /// Files currently in Downloading or Verifying: `(file_idx, state, path)`.
+    active: Vec<(usize, DownloadState, String)>,
 }
 
 /// How a download last ended, when the files alone can't say. This is the
@@ -494,8 +528,12 @@ pub struct ModelDownloader {
     manifests: Vec<ModelManifest>,
     transport: Arc<dyn DownloadTransport>,
     disk: Arc<dyn DiskProbe>,
+    max_concurrent_files: usize,
     shared: Mutex<Shared>,
     observer: Mutex<Option<DownloadObserver>>,
+    /// Serializes live progress updates with observer delivery so `bytes_done`
+    /// never appears to go backwards across concurrent tasks.
+    notify_lock: Mutex<()>,
     hashed: AtomicU64,
     /// How many runs have been started and not yet ended.
     running: tokio::sync::watch::Sender<usize>,
@@ -536,11 +574,18 @@ impl ModelDownloader {
             manifests,
             transport,
             disk,
+            max_concurrent_files: DEFAULT_MAX_CONCURRENT_FILES,
             shared: Mutex::default(),
             observer: Mutex::new(None),
+            notify_lock: Mutex::new(()),
             hashed: AtomicU64::new(0),
             running: tokio::sync::watch::channel(0).0,
         }
+    }
+
+    pub fn with_concurrency(mut self, max_concurrent_files: usize) -> Self {
+        self.max_concurrent_files = max_concurrent_files.max(1);
+        self
     }
 
     fn lock(&self) -> MutexGuard<'_, Shared> {
@@ -612,6 +657,24 @@ impl ModelDownloader {
         slot.outcome
             .get_or_insert_with(|| self.read_record(model))
             .clone()
+    }
+
+    fn disk_file_bytes(&self, manifest: &ModelManifest) -> Vec<u64> {
+        manifest
+            .parts
+            .iter()
+            .flat_map(|part| {
+                part.files.iter().map(|file| {
+                    let on = on_disk(&self.models_root.join(&part.folder).join(&file.path));
+                    let have = if on.final_size == Some(file.size) {
+                        file.size
+                    } else {
+                        on.part_size.unwrap_or(0)
+                    };
+                    have.min(file.size)
+                })
+            })
+            .collect()
     }
 
     /// Bytes on disk, bytes in all, and whether every file is there under
@@ -736,13 +799,17 @@ impl ModelDownloader {
             } else {
                 // Nothing running, or a run that is stopping: this one
                 // takes its place and waits its turn at the files.
+                let file_bytes = self.disk_file_bytes(manifest);
+                let bytes_done = file_bytes.iter().sum();
                 let job = Arc::new(Job {
                     id,
                     stop: AtomicU8::new(RUN),
                     live: Mutex::new(Live {
                         state: DownloadState::Downloading,
                         current_file: None,
-                        bytes_done: self.disk_state(manifest).0,
+                        file_bytes,
+                        bytes_done,
+                        active: Vec::new(),
                     }),
                 });
                 slot.job = Some(job.clone());
@@ -822,7 +889,7 @@ impl ModelDownloader {
         *self.observer.lock().unwrap_or_else(|p| p.into_inner()) = Some(observer);
     }
 
-    fn notify(&self, manifest: &ModelManifest) {
+    fn notify_locked(&self, manifest: &ModelManifest, _guard: &MutexGuard<'_, ()>) {
         let observer = self
             .observer
             .lock()
@@ -833,37 +900,72 @@ impl ModelDownloader {
         }
     }
 
-    fn set_live(
+    fn notify(&self, manifest: &ModelManifest) {
+        let guard = self.notify_lock.lock().unwrap_or_else(|p| p.into_inner());
+        self.notify_locked(manifest, &guard);
+    }
+
+    fn enter_phase(
         &self,
         manifest: &ModelManifest,
         job: &Job,
+        file_idx: usize,
         state: DownloadState,
-        file: Option<&str>,
+        file: &str,
     ) {
+        let guard = self.notify_lock.lock().unwrap_or_else(|p| p.into_inner());
         {
             let mut live = job.live.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(entry) = live.active.iter_mut().find(|(idx, _, _)| *idx == file_idx) {
+                entry.1 = state;
+                entry.2 = file.to_string();
+            } else {
+                live.active.push((file_idx, state, file.to_string()));
+            }
             live.state = state;
-            live.current_file = file.map(str::to_string);
+            live.current_file = Some(file.to_string());
         }
-        self.notify(manifest);
+        self.notify_locked(manifest, &guard);
     }
 
-    fn advance(&self, manifest: &ModelManifest, job: &Job, bytes: u64) {
-        job.live
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .bytes_done += bytes;
-        self.notify(manifest);
+    fn leave_phase(&self, manifest: &ModelManifest, job: &Job, file_idx: usize) {
+        let guard = self.notify_lock.lock().unwrap_or_else(|p| p.into_inner());
+        {
+            let mut live = job.live.lock().unwrap_or_else(|p| p.into_inner());
+            live.active.retain(|(idx, _, _)| *idx != file_idx);
+            let fallback = live
+                .active
+                .iter()
+                .find(|(_, state, _)| *state == DownloadState::Downloading)
+                .or_else(|| live.active.first())
+                .map(|(_, state, path)| (*state, path.clone()));
+            if let Some((state, path)) = fallback {
+                live.state = state;
+                live.current_file = Some(path);
+            }
+        }
+        self.notify_locked(manifest, &guard);
     }
 
-    /// Reads progress back from the files, after something was discarded.
-    fn recount(&self, manifest: &ModelManifest, job: &Job) {
-        let done = self.disk_state(manifest).0;
-        job.live
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .bytes_done = done;
-        self.notify(manifest);
+    fn set_file_bytes(
+        &self,
+        manifest: &ModelManifest,
+        job: &Job,
+        file_idx: usize,
+        bytes: u64,
+        file_size: u64,
+    ) {
+        let guard = self.notify_lock.lock().unwrap_or_else(|p| p.into_inner());
+        {
+            let mut live = job.live.lock().unwrap_or_else(|p| p.into_inner());
+            let clamped = bytes.min(file_size);
+            let prev = live.file_bytes.get(file_idx).copied().unwrap_or(0);
+            if let Some(slot) = live.file_bytes.get_mut(file_idx) {
+                *slot = clamped;
+            }
+            live.bytes_done = live.bytes_done.saturating_sub(prev).saturating_add(clamped);
+        }
+        self.notify_locked(manifest, &guard);
     }
 
     fn keep_going(job: &Job) -> Result<(), End> {
@@ -959,10 +1061,83 @@ impl ModelDownloader {
                     })?;
             check_free_space(free, remaining)?;
         }
-        for part in &manifest.parts {
-            for file in &part.files {
-                self.settle_file(manifest, job, part, file).await?;
+        let work: Vec<(usize, ManifestPart, ManifestFile)> = manifest
+            .parts
+            .iter()
+            .flat_map(|part| part.files.iter().map(|file| (part.clone(), file.clone())))
+            .enumerate()
+            .map(|(file_idx, (part, file))| (file_idx, part, file))
+            .collect();
+
+        let concurrency = self.max_concurrent_files.max(1);
+        let mut next = 0usize;
+        let mut in_flight: tokio::task::JoinSet<Result<(), End>> = tokio::task::JoinSet::new();
+        let mut first_error: Option<DownloadFailure> = None;
+
+        let spawn_next = |set: &mut tokio::task::JoinSet<Result<(), End>>, idx: usize| {
+            let (file_idx, ref part, ref file) = work[idx];
+            let (this, manifest, job, part, file) = (
+                self.clone(),
+                manifest.clone(),
+                job.clone(),
+                part.clone(),
+                file.clone(),
+            );
+            set.spawn(async move {
+                this.settle_file(&manifest, &job, file_idx, &part, &file)
+                    .await
+            });
+        };
+
+        while in_flight.len() < concurrency
+            && next < work.len()
+            && job.stop.load(Ordering::SeqCst) == RUN
+        {
+            spawn_next(&mut in_flight, next);
+            next += 1;
+        }
+
+        while let Some(joined) = in_flight.join_next().await {
+            match joined {
+                Ok(Ok(())) | Ok(Err(End::Stopped)) => {}
+                Ok(Err(End::Failed(failure))) => {
+                    if first_error.is_none() {
+                        first_error = Some(failure);
+                    }
+                    let _ =
+                        job.stop
+                            .compare_exchange(RUN, ABORT, Ordering::SeqCst, Ordering::SeqCst);
+                }
+                Err(join_err) => {
+                    if first_error.is_none() {
+                        first_error = Some(DownloadFailure::Transport {
+                            file: manifest.model.clone(),
+                            detail: format!("download worker failed: {join_err}"),
+                        });
+                    }
+                    let _ =
+                        job.stop
+                            .compare_exchange(RUN, ABORT, Ordering::SeqCst, Ordering::SeqCst);
+                }
             }
+            while in_flight.len() < concurrency
+                && next < work.len()
+                && job.stop.load(Ordering::SeqCst) == RUN
+            {
+                spawn_next(&mut in_flight, next);
+                next += 1;
+            }
+        }
+
+        let stop = job.stop.load(Ordering::SeqCst);
+        if matches!(stop, PAUSE | CANCEL) {
+            return Err(End::Stopped);
+        }
+        if let Some(failure) = first_error {
+            return Err(End::Failed(failure));
+        }
+        if stop != RUN {
+            return Err(End::Stopped);
         }
         Ok(())
     }
@@ -1007,6 +1182,22 @@ impl ModelDownloader {
         self: &Arc<Self>,
         manifest: &ModelManifest,
         job: &Arc<Job>,
+        file_idx: usize,
+        part: &ManifestPart,
+        file: &ManifestFile,
+    ) -> Result<(), End> {
+        let res = self
+            .settle_file_inner(manifest, job, file_idx, part, file)
+            .await;
+        self.leave_phase(manifest, job, file_idx);
+        res
+    }
+
+    async fn settle_file_inner(
+        self: &Arc<Self>,
+        manifest: &ModelManifest,
+        job: &Arc<Job>,
+        file_idx: usize,
         part: &ManifestPart,
         file: &ManifestFile,
     ) -> Result<(), End> {
@@ -1030,7 +1221,7 @@ impl ModelDownloader {
                 FileAction::Skip => return Ok(()),
                 FileAction::Verify => {
                     let target = if final_sized { &final_path } else { &part_path };
-                    self.set_live(manifest, job, DownloadState::Verifying, Some(&file.path));
+                    self.enter_phase(manifest, job, file_idx, DownloadState::Verifying, &file.path);
                     let Some(hasher) = self
                         .hash_from_disk(job, target, file.size, Sha256::new())
                         .await
@@ -1051,7 +1242,7 @@ impl ModelDownloader {
                     } else {
                         // A whole `.part` with the wrong bytes: start it over.
                         std::fs::remove_file(&part_path).map_err(|e| io(e.to_string()))?;
-                        self.recount(manifest, job);
+                        self.set_file_bytes(manifest, job, file_idx, 0, file.size);
                     }
                 }
                 FileAction::Redownload => {
@@ -1061,21 +1252,36 @@ impl ModelDownloader {
                         std::fs::remove_file(&final_path).map_err(|e| io(e.to_string()))?;
                         verified = None;
                     }
-                    self.recount(manifest, job);
+                    self.set_file_bytes(manifest, job, file_idx, 0, file.size);
                 }
                 action @ (FileAction::Download | FileAction::Resume { .. }) => {
                     // Whatever has the final name here is wrong: nothing
                     // keeps that name while its bytes are fetched.
                     if on.final_size.is_some() {
                         std::fs::remove_file(&final_path).map_err(|e| io(e.to_string()))?;
-                        self.recount(manifest, job);
+                        self.set_file_bytes(
+                            manifest,
+                            job,
+                            file_idx,
+                            on.part_size.unwrap_or(0),
+                            file.size,
+                        );
                     }
                     let from = match action {
                         FileAction::Resume { from } => from,
                         _ => 0,
                     };
                     return self
-                        .fetch(manifest, job, part, file, &final_path, &part_path, from)
+                        .fetch(
+                            manifest,
+                            job,
+                            file_idx,
+                            part,
+                            file,
+                            &final_path,
+                            &part_path,
+                            from,
+                        )
                         .await;
                 }
             }
@@ -1132,6 +1338,7 @@ impl ModelDownloader {
         self: &Arc<Self>,
         manifest: &ModelManifest,
         job: &Arc<Job>,
+        file_idx: usize,
         part: &ManifestPart,
         file: &ManifestFile,
         final_path: &Path,
@@ -1144,7 +1351,7 @@ impl ModelDownloader {
                 detail,
             })
         };
-        self.set_live(manifest, job, DownloadState::Downloading, Some(&file.path));
+        self.enter_phase(manifest, job, file_idx, DownloadState::Downloading, &file.path);
         let mut from = from;
         loop {
             // The bytes already in the `.part` go through the hash first,
@@ -1160,7 +1367,7 @@ impl ModelDownloader {
                     None => return Err(End::Stopped),
                 };
             }
-            let url = file_url(&part.repo, &part.revision, &file.path);
+            let url = part_file_url(part, &file.path);
             let response = self
                 .request(job, file, url, (from > 0).then_some(from))
                 .await?;
@@ -1177,7 +1384,7 @@ impl ModelDownloader {
                 416 if from > 0 => {
                     drop(response);
                     std::fs::remove_file(part_path).map_err(|e| io(e.to_string()))?;
-                    self.recount(manifest, job);
+                    self.set_file_bytes(manifest, job, file_idx, 0, file.size);
                     from = 0;
                     continue;
                 }
@@ -1201,7 +1408,7 @@ impl ModelDownloader {
             }
             let mut out = open.open(part_path).map_err(|e| io(e.to_string()))?;
             if have != from {
-                self.recount(manifest, job);
+                self.set_file_bytes(manifest, job, file_idx, have, file.size);
             }
             let mut body = response.body;
             while have < file.size {
@@ -1231,15 +1438,15 @@ impl ModelDownloader {
                 hasher.update(&chunk[..take]);
                 self.hashed.fetch_add(take as u64, Ordering::SeqCst);
                 have += take as u64;
-                self.advance(manifest, job, take as u64);
+                self.set_file_bytes(manifest, job, file_idx, have, file.size);
             }
             drop(body);
-            self.set_live(manifest, job, DownloadState::Verifying, Some(&file.path));
+            self.enter_phase(manifest, job, file_idx, DownloadState::Verifying, &file.path);
             out.sync_all().map_err(|e| io(e.to_string()))?;
             drop(out);
             if hex(&hasher.finalize()) != file.sha256 {
                 std::fs::remove_file(part_path).map_err(|e| io(e.to_string()))?;
-                self.recount(manifest, job);
+                self.set_file_bytes(manifest, job, file_idx, 0, file.size);
                 return Err(DownloadFailure::HashMismatch {
                     file: file.path.clone(),
                 }

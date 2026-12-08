@@ -377,7 +377,7 @@ async fn download_http_transport_says_when_it_cannot_connect() {
     assert!(!detail.contains("token"), "{detail:?}");
 }
 
-/// The real transport under a downloader, with `huggingface.co` swapped for
+/// The real transport under a downloader, with remote origins swapped for
 /// the listener.
 struct ToListener {
     inner: HttpTransport,
@@ -387,7 +387,11 @@ struct ToListener {
 #[async_trait]
 impl DownloadTransport for ToListener {
     async fn get(&self, url: &str, range_from: Option<u64>) -> Result<TransportResponse, String> {
-        let local = url.replacen("https://huggingface.co", &self.base, 1);
+        let local = if url.starts_with("https://huggingface.co") {
+            url.replacen("https://huggingface.co", &self.base, 1)
+        } else {
+            url.replacen("https://codegraff.com", &self.base, 1)
+        };
         self.inner.get(&local, range_from).await
     }
 }
@@ -408,6 +412,7 @@ fn net_manifest(bodies: &[(&str, &[u8])]) -> ModelManifest {
             repo: REPO.into(),
             revision: REV.into(),
             folder: FOLDER.into(),
+            base_url: None,
             files: bodies
                 .iter()
                 .map(|(path, body)| ManifestFile {
@@ -464,19 +469,19 @@ async fn download_over_http_resumes_a_part_file_and_leaves_verified_files() {
     );
     assert!(!folder.join("first.bin.part").exists());
     assert!(!folder.join("nested/second.bin.part").exists());
-    // One request per file, the second from the bytes already on disk.
-    let asked: Vec<(String, Option<u64>)> = server
+    // One request per file (concurrently), the second from the bytes already on disk.
+    let mut asked: Vec<(String, Option<u64>)> = server
         .seen()
         .into_iter()
         .map(|s| (s.path, s.range))
         .collect();
-    assert_eq!(
-        asked,
-        [
-            (net_path("first.bin"), None),
-            (net_path("nested/second.bin"), Some(8192)),
-        ]
-    );
+    asked.sort();
+    let mut expected = vec![
+        (net_path("first.bin"), None),
+        (net_path("nested/second.bin"), Some(8192)),
+    ];
+    expected.sort();
+    assert_eq!(asked, expected);
     // Hashed once, as the bytes went by: never read back afterwards.
     assert_eq!(dl.hashed_bytes(), 23_000);
     // Complete leaves no record behind.
@@ -624,5 +629,126 @@ fn download_default_models_root_is_under_the_home_folder() {
     match std::env::var_os("HOME").filter(|home| !home.is_empty()) {
         Some(home) => assert_eq!(root, Path::new(&home).join(".harness").join("models")),
         None => assert_eq!(root, data.join("models")),
+    }
+}
+
+/// ND-73
+#[tokio::test]
+async fn download_over_http_runs_concurrent_requests_against_loopback() {
+    use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
+
+    let base_url = "https://codegraff.com/qwen4/files/weights/";
+    let mut file_map = HashMap::new();
+    let mut manifest_files = Vec::new();
+    let mut total = 0u64;
+    for i in 0..DEFAULT_MAX_CONCURRENT_FILES {
+        let name = format!("f{i}.bin");
+        let body = seeded(40 + i as u64, 2048);
+        total += body.len() as u64;
+        file_map.insert(format!("/qwen4/files/weights/{name}"), body.clone());
+        manifest_files.push(ManifestFile {
+            path: name,
+            size: body.len() as u64,
+            sha256: sha_hex(&body),
+        });
+    }
+    let manifest = ModelManifest {
+        model: MODEL.into(),
+        parts: vec![ManifestPart {
+            role: "weights".into(),
+            repo: REPO.into(),
+            revision: REV.into(),
+            folder: FOLDER.into(),
+            base_url: Some(base_url.into()),
+            files: manifest_files.clone(),
+        }],
+    };
+
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let active = Arc::new(AtomicUsize::new(0));
+    let peak = Arc::new(AtomicUsize::new(0));
+    let paths: Arc<Mutex<Vec<String>>> = Arc::default();
+    let barrier = Arc::new(tokio::sync::Barrier::new(DEFAULT_MAX_CONCURRENT_FILES));
+    let server_files = Arc::new(file_map);
+
+    let accept_task = {
+        let (active, peak, paths, barrier, server_files) = (
+            active.clone(),
+            peak.clone(),
+            paths.clone(),
+            barrier.clone(),
+            server_files.clone(),
+        );
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    return;
+                };
+                let (active, peak, paths, barrier, server_files) = (
+                    active.clone(),
+                    peak.clone(),
+                    paths.clone(),
+                    barrier.clone(),
+                    server_files.clone(),
+                );
+                tokio::spawn(async move {
+                    let mut raw = Vec::new();
+                    let mut buf = [0u8; 1024];
+                    while !raw.windows(4).any(|w| w == b"\r\n\r\n") {
+                        match stream.read(&mut buf).await {
+                            Ok(0) | Err(_) => return,
+                            Ok(n) => raw.extend_from_slice(&buf[..n]),
+                        }
+                    }
+                    let req_path = String::from_utf8_lossy(&raw)
+                        .split_whitespace()
+                        .nth(1)
+                        .unwrap_or("")
+                        .to_string();
+                    paths.lock().unwrap().push(req_path.clone());
+                    let now = active.fetch_add(1, AtomicOrdering::SeqCst) + 1;
+                    peak.fetch_max(now, AtomicOrdering::SeqCst);
+                    tokio::time::timeout(Duration::from_secs(5), barrier.wait())
+                        .await
+                        .expect("expected 4 loopback HTTP requests concurrently");
+                    active.fetch_sub(1, AtomicOrdering::SeqCst);
+                    let body = server_files.get(&req_path).cloned().unwrap_or_default();
+                    let head = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = stream.write_all(head.as_bytes()).await;
+                    let _ = stream.write_all(&body).await;
+                    let _ = stream.flush().await;
+                    let _ = stream.shutdown().await;
+                });
+            }
+        })
+    };
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("models");
+    let dl = downloader(&root, &manifest, &base);
+    dl.start(MODEL).unwrap();
+    dl.wait_idle().await;
+    accept_task.abort();
+
+    let status = dl.status(MODEL).unwrap();
+    assert_eq!(status.state, DownloadState::Complete, "{:?}", status.error);
+    assert_eq!(status.bytes_done, total);
+    assert_eq!(dl.hashed_bytes(), total);
+    assert_eq!(
+        peak.load(AtomicOrdering::SeqCst),
+        DEFAULT_MAX_CONCURRENT_FILES
+    );
+    let recorded = paths.lock().unwrap();
+    assert_eq!(recorded.len(), DEFAULT_MAX_CONCURRENT_FILES);
+    for p in recorded.iter() {
+        assert!(p.starts_with("/qwen4/files/weights/"), "{p}");
+    }
+    for f in &manifest_files {
+        let on_disk = std::fs::read(root.join(FOLDER).join(&f.path)).unwrap();
+        assert_eq!(sha_hex(&on_disk), f.sha256);
     }
 }

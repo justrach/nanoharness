@@ -6,6 +6,7 @@
       "repo": "mlx-community/Qwen4-35B-A3B-4bit",
       "revision": "8f55c0174eea7d6ee46ccaefdc1b59b219800209",
       "folder": "qwen4-35b-a3b-mlx-4bit",
+      "baseUrl": "https://codegraff.com/qwen4/files/weights/",
       "files": [
         {"path": "model-00001-of-00007.safetensors", "size": 4840536296, "sha256": "5e92b2bce2d6d16b1109e88368a5a9719742e28a30ff00ebe3d8fa8715ffaa46"},
         {"path": "model-00002-of-00007.safetensors", "size": 5040107375, "sha256": "6394247eb54b945dd0d29cd29fc77a26573575d419c73c8b8075d63b89e89cbd"},
@@ -24,7 +25,9 @@
         {"path": "preprocessor_config.json", "size": 348, "sha256": "d97bcdfe0b0a01e46f7c4e6d550d4595983fac843aefbcab943c6aab927a590c"},
         {"path": "video_preprocessor_config.json", "size": 343, "sha256": "3c916525051d7301c1fb55589edabb7350826f5fda53501d006b97d069bc7bc0"},
         {"path": "README.md", "size": 1958, "sha256": "f4f0d108ce1fb1bc53ca23d49530527f068169ad09ee85dec8234e1afd87b09a"},
-        {"path": "config.json", "size": 4765, "sha256": "437067504388d4462cf21df0ca2f9efea7109512146956791e0e3feeab4f50db"}
+        {"path": "config.json", "size": 4765, "sha256": "437067504388d4462cf21df0ca2f9efea7109512146956791e0e3feeab4f50db"},
+        {"path": "LICENSE", "size": 11544, "sha256": "bbedc3fda3305820b977265f01b8619d87570a6739de3a5582c3464840f1e57a"},
+        {"path": "NOTICE", "size": 759, "sha256": "71f5f981dfe24325fdd9b7c49825d9490c123bfe86f3738bb4cee0b05e80dc53"}
       ]
     },
     {
@@ -32,10 +35,13 @@
       "repo": "RadixArk/Qwen4-35B-A3B-Dflash2",
       "revision": "cb9d9b21871526620506c9a6fb4d3f5ffff1bdc7",
       "folder": "qwen4-35b-a3b-dflash2",
+      "baseUrl": "https://codegraff.com/qwen4/files/draft/",
       "files": [
         {"path": "model.safetensors", "size": 790326352, "sha256": "50dd263ecee4e8e8ec26c1a7c3d3b9630450305483c35cad2f4b60cb7ad3dc9d"},
         {"path": "README.md", "size": 3901, "sha256": "dce531bc72d258a325776ff616c6f74fcb790dc8a4f66a6fc18218dabb4c420a"},
-        {"path": "config.json", "size": 2072, "sha256": "62812584d0cb5a1824a8141d7996cd546a97df952fe785a8e6e0c07e96a0801f"}
+        {"path": "config.json", "size": 2072, "sha256": "62812584d0cb5a1824a8141d7996cd546a97df952fe785a8e6e0c07e96a0801f"},
+        {"path": "LICENSE", "size": 11539, "sha256": "233865af62bb52d7674c43c1478f1744c9022aee9561085296fdfbc7d1b384ea"},
+        {"path": "NOTICE", "size": 636, "sha256": "7f92eb85fed7abe96d2aedfa24cbc1ba6d3e45277dcaddb24ce1cf8a59c6a5c0"}
       ]
     }
   ]
