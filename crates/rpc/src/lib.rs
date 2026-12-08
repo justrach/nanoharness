@@ -296,6 +296,10 @@ pub mod methods {
     pub const WATCH_WORKSPACE_FILES: &str = "WatchWorkspaceFiles";
     pub const CREATE_WORKTREE: &str = "CreateWorktree";
     pub const DELETE_WORKTREE: &str = "DeleteWorktree";
+    /// Remove build output from idle engine-created worktrees (and empty
+    /// unused shared Zig caches). `{ dryRun? }` → `WorktreeCacheSweep`.
+    /// Local only: never served over the relay.
+    pub const SWEEP_WORKTREE_CACHES: &str = "SweepWorktreeCaches";
     /// Land, archive or remove the Graff-owned worktree a chat runs in.
     /// `{ chatId, action: "merge"|"archive"|"remove"|"discard" }` →
     /// `{ outcome: "done"|"kept"|"failed", message }`; on "done" the chat

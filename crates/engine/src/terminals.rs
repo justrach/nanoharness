@@ -79,6 +79,8 @@ struct LiveTerminal {
     seq: u64,
     last_active_at: std::time::Instant,
     exited: bool,
+    /// The folder the shell started in (the worktree cache sweep keeps it).
+    cwd: std::path::PathBuf,
 }
 
 impl LiveTerminal {
@@ -676,6 +678,7 @@ impl Terminals {
             seq: 0,
             last_active_at: std::time::Instant::now(),
             exited: false,
+            cwd: std::path::PathBuf::from(cwd),
         }));
         lock(&self.inner.sessions).insert(id.clone(), session.clone());
 
@@ -833,6 +836,16 @@ impl Terminals {
     /// the auto-updater waits for none.
     pub fn any_open(&self) -> bool {
         !lock(&self.inner.sessions).is_empty()
+    }
+
+    /// The start folder of every terminal this engine holds, exited ones the
+    /// reaper hasn't pruned yet included.
+    pub fn open_cwds(&self) -> Vec<std::path::PathBuf> {
+        let sessions: Vec<_> = lock(&self.inner.sessions).values().cloned().collect();
+        sessions
+            .iter()
+            .map(|session| lock(session).cwd.clone())
+            .collect()
     }
 
     /// Engine shutdown: kill every live shell.

@@ -67,6 +67,7 @@ pub mod update_bridge;
 pub mod uploads;
 pub mod workspace_files;
 pub mod workspace_host;
+pub mod worktree_caches;
 pub mod zig_helper;
 
 pub use agent_accounts::{AgentAccounts, AgentAccountsConfig};
@@ -201,6 +202,9 @@ pub struct EngineCore {
     /// Holds the Mac awake while agents work (see [`keep_awake`]); owned so
     /// shutdown releases the assertion.
     keep_awake: std::sync::Mutex<Option<tokio_util::task::AbortOnDropHandle<()>>>,
+    /// The daily sweep of build output from idle worktrees (see
+    /// [`worktree_caches`]); owned so the engine's end stops it.
+    cache_sweep: std::sync::Mutex<Option<tokio_util::task::AbortOnDropHandle<()>>>,
     /// Exclusive data-dir lock — held for the engine's lifetime (single-instance).
     _instance_lock: InstanceLock,
 }
@@ -433,6 +437,7 @@ impl EngineCore {
             updater: std::sync::Mutex::new(None),
             updater_wake: std::sync::Mutex::new(None),
             keep_awake: std::sync::Mutex::new(None),
+            cache_sweep: std::sync::Mutex::new(None),
             _instance_lock: lock,
         })
     }
@@ -502,6 +507,30 @@ impl EngineCore {
         );
         *self
             .keep_awake
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(task);
+    }
+
+    /// The worktree cache sweep for this engine's worktrees and live work.
+    pub fn cache_sweeper(&self) -> worktree_caches::Sweeper {
+        worktree_caches::Sweeper::for_engine(
+            &self.repos,
+            self.sessions.clone(),
+            self.terminals.clone(),
+            Some(self.previews.clone()),
+            self.workspace.clone(),
+        )
+    }
+
+    /// Sweep idle worktrees' build output after start-up and then daily,
+    /// unless `HARNESS_WORKTREE_CACHE_SWEEP=0`.
+    fn start_cache_sweep(&self) {
+        if !worktree_caches::enabled_from_env() {
+            return;
+        }
+        let task = self.cache_sweeper().spawn_daily();
+        *self
+            .cache_sweep
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(task);
     }
@@ -678,6 +707,14 @@ impl EngineCore {
             keep_awake.abort();
             let _ = keep_awake.await;
         }
+        // Stops the schedule; a sweep thread already working finishes its
+        // current pass on its own (it only removes regenerable output).
+        drop(
+            self.cache_sweep
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take(),
+        );
         let updater = self
             .updater
             .lock()
@@ -903,6 +940,7 @@ impl EngineRuntime {
             previews.start(projects).await;
         });
         self.core.start_keep_awake();
+        self.core.start_cache_sweep();
         self.core.harness_updates.start();
         // Installed desktop bundles and managed servers use a public stable
         // release feed, so update checks also run for local-only, signed-out
