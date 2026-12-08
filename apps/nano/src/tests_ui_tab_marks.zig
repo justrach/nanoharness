@@ -499,3 +499,45 @@ test "tab strip agent marks: the title keeps its place and width as work starts 
     } else return error.MissingClose;
     try testing.expect(single.title.x + single.title.w <= close.x);
 }
+
+test "tab strip agent marks: under Windows caption buttons a title that fit before keeps room to spare, in a window and in fullscreen" {
+    const caption = @import("window_chrome.zig");
+    caption.useMetricsOf(.windows);
+    defer caption.useMetricsOf(@import("builtin").os.tag);
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    h.a.settings.applyUiMode(.developer);
+    try replace(&h.a.chats,
+        \\[{"id":"a","title":"Cedar layout audit","config":{"harness":"graff"}},
+        \\ {"id":"b","title":"Rowan palette review","config":{"harness":"graff"}}]
+    );
+    h.a.newTab();
+    h.a.openChat("b", null);
+    h.a.showTab(0);
+    h.t.settle(2);
+    for ([_]bool{ false, true }) |full| {
+        if (full) {
+            h.a.setFullScreen(true);
+            h.t.settle(2);
+            h.t.moveTo(600, 2);
+            h.t.settle(2);
+            try testing.expect(h.a.view.fs_top_peek);
+        }
+        // Drawn whole, with at least 4 px left in its room: text that
+        // measures a little wider on another platform still fits.
+        for ([_][]const u8{ "Cedar layout audit", "Rowan palette review" }) |title| {
+            const tab = try Tab.find(&h, title);
+            const nodes = h.t.ctx.nodes.items;
+            const text = for (nodes, 0..) |node, ix| switch (node.content) {
+                .text => |tx| if (std.mem.eql(u8, tx.str, title) and tab.holds(&h, ix)) break ix,
+                else => {},
+            } else return error.TitleCut;
+            const room = nodes[nodes[text].parent].rect.w;
+            if (room - nodes[text].rect.w < 4) {
+                std.debug.print("\"{s}\" is {d} px in {d} px (full screen {})\n", .{ title, nodes[text].rect.w, room, full });
+                return error.NoRoomToSpare;
+            }
+        }
+    }
+}

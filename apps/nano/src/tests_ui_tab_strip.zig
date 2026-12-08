@@ -2463,6 +2463,19 @@ fn openBrandedTopTab(h: *Harness, id: []const u8) void {
 }
 
 test "top tab agent marks follow the configured harness in each tab" {
+    try configuredHarnessMarks();
+}
+
+test "top tab agent marks follow the configured harness in each tab with Windows caption buttons" {
+    // Windows' 138 pt of caption buttons narrow the lane: five tabs are
+    // 118 px wide in Developer, and "New tab" must still show whole.
+    const caption = @import("window_chrome.zig");
+    caption.useMetricsOf(.windows);
+    defer caption.useMetricsOf(@import("builtin").os.tag);
+    try configuredHarnessMarks();
+}
+
+fn configuredHarnessMarks() !void {
     var h: Harness = undefined;
     try h.init(false);
     defer h.deinit();

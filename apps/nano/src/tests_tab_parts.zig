@@ -176,11 +176,31 @@ test "tab parts: the title gets the room left between the lead and the close" {
         const with_close = parts.layout(.{ .width = w, .height = 28, .agents = 2, .count_w = 7, .close_w = 16 });
         const without = parts.layout(.{ .width = w, .height = 28, .agents = 2, .count_w = 7 });
         try testing.expectEqual(with_close.title.x, without.title.x);
-        try testing.expectApproxEqAbs(with_close.close.?.x - 6, with_close.title.right(), 0.001);
+        try testing.expectApproxEqAbs(with_close.close.?.x - parts.title_space, with_close.title.right(), 0.001);
         try testing.expectApproxEqAbs(w - 8, without.title.right(), 0.001);
         // Wider tabs only widen the title.
         const wider = parts.layout(.{ .width = w + 40, .height = 28, .agents = 2, .count_w = 7, .close_w = 16 });
         try testing.expectEqual(with_close.lead, wider.lead);
         try testing.expectApproxEqAbs(with_close.title.w + 40, wider.title.w, 0.001);
     }
+}
+
+/// A one-agent tab's title room before the status box had a place of its
+/// own: a 15 px mark 6 px before the title, and 6 px before a close.
+fn roomBefore(w: f32, close_w: f32) f32 {
+    return w - 16 - 15 - 6 - (if (close_w > 0) 6 + close_w else 0);
+}
+
+test "tab parts: the status box costs a one-agent tab's title at most status_cost, so titles that fit before still fit" {
+    for (widths) |w| for (close_widths) |close_w| {
+        const p = parts.layout(.{ .width = w, .height = 28, .agents = 1, .close_w = close_w });
+        try testing.expect(roomBefore(w, close_w) - p.title.w <= parts.status_cost + 0.001);
+        if (close_w > 0) try testing.expect(roomBefore(w, close_w) - p.title.w <= 8 + 0.001);
+    };
+    // The two tabs a Windows strip cut (caption buttons narrow the lane):
+    // "New tab", about 48 px at the Developer tab's 12 px, in the 118 px
+    // tab five tabs get; and a 120 px title in fullscreen's 192 px tab.
+    // Both close-carrying, both with room to spare.
+    try testing.expect(parts.layout(.{ .width = 118, .height = 30, .agents = 1, .close_w = 16 }).title.w >= 51);
+    try testing.expect(parts.layout(.{ .width = 192, .height = 30, .agents = 1, .close_w = 16 }).title.w >= 125);
 }

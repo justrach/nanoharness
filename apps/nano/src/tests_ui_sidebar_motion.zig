@@ -106,7 +106,8 @@ const Harness = struct {
                     // clearing only the live titlebar controls when collapsed.
                     const left = @max(@import("view_tab_strip.zig").leftInset(&h.a), h.a.view.chrome.leading);
                     // Padding, the mark and status box (`tab_parts`), the title's gap.
-                    try testing.expectApproxEqAbs(x + left + 8 + @import("tab_parts.zig").leadWidth(1, 0) + 6, r.x, 1);
+                    const tab_parts = @import("tab_parts.zig");
+                    try testing.expectApproxEqAbs(x + left + 8 + tab_parts.leadWidth(1, 0) + tab_parts.title_space, r.x, 1);
                     header = true;
                 },
                 else => {},

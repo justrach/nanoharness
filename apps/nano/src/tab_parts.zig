@@ -31,8 +31,19 @@ pub const stack_logo: f32 = 11;
 pub const ring: f32 = 2;
 /// The most marks a tab shows; its count names the rest.
 pub const max_marks: usize = 2;
-/// Between the marks, the count and the status box.
-pub const part_gap: f32 = 4;
+/// Between the marks, the count and the status box. The status glyphs
+/// carry their own side bearing (the spinner is 5 px in its 8 px box), so
+/// 3 px reads as the same gap the title's 4 px does.
+pub const part_gap: f32 = 3;
+/// The title's gap after the status box, and before the close.
+pub const title_space: f32 = 4;
+/// The most title room the reserved status box (and a second mark's step,
+/// which a stack pays for separately) costs a one-agent tab, against the
+/// strip before it had one: a 15 px mark, 6 px before the title, 6 px
+/// before the close. 10 px, 8 where the tab keeps room for its close.
+/// Small enough that a short title that fit before still fits, "New tab"
+/// in the narrowest tab of a crowded strip included.
+pub const status_cost: f32 = 10;
 /// The status glyph's box, square, centred on the marks' centre line.
 pub const status_box: f32 = 8;
 /// The count's line box.
@@ -84,7 +95,7 @@ pub const Spec = struct {
     /// The trailing close's own width; zero when the tab has none.
     close_w: f32 = 0,
     /// Between the leading group and the title, and the title and close.
-    title_gap: f32 = 6,
+    title_gap: f32 = title_space,
     /// The title's line box.
     title_line: f32 = 14,
 };

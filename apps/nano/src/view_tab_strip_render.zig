@@ -528,7 +528,7 @@ fn workspacePillNatural(c: *ui.Context, a: *App, ws: usize) f32 {
     const agents = if (chat != null) @max(1, workspaceAgentMarks(a, ws, chat).len) else 1;
     var st = pill_title_st;
     st.weight = .medium;
-    return 8 + tab_parts.leadWidth(agents, countWidth(c, p.badge)) + 6 + @ceil(c.text.width(p.title, st)) + 8;
+    return 8 + tab_parts.leadWidth(agents, countWidth(c, p.badge)) + tab_parts.title_space + @ceil(c.text.width(p.title, st)) + 8;
 }
 
 /// The chord a state's tooltip names: ⇧⌘J goes to the next session that
@@ -846,7 +846,7 @@ fn topWorkspacePill(c: *ui.Context, a: *App, k: theme.Colors, ws: usize, size: P
         if (windowedPeekOpen(a)) a.view.strip.active_tab_anchor = rect;
     }
     const slide = tbm.slide(c, chromeMoving(c, a) or !slide_on);
-    var pill = ui.div(c).row().size(pill_w, size.h).px(8).gap(6).itemsCenter().rounded(size.h / 2).clip().control().motion(slide);
+    var pill = ui.div(c).row().size(pill_w, size.h).px(8).gap(tab_parts.title_space).itemsCenter().rounded(size.h / 2).clip().control().motion(slide);
     pill = applyTabBox(pill, k, tabStyle(k, active, false), active);
     defer pill.end();
     // The active pill still owns this part of the peek over the pane header.
@@ -1624,7 +1624,7 @@ fn single(c: *ui.Context, a: *App, k: theme.Colors, left: f32) void {
                 ),
                 .panel => tab_parts.leadWidth(1, 0),
             };
-            break :blk @min(slot_w, @max(140, c.text.width(label, .{ .size = 12.5, .weight = .medium }) + 16 + lead_w + 6 + 22));
+            break :blk @min(slot_w, @max(140, c.text.width(label, .{ .size = 12.5, .weight = .medium }) + 16 + lead_w + 2 * tab_parts.title_space + 16));
         } else slot_w;
         const key_ix = switch (spec.itemAt(ix)) {
             .global => |ws| ws,
@@ -1652,7 +1652,9 @@ fn single(c: *ui.Context, a: *App, k: theme.Colors, left: f32) void {
         if (active) a.view.strip.top_active_x = if (c.rects.get(c.peekId(null))) |r| r.x else null;
         const slide = tbm.slide(c, chromeMoving(c, a) or any_moving);
         const radius: f32 = if (lone_caption) 7 else size.h / 2;
-        var cap = ui.div(c).row().size(pill_w, size.h).px(8).gap(6).itemsCenter().rounded(radius).clip().control().motion(slide);
+        // The lone caption keeps its own spacing; a tab's parts are 4 px
+        // apart from the title (`tab_parts.title_space`).
+        var cap = ui.div(c).row().size(pill_w, size.h).px(8).gap(if (lone_caption) 6 else tab_parts.title_space).itemsCenter().rounded(radius).clip().control().motion(slide);
         if (!lone_caption) cap = applyTabBox(cap, k, tabStyle(k, active, false), active);
         defer cap.end();
         if (active) {
