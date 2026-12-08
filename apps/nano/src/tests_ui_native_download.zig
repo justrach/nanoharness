@@ -472,3 +472,232 @@ test "native download buttons work from the keyboard" {
     try testing.expectEqual(@as(usize, 1), sent(&a, "StartNativeModelDownload"));
     try expectControl(&t, "Pause");
 }
+
+// ---- Breaker: the mutation pass and the attack pass. The tests the plan
+// marks "defect" fail as committed.
+
+/// `s`, `n` times over.
+fn repeated(comptime s: []const u8, comptime n: usize) []const u8 {
+    comptime {
+        @setEvalBranchQuota(100_000);
+        var out: []const u8 = "";
+        for (0..n) |_| out = out ++ s;
+        return out;
+    }
+}
+
+/// The control `label` is drawn, and wholly inside a window `w` wide.
+fn expectOnScreenAcross(t: *ui.Tester, label: []const u8, w: f32) !void {
+    const item = named(&t.ctx, label) orelse {
+        std.debug.print("no control named \"{s}\" at width {d}\n", .{ label, w });
+        return error.MissingControl;
+    };
+    const rect = t.ctx.rects.get(item.id) orelse return error.MissingControlRect;
+    if (rect.x < 0 or rect.x + rect.w > w) {
+        std.debug.print("\"{s}\" spans {d}..{d} in a window {d} wide\n", .{ label, rect.x, rect.x + rect.w, w });
+        return error.ControlOffScreen;
+    }
+}
+
+// ND-101 (defect)
+test "native download card's badge does not ask for weights while they download" {
+    if (comptime builtin.os.tag != .macos) return;
+    inline for (.{ st_downloading, st_verifying }) |status| {
+        var a: App = undefined;
+        var t: ui.Tester = undefined;
+        try open(&a, &t, status, replies(status, ""));
+        defer {
+            t.deinit();
+            a.deinit();
+        }
+        try expectText(&t, "12.4 GB of 32.9 GB");
+        // The pill beside the title is the card's status. "Weights needed"
+        // asks for what is already arriving.
+        try expectNoText(&t, "Weights needed");
+    }
+}
+
+// ND-102
+test "native download card sends one request for two presses before the answer" {
+    if (comptime builtin.os.tag != .macos) return;
+    var a: App = undefined;
+    var t: ui.Tester = undefined;
+    try open(&a, &t, st_not_downloaded, replies(st_not_downloaded, ",\"StartNativeModelDownload\":" ++ st_downloading));
+    defer {
+        t.deinit();
+        a.deinit();
+    }
+    // What the button does, twice before the engine's answer to the first
+    // is delivered.
+    agents_view.downloadWeights(&a, .start);
+    agents_view.downloadWeights(&a, .start);
+    try testing.expectEqual(@as(usize, 1), sent(&a, "StartNativeModelDownload"));
+    settle(&a, &t);
+    try testing.expectEqual(@as(usize, 1), sent(&a, "StartNativeModelDownload"));
+    try expectControl(&t, "Pause");
+    // After the answer the card takes requests again.
+    try t.clickText("Cancel");
+    settle(&a, &t);
+    try testing.expectEqual(@as(usize, 1), sent(&a, "CancelNativeModelDownload"));
+}
+
+// ND-103
+test "native download card keeps asking while a file is verified" {
+    if (comptime builtin.os.tag != .macos) return;
+    var a: App = undefined;
+    var t: ui.Tester = undefined;
+    try open(&a, &t, st_verifying, "{\"ListHarnesses\":" ++ mock_harnesses ++ ",\"GetNativeFlintStatus\":{\"$seq\":[" ++ st_verifying ++ "," ++ st_verifying ++ "," ++ st_complete ++ "]}}");
+    defer {
+        t.deinit();
+        a.deinit();
+    }
+    try expectText(&t, "Verifying " ++ shard);
+    var now: f64 = 100;
+    var done = false;
+    for (0..120) |_| {
+        now += 0.5;
+        _ = a.tick(now);
+        t.advance(0.5);
+        settle(&a, &t);
+        if (t.containsText("DFlash2 draft detected")) {
+            done = true;
+            break;
+        }
+    }
+    try testing.expect(done);
+    try expectNoText(&t, "Verifying ");
+}
+
+// ND-104
+test "native download card keeps its buttons on screen with very long and non-Latin text" {
+    if (comptime builtin.os.tag != .macos) return;
+    const long_file = "model-" ++ comptime repeated("x", 600) ++ ".safetensors";
+    const long_err = "Couldn't download " ++ long_file ++ ": " ++ comptime repeated("the connection dropped and the server said nothing useful, ", 40) ++ "so it stopped.";
+    const rtl_file = "نموذج-الأوزان-模型-00003.safetensors";
+    const st_long_failed = comptime statusWith(entry("failed", "15189683161", "\"" ++ long_file ++ "\"", "\"" ++ long_err ++ "\"", "true"));
+    const st_long_downloading = comptime statusWith(entry("downloading", "12449000000", "\"" ++ long_file ++ "\"", "null", "false"));
+    const st_rtl_downloading = comptime statusWith(entry("downloading", "12449000000", "\"" ++ rtl_file ++ "\"", "null", "false"));
+    inline for (.{
+        .{ st_long_failed, "Retry" },
+        .{ st_long_downloading, "Pause" },
+        .{ st_rtl_downloading, "Pause" },
+    }) |case| {
+        var a: App = undefined;
+        var t: ui.Tester = undefined;
+        try open(&a, &t, case[0], replies(case[0], ""));
+        defer {
+            t.deinit();
+            a.deinit();
+        }
+        // A narrow window, the usual one, and a fullscreen one.
+        inline for (.{ .{ 820, 620 }, .{ 1120, 920 }, .{ 2560, 1440 } }) |size| {
+            t.resize(size[0], size[1]);
+            settle(&a, &t);
+            try expectOnScreenAcross(&t, case[1], size[0]);
+            try expectOnScreenAcross(&t, "Cancel", size[0]);
+            try expectText(&t, "GB of 32.9 GB");
+        }
+    }
+    // The non-Latin name is shown as it is.
+    var a: App = undefined;
+    var t: ui.Tester = undefined;
+    try open(&a, &t, st_rtl_downloading, replies(st_rtl_downloading, ""));
+    defer {
+        t.deinit();
+        a.deinit();
+    }
+    try expectText(&t, "Downloading " ++ rtl_file);
+}
+
+// ND-105 (defect)
+test "native download card states the size and folder when the folder's path is long" {
+    if (comptime builtin.os.tag != .macos) return;
+    // A legal path, about 400 bytes.
+    const long_dest = "/Volumes/Synthetic" ++ comptime repeated("/a-rather-long-folder-name", 14) ++ "/qwen4-35b-a3b-mlx-4bit";
+    const long_entry = "{\"model\":\"qwen4\",\"state\":\"not_downloaded\",\"bytesDone\":12449000000,\"bytesTotal\":32945284137,\"currentFile\":null,\"destination\":\"" ++ long_dest ++ "\",\"error\":null,\"retryable\":false}";
+    const status = comptime statusWith(long_entry);
+    var a: App = undefined;
+    var t: ui.Tester = undefined;
+    try open(&a, &t, status, replies(status, ""));
+    defer {
+        t.deinit();
+        a.deinit();
+    }
+    try expectControl(&t, "Download weights");
+    try t.hoverText("Download weights");
+    t.advance(1);
+    t.frame();
+    const tip = t.tooltipText() orelse "";
+    for ([_][]const u8{ "about 33 GB", "qwen4-35b-a3b-mlx-4bit", "12.4 GB already downloaded" }) |want| {
+        if (std.mem.indexOf(u8, tip, want) == null) {
+            std.debug.print("with a {d}-byte folder path the Download note lacks \"{s}\": \"{s}\"\n", .{ long_dest.len, want, tip });
+            return error.NoteIncomplete;
+        }
+    }
+}
+
+// ND-106 (defect)
+test "native download card says the engine is not connected instead of ignoring a click" {
+    if (comptime builtin.os.tag != .macos) return;
+    var a: App = undefined;
+    var t: ui.Tester = undefined;
+    try open(&a, &t, st_paused, replies(st_paused, ",\"StartNativeModelDownload\":" ++ st_downloading));
+    defer {
+        t.deinit();
+        a.deinit();
+    }
+    a.engine.state = .disconnected;
+    settle(&a, &t);
+    // Not offering the button while offline would do as well.
+    if (named(&t.ctx, "Resume") == null) return;
+    try t.clickText("Resume");
+    settle(&a, &t);
+    try testing.expectEqual(@as(usize, 0), sent(&a, "StartNativeModelDownload"));
+    if (!t.containsText("not connected") and !t.containsText("offline")) {
+        std.debug.print("Resume is shown with the engine disconnected, and clicking it changes nothing and says nothing\n", .{});
+        return error.SilentClick;
+    }
+}
+
+/// Every file is on disk with its size, and the engine did not accept the
+/// folder as Qwen4's weights.
+const st_complete_not_accepted = statusWith(entry("complete", "32945284137", "null", "null", "false"));
+
+// ND-113
+test "native download card says why finished weights were not accepted" {
+    if (comptime builtin.os.tag != .macos) return;
+    var a: App = undefined;
+    var t: ui.Tester = undefined;
+    try open(&a, &t, st_complete_not_accepted, replies(st_complete_not_accepted, ""));
+    defer {
+        t.deinit();
+        a.deinit();
+    }
+    // The engine's reason stays on the card; nothing reads as fetched and fine.
+    try expectText(&t, "Checkpoint folder not found: " ++ dest);
+    try expectNoText(&t, "DFlash2 draft detected");
+    try expectNoText(&t, "Downloading ");
+}
+
+// ND-114 (defect)
+test "native download card offers a way on when finished weights were not accepted" {
+    if (comptime builtin.os.tag != .macos) return;
+    var a: App = undefined;
+    var t: ui.Tester = undefined;
+    try open(&a, &t, st_complete_not_accepted, replies(st_complete_not_accepted, ",\"StartNativeModelDownload\":" ++ st_verifying));
+    defer {
+        t.deinit();
+        a.deinit();
+    }
+    // Starting again is what hashes the files and fetches a wrong one anew,
+    // so some control has to start it.
+    const way_on = for ([_][]const u8{ "Download weights", "Retry", "Resume", "Verify weights", "Check weights" }) |label| {
+        if (named(&t.ctx, label) != null) break label;
+    } else {
+        std.debug.print("the files are all there, the engine does not accept them, and no control on the card starts the download again to check them\n", .{});
+        return error.NoWayOn;
+    };
+    try t.clickText(way_on);
+    settle(&a, &t);
+    try testing.expectEqual(@as(usize, 1), sent(&a, "StartNativeModelDownload"));
+}

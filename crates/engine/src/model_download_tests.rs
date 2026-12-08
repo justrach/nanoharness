@@ -142,6 +142,12 @@ enum Serve {
     IgnoreRange(Vec<u8>),
     Status(u16),
     Redirect(String),
+    /// A redirect with this status.
+    RedirectWith(u16, String),
+    /// 416 to a ranged request, 200 with the whole body to a plain one.
+    Unsatisfiable(Vec<u8>),
+    /// 206 from this many bytes before the offset that was asked for.
+    WrongOffset(Vec<u8>, usize),
     /// The body fails with "connection reset" after this many bytes.
     DropAfter(Vec<u8>, usize),
     /// The body ends, cleanly, after this many bytes.
@@ -280,6 +286,31 @@ impl DownloadTransport for FakeTransport {
                 status: 302,
                 location: Some(location),
                 body: body(Vec::new(), false),
+            },
+            Some(Serve::RedirectWith(status, location)) => TransportResponse {
+                status,
+                location: Some(location),
+                body: body(Vec::new(), false),
+            },
+            Some(Serve::Unsatisfiable(full)) => match range_from {
+                Some(_) => TransportResponse {
+                    status: 416,
+                    location: None,
+                    body: body(Vec::new(), false),
+                },
+                None => TransportResponse {
+                    status: 200,
+                    location: None,
+                    body: body(full, false),
+                },
+            },
+            Some(Serve::WrongOffset(full, back)) => TransportResponse {
+                status: 206,
+                location: None,
+                body: body(
+                    full[from.saturating_sub(back).min(full.len())..].to_vec(),
+                    false,
+                ),
             },
             Some(Serve::DropAfter(full, n)) => {
                 let (status, mut data) = ranged(&full);
@@ -2008,4 +2039,966 @@ async fn download_fetches_multiple_files_concurrently_up_to_limit() {
     for file in &manifest.parts[0].files {
         assert!(root.join(WEIGHTS_FOLDER).join(&file.path).exists());
     }
+}
+
+// ------------------------------------------------ breaker: mutation pass
+//
+// Each test below fails with one mutant of `model_download.rs` that the
+// tests above let through, and passes without it.
+
+fn one_file_manifest(folder: &str, path: &str, body: &[u8]) -> ModelManifest {
+    ModelManifest {
+        model: MODEL.into(),
+        parts: vec![ManifestPart {
+            role: "weights".into(),
+            repo: REPO.into(),
+            revision: REV.into(),
+            folder: folder.into(),
+            base_url: None,
+            files: vec![manifest_file(path, body)],
+        }],
+    }
+}
+
+fn record_path(r: &Rig) -> PathBuf {
+    r.root.join(format!("{MODEL}.download.json"))
+}
+
+/// A downloader as a restarted engine would make it, over `r`'s folder.
+fn restarted(r: &Rig) -> ModelDownloader {
+    ModelDownloader::new(
+        r.root.clone(),
+        vec![r.fx.manifest.clone()],
+        Arc::new(r.net.clone()),
+        r.disk.clone(),
+    )
+}
+
+/// ND-116
+#[test]
+fn download_manifest_refuses_backslashes_and_a_bare_dot_folder() {
+    let body = seeded(7, 64);
+    for (folder, path, names) in [
+        (
+            WEIGHTS_FOLDER,
+            "nested\\..\\escape.bin",
+            "nested\\..\\escape.bin",
+        ),
+        (WEIGHTS_FOLDER, "..\\escape.bin", "..\\escape.bin"),
+        ("weights\\..\\..", "a.bin", "weights\\..\\.."),
+        ("..", "a.bin", ".."),
+        (".", "a.bin", "."),
+    ] {
+        let err = validate_manifest(&one_file_manifest(folder, path, &body))
+            .expect_err(&format!("folder {folder:?}, path {path:?} must be refused"));
+        assert!(err.contains(names), "{names:?} is not in {err:?}");
+        assert!(err.contains("leave the models folder"), "{err:?}");
+    }
+}
+
+/// ND-117
+#[tokio::test]
+async fn download_follows_five_redirects_and_gives_up_on_a_loop() {
+    // Five redirects, then the file: followed.
+    let r = rig();
+    let shard_url = weights_url(SHARD_1);
+    let body = r.fx.bodies[&shard_url].clone();
+    let hop = |n: usize| format!("https://cdn.synthetic.test/hop/{n}");
+    r.net.set(&shard_url, Serve::Redirect(hop(1)));
+    for n in 1..5 {
+        r.net.set(&hop(n), Serve::Redirect(hop(n + 1)));
+    }
+    r.net.set(&hop(5), Serve::Body(body));
+    let status = r.run().await;
+    assert_eq!(status.state, DownloadState::Complete, "{:?}", status.error);
+    r.assert_all_files_final();
+
+    // A loop: the first address and five redirects, then it stops.
+    let r = rig();
+    let (a, b) = (
+        "https://cdn.synthetic.test/loop/a",
+        "https://cdn.synthetic.test/loop/b",
+    );
+    r.net.set(&shard_url, Serve::Redirect(a.into()));
+    r.net.set(a, Serve::Redirect(b.into()));
+    r.net.set(b, Serve::Redirect(a.into()));
+    let status = r.run().await;
+    assert_eq!(status.state, DownloadState::Failed);
+    let error = status.error.clone().expect("a failed download says why");
+    assert!(error.contains(SHARD_1), "{error:?}");
+    assert!(error.contains("redirected too many times"), "{error:?}");
+    let asked = r
+        .net
+        .requests()
+        .iter()
+        .filter(|(u, _)| u == &shard_url || u == a || u == b)
+        .count();
+    assert_eq!(asked, 6, "{:?}", r.net.requests());
+    assert!(!r.weights(SHARD_1).exists());
+    assert_eq!(file_len(&part_path(&r.weights(SHARD_1))).unwrap_or(0), 0);
+}
+
+/// ND-118
+#[tokio::test]
+async fn download_refuses_a_redirect_to_anything_but_https() {
+    for insecure in [
+        "ftp://cdn.synthetic.test/blob/shard-1",
+        "file:///private/synthetic/shard-1",
+        "ws://cdn.synthetic.test/blob/shard-1",
+    ] {
+        let r = rig();
+        r.net
+            .set(&weights_url(SHARD_1), Serve::Redirect(insecure.into()));
+        r.net.set(
+            insecure,
+            Serve::Body(r.fx.bodies[&weights_url(SHARD_1)].clone()),
+        );
+        let status = r.run().await;
+        assert_eq!(status.state, DownloadState::Failed, "{insecure}");
+        let error = status.error.clone().expect("a failed download says why");
+        assert!(error.contains(SHARD_1), "{error:?}");
+        assert!(error.contains("HTTPS"), "{error:?}");
+        assert!(!status.retryable, "{insecure}");
+        assert!(
+            r.net
+                .requests()
+                .iter()
+                .all(|(u, _)| u.starts_with("https://")),
+            "{:?}",
+            r.net.requests()
+        );
+        assert!(!r.weights(SHARD_1).exists());
+    }
+}
+
+/// ND-74
+#[tokio::test]
+async fn download_follows_every_redirect_status() {
+    for code in [301u16, 302, 303, 307, 308] {
+        let r = rig();
+        let shard_url = weights_url(SHARD_1);
+        let cdn = "https://cdn.synthetic.test/blob/shard-1";
+        r.net.set(&shard_url, Serve::RedirectWith(code, cdn.into()));
+        r.net.set(cdn, Serve::Body(r.fx.bodies[&shard_url].clone()));
+        let status = r.run().await;
+        assert_eq!(
+            status.state,
+            DownloadState::Complete,
+            "{code}: {:?}",
+            status.error
+        );
+        assert_eq!(r.net.requests_for(cdn), [None], "{code}");
+        r.assert_all_files_final();
+    }
+}
+
+/// ND-75
+#[tokio::test]
+async fn download_starts_a_file_over_when_its_range_cannot_be_served() {
+    let r = rig();
+    let shard_url = weights_url(SHARD_1);
+    let body = r.fx.bodies[&shard_url].clone();
+    write_file(&part_path(&r.weights(SHARD_1)), &body[..1536]);
+    r.net.set(&shard_url, Serve::Unsatisfiable(body.clone()));
+    let status = r.run().await;
+    assert_eq!(status.state, DownloadState::Complete, "{:?}", status.error);
+    assert_eq!(r.net.requests_for(&shard_url), [Some(1536), None]);
+    assert_eq!(std::fs::read(r.weights(SHARD_1)).unwrap(), body);
+    r.assert_all_files_final();
+}
+
+/// ND-76
+#[tokio::test]
+async fn download_with_every_byte_in_part_files_is_not_complete_until_verified() {
+    let r = rig();
+    for part in &r.fx.manifest.parts {
+        for file in &part.files {
+            let body = &r.fx.bodies[&url(&part.repo, &part.revision, &file.path)];
+            write_file(
+                &part_path(&r.root.join(&part.folder).join(&file.path)),
+                body,
+            );
+        }
+    }
+    let status = r.status();
+    assert_eq!(status.bytes_done, r.fx.total);
+    assert_eq!(
+        status.state,
+        DownloadState::Paused,
+        "unverified .part files must not read as complete"
+    );
+    // Starting verifies what is there and fetches nothing.
+    let status = r.run().await;
+    assert_eq!(status.state, DownloadState::Complete, "{:?}", status.error);
+    assert!(r.net.requests().is_empty(), "{:?}", r.net.requests());
+    r.assert_all_files_final();
+}
+
+/// ND-77
+#[tokio::test]
+async fn download_with_a_wrong_size_file_is_not_complete() {
+    let r = rig();
+    assert_eq!(r.run().await.state, DownloadState::Complete);
+    // The engine restarts and finds one finished file cut short.
+    let mut r = r;
+    write_file(&r.weights(SHARD_2), &seeded(2, 100));
+    r.restart();
+    let status = r.status();
+    assert_ne!(status.state, DownloadState::Complete);
+    assert_eq!(status.bytes_done, r.fx.total - 3000);
+}
+
+/// ND-78
+#[tokio::test]
+async fn download_never_writes_more_than_the_manifest_size() {
+    let r = rig();
+    let shard_url = weights_url(SHARD_2);
+    let body = r.fx.bodies[&shard_url].clone();
+    // The server sends the file and then goes on sending.
+    let mut long = body.clone();
+    long.extend(seeded(41, 10_000));
+    r.net.set(&shard_url, Serve::Body(long));
+    let largest = Arc::new(AtomicU64::new(0));
+    {
+        let (largest, part) = (largest.clone(), part_path(&r.weights(SHARD_2)));
+        r.net.set_hook(Some(Arc::new(move |_: &str, _: usize| {
+            largest.fetch_max(file_len(&part).unwrap_or(0), Ordering::SeqCst);
+        })));
+    }
+    let status = r.run().await;
+    assert_eq!(status.state, DownloadState::Complete, "{:?}", status.error);
+    assert_eq!(std::fs::read(r.weights(SHARD_2)).unwrap(), body);
+    assert!(largest.load(Ordering::SeqCst) <= 3000);
+    // It stopped asking once it had the file: at most the chunk that
+    // crossed the end was served beyond it.
+    assert!(
+        r.net.bytes_served() <= r.fx.total + CHUNK as u64,
+        "{} bytes served for a {} byte model",
+        r.net.bytes_served(),
+        r.fx.total
+    );
+    assert_eq!(status.bytes_done, r.fx.total);
+}
+
+/// ND-79
+#[tokio::test]
+async fn download_removes_a_wrong_file_before_fetching_its_bytes() {
+    let r = rig();
+    let shard_url = weights_url(SHARD_1);
+    let body = r.fx.bodies[&shard_url].clone();
+    write_file(&r.weights(SHARD_1), &seeded(5, 100));
+    write_file(&part_path(&r.weights(SHARD_1)), &body[..1536]);
+    let named_while_fetching = Arc::new(AtomicBool::new(false));
+    {
+        let (seen, shard_url, path) = (
+            named_while_fetching.clone(),
+            shard_url.clone(),
+            r.weights(SHARD_1),
+        );
+        r.net.set_hook(Some(Arc::new(move |u: &str, _: usize| {
+            if u == shard_url && path.exists() {
+                seen.store(true, Ordering::SeqCst);
+            }
+        })));
+    }
+    let status = r.run().await;
+    assert_eq!(status.state, DownloadState::Complete, "{:?}", status.error);
+    assert!(
+        !named_while_fetching.load(Ordering::SeqCst),
+        "the wrong file kept its final name while its bytes were fetched"
+    );
+    assert_eq!(r.net.requests_for(&shard_url), [Some(1536)]);
+    r.assert_all_files_final();
+}
+
+/// ND-80
+#[tokio::test]
+async fn download_discards_a_part_longer_than_its_file() {
+    let r = rig();
+    let shard_url = weights_url(SHARD_1);
+    write_file(&part_path(&r.weights(SHARD_1)), &seeded(6, 5000));
+    // It counts as the file's size, no more.
+    assert_eq!(r.status().bytes_done, 4096);
+    let status = r.run().await;
+    assert_eq!(status.state, DownloadState::Complete, "{:?}", status.error);
+    assert_eq!(r.net.requests_for(&shard_url), [None]);
+    r.assert_all_files_final();
+}
+
+/// ND-81
+#[tokio::test]
+async fn download_cancel_stands_against_a_pause_that_follows_it() {
+    let mut r = rig();
+    let shard_url = weights_url(SHARD_1);
+    {
+        let (dl, shard_url) = (r.dl.clone(), shard_url.clone());
+        r.net.set_hook(Some(Arc::new(move |u: &str, index: usize| {
+            if u == shard_url && index == 2 {
+                let _ = dl.cancel(MODEL);
+                let paused = dl.pause(MODEL).expect("pausing answers");
+                assert_eq!(paused.state, DownloadState::NotDownloaded);
+            }
+        })));
+    }
+    let status = r.run().await;
+    assert_eq!(status.state, DownloadState::NotDownloaded);
+    r.net.set_hook(None);
+    r.restart();
+    assert_eq!(r.status().state, DownloadState::NotDownloaded);
+}
+
+/// ND-82
+#[tokio::test]
+async fn download_cancel_after_a_failure_returns_to_not_downloaded() {
+    let mut r = rig();
+    r.net.set(&weights_url(SHARD_1), Serve::Status(503));
+    assert_eq!(r.run().await.state, DownloadState::Failed);
+    let asked = r.net.requests().len();
+    let status = r.dl.cancel(MODEL).expect("cancelling answers");
+    assert_eq!(status.state, DownloadState::NotDownloaded);
+    assert_eq!(status.error, None);
+    assert!(!status.retryable);
+    // The bytes of the files before the failed one are kept and counted.
+    assert!(status.bytes_done > 0 && status.bytes_done < r.fx.total);
+    assert_eq!(r.net.requests().len(), asked);
+    r.restart();
+    let status = r.status();
+    assert_eq!(status.state, DownloadState::NotDownloaded);
+    assert_eq!(status.error, None);
+}
+
+/// ND-83
+#[tokio::test]
+async fn download_start_removes_the_last_runs_record_before_it_fetches() {
+    let r = rig();
+    let shard_url = weights_url(SHARD_1);
+    r.net.set(&shard_url, Serve::Status(500));
+    assert_eq!(r.run().await.state, DownloadState::Failed);
+    assert!(record_path(&r).exists());
+
+    r.net
+        .set(&shard_url, Serve::Body(r.fx.bodies[&shard_url].clone()));
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    *r.net.0.gate.lock().unwrap() = Some(gate.clone());
+    r.dl.start(MODEL).expect("the download starts");
+    // An engine killed now comes back as paused, not as the last failure.
+    assert!(!record_path(&r).exists());
+    let killed = restarted(&r).status(MODEL).unwrap();
+    assert_eq!(killed.state, DownloadState::Paused);
+    assert_eq!(killed.error, None);
+    gate.add_permits(1_000);
+    r.dl.wait_idle().await;
+    assert_eq!(r.status().state, DownloadState::Complete);
+}
+
+/// ND-84
+#[test]
+fn download_plan_fetches_an_empty_file_whose_part_is_empty() {
+    // "An empty `.part` -> download" holds for a file of no bytes too: an
+    // empty `.part` is not a whole file waiting to be verified.
+    let empty = manifest_file("empty.txt", b"");
+    let on = FileOnDisk {
+        part_size: Some(0),
+        ..FileOnDisk::default()
+    };
+    assert_eq!(plan_file(&empty, on), FileAction::Download);
+}
+
+/// ND-85
+#[tokio::test]
+async fn download_paused_while_verifying_a_part_leaves_it_a_part() {
+    let r = rig();
+    // A whole `.part` whose bytes are wrong.
+    write_file(&part_path(&r.weights(SHARD_1)), &seeded(99, 4096));
+    {
+        let dl = Arc::downgrade(&r.dl);
+        r.dl.set_observer(Arc::new(move |s: &ModelDownloadStatus| {
+            if s.state == DownloadState::Verifying
+                && s.current_file.as_deref() == Some(SHARD_1)
+                && let Some(dl) = dl.upgrade()
+            {
+                let _ = dl.pause(MODEL);
+            }
+        }));
+    }
+    let status = r.run().await;
+    assert_eq!(status.state, DownloadState::Paused);
+    assert!(
+        !r.weights(SHARD_1).exists(),
+        "an unverified file has its final name"
+    );
+    assert_eq!(file_len(&part_path(&r.weights(SHARD_1))), Some(4096));
+    r.assert_no_half_renamed_file();
+}
+
+/// ND-86
+#[tokio::test]
+async fn native_download_saves_the_weights_folder_only_once_complete() {
+    let r = rig();
+    let (mgr, registry) = manager_over(&r);
+    let before = registry.native_qwen4_checkpoint_dir();
+    let during: Arc<Mutex<Vec<Option<String>>>> = Arc::default();
+    {
+        let (during, registry) = (during.clone(), registry.clone());
+        r.net.set_hook(Some(Arc::new(move |_: &str, _: usize| {
+            during
+                .lock()
+                .unwrap()
+                .push(registry.native_qwen4_checkpoint_dir());
+        })));
+    }
+    mgr.start_model_download(NativeModelKind::Qwen4)
+        .expect("the Qwen4 download starts");
+    r.dl.wait_idle().await;
+    let during = during.lock().unwrap().clone();
+    assert!(!during.is_empty());
+    for seen in &during {
+        assert_eq!(seen, &before, "saved before the download was complete");
+    }
+    assert_eq!(
+        registry.native_qwen4_checkpoint_dir(),
+        Some(r.root.join(WEIGHTS_FOLDER).display().to_string())
+    );
+}
+
+/// ND-108
+#[tokio::test]
+async fn download_wrong_bytes_are_a_hash_mismatch_whatever_holds_the_final_name() {
+    let r = rig();
+    // A folder has the shard's name, and the shard arrives with wrong bytes.
+    // The bytes are checked before anything is moved to that name.
+    std::fs::create_dir_all(r.weights(SHARD_2)).unwrap();
+    r.net
+        .set(&weights_url(SHARD_2), Serve::Body(seeded(99, 3000)));
+    let status = r.run().await;
+    assert_eq!(status.state, DownloadState::Failed);
+    let error = status.error.clone().expect("a failed download says why");
+    assert!(error.contains(SHARD_2), "{error:?}");
+    assert!(error.contains("SHA-256"), "{error:?}");
+    assert!(status.retryable);
+    assert!(!part_path(&r.weights(SHARD_2)).exists());
+    assert!(r.weights(SHARD_2).is_dir());
+}
+
+/// ND-109
+#[test]
+fn download_status_of_an_unsafe_manifest_reads_nothing_from_disk() {
+    let body = seeded(7, 600);
+    let r = rig_with(Some(one_file_manifest(
+        WEIGHTS_FOLDER,
+        "../escape.bin",
+        &body,
+    )));
+    // The file the path points at is there, whole, outside the weights folder.
+    std::fs::create_dir_all(r.root.join(WEIGHTS_FOLDER)).unwrap();
+    write_file(&r.root.join("escape.bin"), &body);
+    let status = r.status();
+    assert_eq!(status.state, DownloadState::NotDownloaded);
+    assert_eq!(status.bytes_done, 0);
+}
+
+/// ND-110
+#[tokio::test]
+async fn download_started_twice_is_one_run_that_pause_stops() {
+    let r = rig();
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    *r.net.0.gate.lock().unwrap() = Some(gate.clone());
+    r.dl.start(MODEL).expect("the download starts");
+    r.dl.start(MODEL).expect("a second start answers");
+    let paused = r.dl.pause(MODEL).expect("pausing answers");
+    assert_eq!(paused.state, DownloadState::Paused);
+    gate.add_permits(1_000);
+    r.dl.wait_idle().await;
+    // The pause reached the run that was fetching: nothing went on behind it.
+    let status = r.status();
+    assert_eq!(status.state, DownloadState::Paused);
+    assert!(status.bytes_done < r.fx.total);
+    assert!(r.net.requests().len() <= 1, "{:?}", r.net.requests());
+}
+
+/// ND-111
+#[tokio::test]
+async fn download_insecure_redirect_message_leaves_out_the_query() {
+    let mut r = rig();
+    r.net.set(
+        &weights_url(SHARD_1),
+        Serve::Redirect(
+            "http://cdn.synthetic.test/blob/1?X-Signature=synthetic-token#synthetic-fragment"
+                .into(),
+        ),
+    );
+    let status = r.run().await;
+    assert_eq!(status.state, DownloadState::Failed);
+    let error = status.error.clone().expect("a failed download says why");
+    assert!(
+        error.contains("http://cdn.synthetic.test/blob/1"),
+        "{error:?}"
+    );
+    assert!(!error.contains("synthetic-token"), "{error:?}");
+    assert!(!error.contains("synthetic-fragment"), "{error:?}");
+    // Nor does the record that carries it across a restart.
+    let record = std::fs::read_to_string(record_path(&r)).unwrap();
+    assert!(!record.contains("synthetic-token"), "{record}");
+    r.restart();
+    assert_eq!(r.status().error, Some(error));
+}
+
+// -------------------------------------------------- breaker: attack pass
+//
+// Inputs and sequences the plan did not list. The tests marked "defect"
+// in the plan fail as committed; the others pin behaviour that held.
+
+/// ND-87
+#[tokio::test]
+async fn download_wrong_range_offset_never_becomes_the_file() {
+    let r = rig();
+    let shard_url = weights_url(SHARD_1);
+    let body = r.fx.bodies[&shard_url].clone();
+    write_file(&part_path(&r.weights(SHARD_1)), &body[..1536]);
+    // 206, but from 512 bytes before the offset that was asked for.
+    r.net.set(&shard_url, Serve::WrongOffset(body.clone(), 512));
+    let status = r.run().await;
+    assert_eq!(status.state, DownloadState::Failed);
+    let error = status.error.clone().expect("a failed download says why");
+    assert!(error.contains(SHARD_1), "{error:?}");
+    assert!(error.contains("SHA-256"), "{error:?}");
+    assert!(status.retryable);
+    assert!(!r.weights(SHARD_1).exists());
+    assert!(!part_path(&r.weights(SHARD_1)).exists());
+    r.net.set(&shard_url, Serve::Body(body));
+    let status = r.run().await;
+    assert_eq!(status.state, DownloadState::Complete, "{:?}", status.error);
+    r.assert_all_files_final();
+}
+
+/// ND-88
+#[tokio::test]
+async fn download_handles_an_empty_body_and_an_empty_file() {
+    // Nothing arrives for a file that has bytes.
+    let r = rig();
+    let shard_url = weights_url(SHARD_1);
+    r.net.set(
+        &shard_url,
+        Serve::EndAfter(r.fx.bodies[&shard_url].clone(), 0),
+    );
+    let status = r.run().await;
+    assert_eq!(status.state, DownloadState::Failed);
+    let error = status.error.clone().expect("a failed download says why");
+    assert!(error.contains(SHARD_1), "{error:?}");
+    assert!(error.contains("0 bytes of 4.0 kB"), "{error:?}");
+    assert!(status.retryable);
+    assert!(!r.weights(SHARD_1).exists());
+
+    // A manifest file that is empty.
+    let r = rig_with(Some(one_file_manifest(WEIGHTS_FOLDER, "empty.txt", b"")));
+    r.net
+        .set(&weights_url("empty.txt"), Serve::Body(Vec::new()));
+    let before = r.status();
+    assert_eq!(before.state, DownloadState::NotDownloaded);
+    assert_eq!((before.bytes_done, before.bytes_total), (0, 0));
+    let status = r.run().await;
+    assert_eq!(status.state, DownloadState::Complete, "{:?}", status.error);
+    assert_eq!(file_len(&r.weights("empty.txt")), Some(0));
+    assert!(!part_path(&r.weights("empty.txt")).exists());
+}
+
+/// ND-89
+#[tokio::test]
+async fn download_survives_start_pause_and_cancel_in_quick_succession() {
+    for round in 0..20 {
+        let r = rig();
+        let shard_url = weights_url(SHARD_1);
+        let fired = Arc::new(AtomicBool::new(false));
+        {
+            let (dl, shard_url, fired) = (r.dl.clone(), shard_url.clone(), fired.clone());
+            r.net.set_hook(Some(Arc::new(move |u: &str, index: usize| {
+                if u != shard_url || index != 1 || fired.swap(true, Ordering::SeqCst) {
+                    return;
+                }
+                assert_eq!(dl.pause(MODEL).unwrap().state, DownloadState::Paused);
+                assert_eq!(dl.start(MODEL).unwrap().state, DownloadState::Downloading);
+                assert_eq!(
+                    dl.cancel(MODEL).unwrap().state,
+                    DownloadState::NotDownloaded
+                );
+                assert_eq!(
+                    dl.cancel(MODEL).unwrap().state,
+                    DownloadState::NotDownloaded
+                );
+                assert_eq!(dl.start(MODEL).unwrap().state, DownloadState::Downloading);
+                assert_eq!(dl.pause(MODEL).unwrap().state, DownloadState::Paused);
+                assert_eq!(dl.pause(MODEL).unwrap().state, DownloadState::Paused);
+                assert_eq!(dl.start(MODEL).unwrap().state, DownloadState::Downloading);
+                assert_eq!(dl.start(MODEL).unwrap().state, DownloadState::Downloading);
+            })));
+        }
+        let status = r.run().await;
+        assert_eq!(
+            status.state,
+            DownloadState::Complete,
+            "round {round}: {:?}",
+            status.error
+        );
+        // The run that was stopped had one chunk in flight; the last start
+        // continued from what it left, and no file was fetched twice.
+        assert_eq!(
+            r.net.requests_for(&shard_url),
+            [None, Some(1024)],
+            "round {round}"
+        );
+        for u in r.fx.bodies.keys().filter(|u| **u != shard_url) {
+            assert_eq!(r.net.requests_for(u), [None], "round {round}: {u}");
+        }
+        assert_eq!(r.net.bytes_served(), r.fx.total, "round {round}");
+        assert!(!record_path(&r).exists(), "round {round}");
+        r.assert_all_files_final();
+    }
+}
+
+/// ND-90
+#[tokio::test]
+async fn download_record_that_claims_more_than_the_files_show_is_not_believed() {
+    for record in [
+        r#"{"outcome":"complete"}"#.to_string(),
+        r#"{"outcome":"verified","bytesDone":99999999}"#.to_string(),
+        r#"{"outcome":"failed"}"#.to_string(),
+        "[]".to_string(),
+        "null".to_string(),
+        "x".repeat(1 << 20),
+    ] {
+        // Nothing on disk: whatever the record says, nothing is downloaded.
+        let r = rig();
+        write_file(&record_path(&r), record.as_bytes());
+        let status = r.status();
+        assert_eq!(status.state, DownloadState::NotDownloaded, "{:.40}", record);
+        assert_eq!(status.bytes_done, 0);
+        assert_eq!(status.error, None);
+        assert_eq!(r.dl.hashed_bytes(), 0);
+    }
+
+    // A record of a failure whose files are all there since: complete.
+    let mut r = rig();
+    assert_eq!(r.run().await.state, DownloadState::Complete);
+    write_file(
+        &record_path(&r),
+        br#"{"outcome":"failed","error":"Couldn't download a synthetic file.","retryable":true}"#,
+    );
+    r.restart();
+    let status = r.status();
+    assert_eq!(status.state, DownloadState::Complete);
+    assert_eq!(status.error, None);
+
+    // A record of a pause whose files are gone: nothing is claimed.
+    let mut r = rig();
+    write_file(&record_path(&r), br#"{"outcome":"paused"}"#);
+    r.restart();
+    let status = r.status();
+    assert_eq!(status.bytes_done, 0);
+    assert_ne!(status.state, DownloadState::Complete);
+    assert_ne!(status.state, DownloadState::Downloading);
+}
+
+/// ND-91
+#[cfg(unix)]
+#[tokio::test]
+async fn download_into_a_read_only_models_folder_says_so() {
+    use std::os::unix::fs::PermissionsExt;
+    let r = rig();
+    std::fs::set_permissions(&r.root, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let status = r.run().await;
+    std::fs::set_permissions(&r.root, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(status.state, DownloadState::Failed);
+    let error = status.error.clone().expect("a failed download says why");
+    assert!(error.contains("config.json"), "{error:?}");
+    assert!(error.contains("ermission denied"), "{error:?}");
+    assert!(!status.retryable);
+    assert_eq!(status.bytes_done, 0);
+    assert!(regular_files_under(&r.root).is_empty());
+}
+
+/// ND-92
+#[tokio::test]
+async fn download_whose_folder_is_removed_part_way_fails_and_can_start_again() {
+    let r = rig();
+    let shard_url = weights_url(SHARD_1);
+    {
+        let (shard_url, folder) = (shard_url.clone(), r.root.join(WEIGHTS_FOLDER));
+        r.net.set_hook(Some(Arc::new(move |u: &str, index: usize| {
+            if u == shard_url && index == 2 {
+                std::fs::remove_dir_all(&folder).unwrap();
+            }
+        })));
+    }
+    let status = r.run().await;
+    assert_eq!(status.state, DownloadState::Failed);
+    let error = status.error.clone().expect("a failed download says why");
+    assert!(error.contains(SHARD_1), "{error:?}");
+    assert!(!r.weights(SHARD_1).exists());
+
+    r.net.set_hook(None);
+    let status = r.run().await;
+    assert_eq!(status.state, DownloadState::Complete, "{:?}", status.error);
+    r.assert_all_files_final();
+}
+
+/// ND-93
+#[cfg(unix)]
+#[tokio::test]
+async fn download_replaces_a_symlink_under_a_final_name_and_leaves_its_target() {
+    let r = rig();
+    let outside = r.tmp.path().join("outside");
+    let victim = outside.join("victim.bin");
+    // The right size, other bytes.
+    write_file(&victim, &seeded(77, 4096));
+    std::fs::create_dir_all(r.root.join(WEIGHTS_FOLDER)).unwrap();
+    std::os::unix::fs::symlink(&victim, r.weights(SHARD_1)).unwrap();
+    let status = r.run().await;
+    assert_eq!(status.state, DownloadState::Complete, "{:?}", status.error);
+    assert_eq!(std::fs::read(&victim).unwrap(), seeded(77, 4096));
+    assert!(
+        !std::fs::symlink_metadata(r.weights(SHARD_1))
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    r.assert_all_files_final();
+}
+
+/// ND-94 (defect)
+#[cfg(unix)]
+#[tokio::test]
+async fn download_does_not_write_through_a_part_symlink() {
+    // A `.part` that is a link to a file outside the models folder.
+    let r = rig();
+    let outside = r.tmp.path().join("outside");
+    let victim = outside.join("victim.bin");
+    write_file(&victim, b"synthetic file outside the models folder");
+    std::fs::create_dir_all(r.root.join(WEIGHTS_FOLDER)).unwrap();
+    std::os::unix::fs::symlink(&victim, part_path(&r.weights(SHARD_1))).unwrap();
+    let status = r.run().await;
+    let after = std::fs::read(&victim).unwrap();
+    assert!(
+        after == b"synthetic file outside the models folder",
+        "the download wrote through a .part symlink: a 40-byte file outside the models folder is now {} bytes (it ended {:?})",
+        after.len(),
+        status.state
+    );
+
+    // A `.part` that is a link to a name outside that doesn't exist yet.
+    let r = rig();
+    let outside = r.tmp.path().join("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::create_dir_all(r.root.join(WEIGHTS_FOLDER)).unwrap();
+    std::os::unix::fs::symlink(outside.join("new.bin"), part_path(&r.weights(SHARD_1))).unwrap();
+    let status = r.run().await;
+    assert!(
+        regular_files_under(&outside).is_empty(),
+        "the download created {:?} outside the models folder (it ended {:?})",
+        regular_files_under(&outside),
+        status.state
+    );
+}
+
+/// ND-95 (defect)
+#[cfg(unix)]
+#[tokio::test]
+async fn download_does_not_write_through_a_folder_symlink() {
+    let r = rig();
+    let outside = r.tmp.path().join("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    std::os::unix::fs::symlink(&outside, r.root.join(WEIGHTS_FOLDER)).unwrap();
+    let status = r.run().await;
+    assert!(
+        regular_files_under(&outside).is_empty(),
+        "the download wrote {} files outside the models folder through a folder symlink (it ended {:?})",
+        regular_files_under(&outside).len(),
+        status.state
+    );
+}
+
+/// ND-96 (defect)
+#[test]
+fn download_manifest_refuses_two_files_with_one_destination() {
+    let body = seeded(7, 64);
+    let part = |folder: &str, paths: &[&str]| ManifestPart {
+        role: "weights".into(),
+        repo: REPO.into(),
+        revision: REV.into(),
+        folder: folder.into(),
+        base_url: None,
+        files: paths.iter().map(|p| manifest_file(p, &body)).collect(),
+    };
+    let cases: Vec<(&str, Vec<ManifestPart>)> = vec![
+        ("the same path twice", vec![part("w", &["a.bin", "a.bin"])]),
+        (
+            "two paths that differ only by case",
+            vec![part("w", &["Config.json", "config.json"])],
+        ),
+        (
+            "a file named as another file's .part",
+            vec![part("w", &["a.bin", "a.bin.part"])],
+        ),
+        (
+            "a file and a folder with one name",
+            vec![part("w", &["a", "a/b.bin"])],
+        ),
+        (
+            "two parts writing one file",
+            vec![part("w", &["a.bin"]), part("w", &["a.bin"])],
+        ),
+        (
+            "two folders that differ only by case",
+            vec![part("Weights", &["a.bin"]), part("weights", &["a.bin"])],
+        ),
+        (
+            "a folder named as the restart record",
+            vec![part("qwen4.download.json", &["a.bin"])],
+        ),
+    ];
+    let accepted: Vec<&str> = cases
+        .into_iter()
+        .filter(|(_, parts)| {
+            validate_manifest(&ModelManifest {
+                model: MODEL.into(),
+                parts: parts.clone(),
+            })
+            .is_ok()
+        })
+        .map(|(what, _)| what)
+        .collect();
+    assert!(
+        accepted.is_empty(),
+        "validate_manifest accepted a manifest with {accepted:?}"
+    );
+}
+
+/// ND-97 (defect)
+#[test]
+fn download_manifest_refuses_names_no_file_can_have() {
+    let body = seeded(7, 64);
+    let mut accepted = Vec::new();
+    for (what, model, path) in [
+        ("a file path ending in a slash", MODEL, "tokenizer/"),
+        ("a file path with a NUL", MODEL, "a\0b.bin"),
+        ("a model name with a NUL", "qwen4\0x", "a.bin"),
+    ] {
+        let mut manifest = one_file_manifest(WEIGHTS_FOLDER, path, &body);
+        manifest.model = model.into();
+        if validate_manifest(&manifest).is_ok() {
+            accepted.push(what);
+        }
+    }
+    assert!(
+        accepted.is_empty(),
+        "validate_manifest accepted a manifest with {accepted:?}"
+    );
+}
+
+/// ND-98 (defect)
+#[tokio::test]
+async fn download_insecure_redirect_message_leaves_out_credentials() {
+    let r = rig();
+    r.net.set(
+        &weights_url(SHARD_1),
+        Serve::Redirect(
+            "http://synthetic-user:synthetic-pass@cdn.synthetic.test/blob/1?sig=synthetic-token#f"
+                .into(),
+        ),
+    );
+    let status = r.run().await;
+    assert_eq!(status.state, DownloadState::Failed);
+    let error = status.error.clone().expect("a failed download says why");
+    assert!(error.contains("cdn.synthetic.test"), "{error:?}");
+    assert!(
+        !error.contains("synthetic-pass"),
+        "the message shows the redirect's password: {error:?}"
+    );
+    // Nor is it written to the restart record.
+    let record = std::fs::read_to_string(record_path(&r)).unwrap();
+    assert!(!record.contains("synthetic-pass"), "{record}");
+}
+
+/// ND-99 (defect)
+#[tokio::test]
+async fn download_restarted_over_a_cancel_that_is_still_stopping_leaves_no_record() {
+    let r = rig();
+    let shard_url = weights_url(SHARD_1);
+    let fired = Arc::new(AtomicBool::new(false));
+    // What an engine killed during the second run would come back as.
+    let killed: Arc<Mutex<Option<(bool, DownloadState)>>> = Arc::default();
+    {
+        let (dl, shard_url, fired, killed) = (
+            r.dl.clone(),
+            shard_url.clone(),
+            fired.clone(),
+            killed.clone(),
+        );
+        let (root, manifest, net, disk) = (
+            r.root.clone(),
+            r.fx.manifest.clone(),
+            r.net.clone(),
+            r.disk.clone(),
+        );
+        r.net.set_hook(Some(Arc::new(move |u: &str, index: usize| {
+            if u == shard_url && index == 2 && !fired.swap(true, Ordering::SeqCst) {
+                // Cancel, and download again before the cancel has stopped.
+                let _ = dl.cancel(MODEL);
+                let _ = dl.start(MODEL);
+            }
+            if u == weights_url(SHARD_2) && index == 0 {
+                let record = root.join(format!("{MODEL}.download.json")).exists();
+                let fresh = ModelDownloader::new(
+                    root.clone(),
+                    vec![manifest.clone()],
+                    Arc::new(net.clone()),
+                    disk.clone(),
+                );
+                *killed.lock().unwrap() = Some((record, fresh.status(MODEL).unwrap().state));
+            }
+        })));
+    }
+    let status = r.run().await;
+    assert_eq!(status.state, DownloadState::Complete, "{:?}", status.error);
+    let seen = *killed.lock().unwrap();
+    let (record, state) = seen.expect("the second run fetched the second shard");
+    assert!(
+        !record,
+        "the run that was cancelled left its record behind while the next run was downloading"
+    );
+    assert_eq!(
+        state,
+        DownloadState::Paused,
+        "an engine killed during the second run comes back as the cancelled first one"
+    );
+}
+
+/// ND-100 (defect)
+#[tokio::test]
+async fn download_stops_when_free_space_falls_under_the_margin_part_way() {
+    let r = rig();
+    let shard_url = weights_url(SHARD_1);
+    {
+        let (shard_url, disk) = (shard_url.clone(), r.disk.clone());
+        r.net.set_hook(Some(Arc::new(move |u: &str, index: usize| {
+            if u == shard_url && index == 0 {
+                // Something else fills the disk while the first shard arrives.
+                disk.0.store(1_000_000_000, Ordering::SeqCst);
+            }
+        })));
+    }
+    let status = r.run().await;
+    assert_eq!(
+        status.state,
+        DownloadState::Failed,
+        "the download went on with 1.0 GB free, under its 2 GB margin"
+    );
+    let error = status.error.clone().expect("a failed download says why");
+    assert!(error.contains("Not enough disk space"), "{error:?}");
+    assert!(error.contains("1.0 GB"), "{error:?}");
+    assert!(!status.retryable);
+    assert!(
+        r.net.requests_for(&weights_url(SHARD_2)).is_empty(),
+        "the next file was requested with the disk under the margin"
+    );
+    r.assert_no_half_renamed_file();
 }

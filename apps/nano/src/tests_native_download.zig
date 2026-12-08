@@ -146,3 +146,71 @@ test "native download note states the size, the folder and what is kept" {
         }
     }
 }
+
+// ---- Breaker: status entries the plan did not list.
+
+// ND-107
+test "native download status ignores entries it cannot read and takes wild numbers as none" {
+    var st: flint.Status = .{};
+    defer st.deinit(testing.allocator);
+    // An unknown model is nobody's download (not Flint's, which is what an
+    // unknown model kind otherwise reads as); neither is an entry without
+    // a model, or one that isn't an object.
+    const strangers = try json.parseFromSlice(json.Value, testing.allocator,
+        \\{"modelKind":"qwen4","downloads":[{"model":"mystery","state":"downloading","bytesDone":1,"bytesTotal":2},{"model":"","state":"downloading"},{"state":"downloading"},{"model":7,"state":"downloading"},"text",7,null,[]]}
+    , .{});
+    defer strangers.deinit();
+    try st.replaceFromJson(testing.allocator, strangers.value);
+    for (flint.ModelKind.all) |kind| try testing.expect(flint.downloadFor(&st, kind) == null);
+
+    // Fields of the wrong type, negative and absurd numbers: read as none.
+    const wild = try json.parseFromSlice(json.Value, testing.allocator,
+        \\{"modelKind":"qwen4","downloads":[{"model":"qwen4","state":"downloading","bytesDone":-5,"bytesTotal":1e30,"currentFile":7,"destination":null,"error":{},"retryable":"yes"}]}
+    , .{});
+    defer wild.deinit();
+    try st.replaceFromJson(testing.allocator, wild.value);
+    const d = flint.downloadFor(&st, .qwen4) orelse return error.NoQwen4Download;
+    try testing.expectEqual(flint.DownloadState.downloading, d.state);
+    try testing.expectEqual(@as(u64, 0), d.bytes_done);
+    try testing.expectEqual(@as(u64, 0), d.bytes_total);
+    try testing.expectEqualStrings("", d.current_file);
+    try testing.expectEqualStrings("", d.destination);
+    try testing.expectEqualStrings("", d.err);
+    try testing.expect(!d.retryable);
+    try testing.expectEqual(@as(f32, 0), flint.downloadFraction(d));
+    var buf: [128]u8 = undefined;
+    try testing.expectEqualStrings("0 bytes of 0 bytes · 0%", flint.downloadProgressLine(&buf, d));
+
+    // A number past what 64 bits hold, beside the largest total JSON carries
+    // as an integer.
+    const huge = try json.parseFromSlice(json.Value, testing.allocator,
+        \\{"modelKind":"qwen4","downloads":[{"model":"qwen4","state":"paused","bytesDone":99999999999999999999999999,"bytesTotal":9223372036854775807}]}
+    , .{});
+    defer huge.deinit();
+    try st.replaceFromJson(testing.allocator, huge.value);
+    const h = flint.downloadFor(&st, .qwen4) orelse return error.NoQwen4Download;
+    try testing.expectEqual(flint.DownloadState.paused, h.state);
+    try testing.expect(flint.downloadFraction(h) >= 0 and flint.downloadFraction(h) <= 1);
+    try testing.expect(flint.downloadPercent(h.bytes_done, h.bytes_total) <= 100);
+    try testing.expect(flint.downloadProgressLine(&buf, h).len > 0);
+    var note_buf: [512]u8 = undefined;
+    _ = flint.downloadNote(&note_buf, h);
+
+    // More done than there is in all never fills past the bar or 100%.
+    const over: flint.Download = .{ .state = .downloading, .bytes_done = 40_000_000_000, .bytes_total = total_bytes, .destination = dest };
+    try testing.expectEqual(@as(f32, 1), flint.downloadFraction(over));
+    try testing.expectEqual(@as(u8, 100), flint.downloadPercent(over.bytes_done, over.bytes_total));
+}
+
+// ND-115
+test "native download cancel note says what stays on disk" {
+    var buf: [256]u8 = undefined;
+    try testing.expectEqualStrings("Stops the download.", flint.downloadCancelNote(&buf, download(.downloading, 0)));
+    const kept = flint.downloadCancelNote(&buf, download(.downloading, 12_449_000_000));
+    for ([_][]const u8{ "Stops the download.", "12.4 GB already downloaded stays on disk", "continues from it" }) |want| {
+        if (std.mem.indexOf(u8, kept, want) == null) {
+            std.debug.print("the Cancel note lacks \"{s}\": \"{s}\"\n", .{ want, kept });
+            return error.NoteIncomplete;
+        }
+    }
+}
