@@ -124,11 +124,13 @@ pub const Page = struct {
     flint_busy: bool = false,
     flint_call: ?u64 = null,
     flint_err: std.ArrayList(u8) = .empty,
+    /// The download page last opened from the card (`openDownloadPage`).
+    flint_opened_url: std.ArrayList(u8) = .empty,
 
     pub fn deinit(p: *Page, gpa: Allocator) void {
         if (p.list) |*l| l.deinit();
         if (p.title_models) |*m| m.deinit();
-        for ([_]*std.ArrayList(u8){ &p.failure, &p.err, &p.install_notice, &p.titles_failure, &p.models_failure, &p.flint_custom_dir, &p.flint_err }) |l| l.deinit(gpa);
+        for ([_]*std.ArrayList(u8){ &p.failure, &p.err, &p.install_notice, &p.titles_failure, &p.models_failure, &p.flint_custom_dir, &p.flint_err, &p.flint_opened_url }) |l| l.deinit(gpa);
         p.flint_status.deinit(gpa);
         if (p.target) |t| gpa.free(t);
         if (p.title_model) |m| gpa.free(m);
@@ -647,6 +649,13 @@ pub fn pickFlintFolder(a: *App) void {
     setText(a.gpa, &p.flint_custom_dir, paths[0]);
     p.flint_err.clearRetainingCapacity();
     a.redraw();
+}
+
+/// Opens a model's download page in the browser. A test only records the
+/// URL (`flint_opened_url`): a test run must never open a browser.
+pub fn openDownloadPage(a: *App, url: []const u8) void {
+    setText(a.gpa, &a.view.agents.flint_opened_url, url);
+    if (!@import("builtin").is_test) _ = nanoui.shell.openUrl(url);
 }
 
 /// Inject a Native Flint / Inkling status snapshot (tests and visual fixtures).

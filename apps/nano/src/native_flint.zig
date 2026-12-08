@@ -435,6 +435,75 @@ pub fn ramAdvice(st: *const Status) []const u8 {
     return ramAdviceFor(st, st.model_kind);
 }
 
+// ---- In-app weights download (engine: crates/engine/src/model_download.rs).
+// STUBS: the rules below return placeholders. Their tests are in
+// tests_native_download.zig and tests_ui_native_download.zig; the plan is
+// docs/test-plans/native-model-download.md.
+
+pub const DownloadState = enum {
+    not_downloaded,
+    downloading,
+    paused,
+    verifying,
+    failed,
+    complete,
+};
+
+/// One entry of the engine status's `downloads`. Its text is borrowed from
+/// the `Status` it was read from.
+pub const Download = struct {
+    state: DownloadState = .not_downloaded,
+    bytes_done: u64 = 0,
+    bytes_total: u64 = 0,
+    /// The file being fetched or verified; empty when there is none.
+    current_file: []const u8 = "",
+    /// The weights folder.
+    destination: []const u8 = "",
+    /// Why it failed; empty unless `state` is `.failed`.
+    err: []const u8 = "",
+    /// Whether Retry can help.
+    retryable: bool = false,
+};
+
+/// `kind`'s in-app download as the engine reported it; null when the engine
+/// reported none (Flint INT4, Inkling 2 Mini, or an engine from before
+/// downloads), and the card keeps the browser link.
+pub fn downloadFor(st: *const Status, kind: ModelKind) ?Download {
+    _ = st;
+    _ = kind;
+    return null;
+}
+
+/// A byte count as people read it (`protocol/desktop/model-download.json`).
+pub fn formatSize(buf: []u8, bytes: u64) []const u8 {
+    _ = buf;
+    _ = bytes;
+    return "";
+}
+
+/// Whole percent done, rounded down; 100 only once every byte is there.
+pub fn downloadPercent(done: u64, total: u64) u8 {
+    _ = done;
+    _ = total;
+    return 0;
+}
+
+/// "12.4 GB of 32.9 GB · 37%" while bytes are moving or after a failure,
+/// "Paused at …" when paused, and nothing before a download or after it.
+pub fn downloadProgressLine(buf: []u8, d: Download) []const u8 {
+    _ = buf;
+    _ = d;
+    return "";
+}
+
+/// What the Download button does, said before it is pressed: how much it
+/// fetches, where it puts it, and what is already there.
+pub fn downloadNote(buf: []u8, d: Download) []const u8 {
+    _ = buf;
+    _ = d;
+    return "";
+}
+
 test "Native Flint setup links to public weights and names the live route" {
     const testing = std.testing;
     try testing.expectEqualStrings("https://codegraff.com/flint", download_url);

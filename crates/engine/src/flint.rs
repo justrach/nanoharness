@@ -133,6 +133,10 @@ pub struct NativeFlintStatus {
     pub qwen4_checkpoint_hint: Option<String>,
     #[serde(default)]
     pub qwen4_draft_detected: bool,
+    /// One entry per model that downloads in the app (`model_download.rs`);
+    /// a model without one keeps its browser link.
+    #[serde(default)]
+    pub downloads: Vec<crate::model_download::ModelDownloadStatus>,
     pub state: NativeFlintState,
     pub context: u32,
     pub endpoint_url: Option<String>,
@@ -253,6 +257,42 @@ impl FlintManager {
                 last_error: None,
             }),
         }
+    }
+
+    /// As `with_hardware`, with the downloader `status` reports and the
+    /// download requests drive.
+    /// STUB: the downloader is dropped (docs/test-plans/native-model-download.md).
+    pub fn with_model_downloader(
+        data_dir: PathBuf,
+        registry: Arc<HarnessRegistry>,
+        hardware: FlintHardware,
+        _downloader: Arc<crate::model_download::ModelDownloader>,
+    ) -> Self {
+        Self::with_hardware(data_dir, registry, hardware)
+    }
+
+    /// Starts, resumes or retries `kind`'s in-app download. STUB.
+    pub fn start_model_download(
+        &self,
+        _kind: NativeModelKind,
+    ) -> Result<NativeFlintStatus, String> {
+        Err("not implemented".into())
+    }
+
+    /// Pauses `kind`'s in-app download. STUB.
+    pub fn pause_model_download(
+        &self,
+        _kind: NativeModelKind,
+    ) -> Result<NativeFlintStatus, String> {
+        Err("not implemented".into())
+    }
+
+    /// Cancels `kind`'s in-app download. STUB.
+    pub fn cancel_model_download(
+        &self,
+        _kind: NativeModelKind,
+    ) -> Result<NativeFlintStatus, String> {
+        Err("not implemented".into())
     }
 
     pub fn status(&self) -> NativeFlintStatus {
@@ -381,6 +421,8 @@ impl FlintManager {
             qwen4_checkpoint_valid,
             qwen4_checkpoint_hint,
             qwen4_draft_detected,
+            // STUB: the in-app download isn't wired in yet.
+            downloads: Vec::new(),
             state,
             context: active_ctx,
             endpoint_url,

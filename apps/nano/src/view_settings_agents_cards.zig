@@ -401,7 +401,7 @@ pub fn nativeFlintCard(c: *ui.Context, a: *App, k: theme.Colors) void {
             if (cardAction(c, k, "Choose weights folder…", model.dialogTitle())) page.pickFlintFolder(a);
         }
         ui.key(c, "native-flint-download");
-        if (cardAction(c, k, flint.download_label, model.downloadNote())) _ = nanoui.shell.openUrl(model.downloadUrl());
+        if (cardAction(c, k, flint.download_label, model.downloadNote())) page.openDownloadPage(a, model.downloadUrl());
     }
 }
 

@@ -526,3 +526,22 @@ pub fn startNativeFlint(checkpoint_dir: ?[]const u8, context: ?u32, target_devic
 pub fn stopNativeFlint(target_device_id: ?[]const u8) Request(NativeFlintTarget) {
     return .{ .method = "StopNativeFlint", .params = .{ .targetDeviceId = target_device_id } };
 }
+
+/// A model's in-app weights download: start (also resume and retry), pause,
+/// cancel. Each answers with the native status, as `GetNativeFlintStatus`.
+pub const NativeModelDownload = struct {
+    modelKind: []const u8,
+    targetDeviceId: ?[]const u8 = null,
+};
+
+pub fn startNativeModelDownload(model_kind: []const u8, target_device_id: ?[]const u8) Request(NativeModelDownload) {
+    return .{ .method = "StartNativeModelDownload", .params = .{ .modelKind = model_kind, .targetDeviceId = target_device_id } };
+}
+
+pub fn pauseNativeModelDownload(model_kind: []const u8, target_device_id: ?[]const u8) Request(NativeModelDownload) {
+    return .{ .method = "PauseNativeModelDownload", .params = .{ .modelKind = model_kind, .targetDeviceId = target_device_id } };
+}
+
+pub fn cancelNativeModelDownload(model_kind: []const u8, target_device_id: ?[]const u8) Request(NativeModelDownload) {
+    return .{ .method = "CancelNativeModelDownload", .params = .{ .modelKind = model_kind, .targetDeviceId = target_device_id } };
+}
