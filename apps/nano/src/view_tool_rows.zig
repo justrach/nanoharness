@@ -128,7 +128,10 @@ pub fn middleEllipsized(c: *ui.Context, s: []const u8, st: ui.TextStyle, max_w: 
     if (max_w <= 0) return "";
     if (c.text.width(s, st) <= max_w) return s;
     const view = std.unicode.Utf8View.init(s) catch return kit.ellipsized(c, s, st, max_w);
-    // Codepoint boundaries and their running widths.
+    // Character boundaries and their running widths. A code point that
+    // belongs to the one before it (an accent, a joiner and what it joins, a
+    // variation selector, a skin tone, a flag's second letter) adds no
+    // boundary, so a cut never splits a character.
     var bounds: std.ArrayList(usize) = .empty;
     var widths: std.ArrayList(f32) = .empty;
     bounds.append(c.alloc(), 0) catch return kit.ellipsized(c, s, st, max_w);
@@ -136,9 +139,21 @@ pub fn middleEllipsized(c: *ui.Context, s: []const u8, st: ui.TextStyle, max_w: 
     var it = view.iterator();
     var at: usize = 0;
     var total: f32 = 0;
+    var prev: u21 = 0;
+    var flag_letters: usize = 0;
     while (it.nextCodepointSlice()) |cp| {
         at += cp.len;
         total += c.text.width(cp, st);
+        const code = std.unicode.utf8Decode(cp) catch 0;
+        const flag_letter = code >= 0x1F1E6 and code <= 0x1F1FF;
+        const attached = at > cp.len and (extendsCharacter(code) or prev == 0x200D or (flag_letter and flag_letters % 2 == 1));
+        flag_letters = if (flag_letter) flag_letters + 1 else 0;
+        prev = code;
+        if (attached) {
+            bounds.items[bounds.items.len - 1] = at;
+            widths.items[widths.items.len - 1] = total;
+            continue;
+        }
         bounds.append(c.alloc(), at) catch return kit.ellipsized(c, s, st, max_w);
         widths.append(c.alloc(), total) catch return kit.ellipsized(c, s, st, max_w);
     }
@@ -156,6 +171,13 @@ pub fn middleEllipsized(c: *ui.Context, s: []const u8, st: ui.TextStyle, max_w: 
         if (c.text.width(out, st) <= max_w) return out;
     }
     return "…";
+}
+
+/// Whether code point `cp` is drawn as part of the character before it.
+fn extendsCharacter(cp: u21) bool {
+    return (cp >= 0x300 and cp <= 0x36F) or (cp >= 0x1AB0 and cp <= 0x1AFF) or (cp >= 0x1DC0 and cp <= 0x1DFF) or
+        (cp >= 0x20D0 and cp <= 0x20FF) or (cp >= 0xFE20 and cp <= 0xFE2F) or (cp >= 0xFE00 and cp <= 0xFE0F) or
+        cp == 0x200D or (cp >= 0x1F3FB and cp <= 0x1F3FF) or (cp >= 0xE0020 and cp <= 0xE007F);
 }
 
 /// How `n` kept characters split around the cut: the start keeps the larger
