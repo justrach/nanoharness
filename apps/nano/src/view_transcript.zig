@@ -1113,12 +1113,15 @@ fn partRows(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, parts:
     const chat = if (at.chat_id) |cid| a.findChat(cid) else null;
     const cwd = if (chat) |ch| ch.cwd else null;
     const ba_on = a.settings.get(.design_before_after_enabled);
+    const paired_runs = c.alloc().alloc(bool, runs.len) catch return;
+    @memset(paired_runs, false);
     var skip: usize = 0;
     for (runs, 0..) |r, ri| {
         if (skip > 0) {
             skip -= 1;
             continue;
         }
+        if (paired_runs[ri]) continue;
         const p = &parts[r.start];
         ui.key(c, c.print("run-{s}-{s}", .{ e.id, p.id }));
         if (r.group) {
@@ -1140,17 +1143,29 @@ fn partRows(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, parts:
             }
             continue;
         }
-        if (p.kind == .image and ba_on and ri + 1 < runs.len) {
-            const nr = runs[ri + 1];
-            if (!nr.group) {
+        if (p.kind == .image and ba_on) {
+            var match_ri: ?usize = null;
+            var match_caption: []const u8 = "";
+            var look = ri + 1;
+            while (look < runs.len) : (look += 1) {
+                if (paired_runs[look]) continue;
+                const nr = runs[look];
+                if (nr.group) continue; // allow intervening tool groups between Before & After captures
                 const np = &parts[nr.start];
+                if (np.kind == .tool or np.kind == .reasoning) continue;
                 if (np.kind == .image) {
                     if (before_after.matchPair(p.text.items, np.text.items)) |caption| {
-                        before_after.drawPair(c, a, k, at.chat_id, before_after.cardId(at.chat_id, e.id, p.id, np.id), p.path, p.text.items, np.path, np.text.items, caption, at.col);
-                        skip = 1;
-                        continue;
+                        match_ri = look;
+                        match_caption = caption;
                     }
                 }
+                break;
+            }
+            if (match_ri) |mri| {
+                const np = &parts[runs[mri].start];
+                before_after.drawPair(c, a, k, at.chat_id, before_after.cardId(at.chat_id, e.id, p.id, np.id), p.path, p.text.items, np.path, np.text.items, match_caption, at.col);
+                paired_runs[mri] = true;
+                continue;
             }
         }
         if (p.kind == .image and reply_images.resolve(c.alloc(), cwd, p.path) != null) {
@@ -1266,12 +1281,15 @@ fn compactParts(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, at
     const chat = if (at.chat_id) |cid| a.findChat(cid) else null;
     const cwd = if (chat) |ch| ch.cwd else null;
     const ba_on = a.settings.get(.design_before_after_enabled);
+    const paired_items = c.alloc().alloc(bool, items.len) catch return;
+    @memset(paired_items, false);
     var skip: usize = 0;
     for (items, 0..) |*p, i| {
         if (skip > 0) {
             skip -= 1;
             continue;
         }
+        if (paired_items[i]) continue;
         if (compact.isWork(i, p, reply)) {
             if (i != first.?) continue;
             if (work.items.len > 0) {
@@ -1282,14 +1300,27 @@ fn compactParts(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, at
             continue;
         }
         ui.key(c, c.print("part-{s}-{s}", .{ e.id, p.id }));
-        if (p.kind == .image and ba_on and i + 1 < items.len) {
-            const np = &items[i + 1];
-            if (!compact.isWork(i + 1, np, reply) and np.kind == .image) {
-                if (before_after.matchPair(p.text.items, np.text.items)) |caption| {
-                    before_after.drawPair(c, a, k, at.chat_id, before_after.cardId(at.chat_id, e.id, p.id, np.id), p.path, p.text.items, np.path, np.text.items, caption, at.col);
-                    skip = 1;
-                    continue;
+        if (p.kind == .image and ba_on) {
+            var match_i: ?usize = null;
+            var match_caption: []const u8 = "";
+            var look = i + 1;
+            while (look < items.len) : (look += 1) {
+                if (paired_items[look]) continue;
+                const np = &items[look];
+                if (compact.isWork(look, np, reply)) continue;
+                if (np.kind == .image) {
+                    if (before_after.matchPair(p.text.items, np.text.items)) |caption| {
+                        match_i = look;
+                        match_caption = caption;
+                    }
                 }
+                break;
+            }
+            if (match_i) |mi| {
+                const np = &items[mi];
+                before_after.drawPair(c, a, k, at.chat_id, before_after.cardId(at.chat_id, e.id, p.id, np.id), p.path, p.text.items, np.path, np.text.items, match_caption, at.col);
+                paired_items[mi] = true;
+                continue;
             }
         }
         if (p.kind == .image and reply_images.resolve(c.alloc(), cwd, p.path) != null) {

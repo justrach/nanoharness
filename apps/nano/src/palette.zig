@@ -37,6 +37,7 @@ pub const Entry = union(enum) {
     open_model_picker,
     open_diffs,
     open_preview,
+    export_review_html,
     archive_chat,
     toggle_pin_chat,
     rename_chat,
@@ -82,6 +83,7 @@ pub const Entry = union(enum) {
             .open_model_picker => "Switch model",
             .open_diffs => "Open diffs",
             .open_preview => "Open live preview",
+            .export_review_html => "Export review HTML",
             .archive_chat => "Archive current session",
             .toggle_pin_chat => "Pin current session",
             .rename_chat => "Rename current session",
@@ -127,6 +129,7 @@ pub const Entry = union(enum) {
             .open_model_picker => "Switch model agent reasoning",
             .open_diffs => "Open diffs review changes patch",
             .open_preview => "Open live preview dev server localhost webview browser",
+            .export_review_html => "Export review HTML share report design canvas screenshots",
             .archive_chat => "Archive current session hide",
             .toggle_pin_chat => "Pin unpin star current session",
             .rename_chat => "Rename current session title",
@@ -371,6 +374,14 @@ pub fn actionsForFullContext(query: []const u8, ctx: Context) Actions {
         if (matchEntryScore(trimmed, .open_preview, ctx.chat_pinned)) |s| {
             if (rlen < ranked.len) {
                 ranked[rlen] = .{ .entry = .open_preview, .total = 195 + s, .order = rlen };
+                rlen += 1;
+            }
+        }
+    }
+    if (ctx.has_selected_chat or ctx.has_workspace) {
+        if (matchEntryScore(trimmed, .export_review_html, ctx.chat_pinned)) |s| {
+            if (rlen < ranked.len) {
+                ranked[rlen] = .{ .entry = .export_review_html, .total = 175 + s, .order = rlen };
                 rlen += 1;
             }
         }

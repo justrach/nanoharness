@@ -362,8 +362,8 @@ fn file(c: *ui.Context, a: *App, k: theme.Colors, path: []const u8) void {
         if (editor) |e| {
             if (e.dirty()) ui.text(c, "Modified", .{ .size = 11, .color = k.muted });
             if (e.editable) {
-                if (std.mem.endsWith(u8, path, ".md") or std.mem.endsWith(u8, path, ".markdown")) {
-                    if (fileButton(c, k, if (e.preview) "Edit" else "Preview", true)) {
+                if (@import("view_file_render.zig").isPreviewable(path)) {
+                    if (fileButton(c, k, if (e.preview) "Source" else "Preview", true)) {
                         e.preview = !e.preview;
                         e.focus = !e.preview;
                     }
@@ -425,16 +425,22 @@ fn file(c: *ui.Context, a: *App, k: theme.Colors, path: []const u8) void {
             }
             return;
         }
-        return previewFile(c, a, k, path, e.buffer.text(), e.target.chatId);
+        return previewFile(c, a, k, path, e.buffer.text(), e.target.chatId, if (e.checkout.len > 0) e.checkout else null);
     }
     const f = a.panels.file;
     if (f.loading) return centered(c, k, "Loading…");
     const text = f.text orelse return centered(c, k, f.reason orelse "This file can't be shown.");
-    previewFile(c, a, k, path, text, a.selected);
+    previewFile(c, a, k, path, text, a.selected, null);
 }
 
-fn previewFile(c: *ui.Context, a: *App, k: theme.Colors, path: []const u8, text: []const u8, owner: ?[]const u8) void {
-    const markdown = std.mem.endsWith(u8, path, ".md") or std.mem.endsWith(u8, path, ".markdown");
+fn previewFile(c: *ui.Context, a: *App, k: theme.Colors, path: []const u8, text: []const u8, owner: ?[]const u8, checkout_root: ?[]const u8) void {
+    const file_render = @import("view_file_render.zig");
+    if (file_render.isSvg(path)) return file_render.drawSvg(c, a, k, path, text);
+    if (file_render.isHtml(path)) {
+        const root = checkout_root orelse (if (owner) |oid| (if (a.findChat(oid)) |ch| ch.cwd else null) else null);
+        return file_render.drawHtml(c, a, k, path, text, root);
+    }
+    const markdown = file_render.isMarkdown(path);
     const wrap = a.settings.get(.files_word_wrap);
     ui.scroll(c, .{ .grow = 1, .width = .fill, .scroll_x = !markdown and !wrap, .padding = .{ .left = 16, .right = 16, .top = 12, .bottom = 24 } });
     defer ui.end(c);

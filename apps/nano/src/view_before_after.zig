@@ -133,6 +133,21 @@ pub fn drawPair(
         icons.icon(c, .@"split-columns", 14, k.accent, 0);
         ui.text(c, if (caption.len > 0) caption else "Before & after", kit.style(c, 13, 18, .{ .weight = theme.ui_medium_weight, .color = k.text }));
         ui.spacer(c);
+        if (after_img) |img| if (img.status == .ready and img.bytes.items.len > 0) {
+            ui.key(c, "ba-send-design");
+            const send_btn = ui.div(c).row().h(24).px(8).gap(4).itemsCenter().rounded(6)
+                .bg(k.ink(if (k.dark) 0.06 else 0.045)).hover(k.selected).control();
+            defer send_btn.end();
+            icons.icon(c, .@"palette-search", 12, k.accent, 0);
+            ui.text(c, "Design", kit.style(c, 11.5, 16, .{ .color = if (send_btn.hovered()) k.text else k.muted }));
+            if (send_btn.clicked()) {
+                a.view.design.source = .local_preview;
+                a.view.design.setLocalSnapshot(a.gpa, img.bytes.items);
+                a.view.design.preview_url.set(if (caption.len > 0) caption else after_alt);
+                @import("app_panels.zig").openDesignCanvas(a);
+                a.redraw();
+            }
+        };
         const seg = ui.div(c).row().p(2).gap(2).rounded(7).bg(k.ink(if (k.dark) 0.06 else 0.045));
         defer seg.end();
         if (segmentButton(c, k, "Side by side", entry.mode == .side_by_side)) {
