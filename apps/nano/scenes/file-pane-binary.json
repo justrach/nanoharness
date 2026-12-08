@@ -1,0 +1,104 @@
+{
+  "width": 1200,
+  "height": 780,
+  "dark": true,
+  "spaces": [
+    {
+      "id": "synthetic-space",
+      "deviceId": "synthetic-device",
+      "path": "/synthetic/video_x",
+      "gitDetected": true,
+      "createdAt": "2026-11-01T00:00:00Z"
+    }
+  ],
+  "chats": [
+    {
+      "id": "synthetic",
+      "deviceId": "synthetic-device",
+      "title": "Synthetic end card",
+      "cwd": "/synthetic/video_x",
+      "spaceId": "synthetic-space",
+      "archived": false,
+      "config": {
+        "harness": "graff",
+        "model": "synthetic-model",
+        "reasoning": null,
+        "modelOptions": {},
+        "sandbox": "workspace-write"
+      },
+      "createdAt": "2026-11-01T00:00:00Z",
+      "lastMessageAt": "2026-11-01T00:00:00Z"
+    }
+  ],
+  "open": "synthetic",
+  "transcripts": {
+    "synthetic": [
+      {
+        "id": "prompt",
+        "role": "user",
+        "createdAt": 1793491200000,
+        "deviceId": "synthetic-device",
+        "parts": [
+          {
+            "id": "text",
+            "kind": "text",
+            "text": "Check the synthetic archive"
+          }
+        ]
+      },
+      {
+        "id": "reply",
+        "role": "assistant",
+        "status": "complete",
+        "durationMs": 2000,
+        "createdAt": 1793491202000,
+        "deviceId": "synthetic-device",
+        "parts": [
+          {
+            "id": "read-card",
+            "kind": "tool",
+            "call": {
+              "kind": "readFile",
+              "path": "/synthetic/video_x/build/archive.bin"
+            },
+            "resolved": true,
+            "output": "(image)"
+          },
+          {
+            "id": "answer",
+            "kind": "text",
+            "text": "The synthetic archive is ready."
+          }
+        ]
+      }
+    ]
+  },
+  "replies": {
+    "ReadWorkspaceFile": {
+      "checkoutId": "synthetic-checkout",
+      "path": "build/archive.bin",
+      "contentHash": "synthetic-hash",
+      "size": 2048,
+      "encoding": "binary",
+      "readOnlyReason": "binary",
+      "truncated": false
+    }
+  },
+  "steps": [
+    {
+      "click": "Worked for 2s"
+    },
+    {
+      "click": "Read 1 file"
+    },
+    {
+      "click": "archive.bin"
+    },
+    {
+      "wait": 0.5
+    },
+    {
+      "snap": "window"
+    }
+  ]
+}
