@@ -78,7 +78,7 @@ test "retention 309 header-only invocation has no duplicate expandable body" {
     h.t.settle(1);
     try h.click("Ran 1 command");
     try testing.expect(h.t.hasText("echo synthetic"));
-    try h.click("Run");
+    try h.click("Ran");
     snap(&h, "retention-309-header-only");
     try testing.expect(!h.t.containsText("\"command\""));
     try testing.expect(!h.a.view.groupOpen("detail/synthetic/reply/brief", false));
@@ -105,7 +105,7 @@ test "retention 309 a clipped header retains its invocation until the pane has r
     try h.click("Ran 1 command");
     h.t.resize(360, 1000);
     h.t.settle(1);
-    try h.click("Run");
+    try h.click("Ran");
     try testing.expect(h.t.containsText("\"command\""));
     h.t.resize(1440, 1000);
     h.t.settle(1);
@@ -134,7 +134,7 @@ test "retention 309 useful bodies preserve long and multiline arguments sidecars
         try h.a.transcript.apply(parsed.value);
         h.t.settle(1);
         try h.click("Ran 1 command");
-        try h.click("Run");
+        try h.click("Ran");
         try testing.expect(h.t.containsText("\"command\""));
         try testing.expect(h.a.view.groupOpen("detail/synthetic/reply/body", false));
         if (i == 2) {
@@ -410,28 +410,34 @@ test "opening an edit preserves its structured result and actual arguments" {
     try h.init();
     defer h.deinit();
     try h.click(summary);
-    try h.click("Edit");
+    try h.click("Edited");
     try testing.expect(h.t.hasText("src/parser.zig"));
     try testing.expect(h.t.containsText("editFile"));
     try testing.expect(h.t.hasText("+8"));
 }
 
-test "desktop issues failed tool keeps red title and expandable error details" {
+test "desktop issues failed tool says Failed in the danger colour and keeps expandable error details" {
+    // Amended for the activity card (docs/test-plans/activity-card.md):
+    // colour only where it carries status, so the verb stays muted and the
+    // row's status word, "Failed", is the danger colour.
     var h: Harness = undefined;
     try h.init();
     defer h.deinit();
     try h.click(summary);
     try testing.expect(!h.t.hasText("1 failed"));
     const command = try textRect(&h.t, "zig build check");
-    var red = false;
-    const danger = h.t.ctx.theme.danger;
+    const k = @import("theme.zig").colors(true);
+    var muted_verb = false;
+    var red_word = false;
     for (h.t.ctx.nodes.items) |node| switch (node.content) {
-        .text => |text| if (std.mem.eql(u8, text.str, "Run") and @abs(node.rect.y - command.y) < 5) {
-            red = std.meta.eql(text.style.color, danger);
+        .text => |text| if (@abs(node.rect.y - command.y) < 5) {
+            if (std.mem.eql(u8, text.str, "Ran")) muted_verb = std.meta.eql(text.style.color, k.muted);
+            if (std.mem.eql(u8, text.str, "Failed") and node.rect.x > command.x) red_word = std.meta.eql(text.style.color, k.danger);
         },
         else => {},
     };
-    try testing.expect(red);
+    try testing.expect(muted_verb);
+    try testing.expect(red_word);
     h.t.click(command.x + 4, command.y + command.h / 2);
     h.t.settle(1);
     try testing.expect(h.t.containsText("1 failed"));
@@ -474,9 +480,13 @@ test "agent rows use task labels and leave room for descenders in narrow panes" 
         try testing.expect(t.hasText("Check glyphs"));
         for (t.ctx.nodes.items) |node| switch (node.content) {
             .text => |text| {
-                if (std.mem.eql(u8, text.str, "Agent") or std.mem.eql(u8, text.str, "Waiting on")) {
-                    try testing.expect(text.style.line_height >= 20);
-                    try testing.expect(node.rect.h >= 20);
+                // Room for descenders: a line box of at least 1.3 em, never
+                // clipped (amended from a fixed 20 pt for the card's 13 pt verbs).
+                if (std.mem.eql(u8, text.str, "Agent") or std.mem.eql(u8, text.str, "Waiting on") or
+                    std.mem.eql(u8, text.str, "Ran subagent") or std.mem.eql(u8, text.str, "Running subagent"))
+                {
+                    try testing.expect(text.style.line_height >= text.style.size * 1.3);
+                    try testing.expect(node.rect.h >= text.style.line_height - 0.5);
                 }
             },
             else => {},
@@ -560,16 +570,22 @@ test "narrow split tool tree shows target filenames and commands instead of anon
             };
             try testing.expect(t.hasText("5 tool calls"));
         }
-        const expected_prefixes = [_][]const u8{ "view_di", "view_co", "zig bui", "git sta", "view_to" };
-        for (expected_prefixes) |prefix| {
-            var visible = false;
+        // Amended for the activity card's one-line rows: every row keeps
+        // the start of its object at any width (a cut, never a wrap); at
+        // 320 pt the first seven characters show.
+        const targets = [_][]const u8{ "view_diffs.zig", "view_composer.zig", "zig build test", "git status --short", "view_tool_tree.zig" };
+        for (targets) |target| {
+            const head = target[0..if (w >= 320) 7 else 3];
+            var need: usize = 0;
+            for (targets) |other| need += @intFromBool(std.mem.startsWith(u8, other, head));
+            var shown: usize = 0;
             for (t.ctx.nodes.items) |node| switch (node.content) {
-                .text => |tx| if (std.mem.indexOf(u8, tx.str, prefix) != null and node.rect.w >= 28) {
-                    visible = true;
+                .text => |tx| if (std.mem.startsWith(u8, tx.str, head) and node.rect.w >= 20) {
+                    shown += 1;
                 },
                 else => {},
             };
-            if (!visible) return error.MissingNarrowToolTarget;
+            if (shown < need) return error.MissingNarrowToolTarget;
         }
     }
 }

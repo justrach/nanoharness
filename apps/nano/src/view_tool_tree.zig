@@ -349,6 +349,19 @@ fn agentRowTrail(
     }
 }
 
+/// A turn's latest todo call drawn as its live checklist card: one bordered
+/// card, one line per item (`activity_card.itemStates`, `glyph`), outside
+/// the group of calls. TEST-AUTHOR STUB: draws nothing until implemented
+/// (tests_ui_activity_card.zig, docs/test-plans/activity-card.md).
+pub fn checklistCard(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, p: *const tr.Part, parent: ?[]const u8) void {
+    _ = c;
+    _ = a;
+    _ = k;
+    _ = e;
+    _ = p;
+    _ = parent;
+}
+
 fn todoChecklist(c: *ui.Context, k: theme.Colors, items: []const tr.TodoItem, turn_live: bool, row_w: f32) void {
     const vaw = @import("view_agent_work.zig");
     const aw = @import("agent_work.zig");

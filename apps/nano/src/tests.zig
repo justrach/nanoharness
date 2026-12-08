@@ -223,6 +223,8 @@ test {
     _ = @import("view_account_usage.zig");
     _ = @import("tests_ui_desktop_sidebar_composer.zig");
     _ = @import("tests_ui_tool_tree.zig");
+    _ = @import("tests_activity_card.zig");
+    _ = @import("tests_ui_activity_card.zig");
     _ = @import("tests_ui_turn_changes.zig");
     _ = @import("tests_ui_actions_toolbar.zig");
     _ = @import("tests_ui_command_terminal.zig");

@@ -183,7 +183,7 @@ test "a stray subagent ref on a command does not offer an agent surface" {
     );
     try h.t.clickText("Ran 1 command");
     h.t.settle(0.1);
-    try h.t.clickText("Run");
+    try h.t.clickText("printf synthetic");
     h.t.settle(0.1);
     try testing.expect(h.t.hasText("Synthetic command result"));
     try testing.expect(!h.a.panels.host_open);

@@ -1,0 +1,219 @@
+{
+  "width": 1440,
+  "height": 1000,
+  "dark": true,
+  "surface": "opaque",
+  "transcriptCompactMode": false,
+  "spaces": [
+    {
+      "id": "synthetic-space",
+      "deviceId": "synthetic-device",
+      "path": "/synthetic",
+      "gitDetected": true,
+      "createdAt": "2026-11-01T00:00:00Z"
+    }
+  ],
+  "chats": [
+    {
+      "id": "synthetic",
+      "deviceId": "synthetic-device",
+      "title": "Synthetic onboarding",
+      "cwd": "/synthetic",
+      "spaceId": "synthetic-space",
+      "archived": false,
+      "config": {
+        "harness": "graff",
+        "model": "synthetic-model",
+        "reasoning": null,
+        "modelOptions": {},
+        "sandbox": "workspace-write"
+      },
+      "createdAt": "2026-11-01T00:00:00Z",
+      "lastMessageAt": "2026-11-01T00:00:00Z"
+    }
+  ],
+  "open": "synthetic",
+  "transcripts": {
+    "synthetic": [
+      {
+        "id": "prompt-1",
+        "role": "user",
+        "createdAt": 1793491200000,
+        "deviceId": "synthetic-device",
+        "parts": [
+          {
+            "id": "text",
+            "kind": "text",
+            "text": "Plan the synthetic walkthrough"
+          }
+        ]
+      },
+      {
+        "id": "finished",
+        "role": "assistant",
+        "status": "complete",
+        "durationMs": 6000,
+        "createdAt": 1793491206000,
+        "deviceId": "synthetic-device",
+        "parts": [
+          {
+            "id": "plan-a",
+            "kind": "tool",
+            "call": {
+              "kind": "todo",
+              "items": [
+                {
+                  "text": "Collect synthetic screenshots",
+                  "done": false
+                },
+                {
+                  "text": "Annotate the synthetic flow",
+                  "done": false
+                },
+                {
+                  "text": "Share the synthetic notes",
+                  "done": false
+                }
+              ]
+            },
+            "resolved": true
+          },
+          {
+            "id": "list",
+            "kind": "tool",
+            "call": {
+              "kind": "glob",
+              "pattern": "assets/*.png"
+            },
+            "resolved": true,
+            "output": "assets/one.png\nassets/two.png"
+          },
+          {
+            "id": "plan-b",
+            "kind": "tool",
+            "call": {
+              "kind": "todo",
+              "items": [
+                {
+                  "text": "Collect synthetic screenshots",
+                  "done": true
+                },
+                {
+                  "text": "Annotate the synthetic flow",
+                  "done": true
+                },
+                {
+                  "text": "Share the synthetic notes",
+                  "done": false
+                }
+              ]
+            },
+            "resolved": true
+          },
+          {
+            "id": "answer",
+            "kind": "text",
+            "text": "Two of three synthetic steps are done."
+          }
+        ]
+      },
+      {
+        "id": "prompt-2",
+        "role": "user",
+        "createdAt": 1793491300000,
+        "deviceId": "synthetic-device",
+        "parts": [
+          {
+            "id": "text",
+            "kind": "text",
+            "text": "Draft the synthetic guide"
+          }
+        ]
+      },
+      {
+        "id": "live",
+        "role": "assistant",
+        "status": "streaming",
+        "createdAt": 1793491301000,
+        "deviceId": "synthetic-device",
+        "parts": [
+          {
+            "id": "plan-c",
+            "kind": "tool",
+            "call": {
+              "kind": "todo",
+              "items": [
+                {
+                  "text": "Outline the synthetic guide",
+                  "done": true
+                },
+                {
+                  "text": "Draft the synthetic guide",
+                  "done": false
+                },
+                {
+                  "text": "Review the synthetic guide",
+                  "done": false
+                }
+              ]
+            },
+            "resolved": true
+          },
+          {
+            "id": "draft",
+            "kind": "tool",
+            "call": {
+              "kind": "exec",
+              "command": "zig build docs"
+            },
+            "resolved": false
+          }
+        ]
+      }
+    ]
+  },
+  "steps": [
+    {
+      "wait": 0.4
+    },
+    {
+      "snap": "checklist-cards"
+    },
+    {
+      "expect": "Collect synthetic screenshots"
+    },
+    {
+      "expect": "Annotate the synthetic flow"
+    },
+    {
+      "expect": "Share the synthetic notes"
+    },
+    {
+      "expect": "Outline the synthetic guide"
+    },
+    {
+      "expect": "Draft the synthetic guide"
+    },
+    {
+      "expect": "Review the synthetic guide"
+    },
+    {
+      "expect": "Ran 1 command"
+    },
+    {
+      "click": "Searched 1 time · updated todos"
+    },
+    {
+      "wait": 0.3
+    },
+    {
+      "expect": "0/3 done"
+    },
+    {
+      "expectNot": "2/3 done"
+    },
+    {
+      "snap": "checklist-earlier-plan"
+    }
+  ]
+}

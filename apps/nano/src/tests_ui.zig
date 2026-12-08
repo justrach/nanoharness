@@ -267,7 +267,7 @@ test "ACP tool output is available from its transcript chip" {
     h.t.settle(1);
     try h.t.clickText("Ran 1 command");
     h.t.settle(1);
-    try h.t.clickText("Run");
+    try h.t.clickText("printf synthetic");
     h.t.settle(1);
     try testing.expect(h.t.hasText("Synthetic ACP tool output"));
 }
@@ -388,7 +388,7 @@ test "an ACP chip lazily fetches its full output from the engine" {
     h.t.settle(1);
     try h.t.clickText("Ran 1 command");
     h.t.settle(1);
-    try h.t.clickText("Run");
+    try h.t.clickText("printf synthetic");
     h.t.settle(1);
     try h.t.clickText("Show full output");
     h.t.settle(1);
