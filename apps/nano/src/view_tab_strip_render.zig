@@ -117,6 +117,7 @@ pub fn utilityWidth(a: *const App) f32 {
     const collapsed = a.view.sidebar_width <= 1;
     const widths = [_]f32{
         if (@import("view_sandbox_strip.zig").toolbarVisible(a)) @import("view_sandbox_strip.zig").toolbar_width else 0,
+        if (@import("app_previews.zig").topbarVisible(a)) @import("app_previews.zig").topbar_width else 0,
         @import("view_updates.zig").topbarUpdatesWidth(a),
         trailingModeButtonsWidth(a),
         if (showSidePanelToggle(a)) 28 else 0,

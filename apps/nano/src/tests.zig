@@ -52,6 +52,7 @@ test {
     _ = @import("view_before_after.zig");
     _ = @import("view_image_gallery.zig");
     _ = @import("image_annotate.zig");
+    _ = @import("dom_inspector.zig");
     _ = @import("wizard.zig");
     _ = @import("termlog.zig");
     _ = @import("parity.zig");
@@ -113,6 +114,8 @@ test {
     _ = @import("view_settings_agents.zig");
     _ = @import("native_flint.zig");
     _ = @import("tests_ui_native_flint.zig");
+    _ = @import("tests_native_download.zig");
+    _ = @import("tests_ui_native_download.zig");
     _ = @import("view_setup.zig");
     _ = @import("accounts.zig");
     _ = @import("view_settings_accounts.zig");
@@ -271,6 +274,10 @@ test {
     _ = @import("browse_connect.zig");
     _ = @import("app_previews.zig");
     _ = @import("tests_ui_previews.zig");
+    _ = @import("html_preview_server.zig");
+    _ = @import("view_file_render.zig");
+    _ = @import("view_diff_image.zig");
+    _ = @import("review_export.zig");
     if (@import("builtin").os.tag != .windows) {
         _ = @import("mcp_server.zig");
         _ = @import("preview/catalog.zig");

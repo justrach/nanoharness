@@ -135,6 +135,11 @@ pub fn cases(gpa: std.mem.Allocator) ![]Case {
         try case(gpa, "start Native Inkling with nonexistent synthetic checkpoint", r.startNativeModel("$DIR/no-inkling-weights", 8192, "inkling", null), false),
         try case(gpa, "start Native Qwen4 with nonexistent synthetic checkpoint", r.startNativeModel("$DIR/no-qwen4-weights", 8192, "qwen4", null), false),
         try case(gpa, "stop Native Flint server", r.stopNativeFlint(null), false),
+        // In-app weights download. Flint has none, so nothing is fetched:
+        // the engine refuses it by name, understood.
+        try case(gpa, "start a native model download that has no manifest", r.startNativeModelDownload("flint", null), false),
+        try case(gpa, "pause a native model download that has no manifest", r.pauseNativeModelDownload("flint", null), false),
+        try case(gpa, "cancel a native model download that has no manifest", r.cancelNativeModelDownload("flint", null), false),
         // MCP apps: an unconfigured server is refused by name, never as bad params.
         try case(gpa, "list an MCP server's apps", r.mcpAppList("parity-apps", dir), false),
         try case(gpa, "open an MCP app from its tool row", r.mcpAppFetchResource("parity-apps", "ui://parity-apps/board.html", dir, chat, "call-parity"), false),

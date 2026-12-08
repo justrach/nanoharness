@@ -34,6 +34,10 @@ use crate::flint_protocol::{
     AdapterError, DEFAULT_MAX_OUTPUT_TOKENS, FlintBackend, FlintTokenizer, FlintWorker,
     WorkerRequest, WorkerResponse, sse_events, validate_request_for_model,
 };
+use crate::model_download::{
+    DownloadState, HttpTransport, ModelDownloadStatus, ModelDownloader, VolumeProbe,
+    default_models_root, shipped_manifests,
+};
 use crate::registry::HarnessRegistry;
 
 const MAX_HTTP_BODY_BYTES: usize = 8 * 1024 * 1024;
@@ -133,10 +137,22 @@ pub struct NativeFlintStatus {
     pub qwen4_checkpoint_hint: Option<String>,
     #[serde(default)]
     pub qwen4_draft_detected: bool,
+    /// One entry per model that downloads in the app (`model_download.rs`);
+    /// a model without one keeps its browser link.
+    #[serde(default)]
+    pub downloads: Vec<ModelDownloadStatus>,
     pub state: NativeFlintState,
     pub context: u32,
     pub endpoint_url: Option<String>,
     pub error: Option<String>,
+}
+
+/// `StartNativeModelDownload`, `PauseNativeModelDownload` and
+/// `CancelNativeModelDownload`.
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NativeModelDownloadParams {
+    pub model_kind: NativeModelKind,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -214,6 +230,8 @@ pub struct FlintManager {
     registry: Arc<HarnessRegistry>,
     hardware: FlintHardware,
     inner: Mutex<Inner>,
+    /// The in-app weights downloads; `None` where none are offered.
+    downloader: Option<Arc<ModelDownloader>>,
 }
 
 fn validate_expected_checkpoint(dir: &Path, expected: NativeModelKind) -> (bool, Option<String>) {
@@ -234,8 +252,16 @@ fn validate_expected_checkpoint(dir: &Path, expected: NativeModelKind) -> (bool,
 }
 
 impl FlintManager {
+    /// The app's manager: this Mac's hardware, and the shipped downloads
+    /// over HTTPS into `~/.harness/models`.
     pub fn new(data_dir: PathBuf, registry: Arc<HarnessRegistry>) -> Self {
-        Self::with_hardware(data_dir, registry, probe_host_hardware())
+        let downloader = Arc::new(ModelDownloader::new(
+            default_models_root(&data_dir),
+            shipped_manifests(),
+            Arc::new(HttpTransport::default()),
+            Arc::new(VolumeProbe),
+        ));
+        Self::with_model_downloader(data_dir, registry, probe_host_hardware(), downloader)
     }
 
     pub fn with_hardware(
@@ -252,7 +278,67 @@ impl FlintManager {
                 server: None,
                 last_error: None,
             }),
+            downloader: None,
         }
+    }
+
+    /// As `with_hardware`, with the downloader `status` reports and the
+    /// download requests drive.
+    pub fn with_model_downloader(
+        data_dir: PathBuf,
+        registry: Arc<HarnessRegistry>,
+        hardware: FlintHardware,
+        downloader: Arc<ModelDownloader>,
+    ) -> Self {
+        // A finished download becomes its model's weights folder, so the
+        // card and the server use it. The selected model stays as it is.
+        let saved_to = registry.clone();
+        downloader.set_observer(Arc::new(move |download: &ModelDownloadStatus| {
+            if download.state == DownloadState::Complete
+                && let Some(kind) = NativeModelKind::parse(&download.model)
+            {
+                saved_to.set_native_checkpoint_dir(kind, download.destination.clone());
+            }
+        }));
+        let mut manager = Self::with_hardware(data_dir, registry, hardware);
+        manager.downloader = Some(downloader);
+        manager
+    }
+
+    /// The downloader, if `kind` downloads in the app; else where its
+    /// weights come from instead.
+    fn downloader_for(&self, kind: NativeModelKind) -> Result<&Arc<ModelDownloader>, String> {
+        self.downloader
+            .as_ref()
+            .filter(|downloader| downloader.status(kind.as_str()).is_some())
+            .ok_or_else(|| {
+                format!(
+                    "{} has no in-app download. Get its weights from {}.",
+                    kind.label(),
+                    kind.download_page()
+                )
+            })
+    }
+
+    /// Starts, resumes or retries `kind`'s in-app download.
+    pub fn start_model_download(&self, kind: NativeModelKind) -> Result<NativeFlintStatus, String> {
+        self.downloader_for(kind)?.start(kind.as_str())?;
+        Ok(self.status())
+    }
+
+    /// Pauses `kind`'s in-app download.
+    pub fn pause_model_download(&self, kind: NativeModelKind) -> Result<NativeFlintStatus, String> {
+        self.downloader_for(kind)?.pause(kind.as_str())?;
+        Ok(self.status())
+    }
+
+    /// Cancels `kind`'s in-app download.
+    pub fn cancel_model_download(
+        &self,
+        kind: NativeModelKind,
+    ) -> Result<NativeFlintStatus, String> {
+        self.downloader_for(kind)?.cancel(kind.as_str())?;
+        Ok(self.status())
     }
 
     pub fn status(&self) -> NativeFlintStatus {
@@ -381,6 +467,11 @@ impl FlintManager {
             qwen4_checkpoint_valid,
             qwen4_checkpoint_hint,
             qwen4_draft_detected,
+            downloads: self
+                .downloader
+                .as_ref()
+                .map(|downloader| downloader.statuses())
+                .unwrap_or_default(),
             state,
             context: active_ctx,
             endpoint_url,

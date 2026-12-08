@@ -47,6 +47,7 @@ pub mod localhost_view;
 pub mod mcp_apps;
 pub mod mcp_servers;
 mod model_catalogs;
+pub mod model_download;
 pub mod native_extensions;
 pub mod preview_bridge;
 pub mod privacy;

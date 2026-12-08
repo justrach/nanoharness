@@ -178,3 +178,162 @@ test "command palette surfaces Open live preview only when a dev server is activ
     try testing.expectEqualStrings("http://localhost:4321/", tab.browser.?.url);
     try testing.expect(tab.browser.?.usesEmbeddedWebView());
 }
+
+test "topbar live preview chip opens loopback preview in one click" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+
+    try testing.expect(!app_previews.topbarVisible(&h.a));
+
+    const parsed = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\{ "proxyPort": 7331, "services": [{ "id": "s1", "name": "next", "port": 3000 }] }
+    , .{});
+    defer parsed.deinit();
+    h.a.previews.applySnapshot(h.a.gpa, parsed.value);
+    h.t.settle(1);
+
+    try testing.expect(app_previews.topbarVisible(&h.a));
+    try testing.expect(h.t.hasText(":3000"));
+    try h.t.clickText(":3000");
+    h.t.settle(1);
+
+    const tab = h.a.panels.activeTab() orelse return error.MissingTopbarPreviewTab;
+    try testing.expectEqual(app_panels.TabKind.browser, tab.kind);
+    try testing.expectEqualStrings("http://localhost:3000/", tab.browser.?.url);
+    try testing.expect(tab.browser.?.usesEmbeddedWebView());
+}
+
+test "loopback responsive viewport presets and Send to Design bridge live app into Design Canvas" {
+    const rect = ui.Rect{ .x = 0, .y = 40, .w = 600, .h = 700 };
+    const mob = app_browser.viewportRect(rect, .mobile);
+    try testing.expectEqual(@as(f32, 105), mob.x);
+    try testing.expectEqual(@as(f32, 390), mob.w);
+    const full = app_browser.viewportRect(rect, .desktop);
+    try testing.expectEqual(@as(f32, 600), full.w);
+
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+
+    app_browser.openInternalLink(&h.a, "a", "http://localhost:5173/");
+    h.t.settle(1);
+    const btab = h.a.panels.activeTab() orelse return error.MissingPreviewTab;
+    const b = btab.browser orelse return error.MissingPreviewBrowser;
+    try testing.expect(b.isLocalPreview());
+    try testing.expect(h.t.hasText("Send to Design"));
+    try testing.expect(h.t.hasText("390"));
+
+    // Switch loopback preview to 390px mobile breakpoint and jump straight into Design Canvas.
+    try h.t.clickText("390");
+    h.t.settle(1);
+    try testing.expectEqual(app_browser.Viewport.mobile, b.viewport);
+
+    try h.t.clickText("Send to Design");
+    h.t.settle(1);
+    const dtab = h.a.panels.activeTab() orelse return error.MissingDesignCanvasTab;
+    try testing.expectEqual(app_panels.TabKind.design_canvas, dtab.kind);
+    try testing.expectEqual(@import("design_canvas.zig").SourceKind.local_preview, h.a.view.design.source);
+    try testing.expectEqual(@import("ux_rules.zig").DesignCanvas.ArtboardPreset.mobile, h.a.view.design.preset);
+    try testing.expectEqualStrings("http://localhost:5173/", h.a.view.design.preview_url.text());
+
+    // Deliver a captured PNG snapshot + pin critique and verify Send critique attaches it.
+    const png = try @import("design_canvas.zig").renderAnnotatedArtboardPng(testing.allocator, &h.a.view.design, @import("theme.zig").colors(true));
+    defer testing.allocator.free(png);
+    h.a.view.design.setLocalSnapshot(h.a.gpa, png);
+    h.a.view.design.pin_mode = true;
+    const pin_ix = h.a.view.design.addPinNorm(0.5, 0.25) orelse return error.PinFailed;
+    h.a.view.design.pins[pin_ix].note.set("Tighten hero padding");
+    h.a.view.design.focus_pin = null;
+    h.t.settle(1);
+    try testing.expect(h.t.hasText("Recapture"));
+
+    try h.t.clickText("Send critique to chat");
+    h.t.settle(1);
+    try testing.expect(std.mem.indexOf(u8, h.a.composer.text(), "Target URL: http://localhost:5173/") != null);
+    try testing.expect(std.mem.indexOf(u8, h.a.composer.text(), "Tighten hero padding") != null);
+    try testing.expectEqual(@as(usize, 1), h.a.attachments.items.items.len);
+}
+
+test "update_artifact live transcript frame refreshes open artifact tab title and invalidates stale frame URL" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+
+    const aid = "art-0123456789abcdef01234567";
+    const initial =
+        \\{"reset":[{"id":"m1","role":"assistant","status":"complete","parts":[{"id":"p1","kind":"artifact","artifactId":"art-0123456789abcdef01234567","title":"Draft v1","format":"html","visibility":"private","url":"https://codegraff.com/a/art-0123456789abcdef01234567"}]}]}
+    ;
+    const p1 = try std.json.parseFromSlice(std.json.Value, testing.allocator, initial, .{});
+    defer p1.deinit();
+    try h.a.transcript.apply(p1.value);
+    @import("app_artifacts.zig").onTranscriptFrame(&h.a, true);
+
+    // Seed an open artifact browser tab with a cached frame URL.
+    const b = try app_browser.Browser.create(&h.a, "a");
+    b.artifact_id = try h.a.gpa.dupe(u8, aid);
+    b.title.set("Draft v1");
+    try h.a.panels.tabs.append(h.a.panels.gpa, .{ .kind = .browser, .browser = b, .shown = h.a.panels.bumpShown() });
+    h.a.panels.active = h.a.panels.tabs.items.len - 1;
+    h.a.panels.host_open = true;
+    const entry = h.a.hosted_artifacts.entries.getPtr(aid).?;
+    entry.frame_url = try h.a.gpa.dupe(u8, "https://sandbox.artifact.codegraff.com/frame/old");
+
+    // Live upsert after update_artifact changes title & visibility: open tab updates and invalidates old frame_url.
+    const updated =
+        \\{"upsert":[{"entry":{"id":"m1","role":"assistant","status":"complete","parts":[{"id":"p1","kind":"artifact","artifactId":"art-0123456789abcdef01234567","title":"Draft v2","format":"html","visibility":"public","url":"https://codegraff.com/a/art-0123456789abcdef01234567"}]}}]}
+    ;
+    const p2 = try std.json.parseFromSlice(std.json.Value, testing.allocator, updated, .{});
+    defer p2.deinit();
+    try h.a.transcript.apply(p2.value);
+    @import("app_artifacts.zig").onTranscriptFrame(&h.a, false);
+
+    try testing.expectEqualStrings("Draft v2", b.title.text());
+    try testing.expect(entry.frame_url == null);
+}
+
+test "loopback Inspect button toggles inspector and appends clicked element details to composer without sending" {
+    const dom_inspector = @import("dom_inspector.zig");
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+
+    h.a.composer.set("Tighten spacing here");
+    const sent_before = h.a.engine.sent.items.len;
+
+    app_browser.openInternalLink(&h.a, "a", "http://localhost:5173/pricing");
+    h.t.settle(1);
+    const btab = h.a.panels.activeTab() orelse return error.MissingPreviewTab;
+    const b = btab.browser orelse return error.MissingPreviewBrowser;
+    try testing.expect(b.isLocalPreview());
+    try testing.expect(!b.inspecting);
+    try testing.expect(h.t.hasText("Inspect"));
+
+    // Activate Inspect mode from the toolbar.
+    try h.t.clickText("Inspect");
+    h.t.settle(1);
+    try testing.expect(b.inspecting);
+    try testing.expect(h.t.hasText("Click element…"));
+
+    // Deliver a captured element payload: appends to draft, focuses composer, exits inspect mode, never sends.
+    dom_inspector.onPicked(&h.a, b,
+        \\{"selector":"button.cta","tag":"button","component":"PricingCta","text":"Upgrade","path":"/pricing",
+        \\"rect":{"x":12,"y":44,"w":120,"h":36},
+        \\"styles":{"display":"inline-flex","position":"static","fontFamily":"Geist","fontSize":"13px","fontWeight":"600","lineHeight":"18px","color":"rgb(255, 255, 255)","backgroundColor":"rgb(232, 163, 61)","padding":"8px 14px","margin":"0px","gap":"6px","borderRadius":"8px"}}
+    );
+    h.t.settle(1);
+    try testing.expect(!b.inspecting);
+    try testing.expect(h.t.hasText("Inspect"));
+    try testing.expectEqual(sent_before, h.a.engine.sent.items.len);
+    try testing.expect(std.mem.startsWith(u8, h.a.composer.text(), "Tighten spacing here\n\nInspecting `button.cta` on `http://localhost:5173/pricing` (Component: `PricingCta`)"));
+    try testing.expect(std.mem.indexOf(u8, h.a.composer.text(), "`padding: 8px 14px`") != null);
+
+    // Navigating to a public URL turns off inspect mode and hides the local toolbar.
+    try h.t.clickText("Inspect");
+    h.t.settle(1);
+    try testing.expect(b.inspecting);
+    b.navigate("https://example.com/");
+    h.t.settle(1);
+    try testing.expect(!b.inspecting);
+    try testing.expect(!h.t.hasText("Click element…"));
+}

@@ -971,6 +971,30 @@ impl HarnessRegistry {
         self.persist_prefs();
     }
 
+    /// Saves `kind`'s weights folder and leaves the selected model and the
+    /// context as they are (a finished in-app download).
+    pub fn set_native_checkpoint_dir(
+        &self,
+        kind: crate::flint_policy::NativeModelKind,
+        dir: String,
+    ) {
+        {
+            let mut prefs = self.prefs();
+            match kind {
+                crate::flint_policy::NativeModelKind::Flint => {
+                    prefs.native_flint_checkpoint_dir = Some(dir);
+                }
+                crate::flint_policy::NativeModelKind::Inkling => {
+                    prefs.native_inkling_checkpoint_dir = Some(dir);
+                }
+                crate::flint_policy::NativeModelKind::Qwen4 => {
+                    prefs.native_qwen4_checkpoint_dir = Some(dir);
+                }
+            }
+        }
+        self.persist_prefs();
+    }
+
     pub fn set_native_flint_prefs(&self, checkpoint_dir: Option<String>, context: Option<u32>) {
         self.set_native_model_prefs(
             crate::flint_policy::NativeModelKind::Flint,

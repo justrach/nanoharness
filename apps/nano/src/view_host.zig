@@ -353,7 +353,8 @@ fn buttonWidth(c: *ui.Context, label: []const u8) f32 {
 
 fn file(c: *ui.Context, a: *App, k: theme.Colors, path: []const u8) void {
     const editor = if (a.panels.activeTab()) |tab| tab.editor else null;
-    const markdown = std.mem.endsWith(u8, path, ".md") or std.mem.endsWith(u8, path, ".markdown");
+    // Markdown, SVG and HTML have a rendered view beside their source.
+    const previewable = @import("view_file_render.zig").isPreviewable(path);
     // Only text is saved; a picture or a file that isn't shown has nothing to.
     const text_surface = if (editor) |e| e.surface == .text else true;
     {
@@ -361,7 +362,7 @@ fn file(c: *ui.Context, a: *App, k: theme.Colors, path: []const u8) void {
         var right: f32 = 0;
         if (editor) |e| {
             if (e.dirty()) right += crumb_gap + c.text.width("Modified", crumb_style);
-            if (e.editable and markdown) right += crumb_gap + buttonWidth(c, if (e.preview) "Edit" else "Preview");
+            if (e.editable and previewable) right += crumb_gap + buttonWidth(c, if (e.preview) "Source" else "Preview");
             if (text_surface) right += crumb_gap + buttonWidth(c, if (e.pending != null) "Saving…" else "Save file");
             right += crumb_gap + buttonWidth(c, "Reload file");
         }
@@ -372,8 +373,8 @@ fn file(c: *ui.Context, a: *App, k: theme.Colors, path: []const u8) void {
         if (editor) |e| {
             if (e.dirty()) ui.text(c, "Modified", .{ .size = 11, .color = k.muted });
             if (e.editable) {
-                if (markdown) {
-                    if (fileButton(c, k, if (e.preview) "Edit" else "Preview", true)) {
+                if (previewable) {
+                    if (fileButton(c, k, if (e.preview) "Source" else "Preview", true)) {
                         e.preview = !e.preview;
                         e.focus = !e.preview;
                     }
@@ -438,12 +439,12 @@ fn file(c: *ui.Context, a: *App, k: theme.Colors, path: []const u8) void {
             }
             return;
         }
-        return previewFile(c, a, k, path, e.buffer.text(), e.target.chatId);
+        return previewFile(c, a, k, path, e.buffer.text(), e.target.chatId, if (e.checkout.len > 0) e.checkout else null);
     }
     const f = a.panels.file;
     if (f.loading) return centered(c, k, "Loading…");
     const text = f.text orelse return centered(c, k, f.reason orelse "This file can't be shown.");
-    previewFile(c, a, k, path, text, a.selected);
+    previewFile(c, a, k, path, text, a.selected, null);
 }
 
 /// The path as "root › … › folder › file", shortened in the middle by whole
@@ -571,8 +572,14 @@ fn picture(c: *ui.Context, a: *App, k: theme.Colors, e: *@import("app_file_edito
     ui.text(c, c.print("{s}", .{text}), .{ .size = 11, .color = k.muted, .tabular = true });
 }
 
-fn previewFile(c: *ui.Context, a: *App, k: theme.Colors, path: []const u8, text: []const u8, owner: ?[]const u8) void {
-    const markdown = std.mem.endsWith(u8, path, ".md") or std.mem.endsWith(u8, path, ".markdown");
+fn previewFile(c: *ui.Context, a: *App, k: theme.Colors, path: []const u8, text: []const u8, owner: ?[]const u8, checkout_root: ?[]const u8) void {
+    const file_render = @import("view_file_render.zig");
+    if (file_render.isSvg(path)) return file_render.drawSvg(c, a, k, path, text);
+    if (file_render.isHtml(path)) {
+        const root = checkout_root orelse (if (owner) |oid| (if (a.findChat(oid)) |ch| ch.cwd else null) else null);
+        return file_render.drawHtml(c, a, k, path, text, root);
+    }
+    const markdown = file_render.isMarkdown(path);
     const wrap = a.settings.get(.files_word_wrap);
     ui.scroll(c, .{ .grow = 1, .width = .fill, .scroll_x = !markdown and !wrap, .padding = .{ .left = 16, .right = 16, .top = 12, .bottom = 24 } });
     defer ui.end(c);
