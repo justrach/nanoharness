@@ -259,8 +259,14 @@ pub fn resolveAsset(io: Io, a: Allocator, real_root: []const u8, rel: []const u8
         seg_count += 1;
     }
     if (seg_count == 0) return null;
-    const joined = std.fmt.allocPrint(a, "{s}/{s}", .{ std.mem.trimEnd(u8, real_root, "/"), rel }) catch return null;
+    const clean_root = std.mem.trimEnd(u8, real_root, "/\\");
+    const joined = std.fmt.allocPrint(a, "{s}" ++ std.fs.path.sep_str ++ "{s}", .{ clean_root, rel }) catch return null;
     defer a.free(joined);
+    if (std.fs.path.sep != '/') {
+        for (joined[clean_root.len + 1 ..]) |*ch| {
+            if (ch.* == '/') ch.* = std.fs.path.sep;
+        }
+    }
     const resolved = Io.Dir.cwd().realPathFileAlloc(io, joined, a) catch return null;
     defer a.free(resolved);
     if (!isStrictlyUnder(resolved, real_root)) return null;
@@ -268,10 +274,10 @@ pub fn resolveAsset(io: Io, a: Allocator, real_root: []const u8, rel: []const u8
 }
 
 fn isStrictlyUnder(path: []const u8, root: []const u8) bool {
-    const clean_root = std.mem.trimEnd(u8, root, "/");
+    const clean_root = std.mem.trimEnd(u8, root, "/\\");
     if (path.len <= clean_root.len + 1) return false;
     if (!std.mem.startsWith(u8, path, clean_root)) return false;
-    return path[clean_root.len] == '/';
+    return path[clean_root.len] == '/' or path[clean_root.len] == '\\';
 }
 
 fn writeResponse(w: *Io.Writer, status: u16, mime: []const u8, body: []const u8, port: u16, grant: []const u8) void {
@@ -353,10 +359,12 @@ test "html_preview_server: serves granted HTML + relative assets with sandbox CS
 
     const root = try tmp.dir.realPathFileAlloc(io, "site", a);
     defer a.free(root);
-    const html_abs = try std.fmt.allocPrint(a, "{s}/index.html", .{root});
+    const html_abs = try std.fs.path.join(a, &.{ root, "index.html" });
     defer a.free(html_abs);
 
-    // Pure asset confinement checks.
+    // Pure asset confinement checks (both POSIX and Windows separators).
+    try testing.expect(isStrictlyUnder("C:\\tmp\\site\\assets\\app.css", "C:\\tmp\\site"));
+    try testing.expect(!isStrictlyUnder("C:\\tmp\\site2\\app.css", "C:\\tmp\\site"));
     const ok_css = resolveAsset(io, a, root, "assets/app.css").?;
     defer a.free(ok_css);
     try testing.expect(std.mem.endsWith(u8, ok_css, "app.css"));
