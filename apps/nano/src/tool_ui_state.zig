@@ -21,18 +21,12 @@ pub const Row = struct {
     /// already resolved on first observation remains static on remount.
     started: ?f64 = null,
     reveal: ?f64 = null,
-    settled_at: ?f64 = null,
     resolved: bool = false,
     touched: f64 = 0,
 
     pub fn elapsed(r: Row, now: f64) ?u64 {
         const start = r.started orelse return null;
         return @intFromFloat(@max(now - start, 0) * 1000);
-    }
-
-    pub fn wash(r: Row, now: f64, reduced: bool) f32 {
-        const start = r.settled_at orelse return 1;
-        return if (reduced) 1 else rows.easeOutQuint(@floatCast((now - start) / 0.240));
     }
 };
 
@@ -118,7 +112,6 @@ pub const State = struct {
 
     pub fn observe(s: *State, a: Allocator, id: u64, resolved: bool, live: bool, now: f64, delay: f64) Row {
         if (s.rows.getPtr(id)) |r| {
-            if (resolved and !r.resolved and r.started != null) r.settled_at = now;
             r.resolved = resolved;
             r.touched = now;
             return r.*;

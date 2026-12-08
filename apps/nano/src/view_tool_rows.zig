@@ -33,11 +33,7 @@ pub fn trail(c: *ui.Context, k: theme.Colors, result: rows.Result, opacity: f32)
 }
 
 pub fn trailCompact(c: *ui.Context, k: theme.Colors, result: rows.Result, opacity: f32, compact: bool) void {
-    var box = ui.div(c).row().itemsCenter().motion(.{ .opacity = opacity });
-    if (result.washed() and !compact) {
-        const label = result.passed;
-        box = box.w(@max(80, c.text.width(label, .{ .size = 11, .weight = .semibold }) + 12)).justifyEnd();
-    }
+    const box = ui.div(c).row().itemsCenter().motion(.{ .opacity = opacity });
     defer box.end();
     switch (result) {
         .settled, .failed => {},
