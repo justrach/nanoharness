@@ -10,6 +10,16 @@ use harness_proto::WorktreeCacheSweep;
 use harness_rpc::methods;
 use serde_json::json;
 
+/// A canonical path git accepts as an argument: on Windows `canonicalize`
+/// returns the verbatim form, which `git worktree add` cannot create.
+fn canonical(path: &Path) -> std::path::PathBuf {
+    let path = std::fs::canonicalize(path).unwrap();
+    match path.to_str().and_then(|text| text.strip_prefix(r"\\?\")) {
+        Some(plain) => plain.into(),
+        None => path,
+    }
+}
+
 fn git(cwd: &Path, args: &[&str]) {
     let output = Command::new("git")
         .current_dir(cwd)
@@ -32,7 +42,7 @@ fn git(cwd: &Path, args: &[&str]) {
 #[tokio::test]
 async fn the_rpc_reports_per_worktree_and_keeps_live_ones() {
     let tmp = tempfile::tempdir().unwrap();
-    let base = std::fs::canonicalize(tmp.path()).unwrap();
+    let base = canonical(tmp.path());
     let root = base.join("worktrees");
     // The only test in this binary: nothing else reads the variable.
     unsafe { std::env::set_var("HARNESS_WORKTREES_DIR", &root) };

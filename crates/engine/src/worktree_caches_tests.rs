@@ -32,6 +32,16 @@ fn run_git(cwd: &Path, args: &[&str]) -> String {
     String::from_utf8(output.stdout).unwrap()
 }
 
+/// A canonical path git accepts as an argument: on Windows `canonicalize`
+/// returns the verbatim form, which `git worktree add` cannot create.
+fn canonical(path: &Path) -> std::path::PathBuf {
+    let path = std::fs::canonicalize(path).unwrap();
+    match path.to_str().and_then(|text| text.strip_prefix(r"\\?\")) {
+        Some(plain) => plain.into(),
+        None => path,
+    }
+}
+
 fn write(path: &Path, content: impl AsRef<[u8]>) {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(path, content).unwrap();
@@ -55,7 +65,7 @@ impl Fixture {
     /// A committed repository `project` with `gitignore` and `extra` files.
     fn with_gitignore(gitignore: &str, extra: &[(&str, &str)]) -> Self {
         let temp = tempfile::tempdir().unwrap();
-        let base = std::fs::canonicalize(temp.path()).unwrap();
+        let base = canonical(temp.path());
         let repo = base.join("project");
         std::fs::create_dir(&repo).unwrap();
         run_git(&repo, &["init", "-q", "-b", "main"]);
@@ -320,7 +330,7 @@ fn a_worktree_with_live_work_is_kept() {
 fn paths_outside_the_managed_root_are_refused() {
     let fixture = Fixture::new();
     std::fs::create_dir_all(fixture.root.join("project")).unwrap();
-    let root = std::fs::canonicalize(&fixture.root).unwrap();
+    let root = canonical(&fixture.root);
     // A real linked worktree, but not under the root.
     let outside = fixture.base.join("elsewhere/wt");
     std::fs::create_dir_all(outside.parent().unwrap()).unwrap();
