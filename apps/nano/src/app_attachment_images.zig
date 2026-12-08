@@ -414,3 +414,70 @@ test "shrinkImageBytes removes temporary scratch files on success and failure" {
     var it = tmp.dir.iterate();
     try t.expect((try it.next(io)) == null);
 }
+
+test "activity card breaker the worker's larger copy reaches the inline picture, and is freed at shutdown" {
+    // Breaker (AC-B5): `Shrink.finish` hands the larger copy (`large`) to
+    // the image it was made for; once the workers have stopped, a late
+    // copy is freed, not applied and not leaked (the testing allocator
+    // checks).
+    const t = std.testing;
+    var a: App = .init(t.allocator, t.io, 1);
+    defer a.deinit();
+    const cache = &a.attachments.images;
+    const image = try t.allocator.create(Image);
+    image.* = .{ .app = &a, .device = &.{}, .path = &.{}, .status = .ready, .shrink_attempted = true, .shrinking = true };
+    cache.items.append(t.allocator, image) catch |err| {
+        t.allocator.destroy(image);
+        return err;
+    };
+    cache.shrinking = 1;
+    try t.expect(copyPending(image));
+    {
+        const job = try t.allocator.create(Shrink);
+        job.* = .{ .image = image, .bytes = image.bytes.items };
+        job.jpeg = try t.allocator.dupe(u8, "synthetic thumbnail");
+        job.large = try t.allocator.dupe(u8, "synthetic larger copy");
+        a.workers.post(&job.message);
+    }
+    a.workers.drain();
+    try t.expectEqualStrings("synthetic larger copy", image.large.items);
+    try t.expectEqualStrings("synthetic thumbnail", image.preview.items);
+    try t.expect(!copyPending(image));
+    try t.expectEqual(@as(usize, 0), cache.shrinking);
+    // A copy that arrives after the workers stopped is dropped.
+    image.shrinking = true;
+    cache.shrinking = 1;
+    a.stopWorkers();
+    {
+        const job = try t.allocator.create(Shrink);
+        job.* = .{ .image = image, .bytes = image.bytes.items };
+        job.jpeg = try t.allocator.dupe(u8, "late thumbnail");
+        job.large = try t.allocator.dupe(u8, "late larger copy");
+        a.workers.post(&job.message);
+    }
+    a.workers.drain();
+    try t.expectEqualStrings("synthetic larger copy", image.large.items);
+    try t.expect(!image.shrinking);
+}
+
+test "activity card breaker the larger copies count against the cache's budget" {
+    // Breaker (AC-B6): `held` counts `large`, so a cache of big inline
+    // copies is reaped like one of big originals.
+    const t = std.testing;
+    var a: App = .init(t.allocator, t.io, 1);
+    defer a.deinit();
+    const cache = &a.attachments.images;
+    const image = try t.allocator.create(Image);
+    image.* = .{ .app = &a, .device = &.{}, .path = &.{}, .status = .ready, .shrink_attempted = true };
+    cache.items.append(t.allocator, image) catch |err| {
+        t.allocator.destroy(image);
+        return err;
+    };
+    const big = try t.allocator.alloc(u8, 2 * attachments.max_bytes + 1);
+    @memset(big, 0);
+    image.large = .fromOwnedSlice(big);
+    // Not drawn for two frames: past the budget, it goes.
+    reap(&a);
+    reap(&a);
+    try t.expectEqual(@as(usize, 0), cache.items.items.len);
+}

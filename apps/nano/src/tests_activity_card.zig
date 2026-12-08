@@ -542,3 +542,106 @@ test "activity card rule guard the collapsed summary keeps tools.label wording" 
     var buf: [160]u8 = undefined;
     try testing.expectEqualStrings("Ran 2 commands · edited 1 file · read 1 file · searched 1 time · 1 failed", tools.label(&buf, f.parts()));
 }
+
+// ------------------------------------------------------------------ breaker
+
+test "activity card breaker a call that finished while its turn still runs reads in the past tense" {
+    // Breaker (AC-B1): `live` is the turn's state, not the call's. A call
+    // that has resolved while the turn goes on has finished: "Ran", not
+    // "Running". Kills the mutant `now = live` (dropping `!p.resolved`).
+    const cases = [_]struct { call: []const u8, done: []const u8 }{
+        .{ .call = \\{"kind":"exec","command":"zig build test"}
+        , .done = "Ran" },
+        .{ .call = \\{"kind":"readFile","path":"src/parser.zig"}
+        , .done = "Read" },
+        .{ .call = \\{"kind":"editFile","path":"src/parser.zig"}
+        , .done = "Edited" },
+        .{ .call = \\{"kind":"webFetch","url":"https://example.invalid"}
+        , .done = "Fetched" },
+        .{ .call = \\{"kind":"mcp","server":"synthetic","tool":"render"}
+        , .done = "Called" },
+    };
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    for (cases) |case| {
+        const json = try std.fmt.allocPrint(arena.allocator(),
+            \\{{"id":"x","kind":"tool","resolved":true,"output":"ok","call":{s}}}
+        , .{case.call});
+        var f: Fixture = undefined;
+        try f.init(json, "streaming");
+        defer f.deinit();
+        const p = &f.parts()[0];
+        try testing.expectEqualStrings(case.done, card.row(arena.allocator(), p, true).verb);
+        try testing.expectEqual(card.Status.none, card.status(p, true, null));
+    }
+}
+
+test "activity card breaker an edited or patched picture gets a thumbnail like a read one" {
+    // Breaker (AC-B2): the rule names four file calls (read, write, edit,
+    // patch); the plan's table tested only read and write.
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    for ([_][]const u8{ "editFile", "applyPatch" }) |kind| {
+        const json = try std.fmt.allocPrint(a,
+            \\{{"id":"x","kind":"tool","resolved":true,"call":{{"kind":"{s}","path":"assets/diagram.png"}}}}
+        , .{kind});
+        var f: Fixture = undefined;
+        try f.init(json, "complete");
+        defer f.deinit();
+        const got = card.thumbnailPath(a, "/synthetic/workspace", &f.parts()[0]) orelse return error.ThumbnailPathMissing;
+        try testing.expectEqualStrings("/synthetic/workspace/assets/diagram.png", got);
+        try testing.expect(card.hasInlinePreview(a, "/synthetic/workspace", &f.parts()[0]));
+    }
+}
+
+test "activity card breaker an engine reason on several lines or only blanks reads as one line" {
+    // Breaker (AC-B3): the failure line is one line whatever the engine
+    // sends; a reason of only blanks is no reason.
+    var buf: [256]u8 = undefined;
+    try testing.expectEqualStrings(
+        "Couldn't load this image: Synthetic resource unavailable on this host",
+        card.previewFailure(&buf, "Synthetic resource\nunavailable\r\n\ton   this host\n"),
+    );
+    try testing.expectEqualStrings("Couldn't load this image", card.previewFailure(&buf, " \n\t "));
+    // A reason longer than the buffer is cut, never overflows.
+    var small: [40]u8 = undefined;
+    const cut = card.previewFailure(&small, "Synthetic resource unavailable because of a very long engine message");
+    try testing.expect(cut.len <= small.len);
+    try testing.expect(std.mem.startsWith(u8, cut, "Couldn't load this image"));
+    // Cut on whole characters: what the row draws is always valid text.
+    for (30..80) |n| {
+        var tight: [80]u8 = undefined;
+        const line = card.previewFailure(tight[0..n], "Ressource synth\u{e9}tique indisponible \u{2014} r\u{e9}essayez");
+        try testing.expect(std.unicode.utf8ValidateSlice(line));
+    }
+}
+
+test "activity card breaker a copy still waiting for a worker slot is coming, a finished one isn't" {
+    // Breaker (AC-B4): `copyPending` is what keeps a large picture's
+    // preview from saying "Can't preview this image here" while the worker
+    // hasn't started yet (all four slots busy).
+    const images = @import("app_attachment_images.zig");
+    var im: images.Image = .{ .app = undefined, .device = &.{}, .path = &.{}, .status = .ready };
+    try testing.expect(images.copyPending(&im));
+    const big = card.thumb_inline_max + 1;
+    try testing.expect(!card.previewUnavailable(.ready, big, 0, images.copyPending(&im)));
+    im.shrink_attempted = true;
+    im.shrinking = true;
+    try testing.expect(images.copyPending(&im));
+    im.shrinking = false;
+    try testing.expect(!images.copyPending(&im));
+    try testing.expect(card.previewUnavailable(.ready, big, 0, images.copyPending(&im)));
+}
+
+test "activity card breaker a short middle cut keeps three start characters before the extension" {
+    // Breaker (AC-B15): the extension takes the end only when the start can
+    // still keep three characters (`n >= ext + 3`); with five or six kept,
+    // ".png" doesn't fit whole and the start keeps its share.
+    const plan = @import("view_tool_rows.zig").middlePlan;
+    try testing.expectEqual(@as(usize, 3), plan(5, 4).head);
+    try testing.expectEqual(@as(usize, 2), plan(5, 4).tail);
+    try testing.expectEqual(@as(usize, 4), plan(6, 4).head);
+    try testing.expectEqual(@as(usize, 3), plan(7, 4).head);
+    try testing.expectEqual(@as(usize, 4), plan(7, 4).tail);
+}

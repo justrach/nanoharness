@@ -50,7 +50,7 @@ const mixed_rows = [_]RowSpec{
     .{ .verb = "Patched", .object = "lexer.zig", .part = "pair" },
 };
 
-const ImageReply = enum { none, fixture, refused, undecodable, large };
+const ImageReply = enum { none, fixture, refused, undecodable, large, huge };
 
 const Options = struct {
     doc: []const u8 = mixed,
@@ -119,11 +119,13 @@ const Fixture = struct {
             .refused => try gpa.dupe(u8,
                 \\{"ReadAttachmentChunk":{"$err":"Synthetic resource unavailable"}}
             ),
-            .fixture, .undecodable, .large => blk: {
+            .fixture, .undecodable, .large, .huge => blk: {
                 var bytes: std.ArrayList(u8) = .empty;
                 defer bytes.deinit(gpa);
                 switch (kind) {
                     .undecodable => try bytes.appendSlice(gpa, "synthetic bytes that are not a picture"),
+                    // 8 KB on disk, 8192 × 8192 in its header (a blank 1-bit PNG).
+                    .huge => try bytes.appendSlice(gpa, @embedFile("huge-dimension-fixture.png")),
                     .large => {
                         // A real header, then padding past the inline limit:
                         // the original must never reach ui.image.
@@ -1426,6 +1428,331 @@ test "activity card preview state an open preview survives chats and tabs" {
     f.t.settle(1);
     try check(&f);
 }
+
+// ---------------------------------------------------------------- breaker
+
+test "activity card breaker a file name's own control is a 32 px target" {
+    // Breaker (AC-B7): the file name inside a row is its own control (it
+    // opens the file); DESIGN.md rule 1 asks 32 px of every target, and
+    // the row is 38 px, so there is room.
+    var f: Fixture = undefined;
+    try f.init(.{});
+    defer f.deinit();
+    const c = try openMixed(&f);
+    for ([_]RowSpec{ mixed_rows[0], mixed_rows[1] }) |spec| {
+        const hit = try findRow(&f.t, c, spec.verb, spec.object);
+        const name = f.node(hit.object).rect;
+        var target: ?ui.Rect = null;
+        for (f.t.ctx.a11y_items.items) |item| if (std.mem.startsWith(u8, item.label, "Open ")) {
+            const r = f.node(item.node_index).rect;
+            if (inside(r, name) and inside(hit.row, r)) target = r;
+        };
+        const r = target orelse return error.FileLinkMissing;
+        try testing.expect(r.h >= card.hit_target);
+    }
+}
+
+/// The colour `fg` shows as over the opaque `bg`.
+fn over(fg: ui.Color, bg: ui.Color) ui.Color {
+    return .{ .r = fg.r * fg.a + bg.r * (1 - fg.a), .g = fg.g * fg.a + bg.g * (1 - fg.a), .b = fg.b * fg.a + bg.b * (1 - fg.a), .a = 1 };
+}
+
+/// Every text inside `r` reads at 4.5:1 or more on the ground it sits on
+/// (the page, with any fill between composited on it).
+fn expectReadable(f: *Fixture, r: ui.Rect) !void {
+    const k = f.colors();
+    var checked: usize = 0;
+    for (f.t.ctx.nodes.items) |n| switch (n.content) {
+        .text => |tx| if (inside(r, n.rect) and tx.str.len > 0 and n.rect.w > 0) {
+            // Fills between the text and the page, innermost last.
+            var fills: [8]ui.Color = undefined;
+            var nf: usize = 0;
+            var i = n.parent;
+            while (i != none and nf < fills.len) : (i = f.node(i).parent) {
+                if (f.node(i).style.background) |bg| if (bg.a > 0) {
+                    fills[nf] = bg;
+                    nf += 1;
+                };
+            }
+            var ground = k.background;
+            while (nf > 0) {
+                nf -= 1;
+                ground = over(fills[nf], ground);
+            }
+            const ink = over(tx.style.color orelse k.text, ground);
+            const ratio = theme.contrast(ink, ground);
+            if (ratio < 4.5) {
+                std.debug.print("\"{s}\" reads at {d:.2}:1 ({s})\n", .{ tx.str, ratio, if (f.dark) "dark" else "light" });
+                return error.TextBelowContrast;
+            }
+            checked += 1;
+        },
+        else => {},
+    };
+    try testing.expect(checked > 0);
+}
+
+test "activity card breaker every word on the cards reads at 4.5 to 1 in Codegraff Dark and Light" {
+    // Breaker (AC-B8): DESIGN.md's text contrast floor, computed from the
+    // theme roles the cards draw with, in each state that has words: the
+    // open card with a failed row's error and a picture's caption, a
+    // picture still loading, a large picture with no copy coming, and the
+    // checklist card.
+    for ([_]bool{ true, false }) |dark| {
+        {
+            var f: Fixture = undefined;
+            try f.init(.{ .image = .fixture, .dark = dark });
+            defer f.deinit();
+            _ = try openMixed(&f);
+            _ = f.a.engine.pump();
+            f.t.settle(1);
+            try f.click("zig build check");
+            try toggleShot(&f);
+            try testing.expect(f.t.hasText("240 × 120 · 548 bytes"));
+            try expectReadable(&f, try mixedCard(&f));
+        }
+        {
+            // Still loading: the placeholder's words.
+            var f: Fixture = undefined;
+            try f.init(.{ .image = .fixture, .dark = dark });
+            defer f.deinit();
+            _ = try openMixed(&f);
+            try toggleShot(&f);
+            try expectReadable(&f, try mixedCard(&f));
+        }
+        {
+            var f: Fixture = undefined;
+            try f.init(.{ .image = .large, .dark = dark });
+            defer f.deinit();
+            _ = try openMixed(&f);
+            const item = imageItem(&f.a, image_path) orelse return error.ThumbnailNotCached;
+            item.shrink_attempted = true;
+            _ = f.a.engine.pump();
+            f.t.settle(1);
+            try toggleShot(&f);
+            try testing.expect(f.t.hasText(card.cant_preview));
+            try expectReadable(&f, try mixedCard(&f));
+        }
+        {
+            var f: Fixture = undefined;
+            try f.init(.{ .doc = checklist_finished, .dark = dark });
+            defer f.deinit();
+            const at = f.t.findText("Draft the synthetic guide") orelse return error.ChecklistMissing;
+            try expectReadable(&f, f.node(cardAround(&f.t, f.colors(), at) orelse return error.ChecklistCardMissing).rect);
+        }
+    }
+}
+
+test "activity card breaker an opened group stays open when a later plan takes the live card" {
+    // Breaker (AC-B9): a turn that starts with a plan holds it out of its
+    // group as the live card; when a second plan arrives, the first goes
+    // back into the group at its place. The group the person opened must
+    // stay the same group, open, in the detailed and compact transcripts.
+    for ([_]bool{ false, true }) |compact| {
+        var f: Fixture = undefined;
+        try f.init(.{ .doc = plan_then_run, .compact = compact, .full = compact, .width = 1440 });
+        defer f.deinit();
+        if (compact) try f.click("Worked for 2s");
+        try f.click("Ran 1 command");
+        try testing.expect(f.t.findText("zig build") != null);
+        try f.apply(plan_run_plan);
+        f.t.settle(1);
+        // The second plan is the live card; the first is a row of the group.
+        try testing.expect(f.t.findText("Draft the synthetic guide") != null);
+        try testing.expect(f.t.findText("zig build") != null);
+        try testing.expect(f.t.findText("0/1 done") != null);
+    }
+}
+
+test "activity card breaker a small file with enormous pixel dimensions is never decoded on the UI thread" {
+    // Breaker (AC-B10): an 8 KB PNG whose header says 8192 × 8192 (64
+    // megapixels, the most nanoui accepts) is "small" by its bytes, but
+    // decoding it is a 256 MB inflate on the UI thread. The byte threshold
+    // alone doesn't keep a large picture off the UI thread: neither the
+    // thumbnail nor the opened preview may hand it to `ui.image`.
+    var f: Fixture = undefined;
+    try f.init(.{ .image = .huge });
+    defer f.deinit();
+    _ = try openMixed(&f);
+    _ = f.a.engine.pump();
+    f.t.settle(1);
+    const item = imageItem(&f.a, image_path) orelse return error.ThumbnailNotCached;
+    try testing.expect(item.status == .ready and item.bytes.items.len <= card.thumb_inline_max);
+    try testing.expect(ui.imageSize(&f.t.ctx, "breaker-huge", item.bytes.items) != null);
+    for (0..2) |step| {
+        if (step == 1) try toggleShot(&f);
+        for (f.t.ctx.nodes.items) |n| switch (n.content) {
+            .image => |img| if (img.source == .encoded) try testing.expect(img.source.encoded.ptr != item.bytes.items.ptr),
+            else => {},
+        };
+    }
+}
+
+test "activity card breaker a middle cut never splits a letter from its accent or an emoji sequence" {
+    // Breaker (AC-B11): `middleEllipsized` cuts between code points; a name
+    // in decomposed form ("e" + U+0301) or with an emoji ZWJ sequence must
+    // be cut between whole characters, so no accent lands on the "…" and
+    // no letter loses its accent.
+    var f: Fixture = undefined;
+    try f.init(.{});
+    defer f.deinit();
+    const c = &f.t.ctx;
+    const st = kit.style(c, card.code_size, 18, .{ .mono = true, .color = f.colors().text });
+    const names = [_][]const u8{
+        comptime repeat("caf\u{65}\u{301}-", 12) ++ "menu.png",
+        comptime repeat("team-\u{1F469}\u{200D}\u{1F4BB}-", 8) ++ "shot.png",
+        comptime repeat("flag-\u{1F1F8}\u{1F1EC}-", 10) ++ "map.png",
+    };
+    const chrome = @import("view_tool_rows.zig");
+    for (names) |name| {
+        var w: f32 = 40;
+        while (w < 400) : (w += 3) {
+            const out = chrome.middleEllipsized(c, name, st, w);
+            const dots = std.mem.indexOf(u8, out, "…") orelse continue;
+            const head = out[0..dots];
+            const tail = out[dots + "…".len ..];
+            // The kept start is a prefix of the name that ends on a whole
+            // character, and the kept end a suffix that starts on one.
+            try testing.expect(std.mem.startsWith(u8, name, head));
+            try testing.expect(std.mem.endsWith(u8, name, tail));
+            // Both cut points fall between whole characters.
+            for ([_]usize{ head.len, name.len - tail.len }) |at| {
+                if (at == 0 or at == name.len) continue;
+                try testing.expect(!continues(name[at..]) and !joins(name[0..at]));
+            }
+        }
+    }
+}
+
+fn repeat(comptime s: []const u8, comptime n: usize) []const u8 {
+    comptime var out: []const u8 = "";
+    inline for (0..n) |_| out = out ++ s;
+    return out;
+}
+
+/// Whether `s` starts with a code point that belongs to the character
+/// before it (a combining mark, a joiner, a variation selector, a skin
+/// tone, or the second of a flag's pair).
+fn continues(s: []const u8) bool {
+    const n = std.unicode.utf8ByteSequenceLength(s[0]) catch return true;
+    if (n > s.len) return true;
+    const cp = std.unicode.utf8Decode(s[0..n]) catch return true;
+    return (cp >= 0x300 and cp <= 0x36F) or cp == 0x200D or cp == 0xFE0F or cp == 0xFE0E or (cp >= 0x1F3FB and cp <= 0x1F3FF);
+}
+
+/// Whether `s` ends with a joiner, so the next character belongs to it.
+fn joins(s: []const u8) bool {
+    return std.mem.endsWith(u8, s, "\u{200D}") or regionalOdd(s);
+}
+
+/// A flag is two regional indicators; an odd count at the end splits one.
+fn regionalOdd(s: []const u8) bool {
+    var n: usize = 0;
+    var it = std.unicode.Utf8View.initUnchecked(s).iterator();
+    while (it.nextCodepoint()) |cp| {
+        if (cp >= 0x1F1E6 and cp <= 0x1F1FF) n += 1 else n = 0;
+    }
+    return n % 2 == 1;
+}
+
+test "activity card breaker an open picture stays inside the card at 320 px and in a wide window" {
+    // Breaker (AC-B12): resizing with the preview open: the picture is
+    // never wider than the card's inside nor enlarged past 1:1, the row
+    // stays one 38 px line, and the caption stays inside the card.
+    var f: Fixture = undefined;
+    try f.init(.{ .image = .fixture });
+    defer f.deinit();
+    _ = try openMixed(&f);
+    _ = f.a.engine.pump();
+    f.t.settle(1);
+    try toggleShot(&f);
+    for ([_]f32{ 320, 2560, 900 }) |w| {
+        f.t.resize(w, 1000);
+        f.t.settle(1);
+        const c = try mixedCard(&f);
+        const shot = try findRow(&f.t, c, "Read", "synthetic-");
+        try testing.expectApproxEqAbs(card.row_height, shot.row.h, 0.5);
+        var buf: [4]u32 = undefined;
+        const pics = rastersIn(&f.t, c, &buf);
+        try testing.expectEqual(@as(usize, 1), pics.len);
+        const pic = f.node(pics[0]).rect;
+        try testing.expect(pic.w <= 240 + 0.5 and pic.h <= 120 + 0.5);
+        try testing.expect(pic.x >= c.x + card.pad_x - 0.5 and pic.x + pic.w <= c.x + c.w - card.pad_x + 0.5);
+        const cap = f.t.findText("240 × 120 · 548 bytes") orelse return error.PreviewCaptionMissing;
+        try testing.expect(inside(c, cap));
+    }
+}
+
+const plan_then_run =
+    \\{"reset":[{"id":"reply","role":"assistant","status":"complete","durationMs":2000,"parts":[
+    \\ {"id":"plan-1","kind":"tool","resolved":true,"call":{"kind":"todo","items":[{"text":"Outline the synthetic guide","done":false}]}},
+    \\ {"id":"run","kind":"tool","resolved":true,"call":{"kind":"exec","command":"zig build"},"output":"ok"},
+    \\ {"id":"answer","kind":"text","text":"The synthetic outline is ready."}]}]}
+;
+
+const plan_run_plan =
+    \\{"reset":[{"id":"reply","role":"assistant","status":"complete","durationMs":2000,"parts":[
+    \\ {"id":"plan-1","kind":"tool","resolved":true,"call":{"kind":"todo","items":[{"text":"Outline the synthetic guide","done":false}]}},
+    \\ {"id":"run","kind":"tool","resolved":true,"call":{"kind":"exec","command":"zig build"},"output":"ok"},
+    \\ {"id":"plan-2","kind":"tool","resolved":true,"call":{"kind":"todo","items":[{"text":"Outline the synthetic guide","done":true},{"text":"Draft the synthetic guide","done":false}]}},
+    \\ {"id":"answer","kind":"text","text":"The synthetic outline is ready."}]}]}
+;
+
+test "activity card breaker a file badge sits right before a linked file name too" {
+    // Breaker (AC-B13): in the chat that is open, a file name is a link
+    // (it opens the side pane); its badge must still come after the verb
+    // and right before the name, as AC-U16 holds for unlinked names.
+    var f: Fixture = undefined;
+    try f.init(.{});
+    defer f.deinit();
+    const c = try openMixed(&f);
+    const hit = try findRow(&f.t, c, "Read", "parser.zig");
+    const name = f.node(hit.object).rect;
+    const verb = f.node(hit.verb).rect;
+    var badge: ?ui.Rect = null;
+    for (f.t.ctx.nodes.items) |n| switch (n.content) {
+        .image => |im| if (im.source == .encoded and std.mem.startsWith(u8, im.source.encoded, "<svg") and inside(hit.row, n.rect) and
+            @abs(centerY(n.rect) - centerY(name)) < 2 and n.rect.w <= 16)
+        {
+            if (badge == null or n.rect.x < badge.?.x) badge = n.rect;
+        },
+        else => {},
+    };
+    const b = badge orelse return error.FileBadgeMissing;
+    try testing.expect(b.x >= verb.x + verb.w);
+    try testing.expect(b.x + b.w <= name.x + 0.5);
+    try testing.expect(name.x - (b.x + b.w) <= 8);
+}
+
+test "activity card breaker an earlier plan opened in its group never turns" {
+    // Breaker (AC-B14): only the turn's latest plan is live; an earlier one,
+    // opened as a row of its group while the turn runs, is a record and its
+    // ring stays still. The latest plan here is all done, so nothing else on
+    // the page turns: opening the earlier plan must not start frames.
+    var f: Fixture = undefined;
+    try f.init(.{ .doc = earlier_plan_live_turn });
+    defer f.deinit();
+    if (f.t.findText("zig build") == null) try f.click("Ran 1 command · updated todos");
+    try testing.expect(f.t.findText("0/1 done") != null);
+    f.t.settle(1);
+    f.t.frame();
+    const closed = f.t.ctx.animating or f.t.ctx.frame_in != null;
+    try f.click("0/1 done");
+    try testing.expect(f.a.view.groupOpen("detail/synthetic/reply/plan-1", false));
+    try testing.expect(f.t.hasText("Outline the synthetic guide"));
+    f.t.settle(1);
+    f.t.frame();
+    const opened = f.t.ctx.animating or f.t.ctx.frame_in != null;
+    try testing.expectEqual(closed, opened);
+}
+
+const earlier_plan_live_turn =
+    \\{"reset":[{"id":"reply","role":"assistant","status":"streaming","parts":[
+    \\ {"id":"plan-1","kind":"tool","resolved":true,"call":{"kind":"todo","items":[{"text":"Outline the synthetic guide","done":false}]}},
+    \\ {"id":"run","kind":"tool","resolved":true,"call":{"kind":"exec","command":"zig build"},"output":"ok"},
+    \\ {"id":"plan-2","kind":"tool","resolved":true,"call":{"kind":"todo","items":[{"text":"Outline the synthetic guide","done":true}]}},
+    \\ {"id":"answer","kind":"text","text":"Synthetic progress."}]}]}
+;
 
 // --------------------------------------------------------------- fixtures
 
