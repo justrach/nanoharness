@@ -385,7 +385,8 @@ fn rowImpl(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, p: *con
     {
         defer head.end();
         ui.text(c, words.verb, verb_st);
-        const slot = ui.div(c).row().grow().w(0).h(18).pl(if (words.object.len > 0) card.verb_gap else 0).itemsCenter().clip();
+        // As tall as a pointer target, so the file name's own link is one.
+        const slot = ui.div(c).row().grow().w(0).h(card.hit_target).pl(if (words.object.len > 0) card.verb_gap else 0).itemsCenter().clip();
         c.node(slot.index).layout_dependent = true;
         {
             defer slot.end();
@@ -393,7 +394,7 @@ fn rowImpl(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, p: *con
                 const cut = if (card.truncation(words.kind) == .middle) chrome.middleEllipsized(c, words.object, obj_st, obj_room) else kit.ellipsized(c, words.object, obj_st, obj_room);
                 if (relative) |file| {
                     // The file name is a link of its own: it opens the file.
-                    var link = ui.div(c).row().itemsCenter().control();
+                    var link = ui.div(c).row().h(card.hit_target).itemsCenter().control();
                     link = @import("view_tooltip.zig").on(link, k, .{ .text = c.print("Open {s}", .{p.path}) });
                     defer link.end();
                     if (activateRow(c, link.index, k, c.print("Open {s}", .{words.object}), true, false)) @import("app_files.zig").openFile(a, file);
