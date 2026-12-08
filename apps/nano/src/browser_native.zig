@@ -6,6 +6,8 @@ const nanoui = @import("nanoui");
 const objc = nanoui.objc;
 const web = @import("browser_url.zig");
 const saved = @import("saved_view.zig");
+const ux = @import("ux_rules.zig").BrowseConnect;
+const dom_inspector = @import("dom_inspector.zig");
 
 pub const Events = struct {
     ctx: *anyopaque,
@@ -13,6 +15,7 @@ pub const Events = struct {
 };
 
 pub const SnapshotFn = *const fn (ctx: *anyopaque, png: []const u8) void;
+pub const InspectFn = *const fn (ctx: *anyopaque, payload: []const u8) void;
 
 const SnapshotGuard = struct {
     active: bool = true,
@@ -49,6 +52,10 @@ pub const Native = struct {
     error_text: [512]u8 = undefined,
     error_len: usize = 0,
     rect: ?nanoui.ui.Rect = null,
+    inspecting: bool = false,
+    inspect_handler_registered: bool = false,
+    inspect_ctx: ?*anyopaque = null,
+    inspect_cb: ?InspectFn = null,
 
     pub const min_zoom: f64 = 0.25;
     pub const max_zoom: f64 = 4.0;
@@ -78,7 +85,7 @@ pub const Native = struct {
         const snapshot_guard = try gpa.create(SnapshotGuard);
         errdefer gpa.destroy(snapshot_guard);
         snapshot_guard.* = .{};
-        const cls = objc.defineClass(.{ .name = "HarnessNanoBrowserDelegate", .protocols = &.{ "WKNavigationDelegate", "WKUIDelegate", "WKURLSchemeHandler" }, .methods = &.{
+        const cls = objc.defineClass(.{ .name = "HarnessNanoBrowserDelegate", .protocols = &.{ "WKNavigationDelegate", "WKUIDelegate", "WKURLSchemeHandler", "WKScriptMessageHandler" }, .methods = &.{
             .{ .name = "webView:decidePolicyForNavigationAction:decisionHandler:", .imp = &decide, .types = "v@:@@@?" },
             .{ .name = "webView:createWebViewWithConfiguration:forNavigationAction:windowFeatures:", .imp = &createPopup, .types = "@@:@@@@" },
             .{ .name = "webView:didStartProvisionalNavigation:", .imp = &started, .types = "v@:@@" },
@@ -88,6 +95,7 @@ pub const Native = struct {
             .{ .name = "webView:didFailProvisionalNavigation:withError:", .imp = &failed, .types = "v@:@@@" },
             .{ .name = "webView:startURLSchemeTask:", .imp = &schemeStart, .types = "v@:@@" },
             .{ .name = "webView:stopURLSchemeTask:", .imp = &schemeStop, .types = "v@:@@" },
+            .{ .name = "userContentController:didReceiveScriptMessage:", .imp = &didReceiveInspectMessage, .types = "v@:@@" },
         } });
         const delegate = objc.msg(objc.Object, cls, "new", .{});
         const config = objc.new("WKWebViewConfiguration");
@@ -107,6 +115,7 @@ pub const Native = struct {
 
     pub fn destroy(s: *Native) void {
         // WebKit may still deliver a cancellation or snapshot completion after removeFromSuperview.
+        s.clearInspectMode(false);
         s.snapshot_guard.active = false;
         s.snapshot_guard.release(s.gpa);
         objc.setZig(s.delegate, null);
@@ -127,6 +136,7 @@ pub const Native = struct {
         if (!s.ephemeral and generated == null and !web.allowedNavigation(address)) return;
         const pool = objc.Pool.push();
         defer pool.pop();
+        s.clearInspectMode(false);
         s.saved_view = generated;
         objc.msg(void, s.view, "setAllowsBackForwardNavigationGestures:", .{if (generated == null and !s.ephemeral) objc.YES else objc.NO});
         s.allow_blank = false;
@@ -211,6 +221,49 @@ pub const Native = struct {
         objc.msg(void, s.view, "takeSnapshotWithConfiguration:completionHandler:", .{ @as(?objc.Object, null), &block });
     }
 
+    /// Enable or disable one-shot click-element DOM inspection. Only permitted on
+    /// verified loopback local-preview pages; ordinary sites, `graff-view://`, and
+    /// ephemeral artifacts never receive the message handler or script.
+    pub fn setInspectMode(s: *Native, on: bool, ctx: ?*anyopaque, cb: ?InspectFn) bool {
+        if (!on) {
+            s.clearInspectMode(true);
+            return false;
+        }
+        const pool = objc.Pool.push();
+        defer pool.pop();
+        if (s.ephemeral or s.saved_view != null) return false;
+        if (ux.routeUrl(s.url()) != .local_preview) return false;
+        if (!s.inspect_handler_registered) {
+            const cfg = objc.msg(objc.Object, s.view, "configuration", .{});
+            const ucc = objc.msg(objc.Object, cfg, "userContentController", .{});
+            objc.msg(void, ucc, "addScriptMessageHandler:name:", .{ s.delegate, objc.nsString(dom_inspector.handler_name) });
+            s.inspect_handler_registered = true;
+        }
+        s.inspecting = true;
+        s.inspect_ctx = ctx;
+        s.inspect_cb = cb;
+        objc.msg(void, s.view, "evaluateJavaScript:completionHandler:", .{ objc.nsString(dom_inspector.enable_js), @as(?*anyopaque, null) });
+        return true;
+    }
+
+    pub fn clearInspectMode(s: *Native, run_disable_js: bool) void {
+        const pool = objc.Pool.push();
+        defer pool.pop();
+        const was_inspecting = s.inspecting;
+        s.inspecting = false;
+        s.inspect_ctx = null;
+        s.inspect_cb = null;
+        if (run_disable_js and was_inspecting) {
+            objc.msg(void, s.view, "evaluateJavaScript:completionHandler:", .{ objc.nsString(dom_inspector.disable_js), @as(?*anyopaque, null) });
+        }
+        if (s.inspect_handler_registered) {
+            const cfg = objc.msg(objc.Object, s.view, "configuration", .{});
+            const ucc = objc.msg(objc.Object, cfg, "userContentController", .{});
+            objc.msg(void, ucc, "removeScriptMessageHandlerForName:", .{objc.nsString(dom_inspector.handler_name)});
+            s.inspect_handler_registered = false;
+        }
+    }
+
     fn notify(s: *Native) void {
         s.events.changed(s.events.ctx);
     }
@@ -257,6 +310,7 @@ fn createPopup(delegate: objc.Object, _: objc.SEL, _: objc.Object, _: objc.Objec
 
 fn started(delegate: objc.Object, _: objc.SEL, _: objc.Object, _: ?objc.Object) callconv(.c) void {
     const s = objc.getZig(Native, delegate) orelse return;
+    s.clearInspectMode(false);
     s.loading = true;
     s.error_len = 0;
     s.notify();
@@ -311,6 +365,32 @@ fn schemeFail(task: objc.Object) void {
 }
 
 fn schemeStop(_: objc.Object, _: objc.SEL, _: objc.Object, _: objc.Object) callconv(.c) void {}
+
+fn didReceiveInspectMessage(delegate: objc.Object, _: objc.SEL, _: objc.Object, message: objc.Object) callconv(.c) void {
+    const s = objc.getZig(Native, delegate) orelse return;
+    if (!s.inspecting or s.ephemeral or s.saved_view != null) return;
+    const pool = objc.Pool.push();
+    defer pool.pop();
+
+    const frame = objc.msg(?objc.Object, message, "frameInfo", .{}) orelse return;
+    if (!objc.msg(objc.BOOL, frame, "isMainFrame", .{})) return;
+    const req = objc.msg(?objc.Object, frame, "request", .{}) orelse return;
+    const url_obj = objc.msg(?objc.Object, req, "URL", .{}) orelse return;
+    const addr = objc.fromNSString(objc.msg(?objc.Object, url_obj, "absoluteString", .{}));
+    if (ux.routeUrl(addr) != .local_preview) return;
+
+    const body = objc.msg(?objc.Object, message, "body", .{}) orelse return;
+    if (!objc.msg(objc.BOOL, body, "isKindOfClass:", .{objc.class("NSString")})) return;
+    const text = objc.fromNSString(body);
+    if (text.len == 0 or text.len > dom_inspector.max_payload_bytes) return;
+
+    const copy = s.gpa.dupe(u8, text) catch return;
+    defer s.gpa.free(copy);
+    const cb = s.inspect_cb;
+    const ctx = s.inspect_ctx;
+    s.clearInspectMode(false);
+    if (cb) |f| if (ctx) |c| f(c, copy);
+}
 
 fn onSnapshot(job: *SnapshotJob, maybe_img: ?objc.Object, _: ?objc.Object) void {
     const gpa = job.gpa;

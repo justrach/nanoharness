@@ -121,6 +121,7 @@ pub const Browser = struct {
     body_node: u64 = 0,
     editing: bool = false,
     focus_address: bool = true,
+    inspecting: bool = false,
 
     pub fn create(a: *App, parent: []const u8) !*Browser {
         const b = try a.gpa.create(Browser);
@@ -177,6 +178,7 @@ pub const Browser = struct {
         b.address.set(url);
         b.notice.clear();
         b.focus_address = false;
+        b.inspecting = false;
         if (b.usesEmbeddedWebView()) {
             if (comptime builtin.os.tag == .macos) if (b.native) |n| n.navigate(b.frame_url orelse b.url);
         } else {
@@ -243,6 +245,7 @@ pub const Browser = struct {
             } else |_| {}
         }
         if (!b.editing and b.artifact_id == null and url.len > 0) b.address.set(url);
+        if (!n.inspecting) b.inspecting = false;
         if (n.error_len > 0) b.notice.set(n.error_text[0..n.error_len]) else b.notice.clear();
         b.app.redraw();
     }

@@ -167,6 +167,25 @@ fn drawLocalPreviewBar(c: *ui.Context, a: *App, k: theme.Colors, b: *Browser) vo
         btn.end();
     }
     ui.spacer(c);
+    {
+        ui.key(c, "local-inspect-dom");
+        const active = b.inspecting;
+        var inspect_btn = ui.div(c).row().h(24).px(8).gap(5).itemsCenter().rounded(6)
+            .bg(if (active) k.accent.alpha(0.16) else k.ink(0.05))
+            .hover(if (active) k.accent.alpha(0.22) else k.ink(0.10))
+            .control();
+        inspect_btn = @import("view_tooltip.zig").on(inspect_btn, k, .{
+            .text = if (active) "Click an element in the preview (Esc to cancel)" else "Click an element to copy its selector and styles into the composer",
+        });
+        icons.icon(c, .magnifer, 12, if (active) k.accent else k.muted, 0);
+        ui.text(c, if (active) "Click element…" else "Inspect", .{
+            .size = 11,
+            .weight = .medium,
+            .color = if (active) k.accent else k.text,
+        });
+        if (inspect_btn.clicked()) @import("dom_inspector.zig").toggle(a, b);
+        inspect_btn.end();
+    }
     ui.key(c, "local-send-to-design");
     const send_btn = ui.div(c).row().h(24).px(8).gap(5).itemsCenter().rounded(6)
         .bg(k.ink(0.05)).hover(k.ink(0.10)).control();

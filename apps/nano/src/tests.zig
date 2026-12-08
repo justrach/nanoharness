@@ -52,6 +52,7 @@ test {
     _ = @import("view_before_after.zig");
     _ = @import("view_image_gallery.zig");
     _ = @import("image_annotate.zig");
+    _ = @import("dom_inspector.zig");
     _ = @import("wizard.zig");
     _ = @import("termlog.zig");
     _ = @import("parity.zig");
