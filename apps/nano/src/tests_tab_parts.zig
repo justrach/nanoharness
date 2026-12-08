@@ -90,6 +90,36 @@ test "tab parts: a stack shows at most two marks and rings the front one in its 
     }.check);
 }
 
+test "tab parts: stacked marks sit on discs with their whole logo inside, and a lone mark stays bare" {
+    try each(struct {
+        fn check(_: parts.Spec, p: parts.Parts) !void {
+            try testing.expectEqual(p.marks[1] != null, p.discs);
+            if (!p.discs) {
+                // One mark: its logo is its box, no disc.
+                try testing.expectEqual(p.marks[0].?, p.logos[0].?);
+                try testing.expect(p.logos[1] == null);
+                return;
+            }
+            for (p.marks, p.logos) |disc, logo| {
+                const d = disc.?;
+                const l = logo.?;
+                try testing.expectEqual(parts.stack_logo, l.w);
+                try testing.expectEqual(l.w, l.h);
+                // Centred, and wholly inside the circle, corners included.
+                try testing.expectApproxEqAbs(d.x + d.w / 2, l.x + l.w / 2, 0.001);
+                try testing.expectApproxEqAbs(d.centerY(), l.centerY(), 0.001);
+                try testing.expect(l.w * std.math.sqrt2 <= d.w + 0.001);
+            }
+            // At least three quarters of the logo behind clears the ring, so
+            // the agent can be told at a glance.
+            try testing.expect(p.logos[1].?.right() - @max(p.logos[1].?.x, p.ring.?.right()) >= 0.75 * parts.stack_logo);
+            // The ring hides less than a third of the disc behind: a crescent,
+            // not a sliver.
+            try testing.expect(p.marks[1].?.right() - p.ring.?.right() >= parts.mark_box * 2 / 3);
+        }
+    }.check);
+}
+
 test "tab parts: everything sits inside the tab on the marks' centre line, and the title never goes negative" {
     try each(struct {
         fn check(s: parts.Spec, p: parts.Parts) !void {

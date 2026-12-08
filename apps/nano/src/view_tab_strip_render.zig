@@ -697,18 +697,38 @@ fn leadParts(c: *ui.Context, l: Lead, spec: tab_parts.Spec) tab_parts.Parts {
     return tab_parts.layout(s);
 }
 
-fn leadMark(c: *ui.Context, k: theme.Colors, l: Lead, mark: icons.HarnessMark, box: tab_parts.Box, origin: tab_parts.Box) void {
+/// A mark's logo in `box`, its ink read against `on` (the tab's ground, or
+/// its disc in a stack).
+fn leadMark(c: *ui.Context, k: theme.Colors, l: Lead, mark: icons.HarnessMark, box: tab_parts.Box, origin: tab_parts.Box, on: ui.Color) void {
     const glyph = ui.div(c).absolute().offset(box.x - origin.x, box.y - origin.y).size(box.w, box.h).center();
     defer glyph.end();
     // A workspace tab's marks keep their own ink where it reads as a
-    // graphic (3:1, WCAG 1.4.11) on the tab's ground; a pane tab's follow
+    // graphic (3:1, WCAG 1.4.11) on what is under them; a pane tab's follow
     // its text, as they always have.
     const ink = if (l.marks == null) mark.brand orelse l.tint else switch (mark.name) {
         .@"claude-mark" => ui.Color.hex(if (k.dark) 0xffa482 else 0xa3452a),
         else => k.text,
     };
-    const logo = if (l.marks == null or theme.contrast(ink, l.ground) >= status_view.ground_contrast) ink else k.text;
+    const logo = if (l.marks == null or theme.contrast(ink, on) >= status_view.ground_contrast) ink else k.text;
     tabAgentLogo(c, k, mark.name, box.w, logo);
+}
+
+/// A stacked mark's disc: a quiet step off the tab's ground, and a
+/// hairline edge that keeps the disc's whole outline visible on any
+/// ground, the active tab's white included. Both opaque.
+pub const StackDisc = struct { fill: ui.Color, edge: ui.Color };
+
+pub fn stackDisc(k: theme.Colors, ground: ui.Color) StackDisc {
+    const themes = @import("themes.zig");
+    return .{
+        .fill = themes.over(ground, k.ink(if (k.dark) 0.10 else 0.06)),
+        .edge = themes.over(ground, k.ink(if (k.dark) 0.24 else 0.20)),
+    };
+}
+
+fn markDisc(c: *ui.Context, box: tab_parts.Box, origin: tab_parts.Box, disc: StackDisc) void {
+    ui.div(c).absolute().offset(box.x - origin.x, box.y - origin.y).size(box.w, box.h).rounded(box.w / 2)
+        .bg(disc.fill).border(disc.edge).borderW(1).end();
 }
 
 /// Paints the leading group where `p` puts it: the mark behind, the ring
@@ -732,12 +752,19 @@ fn tabLead(c: *ui.Context, a: *const App, k: theme.Colors, l: Lead, p: tab_parts
                 own.append(chatAgentMark(a, ch));
                 break :blk own;
             };
-            if (p.marks[1]) |rear| if (marks.len > 1) {
-                leadMark(c, k, l, marks.marks[1], rear, origin);
+            if (p.discs and marks.len > 1) {
+                // Each on its own disc, the one behind first; the ring in
+                // the tab's ground leaves it a clean crescent, its logo whole.
+                const disc = stackDisc(k, l.ground);
+                markDisc(c, p.marks[1].?, origin, disc);
+                leadMark(c, k, l, marks.marks[1], p.logos[1].?, origin, disc.fill);
                 const r = p.ring.?;
                 ui.div(c).absolute().offset(r.x - origin.x, r.y - origin.y).size(r.w, r.h).rounded(r.w / 2).bg(l.ground).end();
-            };
-            leadMark(c, k, l, marks.marks[0], front, origin);
+                markDisc(c, front, origin, disc);
+                leadMark(c, k, l, marks.marks[0], p.logos[0].?, origin, disc.fill);
+            } else {
+                leadMark(c, k, l, marks.marks[0], p.logos[0].?, origin, l.ground);
+            }
         } else {
             const glyph = ui.div(c).absolute().offset(front.x - origin.x, front.y - origin.y).size(front.w, front.h).center();
             defer glyph.end();

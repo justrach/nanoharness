@@ -97,19 +97,40 @@ const Tab = struct {
     }
 
     /// A disc in the tab's ground drawn round the front mark, between it
-    /// and the mark behind it.
+    /// and the mark behind it: the widest opaque circle there that holds
+    /// the front mark with 1.5 px to spare (a stacked mark's own disc is
+    /// narrower).
     fn ring(t: Tab, h: *Harness, rear: u32, front: u32) ?u32 {
         const nodes = h.t.ctx.nodes.items;
         const f = nodes[front].rect;
+        var best: ?u32 = null;
         for (nodes[rear + 1 .. front], rear + 1..) |node, ix| {
             const bg = node.style.background orelse continue;
             if (bg.a < 0.999 or !t.holds(h, ix)) continue;
             const r = node.rect;
             if (node.style.radius < r.w / 2 - 0.01) continue;
             if (r.x <= f.x - 1.5 + 0.01 and r.y <= f.y - 1.5 + 0.01 and
-                r.x + r.w >= f.x + f.w + 1.5 - 0.01 and r.y + r.h >= f.y + f.h + 1.5 - 0.01) return @intCast(ix);
+                r.x + r.w >= f.x + f.w + 1.5 - 0.01 and r.y + r.h >= f.y + f.h + 1.5 - 0.01)
+            {
+                if (best == null or r.w > nodes[best.?].rect.w) best = @intCast(ix);
+            }
         }
-        return null;
+        return best;
+    }
+
+    /// The circles a stacked mark sits on: opaque fill, edged, `mark_box`
+    /// wide, in paint order.
+    fn discs(t: Tab, h: *Harness, out: *[8]u32) []const u32 {
+        const box = @import("tab_parts.zig").mark_box;
+        var n: usize = 0;
+        for (h.t.ctx.nodes.items, 0..) |node, ix| {
+            const bg = node.style.background orelse continue;
+            if (bg.a < 0.999 or node.style.border == null or !t.holds(h, ix) or n == out.len) continue;
+            if (node.rect.w != box or node.rect.h != box or node.style.radius < box / 2 - 0.01) continue;
+            out[n] = @intCast(ix);
+            n += 1;
+        }
+        return out[0..n];
     }
 };
 
@@ -256,10 +277,49 @@ fn expectRingIsGround(h: *Harness, title: []const u8, dark: bool, frosted: bool)
         std.debug.print("ring {any} is not the tab's ground {any} (dark {}, frosted {}, full screen {})\n", .{ got, want, dark, frosted, h.a.view.full_screen });
         return error.RingIsNotTheGround;
     }
+    try expectWholeDiscs(h, tab, marks, ring, want);
     return got;
 }
 
-test "tab strip agent marks: the ring between two marks is the tab's own ground, inactive, hovered and active, light and dark, opaque and frosted" {
+/// Each stacked logo sits whole inside its own disc; the disc behind is a
+/// full circle painted before the ring (a crescent once the ring and the
+/// front disc cover its left side), and every disc stands apart from the
+/// tab's ground by 3:1 or by an opaque edge at 1.4:1.
+fn expectWholeDiscs(h: *Harness, tab: Tab, marks: []const u32, ring: u32, ground: ui.Color) !void {
+    const nodes = h.t.ctx.nodes.items;
+    var buf: [8]u32 = undefined;
+    const discs = tab.discs(h, &buf);
+    try testing.expectEqual(@as(usize, 2), discs.len);
+    // Paint order: disc behind, its logo, the ring, the front disc, its logo.
+    try testing.expect(discs[0] < marks[0] and marks[0] < ring and ring < discs[1] and discs[1] < marks[1]);
+    for (discs, marks) |d, m| {
+        const disc = nodes[d].rect;
+        const logo = nodes[m].rect;
+        try testing.expect(logo.x >= disc.x and logo.y >= disc.y and
+            logo.x + logo.w <= disc.x + disc.w and logo.y + logo.h <= disc.y + disc.h);
+        // Inside the circle itself, corners included, and centred on it.
+        try testing.expect(logo.w * std.math.sqrt2 <= disc.w + 0.01);
+        try testing.expectApproxEqAbs(disc.x + disc.w / 2, logo.x + logo.w / 2, 0.01);
+        try testing.expectApproxEqAbs(disc.y + disc.h / 2, logo.y + logo.h / 2, 0.01);
+        const fill = nodes[d].style.background.?;
+        const edge = nodes[d].style.border.?;
+        if (!(theme.contrast(fill, ground) >= 3 or (edge.a > 0.999 and theme.contrast(edge, ground) >= 1.4))) {
+            std.debug.print("disc fill {any} edge {any} blend into ground {any}\n", .{ fill, edge, ground });
+            return error.DiscBlendsIntoGround;
+        }
+    }
+    // The ring and the front disc cover less than a third of the disc behind.
+    const r = nodes[ring].rect;
+    const rear = nodes[discs[0]].rect;
+    try testing.expect(rear.x + rear.w - (r.x + r.w) >= rear.w * 2 / 3);
+}
+
+fn expectNoDisc(h: *Harness, title: []const u8) !void {
+    var buf: [8]u32 = undefined;
+    try testing.expectEqual(@as(usize, 0), (try Tab.find(h, title)).discs(h, &buf).len);
+}
+
+test "tab strip agent marks: stacked marks sit whole on discs that stand off the tab, ringed in its own ground, inactive, hovered and active, light and dark, opaque and frosted; a lone mark has no disc" {
     for ([_]bool{ false, true }) |dark| for ([_][]const u8{ "opaque", "frosted" }) |surface| {
         const frosted = std.mem.eql(u8, surface, "frosted");
         var h: Harness = undefined;
@@ -267,6 +327,7 @@ test "tab strip agent marks: the ring between two marks is the tab's own ground,
         defer h.deinit();
 
         const resting = try expectRingIsGround(&h, stack_title, dark, frosted);
+        try expectNoDisc(&h, "Juniper review");
 
         const r = (try Tab.find(&h, stack_title)).rect(&h);
         h.t.moveTo(r.x + r.w / 2, r.y + r.h / 2);
@@ -291,6 +352,7 @@ test "tab strip agent marks: the ring between two marks is the tab's own ground,
         h.t.settle(2);
         try testing.expect(h.a.view.fs_top_peek);
         _ = try expectRingIsGround(&h, stack_title, true, false);
+        try expectNoDisc(&h, "Juniper review");
     };
 }
 
@@ -363,11 +425,15 @@ test "tab strip agent marks: a stack's count follows its marks, and more than tw
         const marks = tab.marks(&h, &buf);
         try testing.expectEqual(@as(usize, 2), marks.len);
         const nodes = h.t.ctx.nodes.items;
+        // A stack's marks end where the disc behind ends.
+        var disc_buf: [8]u32 = undefined;
+        const discs = tab.discs(&h, &disc_buf);
+        try testing.expectEqual(@as(usize, 2), discs.len);
         var marks_end: f32 = 0;
         var mark_mid: f32 = 0;
-        for (marks) |m| {
-            marks_end = @max(marks_end, nodes[m].rect.x + nodes[m].rect.w);
-            mark_mid = nodes[m].rect.y + nodes[m].rect.h / 2;
+        for (discs) |d| {
+            marks_end = @max(marks_end, nodes[d].rect.x + nodes[d].rect.w);
+            mark_mid = nodes[d].rect.y + nodes[d].rect.h / 2;
         }
         const label = if (agents == 3) "3" else "2";
         var count: ?ui.Rect = null;

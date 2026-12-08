@@ -2735,13 +2735,14 @@ test "workspace agent logo stack overlaps two bare marks on one line and keeps i
     const nodes = h.t.ctx.nodes.items;
     const rear_glyph = nodes[marks.items[0].index];
     const front_glyph = nodes[marks.items[1].index];
-    // Two marks of one size on one centre line, the front one leading.
+    // Two logos of one size on one centre line, the front one leading, each
+    // inset on its own disc: the discs overlap, the logos never do.
     const tab_parts = @import("tab_parts.zig");
-    try testing.expectEqual(tab_parts.mark_box, front_glyph.rect.w);
+    try testing.expectEqual(tab_parts.stack_logo, front_glyph.rect.w);
     try testing.expectEqual(front_glyph.rect.w, rear_glyph.rect.w);
     try testing.expect(front_glyph.rect.x < rear_glyph.rect.x);
-    const overlap = rear_glyph.rect.intersect(front_glyph.rect);
-    try testing.expectApproxEqAbs(tab_parts.mark_box - tab_parts.mark_step, overlap.w, 0.01);
+    try testing.expectApproxEqAbs(tab_parts.mark_step, rear_glyph.rect.x - front_glyph.rect.x, 0.01);
+    try testing.expectEqual(@as(f32, 0), rear_glyph.rect.intersect(front_glyph.rect).w);
     try testing.expectApproxEqAbs(rear_glyph.rect.y + rear_glyph.rect.h / 2, front_glyph.rect.y + front_glyph.rect.h / 2, 0.01);
     // The attention dot has its own box after both marks.
     try testing.expect(dot.x >= rear_glyph.rect.x + rear_glyph.rect.w);

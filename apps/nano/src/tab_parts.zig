@@ -3,11 +3,13 @@
 //!
 //!     [front mark][mark behind] [count] [status] [title…]      [×]
 //!
-//! - One agent mark per tab. A tab that stacks chats from several agents
-//!   shows at most two (`max_marks`), each in its own 16 px box, the second
-//!   `mark_step` to the right and behind the first. A disc in the tab's own
-//!   ground, `ring` wider than the front box on every side, is painted
-//!   between them, so the two read as two discs, not one blob.
+//! - One agent mark per tab, bare, in a 16 px box. A tab that stacks chats
+//!   from several agents shows at most two (`max_marks`). Each sits on its
+//!   own 16 px disc with the logo inset inside it (`stack_logo`), the second
+//!   disc `mark_step` to the right and behind the first. A ring in the
+//!   tab's own ground, `ring` wider than the front disc on every side, is
+//!   painted between them: the disc behind shows as a clean crescent and
+//!   its logo stays whole, never a clipped glyph.
 //! - The stack's count follows the marks directly; it stands for the rest
 //!   when more than two agents share the tab.
 //! - The status glyph (the working spinner, a dot, a check) has its own box
@@ -18,11 +20,13 @@
 //! Std only, so a test can call it without drawing anything.
 const std = @import("std");
 
-/// Each mark's box, square.
+/// Each mark's box, square: a lone mark's logo, or a stacked mark's disc.
 pub const mark_box: f32 = 16;
-/// How far right the mark behind the front one starts: they overlap by
+/// How far right the disc behind the front one starts: they overlap by
 /// `mark_box - mark_step`.
-pub const mark_step: f32 = 11;
+pub const mark_step: f32 = 13;
+/// A stacked mark's logo, centred on its disc.
+pub const stack_logo: f32 = 11;
 /// The ground-colour ring that cuts the front mark out of the one behind.
 pub const ring: f32 = 2;
 /// The most marks a tab shows; its count names the rest.
@@ -86,8 +90,14 @@ pub const Spec = struct {
 };
 
 pub const Parts = struct {
-    /// `[0]` is the front mark (the titled chat's), `[1]` the one behind.
+    /// `[0]` is the front mark (the titled chat's), `[1]` the one behind:
+    /// a lone mark's logo box, or a stacked mark's disc.
     marks: [max_marks]?Box,
+    /// Each mark's logo: the mark's own box when it stands alone, inset
+    /// on its disc (`stack_logo`) in a stack.
+    logos: [max_marks]?Box,
+    /// The marks sit on discs: two of them show.
+    discs: bool,
     /// The ground-colour disc round the front mark, when two marks show.
     ring: ?Box,
     count: ?Box,
@@ -114,17 +124,25 @@ pub fn leadWidth(agents: usize, count_w: f32) f32 {
     return marks_w + part_gap + count_room + status_box;
 }
 
+/// A stacked mark's logo, centred on its disc.
+fn inset(disc: Box) Box {
+    const d = (disc.w - stack_logo) / 2;
+    return .{ .x = disc.x + d, .y = disc.y + d, .w = stack_logo, .h = stack_logo };
+}
+
 pub fn layout(s: Spec) Parts {
     const mid = s.height / 2;
     const x0 = s.pad_l;
     const n = shownMarks(s.agents);
     const front: Box = .{ .x = x0, .y = mid - mark_box / 2, .w = mark_box, .h = mark_box };
     var marks: [max_marks]?Box = .{ front, null };
+    var logos: [max_marks]?Box = .{ front, null };
     var ring_box: ?Box = null;
     var end = front.right();
     if (n == 2) {
         const rear: Box = .{ .x = x0 + mark_step, .y = front.y, .w = mark_box, .h = mark_box };
         marks[1] = rear;
+        logos = .{ inset(front), inset(rear) };
         ring_box = .{ .x = front.x - ring, .y = front.y - ring, .w = mark_box + 2 * ring, .h = mark_box + 2 * ring };
         end = rear.right();
     }
@@ -144,6 +162,8 @@ pub fn layout(s: Spec) Parts {
     const title_x = lead.right() + s.title_gap;
     return .{
         .marks = marks,
+        .logos = logos,
+        .discs = n == 2,
         .ring = ring_box,
         .count = count,
         .status = status,
