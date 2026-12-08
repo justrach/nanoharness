@@ -15,7 +15,7 @@
 //! The plan and its tests: `docs/test-plans/native-model-download.md`,
 //! `model_download_tests.rs`, `model_download_net_tests.rs`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
@@ -31,6 +31,10 @@ pub const FREE_SPACE_MARGIN_BYTES: u64 = 2_000_000_000;
 
 /// Default number of files downloaded concurrently for one model.
 pub const DEFAULT_MAX_CONCURRENT_FILES: usize = 4;
+
+/// Bytes one file writes between two looks at the free space. The first
+/// chunk of every response is always checked.
+const SPACE_CHECK_BYTES: u64 = 32 << 20;
 
 /// Redirects followed for one file before giving up.
 const MAX_REDIRECTS: usize = 5;
@@ -83,13 +87,87 @@ pub fn parse_manifest(raw: &str) -> Result<ModelManifest, String> {
     Ok(manifest)
 }
 
-/// Whether every part of `path` is a plain name: nothing absolute, no `..`,
-/// no drive or root, no backslash.
+/// Whether every part of `path` is a plain name: nothing absolute, no `..`
+/// or `.`, no drive or root, no backslash, no NUL, and no empty part (so no
+/// leading, doubled or trailing `/`).
 fn stays_inside(path: &str) -> bool {
-    !path.contains('\\')
+    !path.contains(['\\', '\0'])
+        && path
+            .split('/')
+            .all(|seg| !seg.is_empty() && seg != "." && seg != "..")
         && Path::new(path)
             .components()
             .all(|part| matches!(part, Component::Normal(_)))
+}
+
+/// An address as a message or the restart record may show it: no user name
+/// or password, no query (which can carry a signed token), no fragment.
+fn redacted_address(address: &str) -> String {
+    if let Ok(mut url) = reqwest::Url::parse(address) {
+        let _ = url.set_username("");
+        let _ = url.set_password(None);
+        url.set_query(None);
+        url.set_fragment(None);
+        return url.to_string();
+    }
+    let bare = address.split(['?', '#']).next().unwrap_or(address);
+    match bare.split_once("://") {
+        Some((scheme, rest)) => {
+            let authority_end = rest.find('/').unwrap_or(rest.len());
+            let rest = match rest[..authority_end].rfind('@') {
+                Some(at) => &rest[at + 1..],
+                None => rest,
+            };
+            format!("{scheme}://{rest}")
+        }
+        None => bare.to_string(),
+    }
+}
+
+/// Refuses two manifest files that land on one name, as a case-insensitive
+/// volume sees it: the same path twice, a file and another's `.part`, a
+/// file where another file's folder goes, two folders that differ only by
+/// case, and a folder named as the restart record.
+fn validate_destinations(manifest: &ModelManifest) -> Result<(), String> {
+    let clash = |what: &str| {
+        Err(format!(
+            "The download's manifest writes two things to one place: {what}"
+        ))
+    };
+    let record = format!("{}.download.json", manifest.model).to_lowercase();
+    let mut folders: HashMap<String, &str> = HashMap::new();
+    // Every name a file or its `.part` takes, and every folder, lowercased.
+    let mut names: HashSet<String> = HashSet::new();
+    let mut dirs: HashSet<String> = HashSet::new();
+    for part in &manifest.parts {
+        let folder = part.folder.to_lowercase();
+        if folder == record || folder == format!("{record}.tmp") {
+            return clash(&part.folder);
+        }
+        if let Some(seen) = folders.insert(folder.clone(), &part.folder)
+            && seen != part.folder
+        {
+            return clash(&part.folder);
+        }
+        dirs.insert(folder.clone());
+        for file in &part.files {
+            let dest = format!("{folder}/{}", file.path.to_lowercase());
+            let mut parent = folder.clone();
+            let segments: Vec<&str> = file.path.split('/').collect();
+            for seg in &segments[..segments.len().saturating_sub(1)] {
+                parent = format!("{parent}/{}", seg.to_lowercase());
+                dirs.insert(parent.clone());
+            }
+            let part_name = format!("{dest}.part");
+            if !names.insert(dest) || !names.insert(part_name) {
+                return clash(&format!("{}/{}", part.folder, file.path));
+            }
+        }
+    }
+    if let Some(both) = names.iter().find(|name| dirs.contains(*name)) {
+        return clash(both);
+    }
+    Ok(())
 }
 
 /// Refuses a manifest that could write outside its folders or can't be
@@ -99,7 +177,7 @@ pub fn validate_manifest(manifest: &ModelManifest) -> Result<(), String> {
     // The model names the restart record's file.
     if manifest.model.is_empty()
         || manifest.model.starts_with('.')
-        || manifest.model.contains(['/', '\\'])
+        || manifest.model.contains(['/', '\\', '\0'])
     {
         return Err(format!(
             "The download's manifest names a model that can't name a file: {:?}",
@@ -121,16 +199,28 @@ pub fn validate_manifest(manifest: &ModelManifest) -> Result<(), String> {
             .message());
         }
         if let Some(base) = part.base_url.as_deref() {
-            let valid = reqwest::Url::parse(base).ok().is_some_and(|parsed| {
-                parsed.scheme() == "https"
-                    && parsed.host_str().is_some()
-                    && base.ends_with('/')
-                    && parsed.query().is_none()
-                    && parsed.fragment().is_none()
-            });
+            let parsed = reqwest::Url::parse(base).ok();
+            // A user name or password in the address would be sent to the
+            // server and shown in messages: refused, and not repeated.
+            let credentials = parsed
+                .as_ref()
+                .is_some_and(|url| !url.username().is_empty() || url.password().is_some());
+            let valid = !credentials
+                && parsed.is_some_and(|parsed| {
+                    parsed.scheme() == "https"
+                        && parsed.host_str().is_some()
+                        && base.ends_with('/')
+                        && parsed.query().is_none()
+                        && parsed.fragment().is_none()
+                });
             if !valid {
+                let shown = if credentials {
+                    redacted_address(base)
+                } else {
+                    base.to_string()
+                };
                 return Err(format!(
-                    "The download's manifest has a baseUrl that isn't a plain HTTPS folder URL ending in '/': {base:?}"
+                    "The download's manifest has a baseUrl that isn't a plain HTTPS folder URL ending in '/': {shown:?}"
                 ));
             }
         }
@@ -160,7 +250,7 @@ pub fn validate_manifest(manifest: &ModelManifest) -> Result<(), String> {
             }
         }
     }
-    Ok(())
+    validate_destinations(manifest)
 }
 
 /// The manifests this build ships. Only models listed here download in the
@@ -322,8 +412,9 @@ impl DownloadFailure {
                 format!("Couldn't download {file}: the server answered HTTP {status}{meaning}.")
             }
             Self::InsecureRedirect { file, location } => {
-                // A redirect's query can carry a signed token; the address is enough.
-                let address = location.split(['?', '#']).next().unwrap_or(location);
+                // A redirect's query can carry a signed token, and its user
+                // part a password; the host and path are enough.
+                let address = redacted_address(location);
                 format!(
                     "Couldn't download {file}: the server redirected to {address}, which isn't HTTPS."
                 )
@@ -504,11 +595,51 @@ fn file_len(path: &Path) -> Option<u64> {
         .map(|meta| meta.len())
 }
 
+/// The size of the regular file at `path` itself: a link is not followed,
+/// so a `.part` that is a link counts as no `.part`.
+fn own_file_len(path: &Path) -> Option<u64> {
+    std::fs::symlink_metadata(path)
+        .ok()
+        .filter(|meta| meta.file_type().is_file())
+        .map(|meta| meta.len())
+}
+
 fn on_disk(final_path: &Path) -> FileOnDisk {
     FileOnDisk {
         final_size: file_len(final_path),
         final_verified: None,
-        part_size: file_len(&part_path_of(final_path)),
+        part_size: own_file_len(&part_path_of(final_path)),
+    }
+}
+
+/// Opens `path` for writing without following a link at its name: with
+/// `append`, an existing file; else created or emptied.
+fn open_for_writing(path: &Path, append: bool) -> std::io::Result<std::fs::File> {
+    let mut open = std::fs::OpenOptions::new();
+    if append {
+        open.append(true);
+    } else {
+        open.write(true).create(true).truncate(true);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        open.custom_flags(libc::O_NOFOLLOW);
+    }
+    open.open(path)
+}
+
+/// Removes a link (or anything but a regular file) at a `.part`'s name, so
+/// the bytes written next go into a file of the download's own. The link's
+/// target is left as it is.
+fn clear_foreign_part(path: &Path) -> std::io::Result<()> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => std::fs::remove_file(path),
+        Ok(meta) if !meta.file_type().is_file() => Err(std::io::Error::other(format!(
+            "{} is in the way and isn't a file",
+            path.display()
+        ))),
+        _ => Ok(()),
     }
 }
 
@@ -642,7 +773,7 @@ impl ModelDownloader {
         };
         let tmp = path.with_extension("json.tmp");
         let written = std::fs::create_dir_all(&self.models_root)
-            .and_then(|()| std::fs::File::create(&tmp))
+            .and_then(|()| open_for_writing(&tmp, false))
             .and_then(|mut file| {
                 file.write_all(&raw)?;
                 file.sync_all()
@@ -1005,6 +1136,93 @@ impl ModelDownloader {
         }
     }
 
+    /// Whether run `id` is still `model`'s run: no later start replaced it.
+    fn is_current(&self, model: &str, id: u64) -> bool {
+        self.lock()
+            .slots
+            .get(model)
+            .and_then(|slot| slot.job.as_ref())
+            .is_some_and(|job| job.id == id)
+    }
+
+    /// Free space where `part`'s files are written, against what the whole
+    /// download still needs plus the margin.
+    fn check_space(&self, part: &ManifestPart, remaining: u64) -> Result<(), DownloadFailure> {
+        if remaining == 0 {
+            return Ok(());
+        }
+        let folder = self.models_root.join(&part.folder);
+        let free = self
+            .disk
+            .free_bytes(&folder)
+            .map_err(|detail| DownloadFailure::Io {
+                file: folder.display().to_string(),
+                detail: format!("its free space couldn't be read ({detail})"),
+            })?;
+        check_free_space(free, remaining)
+    }
+
+    /// What the running download still has to write, in all.
+    fn remaining_of(manifest: &ModelManifest, job: &Job) -> u64 {
+        let total: u64 = manifest
+            .parts
+            .iter()
+            .flat_map(|part| &part.files)
+            .map(|file| file.size)
+            .sum();
+        let done = job
+            .live
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .bytes_done;
+        total.saturating_sub(done)
+    }
+
+    /// Makes sure every folder from the models folder down to `dir` is a
+    /// real folder, never a link to somewhere else, so nothing is written
+    /// outside the models folder; with `create`, makes the missing ones.
+    /// The models folder itself may be a link: that is where they go.
+    fn real_folders(&self, dir: &Path, create: bool) -> Result<(), String> {
+        if create {
+            std::fs::create_dir_all(&self.models_root).map_err(|e| e.to_string())?;
+        }
+        let rel = dir
+            .strip_prefix(&self.models_root)
+            .map_err(|_| format!("{} isn't inside the models folder", dir.display()))?;
+        let mut at = self.models_root.clone();
+        for part in rel.components() {
+            at.push(part);
+            match std::fs::symlink_metadata(&at) {
+                Ok(meta) if meta.file_type().is_symlink() => {
+                    return Err(format!(
+                        "{} is a link to another folder, and the download only writes inside the models folder; remove the link, or choose the folder it points to with Choose weights folder…",
+                        at.display()
+                    ));
+                }
+                Ok(meta) if meta.is_dir() => {}
+                Ok(_) => return Err(format!("{} is a file, not a folder", at.display())),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    if !create {
+                        return Ok(());
+                    }
+                    match std::fs::create_dir(&at) {
+                        Ok(()) => {}
+                        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                            // Made meanwhile by a file fetched beside this one.
+                            let meta = std::fs::symlink_metadata(&at).map_err(|e| e.to_string())?;
+                            if !meta.is_dir() || meta.file_type().is_symlink() {
+                                return Err(format!("{} isn't a folder", at.display()));
+                            }
+                        }
+                        Err(e) => return Err(e.to_string()),
+                    }
+                }
+                Err(e) => return Err(e.to_string()),
+            }
+        }
+        Ok(())
+    }
+
     /// One run: every file, then the record of how it ended.
     async fn run(self: &Arc<Self>, manifest: &ModelManifest, job: &Arc<Job>) {
         let turn = self
@@ -1015,6 +1233,10 @@ impl ModelDownloader {
             .turn
             .clone();
         let held = turn.lock().await;
+        // A run that stopped before this one began may have left its record.
+        if self.is_current(&manifest.model, job.id) {
+            self.write_record(&manifest.model, None);
+        }
         let result = self.download(manifest, job).await;
         let outcome = match (result, job.stop.load(Ordering::SeqCst)) {
             (Ok(()), _) => None,
@@ -1026,16 +1248,18 @@ impl ModelDownloader {
             }),
             (Err(End::Stopped), _) => Some(Outcome::Paused),
         };
-        self.write_record(&manifest.model, outcome.as_ref());
-        {
+        // A run that another start has replaced (a cancel still stopping
+        // when the next start came) says nothing: the run after it speaks.
+        if self.is_current(&manifest.model, job.id) {
+            self.write_record(&manifest.model, outcome.as_ref());
             let mut shared = self.lock();
             let slot = shared.slots.entry(manifest.model.clone()).or_default();
-            slot.outcome = Some(outcome);
             if slot
                 .job
                 .as_ref()
                 .is_some_and(|current| current.id == job.id)
             {
+                slot.outcome = Some(outcome);
                 slot.job = None;
             }
         }
@@ -1052,14 +1276,13 @@ impl ModelDownloader {
         let (done, total, _) = self.disk_state(manifest);
         let remaining = total - done;
         if remaining > 0 {
-            let free =
-                self.disk
-                    .free_bytes(&self.models_root)
-                    .map_err(|detail| DownloadFailure::Io {
-                        file: self.models_root.display().to_string(),
-                        detail: format!("its free space couldn't be read ({detail})"),
-                    })?;
-            check_free_space(free, remaining)?;
+            // Asked where each part is written; one volume is asked once.
+            let mut asked = HashSet::new();
+            for part in &manifest.parts {
+                if asked.insert(part.folder.as_str()) {
+                    self.check_space(part, remaining)?;
+                }
+            }
         }
         let work: Vec<(usize, ManifestPart, ManifestFile)> = manifest
             .parts
@@ -1189,6 +1412,13 @@ impl ModelDownloader {
         let res = self
             .settle_file_inner(manifest, job, file_idx, part, file)
             .await;
+        if matches!(res, Err(End::Failed(_))) {
+            // The files in flight beside this one stop at their next chunk,
+            // and no other file is begun.
+            let _ = job
+                .stop
+                .compare_exchange(RUN, ABORT, Ordering::SeqCst, Ordering::SeqCst);
+        }
         self.leave_phase(manifest, job, file_idx);
         res
     }
@@ -1209,6 +1439,12 @@ impl ModelDownloader {
                 detail,
             })
         };
+        let folder = final_path
+            .parent()
+            .unwrap_or(&self.models_root)
+            .to_path_buf();
+        // Before anything under the part's folder is moved or removed.
+        let writable = || self.real_folders(&folder, false).map_err(io);
         let mut verified = self
             .known_verified(&manifest.model, &final_path)
             .then_some(true);
@@ -1230,6 +1466,9 @@ impl ModelDownloader {
                         return Err(End::Stopped);
                     };
                     let matches = hex(&hasher.finalize()) == file.sha256;
+                    if !(final_sized && matches) {
+                        writable()?;
+                    }
                     if final_sized {
                         if matches {
                             self.remember_verified(&manifest.model, &final_path);
@@ -1246,6 +1485,7 @@ impl ModelDownloader {
                     }
                 }
                 FileAction::Redownload => {
+                    writable()?;
                     if on.part_size.is_some_and(|size| size > file.size) {
                         std::fs::remove_file(&part_path).map_err(|e| io(e.to_string()))?;
                     } else {
@@ -1255,6 +1495,7 @@ impl ModelDownloader {
                     self.set_file_bytes(manifest, job, file_idx, 0, file.size);
                 }
                 action @ (FileAction::Download | FileAction::Resume { .. }) => {
+                    writable()?;
                     // Whatever has the final name here is wrong: nothing
                     // keeps that name while its bytes are fetched.
                     if on.final_size.is_some() {
@@ -1322,7 +1563,7 @@ impl ModelDownloader {
             if next.scheme() != "https" {
                 return Err(DownloadFailure::InsecureRedirect {
                     file: file.path.clone(),
-                    location: next.to_string(),
+                    location: redacted_address(next.as_str()),
                 }
                 .into());
             }
@@ -1367,6 +1608,8 @@ impl ModelDownloader {
                     None => return Err(End::Stopped),
                 };
             }
+            // Nothing is asked for while the disk is under the margin.
+            self.check_space(part, Self::remaining_of(manifest, job))?;
             let url = part_file_url(part, &file.path);
             let response = self
                 .request(job, file, url, (from > 0).then_some(from))
@@ -1396,21 +1639,19 @@ impl ModelDownloader {
                     .into());
                 }
             }
-            // The folder is made only once there are bytes to put in it.
+            // The folder is made only once there are bytes to put in it,
+            // and only as real folders inside the models folder.
             if let Some(dir) = part_path.parent() {
-                std::fs::create_dir_all(dir).map_err(|e| io(e.to_string()))?;
+                self.real_folders(dir, true).map_err(io)?;
             }
-            let mut open = std::fs::OpenOptions::new();
-            if have > 0 {
-                open.append(true);
-            } else {
-                open.write(true).create(true).truncate(true);
-            }
-            let mut out = open.open(part_path).map_err(|e| io(e.to_string()))?;
+            clear_foreign_part(part_path).map_err(|e| io(e.to_string()))?;
+            let mut out = open_for_writing(part_path, have > 0).map_err(|e| io(e.to_string()))?;
             if have != from {
                 self.set_file_bytes(manifest, job, file_idx, have, file.size);
             }
             let mut body = response.body;
+            // The first chunk is always checked, then every so many bytes.
+            let mut since_space_check = SPACE_CHECK_BYTES;
             while have < file.size {
                 Self::keep_going(job)?;
                 let chunk = match body.chunk().await {
@@ -1433,6 +1674,12 @@ impl ModelDownloader {
                 };
                 // Never more than the manifest's size, whatever is sent.
                 let take = (file.size - have).min(chunk.len() as u64) as usize;
+                if since_space_check >= SPACE_CHECK_BYTES {
+                    // The disk can fill while a download runs for hours.
+                    self.check_space(part, Self::remaining_of(manifest, job))?;
+                    since_space_check = 0;
+                }
+                since_space_check += take as u64;
                 out.write_all(&chunk[..take])
                     .map_err(|e| io(e.to_string()))?;
                 hasher.update(&chunk[..take]);

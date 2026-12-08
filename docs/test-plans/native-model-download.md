@@ -214,6 +214,11 @@ test of the shape; *status* what the engine reports; *UI tree* the card under
 | ND-116 | Validates a manifest whose file path or folder has a backslash, or whose folder is `..` or `.` | Refused naming the path | refusal | `download_manifest_refuses_backslashes_and_a_bare_dot_folder` |
 | ND-117 | A shard redirects five times and then arrives; another redirects in a loop | The five are followed; the loop fails naming the file and "redirected too many times" after the first address and five redirects (six requests), with no `.part` | failure | `download_follows_five_redirects_and_gives_up_on_a_loop` |
 | ND-118 | A shard redirects to `ftp://`, `file://` or `ws://` | Failed naming the file and "HTTPS", not retryable; that address is never requested | refusal | `download_refuses_a_redirect_to_anything_but_https` |
+| ND-119 | Starts with the `.part`s of two of the four files fetched at once as symlinks (to a file outside the models folder, and to a name there that doesn't exist); all four are asked for before any answer | Complete; the outside file is untouched and nothing is created beside it; the links are gone and every file is final | refusal, engine | `download_does_not_write_through_part_symlinks_of_files_fetched_together` |
+| ND-120 | Free space falls to 1.0 GB while four files are in flight, before any byte arrives | Failed with "Not enough disk space" and "1.0 GB", not retryable; none of the four is finished or has a byte written, and no other file is asked for | failure, engine | `download_stops_every_file_in_flight_when_free_space_falls_under_the_margin` |
+| ND-121 | Validates a manifest whose `baseUrl` carries a user name, a password, or both | Refused; the message names the host and leaves out the password | refusal | `download_manifest_refuses_credentials_in_a_base_url_without_repeating_them` |
+| ND-122 | A shard served from a part's `baseUrl` redirects to `http://user:password@…?sig=…`, to `ftp://user:password@…`, or to `file://` | Failed naming the file and "HTTPS", not retryable; neither the message nor the record has the user, password or token; the default address and the redirect's are never asked | refusal, failure | `download_from_a_base_url_refuses_a_redirect_away_from_https_and_hides_its_password` |
+| ND-123 | Downloads with a free-space probe that records where it is asked | Asked at the weights folder and the draft folder, and nowhere else | rule | `download_asks_for_free_space_where_each_part_is_written` |
 
 ## The control against DESIGN.md
 
@@ -352,6 +357,38 @@ feel them:
   (ND-96, ND-97). The shipped manifest has none of these; they guard the
   next one.
 
+### The fix pass
+
+On the parallel downloader (four files at a time, a part's `baseUrl`):
+
+- **Free space** is asked where each part is written (ND-123), before the
+  run, before every request, at a response's first chunk and then every
+  32 MiB a file writes (ND-100). A file that fails stops the files in flight
+  beside it at their next chunk and keeps any other from starting (ND-120).
+- **Links**: a `.part` that is a link is removed and the file fetched into
+  one of the download's own, opened without following a link (ND-94,
+  ND-119); every folder from the models folder down to a file must be a
+  real folder before anything is written, moved or removed there, and a
+  link fails the download naming it (ND-95). The models folder itself may
+  be a link. The restart record's temporary file is opened the same way.
+- **Weights that aren't accepted** offer **Verify weights**, which starts
+  the download again: it hashes each file and fetches a wrong one (ND-114).
+- **The pill** reads "Downloading weights" or "Verifying weights" while
+  they are (ND-101).
+- **Offline**, a download button says "Couldn't start the download: Engine
+  not connected" and sends nothing (ND-106).
+- **A run another start replaced** writes no record, and a run removes any
+  record left before it once it has its turn at the files (ND-99).
+- **The Download note** is built in a buffer sized for the folder's path,
+  and falls back to the folder's last part, so it is never empty (ND-105).
+- **Addresses** in messages and the record lose their user, password,
+  query and fragment (ND-98, ND-122); a `baseUrl` with credentials is
+  refused without repeating them (ND-121).
+- **`validate_manifest`** refuses two destinations that are one on a
+  case-insensitive volume (a path twice, case only, a `.part`, a file where
+  a folder goes, two parts, the restart record) and names with a NUL or an
+  empty, `.` or `..` part (ND-96, ND-97).
+
 ### Decided not to be defects
 
 - **"Choose weights folder…" stays enabled during a download.** It works,
@@ -370,7 +407,7 @@ feel them:
 Rust from the repository root, nano from `apps/nano`, one build per call:
 
 ```bash
-scripts/heavy-build.sh cargo test -p harness-engine --lib download          # ND-1 to ND-39, ND-58 to ND-69, ND-71 to ND-100, ND-108 to ND-111, ND-116 to ND-118
+scripts/heavy-build.sh cargo test -p harness-engine --lib download          # ND-1 to ND-39, ND-58 to ND-69, ND-71 to ND-100, ND-108 to ND-111, ND-116 to ND-123
 scripts/heavy-build.sh cargo test -p harness-engine --test desktop_requests # ND-57, ND-112
 ../../scripts/heavy-build.sh zig build test-build -Dtest-filter="native download"
 zig-out/bin/test 2>&1 | cat                                                 # ND-40 to ND-55, ND-101 to ND-107, ND-113 to ND-115
@@ -382,7 +419,8 @@ zig-out/bin/test 2>&1 | cat                                                 # ND
 As committed by the breaker, eleven tests fail, one per defect above: seven
 in `model_download_tests.rs` (ND-94 to ND-100) and four in
 `tests_ui_native_download.zig` (ND-101, ND-105, ND-106, ND-114). Every other
-test passes.
+test passes. With the fix pass every test passes; ND-119 to ND-123 fail
+against the downloader before it.
 
 As committed by the test author, every test above fails against the stubs:
 39 of 39 in `model_download_tests.rs`, the requests runner on three unknown

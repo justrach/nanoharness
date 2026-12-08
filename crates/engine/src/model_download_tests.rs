@@ -3002,3 +3002,192 @@ async fn download_stops_when_free_space_falls_under_the_margin_part_way() {
     );
     r.assert_no_half_renamed_file();
 }
+
+// ------------------------------------------- implementer: the fix pass
+//
+// The breaker's defects, where the parallel downloader and a part's
+// `baseUrl` reach past the tests above.
+
+/// Lets the downloader's tasks run until `n` requests have been made.
+async fn until_requested(r: &Rig, n: usize) {
+    for _ in 0..100_000 {
+        if r.net.requests().len() >= n {
+            return;
+        }
+        tokio::task::yield_now().await;
+    }
+    panic!(
+        "only {} of {n} requests were made: {:?}",
+        r.net.requests().len(),
+        r.net.requests()
+    );
+}
+
+/// The fixture with its weights served from `base` instead.
+fn rig_with_weights_base(base: &str) -> Rig {
+    let mut manifest = fixture().manifest;
+    manifest.parts[0].base_url = Some(base.into());
+    let r = rig_with(Some(manifest.clone()));
+    for file in &manifest.parts[0].files {
+        let body = r.fx.bodies[&weights_url(&file.path)].clone();
+        r.net
+            .set(&format!("{base}{}", file.path), Serve::Body(body));
+    }
+    r
+}
+
+/// ND-119
+#[cfg(unix)]
+#[tokio::test]
+async fn download_does_not_write_through_part_symlinks_of_files_fetched_together() {
+    let r = rig();
+    let outside = r.tmp.path().join("outside");
+    let victim = outside.join("victim.bin");
+    write_file(&victim, b"synthetic file outside the models folder");
+    std::fs::create_dir_all(r.root.join(WEIGHTS_FOLDER)).unwrap();
+    // Two of the four files fetched at once: one `.part` links to a file
+    // outside, one to a name outside that doesn't exist.
+    std::os::unix::fs::symlink(&victim, part_path(&r.weights(SHARD_2))).unwrap();
+    std::os::unix::fs::symlink(
+        outside.join("new.bin"),
+        part_path(&r.weights("tokenizer.json")),
+    )
+    .unwrap();
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    *r.net.0.gate.lock().unwrap() = Some(gate.clone());
+    r.dl.start(MODEL).unwrap();
+    // All four weights files are asked for before any answer arrives.
+    until_requested(&r, DEFAULT_MAX_CONCURRENT_FILES).await;
+    let asked: Vec<String> = r.net.requests().into_iter().map(|(u, _)| u).collect();
+    for path in ["config.json", "tokenizer.json", SHARD_1, SHARD_2] {
+        assert!(asked.contains(&weights_url(path)), "{asked:?}");
+    }
+    gate.add_permits(1_000);
+    r.dl.wait_idle().await;
+    let status = r.status();
+    assert_eq!(status.state, DownloadState::Complete, "{:?}", status.error);
+    assert_eq!(
+        std::fs::read(&victim).unwrap(),
+        b"synthetic file outside the models folder"
+    );
+    assert_eq!(regular_files_under(&outside), vec![victim.clone()]);
+    r.assert_all_files_final();
+    for path in [SHARD_2, "tokenizer.json"] {
+        assert!(std::fs::symlink_metadata(part_path(&r.weights(path))).is_err());
+    }
+}
+
+/// ND-120
+#[tokio::test]
+async fn download_stops_every_file_in_flight_when_free_space_falls_under_the_margin() {
+    let r = rig();
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    *r.net.0.gate.lock().unwrap() = Some(gate.clone());
+    r.dl.start(MODEL).unwrap();
+    until_requested(&r, DEFAULT_MAX_CONCURRENT_FILES).await;
+    // Four files are in flight; the disk fills before any byte arrives.
+    r.disk.0.store(1_000_000_000, Ordering::SeqCst);
+    gate.add_permits(1_000);
+    r.dl.wait_idle().await;
+    let status = r.status();
+    assert_eq!(status.state, DownloadState::Failed);
+    let error = status.error.clone().expect("a failed download says why");
+    assert!(error.contains("Not enough disk space"), "{error:?}");
+    assert!(error.contains("1.0 GB"), "{error:?}");
+    assert!(!status.retryable);
+    // None of the four was finished, nothing was written, and no other
+    // file was begun.
+    for path in ["config.json", "tokenizer.json", SHARD_1, SHARD_2] {
+        assert!(!r.weights(path).exists(), "{path} was finished");
+        assert_eq!(file_len(&part_path(&r.weights(path))).unwrap_or(0), 0);
+    }
+    assert_eq!(r.net.requests().len(), DEFAULT_MAX_CONCURRENT_FILES);
+    assert!(r.net.requests_for(&draft_url("config.json")).is_empty());
+    assert!(
+        r.net
+            .requests_for(&draft_url("model.safetensors"))
+            .is_empty()
+    );
+}
+
+/// ND-121
+#[test]
+fn download_manifest_refuses_credentials_in_a_base_url_without_repeating_them() {
+    let body = seeded(7, 64);
+    for base in [
+        "https://synthetic-user:synthetic-pass@cdn.synthetic.test/w/",
+        "https://synthetic-pass@cdn.synthetic.test/w/",
+        "https://:synthetic-pass@cdn.synthetic.test/w/",
+    ] {
+        let mut manifest = one_file_manifest(WEIGHTS_FOLDER, "a.bin", &body);
+        manifest.parts[0].base_url = Some(base.into());
+        let err = validate_manifest(&manifest).expect_err(base);
+        assert!(err.contains("cdn.synthetic.test"), "{err:?}");
+        assert!(!err.contains("synthetic-pass"), "{err:?}");
+    }
+}
+
+/// ND-122
+#[tokio::test]
+async fn download_from_a_base_url_refuses_a_redirect_away_from_https_and_hides_its_password() {
+    let base = "https://cdn.synthetic.test/qwen4/files/weights/";
+    for location in [
+        "http://synthetic-user:synthetic-pass@other.synthetic.test/blob?sig=synthetic-token",
+        "ftp://synthetic-user:synthetic-pass@other.synthetic.test/blob",
+        "file:///synthetic/elsewhere.bin",
+    ] {
+        let r = rig_with_weights_base(base);
+        r.net.set(
+            &format!("{base}{SHARD_1}"),
+            Serve::Redirect(location.into()),
+        );
+        let status = r.run().await;
+        assert_eq!(status.state, DownloadState::Failed, "{location}");
+        assert!(!status.retryable);
+        let error = status.error.clone().expect("a failed download says why");
+        assert!(error.contains(SHARD_1), "{error:?}");
+        assert!(error.contains("HTTPS"), "{error:?}");
+        for secret in ["synthetic-pass", "synthetic-user", "synthetic-token"] {
+            assert!(!error.contains(secret), "{error:?}");
+            let record = std::fs::read_to_string(record_path(&r)).unwrap();
+            assert!(!record.contains(secret), "{record}");
+        }
+        // The weights came from the base, never from the default address,
+        // and the address redirected to was never asked.
+        assert!(r.net.requests_for(&weights_url(SHARD_1)).is_empty());
+        assert!(r.net.requests_for(location).is_empty());
+        assert!(!r.weights(SHARD_1).exists());
+    }
+}
+
+/// ND-123
+#[tokio::test]
+async fn download_asks_for_free_space_where_each_part_is_written() {
+    struct Recording(Mutex<Vec<PathBuf>>);
+    impl DiskProbe for Recording {
+        fn free_bytes(&self, path: &Path) -> Result<u64, String> {
+            self.0.lock().unwrap().push(path.to_path_buf());
+            Ok(500_000_000_000)
+        }
+    }
+    let r = rig();
+    let probe = Arc::new(Recording(Mutex::new(Vec::new())));
+    let dl = Arc::new(ModelDownloader::new(
+        r.root.clone(),
+        vec![r.fx.manifest.clone()],
+        Arc::new(r.net.clone()),
+        probe.clone(),
+    ));
+    dl.start(MODEL).unwrap();
+    dl.wait_idle().await;
+    assert_eq!(dl.status(MODEL).unwrap().state, DownloadState::Complete);
+    let asked = probe.0.lock().unwrap().clone();
+    let weights = r.root.join(WEIGHTS_FOLDER);
+    let draft = r.root.join(DRAFT_FOLDER);
+    assert!(asked.contains(&weights), "{asked:?}");
+    assert!(asked.contains(&draft), "{asked:?}");
+    assert!(
+        asked.iter().all(|p| *p == weights || *p == draft),
+        "{asked:?}"
+    );
+}
