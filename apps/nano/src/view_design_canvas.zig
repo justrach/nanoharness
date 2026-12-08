@@ -172,13 +172,26 @@ fn stage(c: *ui.Context, a: *App, k: theme.Colors, s: *design.State) void {
         }
     }
 
-    // Live artboard content: either captured browse snapshot OR live theme/token artboard preview.
-    const snap = if (s.source == .browse_snapshot)
+    // Live artboard content: local preview capture, browse.app snapshot, or theme token specimen.
+    const browse_snap = if (s.source == .browse_snapshot)
         (if (a.browse_conn) |bc| bc.snapshotCopy(c.alloc()) else null)
     else
         null;
 
-    if (snap) |img| {
+    if (s.source == .local_preview) {
+        if (s.local_png) |png| {
+            const title = if (s.preview_url.text().len > 0) s.preview_url.text() else "Local preview";
+            kit.ellipsisText(c, title, .{ .size = kit.text_caption, .weight = .medium, .color = k.muted }, @max(80, frame_w - 32));
+            _ = ui.image(c, .{
+                .key = c.print("design-local-{d}", .{s.local_png_seq}),
+                .source = .{ .encoded = png },
+                .box = .{ .w = @max(120, frame_w - 32), .h = @max(120, shape_h - 60) },
+                .radius = inner_radius,
+            });
+        } else {
+            artboardLocalPreviewEmpty(c, a, k, s, frame_w);
+        }
+    } else if (browse_snap) |img| {
         ui.text(c, if (img.title.len > 0) img.title else img.url, .{ .size = kit.text_caption, .weight = .medium, .color = k.muted });
         _ = ui.image(c, .{
             .key = c.print("design-browse-{d}", .{img.seq}),
@@ -277,6 +290,36 @@ fn artboardThemeSpecimen(c: *ui.Context, k: theme.Colors, s: *const design.State
     cta.end();
 }
 
+fn artboardLocalPreviewEmpty(c: *ui.Context, a: *App, k: theme.Colors, s: *const design.State, frame_w: f32) void {
+    const hero = ui.div(c).column().wFull().grow().p(12).gap(10).center().rounded(inner_radius)
+        .bg(k.composer).border(k.border).borderW(1);
+    defer hero.end();
+    icons.icon(c, .globe, 22, k.muted, 0);
+    const label = if (s.preview_url.text().len > 0)
+        s.preview_url.text()
+    else if (a.previews.services.len > 0)
+        a.previews.services[0].url
+    else
+        "No local preview captured yet";
+    kit.ellipsisText(c, label, .{ .size = kit.text_body, .weight = .medium, .color = k.text }, @max(80, frame_w - 48));
+    const msg_box = ui.div(c).w(@max(120, frame_w - 64));
+    ui.text(c, "Open a localhost dev server in the Browser tab and click Send to Design to capture live pixels here.", .{
+        .size = kit.text_caption,
+        .wrap = true,
+        .color = k.muted,
+    });
+    msg_box.end();
+    if (@import("app_browser.zig").findActiveLocalPreview(a)) |b| {
+        if (kit.actionButton(c, k, "Capture preview", .{ .icon = .refresh, .key = "design-capture-local" })) {
+            @import("app_browser.zig").captureForDesignCanvas(a, b);
+        }
+    } else if (a.previews.services.len > 0) {
+        if (kit.actionButton(c, k, "Open live preview", .{ .icon = .globe, .key = "design-open-live-preview" })) {
+            _ = @import("app_previews.zig").openFirst(a);
+        }
+    }
+}
+
 /// A drawer section's name: sentence case, in the caption size.
 fn sectionLabel(c: *ui.Context, k: theme.Colors, label: []const u8) void {
     ui.text(c, label, .{ .size = kit.text_caption, .line_height = 14, .weight = .medium, .color = k.muted });
@@ -317,13 +360,35 @@ fn inspectorDrawer(c: *ui.Context, a: *App, k: theme.Colors, s: *design.State, a
         const sec = ui.div(c).column().wFull().gap(6);
         defer sec.end();
         sectionLabel(c, k, "Source");
-        const sources = [_]groups.Option{ .{ .label = "Tokens" }, .{ .label = "Browse live" } };
+        const sources = [_]groups.Option{ .{ .label = "Tokens" }, .{ .label = "App" }, .{ .label = "Browse" } };
         if (groups.pick(c, k, "Canvas source", &sources, @backingInt(s.source), true, .radio_button, .settings)) |i| {
-            s.source = if (i == 0) .theme_preview else .browse_snapshot;
-            if (s.source == .browse_snapshot) if (a.browse_conn) |bc| {
+            s.source = switch (i) {
+                0 => .theme_preview,
+                1 => .local_preview,
+                else => .browse_snapshot,
+            };
+            if (s.source == .local_preview) {
+                if (@import("app_browser.zig").findActiveLocalPreview(a)) |b| {
+                    @import("app_browser.zig").captureForDesignCanvas(a, b);
+                }
+            } else if (s.source == .browse_snapshot) if (a.browse_conn) |bc| {
                 _ = bc.refreshScreenshot() catch {};
             };
             a.redraw();
+        }
+
+        if (s.source == .local_preview) {
+            const local_row = ui.div(c).row().wFull().gap(4).itemsCenter();
+            if (@import("app_browser.zig").findActiveLocalPreview(a)) |b| {
+                if (kit.actionButton(c, k, "Recapture", .{ .icon = .refresh, .key = "design-recapture-local" })) {
+                    @import("app_browser.zig").captureForDesignCanvas(a, b);
+                }
+            } else if (a.previews.services.len > 0) {
+                if (kit.actionButton(c, k, "Open preview", .{ .icon = .globe, .key = "design-open-preview-drawer" })) {
+                    _ = @import("app_previews.zig").openFirst(a);
+                }
+            }
+            local_row.end();
         }
 
         if (kit.actionButton(c, k, "Backdrop & Scene Studio…", .{ .icon = .tuning })) @import("view_custom_theme_studio.zig").open(a);
@@ -418,9 +483,15 @@ fn sendCritiqueToComposer(a: *App, s: *design.State, k: theme.Colors) void {
     const formatted = design.formatFeedback(a.gpa, s, k) catch return;
     defer a.gpa.free(formatted);
 
-    // Stage annotated PNG artboard (or live connected browse capture) into composer attachments.
+    // Stage captured local preview, browse.app snapshot, or annotated token artboard PNG.
     var staged_live = false;
-    if (s.source == .browse_snapshot) if (a.browse_conn) |bc| {
+    if (s.source == .local_preview) if (s.local_png) |png| {
+        if (png.len > 0) {
+            @import("app_attachments.zig").stage(a, "design-canvas-critique.png", png) catch {};
+            staged_live = true;
+        }
+    };
+    if (!staged_live and s.source == .browse_snapshot) if (a.browse_conn) |bc| {
         if (bc.snapshotCopy(a.gpa)) |snap| {
             defer {
                 a.gpa.free(snap.png);
