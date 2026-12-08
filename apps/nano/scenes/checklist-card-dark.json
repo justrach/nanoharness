@@ -201,6 +201,16 @@
       "expect": "Ran 1 command"
     },
     {
+      "scroll": [
+        1100,
+        500,
+        1600
+      ]
+    },
+    {
+      "wait": 0.3
+    },
+    {
       "click": "Searched 1 time · updated todos"
     },
     {

@@ -414,6 +414,59 @@ test "activity card rule the inline preview fits the card, never upscales, caps 
     }
 }
 
+test "activity card rule a known picture's stage is its fitted height, an unknown one's the placeholder" {
+    // Second round (AC-G6): no empty band under a small picture whose size
+    // is known when the preview opens; the placeholder height only while
+    // the size is unknown.
+    const S = card.Size;
+    try testing.expectEqual(@as(f32, 120), card.previewStage(S{ .w = 240, .h = 120 }, 600));
+    try testing.expectEqual(@as(f32, 320), card.previewStage(S{ .w = 960, .h = 640 }, 600));
+    try testing.expectEqual(@as(f32, 150), card.previewStage(S{ .w = 2400, .h = 600 }, 600));
+    try testing.expectEqual(@as(f32, 168), card.previewStage(S{ .w = 512, .h = 672 }, 300));
+    try testing.expectEqual(@as(f32, 0), card.previewStage(S{ .w = 0, .h = 0 }, 600));
+    try testing.expectEqual(@as(f32, 320), card.previewStage(null, 600));
+    try testing.expectEqual(@as(f32, 168), card.previewStage(null, 300));
+    // Known or not, it never passes the cap or the placeholder.
+    for ([_]f32{ 120, 300, 600, 1200 }) |w| {
+        try testing.expect(card.previewStage(S{ .w = 4000, .h = 4000 }, w) <= card.previewStageHeight(w));
+        try testing.expect(card.previewStage(null, w) <= card.preview_max_h);
+    }
+}
+
+test "activity card rule a large original with no copy coming says it can't be previewed here" {
+    // Second round (AC-G7): where no off-thread copy can be made (no worker
+    // on this platform, or the worker gave up), the preview doesn't wait
+    // forever.
+    const big = card.thumb_inline_max + 1;
+    const small = card.thumb_inline_max;
+    try testing.expect(card.previewUnavailable(.ready, big, 0, false));
+    try testing.expect(!card.previewUnavailable(.ready, big, 0, true));
+    try testing.expect(!card.previewUnavailable(.ready, big, 4096, false));
+    try testing.expect(!card.previewUnavailable(.ready, small, 0, false));
+    try testing.expect(!card.previewUnavailable(.loading, 0, 0, false));
+    // A refused read has its own line ("Couldn't load this image").
+    try testing.expect(!card.previewUnavailable(.failed, big, 0, false));
+    try testing.expectEqualStrings("Can't preview this image here", card.cant_preview);
+}
+
+test "activity card rule the tree's rail and result wash are gone from the code" {
+    // Second round (AC-R14): the card has no rail, elbows or dotted wash, so
+    // nothing that drew or timed them is left to drift.
+    const rows = @import("tool_rows.zig");
+    const state = @import("tool_ui_state.zig");
+    const chrome = @import("view_tool_rows.zig");
+    try testing.expect(!@hasDecl(rows, "connectorProgress"));
+    try testing.expect(!@hasDecl(rows, "connectorParts"));
+    try testing.expect(!@hasDecl(rows, "washCell"));
+    try testing.expect(!@hasDecl(rows, "wash_width"));
+    try testing.expect(!@hasDecl(rows, "gutter"));
+    try testing.expect(!@hasDecl(rows.Result, "washed"));
+    try testing.expect(!@hasDecl(state.Row, "wash"));
+    try testing.expect(!@hasField(state.Row, "settled_at"));
+    try testing.expect(!@hasDecl(chrome, "wash"));
+    try testing.expect(!@hasDecl(chrome, "rail"));
+}
+
 test "activity card rule the preview caption and failure line read plainly" {
     var buf: [96]u8 = undefined;
     try testing.expectEqualStrings("1920 × 1080 · 284 KB", card.previewCaption(&buf, 1920, 1080, 284_000));

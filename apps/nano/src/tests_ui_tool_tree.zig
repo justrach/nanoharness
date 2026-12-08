@@ -321,7 +321,16 @@ test "access map opens from the footer and shows real call input and output" {
     try testing.expectEqual(@import("app_panels.zig").TabKind.tool_access, h.a.panels.activeTab().?.kind);
     try testing.expect(h.t.hasText("3/5 tools · 6 calls"));
     snap(&h, "access-map-copy-port");
-    try testing.expect(!h.t.hasText("Failed"));
+    // The access map counts a tool's failures ("2× · 1 failed") rather than
+    // badging the tool "Failed". Amended for the activity card: the
+    // transcript's failed row now says "Failed" (left of the panel), so the
+    // check is scoped to the access panel itself.
+    const header = try textRect(&h.t, "3/5 tools · 6 calls");
+    const panel_left = @min(header.x, (try textRect(&h.t, "Terminal")).x - 30);
+    for (h.t.ctx.nodes.items) |node| switch (node.content) {
+        .text => |text| if (std.mem.eql(u8, text.str, "Failed")) try testing.expect(node.rect.x + node.rect.w <= panel_left),
+        else => {},
+    };
     try testing.expect(h.t.hasText("2× · 1 failed"));
     var red = false;
     for (h.t.ctx.nodes.items) |node| switch (node.content) {
@@ -419,29 +428,34 @@ test "opening an edit preserves its structured result and actual arguments" {
 test "desktop issues failed tool says Failed in the danger colour and keeps expandable error details" {
     // Amended for the activity card (docs/test-plans/activity-card.md):
     // colour only where it carries status, so the verb stays muted and the
-    // row's status word, "Failed", is the danger colour.
-    var h: Harness = undefined;
-    try h.init();
-    defer h.deinit();
-    try h.click(summary);
-    try testing.expect(!h.t.hasText("1 failed"));
-    const command = try textRect(&h.t, "zig build check");
-    const k = @import("theme.zig").colors(true);
-    var muted_verb = false;
-    var red_word = false;
-    for (h.t.ctx.nodes.items) |node| switch (node.content) {
-        .text => |text| if (@abs(node.rect.y - command.y) < 5) {
-            if (std.mem.eql(u8, text.str, "Ran")) muted_verb = std.meta.eql(text.style.color, k.muted);
-            if (std.mem.eql(u8, text.str, "Failed") and node.rect.x > command.x) red_word = std.meta.eql(text.style.color, k.danger);
-        },
-        else => {},
-    };
-    try testing.expect(muted_verb);
-    try testing.expect(red_word);
-    h.t.click(command.x + 4, command.y + command.h / 2);
-    h.t.settle(1);
-    try testing.expect(h.t.containsText("1 failed"));
-    try testing.expect(h.a.transcript.entries.items[1].parts.items[1].is_error);
+    // row's status word, "Failed", is the danger colour. The appearance is
+    // pinned (second round): it used to follow the system's.
+    for ([_]bool{ true, false }) |dark| {
+        var h: Harness = undefined;
+        try h.init();
+        defer h.deinit();
+        h.a.dark = dark;
+        h.t.settle(1);
+        try h.click(summary);
+        try testing.expect(!h.t.hasText("1 failed"));
+        const command = try textRect(&h.t, "zig build check");
+        const k = @import("theme.zig").colors(dark);
+        var muted_verb = false;
+        var red_word = false;
+        for (h.t.ctx.nodes.items) |node| switch (node.content) {
+            .text => |text| if (@abs(node.rect.y - command.y) < 5) {
+                if (std.mem.eql(u8, text.str, "Ran")) muted_verb = std.meta.eql(text.style.color, k.muted);
+                if (std.mem.eql(u8, text.str, "Failed") and node.rect.x > command.x) red_word = std.meta.eql(text.style.color, k.danger);
+            },
+            else => {},
+        };
+        try testing.expect(muted_verb);
+        try testing.expect(red_word);
+        h.t.click(command.x + 4, command.y + command.h / 2);
+        h.t.settle(1);
+        try testing.expect(h.t.containsText("1 failed"));
+        try testing.expect(h.a.transcript.entries.items[1].parts.items[1].is_error);
+    }
 }
 
 test "agent rows use task labels and leave room for descenders in narrow panes" {

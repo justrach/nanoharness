@@ -32,10 +32,15 @@ one container, one line per item"):
   slot.
 - **G. Inline image preview.** An image row (the thumbnail rule, never
   wider) toggles the picture inside the card under it: scaled down to fit the
-  content width, never past 1:1, at most 320 px tall, on a stage of fixed
-  height (the smaller of 320 and a 16:9 box of the content width) so a late
-  picture moves nothing, 6 px corners, hairline edge, and a muted tabular
-  caption "1920 × 1080 · 284 KB". The thumbnail hides while it is open.
+  content width, never past 1:1, at most 320 px tall, 6 px corners, hairline
+  edge, and a muted tabular caption "1920 × 1080 · 284 KB". Second round:
+  when the picture's size is known as it opens, the stage is exactly the
+  picture and its caption (no empty band) and nothing moves; only when it
+  isn't, it opens at the placeholder height (the smaller of 320 and a 16:9
+  box of the content width) and settles once to the picture's height over
+  the 140 ms fold (snapping under reduced motion), never moving the text
+  above it. Where no off-thread copy of a large original can be made, one
+  line says "Can't preview this image here". The thumbnail hides while it is open.
   Clicking the picture or the row's file name opens the file in the side
   pane. An unloadable picture shows one line, "Couldn't load this image:
   <the engine's reason>", and the row still closes.
@@ -43,7 +48,7 @@ one container, one line per item"):
 Rules: `apps/nano/src/activity_card.zig` (new; geometry constants plus
 `row`, `truncation`, `status`, `statusWord`, `statusTone`, `thumbnailPath`,
 `thumbSource`, `hasInlinePreview`, `previewStageHeight`, `previewFit`,
-`previewCaption`, `previewFailure`, `itemStates`, `glyph`, `itemLabel`,
+`previewCaption`, `previewFailure`, `previewStage` and `previewUnavailable` (second round), `itemStates`, `glyph`, `itemLabel`,
 `liveTodo`). View: `view_tool_tree.zig` (`group`, `row`, new
 `checklistCard`), `view_tool_rows.zig`, `view_transcript.zig` (`partRows`
 holding the live todo out of its group, as it holds app calls).
@@ -79,11 +84,14 @@ starts with "activity card", so `-Dtest-filter="activity card"` runs them.
 | AC-R11 | Asks each item's glyph live / finished / reduced motion, and its name | Ring turns only live with motion; done a filled check, pending a dashed circle, both muted; "Done", "In progress", "Not started" | rule | `activity card rule the in-progress ring turns only while the turn runs and motion is allowed` |
 | AC-R12 | Two todo calls, an empty one, none | The latest with items is the live card | rule | `activity card rule only the latest todo of a turn is the live card` |
 | AC-R13 | The mixed group's summary | "Ran 2 commands · edited 1 file · read 1 file · searched 1 time · 1 failed", unchanged | rule (guard, passes before and after) | `activity card rule guard the collapsed summary keeps tools.label wording` |
+| AC-R14 | Looks for the old tree's pieces in the code | No `connectorProgress`, `connectorParts`, `washCell`, `wash_width`, `gutter`, `Result.washed` in tool_rows.zig, no `Row.wash` or `Row.settled_at` in tool_ui_state.zig, no `wash` or `rail` in view_tool_rows.zig (second round) | rule | `activity card rule the tree's rail and result wash are gone from the code` |
 | AC-G1 | Image reads with and without output, a source, an escape, an SVG, no chat folder, a failed read | A preview exactly where a thumbnail is | rule, refusal | `activity card rule an inline preview is offered exactly where a thumbnail is` |
 | AC-G2 | Fits 960×640, 160×1280, 1280×640, 2400×600, 240×120 at 600 wide and 512×672 at 300 wide; nothing | Stage 320 (168 at 300); 480×320, 40×320, 600×300, 600×150, 240×120 (never enlarged), 128×168; nothing out | rule | `activity card rule the inline preview fits the card, never upscales, caps its height` |
 | AC-G3 | Captions and failure lines | "1920 × 1080 · 284 KB", "240 × 120 · 548 bytes", "1 × 1 · 1 byte", "1.2 MB"; "Couldn't load this image: Synthetic resource unavailable", or without a reason | rule | `activity card rule the preview caption and failure line read plainly` |
 | AC-G4 | Asks which bytes the inline picture draws: loading, failed, empty, small original with and without a larger copy, large original without and with the worker's larger copy | none, none, none, original, original, none, the larger copy (added by the implementer) | rule | `activity card rule a large original's inline picture waits for the worker's larger copy` |
 | AC-G5 | Asks how a middle cut splits 3, 2, 20 and 8 kept characters of a name with a 4-character extension | "vie…" keeps all three at the start; 12 at the start and 8 at the end; ".png" whole at the end of 8 (added by the implementer) | rule | `activity card rule a middle cut keeps the start's first characters and a short extension` |
+| AC-G6 | Asks the stage height for known sizes 240×120, 960×640, 2400×600 at 600 wide, 512×672 at 300, a zero size, and an unknown size at 600 and 300 | 120, 320, 150, 168, 0; 320 and 168 (the placeholder); never past the cap (second round) | rule | `activity card rule a known picture's stage is its fitted height, an unknown one's the placeholder` |
+| AC-G7 | Asks whether the preview is unavailable: a ready large original with no copy and none coming, one still coming, one with a copy, a small one, a loading one, a refused one | Only the first; "Can't preview this image here" (second round) | rule | `activity card rule a large original with no copy coming says it can't be previewed here` |
 | AC-U1 | Opens the mixed group, dark and light | Every row in one card at 12 px in `border`; no card inside it; no fill but the ground, no shadow; five hairlines in `border` across the whole inside | UI tree | `activity card ui an expanded group is one bordered container with hairlines between rows` |
 | AC-U2 | Opens it | No vertical rail, no elbow SVG, no wash SVG, no gradient, no shadow; nothing left of any verb | UI tree | `activity card ui no connector rail, elbows, leading icons, wash or other decoration` |
 | AC-U3 | Opens it | Six rows, each 36 to 40 px and all equal; 13 px muted verb, primary mono object; every text one line; a target of 32 px or more around each | UI tree | `activity card ui every row is one line 36 to 40 px tall with a 32 px target` |
@@ -99,6 +107,7 @@ starts with "activity card", so `-Dtest-filter="activity card"` runs them.
 | AC-U13 | A cancelled and a failed subagent | Each one line in a card: muted "Ran subagent", primary task in the interface face, "Stopped" muted or "Failed" in `danger` | UI tree | `activity card ui a subagent row reads Stopped or Failed on one line` |
 | AC-U14 | A live command | "Running zig build test --summary all" with a tabular timer in the status slot; row height kept | UI tree | `activity card ui a running call shows its running state in the status slot` |
 | AC-U15 | A finished turn, nothing opened | The summary in `muted` at 13 px, one line, a chevron before it; no card | UI tree | `activity card ui the collapsed summary is one quiet muted line with a chevron` |
+| AC-U16 | Opens three file reads (README.md, Cargo.toml, main.rs), dark and light | Each row has its file type's own badge (`file_icons`, untinted identity colours, at most 16 px) on its line, after the verb and within 8 px before the file name; one a row, a row (39 px) apart; no new SVG decode on a redraw (second round; retargeted from the old leading badge) | UI tree | `file tool badges preserve CodeGraff identity colors and reuse their cached SVGs` (tests_ui.zig) |
 | AC-P1 | Clicks the image row's verb with the picture loaded, dark and light, then again | Inside the card under the row: the picture at 240 × 120 (1:1), 6 px corners, `border` edge; "240 × 120 · 548 bytes" muted and tabular under it; no thumbnail on the row while open; closing brings the thumbnail back | UI tree | `activity card preview clicking an image row opens the picture inside the card under it` |
 | AC-P2 | Clicks the inline picture; separately, the row's file name | The side pane opens on `assets/<name>` | UI tree | `activity card preview the picture and the file name open the file in the side pane` |
 | AC-P3 | Tabs to the image row, Enter, then Space | Opens with its caption, then closes | UI tree | `activity card preview Enter and Space on the focused image row toggle it` |
@@ -107,8 +116,10 @@ starts with "activity card", so `-Dtest-filter="activity card"` runs them.
 | AC-F3 | Reads of an allowed PNG, an escape, an SVG and a URL | Only the allowed path is asked for; one picture, on its row | failure, refusal | `activity card failure a path outside the transcript's image rule never asks the engine` |
 | AC-F4 | A picture past 256 KiB with no worker copy, then the copy arrives | The original never reaches `ui.image`; no thumbnail; then only the copy is drawn | failure, performance | `activity card failure a large original draws only its off-thread preview` |
 | AC-F5 | Opens the preview of a refused picture, then closes the row | One muted line containing "Couldn't load this image" and "Synthetic resource unavailable" under the row; no picture; the row closes again | failure | `activity card preview an unloadable picture says so in one line with the engine's reason` |
-| AC-F6 | Opens the preview while the picture is still loading, then it arrives | A placeholder at least the stage's height; the row, the row under it and the card identical before and after | failure, layout | `activity card preview a picture arriving late moves nothing below it` |
-| AC-F7 | Opens the preview of a large original with no worker copy | The original never reaches `ui.image`; the placeholder, not a failure | failure, performance | `activity card preview a large original is never decoded for the preview on the UI thread` |
+| AC-F6a | Opens the image row with the picture already in the cache (its size known) | The stage is the picture's own 120 px and its caption: what follows starts within 12 px of the caption, nothing like the 320 px placeholder, and nothing moves over the next 30 frames (second round) | failure, layout | `activity card preview a picture whose size is known opens at its own height` |
+| AC-F6b | Opens the image row while the picture is still loading, then it arrives (with and without reduced motion) | The placeholder's height first; then the stage settles to the picture's height once: monotonically, within 14 frames, through at least one in-between height (one frame under reduced motion); the image row and every row above it never move; no empty band at the end (second round; replaces "moves nothing below it") | failure, layout | `activity card preview a picture arriving late settles once, smoothly, and moves nothing above it` |
+| AC-F7 | Opens the preview of a large original while the worker is still making its copy | The original never reaches `ui.image`; neither failure line; the picture's own 240 × 120 box is held (its size is known from the header), not the 320 px placeholder (amended: no row order assumed) | failure, performance | `activity card preview a large original is never decoded for the preview on the UI thread` |
+| AC-F8 | Opens the preview of a large original where no copy can be made (no worker on the platform, or it gave up) | After 2 s still one muted line "Can't preview this image here" under the row, no "Loading", no picture, the original never drawn; the file name still opens the side pane (second round) | failure | `activity card preview a large original with no copy coming says it can't be previewed here` |
 | AC-S1 | Opens the group and a row; another chat and back; another tab and back; a split, then this pane | The row's detail is open again each time, inside the card; the other chat's group is closed | state | `activity card state group and row expansion survive chats, tabs and panes` |
 | AC-S2 | Compact mode: "Worked for 4s", then the group | The same card and rows | state | `activity card state compact mode opens the same card` |
 | AC-S3 | A turn with an MCP app call; opens the group; clicks "Tool access" | "Open app" and "Tool access" are below the card, outside it; the access map opens | state | `activity card state the Open app row and Tool access stay outside the card` |
@@ -130,7 +141,16 @@ None loses what it protects.
 | `desktop issues failed tool keeps red title and expandable error details` (tests_ui_tool_tree.zig) | The chip "Run" in `danger` | Renamed `… says Failed in the danger colour …`: the verb "Ran" muted, "Failed" in `danger` on the same row; the error still expands |
 | `agent rows use task labels and leave room for descenders in narrow panes` (tests_ui_tool_tree.zig) | Line height ≥ 20 pt for "Agent" / "Waiting on" | Line box ≥ 1.3 em and the text box not clipped, also for "Ran subagent" / "Running subagent" (the 13 px verb's 18 pt line is enough for descenders) |
 | `narrow split tool tree shows target filenames and commands instead of anonymous verbs` (tests_ui_tool_tree.zig) | A 7-character prefix of each target at 160 to 320 pt (the old rows stacked onto two lines below 190 pt) | Rows never stack: the first 3 characters at every width, 7 at 320 pt |
-| `desktop issues failed tool chrome has no pill or patterned wash` (tests_desktop_regressions.zig) | Called `view_tool_rows.wash` | No longer calls it, so the wash can be deleted; AC-U2 checks no wash is drawn |
+| `desktop issues failed tool chrome has no pill or patterned wash` (tests_desktop_regressions.zig) | Called `view_tool_rows.wash` | No longer calls it, and (second round) no longer asserts `Result.washed()`, so the wash can be deleted; AC-U2 checks no wash is drawn, AC-R14 that its code is gone |
+| `scramble preserves unicode ends and separators and reduced motion snaps` (tool_rows.zig) | Also asserted `connectorProgress` and `connectorParts` | Second round: those two lines removed (they only pinned the removed rail); scramble and `rowProgress` checks stay |
+| `history is static, live timers survive remount and motion state is bounded` (tool_ui_state.zig) | Also asserted `Row.wash` | Second round: that line removed (it only pinned the removed wash); the rest stays |
+| `desktop issues failed tool says Failed in the danger colour …` (tests_ui_tool_tree.zig) | Followed the system appearance | Second round: the appearance is pinned and the test runs in both Dark and Light |
+| `access map opens from the footer and shows real call input and output` (tests_ui_tool_tree.zig) | `!hasText("Failed")` anywhere | Second round: no "Failed" inside the access panel (it counts "2× · 1 failed" instead); the transcript's failed row may say "Failed" |
+| `file tool badges preserve CodeGraff identity colors and reuse their cached SVGs` (tests_ui.zig) | Three leading badges, 32 pt apart | Second round: AC-U16, a badge beside each file name, a row apart |
+| `a linked agent stays visible and opens its transcript without changing the parent` (tests_ui_surfaces.zig) | Clicked 16 pt left of the "Agent" label | Second round: the "Ran subagent" row with its arrow at the right; a click in the row's inset opens it; the rest unchanged |
+| `809 expanding Todo in the task tree renders a structured checklist instead of raw JSON` (tests_ui_agent_work.zig) | Opened "Updated todos", then the Todo row | Second round: the checklist card shows the three items unopened with their state names; no "1/3 done" row; still no raw JSON; the live subagent progress assertion stays |
+| `activity card ui a long image file name stays on one line, cut in the middle` (tests_ui_activity_card.zig, via `openMixed`) | Clicked the full summary, which a 360 px pane shortens | Second round: `openMixed` clicks the summary where it fits, else opens the group by its key |
+| Scenes `checklist-card-dark.json`, `checklist-card-light.json` | Clicked the earlier turn's summary while it was scrolled above the window | Second round: scroll up first |
 | `ACP tool output is available …`, `a working chat …` full output test (tests_ui.zig), the tool-link test (tests_link_actions.zig), `a stray subagent ref …` (tests_ui_surfaces.zig) | Clicked the chip "Run" | Click the command text, which opens the row in either design |
 
 ## Not covered, and why
@@ -139,7 +159,9 @@ None loses what it protects.
   scenes' pictures: the UI tree names the state (accessibility label) and the
   dashed edge, not the canvas strokes.
 - The worker that makes the large-image copy (`sips`) is not run in tests;
-  AC-F4 and AC-F7 stand in its copy by hand.
+  AC-F4, AC-F7 and AC-F8 stand in for it by setting the cache's
+  `shrink_attempted` / `shrinking` flags by hand. AC-F8 stands for the
+  non-macOS case on any platform: "tried, done, no copy".
 - A restart: expansion keys live in `a.view.groups`, which this change does
   not touch; persistence across restart is whatever it is today.
 - Windows and Linux: the tail group auto-opens there (`view_tool_tree.group`);

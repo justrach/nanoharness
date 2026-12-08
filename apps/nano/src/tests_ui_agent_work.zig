@@ -148,6 +148,10 @@ test "809 footer Agent Work chip opens clamped popover and links into subagent s
 }
 
 test "809 expanding Todo in the task tree renders a structured checklist instead of raw JSON" {
+    // Amended for the activity card (docs/test-plans/activity-card.md): the
+    // turn's latest todo is its own checklist card, shown without opening
+    // anything. Issue 809's point stays: the structured checklist, never
+    // the call's raw JSON.
     var h: Harness = undefined;
     try h.init(live_fixture, live_progress);
     defer h.deinit();
@@ -155,22 +159,26 @@ test "809 expanding Todo in the task tree renders a structured checklist instead
     // Top-level subagent rows stream live WatchToolProgress tails directly in the transcript.
     try testing.expect(h.t.hasText("Proving card_within_window"));
 
-    // Open the Todo group ("Updated todos"), then expand the Todo row.
-    try h.t.clickText("Updated todos");
-    h.t.advance(0.35);
-    h.t.settle(1);
-    try testing.expect(h.t.hasText("1/3 done"));
-
-    try h.t.clickText("Todo");
-    h.t.advance(0.35);
-    h.t.settle(1);
-
-    try testing.expect(h.t.hasText("Map adapter events"));
-    try testing.expect(h.t.hasText("Prove state machine bounds"));
-    try testing.expect(h.t.hasText("Render showcase snapshots"));
+    const items = [_]struct { text: []const u8, state: []const u8 }{
+        .{ .text = "Map adapter events", .state = "Done" },
+        .{ .text = "Prove state machine bounds", .state = "In progress" },
+        .{ .text = "Render showcase snapshots", .state = "Not started" },
+    };
+    for (items) |it| {
+        const r = h.t.findText(it.text) orelse return error.ChecklistItemMissing;
+        var named = false;
+        for (h.t.ctx.a11y_items.items) |a11y| {
+            const g = h.t.ctx.nodes.items[a11y.node_index].rect;
+            if (a11y.role == .image and std.mem.eql(u8, a11y.label, it.state) and @abs((g.y + g.h / 2) - (r.y + r.h / 2)) < 2) named = true;
+        }
+        try testing.expect(named);
+    }
+    // The live checklist is not also a row in the group of calls.
+    try testing.expect(!h.t.hasText("1/3 done"));
     snap(&h, "todo-checklist-dark");
     // Never dump raw JSON invocation text for structured todo checklists.
     try testing.expect(!h.t.containsText("\"kind\": \"todo\""));
+    try testing.expect(!h.t.containsText("\"items\""));
 }
 
 test "809 parked session displays cross-turn graff/waiting subagent status until cleared" {

@@ -245,7 +245,15 @@ fn findRow(t: *ui.Tester, c: ui.Rect, verb: []const u8, object: []const u8) !Row
 
 /// The mixed group's card, opened.
 fn openMixed(f: *Fixture) !ui.Rect {
-    try f.click(mixed_label);
+    // By its summary where the whole line fits; in a narrow pane the line
+    // shortens ("7 tool calls · 1 failed"), so open it by its group key
+    // (`view_tool_tree.group`: chat/entry/first part), as a click would.
+    if (f.t.findText(mixed_label) != null) {
+        try f.click(mixed_label);
+    } else {
+        f.a.view.toggleGroup(f.a.gpa, "synthetic/reply/shot", false);
+        f.t.settle(1);
+    }
     const first = textAt(&f.t, "parser.zig", false) orelse return error.RowsMissing;
     const at = cardAround(&f.t, f.colors(), f.node(first).rect) orelse return error.ActivityCardMissing;
     return f.node(at).rect;
@@ -1021,18 +1029,6 @@ fn toggleShot(f: *Fixture) !void {
     f.t.settle(1);
 }
 
-/// The space between the image row and the row drawn under it.
-fn underShot(f: *Fixture) !struct { row: ui.Rect, next: ?ui.Rect } {
-    const c = try mixedCard(f);
-    const shot = try findRow(&f.t, c, "Read", "synthetic-");
-    var next: ?ui.Rect = null;
-    for (mixed_rows) |spec| {
-        const other = findRow(&f.t, c, spec.verb, spec.object) catch continue;
-        if (other.row.y > shot.row.y and (next == null or other.row.y < next.?.y)) next = other.row;
-    }
-    return .{ .row = shot.row, .next = next };
-}
-
 test "activity card preview clicking an image row opens the picture inside the card under it" {
     for ([_]bool{ true, false }) |dark| {
         var f: Fixture = undefined;
@@ -1162,40 +1158,136 @@ test "activity card preview an unloadable picture says so in one line with the e
     try testing.expect(!f.t.containsText("Couldn't load this image"));
 }
 
-test "activity card preview a picture arriving late moves nothing below it" {
+/// Where the image row's opened detail ends: the top of the first row drawn
+/// under it, or the card's bottom edge when it is the card's last row. Rows
+/// run newest first (`expanded tree is newest first…`), so this asks where
+/// things are rather than assuming an order.
+const Layout = struct {
+    shot: ui.Rect,
+    /// The rows drawn above the image row, as `mixed_rows` lists them.
+    above: [mixed_rows.len]?ui.Rect,
+    below: f32,
+};
+
+fn layout(f: *Fixture) !Layout {
+    const c = try mixedCard(f);
+    const shot = try findRow(&f.t, c, "Read", "synthetic-");
+    var out: Layout = .{ .shot = shot.row, .above = @splat(null), .below = c.y + c.h };
+    for (mixed_rows, 0..) |spec, i| {
+        const other = findRow(&f.t, c, spec.verb, spec.object) catch continue;
+        if (other.row.y < shot.row.y) out.above[i] = other.row;
+        if (other.row.y > shot.row.y) out.below = @min(out.below, other.row.y);
+    }
+    return out;
+}
+
+fn expectAboveStill(a: Layout, b: Layout) !void {
+    try testing.expect(std.meta.eql(a.shot, b.shot));
+    for (a.above, b.above) |x, y| try testing.expect(std.meta.eql(x, y));
+}
+
+/// The open preview's caption bottom, or null while it has none.
+fn captionBottom(f: *Fixture) ?f32 {
+    const r = f.t.findText("240 × 120 · 548 bytes") orelse return null;
+    return r.y + r.h;
+}
+
+test "activity card preview a picture whose size is known opens at its own height" {
+    // Second round (AC-F6a): the usual case. The picture (and so its size)
+    // is in the cache before the row is opened: the stage is the picture
+    // and its caption, with no empty band, and nothing moves afterwards.
     var f: Fixture = undefined;
     try f.init(.{ .image = .fixture });
     defer f.deinit();
     _ = try openMixed(&f);
-    // Opened while the picture is still on its way: a quiet placeholder of
-    // the stage's fixed height, and no picture yet.
-    try toggleShot(&f);
-    const c0 = try mixedCard(&f);
-    var buf: [4]u32 = undefined;
-    try testing.expectEqual(@as(usize, 0), rastersIn(&f.t, c0, &buf).len);
-    try testing.expect(!f.t.containsText("Couldn't load this image"));
-    const before = try underShot(&f);
-    const stage = card.previewStageHeight(c0.w - 2 - 2 * card.pad_x);
-    try testing.expect(stage > 0);
-    const next = before.next orelse return error.NoRowUnderTheImage;
-    try testing.expect(next.y - (before.row.y + before.row.h) >= stage);
     _ = f.a.engine.pump();
     f.t.settle(1);
-    const c1 = try mixedCard(&f);
-    try testing.expectEqual(@as(usize, 1), rastersIn(&f.t, c1, &buf).len);
-    const after = try underShot(&f);
-    try testing.expect(std.meta.eql(before.row, after.row));
-    try testing.expect(std.meta.eql(next, after.next.?));
-    try testing.expect(std.meta.eql(c0, c1));
+    try toggleShot(&f);
+    const opened = try layout(&f);
+    var buf: [4]u32 = undefined;
+    const pics = rastersIn(&f.t, try mixedCard(&f), &buf);
+    try testing.expectEqual(@as(usize, 1), pics.len);
+    const pic = f.node(pics[0]).rect;
+    try testing.expectApproxEqAbs(@as(f32, 120), pic.h, 0.5);
+    const cap = captionBottom(&f) orelse return error.PreviewCaptionMissing;
+    // No empty band: whatever comes next starts right under the caption.
+    try testing.expect(opened.below - cap <= card.preview_gap + 4);
+    // The picture's own height, not the 320 px placeholder.
+    try testing.expect(opened.below - (opened.shot.y + opened.shot.h) < card.preview_max_h);
+    // And it stays put.
+    for (0..30) |_| {
+        f.t.frame();
+        const now = try layout(&f);
+        try expectAboveStill(opened, now);
+        try testing.expectEqual(opened.below, now.below);
+    }
+}
+
+test "activity card preview a picture arriving late settles once, smoothly, and moves nothing above it" {
+    // Second round (AC-F6b): opened before the picture's size is known, the
+    // stage is the placeholder's height; when the picture comes it settles
+    // to the picture's own height over the 140 ms fold (snapping under
+    // reduced motion). Rows above never move; what is below moves once.
+    for ([_]bool{ false, true }) |reduced| {
+        var f: Fixture = undefined;
+        try f.init(.{ .image = .fixture });
+        defer f.deinit();
+        _ = try openMixed(&f);
+        try toggleShot(&f);
+        f.t.ctx.reduced_motion = reduced;
+        const waiting = try layout(&f);
+        var buf: [4]u32 = undefined;
+        try testing.expectEqual(@as(usize, 0), rastersIn(&f.t, try mixedCard(&f), &buf).len);
+        try testing.expect(!f.t.containsText("Couldn't load this image"));
+        const c0 = try mixedCard(&f);
+        const placeholder = card.previewStageHeight(c0.w - 2 - 2 * card.pad_x);
+        try testing.expect(placeholder > 0);
+        try testing.expect(waiting.below - (waiting.shot.y + waiting.shot.h) >= placeholder);
+        _ = f.a.engine.pump();
+        var samples: [40]f32 = undefined;
+        for (&samples) |*sample| {
+            f.t.frame();
+            const now = try layout(&f);
+            try expectAboveStill(waiting, now);
+            sample.* = now.below;
+        }
+        const final = samples[samples.len - 1];
+        // Settled to the picture's own height: no empty band.
+        const cap = captionBottom(&f) orelse return error.PreviewCaptionMissing;
+        try testing.expect(final - cap <= card.preview_gap + 4);
+        try testing.expect(final < waiting.below);
+        // Once, in one direction, within the fold's time.
+        for (1..samples.len) |i| try testing.expect(samples[i] <= samples[i - 1] + 0.01);
+        var settled_at: usize = samples.len;
+        for (samples, 0..) |v, i| if (@abs(v - final) < 0.01) {
+            settled_at = i;
+            break;
+        };
+        if (reduced) {
+            try testing.expectEqual(@as(usize, 0), settled_at);
+        } else {
+            // 140 ms at 60 frames a second, with a frame or two to start.
+            try testing.expect(settled_at <= 14);
+            var between = false;
+            for (samples[0..settled_at]) |v| if (v < waiting.below - 0.5 and v > final + 0.5) {
+                between = true;
+            };
+            try testing.expect(between);
+        }
+    }
 }
 
 test "activity card preview a large original is never decoded for the preview on the UI thread" {
+    // Amended (second round): no row order assumed; a copy is still being
+    // made (`shrinking`), and the original's size is known from its header,
+    // so the picture's own box is held, not the tall placeholder.
     var f: Fixture = undefined;
     try f.init(.{ .image = .large });
     defer f.deinit();
     _ = try openMixed(&f);
     const item = imageItem(&f.a, image_path) orelse return error.ThumbnailNotCached;
     item.shrink_attempted = true;
+    item.shrinking = true;
     _ = f.a.engine.pump();
     f.t.settle(1);
     try toggleShot(&f);
@@ -1204,11 +1296,51 @@ test "activity card preview a large original is never decoded for the preview on
         .image => |img| if (img.source == .encoded) try testing.expect(img.source.encoded.ptr != item.bytes.items.ptr),
         else => {},
     };
-    // Still waiting for an off-thread copy: the placeholder, not a failure.
+    // Still waiting for the off-thread copy: neither failure line.
     try testing.expect(!f.t.containsText("Couldn't load this image"));
-    const under = try underShot(&f);
+    try testing.expect(!f.t.containsText(card.cant_preview));
+    const l = try layout(&f);
+    const held = l.below - (l.shot.y + l.shot.h);
+    // The 240 × 120 picture's box, its caption and the gaps; not 320.
+    try testing.expect(held >= 120);
+    try testing.expect(held <= 120 + 2 * card.hairline + 2 * card.preview_gap + 16 + 4);
+}
+
+test "activity card preview a large original with no copy coming says it can't be previewed here" {
+    // Second round (AC-F8): where no off-thread copy can be made (not macOS,
+    // or the worker gave up), the preview doesn't say "Loading…" forever.
+    var f: Fixture = undefined;
+    try f.init(.{ .image = .large });
+    defer f.deinit();
+    _ = try openMixed(&f);
+    const item = imageItem(&f.a, image_path) orelse return error.ThumbnailNotCached;
+    // The worker was tried and is done, with no larger copy.
+    item.shrink_attempted = true;
+    item.shrinking = false;
+    _ = f.a.engine.pump();
+    f.t.settle(1);
+    try toggleShot(&f);
+    f.t.advance(2);
     const c = try mixedCard(&f);
-    try testing.expect((under.next orelse return error.NoRowUnderTheImage).y - (under.row.y + under.row.h) >= card.previewStageHeight(c.w - 2 - 2 * card.pad_x));
+    const shot = try findRow(&f.t, c, "Read", "synthetic-");
+    const at = textAt(&f.t, card.cant_preview, false) orelse return error.CantPreviewLineMissing;
+    const r = f.node(at).rect;
+    try testing.expect(inside(c, r) and r.y >= shot.row.y + shot.row.h - 0.5);
+    try testing.expect(eqColor(f.node(at).content.text.style.color, f.colors().muted));
+    try testing.expect(!f.t.containsText("Loading"));
+    try testing.expect(!f.t.containsText("Couldn't load this image"));
+    var buf: [4]u32 = undefined;
+    try testing.expectEqual(@as(usize, 0), rastersIn(&f.t, c, &buf).len);
+    for (f.t.ctx.nodes.items) |n| switch (n.content) {
+        .image => |img| if (img.source == .encoded) try testing.expect(img.source.encoded.ptr != item.bytes.items.ptr),
+        else => {},
+    };
+    // The file name still opens the file in the side pane.
+    const name = f.node(shot.object).rect;
+    f.t.click(name.x + name.w / 2, centerY(name));
+    f.t.settle(1);
+    try testing.expect(f.a.panels.host_open);
+    try testing.expectEqualStrings("assets/" ++ long_name, f.a.panels.selected orelse return error.NoFileSelected);
 }
 
 test "activity card preview state an open preview survives chats and tabs" {

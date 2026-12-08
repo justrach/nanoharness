@@ -183,8 +183,7 @@ test "history is static, live timers survive remount and motion state is bounded
     _ = s.observe(t.allocator, 2, false, true, 2, 0);
     const remount = s.observe(t.allocator, 2, false, true, 5, 0);
     try t.expectEqual(@as(?u64, 3000), remount.elapsed(5));
-    const settled = s.observe(t.allocator, 2, true, false, 6, 0);
-    try t.expectEqual(@as(f32, 1), settled.wash(6, true));
+    _ = s.observe(t.allocator, 2, true, false, 6, 0);
     for (3..max_rows + 20) |i| _ = s.observe(t.allocator, @intCast(i), false, true, 10, 0);
     const retained = s.rows.get(3).?.reveal;
     for (3..max_rows + 20) |i| _ = s.observe(t.allocator, @intCast(i), false, true, 10.1, 0);

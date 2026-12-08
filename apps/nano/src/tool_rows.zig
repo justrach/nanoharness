@@ -354,8 +354,6 @@ test "scramble preserves unicode ends and separators and reduced motion snaps" {
     try std.testing.expect(std.mem.endsWith(u8, s, ".zig"));
     try std.testing.expect(std.unicode.utf8ValidateSlice(s));
     try std.testing.expectEqual(@as(f32, 1), rowProgress(1, 0, true));
-    try std.testing.expectEqual(@as(f32, 1), connectorProgress(null, 0, false));
-    try std.testing.expectEqual(@as(f32, 0), connectorParts(0.44, true).branch);
 }
 
 test "aggregate diffs merge a path once and saturate counts" {

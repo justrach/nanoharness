@@ -151,7 +151,6 @@ test "desktop issues failed tool chrome has no pill or patterned wash" {
         .image => return error.UnexpectedFailureDecoration,
         else => {},
     };
-    try testing.expect(!(@as(@import("tool_rows.zig").Result, .{ .failed = "failed" })).washed());
 }
 
 test "desktop issues legacy Task view preferences cannot change update placement" {

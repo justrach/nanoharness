@@ -272,6 +272,35 @@ pub fn previewFailure(buf: []u8, reason: ?[]const u8) []const u8 {
     return w.buffered();
 }
 
+/// The height the open preview's picture box takes. TEST-AUTHOR STUB (second
+/// round, docs/test-plans/activity-card.md AC-G6): when the picture's pixel
+/// size is known as the preview opens, exactly its fitted height
+/// (`previewFit(natural, content_w).h`), so no empty band sits under a small
+/// picture; only when it isn't known, the placeholder's
+/// `previewStageHeight(content_w)`, which settles to the fitted height over
+/// the 140 ms fold once the picture comes. Returns the placeholder height
+/// for both until implemented.
+pub fn previewStage(natural: ?Size, content_w: f32) f32 {
+    _ = natural;
+    return previewStageHeight(content_w);
+}
+
+/// The one plain line a picture shows when no off-thread copy can be made
+/// for it (no worker on this platform, or the worker gave up) and its
+/// original is too large to draw here.
+pub const cant_preview = "Can't preview this image here";
+
+/// Whether the preview says `cant_preview` rather than waiting: a ready,
+/// large original with no larger copy and none still being made.
+/// TEST-AUTHOR STUB (AC-G7): always false until implemented.
+pub fn previewUnavailable(st: ImageStatus, original_len: usize, large_len: usize, copy_pending: bool) bool {
+    _ = st;
+    _ = original_len;
+    _ = large_len;
+    _ = copy_pending;
+    return false;
+}
+
 // --- Checklist card ---
 
 /// A checklist item: done, the first unfinished one (in progress), or a

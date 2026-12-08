@@ -46,11 +46,24 @@ test "a linked agent stays visible and opens its transcript without changing the
         \\ {"id":"read","kind":"tool","resolved":true,"call":{"kind":"readFile","path":"synthetic.zig"}},
         \\ {"id":"spawn","kind":"tool","resolved":true,"subagentRef":"synthetic-parent--sub--spawn","subagentStatus":"running","call":{"kind":"unknown","name":"Agent: Audit synthetic links"}}]}]}
     );
-    // The whole Agent row is the link, including its original bot icon,
-    // not only the task-title text. The label is 16 points right of it.
+    // The whole subagent row is the link, not only the task-title text.
+    // Amended for the activity card (docs/test-plans/activity-card.md): the
+    // row reads "Ran subagent Audit synthetic links" with its open
+    // affordance (an arrow) at the right; a click in the row's inset, left
+    // of the verb, opens it.
     try testing.expect(h.t.hasText("Audit synthetic links"));
-    const label = h.t.findText("Agent") orelse return error.MissingAgentLabel;
-    h.t.click(label.x - 16, label.y + label.h / 2);
+    const verb = h.t.findText("Ran subagent") orelse h.t.findText("Running subagent") orelse return error.MissingAgentLabel;
+    const title = h.t.findText("Audit synthetic links").?;
+    try testing.expect(@abs((verb.y + verb.h / 2) - (title.y + title.h / 2)) < 2 and verb.x < title.x);
+    var affordance = false;
+    for (h.t.ctx.nodes.items) |node| switch (node.content) {
+        .image => if (node.rect.x > title.x + title.w and @abs((node.rect.y + node.rect.h / 2) - (title.y + title.h / 2)) < 3) {
+            affordance = true;
+        },
+        else => {},
+    };
+    try testing.expect(affordance);
+    h.t.click(verb.x - 6, verb.y + verb.h / 2);
     h.t.settle(1);
     try testing.expect(h.a.panels.host_open);
     try testing.expectEqualStrings("synthetic-parent", h.a.selected.?);
