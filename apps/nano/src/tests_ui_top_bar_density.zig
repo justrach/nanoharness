@@ -390,8 +390,12 @@ test "top bar density TBD-13: a split tab's state is its loudest pane's, and its
     h.a.focusPane(0);
     h.t.settle(1);
     const title = h.topText("Alpha") orelse return error.MissingSplitTitle;
-    // The mark sits just before the title: 6 of gap, 13 of mark.
-    const tip = tipAt(&h, title.x - 6 - 6.5, title.y + title.h / 2) orelse return error.MissingStateTooltip;
+    // The mark leads the tab, its pane count right after it
+    // (`tab_parts.layout`): one mark's box ends a gap before the count.
+    const count = h.topText("2") orelse return error.MissingSplitCount;
+    try testing.expect(count.x + count.w < title.x);
+    const parts = @import("tab_parts.zig");
+    const tip = tipAt(&h, count.x - parts.part_gap - parts.mark_box / 2, title.y + title.h / 2) orelse return error.MissingStateTooltip;
     var buf: [64]u8 = undefined;
     const chord = shortcuts.chordBadge(&buf, shortcuts.next_needing_you);
     var want_buf: [128]u8 = undefined;
@@ -743,7 +747,10 @@ test "top bar density TBD-32: an idle mark's tooltip names the chat and Idle" {
     defer h.deinit();
     h.revealWorkspaceTabs();
     const title = h.topText("Beta") orelse return error.MissingSplitTitle;
-    const text = tipAt(&h, title.x - 6 - 6.5, title.y + title.h / 2) orelse return error.MissingStateTooltip;
+    // The mark's box ends a gap before the pane count (`tab_parts.layout`).
+    const count = h.topText("2") orelse return error.MissingSplitCount;
+    const parts = @import("tab_parts.zig");
+    const text = tipAt(&h, count.x - parts.part_gap - parts.mark_box / 2, title.y + title.h / 2) orelse return error.MissingStateTooltip;
     try testing.expect(std.mem.startsWith(u8, text, "Beta · Idle"));
 }
 

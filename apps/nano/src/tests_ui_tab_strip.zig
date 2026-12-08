@@ -2698,7 +2698,7 @@ fn expectStackContains(marks: []const StackMark, name: @import("icons.zig").Name
     return error.MissingStackMark;
 }
 
-test "workspace agent logo stack staggers bare marks and keeps its attention dot" {
+test "workspace agent logo stack overlaps two bare marks on one line and keeps its attention dot" {
     const view_status = @import("view_status.zig");
     var h: Harness = undefined;
     try h.init(true);
@@ -2735,10 +2735,16 @@ test "workspace agent logo stack staggers bare marks and keeps its attention dot
     const nodes = h.t.ctx.nodes.items;
     const rear_glyph = nodes[marks.items[0].index];
     const front_glyph = nodes[marks.items[1].index];
-    try testing.expect(front_glyph.rect.w >= 14 and front_glyph.rect.w > rear_glyph.rect.w);
+    // Two marks of one size on one centre line, the front one leading.
+    const tab_parts = @import("tab_parts.zig");
+    try testing.expectEqual(tab_parts.mark_box, front_glyph.rect.w);
+    try testing.expectEqual(front_glyph.rect.w, rear_glyph.rect.w);
+    try testing.expect(front_glyph.rect.x < rear_glyph.rect.x);
     const overlap = rear_glyph.rect.intersect(front_glyph.rect);
-    try testing.expect(overlap.w > 0 and overlap.w <= rear_glyph.rect.w / 3);
-    try testing.expect(rear_glyph.rect.y + rear_glyph.rect.h / 2 < front_glyph.rect.y + front_glyph.rect.h / 2);
+    try testing.expectApproxEqAbs(tab_parts.mark_box - tab_parts.mark_step, overlap.w, 0.01);
+    try testing.expectApproxEqAbs(rear_glyph.rect.y + rear_glyph.rect.h / 2, front_glyph.rect.y + front_glyph.rect.h / 2, 0.01);
+    // The attention dot has its own box after both marks.
+    try testing.expect(dot.x >= rear_glyph.rect.x + rear_glyph.rect.w);
     const rear_ink = rear_glyph.content.image.tint.?;
     const front_ink = front_glyph.content.image.tint.?;
     try testing.expect(@max(rear_ink.r, rear_ink.g, rear_ink.b) - @min(rear_ink.r, rear_ink.g, rear_ink.b) <= 0.10);
@@ -2764,10 +2770,11 @@ test "workspace agent logo stack uses Kimi and Qwen for saved Graff models" {
     h.t.settle(2);
     try testing.expectEqual(@as(usize, 0), h.a.models.items.len);
 
-    var qwen = try expectAgentTabStack(&h, try BrandedTopTab.find(&h, "Juniper"), .@"maker-qwen", 2);
+    // Three agents show two marks: the titled chat's and the first other
+    // pane's.
+    var qwen = try expectAgentTabStack(&h, try BrandedTopTab.find(&h, "Juniper"), .@"maker-qwen", 1);
     defer qwen.deinit(testing.allocator);
     try expectStackContains(qwen.items, .@"graff-mark");
-    try expectStackContains(qwen.items, .@"maker-kimi");
     for (qwen.items) |mark| {
         const image = h.t.ctx.nodes.items[mark.index].content.image;
         switch (mark.name) {
@@ -2783,17 +2790,22 @@ test "workspace agent logo stack uses Kimi and Qwen for saved Graff models" {
     h.a.focusPane(1);
     h.t.settle(2);
     const kimi_tab = try BrandedTopTab.find(&h, "Maple");
-    var kimi = try expectAgentTabStack(&h, kimi_tab, .@"maker-kimi", 2);
+    var kimi = try expectAgentTabStack(&h, kimi_tab, .@"maker-kimi", 1);
     defer kimi.deinit(testing.allocator);
     try expectStackContains(kimi.items, .@"graff-mark");
-    try expectStackContains(kimi.items, .@"maker-qwen");
     const nodes = h.t.ctx.nodes.items;
+    const kimi_image = nodes[kimi.items[1].index].content.image;
+    try testing.expect(kimi_image.tint == null);
+    try testing.expect(std.mem.indexOf(u8, kimi_image.source.encoded, "#1783FF") != null);
     const active_pill = nodes[kimi_tab.index];
     try testing.expectApproxEqAbs(active_pill.rect.h / 2, active_pill.style.radius, 0.1);
-    const front = nodes[kimi.items[2].index].rect;
-    const following = nodes[kimi.items[1].index].rect;
-    const overlap = front.intersect(following);
-    try testing.expect(overlap.w > 0 and overlap.w <= 1.5);
+    // Kimi's blue dot sits at its artwork's right edge, where the mark
+    // behind starts: the front mark is painted last, over the ring that
+    // cuts it out, so the dot stays whole.
+    const front = nodes[kimi.items[1].index].rect;
+    const behind = nodes[kimi.items[0].index].rect;
+    try testing.expect(front.x < behind.x);
+    try testing.expect(kimi.items[1].index > kimi.items[0].index);
 }
 
 test "workspace agent logo stack uses the catalog maker after a Graff model switch" {
@@ -2846,7 +2858,7 @@ test "workspace agent logo stack resolves Graff route separators and keeps nativ
     try (try BrandedTopTab.find(&h, "Opaque route")).expectMark(&h, "maker-qwen");
 }
 
-test "workspace agent logo stack follows the focused title and caps the number of marks" {
+test "workspace agent logo stack follows the focused title and caps the marks at two" {
     var h: Harness = undefined;
     try h.init(false);
     defer h.deinit();
@@ -2864,26 +2876,27 @@ test "workspace agent logo stack follows the focused title and caps the number o
     h.a.splitOpening(.vertical, "c");
     h.t.settle(2);
 
-    var three = try expectAgentTabStack(&h, try BrandedTopTab.find(&h, "Juniper"), .@"openai-mark", 2);
+    // Three agents, two marks: the titled chat's and the first other
+    // pane's (each pane keeps its own slot in this row).
+    var three = try expectAgentTabStack(&h, try BrandedTopTab.find(&h, "Juniper"), .@"openai-mark", 1);
     defer three.deinit(testing.allocator);
-    try expectStackContains(three.items, .@"graff-mark");
-    try expectStackContains(three.items, .@"claude-mark");
+    try testing.expectEqual(@import("icons.zig").Name.@"graff-mark", three.items[0].name);
 
     h.a.splitOpening(.vertical, "d");
     h.t.settle(2);
     try testing.expectEqual(@as(usize, 4), h.a.tabs.layout().?.panes.items.len);
-    var four = try expectAgentTabStack(&h, try BrandedTopTab.find(&h, "Willow"), .@"cursor-mark", 2);
+    var four = try expectAgentTabStack(&h, try BrandedTopTab.find(&h, "Willow"), .@"cursor-mark", 1);
     defer four.deinit(testing.allocator);
-    for (four.items[0..2]) |mark| try expectStackContains(three.items, mark.name);
+    try testing.expectEqual(@import("icons.zig").Name.@"graff-mark", four.items[0].name);
 
     h.a.focusPane(0);
     h.t.settle(2);
-    var active = try expectAgentTabStack(&h, try BrandedTopTab.find(&h, "Cedar"), .@"graff-mark", 2);
+    var active = try expectAgentTabStack(&h, try BrandedTopTab.find(&h, "Cedar"), .@"graff-mark", 1);
     defer active.deinit(testing.allocator);
     h.press(@import("shortcuts.zig").zoom_pane);
     h.t.settle(2);
     try testing.expect(h.a.tabs.layout().?.zoomed);
-    var zoomed = try expectAgentTabStack(&h, try BrandedTopTab.find(&h, "Cedar"), .@"graff-mark", 2);
+    var zoomed = try expectAgentTabStack(&h, try BrandedTopTab.find(&h, "Cedar"), .@"graff-mark", 1);
     defer zoomed.deinit(testing.allocator);
     for (zoomed.items, active.items) |mark, previous| try testing.expectEqual(previous.name, mark.name);
     h.press(@import("shortcuts.zig").zoom_pane);
@@ -2891,7 +2904,7 @@ test "workspace agent logo stack follows the focused title and caps the number o
     try testing.expect(!h.a.tabs.layout().?.zoomed);
     h.a.showTab(1);
     h.t.settle(2);
-    var parked = try expectAgentTabStack(&h, try BrandedTopTab.find(&h, "Cedar"), .@"graff-mark", 2);
+    var parked = try expectAgentTabStack(&h, try BrandedTopTab.find(&h, "Cedar"), .@"graff-mark", 1);
     defer parked.deinit(testing.allocator);
     for (parked.items, active.items) |mark, previous| try testing.expectEqual(previous.name, mark.name);
 }
@@ -2959,9 +2972,9 @@ test "workspace agent logo stack shows the aggregate tooltip over the rear logo 
     try testing.expectEqual(@as(usize, 1), h.a.view.strip.top_hidden);
 
     const tab = try BrandedTopTab.find(&h, "Juniper");
-    var marks = try expectAgentTabStack(&h, tab, .@"claude-mark", 2);
+    var marks = try expectAgentTabStack(&h, tab, .@"claude-mark", 1);
     defer marks.deinit(testing.allocator);
-    const front = h.t.ctx.nodes.items[marks.items[2].index].rect;
+    const front = h.t.ctx.nodes.items[marks.items[1].index].rect;
     const rear = h.t.ctx.nodes.items[marks.items[0].index].rect;
     const dot = try tab.attentionDot(&h);
 

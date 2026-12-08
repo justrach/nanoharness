@@ -105,7 +105,8 @@ const Harness = struct {
                     // Active folder tabs follow the animated panel origin,
                     // clearing only the live titlebar controls when collapsed.
                     const left = @max(@import("view_tab_strip.zig").leftInset(&h.a), h.a.view.chrome.leading);
-                    try testing.expectApproxEqAbs(x + left + 8 + 14 + 6, r.x, 1);
+                    // Padding, the mark and status box (`tab_parts`), the title's gap.
+                    try testing.expectApproxEqAbs(x + left + 8 + @import("tab_parts.zig").leadWidth(1, 0) + 6, r.x, 1);
                     header = true;
                 },
                 else => {},

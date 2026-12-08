@@ -1,0 +1,435 @@
+//! The top tab strip's agent marks, stack count and status slot, read from
+//! the drawn UI tree. Synthetic chats and session states only; no engine.
+const std = @import("std");
+const ui = @import("nanoui").ui;
+const theme = @import("theme.zig");
+const themes = @import("themes.zig");
+const Harness = @import("tests_ui_tab_strip.zig").Harness;
+const testing = std.testing;
+
+const none = std.math.maxInt(u32);
+
+fn replace(list: anytype, text: []const u8) !void {
+    var parsed = try std.json.parseFromSlice(std.json.Value, testing.allocator, text, .{});
+    defer parsed.deinit();
+    try list.replace(parsed.value);
+}
+
+/// A top-row tab found by its title: the control that holds the text.
+const Tab = struct {
+    index: u32,
+    title: ui.Rect,
+
+    fn find(h: *Harness, title: []const u8) !Tab {
+        const nodes = h.t.ctx.nodes.items;
+        for (nodes, 0..) |node, ix| switch (node.content) {
+            .text => |tx| {
+                if (!std.mem.startsWith(u8, title, trimEllipsis(tx.str)) or tx.str.len == 0 or node.rect.w <= 0 or
+                    !h.inWorkspaceStrip(ix) or node.rect.x < h.a.view.sidebar_width) continue;
+                var parent = node.parent;
+                while (parent != none) : (parent = nodes[parent].parent) {
+                    const style = nodes[parent].style;
+                    if (!style.control) continue;
+                    // Fullscreen pane captions can show the same title below the peek.
+                    if (h.a.view.full_screen and !(style.fixed and style.layer == 2)) {
+                        var up = nodes[parent].parent;
+                        var in_peek = false;
+                        while (up != none) : (up = nodes[up].parent) {
+                            if (nodes[up].style.fixed and nodes[up].style.layer == 2) in_peek = true;
+                        }
+                        if (!in_peek) break;
+                    }
+                    return .{ .index = parent, .title = node.rect };
+                }
+            },
+            else => {},
+        };
+        std.debug.print("missing top tab titled \"{s}\"\n", .{title});
+        return error.MissingTopTab;
+    }
+
+    fn trimEllipsis(s: []const u8) []const u8 {
+        return if (std.mem.endsWith(u8, s, "…")) s[0 .. s.len - "…".len] else s;
+    }
+
+    fn rect(t: Tab, h: *Harness) ui.Rect {
+        return h.t.ctx.nodes.items[t.index].rect;
+    }
+
+    /// `ix` is drawn inside this tab and not faded out.
+    fn holds(t: Tab, h: *Harness, ix: usize) bool {
+        const nodes = h.t.ctx.nodes.items;
+        if (nodes[ix].rect.w <= 0 or nodes[ix].rect.h <= 0) return false;
+        var at: u32 = @intCast(ix);
+        while (at != none) : (at = nodes[at].parent) {
+            if (nodes[at].style.opacity <= 0.01) return false;
+            if (at == t.index) return true;
+        }
+        return false;
+    }
+
+    /// The agent marks before the title, in paint order.
+    fn marks(t: Tab, h: *Harness, out: *[8]u32) []const u32 {
+        var n: usize = 0;
+        for (h.t.ctx.nodes.items, 0..) |node, ix| switch (node.content) {
+            .image => |im| if (im.source == .encoded and node.rect.x + node.rect.w <= t.title.x + 0.1 and t.holds(h, ix) and n < out.len) {
+                out[n] = @intCast(ix);
+                n += 1;
+            },
+            else => {},
+        };
+        return out[0..n];
+    }
+
+    /// The working indicator: the bounds of its 2 px cells.
+    fn indicator(t: Tab, h: *Harness) ?ui.Rect {
+        var out: ?ui.Rect = null;
+        for (h.t.ctx.nodes.items, 0..) |node, ix| {
+            if (node.rect.w != 2 or node.rect.h != 2 or node.style.background == null or !t.holds(h, ix)) continue;
+            const r = node.rect;
+            out = if (out) |o| blk: {
+                const x0 = @min(o.x, r.x);
+                const y0 = @min(o.y, r.y);
+                break :blk .{ .x = x0, .y = y0, .w = @max(o.x + o.w, r.x + r.w) - x0, .h = @max(o.y + o.h, r.y + r.h) - y0 };
+            } else r;
+        }
+        return out;
+    }
+
+    /// A disc in the tab's ground drawn round the front mark, between it
+    /// and the mark behind it.
+    fn ring(t: Tab, h: *Harness, rear: u32, front: u32) ?u32 {
+        const nodes = h.t.ctx.nodes.items;
+        const f = nodes[front].rect;
+        for (nodes[rear + 1 .. front], rear + 1..) |node, ix| {
+            const bg = node.style.background orelse continue;
+            if (bg.a < 0.999 or !t.holds(h, ix)) continue;
+            const r = node.rect;
+            if (node.style.radius < r.w / 2 - 0.01) continue;
+            if (r.x <= f.x - 1.5 + 0.01 and r.y <= f.y - 1.5 + 0.01 and
+                r.x + r.w >= f.x + f.w + 1.5 - 0.01 and r.y + r.h >= f.y + f.h + 1.5 - 0.01) return @intCast(ix);
+        }
+        return null;
+    }
+};
+
+fn overlaps(a: ui.Rect, b: ui.Rect) bool {
+    const i = a.intersect(b);
+    return i.w > 0.01 and i.h > 0.01;
+}
+
+/// Codegraff Light's shell in an opaque window, under the tab track.
+fn lightTrack() ui.Color {
+    const k = theme.colors(false);
+    return themes.over(k.shell.alpha(1), k.ink(0.045));
+}
+
+/// A light opaque window with two top-row tabs: a parked split stacking a
+/// Graff chat and a Claude Code chat, and a Codex chat, both working.
+fn twoAgentStackWorking(h: *Harness) !void {
+    try h.init(false);
+    h.a.settings.applyUiMode(.zen);
+    h.a.settings.setText("surface", "opaque");
+    try replace(&h.a.chats,
+        \\[{"id":"a","title":"Cedar notes","config":{"harness":"graff"}},
+        \\ {"id":"b","title":"Updating and testing the release notes","config":{"harness":"claude-code"}},
+        \\ {"id":"c","title":"Juniper review","config":{"harness":"codex"}}]
+    );
+    h.a.splitOpening(.horizontal, "b");
+    h.a.newTab();
+    h.a.openChat("c", null);
+    try replace(&h.a.sessions,
+        \\[{"chatId":"a","status":"working"},{"chatId":"c","status":"working"}]
+    );
+    for (h.a.sessions.items) |*s| s.updated_ms = h.a.nowMs();
+    h.t.settle(2);
+}
+
+test "tab strip agent marks: a two-agent stack is two cut-out discs and the working indicator never covers a mark" {
+    var h: Harness = undefined;
+    try twoAgentStackWorking(&h);
+    defer h.deinit();
+
+    const stack = try Tab.find(&h, "Updating and testing the release notes");
+    var buf: [8]u32 = undefined;
+    const marks = stack.marks(&h, &buf);
+    try testing.expectEqual(@as(usize, 2), marks.len);
+    const nodes = h.t.ctx.nodes.items;
+    const rear = nodes[marks[0]].rect;
+    const front = nodes[marks[1]].rect;
+
+    // Two marks may overlap only on purpose: the front one cut out of the
+    // one behind it by a ring in the tab's own ground.
+    const ring = stack.ring(&h, marks[0], marks[1]);
+    if (overlaps(rear, front) and ring == null) {
+        std.debug.print("stack marks overlap by {d:.1} px with no ring between them (rear {any}, front {any})\n", .{ rear.intersect(front).w, rear, front });
+    }
+    const indicator = stack.indicator(&h) orelse return error.MissingWorkingIndicator;
+    const covers = overlaps(indicator, rear) or overlaps(indicator, front);
+    if (covers) std.debug.print("working indicator {any} overlaps a mark (rear {any}, front {any})\n", .{ indicator, rear, front });
+
+    const single = try Tab.find(&h, "Juniper review");
+    var single_buf: [8]u32 = undefined;
+    const single_marks = single.marks(&h, &single_buf);
+    try testing.expectEqual(@as(usize, 1), single_marks.len);
+    const single_mark = nodes[single_marks[0]].rect;
+    const single_indicator = single.indicator(&h) orelse return error.MissingWorkingIndicator;
+    const single_covers = overlaps(single_indicator, single_mark);
+    if (single_covers) std.debug.print("active tab's working indicator {any} overlaps its mark {any}\n", .{ single_indicator, single_mark });
+
+    try testing.expect(!overlaps(rear, front) or ring != null);
+    if (ring) |ix| {
+        const want = lightTrack();
+        const got = nodes[ix].style.background.?;
+        try testing.expectApproxEqAbs(want.r, got.r, 0.004);
+        try testing.expectApproxEqAbs(want.g, got.g, 0.004);
+        try testing.expectApproxEqAbs(want.b, got.b, 0.004);
+    }
+    try testing.expect(!covers);
+    try testing.expect(!single_covers);
+}
+
+/// A window with a parked split stacking `agents` agents (one pane each)
+/// beside an active Codex chat, in `surface`; `working` sets the stack's
+/// titled chat and the Codex chat working.
+fn stackScene(h: *Harness, dark: bool, surface: []const u8, agents: usize, working: bool) !void {
+    try h.init(dark);
+    h.a.settings.applyUiMode(.zen);
+    h.a.settings.setText("surface", surface);
+    try replace(&h.a.chats,
+        \\[{"id":"a","title":"Cedar notes","config":{"harness":"graff"}},
+        \\ {"id":"b","title":"Updating and testing the release notes","config":{"harness":"claude-code"}},
+        \\ {"id":"d","title":"Willow layout","config":{"harness":"cursor"}},
+        \\ {"id":"c","title":"Juniper review","config":{"harness":"codex"}}]
+    );
+    if (agents >= 3) h.a.splitOpening(.horizontal, "d");
+    h.a.splitOpening(.horizontal, "b");
+    h.a.newTab();
+    h.a.openChat("c", null);
+    try setWorking(h, working);
+}
+
+fn setWorking(h: *Harness, working: bool) !void {
+    try replace(&h.a.sessions, if (working)
+        \\[{"chatId":"b","status":"working"},{"chatId":"c","status":"working"}]
+    else
+        \\[]
+    );
+    for (h.a.sessions.items) |*s| s.updated_ms = h.a.nowMs();
+    h.t.settle(2);
+}
+
+const stack_title = "Updating and testing the release notes";
+
+/// What the drawn tree paints under `tab`: the window's own tint (its shell,
+/// which a frosted window's glass is tinted with, or fullscreen's black),
+/// then every ancestor's fill down to the tab's own, in order.
+fn paintedGround(h: *Harness, tab: Tab, dark: bool, frosted: bool) ui.Color {
+    const nodes = h.t.ctx.nodes.items;
+    var chain: [64]u32 = undefined;
+    var n: usize = 0;
+    var at: u32 = tab.index;
+    while (at != none and n < chain.len) : (at = nodes[at].parent) {
+        chain[n] = at;
+        n += 1;
+    }
+    const k = @import("surface_palette.zig").apply(theme.colors(dark), frosted);
+    var ground = if (h.a.view.full_screen) ui.Color.black else k.shell.alpha(1);
+    while (n > 0) {
+        n -= 1;
+        if (nodes[chain[n]].style.background) |bg| if (bg.a > 0) {
+            ground = themes.over(ground, bg);
+        };
+    }
+    return ground;
+}
+
+fn expectRingIsGround(h: *Harness, title: []const u8, dark: bool, frosted: bool) !ui.Color {
+    const tab = try Tab.find(h, title);
+    var buf: [8]u32 = undefined;
+    const marks = tab.marks(h, &buf);
+    try testing.expectEqual(@as(usize, 2), marks.len);
+    const ring = tab.ring(h, marks[0], marks[1]) orelse return error.MissingMarkRing;
+    const got = h.t.ctx.nodes.items[ring].style.background.?;
+    const want = paintedGround(h, tab, dark, frosted);
+    if (@abs(want.r - got.r) > 0.004 or @abs(want.g - got.g) > 0.004 or @abs(want.b - got.b) > 0.004) {
+        std.debug.print("ring {any} is not the tab's ground {any} (dark {}, frosted {}, full screen {})\n", .{ got, want, dark, frosted, h.a.view.full_screen });
+        return error.RingIsNotTheGround;
+    }
+    return got;
+}
+
+test "tab strip agent marks: the ring between two marks is the tab's own ground, inactive, hovered and active, light and dark, opaque and frosted" {
+    for ([_]bool{ false, true }) |dark| for ([_][]const u8{ "opaque", "frosted" }) |surface| {
+        const frosted = std.mem.eql(u8, surface, "frosted");
+        var h: Harness = undefined;
+        try stackScene(&h, dark, surface, 2, true);
+        defer h.deinit();
+
+        const resting = try expectRingIsGround(&h, stack_title, dark, frosted);
+
+        const r = (try Tab.find(&h, stack_title)).rect(&h);
+        h.t.moveTo(r.x + r.w / 2, r.y + r.h / 2);
+        h.t.advance(0.5);
+        h.t.settle(1);
+        const hovered = try expectRingIsGround(&h, stack_title, dark, frosted);
+        try testing.expect(!std.meta.eql(resting, hovered));
+
+        // Active: the split's tabs over its pane headings.
+        h.t.moveTo(1, 400);
+        h.a.showTab(0);
+        h.t.settle(2);
+        h.revealWorkspaceTabs();
+        const active = try expectRingIsGround(&h, stack_title, dark, frosted);
+        try testing.expect(!std.meta.eql(resting, active));
+
+        // Fullscreen's revealed tab row, parked and over black.
+        h.a.showTab(1);
+        h.a.setFullScreen(true);
+        h.t.settle(2);
+        h.t.moveTo(600, 2);
+        h.t.settle(2);
+        try testing.expect(h.a.view.fs_top_peek);
+        _ = try expectRingIsGround(&h, stack_title, true, false);
+    };
+}
+
+test "tab strip agent marks: the working indicator sits in its own box on the marks' centre line, at 3:1 on the tab" {
+    for ([_]bool{ false, true }) |dark| for ([_]bool{ false, true }) |reduced| {
+        var h: Harness = undefined;
+        try stackScene(&h, dark, "opaque", 2, true);
+        defer h.deinit();
+        h.t.ctx.reduced_motion = reduced;
+        h.t.advance(0.6);
+        h.t.settle(1);
+        for ([_][]const u8{ stack_title, "Juniper review" }) |title| {
+            const tab = try Tab.find(&h, title);
+            const tab_rect = tab.rect(&h);
+            var buf: [8]u32 = undefined;
+            const marks = tab.marks(&h, &buf);
+            const indicator = tab.indicator(&h) orelse return error.MissingWorkingIndicator;
+            const nodes = h.t.ctx.nodes.items;
+            for (marks) |m| {
+                const mark = nodes[m].rect;
+                try testing.expect(!overlaps(indicator, mark));
+                try testing.expect(indicator.x >= mark.x + mark.w);
+                try testing.expectApproxEqAbs(mark.y + mark.h / 2, indicator.y + indicator.h / 2, 0.5);
+            }
+            try testing.expect(indicator.x + indicator.w <= tab.title.x);
+            try testing.expect(indicator.y >= tab_rect.y and indicator.y + indicator.h <= tab_rect.y + tab_rect.h);
+            // Its brightest cell, the head of the wave, reads at 3:1 on the
+            // tab's own ground.
+            const ground = paintedGround(&h, tab, dark, false);
+            var head: ?ui.Color = null;
+            for (nodes, 0..) |node, ix| {
+                if (node.rect.w != 2 or node.rect.h != 2 or !tab.holds(&h, ix)) continue;
+                const bg = node.style.background orelse continue;
+                if (head == null or bg.a > head.?.a) head = bg;
+            }
+            try testing.expect(head.?.a > 0.99);
+            try testing.expect(theme.contrast(head.?, ground) >= 3);
+        }
+        if (reduced) {
+            // Reduced motion: the wave holds still.
+            const before = (try Tab.find(&h, "Juniper review")).indicator(&h).?;
+            var cells: [6]ui.Color = undefined;
+            collectCells(&h, try Tab.find(&h, "Juniper review"), &cells);
+            h.t.advance(1.3);
+            h.t.settle(1);
+            var later: [6]ui.Color = undefined;
+            collectCells(&h, try Tab.find(&h, "Juniper review"), &later);
+            try testing.expectEqual(before, (try Tab.find(&h, "Juniper review")).indicator(&h).?);
+            for (cells, later) |x, y| try testing.expect(std.meta.eql(x, y));
+        }
+    };
+}
+
+fn collectCells(h: *Harness, tab: Tab, out: *[6]ui.Color) void {
+    var n: usize = 0;
+    for (h.t.ctx.nodes.items, 0..) |node, ix| {
+        if (node.rect.w != 2 or node.rect.h != 2 or !tab.holds(h, ix) or n == out.len) continue;
+        out[n] = node.style.background orelse continue;
+        n += 1;
+    }
+}
+
+test "tab strip agent marks: a stack's count follows its marks, and more than two agents still show two marks" {
+    for ([_]usize{ 2, 3 }) |agents| {
+        var h: Harness = undefined;
+        try stackScene(&h, false, "opaque", agents, false);
+        defer h.deinit();
+        const tab = try Tab.find(&h, stack_title);
+        var buf: [8]u32 = undefined;
+        const marks = tab.marks(&h, &buf);
+        try testing.expectEqual(@as(usize, 2), marks.len);
+        const nodes = h.t.ctx.nodes.items;
+        var marks_end: f32 = 0;
+        var mark_mid: f32 = 0;
+        for (marks) |m| {
+            marks_end = @max(marks_end, nodes[m].rect.x + nodes[m].rect.w);
+            mark_mid = nodes[m].rect.y + nodes[m].rect.h / 2;
+        }
+        const label = if (agents == 3) "3" else "2";
+        var count: ?ui.Rect = null;
+        for (nodes, 0..) |node, ix| switch (node.content) {
+            .text => |tx| if (std.mem.eql(u8, tx.str, label) and tab.holds(&h, ix)) {
+                count = node.rect;
+            },
+            else => {},
+        };
+        const c = count orelse return error.MissingStackCount;
+        const parts = @import("tab_parts.zig");
+        // Directly after the marks, on their line, before the title.
+        try testing.expectApproxEqAbs(marks_end + parts.part_gap, c.x, 0.5);
+        try testing.expectApproxEqAbs(mark_mid, c.y + c.h / 2, 1);
+        try testing.expect(c.x + c.w < tab.title.x);
+        // Its name says what it counts.
+        h.t.moveTo(c.x + c.w / 2, c.y + c.h / 2);
+        h.t.advance(0.8);
+        const tip = h.t.tooltipText() orelse return error.MissingCountTooltip;
+        var want: [32]u8 = undefined;
+        try testing.expectEqualStrings(try std.fmt.bufPrint(&want, "{d} panes", .{agents}), tip);
+    }
+}
+
+test "tab strip agent marks: the title keeps its place and width as work starts and stops, clear of the marks, count and close" {
+    var h: Harness = undefined;
+    try stackScene(&h, false, "opaque", 3, false);
+    defer h.deinit();
+    const titles = [_][]const u8{ stack_title, "Juniper review" };
+    var idle: [2]struct { title: ui.Rect, tab: ui.Rect } = undefined;
+    for (titles, &idle) |title, *out| {
+        const tab = try Tab.find(&h, title);
+        out.* = .{ .title = tab.title, .tab = tab.rect(&h) };
+    }
+    for ([_]bool{ true, false, true }) |working| {
+        try setWorking(&h, working);
+        for (titles, idle) |title, was| {
+            const now = try Tab.find(&h, title);
+            try testing.expectApproxEqAbs(was.title.x, now.title.x, 0.01);
+            try testing.expectApproxEqAbs(was.title.w, now.title.w, 0.01);
+            try testing.expectApproxEqAbs(was.tab.x, now.rect(&h).x, 0.01);
+            try testing.expectApproxEqAbs(was.tab.w, now.rect(&h).w, 0.01);
+        }
+    }
+    // The long title is cut at its end, inside the room the parts leave.
+    const stack = try Tab.find(&h, stack_title);
+    const nodes = h.t.ctx.nodes.items;
+    const text = for (nodes, 0..) |node, ix| switch (node.content) {
+        .text => |tx| if (std.mem.endsWith(u8, tx.str, "…") and stack.holds(&h, ix)) break tx.str,
+        else => {},
+    } else return error.TitleNotCut;
+    try testing.expect(std.mem.startsWith(u8, stack_title, text[0 .. text.len - "…".len]));
+    const r = stack.rect(&h);
+    try testing.expect(stack.title.x + stack.title.w <= r.x + r.w - 8 + 0.01);
+    var buf: [8]u32 = undefined;
+    for (stack.marks(&h, &buf)) |m| try testing.expect(nodes[m].rect.x + nodes[m].rect.w <= stack.title.x);
+
+    // The active tab's close keeps its own room after the title.
+    const single = try Tab.find(&h, "Juniper review");
+    const close = for (nodes, 0..) |node, ix| switch (node.content) {
+        .image => |im| if (im.source == .encoded and std.mem.eql(u8, im.source.encoded, @import("icons_svg").get("close")) and single.holds(&h, ix)) break node.rect,
+        else => {},
+    } else return error.MissingClose;
+    try testing.expect(single.title.x + single.title.w <= close.x);
+}
