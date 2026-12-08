@@ -1223,11 +1223,28 @@ test "activity card preview a picture whose size is known opens at its own heigh
     }
 }
 
-test "activity card preview a picture arriving late settles once, smoothly, and moves nothing above it" {
-    // Second round (AC-F6b): opened before the picture's size is known, the
-    // stage is the placeholder's height; when the picture comes it settles
-    // to the picture's own height over the 140 ms fold (snapping under
-    // reduced motion). Rows above never move; what is below moves once.
+/// What lies under the activity card in the transcript: its bottom edge,
+/// then the footer, the subagent row and the answer.
+const Under = struct { card_bottom: f32, access: f32, subagent: f32, answer: f32 };
+
+fn under(f: *Fixture) !Under {
+    const c = try mixedCard(f);
+    return .{
+        .card_bottom = c.y + c.h,
+        .access = (f.t.findText("Tool access") orelse return error.ToolAccessMissing).y,
+        .subagent = (f.t.findText("Audit synthetic icons") orelse return error.SubagentRowMissing).y,
+        .answer = (f.t.findText("The synthetic flow is checked.") orelse return error.AnswerMissing).y,
+    };
+}
+
+test "activity card preview a picture arriving late settles once, smoothly, keeping the card's bottom and all below it still" {
+    // Third round (AC-F6b). The transcript is bottom-anchored (its column
+    // justifies to the end and follows it), so when the placeholder settles
+    // to the picture's height, the card's bottom edge and everything under
+    // it stay where they are and the rows above move: once, in one
+    // direction, over the 140 ms fold (on the first frame under reduced
+    // motion). Inside the card the image row, picture and caption keep
+    // their order and spacing.
     for ([_]bool{ false, true }) |reduced| {
         var f: Fixture = undefined;
         try f.init(.{ .image = .fixture });
@@ -1236,6 +1253,7 @@ test "activity card preview a picture arriving late settles once, smoothly, and 
         try toggleShot(&f);
         f.t.ctx.reduced_motion = reduced;
         const waiting = try layout(&f);
+        const still = try under(&f);
         var buf: [4]u32 = undefined;
         try testing.expectEqual(@as(usize, 0), rastersIn(&f.t, try mixedCard(&f), &buf).len);
         try testing.expect(!f.t.containsText("Couldn't load this image"));
@@ -1244,22 +1262,55 @@ test "activity card preview a picture arriving late settles once, smoothly, and 
         try testing.expect(placeholder > 0);
         try testing.expect(waiting.below - (waiting.shot.y + waiting.shot.h) >= placeholder);
         _ = f.a.engine.pump();
-        var samples: [40]f32 = undefined;
-        for (&samples) |*sample| {
+        // Each frame: where the image row is (everything above it moves
+        // with it), and the picture's and caption's offsets from it.
+        var tops: [40]f32 = undefined;
+        var offsets: [40]?[2]f32 = undefined;
+        for (&tops, &offsets) |*top, *offset| {
             f.t.frame();
+            // Nothing under the card's top part moves: its bottom, the footer,
+            // the subagent row, the answer.
+            const now_under = try under(&f);
+            inline for (.{ "card_bottom", "access", "subagent", "answer" }) |field| {
+                try testing.expectApproxEqAbs(@field(still, field), @field(now_under, field), 0.5);
+            }
             const now = try layout(&f);
-            try expectAboveStill(waiting, now);
-            sample.* = now.below;
+            top.* = now.shot.y;
+            // The rows above the image row ride with it, row for row.
+            for (waiting.above, now.above) |was, is| {
+                if (was) |w| {
+                    const i = is orelse return error.RowAboveMissing;
+                    try testing.expectApproxEqAbs(w.y - waiting.shot.y, i.y - now.shot.y, 0.01);
+                }
+            }
+            offset.* = null;
+            const pics = rastersIn(&f.t, try mixedCard(&f), &buf);
+            const cap = f.t.findText("240 × 120 · 548 bytes");
+            if (pics.len == 1 and cap != null) {
+                const pic = f.node(pics[0]).rect;
+                // Order: row, then picture, then caption.
+                try testing.expect(pic.y >= now.shot.y + now.shot.h - 0.5);
+                try testing.expect(cap.?.y >= pic.y + pic.h - 0.5);
+                offset.* = .{ pic.y - now.shot.y, cap.?.y - now.shot.y };
+            }
         }
-        const final = samples[samples.len - 1];
-        // Settled to the picture's own height: no empty band.
+        const final = tops[tops.len - 1];
+        // Settled to the picture's own height: no empty band above the
+        // card's (unmoved) bottom.
         const cap = captionBottom(&f) orelse return error.PreviewCaptionMissing;
-        try testing.expect(final - cap <= card.preview_gap + 4);
-        try testing.expect(final < waiting.below);
+        try testing.expect(still.card_bottom - cap <= card.preview_gap + 4);
+        // The stage shrank, so the rows above came down.
+        try testing.expect(final > waiting.shot.y);
+        // Spacing inside the card is the same in every frame that drew the picture.
+        const settled_offset = offsets[offsets.len - 1] orelse return error.PreviewMissing;
+        for (offsets) |o| if (o) |v| {
+            try testing.expectApproxEqAbs(settled_offset[0], v[0], 0.01);
+            try testing.expectApproxEqAbs(settled_offset[1], v[1], 0.01);
+        };
         // Once, in one direction, within the fold's time.
-        for (1..samples.len) |i| try testing.expect(samples[i] <= samples[i - 1] + 0.01);
-        var settled_at: usize = samples.len;
-        for (samples, 0..) |v, i| if (@abs(v - final) < 0.01) {
+        for (1..tops.len) |i| try testing.expect(tops[i] >= tops[i - 1] - 0.01);
+        var settled_at: usize = tops.len;
+        for (tops, 0..) |v, i| if (@abs(v - final) < 0.01) {
             settled_at = i;
             break;
         };
@@ -1269,7 +1320,7 @@ test "activity card preview a picture arriving late settles once, smoothly, and 
             // 140 ms at 60 frames a second, with a frame or two to start.
             try testing.expect(settled_at <= 14);
             var between = false;
-            for (samples[0..settled_at]) |v| if (v < waiting.below - 0.5 and v > final + 0.5) {
+            for (tops[0..settled_at]) |v| if (v > waiting.shot.y + 0.5 and v < final - 0.5) {
                 between = true;
             };
             try testing.expect(between);
