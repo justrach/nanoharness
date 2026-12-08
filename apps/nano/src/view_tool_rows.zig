@@ -1,11 +1,11 @@
-//! Task-tree chrome shared by tool rows: desktop geometry, results and
-//! bounded motion. The SVG elbow cache has only 33 possible paths.
+//! Chrome shared by the activity card's rows (view_tool_tree.zig): the
+//! disclosure chevron, result metadata, the group's summary line and
+//! one-line text cut at its end or in its middle.
 const std = @import("std");
 const ui = @import("nanoui").ui;
 const rows = @import("tool_rows.zig");
 const kit = @import("view_kit.zig");
 const theme = @import("theme.zig");
-const icons = @import("icons.zig");
 const tr = @import("transcript.zig");
 
 /// The disclosure rotates over 140ms; both sizes share 17 cached SVGs.
@@ -24,8 +24,8 @@ pub fn counts(c: *ui.Context, k: theme.Colors, additions: u64, deletions: u64) v
 pub fn countsCompact(c: *ui.Context, k: theme.Colors, additions: u64, deletions: u64, compact: bool) void {
     const box = ui.div(c).row().gap(if (compact) 3 else 6).itemsCenter();
     defer box.end();
-    if (additions > 0) ui.text(c, c.print("+{d}", .{additions}), kit.style(c, 11, 18, .{ .tabular = true, .color = k.success }));
-    if (deletions > 0) ui.text(c, c.print("−{d}", .{deletions}), kit.style(c, 11, 18, .{ .tabular = true, .color = k.danger }));
+    if (additions > 0) ui.text(c, c.print("+{d}", .{additions}), kit.style(c, 11, 18, .{ .tabular = true, .color = k.diff_add }));
+    if (deletions > 0) ui.text(c, c.print("−{d}", .{deletions}), kit.style(c, 11, 18, .{ .tabular = true, .color = k.diff_del }));
 }
 
 pub fn trail(c: *ui.Context, k: theme.Colors, result: rows.Result, opacity: f32) void {
@@ -59,71 +59,6 @@ pub fn trailCompact(c: *ui.Context, k: theme.Colors, result: rows.Result, opacit
     }
 }
 
-/// Paint only the rightmost 112 points, leaving result/chevron columns
-/// unobscured and the long command clipped before them.
-pub fn wash(c: *ui.Context, k: theme.Colors, result: rows.Result, width: f32, height: f32, progress: f32) void {
-    if (!result.washed()) return;
-    const color = k.success;
-    const w = @min(rows.wash_width, width);
-    const box = ui.div(c).row().absolute().offset(@max(width - w, 0), 0).size(w, height).rounded(8).clip().motion(.{ .opacity = progress });
-    defer box.end();
-    // A single cached path/image, not one layout node per dither cell.
-    _ = ui.svg(c, .{ .key = "tool-result-wash", .bytes = @embedFile("tool_wash.svg"), .size = rows.wash_width, .color = color });
-    if (progress < 1 and !c.reduced_motion) kit.loaderFrame(c, 1.0 / 30.0);
-}
-
-/// Rounded 6-point elbow, trunk x=12.5, branch end x=28, glyph x=32.
-/// Continuation includes expanded details; it belongs to the preceding
-/// row, but is timed to the next arrival.
-pub fn rail(c: *ui.Context, k: theme.Colors, icon: icons.Name, failed: bool, height: f32, progress: f32, next: ?f32, predecessor: bool) void {
-    const parts = rows.connectorParts(progress, predecessor);
-    const color = k.wash(0.12);
-    const rail_box = ui.div(c).column().w(rows.gutter).h(height);
-    defer rail_box.end();
-    const continuation = if (next) |p| std.math.clamp(p / 0.45, 0, 1) else 0;
-    const incoming = if (parts.incoming >= 1 and continuation > 0) 10 + @max(height - 10, 0) * continuation else 10 * parts.incoming;
-    _ = c.leaf(.{ .absolute = true, .offset = .{ .x = 12, .y = 0 }, .width = .{ .px = 1 }, .height = .{ .px = incoming }, .background = color }, .none, null);
-    if (parts.branch > 0) {
-        const box = ui.div(c).row().absolute().offset(12, 10).size(16, 16);
-        defer box.end();
-        const tick: u32 = @intFromFloat(@round(parts.branch * 32));
-        _ = ui.svg(c, .{ .key = c.print("tool-tree-elbow-{d}", .{tick}), .bytes = elbow(c, @as(f32, @floatFromInt(tick)) / 32), .size = 16, .color = color });
-    }
-    {
-        const box = ui.div(c).row().absolute().offset(32, 8).motion(.{ .opacity = parts.branch });
-        defer box.end();
-        icons.icon(c, icon, 16, if (failed) k.danger else k.muted, 0);
-    }
-}
-
-const Point = struct { x: f32, y: f32 };
-fn distance(a: Point, b: Point) f32 {
-    return @sqrt((a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y));
-}
-
-fn elbow(c: *ui.Context, progress: f32) []const u8 {
-    var points: [26]Point = undefined;
-    for (0..25) |i| {
-        const t = @as(f32, @floatFromInt(i)) / 24;
-        points[i] = .{ .x = 0.5 + 6 * t * t, .y = 6 * (2 * t - t * t) };
-    }
-    points[25] = .{ .x = 16, .y = 6 };
-    var length: f32 = 0;
-    for (points[0..25], points[1..]) |a, b| length += distance(a, b);
-    var left = length * progress;
-    var out: std.ArrayList(u8) = .empty;
-    out.appendSlice(c.alloc(), "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 16 16\"><path fill=\"none\" stroke=\"black\" stroke-width=\"1\" d=\"M0.5 0") catch return "";
-    for (points[0..25], points[1..]) |a, b| {
-        const d = distance(a, b);
-        const t = @min(left / @max(d, 0.0001), 1);
-        out.print(c.alloc(), " L{d:.3} {d:.3}", .{ a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t }) catch return "";
-        left -= d;
-        if (left <= 0) break;
-    }
-    out.appendSlice(c.alloc(), "\"/></svg>") catch return "";
-    return out.items;
-}
-
 pub fn summary(c: *ui.Context, k: theme.Colors, stats: []const tr.Stat) void {
     const line = ui.div(c).row().h(22).gap(12).itemsCenter().clip();
     defer line.end();
@@ -146,9 +81,11 @@ pub fn summary(c: *ui.Context, k: theme.Colors, stats: []const tr.Stat) void {
     }
 }
 
-/// Slower desktop 3.4s title shimmer (not the per-file scramble clock).
+/// A group's one quiet summary line (DESIGN.md quiet list, rule 5): 13 px
+/// in `muted`, `text` while pointed at, with a slow 3.4 s shimmer while its
+/// calls run.
 pub fn title(c: *ui.Context, k: theme.Colors, full: []const u8, parts: []const tr.Part, active: bool, hot: bool, max_w: f32) void {
-    const st = kit.style(c, 15, 18, .{ .color = if (hot) k.text else k.muted });
+    const st = kit.style(c, kit.type_body, 18, .{ .color = if (hot) k.text else k.muted });
     const overflow = c.text.width(full, st) > max_w;
     // A half-visible count ("read 5…") is ambiguous. Use a complete shorter
     // summary at split widths and keep the full breakdown on hover.
@@ -185,4 +122,66 @@ pub fn title(c: *ui.Context, k: theme.Colors, full: []const u8, parts: []const t
     }
     ui.richText(c, text, spans.items, st);
     kit.loaderFrame(c, 1.0 / 15.0);
+}
+
+/// `s` on one line at most `max_w` wide, cut in the middle so both ends
+/// show ("synthetic-onb…diagram-v2.png"). The start keeps the larger share
+/// and at least its first three characters; the end keeps a short file
+/// extension whole when there is room for it.
+pub fn middleEllipsized(c: *ui.Context, s: []const u8, st: ui.TextStyle, max_w: f32) []const u8 {
+    if (max_w <= 0) return "";
+    if (c.text.width(s, st) <= max_w) return s;
+    const view = std.unicode.Utf8View.init(s) catch return kit.ellipsized(c, s, st, max_w);
+    // Codepoint boundaries and their running widths.
+    var bounds: std.ArrayList(usize) = .empty;
+    var widths: std.ArrayList(f32) = .empty;
+    bounds.append(c.alloc(), 0) catch return kit.ellipsized(c, s, st, max_w);
+    widths.append(c.alloc(), 0) catch return kit.ellipsized(c, s, st, max_w);
+    var it = view.iterator();
+    var at: usize = 0;
+    var total: f32 = 0;
+    while (it.nextCodepointSlice()) |cp| {
+        at += cp.len;
+        total += c.text.width(cp, st);
+        bounds.append(c.alloc(), at) catch return kit.ellipsized(c, s, st, max_w);
+        widths.append(c.alloc(), total) catch return kit.ellipsized(c, s, st, max_w);
+    }
+    const n_all = bounds.items.len - 1;
+    const budget = max_w - c.text.width("…", st);
+    const ext = extensionLen(s, bounds.items);
+    var n = n_all;
+    while (n > 0) {
+        n -= 1;
+        const plan = middlePlan(n, ext);
+        const w = widths.items[plan.head] + (total - widths.items[n_all - plan.tail]);
+        if (w > budget) continue;
+        const out = c.print("{s}…{s}", .{ s[0..bounds.items[plan.head]], s[bounds.items[n_all - plan.tail]..] });
+        // Shaping can differ from summed widths; step down until it fits.
+        if (c.text.width(out, st) <= max_w) return out;
+    }
+    return "…";
+}
+
+/// How `n` kept characters split around the cut: the start keeps the larger
+/// share (at least three when there are three), the end a short extension
+/// of `ext` characters whole when the start can still keep three.
+pub fn middlePlan(n: usize, ext: usize) struct { head: usize, tail: usize } {
+    var head = @max((n * 3 + 4) / 5, @min(n, 3));
+    var tail = n - head;
+    if (ext > 0 and tail < ext and n >= ext + 3) {
+        tail = ext;
+        head = n - ext;
+    }
+    return .{ .head = head, .tail = tail };
+}
+
+/// Characters in a short extension at the end of `s` (".png" is 4), or 0.
+fn extensionLen(s: []const u8, bounds: []const usize) usize {
+    const dot = std.mem.lastIndexOfScalar(u8, s, '.') orelse return 0;
+    if (dot == 0 or s.len - dot > 8 or std.mem.indexOfAny(u8, s[dot..], "/\\ ") != null) return 0;
+    var n: usize = 0;
+    for (bounds) |b| {
+        if (b > dot) n += 1;
+    }
+    return n;
 }
