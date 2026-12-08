@@ -57,6 +57,8 @@ test {
     _ = @import("parity.zig");
     _ = @import("app_files.zig");
     _ = @import("tests_file_editor.zig");
+    _ = @import("tests_ui_file_preview.zig");
+    _ = @import("file_preview.zig");
     _ = @import("queue.zig");
     _ = @import("app_queue.zig");
     _ = @import("chat_mode.zig");

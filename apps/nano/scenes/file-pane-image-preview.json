@@ -1,0 +1,128 @@
+{
+  "width": 1200,
+  "height": 780,
+  "dark": true,
+  "spaces": [
+    {
+      "id": "synthetic-space",
+      "deviceId": "synthetic-device",
+      "path": "/synthetic/video_x",
+      "gitDetected": true,
+      "createdAt": "2026-11-01T00:00:00Z"
+    }
+  ],
+  "chats": [
+    {
+      "id": "synthetic",
+      "deviceId": "synthetic-device",
+      "title": "Synthetic end card",
+      "cwd": "/synthetic/video_x",
+      "spaceId": "synthetic-space",
+      "archived": false,
+      "config": {
+        "harness": "graff",
+        "model": "synthetic-model",
+        "reasoning": null,
+        "modelOptions": {},
+        "sandbox": "workspace-write"
+      },
+      "createdAt": "2026-11-01T00:00:00Z",
+      "lastMessageAt": "2026-11-01T00:00:00Z"
+    }
+  ],
+  "open": "synthetic",
+  "transcripts": {
+    "synthetic": [
+      {
+        "id": "prompt",
+        "role": "user",
+        "createdAt": 1793491200000,
+        "deviceId": "synthetic-device",
+        "parts": [
+          {
+            "id": "text",
+            "kind": "text",
+            "text": "Check the synthetic end card"
+          }
+        ]
+      },
+      {
+        "id": "reply",
+        "role": "assistant",
+        "status": "complete",
+        "durationMs": 2000,
+        "createdAt": 1793491202000,
+        "deviceId": "synthetic-device",
+        "parts": [
+          {
+            "id": "read-card",
+            "kind": "tool",
+            "call": {
+              "kind": "readFile",
+              "path": "/synthetic/video_x/work/exports/renders/assets/07_end_card.png"
+            },
+            "resolved": true,
+            "output": "(image)"
+          },
+          {
+            "id": "answer",
+            "kind": "text",
+            "text": "The synthetic end card is ready."
+          }
+        ]
+      }
+    ]
+  },
+  "replies": {
+    "ReadWorkspaceFile": {
+      "checkoutId": "synthetic-checkout",
+      "path": "work/exports/renders/assets/07_end_card.png",
+      "contentHash": "synthetic-hash",
+      "size": 503,
+      "encoding": "binary",
+      "readOnlyReason": "binary",
+      "truncated": false
+    },
+    "ReadWorkspaceImage": {
+      "checkoutId": "synthetic-checkout",
+      "contentHash": "synthetic-hash",
+      "mimeType": "image/png",
+      "data": "iVBORw0KGgoAAAANSUhEUgAAAPAAAACHCAIAAACnEEO8AAABvklEQVR42u3csQ2CUBSFYcagNo5AYeIa1jQs8SahdgSHsLB2CBuGeLbUhEvCfV/yT3Dy1afrLzcpTZ0JBLQEtAS0BLSAXnUdHtIpAlpAS0BLQEtAC2igBbQEtAS0BLSABlpAS0BLQEtAC2igBbQEtAS0BLSABlpAS0BLQEtAC2igBbQEtAS0BLSAloCWgJaAloAW0BLQEtAS0AIaaAEtAS0B3WhlrkEBDTTQQAtooAU00EADDTTQQAtooAU00AIaaKCBBhpooAU00AIaaKCBBhpooIEGGmgBDbSABjq68f0MCmiggQYaaKCBBhroDS1TCQpooIEGGmiggQYaaKCBBhpooIEGGmiggQYaaKCBBhpooIEGGmiggQYaaKCBBhpooIEGGmiggQYaaKCBBhpooIFOCbq+7kEBDTTQQAMNNNBAAw000EADDTTQQAMNNNBAAw000EADDTTQQAMNNNBAAw000EADDTTQQAMNNNBAAw000EADDTTQQAMNNNBAAw000EADDTTQQAMNNNBAA30Q6M/3J+0e0AK61W87ZQpoAS0BLQEtAS2ggRbQEtAS0BLQAhpoAS0BLQEtAS2ggVZq0NJ5A1pAS0BLQEtAq+H+icExMzkQwz8AAAAASUVORK5CYII=",
+      "nextOffset": 503,
+      "size": 503,
+      "done": true
+    }
+  },
+  "steps": [
+    {
+      "click": "Worked for 2s"
+    },
+    {
+      "click": "07_end_card.png"
+    },
+    {
+      "wait": 0.5
+    },
+    {
+      "snap": "window"
+    },
+    {
+      "hover": [900, 110]
+    },
+    {
+      "wait": 1
+    },
+    {
+      "snap": "window-path-hover"
+    },
+    {
+      "press": "ctrl+cmd+f"
+    },
+    {
+      "wait": 1
+    },
+    {
+      "snap": "fullscreen"
+    }
+  ]
+}
