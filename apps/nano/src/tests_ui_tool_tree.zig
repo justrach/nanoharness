@@ -277,6 +277,40 @@ test "expanded tree results live beside the command, not in a duplicate list" {
     try testing.expect(!h.t.hasText("Tool access"));
 }
 
+test "the passed result is a soft success tint behind same-hue words, not a solid fill" {
+    const theme = @import("theme.zig");
+    const kit = @import("view_kit.zig");
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    // Codegraff Dark, the appearance whose solid pill shouted.
+    h.a.dark = true;
+    try h.click(summary);
+    const k = theme.colors(true);
+    for (h.t.ctx.nodes.items) |node| switch (node.content) {
+        .text => |value| if (std.mem.eql(u8, value.str, "48 passed")) {
+            const ink = value.style.color orelse return error.MissingTextColor;
+            const fill = h.t.ctx.nodes.items[node.parent].style.background orelse return error.MissingPillFill;
+            // DESIGN.md "Status and tag chips": never a solid saturated fill.
+            try testing.expect(fill.a < 1);
+            try testing.expectEqual(kit.chipColors(k, .success).fill, fill);
+            try testing.expectEqual(kit.chipColors(k, .success).ink, ink);
+            break;
+        },
+        else => {},
+    } else return error.TextMissing;
+    // Legible on the chip as the row lays it over the content plane, in
+    // both Codegraff appearances.
+    for ([_]bool{ false, true }) |dark| {
+        const kk = theme.colors(dark);
+        const tone = kit.chipColors(kk, .success);
+        for ([_]ui.Color{ kk.background, kk.raised }) |ground| {
+            const chip = @import("themes.zig").over(ground, tone.fill);
+            try testing.expect(theme.contrast(tone.ink, chip) >= 4.5);
+        }
+    }
+}
+
 test "access map opens from the footer and shows real call input and output" {
     var h: Harness = undefined;
     try h.init();

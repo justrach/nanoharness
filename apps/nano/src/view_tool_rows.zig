@@ -49,22 +49,14 @@ pub fn trailCompact(c: *ui.Context, k: theme.Colors, result: rows.Result, opacit
         .summary => |text| ui.text(c, text, kit.style(c, 11, 18, .{ .color = k.muted })),
         .diff => |d| countsCompact(c, k, d.additions, d.deletions, compact),
         .passed => |text| {
-            const color = k.success;
-            const pill = ui.div(c).row().h(if (compact) 16 else 18).px(if (compact) 4 else 6).itemsCenter().rounded(if (compact) 4 else 5).bg(color);
+            // A status pill: the success hue's soft tint behind same-hue
+            // words (`kit.chipColors`), never a solid saturated fill.
+            const tone = kit.chipColors(k, .success);
+            const pill = ui.div(c).row().h(if (compact) 16 else 18).px(if (compact) 4 else 6).itemsCenter().rounded(if (compact) 4 else 5).bg(tone.fill);
             defer pill.end();
-            // WCAG luminance comparison, as desktop's fg_on(color).
-            const on = foreground(color);
-            ui.text(c, text, kit.style(c, if (compact) 10 else 11, if (compact) 16 else 18, .{ .weight = .semibold, .color = on }));
+            ui.text(c, text, kit.style(c, if (compact) 10 else 11, if (compact) 16 else 18, .{ .weight = .medium, .color = tone.ink }));
         },
     }
-}
-
-fn foreground(bg: ui.Color) ui.Color {
-    const channels = [_]f32{ bg.r, bg.g, bg.b };
-    const weights = [_]f32{ 0.2126, 0.7152, 0.0722 };
-    var l: f32 = 0;
-    for (channels, weights) |v, w| l += w * (if (v <= 0.04045) v / 12.92 else std.math.pow(f32, (v + 0.055) / 1.055, 2.4));
-    return .hex(if (1.05 / (l + 0.05) >= (l + 0.05) / 0.05) 0xffffff else 0x000000);
 }
 
 /// Paint only the rightmost 112 points, leaving result/chevron columns

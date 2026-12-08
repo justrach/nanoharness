@@ -341,14 +341,14 @@
             "card": "#1A1816",
             "dialog": "#1A1816",
             "overlay": "#1A1816",
-            "hover": "#443424",
-            "active": "#443424",
-            "border": "#634e48",
-            "borderStrong": "#7f6e69",
-            "text": "#FAF8F3",
+            "hover": "#30271e",
+            "active": "#30271e",
+            "border": "#524b45",
+            "borderStrong": "#6e655e",
+            "text": "#E6E1D8",
             "textMuted": "#B4A99F",
-            "textFaint": "#B4A99F",
-            "solid": "#FAF8F3",
+            "textFaint": "#9E948A",
+            "solid": "#E6E1D8",
             "onSolid": "#000000",
             "danger": "#b98086",
             "dangerMuted": "#c7969b",
@@ -357,7 +357,7 @@
             "success": "#8ec3c5",
             "successMuted": "#a7ccce",
             "input": "#1A1816",
-            "cursor": "#FAF8F366",
+            "cursor": "#E6E1D866",
             "diffAdd": "#8ec3c5",
             "diffDelete": "#b98086",
             "diffHunk": "#ED872314"
@@ -368,7 +368,7 @@
             "chip": "#F5D8BF",
             "wash": "#ED872347",
             "on": "#000000",
-            "selection": "#ED872347",
+            "selection": "#ED87232B",
             "caret": "#F78B2C",
             "activity": "#ED8723",
             "glyph": [
@@ -393,21 +393,21 @@
             "macro": "#ede1fd",
             "number": "#f8fdff",
             "operator": "#ede1fd",
-            "parameter": "#faf8f3",
-            "property": "#faf8f3",
+            "parameter": "#e6e1d8",
+            "property": "#e6e1d8",
             "punctuation": "#babbc4",
             "string": "#bbe0e0",
             "stringSpecial": "#f8fdff",
             "tag": "#b98086",
             "type": "#edf2ff",
             "typeBuiltin": "#edf2ff",
-            "variable": "#faf8f3",
+            "variable": "#e6e1d8",
             "variableSpecial": "#ede1fd"
           },
           "terminal": {
             "background": "#000000",
-            "foreground": "#FAF8F3",
-            "selection": "#ED872347",
+            "foreground": "#E6E1D8",
+            "selection": "#ED87232B",
             "ansi": [
               "#000000",
               "#b98086",
@@ -416,7 +416,7 @@
               "#ED8723",
               "#ede1fd",
               "#bbe0e0",
-              "#FAF8F3",
+              "#E6E1D8",
               "#B4A99F",
               "#c7969b",
               "#a7ccce",
@@ -424,15 +424,15 @@
               "#f6bd8c",
               "#edf2ff",
               "#b5cce4",
-              "#FAF8F3"
+              "#F0ECE5"
             ]
           },
           "source": {
             "format": "native-palette; Flame robin orange on true black; default dark",
             "url": "https://github.com/justrach/nanoharness",
-            "revision": "codegraff-dark-flame-robin-v1",
+            "revision": "codegraff-dark-flame-robin-v2",
             "license": "Harness LICENSE (modified AGPL-3.0)",
-            "assetHash": "sha256:78273c8045794ee9c19cf5cc4ee9ecbebffee05f29d2abca7475d68722b07ca5"
+            "assetHash": "sha256:5e0be6788b1a95295235a77c1cc81fc861e723d4a00e08e490878a931aa62580"
           }
         }
       ]
