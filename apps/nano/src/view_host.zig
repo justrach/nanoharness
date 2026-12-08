@@ -432,8 +432,12 @@ fn breadcrumb(c: *ui.Context, k: theme.Colors, path: []const u8, room: f32) void
         n += 1;
     }
     const sep = crumb_gap + c.text.width("›", crumb_style) + crumb_gap;
-    const plan = preview.crumbPlan(widths[0..n], sep, c.text.width("…", crumb_style), room);
+    ui.key(c, "file-pane-breadcrumb");
     var crumbs = ui.div(c).row().grow().w(0).gap(crumb_gap).itemsCenter().clip();
+    // The row as last laid out, less the icon; the pane's width before then.
+    // A point of slack keeps rounding from clipping the file's last letter.
+    const laid = if (c.rects.get(c.node(crumbs.index).id)) |r| r.w - 12 - crumb_gap else room;
+    const plan = preview.crumbPlan(widths[0..n], sep, c.text.width("…", crumb_style), @max(0, @min(room, laid) - 1));
     // The breadcrumbs' `FileEditorTooltip`, only when it says more than
     // the row: hung below the header, it would cover the file's first line
     // for nothing.

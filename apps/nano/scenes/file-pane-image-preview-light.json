@@ -59,7 +59,7 @@
             "kind": "tool",
             "call": {
               "kind": "readFile",
-              "path": "/synthetic/video_x/work/exports/renders/assets/07_end_card.png"
+              "path": "/synthetic/video_x/work/exports/renders/final-cut/scenes/stills/approved/2026-11/07_end_card.png"
             },
             "resolved": true,
             "output": "(image)"
@@ -76,7 +76,7 @@
   "replies": {
     "ReadWorkspaceFile": {
       "checkoutId": "synthetic-checkout",
-      "path": "work/exports/renders/assets/07_end_card.png",
+      "path": "work/exports/renders/final-cut/scenes/stills/approved/2026-11/07_end_card.png",
       "contentHash": "synthetic-hash",
       "size": 503,
       "encoding": "binary",
@@ -87,7 +87,7 @@
       "checkoutId": "synthetic-checkout",
       "contentHash": "synthetic-hash",
       "mimeType": "image/png",
-      "data": "iVBORw0KGgoAAAANSUhEUgAAAPAAAACHCAIAAACnEEO8AAABvklEQVR42u3csQ2CUBSFYcagNo5AYeIa1jQs8SahdgSHsLB2CBuGeLbUhEvCfV/yT3Dy1afrLzcpTZ0JBLQEtAS0BLSAXnUdHtIpAlpAS0BLQEtAC2igBbQEtAS0BLSABlpAS0BLQEtAC2igBbQEtAS0BLSABlpAS0BLQEtAC2igBbQEtAS0BLSAloCWgJaAloAW0BLQEtAS0AIaaAEtAS0B3WhlrkEBDTTQQAtooAU00EADDTTQQAtooAU00AIaaKCBBhpooAU00AIaaKCBBhpooIEGGmgBDbSABjq68f0MCmiggQYaaKCBBhroDS1TCQpooIEGGmiggQYaaKCBBhpooIEGGmiggQYaaKCBBhpooIEGGmiggQYaaKCBBhpooIEGGmiggQYaaKCBBhpooIFOCbq+7kEBDTTQQAMNNNBAAw000EADDTTQQAMNNNBAAw000EADDTTQQAMNNNBAAw000EADDTTQQAMNNNBAAw000EADDTTQQAMNNNBAAw000EADDTTQQAMNNNBAA30Q6M/3J+0e0AK61W87ZQpoAS0BLQEtAS2ggRbQEtAS0BLQAhpoAS0BLQEtAS2ggVZq0NJ5A1pAS0BLQEtAq+H+icExMzkQwz8AAAAASUVORK5CYII=",
+      "data": "iVBORw0KGgoAAAANSUhEUgAAAPAAAACHCAIAAACnEEO8AAABvklEQVR42u3csQ2CUBSFYcagNo5AYeIa1jQs8SahdgSHsLB2CBuGeLbUhEvCfV/yT3Dy1afrLzcpTZ0JBLQEtAS0BLSAXnUdHtIpAlpAS0BLQEtAC2igBbQEtAS0BLSABlpAS0BLQEtAC2igBbQEtAS0BLSABlpAS0BLQEtAC2igBbQEtAS0BLSAloCWgJaAloAW0BLQEtAS0AIaaAEtAS0B3WhlrkEBDTTQQAtooAU00EADDTTQQAtooAU00AIaaKCBBhpooAU00AIaaKCBBhpooIEGGmgBDbSABjq68f0MCmiggQYaaKCBBhroDS1TCQpooIEGGmiggQYaaKCBBhpooIEGGmiggQYaaKCBBhpooIEGGmiggQYaaKCBBhpooIFOCbq+7kEBDTTQQAMNNNBAAw000EADDTTQQAMNNNBAAw000EADDTTQQAMNNNBAAw000EADDTTQQAMNNNBAAw000EADDTTQQAMNNNBAAw000EADDTTQQAMNNNBAA30Q6M/3J+0e0AK61W87ZQpoAS0BLQEtAS2ggRbQEtAS0BLQAhpoAS0BLQEtAS2ggVZq0NJ5A1pAS0BLQEtAq+H+icExMzkQwz8AAAAASUVORK5CYII=",
       "nextOffset": 503,
       "size": 503,
       "done": true
@@ -96,6 +96,9 @@
   "steps": [
     {
       "click": "Worked for 2s"
+    },
+    {
+      "click": "Read 1 file"
     },
     {
       "click": "07_end_card.png"
@@ -108,8 +111,8 @@
     },
     {
       "hover": [
-        900,
-        110
+        800,
+        60
       ]
     },
     {
