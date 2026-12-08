@@ -168,8 +168,11 @@ pub const Status = struct {
     qwen4_checkpoint_hint: std.ArrayList(u8) = .empty,
     endpoint_url: std.ArrayList(u8) = .empty,
     err: std.ArrayList(u8) = .empty,
+    /// The engine's `downloads`, one slot per model (`downloadFor`).
+    downloads: [ModelKind.all.len]DownloadSlot = @splat(.{}),
 
     pub fn deinit(self: *Status, gpa: Allocator) void {
+        for (&self.downloads) |*slot| slot.deinit(gpa);
         self.checkpoint_dir.deinit(gpa);
         self.checkpoint_hint.deinit(gpa);
         self.flint_checkpoint_dir.deinit(gpa);
@@ -216,8 +219,57 @@ pub const Status = struct {
         try setSlice(gpa, &self.qwen4_checkpoint_hint, strField(o, "qwen4CheckpointHint") orelse if (self.model_kind == .qwen4) hint else "");
         try setSlice(gpa, &self.endpoint_url, strField(o, "endpointUrl") orelse "");
         try setSlice(gpa, &self.err, strField(o, "error") orelse "");
+        // A status without `downloads` (an engine from before them) has none.
+        for (&self.downloads) |*slot| slot.present = false;
+        const list = o.get("downloads") orelse return;
+        if (list != .array) return;
+        for (list.array.items) |item| {
+            if (item != .object) continue;
+            const d = item.object;
+            const wire = strField(d, "model") orelse continue;
+            // The model by its exact wire name: `ModelKind.parse` reads
+            // anything it doesn't know as Flint.
+            const at = for (ModelKind.all, 0..) |kind, i| {
+                if (std.mem.eql(u8, kind.wire(), wire)) break i;
+            } else continue;
+            // A state this build doesn't know is no download.
+            const state = std.meta.stringToEnum(DownloadState, strField(d, "state") orelse continue) orelse continue;
+            const slot = &self.downloads[at];
+            slot.state = state;
+            slot.bytes_done = u64Field(d, "bytesDone");
+            slot.bytes_total = u64Field(d, "bytesTotal");
+            slot.retryable = boolField(d, "retryable", false);
+            try setSlice(gpa, &slot.current_file, strField(d, "currentFile") orelse "");
+            try setSlice(gpa, &slot.destination, strField(d, "destination") orelse "");
+            try setSlice(gpa, &slot.err, strField(d, "error") orelse "");
+            slot.present = true;
+        }
     }
 };
+
+/// One model's `downloads` entry as `Status` keeps it.
+const DownloadSlot = struct {
+    present: bool = false,
+    state: DownloadState = .not_downloaded,
+    bytes_done: u64 = 0,
+    bytes_total: u64 = 0,
+    retryable: bool = false,
+    current_file: std.ArrayList(u8) = .empty,
+    destination: std.ArrayList(u8) = .empty,
+    err: std.ArrayList(u8) = .empty,
+
+    fn deinit(self: *DownloadSlot, gpa: Allocator) void {
+        self.current_file.deinit(gpa);
+        self.destination.deinit(gpa);
+        self.err.deinit(gpa);
+    }
+};
+
+fn u64Field(o: json.ObjectMap, key: []const u8) u64 {
+    const val = o.get(key) orelse return 0;
+    if (val != .integer or val.integer < 0) return 0;
+    return @intCast(val.integer);
+}
 
 fn boolField(o: json.ObjectMap, key: []const u8, fallback: bool) bool {
     const val = o.get(key) orelse return fallback;
@@ -436,9 +488,8 @@ pub fn ramAdvice(st: *const Status) []const u8 {
 }
 
 // ---- In-app weights download (engine: crates/engine/src/model_download.rs).
-// STUBS: the rules below return placeholders. Their tests are in
-// tests_native_download.zig and tests_ui_native_download.zig; the plan is
-// docs/test-plans/native-model-download.md.
+// Tests: tests_native_download.zig and tests_ui_native_download.zig; the
+// plan is docs/test-plans/native-model-download.md.
 
 pub const DownloadState = enum {
     not_downloaded,
@@ -463,45 +514,103 @@ pub const Download = struct {
     err: []const u8 = "",
     /// Whether Retry can help.
     retryable: bool = false,
+
+    /// Whether bytes are moving or being checked: the engine's status is
+    /// worth asking for again.
+    pub fn active(d: Download) bool {
+        return d.state == .downloading or d.state == .verifying;
+    }
+
+    /// Whether the card shows the download's own lines (what it is doing,
+    /// how far it got, why it failed) in place of the setup hint.
+    pub fn underWay(d: Download) bool {
+        return d.state != .not_downloaded and d.state != .complete;
+    }
 };
 
 /// `kind`'s in-app download as the engine reported it; null when the engine
 /// reported none (Flint INT4, Inkling 2 Mini, or an engine from before
 /// downloads), and the card keeps the browser link.
 pub fn downloadFor(st: *const Status, kind: ModelKind) ?Download {
-    _ = st;
-    _ = kind;
-    return null;
+    const slot = &st.downloads[@intFromEnum(kind)];
+    if (!slot.present) return null;
+    return .{
+        .state = slot.state,
+        .bytes_done = slot.bytes_done,
+        .bytes_total = slot.bytes_total,
+        .current_file = slot.current_file.items,
+        .destination = slot.destination.items,
+        .err = slot.err.items,
+        .retryable = slot.retryable,
+    };
 }
 
-/// A byte count as people read it (`protocol/desktop/model-download.json`).
+/// A byte count as people read it (`protocol/desktop/model-download.json`):
+/// decimal units, one decimal place, rounded down.
 pub fn formatSize(buf: []u8, bytes: u64) []const u8 {
-    _ = buf;
-    _ = bytes;
-    return "";
+    const units = [_]struct { name: []const u8, size: u64 }{
+        .{ .name = "GB", .size = 1_000_000_000 },
+        .{ .name = "MB", .size = 1_000_000 },
+        .{ .name = "kB", .size = 1_000 },
+    };
+    for (units) |u| {
+        if (bytes >= u.size) return std.fmt.bufPrint(buf, "{d}.{d} {s}", .{ bytes / u.size, bytes % u.size / (u.size / 10), u.name }) catch "";
+    }
+    if (bytes == 1) return "1 byte";
+    return std.fmt.bufPrint(buf, "{d} bytes", .{bytes}) catch "";
 }
 
 /// Whole percent done, rounded down; 100 only once every byte is there.
 pub fn downloadPercent(done: u64, total: u64) u8 {
-    _ = done;
-    _ = total;
-    return 0;
+    if (total == 0) return 0;
+    if (done >= total) return 100;
+    return @intCast(@as(u128, done) * 100 / total);
+}
+
+/// How much of the download is there, 0 to 1, for the card's bar.
+pub fn downloadFraction(d: Download) f32 {
+    if (d.bytes_total == 0) return 0;
+    const done: f64 = @floatFromInt(@min(d.bytes_done, d.bytes_total));
+    return @floatCast(done / @as(f64, @floatFromInt(d.bytes_total)));
 }
 
 /// "12.4 GB of 32.9 GB · 37%" while bytes are moving or after a failure,
 /// "Paused at …" when paused, and nothing before a download or after it.
 pub fn downloadProgressLine(buf: []u8, d: Download) []const u8 {
-    _ = buf;
-    _ = d;
-    return "";
+    const lead: []const u8 = switch (d.state) {
+        .downloading, .verifying => "",
+        .paused => "Paused at ",
+        .failed => if (d.bytes_done == 0) return "" else "",
+        .not_downloaded, .complete => return "",
+    };
+    var done_buf: [32]u8 = undefined;
+    var total_buf: [32]u8 = undefined;
+    return std.fmt.bufPrint(buf, "{s}{s} of {s} · {d}%", .{
+        lead,
+        formatSize(&done_buf, d.bytes_done),
+        formatSize(&total_buf, d.bytes_total),
+        downloadPercent(d.bytes_done, d.bytes_total),
+    }) catch "";
 }
 
 /// What the Download button does, said before it is pressed: how much it
 /// fetches, where it puts it, and what is already there.
 pub fn downloadNote(buf: []u8, d: Download) []const u8 {
-    _ = buf;
-    _ = d;
-    return "";
+    // The total to the nearest whole GB ("about 33 GB").
+    const about_gb = (d.bytes_total + 500_000_000) / 1_000_000_000;
+    var kept_buf: [32]u8 = undefined;
+    var w: std.Io.Writer = .fixed(buf);
+    w.print("Downloads the 4-bit weights and the DFlash2 draft, about {d} GB, into {s} (the draft goes in the folder beside it).", .{ about_gb, d.destination }) catch return "";
+    if (d.bytes_done > 0) w.print(" {s} already downloaded; the download continues from there.", .{formatSize(&kept_buf, d.bytes_done)}) catch return "";
+    w.writeAll(" Running the model needs 32 GB of unified memory or more.") catch return "";
+    return w.buffered();
+}
+
+/// What Cancel does, said before it is pressed: nothing is deleted.
+pub fn downloadCancelNote(buf: []u8, d: Download) []const u8 {
+    var kept_buf: [32]u8 = undefined;
+    if (d.bytes_done == 0) return "Stops the download.";
+    return std.fmt.bufPrint(buf, "Stops the download. The {s} already downloaded stays on disk, and downloading again continues from it.", .{formatSize(&kept_buf, d.bytes_done)}) catch "Stops the download.";
 }
 
 test "Native Flint setup links to public weights and names the live route" {

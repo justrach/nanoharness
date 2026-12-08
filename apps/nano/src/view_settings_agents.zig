@@ -126,6 +126,10 @@ pub const Page = struct {
     flint_err: std.ArrayList(u8) = .empty,
     /// The download page last opened from the card (`openDownloadPage`).
     flint_opened_url: std.ArrayList(u8) = .empty,
+    /// An in-app weights download request in flight (start, pause, cancel).
+    flint_dl_call: ?u64 = null,
+    /// When the card next asks the engine how a download is going (`tick`).
+    flint_poll_at: f64 = 0,
 
     pub fn deinit(p: *Page, gpa: Allocator) void {
         if (p.list) |*l| l.deinit();
@@ -651,6 +655,88 @@ pub fn pickFlintFolder(a: *App) void {
     a.redraw();
 }
 
+pub const DownloadAction = enum {
+    /// Also resume and retry: the engine continues from what is on disk.
+    start,
+    pause,
+    cancel,
+
+    fn method(x: DownloadAction) []const u8 {
+        return switch (x) {
+            .start => "StartNativeModelDownload",
+            .pause => "PauseNativeModelDownload",
+            .cancel => "CancelNativeModelDownload",
+        };
+    }
+};
+
+/// Starts, pauses or cancels the shown model's in-app weights download.
+/// The engine answers with its status, which the card then shows.
+pub fn downloadWeights(a: *App, action: DownloadAction) void {
+    const flint = @import("native_flint.zig");
+    const p = &a.view.agents;
+    if (!live(a) or p.flint_dl_call != null) return;
+    p.flint_err.clearRetainingCapacity();
+    const model = flint.effectiveModel(&p.flint_status, p.flint_model);
+    send(a, &p.flint_dl_call, action.method(), .{ .modelKind = model.wire(), .targetDeviceId = p.target }, .of(App, a, onFlintDownload));
+    a.redraw();
+}
+
+fn onFlintDownload(a: *App, id: u64, r: rpc.Reply) void {
+    const p = &a.view.agents;
+    if (!current(&p.flint_dl_call, id)) return;
+    switch (r) {
+        .ok => |v| {
+            setFlintStatus(a, v);
+            // This answer is the engine's latest word; ask again in a while.
+            p.flint_poll_at = a.now + download_poll_seconds;
+        },
+        // Why the engine refused, on the card; what it showed stays.
+        .err => |e| setText(a.gpa, &p.flint_err, friendly(e)),
+        else => {},
+    }
+    a.redraw();
+}
+
+/// How often the card asks the engine about a download that is under way.
+const download_poll_seconds = 2.0;
+
+/// While the Agents page shows a download that is fetching or verifying,
+/// asks the engine for its status again; stops once the download ends. The
+/// time it next wants to be called at, if any.
+pub fn tick(a: *App, now: f64) ?f64 {
+    if (comptime @import("builtin").os.tag != .macos) return null;
+    const flint = @import("native_flint.zig");
+    const p = &a.view.agents;
+    if (!a.view.settings_open or a.settings.section != .harnesses) return null;
+    if (p.flint != .ready or !live(a)) return null;
+    const active = for (flint.ModelKind.all) |kind| {
+        if (flint.downloadFor(&p.flint_status, kind)) |d| if (d.active()) break true;
+    } else false;
+    if (!active) return null;
+    if (now < p.flint_poll_at) return p.flint_poll_at;
+    p.flint_poll_at = now + download_poll_seconds;
+    // One question at a time, and never across a request of the card's own.
+    if (!p.flint_busy and p.flint_call == null and p.flint_dl_call == null) {
+        send(a, &p.flint_call, "GetNativeFlintStatus", .{ .targetDeviceId = p.target }, .of(App, a, onFlintPoll));
+    }
+    return p.flint_poll_at;
+}
+
+/// A poll's answer. A failed poll leaves the card as it is: the next one
+/// asks again.
+fn onFlintPoll(a: *App, id: u64, r: rpc.Reply) void {
+    const p = &a.view.agents;
+    if (!current(&p.flint_call, id)) return;
+    switch (r) {
+        // Progress moves on; why a request of the card's own was refused
+        // stays on screen until the next request.
+        .ok => |v| applyFlintStatus(a, v, true),
+        else => {},
+    }
+    a.redraw();
+}
+
 /// Opens a model's download page in the browser. A test only records the
 /// URL (`flint_opened_url`): a test run must never open a browser.
 pub fn openDownloadPage(a: *App, url: []const u8) void {
@@ -660,6 +746,10 @@ pub fn openDownloadPage(a: *App, url: []const u8) void {
 
 /// Inject a Native Flint / Inkling status snapshot (tests and visual fixtures).
 pub fn setFlintStatus(a: *App, v: json.Value) void {
+    applyFlintStatus(a, v, false);
+}
+
+fn applyFlintStatus(a: *App, v: json.Value, keep_err: bool) void {
     const p = &a.view.agents;
     p.flint_status.replaceFromJson(a.gpa, v) catch {
         p.flint = .failed;
@@ -669,7 +759,7 @@ pub fn setFlintStatus(a: *App, v: json.Value) void {
     p.flint = .ready;
     if (p.flint_model == null or p.flint_status.state == .running) p.flint_model = p.flint_status.model_kind;
     if (p.flint_context == null and p.flint_status.context > 0) p.flint_context = p.flint_status.context;
-    p.flint_err.clearRetainingCapacity();
+    if (!keep_err) p.flint_err.clearRetainingCapacity();
 }
 
 fn onFlint(a: *App, id: u64, r: rpc.Reply) void {
@@ -824,6 +914,8 @@ pub fn setTarget(a: *App, target: ?[]const u8) void {
     p.flint = .idle;
     p.flint_busy = false;
     p.flint_call = null;
+    p.flint_dl_call = null;
+    p.flint_poll_at = 0;
     p.flint_model = null;
     p.flint_context = null;
     p.flint_custom_dir.clearRetainingCapacity();
