@@ -168,6 +168,17 @@ None loses what it protects.
 | Scenes `checklist-card-dark.json`, `checklist-card-light.json` | Clicked the earlier turn's summary while it was scrolled above the window | Second round: scroll up first |
 | `ACP tool output is available …`, `a working chat …` full output test (tests_ui.zig), the tool-link test (tests_link_actions.zig), `a stray subagent ref …` (tests_ui_surfaces.zig) | Clicked the chip "Run" | Click the command text, which opens the row in either design |
 
+## Breaker: mutation pass
+
+65 mutants, one at a time in the worktree, against `-Dtest-filter="activity card"` (and the named filter where a rule lives elsewhere), restored after each: the rule functions in `activity_card.zig` (26), the views in `view_tool_tree.zig` (30), the image cache's reason, `copyPending`, larger copy and budget (6), the middle cut's plan (2) and the live plan held out of its group (1). Mutants that didn't compile (an unused parameter after the change) were rewritten to compile with the same effect.
+
+- Before the breaker's tests: 54 killed, 11 survived. One of those (row height 36 instead of 38) is killed outside the filter by `file tool badges …` (rows 39 px apart), so 10 needed tests.
+- Survivors, each now killed by its test: `now = live` (AC-B1); edit and patch dropped from the thumbnail rule (AC-B2); the reason's lines not joined, and its blanks not trimmed (AC-B3); `copyPending` = `shrinking` (AC-B4); the worker's larger copy never applied (AC-B5); `held` ignoring `large` (AC-B6); a linked name's badge after the name (AC-B13); an earlier plan's ring turning with the turn (AC-B14); `n >= ext` for `n >= ext + 3` (AC-B15).
+- Equivalent: dropping `settleHeight`'s reduced-motion branch. Under reduced motion `Fold.height` returns the target and `Fold.animating` is false, so no drawn height changes; the mutant only asks for one extra frame.
+- After: 64 of 64 non-equivalent mutants killed.
+
+Attack pass defects, each a failing test first: AC-B3 (fixed), AC-B7 (fixed), AC-B9 (fixed), AC-B11 (fixed), AC-B10 (left failing for the implementer: an original drawn directly must be small in pixels as well as bytes, `thumbSource` and `previewSource` need the header's size, and the worker must also make copies for a picture that is large only in pixels).
+
 ## Not covered, and why
 
 - Pixel checks of glyph shapes (the filled check, the ring) are left to the
