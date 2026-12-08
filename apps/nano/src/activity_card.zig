@@ -228,9 +228,10 @@ pub fn previewSource(st: ImageStatus, original_len: usize, large_len: usize) Pre
     return if (large_len > 0) .large else .none;
 }
 
-/// The preview's stage height in a card whose content is `content_w` wide:
-/// fixed before the picture arrives, so its arrival moves nothing. A 16:9
-/// box of the content width, floored, at most `preview_max_h`.
+/// The placeholder's height in a card whose content is `content_w` wide,
+/// while the picture's size isn't known yet (`previewStage`): a 16:9 box of
+/// the content width, floored, at most `preview_max_h`. Also the most any
+/// inline picture is drawn tall.
 pub fn previewStageHeight(content_w: f32) f32 {
     if (!(content_w > 0)) return 0;
     return @min(preview_max_h, @floor(content_w * 9 / 16));
@@ -272,17 +273,14 @@ pub fn previewFailure(buf: []u8, reason: ?[]const u8) []const u8 {
     return w.buffered();
 }
 
-/// The height the open preview's picture box takes. TEST-AUTHOR STUB (second
-/// round, docs/test-plans/activity-card.md AC-G6): when the picture's pixel
-/// size is known as the preview opens, exactly its fitted height
-/// (`previewFit(natural, content_w).h`), so no empty band sits under a small
-/// picture; only when it isn't known, the placeholder's
-/// `previewStageHeight(content_w)`, which settles to the fitted height over
-/// the 140 ms fold once the picture comes. Returns the placeholder height
-/// for both until implemented.
+/// The height the open preview's picture box takes: when the picture's pixel
+/// size is known, exactly its fitted height (`previewFit(natural,
+/// content_w).h`), so no empty band sits under a small picture; while it
+/// isn't, the placeholder's `previewStageHeight(content_w)`, which settles
+/// to the fitted height over the 140 ms fold once the picture comes.
 pub fn previewStage(natural: ?Size, content_w: f32) f32 {
-    _ = natural;
-    return previewStageHeight(content_w);
+    const n = natural orelse return previewStageHeight(content_w);
+    return previewFit(n, content_w).h;
 }
 
 /// The one plain line a picture shows when no off-thread copy can be made
@@ -292,13 +290,8 @@ pub const cant_preview = "Can't preview this image here";
 
 /// Whether the preview says `cant_preview` rather than waiting: a ready,
 /// large original with no larger copy and none still being made.
-/// TEST-AUTHOR STUB (AC-G7): always false until implemented.
 pub fn previewUnavailable(st: ImageStatus, original_len: usize, large_len: usize, copy_pending: bool) bool {
-    _ = st;
-    _ = original_len;
-    _ = large_len;
-    _ = copy_pending;
-    return false;
+    return st == .ready and original_len > thumb_inline_max and large_len == 0 and !copy_pending;
 }
 
 // --- Checklist card ---

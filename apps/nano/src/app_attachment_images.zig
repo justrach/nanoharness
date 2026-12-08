@@ -74,7 +74,12 @@ pub const Image = struct {
     /// made here, off that thread, and the tile draws only that; the same
     /// job makes the larger copy an inline picture draws (`large`).
     fn shrink(image: *Image) void {
-        if (comptime builtin.os.tag != .macos) return;
+        // No worker makes copies here: say so once, so a large picture's
+        // inline preview stops waiting (`activity_card.previewUnavailable`).
+        if (comptime builtin.os.tag != .macos) {
+            if (image.bytes.items.len > 256 * 1024) image.shrink_attempted = true;
+            return;
+        }
         const a = image.app;
         const cache = &a.attachments.images;
         if (image.shrink_attempted or cache.shrinking >= max_shrinks or image.bytes.items.len <= 256 * 1024) return;
@@ -316,6 +321,12 @@ fn held(image: *const Image) usize {
 /// Why the engine refused `image`, if it said.
 pub fn failureReason(image: *const Image) ?[]const u8 {
     return image.reason;
+}
+
+/// Whether smaller and larger copies of `image` may still come: the worker
+/// hasn't been asked yet (it starts when a slot frees), or is making them.
+pub fn copyPending(image: *const Image) bool {
+    return !image.shrink_attempted or image.shrinking;
 }
 
 pub fn withinReadBudget(encoded: usize, incoming: usize, chunks: usize) bool {

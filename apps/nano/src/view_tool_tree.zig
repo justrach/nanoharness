@@ -363,6 +363,13 @@ fn rowImpl(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, p: *con
     const open = has_detail and a.view.groupOpen(detail_key, p.kind == .reasoning);
     const has_chevron = linked or has_detail;
     const room = @max(0, inner - fixed - (if (has_chevron) chevron_room else 0) - (if (show_meta) meta_w + card.meta_gap else 0));
+    // A file row keeps its file type's own badge beside the name: it says
+    // which kind of file, which the words don't. It never costs the name
+    // its whole text, nor its first few characters.
+    const badge_room = badge_size + badge_gap;
+    const badge = words.kind == .path and p.path.len > 0 and
+        (room - badge_room >= obj_w or (obj_w > room and room - badge_room >= keep));
+    const obj_room = if (badge) room - badge_room else room;
 
     if (has_detail or linked) {
         head = kit.pressFeedback(head.control().hover(k.ink(0.04)));
@@ -383,15 +390,19 @@ fn rowImpl(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, p: *con
         {
             defer slot.end();
             if (words.object.len > 0) {
-                const cut = if (card.truncation(words.kind) == .middle) chrome.middleEllipsized(c, words.object, obj_st, room) else kit.ellipsized(c, words.object, obj_st, room);
+                const cut = if (card.truncation(words.kind) == .middle) chrome.middleEllipsized(c, words.object, obj_st, obj_room) else kit.ellipsized(c, words.object, obj_st, obj_room);
                 if (relative) |file| {
                     // The file name is a link of its own: it opens the file.
                     var link = ui.div(c).row().itemsCenter().control();
                     link = @import("view_tooltip.zig").on(link, k, .{ .text = c.print("Open {s}", .{p.path}) });
                     defer link.end();
                     if (activateRow(c, link.index, k, c.print("Open {s}", .{words.object}), true, false)) @import("app_files.zig").openFile(a, file);
+                    if (badge) fileBadge(c, k, p.path);
                     ui.text(c, cut, obj_st);
-                } else ui.text(c, cut, obj_st);
+                } else {
+                    if (badge) fileBadge(c, k, p.path);
+                    ui.text(c, cut, obj_st);
+                }
             }
         }
         if (show_meta) {
@@ -430,20 +441,24 @@ fn rowImpl(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, p: *con
     if (p.mcp_app != null) if (parent) |chat_id| readOnlyRuns(c, a, k, chat_id, p.id);
     if (!has_detail) return;
     const fold_id = state.key(parent, detail_key, "detail-fold");
-    const stage_estimate = card.previewStageHeight(inner) + 2 + card.preview_gap + 16 + 12;
-    const initial_height = if (has_preview) stage_estimate else if (is_todo_list) 8 + @as(f32, @floatFromInt(p.todo_items.len)) * card.checklist_row_height else 8 + @as(f32, @floatFromInt(@min(24, std.mem.count(u8, p.invocation, "\n") + @intFromBool(p.invocation.len > 0)) + @min(24, std.mem.count(u8, p.output, "\n") + @intFromBool(p.output.len > 0)) + p.stats.len)) * 18;
+    const plan = if (has_preview) previewPlan(c, image, inner) else null;
+    const initial_height = if (plan) |pl| pl.height + detail_pad_bottom else if (is_todo_list) 8 + @as(f32, @floatFromInt(p.todo_items.len)) * card.checklist_row_height else 8 + @as(f32, @floatFromInt(@min(24, std.mem.count(u8, p.invocation, "\n") + @intFromBool(p.invocation.len > 0)) + @min(24, std.mem.count(u8, p.output, "\n") + @intFromBool(p.output.len > 0)) + p.stats.len)) * 18;
     const fold = a.view.tool_ui.fold(a.gpa, fold_id, open, if (a.view.tool_ui.folds.contains(fold_id)) 0 else initial_height, c.time, c.reduced_motion);
     const is_animating = fold.animating(c.time, c.reduced_motion);
     if (!open and !is_animating) return;
     var clip = ui.div(c).column().wFull().clip();
-    if (is_animating and fold.natural > 0) clip = clip.h(fold.height(c.time, c.reduced_motion));
+    // A picture's stage holds its height until the fold has measured the
+    // new one, then settles to it over the fold's 140 ms: one move, in one
+    // direction (DESIGN.md quiet list, rule 6). Reduced motion snaps.
+    const hold = plan != null and open and !c.reduced_motion;
+    if ((is_animating or hold) and fold.natural > 0) clip = clip.h(fold.height(c.time, c.reduced_motion));
     defer clip.end();
-    const body = ui.div(c).column().wFull().px(card.pad_x).gap(4).pb(8);
+    const body = ui.div(c).column().wFull().px(card.pad_x).gap(4).pb(detail_pad_bottom);
     defer body.end();
-    rememberHeight(c, a, fold_id, body.index);
+    if (plan != null) settleHeight(c, a, fold_id, body.index) else rememberHeight(c, a, fold_id, body.index);
     if (is_animating) c.animationFrame();
     if (p.kind == .reasoning) return transcript_view.streamMarkdown(c, a, k, e, p, parent);
-    if (has_preview) return inlinePreview(c, a, k, parent, p, image, relative, inner);
+    if (plan) |pl| return inlinePreview(c, a, k, parent, p, image, relative, inner, pl);
     if (is_todo_list) return checklistItems(c, k, p.todo_items, false);
     if (p.agent) return agentInlineDetail(c, a, parent, k, p, live_prog);
     if (p.invocation.len > 0) textDetailLinked(c, a, parent, k, p.invocation, false, 24);
@@ -461,6 +476,17 @@ fn rowImpl(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, p: *con
     }
 }
 
+const badge_size: f32 = 14;
+const badge_gap: f32 = 6;
+
+/// A file's own type badge (`file_icons`, its authored colours, from the
+/// shared SVG cache), just before its name.
+fn fileBadge(c: *ui.Context, k: theme.Colors, path: []const u8) void {
+    const slot = ui.div(c).row().pr(badge_gap).itemsCenter();
+    defer slot.end();
+    file_icons.icon(c, path, false, k.dark, badge_size);
+}
+
 /// The first `n` characters of `s`.
 fn firstChars(s: []const u8, n: usize) []const u8 {
     var it = std.unicode.Utf8View.initUnchecked(s).iterator();
@@ -473,64 +499,105 @@ fn firstChars(s: []const u8, n: usize) []const u8 {
     return s[0..at];
 }
 
-/// An image row opened: the picture inside the card under its row, scaled
-/// down to fit and never past 1:1, on a stage of fixed height so nothing
-/// moves when it arrives, with its pixel and byte size under it. A large
-/// original waits for the worker's copy; one that can't be loaded says so
-/// on one line, with the engine's reason.
-fn inlinePreview(c: *ui.Context, a: *App, k: theme.Colors, parent: ?[]const u8, p: *const tr.Part, image: ?*images.Image, relative: ?[]const u8, content_w: f32) void {
-    ui.key(c, c.print("tool-preview-{s}", .{p.id}));
-    const caption_h: f32 = 16;
-    const stage = card.previewStageHeight(content_w);
-    const failure_st = kit.style(c, 12, 18, .{ .color = k.muted });
-    const im = image orelse {
-        var buf: [256]u8 = undefined;
-        return kit.ellipsisText(c, c.print("{s}", .{card.previewFailure(&buf, null)}), failure_st, content_w);
-    };
+const detail_pad_bottom: f32 = 8;
+const caption_h: f32 = 16;
+const preview_line_h: f32 = 18;
+
+/// What an opened image row shows, decided before it is drawn so the fold
+/// knows its height.
+const PreviewPlan = struct {
+    mode: enum {
+        /// The engine refused the read, or the bytes aren't a picture.
+        failed,
+        /// A large original with no copy coming (`previewUnavailable`).
+        cant,
+        /// Size unknown yet: the placeholder's height.
+        placeholder,
+        /// Size known, the bytes to draw not yet (the worker's copy is on
+        /// its way): the picture's own box, held empty.
+        held,
+        picture,
+    },
+    natural: ?ui.Size = null,
+    bytes: []const u8 = "",
+    source: card.PreviewSource = .none,
+    /// The picture box's height, without its edge (`activity_card.previewStage`).
+    stage: f32 = 0,
+    /// Everything the detail draws, without its bottom inset.
+    height: f32,
+};
+
+fn previewPlan(c: *ui.Context, image: ?*images.Image, content_w: f32) PreviewPlan {
+    const im = image orelse return .{ .mode = .failed, .height = preview_line_h };
     const st: card.ImageStatus = switch (im.status) {
         .loading => .loading,
         .ready => .ready,
         .failed => .failed,
     };
-    if (st == .failed) {
-        var buf: [256]u8 = undefined;
-        return kit.ellipsisText(c, c.print("{s}", .{card.previewFailure(&buf, images.failureReason(im))}), failure_st, content_w);
+    if (st == .failed) return .{ .mode = .failed, .height = preview_line_h };
+    const box_extra = 2 * card.hairline + card.preview_gap + caption_h;
+    if (st == .loading) {
+        const stage = card.previewStage(null, content_w);
+        return .{ .mode = .placeholder, .stage = stage, .height = stage + box_extra };
     }
     // The original's own size, from its header (no decode).
     const size_key = c.print("tool-preview-size:{s}:{s}:{x}", .{ im.device, im.path, im.content_hash });
-    const natural = if (st == .ready) ui.imageSize(c, size_key, im.bytes.items) else null;
-    if (st == .ready and natural == null) {
-        var buf: [256]u8 = undefined;
-        return kit.ellipsisText(c, c.print("{s}", .{card.previewFailure(&buf, null)}), failure_st, content_w);
-    }
-    const stage_box = ui.div(c).column().wFull().h(stage + 2 * card.hairline + card.preview_gap + caption_h).gap(card.preview_gap);
-    defer stage_box.end();
+    const natural = ui.imageSize(c, size_key, im.bytes.items) orelse return .{ .mode = .failed, .height = preview_line_h };
+    if (card.previewUnavailable(st, im.bytes.items.len, im.large.items.len, images.copyPending(im))) return .{ .mode = .cant, .natural = natural, .height = preview_line_h };
+    const stage = card.previewStage(.{ .w = natural.w, .h = natural.h }, content_w - 2 * card.hairline);
     const source = card.previewSource(st, im.bytes.items.len, im.large.items.len);
     const bytes = switch (source) {
-        .none => {
-            // The quiet placeholder: the stage keeps its height.
-            ui.text(c, "Loading…", kit.style(c, card.meta_size, caption_h, .{ .color = k.faint }));
-            return;
-        },
+        .none => return .{ .mode = .held, .natural = natural, .stage = stage, .height = stage + box_extra },
         .original => im.bytes.items,
         .large => im.large.items,
     };
-    const nat = natural.?;
+    return .{ .mode = .picture, .natural = natural, .bytes = bytes, .source = source, .stage = stage, .height = stage + box_extra };
+}
+
+/// An image row opened: the picture inside the card under its row, scaled
+/// down to fit and never past 1:1, its box exactly the picture's height when
+/// its size is known (the placeholder's until then), with its pixel and byte
+/// size under it. A large original waits for the worker's copy, or says it
+/// can't be previewed here when none is coming; one that can't be loaded
+/// says so on one line, with the engine's reason.
+fn inlinePreview(c: *ui.Context, a: *App, k: theme.Colors, parent: ?[]const u8, p: *const tr.Part, image: ?*images.Image, relative: ?[]const u8, content_w: f32, plan: PreviewPlan) void {
+    ui.key(c, c.print("tool-preview-{s}", .{p.id}));
+    const line_st = kit.style(c, 12, preview_line_h, .{ .color = k.muted });
+    switch (plan.mode) {
+        .failed => {
+            var buf: [256]u8 = undefined;
+            const reason = if (image) |im| images.failureReason(im) else null;
+            return kit.ellipsisText(c, c.print("{s}", .{card.previewFailure(&buf, reason)}), line_st, content_w);
+        },
+        .cant => return kit.ellipsisText(c, card.cant_preview, line_st, content_w),
+        else => {},
+    }
+    const im = image.?;
+    const box = ui.div(c).column().wFull().h(plan.height).gap(card.preview_gap);
+    defer box.end();
+    if (plan.mode == .placeholder) {
+        // The quiet placeholder: the stage keeps its height.
+        ui.text(c, "Loading…", kit.style(c, card.meta_size, caption_h, .{ .color = k.faint }));
+        return;
+    }
+    const nat = plan.natural.?;
     const fit = card.previewFit(.{ .w = nat.w, .h = nat.h }, content_w - 2 * card.hairline);
     if (fit.w >= 1 and fit.h >= 1) {
         const name = file_icons.basename(p.path);
-        var holder = ui.div(c).row().size(fit.w + 2 * card.hairline, fit.h + 2 * card.hairline).p(card.hairline).rounded(card.preview_radius).border(k.border).borderW(card.hairline).clip().control();
-        holder = @import("view_tooltip.zig").on(holder, k, .{ .text = c.print("Open {s}", .{name}) });
+        var holder = ui.div(c).row().size(fit.w + 2 * card.hairline, fit.h + 2 * card.hairline).p(card.hairline).rounded(card.preview_radius).border(k.border).borderW(card.hairline).clip();
+        if (plan.mode == .picture) holder = @import("view_tooltip.zig").on(holder.control(), k, .{ .text = c.print("Open {s}", .{name}) });
         defer holder.end();
-        const opened = activateRow(c, holder.index, k, c.print("Open {s}", .{name}), true, false);
-        _ = ui.image(c, .{
-            .key = c.print("tool-preview:{s}:{s}:{x}:{s}", .{ im.device, im.path, im.content_hash, @tagName(source) }),
-            .source = .{ .encoded = bytes },
-            .box = .{ .w = fit.w, .h = fit.h },
-            .radius = kit.nestedRadius(card.preview_radius, card.hairline),
-        });
-        if (opened) {
-            if (relative) |file| @import("app_files.zig").openFile(a, file) else @import("view_image_preview.zig").open(a, parent, im);
+        if (plan.mode == .picture) {
+            const opened = activateRow(c, holder.index, k, c.print("Open {s}", .{name}), true, false);
+            _ = ui.image(c, .{
+                .key = c.print("tool-preview:{s}:{s}:{x}:{s}", .{ im.device, im.path, im.content_hash, @tagName(plan.source) }),
+                .source = .{ .encoded = plan.bytes },
+                .box = .{ .w = fit.w, .h = fit.h },
+                .radius = kit.nestedRadius(card.preview_radius, card.hairline),
+            });
+            if (opened) {
+                if (relative) |file| @import("app_files.zig").openFile(a, file) else @import("view_image_preview.zig").open(a, parent, im);
+            }
         }
     }
     var buf: [96]u8 = undefined;
@@ -663,6 +730,30 @@ pub fn rememberHeight(c: *ui.Context, a: *App, id: u64, index: u32) void {
     } else if (is_animating) {
         c.changed = true;
     }
+}
+
+/// `rememberHeight` for a fold whose content can change size while it is
+/// open (an inline picture's stage): a new measured height starts the fold's
+/// 140 ms motion from where it stands, so what is below moves once and
+/// smoothly; reduced motion snaps to it.
+fn settleHeight(c: *ui.Context, a: *App, id: u64, index: u32) void {
+    const f = a.view.tool_ui.folds.getPtr(id) orelse return;
+    const rect = c.rects.get(c.node(index).id) orelse {
+        if (f.animating(c.time, c.reduced_motion)) c.changed = true;
+        return;
+    };
+    if (@abs(rect.h - f.natural) <= 0.5) return;
+    f.natural = rect.h;
+    if (!f.open) return;
+    if (c.reduced_motion) {
+        f.from = rect.h;
+        f.target = rect.h;
+        return;
+    }
+    f.from = f.height(c.time, false);
+    f.target = rect.h;
+    f.started = c.time;
+    c.animationFrame();
 }
 
 pub fn textDetail(c: *ui.Context, k: theme.Colors, text: []const u8, failed: bool) void {
