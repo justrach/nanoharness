@@ -27,12 +27,17 @@ const Arrival = struct {
 };
 
 pub fn group(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, parts: []const tr.Part, tail: bool, parent: ?[]const u8) void {
-    const key = c.print("{s}/{s}/{s}", .{ parent orelse "", e.id, parts[0].id });
+    // Keyed by its first call that isn't a plan: the turn's live plan is held
+    // out of its group (`activity_card.liveTodo`) and goes back in when a
+    // later plan takes its place, which would otherwise make the group the
+    // person opened a new, closed one. Keys from before still open it.
+    const key = c.print("{s}/{s}/{s}", .{ parent orelse "", e.id, groupAnchor(parts) });
+    const first = c.print("{s}/{s}/{s}", .{ parent orelse "", e.id, parts[0].id });
     const legacy = c.print("{s}/{s}", .{ e.id, parts[0].id });
     // Current GPUI on macOS keeps work behind its summary even at the
     // streaming tail; other desktop platforms retain tail auto-open.
     const auto = tail and builtin.os.tag != .macos;
-    const open = a.view.groups.get(key) orelse a.view.groups.get(legacy) orelse auto;
+    const open = a.view.groups.get(key) orelse a.view.groups.get(first) orelse a.view.groups.get(legacy) orelse auto;
     const box = ui.div(c).column().wFull();
     defer box.end();
     const arrivals = c.alloc().alloc(Arrival, parts.len) catch return;
@@ -103,6 +108,13 @@ pub fn group(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, parts
         ui.text(c, "Tool access", kit.style(c, 11, 18, .{ .color = if (access.hovered()) k.text else k.faint }));
         if (access.clicked()) @import("view_tool_access.zig").open(a, chat);
     }
+}
+
+/// The part a group is keyed by: its first that isn't a plan (a todo call),
+/// else its first. Plans are the only parts that move in and out of a group.
+fn groupAnchor(parts: []const tr.Part) []const u8 {
+    for (parts) |p| if (!(p.kind == .tool and p.tool == .todo)) return p.id;
+    return parts[0].id;
 }
 
 /// The activity and checklist cards' container: 12 px corners, a 1 px edge
