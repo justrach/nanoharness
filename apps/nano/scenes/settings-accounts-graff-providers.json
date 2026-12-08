@@ -1,0 +1,23 @@
+{
+ "width": 1200, "height": 1240, "dark": true, "scale": 2,
+ "devices": [{"id": "d", "name": "Studio"}],
+ "replies": {
+  "ListAgentAccounts": {"accounts": [
+   {"id": "cx-1", "harness": "codex", "email": "ada@example.test", "planLabel": "Plus", "active": true, "switchable": true}],
+   "warnings": []},
+  "CodegraffUsage": null,
+  "CodegraffJobs": {"jobs": []},
+  "ListGraffLogins": [
+   {"id": "chatgpt-new", "name": "ChatGPT", "signedIn": true, "account": "ada@example.test", "planUsage": true, "planLabel": "Plus"},
+   {"id": "xai", "name": "xAI", "signedIn": true, "account": "ada@example.test"},
+   {"id": "kimi", "name": "Kimi", "signedIn": false},
+   {"id": "zai", "name": "Z.AI", "signedIn": false}],
+  "FocusChat": {}, "Mutate": {}
+ },
+ "openSettings": "agents",
+ "steps": [
+  {"expect": "graff providers"},
+  {"expect": "Kimi"},
+  {"snap": "graff-providers"}
+ ]
+}

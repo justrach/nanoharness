@@ -6,17 +6,19 @@ use std::time::Duration;
 use harness_proto::{AgentEvent, AgentUsageWindow, HarnessId};
 use serde_json::{Value, json};
 
-use super::{AcpHarness, initialize_params, request_draining};
+use super::{AcpHarness, graff_models::canonical_provider, initialize_params, request_draining};
 use crate::HarnessError;
 use crate::jsonrpc::RpcClient;
 
 /// Terminal login method ids advertised by `graff acp` during `initialize`.
+/// `graff-login-codex` is not one: graff's `codex` is only an alias of the
+/// ChatGPT sign-in (`graff-login-chatgpt-new`). A build that still
+/// advertises it passes through [`graff_auth_methods`] like any other id.
 pub const GRAFF_AUTH_METHOD_IDS: &[&str] = &[
     "graff-login",
     "graff-login-anthropic",
     "graff-login-claude-agent",
     "graff-login-chatgpt-new",
-    "graff-login-codex",
     "graff-login-xai",
     "graff-login-kimi",
 ];
@@ -212,7 +214,8 @@ pub(super) fn usage_events(params: &Value) -> Vec<AgentEvent> {
     let provider = params
         .get("usage")
         .and_then(|u| non_empty_str(u, "provider"))
-        .or_else(|| non_empty_str(params, "provider"));
+        .or_else(|| non_empty_str(params, "provider"))
+        .map(|provider| canonical_provider(&provider).to_owned());
     vec![AgentEvent::PlanUsage { provider, windows }]
 }
 
@@ -240,6 +243,10 @@ mod tests {
         for id in GRAFF_AUTH_METHOD_IDS {
             assert!(methods.iter().any(|m| m == id), "missing {id}");
         }
+        // graff's `codex` alias is no separate sign-in, but an advertised
+        // id still passes through.
+        assert!(!GRAFF_AUTH_METHOD_IDS.contains(&"graff-login-codex"));
+        assert!(methods.iter().any(|m| m == "graff-login-codex"));
         assert!(!supports_graff_accounts(&json!({"protocolVersion": 1})));
     }
 
@@ -286,7 +293,7 @@ mod tests {
         let usage_notif = json!({
             "sessionId": "s1",
             "usage": {
-                "provider": "codex",
+                "provider": "chatgpt-new",
                 "planWindows": [
                     {"label": "Session", "usedPercent": 35.0, "remainingPercent": 65.0, "resetsAtUnix": 1_800_001_200}
                 ]
@@ -296,12 +303,35 @@ mod tests {
         assert_eq!(events.len(), 1);
         match &events[0] {
             AgentEvent::PlanUsage { provider, windows } => {
-                assert_eq!(provider.as_deref(), Some("codex"));
+                assert_eq!(provider.as_deref(), Some("chatgpt-new"));
                 assert_eq!(windows.len(), 1);
                 assert_eq!(windows[0].label, "Session");
                 assert!((windows[0].used_fraction - 0.35).abs() < 1e-4);
             }
             other => panic!("unexpected event: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn plan_usage_from_an_older_graffs_codex_alias_names_chatgpt_new() {
+        let window = json!([{"label": "Session", "usedPercent": 10.0}]);
+        for params in [
+            json!({"usage": {"provider": "codex", "planWindows": window}}),
+            json!({"provider": "codex", "usage": {"planWindows": window}}),
+        ] {
+            match &usage_events(&params)[..] {
+                [AgentEvent::PlanUsage { provider, .. }] => {
+                    assert_eq!(provider.as_deref(), Some("chatgpt-new"));
+                }
+                other => panic!("unexpected events: {other:?}"),
+            }
+        }
+        let other = json!({"usage": {"provider": "anthropic", "planWindows": window}});
+        match &usage_events(&other)[..] {
+            [AgentEvent::PlanUsage { provider, .. }] => {
+                assert_eq!(provider.as_deref(), Some("anthropic"));
+            }
+            other => panic!("unexpected events: {other:?}"),
         }
     }
 }
