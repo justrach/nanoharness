@@ -361,10 +361,11 @@ async fn download_http_transport_fails_a_stalled_body_instead_of_hanging() {
 /// ND-64
 #[tokio::test]
 async fn download_http_transport_says_when_it_cannot_connect() {
-    // A port nothing listens on: bound, then closed.
-    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
-    let base = format!("http://{}", listener.local_addr().unwrap());
-    drop(listener);
+    // A port nothing listens on: bound and held, never listening. Holding it
+    // keeps another test's listener from taking the port while this runs.
+    let held = tokio::net::TcpSocket::new_v4().unwrap();
+    held.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let base = format!("http://{}", held.local_addr().unwrap());
     let detail = match transport(PATIENT)
         .get(&format!("{base}/synthetic/file.bin?token=synthetic"), None)
         .await
