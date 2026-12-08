@@ -12,6 +12,25 @@ pub const Events = struct {
     changed: *const fn (*anyopaque) void,
 };
 
+pub const SnapshotFn = *const fn (ctx: *anyopaque, png: []const u8) void;
+
+const SnapshotGuard = struct {
+    active: bool = true,
+    refs: usize = 1,
+
+    fn release(g: *SnapshotGuard, gpa: std.mem.Allocator) void {
+        g.refs -= 1;
+        if (g.refs == 0) gpa.destroy(g);
+    }
+};
+
+const SnapshotJob = struct {
+    gpa: std.mem.Allocator,
+    guard: *SnapshotGuard,
+    ctx: *anyopaque,
+    cb: SnapshotFn,
+};
+
 pub const Native = struct {
     gpa: std.mem.Allocator,
     io: std.Io,
@@ -19,6 +38,7 @@ pub const Native = struct {
     view: objc.Object,
     delegate: objc.Object,
     events: Events,
+    snapshot_guard: *SnapshotGuard,
     saved_view: ?saved.View = null,
     ephemeral: bool = false,
     loading: bool = false,
@@ -55,6 +75,9 @@ pub const Native = struct {
         errdefer gpa.destroy(self);
         const owned_home = try gpa.dupe(u8, home);
         errdefer gpa.free(owned_home);
+        const snapshot_guard = try gpa.create(SnapshotGuard);
+        errdefer gpa.destroy(snapshot_guard);
+        snapshot_guard.* = .{};
         const cls = objc.defineClass(.{ .name = "HarnessNanoBrowserDelegate", .protocols = &.{ "WKNavigationDelegate", "WKUIDelegate", "WKURLSchemeHandler" }, .methods = &.{
             .{ .name = "webView:decidePolicyForNavigationAction:decisionHandler:", .imp = &decide, .types = "v@:@@@?" },
             .{ .name = "webView:createWebViewWithConfiguration:forNavigationAction:windowFeatures:", .imp = &createPopup, .types = "@@:@@@@" },
@@ -73,7 +96,7 @@ pub const Native = struct {
         if (ephemeral or builtin.is_test) objc.msg(void, config, "setWebsiteDataStore:", .{objc.msg(objc.Object, objc.class("WKWebsiteDataStore"), "nonPersistentDataStore", .{})});
         if (!ephemeral) objc.msg(void, config, "setURLSchemeHandler:forURLScheme:", .{ delegate, objc.nsString("graff-view") });
         const view = objc.msg(objc.Object, objc.alloc("WKWebView"), "initWithFrame:configuration:", .{ objc.CGRect{}, config });
-        self.* = .{ .gpa = gpa, .io = io, .home = owned_home, .view = view, .delegate = delegate, .events = events, .ephemeral = ephemeral };
+        self.* = .{ .gpa = gpa, .io = io, .home = owned_home, .view = view, .delegate = delegate, .events = events, .snapshot_guard = snapshot_guard, .ephemeral = ephemeral };
         objc.setZig(delegate, self);
         objc.msg(void, view, "setNavigationDelegate:", .{delegate});
         objc.msg(void, view, "setUIDelegate:", .{delegate});
@@ -83,7 +106,9 @@ pub const Native = struct {
     }
 
     pub fn destroy(s: *Native) void {
-        // WebKit may still deliver a cancellation after removeFromSuperview.
+        // WebKit may still deliver a cancellation or snapshot completion after removeFromSuperview.
+        s.snapshot_guard.active = false;
+        s.snapshot_guard.release(s.gpa);
         objc.setZig(s.delegate, null);
         objc.msg(void, s.view, "setNavigationDelegate:", .{@as(?objc.Object, null)});
         objc.msg(void, s.view, "setUIDelegate:", .{@as(?objc.Object, null)});
@@ -172,6 +197,18 @@ pub const Native = struct {
 
     pub fn pageZoom(s: *const Native) f64 {
         return @floatCast(objc.msg(objc.CGFloat, s.view, "pageZoom", .{}));
+    }
+
+    /// Asynchronously snapshot the rendered WKWebView viewport as PNG bytes
+    /// on the main thread and hand them to `cb`. Safe if `destroy()` runs first.
+    pub fn captureSnapshot(s: *Native, ctx: *anyopaque, cb: SnapshotFn) void {
+        const pool = objc.Pool.push();
+        defer pool.pop();
+        const job = s.gpa.create(SnapshotJob) catch return;
+        s.snapshot_guard.refs += 1;
+        job.* = .{ .gpa = s.gpa, .guard = s.snapshot_guard, .ctx = ctx, .cb = cb };
+        var block = objc.Block(SnapshotJob, &.{ ?objc.Object, ?objc.Object }).init(job, onSnapshot);
+        objc.msg(void, s.view, "takeSnapshotWithConfiguration:completionHandler:", .{ @as(?objc.Object, null), &block });
     }
 
     fn notify(s: *Native) void {
@@ -274,3 +311,27 @@ fn schemeFail(task: objc.Object) void {
 }
 
 fn schemeStop(_: objc.Object, _: objc.SEL, _: objc.Object, _: objc.Object) callconv(.c) void {}
+
+fn onSnapshot(job: *SnapshotJob, maybe_img: ?objc.Object, _: ?objc.Object) void {
+    const gpa = job.gpa;
+    const guard = job.guard;
+    const ctx = job.ctx;
+    const cb = job.cb;
+    gpa.destroy(job);
+    defer guard.release(gpa);
+    if (!guard.active) return;
+    const img = maybe_img orelse return;
+    const pool = objc.Pool.push();
+    defer pool.pop();
+    const tiff = objc.msg(?objc.Object, img, "TIFFRepresentation", .{}) orelse return;
+    const rep = objc.msg(?objc.Object, objc.class("NSBitmapImageRep"), "imageRepWithData:", .{tiff}) orelse return;
+    const props = objc.msg(objc.Object, objc.class("NSDictionary"), "dictionary", .{});
+    // NSBitmapImageFileTypePNG = 4
+    const data = objc.msg(?objc.Object, rep, "representationUsingType:properties:", .{ @as(objc.NSUInteger, 4), props }) orelse return;
+    const len = objc.msg(objc.NSUInteger, data, "length", .{});
+    if (len == 0) return;
+    const ptr = objc.msg(?[*]const u8, data, "bytes", .{}) orelse return;
+    const png = gpa.dupe(u8, ptr[0..len]) catch return;
+    defer gpa.free(png);
+    cb(ctx, png);
+}
