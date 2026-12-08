@@ -15,18 +15,28 @@ deriving DecidableEq, Repr, BEq, Inhabited
 inductive BrowserRoute
   | localSavedView
   | externalBrowse
+  | localPreview
 deriving DecidableEq, Repr, BEq, Inhabited
-
-/-- Public web URLs (`http`, `https`, `other`) ALWAYS route to `justrach/browse`.
-    Only sandboxed internal `graff-view://` artifacts use local WKWebView. -/
-def routeUrl : UrlScheme → BrowserRoute
-  | .graffView => .localSavedView
-  | .http | .https | .other => .externalBrowse
 
 inductive HostKind
   | loopbackPort
   | otherHost
 deriving DecidableEq, Repr, BEq, Inhabited
+
+/-- Public web URLs (`http`, `https`, `other` on non-loopback hosts) route to `justrach/browse`.
+    Loopback development servers (`localhost`, `127.0.0.1`, `[::1]`, `*.localhost`) route to
+    embedded local preview (`localPreview`), and `graff-view://` stays `localSavedView`. -/
+def routeTarget : UrlScheme → HostKind → BrowserRoute
+  | .graffView, _            => .localSavedView
+  | .http,      .loopbackPort => .localPreview
+  | .https,     .loopbackPort => .localPreview
+  | .http,      .otherHost    => .externalBrowse
+  | .https,     .otherHost    => .externalBrowse
+  | .other,     _            => .externalBrowse
+
+/-- Scheme-only conservative routing (assumes a public non-loopback host). -/
+def routeUrl (s : UrlScheme) : BrowserRoute :=
+  routeTarget s .otherHost
 
 /-- Localhost Connected Apps server refuses non-loopback `Host` and any `Origin` header (`403 bad_origin`). -/
 def loopbackRequestAllowed (host : HostKind) (hasOriginHeader : Bool) : Bool :=
@@ -87,10 +97,24 @@ def nextConnState (cur : ConnState) (ev : ConnEvent) : ConnState :=
 theorem http_https_never_use_local_webview (s : UrlScheme)
     (h : s = .http ∨ s = .https) :
     routeUrl s = .externalBrowse := by
-  rcases h with h | h <;> simp [h, routeUrl]
+  rcases h with h | h <;> simp [h, routeUrl, routeTarget]
+
+theorem public_http_https_never_use_local_webview (s : UrlScheme)
+    (h : s = .http ∨ s = .https) :
+    routeTarget s .otherHost = .externalBrowse := by
+  rcases h with h | h <;> simp [h, routeTarget]
+
+theorem loopback_preview_routes_locally (s : UrlScheme)
+    (h : s = .http ∨ s = .https) :
+    routeTarget s .loopbackPort = .localPreview := by
+  rcases h with h | h <;> simp [h, routeTarget]
 
 theorem graff_view_stays_local :
     routeUrl .graffView = .localSavedView := by
+  rfl
+
+theorem graff_view_always_local (hk : HostKind) :
+    routeTarget .graffView hk = .localSavedView := by
   rfl
 
 theorem origin_header_always_rejected (h : HostKind) :

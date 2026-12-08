@@ -288,12 +288,40 @@ fn band(c: *ui.Context, a: *App, k: theme.Colors) void {
 
 /// With no tab open: what can be opened here.
 fn picker(c: *ui.Context, a: *App, k: theme.Colors) void {
+    const previews = @import("app_previews.zig");
     const area = ui.div(c).column().wFull().grow().center().gap(8);
     defer area.end();
     const row_w = @min(@as(f32, 280), @max(0, a.view.chrome.host_width - 24));
     const label_w = @max(0, row_w - 28 - 15 - 10);
+    if (a.previews.services.len > 0) {
+        {
+            const hdr = ui.div(c).row().w(row_w).px(4).itemsCenter();
+            defer hdr.end();
+            ui.text(c, "Live previews", .{ .size = 11, .weight = .semibold, .color = k.muted });
+        }
+        var open_preview: ?usize = null;
+        for (a.previews.services, 0..) |svc, ix| {
+            ui.key(c, c.print("host-live-preview-{d}", .{ix}));
+            const row = tip.on(
+                ui.div(c).row().w(row_w).h(44).px(14).gap(10).itemsCenter().rounded(10).border(k.accent.alpha(0.35)).borderW(1).bg(k.accent.alpha(0.06)).hover(k.accent.alpha(0.12)).clip(),
+                k,
+                .{ .text = svc.url },
+            );
+            defer row.end();
+            if (row.clicked()) open_preview = ix;
+            icons.icon(c, .globe, 15, k.accent, 0);
+            var lbl_buf: [160]u8 = undefined;
+            const lbl = previews.formatLabel(&lbl_buf, svc);
+            kit.ellipsisText(c, c.print("{s}", .{lbl}), .{ .size = 13, .weight = .medium, .color = k.text }, label_w);
+        }
+        if (open_preview) |ix| {
+            previews.openService(a, ix);
+            return;
+        }
+    }
     for ([_]struct { title: []const u8, glyph: icons.Name, kind: panels.TabKind }{
         .{ .title = "Browser", .glyph = .globe, .kind = .browser },
+        .{ .title = "Design Canvas", .glyph = .@"palette-search", .kind = .design_canvas },
         .{ .title = "Diffs", .glyph = .list, .kind = .diffs },
         .{ .title = "Git history", .glyph = .@"git-branch", .kind = .git },
         .{ .title = "GitHub", .glyph = .@"pull-request", .kind = .github },
@@ -303,6 +331,7 @@ fn picker(c: *ui.Context, a: *App, k: theme.Colors) void {
         if (row.clicked()) {
             switch (item.kind) {
                 .browser => @import("app_browser.zig").openBlank(a),
+                .design_canvas => panels.openDesignCanvas(a),
                 .diffs => panels.addDiffsTab(a),
                 .git, .github => @import("app_git.zig").open(a, item.kind),
                 else => unreachable,

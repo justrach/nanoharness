@@ -579,8 +579,11 @@ fn chatAgentMark(a: *const App, chat: workspace.Chat) icons.HarnessMark {
     var model = @import("app_agent.zig").modelOfFor(a, harness, id) orelse workspace.Model{ .id = id, .label = id };
     // The maker picker understands slash routes. For a colon route, let it
     // read the model name separately without discarding any catalog maker.
-    const colon_route = route.len != 0 and id[route.len] == ':';
-    if (colon_route) model.id = id[route.len + 1 ..];
+    // `route` is canonical (`codex` reads as `chatgpt-new`), so find the
+    // separator in the saved id itself.
+    const sep = std.mem.indexOfAny(u8, id, "/:");
+    const colon_route = route.len != 0 and sep != null and id[sep.?] == ':';
+    if (colon_route) model.id = id[sep.? + 1 ..];
     const maker_icon = model_picker.makerIcon(model) orelse blk: {
         const catalog_maker: []const u8 = model.maker orelse "";
         if (!colon_route or catalog_maker.len != 0) return mark;

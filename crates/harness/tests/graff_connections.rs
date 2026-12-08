@@ -9,6 +9,10 @@ use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
 
 async fn exercise(mode: &str) -> (Vec<AgentEvent>, Vec<Value>) {
+    exercise_model(mode, "p1/shared").await
+}
+
+async fn exercise_model(mode: &str, model: &str) -> (Vec<AgentEvent>, Vec<Value>) {
     let root = tempfile::tempdir().unwrap();
     let exe = root.path().join("graff");
     std::fs::write(&exe, include_str!("fixtures/graff-connections.py")).unwrap();
@@ -30,7 +34,7 @@ async fn exercise(mode: &str) -> (Vec<AgentEvent>, Vec<Value>) {
         turn_origin: Default::default(),
         prompt: "hello".into(),
         harness: None,
-        model: Some("p1/shared".into()),
+        model: Some(model.into()),
         reasoning: Some(ReasoningLevel::High),
         model_options: Default::default(),
         cwd: root.path().display().to_string(),
@@ -171,4 +175,32 @@ async fn already_selected_connection_does_not_run_a_switch_command() {
             .count(),
         1
     );
+}
+
+/// A chat saved on graff's `codex` alias switches to and verifies the
+/// ChatGPT plan route graff lists: `chatgpt-new`, or `codex` on older builds.
+#[tokio::test]
+async fn saved_codex_chat_switches_to_the_chatgpt_plan_route() {
+    for (mode, route) in [("plan-alias", "chatgpt-new"), ("plan-alias-older", "codex")] {
+        for saved in ["codex/shared", "codex:shared", "chatgpt-new/shared"] {
+            let (events, wire) = exercise_model(mode, saved).await;
+            assert!(
+                events.iter().any(|event| matches!(
+                    event,
+                    AgentEvent::Done {
+                        status: DoneStatus::Completed,
+                        ..
+                    }
+                )),
+                "{mode} {saved}: {events:?}"
+            );
+            assert_eq!(user_prompts(&wire).len(), 1, "{mode} {saved}: {wire:?}");
+            let switch = format!("/model {route} shared");
+            assert!(
+                wire.iter()
+                    .any(|entry| entry["params"]["prompt"][0]["text"] == switch.as_str()),
+                "{mode} {saved}: {wire:?}"
+            );
+        }
+    }
 }

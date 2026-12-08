@@ -98,7 +98,8 @@ pub const Browser = struct {
     }
 
     pub fn usesEmbeddedWebView(b: *const Browser) bool {
-        return b.mcp_app != null or b.artifact_id != null or @import("ux_rules.zig").BrowseConnect.routeUrl(b.url) == .local_saved_view;
+        const route = @import("ux_rules.zig").BrowseConnect.routeUrl(b.url);
+        return b.mcp_app != null or b.artifact_id != null or route == .local_saved_view or route == .local_preview;
     }
 
     pub fn belongsTo(b: *const Browser, parent: ?[]const u8) bool {
@@ -281,7 +282,7 @@ pub fn syncPreviewConsumers(a: *App) void {
     var urls: std.ArrayList([]const u8) = .empty;
     defer urls.deinit(a.gpa);
     for (a.panels.tabs.items) |t| if (t.browser) |b| {
-        if (b.usesEmbeddedWebView() or b.url.len == 0) continue;
+        if (b.saved_view != null or b.mcp_app != null or b.artifact_id != null or b.url.len == 0) continue;
         urls.append(a.gpa, b.url) catch return;
     };
     a.preview_consumers.sync(a.gpa, a.io, urls.items);
@@ -297,11 +298,43 @@ pub fn openLink(a: *App, parent: []const u8, url: []const u8) void {
         if (a.settings.get(.open_github_links_in_harness)) return openInternalLink(a, parent, url);
         return openExternalLink(a, parent, url);
     }
+    if (@import("ux_rules.zig").BrowseConnect.routeUrl(url) == .local_preview) {
+        openInternalLink(a, parent, url);
+        return;
+    }
     if (!builtin.is_test and a.window != null and !a.offscreen) {
         openExternalLink(a, parent, url);
         return;
     }
     openInternalLink(a, parent, url);
+}
+
+/// Open or focus a local dev-server preview inside the embedded loopback WKWebView.
+pub fn openPreview(a: *App, parent: []const u8, url: []const u8, title: []const u8) void {
+    if (linkOwner(a, parent, url) == null) return;
+    const norm = web.normalize(a.gpa, url) catch return;
+    defer a.gpa.free(norm);
+    for (a.panels.tabs.items, 0..) |tab, idx| {
+        const existing = tab.browser orelse continue;
+        if (tab.kind != .browser or existing.saved_view != null or existing.artifact_id != null or existing.mcp_app != null) continue;
+        if (!std.mem.eql(u8, existing.parent, parent)) continue;
+        if (!std.mem.eql(u8, existing.url, norm)) continue;
+        if (title.len > 0) existing.title.set(title);
+        existing.reload();
+        a.panels.active = idx;
+        a.panels.host_open = true;
+        a.view.strip.focused = .host;
+        a.redraw();
+        return;
+    }
+    const owner = source(a, parent) orelse return;
+    const b = Browser.create(a, parent) catch return;
+    b.pending_source = owner;
+    b.navigate(norm);
+    if (title.len > 0) b.title.set(title);
+    if (a.panels.pending_browser) |old| old.destroy();
+    a.panels.pending_browser = b;
+    a.redraw();
 }
 
 pub fn openBlank(a: *App) void {

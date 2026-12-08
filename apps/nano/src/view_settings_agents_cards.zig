@@ -349,10 +349,12 @@ pub fn nativeFlintCard(c: *ui.Context, a: *App, k: theme.Colors) void {
         defer dir_row.end();
         kit.dot(c, 6, if (model_ckpt_ok or has_custom) k.success else k.ink(0.22));
         const label_w = @max(w - 14, 120);
-        const dir_text = if (shown_dir.len > 0)
-            c.print("Weights: {s}", .{shown_dir})
-        else
-            "Weights folder not configured";
+        const dir_text = if (shown_dir.len > 0) blk: {
+            if (!has_custom and model == .qwen4 and st.qwen4_draft_detected) {
+                break :blk c.print("Weights: {s} · DFlash2 draft detected", .{shown_dir});
+            }
+            break :blk c.print("Weights: {s}", .{shown_dir});
+        } else "Weights folder not configured";
         kit.ellipsisText(c, dir_text, set.st(c, 12, .{ .color = if (model_ckpt_ok or has_custom) k.text else k.muted }), label_w);
     }
 
@@ -365,7 +367,11 @@ pub fn nativeFlintCard(c: *ui.Context, a: *App, k: theme.Colors) void {
         set.space(c, 6);
         const live_note = ui.div(c).column().w(w);
         defer live_note.end();
-        ui.text(c, c.print("Active in Graff as {s} · single request at a time.", .{model.modelId()}), set.st(c, 11.5, .{ .wrap = true, .color = k.success_muted.alpha(0.9) }));
+        const active_text = if (model == .qwen4 and st.qwen4_draft_detected)
+            c.print("Active in Graff as {s} · DFlash2 draft · single request at a time.", .{model.modelId()})
+        else
+            c.print("Active in Graff as {s} · single request at a time.", .{model.modelId()});
+        ui.text(c, active_text, set.st(c, 11.5, .{ .wrap = true, .color = k.success_muted.alpha(0.9) }));
     } else if (ready and st.platform_supported and st.ram_supported and !model_ckpt_ok and !has_custom) {
         set.space(c, 6);
         const hint_box = ui.div(c).column().w(w);

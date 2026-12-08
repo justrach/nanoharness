@@ -273,6 +273,7 @@ fn host(a: *const App) ?[]const u8 {
 
 /// A new chat was opened: what the panels showed was the last one's.
 pub fn chatChanged(a: *App) void {
+    @import("app_previews.zig").sync(a);
     const p = &a.panels;
     const same = if (p.chat) |c| (if (a.selected) |s| std.mem.eql(u8, c, s) else false) else a.selected == null;
     if (same) return;
@@ -684,7 +685,7 @@ pub fn fileSignature(f: diff.File) u64 {
     for (f.hunks) |hk| {
         h.update(hk.header);
         for (hk.lines) |ln| {
-            h.update(&.{@intFromEnum(ln.kind)});
+            h.update(&.{@backingInt(ln.kind)});
             h.update(ln.text);
         }
     }

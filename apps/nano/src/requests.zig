@@ -329,6 +329,10 @@ pub fn watchDiffs(host: ?[]const u8) Request(struct { targetDeviceId: ?[]const u
     return .{ .method = "WatchCheckoutDiffs", .params = .{ .targetDeviceId = host } };
 }
 
+pub fn watchPreviews(chat_id: []const u8) Request(struct { chatId: []const u8 }) {
+    return .{ .method = "WatchPreviews", .params = .{ .chatId = chat_id } };
+}
+
 pub fn getDiff(cwd: []const u8, mode: []const u8, base_ref: ?[]const u8, chat_id: ?[]const u8, host: ?[]const u8) Request(struct { cwd: []const u8, mode: []const u8, baseRef: ?[]const u8, chatId: ?[]const u8, targetDeviceId: ?[]const u8 }) {
     return .{ .method = "GetCheckoutDiff", .params = .{ .cwd = cwd, .mode = mode, .baseRef = base_ref, .chatId = chat_id, .targetDeviceId = host } };
 }

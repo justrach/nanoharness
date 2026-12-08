@@ -13,7 +13,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const MODEL_ID: &str = "flint";
 pub const INKLING_MODEL_ID: &str = "inkling-2-mini";
+pub const QWEN4_MODEL_ID: &str = "qwen4-35b-a3b";
 pub const DEFAULT_INKLING_EFFORT: &str = "low";
+pub const DEFAULT_QWEN4_EFFORT: &str = "low";
 pub const NATIVE_CHUNK: usize = 65_536;
 pub const DEFAULT_MAX_OUTPUT_TOKENS: u32 = 4_096;
 
@@ -382,6 +384,163 @@ pub fn render_inkling_chat_template(
     out
 }
 
+fn qwen4_effort(effort: &str) -> &'static str {
+    match effort.trim() {
+        "none" | "off" => "off",
+        "minimal" | "low" | "medium" => "low",
+        "high" => "high",
+        "xhigh" | "max" => "xhigh",
+        _ => "low",
+    }
+}
+
+fn reorder_qwen4_tool_messages(messages: &[NormalizedMessage]) -> Vec<NormalizedMessage> {
+    let mut out = Vec::with_capacity(messages.len());
+    let mut call_ids: Vec<String> = Vec::new();
+    let mut pending: Vec<(Option<usize>, NormalizedMessage)> = Vec::new();
+    let mut unresolved = false;
+
+    let flush = |out: &mut Vec<NormalizedMessage>,
+                 pending: &mut Vec<(Option<usize>, NormalizedMessage)>,
+                 unresolved: &mut bool| {
+        if pending.is_empty() {
+            return;
+        }
+        if !*unresolved {
+            pending.sort_by_key(|(pos, _)| *pos);
+        }
+        for (_, item) in pending.drain(..) {
+            out.push(item);
+        }
+        *unresolved = false;
+    };
+
+    for msg in messages {
+        if msg.role != "tool" {
+            flush(&mut out, &mut pending, &mut unresolved);
+            if msg.role == "assistant" {
+                call_ids.clear();
+                for call in &msg.tool_calls {
+                    call_ids.push(call.id.clone());
+                }
+            }
+            out.push(msg.clone());
+            continue;
+        }
+        let match_pos = msg
+            .tool_call_id
+            .as_deref()
+            .and_then(|cid| call_ids.iter().position(|id| id == cid));
+        if match_pos.is_none() {
+            unresolved = true;
+        }
+        pending.push((match_pos, msg.clone()));
+    }
+    flush(&mut out, &mut pending, &mut unresolved);
+    out
+}
+
+fn push_qwen4_tool_declaration(out: &mut String, tools: &[Value]) {
+    out.push_str("\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n");
+    for tool in tools {
+        let serialized = if tool.get("type").and_then(Value::as_str) == Some("function")
+            && tool.get("function").is_some()
+        {
+            serde_json::to_string(tool)
+        } else {
+            let func = tool.get("function").unwrap_or(tool);
+            serde_json::to_string(&json!({"type": "function", "function": func}))
+        }
+        .unwrap_or_else(|_| "{}".into());
+        out.push_str(&serialized);
+        out.push('\n');
+    }
+    out.push_str("</tools>\n\nIf you choose to call a function, use exactly this format:\n<tool_call>\n<function={function-name}>\n<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n</function>\n</tool_call>");
+}
+
+/// Faithful port of Qwen4-35B-A3B's `chat_template.jinja`.
+pub fn render_qwen4_chat_template(
+    messages: &[NormalizedMessage],
+    tools: &[Value],
+    reasoning_effort: &str,
+) -> String {
+    let effort = qwen4_effort(reasoning_effort);
+    let ordered = reorder_qwen4_tool_messages(messages);
+
+    let mut out = String::from("<|im_start|>system\nReasoning effort is set to ");
+    out.push_str(effort);
+    out.push('.');
+    if !tools.is_empty() {
+        push_qwen4_tool_declaration(&mut out, tools);
+    }
+    out.push_str("<|im_end|>\n");
+
+    for m in &ordered {
+        match m.role.as_str() {
+            "system" | "developer" => {
+                out.push_str("<|im_start|>system\n");
+                out.push_str(&m.content);
+                out.push_str("<|im_end|>\n");
+            }
+            "user" => {
+                out.push_str("<|im_start|>user\n");
+                out.push_str(&m.content);
+                out.push_str("<|im_end|>\n");
+            }
+            "tool" => {
+                out.push_str("<|im_start|>tool\n");
+                out.push_str(&m.content);
+                out.push_str("\n<|im_end|>\n");
+            }
+            "assistant" => {
+                if let Some(raw) = &m.raw_assistant {
+                    out.push_str(raw);
+                    if !raw.ends_with('\n') {
+                        out.push('\n');
+                    }
+                    continue;
+                }
+                let reasoning = m.reasoning_content.as_deref().unwrap_or("").trim();
+                let content = m.content.trim();
+                out.push_str("<|im_start|>assistant\n<think>");
+                if effort != "off" || !reasoning.is_empty() {
+                    out.push_str(reasoning);
+                }
+                out.push_str("</think>");
+                out.push_str(content);
+                for tc in &m.tool_calls {
+                    out.push_str("<tool_call>\n<function=");
+                    out.push_str(&tc.name);
+                    out.push_str(">\n");
+                    for (k, v) in &tc.arguments {
+                        out.push_str("<parameter=");
+                        out.push_str(k);
+                        out.push_str(">\n");
+                        match v {
+                            Value::String(s) => out.push_str(s),
+                            other => {
+                                out.push_str(
+                                    &serde_json::to_string(other).unwrap_or_else(|_| "null".into()),
+                                );
+                            }
+                        }
+                        out.push_str("\n</parameter>\n");
+                    }
+                    out.push_str("</function>\n</tool_call>");
+                }
+                out.push_str("<|im_end|>\n");
+            }
+            _ => {}
+        }
+    }
+
+    out.push_str("<|im_start|>assistant\n<think>");
+    if effort == "off" {
+        out.push_str("</think>");
+    }
+    out
+}
+
 fn find_next_marker(text: &str, from: usize) -> Option<(usize, usize, &str)> {
     const TAGS: [&str; 8] = [
         "<think>",
@@ -736,6 +895,324 @@ pub fn parse_inkling_completion(
     })
 }
 
+fn strip_single_edge_newline(value: &str) -> &str {
+    let v = value
+        .strip_prefix("\r\n")
+        .or_else(|| value.strip_prefix('\n'))
+        .unwrap_or(value);
+    v.strip_suffix("\r\n")
+        .or_else(|| v.strip_suffix('\n'))
+        .unwrap_or(v)
+}
+
+fn parse_qwen4_xml_call(
+    body: &str,
+    schemas: &HashMap<String, Value>,
+    index: usize,
+) -> Result<Value, AdapterError> {
+    const FN_PREFIX: &str = "<function=";
+    const FN_CLOSE: &str = "</function>";
+    const PARAM_PREFIX: &str = "<parameter=";
+    const PARAM_CLOSE: &str = "</parameter>";
+
+    let after_prefix = body
+        .strip_prefix(FN_PREFIX)
+        .ok_or_else(|| AdapterError::new(502, "expected <function= in <tool_call>"))?;
+    let gt = after_prefix
+        .find('>')
+        .ok_or_else(|| AdapterError::new(502, "malformed <function=> delimiter"))?;
+    let name = after_prefix[..gt].trim();
+    if name.is_empty() || name.contains('<') {
+        return Err(AdapterError::new(
+            502,
+            "invalid function name in <tool_call>",
+        ));
+    }
+    let schema = schemas
+        .get(name)
+        .ok_or_else(|| AdapterError::new(502, format!("unknown function call: {name}")))?;
+    let properties = schema
+        .get("properties")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    let additional = schema
+        .get("additionalProperties")
+        .cloned()
+        .unwrap_or(Value::Bool(true));
+
+    let mut args = Map::new();
+    let mut pos = gt + 1;
+    let tail = after_prefix;
+    while pos < tail.len() {
+        pos += tail[pos..].len() - tail[pos..].trim_start().len();
+        if let Some(after_param) = tail[pos..].strip_prefix(PARAM_PREFIX) {
+            let k_gt = after_param
+                .find('>')
+                .ok_or_else(|| AdapterError::new(502, "malformed <parameter=> delimiter"))?;
+            let key = after_param[..k_gt].trim();
+            if key.is_empty() || key.contains('<') || args.contains_key(key) {
+                return Err(AdapterError::new(
+                    502,
+                    "empty, malformed, or duplicate parameter key",
+                ));
+            }
+            let val_slice = &after_param[k_gt + 1..];
+            let p_end = val_slice
+                .find(PARAM_CLOSE)
+                .ok_or_else(|| AdapterError::new(502, "unclosed </parameter>"))?;
+            let raw_val = strip_single_edge_newline(&val_slice[..p_end]);
+            let arg_schema = properties.get(key).unwrap_or(&additional);
+            if arg_schema == &Value::Bool(false) {
+                return Err(AdapterError::new(
+                    502,
+                    format!("unexpected argument {key} for {name}"),
+                ));
+            }
+            let coerced = coerce_argument(raw_val, arg_schema)?;
+            args.insert(key.to_string(), coerced);
+            pos += PARAM_PREFIX.len() + k_gt + 1 + p_end + PARAM_CLOSE.len();
+            continue;
+        }
+        if let Some(trailing) = tail[pos..].strip_prefix(FN_CLOSE) {
+            if !trailing.trim().is_empty() {
+                return Err(AdapterError::new(
+                    502,
+                    "unexpected trailing content after </function>",
+                ));
+            }
+            if let Some(required) = schema.get("required").and_then(Value::as_array) {
+                for req in required {
+                    if let Some(req_key) = req.as_str()
+                        && !args.contains_key(req_key)
+                    {
+                        return Err(AdapterError::new(
+                            502,
+                            format!("missing required argument {req_key} for {name}"),
+                        ));
+                    }
+                }
+            }
+            let serialized = serde_json::to_string(&Value::Object(args)).map_err(|e| {
+                AdapterError::new(502, format!("could not encode tool arguments: {e}"))
+            })?;
+            return Ok(json!({
+                "id": format!("call_{index}"),
+                "type": "function",
+                "function": {
+                    "name": name,
+                    "arguments": serialized,
+                }
+            }));
+        }
+        return Err(AdapterError::new(
+            502,
+            "expected <parameter=...> or </function>",
+        ));
+    }
+    Err(AdapterError::new(502, "unclosed <function=...>"))
+}
+
+fn parse_qwen4_json_call(
+    body: &str,
+    schemas: &HashMap<String, Value>,
+    index: usize,
+) -> Result<Value, AdapterError> {
+    let obj = serde_json::from_str::<Value>(body)
+        .ok()
+        .and_then(|v| v.as_object().cloned())
+        .ok_or_else(|| AdapterError::new(502, "tool_call JSON must be an object"))?;
+    if obj.contains_key("arguments") && obj.contains_key("args") {
+        return Err(AdapterError::new(
+            502,
+            "tool_call JSON cannot specify both arguments and args",
+        ));
+    }
+    if obj
+        .keys()
+        .any(|k| !matches!(k.as_str(), "name" | "arguments" | "args"))
+    {
+        return Err(AdapterError::new(502, "unexpected keys in tool_call JSON"));
+    }
+    let name = obj
+        .get("name")
+        .and_then(Value::as_str)
+        .ok_or_else(|| AdapterError::new(502, "missing function name in tool_call JSON"))?;
+    let raw_args_val = match obj.get("arguments").or_else(|| obj.get("args")) {
+        None | Some(Value::Null) => Value::Object(Map::new()),
+        Some(Value::String(s)) => serde_json::from_str::<Value>(s)
+            .map_err(|_| AdapterError::new(502, "invalid JSON string in tool arguments"))?,
+        Some(other) => other.clone(),
+    };
+    let raw_args = raw_args_val
+        .as_object()
+        .ok_or_else(|| AdapterError::new(502, "tool arguments must be an object"))?;
+    validate_json_tool_args(name, raw_args, schemas, index)
+}
+
+/// Port of `tools/qwen4_tool_protocol.parse_completion`.
+pub fn parse_qwen4_completion(
+    text: &str,
+    tools: &[Value],
+    stopped: bool,
+    thinking_prefilled: bool,
+) -> Result<ParsedCompletion, AdapterError> {
+    const IM_END: &str = "<|im_end|>";
+    const ENDOFTEXT: &str = "<|endoftext|>";
+    const THINK_OPEN: &str = "<think>";
+    const THINK_CLOSE: &str = "</think>";
+    const TOOL_OPEN: &str = "<tool_call>";
+    const TOOL_CLOSE: &str = "</tool_call>";
+
+    let cleaned = text.replace(IM_END, "").replace(ENDOFTEXT, "");
+    let (reasoning, rest, incomplete_thinking, mut had_invalid) = if thinking_prefilled {
+        let body = cleaned.strip_prefix(THINK_OPEN).unwrap_or(&cleaned);
+        if let Some(close_idx) = body.find(THINK_CLOSE) {
+            let thought = &body[..close_idx];
+            let tail = &body[close_idx + THINK_CLOSE.len()..];
+            (
+                thought.to_string(),
+                tail.to_string(),
+                false,
+                thought.contains(THINK_OPEN),
+            )
+        } else {
+            (body.to_string(), String::new(), true, stopped)
+        }
+    } else {
+        let mut r_parts = String::new();
+        let mut rest_parts = String::new();
+        let mut invalid = false;
+        let mut incomplete = false;
+        let mut pos = 0;
+        while pos < cleaned.len() {
+            let slice = &cleaned[pos..];
+            let open_idx = slice.find(THINK_OPEN);
+            let close_idx = slice.find(THINK_CLOSE);
+            match (open_idx, close_idx) {
+                (None, None) => {
+                    rest_parts.push_str(slice);
+                    break;
+                }
+                (o, Some(c)) if o.is_none_or(|oi| c < oi) => {
+                    rest_parts.push_str(&slice[..c]);
+                    invalid = true;
+                    pos += c + THINK_CLOSE.len();
+                }
+                (Some(o), _) => {
+                    rest_parts.push_str(&slice[..o]);
+                    let after = &slice[o + THINK_OPEN.len()..];
+                    if let Some(end_rel) = after.find(THINK_CLOSE) {
+                        let thought = &after[..end_rel];
+                        if thought.contains(THINK_OPEN) {
+                            invalid = true;
+                        }
+                        r_parts.push_str(thought);
+                        pos += o + THINK_OPEN.len() + end_rel + THINK_CLOSE.len();
+                    } else {
+                        r_parts.push_str(after);
+                        if stopped {
+                            invalid = true;
+                        }
+                        incomplete = true;
+                        break;
+                    }
+                }
+                _ => unreachable!(),
+            }
+        }
+        (r_parts, rest_parts, incomplete, invalid)
+    };
+
+    if !stopped || incomplete_thinking {
+        return Ok(ParsedCompletion {
+            content: rest,
+            reasoning_content: reasoning,
+            tool_calls: Vec::new(),
+            finish_reason: if !stopped || !had_invalid {
+                "length"
+            } else {
+                "stop"
+            },
+        });
+    }
+
+    let schemas = tool_schemas_map(tools);
+    let mut visible = String::new();
+    let mut calls = Vec::new();
+    let mut pos = 0;
+    while pos < rest.len() {
+        let slice = &rest[pos..];
+        let open_idx = slice.find(TOOL_OPEN);
+        let close_idx = slice.find(TOOL_CLOSE);
+        match (open_idx, close_idx) {
+            (None, None) => {
+                visible.push_str(slice);
+                break;
+            }
+            (o, Some(c)) if o.is_none_or(|oi| c < oi) => {
+                visible.push_str(&slice[..c]);
+                had_invalid = true;
+                pos += c + TOOL_CLOSE.len();
+            }
+            (Some(o), _) => {
+                visible.push_str(&slice[..o]);
+                let after = &slice[o + TOOL_OPEN.len()..];
+                if let Some(end_rel) = after.find(TOOL_CLOSE) {
+                    let body = &after[..end_rel];
+                    if body.contains(TOOL_OPEN) {
+                        had_invalid = true;
+                    } else {
+                        let trimmed = body.trim();
+                        let parsed = if trimmed.starts_with("<function=") {
+                            parse_qwen4_xml_call(trimmed, &schemas, calls.len())
+                        } else if trimmed.starts_with('{') {
+                            parse_qwen4_json_call(trimmed, &schemas, calls.len())
+                        } else {
+                            Err(AdapterError::new(502, "unrecognized tool call payload"))
+                        };
+                        match parsed {
+                            Ok(call) => calls.push(call),
+                            Err(_) => had_invalid = true,
+                        }
+                    }
+                    pos += o + TOOL_OPEN.len() + end_rel + TOOL_CLOSE.len();
+                } else {
+                    had_invalid = true;
+                    visible.push_str(&slice[o..]);
+                    break;
+                }
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    if visible.contains(THINK_OPEN) || visible.contains(THINK_CLOSE) {
+        had_invalid = true;
+    }
+
+    if had_invalid {
+        return Ok(ParsedCompletion {
+            content: rest,
+            reasoning_content: reasoning,
+            tool_calls: Vec::new(),
+            finish_reason: "stop",
+        });
+    }
+
+    let finish_reason = if calls.is_empty() {
+        "stop"
+    } else {
+        "tool_calls"
+    };
+    Ok(ParsedCompletion {
+        content: visible,
+        reasoning_content: reasoning,
+        tool_calls: calls,
+        finish_reason,
+    })
+}
+
 /// Port of `flint_tool_protocol.parse_completion`.
 pub fn parse_completion(
     text: &str,
@@ -1012,6 +1489,7 @@ pub fn validate_request_for_model(
         .unwrap_or(match kind {
             NativeModelKind::Flint => MODEL_ID,
             NativeModelKind::Inkling => INKLING_MODEL_ID,
+            NativeModelKind::Qwen4 => QWEN4_MODEL_ID,
         });
     match kind {
         NativeModelKind::Flint => {
@@ -1026,6 +1504,13 @@ pub fn validate_request_for_model(
                 ));
             }
         }
+        NativeModelKind::Qwen4 => {
+            if !matches!(model, QWEN4_MODEL_ID | "qwen4" | MODEL_ID) {
+                return Err(AdapterError::bad_request(
+                    "unknown model; use qwen4-35b-a3b, qwen4, or flint",
+                ));
+            }
+        }
     }
     let reasoning_effort = match obj.get("reasoning_effort") {
         None | Some(Value::Null) => None,
@@ -1033,7 +1518,7 @@ pub fn validate_request_for_model(
             let trimmed = s.trim();
             if !matches!(
                 trimmed,
-                "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max"
+                "off" | "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max"
             ) {
                 return Err(AdapterError::bad_request(
                     "unsupported reasoning_effort for local model",
@@ -1256,6 +1741,7 @@ struct AssistantRecord {
     signature: String,
     raw: String,
     reasoning: String,
+    thinking_prefilled: bool,
 }
 
 pub struct FlintBackend<T: FlintTokenizer, W: FlintWorker> {
@@ -1359,7 +1845,23 @@ impl<T: FlintTokenizer, W: FlintWorker> FlintBackend<T, W> {
             {
                 continue;
             }
-            rendered_messages[rec.index].raw_assistant = Some(rec.raw.clone());
+            let raw_assistant = if self.model_kind == NativeModelKind::Qwen4 {
+                let open_prefix = if rec.thinking_prefilled {
+                    "<|im_start|>assistant\n<think>"
+                } else {
+                    "<|im_start|>assistant\n<think></think>"
+                };
+                let close_suffix =
+                    if rec.raw.ends_with("<|im_end|>") || rec.raw.ends_with("<|endoftext|>") {
+                        ""
+                    } else {
+                        "<|im_end|>"
+                    };
+                format!("{open_prefix}{}{close_suffix}", rec.raw)
+            } else {
+                rec.raw.clone()
+            };
+            rendered_messages[rec.index].raw_assistant = Some(raw_assistant);
         }
 
         let prompt_text = match self.model_kind {
@@ -1370,6 +1872,13 @@ impl<T: FlintTokenizer, W: FlintWorker> FlintBackend<T, W> {
                 req.reasoning_effort
                     .as_deref()
                     .unwrap_or(DEFAULT_INKLING_EFFORT),
+            ),
+            NativeModelKind::Qwen4 => render_qwen4_chat_template(
+                &rendered_messages,
+                &req.tools,
+                req.reasoning_effort
+                    .as_deref()
+                    .unwrap_or(DEFAULT_QWEN4_EFFORT),
             ),
         };
         let ids = self
@@ -1497,9 +2006,17 @@ impl<T: FlintTokenizer, W: FlintWorker> FlintBackend<T, W> {
             .decode(visible_ids)
             .map_err(|e| AdapterError::new(502, format!("decode failed: {e}")))?;
 
+        let qwen4_thinking_prefilled = qwen4_effort(
+            req.reasoning_effort
+                .as_deref()
+                .unwrap_or(DEFAULT_QWEN4_EFFORT),
+        ) != "off";
         let mut parsed = match self.model_kind {
             NativeModelKind::Flint => parse_completion(&text, &req.tools, resp.eos)?,
             NativeModelKind::Inkling => parse_inkling_completion(&raw, &req.tools, resp.eos)?,
+            NativeModelKind::Qwen4 => {
+                parse_qwen4_completion(&raw, &req.tools, resp.eos, qwen4_thinking_prefilled)?
+            }
         };
         if resp.eos && req.require_tool && parsed.tool_calls.is_empty() {
             return Err(AdapterError::new(
@@ -1572,6 +2089,7 @@ impl<T: FlintTokenizer, W: FlintWorker> FlintBackend<T, W> {
                 signature: assistant_signature(&asst),
                 raw,
                 reasoning: parsed.reasoning_content,
+                thinking_prefilled: qwen4_thinking_prefilled,
             });
             if self.records.len() > 256 {
                 let excess = self.records.len() - 256;
@@ -2091,6 +2609,251 @@ mod tests {
             }),
             256,
             NativeModelKind::Inkling,
+        )
+        .unwrap();
+        let out2 = backend.complete(&r2).unwrap();
+        assert_eq!(out2["nanoattention"]["cache_reset"], false);
+        assert!(
+            out2["nanoattention"]["reused_prefix_tokens"]
+                .as_u64()
+                .unwrap()
+                > 0
+        );
+    }
+
+    #[test]
+    fn qwen4_chat_template_and_xml_json_tool_protocol() {
+        let msgs = vec![
+            NormalizedMessage {
+                role: "user".into(),
+                content: "Check status".into(),
+                reasoning_content: None,
+                tool_calls: vec![],
+                tool_call_id: None,
+                raw_assistant: None,
+            },
+            NormalizedMessage {
+                role: "assistant".into(),
+                content: String::new(),
+                reasoning_content: Some("inspect".into()),
+                tool_calls: vec![
+                    NormalizedToolCall {
+                        id: "c1".into(),
+                        name: "read".into(),
+                        arguments: serde_json::from_str(r#"{"path":"a.rs"}"#).unwrap(),
+                    },
+                    NormalizedToolCall {
+                        id: "c2".into(),
+                        name: "read".into(),
+                        arguments: serde_json::from_str(r#"{"path":"b.rs"}"#).unwrap(),
+                    },
+                ],
+                tool_call_id: None,
+                raw_assistant: None,
+            },
+            NormalizedMessage {
+                role: "tool".into(),
+                content: "b contents".into(),
+                reasoning_content: None,
+                tool_calls: vec![],
+                tool_call_id: Some("c2".into()),
+                raw_assistant: None,
+            },
+            NormalizedMessage {
+                role: "tool".into(),
+                content: "a contents".into(),
+                reasoning_content: None,
+                tool_calls: vec![],
+                tool_call_id: Some("c1".into()),
+                raw_assistant: None,
+            },
+        ];
+        let tools = vec![json!({
+            "type": "function",
+            "function": {
+                "name": "read",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": {"type": "string"},
+                        "limit": {"type": "integer"}
+                    },
+                    "required": ["path"]
+                }
+            }
+        })];
+
+        let rendered = render_qwen4_chat_template(&msgs, &tools, "medium");
+        assert!(rendered.starts_with("<|im_start|>system\nReasoning effort is set to low."));
+        assert!(
+            rendered.contains("<function=read>\n<parameter=path>\na.rs\n</parameter>\n</function>")
+        );
+        let a_pos = rendered.find("a contents").unwrap();
+        let b_pos = rendered.find("b contents").unwrap();
+        assert!(
+            a_pos < b_pos,
+            "tool outputs must reorder by assistant tool_calls"
+        );
+        assert!(rendered.ends_with("<|im_start|>assistant\n<think>"));
+
+        let rendered_off = render_qwen4_chat_template(&msgs[..1], &[], "off");
+        assert!(rendered_off.contains("Reasoning effort is set to off."));
+        assert!(rendered_off.ends_with("<|im_start|>assistant\n<think></think>"));
+
+        // Parse XML + JSON tool calls with thinking split.
+        let xml_out = "plan step</think>Reading.<tool_call>\n<function=read>\n<parameter=path>\nsrc/main.zig\n</parameter>\n<parameter=limit>\n40\n</parameter>\n</function>\n</tool_call><|im_end|>";
+        let parsed = parse_qwen4_completion(xml_out, &tools, true, true).unwrap();
+        assert_eq!(parsed.reasoning_content, "plan step");
+        assert_eq!(parsed.content, "Reading.");
+        assert_eq!(parsed.finish_reason, "tool_calls");
+        assert_eq!(parsed.tool_calls[0]["function"]["name"], "read");
+        let parsed_args: Value = serde_json::from_str(
+            parsed.tool_calls[0]["function"]["arguments"]
+                .as_str()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(parsed_args["path"], "src/main.zig");
+        assert_eq!(parsed_args["limit"], 40);
+
+        let json_out = "<think>quick</think>Okay<tool_call>{\"name\":\"read\",\"arguments\":{\"path\":\"Cargo.toml\"}}</tool_call><|im_end|>";
+        let parsed_json = parse_qwen4_completion(json_out, &tools, true, false).unwrap();
+        assert_eq!(parsed_json.reasoning_content, "quick");
+        assert_eq!(parsed_json.finish_reason, "tool_calls");
+
+        // Unknown function demotes cleanly to stop without tool calls.
+        let bad = "err</think><tool_call><function=unknown></function></tool_call><|im_end|>";
+        let demoted = parse_qwen4_completion(bad, &tools, true, true).unwrap();
+        assert_eq!(demoted.finish_reason, "stop");
+        assert!(demoted.tool_calls.is_empty());
+
+        // Truncated completion returns finish_reason="length".
+        let cut = parse_qwen4_completion("partial</think>hi", &tools, false, true).unwrap();
+        assert_eq!(cut.finish_reason, "length");
+    }
+
+    #[test]
+    fn qwen4_backend_reuses_kv_prefix_across_turns() {
+        struct Qwen4MockTokenizer;
+        impl FlintTokenizer for Qwen4MockTokenizer {
+            fn encode(&self, text: &str) -> Result<Vec<u32>, String> {
+                let mut out = Vec::new();
+                let mut rest = text;
+                while !rest.is_empty() {
+                    if let Some(after) = rest.strip_prefix("<|im_end|>") {
+                        out.push(298);
+                        rest = after;
+                    } else if let Some(after) = rest.strip_prefix("<|endoftext|>") {
+                        out.push(297);
+                        rest = after;
+                    } else {
+                        out.push(rest.as_bytes()[0] as u32);
+                        rest = &rest[1..];
+                    }
+                }
+                Ok(out)
+            }
+            fn decode(&self, ids: &[u32]) -> Result<String, String> {
+                let mut out = String::new();
+                let mut buf = Vec::new();
+                for &id in ids {
+                    if id == 298 || id == 297 {
+                        out.push_str(
+                            &String::from_utf8(std::mem::take(&mut buf))
+                                .map_err(|e| e.to_string())?,
+                        );
+                        out.push_str(if id == 298 {
+                            "<|im_end|>"
+                        } else {
+                            "<|endoftext|>"
+                        });
+                    } else {
+                        buf.push(id as u8);
+                    }
+                }
+                out.push_str(&String::from_utf8(buf).map_err(|e| e.to_string())?);
+                Ok(out)
+            }
+        }
+        struct Qwen4Worker {
+            cache_len: u32,
+            reply: Vec<u32>,
+        }
+        impl FlintWorker for Qwen4Worker {
+            fn request(&mut self, req: &WorkerRequest) -> Result<WorkerResponse, String> {
+                if req.reset {
+                    self.cache_len = 0;
+                }
+                let before = self.cache_len;
+                let tokens = if req.max_tokens > 0 {
+                    self.reply.clone()
+                } else {
+                    vec![]
+                };
+                self.cache_len = before + (req.tokens.len() as u32) + (tokens.len() as u32);
+                Ok(WorkerResponse {
+                    id: req.id,
+                    eos: tokens.last().is_some_and(|t| *t == 298 || *t == 297),
+                    tokens,
+                    cache_before: before,
+                    cache_after: self.cache_len,
+                    prefill_tokens: req.tokens.len(),
+                    decode_forward_tokens: if req.max_tokens > 0 {
+                        self.reply.len()
+                    } else {
+                        0
+                    },
+                    reused_prefix_tokens: before,
+                    prefill_seconds: 0.01,
+                    decode_seconds: 0.02,
+                    kv_allocated_bytes: 1024,
+                    kv_valid_bytes: 512,
+                    kv_storage: "fp32".into(),
+                })
+            }
+            fn close(&mut self, _graceful: bool) {}
+        }
+
+        let reply = Qwen4MockTokenizer
+            .encode("reason</think>Hi Qwen4!<|im_end|>")
+            .unwrap();
+        let mut backend = FlintBackend::new_for_model(
+            Qwen4MockTokenizer,
+            Box::new(move || {
+                Ok(Qwen4Worker {
+                    cache_len: 0,
+                    reply: reply.clone(),
+                })
+            }),
+            NativeModelKind::Qwen4,
+            8192,
+            vec![298, 297],
+            300,
+        );
+
+        let r1 = validate_request_for_model(
+            &json!({"model": "qwen4-35b-a3b", "messages": [{"role": "user", "content": "hi"}]}),
+            256,
+            NativeModelKind::Qwen4,
+        )
+        .unwrap();
+        let out1 = backend.complete(&r1).unwrap();
+        assert_eq!(out1["model"], "qwen4-35b-a3b");
+        assert_eq!(out1["choices"][0]["message"]["content"], "Hi Qwen4!");
+        assert_eq!(out1["choices"][0]["message"]["reasoning_content"], "reason");
+        assert_eq!(out1["nanoattention"]["cache_reset"], true);
+
+        let r2 = validate_request_for_model(
+            &json!({
+                "model": "qwen4-35b-a3b",
+                "messages": [
+                    {"role": "user", "content": "hi"},
+                    {"role": "assistant", "content": "Hi Qwen4!", "reasoning_content": "reason"},
+                    {"role": "user", "content": "more"}
+                ]
+            }),
+            256,
+            NativeModelKind::Qwen4,
         )
         .unwrap();
         let out2 = backend.complete(&r2).unwrap();
