@@ -42,11 +42,23 @@ pub const State = struct {
     failed: u8 = 0,
     ticking: bool = false,
     /// Single-shot guard (`decideEngineVersionAction` in `view_updates.zig`):
-    /// true once this app session has requested an older engine restart so it
-    /// never loops if the fallback binary on disk is also older.
+    /// True once we've tried to replace an older engine. Don't start over
+    /// on a new connection if the replacement binary is also older.
     replaced_once: bool = false,
-    /// PID precondition of the one outstanding update-stop RPC.
-    update_stop_pid: ?u32 = null,
+    update_stop: ?UpdateStop = null,
+    /// A retry belongs only to this connection and lock owner.
+    update_retry_pid: ?u32 = null,
+    connection_generation: u64 = 0,
+    stale_engine: bool = false,
+    stale_pid: ?u32 = null,
+    stale_generation: u64 = 0,
+    force_confirm_open: bool = false,
+    force_pending: bool = false,
+    force_acknowledged: bool = false,
+    force_request: ?u64 = null,
+    force_generation: u64 = 0,
+    force_error: [160]u8 = undefined,
+    force_error_len: usize = 0,
     /// What the composer says while it waits.
     message: [256]u8 = undefined,
     message_len: usize = 0,
@@ -59,6 +71,10 @@ pub const retry_ms = 10_000;
 /// How often it looks while there's no engine, and while waiting for one we just spawned.
 const tick_ms = 2_000;
 const starting_tick_ms = 400;
+/// Give active work time to finish and an acknowledged stop time to disconnect.
+const update_retry_ms = 10_000;
+const UpdateStopMode = union(enum) { once, automatic, retry: u32 };
+const UpdateStop = struct { pid: u32, automatic: bool };
 
 /// What to do on a tick, from what's known (a pure rule, so a test can
 /// drive it).
@@ -181,7 +197,16 @@ fn executable(gpa: Allocator, path: []const u8) bool {
 
 /// After the connection drops (or never came up): look now, then every
 /// couple of seconds until an engine answers.
+pub fn connectionChanged(a: *App) void {
+    const s = &a.engine_start;
+    s.connection_generation +%= 1;
+    s.force_confirm_open = false;
+    s.force_request = null;
+    s.force_acknowledged = false;
+}
+
 pub fn disconnected(a: *App) void {
+    a.engine_start.update_retry_pid = null;
     if (!enabled(a)) return;
     tick(a);
     if (builtin.is_test or a.engine_start.ticking) return;
@@ -217,24 +242,54 @@ fn updatePid(holder: engine_cli.Holder, self_pid: i64) ?u32 {
     return std.math.cast(u32, pid);
 }
 
-fn requestUpdateStop(a: *App) void {
+fn requestUpdateStop(a: *App, mode: UpdateStopMode) void {
     const s = &a.engine_start;
-    if (s.update_stop_pid != null or !a.engine.up()) return;
+    if (s.update_stop != null or s.force_pending or !a.engine.up()) return;
     const dir = resolveDataDir(a) orelse return;
     const pid = updatePid(engine_cli.lockHolder(a.gpa, a.io, dir), engine_cli.currentPid()) orelse return;
+    if (mode == .retry and mode.retry != pid) return;
     // Only the engine reached over local IPC can agree to stop, and only if
     // idle. An older engine that does not implement this request stays up.
-    s.update_stop_pid = pid;
-    if (a.engine.call("StopEngineForUpdate", .{ .pid = pid }, .of(App, a, onUpdateStop)) == null) s.update_stop_pid = null;
+    s.update_stop = .{ .pid = pid, .automatic = mode != .once };
+    if (a.engine.call("StopEngineForUpdate", .{ .pid = pid }, .of(App, a, onUpdateStop)) == null) s.update_stop = null;
+}
+
+fn scheduleUpdateRetry(a: *App, stop: UpdateStop) void {
+    if (!stop.automatic or a.engine_start.update_retry_pid != null) return;
+    a.engine_start.update_retry_pid = stop.pid;
+    if (!builtin.is_test) nanoui.App.after(update_retry_ms, a, onUpdateRetry);
+}
+
+fn retryUpdateStop(a: *App) void {
+    const pid = a.engine_start.update_retry_pid orelse return;
+    a.engine_start.update_retry_pid = null;
+    requestUpdateStop(a, .{ .retry = pid });
+}
+
+fn onUpdateRetry(ctx: ?*anyopaque) callconv(.c) void {
+    const a: *App = @ptrCast(@alignCast(ctx.?));
+    if (!enabled(a)) {
+        a.engine_start.update_retry_pid = null;
+        return;
+    }
+    retryUpdateStop(a);
 }
 
 fn onUpdateStop(a: *App, _: u64, reply: @import("rpc.zig").Reply) void {
     const s = &a.engine_start;
-    const expected = s.update_stop_pid orelse return;
-    s.update_stop_pid = null;
+    const stop = s.update_stop orelse return;
+    s.update_stop = null;
+    // Older engines return this exact error without a machine-readable code.
+    if (reply == .err and std.mem.eql(u8, reply.err, "The local engine is busy")) {
+        scheduleUpdateRetry(a, stop);
+        return;
+    }
     if (reply != .ok or reply.ok != .object) return;
     const pid = reply.ok.object.get("pid") orelse return;
-    if (pid != .integer or pid.integer != expected) return;
+    if (pid != .integer or pid.integer != stop.pid) return;
+    // The engine rechecks idleness after sending its acknowledgment. If it
+    // stays connected, retry the guarded request rather than forcing a stop.
+    scheduleUpdateRetry(a, stop);
     // An acknowledgment isn't an exit. Wait for the actual socket loss and
     // let tick/reap observe any child we own before starting another engine.
     s.failed = 0;
@@ -245,14 +300,149 @@ fn onUpdateStop(a: *App, _: u64, reply: @import("rpc.zig").Reply) void {
 /// Best-effort: relaunching the UI never requires forcibly stopping a process.
 pub fn stopForUpdate(a: *App) void {
     if (a.offscreen or a.engine.scene != null) return;
-    requestUpdateStop(a);
+    requestUpdateStop(a, .once);
 }
 
-/// Try once. The existing connection remains usable if the engine declines.
+/// Version observed for the current authenticated engine connection.
+pub fn observeEngineVersion(a: *App, app_version: []const u8, engine_version: []const u8) bool {
+    const s = &a.engine_start;
+    // A version only describes the connection that supplied EngineInfo. A
+    // matching reply ends a previously requested restart; mismatches remain
+    // actionable only when this is a managed local endpoint.
+    if (!@import("view_updates.zig").isOlderEngine(app_version, engine_version)) {
+        s.stale_engine = false;
+        s.stale_pid = null;
+        s.force_pending = false;
+        s.force_acknowledged = false;
+        s.force_request = null;
+        s.force_error_len = 0;
+        s.force_confirm_open = false;
+        return false;
+    }
+    if (s.force_pending and s.force_generation != s.connection_generation) {
+        s.force_pending = false;
+        s.force_acknowledged = false;
+        s.force_request = null;
+    }
+    const dir = resolveDataDir(a) orelse return false;
+    if (!forceRestartEnabled(a) or a.engine.explicit_token != null or !a.engine.up()) return false;
+    if (builtin.is_test and a.engine.scene != null) {
+        // Scene fixtures stand in for an authenticated local connection.
+    } else if (a.engine.client == null or a.offscreen) return false;
+    const pid = updatePid(engine_cli.lockHolder(a.gpa, a.io, dir), engine_cli.currentPid()) orelse return false;
+    s.stale_engine = true;
+    s.stale_pid = pid;
+    s.stale_generation = s.connection_generation;
+    return true;
+}
+
+/// Opens the explicit destructive-action confirmation when it is safe.
+pub fn openForceRestart(a: *App) bool {
+    const s = &a.engine_start;
+    if (!s.stale_engine or s.force_pending or s.force_request != null or s.update_stop != null) return false;
+    if (!forceRestartEnabled(a) or !a.engine.up() or a.engine.explicit_token != null) return false;
+    if (builtin.is_test and a.engine.scene != null) {} else if (a.offscreen or a.engine.client == null) return false;
+    const dir = resolveDataDir(a) orelse return false;
+    const pid = updatePid(engine_cli.lockHolder(a.gpa, a.io, dir), engine_cli.currentPid()) orelse return false;
+    if (s.stale_pid != pid or s.stale_generation != s.connection_generation) return false;
+    s.force_error_len = 0;
+    s.force_confirm_open = true;
+    a.redraw();
+    return true;
+}
+
+pub fn cancelForceRestart(a: *App) void {
+    a.engine_start.force_confirm_open = false;
+    a.engine_start.force_error_len = 0;
+    a.redraw();
+}
+
+/// Called only after the person confirms the warning.
+pub fn confirmForceRestart(a: *App) void {
+    const s = &a.engine_start;
+    if (!s.force_confirm_open) return;
+    s.force_confirm_open = false;
+    s.force_error_len = 0;
+    if (!s.stale_engine or s.update_stop != null or !forceRestartEnabled(a) or !a.engine.up() or a.engine.explicit_token != null) return;
+    if (!(builtin.is_test and a.engine.scene != null) and (a.offscreen or a.engine.client == null)) return;
+    const dir = resolveDataDir(a) orelse return;
+    const pid = updatePid(engine_cli.lockHolder(a.gpa, a.io, dir), engine_cli.currentPid()) orelse return;
+    if (pid != s.stale_pid or s.stale_generation != s.connection_generation) return;
+    s.update_retry_pid = null;
+    s.force_pending = true;
+    s.force_acknowledged = false;
+    s.force_generation = s.connection_generation;
+    s.force_request = a.engine.call("StopEngine", .{}, .of(App, a, onForceStop));
+    if (s.force_request) |request| {
+        if (!builtin.is_test) nanoui.App.after(20_000, a, onForceTimeout);
+        _ = request;
+    } else {
+        forceFailure(a, "Couldn't request the restart: the engine is not responding.");
+    }
+    a.redraw();
+}
+
+fn onForceTimeout(ctx: ?*anyopaque) callconv(.c) void {
+    const a: *App = @ptrCast(@alignCast(ctx.?));
+    forceRestartTimedOut(a);
+}
+
+pub fn forceRestartTimedOut(a: *App) void {
+    const s = &a.engine_start;
+    if (!s.force_pending or s.force_generation != s.connection_generation) return;
+    if (s.force_request) |request| a.engine.cancel(request);
+    if (s.force_acknowledged) {
+        forceFailure(a, "The engine acknowledged shutdown but didn't disconnect in time. You can try again.");
+    } else {
+        forceFailure(a, "Couldn't confirm the restart: the engine did not respond in time. You can try again.");
+    }
+}
+
+fn forceFailure(a: *App, text: []const u8) void {
+    const s = &a.engine_start;
+    s.force_pending = false;
+    s.force_acknowledged = false;
+    s.force_request = null;
+    s.force_confirm_open = true;
+    const n = @min(text.len, s.force_error.len);
+    @memcpy(s.force_error[0..n], text[0..n]);
+    s.force_error_len = n;
+    a.redraw();
+}
+
+fn onForceStop(a: *App, id: u64, reply: @import("rpc.zig").Reply) void {
+    const s = &a.engine_start;
+    if (!s.force_pending or s.force_generation != s.connection_generation or s.force_request != id) return;
+    s.force_request = null;
+    if (reply == .err) {
+        var message: [160]u8 = undefined;
+        const text = std.fmt.bufPrint(&message, "Couldn't restart the engine: {s}", .{reply.err}) catch "Couldn't restart the engine: the request failed.";
+        forceFailure(a, text);
+        return;
+    }
+    if (reply != .ok or reply.ok != .object or reply.ok.object.get("ok") == null or reply.ok.object.get("ok").? != .bool or !reply.ok.object.get("ok").?.bool) {
+        forceFailure(a, "Couldn't restart the engine: it returned an unexpected response.");
+        return;
+    }
+    s.force_acknowledged = true;
+    // An acknowledgment is not a restart. The banner remains until a newer
+    // connection reports its current version.
+    a.engine.expectReplacement();
+    a.redraw();
+}
+
+/// Begin at most one automatic replacement per app session. A busy engine
+/// keeps serving the current connection until it can safely shut down.
 pub fn replaceOlderEngine(a: *App) void {
-    if (a.engine_start.replaced_once) return;
+    if (a.engine_start.replaced_once or !enabled(a)) return;
     a.engine_start.replaced_once = true;
-    stopForUpdate(a);
+    requestUpdateStop(a, .automatic);
+}
+
+fn forceRestartEnabled(a: *const App) bool {
+    if (a.offscreen or a.updates.windows_restart_pending) return false;
+    const env = a.env orelse return false;
+    return env.get("HARNESS_NANO_NO_ENGINE_START") == null;
 }
 
 fn enabled(a: *const App) bool {
@@ -477,26 +667,69 @@ test "engine update ignores a stale stamp and only a matching engine reply arms 
     , .{});
     const stamp = if (builtin.os.tag == .windows) engine_cli.windows_pid_name else engine_cli.lock_name;
     try tmp.dir.writeFile(io, .{ .sub_path = stamp, .data = "2000000000\n" });
-    requestUpdateStop(&a);
+    requestUpdateStop(&a, .once);
     try testing.expectEqual(@as(usize, 0), a.engine.sent.items.len);
 
     const lock = try tmp.dir.createFile(io, engine_cli.lock_name, .{ .read = true, .truncate = false, .lock = .exclusive, .lock_nonblocking = true });
     defer lock.close(io);
     for (0..4) |i| {
-        requestUpdateStop(&a);
-        requestUpdateStop(&a); // A second request cannot race the first.
+        requestUpdateStop(&a, .once);
+        requestUpdateStop(&a, .once); // A second request cannot race the first.
         try testing.expectEqual(i + 1, a.engine.sent.items.len);
         var req = try std.json.parseFromSlice(std.json.Value, gpa, a.engine.sent.items[i], .{});
         defer req.deinit();
         try testing.expectEqualStrings("StopEngineForUpdate", req.value.object.get("method").?.string);
         try testing.expectEqual(@as(i64, 2_000_000_000), req.value.object.get("params").?.object.get("pid").?.integer);
         try testing.expect(a.engine.pump());
-        try testing.expect(a.engine_start.update_stop_pid == null);
+        try testing.expect(a.engine_start.update_stop == null);
+        try testing.expect(a.engine_start.update_retry_pid == null);
         try testing.expectEqual(i == 3, a.engine.retry_hint.load(.acquire) == .replacing);
         try testing.expectEqual(.connected, a.engine.state);
         try testing.expect(a.engine_start.pid == null);
         try testing.expectEqual(i + 1, a.engine.sent.items.len);
     }
+}
+
+test "engine update retries a busy 0.2.262 engine after it goes idle" {
+    const gpa = testing.allocator;
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try std.fmt.allocPrint(gpa, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    defer gpa.free(dir);
+    var env = Map.init(gpa);
+    defer env.deinit();
+    try env.put("HARNESS_DATA_DIR", dir);
+    var a: App = .init(gpa, io, 1);
+    defer a.deinit();
+    a.env = &env;
+    a.engine.state = .connected;
+    a.engine.scene = try std.json.parseFromSlice(std.json.Value, gpa,
+        \\{"StopEngineForUpdate":{"$seq":[{"$err":"The local engine is busy"},{"pid":2000000000},{"$err":"unknown method"}]}}
+    , .{});
+    const stamp = if (builtin.os.tag == .windows) engine_cli.windows_pid_name else engine_cli.lock_name;
+    try tmp.dir.writeFile(io, .{ .sub_path = stamp, .data = "2000000000\n" });
+    const lock = try tmp.dir.createFile(io, engine_cli.lock_name, .{ .read = true, .truncate = false, .lock = .exclusive, .lock_nonblocking = true });
+    defer lock.close(io);
+
+    // The initial mismatch has already triggered the automatic request. Drive
+    // the retry clock manually, with the same connection and no window.
+    a.engine_start.replaced_once = true;
+    requestUpdateStop(&a, .automatic);
+    try testing.expect(a.engine.pump());
+    try testing.expectEqual(.connected, a.engine.state);
+    retryUpdateStop(&a);
+    try testing.expectEqual(@as(usize, 2), a.engine.sent.items.len);
+    try testing.expect(a.engine.pump());
+    try testing.expectEqual(.connected, a.engine.state);
+
+    // The engine rechecks idleness after acknowledging, so an acknowledgment
+    // without a disconnect is retryable too. An unsupported request isn't.
+    retryUpdateStop(&a);
+    try testing.expectEqual(@as(usize, 3), a.engine.sent.items.len);
+    try testing.expect(a.engine.pump());
+    retryUpdateStop(&a);
+    try testing.expectEqual(@as(usize, 3), a.engine.sent.items.len);
 }
 
 test "engine update accepts only a representable non-self owner of a held lock" {

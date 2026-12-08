@@ -1773,6 +1773,25 @@ fn compactSearchRow(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat
 /// window's (`undoToast` in view.zig), so it shows with the sidebar closed.
 fn notice(c: *ui.Context, a: *App, k: theme.Colors) void {
     const v = &a.view;
+    if (a.engine_start.stale_engine) {
+        const wrap = ui.div(c).column().wFull().px(8).pb(8);
+        defer wrap.end();
+        const box = ui.div(c).column().wFull().px(10).py(8).gap(6).rounded(7).border(k.danger).borderW(1);
+        defer box.end();
+        const message = if (v.sidebar_notice_len > 0) v.sidebar_notice[0..v.sidebar_notice_len] else "This CodeGraff version is connected to an older local engine. Some changes may not apply.";
+        ui.text(c, message, .{ .size = 11, .wrap = true, .color = k.danger });
+        if (a.engine_start.force_pending or a.engine_start.update_stop != null) {
+            ui.text(c, "Restarting engine…", .{ .size = 11.5, .weight = theme.ui_medium_weight, .color = k.accent });
+        } else {
+            const button = ui.div(c).row().px(9).py(5).rounded(6).bg(k.ink(if (k.dark) 0.12 else 0.07));
+            defer button.end();
+            ui.text(c, "Restart engine…", .{ .size = 11.5, .weight = theme.ui_medium_weight, .color = k.accent });
+            if (@import("control_behavior.zig").activate(c, button.control(), k, "Restart engine", true, false)) {
+                _ = @import("engine_start.zig").openForceRestart(a);
+            }
+        }
+        return;
+    }
     if (v.sidebar_notice_len == 0) return;
     if (v.sidebar_notice_until) |t| {
         if (c.time >= t) {

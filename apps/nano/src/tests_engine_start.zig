@@ -147,3 +147,212 @@ test "engine update without an identifiable owner keeps the session usable" {
     try testing.expectEqual(.connected, a.engine.state);
     try testing.expect(a.engine_start.pid == null);
 }
+
+fn staleRestartFixture(a: *App, tmp: *std.testing.TmpDir, env: *Map, reply: []const u8) !std.Io.File {
+    const gpa = testing.allocator;
+    const dir = try std.fmt.allocPrint(gpa, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    defer gpa.free(dir);
+    try env.put("HARNESS_DATA_DIR", dir);
+    a.env = env;
+    a.engine.state = .connected;
+    engine_start.connected(a);
+    a.engine.scene = try std.json.parseFromSlice(std.json.Value, gpa, reply, .{});
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = engine_start_test_pid_name, .data = "2000000000\n" });
+    return tmp.dir.createFile(testing.io, engine_start_test_lock_name, .{ .read = true, .truncate = false, .lock = .exclusive, .lock_nonblocking = true });
+}
+
+const engine_start_test_lock_name = @import("engine_cli.zig").lock_name;
+const engine_start_test_pid_name = if (builtin.os.tag == .windows) @import("engine_cli.zig").windows_pid_name else engine_start_test_lock_name;
+
+test "confirmed stale restart sends one StopEngine on its current connection" {
+    const gpa = testing.allocator;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var env = Map.init(gpa);
+    defer env.deinit();
+    var a: App = .init(gpa, testing.io, 1);
+    defer a.deinit();
+    const lock = try staleRestartFixture(&a, &tmp, &env,
+        \\{"StopEngine":{"ok":true}}
+    );
+    defer lock.close(testing.io);
+    try testing.expect(engine_start.observeEngineVersion(&a, "0.2.180", "0.2.179"));
+    try testing.expect(engine_start.openForceRestart(&a));
+    engine_start.confirmForceRestart(&a);
+    try testing.expectEqual(@as(usize, 1), a.engine.sent.items.len);
+    var req = try std.json.parseFromSlice(std.json.Value, gpa, a.engine.sent.items[0], .{});
+    defer req.deinit();
+    try testing.expectEqualStrings("StopEngine", req.value.object.get("method").?.string);
+    try testing.expectEqual(.connected, a.engine.state);
+    try testing.expect(a.engine.pump());
+    try testing.expect(a.engine_start.force_pending);
+    try testing.expect(a.engine_start.force_acknowledged);
+    try testing.expectEqual(@as(usize, 1), a.engine.sent.items.len);
+}
+
+test "stale restart refuses when the local lock owner changes after version observation" {
+    const gpa = testing.allocator;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var env = Map.init(gpa);
+    defer env.deinit();
+    var a: App = .init(gpa, testing.io, 1);
+    defer a.deinit();
+    const lock = try staleRestartFixture(&a, &tmp, &env,
+        \\{"StopEngine":{"ok":true}}
+    );
+    try testing.expect(engine_start.observeEngineVersion(&a, "0.2.180", "0.2.179"));
+    lock.close(testing.io);
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = engine_start_test_pid_name, .data = "2000000001\n" });
+    const replacement_lock = try tmp.dir.createFile(testing.io, engine_start_test_lock_name, .{ .read = true, .truncate = false, .lock = .exclusive, .lock_nonblocking = true });
+    defer replacement_lock.close(testing.io);
+    try testing.expect(!engine_start.openForceRestart(&a));
+    engine_start.confirmForceRestart(&a);
+    try testing.expectEqual(@as(usize, 0), a.engine.sent.items.len);
+}
+
+test "an acknowledged stop that never disconnects returns an actionable timeout" {
+    const gpa = testing.allocator;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var env = Map.init(gpa);
+    defer env.deinit();
+    var a: App = .init(gpa, testing.io, 1);
+    defer a.deinit();
+    const lock = try staleRestartFixture(&a, &tmp, &env,
+        \\{"StopEngine":{"ok":true}}
+    );
+    defer lock.close(testing.io);
+    try testing.expect(engine_start.observeEngineVersion(&a, "0.2.180", "0.2.179"));
+    try testing.expect(engine_start.openForceRestart(&a));
+    engine_start.confirmForceRestart(&a);
+    try testing.expect(a.engine.pump());
+    try testing.expect(a.engine_start.force_pending);
+    try testing.expect(a.engine_start.force_acknowledged);
+
+    engine_start.forceRestartTimedOut(&a);
+    try testing.expect(!a.engine_start.force_pending);
+    try testing.expect(!a.engine_start.force_acknowledged);
+    try testing.expect(a.engine_start.force_confirm_open);
+    try testing.expect(a.engine_start.stale_engine);
+    try testing.expect(a.engine_start.force_error_len > 0);
+    try testing.expect(std.mem.indexOf(u8, a.engine_start.force_error[0..a.engine_start.force_error_len], "didn't disconnect") != null);
+}
+
+test "cancelling stale restart sends no RPC and duplicate confirmation is ignored" {
+    const gpa = testing.allocator;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var env = Map.init(gpa);
+    defer env.deinit();
+    var a: App = .init(gpa, testing.io, 1);
+    defer a.deinit();
+    const lock = try staleRestartFixture(&a, &tmp, &env,
+        \\{"StopEngine":{"ok":true}}
+    );
+    defer lock.close(testing.io);
+    try testing.expect(engine_start.observeEngineVersion(&a, "0.2.180", "0.2.179"));
+    try testing.expect(engine_start.openForceRestart(&a));
+    engine_start.cancelForceRestart(&a);
+    engine_start.confirmForceRestart(&a);
+    try testing.expectEqual(@as(usize, 0), a.engine.sent.items.len);
+
+    try testing.expect(engine_start.openForceRestart(&a));
+    engine_start.confirmForceRestart(&a);
+    engine_start.confirmForceRestart(&a);
+    try testing.expectEqual(@as(usize, 1), a.engine.sent.items.len);
+}
+
+test "a current engine version clears stale restart state" {
+    const gpa = testing.allocator;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var env = Map.init(gpa);
+    defer env.deinit();
+    var a: App = .init(gpa, testing.io, 1);
+    defer a.deinit();
+    const lock = try staleRestartFixture(&a, &tmp, &env,
+        \\{"StopEngine":{"ok":true}}
+    );
+    defer lock.close(testing.io);
+    try testing.expect(engine_start.observeEngineVersion(&a, "0.2.180", "0.2.179"));
+    try testing.expect(!engine_start.observeEngineVersion(&a, "0.2.180", "0.2.180"));
+    try testing.expect(!a.engine_start.stale_engine);
+    try testing.expect(a.engine_start.stale_pid == null);
+}
+
+test "unsupported StopEngine response is reported without claiming restart" {
+    const gpa = testing.allocator;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var env = Map.init(gpa);
+    defer env.deinit();
+    var a: App = .init(gpa, testing.io, 1);
+    defer a.deinit();
+    const lock = try staleRestartFixture(&a, &tmp, &env,
+        \\{"StopEngine":{"$err":"unknown method"}}
+    );
+    defer lock.close(testing.io);
+    try testing.expect(engine_start.observeEngineVersion(&a, "0.2.180", "0.2.179"));
+    try testing.expect(engine_start.openForceRestart(&a));
+    engine_start.confirmForceRestart(&a);
+    try testing.expect(a.engine.pump());
+    try testing.expect(!a.engine_start.force_pending);
+    try testing.expect(a.engine_start.force_error_len > 0);
+    try testing.expect(std.mem.indexOf(u8, a.engine_start.force_error[0..a.engine_start.force_error_len], "unknown method") != null);
+    try testing.expect(a.engine_start.stale_engine);
+}
+
+test "an old fallback clears pending restart state for explicit retry without looping" {
+    const gpa = testing.allocator;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var env = Map.init(gpa);
+    defer env.deinit();
+    var a: App = .init(gpa, testing.io, 1);
+    defer a.deinit();
+    const lock = try staleRestartFixture(&a, &tmp, &env,
+        \\{"StopEngine":{"ok":true}}
+    );
+    defer lock.close(testing.io);
+    a.engine_start.replaced_once = true;
+    try testing.expect(engine_start.observeEngineVersion(&a, "0.2.180", "0.2.179"));
+    try testing.expect(engine_start.openForceRestart(&a));
+    engine_start.confirmForceRestart(&a);
+    try testing.expect(a.engine.pump());
+    try testing.expect(a.engine_start.force_pending);
+
+    engine_start.connectionChanged(&a);
+    engine_start.disconnected(&a);
+    a.engine.state = .connected;
+    engine_start.connected(&a);
+    try testing.expect(engine_start.observeEngineVersion(&a, "0.2.180", "0.2.179"));
+    try testing.expect(a.engine_start.stale_engine);
+    try testing.expect(!a.engine_start.force_pending);
+    try testing.expect(engine_start.openForceRestart(&a));
+    engine_start.replaceOlderEngine(&a);
+    try testing.expectEqual(@as(usize, 1), a.engine.sent.items.len);
+}
+
+test "stale restart refuses external-token, offscreen, and unmanaged endpoints" {
+    const gpa = testing.allocator;
+    for (0..3) |mode| {
+        var tmp = testing.tmpDir(.{});
+        defer tmp.cleanup();
+        var env = Map.init(gpa);
+        defer env.deinit();
+        var a: App = .init(gpa, testing.io, 1);
+        defer a.deinit();
+        const lock = try staleRestartFixture(&a, &tmp, &env,
+            \\{"StopEngine":{"ok":true}}
+        );
+        defer lock.close(testing.io);
+        try testing.expect(engine_start.observeEngineVersion(&a, "0.2.180", "0.2.179"));
+        if (mode == 0) try a.engine.setAuth(null, "synthetic-external-token");
+        if (mode == 1) a.offscreen = true;
+        if (mode == 2) try env.put("HARNESS_NANO_NO_ENGINE_START", "1");
+        try testing.expect(!engine_start.openForceRestart(&a));
+        engine_start.confirmForceRestart(&a);
+        try testing.expectEqual(@as(usize, 0), a.engine.sent.items.len);
+    }
+}

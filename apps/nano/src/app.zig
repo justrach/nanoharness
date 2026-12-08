@@ -943,6 +943,7 @@ pub const App = struct {
         const a: *App = @ptrCast(@alignCast(ctx.?));
         switch (s) {
             .connected => {
+                a.engine_start.connection_generation +%= 1;
                 @import("composer_completion.zig").reconnected(a);
                 a.request(requests.none("EngineInfo"), .of(App, a, onEngineInfo));
                 a.loadAgents();
@@ -964,6 +965,7 @@ pub const App = struct {
                 @import("engine_start.zig").connected(a);
             },
             .disconnected, .connecting => {
+                @import("engine_start.zig").connectionChanged(a);
                 for (a.peers.items) |*p| p.* = .{ .id = p.id, .transcript = p.transcript };
                 a.account.w_auth = null;
                 // Every stream ended with the socket; they open on reconnect.
@@ -2101,6 +2103,8 @@ pub const App = struct {
             @import("agent_updates.zig").readEngineCaps(a, caps.array.items);
         };
         if (v.object.get("version")) |ver_val| if (ver_val == .string) {
+            const engine_start = @import("engine_start.zig");
+            _ = engine_start.observeEngineVersion(a, @import("build_info").version, ver_val.string);
             const updates = @import("view_updates.zig");
             const live_session = !a.offscreen and a.engine.scene == null and
                 (if (a.env) |env| env.get("HARNESS_NANO_NO_ENGINE_START") == null else false);
@@ -2111,13 +2115,16 @@ pub const App = struct {
                 a.engine_start.replaced_once,
             );
             switch (action) {
-                .up_to_date => a.view.sidebar_notice_len = 0,
+                .up_to_date => {
+                    a.view.sidebar_notice_len = 0;
+                    a.view.sidebar_notice_until = null;
+                },
                 .replace_old_session, .notify_only => {
                     var notice_buf: [280]u8 = undefined;
                     if (updates.olderEngineNotice(&notice_buf, @import("build_info").version, ver_val.string)) |msg| {
                         a.setSidebarNotice(msg, null);
                     }
-                    if (action == .replace_old_session) @import("engine_start.zig").replaceOlderEngine(a);
+                    if (action == .replace_old_session) engine_start.replaceOlderEngine(a);
                 },
             }
         };

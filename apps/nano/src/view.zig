@@ -353,6 +353,7 @@ pub fn view(a: *App, c: *ui.Context) void {
     @import("view_palette.zig").overlay(c, a, popup);
     @import("view_tab_overview.zig").overlay(c, a, popup);
     @import("view_custom_theme_studio.zig").overlay(c, a, popup);
+    @import("view_updates.zig").forceRestartDialog(c, a, k);
     @import("view_project_setup.zig").overlay(c, a, popup);
     @import("view_open_chooser.zig").overlay(c, a, popup);
     @import("view_image_preview.zig").draw(c, a, k);
@@ -913,6 +914,14 @@ fn neighbor(c: *ui.Context, a: *App, k: theme.Colors, ix: usize, chat_id: ?[]con
 /// (protocol/keymap-macos.json, the GPUI app's `shell::` bindings).
 fn keys(c: *ui.Context, a: *App) void {
     const S = ui.Shortcut;
+    if (a.engine_start.force_confirm_open or a.engine_start.force_pending or a.engine_start.force_error_len > 0) {
+        if (c.shortcut(.{ .key = S.escape }) or c.input.key == .escape) {
+            if (!a.engine_start.force_pending) @import("engine_start.zig").cancelForceRestart(a);
+            c.input.key = null;
+        }
+        // The confirmation/status dialog owns every key, including Cmd+K and navigation.
+        return;
+    }
     if (a.actions.command_review != null) {
         if (c.shortcut(.{ .key = S.escape }) or c.input.key == .escape) {
             @import("app_actions.zig").dismissCommand(a);
