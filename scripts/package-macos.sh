@@ -118,8 +118,9 @@ fi
 echo "bundled $("$APP/Contents/Resources/bin/codedb" --version | head -1)"
 # flint and nano (justrach/nanoattention) ship inside Apple Silicon macOS
 # bundles only (Contents/Resources/bin/{flint,nano}) for managed local
-# inference. v0.3.2 targets macOS 15; later builds may raise that minimum. Pin
-# each archive as well as the tag. FLINT_BINARY / NANO_BINARY are local
+# inference. v0.3.2 targets macOS 15; later builds (including nano >= v0.3.7
+# for Qwen4-35B-A3B) currently stamp minos 27.0 until a macOS 15 archive is cut.
+# Pin each archive as well as the tag; FLINT_BINARY / NANO_BINARY are local
 # development overrides.
 if [[ "$ARCH" == "arm64" ]]; then
   NANOATTENTION_URL="${FLINT_RELEASES_URL:-https://github.com/justrach/nanoattention/releases/download/v0.3.2}"

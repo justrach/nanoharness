@@ -47,6 +47,7 @@ pub enum NativeModelKind {
     #[default]
     Flint,
     Inkling,
+    Qwen4,
 }
 
 impl NativeModelKind {
@@ -54,6 +55,7 @@ impl NativeModelKind {
         match self {
             Self::Flint => "flint",
             Self::Inkling => "inkling",
+            Self::Qwen4 => "qwen4",
         }
     }
 
@@ -61,6 +63,7 @@ impl NativeModelKind {
         match self {
             Self::Flint => "flint",
             Self::Inkling => "inkling-2-mini",
+            Self::Qwen4 => "qwen4-35b-a3b",
         }
     }
 
@@ -69,6 +72,7 @@ impl NativeModelKind {
         match self {
             Self::Flint => "Flint INT4",
             Self::Inkling => "Inkling 2 Mini",
+            Self::Qwen4 => "Qwen4-35B-A3B",
         }
     }
 
@@ -76,6 +80,7 @@ impl NativeModelKind {
         match raw.trim().to_ascii_lowercase().as_str() {
             "flint" => Some(Self::Flint),
             "inkling" | "inkling-2-mini" | "inkling2_loop" => Some(Self::Inkling),
+            "qwen4" | "qwen4-35b-a3b" | "qwen4_moe" | "qwen4_moe_text" => Some(Self::Qwen4),
             _ => None,
         }
     }
@@ -90,8 +95,9 @@ pub struct CheckpointConfig {
 }
 
 /// Estimated Apple Silicon unified memory footprint (GiB) for Flint INT4
-/// (~22.6 GiB resident weights + FP32 KV cache + runtime buffers) or
-/// Inkling 2 Mini (~19.5 GiB NVFP4/MXFP8/BF16 weights + ring/KV buffers).
+/// (~22.6 GiB resident weights + FP32 KV cache + runtime buffers),
+/// Inkling 2 Mini (~19.5 GiB NVFP4/MXFP8/BF16 weights + ring/KV buffers),
+/// or Qwen4-35B-A3B 4-bit (~20 GiB active/MoE residency + GDN/QSA state).
 pub fn estimated_footprint_gb_for(kind: NativeModelKind, context: u32) -> u32 {
     match kind {
         NativeModelKind::Flint => {
@@ -118,6 +124,19 @@ pub fn estimated_footprint_gb_for(kind: NativeModelKind, context: u32) -> u32 {
                 31
             } else {
                 39
+            }
+        }
+        NativeModelKind::Qwen4 => {
+            if context <= 8_192 {
+                24
+            } else if context <= 16_384 {
+                25
+            } else if context <= 32_768 {
+                26
+            } else if context <= 65_536 {
+                28
+            } else {
+                32
             }
         }
     }
@@ -323,8 +342,14 @@ pub fn validate_checkpoint_dir(dir: &Path) -> Result<CheckpointConfig, String> {
         .map_err(|_| format!("Missing config.json in {}", dir.display()))?;
     let config: serde_json::Value = serde_json::from_str(&config_raw)
         .map_err(|e| format!("Invalid config.json in {}: {e}", dir.display()))?;
-    let is_inkling =
-        config.get("model_type").and_then(serde_json::Value::as_str) == Some("inkling2_loop");
+    let top_model_type = config.get("model_type").and_then(serde_json::Value::as_str);
+    let text_model_type = config
+        .get("text_config")
+        .and_then(|t| t.get("model_type"))
+        .and_then(serde_json::Value::as_str);
+    let is_inkling = top_model_type == Some("inkling2_loop");
+    let is_qwen4 = matches!(top_model_type, Some("qwen4_moe" | "qwen4_moe_text"))
+        || matches!(text_model_type, Some("qwen4_moe" | "qwen4_moe_text"));
     let (model_kind, vocab_size, max_position_embeddings) = if is_inkling {
         let text = config
             .get("text_config")
@@ -351,6 +376,36 @@ pub fn validate_checkpoint_dir(dir: &Path) -> Result<CheckpointConfig, String> {
             vocab_size,
             max_position_embeddings,
         )
+    } else if is_qwen4 {
+        let text = config
+            .get("text_config")
+            .and_then(serde_json::Value::as_object);
+        let top = config.as_object();
+        let vocab_size = text
+            .and_then(|t| t.get("vocab_size"))
+            .or_else(|| top.and_then(|m| m.get("vocab_size")))
+            .and_then(|v| v.as_u64())
+            .and_then(|v| usize::try_from(v).ok())
+            .filter(|&v| v > 0)
+            .ok_or_else(|| "Qwen4 config.json is missing a positive vocab_size".to_string())?;
+        let max_position_embeddings = text
+            .and_then(|t| {
+                t.get("max_position_embeddings")
+                    .or_else(|| t.get("model_max_length"))
+            })
+            .or_else(|| {
+                top.and_then(|m| {
+                    m.get("max_position_embeddings")
+                        .or_else(|| m.get("model_max_length"))
+                })
+            })
+            .and_then(|v| v.as_u64())
+            .and_then(|v| u32::try_from(v).ok())
+            .filter(|&v| v > 0)
+            .ok_or_else(|| {
+                "Qwen4 config.json is missing a positive max_position_embeddings".to_string()
+            })?;
+        (NativeModelKind::Qwen4, vocab_size, max_position_embeddings)
     } else {
         let vocab_size = config
             .get("vocab_size")
@@ -368,20 +423,16 @@ pub fn validate_checkpoint_dir(dir: &Path) -> Result<CheckpointConfig, String> {
             })?;
         (NativeModelKind::Flint, vocab_size, max_position_embeddings)
     };
-    let eos_token_ids = parse_eos_token_ids(&config)?;
+    let eos_token_ids = parse_eos_token_ids(&config).or_else(|top_err| {
+        config
+            .get("text_config")
+            .ok_or(top_err)
+            .and_then(parse_eos_token_ids)
+    })?;
     if !dir.join("tokenizer.json").is_file() {
         return Err(format!("Missing tokenizer.json in {}", dir.display()));
     }
-    let has_safetensors = std::fs::read_dir(dir)
-        .map_err(|e| format!("Could not read {}: {e}", dir.display()))?
-        .filter_map(Result::ok)
-        .any(|entry| {
-            entry
-                .path()
-                .extension()
-                .and_then(|ext| ext.to_str())
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("safetensors"))
-        });
+    let has_safetensors = dir_has_safetensors(dir)?;
     if !has_safetensors {
         return Err(format!(
             "No .safetensors weight shards found in {}",
@@ -394,6 +445,59 @@ pub fn validate_checkpoint_dir(dir: &Path) -> Result<CheckpointConfig, String> {
         max_position_embeddings,
         eos_token_ids,
     })
+}
+
+fn dir_has_safetensors(dir: &Path) -> Result<bool, String> {
+    Ok(std::fs::read_dir(dir)
+        .map_err(|e| format!("Could not read {}: {e}", dir.display()))?
+        .filter_map(Result::ok)
+        .any(|entry| {
+            entry
+                .path()
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("safetensors"))
+        }))
+}
+
+/// Auto-detect an adjacent or nested DFlash2 speculative draft directory for Qwen4-35B-A3B.
+pub fn detect_qwen4_draft_dir(checkpoint_dir: &Path) -> Option<PathBuf> {
+    let mut candidates = Vec::new();
+    if let Some(parent) = checkpoint_dir.parent() {
+        candidates.push(parent.join("qwen4-35b-a3b-dflash2"));
+    }
+    candidates.push(checkpoint_dir.join("dflash2"));
+
+    for cand in candidates {
+        if !cand.is_dir() {
+            continue;
+        }
+        let Ok(raw) = std::fs::read_to_string(cand.join("config.json")) else {
+            continue;
+        };
+        let Ok(cfg) = serde_json::from_str::<serde_json::Value>(&raw) else {
+            continue;
+        };
+        let has_target_layers = cfg.get("target_layer_ids").is_some();
+        let model_type_dflash = cfg
+            .get("model_type")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|s| s.to_ascii_lowercase().contains("dflash"));
+        let arch_dflash = cfg
+            .get("architectures")
+            .and_then(serde_json::Value::as_array)
+            .is_some_and(|arr| {
+                arr.iter()
+                    .filter_map(serde_json::Value::as_str)
+                    .any(|s| s.to_ascii_lowercase().contains("dflash"))
+            });
+        if (has_target_layers || model_type_dflash || arch_dflash)
+            && dir_has_safetensors(&cand).unwrap_or(false)
+        {
+            return Some(cand);
+        }
+    }
+    None
 }
 
 fn first_valid_candidate(
@@ -442,6 +546,27 @@ pub fn discover_default_checkpoint_for(
                 candidates.push(home.join("models").join("thinkingmachines--Inkling-2-Mini"));
             }
             let fallback = data_dir.join("models").join("inkling-2-mini");
+            candidates.push(fallback.clone());
+            first_valid_candidate(kind, candidates, fallback)
+        }
+        NativeModelKind::Qwen4 => {
+            if let Some(home) = std::env::var_os("HOME") {
+                let home = PathBuf::from(home);
+                candidates.push(
+                    home.join("newflint")
+                        .join("models")
+                        .join("qwen4-35b-a3b-mlx-4bit"),
+                );
+                candidates.push(
+                    home.join(".harness")
+                        .join("models")
+                        .join("qwen4-35b-a3b-mlx-4bit"),
+                );
+                candidates.push(home.join(".harness").join("models").join("qwen4-35b-a3b"));
+                candidates.push(home.join("models").join("qwen4-35b-a3b-mlx-4bit"));
+                candidates.push(home.join("models").join("qwen4-35b-a3b"));
+            }
+            let fallback = data_dir.join("models").join("qwen4-35b-a3b-mlx-4bit");
             candidates.push(fallback.clone());
             first_valid_candidate(kind, candidates, fallback)
         }
@@ -572,7 +697,7 @@ pub fn resolve_nano_binary(data_dir: &Path) -> Option<PathBuf> {
 pub fn resolve_runtime_binary(kind: NativeModelKind, data_dir: &Path) -> Option<PathBuf> {
     match kind {
         NativeModelKind::Flint => resolve_flint_binary(data_dir),
-        NativeModelKind::Inkling => resolve_nano_binary(data_dir),
+        NativeModelKind::Inkling | NativeModelKind::Qwen4 => resolve_nano_binary(data_dir),
     }
 }
 
@@ -761,6 +886,74 @@ mod tests {
         assert_eq!(
             resolve_nano_in(None, None, &data_dir, Some(&flint_bin)),
             Some(nano_bin)
+        );
+    }
+
+    #[test]
+    fn qwen4_and_flint11_checkpoints_and_dflash2_draft_validate() {
+        let root = tempfile::tempdir().unwrap();
+
+        // Flint 1.1 includes model_type="flint" and a 4-element eos_token_id list.
+        let flint11 = root.path().join("flint-v1.1-int4");
+        std::fs::create_dir_all(&flint11).unwrap();
+        std::fs::write(
+            flint11.join("config.json"),
+            r#"{"model_type":"flint","vocab_size":150144,"max_position_embeddings":262144,"eos_token_id":[150001,150003,150005,150018]}"#,
+        )
+        .unwrap();
+        std::fs::write(flint11.join("tokenizer.json"), "{}").unwrap();
+        std::fs::write(flint11.join("model-00001.safetensors"), b"").unwrap();
+        let flint_cfg = validate_checkpoint_dir(&flint11).unwrap();
+        assert_eq!(flint_cfg.model_kind, NativeModelKind::Flint);
+        assert_eq!(flint_cfg.max_position_embeddings, 262_144);
+
+        // Qwen4-35B-A3B stores vocab_size / max_position_embeddings inside text_config.
+        let qwen4 = root.path().join("qwen4-35b-a3b-mlx-4bit");
+        std::fs::create_dir_all(&qwen4).unwrap();
+        std::fs::write(
+            qwen4.join("config.json"),
+            r#"{"model_type":"qwen4_moe","eos_token_id":[248046,248044],"text_config":{"model_type":"qwen4_moe_text","vocab_size":248320,"max_position_embeddings":1048576,"eos_token_id":248044}}"#,
+        )
+        .unwrap();
+        std::fs::write(qwen4.join("tokenizer.json"), "{}").unwrap();
+        std::fs::write(qwen4.join("model-00001-of-00004.safetensors"), b"").unwrap();
+        let qwen4_cfg = validate_checkpoint_dir(&qwen4).unwrap();
+        assert_eq!(qwen4_cfg.model_kind, NativeModelKind::Qwen4);
+        assert_eq!(qwen4_cfg.vocab_size, 248_320);
+        assert_eq!(qwen4_cfg.max_position_embeddings, 1_048_576);
+        assert_eq!(qwen4_cfg.eos_token_ids, vec![248_046, 248_044]);
+        assert_eq!(detect_qwen4_draft_dir(&qwen4), None);
+
+        // Adjacent DFlash2 speculative draft is detected once valid config + shards exist.
+        let draft = root.path().join("qwen4-35b-a3b-dflash2");
+        std::fs::create_dir_all(&draft).unwrap();
+        std::fs::write(
+            draft.join("config.json"),
+            r#"{"model_type":"qwen3","architectures":["DFlash2DraftModel"],"target_layer_ids":[1,5,9]}"#,
+        )
+        .unwrap();
+        std::fs::write(draft.join("model.safetensors"), b"").unwrap();
+        assert_eq!(detect_qwen4_draft_dir(&qwen4), Some(draft));
+
+        assert_eq!(
+            NativeModelKind::parse("qwen4_moe_text"),
+            Some(NativeModelKind::Qwen4)
+        );
+        assert_eq!(
+            estimated_footprint_gb_for(NativeModelKind::Qwen4, 8_192),
+            24
+        );
+        assert_eq!(
+            estimated_footprint_gb_for(NativeModelKind::Qwen4, 32_768),
+            26
+        );
+        assert_eq!(
+            estimated_footprint_gb_for(NativeModelKind::Qwen4, 65_536),
+            28
+        );
+        assert_eq!(
+            estimated_footprint_gb_for(NativeModelKind::Qwen4, 131_072),
+            32
         );
     }
 }
