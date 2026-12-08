@@ -76,6 +76,16 @@ impl NativeModelKind {
         }
     }
 
+    /// The page the model's weights come from, for a model the app doesn't
+    /// download itself. Mirrors `apps/nano/src/native_flint.zig`.
+    pub const fn download_page(self) -> &'static str {
+        match self {
+            Self::Flint => "https://codegraff.com/flint",
+            Self::Inkling => "https://huggingface.co/thinkingmachines/Inkling-2-Mini",
+            Self::Qwen4 => "https://huggingface.co/mlx-community/Qwen4-35B-A3B-4bit",
+        }
+    }
+
     pub fn parse(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
             "flint" => Some(Self::Flint),
