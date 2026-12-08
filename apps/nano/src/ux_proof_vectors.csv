@@ -844,9 +844,17 @@ design_contrast,500,8000,850,1,1
 design_contrast,2000,6000,260,0,0
 design_contrast,4000,4500,111,0,0
 browse_route,0,0
+browse_route_target,0,0,0
+browse_route_target,0,1,0
 browse_route,1,1
+browse_route_target,1,0,2
+browse_route_target,1,1,1
 browse_route,2,1
+browse_route_target,2,0,2
+browse_route_target,2,1,1
 browse_route,3,1
+browse_route_target,3,0,1
+browse_route_target,3,1,1
 browse_code,0,0
 browse_code,999999,999999
 browse_code,1000000,0

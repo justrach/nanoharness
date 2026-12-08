@@ -42,6 +42,7 @@
     {"name": "save an edit", "method": "FinishQueuedMessageEdit", "stream": false, "params": {"chatId":"chat-parity","id":"row-parity","leaseId":"lease-parity","action":"commit","text":"Then update the README","expectedTextHash":"abc123"}},
     {"name": "cancel an edit", "method": "FinishQueuedMessageEdit", "stream": false, "params": {"chatId":"chat-parity","id":"row-parity","leaseId":"lease-parity","action":"cancel"}},
     {"name": "watch the checkout diffs", "method": "WatchCheckoutDiffs", "stream": true, "params": {}},
+    {"name": "watch project previews", "method": "WatchPreviews", "stream": true, "params": {"chatId":"chat-parity"}},
     {"name": "the working tree's diff", "method": "GetCheckoutDiff", "stream": false, "params": {"cwd":"$DIR","mode":"workingTree"}},
     {"name": "the branch's diff", "method": "GetCheckoutDiff", "stream": false, "params": {"cwd":"$DIR","mode":"branch","baseRef":"main"}},
     {"name": "the latest turn's diff", "method": "GetCheckoutDiff", "stream": false, "params": {"cwd":"$DIR","mode":"turn","chatId":"chat-parity"}},

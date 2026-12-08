@@ -36,6 +36,7 @@ pub const Entry = union(enum) {
     chat_history,
     open_model_picker,
     open_diffs,
+    open_preview,
     archive_chat,
     toggle_pin_chat,
     rename_chat,
@@ -80,6 +81,7 @@ pub const Entry = union(enum) {
             .chat_history => "Chat history",
             .open_model_picker => "Switch model",
             .open_diffs => "Open diffs",
+            .open_preview => "Open live preview",
             .archive_chat => "Archive current session",
             .toggle_pin_chat => "Pin current session",
             .rename_chat => "Rename current session",
@@ -124,6 +126,7 @@ pub const Entry = union(enum) {
             .chat_history => "Chat history recent sessions",
             .open_model_picker => "Switch model agent reasoning",
             .open_diffs => "Open diffs review changes patch",
+            .open_preview => "Open live preview dev server localhost webview browser",
             .archive_chat => "Archive current session hide",
             .toggle_pin_chat => "Pin unpin star current session",
             .rename_chat => "Rename current session title",
@@ -178,6 +181,7 @@ pub const Context = struct {
     chat_pinned: bool = false,
     chat_running: bool = false,
     has_workspace: bool = false,
+    has_live_preview: bool = false,
 };
 
 fn isBoundaryByte(s: []const u8, pos: usize) bool {
@@ -317,6 +321,10 @@ pub fn actionsForFullContext(query: []const u8, ctx: Context) Actions {
             out.items[out.len] = e;
             out.len += 1;
         }
+        if (ctx.has_live_preview and out.len < out.items.len) {
+            out.items[out.len] = .open_preview;
+            out.len += 1;
+        }
         if (ctx.full_screen) {
             const fs_idle = [_]Entry{
                 .{ .full_screen = true },
@@ -357,6 +365,14 @@ pub fn actionsForFullContext(query: []const u8, ctx: Context) Actions {
         if (rlen < ranked.len) {
             ranked[rlen] = .{ .entry = .open_model_picker, .total = 180 + s, .order = rlen };
             rlen += 1;
+        }
+    }
+    if (ctx.has_live_preview) {
+        if (matchEntryScore(trimmed, .open_preview, ctx.chat_pinned)) |s| {
+            if (rlen < ranked.len) {
+                ranked[rlen] = .{ .entry = .open_preview, .total = 195 + s, .order = rlen };
+                rlen += 1;
+            }
         }
     }
     if (ctx.has_selected_chat or ctx.has_workspace) {

@@ -712,6 +712,8 @@ pub const App = struct {
     browse_conn: ?*@import("browse_connect.zig").Client = null,
     /// codegraff #941: tells graff when a preview's last browser tab closed.
     preview_consumers: @import("preview_consumers_file.zig").Sink = .{},
+    /// Live local dev-server previews streamed by `WatchPreviews` for the active chat.
+    previews: @import("app_previews.zig").State = .{},
 
     pub fn init(gpa: Allocator, io: std.Io, port: u16) App {
         return .{
@@ -820,6 +822,7 @@ pub const App = struct {
         // Its tabs are gone with it: graff may stop what only they showed.
         a.preview_consumers.leave(a.gpa, a.io);
         a.preview_consumers.deinit(a.gpa);
+        a.previews.deinit(a.gpa);
         if (a.browse_conn) |bc| {
             bc.deinit();
             a.gpa.destroy(bc);
@@ -958,6 +961,7 @@ pub const App = struct {
                     a.watchDoc(true);
                     queue_mod.watch(a);
                     @import("app_panels.zig").chatChanged(a);
+                    @import("app_previews.zig").sync(a);
                 }
                 @import("app_actions.zig").reconnected(a);
                 settingsReconnected(a);
@@ -976,6 +980,7 @@ pub const App = struct {
                 change_requests.disconnected(a);
                 @import("agent_updates.zig").disconnected(a);
                 @import("app_actions.zig").disconnected(a);
+                @import("app_previews.zig").disconnected(a);
                 // Nothing answers: start an engine, as a person would.
                 if (s == .disconnected) @import("engine_start.zig").disconnected(a);
             },
