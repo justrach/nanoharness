@@ -500,7 +500,14 @@ test "tab strip agent marks: the title keeps its place and width as work starts 
     try testing.expect(single.title.x + single.title.w <= close.x);
 }
 
-test "tab strip agent marks: under Windows caption buttons a title that fit before keeps room to spare, in a window and in fullscreen" {
+/// Windows draws the same text a little wider than other hosts: "Rowan
+/// palette review" measures 120 px on macOS and 122 px on Windows CI, about
+/// 1/60 more. Off Windows a title must still fit at that width, so a layout
+/// that fits only macOS text fails here first; on Windows its own measured
+/// text is already the wider one and must simply fit.
+const windows_text_scale: f32 = if (@import("builtin").os.tag == .windows) 1 else 122.0 / 120.0;
+
+test "tab strip agent marks: under Windows caption buttons a title that fit before is never cut, in a window and in fullscreen" {
     const caption = @import("window_chrome.zig");
     caption.useMetricsOf(.windows);
     defer caption.useMetricsOf(@import("builtin").os.tag);
@@ -516,6 +523,9 @@ test "tab strip agent marks: under Windows caption buttons a title that fit befo
     h.a.openChat("b", null);
     h.a.showTab(0);
     h.t.settle(2);
+    // Every frame and title is checked before the test fails, so one run
+    // reports the window and fullscreen alike.
+    var cut: usize = 0;
     for ([_]bool{ false, true }) |full| {
         if (full) {
             h.a.setFullScreen(true);
@@ -524,20 +534,25 @@ test "tab strip agent marks: under Windows caption buttons a title that fit befo
             h.t.settle(2);
             try testing.expect(h.a.view.fs_top_peek);
         }
-        // Drawn whole, with at least 4 px left in its room: text that
-        // measures a little wider on another platform still fits.
+        const frame = if (full) "fullscreen" else "window";
         for ([_][]const u8{ "Cedar layout audit", "Rowan palette review" }) |title| {
             const tab = try Tab.find(&h, title);
             const nodes = h.t.ctx.nodes.items;
             const text = for (nodes, 0..) |node, ix| switch (node.content) {
                 .text => |tx| if (std.mem.eql(u8, tx.str, title) and tab.holds(&h, ix)) break ix,
                 else => {},
-            } else return error.TitleCut;
+            } else {
+                std.debug.print("\"{s}\" is cut ({s})\n", .{ title, frame });
+                cut += 1;
+                continue;
+            };
             const room = nodes[nodes[text].parent].rect.w;
-            if (room - nodes[text].rect.w < 4) {
-                std.debug.print("\"{s}\" is {d} px in {d} px (full screen {})\n", .{ title, nodes[text].rect.w, room, full });
-                return error.NoRoomToSpare;
+            const needs = nodes[text].rect.w * windows_text_scale;
+            if (needs > room + 0.01) {
+                std.debug.print("\"{s}\" needs {d:.1} px (drawn {d} px) in {d} px ({s})\n", .{ title, needs, nodes[text].rect.w, room, frame });
+                cut += 1;
             }
         }
     }
+    try testing.expectEqual(@as(usize, 0), cut);
 }
