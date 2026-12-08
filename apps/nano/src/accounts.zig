@@ -387,12 +387,49 @@ pub fn ringFraction(acc: Account, harness_wire: []const u8, model: ?[]const u8) 
     return usedFraction(acc);
 }
 
-/// Extracts the graff route prefix before `'/'` or `':'` (e.g. `"codex"`, `"chatgpt-new"`).
+/// graff's provider id `codex` is only an alias of `chatgpt-new`, the
+/// ChatGPT sign-in (graff_models.rs `canonical_provider`). Only a provider
+/// id is mapped, never a model name such as `gpt-5-codex`.
+pub fn canonicalGraffProvider(provider: []const u8) []const u8 {
+    return if (std.mem.eql(u8, provider, "codex")) "chatgpt-new" else provider;
+}
+
+/// The model of a graff id saved on the `codex` alias (`codex/<m>` or
+/// `codex:<m>`), else null.
+fn codexAliasModel(id: []const u8) ?[]const u8 {
+    if (id.len <= "codex/".len or !std.mem.startsWith(u8, id, "codex")) return null;
+    if (id[5] != '/' and id[5] != ':') return null;
+    return id[6..];
+}
+
+/// A saved graff model id on its canonical route: `codex/<m>` and
+/// `codex:<m>` read as `chatgpt-new/<m>`; every other id comes back as is.
+/// Only for graff's ids: another agent's `codex/…` is its own.
+pub fn canonicalGraffModelId(alloc: Allocator, id: []const u8) Allocator.Error![]const u8 {
+    const model = codexAliasModel(id) orelse return id;
+    return std.fmt.allocPrint(alloc, "chatgpt-new/{s}", .{model});
+}
+
+/// Whether two graff model ids name the same model, either one possibly
+/// saved on the `codex` alias.
+pub fn sameGraffModel(a: []const u8, b: []const u8) bool {
+    if (std.mem.eql(u8, a, b)) return true;
+    const plan = "chatgpt-new/";
+    if (codexAliasModel(a)) |m| {
+        if (codexAliasModel(b)) |n| return std.mem.eql(u8, m, n);
+        return std.mem.startsWith(u8, b, plan) and std.mem.eql(u8, b[plan.len..], m);
+    }
+    const n = codexAliasModel(b) orelse return false;
+    return std.mem.startsWith(u8, a, plan) and std.mem.eql(u8, a[plan.len..], n);
+}
+
+/// The graff route a model id is served through, before `'/'` or `':'`, on
+/// its canonical id (`codex/…` and `chatgpt-new/…` are both `"chatgpt-new"`).
 pub fn graffRoute(model: ?[]const u8) ?[]const u8 {
     const raw = model orelse return null;
     const sep = std.mem.indexOfAny(u8, raw, "/:") orelse return null;
     if (sep == 0) return null;
-    return raw[0..sep];
+    return canonicalGraffProvider(raw[0..sep]);
 }
 
 pub fn graffLoginToAccount(alloc: Allocator, g: GraffLogin, active: bool) Account {
@@ -432,14 +469,10 @@ fn activeCliAccountWithUsage(snap: ?Snapshot, h: Harness) ?Account {
 
 pub fn graffActiveAccount(alloc: Allocator, snap: ?Snapshot, logins: ?[]const GraffLogin, model: ?[]const u8) ?Account {
     if (graffRoute(model)) |route| {
-        if (std.mem.eql(u8, route, "codex")) {
-            if (activeCliAccountWithUsage(snap, .codex)) |acc| return acc;
-            if (findSignedInGraffWithUsage(logins, "chatgpt-new")) |g| return graffLoginToAccount(alloc, g, true);
-            return null;
-        }
+        // The ChatGPT plan (and its `codex` alias) is graff's own sign-in;
+        // graff never reads the Codex CLI's login for it.
         if (std.mem.eql(u8, route, "chatgpt-new")) {
             if (findSignedInGraffWithUsage(logins, "chatgpt-new")) |g| return graffLoginToAccount(alloc, g, true);
-            if (activeCliAccountWithUsage(snap, .codex)) |acc| return acc;
             return null;
         }
         if (std.mem.eql(u8, route, "claude-agent")) {
@@ -477,12 +510,7 @@ pub fn graffMatchingAccounts(alloc: Allocator, snap: ?Snapshot, logins: ?[]const
         }
     }
     if (snap) |s| if (graffRoute(model)) |route| {
-        const cli_harness: ?Harness = if (std.mem.eql(u8, route, "codex"))
-            .codex
-        else if (std.mem.eql(u8, route, "claude-agent"))
-            .claude_code
-        else
-            null;
+        const cli_harness: ?Harness = if (std.mem.eql(u8, route, "claude-agent")) .claude_code else null;
         if (cli_harness) |h| {
             for (s.accounts) |acc| {
                 if (!matchesProvider(acc, h)) continue;
@@ -552,14 +580,6 @@ pub fn countOf(s: Snapshot, h: Harness) usize {
     return n;
 }
 
-/// graff's OpenAI sign-in is the Codex login: it follows the active Codex
-/// account (`openai_login`).
-pub const OpenAi = struct { signed_in: bool, who: ?[]const u8 };
-pub fn openaiLogin(s: Snapshot) OpenAi {
-    for (s.accounts) |a| if (isOf(a, .codex) and a.active) return .{ .signed_in = true, .who = a.email orelse a.display_name };
-    return .{ .signed_in = false, .who = null };
-}
-
 /// `GRAFF_LOGIN_PROVIDERS`' names.
 const graff_names = [_][2][]const u8{
     .{ "xai", "xAI" },
@@ -610,8 +630,8 @@ pub const Chatgpt = union(enum) {
 
     pub fn status(row: Chatgpt, buf: []u8) []const u8 {
         return switch (row) {
-            .unknown => "Separate from Codex · graff login chatgpt-new",
-            .signed_out => "Not signed in · separate from Codex",
+            .unknown => "graff login chatgpt-new",
+            .signed_out => "Not signed in",
             .ready => |who| (if (who) |w| std.fmt.bufPrint(buf, "Signed in as {s} · using your ChatGPT plan", .{w}) else std.fmt.bufPrint(buf, "Signed in · using your ChatGPT plan", .{})) catch "",
             .plan_off => |who| (if (who) |w| std.fmt.bufPrint(buf, "Signed in as {s} · plan usage is off. Continue with ChatGPT and allow it, or use an OpenAI API key (graff key set openai).", .{w}) else std.fmt.bufPrint(buf, "Signed in · plan usage is off. Continue with ChatGPT and allow it, or use an OpenAI API key (graff key set openai).", .{})) catch "",
         };
@@ -639,15 +659,6 @@ pub fn graffStatus(buf: []u8, p: GraffLogin) []const u8 {
         } else |_| {}
     };
     return buf[0..len];
-}
-
-/// The legacy Codex login's line under graff's providers.
-pub fn openaiStatus(buf: []u8, s: ?Snapshot) []const u8 {
-    const snap = s orelse return "Checking…";
-    const o = openaiLogin(snap);
-    if (!o.signed_in) return "Not signed in — add a Codex account below";
-    const who = o.who orelse return "Credentials stored · legacy Codex login";
-    return std.fmt.bufPrint(buf, "Credentials stored for {s} · legacy Codex login", .{who}) catch "";
 }
 
 /// What an empty provider card says.
@@ -823,7 +834,8 @@ test "the ChatGPT row is ready only with plan usage" {
     try testing.expect(off == .plan_off);
     try testing.expect(std.mem.startsWith(u8, off.status(&buf), "Signed in as a@b.c · plan usage is off."));
     try testing.expect(std.mem.indexOf(u8, off.status(&buf), "or use an") != null);
-    try testing.expectEqualStrings("Separate from Codex · graff login chatgpt-new", Chatgpt.status(.unknown, &buf));
+    try testing.expectEqualStrings("graff login chatgpt-new", Chatgpt.status(.unknown, &buf));
+    try testing.expectEqualStrings("Not signed in", Chatgpt.status(.signed_out, &buf));
 }
 
 test "job rows name the PR and where the run is" {
@@ -883,7 +895,7 @@ test "the reset moment is absolute: a clock time, a weekday, then month and day"
     try testing.expectEqualStrings("resets Oct 27", formatReset(&buf, now + 26 * day_ms, now, 0).?);
 }
 
-test "accounts keep the engine's order per provider; graff's OpenAI row follows the active Codex account" {
+test "accounts keep the engine's order per provider" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     const p = try parsed(
@@ -905,18 +917,6 @@ test "accounts keep the engine's order per provider; graff's OpenAI row follows 
     try testing.expectEqual(@as(f32, 0.5), s.accounts[2].usage[0].used_fraction);
     try testing.expectEqual(rules.parseTime("2026-10-01T12:00:00Z"), s.accounts[2].usage[0].resets_ms);
     try testing.expectEqualStrings("Keychain said no", s.warnings[0].message);
-    // Saved but not live: graff reads the live login, so not signed in.
-    try testing.expect(!openaiLogin(s).signed_in);
-    try testing.expect(!openaiLogin(.{}).signed_in);
-    const live: Snapshot = .{ .accounts = &.{ .{ .id = "x1", .harness = "codex", .email = "a@x.test" }, .{ .id = "x2", .harness = "codex", .email = "b@x.test", .active = true } } };
-    try testing.expectEqualStrings("b@x.test", openaiLogin(live).who.?);
-    // A live login with no email still counts as signed in.
-    const anonymous: Snapshot = .{ .accounts = &.{.{ .id = "x3", .harness = "codex", .active = true }} };
-    try testing.expect(openaiLogin(anonymous).signed_in);
-    try testing.expect(openaiLogin(anonymous).who == null);
-    var buf: [128]u8 = undefined;
-    try testing.expectEqualStrings("Credentials stored · legacy Codex login", openaiStatus(&buf, anonymous));
-    try testing.expectEqualStrings("Checking…", openaiStatus(&buf, null));
 }
 
 test "sign-in dialog titles name the graff provider" {
@@ -1070,7 +1070,7 @@ test "graff route selection and matching accounts preserve reportsUsage false" {
     const ar = arena.allocator();
 
     try testing.expect(!reportsUsage("graff"));
-    try testing.expectEqualStrings("codex", graffRoute("codex/gpt-6-astra").?);
+    try testing.expectEqualStrings("chatgpt-new", graffRoute("chatgpt-new/gpt-6-astra").?);
     try testing.expectEqualStrings("claude-agent", graffRoute("claude-agent:opus").?);
     try testing.expect(graffRoute("bare-model") == null);
 
@@ -1094,20 +1094,61 @@ test "graff route selection and matching accounts preserve reportsUsage false" {
     defer snap_json.deinit();
     const snap = try parseSnapshot(ar, snap_json.value);
 
-    // codex route prefers active Codex CLI account, falling back to ChatGPT login when absent.
-    const codex_cli = graffActiveAccount(ar, snap, logins, "codex/gpt-6-astra").?;
-    try testing.expectEqualStrings("cx-1", codex_cli.id);
-    const codex_fallback = graffActiveAccount(ar, null, logins, "codex/gpt-6-astra").?;
-    try testing.expectEqualStrings("chatgpt-new", codex_fallback.id);
-    try testing.expectEqualStrings("ChatGPT \u{00b7} Pro", codex_fallback.plan_label.?);
-
-    // chatgpt-new prefers Graff ChatGPT login even when a Codex CLI login exists.
+    // The ChatGPT plan route uses graff's ChatGPT sign-in, even when a
+    // Codex CLI login with usage exists.
     const chatgpt = graffActiveAccount(ar, snap, logins, "chatgpt-new/gpt-6-sol").?;
     try testing.expectEqualStrings("chatgpt-new", chatgpt.id);
+    try testing.expectEqualStrings("ChatGPT \u{00b7} Pro", chatgpt.plan_label.?);
+    // Without that sign-in there is no ring: never the Codex CLI's usage.
+    try testing.expect(graffActiveAccount(ar, snap, &.{}, "chatgpt-new/gpt-6-sol") == null);
 
     // Non-plan API route shows no usage ring.
     try testing.expect(graffActiveAccount(ar, snap, logins, "deepseek/deepseek-v3.2") == null);
 
-    const matching = graffMatchingAccounts(ar, snap, logins, "codex/gpt-6-astra");
-    try testing.expectEqual(@as(usize, 3), matching.len);
+    // graff's sign-ins only; no Codex CLI account is listed for a plan chat.
+    const matching = graffMatchingAccounts(ar, snap, logins, "chatgpt-new/gpt-6-astra");
+    try testing.expectEqual(@as(usize, 2), matching.len);
+    for (matching) |acc| try testing.expectEqualStrings("graff", acc.harness);
+    try testing.expect(matching[0].active and !matching[1].active);
+}
+
+test "graff's codex alias reads as the ChatGPT plan route, and only graff's" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+
+    try testing.expectEqualStrings("chatgpt-new", graffRoute("codex/gpt-6-astra").?);
+    try testing.expectEqualStrings("chatgpt-new", graffRoute("codex:gpt-6-astra").?);
+    try testing.expectEqualStrings("chatgpt-new", canonicalGraffProvider("codex"));
+    try testing.expectEqualStrings("openai", canonicalGraffProvider("openai"));
+    try testing.expectEqualStrings("chatgpt-new/gpt-6-sol", try canonicalGraffModelId(ar, "codex/gpt-6-sol"));
+    try testing.expectEqualStrings("chatgpt-new/gpt-6-sol", try canonicalGraffModelId(ar, "codex:gpt-6-sol"));
+    try testing.expect(sameGraffModel("codex/gpt-6-sol", "chatgpt-new/gpt-6-sol"));
+    try testing.expect(sameGraffModel("chatgpt-new/gpt-6-sol", "codex:gpt-6-sol"));
+    try testing.expect(sameGraffModel("codex:gpt-6-sol", "codex/gpt-6-sol"));
+    try testing.expect(!sameGraffModel("codex/gpt-6-sol", "chatgpt-new/gpt-6-astra"));
+    try testing.expect(!sameGraffModel("codex/gpt-6-sol", "openai/gpt-6-sol"));
+    // Model names that merely contain "codex", and other routes, stay.
+    for ([_][]const u8{ "gpt-5-codex", "codex", "codex/", "codex:", "openai/gpt-5-codex", "chatgpt-new/gpt-5-codex", "openai-codex/gpt-6-sol", "codexish/gpt-6-sol" }) |kept| {
+        try testing.expectEqualStrings(kept, try canonicalGraffModelId(ar, kept));
+    }
+    try testing.expect(!sameGraffModel("gpt-5-codex", "chatgpt-new/gpt-5-codex"));
+    try testing.expectEqualStrings("openai", graffRoute("openai/gpt-5-codex").?);
+
+    // A chat saved on the alias shows graff's ChatGPT sign-in, never the
+    // Codex CLI's account.
+    const logins_json = try parsed(
+        \\[{"id":"chatgpt-new","name":"ChatGPT","signedIn":true,"account":"dev@acme.test","planLabel":"Pro",
+        \\  "usageWindows":[{"label":"Session","usedFraction":0.38}]}]
+    );
+    defer logins_json.deinit();
+    const logins = try parseGraffLogins(ar, logins_json.value);
+    const snap: Snapshot = .{ .accounts = &.{.{ .id = "cx-1", .harness = "codex", .email = "cli@codex.test", .active = true, .usage = &.{.{ .label = "Session", .used_fraction = 0.61 }} }} };
+    for ([_][]const u8{ "codex/gpt-6-astra", "codex:gpt-6-astra" }) |saved| {
+        try testing.expectEqualStrings("chatgpt-new", graffActiveAccount(ar, snap, logins, saved).?.id);
+        try testing.expect(graffActiveAccount(ar, snap, null, saved) == null);
+        const matching = graffMatchingAccounts(ar, snap, logins, saved);
+        try testing.expectEqual(@as(usize, 1), matching.len);
+        try testing.expectEqualStrings("chatgpt-new", matching[0].id);
+    }
 }

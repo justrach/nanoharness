@@ -1,8 +1,8 @@
 //! Settings › Accounts' graff sign-ins (settings/accounts.rs
 //! `render_chatgpt_section`, `render_graff_logins_section`,
 //! `render_graff_row`): graff's ChatGPT plan sign-in with its links and
-//! one-time confirmation, then graff's other providers with the legacy
-//! Codex login second.
+//! one-time confirmation, then graff's other providers. graff's `codex`
+//! provider is only an alias of the ChatGPT sign-in, so it has no row.
 const std = @import("std");
 const nanoui = @import("nanoui");
 const ui = nanoui.ui;
@@ -130,8 +130,7 @@ fn graffRow(
     return out;
 }
 
-/// graff's ChatGPT (plan) sign-in, separate from the legacy Codex one
-/// (`render_chatgpt_section`).
+/// graff's ChatGPT (plan) sign-in (`render_chatgpt_section`).
 pub fn chatgpt(c: *ui.Context, a: *App, k: theme.Colors, now_ms: i64) void {
     const p = &a.view.accounts;
     const listing = p.graff.get();
@@ -200,8 +199,7 @@ fn chatgptCard(c: *ui.Context, a: *App, k: theme.Colors, row: accounts.Chatgpt, 
     }
 }
 
-/// graff's other sign-ins, with the legacy shared Codex login second
-/// (`render_graff_logins_section`).
+/// graff's other sign-ins (`render_graff_logins_section`).
 pub fn providers(c: *ui.Context, a: *App, k: theme.Colors, now_ms: i64) void {
     const p = &a.view.accounts;
     set.space(c, 24);
@@ -216,25 +214,18 @@ pub fn providers(c: *ui.Context, a: *App, k: theme.Colors, now_ms: i64) void {
         .idle, .loading => rows.skeleton(c, k, true, false),
         .failed => page.quietBody(c, k, c.print("graff sign-ins unavailable: {s}", .{p.graff.why.items}), 12),
         .ready => {
-            var list: std.ArrayList(?accounts.GraffLogin) = .empty;
-            for (p.graff.value) |g| if (!std.mem.eql(u8, g.id, "chatgpt-new")) list.append(c.alloc(), g) catch {};
-            // null: the legacy Codex login, after the first.
-            list.insert(c.alloc(), @min(list.items.len, 1), null) catch {};
-            const snap = p.snapshot.get();
-            for (list.items, 0..) |entry, ix| {
+            var ix: usize = 0;
+            for (p.graff.value) |g| {
+                // ChatGPT has its own section; `codex` is only its alias.
+                if (std.mem.eql(u8, accounts.canonicalGraffProvider(g.id), "chatgpt-new")) continue;
                 var buf: [512]u8 = undefined;
-                if (entry) |g| {
-                    ui.key(c, c.print("graff-login-{s}", .{g.id}));
-                    switch (graffRow(c, a, k, ix == 0, g.id, g.name, c.print("{s}", .{accounts.graffStatus(&buf, g)}), g.signed_in, g.plan_label, g.usage_windows, now_ms)) {
-                        .sign_in => login.begin(a, .graff, g.id),
-                        .sign_out => page.signOutGraff(a, g.id),
-                        .none => {},
-                    }
-                } else {
-                    ui.key(c, "graff-login-codex");
-                    const signed = if (snap) |s| accounts.openaiLogin(s).signed_in else false;
-                    _ = graffRow(c, a, k, ix == 0, null, "ChatGPT (old Codex)", c.print("{s}", .{accounts.openaiStatus(&buf, snap)}), signed, null, &.{}, now_ms);
+                ui.key(c, c.print("graff-login-{s}", .{g.id}));
+                switch (graffRow(c, a, k, ix == 0, g.id, g.name, c.print("{s}", .{accounts.graffStatus(&buf, g)}), g.signed_in, g.plan_label, g.usage_windows, now_ms)) {
+                    .sign_in => login.begin(a, .graff, g.id),
+                    .sign_out => page.signOutGraff(a, g.id),
+                    .none => {},
                 }
+                ix += 1;
             }
         },
     }

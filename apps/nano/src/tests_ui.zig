@@ -1828,7 +1828,7 @@ test "Settings › Accounts: without an engine, as the GPUI app's: loading cards
     try h.init();
     defer h.deinit();
     openAccounts(&h);
-    for ([_][]const u8{ "Accounts", "Refresh", "CodeGraff", "View usage", "ChatGPT", "Continue with ChatGPT", "Separate from Codex · graff login chatgpt-new", "graff providers", "Engine not connected", "Click to retry" }) |want| {
+    for ([_][]const u8{ "Accounts", "Refresh", "CodeGraff", "View usage", "ChatGPT", "Continue with ChatGPT", "graff login chatgpt-new", "graff providers", "Engine not connected", "Click to retry" }) |want| {
         if (!h.t.hasText(want)) std.debug.print("missing: {s}\n", .{want});
         try testing.expect(h.t.hasText(want));
     }
@@ -1889,8 +1889,6 @@ test "Settings › Accounts: accounts with plans, Active, meters; empty provider
         "xAI",
         "Signed in as x@example.com",
         "Sign in again",
-        "ChatGPT (old Codex)",
-        "Not signed in — add a Codex account below",
         "Kimi",
         "Sign in",
         "Claude Code",
@@ -1916,9 +1914,12 @@ test "Settings › Accounts: accounts with plans, Active, meters; empty provider
         try testing.expect(h.t.hasText(want));
     }
     try testing.expect(!h.t.hasText("Engine not connected"));
-    // The legacy Codex row comes second, after graff's first provider.
-    try testing.expect(h.t.findText("xAI").?.y < h.t.findText("ChatGPT (old Codex)").?.y);
-    try testing.expect(h.t.findText("ChatGPT (old Codex)").?.y < h.t.findText("Kimi").?.y);
+    // graff's `codex` is only an alias of the ChatGPT sign-in: no row of its
+    // own, and graff's providers follow the listing's order.
+    try testing.expect(!h.t.containsText("old Codex"));
+    try testing.expect(!h.t.containsText("Separate from Codex"));
+    try testing.expect(!h.t.containsText("legacy Codex login"));
+    try testing.expect(h.t.findText("xAI").?.y < h.t.findText("Kimi").?.y);
     // The engine's order holds: the active account isn't moved first.
     try testing.expect(h.t.findText("ada@example.com").?.y < h.t.findText("bea@example.com").?.y);
     h.snap("accounts-ready");
