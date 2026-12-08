@@ -232,7 +232,7 @@ fn thumbFor(c: *ui.Context, image: ?*images.Image) ?Thumb {
         .ready => .ready,
         .failed => .failed,
     };
-    const source = card.thumbSource(st, im.bytes.items.len, im.preview.items.len);
+    const source = card.thumbSourceFor(st, card.original(im.bytes.items), im.preview.items.len);
     const bytes = switch (source) {
         .none => return null,
         .preview => im.preview.items,
@@ -556,9 +556,10 @@ fn previewPlan(c: *ui.Context, image: ?*images.Image, content_w: f32) PreviewPla
     // The original's own size, from its header (no decode).
     const size_key = c.print("tool-preview-size:{s}:{s}:{x}", .{ im.device, im.path, im.content_hash });
     const natural = ui.imageSize(c, size_key, im.bytes.items) orelse return .{ .mode = .failed, .height = preview_line_h };
-    if (card.previewUnavailable(st, im.bytes.items.len, im.large.items.len, images.copyPending(im))) return .{ .mode = .cant, .natural = natural, .height = preview_line_h };
+    const orig = card.original(im.bytes.items);
+    if (card.previewUnavailableFor(st, orig, im.large.items.len, images.copyPending(im))) return .{ .mode = .cant, .natural = natural, .height = preview_line_h };
     const stage = card.previewStage(.{ .w = natural.w, .h = natural.h }, content_w - 2 * card.hairline);
-    const source = card.previewSource(st, im.bytes.items.len, im.large.items.len);
+    const source = card.previewSourceFor(st, orig, im.large.items.len);
     const bytes = switch (source) {
         .none => return .{ .mode = .held, .natural = natural, .stage = stage, .height = stage + box_extra },
         .original => im.bytes.items,

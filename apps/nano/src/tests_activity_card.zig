@@ -645,3 +645,33 @@ test "activity card breaker a short middle cut keeps three start characters befo
     try testing.expectEqual(@as(usize, 3), plan(7, 4).head);
     try testing.expectEqual(@as(usize, 4), plan(7, 4).tail);
 }
+
+test "activity card rule an original is drawn directly only when small in bytes and in pixels" {
+    // Added by the implementer for the breaker's AC-B10 (AC-G8).
+    const O = card.Original;
+    const small = card.thumb_inline_max;
+    try testing.expect(card.drawsDirectly(O{ .len = 548, .longest = 240 }));
+    try testing.expect(card.drawsDirectly(O{ .len = small, .longest = card.direct_max_side }));
+    // Large in pixels only, in bytes only, or of unknown size: never.
+    try testing.expect(!card.drawsDirectly(O{ .len = 8229, .longest = card.direct_max_side + 1 }));
+    try testing.expect(!card.drawsDirectly(O{ .len = small + 1, .longest = 240 }));
+    try testing.expect(!card.drawsDirectly(O{ .len = 548, .longest = null }));
+    try testing.expect(!card.drawsDirectly(O{ .len = 0, .longest = 240 }));
+    // Read from the header: the 8 KB, 8192 × 8192 fixture is large.
+    const huge = @embedFile("huge-dimension-fixture.png");
+    const o = card.original(huge);
+    try testing.expectEqual(@as(?u32, 8192), o.longest);
+    try testing.expect(o.len <= small and !card.drawsDirectly(o));
+    try testing.expect(card.needsCopy(huge));
+    try testing.expect(!card.needsCopy(@embedFile("reply-image-fixture.png")));
+    // Bytes that aren't a picture get no copy.
+    try testing.expect(!card.needsCopy("synthetic bytes that are not a picture"));
+    // The thumbnail, the inline picture and the can't-preview line follow it.
+    try testing.expectEqual(card.ThumbSource.none, card.thumbSourceFor(.ready, o, 0));
+    try testing.expectEqual(card.ThumbSource.preview, card.thumbSourceFor(.ready, o, 4096));
+    try testing.expectEqual(card.PreviewSource.none, card.previewSourceFor(.ready, o, 0));
+    try testing.expectEqual(card.PreviewSource.large, card.previewSourceFor(.ready, o, 4096));
+    try testing.expect(card.previewUnavailableFor(.ready, o, 0, false));
+    try testing.expect(!card.previewUnavailableFor(.ready, o, 0, true));
+    try testing.expectEqual(@as(u32, 4096), card.direct_max_side);
+}

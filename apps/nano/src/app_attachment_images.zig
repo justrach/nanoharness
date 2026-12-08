@@ -7,6 +7,7 @@ const attachments = @import("app_attachments.zig");
 const refs = @import("attachment_refs.zig");
 const Message = @import("app_workers.zig").Message;
 const max_shrinks = 4;
+const card = @import("activity_card.zig");
 
 pub const Cache = struct {
     items: std.ArrayList(*Image) = .empty,
@@ -76,13 +77,15 @@ pub const Image = struct {
     fn shrink(image: *Image) void {
         // No worker makes copies here: say so once, so a large picture's
         // inline preview stops waiting (`activity_card.previewUnavailable`).
+        // A picture large in bytes or in pixels (`activity_card.needsCopy`)
+        // is never decoded on the UI thread, so it needs the worker's copies.
         if (comptime builtin.os.tag != .macos) {
-            if (image.bytes.items.len > 256 * 1024) image.shrink_attempted = true;
+            if (!image.shrink_attempted and card.needsCopy(image.bytes.items)) image.shrink_attempted = true;
             return;
         }
         const a = image.app;
         const cache = &a.attachments.images;
-        if (image.shrink_attempted or cache.shrinking >= max_shrinks or image.bytes.items.len <= 256 * 1024) return;
+        if (image.shrink_attempted or cache.shrinking >= max_shrinks or !card.needsCopy(image.bytes.items)) return;
         image.shrink_attempted = true;
         const job = a.gpa.create(Shrink) catch return;
         job.* = .{ .image = image, .bytes = image.bytes.items };

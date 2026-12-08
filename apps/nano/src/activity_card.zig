@@ -44,6 +44,35 @@ pub const meta_size: f32 = 11;
 /// attachment tile's own threshold, `Image.shrink` in
 /// app_attachment_images.zig); larger ones wait for the worker's preview.
 pub const thumb_inline_max: usize = 256 * 1024;
+/// ...and only when its header says it is at most this many pixels on its
+/// longer side: a small file can still name a huge picture (an 8 KB PNG of
+/// 8192 × 8192 is a 256 MB decode).
+pub const direct_max_side: u32 = 4096;
+
+/// An original picture as its bytes and header describe it: its length,
+/// and its longer side in pixels (`file_preview.pixelSize`; null when the
+/// header can't be read without decoding).
+pub const Original = struct { len: usize, longest: ?u32 };
+
+/// The original described by `bytes`' own header, read without decoding.
+pub fn original(bytes: []const u8) Original {
+    const size = file_preview.pixelSize(bytes) orelse return .{ .len = bytes.len, .longest = null };
+    return .{ .len = bytes.len, .longest = @max(size.w, size.h) };
+}
+
+/// Whether an original may be decoded on the UI thread as it is: small in
+/// bytes and in pixels. Anything else is drawn only from the worker's copy.
+pub fn drawsDirectly(o: Original) bool {
+    const side = o.longest orelse return false;
+    return o.len > 0 and o.len <= thumb_inline_max and side <= direct_max_side;
+}
+
+/// Whether the off-thread worker should make copies of a picture: one it
+/// may not draw directly. Bytes that aren't a picture get none.
+pub fn needsCopy(bytes: []const u8) bool {
+    if (file_preview.sniff(bytes) == null) return false;
+    return !drawsDirectly(original(bytes));
+}
 
 // --- Rows ---
 
@@ -185,14 +214,20 @@ pub fn thumbnailPath(arena: std.mem.Allocator, cwd: ?[]const u8, p: *const tr.Pa
 
 /// Which bytes a thumbnail draws, never decoding a large original on the UI
 /// thread: the worker-made preview when there is one, the original only
-/// when it is small, else nothing (yet).
+/// when it is small (`drawsDirectly`), else nothing (yet).
 pub const ThumbSource = enum { none, preview, original };
 pub const ImageStatus = enum { loading, ready, failed };
-pub fn thumbSource(st: ImageStatus, original_len: usize, preview_len: usize) ThumbSource {
+pub fn thumbSourceFor(st: ImageStatus, o: Original, preview_len: usize) ThumbSource {
     if (st != .ready) return .none;
     if (preview_len > 0) return .preview;
-    if (original_len > 0 and original_len <= thumb_inline_max) return .original;
+    if (drawsDirectly(o)) return .original;
     return .none;
+}
+
+/// `thumbSourceFor` for an original whose pixel size is within
+/// `direct_max_side`: the rule by bytes alone.
+pub fn thumbSource(st: ImageStatus, original_len: usize, preview_len: usize) ThumbSource {
+    return thumbSourceFor(st, .{ .len = original_len, .longest = 1 }, preview_len);
 }
 
 // --- Inline image preview ---
@@ -222,10 +257,15 @@ pub fn hasInlinePreview(arena: std.mem.Allocator, cwd: ?[]const u8, p: *const tr
 /// worker's larger copy (`app_attachment_images.Image.large`), else nothing
 /// yet (the stage's placeholder).
 pub const PreviewSource = enum { none, original, large };
-pub fn previewSource(st: ImageStatus, original_len: usize, large_len: usize) PreviewSource {
-    if (st != .ready or original_len == 0) return .none;
-    if (original_len <= thumb_inline_max) return .original;
+pub fn previewSourceFor(st: ImageStatus, o: Original, large_len: usize) PreviewSource {
+    if (st != .ready or o.len == 0) return .none;
+    if (drawsDirectly(o)) return .original;
     return if (large_len > 0) .large else .none;
+}
+
+/// `previewSourceFor` for an original within `direct_max_side`.
+pub fn previewSource(st: ImageStatus, original_len: usize, large_len: usize) PreviewSource {
+    return previewSourceFor(st, .{ .len = original_len, .longest = 1 }, large_len);
 }
 
 /// The placeholder's height in a card whose content is `content_w` wide,
@@ -294,8 +334,13 @@ pub const cant_preview = "Can't preview this image here";
 
 /// Whether the preview says `cant_preview` rather than waiting: a ready,
 /// large original with no larger copy and none still being made.
+pub fn previewUnavailableFor(st: ImageStatus, o: Original, large_len: usize, copy_pending: bool) bool {
+    return st == .ready and o.len > 0 and !drawsDirectly(o) and large_len == 0 and !copy_pending;
+}
+
+/// `previewUnavailableFor` for an original within `direct_max_side`.
 pub fn previewUnavailable(st: ImageStatus, original_len: usize, large_len: usize, copy_pending: bool) bool {
-    return st == .ready and original_len > thumb_inline_max and large_len == 0 and !copy_pending;
+    return previewUnavailableFor(st, .{ .len = original_len, .longest = 1 }, large_len, copy_pending);
 }
 
 // --- Checklist card ---

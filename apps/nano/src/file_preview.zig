@@ -246,6 +246,82 @@ pub fn caption(buf: []u8, width: u32, height: u32, bytes: u64) []const u8 {
     return std.fmt.bufPrint(buf, "{d} × {d} · {s}", .{ width, height, sizeLabel(&size_buf, bytes) }) catch "";
 }
 
+/// A picture's size in pixels from its header alone, without decoding:
+/// PNG, JPEG, GIF, WebP and BMP. Null for anything else or a header that
+/// doesn't say.
+/// A picture's pixel size, as its header gives it.
+pub const PixelSize = struct { w: u32, h: u32 };
+
+pub fn pixelSize(bytes: []const u8) ?PixelSize {
+    const fmt = sniff(bytes) orelse return null;
+    const be = std.mem.readInt;
+    switch (fmt) {
+        .png => {
+            if (bytes.len < 24 or !std.mem.eql(u8, bytes[12..16], "IHDR")) return null;
+            return nonzero(be(u32, bytes[16..20], .big), be(u32, bytes[20..24], .big));
+        },
+        .gif => {
+            if (bytes.len < 10) return null;
+            return nonzero(be(u16, bytes[6..8], .little), be(u16, bytes[8..10], .little));
+        },
+        .bmp => {
+            if (bytes.len < 26) return null;
+            const w = be(i32, bytes[18..22], .little);
+            const h = be(i32, bytes[22..26], .little);
+            return nonzero(@abs(w), @abs(h));
+        },
+        .webp => {
+            if (bytes.len < 30) return null;
+            const chunk = bytes[12..16];
+            if (std.mem.eql(u8, chunk, "VP8X")) {
+                const w = @as(u32, be(u24, bytes[24..27], .little)) + 1;
+                const h = @as(u32, be(u24, bytes[27..30], .little)) + 1;
+                return nonzero(w, h);
+            }
+            if (std.mem.eql(u8, chunk, "VP8L")) {
+                if (bytes[20] != 0x2f) return null;
+                const v = be(u32, bytes[21..25], .little);
+                return nonzero((v & 0x3fff) + 1, ((v >> 14) & 0x3fff) + 1);
+            }
+            if (std.mem.eql(u8, chunk, "VP8 ")) {
+                if (!std.mem.eql(u8, bytes[23..26], "\x9d\x01\x2a")) return null;
+                return nonzero(be(u16, bytes[26..28], .little) & 0x3fff, be(u16, bytes[28..30], .little) & 0x3fff);
+            }
+            return null;
+        },
+        .jpeg => {
+            // Walk the markers to the first start-of-frame.
+            var i: usize = 2;
+            while (i + 4 <= bytes.len) {
+                if (bytes[i] != 0xff) return null;
+                const marker = bytes[i + 1];
+                if (marker == 0xff) {
+                    i += 1;
+                    continue;
+                }
+                if (marker == 0xd8 or marker == 0x01 or (marker >= 0xd0 and marker <= 0xd7)) {
+                    i += 2;
+                    continue;
+                }
+                const len = be(u16, bytes[i + 2 ..][0..2], .big);
+                const sof = marker >= 0xc0 and marker <= 0xcf and marker != 0xc4 and marker != 0xc8 and marker != 0xcc;
+                if (sof) {
+                    if (i + 9 > bytes.len) return null;
+                    return nonzero(be(u16, bytes[i + 7 ..][0..2], .big), be(u16, bytes[i + 5 ..][0..2], .big));
+                }
+                if (len < 2) return null;
+                i += 2 + len;
+            }
+            return null;
+        },
+        .tiff, .ico => return null,
+    }
+}
+
+fn nonzero(w: u32, h: u32) ?PixelSize {
+    return if (w > 0 and h > 0) .{ .w = w, .h = h } else null;
+}
+
 const t = std.testing;
 
 test "file preview classify: by magic bytes first, the extension only when the bytes aren't a picture" {
@@ -408,4 +484,43 @@ test "file preview caption: pixel size and Finder-style bytes" {
     try t.expectEqualStrings("1.0 MB", sizeLabel(&buf, 999_600));
     try t.expectEqualStrings("8.4 MB", sizeLabel(&buf, max_image_bytes));
     try t.expectEqualStrings("1920 × 1080 · 284 KB", caption(&buf, 1920, 1080, 284_000));
+}
+
+test "file preview pixelSize: a header's own size, without decoding" {
+    // The repository's synthetic pictures.
+    const fixture = @embedFile("reply-image-fixture.png");
+    const s1 = pixelSize(fixture).?;
+    try t.expectEqual(@as(u32, 240), s1.w);
+    try t.expectEqual(@as(u32, 120), s1.h);
+    const huge = @embedFile("huge-dimension-fixture.png");
+    const s2 = pixelSize(huge).?;
+    try t.expectEqual(@as(u32, 8192), s2.w);
+    try t.expectEqual(@as(u32, 8192), s2.h);
+    // Hand-made headers.
+    const gif = "GIF89a\x40\x01\xf0\x00";
+    try t.expectEqual(@as(u32, 320), pixelSize(gif).?.w);
+    try t.expectEqual(@as(u32, 240), pixelSize(gif).?.h);
+    var bmp: [26]u8 = @splat(0);
+    bmp[0] = 'B';
+    bmp[1] = 'M';
+    std.mem.writeInt(i32, bmp[18..22], 5000, .little);
+    std.mem.writeInt(i32, bmp[22..26], -300, .little); // top-down
+    try t.expectEqual(@as(u32, 5000), pixelSize(&bmp).?.w);
+    try t.expectEqual(@as(u32, 300), pixelSize(&bmp).?.h);
+    // A JPEG with an APP0 segment before its baseline frame.
+    const jpeg = "\xff\xd8\xff\xe0\x00\x04ab\xff\xc0\x00\x11\x08\x10\x00\x20\x00\x03";
+    try t.expectEqual(@as(u32, 8192), pixelSize(jpeg).?.w);
+    try t.expectEqual(@as(u32, 4096), pixelSize(jpeg).?.h);
+    var webp: [30]u8 = @splat(0);
+    @memcpy(webp[0..4], "RIFF");
+    @memcpy(webp[8..16], "WEBPVP8X");
+    std.mem.writeInt(u24, webp[24..27], 4999, .little);
+    std.mem.writeInt(u24, webp[27..30], 99, .little);
+    try t.expectEqual(@as(u32, 5000), pixelSize(&webp).?.w);
+    try t.expectEqual(@as(u32, 100), pixelSize(&webp).?.h);
+    // Not a picture, a cut header, a zero size: nothing.
+    try t.expect(pixelSize("synthetic bytes that are not a picture") == null);
+    try t.expect(pixelSize(fixture[0..20]) == null);
+    try t.expect(pixelSize("GIF89a\x00\x00\x10\x00") == null);
+    try t.expect(pixelSize("\xff\xd8\xff\xe0\x00") == null);
 }
