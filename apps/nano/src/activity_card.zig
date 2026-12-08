@@ -270,7 +270,11 @@ pub fn previewFailure(buf: []u8, reason: ?[]const u8) []const u8 {
         first = false;
         w.writeAll(word) catch break;
     }
-    return w.buffered();
+    // A full buffer can stop inside a character: keep only whole ones.
+    const out = w.buffered();
+    var end = out.len;
+    while (end > lead.len and !std.unicode.utf8ValidateSlice(out[0..end])) end -= 1;
+    return out[0..end];
 }
 
 /// The height the open preview's picture box takes: when the picture's pixel
