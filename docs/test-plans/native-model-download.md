@@ -7,8 +7,13 @@ Inkling 2 Mini keep the browser link.
 
 Where things are:
 
-- Rules, the downloader and its stubs: `crates/engine/src/model_download.rs`.
-  Tests: `crates/engine/src/model_download_tests.rs`.
+- Rules, the downloader, the HTTP transport and the free-space probe:
+  `crates/engine/src/model_download.rs`. Tests:
+  `crates/engine/src/model_download_tests.rs` (the downloader on an
+  in-memory transport) and `crates/engine/src/model_download_net_tests.rs`
+  (the real transport against a loopback listener, the probe, the restart
+  record).
+- The shipped manifest, as data: `crates/engine/manifests/qwen4.json`.
 - The status the card reads: `NativeFlintStatus.downloads`
   (`crates/engine/src/flint.rs`).
 - The card's rules: `apps/nano/src/native_flint.zig`. Tests:
@@ -16,7 +21,8 @@ Where things are:
   `apps/nano/src/tests_ui_native_download.zig` (the card under `ui.Tester`).
 - Shared data: `protocol/desktop/model-download.json` (how a byte count
   reads) and three requests in `protocol/desktop/requests.json`.
-- Scene: `apps/nano/scenes/native-model-download.json`.
+- Scenes: `apps/nano/scenes/native-model-download.json` and its dark twin
+  `native-model-download-dark.json`.
 
 All data is synthetic: a made-up repository of files a few kilobytes long
 with hashes computed in the test, an in-memory transport, a fake free-space
@@ -39,7 +45,11 @@ Each is a decision of the test author; change the row and its test together.
    failed or cancelled download also comes back as failed (same message) or
    not downloaded, which needs a small record beside the files; an engine
    killed mid-download leaves no record and comes back as *Paused at N of M*
-   (ND-29 to ND-33). Where that record lives is the implementer's choice.
+   (ND-29 to ND-33). The record is `<models folder>/<model>.download.json`
+   (`~/.harness/models/qwen4.download.json` in the app), written to a
+   temporary file and renamed. Starting a download removes it, so a run that
+   is killed never comes back as the run before it; a record that is missing
+   or isn't whole JSON is no record (ND-66, ND-67).
 3. **A finished file is trusted by size when reporting status and hashed
    when a download starts.** Status polls never hash (ND-29, ND-33, ND-35); a
    file with the right size and the wrong bytes is caught by the next start
@@ -142,6 +152,19 @@ test of the shape; *status* what the engine reports; *UI tree* the card under
 | ND-54 | Clicks **Download weights** and the engine refuses the request | The engine's reason is on the card; **Download weights** stays; nothing reads as downloading | UI tree, failure | `native download card says why a download request failed` |
 | ND-55 | Focuses **Pause** with the keyboard and presses Enter, then **Resume** and Enter | Each sends its request once | UI keyboard | `native download buttons work from the keyboard` |
 | ND-56 | Runs `zig build snap -- scenes/native-model-download.json <out>` | The card mid-download in a window, then fullscreen: `expect` finds "Downloading model-00003-of-00007.safetensors", "12.4 GB of 32.9 GB", "37%", Pause and Cancel; `expectNot` finds no "Download weights" | end to end | `scenes/native-model-download.json` |
+| ND-58 | Asks the real transport for a file on a loopback listener | 200, the listener's bytes exactly, no `Range`; the request asks for the bytes as stored (`Accept-Encoding: identity`), names a generic client and carries no cookie, authorization or referrer | engine | `download_http_transport_streams_a_whole_body_without_a_range` |
+| ND-59 | Asks the real transport from byte 1536 | The listener saw `Range: bytes=1536-`; 206 and the file's tail | engine | `download_http_transport_sends_the_range_and_reports_206` |
+| ND-60 | The listener answers 302 with a `Location` | The transport reports 302 and the location; the address it points to is never requested | refusal | `download_http_transport_reports_a_redirect_and_does_not_follow_it` |
+| ND-61 | The listener answers 404 | The transport reports 404 as an answer, not as a connection error | failure | `download_http_transport_passes_error_statuses_through` |
+| ND-62 | The listener announces 4096 bytes, sends 1024 and closes | The body ends as an error ("the connection dropped"), never as a clean end; the bytes before it are the file's | failure | `download_http_transport_fails_a_body_that_is_cut_short` |
+| ND-63 | The listener sends 1024 of 4096 bytes and then nothing, keeping the connection open (idle limit shortened to 0.3 s) | The wait ends as an error that says the connection stalled; as a download failure it names the file and offers Retry | failure | `download_http_transport_fails_a_stalled_body_instead_of_hanging` |
+| ND-64 | Asks an address nothing listens on, with a token in its query | "couldn't connect"; the address and its token are not in the message | failure | `download_http_transport_says_when_it_cannot_connect` |
+| ND-65 | Downloads two files through the real transport, one nested and with 8192 bytes already in its `.part` | Complete; both files hold the listener's bytes and no `.part` is left; one request per file, the second from byte 8192; every byte hashed once (23 000 of 23 000); no record is left | engine | `download_over_http_resumes_a_part_file_and_leaves_verified_files` |
+| ND-66 | A file answers 503; reads the models folder; restarts; then cuts the record in half, replaces it with text that isn't JSON, empties it, and deletes it | The record is one whole JSON file beside the models with the message and the Retry answer, and nothing else was written there; a restart reads the same status; a broken or missing record is ignored: not downloaded with nothing on disk, *paused* at the `.part`'s bytes with one, no error, nothing hashed | state | `download_record_sits_beside_the_models_and_a_broken_one_is_ignored` |
+| ND-67 | A download fails with 500, then is started again and completes | Failed with a record; then complete, the file's bytes right, and no record left | state | `download_starting_again_removes_the_last_runs_record` |
+| ND-68 | Asks the real probe for the free space of a temp folder, of a folder under it that doesn't exist yet, and of a relative name that doesn't exist | More than zero for both, of the same order, and the missing folder is not created; the relative name is refused by name | rule | `download_volume_probe_reads_free_space_where_the_models_will_go` |
+| ND-69 | Asks where the app keeps downloaded models | `$HOME/.harness/models`; `<data folder>/models` without a home | rule | `download_default_models_root_is_under_the_home_folder` |
+| ND-70 | Runs `zig build snap -- scenes/native-model-download-dark.json <out>` | As ND-56, in Codegraff Dark | end to end | `scenes/native-model-download-dark.json` |
 | ND-57 | Sends the three download requests (for Flint, which has no manifest) to a real engine with the mock agent | Each is understood: refused by name, never `unknown method` or `bad params` | vector | `the_engine_understands_every_request_harness_nano_sends` (`crates/engine/tests/desktop_requests.rs`) |
 
 ## The control against DESIGN.md
@@ -184,17 +207,21 @@ test of the shape; *status* what the engine reports; *UI tree* the card under
 
 ## Not covered, and why
 
-- **The shipped manifest's remaining SHA-256 values and small-file sizes.**
-  They need the network, which tests must not use. ND-10 requires every file
-  to carry a 64-hex SHA-256 and pins the sizes and the one hash the request
-  gave; the implementer fills in the rest from the pinned revisions.
-- **The real HTTP transport and the real free-space probe.** The tests cover
-  the downloader above the `DownloadTransport` and `DiskProbe` traits. The
-  implementations under them (TLS, headers, `statvfs`) need a network or a
-  real volume and are left to a manual check with a small file.
-- **Dark appearance and a contrasting theme** for the pictures: the scene is
-  light, in a window and fullscreen. A dark twin is a copy with
-  `"dark": true`.
+- **The shipped manifest's remaining SHA-256 values and small-file sizes
+  against the server.** They need the network, which tests must not use.
+  ND-10 requires every file to carry a 64-hex SHA-256 and pins the sizes and
+  the one hash the request gave. The rest of `manifests/qwen4.json` was
+  filled in from the pinned revisions: sizes and LFS hashes from the
+  repository's file list, and the small files' hashes from the files
+  themselves.
+- **TLS, a proxy, and Hugging Face's own redirects.** The real transport is
+  tested against a plain-HTTP loopback listener (ND-58 to ND-65) and the
+  downloader's redirect rules against the in-memory transport (ND-22,
+  ND-23). A relative `Location`, which Hugging Face sends for small files,
+  is resolved against the address that sent it; no test covers that case.
+  The first real download is the check of the two together.
+- **A contrasting theme** for the pictures: the scenes are Codegraff Light
+  and Dark, each in a window and fullscreen.
 - **A remote device** (`targetDeviceId`): the requests carry it, as the other
   native requests do; no test drives a second engine.
 - **Two models downloading at once**, a symlinked destination, a 206 with the
@@ -206,11 +233,12 @@ test of the shape; *status* what the engine reports; *UI tree* the card under
 Rust from the repository root, nano from `apps/nano`, one build per call:
 
 ```bash
-scripts/heavy-build.sh cargo test -p harness-engine --lib download          # ND-1 to ND-39
+scripts/heavy-build.sh cargo test -p harness-engine --lib download          # ND-1 to ND-39, ND-58 to ND-69
 scripts/heavy-build.sh cargo test -p harness-engine --test desktop_requests # ND-57
 ../../scripts/heavy-build.sh zig build test-build -Dtest-filter="native download"
 zig-out/bin/test 2>&1 | cat                                                 # ND-40 to ND-55
 ../../scripts/heavy-build.sh zig build snap -- scenes/native-model-download.json /tmp/native-model-download-snap  # ND-56
+../../scripts/heavy-build.sh zig build snap -- scenes/native-model-download-dark.json /tmp/native-model-download-snap  # ND-70
 ../../scripts/heavy-build.sh zig build vectors   # after changing a request builder
 ```
 
