@@ -483,7 +483,7 @@ test "command w closes the page beside the chat before the chat" {
     try testing.expectEqualStrings("synthetic-parent", h.a.selected.?);
 }
 
-test "in-app browser routes http/https URLs to justrach/browse Connected Apps and supports external handoff" {
+test "in-app browser routes loopback previews locally and public http/https URLs to justrach/browse with external handoff" {
     const browser = @import("app_browser.zig");
     const Capture = struct {
         var last_url: [256]u8 = undefined;
@@ -505,16 +505,19 @@ test "in-app browser routes http/https URLs to justrach/browse Connected Apps an
     browser.openInternalLink(&h.a, "synthetic-parent", "http://localhost:31997/preview");
     h.t.settle(0.2);
     const b = h.a.panels.tabs.items[0].browser.?;
+    try testing.expect(b.usesEmbeddedWebView());
+    try testing.expect(h.t.hasText("Integrated browser"));
+
+    b.navigate("https://auth.openai.com/log-in?synthetic=1");
+    h.t.settle(0.2);
+    try testing.expect(!b.usesEmbeddedWebView());
     try testing.expect(b.native == null);
+    h.a.ensureBrowseClient().state = .waiting_browse_launch;
+    h.t.settle(0.1);
     try testing.expect(h.t.hasText("browse.app is installed — launch it to pair"));
 
     h.a.ensureBrowseClient().state = .needs_browse_install;
     h.t.settle(0.1);
-    try testing.expect(h.t.hasText("Keep your logins & passkeys with browse.app"));
-
-    b.navigate("https://auth.openai.com/log-in?synthetic=1");
-    h.t.settle(0.2);
-    try testing.expect(b.native == null);
     try testing.expect(h.t.hasText("Keep your logins & passkeys with browse.app"));
     try h.t.clickText("Open externally");
     h.t.settle(0.1);

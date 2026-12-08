@@ -71,6 +71,7 @@ pub fn cases(gpa: std.mem.Allocator) ![]Case {
         try case(gpa, "save an edit", r.finishEdit(chat, "row-parity", "lease-parity", "commit", "Then update the README", "abc123", null), false),
         try case(gpa, "cancel an edit", r.finishEdit(chat, "row-parity", "lease-parity", "cancel", null, null, null), false),
         try case(gpa, "watch the checkout diffs", r.watchDiffs(null), true),
+        try case(gpa, "watch project previews", r.watchPreviews(chat), true),
         try case(gpa, "the working tree's diff", r.getDiff(dir, "workingTree", null, null, null), false),
         try case(gpa, "the branch's diff", r.getDiff(dir, "branch", "main", null, null), false),
         try case(gpa, "the latest turn's diff", r.getDiff(dir, "turn", null, chat, null), false),

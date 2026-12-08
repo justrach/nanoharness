@@ -689,6 +689,7 @@ pub const BrowseConnect = struct {
     pub const BrowserRoute = enum(u8) {
         local_saved_view = 0,
         external_browse = 1,
+        local_preview = 2,
     };
 
     pub fn classifyScheme(url: []const u8) UrlScheme {
@@ -699,15 +700,64 @@ pub const BrowseConnect = struct {
         return .other;
     }
 
-    pub fn routeScheme(s: UrlScheme) BrowserRoute {
+    pub fn classifyHost(url: []const u8) HostKind {
+        const trimmed = std.mem.trim(u8, url, " \t\r\n");
+        const after_scheme = if (startsWithIgnoreCase(trimmed, "http://"))
+            trimmed["http://".len..]
+        else if (startsWithIgnoreCase(trimmed, "https://"))
+            trimmed["https://".len..]
+        else
+            return .other_host;
+        const auth_end = std.mem.indexOfAny(u8, after_scheme, "/?#\\") orelse after_scheme.len;
+        const authority = after_scheme[0..auth_end];
+        if (authority.len == 0 or std.mem.indexOfScalar(u8, authority, '@') != null) return .other_host;
+        const host = if (authority[0] == '[') blk: {
+            const close = std.mem.indexOfScalar(u8, authority, ']') orelse return .other_host;
+            break :blk authority[0 .. close + 1];
+        } else if (std.mem.indexOfScalar(u8, authority, ':')) |colon|
+            authority[0..colon]
+        else
+            authority;
+        if (std.ascii.eqlIgnoreCase(host, "localhost") or
+            std.mem.eql(u8, host, "127.0.0.1") or
+            std.mem.eql(u8, host, "[::1]"))
+        {
+            return .loopback_port;
+        }
+        const suffix = ".localhost";
+        if (host.len > suffix.len and std.ascii.eqlIgnoreCase(host[host.len - suffix.len ..], suffix)) {
+            const sub = host[0 .. host.len - suffix.len];
+            if (sub[0] != '.' and sub[sub.len - 1] != '.') {
+                var prev_dot = false;
+                for (sub) |ch| {
+                    if (ch == '.') {
+                        if (prev_dot) return .other_host;
+                        prev_dot = true;
+                        continue;
+                    }
+                    prev_dot = false;
+                    if (!std.ascii.isAlphanumeric(ch) and ch != '-') return .other_host;
+                }
+                return .loopback_port;
+            }
+        }
+        return .other_host;
+    }
+
+    pub fn routeTarget(s: UrlScheme, host: HostKind) BrowserRoute {
         return switch (s) {
             .graff_view => .local_saved_view,
-            .http, .https, .other => .external_browse,
+            .http, .https => if (host == .loopback_port) .local_preview else .external_browse,
+            .other => .external_browse,
         };
     }
 
+    pub fn routeScheme(s: UrlScheme) BrowserRoute {
+        return routeTarget(s, .other_host);
+    }
+
     pub fn routeUrl(url: []const u8) BrowserRoute {
-        return routeScheme(classifyScheme(url));
+        return routeTarget(classifyScheme(url), classifyHost(url));
     }
 
     pub const HostKind = enum(u8) { loopback_port = 0, other_host = 1 };

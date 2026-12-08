@@ -265,6 +265,8 @@ test {
     _ = @import("design_canvas.zig");
     _ = @import("tests_design_canvas.zig");
     _ = @import("browse_connect.zig");
+    _ = @import("app_previews.zig");
+    _ = @import("tests_ui_previews.zig");
     if (@import("builtin").os.tag != .windows) {
         _ = @import("mcp_server.zig");
         _ = @import("preview/catalog.zig");
