@@ -50,7 +50,11 @@ describe("refresh credential", () => {
   it("rejects another key and tampering", async () => {
     const credential = await issueRefreshCredential(env, "42", CG);
     expect(await verifyRefreshCredential(other, credential)).toBeUndefined();
-    const flipped = credential.slice(0, -2) + (credential.endsWith("A") ? "B" : "A") + credential.slice(-1);
+    // The last segment is the 16-byte GCM tag: 22 base64url characters whose
+    // last one carries 4 padding bits. Change the one before it, all 6 of whose
+    // bits are tag bits, choosing the replacement from that character itself.
+    const flipped = credential.slice(0, -2) + (credential.at(-2) === "A" ? "B" : "A") + credential.slice(-1);
+    expect(flipped).not.toBe(credential);
     expect(await verifyRefreshCredential(env, flipped)).toBeUndefined();
     expect(await verifyRefreshCredential(env, "harness_rt_a.b.c.d")).toBeUndefined();
     expect(await verifyRefreshCredential(env, "nope")).toBeUndefined();
