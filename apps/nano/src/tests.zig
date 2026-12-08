@@ -270,6 +270,10 @@ test {
     _ = @import("browse_connect.zig");
     _ = @import("app_previews.zig");
     _ = @import("tests_ui_previews.zig");
+    _ = @import("html_preview_server.zig");
+    _ = @import("view_file_render.zig");
+    _ = @import("view_diff_image.zig");
+    _ = @import("review_export.zig");
     if (@import("builtin").os.tag != .windows) {
         _ = @import("mcp_server.zig");
         _ = @import("preview/catalog.zig");

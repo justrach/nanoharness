@@ -1857,7 +1857,7 @@ impl Inner {
                 return vec![];
             }
         }
-        let events = if let AgentEvent::GeneratedImage { id, path, .. } = leaf {
+        let events = if let AgentEvent::GeneratedImage { id, path, name, .. } = leaf {
             let key = std::iter::once(chat_id)
                 .chain(parents.iter().map(String::as_str))
                 .chain(std::iter::once(id.as_str()))
@@ -1866,9 +1866,18 @@ impl Inner {
             if seen.contains(&key) {
                 return vec![];
             }
+            let from_tool_stream = id.contains(":img:");
             let result = if let Some((uploads, allowed_root)) = self.generated_images.get() {
                 let uploads = uploads.clone();
-                let root = allowed_root.clone();
+                let root = if from_tool_stream {
+                    std::env::var_os("HOME")
+                        .or_else(|| std::env::var_os("USERPROFILE"))
+                        .filter(|v| !v.is_empty())
+                        .map(|h| std::path::PathBuf::from(h).join(".graff").join("views"))
+                        .unwrap_or_else(|| allowed_root.clone())
+                } else {
+                    allowed_root.clone()
+                };
                 let stable_key = key.clone();
                 tokio::task::spawn_blocking(move || {
                     uploads.import_generated_image(std::path::Path::new(&path), &root, &stable_key)
@@ -1883,26 +1892,35 @@ impl Inner {
             match result {
                 Ok(image) => {
                     seen.insert(key);
+                    let caption = if !name.trim().is_empty() {
+                        name
+                    } else {
+                        image.name
+                    };
                     vec![AgentEvent::GeneratedImage {
                         id,
                         path: image.path,
-                        name: image.name,
+                        name: caption,
                         mime_type: image.mime_type,
                     }]
                 }
                 Err(err) => {
                     tracing::warn!(chat = %chat_id, error = %err, "generated image import failed");
-                    vec![
-                        AgentEvent::ToolResult {
-                            id: id.strip_suffix(":image").unwrap_or(&id).into(),
-                            is_error: true,
-                            output: None,
-                            diff: None,
-                        },
-                        AgentEvent::Error {
-                            message: "Generated image unavailable".into(),
-                        },
-                    ]
+                    if from_tool_stream {
+                        vec![]
+                    } else {
+                        vec![
+                            AgentEvent::ToolResult {
+                                id: id.strip_suffix(":image").unwrap_or(&id).into(),
+                                is_error: true,
+                                output: None,
+                                diff: None,
+                            },
+                            AgentEvent::Error {
+                                message: "Generated image unavailable".into(),
+                            },
+                        ]
+                    }
                 }
             }
         } else {

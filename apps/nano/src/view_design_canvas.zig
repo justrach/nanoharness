@@ -476,6 +476,9 @@ fn inspectorDrawer(c: *ui.Context, a: *App, k: theme.Colors, s: *design.State, a
             }
             if (kit.actionButton(c, k, "Send critique to chat", .{ .kind = .primary, .icon = .@"arrow-up", .key = "design-send-to-agent" })) sendCritiqueToComposer(a, s, k);
         }
+        if (kit.actionButton(c, k, "Export review HTML", .{ .kind = .quiet, .icon = .@"arrow-up-right", .key = "design-export-html", .tip = "Save a self-contained HTML design review report" })) {
+            @import("review_export.zig").exportAndOpen(a, k);
+        }
     }
 }
 
