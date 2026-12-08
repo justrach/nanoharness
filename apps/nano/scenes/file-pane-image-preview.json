@@ -2,6 +2,7 @@
   "width": 1200,
   "height": 780,
   "dark": true,
+  "surface": "opaque",
   "spaces": [
     {
       "id": "synthetic-space",

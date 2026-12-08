@@ -224,6 +224,15 @@
     },
     {
       "snap": "checklist-earlier-plan"
+    },
+    {
+      "press": "ctrl+cmd+f"
+    },
+    {
+      "wait": 0.5
+    },
+    {
+      "snap": "checklist-earlier-plan-fullscreen"
     }
   ]
 }

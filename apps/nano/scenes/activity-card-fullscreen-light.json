@@ -1,0 +1,264 @@
+{
+  "width": 1440,
+  "height": 1000,
+  "dark": false,
+  "surface": "opaque",
+  "transcriptCompactMode": false,
+  "spaces": [
+    {
+      "id": "synthetic-space",
+      "deviceId": "synthetic-device",
+      "path": "/synthetic",
+      "gitDetected": true,
+      "createdAt": "2026-11-01T00:00:00Z"
+    }
+  ],
+  "chats": [
+    {
+      "id": "synthetic",
+      "deviceId": "synthetic-device",
+      "title": "Synthetic onboarding",
+      "cwd": "/synthetic",
+      "spaceId": "synthetic-space",
+      "archived": false,
+      "config": {
+        "harness": "graff",
+        "model": "synthetic-model",
+        "reasoning": null,
+        "modelOptions": {},
+        "sandbox": "workspace-write"
+      },
+      "createdAt": "2026-11-01T00:00:00Z",
+      "lastMessageAt": "2026-11-01T00:00:00Z"
+    }
+  ],
+  "open": "synthetic",
+  "replies": {
+    "ReadAttachmentChunk": {
+      "mimeType": "image/png",
+      "data": "iVBORw0KGgoAAAANSUhEUgAAAPAAAAB4CAIAAABD1OhwAAAB60lEQVR4nO3SMRGDQAAAwfdCnToNdWzEAcIiAjmUdPRx8cwcO3MObsf5WTWh5ffVhMbtpx/S7acfEtBApwIa6FRAA50KaKBTAQ10KqCBTgU00KmABjoV0ECnAhroVEADnQpooFMBDXQqoIFOBTTQqYAGOhXQQKcCGuhUQAOdCmigUwENdCqggU4FNNCpgAY6FdBApwIa6FRAA50KaKBTAQ10KqCBTgU00KmABjoV0ECnAhroVEADnQpooFMBDXQqoIFOBTTQqYAGOhXQQKcCGuhUQAOdCmigUwENdCqggU4FNNCpgAY6FdBApwIa6FRAA50KaKBTAQ10KqCBTgU00KmABjoV0ECnAhroVOO9HZrQtb80IaCBTgU00KmABjoV0ECnAhroVEADnQpooFMBDXQqoIFOBTTQqYAGOhXQQKcCGuhUQAOdCmigUwENdCqggU4FNNCpgAY6FdBApwIa6FRAA50KaKBTAQ10KqCBTgU00KmABjoV0ECnAhroVEADnQpooFMBDXQqoIFOBTTQqYAGOhXQQKcCGuhUQAOdCmigUwENdCqggU4FNNCpgAY6FdBApwIa6FRAA50KaKBTAQ10KqCBTgU00KmABjoV0ECnAhroVEADnQpooFMBDXQqoIFOBTTQqYAGOtUf3zeOyGGEcn4AAAAASUVORK5CYII=",
+      "done": true,
+      "nextOffset": 732
+    }
+  },
+  "transcripts": {
+    "synthetic": [
+      {
+        "id": "prompt",
+        "role": "user",
+        "createdAt": 1793491200000,
+        "deviceId": "synthetic-device",
+        "parts": [
+          {
+            "id": "text",
+            "kind": "text",
+            "text": "Check the synthetic onboarding flow"
+          }
+        ]
+      },
+      {
+        "id": "reply",
+        "role": "assistant",
+        "status": "complete",
+        "durationMs": 4000,
+        "createdAt": 1793491204000,
+        "deviceId": "synthetic-device",
+        "parts": [
+          {
+            "id": "shot",
+            "kind": "tool",
+            "call": {
+              "kind": "readFile",
+              "path": "assets/synthetic-onboarding-flow-annotated-screenshot-with-a-very-long-descriptive-file-name-for-the-activity-card-regression-v2.png"
+            },
+            "resolved": true,
+            "output": "[synthetic image]"
+          },
+          {
+            "id": "source",
+            "kind": "tool",
+            "call": {
+              "kind": "search",
+              "pattern": "parse",
+              "path": "src"
+            },
+            "resolved": true,
+            "output": "src/parser.zig:3:parse\nsrc/lexer.zig:8:parse"
+          },
+          {
+            "id": "tests",
+            "kind": "tool",
+            "call": {
+              "kind": "exec",
+              "command": "zig build test"
+            },
+            "resolved": true,
+            "output": "48 passed; 0 failed"
+          },
+          {
+            "id": "probe",
+            "kind": "tool",
+            "call": {
+              "kind": "exec",
+              "command": "zig build check"
+            },
+            "resolved": true,
+            "isError": true,
+            "output": "error: synthetic check failed at src/parser.zig:12"
+          },
+          {
+            "id": "edit",
+            "kind": "tool",
+            "call": {
+              "kind": "editFile",
+              "path": "src/parser.zig"
+            },
+            "resolved": true,
+            "diffStats": [
+              {
+                "path": "src/parser.zig",
+                "additions": 8,
+                "deletions": 3
+              }
+            ]
+          },
+          {
+            "id": "pair",
+            "kind": "tool",
+            "call": {
+              "kind": "applyPatch",
+              "path": "src/lexer.zig"
+            },
+            "resolved": true,
+            "diffStats": [
+              {
+                "path": "src/lexer.zig",
+                "additions": 2,
+                "deletions": 1
+              },
+              {
+                "path": "src/token.zig",
+                "additions": 4,
+                "deletions": 0
+              }
+            ]
+          },
+          {
+            "id": "worker",
+            "kind": "tool",
+            "call": {
+              "kind": "unknown",
+              "name": "Agent: Synthetic worker",
+              "input": {
+                "description": "Audit synthetic icons"
+              }
+            },
+            "resolved": true,
+            "subagentRef": "synthetic-child",
+            "subagentStatus": "cancelled"
+          },
+          {
+            "id": "answer",
+            "kind": "text",
+            "text": "The synthetic flow is checked."
+          }
+        ]
+      }
+    ]
+  },
+  "steps": [
+    {
+      "press": "ctrl+cmd+f"
+    },
+    {
+      "wait": 0.5
+    },
+    {
+      "click": "Ran 2 commands · edited 2 files · read 1 file · searched 1 time · 1 failed"
+    },
+    {
+      "wait": 0.4
+    },
+    {
+      "snap": "activity-card"
+    },
+    {
+      "expect": "Edited"
+    },
+    {
+      "expect": "Patched"
+    },
+    {
+      "expect": "Failed"
+    },
+    {
+      "expect": "48 passed"
+    },
+    {
+      "expect": "2 files"
+    },
+    {
+      "expect": "+8"
+    },
+    {
+      "expect": "−3"
+    },
+    {
+      "expect": "Ran subagent"
+    },
+    {
+      "expect": "Audit synthetic icons"
+    },
+    {
+      "expect": "Stopped"
+    },
+    {
+      "expect": "Tool access"
+    },
+    {
+      "expect": "synthetic-onb"
+    },
+    {
+      "expect": ".png"
+    },
+    {
+      "expect": "zig build check"
+    },
+    {
+      "expectNot": "Image unavailable"
+    },
+    {
+      "expectNot": "Loading image"
+    },
+    {
+      "click": "zig build check"
+    },
+    {
+      "wait": 0.3
+    },
+    {
+      "expect": "error: synthetic check failed at src/parser.zig:12"
+    },
+    {
+      "snap": "activity-card-detail"
+    },
+    {
+      "click": "zig build check"
+    },
+    {
+      "click": "Read"
+    },
+    {
+      "wait": 0.4
+    },
+    {
+      "expect": "240 × 120 · 548 bytes"
+    },
+    {
+      "expectNot": "Couldn't load this image"
+    },
+    {
+      "snap": "activity-card-image"
+    }
+  ]
+}
