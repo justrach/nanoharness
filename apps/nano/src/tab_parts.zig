@@ -3,7 +3,7 @@
 //!
 //!     [front mark][mark behind] [count] [status] [title…]      [×]
 //!
-//! - One agent mark per tab, bare, in a 16 px box. A tab that stacks chats
+//! - One agent mark per tab, bare, in a 15 px box. A tab that stacks chats
 //!   from several agents shows at most two (`max_marks`). Each sits on its
 //!   own 16 px disc with the logo inset inside it (`stack_logo`), the second
 //!   disc `mark_step` to the right and behind the first. A ring in the
@@ -20,8 +20,11 @@
 //! Std only, so a test can call it without drawing anything.
 const std = @import("std");
 
-/// Each mark's box, square: a lone mark's logo, or a stacked mark's disc.
+/// A stacked mark's disc, square.
 pub const mark_box: f32 = 16;
+/// A lone mark's box, square: the bare logo, as wide as the strip drew it
+/// before stacks had discs.
+pub const bare_mark: f32 = 15;
 /// How far right the disc behind the front one starts: they overlap by
 /// `mark_box - mark_step`.
 pub const mark_step: f32 = 13;
@@ -32,7 +35,7 @@ pub const ring: f32 = 2;
 /// The most marks a tab shows; its count names the rest.
 pub const max_marks: usize = 2;
 /// Between the marks, the count and the status box. The status glyphs
-/// carry their own side bearing (the spinner is 5 px in its 8 px box), so
+/// carry their own side bearing (the spinner is 5 px in its 7 px box), so
 /// 3 px reads as the same gap the title's 4 px does.
 pub const part_gap: f32 = 3;
 /// The title's gap after the status box, and before the close.
@@ -40,12 +43,13 @@ pub const title_space: f32 = 4;
 /// The most title room the reserved status box (and a second mark's step,
 /// which a stack pays for separately) costs a one-agent tab, against the
 /// strip before it had one: a 15 px mark, 6 px before the title, 6 px
-/// before the close. 10 px, 8 where the tab keeps room for its close.
+/// before the close. 8 px, 6 where the tab keeps room for its close.
 /// Small enough that a short title that fit before still fits, "New tab"
 /// in the narrowest tab of a crowded strip included.
-pub const status_cost: f32 = 10;
-/// The status glyph's box, square, centred on the marks' centre line.
-pub const status_box: f32 = 8;
+pub const status_cost: f32 = 8;
+/// The status glyph's box, square, centred on the marks' centre line: the
+/// spinner (5 px) and dots (6 px) with room around them, the check at 7.
+pub const status_box: f32 = 7;
 /// The count's line box.
 pub const count_line: f32 = 12;
 
@@ -130,7 +134,7 @@ pub fn shownMarks(agents: usize) usize {
 
 /// The leading group's width: marks, count and status box.
 pub fn leadWidth(agents: usize, count_w: f32) f32 {
-    const marks_w = mark_box + @as(f32, @floatFromInt(shownMarks(agents) - 1)) * mark_step;
+    const marks_w = if (shownMarks(agents) == 1) bare_mark else mark_box + @as(f32, @floatFromInt(shownMarks(agents) - 1)) * mark_step;
     const count_room = if (count_w > 0) count_w + part_gap else 0;
     return marks_w + part_gap + count_room + status_box;
 }
@@ -145,7 +149,9 @@ pub fn layout(s: Spec) Parts {
     const mid = s.height / 2;
     const x0 = s.pad_l;
     const n = shownMarks(s.agents);
-    const front: Box = .{ .x = x0, .y = mid - mark_box / 2, .w = mark_box, .h = mark_box };
+    // A lone mark is bare at `bare_mark`; a stack's marks are discs.
+    const front_w = if (n == 2) mark_box else bare_mark;
+    const front: Box = .{ .x = x0, .y = mid - front_w / 2, .w = front_w, .h = front_w };
     var marks: [max_marks]?Box = .{ front, null };
     var logos: [max_marks]?Box = .{ front, null };
     var ring_box: ?Box = null;
@@ -163,7 +169,7 @@ pub fn layout(s: Spec) Parts {
         end = count.?.right();
     }
     const status: Box = .{ .x = end + part_gap, .y = mid - status_box / 2, .w = status_box, .h = status_box };
-    const lead: Box = .{ .x = x0, .y = front.y, .w = status.right() - x0, .h = mark_box };
+    const lead: Box = .{ .x = x0, .y = mid - mark_box / 2, .w = status.right() - x0, .h = mark_box };
     var close: ?Box = null;
     var title_end = s.width - s.pad_r;
     if (s.close_w > 0) {

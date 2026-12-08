@@ -395,7 +395,7 @@ test "top bar density TBD-13: a split tab's state is its loudest pane's, and its
     const count = h.topText("2") orelse return error.MissingSplitCount;
     try testing.expect(count.x + count.w < title.x);
     const parts = @import("tab_parts.zig");
-    const tip = tipAt(&h, count.x - parts.part_gap - parts.mark_box / 2, title.y + title.h / 2) orelse return error.MissingStateTooltip;
+    const tip = tipAt(&h, count.x - parts.part_gap - parts.bare_mark / 2, title.y + title.h / 2) orelse return error.MissingStateTooltip;
     var buf: [64]u8 = undefined;
     const chord = shortcuts.chordBadge(&buf, shortcuts.next_needing_you);
     var want_buf: [128]u8 = undefined;
@@ -750,7 +750,7 @@ test "top bar density TBD-32: an idle mark's tooltip names the chat and Idle" {
     // The mark's box ends a gap before the pane count (`tab_parts.layout`).
     const count = h.topText("2") orelse return error.MissingSplitCount;
     const parts = @import("tab_parts.zig");
-    const text = tipAt(&h, count.x - parts.part_gap - parts.mark_box / 2, title.y + title.h / 2) orelse return error.MissingStateTooltip;
+    const text = tipAt(&h, count.x - parts.part_gap - parts.bare_mark / 2, title.y + title.h / 2) orelse return error.MissingStateTooltip;
     try testing.expect(std.mem.startsWith(u8, text, "Beta · Idle"));
 }
 

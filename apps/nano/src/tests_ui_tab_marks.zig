@@ -314,9 +314,26 @@ fn expectWholeDiscs(h: *Harness, tab: Tab, marks: []const u32, ring: u32, ground
     try testing.expect(rear.x + rear.w - (r.x + r.w) >= rear.w * 2 / 3);
 }
 
+/// A one-agent tab: no disc, and one bare mark `bare_mark` wide on the
+/// tab's centre line, where a stack's discs sit too.
 fn expectNoDisc(h: *Harness, title: []const u8) !void {
+    const tab = try Tab.find(h, title);
     var buf: [8]u32 = undefined;
-    try testing.expectEqual(@as(usize, 0), (try Tab.find(h, title)).discs(h, &buf).len);
+    try testing.expectEqual(@as(usize, 0), tab.discs(h, &buf).len);
+    var marks_buf: [8]u32 = undefined;
+    const marks = tab.marks(h, &marks_buf);
+    try testing.expectEqual(@as(usize, 1), marks.len);
+    const mark = h.t.ctx.nodes.items[marks[0]].rect;
+    try testing.expectEqual(@import("tab_parts.zig").bare_mark, mark.w);
+    const r = tab.rect(h);
+    try testing.expectApproxEqAbs(r.y + r.h / 2, mark.y + mark.h / 2, 0.5);
+    var stack_buf: [8]u32 = undefined;
+    const stack = try Tab.find(h, stack_title);
+    const discs = stack.discs(h, &stack_buf);
+    if (discs.len > 0) {
+        const d = h.t.ctx.nodes.items[discs[0]].rect;
+        try testing.expectApproxEqAbs(d.y + d.h / 2, mark.y + mark.h / 2, 0.5);
+    }
 }
 
 test "tab strip agent marks: stacked marks sit whole on discs that stand off the tab, ringed in its own ground, inactive, hovered and active, light and dark, opaque and frosted; a lone mark has no disc" {
@@ -498,6 +515,53 @@ test "tab strip agent marks: the title keeps its place and width as work starts 
         else => {},
     } else return error.MissingClose;
     try testing.expect(single.title.x + single.title.w <= close.x);
+}
+
+test "tab strip agent marks: a finished tab's check sits whole in its 7 px status box at 3:1 on the tab" {
+    const parts = @import("tab_parts.zig");
+    for ([_]bool{ false, true }) |dark| {
+        var h: Harness = undefined;
+        try h.init(dark);
+        defer h.deinit();
+        h.a.settings.applyUiMode(.zen);
+        h.a.settings.setText("surface", "opaque");
+        try replace(&h.a.chats,
+            \\[{"id":"a","title":"Cedar notes","config":{"harness":"graff"},"lastMessageAt":"2026-11-30T00:00:00Z"},
+            \\ {"id":"b","title":"Juniper review","config":{"harness":"codex"}}]
+        );
+        // "a" sits in an inactive tab while a run of it finishes.
+        h.a.openChatInTab("b");
+        h.t.settle(1);
+        for ([_][]const u8{
+            \\[{"chatId":"a","status":"working","lastCompletedTurn":"turn-1","updatedAt":"2026-11-30T00:00:02Z"}]
+            ,
+            \\[{"chatId":"a","status":"idle","lastCompletedTurn":"turn-2","updatedAt":"2026-11-30T00:00:03Z"}]
+        }) |rows| {
+            try replace(&h.a.sessions, rows);
+            h.t.settle(1);
+        }
+        try testing.expectEqual(@import("session_state.zig").State.finished, @import("view_status.zig").ofId(&h.a, "a"));
+        if (std.c.getenv("NANO_SNAP_DIR")) |dir| {
+            var buf: [1024]u8 = undefined;
+            const path = try std.fmt.bufPrint(&buf, "{s}/finished-check-{s}.png", .{ std.mem.span(dir), if (dark) "dark" else "light" });
+            h.t.screenshot(path) catch {};
+        }
+        const tab = try Tab.find(&h, "Cedar notes");
+        const nodes = h.t.ctx.nodes.items;
+        const check = for (nodes, 0..) |node, ix| switch (node.content) {
+            .image => |im| if (im.source == .encoded and std.mem.eql(u8, im.source.encoded, @import("icons_svg").get("check")) and tab.holds(&h, ix)) break ix,
+            else => {},
+        } else return error.MissingCheck;
+        const r = nodes[check].rect;
+        try testing.expectEqual(parts.status_box, r.w);
+        try testing.expect(r.x + r.w <= tab.title.x);
+        const tint = nodes[check].content.image.tint orelse return error.UntintedCheck;
+        const ground = paintedGround(&h, tab, dark, false);
+        if (theme.contrast(tint, ground) < 3) {
+            std.debug.print("check {any} on {any}: {d:.2}:1\n", .{ tint, ground, theme.contrast(tint, ground) });
+            return error.CheckBelowThreeToOne;
+        }
+    }
 }
 
 /// Windows draws the same text a little wider than other hosts: "Rowan

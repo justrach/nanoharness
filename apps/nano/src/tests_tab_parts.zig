@@ -70,8 +70,11 @@ test "tab parts: a stack shows at most two marks and rings the front one in its 
         fn check(s: parts.Spec, p: parts.Parts) !void {
             try testing.expectEqual(parts.shownMarks(s.agents), p.markCount());
             const front = p.marks[0].?;
-            try testing.expectEqual(parts.mark_box, front.w);
-            try testing.expectEqual(parts.mark_box, front.h);
+            // A lone mark is bare at 15 px; a stack's marks are 16 px discs.
+            const front_w = if (p.marks[1] != null) parts.mark_box else parts.bare_mark;
+            try testing.expectEqual(front_w, front.w);
+            try testing.expectEqual(front_w, front.h);
+            try testing.expectApproxEqAbs(s.height / 2, front.centerY(), 0.001);
             if (p.marks[1]) |rear| {
                 try testing.expectEqual(parts.mark_box, rear.w);
                 // A fixed step, on one centre line: two discs, not a stagger.
@@ -195,12 +198,28 @@ test "tab parts: the status box costs a one-agent tab's title at most status_cos
     for (widths) |w| for (close_widths) |close_w| {
         const p = parts.layout(.{ .width = w, .height = 28, .agents = 1, .close_w = close_w });
         try testing.expect(roomBefore(w, close_w) - p.title.w <= parts.status_cost + 0.001);
-        if (close_w > 0) try testing.expect(roomBefore(w, close_w) - p.title.w <= 8 + 0.001);
+        if (close_w > 0) try testing.expect(roomBefore(w, close_w) - p.title.w <= parts.status_cost - 2 + 0.001);
     };
     // The two tabs a Windows strip cut (caption buttons narrow the lane):
     // "New tab", about 48 px at the Developer tab's 12 px, in the 118 px
-    // tab five tabs get; and a 120 px title in fullscreen's 192 px tab.
-    // Both close-carrying, both with room to spare.
-    try testing.expect(parts.layout(.{ .width = 118, .height = 30, .agents = 1, .close_w = 16 }).title.w >= 51);
-    try testing.expect(parts.layout(.{ .width = 192, .height = 30, .agents = 1, .close_w = 16 }).title.w >= 125);
+    // tab five tabs get; and "Rowan palette review", 122 px in Windows'
+    // text, in a 192 px tab. Both close-carrying, both with room to spare.
+    try testing.expect(parts.layout(.{ .width = 118, .height = 30, .agents = 1, .close_w = 16 }).title.w >= 53);
+    try testing.expect(parts.layout(.{ .width = 192, .height = 30, .agents = 1, .close_w = 16 }).title.w >= 127);
+}
+
+test "tab parts: a lone bare mark and a stack's discs share one centre line, and the status box is 7 px" {
+    for (widths) |w| for (count_widths) |count_w| {
+        const lone = parts.layout(.{ .width = w, .height = 28, .agents = 1, .count_w = count_w });
+        const stack = parts.layout(.{ .width = w, .height = 28, .agents = 2, .count_w = count_w });
+        try testing.expectEqual(parts.bare_mark, lone.marks[0].?.w);
+        try testing.expectEqual(parts.mark_box, stack.marks[0].?.w);
+        try testing.expect(!lone.discs and stack.discs);
+        try testing.expectEqual(lone.marks[0].?.centerY(), stack.marks[0].?.centerY());
+        try testing.expectEqual(lone.status.centerY(), stack.status.centerY());
+        try testing.expectEqual(parts.status_box, lone.status.w);
+        try testing.expectEqual(lone.lead, parts.Box{ .x = lone.lead.x, .y = stack.lead.y, .w = lone.lead.w, .h = stack.lead.h });
+        // A lone tab's lead is a disc step and a pixel narrower than a stack's.
+        try testing.expectApproxEqAbs(stack.lead.w - (parts.mark_step + parts.mark_box - parts.bare_mark), lone.lead.w, 0.001);
+    };
 }
