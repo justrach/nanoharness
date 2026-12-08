@@ -409,7 +409,7 @@ pub fn nativeFlintCard(c: *ui.Context, a: *App, k: theme.Colors) void {
             if (cardAction(c, k, "Choose weights folder…", model.dialogTitle())) page.pickFlintFolder(a);
         }
         if (download) |d| {
-            downloadActions(c, a, k, d);
+            downloadActions(c, a, k, d, model_ckpt_ok);
         } else {
             // No in-app download for this model: its page, in the browser.
             ui.key(c, "native-flint-download");
@@ -455,9 +455,10 @@ fn downloadLines(c: *ui.Context, k: theme.Colors, d: @import("native_flint.zig")
 
 /// The one or two things that can be done to a download in its state.
 /// Start, resume and retry are one request under the name that fits.
-fn downloadActions(c: *ui.Context, a: *App, k: theme.Colors, d: @import("native_flint.zig").Download) void {
+/// `accepted`: the engine takes the folder as the model's weights.
+fn downloadActions(c: *ui.Context, a: *App, k: theme.Colors, d: @import("native_flint.zig").Download, accepted: bool) void {
     const flint = @import("native_flint.zig");
-    const Offer = enum { download, pause, @"resume", retry, none };
+    const Offer = enum { download, pause, @"resume", retry, verify, none };
     const offer: Offer = switch (d.state) {
         .not_downloaded => .download,
         .downloading, .verifying => .pause,
@@ -465,9 +466,12 @@ fn downloadActions(c: *ui.Context, a: *App, k: theme.Colors, d: @import("native_
         // After a failure trying again can't fix, the offer comes back for
         // once the cause is dealt with.
         .failed => if (d.retryable) .retry else .download,
-        .complete => .none,
+        // Every file is there by size, yet the engine doesn't take the
+        // folder: starting again hashes each file and fetches a wrong one.
+        .complete => if (accepted) .none else .verify,
     };
-    const buf = c.alloc().alloc(u8, 512) catch return;
+    // Sized for the note, which names the folder in full.
+    const buf = c.alloc().alloc(u8, @max(512, flint.downloadNoteLen(d))) catch return;
     switch (offer) {
         .download => {
             ui.key(c, "native-flint-download");
@@ -485,6 +489,11 @@ fn downloadActions(c: *ui.Context, a: *App, k: theme.Colors, d: @import("native_
         .retry => {
             ui.key(c, "native-flint-download-retry");
             if (cardAction(c, k, "Retry", "Tries again, continuing from what is already on disk.")) page.downloadWeights(a, .start);
+        },
+        .verify => {
+            ui.key(c, "native-flint-download-verify");
+            if (cardAction(c, k, "Verify weights", "Checks every downloaded file against its SHA-256 and downloads again any that doesn't match.")) page.downloadWeights(a, .start);
+            return;
         },
         .none => return,
     }

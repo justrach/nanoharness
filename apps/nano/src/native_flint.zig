@@ -427,7 +427,12 @@ pub fn statusBadgeFor(st: *const Status, kind: ModelKind, busy: bool, has_custom
         else if (!binaryAvailableFor(st, kind))
             "Runtime missing"
         else if (!checkpointValidFor(st, kind) and !has_custom_dir)
-            "Weights needed"
+            // Not while they are arriving or being checked.
+            if (downloadFor(st, kind)) |d| switch (d.state) {
+                .downloading => "Downloading weights",
+                .verifying => "Verifying weights",
+                else => "Weights needed",
+            } else "Weights needed"
         else
             "Off",
     };
@@ -596,13 +601,26 @@ pub fn downloadProgressLine(buf: []u8, d: Download) []const u8 {
 /// What the Download button does, said before it is pressed: how much it
 /// fetches, where it puts it, and what is already there.
 pub fn downloadNote(buf: []u8, d: Download) []const u8 {
+    // A folder path too long for `buf` is named by its last part, so the
+    // size and what is kept are always said.
+    return downloadNoteWith(buf, d, d.destination) orelse
+        downloadNoteWith(buf, d, std.fs.path.basename(d.destination)) orelse
+        downloadNoteWith(buf, d, "the models folder") orelse "";
+}
+
+/// The bytes `downloadNote` needs to name `d`'s whole folder.
+pub fn downloadNoteLen(d: Download) usize {
+    return d.destination.len + 256;
+}
+
+fn downloadNoteWith(buf: []u8, d: Download, folder: []const u8) ?[]const u8 {
     // The total to the nearest whole GB ("about 33 GB").
     const about_gb = (d.bytes_total + 500_000_000) / 1_000_000_000;
     var kept_buf: [32]u8 = undefined;
     var w: std.Io.Writer = .fixed(buf);
-    w.print("Downloads the 4-bit weights and the DFlash2 draft, about {d} GB, into {s} (the draft goes in the folder beside it).", .{ about_gb, d.destination }) catch return "";
-    if (d.bytes_done > 0) w.print(" {s} already downloaded; the download continues from there.", .{formatSize(&kept_buf, d.bytes_done)}) catch return "";
-    w.writeAll(" Running the model needs 32 GB of unified memory or more.") catch return "";
+    w.print("Downloads the 4-bit weights and the DFlash2 draft, about {d} GB, into {s} (the draft goes in the folder beside it).", .{ about_gb, folder }) catch return null;
+    if (d.bytes_done > 0) w.print(" {s} already downloaded; the download continues from there.", .{formatSize(&kept_buf, d.bytes_done)}) catch return null;
+    w.writeAll(" Running the model needs 32 GB of unified memory or more.") catch return null;
     return w.buffered();
 }
 

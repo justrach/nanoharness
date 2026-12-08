@@ -661,6 +661,15 @@ pub const DownloadAction = enum {
     pause,
     cancel,
 
+    /// What the card says when the engine can't be asked.
+    fn offlineText(x: DownloadAction) []const u8 {
+        return switch (x) {
+            .start => "Couldn't start the download: Engine not connected",
+            .pause => "Couldn't pause the download: Engine not connected",
+            .cancel => "Couldn't cancel the download: Engine not connected",
+        };
+    }
+
     fn method(x: DownloadAction) []const u8 {
         return switch (x) {
             .start => "StartNativeModelDownload",
@@ -675,7 +684,13 @@ pub const DownloadAction = enum {
 pub fn downloadWeights(a: *App, action: DownloadAction) void {
     const flint = @import("native_flint.zig");
     const p = &a.view.agents;
-    if (!live(a) or p.flint_dl_call != null) return;
+    if (p.flint_dl_call != null) return;
+    if (!live(a)) {
+        // Nothing can be sent; say so rather than ignore the click.
+        setText(a.gpa, &p.flint_err, action.offlineText());
+        a.redraw();
+        return;
+    }
     p.flint_err.clearRetainingCapacity();
     const model = flint.effectiveModel(&p.flint_status, p.flint_model);
     send(a, &p.flint_dl_call, action.method(), .{ .modelKind = model.wire(), .targetDeviceId = p.target }, .of(App, a, onFlintDownload));
