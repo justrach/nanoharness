@@ -902,9 +902,11 @@ fn download_shipped_manifest_pins_qwen4_weights_and_draft() {
     );
     assert!(size_of(draft, "config.json") > 0);
     assert!(size_of(draft, "README.md") > 0);
+    // The pinned draft revision predates the repository's LICENSE file, so
+    // the manifest lists exactly what that revision holds.
     assert!(
-        draft.files.iter().any(|f| f.path.starts_with("LICENSE")),
-        "the draft's licence travels with it"
+        !draft.files.iter().any(|f| f.path.starts_with("LICENSE")),
+        "the pinned draft revision has no LICENSE file to fetch"
     );
 
     let mut total = 0u64;
