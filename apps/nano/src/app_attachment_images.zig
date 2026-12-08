@@ -39,6 +39,13 @@ pub const Image = struct {
     bytes: std.ArrayList(u8) = .empty,
     /// A small JPEG the tile can decode without blocking the frame.
     preview: std.ArrayList(u8) = .empty,
+    /// A larger JPEG (at most `large_side` px a side) for a picture drawn
+    /// inline at up to the transcript's width, made by the same worker job,
+    /// so a large original is never decoded on the UI thread.
+    large: std.ArrayList(u8) = .empty,
+    /// What the engine said when it refused the read, kept for the line a
+    /// failed picture shows ("Couldn't load this image: <reason>").
+    reason: ?[]u8 = null,
     encoded: std.ArrayList(u8) = .empty,
     status: enum { loading, ready, failed } = .loading,
     shrinking: bool = false,
@@ -57,12 +64,15 @@ pub const Image = struct {
         gpa.free(image.path);
         image.bytes.deinit(gpa);
         image.preview.deinit(gpa);
+        image.large.deinit(gpa);
+        if (image.reason) |r| gpa.free(r);
         image.encoded.deinit(gpa);
         gpa.destroy(image);
     }
 
     /// ImageIO on the UI thread is the beachball. A 112-point JPEG is
-    /// made here, off that thread, and the tile draws only that.
+    /// made here, off that thread, and the tile draws only that; the same
+    /// job makes the larger copy an inline picture draws (`large`).
     fn shrink(image: *Image) void {
         if (comptime builtin.os.tag != .macos) return;
         const a = image.app;
@@ -80,6 +90,13 @@ pub const Image = struct {
     }
 
     fn fail(image: *Image) void {
+        failWith(image, null);
+    }
+
+    fn failWith(image: *Image, reason: ?[]const u8) void {
+        if (reason) |r| if (image.reason == null) {
+            image.reason = image.app.gpa.dupe(u8, r) catch null;
+        };
         image.request = null;
         image.status = .failed;
         image.encoded.clearAndFree(image.app.gpa);
@@ -101,6 +118,7 @@ pub const Image = struct {
         image.request = null;
         const value = switch (reply) {
             .ok => |v| v,
+            .err => |why| return image.failWith(why),
             else => return image.fail(),
         };
         if (value != .object) return image.fail();
@@ -137,7 +155,18 @@ pub const Image = struct {
     }
 };
 
+/// The longest side of the inline picture's copy: twice the tallest inline
+/// stage and wider than any transcript column, so it stays sharp at 2x.
+pub const large_side = 1600;
+const thumb_side = 224;
+
 fn shrinkImageBytes(gpa: std.mem.Allocator, io: std.Io, bytes: []const u8, scratch_parent: []const u8) ?[]u8 {
+    return resizeImageBytes(gpa, io, bytes, scratch_parent, thumb_side, 60, 256 * 1024);
+}
+
+/// A JPEG copy of `bytes` at most `side` px a side, made by `sips` in a
+/// private scratch directory that is removed afterwards.
+fn resizeImageBytes(gpa: std.mem.Allocator, io: std.Io, bytes: []const u8, scratch_parent: []const u8, comptime side: u32, comptime quality: u32, limit: usize) ?[]u8 {
     var rnd: [16]u8 = undefined;
     io.random(&rnd);
     const dir_path = std.fmt.allocPrint(gpa, "{s}/harness-nano-thumb-{s}", .{ scratch_parent, &std.fmt.bytesToHex(rnd, .lower) }) catch return null;
@@ -166,7 +195,7 @@ fn shrinkImageBytes(gpa: std.mem.Allocator, io: std.Io, bytes: []const u8, scrat
         file.writeStreamingAll(io, bytes) catch return null;
     }
     var child = std.process.spawn(io, .{
-        .argv = &.{ "/usr/bin/sips", "-Z", "224", "-s", "format", "jpeg", "-s", "formatOptions", "60", path, "--out", out },
+        .argv = &.{ "/usr/bin/sips", "-Z", std.fmt.comptimePrint("{d}", .{side}), "-s", "format", "jpeg", "-s", "formatOptions", std.fmt.comptimePrint("{d}", .{quality}), path, "--out", out },
         .stdin = .ignore,
         .stdout = .ignore,
         .stderr = .ignore,
@@ -175,17 +204,20 @@ fn shrinkImageBytes(gpa: std.mem.Allocator, io: std.Io, bytes: []const u8, scrat
     defer worker_process.kill(io, &child);
     const term = worker_process.wait(io, &child) catch return null;
     if (term != .exited or term.exited != 0) return null;
-    return cwd.readFileAlloc(io, out, gpa, .limited(256 * 1024)) catch null;
+    return cwd.readFileAlloc(io, out, gpa, .limited(limit)) catch null;
 }
 
 const Shrink = struct {
     image: *Image, // main-thread delivery only
     bytes: []const u8, // immutable; the cache pin outlives the worker
     jpeg: ?[]u8 = null,
+    /// The inline picture's copy (`Image.large`).
+    large: ?[]u8 = null,
     message: Message = .{ .finish = finish },
 
     fn work(job: *Shrink, workers: *@import("app_workers.zig").Workers, gpa: std.mem.Allocator, io: std.Io) void {
         job.jpeg = shrinkImageBytes(gpa, io, job.bytes, "/tmp");
+        job.large = resizeImageBytes(gpa, io, job.bytes, "/tmp", large_side, 80, 4 * 1024 * 1024);
         workers.post(&job.message);
     }
 
@@ -200,6 +232,12 @@ const Shrink = struct {
             if (apply) {
                 image.preview.deinit(a.gpa);
                 image.preview = .fromOwnedSlice(bytes);
+            } else a.gpa.free(bytes);
+        }
+        if (job.large) |bytes| {
+            if (apply) {
+                image.large.deinit(a.gpa);
+                image.large = .fromOwnedSlice(bytes);
             } else a.gpa.free(bytes);
         }
         if (apply) a.redraw();
@@ -256,7 +294,7 @@ pub fn reap(a: *App) void {
     const cache = &a.attachments.images;
     cache.generation += 1;
     var bytes: usize = 0;
-    for (cache.items.items) |image| bytes += image.bytes.items.len + image.encoded.items.len + image.preview.items.len;
+    for (cache.items.items) |image| bytes += held(image);
     var i: usize = 0;
     while (i < cache.items.items.len) {
         const image = cache.items.items[i];
@@ -264,11 +302,20 @@ pub fn reap(a: *App) void {
             image.used + 1 < cache.generation and cache.preview != image and !image.shrinking)
         {
             if (image.request) |id| a.engine.cancel(id);
-            bytes -= image.bytes.items.len + image.encoded.items.len + image.preview.items.len;
+            bytes -= held(image);
             _ = cache.items.orderedRemove(i);
             image.destroy();
         } else i += 1;
     }
+}
+
+fn held(image: *const Image) usize {
+    return image.bytes.items.len + image.encoded.items.len + image.preview.items.len + image.large.items.len;
+}
+
+/// Why the engine refused `image`, if it said.
+pub fn failureReason(image: *const Image) ?[]const u8 {
+    return image.reason;
 }
 
 pub fn withinReadBudget(encoded: usize, incoming: usize, chunks: usize) bool {

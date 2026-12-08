@@ -1,16 +1,14 @@
 //! The activity card's rules (DESIGN.md "The quiet list: one container, one
 //! line per item"): what a turn's tool row says, how its object is cut,
 //! whether it may show a thumbnail and from which bytes, and what each item
-//! of a checklist card shows. Pure: no ui, no App, so a test, a scene or
-//! another client can call them.
-//!
-//! TEST-AUTHOR STUBS. The geometry below is the specification; every
-//! function returns a deliberately wrong value until the implementer writes
-//! it (tests_activity_card.zig, tests_ui_activity_card.zig and
-//! docs/test-plans/activity-card.md say what each must do).
+//! of a checklist card shows. Pure functions of their arguments (no App
+//! state, nothing drawn), so a test, a scene or another client can call them.
 const std = @import("std");
 const tr = @import("transcript.zig");
 const aw = @import("agent_work.zig");
+const tools = @import("tools.zig");
+const reply_images = @import("view_reply_images.zig");
+const file_preview = @import("file_preview.zig");
 
 // --- Geometry: the numbers DESIGN.md's quiet-list section gives. ---
 
@@ -67,17 +65,66 @@ pub const Row = struct {
 /// still running: an unresolved call in a live turn reads in the present
 /// tense ("Running", "Reading"), any other in the past ("Ran", "Read").
 pub fn row(arena: std.mem.Allocator, p: *const tr.Part, live: bool) Row {
-    _ = arena;
-    _ = p;
-    _ = live;
-    return .{ .verb = "" };
+    if (p.kind == .reasoning) return .{ .verb = "Thought process" };
+    const text = p.text.items;
+    if (p.agent) {
+        const task: []const u8 = if (p.subagent_title.len > 0) p.subagent_title else "subagent";
+        // Waiting on a subagent is not spawning one: it keeps its chip.
+        if (!std.mem.eql(u8, p.chip, "Agent")) return .{ .verb = p.chip, .object = task, .kind = .prose };
+        const state = aw.resolveAgentState(null, p.subagent_status, p.resolved, p.is_error, live);
+        return .{ .verb = if (state == .running) "Running subagent" else "Ran subagent", .object = task, .kind = .prose };
+    }
+    if (p.agent_communication) return .{ .verb = p.chip, .object = text, .kind = .prose };
+    const now = live and !p.resolved;
+    const S = struct {
+        fn tense(present: bool, a: []const u8, b: []const u8) []const u8 {
+            return if (present) a else b;
+        }
+    };
+    const file: []const u8 = if (p.path.len > 0) @import("file_icons.zig").basename(p.path) else text;
+    return switch (p.tool) {
+        .exec => .{ .verb = S.tense(now, "Running", "Ran"), .object = text, .kind = .command },
+        .readFile => .{ .verb = S.tense(now, "Reading", "Read"), .object = file, .kind = .path },
+        .writeFile => .{ .verb = S.tense(now, "Writing", "Wrote"), .object = file, .kind = .path },
+        .editFile => .{ .verb = S.tense(now, "Editing", "Edited"), .object = file, .kind = .path },
+        .applyPatch => if (p.path.len > 0)
+            .{ .verb = S.tense(now, "Patching", "Patched"), .object = file, .kind = .path }
+        else
+            .{ .verb = S.tense(now, "Patching", "Patched"), .object = text, .kind = .prose },
+        .search, .glob => .{ .verb = S.tense(now, "Searching", "Searched"), .object = text, .kind = .command },
+        .webFetch => .{ .verb = S.tense(now, "Fetching", "Fetched"), .object = text, .kind = .url },
+        .webSearch => .{ .verb = S.tense(now, "Searching", "Searched"), .object = text, .kind = .prose },
+        .todo => .{ .verb = S.tense(now, "Updating todos", "Updated todos"), .object = text, .kind = .prose },
+        .mcp, .unknown => blk: {
+            // The agent's own controls ("Waiting on", "Compact") keep their
+            // chip as the verb; any other call is a tool it called.
+            if (p.tool == .unknown and !std.mem.eql(u8, p.chip, "Tool")) break :blk .{ .verb = p.chip, .object = text, .kind = .prose };
+            break :blk .{ .verb = S.tense(now, "Calling", "Called"), .object = description(arena, p.invocation) orelse text, .kind = .prose };
+        },
+    };
+}
+
+/// A call's own `input.description`, on one line; null when it has none or
+/// it is blank.
+fn description(arena: std.mem.Allocator, invocation: []const u8) ?[]const u8 {
+    if (invocation.len == 0 or std.mem.indexOf(u8, invocation, "\"description\"") == null) return null;
+    const parsed = std.json.parseFromSliceLeaky(std.json.Value, arena, invocation, .{}) catch return null;
+    if (parsed != .object) return null;
+    const input = parsed.object.get("input") orelse return null;
+    if (input != .object) return null;
+    const d = input.object.get("description") orelse return null;
+    if (d != .string) return null;
+    const line = tools.singleLine(arena, d.string);
+    return if (line.len > 0) line else null;
 }
 
 /// Paths and URLs keep both ends ("synthetic-onb…diagram.png"); commands
 /// and prose keep their start.
 pub fn truncation(kind: ObjectKind) Truncate {
-    _ = kind;
-    return .end;
+    return switch (kind) {
+        .path, .url => .middle,
+        .command, .prose, .none => .end,
+    };
 }
 
 /// The word, if any, in a row's status slot at its right edge.
@@ -86,25 +133,38 @@ pub const Status = enum { none, running, failed, stopped, ended };
 /// `p`'s status. `live`: its turn is running. `agent`: the subagent's
 /// resolved state (`agent_work.resolveAgentState`), for agent rows only.
 pub fn status(p: *const tr.Part, live: bool, agent: ?aw.AgentState) Status {
-    _ = p;
-    _ = live;
-    _ = agent;
+    if (p.agent) {
+        const state = agent orelse aw.resolveAgentState(null, p.subagent_status, p.resolved, p.is_error, live);
+        return switch (state) {
+            .running => .running,
+            .failed => .failed,
+            .cancelled => .stopped,
+            .ended => .ended,
+            .completed => .none,
+        };
+    }
+    if (p.is_error) return .failed;
+    if (live and !p.resolved and p.kind == .tool) return .running;
     return .none;
 }
 
 /// The status slot's words: "Running", "Failed", "Stopped", "Ended", or
 /// nothing.
 pub fn statusWord(s: Status) []const u8 {
-    _ = s;
-    return "";
+    return switch (s) {
+        .none => "",
+        .running => "Running",
+        .failed => "Failed",
+        .stopped => "Stopped",
+        .ended => "Ended",
+    };
 }
 
 /// Colour carries status meaning only: a failure is in the danger role,
 /// every other status word in the muted one.
 pub const Tone = enum { muted, danger };
 pub fn statusTone(s: Status) Tone {
-    _ = s;
-    return .muted;
+    return if (s == .failed) .danger else .muted;
 }
 
 // --- Thumbnails ---
@@ -115,10 +175,12 @@ pub fn statusTone(s: Status) Tone {
 /// same rule as reply pictures: the chat's folder and its uploads, jailed
 /// by the engine). Never wider than that rule.
 pub fn thumbnailPath(arena: std.mem.Allocator, cwd: ?[]const u8, p: *const tr.Part) ?[]const u8 {
-    _ = arena;
-    _ = cwd;
-    _ = p;
-    return null;
+    if (p.kind != .tool or p.agent or !p.resolved or p.is_error or p.path.len == 0) return null;
+    switch (p.tool) {
+        .readFile, .writeFile, .editFile, .applyPatch => {},
+        else => return null,
+    }
+    return reply_images.resolve(arena, cwd, p.path);
 }
 
 /// Which bytes a thumbnail draws, never decoding a large original on the UI
@@ -127,18 +189,18 @@ pub fn thumbnailPath(arena: std.mem.Allocator, cwd: ?[]const u8, p: *const tr.Pa
 pub const ThumbSource = enum { none, preview, original };
 pub const ImageStatus = enum { loading, ready, failed };
 pub fn thumbSource(st: ImageStatus, original_len: usize, preview_len: usize) ThumbSource {
-    _ = st;
-    _ = original_len;
-    _ = preview_len;
+    if (st != .ready) return .none;
+    if (preview_len > 0) return .preview;
+    if (original_len > 0 and original_len <= thumb_inline_max) return .original;
     return .none;
 }
 
 // --- Inline image preview ---
 //
 // A row with a thumbnail (`thumbnailPath`) also expands to show the picture
-// inside the card, directly under the row. When fix/file-pane-image-preview
-// merges, `previewFit` and `previewCaption` should call that branch's
-// `file_preview.fitRect` and `file_preview.caption` instead of copying them.
+// inside the card, directly under the row. `previewFit` and
+// `previewCaption` are the file pane's own rules (`file_preview.fitRect`,
+// `file_preview.caption`), so the two pictures agree.
 
 /// The tallest the inline picture is drawn.
 pub const preview_max_h: f32 = 320;
@@ -152,18 +214,26 @@ pub const Size = struct { w: f32, h: f32 };
 /// Whether `p`'s row expands to an inline picture: exactly the rows that may
 /// show a thumbnail, never more.
 pub fn hasInlinePreview(arena: std.mem.Allocator, cwd: ?[]const u8, p: *const tr.Part) bool {
-    _ = arena;
-    _ = cwd;
-    _ = p;
-    return false;
+    return thumbnailPath(arena, cwd, p) != null;
+}
+
+/// Which bytes the inline picture draws, never decoding a large original on
+/// the UI thread: a small original as it is, a large one only through the
+/// worker's larger copy (`app_attachment_images.Image.large`), else nothing
+/// yet (the stage's placeholder).
+pub const PreviewSource = enum { none, original, large };
+pub fn previewSource(st: ImageStatus, original_len: usize, large_len: usize) PreviewSource {
+    if (st != .ready or original_len == 0) return .none;
+    if (original_len <= thumb_inline_max) return .original;
+    return if (large_len > 0) .large else .none;
 }
 
 /// The preview's stage height in a card whose content is `content_w` wide:
 /// fixed before the picture arrives, so its arrival moves nothing. A 16:9
 /// box of the content width, floored, at most `preview_max_h`.
 pub fn previewStageHeight(content_w: f32) f32 {
-    _ = content_w;
-    return 0;
+    if (!(content_w > 0)) return 0;
+    return @min(preview_max_h, @floor(content_w * 9 / 16));
 }
 
 /// The picture's size on the stage: as large as fits `content_w` by
@@ -171,27 +241,35 @@ pub fn previewStageHeight(content_w: f32) f32 {
 /// point a pixel, on whole points (`file_preview.fitRect`'s rule). No area
 /// in, no area out.
 pub fn previewFit(natural: Size, content_w: f32) Size {
-    _ = content_w;
-    return natural;
+    const stage = previewStageHeight(content_w);
+    const r = file_preview.fitRect(.{ .w = natural.w, .h = natural.h }, .{ .x = 0, .y = 0, .w = @max(0, content_w), .h = stage });
+    return .{ .w = r.w, .h = r.h };
 }
 
 /// The muted caption under the picture: "1920 × 1080 · 284 KB", bytes as
 /// Finder says them ("1 byte", "503 bytes", "284 KB", "1.2 MB")
 /// (`file_preview.caption`).
 pub fn previewCaption(buf: []u8, width: u32, height: u32, bytes: u64) []const u8 {
-    _ = buf;
-    _ = width;
-    _ = height;
-    _ = bytes;
-    return "";
+    return file_preview.caption(buf, width, height, bytes);
 }
 
 /// The one plain line an unloadable picture shows, with the engine's reason
 /// when it gave one: "Couldn't load this image: <reason>".
 pub fn previewFailure(buf: []u8, reason: ?[]const u8) []const u8 {
-    _ = buf;
-    _ = reason;
-    return "";
+    const lead = "Couldn't load this image";
+    const why = std.mem.trim(u8, reason orelse "", " \t\r\n");
+    if (why.len == 0) return lead;
+    // One line: the reason's own line breaks become spaces.
+    var w: std.Io.Writer = .fixed(buf);
+    w.print("{s}: ", .{lead}) catch return lead;
+    var it = std.mem.tokenizeAny(u8, why, " \t\r\n");
+    var first = true;
+    while (it.next()) |word| {
+        if (!first) w.writeByte(' ') catch break;
+        first = false;
+        w.writeAll(word) catch break;
+    }
+    return w.buffered();
 }
 
 // --- Checklist card ---
@@ -203,7 +281,11 @@ pub const ItemState = enum { done, in_progress, pending };
 
 /// Each of `items`' states, in `out` (room for `items.len`).
 pub fn itemStates(out: []ItemState, items: []const tr.TodoItem) []ItemState {
-    for (out[0..items.len]) |*s| s.* = .pending;
+    var seen = false;
+    for (out[0..items.len], items) |*s, it| {
+        s.* = if (it.done) .done else if (!seen) .in_progress else .pending;
+        if (!it.done) seen = true;
+    }
     return out[0..items.len];
 }
 
@@ -214,22 +296,31 @@ pub const Glyph = struct { shape: Shape, animated: bool, ink: Ink };
 
 /// An in-progress ring turns only while its turn runs and motion is allowed.
 pub fn glyph(state: ItemState, turn_live: bool, reduced_motion: bool) Glyph {
-    _ = state;
-    _ = turn_live;
-    _ = reduced_motion;
-    return .{ .shape = .ring, .animated = true, .ink = .text };
+    return switch (state) {
+        .done => .{ .shape = .filled_check, .animated = false, .ink = .muted },
+        .in_progress => .{ .shape = .ring, .animated = turn_live and !reduced_motion, .ink = .text },
+        .pending => .{ .shape = .dashed_circle, .animated = false, .ink = .muted },
+    };
 }
 
 /// The glyph's accessible name: "Done", "In progress" or "Not started".
 pub fn itemLabel(state: ItemState) []const u8 {
-    _ = state;
-    return "";
+    return switch (state) {
+        .done => "Done",
+        .in_progress => "In progress",
+        .pending => "Not started",
+    };
 }
 
 /// The index in `parts` of the turn's latest todo call that has items: the
 /// one drawn as the live checklist card. Earlier todo calls stay rows in
 /// their group.
 pub fn liveTodo(parts: []const tr.Part) ?usize {
-    _ = parts;
+    var i = parts.len;
+    while (i > 0) {
+        i -= 1;
+        const p = &parts[i];
+        if (p.kind == .tool and p.tool == .todo and p.todo_items.len > 0) return i;
+    }
     return null;
 }

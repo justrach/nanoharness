@@ -322,6 +322,37 @@ test "activity card rule a large original waits for its off-thread preview" {
     try testing.expectEqual(card.ThumbSource.none, card.thumbSource(.failed, 64 << 20, 0));
 }
 
+test "activity card rule a large original's inline picture waits for the worker's larger copy" {
+    // Added by the implementer (AC-G4): the inline picture's own byte rule,
+    // the preview's counterpart of `thumbSource`.
+    const big = card.thumb_inline_max + 1;
+    const small = card.thumb_inline_max;
+    try testing.expectEqual(card.PreviewSource.none, card.previewSource(.loading, 0, 0));
+    try testing.expectEqual(card.PreviewSource.none, card.previewSource(.failed, small, 0));
+    try testing.expectEqual(card.PreviewSource.none, card.previewSource(.ready, 0, 0));
+    try testing.expectEqual(card.PreviewSource.original, card.previewSource(.ready, small, 0));
+    // Even with a larger copy at hand, a small original is drawn as it is.
+    try testing.expectEqual(card.PreviewSource.original, card.previewSource(.ready, small, 4096));
+    try testing.expectEqual(card.PreviewSource.none, card.previewSource(.ready, big, 0));
+    try testing.expectEqual(card.PreviewSource.large, card.previewSource(.ready, big, 4096));
+}
+
+test "activity card rule a middle cut keeps the start's first characters and a short extension" {
+    // Added by the implementer (AC-G5): how `middleEllipsized` splits the
+    // characters it keeps.
+    const plan = @import("view_tool_rows.zig").middlePlan;
+    // Room for three: the start keeps them all ("vie…").
+    try testing.expectEqual(@as(usize, 3), plan(3, 4).head);
+    try testing.expectEqual(@as(usize, 0), plan(3, 4).tail);
+    try testing.expectEqual(@as(usize, 2), plan(2, 0).head);
+    // Room for twenty: three fifths at the start, the rest at the end.
+    try testing.expectEqual(@as(usize, 12), plan(20, 4).head);
+    try testing.expectEqual(@as(usize, 8), plan(20, 4).tail);
+    // Room for eight: ".png" stays whole at the end.
+    try testing.expectEqual(@as(usize, 4), plan(8, 4).head);
+    try testing.expectEqual(@as(usize, 4), plan(8, 4).tail);
+}
+
 test "activity card rule an inline preview is offered exactly where a thumbnail is" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
