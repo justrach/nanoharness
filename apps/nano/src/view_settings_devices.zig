@@ -14,6 +14,7 @@ const workspace = @import("workspace.zig");
 const rpc = @import("rpc.zig");
 const dialogs = @import("view_chat_menu.zig");
 const updates_panel = @import("view_settings_devices_updates.zig");
+const pairing_panel = @import("view_settings_control_pairing.zig");
 const App = @import("app.zig").App;
 const Allocator = std.mem.Allocator;
 
@@ -38,6 +39,7 @@ pub const Page = struct {
     remote_known: bool = false,
     remote_saving: bool = false,
     remote_call: ?u64 = null,
+    pairing: pairing_panel.State = .{},
     /// Parked remote actions (`GetRemoteApprovals`).
     pending: std.ArrayList(Pending) = .empty,
     pending_call: ?u64 = null,
@@ -45,9 +47,15 @@ pub const Page = struct {
     /// The expanded host's update controls.
     updates: updates_panel.State = .{},
 
+    pub fn review(p: *Page) void {
+        p.pairing.review();
+        p.pending_known = false;
+    }
+
     pub fn deinit(p: *Page, gpa: Allocator) void {
         @import("text_buffer.zig").deinit(&p.name);
         p.updates.deinit(gpa);
+        p.pairing.deinit(gpa);
         p.rename.deinit(gpa);
         p.copied.deinit(gpa);
         p.confirm_remove.deinit(gpa);
@@ -65,6 +73,7 @@ pub const Pending = struct {
     /// action (a terminal's every keystroke is its own request), so the row
     /// offers only Always allow and Deny.
     allow_once: bool = true,
+    direct: bool = false,
 };
 
 fn setTo(gpa: Allocator, list: *std.ArrayList(u8), s: []const u8) void {
@@ -179,12 +188,17 @@ fn clearPending(p: *Page, gpa: Allocator) void {
 }
 
 pub fn addPending(p: *Page, gpa: Allocator, id: []const u8, device_id: []const u8, summary: []const u8, allow_once: bool) void {
-    p.pending.append(gpa, .{
-        .id = gpa.dupe(u8, id) catch return,
-        .device_id = gpa.dupe(u8, device_id) catch return,
-        .summary = gpa.dupe(u8, summary) catch return,
-        .allow_once = allow_once,
-    }) catch {};
+    appendPending(p, gpa, id, device_id, summary, allow_once, false) catch {};
+}
+
+fn appendPending(p: *Page, gpa: Allocator, id: []const u8, device_id: []const u8, summary: []const u8, allow_once: bool, direct: bool) !void {
+    const i = try gpa.dupe(u8, id);
+    errdefer gpa.free(i);
+    const d = try gpa.dupe(u8, device_id);
+    errdefer gpa.free(d);
+    const s = try gpa.dupe(u8, summary);
+    errdefer gpa.free(s);
+    try p.pending.append(gpa, .{ .id = i, .device_id = d, .summary = s, .allow_once = allow_once, .direct = direct });
 }
 
 /// A `GetRemoteApprovals` item's `allowOnce`; an engine that predates the
@@ -202,7 +216,7 @@ fn loadApprovals(a: *App) void {
 
 fn onApprovals(a: *App, id: u64, r: rpc.Reply) void {
     const p = &a.view.devices;
-    if (p.pending_call != null and p.pending_call != id) return;
+    if (p.pending_call != id) return;
     p.pending_call = null;
     p.pending_known = true;
     switch (r) {
@@ -215,7 +229,11 @@ fn onApprovals(a: *App, id: u64, r: rpc.Reply) void {
                     const pid = if (item.object.get("id")) |x| (if (x == .string) x.string else "") else "";
                     const device = if (item.object.get("deviceId")) |x| (if (x == .string) x.string else "") else "";
                     const summary = if (item.object.get("summary")) |x| (if (x == .string) x.string else "") else "";
-                    if (pid.len > 0) addPending(p, a.gpa, pid, device, summary, allowOnceOf(item.object));
+                    const kind = item.object.get("kind") orelse continue;
+                    if (kind != .string or pid.len == 0) continue;
+                    const direct = std.mem.eql(u8, kind.string, "rpc");
+                    if (!direct and !std.mem.eql(u8, kind.string, "command")) continue;
+                    appendPending(p, a.gpa, pid, device, summary, allowOnceOf(item.object), direct) catch {};
                 }
             };
         },
@@ -227,12 +245,12 @@ fn onApprovals(a: *App, id: u64, r: rpc.Reply) void {
 fn resolvePending(a: *App, id: []const u8, allow: bool, always: bool) void {
     const p = &a.view.devices;
     if (a.engine.up()) {
+        if (p.pending_call != null) return;
         p.pending_known = false;
-        if (allow) {
-            _ = a.engine.call("ApproveRemoteAction", .{ .id = id, .always = always }, .of(App, a, onApprovals));
-        } else {
-            _ = a.engine.call("DenyRemoteAction", .{ .id = id }, .of(App, a, onApprovals));
-        }
+        p.pending_call = if (allow)
+            a.engine.call("ApproveRemoteAction", .{ .id = id, .always = always }, .of(App, a, onApprovals))
+        else
+            a.engine.call("DenyRemoteAction", .{ .id = id }, .of(App, a, onApprovals));
         return;
     }
     var i: usize = 0;
@@ -283,11 +301,19 @@ fn onRemote(a: *App, id: u64, r: rpc.Reply) void {
 }
 
 pub fn page(c: *ui.Context, a: *App, k: theme.Colors) void {
-    if (!a.view.devices.remote_known) loadRemote(a);
-    if (!a.view.devices.pending_known) loadApprovals(a);
+    const p = &a.view.devices;
+    if (pairing_panel.syncScope(a)) {
+        clearPending(p, a.gpa);
+        p.pending_known = false;
+        p.pending_call = null;
+    }
+    if (!p.remote_known) loadRemote(a);
+    if (!p.pending_known) loadApprovals(a);
     const devices = a.devices.items;
     set.header(c, k, "Devices", if (devices.len > 0) devices.len else null);
     set.subtitle(c, k, subtitle(a.account.scope), false);
+    // Keep the time-limited code and its controls above the update details.
+    pairing_panel.panel(c, a, k);
     const now = a.nowMs();
     const upd = @import("view_updates.zig");
     var summary_buf: [200]u8 = undefined;
@@ -360,7 +386,6 @@ pub fn page(c: *ui.Context, a: *App, k: theme.Colors) void {
     {
         ui.key(c, "allow-remote-control");
         const live = a.engine.up();
-        const p = &a.view.devices;
         const rcard = set.card(c, k);
         defer rcard.end();
         const r = set.row(c, k, true, !live);
@@ -379,22 +404,7 @@ pub fn page(c: *ui.Context, a: *App, k: theme.Colors) void {
         );
         if (set.toggle(c, k, p.remote_on, live) or (live and r.clicked())) setRemote(a, !p.remote_on);
     }
-    const p = &a.view.devices;
-    if (p.pending.items.len > 0) {
-        ui.key(c, "remote-approvals");
-        const acard = set.card(c, k);
-        defer acard.end();
-        for (p.pending.items, 0..) |item, ix| {
-            ui.key(c, item.id);
-            const r = set.row(c, k, ix == 0, false);
-            defer r.end();
-            set.tile(c, k, .@"remote-server");
-            set.words(c, k, "Approve remote action", item.summary, 168);
-            if (item.allow_once and action(c, k, null, "Allow once", false)) resolvePending(a, item.id, true, false);
-            if (action(c, k, null, "Always allow", false)) resolvePending(a, item.id, true, true);
-            if (action(c, k, null, "Deny", false)) resolvePending(a, item.id, false, false);
-        }
-    }
+    approvals(c, a, k);
     if (p.failure.items.len > 0) {
         if (@import("view_settings_accounts_rows.zig").errorStrip(c, k, p.failure.items, false)) p.failure.clearRetainingCapacity();
     }
@@ -416,6 +426,7 @@ pub fn page(c: *ui.Context, a: *App, k: theme.Colors) void {
         const local = if (a.device_id) |me| std.mem.eql(u8, me, d.id) else false;
         const on = online(d.last_seen_ms, now);
         defer updates_panel.panel(c, a, k, d, local, on);
+        defer pairing_panel.offerPanel(c, a, k, d);
         const r = set.row(c, k, ix == 0, false);
         defer r.end();
         presenceTile(c, k, platformIcon(d.platform), on);
@@ -426,6 +437,7 @@ pub fn page(c: *ui.Context, a: *App, k: theme.Colors) void {
             meta(c, a, k, d, on, now);
         }
         if (local) ui.text(c, if (a.account.scope == .local) "Local only" else "This device", .{ .size = 10.5, .line_height = 10.5 * 1.618, .color = k.muted });
+        pairing_panel.offerButton(c, a, k, d);
         if (action(c, k, .pen, "Rename", false)) openRename(a, d);
         // Only offline devices, never this one: the engine refuses an online
         // one, which would vanish until it restarted. A second click removes.
@@ -435,6 +447,34 @@ pub fn page(c: *ui.Context, a: *App, k: theme.Colors) void {
                 if (confirming) forget(a, d.id) else setTo(a.gpa, &p.confirm_remove, d.id);
             }
         }
+    }
+}
+
+fn approvals(c: *ui.Context, a: *App, k: theme.Colors) void {
+    const p = &a.view.devices;
+    // Older engines parked direct requests on a caller-supplied label. A
+    // successful local pairing status identifies the enforcing protocol;
+    // only that engine's admission gate can produce a direct approval. The
+    // separate chat2 command approvals keep their existing controls.
+    const direct = p.pairing.supported();
+    for (p.pending.items) |item| {
+        if (!item.direct or direct) break;
+    } else return;
+    ui.key(c, "remote-approvals");
+    const acard = set.card(c, k);
+    defer acard.end();
+    var first = true;
+    for (p.pending.items) |item| {
+        if (item.direct and !direct) continue;
+        ui.key(c, item.id);
+        const r = set.row(c, k, first, false);
+        defer r.end();
+        first = false;
+        set.tile(c, k, .@"remote-server");
+        set.words(c, k, "Approve remote action", item.summary, 168);
+        if (item.allow_once and action(c, k, null, "Allow once", false)) resolvePending(a, item.id, true, false);
+        if (action(c, k, null, "Always allow", false)) resolvePending(a, item.id, true, true);
+        if (action(c, k, null, "Deny", false)) resolvePending(a, item.id, false, false);
     }
 }
 
@@ -562,6 +602,10 @@ fn action(c: *ui.Context, k: theme.Colors, icon: ?icons.Name, label: []const u8,
 }
 
 const testing = std.testing;
+
+test {
+    _ = @import("tests_ui_control_pairing.zig");
+}
 
 test "native updater settings describe hourly checks without an inert restart toggle" {
     theme.registerFonts();
