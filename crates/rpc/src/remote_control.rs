@@ -313,9 +313,11 @@ pub fn admit_relay_action(remote_control: bool, method: &str, caller_approved: b
     }
 }
 
-/// Whether a relay caller id names a device this computer could approve.
+/// Whether a relay caller id names a device this computer could approve:
+/// non-empty after trimming whitespace, and not [`UNKNOWN_CALLER`]. An id of
+/// only whitespace names nothing anyone could recognise on an approval row.
 pub fn relay_caller_identified(device_id: &str) -> bool {
-    !device_id.is_empty() && device_id != UNKNOWN_CALLER
+    !device_id.trim().is_empty() && device_id != UNKNOWN_CALLER
 }
 
 /// The params key a relayed request names its sending device under. The host
@@ -328,10 +330,25 @@ pub const RELAY_CALLER_PARAM: &str = "relayDeviceId";
 /// `DeviceRelayClient` on iOS), pinned by
 /// `apps/parity/vectors/relay-caller.json` (#418, #421, #422).
 /// See `docs/test-plans/ios-relay-caller-id.md` for the rule.
-pub fn stamp_relay_caller(params: serde_json::Value, device_id: &str) -> serde_json::Value {
-    // Test author's stub: returns the params unchanged. The implementer
-    // writes the rule.
-    let _ = device_id;
+///
+/// Params that are not an object go as they are. An object that already
+/// names a usable caller keeps it. Otherwise `device_id` is set, unless it is
+/// not usable itself (then nothing is stamped, so no client sends a blank
+/// caller). "Usable" is [`relay_caller_identified`]; a usable id is sent as
+/// given, never trimmed. Every other key is payload and never changes.
+pub fn stamp_relay_caller(mut params: serde_json::Value, device_id: &str) -> serde_json::Value {
+    if let Some(obj) = params.as_object_mut()
+        && relay_caller_identified(device_id)
+        && !obj
+            .get(RELAY_CALLER_PARAM)
+            .and_then(|v| v.as_str())
+            .is_some_and(relay_caller_identified)
+    {
+        obj.insert(
+            RELAY_CALLER_PARAM.to_string(),
+            serde_json::Value::String(device_id.to_string()),
+        );
+    }
     params
 }
 

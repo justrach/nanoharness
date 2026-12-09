@@ -353,7 +353,10 @@ actor DeviceRelayClient {
         nextId += 1
         // Always send a params object — the engine's serde rejects a missing
         // field even when every param is optional (ListFolders home listing).
-        let frame: [String: Any] = ["id": id, "method": method, "params": params]
+        // It names this phone (`config.deviceId`; `deviceId` here is the host
+        // dialled): a host refuses a gated call that names no device (#418).
+        let frame: [String: Any] = ["id": id, "method": method,
+                                    "params": RelayCaller.stamp(params, deviceId: config.deviceId)]
         let payload = try JSONSerialization.data(withJSONObject: frame)
         let data = Self.encodeFrame(header: #"{"s":"rpc","k":"rpc"}"#, payload: payload)
 
@@ -415,7 +418,9 @@ actor DeviceRelayClient {
         try await connect()
         let id = nextId
         nextId += 1
-        let frame: [String: Any] = ["id": id, "method": method, "params": params]
+        // Names this phone, as `callOnce` does (a terminal stream, #421).
+        let frame: [String: Any] = ["id": id, "method": method,
+                                    "params": RelayCaller.stamp(params, deviceId: config.deviceId)]
         let payload = try JSONSerialization.data(withJSONObject: frame)
         let data = Self.encodeFrame(header: #"{"s":"rpc","k":"rpc"}"#, payload: payload)
         let result = pending.registerStream(id: id, as: Response.self) { [weak self] in

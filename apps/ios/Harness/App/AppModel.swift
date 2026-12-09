@@ -975,8 +975,8 @@ final class AppModel {
             return demo.createWorktree(spacePath: space.path, base: base)
         }
         guard let workspace else { return nil }
-        // Test author's stub: drops the refusal, as before. The implementer
-        // decides how it reaches a caller (no view calls this today).
+        // No view calls this today; one that does should take the store's
+        // `WorktreeCreation` to show a refusal's words.
         switch await workspace.createWorktree(deviceId: space.deviceId,
                                               spaceId: space.id,
                                               repoPath: space.path, branch: base) {

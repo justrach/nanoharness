@@ -1008,18 +1008,22 @@ final class WorkspaceStore {
         case refused(String)
     }
 
-    /// CreateWorktree — a fresh isolated worktree off the base ref.
+    /// CreateWorktree — a fresh isolated worktree off the base ref. A host's
+    /// refusal comes back in its own words; a transport failure as the same
+    /// words `switchRef` gives.
     func createWorktree(deviceId: String, spaceId: String,
                         repoPath: String, branch: String) async -> WorktreeCreation {
         struct Reply: Decodable { var path: String }
-        // Test author's stub: still swallows the error (`try?`); the
-        // implementer reports it.
-        let reply: Reply? = try? await relay(for: deviceId)
-            .call(method: "CreateWorktree", params: ["repoPath": repoPath,
-                                                       "branch": branch,
-                                                       "spaceId": spaceId])
-        if let reply { return .created(path: reply.path) }
-        return .refused("")
+        do {
+            let reply: Reply = try await relay(for: deviceId)
+                .call(method: "CreateWorktree", params: ["repoPath": repoPath,
+                                                           "branch": branch,
+                                                           "spaceId": spaceId])
+            return .created(path: reply.path)
+        } catch {
+            let why = describeUserFacingError(error).trimmingCharacters(in: .whitespacesAndNewlines)
+            return .refused(why.isEmpty ? "Couldn't create the worktree" : why)
+        }
     }
 
     /// Retarget a session onto another checkout (the desktop's

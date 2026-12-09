@@ -57,9 +57,10 @@ The shared rule keeps that, and tightens the two blank cases:
    blank, `"unknown"`, null or non-string value.
 4. If this device's own id is not usable, the params go as they are: no
    client sends a blank caller. For `""` this is the same to the engine as
-   stamping `""` (it skips empty values), but a whitespace-only id would be
-   read as an identified device (`relay_caller_identified` only checks empty
-   and `"unknown"`) and park an approval row nobody can recognise.
+   stamping `""` (it skips empty values). A whitespace-only id was read as an
+   identified device (`relay_caller_identified` only checked empty and
+   `"unknown"`) and parked an approval row nobody could recognise; the engine
+   now refuses it as unidentified too (decision 3, RC-ID-21).
 5. **Usable** means non-empty after trimming whitespace and not `"unknown"`.
    A usable id is sent exactly as given, never trimmed.
 6. Every other key is payload and never changes. In particular a `deviceId`
@@ -109,6 +110,7 @@ Swift. Both run the same vector.
 | RC-ID-18 | Creates a worktree | The `CreateWorktree` frame names the phone; `.created(path:)` | store (loopback relay) | `testCreatingAWorktreeNamesThisPhoneAndReturnsItsPath` | fails |
 | RC-ID-19 | Has a worktree refused | `.refused(<the host's words>)`, not swallowed | store | `testARefusedWorktreeSaysWhy` | fails |
 | RC-ID-20 | Creates a worktree while the host can't be reached | `.refused(<a non-empty reason>)` | store | `testAnUnreachableWorktreeSaysWhy` | fails |
+| RC-ID-21 | Sends each gated method naming a whitespace-only device (`" "`, `" \t\n"`, a no-break space) | Refused as unidentified; nothing parks; the handler never runs; the blank id is never approved, offered Allow once, or told whether its prompts would run | rule, engine | `a_blank_caller_is_unidentified`, `phone_gated_calls_naming_a_blank_device_are_refused_and_park_nothing` (added by the implementer) | fails |
 
 The terminal (#421) is covered by RC-ID-2, RC-ID-3 and RC-ID-11: the terminal
 view calls `DeviceRelayClient` directly, so the central stamp covers it.
@@ -126,9 +128,10 @@ view calls `DeviceRelayClient` directly, so the central stamp covers it.
    `forward` itself (it needs a live link cache); the vector pins the rule
    both sides call.
 3. **The engine reads a whitespace-only caller as identified**
-   (`relay_caller_identified`). Clients following this rule never send one;
-   whether the engine should also treat it as unidentified is left to a
-   reviewer. No test pins either way.
+   (`relay_caller_identified`). Decided by the reviewer: the engine treats it
+   as unidentified. `relay_caller_identified` now trims before its empty
+   check, so "identified" on the host and "usable" in the shared rule are one
+   definition (RC-ID-21).
 4. **Engine fallback keys.** Without a stamp, the engine takes a payload
    `deviceId` as the caller (RC-ID-4). This change makes every phone call
    outrank it; removing the fallback is out of scope.

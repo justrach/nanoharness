@@ -18,17 +18,29 @@ enum RelayCaller {
     /// The placeholder id a host never treats as a device.
     static let unknownCaller = "unknown"
 
-    /// `params` with this device named under `param`, per the shared rule.
+    /// Whether `id` names a device a host could approve: non-empty after
+    /// trimming whitespace, and not the placeholder. The engine's
+    /// `relay_caller_identified` is the same rule.
+    static func usable(_ id: String) -> Bool {
+        !id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && id != unknownCaller
+    }
+
+    /// `params` with this device named under `param`, per the shared rule:
+    /// a usable caller already there is kept; otherwise this device's id is
+    /// set, unless it is not usable itself, when the params go as they are.
+    /// Every other key is payload and never changes.
     static func stamp(_ params: [String: Any], deviceId: String) -> [String: Any] {
-        // Test author's stub: returns the params unchanged. The implementer
-        // writes the rule.
-        params
+        if let current = params[param] as? String, usable(current) { return params }
+        guard usable(deviceId) else { return params }
+        var stamped = params
+        stamped[param] = deviceId
+        return stamped
     }
 
     /// The same rule over any JSON value (what the vector holds): a value
     /// that is not an object goes as it is.
     static func stamp(json params: Any, deviceId: String) -> Any {
-        // Test author's stub: returns the params unchanged.
-        params
+        guard let object = params as? [String: Any] else { return params }
+        return stamp(object, deviceId: deviceId)
     }
 }
