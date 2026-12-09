@@ -183,7 +183,7 @@ pub fn sweep_blocking(
         idle_days: options.idle_days.max(1),
         ..Default::default()
     };
-    let Ok(root) = std::fs::canonicalize(&options.worktrees_root) else {
+    let Ok(root) = canonicalize(&options.worktrees_root) else {
         return report;
     };
     if !is_real_dir(&root) {
@@ -218,11 +218,64 @@ pub fn sweep_blocking(
     report
 }
 
+/// `path` resolved as [`std::fs::canonicalize`] does, in the plain form git,
+/// chats and terminals use. On Windows `canonicalize` gives the verbatim form
+/// (`\\?\C:\…`), which never compares equal to a plain path and shouldn't
+/// reach a report. Every path this module compares goes through here, so
+/// both sides of a comparison have the same form.
+fn canonicalize(path: &Path) -> std::io::Result<PathBuf> {
+    let resolved = std::fs::canonicalize(path)?;
+    if !cfg!(windows) {
+        return Ok(resolved);
+    }
+    Ok(match resolved.to_str().and_then(plain_drive_path) {
+        Some(plain) => PathBuf::from(plain),
+        None => resolved,
+    })
+}
+
+/// The plain form of a verbatim drive path (`\\?\C:\x` → `C:\x`), or `None`
+/// when there is none or Windows would read the plain form as a different
+/// path (a part ending in `.` or space, or a device name such as `CON`).
+/// UNC and device paths stay verbatim. A path left verbatim never matches a
+/// plain one, so its worktree is kept.
+fn plain_drive_path(text: &str) -> Option<&str> {
+    let plain = text.strip_prefix(r"\\?\")?;
+    let bytes = plain.as_bytes();
+    if bytes.len() < 3 || !bytes[0].is_ascii_alphabetic() || bytes[1] != b':' || bytes[2] != b'\\' {
+        return None;
+    }
+    let reads_differently = plain[3..].split('\\').any(|part| {
+        let stem = part.split('.').next().unwrap_or(part).trim_end().as_bytes();
+        let device = [&b"CON"[..], b"PRN", b"AUX", b"NUL", b"CONIN$", b"CONOUT$"]
+            .iter()
+            .any(|name| stem.eq_ignore_ascii_case(name))
+            || (stem.len() == 4
+                && (stem[..3].eq_ignore_ascii_case(b"COM")
+                    || stem[..3].eq_ignore_ascii_case(b"LPT"))
+                && stem[3].is_ascii_digit());
+        part.ends_with(['.', ' ']) || device
+    });
+    (!reads_differently).then_some(plain)
+}
+
+/// `relative` with `/` between its parts: how git names paths, and how a
+/// report lists removed directories on every platform. `None` when a part
+/// isn't UTF-8.
+fn relative_name(relative: &Path) -> Option<String> {
+    let parts: Option<Vec<&str>> = relative
+        .components()
+        .map(|part| part.as_os_str().to_str())
+        .collect();
+    Some(parts?.join("/"))
+}
+
 /// `worktree` as a managed worktree: a real directory exactly two levels
 /// under `root` (`<root>/<repo>/<name>`, no symlink on the way) whose `.git`
-/// is a file, as in every linked worktree. `root` must be canonical.
+/// is a file, as in every linked worktree. `root` must come from
+/// [`canonicalize`].
 fn managed_worktree(root: &Path, worktree: &Path) -> Result<PathBuf, &'static str> {
-    let canonical = std::fs::canonicalize(worktree).map_err(|_| "unverified")?;
+    let canonical = canonicalize(worktree).map_err(|_| "unverified")?;
     let Ok(relative) = canonical.strip_prefix(root) else {
         return Err("outside-root");
     };
@@ -337,9 +390,9 @@ fn sweep_worktree_inner(
             continue;
         }
         result.reclaimed_bytes += bytes;
-        result
-            .removed
-            .push(candidate.to_string_lossy().into_owned());
+        result.removed.push(
+            relative_name(&candidate).unwrap_or_else(|| candidate.to_string_lossy().into_owned()),
+        );
     }
     Verdict::Idle
 }
@@ -350,7 +403,7 @@ fn sweep_worktree_inner(
 fn live_in(worktree: &Path, root: &Path, live: Option<&[PathBuf]>) -> Option<bool> {
     let live = live?;
     Some(live.iter().any(|path| {
-        let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.clone());
+        let canonical = canonicalize(path).unwrap_or_else(|_| path.clone());
         [path, &canonical].into_iter().any(|path| {
             path.starts_with(worktree) || (worktree.starts_with(path) && path.starts_with(root))
         })
@@ -405,7 +458,7 @@ fn git_facts(worktree: &Path) -> Option<GitFacts> {
         } else {
             worktree.join(path)
         };
-        std::fs::canonicalize(&path).ok()
+        canonicalize(&path).ok()
     });
     Some(GitFacts {
         toplevel: lines.next()??,
@@ -534,11 +587,7 @@ fn git_ignored_untracked(worktree: &Path, candidates: &[PathBuf]) -> Option<Vec<
     let (candidates, names): (Vec<PathBuf>, Vec<String>) = candidates
         .iter()
         .filter_map(|path| {
-            let parts: Option<Vec<&str>> = path
-                .components()
-                .map(|part| part.as_os_str().to_str())
-                .collect();
-            let name = parts?.join("/");
+            let name = relative_name(path)?;
             (!name.contains(['*', '?', '[', '\\'])).then(|| (path.clone(), name))
         })
         .unzip();
@@ -713,7 +762,7 @@ fn shared_cache_key(common_dir: &Path) -> String {
 
 /// Keys of the shared caches `worktree`'s `.zig-cache` links point at.
 fn shared_cache_links(worktree: &Path, shared_root: &Path) -> Vec<String> {
-    let shared_root = std::fs::canonicalize(shared_root).unwrap_or_else(|_| shared_root.into());
+    let shared_root = canonicalize(shared_root).unwrap_or_else(|_| shared_root.into());
     let mut keys = Vec::new();
     let mut dirs = vec![PathBuf::new()];
     if is_real_dir(&worktree.join("apps")) {
@@ -965,7 +1014,7 @@ impl Sweeper {
             .name("worktree-cache-sweep".into())
             .spawn(move || {
                 lower_thread_priority();
-                let key = std::fs::canonicalize(&options.worktrees_root)
+                let key = canonicalize(&options.worktrees_root)
                     .unwrap_or_else(|_| options.worktrees_root.clone());
                 let lock = sweep_lock(&key);
                 let Ok(_guard) = lock.try_lock() else {

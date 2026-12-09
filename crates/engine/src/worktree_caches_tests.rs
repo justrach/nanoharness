@@ -463,6 +463,59 @@ async fn a_sweep_stamps_the_day_and_a_dry_run_does_not() {
     assert!(worktree.join("target/debug/app").is_file());
 }
 
+// Windows `canonicalize` gives `\\?\C:\…`. Reports and every comparison use
+// the plain form, so a root, a worktree and a live folder written either way
+// still match. Pure string rules: these run on every platform.
+#[test]
+fn verbatim_drive_paths_read_in_plain_form() {
+    assert_eq!(
+        plain_drive_path(r"\\?\C:\Users\dev\worktrees\project\chat"),
+        Some(r"C:\Users\dev\worktrees\project\chat")
+    );
+    assert_eq!(plain_drive_path(r"\\?\d:\"), Some(r"d:\"));
+    // Already plain, not Windows, or not a drive path: nothing to strip.
+    for other in [
+        r"C:\Users\dev",
+        "/tmp/worktrees/project/chat",
+        r"\\?\UNC\server\share\project",
+        r"\\?\Volume{0000}\project",
+        r"\\?\C:",
+    ] {
+        assert_eq!(plain_drive_path(other), None, "{other}");
+    }
+    // The plain form would name something else: stays verbatim (and so is
+    // never matched, which keeps the worktree).
+    for reads_differently in [
+        r"\\?\C:\worktrees\project\chat.",
+        r"\\?\C:\worktrees\project\chat ",
+        r"\\?\C:\worktrees\CON\chat",
+        r"\\?\C:\worktrees\project\nul.txt",
+        r"\\?\C:\worktrees\project\Com1",
+        r"\\?\C:\worktrees\project\lpt9.log",
+    ] {
+        assert_eq!(
+            plain_drive_path(reads_differently),
+            None,
+            "{reads_differently}"
+        );
+    }
+    // Names that only look like devices, multibyte names included.
+    assert_eq!(
+        plain_drive_path(r"\\?\C:\worktrees\console\comx\éé"),
+        Some(r"C:\worktrees\console\comx\éé")
+    );
+}
+
+#[test]
+fn removed_directories_are_named_with_forward_slashes() {
+    let nested: PathBuf = ["apps", "web", ".next"].iter().collect();
+    assert_eq!(relative_name(&nested).as_deref(), Some("apps/web/.next"));
+    assert_eq!(
+        relative_name(Path::new("target")).as_deref(),
+        Some("target")
+    );
+}
+
 #[test]
 fn the_switches_read_like_other_engine_toggles() {
     assert!(enabled_value(None));

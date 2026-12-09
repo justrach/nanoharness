@@ -40,7 +40,7 @@ pub struct SweepWorktreeCachesParams {
 pub struct WorktreeCacheResult {
     pub path: String,
     /// Build-output directories removed (or, in a dry run, that would be),
-    /// relative to the worktree.
+    /// relative to the worktree, with `/` between parts on every platform.
     pub removed: Vec<String>,
     /// Bytes those directories held.
     pub reclaimed_bytes: u64,
