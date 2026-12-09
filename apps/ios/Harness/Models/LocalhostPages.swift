@@ -213,18 +213,74 @@ enum LocalhostPages {
 
     /// What to send so the page's focused field follows the phone's typing
     /// field going from `old` to `new`: added text, or a Backspace per removed
-    /// character (all of it retyped when the change is in the middle).
+    /// character (all of it retyped when the change is in the middle). Added
+    /// text goes in pieces the computer takes (`maxTextChars`), so a long
+    /// paste arrives whole (#439).
     static func typingEdits(from old: String, to new: String) -> [LocalhostPageInput] {
         if new == old { return [] }
-        if new.hasPrefix(old) { return [.text(String(new.dropFirst(old.count)))] }
+        if new.hasPrefix(old) { return textChunks(String(new.dropFirst(old.count))).map { .text($0) } }
         if old.hasPrefix(new) {
             return Array(repeating: .key("backspace"), count: min(old.count - new.count, 500))
         }
         let shared = zip(old, new).prefix { $0 == $1 }.count
         var edits = Array(repeating: LocalhostPageInput.key("backspace"), count: min(old.count - shared, 500))
         let added = String(new.dropFirst(shared))
-        if !added.isEmpty { edits.append(.text(added)) }
+        edits += textChunks(added).map { .text($0) }
         return edits
+    }
+
+    /// The most text one input may insert, counted as the engine counts it
+    /// (Unicode scalars): `MAX_TEXT_CHARS` in `crates/engine/src/localhost_view/input.rs`.
+    static let maxTextChars = 2000
+
+    /// `text` in order, in pieces of at most `limit` Unicode scalars, split
+    /// between characters (only a single character longer than `limit` is cut
+    /// inside itself).
+    static func textChunks(_ text: String, limit: Int = maxTextChars) -> [String] {
+        guard limit > 0, !text.isEmpty else { return [] }
+        var chunks: [String] = []
+        var current = ""
+        var currentCount = 0
+        func flush() {
+            if !current.isEmpty { chunks.append(current) }
+            current = ""
+            currentCount = 0
+        }
+        for character in text {
+            let scalars = character.unicodeScalars
+            if scalars.count > limit {
+                flush()
+                var piece = String.UnicodeScalarView()
+                for scalar in scalars {
+                    if piece.count == limit {
+                        chunks.append(String(piece))
+                        piece = String.UnicodeScalarView()
+                    }
+                    piece.append(scalar)
+                }
+                current = String(piece)
+                currentCount = piece.count
+                continue
+            }
+            if currentCount + scalars.count > limit { flush() }
+            current.append(character)
+            currentCount += scalars.count
+        }
+        flush()
+        return chunks
+    }
+
+    /// How a refused typing edit reads. The phone keeps the text, and the next
+    /// edit sends again what didn't arrive.
+    static func typingFailure(_ error: Error, deviceName: String) -> String {
+        if case RelayError.rpc(let message) = error {
+            if message.contains("unknown method") { return failure(error, deviceName: deviceName) }
+            var reason = message.trimmingCharacters(in: .whitespacesAndNewlines)
+            while reason.hasSuffix(".") { reason.removeLast() }
+            return "The page didn't take your typing: \(reason). Your text is still here."
+        }
+        let reason = (error as? RelayError)?.errorDescription ?? describeTransportError(error)
+        return "Couldn't reach \(deviceName), so your typing didn't arrive: \(reason). Your text is still here."
     }
 
     /// The address bar's text: host, port and path, without `http://`.
@@ -236,5 +292,60 @@ enum LocalhostPages {
         if path != "/" { text += path }
         if let query = parts.percentEncodedQuery { text += "?" + query }
         return text
+    }
+}
+
+/// One edit of the phone's typing field on its way to the page, and the text
+/// the page's field has once it is taken.
+struct LocalhostTypedEdit: Equatable {
+    var input: LocalhostPageInput
+    var after: String
+    /// For Return: the phone's text before it cleared, put back if the Enter
+    /// never happens.
+    var restore: String?
+}
+
+/// What the page's field has been sent and what it has taken (#439). Edits are
+/// worked out from what was sent; a refused edit rolls that back to what the
+/// page took, so the next edit sends again what didn't arrive instead of
+/// assuming it did.
+struct LocalhostTyping: Equatable {
+    /// The field's text as far as the page has taken the phone's edits.
+    private(set) var confirmed = ""
+    /// The field's text once every edit sent so far is taken.
+    private(set) var sent = ""
+
+    /// The edits that take the field from what was sent to `draft`.
+    mutating func edits(to draft: String) -> [LocalhostTypedEdit] {
+        var text = sent
+        let edits = LocalhostPages.typingEdits(from: sent, to: draft).map { input in
+            switch input {
+            case .text(let added): text += added
+            case .key("backspace"): if !text.isEmpty { text.removeLast() }
+            default: break
+            }
+            return LocalhostTypedEdit(input: input, after: text)
+        }
+        sent = text
+        return edits
+    }
+
+    /// Return with `draft` in the field: Enter, after which the field starts empty.
+    mutating func submit(draft: String) -> LocalhostTypedEdit {
+        sent = ""
+        return LocalhostTypedEdit(input: .key("enter"), after: "", restore: draft)
+    }
+
+    /// The page took `edit`.
+    mutating func accepted(_ edit: LocalhostTypedEdit) {
+        confirmed = edit.after
+    }
+
+    /// The page refused `edit` (or never got it), and the edits queued after it
+    /// were dropped. Returns the text to put back in the phone's field when a
+    /// Return was among them, so the Enter it never sent doesn't lose the text.
+    mutating func refused(_ edit: LocalhostTypedEdit, dropped: [LocalhostTypedEdit]) -> String? {
+        sent = confirmed
+        return ([edit] + dropped).first { $0.restore != nil }?.restore
     }
 }

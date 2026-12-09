@@ -323,10 +323,20 @@ final class AgentReauthentication {
                 directBrowserSignIn = signIn
             }
             phase = .waiting
+            var polls = AgentLoginPolling()
             while generation == attempt, phase == .waiting, !Task.isCancelled {
                 try await pollDelay()
                 guard generation == attempt, phase == .waiting, !Task.isCancelled else { break }
-                let reply = try await transport.poll(loginId: started.loginId)
+                let reply: AgentLoginPoll
+                do {
+                    reply = try await transport.poll(loginId: started.loginId)
+                } catch {
+                    // A lost reply says nothing about the sign-in: ask again,
+                    // within a bound, instead of ending it on the host (#441).
+                    guard !(error is CancellationError), polls.failed(error) == .retry else { throw error }
+                    continue
+                }
+                polls.answered()
                 guard generation == attempt, phase == .waiting, !Task.isCancelled else { break }
                 switch reply.status {
                 case .pending:
@@ -364,9 +374,46 @@ final class AgentReauthentication {
                     ? "ChatGPT sign-in didn't finish. Sign in again, and allow plan usage when asked."
                     : "Sign-in failed. Try again on the execution device."
             }
-            cancel()
+            // Only a definite failure ends the host's sign-in. A link that
+            // stayed down leaves it waiting: trying again attaches to it (#441).
+            if AgentLoginPolling.isDefinite(error) {
+                cancel()
+            } else {
+                detach()
+            }
             phase = .failed(message)
         }
+    }
+}
+
+/// What a failed `PollAgentLogin` means for the sign-in on the host (#441). The
+/// host's own answer (an RPC error, or a reply this app refuses) is definite. A
+/// timeout or a dropped link only lost the reply, so polling asks again, a
+/// bounded number of times in a row, and never cancels the host's sign-in for it.
+struct AgentLoginPolling: Equatable {
+    enum Next: Equatable { case retry, giveUp }
+
+    /// Lost replies in a row before the phone stops waiting.
+    static let transientLimit = 5
+
+    private(set) var transientFailures = 0
+
+    /// The host answered: the count of lost replies starts again.
+    mutating func answered() {
+        transientFailures = 0
+    }
+
+    mutating func failed(_ error: Error) -> Next {
+        guard !Self.isDefinite(error) else { return .giveUp }
+        transientFailures += 1
+        return transientFailures < Self.transientLimit ? .retry : .giveUp
+    }
+
+    /// The host (or this app's check of its reply) said no; anything else
+    /// only lost the reply.
+    static func isDefinite(_ error: Error) -> Bool {
+        if case RelayError.rpc = error { return true }
+        return false
     }
 }
 

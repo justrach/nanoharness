@@ -881,6 +881,127 @@ enum TerminalInputEncoder {
     }
 }
 
+// MARK: - Host outcomes
+
+/// What a `CloseTerminal` reply means for the terminal on the phone (#427).
+/// Only a host that closed it, or that no longer has it, removes it here; a
+/// refusal or a reply that never came keeps it, since the shell may still run.
+enum TerminalCloseOutcome: Equatable {
+    case closed
+    /// The host answered and kept it open.
+    case refused(String)
+    /// The request never reached the host.
+    case notSent(String)
+    /// The host may have closed it; no reply said so.
+    case unconfirmed(String)
+
+    /// The host's own text for a terminal it doesn't hold
+    /// (`crates/engine/src/terminals.rs`): an earlier close already went through.
+    static let notFound = "Terminal not found"
+
+    init(error: Error?) {
+        guard let error else {
+            self = .closed
+            return
+        }
+        if case RelayError.rpc(let message) = error {
+            let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
+            self = trimmed == Self.notFound ? .closed : .refused(describeUserFacingError(error))
+            return
+        }
+        switch error {
+        case RelayError.notConnected, RelayError.hostOffline:
+            self = .notSent(describeUserFacingError(error))
+        default:
+            self = .unconfirmed(describeUserFacingError(error))
+        }
+    }
+
+    /// What the terminal says after a close that didn't remove it.
+    func message(deviceName: String) -> String? {
+        switch self {
+        case .closed:
+            return nil
+        case .refused(let reason):
+            return "\(deviceName) didn't close this terminal: \(clause(reason)). It's still running."
+        case .notSent(let reason):
+            return "Couldn't close this terminal: \(clause(reason)). It's still running on \(deviceName)."
+        case .unconfirmed(let reason):
+            return "Couldn't confirm this terminal closed: \(clause(reason)). It may still be running on \(deviceName)."
+        }
+    }
+}
+
+/// A reason set inside a sentence: without its own final full stop.
+private func clause(_ reason: String) -> String {
+    var text = reason.trimmingCharacters(in: .whitespacesAndNewlines)
+    while text.hasSuffix(".") { text.removeLast() }
+    return text
+}
+
+/// What the terminal says after a resize the host didn't make.
+func terminalResizeMessage(_ reason: String, host: TerminalSizeSync.Size, deviceName: String) -> String {
+    "\(deviceName) didn't resize this terminal: \(clause(reason)). It stays \(host.cols)×\(host.rows)."
+}
+
+/// Keeps the phone's grid at the size the host last confirmed (#428). The
+/// view asks for a size; one `ResizeTerminal` is in flight at a time, so an
+/// older reply can't undo a newer size, and a refused size can be asked for
+/// again because it never became the host's.
+struct TerminalSizeSync: Equatable {
+    struct Size: Equatable, Hashable {
+        var cols: Int
+        var rows: Int
+    }
+
+    /// The size the host's PTY has, as far as it has confirmed.
+    private(set) var host: Size
+    /// The size the view wants now.
+    private(set) var requested: Size
+    /// The size sent and not yet answered.
+    private(set) var inFlight: Size?
+    /// Why the last resize didn't happen on the host.
+    private(set) var failure: String?
+
+    init(host: Size) {
+        self.host = host
+        self.requested = host
+    }
+
+    /// The view wants `size`. Returns the size to send now, if any.
+    mutating func request(_ size: Size) -> Size? {
+        requested = size
+        return nextToSend()
+    }
+
+    /// The host answered the resize to `size` (`failure` nil when it took it).
+    /// Returns the next size to send, if the view has moved on since.
+    mutating func finished(_ size: Size, failure reason: String?) -> Size? {
+        guard inFlight == size else { return nil }
+        inFlight = nil
+        if let reason {
+            failure = reason
+            // Only a newer size goes out on its own; the refused one waits for
+            // a retry, so a host that keeps refusing isn't asked in a loop.
+            return requested == size ? nil : nextToSend()
+        }
+        host = size
+        failure = nil
+        return nextToSend()
+    }
+
+    /// Ask again for the size the view wants (Retry, or the link came back).
+    mutating func retry() -> Size? {
+        nextToSend()
+    }
+
+    private mutating func nextToSend() -> Size? {
+        guard inFlight == nil, requested != host else { return nil }
+        inFlight = requested
+        return requested
+    }
+}
+
 // MARK: - Store
 
 @MainActor
@@ -892,6 +1013,12 @@ final class ManagedHostTerminal: Identifiable {
     var renderTick: UInt64 = 0
     var connecting: Bool
     var error: String?
+    /// A close sent and not yet answered.
+    var closing = false
+    /// Why the last close didn't remove this terminal.
+    var closeError: String?
+    /// The grid size the host has confirmed, and what the view wants.
+    var size: TerminalSizeSync
     let isDemo: Bool
 
     @ObservationIgnored var streamTask: Task<Void, Never>?
@@ -906,6 +1033,7 @@ final class ManagedHostTerminal: Identifiable {
         self.isDemo = isDemo
         self.connecting = !isDemo
         self.screen = TerminalScreenBuffer(cols: cols, rows: rows)
+        self.size = TerminalSizeSync(host: .init(cols: cols, rows: rows))
     }
 
     func markRendered() {
@@ -1027,6 +1155,7 @@ final class HostTerminalStore {
         managed.streamTask?.cancel()
         managed.error = nil
         startSubscription(managed, model: model)
+        retryResize(terminalId: terminalId, model: model)
     }
 
     private func startSubscription(_ managed: ManagedHostTerminal, model: AppModel) {
@@ -1050,6 +1179,8 @@ final class HostTerminalStore {
                     managed.connecting = false
                     managed.error = nil
                     backoffNs = 500_000_000
+                    // Back on the link: ask again for a size the host didn't take.
+                    if let next = managed.size.retry() { self.sendResize(next, to: managed, model: model) }
                     for try await event in stream {
                         if Task.isCancelled || managed.closed { return }
                         self.apply(event, to: managed)
@@ -1118,31 +1249,107 @@ final class HostTerminalStore {
         }
     }
 
+    /// The view's grid changed size. The phone draws at the size the host
+    /// confirms, so the two never wrap lines differently (#428).
     func resize(terminalId: String, cols: Int, rows: Int, model: AppModel) {
         guard let managed = terminal(id: terminalId) else { return }
-        let clampedCols = max(2, min(500, cols))
-        let clampedRows = max(1, min(300, rows))
-        guard clampedCols != managed.screen.cols || clampedRows != managed.screen.rows else { return }
-        managed.screen.resize(cols: clampedCols, rows: clampedRows)
-        managed.markRendered()
-        guard !managed.isDemo, !managed.info.exited, let workspace = model.workspace else { return }
-        let params = ResizeTerminalParams(
-            terminalId: terminalId,
-            cols: UInt16(clampedCols),
-            rows: UInt16(clampedRows)
-        )
-        let deviceId = managed.info.deviceId
-        Task {
-            let _: TerminalOkReply? = try? await workspace.relay(for: deviceId)
-                .call(method: TerminalRpcMethod.resize,
-                      params: params.toDictionary(),
-                      timeoutSeconds: 10,
-                      retry: true)
+        let wanted = TerminalSizeSync.Size(cols: max(2, min(500, cols)), rows: max(1, min(300, rows)))
+        if managed.isDemo || managed.info.exited {
+            // No host PTY to agree with.
+            managed.size = TerminalSizeSync(host: wanted)
+            applyHostSize(managed)
+            return
+        }
+        if let next = managed.size.request(wanted) {
+            sendResize(next, to: managed, model: model)
         }
     }
 
+    /// Ask the host again for the size the view wants.
+    func retryResize(terminalId: String, model: AppModel) {
+        guard let managed = terminal(id: terminalId), let next = managed.size.retry() else { return }
+        sendResize(next, to: managed, model: model)
+    }
+
+    private func applyHostSize(_ managed: ManagedHostTerminal) {
+        let host = managed.size.host
+        guard host.cols != managed.screen.cols || host.rows != managed.screen.rows else { return }
+        managed.screen.resize(cols: host.cols, rows: host.rows)
+        managed.markRendered()
+    }
+
+    private func sendResize(_ size: TerminalSizeSync.Size, to managed: ManagedHostTerminal, model: AppModel) {
+        guard let workspace = model.workspace else {
+            finishResize(size, failure: RelayError.notConnected.errorDescription, managed: managed, model: model)
+            return
+        }
+        let params = ResizeTerminalParams(
+            terminalId: managed.id,
+            cols: UInt16(size.cols),
+            rows: UInt16(size.rows)
+        )
+        let deviceId = managed.info.deviceId
+        Task { [weak self, weak managed, weak model] in
+            var failure: String?
+            do {
+                let _: TerminalOkReply = try await workspace.relay(for: deviceId)
+                    .call(method: TerminalRpcMethod.resize,
+                          params: params.toDictionary(),
+                          timeoutSeconds: 10,
+                          retry: true)
+            } catch {
+                failure = describeUserFacingError(error)
+            }
+            guard let self, let managed, let model else { return }
+            self.finishResize(size, failure: failure, managed: managed, model: model)
+        }
+    }
+
+    private func finishResize(_ size: TerminalSizeSync.Size, failure: String?,
+                              managed: ManagedHostTerminal, model: AppModel) {
+        let next = managed.size.finished(size, failure: failure)
+        applyHostSize(managed)
+        if let next { sendResize(next, to: managed, model: model) }
+    }
+
+    /// Close on the host, and only then here (#427). A refusal, or a reply
+    /// that never came, keeps the terminal with the reason and a way to try again.
     func closeTerminal(id terminalId: String, for chatId: String, model: AppModel) async {
-        guard let managed = terminal(id: terminalId) else { return }
+        guard let managed = terminal(id: terminalId), !managed.closing else { return }
+        if managed.isDemo {
+            remove(managed, from: chatId)
+            return
+        }
+        managed.closing = true
+        managed.closeError = nil
+        let outcome: TerminalCloseOutcome
+        if let workspace = model.workspace {
+            let params = CloseTerminalParams(terminalId: terminalId)
+            do {
+                let _: TerminalOkReply = try await workspace.relay(for: managed.info.deviceId)
+                    .call(method: TerminalRpcMethod.close,
+                          params: params.toDictionary(),
+                          timeoutSeconds: 10,
+                          retry: true)
+                outcome = .closed
+            } catch {
+                outcome = TerminalCloseOutcome(error: error)
+            }
+        } else {
+            outcome = TerminalCloseOutcome(error: RelayError.notConnected)
+        }
+        managed.closing = false
+        if let message = outcome.message(deviceName: model.deviceName(managed.info.deviceId)) {
+            managed.closeError = message
+            // Show the terminal that is still open, with why.
+            activeTerminalIdByChat[chatId] = terminalId
+            return
+        }
+        remove(managed, from: chatId)
+    }
+
+    private func remove(_ managed: ManagedHostTerminal, from chatId: String) {
+        let terminalId = managed.id
         managed.closed = true
         managed.streamTask?.cancel()
         managed.streamTask = nil
@@ -1158,14 +1365,6 @@ final class HostTerminalStore {
                 activeTerminalIdByChat[chatId] = list.first?.id
             }
         }
-
-        guard !managed.isDemo, let workspace = model.workspace else { return }
-        let params = CloseTerminalParams(terminalId: terminalId)
-        let _: TerminalOkReply? = try? await workspace.relay(for: managed.info.deviceId)
-            .call(method: TerminalRpcMethod.close,
-                  params: params.toDictionary(),
-                  timeoutSeconds: 10,
-                  retry: true)
     }
 
     // MARK: Demo Shell
@@ -1762,6 +1961,38 @@ private struct TerminalSurfaceRepresentable: UIViewRepresentable {
 
 // MARK: - HostTerminalView
 
+/// A host refusal under the terminal's status bar: what didn't happen and why,
+/// and a button that asks again.
+struct TerminalHostNotice: View {
+    let message: String
+    let action: String
+    let perform: () -> Void
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(Theme.warning)
+                .accessibilityHidden(true)
+            Text(message)
+                .font(Theme.sans(12))
+                .foregroundStyle(Theme.text)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Button(action, action: perform)
+                .font(Theme.sans(12, weight: .semibold))
+                .foregroundStyle(Theme.accent)
+                .buttonStyle(.plain)
+                .frame(minHeight: 44)
+        }
+        .padding(.horizontal, 12)
+        .background(Theme.surface)
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(Theme.border).frame(height: 1)
+        }
+    }
+}
+
 struct HostTerminalView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.colorScheme) private var colorScheme
@@ -1779,6 +2010,7 @@ struct HostTerminalView: View {
         if let managed = store.terminal(id: terminalId) {
             VStack(spacing: 0) {
                 statusBar(managed)
+                hostNotice(managed)
                 TerminalSurfaceRepresentable(
                     managed: managed,
                     renderTick: managed.renderTick,
@@ -1821,6 +2053,27 @@ struct HostTerminalView: View {
         }
     }
 
+    /// Why the last close or resize didn't happen on the host, with the one
+    /// thing that can fix it.
+    @ViewBuilder
+    private func hostNotice(_ managed: ManagedHostTerminal) -> some View {
+        if let closeError = managed.closeError, !managed.closing {
+            TerminalHostNotice(message: closeError, action: "Close again") {
+                Task { await store.closeTerminal(id: terminalId, for: chat.id, model: model) }
+            }
+            .accessibilityIdentifier("host-terminal-close-error")
+        } else if let failure = managed.size.failure, managed.size.requested != managed.size.host {
+            TerminalHostNotice(
+                message: terminalResizeMessage(failure, host: managed.size.host,
+                                               deviceName: model.deviceName(managed.info.deviceId)),
+                action: "Resize again"
+            ) {
+                store.retryResize(terminalId: terminalId, model: model)
+            }
+            .accessibilityIdentifier("host-terminal-resize-error")
+        }
+    }
+
     private func statusBar(_ managed: ManagedHostTerminal) -> some View {
         HStack(spacing: 8) {
             Circle()
@@ -1835,7 +2088,14 @@ struct HostTerminalView: View {
                 .lineLimit(1)
                 .truncationMode(.head)
             Spacer(minLength: 4)
-            if managed.connecting {
+            if managed.closing {
+                ProgressView()
+                    .controlSize(.mini)
+                Text("Closing…")
+                    .font(Theme.sans(11, weight: .medium))
+                    .foregroundStyle(Theme.textMuted)
+                    .accessibilityIdentifier("host-terminal-closing")
+            } else if managed.connecting {
                 ProgressView()
                     .controlSize(.mini)
             } else if let error = managed.error {

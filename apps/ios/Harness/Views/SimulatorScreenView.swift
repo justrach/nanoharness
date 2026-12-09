@@ -16,6 +16,9 @@ struct SimulatorScreenView: View {
     @State private var typing = false
     @State private var draft = ""
     @State private var input = InputQueue()
+    @State private var typedText = SimulatorTyping()
+    @State private var shuttingDown = false
+    @State private var shutdownError: String?
     @FocusState private var draftFocused: Bool
 
     var body: some View {
@@ -66,14 +69,11 @@ struct SimulatorScreenView: View {
                 }
                 Divider()
                 Button(role: .destructive) {
-                    Task {
-                        try? await model.simulatorHost().shutdownSimulator(deviceId: deviceId,
-                                                                           simulatorId: simulator.id)
-                        dismiss()
-                    }
+                    Task { await shutDown() }
                 } label: {
-                    Label("Shut down", systemImage: "power")
+                    Label(shuttingDown ? "Shutting down…" : "Shut down", systemImage: "power")
                 }
+                .disabled(shuttingDown)
             } label: {
                 circleLabel("ellipsis")
             }
@@ -83,6 +83,33 @@ struct SimulatorScreenView: View {
                 .accessibilityIdentifier("simulator-home")
         }
         .padding(.top, 4)
+        .alert("Couldn't shut down \(simulator.name)", isPresented: Binding(
+            get: { shutdownError != nil },
+            set: { if !$0 { shutdownError = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(shutdownError ?? "")
+        }
+    }
+
+    /// Leave only once the Mac says the simulator stopped (#440).
+    private func shutDown() async {
+        guard !shuttingDown else { return }
+        shuttingDown = true
+        defer { shuttingDown = false }
+        var failure: Error?
+        do {
+            try await model.simulatorHost().shutdownSimulator(deviceId: deviceId, simulatorId: simulator.id)
+        } catch {
+            failure = error
+        }
+        switch SimulatorShutdownOutcome(error: failure, deviceName: model.deviceName(deviceId)) {
+        case .stopped:
+            dismiss()
+        case .stillRunning(let reason):
+            shutdownError = reason
+        }
     }
 
     private var screen: some View {
@@ -135,28 +162,53 @@ struct SimulatorScreenView: View {
     }
 
     private var keyboardBar: some View {
-        HStack(spacing: 8) {
-            TextField("Type on the simulator", text: $draft)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .focused($draftFocused)
-                .accessibilityIdentifier("simulator-type-field")
-                .submitLabel(.send)
-                .onSubmit {
-                    if !draft.isEmpty { input.enqueue(.text(draft)) }
-                    input.enqueue(.key("enter"))
-                    draft = ""
-                    draftFocused = true
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 9)
-                .background(Color.white.opacity(0.12), in: Capsule())
-                .foregroundStyle(.white)
-            circleButton("delete.left", label: "Delete") { input.enqueue(.key("backspace")) }
-            circleButton("arrow.up.circle", label: "Send") {
-                if !draft.isEmpty { input.enqueue(.text(draft)) }
-                draft = ""
+        VStack(alignment: .leading, spacing: 6) {
+            if let refusal = typedText.refusal {
+                SimulatorTypingRefusal(message: refusal)
             }
+            HStack(spacing: 8) {
+                TextField("Type on the simulator", text: $draft)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .focused($draftFocused)
+                    .accessibilityIdentifier("simulator-type-field")
+                    .submitLabel(.send)
+                    .onSubmit {
+                        submit(enter: true)
+                        draftFocused = true
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 9)
+                    .background(Color.white.opacity(0.12), in: Capsule())
+                    .foregroundStyle(.white)
+                circleButton("delete.left", label: "Delete") { input.enqueue(.key("backspace")) }
+                circleButton("arrow.up.circle", label: "Send") { submit(enter: false) }
+                    .disabled(typedText.sending != nil)
+            }
+        }
+    }
+
+    /// Send the field's text (and Enter, for Return). The field clears only
+    /// once the Mac took the text, and Enter follows only text it took (#442).
+    private func submit(enter: Bool) {
+        guard let step = typedText.submit(draft, enter: enter) else { return }
+        send(step)
+    }
+
+    private func send(_ step: SimulatorTyping.Step) {
+        let event: SimulatorInput = switch step {
+        case .text(let text): .text(text)
+        case .enter: .key("enter")
+        }
+        input.enqueue(event) { error in
+            let deviceName = model.deviceName(deviceId)
+            if let error {
+                typedText.refused(step, reason: SimulatorTyping.failure(error, deviceName: deviceName))
+                return
+            }
+            let next = typedText.accepted(step, draft: draft)
+            draft = next.draft
+            if let following = next.send { send(following) }
         }
     }
 
@@ -218,19 +270,21 @@ struct SimulatorScreenView: View {
 }
 
 /// Sends input in order, one call at a time, without holding up the gesture.
-/// Moves coalesce: a move still waiting is replaced by the newer one.
+/// Moves coalesce: a move still waiting is replaced by the newer one. An
+/// event queued with `done` hears whether the Mac took it.
 @MainActor
 final class InputQueue {
     var send: ((SimulatorInput) async throws -> Void)?
     var touching = false
-    private var pending: [SimulatorInput] = []
+    private var pending: [(event: SimulatorInput, done: ((Error?) -> Void)?)] = []
     private var draining = false
 
-    func enqueue(_ event: SimulatorInput) {
-        if case .touch(.move, _, _) = event, case .touch(.move, _, _)? = pending.last {
-            pending[pending.count - 1] = event
+    func enqueue(_ event: SimulatorInput, done: ((Error?) -> Void)? = nil) {
+        if done == nil, case .touch(.move, _, _) = event,
+           let last = pending.last, last.done == nil, case .touch(.move, _, _) = last.event {
+            pending[pending.count - 1].event = event
         } else {
-            pending.append(event)
+            pending.append((event, done))
         }
         guard !draining else { return }
         draining = true
@@ -239,9 +293,104 @@ final class InputQueue {
 
     private func drain() async {
         while !pending.isEmpty {
-            let event = pending.removeFirst()
-            try? await send?(event)
+            let (event, done) = pending.removeFirst()
+            do {
+                guard let send else { throw RelayError.notConnected }
+                try await send(event)
+                done?(nil)
+            } catch {
+                done?(error)
+            }
         }
         draining = false
+    }
+}
+
+/// How a shutdown the viewer asked for ended: only a Mac that says it stopped
+/// closes the viewer (#440).
+enum SimulatorShutdownOutcome: Equatable {
+    case stopped
+    case stillRunning(String)
+
+    init(error: Error?, deviceName: String) {
+        guard let error else {
+            self = .stopped
+            return
+        }
+        self = .stillRunning(SimulatorHosts.failure(error, deviceName: deviceName))
+    }
+}
+
+/// The viewer's typing field against the Mac (#442): text waits in the field
+/// until the Mac takes it, and Return's Enter goes only after text it took.
+struct SimulatorTyping: Equatable {
+    enum Step: Equatable {
+        case text(String)
+        case enter
+    }
+
+    /// The text sent and not yet answered.
+    private(set) var sending: String?
+    /// Return was pressed with that text: Enter follows once it is taken.
+    private(set) var enterAfter = false
+    /// Why the last text or Enter didn't reach the simulator.
+    private(set) var refusal: String?
+
+    /// Send (`enter` false) or Return (`enter` true) with `draft` in the field.
+    /// Returns what to send now; nothing while an earlier text is unanswered.
+    mutating func submit(_ draft: String, enter: Bool) -> Step? {
+        guard sending == nil else { return nil }
+        refusal = nil
+        guard !draft.isEmpty else { return enter ? .enter : nil }
+        sending = draft
+        enterAfter = enter
+        return .text(draft)
+    }
+
+    /// The Mac took `step`. Returns the field's text now (what was sent comes
+    /// off the front; anything typed since stays) and what to send next.
+    mutating func accepted(_ step: Step, draft: String) -> (draft: String, send: Step?) {
+        guard case .text(let sent) = step, sending == sent else { return (draft, nil) }
+        sending = nil
+        let next: Step? = enterAfter ? .enter : nil
+        enterAfter = false
+        let remaining = draft.hasPrefix(sent) ? String(draft.dropFirst(sent.count)) : draft
+        return (remaining, next)
+    }
+
+    /// The Mac refused `step`, or never got it: the text stays in the field
+    /// and no Enter follows.
+    mutating func refused(_ step: Step, reason: String) {
+        if case .text(let sent) = step, sending == sent {
+            sending = nil
+            enterAfter = false
+        }
+        refusal = reason
+    }
+
+    /// How a refused text or key reads.
+    static func failure(_ error: Error, deviceName: String) -> String {
+        "Not typed: \(SimulatorHosts.failure(error, deviceName: deviceName))"
+    }
+}
+
+/// Why the last text didn't reach the simulator, above the typing field.
+struct SimulatorTypingRefusal: View {
+    let message: String
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(.yellow)
+                .accessibilityHidden(true)
+            Text(message)
+                .font(.footnote)
+                .foregroundStyle(.white.opacity(0.9))
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.horizontal, 12)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("simulator-type-refusal")
     }
 }
