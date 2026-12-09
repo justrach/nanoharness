@@ -135,7 +135,9 @@ test "github pane keeps a useful width and its tab joins the body with curved sh
         try testing.expect(cap.w < h.a.view.chrome.host_width - 16);
         var joined = false;
         for (h.t.ctx.nodes.items) |node| {
-            if (node.style.shadows.len == 2 and node.rect.y < 42 and node.rect.y > 0 and node.rect.w > 100) {
+            // Above the panes: the title bar, or the pane header row when
+            // the split's panes stay beside GitHub (#396).
+            if (node.style.shadows.len == 2 and node.rect.y < h.a.view.chrome.y and node.rect.y > 0 and node.rect.w > 100) {
                 try testing.expectApproxEqAbs(cap.x, node.rect.x, 1);
                 try testing.expectApproxEqAbs(cap.w, node.rect.w, 1);
                 joined = true;
