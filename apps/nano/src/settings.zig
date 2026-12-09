@@ -143,6 +143,9 @@ pub const Prefs = struct {
     /// Settings › Agents › On-device dictation: the mic dictates on this
     /// Mac (Apple Silicon) once its speech model is installed.
     local_dictation: bool = false,
+    /// Settings › Appearance › Motion › "Haptic feedback": the trackpad
+    /// clicks when a drag lands (`haptic_drags.zig`).
+    haptics_enabled: bool = true,
 };
 
 /// One of `Prefs`'s switches.
@@ -181,6 +184,7 @@ pub const Flag = enum {
     star_banner_dismissed,
     github_charts_expanded,
     local_dictation,
+    haptics_enabled,
 };
 
 /// Settings › Appearance's "Reduce motion", as saved in `reduceMotion`.
@@ -448,6 +452,9 @@ comptime {
 
 /// `sound_enabled` → `soundEnabled`.
 pub fn camel(comptime name: []const u8) []const u8 {
+    // Every switch's name is converted at once (`apply`, `set`): room for
+    // all of them, not the default thousand branches.
+    @setEvalBranchQuota(20_000);
     comptime var out: []const u8 = "";
     comptime var up = false;
     inline for (name) |ch| {

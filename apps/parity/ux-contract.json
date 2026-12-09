@@ -47,7 +47,9 @@
       "Permanently deletes your CodeGraff account and everything CodeGraff keeps for it.",
       "This permanently deletes your CodeGraff account and everything CodeGraff keeps for it: chats, sessions, devices, and the agent rooms you made. Your posts in other people's rooms lose their text. This can't be undone.",
       "Sign in with CodeGraff to delete your account.",
-      "Couldn't reach CodeGraff. Check your connection and try again."
+      "Couldn't reach CodeGraff. Check your connection and try again.",
+      "Haptic feedback",
+      "A tap when a slider or dial you drag snaps into place."
     ],
     "home": [
       "Pinned",

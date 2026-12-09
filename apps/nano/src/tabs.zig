@@ -889,6 +889,31 @@ pub const Tabs = struct {
         return fraction;
     }
 
+    /// Divider `divider_ix`'s first pane's share of its two, and the
+    /// shares it is clamped to (`dragDivider`'s minimum).
+    pub fn dividerFraction(t: *Tabs, divider_ix: usize) ?struct { at: f32, lo: f32, hi: f32 } {
+        const s = t.layout() orelse return null;
+        const sh = s.shares.items;
+        if (divider_ix == 0 or divider_ix >= sh.len) return null;
+        const total = sh[divider_ix - 1] + sh[divider_ix];
+        if (total <= 0) return null;
+        const min = @min(s.minShare(), total / 2);
+        return .{ .at = sh[divider_ix - 1] / total, .lo = min / total, .hi = (total - min) / total };
+    }
+
+    /// Puts divider `divider_ix` at `fraction` of its two panes.
+    pub fn setDividerFraction(t: *Tabs, divider_ix: usize, fraction: f32) void {
+        const s = t.layout() orelse return;
+        const sh = s.shares.items;
+        if (divider_ix == 0 or divider_ix >= sh.len) return;
+        const total = sh[divider_ix - 1] + sh[divider_ix];
+        if (total <= 0) return;
+        const min = @min(s.minShare(), total / 2);
+        const first = std.math.clamp(fraction * total, min, total - min);
+        sh[divider_ix - 1] = first;
+        sh[divider_ix] = total - first;
+    }
+
     /// Snaps divider `divider_ix` onto nearby thirds/halves when within `snap_tolerance`.
     pub fn snapDivider(t: *Tabs, divider_ix: usize) void {
         const s = t.layout() orelse return;

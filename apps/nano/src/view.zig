@@ -5,6 +5,7 @@
 //! panes side by side (⌘D) or stacked via the panel menu.
 const std = @import("std");
 const nanoui = @import("nanoui");
+const haptic = @import("haptic_drags.zig");
 const ui = nanoui.ui;
 const theme = @import("theme.zig");
 const icons = @import("icons.zig");
@@ -60,6 +61,8 @@ const cluster_w: f32 = 24 * 3 + 8 + 2;
 pub fn view(a: *App, c: *ui.Context) void {
     // Settings › Appearance's Reduce motion before anything reads it.
     @import("view_settings_appearance.zig").applyReduceMotion(c, a);
+    // nanoui's switch follows Settings › Appearance › Haptic feedback.
+    nanoui.haptics.setEnabled(a.settings.get(.haptics_enabled));
     @import("performance.zig").begin(a, c);
     a.markdown_cache.beginFrame();
     a.markdown_stream.beginFrame();
@@ -185,7 +188,7 @@ pub fn view(a: *App, c: *ui.Context) void {
     }
     strip.settle(a);
     @import("view_attachment_drop.zig").prepare(a);
-    if (!pasted_text.keys(c, a) and !@import("view_image_preview.zig").keys(c, a) and !@import("github_images.zig").keys(c, a)) keys(c, a);
+    if (!pasted_text.keys(c, a) and !@import("view_image_zoom.zig").keys(c, a)) keys(c, a);
     @import("view_fullscreen_chrome.zig").updatePeek(c, a);
     if (shown == null) strip.rendering.updateWindowedPeek(c, a);
     c.setZoom(a.settings.uiFontSize() / 16.0);
@@ -259,12 +262,12 @@ pub fn view(a: *App, c: *ui.Context) void {
         const layout = a.tabs.layout();
         const github_host = strip.hasHost(a) and @import("app_github_repository.zig").surface(a);
         const preferred_host = if (github_host) @max(chrome.right_pane_default, a.settings.rightPaneWidth()) else a.settings.rightPaneWidth();
-        a.view.chrome = chrome.zenFrameWithTop(c.size.w, c.size.h, a.view.sidebar_width, side_width, top_inset, strip.chatCount(a), if (layout) |s| s.axis == .horizontal and !s.zoomed else true, strip.hasHost(a), strip.hasFiles(a), preferred_host);
+        const across = if (layout) |s| s.axis == .horizontal and !s.zoomed else true;
+        a.view.chrome = workspaceFrame(a, c.size.w, c.size.h, a.view.sidebar_width, side_width, top_inset, across, github_host, preferred_host);
         transcript_view.slide_chat_width = if (a.view.sidebar_tween) |tw|
-            (if (strip.layoutExpanded(a) != null) null else chrome.zenFrameWithTop(c.size.w, c.size.h, @max(tw.from, tw.to), side_width, top_inset, strip.chatCount(a), if (layout) |s| s.axis == .horizontal and !s.zoomed else true, strip.hasHost(a), strip.hasFiles(a), preferred_host).chat_width)
+            (if (strip.layoutExpanded(a) != null) null else workspaceFrame(a, c.size.w, c.size.h, @max(tw.from, tw.to), side_width, top_inset, across, github_host, preferred_host).chat_width)
         else
             null;
-        a.view.chrome.compact_host = github_host and a.view.chrome.host_width < chrome.github_min_width;
         strip_layout = strip.rendering.layout(c, a);
         if (!fs and strip_layout.pane_row) {
             const extra = chrome.tab_height + ws_gutter;
@@ -356,7 +359,7 @@ pub fn view(a: *App, c: *ui.Context) void {
     @import("view_updates.zig").forceRestartDialog(c, a, k);
     @import("view_project_setup.zig").overlay(c, a, popup);
     @import("view_open_chooser.zig").overlay(c, a, popup);
-    @import("view_image_preview.zig").draw(c, a, k);
+    @import("view_image_zoom.zig").draw(c, a, k);
     pasted_text.draw(c, a, popup);
     @import("app_browser.zig").syncNative(a, c);
     settleSelectionPostTree(a, c);
@@ -380,7 +383,7 @@ pub fn view(a: *App, c: *ui.Context) void {
 /// no focus of its own, so it isn't one.
 pub fn menuKeepsKeys(a: *const App) bool {
     const v = &a.view;
-    return pasted_text.visible(a) or v.setup != null or v.project_setup.open or v.open_chooser.open or v.strip.menu != null or v.more_menu or v.filter_menu or v.space_menu or v.checkout_menu or v.ref_menu or v.chat_menu.open or v.link_menu.open or
+    return pasted_text.visible(a) or @import("view_image_zoom.zig").visible(a) or v.setup != null or v.project_setup.open or v.open_chooser.open or v.strip.menu != null or v.more_menu or v.filter_menu or v.space_menu or v.checkout_menu or v.ref_menu or v.chat_menu.open or v.link_menu.open or
         v.updates_popover or v.star_menu or v.account_menu or v.theme_menu != null or v.account_usage.open or a.panels.scope_menu or v.agent_work.pinned or v.context.pinned or v.menus.ctx_at != null or v.palette.open or v.tab_overview.open or v.custom_theme_open or v.theme_import != null or v.dialogs.rename != null or v.dialogs.delete != null or v.search.focus or a.picker != .none or a.actions.menu or a.actions.editor != null or a.actions.command_review != null;
 }
 
@@ -643,6 +646,17 @@ fn focused(c: *ui.Context, a: *App, k: theme.Colors) void {
     }
 }
 
+/// The workspace's geometry. GitHub beside a split keeps the split's panes
+/// beside it while they fit, yields the farthest to rails when they don't,
+/// and only falls back to one focused outlet when not even its own pane fits
+/// (`panel_chrome.githubRow`, #396).
+fn workspaceFrame(a: *const App, w: f32, h: f32, side_open: f32, side_width: f32, top_inset: f32, across: bool, github_host: bool, preferred: f32) chrome.Frame {
+    if (!github_host) return chrome.zenFrameWithTop(w, h, side_open, side_width, top_inset, strip.chatCount(a), across, strip.hasHost(a), strip.hasFiles(a), preferred);
+    const parent = @import("app_github_repository.zig").parentPane(a) orelse 0;
+    const focus = if (a.tabs.layout()) |s| s.focus else 0;
+    return chrome.zenGithubFrame(w, h, side_open, side_width, top_inset, strip.chatCount(a), across, strip.hasFiles(a), preferred, parent, focus);
+}
+
 fn githubChildInSplit(a: *const App) bool {
     const s = a.tabs.layout() orelse return false;
     return s.panes.items.len > 1 and !s.zoomed and strip.layoutExpanded(a) == null and strip.hasHost(a) and @import("app_github_repository.zig").surface(a);
@@ -730,12 +744,22 @@ fn panes(c: *ui.Context, a: *App, k: theme.Colors, s: *tabs.Split, widths: *[tab
         ui.key(c, "pane-body-focus");
         ui.div(c).fixed().offset(g.x, g.y).size(g.w, g.h).roundedCorners(chrome.zen_radius, corners).border(k.accent.alpha(0.45)).borderW(1).layer(1).end();
     }
+    // Panes that yielded their room to GitHub (#396): rails until it fits.
+    const yielded: u32 = if (across) a.view.chrome.yielded else 0;
     for (s.panes.items, s.shares.items, 0..) |chat, share, ix| {
         ui.key(c, c.print("pane-{d}", .{ix}));
-        if (ix > 0) divider(c, a, k, ix, across, total, ws_gutter);
-        const target = chrome.paneSpanIn(total, share, s.panes.items.len, across, ws_gutter);
-        const size = if (reveal) |r| revealSpan(total, across, r, ix, target, reveal_t) else target;
+        // While panes yield, the shares stay as the person left them: no
+        // divider to drag, only the gap.
+        if (ix > 0) {
+            if (yielded == 0) divider(c, a, k, ix, across, total, ws_gutter) else ui.div(c).w(ws_gutter).hFull().end();
+        }
+        const target = if (across) chrome.paneWidth(total, s.shares.items, ix, yielded, ws_gutter) else chrome.paneSpanIn(total, share, s.panes.items.len, across, ws_gutter);
+        const size = if (reveal != null and yielded == 0) revealSpan(total, across, reveal.?, ix, target, reveal_t) else target;
         if (across) widths[ix] = size;
+        if (chrome.yields(yielded, ix)) {
+            yieldedPane(c, a, k, ix, chat, size, &focus);
+            continue;
+        }
         const owns_child = child_parent != null and child_parent.? == ix;
         const extra = if (owns_child) a.view.chrome.host_width + ws_gutter else 0;
         var group = ui.div(c).row();
@@ -800,6 +824,30 @@ fn panes(c: *ui.Context, a: *App, k: theme.Colors, s: *tabs.Split, widths: *[tab
     }
 }
 
+/// A pane that yielded its room to GitHub (#396): a rail in its own place,
+/// named by its header above it as every pane is, whose body brings it back.
+/// Clicking it focuses the pane, and the focused pane never yields.
+fn yieldedPane(c: *ui.Context, a: *App, k: theme.Colors, ix: usize, chat: ?[]const u8, w: f32, focus: *?usize) void {
+    const zen = a.settings.uiMode() == .zen;
+    const col = ui.div(c).column().w(w).hFull();
+    defer col.end();
+    if (a.view.full_screen) @import("view_fullscreen_chrome.zig").chatHeader(c, a, k, ix, chat, w, false, true);
+    ui.key(c, c.print("pane-body-{d}", .{ix}));
+    const title = if (chat) |id| (if (a.findChat(id)) |ch| @import("view_sidebar.zig").chatLabel(ch) else "Conversation") else "New chat";
+    const label = c.print("Show {s}", .{title});
+    var body = panel_chrome.bodyForOn(c, k, zen, a.view.full_screen).clip().grow().wFull().h(0).column().itemsCenter()
+        .roundedCorners(chrome.zen_radius, panel_chrome.paneCorners(ix, strip.chatCount(a)))
+        .border(if (a.view.full_screen) ui.Color.white.alpha(0.12) else k.border.alpha(0.55)).hover(k.hover).control();
+    body = @import("view_tooltip.zig").on(body, k, .{ .text = label, .look = .tab });
+    defer body.end();
+    if (ix < tabs.max_panes) a.view.strip.panes[ix].body_rect = c.rects.get(c.node(body.index).id);
+    if (@import("control_behavior.zig").activate(c, body, k, label, true, false)) focus.* = ix;
+    ui.div(c).h(14).end();
+    const icon_box = ui.div(c).size(32, 32).center();
+    defer icon_box.end();
+    @import("icons.zig").icon(c, .@"expand-arrows", 14, k.muted, 14);
+}
+
 /// One pane's width on the split insertion curve: old panes dissolve their
 /// previous spans into the even split while the inserted pane opens from 0.
 pub fn revealSpan(total: f32, across: bool, r: @import("app.zig").SplitReveal, ix: usize, target: f32, t: f32) f32 {
@@ -843,13 +891,22 @@ fn divider(c: *ui.Context, a: *App, k: theme.Colors, ix: usize, across: bool, to
                     const sh = a.tabs.layout().?.shares.items;
                     @memcpy(d.start[0..sh.len], sh);
                     a.pane_drag = d;
+                    haptic.beginDivider(&a.haptic);
                 }
                 if (a.pane_drag) |d| if (d.divider == ix) {
                     a.tabs.dragDivider(d, (at - d.origin) / @max(total, 1));
+                    // Near a third or the half it sits there, and the
+                    // trackpad clicks as it arrives (`haptic_drags.zig`).
+                    if (a.tabs.dividerFraction(ix)) |fr| {
+                        const step = haptic.divider(&a.haptic, fr.at, fr.lo, fr.hi, .drag);
+                        if (step.stop) |stop| a.tabs.setDividerFraction(ix, stop);
+                        if (step.play) |p| haptic.fire(a, p);
+                    }
                     c.frameIn(0);
                 };
                 dragging_now = true;
             } else if (dragging) {
+                // A stop it sat on while dragged is where its shares are now.
                 a.tabs.snapDivider(ix);
                 a.pane_drag = null;
                 a.rememberTabs();

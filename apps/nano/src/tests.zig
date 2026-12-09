@@ -28,6 +28,7 @@ test {
     _ = @import("tests_git_workflow.zig");
     _ = @import("tests_github_repository.zig");
     _ = @import("tests_github_responsive.zig");
+    _ = @import("tests_github_split_layout.zig");
     _ = @import("tests_github_polish.zig");
     _ = @import("github_display.zig");
     _ = @import("tests_control_behavior.zig");
@@ -135,6 +136,7 @@ test {
     _ = @import("view_sandbox_strip.zig");
     _ = @import("tests_ui_computer.zig");
     _ = @import("parity_sandboxes.zig");
+    _ = @import("haptic_drags.zig");
     _ = @import("tests_ui_sandboxes.zig");
     _ = @import("run_errors.zig");
     _ = @import("reauth_recovery.zig");
@@ -246,6 +248,8 @@ test {
     _ = @import("tests_ui_tool_tree.zig");
     _ = @import("tests_activity_card.zig");
     _ = @import("tests_ui_activity_card.zig");
+    _ = @import("tests_image_zoom.zig");
+    _ = @import("tests_ui_image_zoom.zig");
     _ = @import("tests_ui_turn_changes.zig");
     _ = @import("tests_ui_actions_toolbar.zig");
     _ = @import("tests_ui_command_terminal.zig");

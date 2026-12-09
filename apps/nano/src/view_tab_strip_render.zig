@@ -225,11 +225,11 @@ pub fn layout(c: *ui.Context, a: *const App) Layout {
     const github = @import("app_github_repository.zig");
     const child_parent = if (strip.hasHost(a) and github.surface(a)) github.parentPane(a) else null;
     for (0..strip.chatCount(a)) |ix| {
-        // In the temporary focused layout keep its source and child tabs
-        // together; the other panes return when the window has room again.
-        if (a.view.chrome.compact_host and a.view.strip.expanded == null and child_parent != null and ix != child_parent.?) continue;
+        // Every pane keeps its tab, in the focused outlet too: a pane that
+        // isn't drawn is still named here, and clicking it brings it back
+        // (#396). A pane yielded to GitHub keeps its header over its rail.
         targets[n] = .{ .chat = ix };
-        widths[n] = if (split) |s| chrome.paneSpanIn(a.view.chrome.chat_width, s.shares.items[ix], s.panes.items.len, true, ws_gutter) else a.view.chrome.chat_width;
+        widths[n] = if (split) |s| chrome.paneWidth(a.view.chrome.chat_width, s.shares.items, ix, a.view.chrome.yielded, ws_gutter) else a.view.chrome.chat_width;
         n += 1;
         if (child_parent != null and child_parent.? == ix) {
             targets[n] = .host;

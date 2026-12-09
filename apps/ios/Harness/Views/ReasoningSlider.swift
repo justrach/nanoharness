@@ -1,8 +1,10 @@
 // The reasoning step as a slider, after the desktop's model picker (crates/ui/src/pickers/model_preview.rs
 // `preview_reasoning`): a thumb over an accent track with a dot per level the model offers, Faster on the
-// left and Deeper on the right. Let go between two levels and the thumb settles on the nearest over 150 ms
-// (reduced motion snaps). A two-level Off/High ladder is a switch and reads Off and On; a model with one
-// level has nothing to adjust, and one with none never opens this.
+// left and Deeper on the right. Dragged across a level's midpoint (and a few points past it, so a finger resting
+// there doesn't flicker), the level changes with one tap (HapticLanding.LevelDrag, Haptics). Let go between two
+// levels and the thumb settles on the level shown over 150 ms (reduced motion snaps). A two-level Off/High ladder
+// is a switch and reads Off and On; a model with one level has nothing to adjust, and one with none never opens
+// this.
 
 import SwiftUI
 
@@ -43,6 +45,14 @@ enum ReasoningSlider {
         count > 1 ? Double(min(max(index, 0), count - 1)) / Double(count - 1) : 0
     }
 
+    /// How far past a midpoint between two levels, in points, a drag goes before the level changes.
+    static let landingHysteresis: Float = 4
+
+    /// Where each level sits on a track `width` points wide, in points from its left end.
+    static func positions(count: Int, width: Double) -> [Float] {
+        (0..<max(count, 0)).map { Float(fraction(of: $0, count: count) * width) }
+    }
+
     /// Where the thumb starts: on the chosen level, or the first when it isn't on this ladder.
     static func fraction(of level: String?, in levels: [String]) -> Double {
         fraction(of: level.flatMap { levels.firstIndex(of: $0) } ?? 0, count: levels.count)
@@ -58,6 +68,7 @@ struct ReasoningTrack: View {
     var onSettle: (String) -> Void = { _ in }
     @State private var position: Double = 0
     @State private var dragging = false
+    @State private var landing = HapticLanding.LevelDrag()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private static let overhang: CGFloat = 20
@@ -97,13 +108,23 @@ struct ReasoningTrack: View {
             .gesture(
                 DragGesture(minimumDistance: 0)
                     .onChanged { value in
-                        dragging = true
+                        let positions = ReasoningSlider.positions(count: count, width: Double(width))
+                        let h = ReasoningSlider.landingHysteresis
+                        if !dragging {
+                            // The finger came down: the thumb moves from where it rests.
+                            dragging = true
+                            landing.begin(at: Float(position * Double(width)), positions: positions, hysteresis: h)
+                            Haptics.prepare()
+                        }
                         position = min(max(value.location.x / max(width, 1), 0), 1)
-                        pick(ReasoningSlider.nearestIndex(position, count: count))
+                        let landed = landing.drag(to: Float(position * Double(width)), positions: positions,
+                                                  hysteresis: h)
+                        pick(landing.level ?? ReasoningSlider.nearestIndex(position, count: count))
+                        if landed != nil { Haptics.perform(.levelChange) }
                     }
                     .onEnded { _ in
                         dragging = false
-                        settle(on: ReasoningSlider.nearestIndex(position, count: count))
+                        settle(on: landing.level ?? ReasoningSlider.nearestIndex(position, count: count))
                     }
             )
         }
@@ -123,7 +144,6 @@ struct ReasoningTrack: View {
     private func pick(_ index: Int) {
         let level = levels[min(max(index, 0), levels.count - 1)]
         guard level != selection else { return }
-        UISelectionFeedbackGenerator().selectionChanged()
         selection = level
     }
 

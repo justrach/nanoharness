@@ -7,6 +7,7 @@
 //! too.
 const std = @import("std");
 const nanoui = @import("nanoui");
+const haptic = @import("haptic_drags.zig");
 const ui = nanoui.ui;
 const theme = @import("theme.zig");
 const themes = @import("themes.zig");
@@ -729,11 +730,29 @@ fn motionCard(c: *ui.Context, a: *App, k: theme.Colors) void {
             a.redraw();
         }
     }
+    // Where something can play it: the Mac's Force Touch trackpad.
+    if (comptime haptic.offered) {
+        ui.key(c, "settings-haptic-feedback");
+        const r = set.row(c, k, false, false).control();
+        defer r.end();
+        _ = kit.focusRing(c, r, k.accent, 2);
+        set.tile(c, k, .laptop);
+        words(c, k, "Haptic feedback", haptic_caption, 32);
+        const switched = switch_(c, k, a.settings.get(.haptics_enabled), 0);
+        if (switched or r.clicked()) {
+            a.settings.toggle(.haptics_enabled);
+            nanoui.haptics.setEnabled(a.settings.get(.haptics_enabled));
+            a.redraw();
+        }
+    }
     // No "Pause animations in background" switch: nothing read it, and the
     // ambient backdrop and sandbox sprite already stop ticking, and loaders
     // slow to a third, whenever the window isn't focused (view_backdrop.zig,
     // view_sandbox_strip.zig, view_kit.zig `background_tick_divisor`).
 }
+
+/// The line under "Haptic feedback".
+pub const haptic_caption = "A click on the trackpad when a dragged divider, session or slider snaps into place. Force Click and haptic feedback must be on in System Settings \u{203a} Trackpad.";
 
 // Fonts and the conversation's width.
 
@@ -876,8 +895,11 @@ fn widthRow(c: *ui.Context, a: *App, k: theme.Colors) void {
         defer slider.end();
         const run = slider_w - slider_knob;
         if (it.pressed) if (it.rect) |rect| {
+            if (!drag.dragging) haptic.beginWidth(&a.haptic);
             const f = std.math.clamp((c.input.mouse.x - rect.x - slider_knob / 2) / run, 0, 1);
             const next = normalizeWidth(560 + f * 640);
+            // Its ends click; its 16-point steps don't (`haptic_drags.zig`).
+            if (haptic.width(&a.haptic, next, .drag)) |p| haptic.fire(a, p);
             if (!drag.dragging or next != drag.draft) c.changed = true;
             drag.* = .{ .dragging = true, .draft = next };
             shown = next;
@@ -1278,4 +1300,53 @@ test "appearance names the Design preset in default and customized layouts" {
     f.t.settle(0.2);
     try testing.expect(f.t.hasText("Customized Design layout · individual parts overridden"));
     try testing.expect(!f.t.containsText("Customized Zen layout"));
+}
+
+test "haptic setting: Motion offers Haptic feedback on the Mac, on by default; a click turns it off and on" {
+    if (@import("builtin").os.tag != .macos) return error.SkipZigTest;
+    var f: AppearanceFixture = undefined;
+    try f.init();
+    defer f.deinit();
+    try testing.expect(f.a.settings.get(.haptics_enabled));
+    try testing.expect(f.t.hasText("Haptic feedback"));
+    try f.t.clickText("Haptic feedback");
+    f.t.settle(0.1);
+    try testing.expect(!f.a.settings.get(.haptics_enabled));
+    try f.t.clickText("Haptic feedback");
+    f.t.settle(0.1);
+    try testing.expect(f.a.settings.get(.haptics_enabled));
+}
+
+test "haptic setting: no Haptic feedback row where nothing could play it" {
+    if (@import("builtin").os.tag == .macos) return error.SkipZigTest;
+    var f: AppearanceFixture = undefined;
+    try f.init();
+    defer f.deinit();
+    try testing.expect(!f.t.hasText("Haptic feedback"));
+}
+
+test "haptic width: dragging the conversation width to its end clicks once; the steps on the way don't" {
+    var f: AppearanceFixture = undefined;
+    try f.init();
+    defer f.deinit();
+    const slider_rect = try a11yRect(&f, .slider, "Conversation width");
+    const y = slider_rect.y + slider_rect.h / 2;
+    f.a.haptic.log.clear();
+    f.t.down(slider_rect.x + slider_rect.w / 2, y);
+    var x = slider_rect.x + slider_rect.w / 2;
+    while (x < slider_rect.x + slider_rect.w - 20) : (x += 4) f.t.move(x, y);
+    try testing.expectEqual(@as(usize, 0), f.a.haptic.log.slice().len);
+    f.t.move(slider_rect.x + slider_rect.w - 7, y);
+    f.t.move(slider_rect.x + slider_rect.w + 40, y);
+    f.t.move(slider_rect.x + slider_rect.w + 80, y);
+    try testing.expect(f.t.hasText("1200 px"));
+    const Pattern = @import("haptic_drags.zig").Pattern;
+    try testing.expectEqualSlices(Pattern, &.{.generic}, f.a.haptic.log.slice());
+    f.t.up();
+    f.t.settle(0.1);
+    // A click on the end is a press, not a landing.
+    f.a.haptic.log.clear();
+    f.t.click(slider_rect.x + 7, y);
+    f.t.settle(0.1);
+    try testing.expectEqual(@as(usize, 0), f.a.haptic.log.slice().len);
 }

@@ -3201,8 +3201,9 @@ impl DocHost {
             });
         }
         // Threshold checkpoint (rowBytes > 512KB || rows > 200), one in
-        // flight at a time (review H1).
-        if stats.row_bytes <= 512 * 1024 && stats.row_count <= 200 {
+        // flight at a time (review H1). The client keeps the counters current
+        // on a long-lived session, so this trips again after a checkpoint.
+        if !stats.checkpoint_due() {
             return;
         }
         self.spawn_chat2_checkpoint(handle, "threshold");
@@ -6561,6 +6562,9 @@ impl DocHost {
         }
         let mut request = request;
         self.retarget_independent_request(chat_id, &mut request)?;
+        if harness == HarnessId::Graff {
+            self.resolve_graff_tree(chat_id, &mut request).await?;
+        }
         let context = self.capture_source_context(&request.cwd).await;
         // A moved checkout never stops the turn: the agent is told instead.
         let branch_change = match &context {
@@ -6912,6 +6916,8 @@ fn upload_commit_params(
 mod branch_drift;
 #[path = "doc_host_checkout_isolation.rs"]
 mod checkout_isolation;
+#[path = "doc_host_graff_tree.rs"]
+mod graff_tree;
 
 #[cfg(test)]
 mod transfer_progress_tests {

@@ -1808,7 +1808,8 @@ impl EngineRpc {
     }
 
     /// Forward a device-addressed call over the target device's relay. On transport
-    /// failure the cached link is invalidated so the next call re-dials.
+    /// failure the cached link is invalidated so the next call re-dials; a unary
+    /// call's timeout keeps a link that still answers (see [`LinkCache::call`]).
     async fn forward(
         &self,
         target: &str,
@@ -1831,8 +1832,8 @@ impl EngineRpc {
                 serde_json::Value::String(self.doc_host.device_id().to_string()),
             );
         }
-        let client = links.client(target).await?;
         if is_stream_method(method) {
+            let client = links.client(target).await?;
             // Streams are unbounded by design (a quiet WATCH_* is healthy);
             // only unary calls below get the reply deadline.
             if matches!(
@@ -1870,29 +1871,13 @@ impl EngineRpc {
             });
             return Ok(RpcReply::Stream(stream.boxed()));
         }
-        let deadline = forward_deadline(method);
-        match tokio::time::timeout(deadline, client.call(method, params)).await {
-            Ok(Ok(value)) => Ok(RpcReply::Value(value)),
-            Ok(Err(err)) => {
-                if should_invalidate_link(&err) {
-                    links.invalidate(target);
-                }
-                Err(err)
-            }
-            Err(_) => {
-                // No reply inside the deadline. The link may be a zombie — the
-                // relay's auto-pong keeps a dead host socket looking alive
-                // (ws3 auto-pong incident) — so drop it; the next call re-dials.
-                // NOTE: the remote may still complete the forwarded work; the
-                // caller sees a retryable failure instead of hanging forever
-                // (the "Sending…" wedge, 2026-08-18).
-                links.invalidate(target);
-                Err(RpcError::Transport(format!(
-                    "no reply from device {target} for {method} within {}s",
-                    deadline.as_secs()
-                )))
-            }
-        }
+        // One deadline covers the dial and the reply. A timeout drops the
+        // link only if it then fails an echo check: other calls and open
+        // streams to the device ride the same link.
+        links
+            .call(target, method, params, forward_deadline(method))
+            .await
+            .map(RpcReply::Value)
     }
 
     fn mutate(&self, params: MutateParams) -> Result<(), RpcError> {

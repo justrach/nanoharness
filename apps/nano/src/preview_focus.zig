@@ -41,16 +41,23 @@ pub const State = struct {
         s.* = .{};
     }
 
-    pub fn button(s: *State, c: *ui.Context, k: theme.Colors, label: []const u8) bool {
-        ui.key(c, label);
-        const b = ui.div(c).row().h(26).px(6).itemsCenter().rounded(5).bg(k.hover).control();
-        defer b.end();
-        const id = c.node(b.index).id;
+    /// Adds a control drawn this frame to the scope, in Tab order; the
+    /// first one ever added takes focus as the scope opens.
+    pub fn adopt(s: *State, c: *ui.Context, id: u64) void {
+        // A scope already restored (closed this frame) adopts nothing.
+        if (!s.mounted) return;
         if (s.controls[0] == 0) c.focus = id;
         if (s.count < s.controls.len) {
             s.controls[s.count] = id;
             s.count += 1;
         }
+    }
+
+    pub fn button(s: *State, c: *ui.Context, k: theme.Colors, label: []const u8) bool {
+        ui.key(c, label);
+        const b = ui.div(c).row().h(26).px(6).itemsCenter().rounded(5).bg(k.hover).control();
+        defer b.end();
+        s.adopt(c, c.node(b.index).id);
         const clicked = action(c, b.index, k, label);
         ui.text(c, label, .{ .size = 10.5, .color = k.text });
         return clicked;

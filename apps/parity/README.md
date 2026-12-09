@@ -19,6 +19,7 @@ own test against the same file, read from the repository at test time, so no sid
 | `vectors/chat-mode.json` | chat mode's auto tiers (order, names, the older-gateway stand-in), when a chat can start, the model a new chat starts on, and the cost and unavailable notes | `ParityTests.swift` | |
 | `vectors/composer-stop.json` | how long the composer ignores Stop after a question panel gives way to it | `ParityTests.swift` | |
 | `vectors/localhost-pages.json` | which addresses open on the phone as a page its computer renders, and the address that computer's browser opens | `ParityTests.swift` | `crates/engine/src/localhost_view/url_rule.rs` |
+| `vectors/haptic-landings.json` | when a drag has landed on a snap target, a slot or a drop target, so a haptic plays once per landing | `ParityTests.swift` (unit cases the vector can't hold: `HapticLandingTests.swift`) | `apps/nano/src/tests_haptic_drags.zig` (the vendored nanoui rule) |
 | `vectors/presence-rule.json` | what the phone may say about another device's presence, and when that can next change | `ParityTests.swift` | |
 | `perf-contract.json` | the operations the performance monitor times, their budgets, and the Performance page copy | `ParityTests.swift` | |
 | `vectors/perf-stats.json` | the `harness.mobile.stats.v1` upload body (see [PERFORMANCE.md](PERFORMANCE.md)) | `ParityTests.swift` | |

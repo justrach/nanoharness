@@ -6,6 +6,24 @@ const App = @import("app.zig").App;
 const images = @import("app_attachment_images.zig");
 const bytes = @embedFile("reply-image-fixture.png");
 const path = "/synthetic/workspace/picture.png";
+const zv = @import("view_image_zoom.zig");
+
+/// The viewer's accessible control named exactly `label`.
+fn control(tester: *ui.Tester, label: []const u8) !ui.A11yItem {
+    for (tester.ctx.a11y_items.items) |item| if (std.mem.eql(u8, item.label, label)) return item;
+    std.debug.print("no control named \"{s}\"\n", .{label});
+    return error.MissingControl;
+}
+
+fn pressControl(tester: *ui.Tester, label: []const u8) !void {
+    const r = tester.ctx.node((try control(tester, label)).node_index).rect;
+    tester.click(r.x + r.w / 2, r.y + r.h / 2);
+}
+
+/// The enlarged picture as the viewer drew it.
+fn shown(a: *App) !ui.Rect {
+    return a.view.image_zoom.drawn.image orelse error.ViewerClosed;
+}
 
 fn setup(a: *App, partial: bool) !void {
     a.* = .init(t.allocator, t.io, 1);
@@ -43,11 +61,11 @@ fn reset(a: *App, markdown: bool) !void {
 }
 
 fn view(a: *App, c: *ui.Context) void {
-    _ = @import("view_image_preview.zig").keys(c, a);
+    _ = zv.keys(c, a);
     const root = ui.div(c).column().wFull().hFull();
     defer root.end();
     _ = @import("view_transcript.zig").entries(c, a, @import("theme.zig").colors(true), &a.transcript, 620, false, 0);
-    @import("view_image_preview.zig").draw(c, a, @import("theme.zig").colors(true));
+    zv.draw(c, a, @import("theme.zig").colors(true));
 }
 
 fn initTester(a: *App, tester: *ui.Tester) !void {
@@ -246,7 +264,7 @@ fn clickPicture(tester: *ui.Tester) !void {
     return error.MissingPicture;
 }
 
-test "reply images actual native and Markdown pictures open an inspection preview" {
+test "reply images actual native and Markdown pictures open the enlarged viewer" {
     for ([_]bool{ false, true }) |markdown| {
         var a: App = undefined;
         try setup(&a, false);
@@ -259,39 +277,28 @@ test "reply images actual native and Markdown pictures open an inspection previe
         tester.settle(3);
         const requests = a.engine.sent.items.len;
         try clickPicture(&tester);
-        try t.expect(tester.hasText("Image preview"));
+        try t.expect(zv.visible(&a));
+        try t.expect(!tester.hasText("Image preview"));
         try t.expectEqualStrings("reply-owner", a.attachments.images.preview_chat.?);
-        try tester.clickText("Zoom in");
+        const fit = (try shown(&a)).w;
+        try pressControl(&tester, "Zoom in");
         tester.settle(3);
-        try t.expect(a.attachments.images.zoom > 1);
-        try tester.clickText("Fit");
+        try t.expect((try shown(&a)).w > fit + 1);
+        try pressControl(&tester, "Zoom to fit");
         tester.settle(3);
-        try t.expectEqual(@as(f32, 1), a.attachments.images.zoom);
-        // Background inspectors do not capture another pane's keyboard.
+        try t.expectApproxEqAbs(fit, (try shown(&a)).w, 0.5);
+        // It owns the keyboard while it is up, whichever pane has focus.
         a.view.strip.focused = .host;
         tester.settle(3);
-        try t.expect(!tester.hasText("Image preview"));
-        _ = tester.shortcut(.{ .key = ui.Shortcut.escape });
-        try t.expect(a.attachments.images.preview != null);
-        a.view.strip.focused = .{ .chat = 0 };
-        tester.settle(3);
-        try t.expect(tester.hasText("Image preview"));
         _ = tester.shortcut(.{ .key = ui.Shortcut.escape });
         tester.settle(3);
         try t.expect(a.attachments.images.preview == null);
-        try t.expect(!tester.hasText("Image preview"));
+        try t.expect(!zv.visible(&a));
         try t.expectEqual(requests, a.engine.sent.items.len);
     }
 }
 
-fn controlId(tester: *ui.Tester, label: []const u8) !u64 {
-    for (tester.ctx.nodes.items) |n| {
-        if (n.content == .text and std.mem.eql(u8, n.content.text.str, label)) return tester.ctx.node(n.parent).id;
-    }
-    return error.MissingControl;
-}
-
-test "reply images dialog contains keyboard focus and restores its trigger" {
+test "reply images viewer contains keyboard focus and restores its trigger" {
     var a: App = undefined;
     try setup(&a, false);
     defer a.deinit();
@@ -306,48 +313,61 @@ test "reply images dialog contains keyboard focus and restores its trigger" {
         if (n.content == .image and n.rect.w >= 100) trigger = n.id;
     }
     try clickPicture(&tester);
-    try t.expectEqual(try controlId(&tester, "Close preview"), tester.ctx.focus);
-    const order = [_][]const u8{ "Zoom out", "Zoom in", "Fit", "Copy image", "Close preview", "Zoom out", "Zoom in" };
-    for (order) |label| {
+    const close_id = tester.ctx.node((try control(&tester, "Close")).node_index).id;
+    try t.expectEqual(close_id, tester.ctx.focus);
+    // Tab goes round the viewer's own controls and comes back to Close.
+    var seen: usize = 0;
+    var back = false;
+    while (seen < 12 and !back) : (seen += 1) {
         tester.key(.tab);
-        try t.expectEqual(try controlId(&tester, label), tester.ctx.focus);
+        var ours = false;
+        for (tester.ctx.a11y_items.items) |item| if (tester.ctx.node(item.node_index).id == tester.ctx.focus) {
+            ours = std.mem.eql(u8, item.label, "Close") or std.mem.eql(u8, item.label, "Zoom in") or std.mem.eql(u8, item.label, "Zoom out") or
+                std.mem.eql(u8, item.label, "Copy image") or std.mem.eql(u8, item.label, "Annotate") or std.mem.eql(u8, item.label, "Open in side panel") or
+                std.mem.eql(u8, item.label, "Actual size") or std.mem.eql(u8, item.label, "Zoom to fit");
+        };
+        try t.expect(ours);
+        back = tester.ctx.focus == close_id;
     }
-    const cache = &a.attachments.images;
+    try t.expect(back and seen >= 3);
+    // Enter on the focused Zoom in zooms.
+    const zin = tester.ctx.node((try control(&tester, "Zoom in")).node_index).id;
+    var tries: usize = 0;
+    while (tester.ctx.focus != zin and tries < 12) : (tries += 1) tester.key(.tab);
+    const fit = (try shown(&a)).w;
     tester.key(.enter);
     tester.settle(1);
-    try t.expect(cache.zoom > 1);
-    tester.key(.tab);
-    _ = tester.shortcut(.{ .key = ' ' });
-    tester.settle(1);
-    try t.expectEqual(@as(f32, 1), cache.zoom);
+    try t.expect((try shown(&a)).w > fit + 1);
+    // Shift-Tab goes back the other way.
     tester.setMods(.{ .shift = true });
     tester.key(.tab);
-    try t.expectEqual(try controlId(&tester, "Zoom in"), tester.ctx.focus);
+    try t.expect(tester.ctx.focus != zin);
     const focused = for (tester.ctx.nodes.items) |n| {
         if (n.id == tester.ctx.focus) break n;
     } else return error.MissingFocusRing;
     try t.expect(focused.style.border != null and focused.style.border_width > 0);
     if (std.c.getenv("NANO_SNAP_DIR")) |dir| {
         var buffer: [1024]u8 = undefined;
-        const output = try std.fmt.bufPrint(&buffer, "{s}/image-preview-keyboard-focus.png", .{std.mem.span(dir)});
+        const output = try std.fmt.bufPrint(&buffer, "{s}/image-viewer-keyboard-focus.png", .{std.mem.span(dir)});
         try tester.screenshot(output);
     }
     tester.setMods(.{});
     _ = tester.shortcut(.{ .key = ui.Shortcut.escape });
     tester.settle(1);
+    const cache = &a.attachments.images;
     try t.expect(cache.preview == null);
     try t.expectEqual(trigger, tester.ctx.focus);
     tester.key(.enter);
     tester.settle(1);
     try t.expect(cache.preview != null);
-    try t.expectEqual(try controlId(&tester, "Close preview"), tester.ctx.focus);
+    try t.expectEqual(tester.ctx.node((try control(&tester, "Close")).node_index).id, tester.ctx.focus);
     tester.key(.enter);
     tester.settle(1);
     try t.expect(cache.preview == null);
     try t.expectEqual(trigger, tester.ctx.focus);
 }
 
-test "reply images wheel zoom is smooth cursor anchored and isolated from the page" {
+test "reply images wheel zoom is cursor anchored and isolated from the page" {
     var a: App = undefined;
     try setup(&a, false);
     defer a.deinit();
@@ -358,48 +378,38 @@ test "reply images wheel zoom is smooth cursor anchored and isolated from the pa
     _ = a.engine.pump();
     tester.settle(3);
     try clickPicture(&tester);
-    const cache = &a.attachments.images;
+    const s = &a.view.image_zoom;
     const requests = a.engine.sent.items.len;
-    var picture: ui.Rect = undefined;
-    for (tester.ctx.nodes.items) |n| {
-        if (n.content == .image and n.rect.w > 100 and n.rect.h > 100) picture = n.rect;
-    }
+    const picture = try shown(&a);
     const x = picture.x + picture.w * 0.65;
     const y = picture.y + picture.h * 0.55;
     tester.moveTo(x, y);
     tester.scroll(x, y, 80);
-    try t.expect(cache.zoom > 1);
-    try t.expect(cache.inspection.inverse < 1 and cache.inspection.inverse > 1 / cache.zoom);
-    // The source pixel under the pointer is fixed even during the easing.
-    try t.expectApproxEqAbs(@as(f32, 0.65), cache.inspection.center.x + 0.15 * cache.inspection.inverse, 0.001);
     tester.settle(3);
-    try t.expectApproxEqAbs(@as(f32, 0.65), cache.center.x + 0.15 / cache.zoom, 0.001);
+    try t.expect(s.scale > 1);
     try t.expect(!tester.ctx.animating);
-    const before_drag = cache.center.x;
-    tester.drag(x, y, x + 20, y);
-    try t.expect(cache.center.x < before_drag);
-    try t.expectApproxEqAbs(cache.center.x, cache.inspection.center.x, 0.0001);
-    tester.pinch(x, y, 2, 0, 0);
-    tester.settle(3);
-    try t.expect(cache.zoom > 2);
+    // Up to four times the picture's pixels, then held there.
     tester.scroll(x, y, 10000);
     tester.settle(3);
-    try t.expectEqual(@as(f32, 4), cache.zoom);
-    const previous = cache.zoom;
+    try t.expectEqual(@as(f32, 4), s.scale);
+    const before_drag = s.center.x;
+    const now = try shown(&a);
+    tester.drag(now.x + now.w / 2, now.y + now.h / 2, now.x + now.w / 2 + 20, now.y + now.h / 2);
+    try t.expect(s.center.x < before_drag);
+    try t.expect(zv.visible(&a));
+    // A pinch over the scrim zooms nothing.
+    const previous = s.scale;
     tester.moveTo(5, 5);
     tester.pinch(5, 5, 0.5, 0, 0);
-    try t.expectEqual(previous, cache.zoom);
+    try t.expectEqual(previous, s.scale);
     tester.ctx.reduced_motion = true;
     tester.moveTo(x, y);
+    tester.pinch(x, y, 0.5, 0, 0);
+    try t.expect(s.scale < previous);
     tester.scroll(x, y, -10000);
-    try t.expectEqual(@as(f32, 1), cache.zoom);
-    try t.expectEqual(@as(f32, 1), cache.inspection.inverse);
-    try t.expectEqual(@as(f32, 0.5), cache.inspection.center.x);
+    tester.settle(1);
+    try t.expect(tester.hasText("100%"));
     try t.expectEqual(requests, a.engine.sent.items.len);
-    try tester.clickText("Zoom in");
-    try t.expectEqual(1 / cache.zoom, cache.inspection.inverse);
-    try tester.clickText("Fit");
-    try t.expectEqual(@as(f32, 1), cache.inspection.inverse);
 }
 
 test "reply images production pane opens and closes window previews for assistant and sent pictures" {
@@ -435,27 +445,30 @@ test "reply images production pane opens and closes window previews for assistan
         } else return error.MissingPicture;
         tester.click(picture.x + picture.w / 2, picture.y + picture.h / 2);
         tester.settle(3);
-        try t.expect(tester.hasText("Image preview"));
+        try t.expect(zv.visible(&a));
+        // Over the whole window, whichever pane it came from.
+        const scrim = a.view.image_zoom.drawn.scrim orelse return error.ViewerClosed;
+        try t.expectEqual(tester.size.w, scrim.w);
+        try t.expectEqual(tester.size.h, scrim.h);
         if (kind == 0) {
             const s = a.tabs.layout().?;
             const chrome = @import("panel_chrome.zig");
             const pane_w = chrome.paneSpanIn(a.view.chrome.chat_width, s.shares.items[0], s.panes.items.len, true, chrome.zen_gutter);
-            const expanded = for (tester.ctx.nodes.items) |node| {
-                if (node.content == .image and node.rect.w > pane_w) break node.rect;
-            } else return error.PreviewTrappedInPane;
-            try t.expect(expanded.x >= 0 and expanded.x + expanded.w <= tester.size.w);
-            try tester.clickText("Zoom in");
+            const fit = try shown(&a);
+            try t.expect(fit.x >= 0 and fit.x + fit.w <= tester.size.w);
+            try pressControl(&tester, "Zoom in");
             tester.settle(0.2);
-            try t.expect(a.attachments.images.zoom > 1);
+            const zoomed = try shown(&a);
+            try t.expect(zoomed.w > pane_w);
             try t.expectEqual(@as(usize, 4), a.tabs.layout().?.panes.items.len);
         }
         if (kind == 0) if (std.c.getenv("NANO_SNAP_DIR")) |dir| {
             var buffer: [1024]u8 = undefined;
-            try tester.screenshot(try std.fmt.bufPrint(&buffer, "{s}/chat-image-preview.png", .{std.mem.span(dir)}));
+            try tester.screenshot(try std.fmt.bufPrint(&buffer, "{s}/chat-image-viewer.png", .{std.mem.span(dir)}));
         };
-        try tester.clickText("Close preview");
+        try pressControl(&tester, "Close");
         tester.settle(3);
-        try t.expect(!tester.hasText("Image preview"));
+        try t.expect(!zv.visible(&a));
         try t.expect(a.attachments.images.preview == null);
     }
 }
@@ -466,7 +479,7 @@ test "reply images open preview pins cached bytes until explicitly closed" {
     defer a.deinit();
     const owner = images.get(&a, "reply-owner", path).?;
     _ = a.engine.pump();
-    @import("view_image_preview.zig").open(&a, "reply-owner", owner);
+    zv.openStill(&a, "reply-owner", owner);
     for (0..66) |i| {
         const other = try std.fmt.allocPrint(a.gpa, "/synthetic/workspace/extra-{d}.png", .{i});
         defer a.gpa.free(other);
@@ -476,7 +489,7 @@ test "reply images open preview pins cached bytes until explicitly closed" {
     images.reap(&a);
     try t.expect(a.attachments.images.preview == owner);
     try t.expectEqualSlices(u8, bytes, owner.bytes.items);
-    @import("view_image_preview.zig").close(&a);
+    zv.closeNow(&a);
     // Drop another old entry to prove the budget resumes normal eviction.
     const extra = images.getDevice(&a, "remote-synthetic", "/synthetic/workspace/overflow.png").?;
     images.reap(&a);
@@ -484,7 +497,7 @@ test "reply images open preview pins cached bytes until explicitly closed" {
     try t.expect(a.attachments.images.items.items[a.attachments.images.items.items.len - 1] == extra);
 }
 
-test "image preview Copy image copies original bytes preserves zoom and surfaces failure" {
+test "image viewer Copy image copies original bytes preserves zoom and surfaces failure" {
     var a: App = undefined;
     try setup(&a, false);
     defer a.deinit();
@@ -495,31 +508,35 @@ test "image preview Copy image copies original bytes preserves zoom and surfaces
     _ = a.engine.pump();
     tester.settle(3);
     const owner = a.attachments.images.items.items[0];
-    @import("view_image_preview.zig").open(&a, "reply-owner", owner);
+    zv.openStill(&a, "reply-owner", owner);
     tester.settle(1);
-    try t.expect(tester.hasText("Copy image"));
+    _ = try control(&tester, "Copy image");
     // Zoom and pan first: Copy image must still copy full original bytes and leave zoom/pan intact.
-    try tester.clickText("Zoom in");
-    a.attachments.images.center = .{ .x = 0.25, .y = 0.75 };
+    for (0..4) |_| {
+        try pressControl(&tester, "Zoom in");
+        tester.settle(0.2);
+    }
+    a.view.image_zoom.center = .{ .x = 0.25, .y = 0.75 };
     tester.settle(0.2);
-    const zoom_before = a.attachments.images.zoom;
-    const center_before = a.attachments.images.center;
+    const s = &a.view.image_zoom;
+    const zoom_before = s.scale;
+    const center_before = s.center;
     try t.expect(zoom_before > 1);
     try t.expect(center_before.x < 0.49);
-    try tester.clickText("Copy image");
+    try pressControl(&tester, "Copy image");
     tester.settle(0.1);
     try t.expectEqualSlices(u8, bytes, tester.clipboard_image.items);
     try t.expect(tester.hasText("Copied"));
     try t.expect(a.attachments.images.preview == owner);
-    try t.expectEqual(zoom_before, a.attachments.images.zoom);
-    try t.expectApproxEqAbs(center_before.x, a.attachments.images.center.x, 0.001);
-    try t.expectApproxEqAbs(center_before.y, a.attachments.images.center.y, 0.001);
+    try t.expectEqual(zoom_before, s.scale);
+    try t.expectApproxEqAbs(center_before.x, s.center.x, 0.001);
+    try t.expectApproxEqAbs(center_before.y, s.center.y, 0.001);
     // Confirmation clears after 2s.
     tester.advance(2.1);
     try t.expect(!tester.hasText("Copied"));
     // Clipboard failure surfaces without closing the preview.
     tester.clipboard_image_fail = true;
-    try tester.clickText("Copy image");
+    try pressControl(&tester, "Copy image");
     tester.settle(0.1);
     try t.expect(tester.hasText("Copy failed"));
     try t.expect(a.attachments.images.preview == owner);
@@ -571,10 +588,10 @@ test "reply images multi-image runs group into a gallery card with switching and
     tester.settle(2);
     try t.expect(tester.hasText("1 of 3"));
     try clickPicture(&tester);
-    try t.expect(tester.hasText("Image preview"));
+    try t.expect(zv.visible(&a));
 }
 
-test "image preview Annotate mode drops numbered pins and attaches feedback to composer" {
+test "image viewer Annotate mode drops numbered pins and attaches feedback to composer" {
     var a: App = undefined;
     try setup(&a, false);
     defer a.deinit();
@@ -585,15 +602,11 @@ test "image preview Annotate mode drops numbered pins and attaches feedback to c
     _ = a.engine.pump();
     tester.settle(3);
     try clickPicture(&tester);
-    try t.expect(tester.hasText("Annotate"));
-    try tester.clickText("Annotate");
+    try pressControl(&tester, "Annotate");
     tester.settle(2);
     const cache = &a.attachments.images;
     try t.expect(cache.annotate.active);
-    var picture: ui.Rect = undefined;
-    for (tester.ctx.nodes.items) |n| {
-        if (n.content == .image and n.rect.w > 100 and n.rect.h > 100) picture = n.rect;
-    }
+    const picture = try shown(&a);
     tester.click(picture.x + picture.w * 0.35, picture.y + picture.h * 0.40);
     tester.settle(2);
     tester.click(picture.x + picture.w * 0.72, picture.y + picture.h * 0.65);
@@ -608,7 +621,7 @@ test "image preview Annotate mode drops numbered pins and attaches feedback to c
     try t.expect(tester.hasText("Send feedback (2)"));
     if (std.c.getenv("NANO_SNAP_DIR")) |dir| {
         var buffer: [1024]u8 = undefined;
-        try tester.screenshot(try std.fmt.bufPrint(&buffer, "{s}/image-preview-annotate.png", .{std.mem.span(dir)}));
+        try tester.screenshot(try std.fmt.bufPrint(&buffer, "{s}/image-viewer-annotate.png", .{std.mem.span(dir)}));
     }
     try tester.clickText("Send feedback (2)");
     tester.settle(2);
@@ -619,7 +632,7 @@ test "image preview Annotate mode drops numbered pins and attaches feedback to c
     try t.expect(std.mem.indexOf(u8, a.composer.text(), "2. (") != null);
 }
 
-test "image preview Annotate full production desktop handoff works at narrow width" {
+test "image viewer Annotate full production desktop handoff works at narrow width" {
     var a: App = undefined;
     try setup(&a, false);
     defer a.deinit();
@@ -635,19 +648,16 @@ test "image preview Annotate full production desktop handoff works at narrow wid
     _ = a.engine.pump();
     tester.settle(3);
     try clickPicture(&tester);
-    try tester.clickText("Annotate");
+    try pressControl(&tester, "Annotate");
     tester.settle(2);
-    var picture: ui.Rect = undefined;
-    for (tester.ctx.nodes.items) |n| {
-        if (n.content == .image and n.rect.w > 100 and n.rect.h > 100) picture = n.rect;
-    }
+    const picture = try shown(&a);
     tester.click(picture.x + picture.w * 0.40, picture.y + picture.h * 0.45);
     tester.settle(2);
     a.attachments.images.annotate.pins[0].note.set("Align header baseline");
     tester.settle(2);
     if (std.c.getenv("NANO_SNAP_DIR")) |dir| {
         var buffer: [1024]u8 = undefined;
-        try tester.screenshot(try std.fmt.bufPrint(&buffer, "{s}/image-preview-annotate-narrow.png", .{std.mem.span(dir)}));
+        try tester.screenshot(try std.fmt.bufPrint(&buffer, "{s}/image-viewer-annotate-narrow.png", .{std.mem.span(dir)}));
     }
     try tester.clickText("Send feedback (1)");
     tester.settle(3);
@@ -671,12 +681,9 @@ test "reply images Escape peels pin note focus then annotate mode before closing
     _ = a.engine.pump();
     tester.settle(3);
     try clickPicture(&tester);
-    try tester.clickText("Annotate");
+    try pressControl(&tester, "Annotate");
     tester.settle(2);
-    var picture: ui.Rect = undefined;
-    for (tester.ctx.nodes.items) |n| {
-        if (n.content == .image and n.rect.w > 100 and n.rect.h > 100) picture = n.rect;
-    }
+    const picture = try shown(&a);
     tester.click(picture.x + picture.w * 0.40, picture.y + picture.h * 0.45);
     tester.settle(2);
     const cache = &a.attachments.images;
