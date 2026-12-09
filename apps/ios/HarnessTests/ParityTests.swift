@@ -818,4 +818,101 @@ final class ParityTests: XCTestCase {
             XCTAssertEqual(got.rawValue, c["expect"] as? String, name)
         }
     }
+
+    // MARK: Haptic landings (vectors/haptic-landings.json; nanoui's detents.zig runs the same cases)
+
+    private func floats(_ value: Any?) throws -> [Float] {
+        try XCTUnwrap(value as? [NSNumber], "a list of numbers").map(\.floatValue)
+    }
+
+    /// A vector index: a number, or null for none.
+    private func index(_ value: Any?) throws -> Int? {
+        if value is NSNull { return nil }
+        return try XCTUnwrap(value as? NSNumber, "an index or null").intValue
+    }
+
+    private func landingInput(_ value: Any?) throws -> HapticLanding.Input {
+        switch value as? String {
+        case "drag": return .drag
+        case "other": return .other
+        default:
+            XCTFail("input is \"drag\" or \"other\", not \(value ?? "nil")")
+            throw CocoaError(.coderInvalidValue)
+        }
+    }
+
+    /// Feeds each case's frames to a fresh rule: `step` applies one frame and answers (fired, at).
+    private func runLandings(_ cases: [[String: Any]], kind: String,
+                             reset: () -> Void,
+                             step: ([String: Any], HapticLanding.Input) throws -> (Int?, Int?)) throws -> Int {
+        var checked = 0
+        for c in cases {
+            let name = "\(kind): \(c["name"] as? String ?? "?")"
+            reset()
+            let frames = try XCTUnwrap(c["frames"] as? [[String: Any]], name)
+            XCTAssertFalse(frames.isEmpty, name)
+            for (n, frame) in frames.enumerated() {
+                if frame["reset"] as? Bool == true {
+                    reset()
+                    continue
+                }
+                let (fired, at) = try step(frame, try landingInput(frame["input"]))
+                XCTAssertEqual(fired, try index(frame["fire"]), "\(name), frame \(n): fire")
+                if let want = frame["at"] {
+                    XCTAssertEqual(at, try index(want), "\(name), frame \(n): at")
+                }
+                checked += 1
+            }
+        }
+        return checked
+    }
+
+    func testHapticLandingsMatchTheSharedVector() throws {
+        let vector = try load("vectors/haptic-landings.json")
+        XCTAssertEqual(Set(vector.keys), ["about", "detents", "steps", "zones"],
+                       "a new kind of landing needs a runner here")
+        var checked = 0
+
+        var detents = HapticLanding.Detents()
+        for c in try rows(vector, "detents") {
+            let targets = try floats(c["targets"])
+            let options = HapticLanding.Detents.Options(
+                radius: try XCTUnwrap(c["radius"] as? NSNumber).floatValue,
+                hysteresis: try XCTUnwrap(c["hysteresis"] as? NSNumber).floatValue)
+            checked += try runLandings([c], kind: "detents", reset: { detents.reset() }) { frame, input in
+                let value = try XCTUnwrap(frame["value"] as? NSNumber).floatValue
+                let fired = detents.update(value, targets: targets, options: options, input: input)
+                return (fired, detents.at)
+            }
+        }
+
+        var steps = HapticLanding.Steps()
+        for c in try rows(vector, "steps") {
+            let edges = try floats(c["edges"])
+            let hysteresis = try XCTUnwrap(c["hysteresis"] as? NSNumber).floatValue
+            checked += try runLandings([c], kind: "steps", reset: { steps.reset() }) { frame, input in
+                let value = try XCTUnwrap(frame["value"] as? NSNumber).floatValue
+                return (steps.update(value, edges: edges, hysteresis: hysteresis, input: input), steps.at)
+            }
+        }
+
+        var zones = HapticLanding.Zones()
+        for c in try rows(vector, "zones") {
+            let rects = try XCTUnwrap(c["rects"] as? [[NSNumber]]).map { r in
+                HapticLanding.Rect(x: r[0].floatValue, y: r[1].floatValue, w: r[2].floatValue, h: r[3].floatValue)
+            }
+            let hysteresis = try XCTUnwrap(c["hysteresis"] as? NSNumber).floatValue
+            checked += try runLandings([c], kind: "zones", reset: { zones.reset() }) { frame, input in
+                let point = HapticLanding.Point(x: try XCTUnwrap(frame["x"] as? NSNumber).floatValue,
+                                                y: try XCTUnwrap(frame["y"] as? NSNumber).floatValue)
+                return (zones.update(point, rects: rects, hysteresis: hysteresis, input: input), zones.at)
+            }
+        }
+
+        let frames = ["detents", "steps", "zones"].flatMap { (vector[$0] as? [[String: Any]]) ?? [] }
+            .flatMap { ($0["frames"] as? [[String: Any]]) ?? [] }
+            .filter { $0["reset"] as? Bool != true }
+        XCTAssertGreaterThan(frames.count, 0)
+        XCTAssertEqual(checked, frames.count, "every frame of the vector ran")
+    }
 }

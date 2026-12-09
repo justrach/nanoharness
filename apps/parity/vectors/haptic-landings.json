@@ -1,0 +1,162 @@
+{
+  "about": "When a drag has landed, so a haptic plays once per landing (nanoui's haptics.Detents, Steps and Zones; the iOS app's HapticLanding). Each case starts as after reset: its first frame is where the drag starts and never fires. A frame {\"reset\": true} starts a new drag. 'input' is 'drag' or 'other' (a programmatic move, a key, a spring settling: never fires). 'fire' is the index landed on in that frame, or null; 'at', where given, is where the value is after the frame. Values are exact in binary floating point, so 32- and 64-bit implementations agree on every edge.",
+  "detents": [
+    {
+      "name": "entering a target fires once; resting in it never again",
+      "targets": [0.25, 0.5, 0.75], "radius": 0.0625, "hysteresis": 0.03125,
+      "frames": [
+        { "value": 0.125, "input": "drag", "fire": null },
+        { "value": 0.375, "input": "drag", "fire": null },
+        { "value": 0.4375, "input": "drag", "fire": 1 },
+        { "value": 0.46875, "input": "drag", "fire": null },
+        { "value": 0.5, "input": "drag", "fire": null },
+        { "value": 0.53125, "input": "drag", "fire": null, "at": 1 }
+      ]
+    },
+    {
+      "name": "leaving past the hysteresis and coming back fires again",
+      "targets": [0.25, 0.5, 0.75], "radius": 0.0625, "hysteresis": 0.03125,
+      "frames": [
+        { "value": 0.125, "input": "drag", "fire": null },
+        { "value": 0.5, "input": "drag", "fire": 1 },
+        { "value": 0.375, "input": "drag", "fire": null, "at": null },
+        { "value": 0.5, "input": "drag", "fire": 1 }
+      ]
+    },
+    {
+      "name": "jitter over the edge stays quiet until the value is past the band",
+      "targets": [0.25, 0.5, 0.75], "radius": 0.0625, "hysteresis": 0.03125,
+      "frames": [
+        { "value": 0.375, "input": "drag", "fire": null },
+        { "value": 0.4375, "input": "drag", "fire": 1 },
+        { "value": 0.421875, "input": "drag", "fire": null },
+        { "value": 0.4375, "input": "drag", "fire": null },
+        { "value": 0.40625, "input": "drag", "fire": null, "at": 1 },
+        { "value": 0.4375, "input": "drag", "fire": null },
+        { "value": 0.40234375, "input": "drag", "fire": null, "at": null },
+        { "value": 0.4375, "input": "drag", "fire": 1 }
+      ]
+    },
+    {
+      "name": "a neighbour takes over only when it is clearly nearer",
+      "targets": [0, 0.125], "radius": 0.09375, "hysteresis": 0.03125,
+      "frames": [
+        { "value": -1, "input": "drag", "fire": null },
+        { "value": 0, "input": "drag", "fire": 0 },
+        { "value": 0.0625, "input": "drag", "fire": null },
+        { "value": 0.078125, "input": "drag", "fire": null, "at": 0 },
+        { "value": 0.09375, "input": "drag", "fire": 1 },
+        { "value": 0.125, "input": "drag", "fire": null },
+        { "value": 0.03125, "input": "drag", "fire": 0 }
+      ]
+    },
+    {
+      "name": "targets closer than the hysteresis still each land",
+      "targets": [0, 0.0078125], "radius": 0.005859375, "hysteresis": 0.03125,
+      "frames": [
+        { "value": -1, "input": "drag", "fire": null },
+        { "value": 0, "input": "drag", "fire": 0 },
+        { "value": 0.0078125, "input": "drag", "fire": 1 },
+        { "value": 0, "input": "drag", "fire": 0 }
+      ]
+    },
+    {
+      "name": "where radii overlap the nearer target is entered; on a tie the first",
+      "targets": [0, 0.5], "radius": 0.375, "hysteresis": 0.0625,
+      "frames": [
+        { "value": -1, "input": "drag", "fire": null },
+        { "value": 0.375, "input": "drag", "fire": 1 },
+        { "reset": true },
+        { "value": -1, "input": "drag", "fire": null },
+        { "value": 0.25, "input": "drag", "fire": 0 }
+      ]
+    },
+    {
+      "name": "moves that aren't drags never fire, and a drag starting on a target doesn't either",
+      "targets": [0.25, 0.5, 0.75], "radius": 0.0625, "hysteresis": 0.03125,
+      "frames": [
+        { "value": 0.125, "input": "other", "fire": null },
+        { "value": 0.25, "input": "other", "fire": null },
+        { "value": 0.5, "input": "other", "fire": null },
+        { "value": 0.75, "input": "other", "fire": null },
+        { "value": 0.5, "input": "other", "fire": null, "at": 1 },
+        { "value": 0.5, "input": "drag", "fire": null },
+        { "value": 0.515625, "input": "drag", "fire": null },
+        { "value": 0.75, "input": "drag", "fire": 2 }
+      ]
+    },
+    {
+      "name": "an end stop is a target of radius zero at the clamp",
+      "targets": [0.125, 0.875], "radius": 0, "hysteresis": 0.03125,
+      "frames": [
+        { "value": 0.5, "input": "drag", "fire": null },
+        { "value": 0.125, "input": "drag", "fire": 0 },
+        { "value": 0.125, "input": "drag", "fire": null },
+        { "value": 0.140625, "input": "drag", "fire": null, "at": 0 },
+        { "value": 0.125, "input": "drag", "fire": null },
+        { "value": 0.171875, "input": "drag", "fire": null, "at": null },
+        { "value": 0.125, "input": "drag", "fire": 0 },
+        { "value": 0.875, "input": "drag", "fire": 1 }
+      ]
+    },
+    {
+      "name": "a reset forgets the last drag's target",
+      "targets": [0, 0.0625], "radius": 0.046875, "hysteresis": 0.015625,
+      "frames": [
+        { "value": -1, "input": "drag", "fire": null },
+        { "value": 0, "input": "drag", "fire": 0 },
+        { "reset": true },
+        { "value": 0.0390625, "input": "drag", "fire": null, "at": 1 },
+        { "value": 0.0625, "input": "drag", "fire": null }
+      ]
+    }
+  ],
+  "steps": [
+    {
+      "name": "each crossing into a slot fires once; the band holds on an edge",
+      "edges": [50, 150, 250], "hysteresis": 4,
+      "frames": [
+        { "value": 10, "input": "drag", "fire": null, "at": 0 },
+        { "value": 40, "input": "drag", "fire": null },
+        { "value": 53.5, "input": "drag", "fire": null, "at": 0 },
+        { "value": 54, "input": "drag", "fire": 1 },
+        { "value": 49, "input": "drag", "fire": null },
+        { "value": 51, "input": "drag", "fire": null },
+        { "value": 46.5, "input": "drag", "fire": null, "at": 1 },
+        { "value": 45.5, "input": "drag", "fire": 0 },
+        { "value": 300, "input": "drag", "fire": 3 },
+        { "value": 400, "input": "drag", "fire": null }
+      ]
+    },
+    {
+      "name": "not a drag, or a drag's first value, never fires; an edge belongs to the slot above",
+      "edges": [50, 150], "hysteresis": 4,
+      "frames": [
+        { "value": 100, "input": "drag", "fire": null },
+        { "value": 10, "input": "other", "fire": null },
+        { "value": 200, "input": "other", "fire": null, "at": 2 },
+        { "value": 100, "input": "drag", "fire": 1 },
+        { "reset": true },
+        { "value": 50, "input": "drag", "fire": null, "at": 1 }
+      ]
+    }
+  ],
+  "zones": [
+    {
+      "name": "entering a drop target fires once; every edge holds by the hysteresis",
+      "rects": [[600, 40, 200, 500], [0, 560, 560, 200]], "hysteresis": 6,
+      "frames": [
+        { "x": 300, "y": 300, "input": "drag", "fire": null },
+        { "x": 601, "y": 300, "input": "drag", "fire": 0 },
+        { "x": 599, "y": 300, "input": "drag", "fire": null },
+        { "x": 596, "y": 300, "input": "drag", "fire": null, "at": 0 },
+        { "x": 590, "y": 300, "input": "drag", "fire": null, "at": null },
+        { "x": 610, "y": 300, "input": "drag", "fire": 0 },
+        { "x": 300, "y": 600, "input": "drag", "fire": 1 },
+        { "x": 300, "y": 557, "input": "drag", "fire": null, "at": 1 },
+        { "x": 300, "y": 765, "input": "drag", "fire": null, "at": 1 },
+        { "x": 700, "y": 300, "input": "other", "fire": null, "at": 0 }
+      ]
+    }
+  ]
+}
