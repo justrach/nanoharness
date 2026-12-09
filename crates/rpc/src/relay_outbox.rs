@@ -97,6 +97,9 @@ fn is_bulk(frame: &[u8]) -> bool {
 #[derive(Default)]
 pub(crate) struct Lanes {
     control: VecDeque<Vec<u8>>,
+    /// Control frames that must follow every queued frame to one
+    /// connection (a connection's closing error), as (connection, frame).
+    finals: VecDeque<(String, Vec<u8>)>,
     streams: HashMap<StreamKey, VecDeque<Vec<u8>>>,
     /// Streams holding frames, in turn order.
     order: VecDeque<StreamKey>,
@@ -113,6 +116,16 @@ impl Lanes {
             return false;
         }
         self.control.push_back(frame);
+        true
+    }
+
+    /// Queue a frame to go to `to` after every frame queued for it so far;
+    /// false if the control lane is full.
+    pub(crate) fn push_after_conn(&mut self, to: &str, frame: Vec<u8>) -> bool {
+        if self.control.len() + self.finals.len() >= CONTROL_MAX {
+            return false;
+        }
+        self.finals.push_back((to.to_string(), frame));
         true
     }
 
@@ -147,7 +160,7 @@ impl Lanes {
     }
 
     pub(crate) fn is_empty(&self) -> bool {
-        self.control.is_empty() && self.order.is_empty()
+        self.control.is_empty() && self.finals.is_empty() && self.order.is_empty()
     }
 
     /// The next frame to write, or `None` if nothing may go now. Bulk goes
@@ -155,6 +168,14 @@ impl Lanes {
     pub(crate) fn pick(&mut self, bulk_gate_open: bool) -> Option<Vec<u8>> {
         if let Some(frame) = self.control.pop_front() {
             return Some(frame);
+        }
+        // A connection's last frame goes once nothing else waits for it.
+        if let Some(at) = self
+            .finals
+            .iter()
+            .position(|(to, _)| !self.order.iter().any(|key| &key.to == to))
+        {
+            return self.finals.remove(at).map(|(_, frame)| frame);
         }
         let head = |lanes: &Self, bulk: bool| {
             lanes.order.iter().position(|key| {
@@ -248,6 +269,23 @@ impl HostOutbox {
             self.readable.notify_one();
         } else {
             tracing::warn!("device-room: control lane full; dropping a control frame");
+        }
+        queued
+    }
+
+    /// Queue `frame` for connection `to` after every frame already queued
+    /// for it, without waiting. False if it was dropped.
+    pub(crate) fn after_conn(&self, to: &str, frame: Vec<u8>) -> bool {
+        let mut state = lock(&self.state);
+        if state.closed {
+            return false;
+        }
+        let queued = state.lanes.push_after_conn(to, frame);
+        drop(state);
+        if queued {
+            self.readable.notify_one();
+        } else {
+            tracing::warn!("device-room: control lane full; dropping a closing frame");
         }
         queued
     }
@@ -426,6 +464,23 @@ mod tests {
         // The other streams' small frames went ahead of the bulk one.
         assert_eq!(out[0].0, 2);
         assert_eq!(out[1], (1, SMALL + 2));
+    }
+
+    #[test]
+    fn a_closing_frame_follows_every_frame_queued_for_its_connection() {
+        let mut lanes = Lanes::default();
+        push(&mut lanes, "a", frame(1, BIG));
+        push(&mut lanes, "a", frame(2, SMALL));
+        push(&mut lanes, "b", frame(3, SMALL));
+        assert!(lanes.push_after_conn("a", b"closing a".to_vec()));
+        assert!(lanes.push_after_conn("c", b"closing c".to_vec()));
+        let out: Vec<Vec<u8>> = std::iter::from_fn(|| lanes.pick(true)).collect();
+        let at = |needle: &[u8]| out.iter().position(|f| f == needle).unwrap();
+        // Nothing waits for "c": its closing frame goes at once.
+        assert_eq!(out[0], b"closing c");
+        assert_eq!(*out.last().unwrap(), b"closing a".to_vec());
+        assert!(at(b"closing a") > at(&frame(1, BIG)));
+        assert_eq!(out.len(), 5);
     }
 
     #[test]

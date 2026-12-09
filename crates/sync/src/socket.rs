@@ -53,18 +53,18 @@ struct DeliveryState {
     sent: u64,
     /// Fragment bytes the peer has answered for.
     acked: u64,
-    /// (ping sequence, `sent` when that ping went out), oldest first.
-    marks: VecDeque<(u64, u64)>,
+    /// (ping sequence, `sent` when that ping went out, when), oldest first:
+    /// the pings not answered yet.
+    marks: VecDeque<(u64, u64, tokio::time::Instant)>,
     pongs: u64,
-    /// When the first numbered ping went out.
-    first_ping: Option<tokio::time::Instant>,
 }
 
 /// Unanswered pings remembered; older ones are settled by later pongs.
 const MAX_MARKS: usize = 1 << 16;
-/// A socket whose first numbered ping has gone this long without any pong
-/// gives no delivery feedback (a peer that does not echo ping payloads).
-/// Long enough for a fragment to cross a 2 KiB/s uplink several times.
+/// A socket whose oldest unanswered numbered ping has waited this long gives
+/// no delivery feedback: a peer that never echoes ping payloads, or one that
+/// stopped answering while the socket still works. Long enough for a
+/// fragment to cross a 2 KiB/s uplink several times.
 pub const NO_FEEDBACK_AFTER: Duration = Duration::from_secs(10);
 
 impl Delivery {
@@ -75,14 +75,13 @@ impl Delivery {
         state.sent += bytes as u64;
         let seq = state.next_seq;
         state.next_seq += 1;
-        state
-            .first_ping
-            .get_or_insert_with(tokio::time::Instant::now);
         let sent = state.sent;
         if state.marks.len() == MAX_MARKS {
             state.marks.pop_front();
         }
-        state.marks.push_back((seq, sent));
+        state
+            .marks
+            .push_back((seq, sent, tokio::time::Instant::now()));
         seq.to_le_bytes().to_vec()
     }
 
@@ -92,7 +91,7 @@ impl Delivery {
         };
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let mut acked = None;
-        while let Some(&(mark, sent)) = state.marks.front() {
+        while let Some(&(mark, sent, _)) = state.marks.front() {
             if mark > seq {
                 break;
             }
@@ -122,17 +121,18 @@ impl Delivery {
             > 0
     }
 
-    /// Whether [`Self::unacked_bytes`] means anything at `now`: the peer has
-    /// answered a numbered ping, or its first one is younger than
-    /// [`NO_FEEDBACK_AFTER`] (the first pong may simply not be back yet).
-    /// False before any fragment went out, and for a peer that never answers:
-    /// senders must not wait on feedback that will not come.
+    /// Whether [`Self::unacked_bytes`] can be waited on at `now`: nothing is
+    /// unanswered, or the oldest unanswered ping is younger than
+    /// [`NO_FEEDBACK_AFTER`] (its pong may simply not be back yet). False
+    /// for a peer that never answers, and for one that stopped answering:
+    /// senders must not wait on feedback that will not come, however many
+    /// pongs came before.
     pub fn gives_feedback(&self, now: tokio::time::Instant) -> bool {
         let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        state.pongs > 0
-            || state
-                .first_ping
-                .is_some_and(|at| now.duration_since(at) < NO_FEEDBACK_AFTER)
+        match state.marks.front() {
+            Some(&(_, _, at)) => now.saturating_duration_since(at) < NO_FEEDBACK_AFTER,
+            None => state.sent == state.acked,
+        }
     }
 
     /// Resolves after the next pong that settles a ping.
@@ -203,6 +203,31 @@ pub fn keepalive_due(
     since_ping >= max_gap
         || (now.saturating_duration_since(last_inbound) >= keepalive.interval
             && since_ping >= keepalive.interval)
+}
+
+/// The message goes out in fragments (see [`FRAGMENTED_ABOVE`]).
+fn is_fragmented(message: &WsMessage) -> bool {
+    match message {
+        WsMessage::Binary(bytes) => bytes.len() > FRAGMENTED_ABOVE,
+        WsMessage::Text(text) => text.len() > FRAGMENTED_ABOVE,
+        _ => false,
+    }
+}
+
+/// Before a fragmented message, under an adaptive keepalive: ping unless
+/// one went in the last half interval. A long send then starts with a fresh
+/// ping, and the silence a ping-timed peer sees is the send itself.
+pub fn ping_before_long(
+    keepalive: &Keepalive,
+    now: tokio::time::Instant,
+    last_ping: tokio::time::Instant,
+) -> bool {
+    keepalive.max_gap.is_some()
+        && !keepalive
+            .off
+            .as_ref()
+            .is_some_and(|off| off.load(std::sync::atomic::Ordering::Relaxed))
+        && now.saturating_duration_since(last_ping) >= keepalive.interval / 2
 }
 
 /// Where a pump's writer takes its next outgoing value. It asks only when it
@@ -347,24 +372,38 @@ pub async fn pump_outbox<S, T, O>(
                     WsMessage::Text("ping".into())
                 }
             };
-            // Byte progress during a blocked send extends the read grace:
-            // the peer cannot answer a frame it has not finished receiving.
-            let _writing = progress.writing();
-            // Never resume a canceled send on this socket: it may have
-            // written only part of a frame. The actor replays unacked data
-            // on a fresh connection using its existing deduplication IDs.
-            if !matches!(
-                progress
-                    .while_progressing(
-                        lease,
-                        true,
-                        send_message(&mut sink, frame, delivery.as_deref()),
-                    )
-                    .await,
-                Ok(Ok(()))
-            ) {
-                tracing::warn!("socket write failed or stopped progressing; reconnecting");
-                return;
+            // No text ping can go out while a fragmented message is on the
+            // wire, so a peer that times this side by its pings would see
+            // the whole send as silence: ping first, unless one just went.
+            let now = tokio::time::Instant::now();
+            let ping_first = is_fragmented(&frame) && ping_before_long(&keepalive, now, last_ping);
+            if ping_first {
+                last_ping = now;
+            }
+            let messages = ping_first
+                .then(|| WsMessage::Text("ping".into()))
+                .into_iter()
+                .chain(std::iter::once(frame));
+            for frame in messages {
+                // Byte progress during a blocked send extends the read grace:
+                // the peer cannot answer a frame it has not finished receiving.
+                let _writing = progress.writing();
+                // Never resume a canceled send on this socket: it may have
+                // written only part of a frame. The actor replays unacked data
+                // on a fresh connection using its existing deduplication IDs.
+                if !matches!(
+                    progress
+                        .while_progressing(
+                            lease,
+                            true,
+                            send_message(&mut sink, frame, delivery.as_deref()),
+                        )
+                        .await,
+                    Ok(Ok(()))
+                ) {
+                    tracing::warn!("socket write failed or stopped progressing; reconnecting");
+                    return;
+                }
             }
         }
     };
@@ -567,12 +606,32 @@ mod tests {
         assert!(!keepalive_due(&silenced, t0 + s(60), t0, t0));
     }
 
+    /// A peer that answered pings and then stops while the socket still
+    /// works must not hold every bulk frame on the gate for good.
+    #[test]
+    fn pongs_that_stop_coming_stop_counting_as_feedback() {
+        let delivery = Delivery::default();
+        let first = delivery.mark(FRAGMENT_BYTES);
+        delivery.answered(&first);
+        assert!(delivery.answers_pings());
+        for _ in 0..3 {
+            delivery.mark(FRAGMENT_BYTES);
+        }
+        let now = tokio::time::Instant::now();
+        assert!(delivery.gives_feedback(now), "a pong may still come");
+        assert!(
+            !delivery.gives_feedback(now + NO_FEEDBACK_AFTER),
+            "no pong for {NO_FEEDBACK_AFTER:?} with bytes unanswered is no feedback"
+        );
+        assert_eq!(delivery.unacked_bytes(), 3 * FRAGMENT_BYTES as u64);
+    }
+
     #[test]
     fn delivery_counts_bytes_until_their_ping_is_answered() {
         let delivery = Delivery::default();
         let now = tokio::time::Instant::now();
         assert!(!delivery.answers_pings());
-        assert!(!delivery.gives_feedback(now), "nothing sent yet");
+        assert!(delivery.gives_feedback(now), "nothing unanswered");
         let pings: Vec<Vec<u8>> = (0..4).map(|_| delivery.mark(FRAGMENT_BYTES)).collect();
         let now = tokio::time::Instant::now();
         assert_eq!(delivery.unacked_bytes(), 4 * FRAGMENT_BYTES as u64);

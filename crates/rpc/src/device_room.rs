@@ -59,11 +59,17 @@ const PING_INTERVAL: Duration = Duration::from_secs(10);
 /// Pings are adaptive ([`harness_sync::socket::Keepalive`]): inbound traffic
 /// within an interval already proves the socket, so a ping goes only when
 /// nothing has arrived for one, and an idle socket still pings about every
-/// 10 s. But
-/// the relay reads a HOST's liveness only from the timestamp its pings'
-/// auto-responses stamp (`HOST_LIVENESS_MS`, 75 s, sized for older builds'
-/// 30 s pings), so a host pings at least this often however busy it is.
-const PING_MAX_GAP: Duration = Duration::from_secs(30);
+/// 10 s. But the relay reads a HOST's liveness only from the timestamp its
+/// pings' auto-responses stamp (`HOST_LIVENESS_MS`, 75 s) and sends none of
+/// its own, so a host pings at least this often however busy it is. No text
+/// ping can go out while one fragmented message is on the wire; the pump
+/// pings right before such a message instead, so a send of up to about
+/// 70 s keeps the host routable (longer needs the reply pieces designed in
+/// docs/transport-reliability.md).
+const HOST_PING_MAX_GAP: Duration = Duration::from_secs(15);
+/// A client's pings only keep its own socket and NAT flow alive; nothing
+/// judges a client by them, and they stop once the host echoes.
+const CLIENT_PING_MAX_GAP: Duration = Duration::from_secs(30);
 /// Silence lease: every ping elicits an auto-pong (and on a client link to
 /// an echoing host, every echo its answer), and neither is skipped unless
 /// something else arrived, so a healthy socket sees inbound traffic at least
@@ -112,6 +118,39 @@ fn client_echo_deadline() -> Duration {
     match CLIENT_ECHO_DEADLINE_MS.load(Ordering::Relaxed) {
         0 => ECHO_DEADLINE,
         ms => Duration::from_millis(ms),
+    }
+}
+
+// Host-side and lease clocks, compressed the same way for tests that run
+// real sockets on the real clock (crates/rpc/tests/relay_keepalive.rs).
+static HOST_PING_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static HOST_PING_MAX_GAP_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static SILENCE_LEASE_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+#[doc(hidden)]
+pub fn set_host_liveness_for_tests(ping: Duration, max_gap: Duration, lease: Duration) {
+    HOST_PING_MS.store(ping.as_millis() as u64, Ordering::Relaxed);
+    HOST_PING_MAX_GAP_MS.store(max_gap.as_millis() as u64, Ordering::Relaxed);
+    SILENCE_LEASE_MS.store(lease.as_millis() as u64, Ordering::Relaxed);
+}
+
+fn test_clock(value: &std::sync::atomic::AtomicU64, production: Duration) -> Duration {
+    match value.load(Ordering::Relaxed) {
+        0 => production,
+        ms => Duration::from_millis(ms),
+    }
+}
+
+fn silence_lease() -> Duration {
+    test_clock(&SILENCE_LEASE_MS, SILENCE_LEASE)
+}
+
+/// The host socket's keepalive (see [`HOST_PING_MAX_GAP`]).
+pub(crate) fn host_keepalive() -> harness_sync::socket::Keepalive {
+    harness_sync::socket::Keepalive {
+        interval: test_clock(&HOST_PING_MS, PING_INTERVAL),
+        max_gap: Some(test_clock(&HOST_PING_MAX_GAP_MS, HOST_PING_MAX_GAP)),
+        off: None,
     }
 }
 
@@ -451,6 +490,10 @@ fn jitter() -> Duration {
 /// the request tasks it spawned.
 struct VirtualConn {
     in_tx: mpsc::Sender<String>,
+    /// Set when the reader dropped this connection for not keeping up: once
+    /// its replies have drained, the pump tells the client (see
+    /// [`spawn_conn_pump`]).
+    unavailable: Arc<AtomicBool>,
 }
 
 fn make_virtual_conn(
@@ -459,8 +502,26 @@ fn make_virtual_conn(
     host_out: Arc<HostOutbox>,
 ) -> VirtualConn {
     let (in_tx, in_rx) = mpsc::channel::<String>(256);
-    let (srv_out_tx, mut srv_out_rx) = mpsc::channel::<String>(256);
+    let (srv_out_tx, srv_out_rx) = mpsc::channel::<String>(256);
     tokio::spawn(serve_connection(service, srv_out_tx, in_rx));
+    let unavailable = Arc::new(AtomicBool::new(false));
+    spawn_conn_pump(conn_id, srv_out_rx, host_out, unavailable.clone());
+    VirtualConn { in_tx, unavailable }
+}
+
+/// Pump one connection's replies into the host's outbox. When the
+/// connection was dropped as unavailable, its `peer_unavailable` error goes
+/// last: after every reply already produced (the dispatch loop ending drops
+/// the reply channel only after its request tasks end) and, in the outbox,
+/// after every frame still queued for that connection. The client closes its
+/// link on that error, so a reply it overtook would be lost, and a caller
+/// could retry a call the host had already completed.
+fn spawn_conn_pump(
+    conn_id: String,
+    mut srv_out_rx: mpsc::Receiver<String>,
+    host_out: Arc<HostOutbox>,
+    unavailable: Arc<AtomicBool>,
+) {
     tokio::spawn(async move {
         while let Some(text) = srv_out_rx.recv().await {
             let header = DeviceFrameHeader::new(RPC_KIND, RPC_KIND).with_to(conn_id.clone());
@@ -477,8 +538,13 @@ fn make_virtual_conn(
                 Err(err) => tracing::error!(error = %err, "device-room: frame encode failed"),
             }
         }
+        if unavailable.load(Ordering::Acquire) {
+            let reply = DeviceFrameHeader::new(RPC_KIND, RELAY_KIND).with_to(conn_id.clone());
+            if let Ok(frame) = encode_device_frame(&reply, br#"{"error":"peer_unavailable"}"#) {
+                host_out.after_conn(&conn_id, frame);
+            }
+        }
     });
-    VirtualConn { in_tx }
 }
 
 /// One relay session: connect as host, serve RPC per client conn, until the socket drops.
@@ -502,12 +568,8 @@ async fn host_session(
         in_tx,
         WsMessage::Binary,
         binary_frame,
-        harness_sync::socket::Keepalive {
-            interval: PING_INTERVAL,
-            max_gap: Some(PING_MAX_GAP),
-            off: None,
-        },
-        SILENCE_LEASE,
+        host_keepalive(),
+        silence_lease(),
         Some(delivery),
     );
     let mut conns: HashMap<String, VirtualConn> = HashMap::new();
@@ -610,10 +672,10 @@ async fn handle_host_frame(
         // This reader serves every peer. Never wait here for one client's dispatcher.
         // Closing its link also fails its pending RPCs instead of silently losing one.
         tracing::warn!("device-room: dropping unavailable virtual RPC connection");
-        conns.remove(&from);
-        let reply = DeviceFrameHeader::new(RPC_KIND, RELAY_KIND).with_to(from);
-        if let Ok(frame) = encode_device_frame(&reply, br#"{"error":"peer_unavailable"}"#) {
-            out_tx.control(frame);
+        if let Some(conn) = conns.remove(&from) {
+            // Dropping `in_tx` ends its dispatch loop; its pump sends the
+            // error once the replies before it are out (spawn_conn_pump).
+            conn.unavailable.store(true, Ordering::Release);
         }
     }
 }
@@ -669,10 +731,10 @@ impl DeviceLink {
                 binary_frame,
                 harness_sync::socket::Keepalive {
                     interval: client_ping_interval(),
-                    max_gap: Some(PING_MAX_GAP),
+                    max_gap: Some(CLIENT_PING_MAX_GAP),
                     off: Some(pings_off.clone()),
                 },
-                SILENCE_LEASE,
+                silence_lease(),
                 None,
             );
             let protocol = async {
@@ -1367,6 +1429,182 @@ mod tests {
 
     use super::*;
 
+    /// The relay times a host only by its text pings (75 s window), and no
+    /// text ping can go out while one fragmented message is on the wire. A
+    /// host that keeps receiving traffic pings only at its maximum gap; a
+    /// long reply starting late in that gap used to leave the relay without
+    /// a ping for longer than its window, and the host read as offline to
+    /// every other client. Over a 64 KiB/s uplink, a 55 s reply starting
+    /// 25 s after the last observed ping must not open a gap near 75 s.
+    #[tokio::test(start_paused = true)]
+    async fn a_long_send_keeps_host_pings_inside_the_relay_window() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio_tungstenite::{WebSocketStream, tungstenite::protocol::Role};
+        const RELAY_WINDOW: Duration = Duration::from_secs(75);
+        const UPLINK: usize = 64 * 1024;
+        let (host_end, shaper_host) = tokio::io::duplex(64 * 1024);
+        let (shaper_relay, relay_end) = tokio::io::duplex(64 * 1024);
+        let (mut from_host, mut to_host) = tokio::io::split(shaper_host);
+        let (mut from_relay, mut to_relay) = tokio::io::split(shaper_relay);
+        // The host's uplink: UPLINK bytes a second. The downlink is free.
+        tokio::spawn(async move {
+            let mut buf = vec![0u8; 4096];
+            while let Ok(n) = from_host.read(&mut buf).await {
+                if n == 0 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_secs_f64(n as f64 / UPLINK as f64)).await;
+                if to_relay.write_all(&buf[..n]).await.is_err() {
+                    break;
+                }
+            }
+        });
+        tokio::spawn(async move {
+            let _ = tokio::io::copy(&mut from_relay, &mut to_host).await;
+        });
+        let (host_io, progress) = harness_sync::socket::ProgressIo::new(host_end);
+        let host = harness_sync::socket::Connection {
+            socket: WebSocketStream::from_raw_socket(host_io, Role::Client, None).await,
+            progress,
+        };
+        let (out_tx, out_rx) = mpsc::channel::<Vec<u8>>(1);
+        let (in_tx, mut in_rx) = mpsc::channel::<Vec<u8>>(8);
+        tokio::spawn(async move { while in_rx.recv().await.is_some() {} });
+        let delivery = Arc::new(harness_sync::socket::Delivery::default());
+        let pump = tokio::spawn(harness_sync::socket::pump_outbox(
+            host,
+            out_rx,
+            in_tx,
+            WsMessage::Binary,
+            binary_frame,
+            host_keepalive(),
+            silence_lease(),
+            Some(delivery),
+        ));
+        // The relay: answers text pings, notes when they arrive, and keeps
+        // client traffic flowing to the host every 2 s.
+        let relay = WebSocketStream::from_raw_socket(relay_end, Role::Server, None).await;
+        let (mut relay_tx, mut relay_rx) = futures::StreamExt::split(relay);
+        let pings = Arc::new(Mutex::new(Vec::<tokio::time::Instant>::new()));
+        let delivered = Arc::new(AtomicBool::new(false));
+        tokio::spawn({
+            let pings = pings.clone();
+            let delivered = delivered.clone();
+            async move {
+                use futures::{SinkExt, StreamExt};
+                let mut traffic = tokio::time::interval(Duration::from_secs(2));
+                loop {
+                    tokio::select! {
+                        frame = relay_rx.next() => match frame {
+                            Some(Ok(WsMessage::Text(text))) if text == "ping" => {
+                                lock(&pings).push(tokio::time::Instant::now());
+                                let _ = relay_tx.send(WsMessage::Text("pong".into())).await;
+                            }
+                            Some(Ok(WsMessage::Binary(bytes))) if bytes.len() > 1024 => {
+                                delivered.store(true, Ordering::Relaxed);
+                            }
+                            Some(Ok(_)) => {}
+                            _ => return,
+                        },
+                        _ = traffic.tick() => {
+                            let _ = relay_tx.send(WsMessage::Binary(b"x".to_vec())).await;
+                        }
+                    }
+                }
+            }
+        });
+        let started = tokio::time::Instant::now();
+        while lock(&pings).is_empty() {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        tokio::time::sleep(Duration::from_secs(25)).await;
+        out_tx.send(vec![7u8; 55 * UPLINK]).await.unwrap();
+        while !delivered.load(Ordering::Relaxed) {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        tokio::time::sleep(Duration::from_secs(20)).await;
+        assert!(!pump.is_finished(), "the host socket stayed up");
+        let pings = lock(&pings).clone();
+        let mut gaps: Vec<Duration> = std::iter::once(pings[0] - started)
+            .chain(pings.windows(2).map(|pair| pair[1] - pair[0]))
+            .collect();
+        gaps.sort();
+        let worst = *gaps.last().unwrap();
+        assert!(
+            worst + Duration::from_secs(5) < RELAY_WINDOW,
+            "the relay went {worst:?} without a host ping (window {RELAY_WINDOW:?})"
+        );
+        pump.abort();
+    }
+
+    /// A connection dropped for not keeping up gets `peer_unavailable`, and
+    /// its client closes the link on it. Replies the host already produced
+    /// for that connection must reach the client first: overtaken, they are
+    /// lost, and a caller may retry a call that already ran.
+    #[tokio::test(start_paused = true)]
+    async fn peer_unavailable_follows_the_replies_already_queued_for_its_connection() {
+        use harness_sync::socket::Outbox;
+        struct Idle;
+        #[async_trait]
+        impl RpcService for Idle {
+            async fn handle(
+                &self,
+                _: &str,
+                _: serde_json::Value,
+            ) -> Result<crate::RpcReply, RpcError> {
+                std::future::pending().await
+            }
+        }
+        let service: Arc<dyn RpcService> = Arc::new(Idle);
+        let on_nudge: NudgeHandler = Arc::new(|_| false);
+        let out = HostOutbox::new(None);
+        let mut frames = OutboxReader(out.clone());
+        let (replies, srv_rx) = mpsc::channel::<String>(8);
+        let unavailable = Arc::new(AtomicBool::new(false));
+        spawn_conn_pump("slow".into(), srv_rx, out.clone(), unavailable.clone());
+        // Two calls the host already finished: their replies are queued.
+        replies
+            .send(r#"{"id":1,"ok":"done"}"#.into())
+            .await
+            .unwrap();
+        replies
+            .send(r#"{"id":2,"ok":"done"}"#.into())
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        // A third request finds its dispatch queue full.
+        let (full, _held) = mpsc::channel(1);
+        full.try_send(String::new()).unwrap();
+        let mut conns = HashMap::from([(
+            "slow".into(),
+            VirtualConn {
+                in_tx: full,
+                unavailable,
+            },
+        )]);
+        let mut header = DeviceFrameHeader::new(RPC_KIND, RPC_KIND);
+        header.from = Some("slow".into());
+        let request = encode_device_frame(&header, br#"{"id":3,"method":"Echo"}"#).unwrap();
+        handle_host_frame(&request, &mut conns, &service, &out, &on_nudge).await;
+        assert!(!conns.contains_key("slow"));
+        drop(replies); // its dispatch loop ended
+        let mut seen = Vec::new();
+        for _ in 0..3 {
+            let frame = tokio::time::timeout(Duration::from_secs(1), frames.next())
+                .await
+                .expect("frame")
+                .unwrap();
+            let (h, p) = decode_device_frame(&frame).unwrap();
+            assert_eq!(h.to.as_deref(), Some("slow"));
+            seen.push(if h.k == RELAY_KIND {
+                relay_error_code(&p).unwrap()
+            } else {
+                serde_json::from_slice::<serde_json::Value>(&p).unwrap()["id"].to_string()
+            });
+        }
+        assert_eq!(seen, ["1", "2", "peer_unavailable"]);
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_full_virtual_queue_does_not_delay_a_healthy_peer_or_liveness() {
         use harness_sync::socket::Outbox;
@@ -1392,7 +1630,21 @@ mod tests {
         let mut replies = OutboxReader(out.clone());
         let (full, _held) = mpsc::channel(1);
         full.try_send(String::new()).unwrap();
-        let mut conns = HashMap::from([("slow".into(), VirtualConn { in_tx: full })]);
+        let (slow_replies, slow_srv_rx) = mpsc::channel::<String>(1);
+        let slow_unavailable = Arc::new(AtomicBool::new(false));
+        spawn_conn_pump(
+            "slow".into(),
+            slow_srv_rx,
+            out.clone(),
+            slow_unavailable.clone(),
+        );
+        let mut conns = HashMap::from([(
+            "slow".into(),
+            VirtualConn {
+                in_tx: full,
+                unavailable: slow_unavailable,
+            },
+        )]);
         let request = br#"{"id":1,"method":"Echo","params":"ready"}"#;
         tokio::time::timeout(Duration::from_secs(1), async {
             // Start the healthy dispatcher first; evicting the other peer must preserve it.
@@ -1413,6 +1665,7 @@ mod tests {
             )
             .await;
             assert!(!conns.contains_key("slow") && conns.contains_key("ok"));
+            drop(slow_replies); // its dispatch loop ended
             handle_host_frame(
                 &incoming("ok", ECHO_KIND, b"alive"),
                 &mut conns,
