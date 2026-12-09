@@ -1156,6 +1156,13 @@ pub enum AgentEvent {
     ReauthRequired {
         provider: ReauthProvider,
     },
+    /// A failure the agent typed ([`crate::run_errors::RunErrorClass`]),
+    /// shown by its class with `message` (the agent's own text) as detail.
+    /// The `Done` after it carries no error of its own.
+    RunFailed {
+        class: crate::run_errors::RunErrorClass,
+        message: String,
+    },
     #[serde(rename_all = "camelCase")]
     InputRequested {
         request_id: String,

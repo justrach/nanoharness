@@ -1,0 +1,123 @@
+{
+  "width": 1200,
+  "height": 780,
+  "surface": "opaque",
+  "transcriptCompactMode": false,
+  "spaces": [
+    {
+      "id": "synthetic-space",
+      "deviceId": "synthetic-device",
+      "path": "/synthetic",
+      "gitDetected": true,
+      "createdAt": "2026-11-01T00:00:00Z"
+    }
+  ],
+  "devices": [
+    {
+      "id": "synthetic-device",
+      "name": "Synthetic Mac",
+      "platform": "macos"
+    }
+  ],
+  "chats": [
+    {
+      "id": "synthetic",
+      "deviceId": "synthetic-device",
+      "title": "Tidy the release notes",
+      "cwd": "/synthetic",
+      "spaceId": "synthetic-space",
+      "archived": false,
+      "config": {
+        "harness": "graff",
+        "model": "synthetic-model",
+        "reasoning": null,
+        "modelOptions": {},
+        "sandbox": "workspace-write"
+      },
+      "createdAt": "2026-11-01T00:00:00Z",
+      "lastMessageAt": "2026-11-01T00:00:00Z"
+    }
+  ],
+  "open": "synthetic",
+  "dark": true,
+  "transcripts": {
+    "synthetic": [
+      {
+        "id": "prompt",
+        "role": "user",
+        "createdAt": 1793491200000,
+        "deviceId": "synthetic-device",
+        "parts": [
+          {
+            "id": "t",
+            "kind": "text",
+            "text": "Tidy the release notes and group them by area."
+          }
+        ]
+      },
+      {
+        "id": "reply",
+        "role": "assistant",
+        "status": "complete",
+        "createdAt": 1793491260000,
+        "deviceId": "synthetic-device",
+        "parts": [
+          {
+            "id": "r1",
+            "kind": "text",
+            "text": "Reading the notes first, then I'll group them."
+          },
+          {
+            "id": "s1",
+            "kind": "tool",
+            "resolved": true,
+            "call": {
+              "kind": "readFile",
+              "path": "notes/synthetic-release.md"
+            }
+          },
+          {
+            "id": "s2",
+            "kind": "tool",
+            "resolved": true,
+            "call": {
+              "kind": "exec",
+              "command": "grep -c '^- ' notes/synthetic-release.md"
+            },
+            "output": "42"
+          },
+          {
+            "id": "r2",
+            "kind": "text",
+            "text": "There are 42 entries. Grouping them now."
+          },
+          {
+            "id": "e",
+            "kind": "error",
+            "message": "The provider returned an unexpected error. Try again shortly, or switch models with /model. Technical details: api error: Bad Request (code -32603)"
+          }
+        ]
+      }
+    ]
+  },
+  "steps": [
+    {
+      "wait": 0.3
+    },
+    {
+      "expect": "Error"
+    },
+    {
+      "snap": "stall-retry-legacy-dark-window"
+    },
+    {
+      "press": "ctrl+cmd+f"
+    },
+    {
+      "wait": 0.5
+    },
+    {
+      "snap": "stall-retry-legacy-dark-fullscreen"
+    }
+  ]
+}

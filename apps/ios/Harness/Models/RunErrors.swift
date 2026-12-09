@@ -50,6 +50,52 @@ enum ProviderProblem: String, Equatable, Sendable {
     }
 }
 
+/// A run error the agent typed by what happened (harness-proto `RunErrorClass`), read from the error
+/// part's `errorClass`, never from its message. The desktop shows the same copy; run-errors.json
+/// (`classes`) pins it.
+enum RunErrorClass: String, CaseIterable, Equatable, Hashable, Sendable {
+    /// A response stalled, the agent retried by itself, and the service refused the retry. The turn's
+    /// finished work is kept.
+    case stallRetryRejected
+
+    /// The card's label.
+    var label: String {
+        switch self {
+        case .stallRetryRejected: return "Response stalled"
+        }
+    }
+
+    /// What happened and what was kept, in plain words.
+    var summary: String {
+        switch self {
+        case .stallRetryRejected:
+            return "The response stalled, so it was retried automatically, and the service refused that retry without saying why. The reply and tool results above are kept."
+        }
+    }
+
+    /// The one remedy: a new turn in the same chat.
+    var actionLabel: String {
+        switch self {
+        case .stallRetryRejected: return "Retry"
+        }
+    }
+
+    /// The fold that holds the agent's own text.
+    var detailsLabel: String {
+        switch self {
+        case .stallRetryRejected: return "Details"
+        }
+    }
+
+    /// What Retry sends: the failed prompt isn't replayed, nor its tools.
+    var retryPrompt: String {
+        switch self {
+        case .stallRetryRejected:
+            return "Continue where you left off. The previous turn stopped because the response stalled and the automatic retry was refused."
+        }
+    }
+}
+
 /// Recovery is still stored as an error part on the wire, including in old
 /// transcripts. Classify its presentation here, never by changing that schema.
 /// Shared with restart_note.rs and Nano via restart-notices.json.
