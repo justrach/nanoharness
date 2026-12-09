@@ -33,6 +33,7 @@ SCOPE_KEYS = (
     "preview_edge",
     "android",
     "lean_proofs",
+    "engine_size",
 )
 
 
@@ -215,6 +216,19 @@ def classify_scopes(changed_files: list[str], cargo_meaningful: bool) -> dict[st
         or any(fnmatch(p, "scripts/check-nano-*.py") for p in paths)
     )
 
+    # engine-size.yml: the shipped engine's size budget. Anything that can
+    # change the `headless` harness-engine binary (rust_core), or how it is
+    # built and measured.
+    engine_size = rust_core or any_exact(
+        {
+            ".github/workflows/engine-size.yml",
+            "scripts/engine-size.sh",
+            "scripts/test-engine-size.py",
+            "scripts/cargo-remap-paths.sh",
+            *scope_scripts,
+        }
+    )
+
     return {
         "rust_core": rust_core,
         "nano_ui": nano_ui,
@@ -228,6 +242,7 @@ def classify_scopes(changed_files: list[str], cargo_meaningful: bool) -> dict[st
         "preview_edge": preview_edge,
         "android": android,
         "lean_proofs": lean_proofs,
+        "engine_size": engine_size,
     }
 
 
