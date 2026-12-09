@@ -86,7 +86,7 @@ pub fn applyScroll(c: *Context, dy: f32) bool {
         const h = c.hits.items[i];
         if (h.scroll and h.rect.contains(c.input.mouse)) {
             // A box that takes the wheel itself is over the one behind.
-            if (h.wheel) return false;
+            if (h.wheel or h.occlude) return false;
             const gop = c.scroll.getOrPut(c.gpa, h.id) catch return false;
             if (!gop.found_existing) gop.value_ptr.* = 0;
             if (!isHolding(c)) {
@@ -97,19 +97,19 @@ pub fn applyScroll(c: *Context, dy: f32) bool {
                 // A native fling gets one bounded impact when it crosses the
                 // bottom. Later momentum deltas at that edge must not keep
                 // pumping the spring or move the logical follow-end offset.
-                if (c.input.precise and c.input.scroll_phase == .momentum and
-                    !c.reduced_motion and !c.reduce_motion and previous < max_s and next > max_s)
-                {
-                    const limit = @max(1, @min(160, h.rect.h * 0.35));
-                    const over = rubberBand(next - max_s, limit);
+                if (c.input.precise and c.input.scroll_phase == .momentum and next > max_s) {
+                    if (!c.reduced_motion and !c.reduce_motion and previous < max_s) {
+                        const limit = @max(1, @min(160, h.rect.h));
+                        const over = rubberBand(next - max_s, limit);
+                        c.overscroll.put(c.gpa, h.id, over) catch {};
+                        motion.jump(c, h.id, salt_overscroll, over);
+                        // A retained scene only translates the logical offset;
+                        // the impact and its recovery need fresh layout/paint.
+                        c.retain.scroll_scene_ok = false;
+                    }
                     gop.value_ptr.* = max_s;
-                    c.overscroll.put(c.gpa, h.id, over) catch {};
-                    motion.jump(c, h.id, salt_overscroll, over);
-                    // A retained scene only translates the logical offset;
-                    // the impact and its recovery need fresh layout/paint.
-                    c.retain.scroll_scene_ok = false;
                 }
-                c.retain.scroll_delta = true;
+                if (dy != 0) c.retain.scroll_delta = true;
                 return true;
             }
             const ov_gop = c.overscroll.getOrPut(c.gpa, h.id) catch return false;
@@ -117,9 +117,9 @@ pub fn applyScroll(c: *Context, dy: f32) bool {
             var over = ov_gop.value_ptr.*;
             var cur = gop.value_ptr.*;
             var delta = -dy;
-            // Use the viewport, not the history height, and never let a long
-            // gesture pull the transcript hundreds of points off its edge.
-            const limit = @max(1, @min(160, h.rect.h * 0.35));
+            // Use the viewport, not the content height, so a long pull
+            // asymptotically resists instead of sliding far off the edge.
+            const limit = @max(1, @min(160, h.rect.h));
             if (over != 0) {
                 const travel = rubberTravel(over, limit) + delta;
                 if ((over < 0 and travel <= 0) or (over > 0 and travel >= 0)) {
@@ -143,6 +143,7 @@ pub fn applyScroll(c: *Context, dy: f32) bool {
             }
             gop.value_ptr.* = cur;
             ov_gop.value_ptr.* = over;
+            if (dy != 0 and @abs(over) <= 0.05) c.retain.scroll_delta = true;
             motion.jump(c, h.id, salt_overscroll, over);
             return true;
         }
@@ -248,9 +249,11 @@ pub fn tryPressScrollbar(c: *Context) bool {
     // the pointer being on the track decides, not `hot`. Of the tracks under it
     // the innermost wins, so a list inside a page scrolls itself, not the page.
     //
-    // A control flush against the right edge beats an ordinary track, but
-    // a visible overlay thumb is painted on top of the content beneath it.
-    const over_control = c.hot_index != none and c.hot_index < c.nodes.items.len and c.node(c.hot_index).interactive;
+    // A control flush against the right edge beats an ordinary track (a
+    // button there, under the track, takes the press), but a visible overlay
+    // thumb is painted on top of the content beneath it.
+    const over_control = c.hot_index != none and c.hot_index < c.nodes.items.len and
+        (c.node(c.hot_index).interactive or c.node(c.hot_index).style.occlude);
     var found: ?struct { id: u64, g: ScrollbarGeom } = null;
     var it = c.scrollbars.iterator();
     while (it.next()) |e| {
@@ -290,28 +293,113 @@ pub fn updateScrollbarDrag(c: *Context) void {
 
 pub fn paintScrollbars(c: *Context, out: *std.ArrayList(metal.Instance), n: ctx_mod.Node, visible: types.Rect, opacity: f32) void {
     const st = n.style;
+    if (st.scroll and st.scrollbar == .overlay) {
+        paintOverlayScrollbar(c, out, n, visible, opacity);
+        if (st.scroll_x and st.scroll_bar) paintScrollbarX(c, out, n, visible, opacity);
+        return;
+    }
     const dragging = if (c.scrollbar_drag) |d| d.id == n.id else false;
     const over_bar = dragging or (visible.contains(c.input.mouse) and c.input.mouse.x >= n.rect.x + n.rect.w - 10);
-    if (st.scroll and st.scroll_bar and visible.contains(c.input.mouse)) c.wants_moves = true;
     const moved = (c.scroll.get(n.id) orelse 0) + (c.scroll_x.get(n.id) orelse 0);
-    const hold = if (st.scroll_bar_idle_timeout) |timeout| @max(0, timeout - 0.3) else 0.8;
-    var bar: f32 = if (st.scroll_bar_fades or st.scroll_bar_idle_timeout != null) motion.flash(c, n.id, salt_bar_flash, moved, hold, 0.3) else 1;
-    if (dragging or (over_bar and bar > 0 and st.scroll_bar_idle_timeout == null)) {
+    const idle_hides = st.scroll_bar_idle > 0;
+    const fade_dur: f32 = if (idle_hides) @min(0.24, st.scroll_bar_idle * 0.25) else 0.3;
+    const hold_dur: f32 = if (idle_hides) @max(0, st.scroll_bar_idle - fade_dur) else 0.8;
+    var bar: f32 = if (idle_hides or st.scroll_bar_fades) motion.flash(c, n.id, salt_bar_flash, moved, hold_dur, fade_dur) else 1;
+    // `scroll_bar_idle` keeps the rail visible only while scrolling or dragging
+    // the thumb; stationary pointer hover lets the idle countdown finish.
+    if (dragging or (!idle_hides and over_bar and bar > 0)) {
         bar = 1;
-        _ = motion.flash(c, n.id, salt_bar_flash, moved, hold, 0.3);
-        // Leave a distinct watched value so release starts a fresh countdown,
-        // even when no frames ran under a stationary held pointer.
-        _ = motion.flash(c, n.id, salt_bar_flash, moved + 0.0001, hold, 0.3);
+        if (idle_hides or st.scroll_bar_fades) {
+            _ = motion.flash(c, n.id, salt_bar_flash, moved, hold_dur, fade_dur);
+            // Leave a distinct watched value so release starts a fresh countdown,
+            // even when no frames ran under a stationary held pointer.
+            _ = motion.flash(c, n.id, salt_bar_flash, moved + 0.0001, hold_dur, fade_dur);
+        }
     }
+    if (st.scroll and st.scroll_bar and bar > 0 and visible.contains(c.input.mouse)) c.wants_moves = true;
     if (st.scroll and st.scroll_bar) paintScrollbar(c, out, n, visible, opacity * bar, over_bar);
     if (st.scroll_x and st.scroll_bar and bar > 0) paintScrollbarX(c, out, n, visible, opacity * bar);
 }
 
-fn paintScrollbar(c: *Context, out: *std.ArrayList(metal.Instance), n: ctx_mod.Node, visible: types.Rect, opacity: f32, over_bar: bool) void {
-    if (n.first_child == none) return;
+/// How long an overlay bar stays after the box last scrolled, then how
+/// long it takes to fade (GPUI's `MENU_SCROLLBAR_LINGER_MS`, `_FADE_MS`).
+const overlay_linger: f64 = 1.4;
+const overlay_fade: f64 = 0.26;
+
+fn paintOverlayBar(c: *Context, out: *std.ArrayList(metal.Instance), n: ctx_mod.Node, visible: types.Rect, opacity: f32, offset: f32, view_h: f32, content_h: f32, t: f32) void {
+    const color = n.style.scrollbar.overlay;
+    if (color.a <= 0 or opacity <= 0) return;
+    const gop = c.overlay_bars.getOrPut(c.gpa, n.id) catch return;
+    // First seen: nothing has scrolled yet.
+    if (!gop.found_existing) gop.value_ptr.* = .{ .offset = offset, .moved_at = -1e9 };
+    if (gop.value_ptr.offset != offset) gop.value_ptr.* = .{ .offset = offset, .moved_at = c.time };
+    const strip: types.Rect = .{ .x = n.rect.x + n.rect.w - 10, .y = n.rect.y, .w = 10, .h = n.rect.h };
+    const strip_vis = strip.intersect(visible);
+    if (strip_vis.w > 0 and strip_vis.h > 0) c.overlay_strips.append(c.gpa, strip_vis) catch {};
+    const dragging = if (c.scrollbar_drag) |drag| drag.id == n.id else false;
+    const over_bar = dragging or strip_vis.contains(c.input.mouse);
+    if (over_bar) c.over_overlay_strip = true;
+    if (dragging) c.wants_moves = true;
+    const since = c.time - gop.value_ptr.moved_at;
+    const fade: f32 = if (over_bar) 1 else @floatCast(std.math.clamp(1 - (since - overlay_linger) / overlay_fade, 0, 1));
+    if (!over_bar and since < overlay_linger + overlay_fade) {
+        // Wake for the fade's start, then animate smoothly at display refresh.
+        if (since < overlay_linger) {
+            c.frameIn(@floatCast(overlay_linger - since));
+        } else {
+            c.animationFrame();
+        }
+    }
+    if (fade <= 0) return;
+    const inset: f32 = 4;
+    const track = view_h - 2 * inset;
+    const bar_h = @max(24, track * view_h / content_h);
+    const w: f32 = if (over_bar) 5 else 3;
+    const thumb: types.Rect = .{ .x = n.rect.x + n.rect.w - 2 - w, .y = n.rect.y + inset + (track - bar_h) * std.math.clamp(t, 0, 1), .w = w, .h = bar_h };
+    const hit = thumb.intersect(visible);
+    if (track > bar_h and hit.w > 0 and hit.h > 0) {
+        c.scrollbars.put(c.gpa, n.id, .{
+            .track_x = strip.x,
+            .track_y = n.rect.y + inset,
+            .track_h = track,
+            .thumb_y = thumb.y,
+            .thumb_h = thumb.h,
+            .max_scroll = content_h - view_h,
+            .thumb_hit = hit,
+        }) catch {};
+    }
+    out.append(c.gpa, .{
+        .rect = .{ thumb.x, thumb.y, thumb.w, thumb.h },
+        .color = metal.color4(color.alpha(color.a * @as(f32, if (over_bar) 0.68 / 0.5 else 1) * fade * opacity)),
+        .radius = w / 2,
+        .clip = metal.clip4(visible),
+    }) catch {};
+}
+
+/// Uses the laid-out line extent for wrapping rows, whose last item can
+/// be shorter than another item on the same line.
+pub fn verticalContentHeight(c: *Context, n: ctx_mod.Node) f32 {
+    if (@import("layout_wrap.zig").gap(&n.style) != null) {
+        if (c.scroll_max.get(n.id)) |extent| return n.rect.h + extent;
+    }
     const first = c.node(n.first_child).rect;
     const last = c.node(n.last_child).rect;
-    const content_h = last.y + last.h - first.y + n.style.padding.vertical();
+    return last.y + last.h - first.y + n.style.padding.vertical();
+}
+
+fn paintOverlayScrollbar(c: *Context, out: *std.ArrayList(metal.Instance), n: ctx_mod.Node, visible: types.Rect, opacity: f32) void {
+    const offset = c.scroll.get(n.id) orelse 0;
+    if (n.first_child == none) return;
+    const content_h = verticalContentHeight(c, n);
+    const view_h = n.rect.h;
+    if (content_h <= view_h + 0.5) return;
+    const t = offset / (content_h - view_h);
+    paintOverlayBar(c, out, n, visible, opacity, offset, view_h, content_h, t);
+}
+
+fn paintScrollbar(c: *Context, out: *std.ArrayList(metal.Instance), n: ctx_mod.Node, visible: types.Rect, opacity: f32, over_bar: bool) void {
+    if (n.first_child == none) return;
+    const content_h = verticalContentHeight(c, n);
     const view_h = n.rect.h;
     if (content_h <= view_h + 0.5) return;
     const offset = c.scroll.get(n.id) orelse 0;

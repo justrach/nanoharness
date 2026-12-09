@@ -28,6 +28,7 @@ pub fn focusCycle(c: *Context, reverse: bool) void {
     } else {
         c.focus = if (reverse) ids[ids.len - 1] else ids[0];
     }
+    c.focus_indicated = true;
     c.input.key = null;
     c.input.ops = &.{};
     c.focus_select_all = true;
@@ -235,7 +236,7 @@ pub fn forgetStale(c: *Context) void {
         }
     }
     for (stale[0..n]) |k| _ = c.anims.remove(k);
-    c.motion_store.forget(c.frame, 120);
+    c.motion_store.forget(c.gpa, c.frame, 120);
     n = 0;
     var mit = c.memory.iterator();
     while (mit.next()) |e| {
@@ -249,13 +250,15 @@ pub fn forgetStale(c: *Context) void {
 }
 
 /// `focusable`: Tab reaches the box, and while it has the focus Return or
-/// Space clicks it and `Context.focus_ring` is drawn round it; `text`: a
-/// text field, which takes those keys itself.
+/// Space clicks it. `Context.focus_ring` indicates visible focus.
+/// `text` fields handle activation and focus decoration themselves.
 pub const InteractOptions = struct { focusable: bool = false, text: bool = false };
 
 pub fn interact(c: *Context, index: u32, opts: InteractOptions) ctx_mod.Interaction {
     if (@import("../rt.zig").enabled) {
-        const Ext = struct { extern fn nanoui_rt_ctx_interact(c: *Context, index: u32, opts_ptr: *const InteractOptions, out: *ctx_mod.Interaction) callconv(.c) void; };
+        const Ext = struct {
+            extern fn nanoui_rt_ctx_interact(c: *Context, index: u32, opts_ptr: *const InteractOptions, out: *ctx_mod.Interaction) callconv(.c) void;
+        };
         var out: ctx_mod.Interaction = undefined;
         Ext.nanoui_rt_ctx_interact(c, index, &opts, &out);
         return out;
@@ -269,10 +272,6 @@ pub fn interactImpl(c: *Context, index: u32, opts: InteractOptions) ctx_mod.Inte
     const id = n.id;
     if (opts.focusable) c.focusable_ids.append(c.gpa, id) catch {};
     const key_press = opts.focusable and !opts.text and c.focus == id and keyActivate(c);
-    if (opts.focusable and !opts.text and c.focus == id) if (c.focus_ring) |ring| {
-        n.style.border = ring.color;
-        n.style.border_width = ring.width;
-    };
     const rect = c.rects.get(id);
     const top = c.hot == id;
     const hovered = top or std.mem.indexOfScalar(u64, c.hot_path.items, id) != null;
@@ -289,8 +288,13 @@ pub fn interactImpl(c: *Context, index: u32, opts: InteractOptions) ctx_mod.Inte
     const released = c.input.released and c.active == id and top and !c.selection.moved;
     // VoiceOver's activation: a click on this box, not on what is under the pointer.
     const a11y_press = id != 0 and c.input.a11y_press == id;
-    if (a11y_press and opts.focusable) c.focus = id;
-    const clicked = (released and c.input.button == .left and !(ctrl_secondary and c.input.ctrl)) or a11y_press or key_press;
+    const focus_visible = opts.focusable and c.focus == id and c.focus_indicated;
+    if (focus_visible and !opts.text) if (c.focus_ring) |ring| {
+        n.style.border = ring.color;
+        n.style.border_width = ring.width;
+    };
+    const pointer_click = released and c.input.button == .left and !(ctrl_secondary and c.input.ctrl);
+    const clicked = pointer_click or a11y_press or key_press;
     if (top and c.hand_cursor) c.cursor_hand = true;
     return .{
         .id = id,
@@ -298,12 +302,13 @@ pub fn interactImpl(c: *Context, index: u32, opts: InteractOptions) ctx_mod.Inte
         .hovered = hovered,
         .pressed = c.active == id and c.input.down and c.input.button == .left and !(ctrl_secondary and c.input.ctrl),
         .clicked = clicked,
-        .double_clicked = clicked and c.input.click_count >= 2,
+        .double_clicked = pointer_click and c.input.click_count >= 2,
         .right_pressed = right_press,
         .right_clicked = right_press,
         .middle_clicked = released and c.input.button == .middle,
         .secondary_clicked = hovered and c.input.secondary,
         .focused = c.focus == id,
+        .focus_visible = focus_visible,
         .a11y_step = if (c.input.a11y_step) |s| (if (s.id == id) s.dir else 0) else 0,
     };
 }
@@ -359,7 +364,9 @@ pub fn state(c: *Context, comptime T: type, key: []const u8) *T {
 
 pub fn animate(c: *Context, id: u64, salt: u32, target: f32, speed: f32) f32 {
     if (@import("../rt.zig").enabled) {
-        const Ext = struct { extern fn nanoui_rt_ctx_animate(c: *Context, id: u64, salt: u32, target: f32, speed: f32) callconv(.c) f32; };
+        const Ext = struct {
+            extern fn nanoui_rt_ctx_animate(c: *Context, id: u64, salt: u32, target: f32, speed: f32) callconv(.c) f32;
+        };
         return Ext.nanoui_rt_ctx_animate(c, id, salt, target, speed);
     }
     return animateImpl(c, id, salt, target, speed);
@@ -382,9 +389,48 @@ pub fn animateImpl(c: *Context, id: u64, salt: u32, target: f32, speed: f32) f32
     return a.value;
 }
 
+/// The id the next child of the open box will get.
+pub fn peekId(c: *Context, key: ?[]const u8) u64 {
+    const saved = c.next_key;
+    const saved_int = c.next_key_int;
+    defer {
+        c.next_key = saved;
+        c.next_key_int = saved_int;
+    }
+    return c.childId(key);
+}
+
 /// Asks the window to close once this frame is done, which is the only safe
 /// time to: closing during it frees the Context the view is building in.
 pub fn requestClose(c: *Context) void {
     c.close_request = true;
     c.changed = true;
+}
+
+/// Asks for another frame as soon as the display can show it: for views that
+/// animate from `time` every frame.
+pub fn animationFrame(c: *Context) void {
+    c.animating = true;
+}
+
+/// This frame only slid a clip (a sidebar seam). The next display-link tick
+/// may translate the last scene by `dx` instead of rebuilding.
+pub fn clipShift(c: *Context, slot: f32, dx: f32) void {
+    c.retain.clip_shift = true;
+    c.retain.clip_slot = slot;
+    c.retain.clip_dx = dx;
+    c.animating = true;
+}
+
+/// From any thread (a decoder's, a worker's): a frame is wanted, drawn at the
+/// display's next refresh. Lock-free; many asks before it runs are one frame.
+/// Not after the window has closed.
+pub fn requestFrameFromAnyThread(c: *const Context) void {
+    if (c.waker) |w| w.wake(w.ctx);
+}
+
+/// Asks for another frame within `seconds`: for what changes now and then (a
+/// spinner's step, a clock's second), without drawing every refresh between.
+pub fn frameIn(c: *Context, seconds: f32) void {
+    c.frame_in = if (c.frame_in) |f| @min(f, seconds) else seconds;
 }

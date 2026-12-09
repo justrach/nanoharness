@@ -70,7 +70,8 @@ test "offscreen clipped SVGs are not eagerly rasterized during build or paint (#
             const clip = ui.div(c).column().size(80, 40).clip();
             defer clip.end();
             _ = ui.svg(c, .{ .key = "visible-sq", .bytes = square, .size = 16 });
-            ui.div(c).size(10, 200).end();
+            // Past the 384-point skirt a paint may decode ahead into.
+            ui.div(c).size(10, 1000).end();
             for (0..24) |i| {
                 const key = c.print("offscreen-sq-{d}", .{i});
                 _ = ui.svg(c, .{ .key = key, .bytes = square, .size = 16 });

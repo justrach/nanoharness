@@ -28,7 +28,9 @@ pub const Node = struct {
     flexible: bool = false,
     /// Built using the preceding size; a size change needs another frame.
     layout_dependent: bool = false,
+    paint_escape: bool = false,
     measured: types.Size = .{},
+    fit_w: f32 = -1,
     /// The width `measured` was worked out at in this layout (NaN: not yet).
     measured_at: f32 = std.math.nan(f32),
     rect: types.Rect = .{},
@@ -71,11 +73,13 @@ pub const Interaction = struct {
     /// it is.
     secondary_clicked: bool = false,
     focused: bool,
+    /// Draw a focus indicator for keyboard or assistive input.
+    focus_visible: bool = false,
     /// VoiceOver incremented (+1) or decremented (−1) it in this event
     /// (`Context.adjustable`): a splitter, a slider.
     a11y_step: i8 = 0,
 };
-pub const Hit = struct { id: u64, index: u32, rect: types.Rect, scroll: bool, scroll_x: bool = false, wheel: bool = false };
+pub const Hit = struct { id: u64, index: u32, rect: types.Rect, scroll: bool, scroll_x: bool = false, wheel: bool = false, occlude: bool = false };
 pub const Cursor = enum { arrow, hand, text, resize_left_right, resize_up_down, open_hand, closed_hand, not_allowed, crosshair, custom };
 pub const A11yRole = @import("access.zig").Role;
 pub const A11yItem = @import("access.zig").Item;
@@ -116,6 +120,13 @@ pub const Context = struct {
     renderer: []const u8 = if (@import("text.zig").portable) "CPU" else "Metal",
     /// Wait for the display's refresh when presenting (Windows' Direct3D 11).
     vsync: bool = true,
+    /// What the display under the surface can show, as of this frame
+    /// (`DisplayInfo`; an SDR display's where the surface can't tell, and
+    /// what the Tester is given).
+    display_info: @import("gpu.zig").DisplayInfo = .{},
+    /// What the surface shows its pixels as, as of this frame
+    /// (`Surface.setColour`).
+    surface_colour: @import("gpu.zig").SurfaceColour = .sdr_srgb,
     /// `dt` is capped and reset after an idle frame, for animations;
     /// `frame_time` is the real gap, which a frame rate is read from.
     dt: f32 = 1.0 / 60.0,
@@ -129,14 +140,21 @@ pub const Context = struct {
     nodes: std.ArrayList(Node) = .empty,
     stack: std.ArrayList(u32) = .empty,
 
+    /// Skip the default root fill. An unset root background otherwise uses
+    /// the view's final theme. Set this for a transparent view, or for one
+    /// showing a material with the tint's alpha at 0.
     transparent_root: bool = false,
+    /// How opaque the root background is over a backdrop: 0 lets the
+    /// system's material through everywhere, 1 draws the theme's own
+    /// background as without one (`BackdropTint.opacity`).
+    root_alpha: f32 = 0,
     stage_rects: [4]types.Rect = @splat(.{}),
     stage_nodes: [4]u32 = @splat(none),
     stage_count: usize = 0,
     a11y_items: std.ArrayList(A11yItem) = .empty,
     // Kept across frames.
-    rects: std.AutoHashMapUnmanaged(u64, types.Rect) = .empty,
-    prev_rects: std.AutoHashMapUnmanaged(u64, types.Rect) = .empty,
+    rects: types.IdMap(types.Rect) = .empty,
+    prev_rects: types.IdMap(types.Rect) = .empty,
     hits: std.ArrayList(Hit) = .empty,
     next_hits: std.ArrayList(Hit) = .empty,
     anims: std.AutoHashMapUnmanaged(u64, Anim) = .empty,
@@ -186,6 +204,11 @@ pub const Context = struct {
     copy_done: bool = false,
     /// Set when the view took the offered shortcut: it goes no further.
     shortcut_taken: bool = false,
+    /// The host reports key-ups (`input.key_up`), and `input.keys_released`
+    /// when the keyboard goes elsewhere: macOS and Windows. False in the
+    /// `Tester` (a test that holds keys sets it) and on hosts that never
+    /// send them, where a key seen down can't be trusted to be held.
+    key_up_supported: bool = false,
     /// Set by the focused text field each frame, along with caret blink and selection state.
     focused_text: ?FocusedText = null,
     focused_multiline: bool = false,
@@ -193,6 +216,9 @@ pub const Context = struct {
     text_menu: bool = false,
     caret_moved_at: f64 = 0,
     window_focused: bool = true,
+    /// `window_focused` as the last frame began: its loss cancels a held
+    /// gesture once (`frame.run`).
+    focus_seen: bool = true,
     /// A person is dragging the window to a new size (macOS): a frame should be quick,
     /// and a view can leave what's dear until the drag lets up.
     live_resizing: bool = false,
@@ -214,8 +240,8 @@ pub const Context = struct {
     waker: ?Waker = null,
     /// The focused box was a text field in the last frame (Tab is its).
     focus_is_text: bool = false,
-    /// Drawn round a focused box that isn't a text field (`interact`'s
-    /// `focusable`): a border of this color and width (null: none).
+    /// Drawn round a non-text box when its interaction has visible focus.
+    /// Null leaves focus indication to the view.
     focus_ring: ?FocusRing = null,
     /// The key of the next box, for ids that survive reordering.
     next_key: ?[]const u8 = null,
@@ -228,6 +254,7 @@ pub const Context = struct {
     hot_path: std.ArrayList(u64) = .empty,
     active: u64 = 0,
     focus: u64 = 0,
+    focus_indicated: bool = false,
     /// `focusNext` asked the field it focuses to select all.
     focus_select_all: bool = false,
     /// The hot box's index in the last tree (`none` when nothing is hot).
@@ -237,8 +264,12 @@ pub const Context = struct {
     drop_targets: std.ArrayList(u64) = .empty,
     /// How far down from the top of a window with a hidden title bar
     /// its empty space moves the window, as a title bar does: a view with
-    /// a toolbar there makes it the toolbar's height.
+    /// a toolbar there makes it the toolbar's height. On macOS, the traffic
+    /// lights center vertically in it unless `traffic_lights` says otherwise.
     title_bar_height: f32 = 28,
+    /// Optional explicit macOS traffic-light center `(x, y)` for this frame,
+    /// overriding automatic centering in `title_bar_height`. Cleared each frame.
+    traffic_lights: ?types.Point = null,
     /// The window's edges the system draws over, in points: on iOS the
     /// status bar, the home indicator, the screen's corners and the
     /// keyboard. Zero on the desktop, and in an iOS window that isn't
@@ -307,6 +338,7 @@ pub const Context = struct {
     }
 
     pub fn deinit(c: *Context) void {
+        c.input.pending_key_ups.deinit(c.gpa);
         c.arena.deinit();
         c.textures.deinit(c.gpa);
         c.gradients.deinit(c.gpa);
@@ -368,7 +400,9 @@ pub const Context = struct {
 
     pub fn alloc(c: *Context) std.mem.Allocator {
         if (@import("../rt.zig").enabled) {
-            const Ext = struct { extern fn nanoui_rt_ctx_alloc(c: *Context, out: *std.mem.Allocator) callconv(.c) void; };
+            const Ext = struct {
+                extern fn nanoui_rt_ctx_alloc(c: *Context, out: *std.mem.Allocator) callconv(.c) void;
+            };
             var out: std.mem.Allocator = undefined;
             Ext.nanoui_rt_ctx_alloc(c, &out);
             return out;
@@ -378,7 +412,9 @@ pub const Context = struct {
 
     pub fn print(c: *Context, comptime fmt: []const u8, args: anytype) []const u8 {
         if (@import("../rt.zig").enabled and comptime std.mem.eql(u8, fmt, "{d}") and args.len == 1 and @typeInfo(@TypeOf(args[0])) == .int) {
-            const Ext = struct { extern fn nanoui_rt_ctx_print_i64(c: *Context, val: i64, out_ptr: *[*]const u8, out_len: *usize) callconv(.c) void; };
+            const Ext = struct {
+                extern fn nanoui_rt_ctx_print_i64(c: *Context, val: i64, out_ptr: *[*]const u8, out_len: *usize) callconv(.c) void;
+            };
             var ptr: [*]const u8 = undefined;
             var len: usize = undefined;
             Ext.nanoui_rt_ctx_print_i64(c, @intCast(args[0]), &ptr, &len);
@@ -391,12 +427,18 @@ pub const Context = struct {
         c.noteModality();
         // The tooltip group's warmth outlives the frame.
         c.tooltip = .{ .warm_until = c.tooltip.warm_until };
+        c.input.beginKeys();
         if (c.frame == 0 and c.nodes.capacity == 0) hooks.warmMaps(c);
         // Tab moves the focus on, unless a text field has it (it takes Tab).
         if (c.input.key == .tab and (c.focus == 0 or !c.focus_is_text) and c.last_focusable_ids.items.len > 0) {
             hooks.focusCycle(c, c.input.shift);
             c.input.key = null;
         }
+        // Assistive activation targets a control from the previous tree.
+        // Set focus before any control reads it or draws its indicator.
+        if (c.input.a11y_press != 0 and
+            std.mem.indexOfScalar(u64, c.last_focusable_ids.items, c.input.a11y_press) != null)
+            c.focus = c.input.a11y_press;
         scroll_mod.updateScrollbarDrag(c);
         _ = c.arena.reset(if (c.trim_frame_arena) .{ .retain_with_limit = 64 * 1024 } else .retain_capacity);
         c.trim_frame_arena = false;
@@ -411,6 +453,7 @@ pub const Context = struct {
         c.cursor_hand = false;
         c.cursor_text = false;
         c.cursor = null;
+        c.traffic_lights = null;
         c.focused_text = null;
         c.focused_multiline = false;
         c.focused_password = false;
@@ -425,7 +468,7 @@ pub const Context = struct {
         c.building = true;
         c.nodes.append(c.gpa, .{
             .id = 0x9e3779b97f4a7c15,
-            .style = .{ .width = .{ .px = c.size.w }, .height = .{ .px = c.size.h }, .background = if (c.transparent_root) null else c.theme.background },
+            .style = .{ .width = .{ .px = c.size.w }, .height = .{ .px = c.size.h } },
         }) catch @panic("OOM");
         c.stack.append(c.gpa, 0) catch @panic("OOM");
     }
@@ -461,27 +504,26 @@ pub const Context = struct {
         if (@hasField(@TypeOf(c.text.images), "wants_frame") and c.text.images.wants_frame) c.animationFrame();
     }
 
-    fn childId(c: *Context, key: ?[]const u8) u64 {
+    pub fn childId(c: *Context, key: ?[]const u8) u64 {
         const parent = &c.nodes.items[c.stack.items[c.stack.items.len - 1]];
-        var h = std.hash.Wyhash.init(parent.id);
         const k = key orelse c.next_key;
         c.next_key = null;
         if (k) |v| {
-            h.update(v);
-        } else if (c.next_key_int) |n| {
-            h.update("#");
-            h.update(std.mem.asBytes(&n));
-        } else h.update(std.mem.asBytes(&parent.child_count));
-        c.next_key_int = null;
-        return h.final();
+            c.next_key_int = null;
+            return std.hash.Wyhash.hash(parent.id, v);
+        }
+        if (c.next_key_int) |n| {
+            c.next_key_int = null;
+            return types.mixId(parent.id ^ 0x517cc1b727220a95, n);
+        }
+        return types.mixId(parent.id, parent.child_count);
     }
 
-    fn add(c: *Context, new_node: Node) u32 {
+    fn addNode(c: *Context, id: u64, style: *const types.Style, content: Content) u32 {
         const parent_index = c.stack.items[c.stack.items.len - 1];
         const index: u32 = @intCast(c.nodes.items.len);
-        var n = new_node;
-        n.parent = parent_index;
-        c.nodes.append(c.gpa, n) catch @panic("OOM");
+        const n = c.nodes.addOne(c.gpa) catch @panic("OOM");
+        n.* = .{ .id = id, .parent = parent_index, .style = style.*, .content = content };
         const parent = &c.nodes.items[parent_index];
         if (parent.last_child == none) parent.first_child = index else c.nodes.items[parent.last_child].next = index;
         parent.last_child = index;
@@ -492,21 +534,25 @@ pub const Context = struct {
     /// Opens a box; its children follow until `end`.
     pub fn open(c: *Context, style: types.Style, key: ?[]const u8) u32 {
         if (@import("../rt.zig").enabled) {
-            const Ext = struct { extern fn nanoui_rt_ctx_open(c: *Context, s: *const types.Style, kp: ?[*]const u8, kl: usize) callconv(.c) u32; };
+            const Ext = struct {
+                extern fn nanoui_rt_ctx_open(c: *Context, s: *const types.Style, kp: ?[*]const u8, kl: usize) callconv(.c) u32;
+            };
             return Ext.nanoui_rt_ctx_open(c, &style, if (key) |k| k.ptr else null, if (key) |k| k.len else 0);
         }
         return c.openImpl(style, key);
     }
 
     pub fn openImpl(c: *Context, style: types.Style, key: ?[]const u8) u32 {
-        const index = c.add(.{ .id = c.childId(key), .style = style });
+        const index = c.addNode(c.childId(key), &style, .none);
         c.stack.append(c.gpa, index) catch @panic("OOM");
         return index;
     }
 
     pub fn end(c: *Context) void {
         if (@import("../rt.zig").enabled) {
-            const Ext = struct { extern fn nanoui_rt_ctx_end(c: *Context) callconv(.c) void; };
+            const Ext = struct {
+                extern fn nanoui_rt_ctx_end(c: *Context) callconv(.c) void;
+            };
             return Ext.nanoui_rt_ctx_end(c);
         }
         c.endImpl();
@@ -520,7 +566,9 @@ pub const Context = struct {
     /// Adds a box without children.
     pub fn leaf(c: *Context, style: types.Style, content: Content, key: ?[]const u8) u32 {
         if (@import("../rt.zig").enabled) {
-            const Ext = struct { extern fn nanoui_rt_ctx_leaf(c: *Context, s: *const types.Style, ct: *const Content, kp: ?[*]const u8, kl: usize) callconv(.c) u32; };
+            const Ext = struct {
+                extern fn nanoui_rt_ctx_leaf(c: *Context, s: *const types.Style, ct: *const Content, kp: ?[*]const u8, kl: usize) callconv(.c) u32;
+            };
             return Ext.nanoui_rt_ctx_leaf(c, &style, &content, if (key) |k| k.ptr else null, if (key) |k| k.len else 0);
         }
         return c.leafImpl(style, content, key);
@@ -532,23 +580,14 @@ pub const Context = struct {
         // accessibility) after the app has changed or freed its model text.
         // Keep the bytes with the nodes, until begin() rebuilds the frame.
         if (owned == .text) owned.text.str = c.alloc().dupe(u8, owned.text.str) catch @panic("OOM");
-        return c.add(.{ .id = c.childId(key), .style = style, .content = owned });
+        return c.addNode(c.childId(key), &style, owned);
     }
 
     pub fn node(c: *Context, index: u32) *Node {
         return &c.nodes.items[index];
     }
 
-    /// The id the next child of the open box will get.
-    pub fn peekId(c: *Context, key: ?[]const u8) u64 {
-        const saved = c.next_key;
-        const saved_int = c.next_key_int;
-        defer {
-            c.next_key = saved;
-            c.next_key_int = saved_int;
-        }
-        return c.childId(key);
-    }
+    pub const peekId = hooks.peekId;
 
     pub const interact = hooks.interact;
     pub const requestClose = hooks.requestClose;
@@ -572,35 +611,17 @@ pub const Context = struct {
     pub const shortcut = hooks.shortcut;
     pub const state = hooks.state;
     pub const animate = hooks.animate;
+    /// Asks for another frame as soon as the display can show it: for views
+    /// that animate from `time` every frame.
+    pub const animationFrame = hooks.animationFrame;
+    /// This frame only slid a clip (a sidebar seam).
+    pub const clipShift = hooks.clipShift;
+    /// From any thread: a frame is wanted at the display's next refresh.
+    pub const requestFrameFromAnyThread = hooks.requestFrameFromAnyThread;
+    /// Asks for another frame within `seconds`.
+    pub const frameIn = hooks.frameIn;
 
-    /// Asks for another frame as soon as the display can show it: for
-    /// views that animate from `time` every frame.
-    pub fn animationFrame(c: *Context) void {
-        c.animating = true;
-    }
-
-    /// This frame only slid a clip (a sidebar seam). The next display-link
-    /// tick may translate the last scene by `dx` instead of rebuilding.
-    pub fn clipShift(c: *Context, slot: f32, dx: f32) void {
-        c.retain.clip_shift = true;
-        c.retain.clip_slot = slot;
-        c.retain.clip_dx = dx;
-        c.animating = true;
-    }
-
-    /// From any thread (a decoder's, a worker's): a frame is wanted, drawn
-    /// at the display's next refresh. Lock-free; many asks before it runs
-    /// are one frame. Not after the window has closed.
-    pub fn requestFrameFromAnyThread(c: *const Context) void {
-        if (c.waker) |w| w.wake(w.ctx);
-    }
-
-    /// Whether the pointer is over text that selects (as last painted):
-    /// for the cursor when it moves without a frame being drawn.
-    pub fn pointerOverText(c: *Context) bool {
-        for (c.selection.lines.items) |r| if (r.contains(c.input.mouse)) return true;
-        return c.selection.dragging;
-    }
+    pub const pointerOverText = hit_mod.pointerOverText;
 
     /// Whether the pointer is inside any visible overlay scrollbar hover strip.
     pub fn pointerOverOverlayStrip(c: *const Context) bool {
@@ -610,13 +631,6 @@ pub const Context = struct {
 
     pub const capScroll = scroll_mod.capScroll;
     pub const scrollMoved = scroll_mod.scrollMoved;
-    /// Asks for another frame within `seconds`: for what changes now and
-    /// then (a spinner's step, a clock's second), without drawing every
-    /// refresh in between.
-    pub fn frameIn(c: *Context, seconds: f32) void {
-        c.frame_in = if (c.frame_in) |f| @min(f, seconds) else seconds;
-    }
-
     pub const addHit = hooks.addHit;
     const hit_mod = @import("context_hits.zig");
     pub const commitHits = hit_mod.commitHits;
@@ -625,11 +639,9 @@ pub const Context = struct {
     pub const applyScroll = scroll_mod.applyScroll;
     pub const wheelAt = scroll_mod.wheelAt;
     pub const hasOverscroll = scroll_mod.hasOverscroll;
-
-    pub fn pointerUp(c: *Context) void {
-        c.input.down = false;
-        c.input.released = true;
-    }
+    pub const pointerUp = hit_mod.pointerUp;
+    pub const secondaryDown = hit_mod.secondaryDown;
+    pub const pointerDown = hit_mod.pointerDown;
 
     /// A responder lost the gesture: retire it without synthesizing a click
     /// or drop. Keep completed text ranges available for Copy.
@@ -663,23 +675,6 @@ pub const Context = struct {
         c.cancelPointer();
         return true;
     }
-
-    /// The secondary button went down (`Input.secondary`): no press, and
-    /// the focus stays where it was.
-    pub fn secondaryDown(c: *Context) void {
-        c.updateHot();
-        c.input.secondary = true;
-    }
-
-    pub fn pointerDown(c: *Context) void {
-        c.updateHot();
-        c.input.down = true;
-        c.input.pressed = true;
-        c.right_press = c.input.button == .right or (@import("keys.zig").mac and c.input.button == .left and c.input.ctrl);
-        if (scroll_mod.tryPressScrollbar(c)) return;
-        if (c.hot == 0) c.focus = 0;
-    }
-
     pub const addStageHole = hooks.addStageHole;
     pub const addStageHoleNode = hooks.addStageHoleNode;
     pub const hitAt = hooks.hitAt;

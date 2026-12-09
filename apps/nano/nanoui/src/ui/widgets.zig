@@ -77,27 +77,32 @@ pub fn divider(c: *Context) void {
     _ = c.leaf(.{ .width = .fill, .height = .{ .px = 1 }, .background = c.theme.border }, .none, null);
 }
 
+/// `str` is copied into the frame, which lays it out after the view
+/// function returns: it may be a buffer that goes with the call (a
+/// `bufPrint` into the stack).
 pub fn text(c: *Context, str: []const u8, style: types.TextStyle) void {
-    const color = style.color orelse c.theme.text;
-    const width: types.Length = if (style.wrap) .fill else .auto;
-    _ = c.leaf(.{ .width = width }, .{ .text = .{ .str = str, .style = style, .color = color } }, null);
+    textNode(c, c.alloc().dupe(u8, str) catch str, &.{}, style);
 }
 
 /// Text whose byte ranges `spans` have colors of their own (ANSI output,
 /// syntax highlighting, a search's match).
 ///
-/// `spans` is kept until the frame is laid out, which is after the view
-/// function returns: it has to outlive the call — a comptime literal, or
-/// memory the app holds. An app building spans per frame keeps an arena for
-/// them and resets it as the next frame starts.
+/// `str` and `spans` are copied into the frame, as `text`'s string is (a
+/// span's `family` is not: it names fonts, and is kept as given).
 pub fn richText(c: *Context, str: []const u8, spans: []const types.Span, style: types.TextStyle) void {
-    const color = style.color orelse c.theme.text;
-    const width: types.Length = if (style.wrap) .fill else .auto;
-    _ = c.leaf(.{ .width = width }, .{ .text = .{ .str = str, .style = style, .color = color, .spans = spans } }, null);
+    const a = c.alloc();
+    textNode(c, a.dupe(u8, str) catch str, a.dupe(types.Span, spans) catch spans, style);
 }
 
 pub fn textf(c: *Context, style: types.TextStyle, comptime fmt: []const u8, args: anytype) void {
-    text(c, c.print(fmt, args), style);
+    // Formatted into the frame already.
+    textNode(c, c.print(fmt, args), &.{}, style);
+}
+
+fn textNode(c: *Context, str: []const u8, spans: []const types.Span, style: types.TextStyle) void {
+    const color = style.color orelse c.theme.text;
+    const width: types.Length = if (style.wrap) .fill else .auto;
+    _ = c.leaf(.{ .width = width }, .{ .text = .{ .str = str, .style = style, .color = color, .spans = spans } }, null);
 }
 
 pub const IconOptions = struct {
@@ -124,7 +129,9 @@ pub const ImageOptions = struct {
     key: []const u8,
     /// Encoded bytes, or caller-held premultiplied BGRA pixels. Kept by the
     /// caller while the picture is shown.
-    source: @import("images.zig").Source,
+    source: @import("images.zig").Source = .{ .encoded = "" },
+    /// Shorthand for `source = .{ .encoded = bytes }`.
+    bytes: ?[]const u8 = null,
     /// The most room it takes, in points; it keeps its proportions and is
     /// never drawn larger than its pixels at `scale`.
     max_width: f32 = 480,
@@ -166,17 +173,18 @@ pub fn imageSize(c: *Context, key_name: []const u8, bytes: []const u8) ?types.Si
 
 /// A picture; false (and nothing drawn) if its source can't be read.
 pub fn image(c: *Context, opts: ImageOptions) bool {
+    const src: @import("images.zig").Source = if (opts.bytes) |b| .{ .encoded = b } else opts.source;
     const k = @import("images.zig").Images.key(opts.key);
     // Sized from the picture's header; decoded at device size and packed only when drawn.
-    const e = c.text.images.info(k, opts.source) orelse return false;
+    const e = c.text.images.info(k, src) orelse return false;
     if (opts.box) |b| {
-        _ = c.leaf(.{ .width = .{ .px = b.w }, .height = .{ .px = b.h }, .radius = opts.radius }, .{ .image = .{ .key = k, .source = opts.source, .opacity = opts.opacity, .tint = opts.tint, .part = opts.part } }, null);
+        _ = c.leaf(.{ .width = .{ .px = b.w }, .height = .{ .px = b.h }, .radius = opts.radius }, .{ .image = .{ .key = k, .source = src, .opacity = opts.opacity, .tint = opts.tint, .part = opts.part } }, null);
         return true;
     }
     const w: f32 = @as(f32, @floatFromInt(e.width)) / @max(opts.scale, 0.5);
     const h: f32 = @as(f32, @floatFromInt(e.height)) / @max(opts.scale, 0.5);
     const s = @min(1, @min(opts.max_width / @max(w, 1), opts.max_height / @max(h, 1)));
-    _ = c.leaf(.{ .width = .{ .px = @round(w * s) }, .height = .{ .px = @round(h * s) }, .radius = opts.radius }, .{ .image = .{ .key = k, .source = opts.source, .opacity = opts.opacity, .tint = opts.tint, .part = opts.part } }, null);
+    _ = c.leaf(.{ .width = .{ .px = @round(w * s) }, .height = .{ .px = @round(h * s) }, .radius = opts.radius }, .{ .image = .{ .key = k, .source = src, .opacity = opts.opacity, .tint = opts.tint, .part = opts.part } }, null);
     return true;
 }
 
@@ -270,11 +278,16 @@ pub const ButtonOptions = struct {
     disabled: bool = false,
     /// An SF Symbol shown before the title (alone if the title is empty).
     icon: []const u8 = "",
+    /// Enabled buttons can take Tab focus and activate with Return or Space.
+    /// Visible keyboard focus uses the configured `Context.focus_ring`.
+    focusable: bool = false,
 };
 
 pub fn button(c: *Context, title: []const u8, opts: ButtonOptions) Interaction {
     if (@import("../rt.zig").enabled) {
-        const Ext = struct { extern fn nanoui_rt_widget_button(c: *Context, lbl_ptr: [*]const u8, lbl_len: usize, opts_ptr: *const ButtonOptions, out: *Interaction) callconv(.c) void; };
+        const Ext = struct {
+            extern fn nanoui_rt_widget_button(c: *Context, lbl_ptr: [*]const u8, lbl_len: usize, opts_ptr: *const ButtonOptions, out: *Interaction) callconv(.c) void;
+        };
         var out: Interaction = undefined;
         Ext.nanoui_rt_widget_button(c, title.ptr, title.len, &opts, &out);
         return out;
@@ -295,7 +308,7 @@ pub fn buttonImpl(c: *Context, title: []const u8, opts: ButtonOptions) Interacti
         .control = true,
     }, null);
     defer c.end();
-    var it = c.interact(i, .{});
+    var it = c.interact(i, .{ .focusable = opts.focusable and !opts.disabled });
     c.addA11y(i, .button, if (title.len > 0) title else opts.icon, "", false, !opts.disabled);
     if (opts.disabled) {
         it.clicked = false;
@@ -310,11 +323,11 @@ pub fn buttonImpl(c: *Context, title: []const u8, opts: ButtonOptions) Interacti
         .primary, .danger => {
             const base = if (opts.variant == .primary) th.accent else th.danger;
             n.style.background = base.mix(th.accent_hover, hover * 0.6).mix(Color.black, press * 0.15);
-            fg = th.accent_text;
+            fg = if (opts.variant == .danger) th.danger_text orelse th.accent_text else th.accent_text;
         },
         .secondary => {
             n.style.background = th.surface.mix(th.surface_hover, hover).mix(th.border, press * 0.5);
-            n.style.border = th.border;
+            if (!it.focus_visible or c.focus_ring == null) n.style.border = th.border;
             n.style.shadow = .{ .color = th.shadow.alpha(0.5), .blur = 2, .y = 1 };
         },
         .ghost => {

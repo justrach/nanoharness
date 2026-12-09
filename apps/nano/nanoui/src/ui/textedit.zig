@@ -1,12 +1,12 @@
 //! Shared text-editing helpers for `textField` and `textArea`: word and
 //! line selection by click count and drag granularity, `.system` undo/redo
 //! shortcuts, and caret blink timing.
-const std = @import("std");
 const ctx_mod = @import("context.zig");
 const Context = ctx_mod.Context;
 const EditState = ctx_mod.EditState;
 const tf = @import("textfield.zig");
 const keymap = @import("keymap.zig");
+const utf8 = @import("utf8.zig");
 const text_selection = @import("text_selection.zig");
 
 pub const Granularity = enum { char, word, line, prose_word, sentence, paragraph };
@@ -15,23 +15,8 @@ pub const Granularity = enum { char, word, line, prose_word, sentence, paragraph
 pub const SelectionMode = enum { standard, prompt };
 pub const UndoOp = enum { none, undo, redo };
 
-pub fn isWordByte(b: u8) bool {
-    return std.ascii.isAlphanumeric(b) or b == '_' or b >= 0x80;
-}
-
-pub fn prevWord(s: []const u8, i: usize) usize {
-    var j = i;
-    while (j > 0 and !isWordByte(s[j - 1])) j -= 1;
-    while (j > 0 and isWordByte(s[j - 1])) j -= 1;
-    return j;
-}
-
-pub fn nextWord(s: []const u8, i: usize) usize {
-    var j = i;
-    while (j < s.len and !isWordByte(s[j])) j += 1;
-    while (j < s.len and isWordByte(s[j])) j += 1;
-    return j;
-}
+pub const prevWord = @import("text_selection.zig").previousWord;
+pub const nextWord = @import("text_selection.zig").nextWord;
 
 pub fn lineStart(s: []const u8, i: usize) usize {
     var j = @min(i, s.len);
@@ -43,6 +28,13 @@ pub fn lineEnd(s: []const u8, i: usize) usize {
     var j = @min(i, s.len);
     while (j < s.len and s[j] != '\n') j += 1;
     return j;
+}
+
+/// Use the clicked glyph for a word gesture, the nearest caret otherwise.
+pub fn pointerIndex(c: *Context, s: []const u8, style: @import("types.zig").TextStyle, x: f32, word: bool) usize {
+    if (!word) return c.text.indexAt(s, style, x);
+    const layout = c.text.layout(s, style);
+    return @import("text_selection.zig").glyphClusterAt(layout.glyphs, layout.width, x);
 }
 
 pub fn pointerSelect(c: *Context, e: *EditState, s: []const u8, at: usize, multiline: bool, mode: SelectionMode, visual_line: ?[2]usize) void {
@@ -70,8 +62,7 @@ pub fn pointerSelect(c: *Context, e: *EditState, s: []const u8, at: usize, multi
         c.select_origin = .{ lo, hi };
     } else if (c.input.click_count == 2) {
         c.select_granularity = .word;
-        const lo = prevWord(s, at);
-        const hi = nextWord(s, at);
+        const lo, const hi = @import("text_selection.zig").wordRange(s, at);
         e.anchor = lo;
         e.caret = hi;
         c.select_origin = .{ lo, hi };
@@ -108,10 +99,10 @@ pub fn pointerDrag(c: *Context, e: *EditState, s: []const u8, at: usize, multili
         },
         .word => if (at >= orig0) {
             e.anchor = orig0;
-            e.caret = @max(orig1, nextWord(s, at));
+            e.caret = @max(orig1, @import("text_selection.zig").wordRange(s, at)[1]);
         } else {
             e.anchor = orig1;
-            e.caret = prevWord(s, at);
+            e.caret = @import("text_selection.zig").wordRange(s, at)[0];
         },
         .line => if (!multiline) {
             e.anchor = 0;
@@ -151,11 +142,12 @@ pub fn handleUndoShortcuts(c: *Context, b: *tf.TextBuffer, e: *EditState, r: *tf
 
 pub fn commitUndo(c: *Context, b: *tf.TextBuffer, e: *EditState, r: *const tf.Result, took_text: bool, took_key: bool) void {
     if (c.paste_op) e.undo.group = false;
-    var typing = !c.paste_op and !took_text and !took_key and c.input.key == null and (c.input.chars.len > 0 or c.input.ops.len > 0);
+    const ops = c.input.opsFor(c.focus);
+    var typing = !c.paste_op and !took_text and !took_key and c.input.key == null and (c.input.chars.len > 0 or ops.len > 0);
     // An input method's composition is typing too: each update of the
     // marked text joins the run, so undo after 日本 does not bring back
     // the kana it was composed from (NSTextView: one step).
-    for (c.input.ops) |op| typing = typing and (op == .insert or op == .set_marked or op == .unmark);
+    for (ops) |op| typing = typing and (op == .insert or op == .set_marked or op == .unmark);
     e.undo.commit(b.text(), e.caret, r.changed, typing);
 }
 
@@ -183,7 +175,8 @@ pub fn rehome(c: *Context, buffer: *tf.TextBuffer, id: u64) void {
 }
 
 pub fn editState(c: *Context, id: u64, buffer: *tf.TextBuffer) ?*EditState {
-    const len = buffer.text().len;
+    const text = buffer.text();
+    const len = text.len;
     const entry = c.edits.getOrPut(c.gpa, id) catch return null;
     if (!entry.found_existing) entry.value_ptr.* = .{ .caret = len, .anchor = len };
     const e = entry.value_ptr;
@@ -201,8 +194,8 @@ pub fn editState(c: *Context, id: u64, buffer: *tf.TextBuffer) ?*EditState {
         e.marked = null;
         buffer.want_selection = null;
     }
-    e.caret = @min(e.caret, len);
-    e.anchor = @min(e.anchor, len);
+    e.caret = utf8.floorBoundary(text, e.caret);
+    e.anchor = utf8.floorBoundary(text, e.anchor);
     return e;
 }
 
