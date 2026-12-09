@@ -197,6 +197,34 @@ final class SessionStoreDurabilityTests: XCTestCase {
         XCTAssertTrue(store.pendingSends.isEmpty)
     }
 
+    func testRetryRestoredImageDoesNotResendAnInvisibleTextCommand() async throws {
+        let root = isolatedImageSendDirectory()
+        defer { cleanImageSendDirectory(root) }
+        let store = SessionStore(chatId: "retry-visible-image", config: config(), offline: true)
+        defer { store.stop() }
+        let text = try store.doc.getList(id: "commands").pushContainer(child: LoroMap())
+        try text.insert(key: "id", v: "text-command")
+        try text.insert(key: "kind", v: "steer")
+        try text.insert(key: "issuedBy", v: "phone")
+        try text.insert(key: "status", v: "expired")
+        try text.insert(key: "payload", v: LoroValue.fromJSON([
+            "kind": "steer", "messageId": "old-text", "prompt": "Unrelated expired text",
+        ]))
+        let ref = UploadStash.pendingRef(uploadId: "committed-image", name: "fixture.png")
+        store.hostDeviceId = "synthetic-host"
+        try UploadStash.recordCommit(host: "synthetic-host", ref: ref)
+        try addImageRun(to: store, id: "image-command", message: "visible-image", upload: "committed-image", expiresAt: 25)
+        store.doc.commit()
+        store.project()
+        await waitForInitialImageProjection(store)
+        XCTAssertEqual(store.pendingSends.map(\.messageId), ["visible-image"])
+
+        store.retryDelivery()
+        let commands = try XCTUnwrap(store.doc.getList(id: "commands").getDeepValue().listValue)
+        let messageIds = commands.compactMap { $0.mapValue?["payload"]?.mapValue?["messageId"]?.stringValue }
+        XCTAssertEqual(messageIds, ["old-text", "visible-image", "visible-image"])
+    }
+
     private func addImageRun(to store: SessionStore, id: String, message: String, upload: String,
                              sender: String = "phone", expiresAt: Int64 = .max) throws {
         let ref = UploadStash.pendingRef(uploadId: upload, name: "fixture.png")

@@ -1502,6 +1502,9 @@ final class SessionStore {
     /// both the ledger and the landed messages before appending anything.
     func retryDelivery() {
         guard retryAllowed, !retryQueued else { return }
+        // The tap is consent to retry the visible sends, not to replay
+        // unrelated historical commands or sends projected after the tap.
+        let messageIds = Set(pendingSends.map(\.messageId))
         kickRoom()
         nudgeHost()
         if docIsBusy {
@@ -1512,19 +1515,22 @@ final class SessionStore {
                 while self.docIsBusy && self.retryAllowed {
                     try? await Task.sleep(for: .milliseconds(25))
                 }
-                self.retryWhenIdle()
+                self.retryWhenIdle(messageIds: messageIds)
             }
         } else {
-            retryWhenIdle()
+            retryWhenIdle(messageIds: messageIds)
         }
     }
 
-    private func retryWhenIdle() {
+    private func retryWhenIdle(messageIds: Set<String>) {
         guard retryAllowed, !docIsBusy else { return }
-        reissueDeadSends()
+        reissueDeadSends(messageIds: messageIds)
         let now = nowMs()
-        for ix in pendingSends.indices where sendAttempts[pendingSends[ix].messageId]?.isLive(now: now) == true {
-            pendingSends[ix].started = now
+        for ix in pendingSends.indices {
+            let id = pendingSends[ix].messageId
+            if messageIds.contains(id), sendAttempts[id]?.isLive(now: now) == true {
+                pendingSends[ix].started = now
+            }
         }
         revision &+= 1
         respawnEscorts(from: sendAttempts)
@@ -1553,14 +1559,15 @@ final class SessionStore {
     /// id, same payload and messageId (the host's user-entry pre-write
     /// dedupes by message id). One re-issue per message (latest attempt);
     /// a live pending unexpired attempt for the same message skips it.
-    func reissueDeadSends() {
+    func reissueDeadSends(messageIds: Set<String>? = nil) {
         guard retryAllowed, !docIsBusy else { return }
         let landed = landedMessageIds()
         sendAttempts = Self.readAttempts(doc, deviceId: deviceId)
         let now = nowMs()
         let candidates = sendAttempts.values.filter {
-            !landed.contains($0.latest.messageId) && !$0.hasNonRetryableAttempt && !$0.isLive(now: now)
-                && $0.latest.canReissue(now: now)
+            let id = $0.latest.messageId
+            return (messageIds?.contains(id) ?? true) && !landed.contains(id) && !$0.hasNonRetryableAttempt
+                && !$0.isLive(now: now) && $0.latest.canReissue(now: now)
         }
         for group in candidates {
             let attempt = group.latest

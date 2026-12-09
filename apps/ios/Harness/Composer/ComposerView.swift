@@ -1433,8 +1433,12 @@ struct ComposerView: View {
                     content = withAttachments(text: content, paths: imagePaths)
                 }
                 guard deliver(content: content, paths: imagePaths) else { return }
-                attachments = []
-                fileAttachments = []
+                // An upload can suspend while the user adds to the draft.
+                // Clear only the attachments this command actually sent.
+                let sentImageIds = Set(staged.map(\.id))
+                let sentFileIds = Set(stagedFiles.map(\.id))
+                attachments.removeAll { sentImageIds.contains($0.id) }
+                fileAttachments.removeAll { sentFileIds.contains($0.id) }
                 mentionIndex.clear()
                 clearDraft(matching: submittedText)
             } catch {
