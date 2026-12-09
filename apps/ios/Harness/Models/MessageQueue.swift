@@ -187,3 +187,159 @@ extension MessageQueue {
         return .sendNow
     }
 }
+
+// MARK: - Composer delivery (#432)
+//
+// What the composer's send does while a turn may be running. Steering reuses
+// the queue row's rule (`MessageQueue.canSteer`, #449) on the draft as if it
+// were a row, and the row's host action (`QueueAction.steer`): the composer
+// queues the message, then asks the host to steer that row. Nothing here
+// ever stops the running response.
+
+/// What the composer's send button does with a message.
+enum ComposerDeliveryAction: String, Equatable, Sendable {
+    /// No turn is running: the message starts one.
+    case send
+    /// Queue the message, then ask the host to steer that row into the
+    /// running turn (`QueueAction.steer`).
+    case steer
+    /// Queue the message for when the running turn ends.
+    case queue
+}
+
+/// Why a message the user chose to steer will wait instead.
+enum ComposerSteerBlock: String, Equatable, Sendable {
+    /// Steering takes text only.
+    case attachments
+    /// The queue relay host doesn't advertise `message-queue-actions-v1`.
+    case hostOutdated
+    /// The queue relay host is offline.
+    case hostOffline
+    /// The chat's agent doesn't take a prompt at a step boundary (or the
+    /// live catalog hasn't said that it does).
+    case agent
+}
+
+struct ComposerDelivery: Equatable, Sendable {
+    var action: ComposerDeliveryAction
+    /// Set only when Steer was chosen and the message will wait instead.
+    var steerBlock: ComposerSteerBlock?
+    /// The Steer / Queue chip's word: what a follow-up does now.
+    var chipLabel: String
+    /// The send button's accessibility label.
+    var accessibilityLabel: String
+    /// Shown above the composer when Steer was chosen but the message waits.
+    var notice: String?
+}
+
+/// What happened to a message the composer asked the host to steer.
+enum ComposerSteerOutcome: String, Equatable, Sendable {
+    /// The host took it: the running turn reads it at its next step, or, if
+    /// that turn had just ended, it starts the next one with the same id.
+    case steered
+    /// The host's queue had already delivered it as the next turn.
+    case delivered
+    /// The host refused it or couldn't be reached: it waits in the queue.
+    case keptQueued
+}
+
+extension MessageQueue {
+    /// The composer's delivery for a message, from what the phone knows.
+    /// `holdForTurnEnd` is the user's Queue choice (the chip, or the model's
+    /// default when it was never tapped).
+    static func composerDelivery(turnRunning: Bool, hasAttachments: Bool,
+                                 hostSupportsActions: Bool, hostOnline: Bool,
+                                 agentSteers: Bool, holdForTurnEnd: Bool) -> ComposerDelivery {
+        // STUB (#432): today's behaviour. Every mid-turn send queues and the
+        // chip shows the preference whatever steering can do.
+        ComposerDelivery(action: turnRunning ? .queue : .send, steerBlock: nil,
+                         chipLabel: holdForTurnEnd ? "Queue" : "Steer",
+                         accessibilityLabel: turnRunning ? "Queue message" : "Send message",
+                         notice: nil)
+    }
+
+    /// Reads the host's answer to the composer's steer. `acknowledged` is
+    /// nil when the call failed (refused with an error, or unreachable);
+    /// `rowStillQueued` is whether the row is still in this phone's queue.
+    static func composerSteerOutcome(acknowledged: Bool?, rowStillQueued: Bool) -> ComposerSteerOutcome {
+        .keptQueued  // STUB (#432)
+    }
+
+    /// What the composer says after a steer; nil when nothing needs saying.
+    static func composerSteerNotice(_ outcome: ComposerSteerOutcome) -> String? {
+        nil  // STUB (#432)
+    }
+}
+
+// MARK: - Releasing a closed editor's lease (#438)
+
+/// The row's protection after the Attachments editor closed and tried to
+/// give its lease back.
+enum QueueLeaseRow: String, Equatable, Sendable {
+    /// The host confirmed the release; the row is free.
+    case released
+    /// The host still holds the row for this phone's lease.
+    case held
+    /// The row is gone.
+    case gone
+    /// The lease is no longer this phone's; the host's gate says what the
+    /// row is now (another editor, or review).
+    case hostDecides
+}
+
+struct QueueLeaseReleaseOutcome: Equatable, Sendable {
+    var row: QueueLeaseRow
+    var notice: String?
+    var offersRetry: Bool
+}
+
+extension MessageQueue {
+    /// Reads the host's answer to `FinishQueuedMessageEdit(cancel)` sent when
+    /// the Attachments editor closed without saving.
+    static func leaseRelease(_ result: QueueEditFinishResult) -> QueueLeaseReleaseOutcome {
+        // STUB (#438): today's behaviour. The result is ignored and the row
+        // reads as released.
+        QueueLeaseReleaseOutcome(row: .released, notice: nil, offersRetry: false)
+    }
+
+    /// The status a queue row shows in place of its text; nil shows the text.
+    static func rowStatus(_ item: QueuedMessage, editingHere: Bool, pending: Bool,
+                          releaseUnconfirmed: Bool) -> String? {
+        nil  // STUB (#438)
+    }
+}
+
+/// A lease a closed Attachments editor couldn't confirm it gave back: kept
+/// so the release can be retried, the editor reopened on it, and the row
+/// shown as the host holds it.
+struct QueueLeaseReleaseState: Equatable, Sendable {
+    /// The lease the host may still hold for this phone.
+    private(set) var lease: QueueEditLease?
+    private(set) var notice: String?
+    var offersRetry: Bool { lease != nil }
+
+    init() {}
+
+    /// Record the host's answer to a release (the first on close, or a retry).
+    mutating func record(_ result: QueueEditFinishResult, releasing lease: QueueEditLease) {
+        // STUB (#438)
+    }
+
+    /// The lease to reopen the Attachments editor on for `rowId`, instead of
+    /// asking the host for a new one it would refuse while this one holds.
+    func lease(toReopen rowId: String) -> QueueEditLease? {
+        nil  // STUB (#438)
+    }
+
+    /// Whether `rowId`'s release is still unconfirmed.
+    func releaseUnconfirmed(for rowId: String) -> Bool {
+        false  // STUB (#438)
+    }
+
+    /// Follow the host's projection: keep the lease only while the row is
+    /// still held for this device (editing or review); drop it when the
+    /// row is gone, free, or held for another device.
+    mutating func reconcile(with queue: [QueuedMessage], ownDeviceId: String) {
+        // STUB (#438)
+    }
+}
