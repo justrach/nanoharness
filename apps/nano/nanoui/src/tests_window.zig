@@ -131,6 +131,8 @@ test "traffic_lights puts the buttons in a taller bar, and clicks beside them re
     const h = objc.msg(objc.CGRect, theme_frame, "bounds", .{}).size.height;
     const hit = objc.msg(?objc.Object, theme_frame, "hitTest:", .{objc.CGPoint{ .x = 300, .y = h - 40 }}) orelse return error.NoHit;
     try testing.expect(objc.msg(objc.BOOL, hit, "isDescendantOf:", .{content}) == objc.YES);
+    // The hit view must also keep the press so its controls can handle it.
+    try testing.expect(objc.msg(objc.BOOL, hit, "mouseDownCanMoveWindow", .{}) == objc.NO);
 }
 
 test "traffic_lights repairs a layout that finishes after its frame notification" {
@@ -183,6 +185,65 @@ test "traffic_lights is left alone without a hidden title bar" {
     var p: Page = .{};
     const win = try app.newWindow(.{ .title = "plain", .width = 300, .height = 200, .visible = false, .traffic_lights = .{ .x = 26, .y = 26 }, .content = .{ .view = .init(&p, Page.view) } });
     try testing.expect(win.lights == null);
+}
+
+test "traffic_lights centers in Context.title_bar_height and follows per-frame changes" {
+    const BarView = struct {
+        bar_h: f32 = 44,
+        lights: ?ui.Point = null,
+
+        fn view(self: *@This(), c: *ui.Context) void {
+            c.title_bar_height = self.bar_h;
+            c.traffic_lights = self.lights;
+            ui.text(c, "bar", .{});
+        }
+    };
+    const expectAt = struct {
+        fn check(w: *Window, want_x: f64, want_y: f64) !void {
+            const win_h = objc.msg(objc.CGRect, w.nswindow, "frame", .{}).size.height;
+            const l = w.lights orelse return error.MissingLights;
+            for (0..3) |i| {
+                const b = objc.msg(objc.Object, w.nswindow, "standardWindowButton:", .{@as(objc.NSUInteger, i)});
+                const bounds = objc.msg(objc.CGRect, b, "bounds", .{});
+                const at = objc.msg(objc.CGPoint, b, "convertPoint:toView:", .{
+                    objc.CGPoint{ .x = bounds.size.width / 2, .y = bounds.size.height / 2 },
+                    @as(?objc.Object, null),
+                });
+                try testing.expectApproxEqAbs(want_y, win_h - at.y, 0.5);
+                try testing.expectApproxEqAbs(want_x + @as(f64, @floatFromInt(i)) * l.spacing, at.x, 0.5);
+            }
+        }
+    }.check;
+
+    const app = try makeApp(testing.allocator);
+    defer freeApp(app);
+    var v: BarView = .{};
+    const win = try app.newWindow(.{ .title = "bar", .width = 600, .height = 400, .visible = false, .title_bar = .hidden, .content = .{ .view = .init(&v, BarView.view) } });
+
+    try testing.expect(win.lights != null);
+    try expectAt(win, 22, 22);
+    const content = objc.msg(objc.Object, win.nswindow, "contentView", .{});
+    const theme_frame = objc.msg(objc.Object, content, "superview", .{});
+    const h = objc.msg(objc.CGRect, theme_frame, "bounds", .{}).size.height;
+    const hit = objc.msg(?objc.Object, theme_frame, "hitTest:", .{objc.CGPoint{ .x = 300, .y = h - 36 }}) orelse return error.NoHit;
+    try testing.expect(objc.msg(objc.BOOL, hit, "isDescendantOf:", .{content}) == objc.YES);
+
+    v.bar_h = 52;
+    win.surface.?.frame();
+    try expectAt(win, 26, 26);
+
+    v.bar_h = 34;
+    win.surface.?.frame();
+    try expectAt(win, @import("window_lights.zig").Lights.autoX(win.lights.?.default_x, 17), 17);
+
+    v.lights = .{ .x = 24, .y = 21 };
+    win.surface.?.frame();
+    try expectAt(win, 24, 21);
+
+    v.lights = null;
+    v.bar_h = 28;
+    win.surface.?.frame();
+    try expectAt(win, win.lights.?.default_x, win.lights.?.default_y);
 }
 
 const wake = @import("ui/surface_wake.zig");
@@ -290,6 +351,12 @@ test "level and ignores_mouse are applied on a hidden window, on its screen, tol
     const plain = try app.newWindow(.{ .title = "plain", .width = 200, .height = 120, .visible = false, .content = .{ .view = .init(&p, Page.view) } });
     try testing.expectEqual(@import("window.zig").Level.normal, plain.level());
     try testing.expect(!yes(plain, "ignoresMouseEvents"));
+    // An island window sits above the menu bar (.island = 26) and stays stationary.
+    const isl = try app.newWindow(.{ .title = "island", .width = 280, .height = 38, .visible = false, .title_bar = .popover, .level = .island, .stationary = true, .content = .{ .view = .init(&p, Page.view) } });
+    try testing.expectEqual(@import("window.zig").Level.island, isl.level());
+    try testing.expect(objc.msg(objc.NSUInteger, isl.nswindow, "collectionBehavior", .{}) & (1 << 4) != 0);
+    const mouse = Window.mouseLocation();
+    try testing.expect(!std.math.isNan(mouse[0]) and !std.math.isNan(mouse[1]));
 }
 
 const Counter = struct {
@@ -319,4 +386,73 @@ test "a window redrawn from another thread draws on the main thread" {
     try testing.expect(!w.surface.?.wake_pending.load(.acquire));
     // Hidden, the frame waits until it shows; either way it was asked for.
     try testing.expect(k.frames > before or w.surface.?.pending or w.surface.?.full_pending);
+}
+
+const Themed = struct {
+    chosen: ?ui.Theme = null,
+    seen: ?ui.Theme = null,
+    fn view(self: *Themed, c: *ui.Context) void {
+        c.theme_chosen = self.chosen;
+        self.seen = c.theme;
+        ui.text(c, "themed", .{});
+    }
+};
+
+fn appearanceName(w: *Window) []const u8 {
+    const a = objc.msg(objc.Object, w.nswindow, "effectiveAppearance", .{});
+    return objc.fromNSString(objc.msg(?objc.Object, a, "name", .{}));
+}
+
+test "the view's theme choice draws that theme and sets the window's appearance" {
+    const app = try makeApp(testing.allocator);
+    defer freeApp(app);
+    var p: Themed = .{ .chosen = ui.Theme.dark_theme };
+    const w = try app.newWindow(.{ .title = "themed", .width = 200, .height = 120, .visible = false, .content = .{ .view = .init(&p, Themed.view) } });
+
+    // The frame that made the window built the view again with the choice.
+    try testing.expect(p.seen.?.dark);
+    try testing.expectEqualStrings("NSAppearanceNameDarkAqua", appearanceName(w));
+
+    p.chosen = ui.Theme.light;
+    w.surface.?.frame();
+    try testing.expect(!p.seen.?.dark);
+    try testing.expectEqualStrings("NSAppearanceNameAqua", appearanceName(w));
+
+    // Auto hands the window back to the system's appearance.
+    p.chosen = null;
+    w.surface.?.frame();
+    try testing.expect(objc.msg(?objc.Object, w.nswindow, "appearance", .{}) == null);
+}
+
+test "closing during a theme change stops the frame" {
+    const Closing = struct {
+        window: ?*Window = null,
+        closing: bool = false,
+        closed: bool = false,
+        rebuilt_after_close: bool = false,
+
+        fn view(self: *@This(), c: *ui.Context) void {
+            if (self.closed) self.rebuilt_after_close = true;
+            c.theme_chosen = if (self.closing) ui.Theme.dark_theme else null;
+            if (self.closing) if (self.window) |w| {
+                self.window = null;
+                self.closed = true;
+                w.close();
+            };
+            ui.text(c, "closing", .{});
+        }
+    };
+    const app = try makeApp(testing.allocator);
+    defer freeApp(app);
+    var p: Closing = .{};
+    p.window = try app.newWindow(.{ .title = "closing", .width = 200, .height = 120, .visible = false, .content = .{ .view = .init(&p, Closing.view) } });
+    const surface = p.window.?.surface.?;
+    const token = surface.token();
+    p.closing = true;
+    surface.frame();
+
+    try testing.expect(p.closed);
+    try testing.expect(!p.rebuilt_after_close);
+    try testing.expectEqual(@as(usize, 0), app.windows.items.len);
+    try testing.expect(wake.find(token) == null);
 }

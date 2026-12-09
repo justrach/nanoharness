@@ -79,9 +79,10 @@ pub fn vertical(c: *Context, s: []const u8, style: types.TextStyle, lines: []con
 }
 
 /// The byte under a point of the field's content (scroll included).
-pub fn indexAtPoint(c: *Context, s: []const u8, style: types.TextStyle, lines: []const Line, x: f32, y: f32, lh: f32) usize {
+pub fn indexAtPoint(c: *Context, s: []const u8, style: types.TextStyle, lines: []const Line, x: f32, y: f32, lh: f32, word: bool) usize {
     const row: usize = @intFromFloat(@max(0, @min(@as(f32, @floatFromInt(lines.len - 1)), @floor(y / lh))));
-    return indexAt(c, s, style, lines[row], x);
+    const line = lines[row];
+    return line.start + @import("textedit.zig").pointerIndex(c, s[line.start..line.end], style, x, word);
 }
 
 /// Multi-clicks own the glyph under the pointer, not the nearest caret.

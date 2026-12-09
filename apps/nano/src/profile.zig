@@ -72,13 +72,11 @@ pub fn main(init: std.process.Init) !void {
     // goes, and they pack again through it.
     if (has_target) {
         const im = &t.text.images;
-        im.sink = .{ .ctx = &t.renderer, .upload = @FieldType(ui.Tester, "renderer").uploadImage };
+        im.sink = .{ .ctx = t.renderer, .upload = TesterRenderer.uploadImage, .reuse = TesterRenderer.reuseImages };
         if (im.pixels.len > 0) gpa.free(im.pixels);
         im.pixels = &.{};
         im.entries.clearRetainingCapacity();
-        im.shelf_x = 0;
-        im.shelf_y = 0;
-        im.shelf_h = 0;
+        im.shelves.clearRetainingCapacity();
     }
     var draw: Draw = .{ .target = if (has_target) t.renderer.newTarget(size, 2) else {} };
     defer if (has_target) nanoui.objc.release(draw.target);
@@ -203,4 +201,13 @@ const debug_frames_env = "NANO_PROFILE_FRAMES";
 var debug_frames = false;
 
 /// A nanoui with targets kept across frames (the fork's benchmark draw).
-const has_target = @hasField(ui.Tester, "renderer") and @FieldType(ui.Tester, "renderer") != void and @hasDecl(@FieldType(ui.Tester, "renderer"), "drawTimed");
+/// The Tester's renderer type: nanoui lends Testers one by pointer.
+const TesterRenderer = blk: {
+    if (!@hasField(ui.Tester, "renderer")) break :blk void;
+    const F = @FieldType(ui.Tester, "renderer");
+    break :blk switch (@typeInfo(F)) {
+        .pointer => |p| p.child,
+        else => F,
+    };
+};
+const has_target = TesterRenderer != void and @hasDecl(TesterRenderer, "drawTimed");

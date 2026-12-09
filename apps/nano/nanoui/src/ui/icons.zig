@@ -56,6 +56,8 @@ pub const all = [_]Icon{
     .{ .name = "sidebar.left", .ops = &.{ .{ .loop = &.{ .{ 3, 5 }, .{ 21, 5 }, .{ 21, 19 }, .{ 3, 19 } } }, .{ .line = &.{ .{ 9.5, 5 }, .{ 9.5, 19 } } } } },
     .{ .name = "plus", .ops = &.{ .{ .line = &.{ .{ 12, 5 }, .{ 12, 19 } } }, .{ .line = &.{ .{ 5, 12 }, .{ 19, 12 } } } } },
     .{ .name = "minus", .ops = &.{.{ .line = &.{ .{ 5, 12 }, .{ 19, 12 } } }} },
+    .{ .name = "square", .ops = &.{.{ .box = .{ 5, 5, 14, 14, 2 } }} },
+    .{ .name = "square.on.square", .ops = &.{ .{ .line = &.{ .{ 8.5, 3 }, .{ 18.5, 3 }, .{ 18.5, 13 } } }, .{ .box = .{ 5, 6.5, 13, 13, 1.5 } } } },
     .{ .name = "chevron.down", .ops = &.{.{ .line = &.{ .{ 6, 9 }, .{ 12, 15 }, .{ 18, 9 } } }} },
     .{ .name = "chevron.up", .ops = &.{.{ .line = &.{ .{ 6, 15 }, .{ 12, 9 }, .{ 18, 15 } } }} },
     .{ .name = "chevron.right", .ops = &.{.{ .line = &.{ .{ 9, 6 }, .{ 15, 12 }, .{ 9, 18 } } }} },
@@ -145,6 +147,12 @@ pub const all = [_]Icon{
     .{ .name = "lock.open", .ops = &.{ .{ .box = .{ 5, 11, 14, 10, 2 } }, .{ .line = &.{ .{ 8, 11 }, .{ 8, 7 } } }, .{ .arc = .{ 12, 7, 4, 180, 360 } }, .{ .disc = .{ 12, 16, 1.3 } } } },
     .{ .name = "exclamationmark.triangle.fill", .ops = &.{ .{ .fill = &.{ .{ 12, 2.5 }, .{ 22, 20 }, .{ 2, 20 } } }, .{ .cut = &.{ .{ 12, 9 }, .{ 12, 13.5 } } }, .{ .cut = &.{ .{ 12, 16.2 }, .{ 12, 17.2 } } } } },
     .{ .name = "clear", .ops = &.{ .{ .loop = &.{ .{ 21, 5 }, .{ 9, 5 }, .{ 3, 12 }, .{ 9, 19 }, .{ 21, 19 } } }, .{ .line = &.{ .{ 12, 9 }, .{ 17, 15 } } }, .{ .line = &.{ .{ 17, 9 }, .{ 12, 15 } } } } },
+    .{ .name = "music.note", .ops = &.{ .{ .disc = .{ 8, 17.5, 3.2 } }, .{ .line = &.{ .{ 10.8, 17.5 }, .{ 10.8, 5 }, .{ 18.5, 7 }, .{ 18.5, 10 } } } } },
+    .{ .name = "backward.fill", .ops = &.{ .{ .fill = &.{ .{ 12, 5.5 }, .{ 3.5, 12 }, .{ 12, 18.5 } } }, .{ .fill = &.{ .{ 20.5, 5.5 }, .{ 12, 12 }, .{ 20.5, 18.5 } } } } },
+    .{ .name = "forward.fill", .ops = &.{ .{ .fill = &.{ .{ 3.5, 5.5 }, .{ 12, 12 }, .{ 3.5, 18.5 } } }, .{ .fill = &.{ .{ 12, 5.5 }, .{ 20.5, 12 }, .{ 12, 18.5 } } } } },
+    .{ .name = "speaker.wave.2.fill", .ops = &.{ .{ .fill = &.{ .{ 3.5, 9.5 }, .{ 7.5, 9.5 }, .{ 12.5, 5 }, .{ 12.5, 19 }, .{ 7.5, 14.5 }, .{ 3.5, 14.5 } } }, .{ .arc = .{ 13, 12, 3.5, -45, 45 } }, .{ .arc = .{ 13, 12, 6.5, -45, 45 } } } },
+    .{ .name = "repeat", .ops = &.{ .{ .line = &.{ .{ 17, 4 }, .{ 20, 7 }, .{ 17, 10 } } }, .{ .line = &.{ .{ 4, 11 }, .{ 4, 7 }, .{ 20, 7 } } }, .{ .line = &.{ .{ 7, 20 }, .{ 4, 17 }, .{ 7, 14 } } }, .{ .line = &.{ .{ 20, 13 }, .{ 20, 17 }, .{ 4, 17 } } } } },
+    .{ .name = "shuffle", .ops = &.{ .{ .line = &.{ .{ 4, 6 }, .{ 9, 6 }, .{ 15, 18 }, .{ 20, 18 } } }, .{ .line = &.{ .{ 4, 18 }, .{ 9, 18 }, .{ 15, 6 }, .{ 20, 6 } } }, .{ .line = &.{ .{ 17, 4 }, .{ 20, 6 }, .{ 17, 8 } } }, .{ .line = &.{ .{ 17, 16 }, .{ 20, 18 }, .{ 17, 20 } } } } },
 };
 
 pub fn find(name: []const u8) ?*const Icon {
@@ -153,24 +161,44 @@ pub fn find(name: []const u8) ?*const Icon {
 }
 
 /// Draws `icon` into `r`: grid units × `k` pixels, offset by `off`, its
-/// strokes `sw` units wide.
-pub fn draw(icon: *const Icon, r: *Raster, k: f32, off: f32, sw: f32) void {
-    const p: Pen = .{ .r = r, .k = k, .off = off, .half = sw / 2 };
+/// strokes `sw` units wide. `part`, the same size as `r`, is scratch.
+///
+/// Each part (a stroke's body, each round end, a filled shape) is
+/// rasterized alone in `part` and merged into `r` by coverage. Summed in one
+/// buffer, overlapping parts clamp their shared edge pixels to solid, which
+/// stair-steps every joint, cap and crossing.
+pub fn draw(icon: *const Icon, r: *Raster, part: *Raster, k: f32, off: f32, sw: f32) void {
+    std.debug.assert(r.w == part.w and r.h == part.h);
+    const n = r.w * r.h;
+    @memset(r.acc, 0);
+    @memset(part.acc, 0);
+    const p: Pen = .{ .r = part, .out = r.acc[0..n], .k = k, .off = off, .half = sw / 2 };
     for (icon.ops) |op| switch (op) {
         .line => |pts| p.stroke(pts, false, 1),
         .cut => |pts| p.stroke(pts, false, -1),
         .loop => |pts| p.stroke(pts, true, 1),
-        .fill => |pts| p.poly(pts, 1),
+        .fill => |pts| {
+            p.poly(pts, 1);
+            p.merge(1);
+        },
         .circle => |c| {
             p.ellipse(c[0], c[1], c[2] + p.half, 1);
             if (c[2] - p.half > 0) p.ellipse(c[0], c[1], c[2] - p.half, -1);
+            p.merge(1);
         },
-        .disc => |c| p.ellipse(c[0], c[1], c[2], 1),
+        .disc => |c| {
+            p.ellipse(c[0], c[1], c[2], 1);
+            p.merge(1);
+        },
         .box => |b| {
             p.roundRect(b[0] - p.half, b[1] - p.half, b[2] + 2 * p.half, b[3] + 2 * p.half, b[4] + p.half, 1);
             p.roundRect(b[0] + p.half, b[1] + p.half, b[2] - 2 * p.half, b[3] - 2 * p.half, @max(0, b[4] - p.half), -1);
+            p.merge(1);
         },
-        .solid => |b| p.roundRect(b[0], b[1], b[2], b[3], b[4], 1),
+        .solid => |b| {
+            p.roundRect(b[0], b[1], b[2], b[3], b[4], 1);
+            p.merge(1);
+        },
         .arc => |a| {
             if (a[3] == a[4]) continue;
             var pts: [33][2]f32 = undefined;
@@ -181,13 +209,34 @@ pub fn draw(icon: *const Icon, r: *Raster, k: f32, off: f32, sw: f32) void {
             p.stroke(&pts, false, 1);
         },
     };
+    // Back to the per-cell differences `Raster.coverage` sums.
+    var i = n;
+    while (i > 1) {
+        i -= 1;
+        r.acc[i] -= r.acc[i - 1];
+    }
 }
 
 const Pen = struct {
+    /// The part being drawn.
     r: *Raster,
+    /// Coverage merged so far, one value per pixel.
+    out: []f32,
     k: f32,
     off: f32,
     half: f32,
+
+    /// Merges the part drawn since the last merge into `out` and clears it:
+    /// ink (`sign` > 0) by the larger coverage, a cut by removing its own.
+    fn merge(p: Pen, sign: f32) void {
+        var sum: f32 = 0;
+        for (p.out, p.r.acc[0..p.out.len]) |*o, a| {
+            sum += a;
+            const c = @min(1, @abs(sum));
+            o.* = if (sign > 0) @max(o.*, c) else o.* * (1 - c);
+        }
+        @memset(p.r.acc, 0);
+    }
 
     /// A filled polygon, wound positive (adds ink) or negative (cuts).
     fn poly(p: Pen, pts: []const [2]f32, sign: f32) void {
@@ -245,6 +294,7 @@ const Pen = struct {
             }
             p.poly(outer[0..n], sign);
             p.poly(inner[0..n], -sign);
+            p.merge(sign);
             return;
         }
         var ring: [130][2]f32 = undefined;
@@ -257,9 +307,12 @@ const Pen = struct {
             ring[2 * n - 1 - i] = .{ pts[i][0] - m[0], pts[i][1] - m[1] };
         }
         p.poly(ring[0 .. 2 * n], sign);
+        p.merge(sign);
         if (sign > 0) {
             p.ellipse(pts[0][0], pts[0][1], p.half, 1);
+            p.merge(1);
             p.ellipse(pts[n - 1][0], pts[n - 1][1], p.half, 1);
+            p.merge(1);
         }
     }
 };
@@ -296,7 +349,9 @@ test "every icon draws ink" {
     for (&all) |*icon| {
         var r = try Raster.init(gpa, 26, 26);
         defer r.deinit(gpa);
-        draw(icon, &r, 1, 1, 2);
+        var part = try Raster.init(gpa, 26, 26);
+        defer part.deinit(gpa);
+        draw(icon, &r, &part, 1, 1, 2);
         var px: [26 * 26]u8 = undefined;
         r.coverage(&px);
         var ink: usize = 0;
@@ -306,4 +361,31 @@ test "every icon draws ink" {
             return error.TestUnexpectedResult;
         }
     }
+}
+
+fn coverageOf(gpa: std.mem.Allocator, icon: *const Icon, out: *[26 * 26]u8) !void {
+    var r = try Raster.init(gpa, 26, 26);
+    defer r.deinit(gpa);
+    var part = try Raster.init(gpa, 26, 26);
+    defer part.deinit(gpa);
+    draw(icon, &r, &part, 1, 1, 2);
+    r.coverage(out);
+}
+
+test "overlapping parts keep their edges antialiased" {
+    const gpa = std.testing.allocator;
+    const diagonal = [_][2]f32{ .{ 4, 5 }, .{ 19, 17 } };
+    var once: [26 * 26]u8 = undefined;
+    try coverageOf(gpa, &.{ .name = "once", .ops = &.{.{ .line = &diagonal }} }, &once);
+    // The same stroke twice, and a disc on its end: summed in one buffer,
+    // every shared edge pixel would come out solid.
+    var twice: [26 * 26]u8 = undefined;
+    try coverageOf(gpa, &.{ .name = "twice", .ops = &.{ .{ .line = &diagonal }, .{ .line = &diagonal } } }, &twice);
+    try std.testing.expectEqualSlices(u8, &once, &twice);
+    var capped: [26 * 26]u8 = undefined;
+    try coverageOf(gpa, &.{ .name = "capped", .ops = &.{ .{ .line = &diagonal }, .{ .disc = .{ 19, 17, 1 } } } }, &capped);
+    try std.testing.expectEqualSlices(u8, &once, &capped);
+    var partial: usize = 0;
+    for (once) |v| partial += @intFromBool(v > 0 and v < 255);
+    try std.testing.expect(partial > 10);
 }

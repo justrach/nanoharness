@@ -11,6 +11,7 @@ const rich = text_mod.rich;
 const ctx_mod = @import("context.zig");
 const Context = ctx_mod.Context;
 const none = ctx_mod.none;
+const skirt = @import("retain.zig").skirt;
 
 pub fn paint(c: *Context, out: *std.ArrayList(metal.Instance)) void {
     out.clearRetainingCapacity();
@@ -36,6 +37,7 @@ pub fn paint(c: *Context, out: *std.ArrayList(metal.Instance)) void {
         paintNode(c, out, idx, types.Rect.infinite, 1, false, 0);
     }
     c.layer_root = std.math.maxInt(u32);
+    c.text.images.endPaint(out.items);
 }
 
 fn snap(v: f32, scale: f32) f32 {
@@ -51,15 +53,17 @@ fn push(c: *Context, out: *std.ArrayList(metal.Instance), inst: metal.Instance) 
 }
 
 /// A canvas's shapes, moved to its box and clipped to it; those wholly
-/// outside what shows of it are left out.
-fn paintCanvas(c: *Context, out: *std.ArrayList(metal.Instance), cv: *const @import("draw.zig").Canvas, r: types.Rect, visible: types.Rect, opacity: f32) void {
-    const clip = metal.clip4(visible);
+/// outside what shows of it (including the 128pt retained-scroll skirt) are left out.
+fn paintCanvas(c: *Context, out: *std.ArrayList(metal.Instance), cv: *const @import("draw.zig").Canvas, r: types.Rect, visible: types.Rect, clip4: [4]f32, skirt4: [4]f32, opacity: f32) void {
+    const box_clip = metal.clip4(visible);
     out.ensureUnusedCapacity(c.gpa, cv.shapes.items.len) catch return;
     for (cv.shapes.items) |shape| {
         var i = shape;
         i.rect[0] += r.x;
         i.rect[1] += r.y;
-        if (i.rect[0] > clip[2] or i.rect[1] > clip[3] or i.rect[0] + i.rect[2] < clip[0] or i.rect[1] + i.rect[3] < clip[1]) continue;
+        if (i.rect[0] > skirt4[2] or i.rect[1] > skirt4[3] or i.rect[0] + i.rect[2] < skirt4[0] or i.rect[1] + i.rect[3] < skirt4[1]) continue;
+        const inside_r = i.rect[0] >= r.x - 4 and i.rect[1] >= r.y - 4 and i.rect[0] + i.rect[2] <= r.x + r.w + 8 and i.rect[1] + i.rect[3] <= r.y + r.h + 8;
+        if (!inside_r and (i.rect[0] > box_clip[2] or i.rect[1] > box_clip[3] or i.rect[0] + i.rect[2] < box_clip[0] or i.rect[1] + i.rect[3] < box_clip[1])) continue;
         if (i.kind == metal.Kind.segment or i.kind == metal.Kind.triangle) {
             i.uv[0] += r.x;
             i.uv[1] += r.y;
@@ -72,7 +76,7 @@ fn paintCanvas(c: *Context, out: *std.ArrayList(metal.Instance), cv: *const @imp
         }
         i.color[3] *= opacity;
         i.border_color[3] *= if (i.kind == metal.Kind.quad) opacity else 1;
-        i.clip = clip;
+        i.clip = if (inside_r) clip4 else box_clip;
         out.appendAssumeCapacity(i);
     }
 }
@@ -85,24 +89,22 @@ fn imageSide(im: ctx_mod.Content.Image, rect: [4]f32, scale: f32) u32 {
     return @intFromFloat(@max(1, @min(1e6, @ceil(@max(w, h) * scale))));
 }
 
-/// The part `p` (0 to 1) of a picture at `uv` in the atlas.
-fn partOf(uv: [4]f32, p: [4]f32) [4]f32 {
-    const w = uv[2] - uv[0];
-    const h = uv[3] - uv[1];
-    return .{ uv[0] + w * p[0], uv[1] + h * p[1], uv[0] + w * p[2], uv[1] + h * p[3] };
-}
+const partOf = @import("images.zig").partOf;
 
 /// `scrolled`: how far the scrolling boxes it's in have scrolled it up.
 fn paintNode(c: *Context, out: *std.ArrayList(metal.Instance), index: u32, clip_in: types.Rect, opacity_in: f32, selectable_in: bool, scrolled: f32) void {
     // Painting never changes the tree: borrow the node rather than copying
     // its entire style and content for every row, including clipped ones.
     const n: *const ctx_mod.Node = c.node(index);
-    const st = n.style;
+    const st = &n.style;
     // A higher layer is drawn later, over the page.
     if (st.layer > 0 and index != c.layer_root) {
         c.layers.append(c.gpa, index) catch {};
         return;
     }
+    if (c.selection.cover) |k| if (index == k) {
+        c.selection.cover_seen = true;
+    };
     // Transformed, it is worked out where it was and moved after: what shows
     // of the clip is what comes back to the clip. Flattened, it draws nothing.
     const clip = if (st.transform) |m| xform.clipBefore(m, clip_in) orelse return else clip_in;
@@ -110,8 +112,16 @@ fn paintNode(c: *Context, out: *std.ArrayList(metal.Instance), index: u32, clip_
     const selectable = (selectable_in or st.selectable) and !st.control;
     const r = n.rect;
     const visible = r.intersect(clip);
+    const skirt_clip: types.Rect = .{
+        .x = clip.x,
+        .y = clip.y - skirt,
+        .w = clip.w,
+        .h = clip.h + skirt * 2,
+    };
+    const painted = r.intersect(skirt_clip);
     const total_opacity = opacity_in * st.opacity;
     if (total_opacity <= 0.001) return;
+    if ((painted.w <= 0 or painted.h <= 0) and !n.paint_escape and !selectable and c.selection.cover == null and r.w >= n.measured.w - 0.01 and r.h >= n.measured.h - 0.01) return;
     const open_group = st.group and total_opacity < 0.999 and !c.painting_group;
     const opacity = if (open_group) 1.0 else total_opacity;
     var group_rect: [4]f32 = .{ 0, 0, 0, 0 };
@@ -137,21 +147,21 @@ fn paintNode(c: *Context, out: *std.ArrayList(metal.Instance), index: u32, clip_
         });
     };
     const clip4 = metal.clip4(clip);
-    const moving = blk: {
-        if (!c.animating) break :blk false;
-        const prev = c.prev_rects.get(n.id) orelse break :blk false;
-        break :blk @abs(r.x - prev.x) > 0.01 or @abs(r.y - prev.y) > 0.01 or @abs(r.w - prev.w) > 0.01 or @abs(r.h - prev.h) > 0.01;
-    };
-    const sx0 = if (moving) r.x else snap(r.x, c.scale);
-    const sy0 = if (moving) r.y else snap(r.y, c.scale);
-    const sw = if (moving) r.w else snap(r.w, c.scale);
-    const sh_h = if (moving) r.h else snap(r.h, c.scale);
-    const rect4: [4]f32 = .{ sx0, sy0, sw, sh_h };
     const rad: f32 = if (st.corner_circular) -st.radius else st.radius;
     // What the box and its subtree emit, for `Style.scale`.
     const start = out.items.len;
 
-    if (visible.w > 0 and visible.h > 0) {
+    if (painted.w > 0 and painted.h > 0) {
+        const moving = blk: {
+            if (!c.animating) break :blk false;
+            const prev = c.prev_rects.get(n.id) orelse break :blk false;
+            break :blk @abs(r.x - prev.x) > 0.01 or @abs(r.y - prev.y) > 0.01 or @abs(r.w - prev.w) > 0.01 or @abs(r.h - prev.h) > 0.01;
+        };
+        const sx0 = if (moving) r.x else snap(r.x, c.scale);
+        const sy0 = if (moving) r.y else snap(r.y, c.scale);
+        const sw = if (moving) r.w else snap(r.w, c.scale);
+        const sh_h = if (moving) r.h else snap(r.h, c.scale);
+        const rect4: [4]f32 = .{ sx0, sy0, sw, sh_h };
         if (st.shadow) |sh| paintShadow(c, out, sh, r, rad, opacity, clip4);
         for (st.shadows) |sh| paintShadow(c, out, sh, r, rad, opacity, clip4);
         // Glass takes the background's place.
@@ -165,7 +175,7 @@ fn paintNode(c: *Context, out: *std.ArrayList(metal.Instance), index: u32, clip_
             .radius = rad,
             // A quad's uv is free: its x marks a dashed border.
             // and its y a gradient (`gpu.gradientUv`).
-            .uv = if (fill != null and st.gradient_stops.len > 0) gradientStops(c, &st, rect4, opacity) else metal.gradientUv(st.border_dashed, if (fill != null and st.gradient != null) st.gradient.?.alpha(opacity) else null),
+            .uv = if (fill != null and st.gradient_stops.len > 0) gradientStops(c, st, rect4, opacity) else metal.gradientUv(st.border_dashed, if (fill != null and st.gradient != null) st.gradient.?.alpha(opacity) else null),
             .clip = clip4,
         }, st.clip_corners);
         switch (n.content) {
@@ -185,7 +195,8 @@ fn paintNode(c: *Context, out: *std.ArrayList(metal.Instance), index: u32, clip_
                     .clip = clip4,
                 });
             },
-            .image => |im| if (c.text.images.get(im.key, im.source, imageSide(im, rect4, c.scale))) |e| push(c, out, .{
+            // Packed when the paint ends, those in view before the skirt's.
+            .image => |im| if (c.text.images.use(im.key, im.source, imageSide(im, rect4, c.scale), visible.w > 0 and visible.h > 0, out.items.len, im.part)) |e| push(c, out, .{
                 .rect = if (im.snap) .{ snap(r.x, c.scale), snap(r.y, c.scale), r.w, r.h } else rect4,
                 .color = .{ 1, 1, 1, im.opacity * opacity },
                 // A tint (alpha above 0) fills the picture's shape instead.
@@ -210,15 +221,16 @@ fn paintNode(c: *Context, out: *std.ArrayList(metal.Instance), index: u32, clip_
                 .xf = if (std.mem.eql(f32, &tx.affine, &.{ 0, 0, 0, 0 })) .{ 0, 0, 0, 0 } else .{ st.rotation, st.spin, r.x + r.w * st.rotation_anchor.x, r.y + r.h * st.rotation_anchor.y },
             }),
             .hole => |radius| push(c, out, .{ .rect = rect4, .color = .{ 0, 0, 0, 1 }, .radius = radius, .kind = metal.Kind.hole, .clip = clip4 }),
-            .canvas => |cv| paintCanvas(c, out, cv, r, visible, opacity),
+            .canvas => |cv| paintCanvas(c, out, cv, r, visible, clip4, metal.clip4(painted), opacity),
             .none => {},
         }
     }
-    if (n.interactive and visible.w > 0 and visible.h > 0) c.addHit(n.id, index, visible, false);
+    if ((n.interactive or st.occlude) and painted.w > 0 and painted.h > 0) c.addHit(n.id, index, visible, false);
     // Each axis routes through the same clipped, paint-ordered regions.
     if (st.scroll_x and visible.w > 0 and visible.h > 0) c.next_hits.append(c.gpa, .{ .id = n.id, .index = index, .rect = visible, .scroll = false, .scroll_x = true }) catch {};
     // Over the scrolling boxes behind it, never hot itself.
     if (st.wheel and visible.w > 0 and visible.h > 0) c.next_hits.append(c.gpa, .{ .id = n.id, .index = index, .rect = visible, .scroll = true, .wheel = true }) catch {};
+    if (st.occlude and !st.wheel and visible.w > 0 and visible.h > 0) c.next_hits.append(c.gpa, .{ .id = n.id, .index = index, .rect = visible, .scroll = true, .occlude = true }) catch {};
 
     var child_clip = clip;
     if (st.clip or st.scroll_x) child_clip = visible;
@@ -238,7 +250,6 @@ fn paintNode(c: *Context, out: *std.ArrayList(metal.Instance), index: u32, clip_
         push(c, out, .{ .rect = .{ visible.x, visible.y, visible.w, visible.h }, .color = .{ 1, 1, 1, 1 }, .kind = metal.Kind.layer_begin, .clip = metal.clip4(child_clip) });
     }
     while (child != none) : (child = c.node(child).next) paintNode(c, out, child, child_clip, if (masked) 1 else opacity, selectable, inner_scrolled);
-    if ((st.clip or st.scroll or st.scroll_x) and st.radius > 0) roundClip(out.items[first..], r, visible, rad, st.clip_corners);
     if (masked) {
         c.painting_group = was_group;
         push(c, out, .{
@@ -249,10 +260,9 @@ fn paintNode(c: *Context, out: *std.ArrayList(metal.Instance), index: u32, clip_
             .clip = metal.clip4(child_clip),
         });
     }
+    if ((st.clip or st.scroll or st.scroll_x) and st.radius > 0) roundClip(out.items[first..], r, visible, rad, st.clip_corners);
 
-    if (st.scroll and st.scrollbar == .overlay) {
-        paintScrollbar(c, out, n.*, visible, opacity);
-    } else if (st.scroll or st.scroll_x) {
+    if (st.scroll or st.scroll_x) {
         @import("scroll.zig").paintScrollbars(c, out, n.*, visible, opacity);
     }
     if (st.scale != 1) scaleItems(out.items[start..], r, @max(st.scale, 0), st.scale_anchor, clip4);
@@ -383,7 +393,7 @@ fn paintText(c: *Context, out: *std.ArrayList(metal.Instance), index: u32, n: *c
     if (t.style.wrap) {
         for (t.lines, 0..) |l, i| {
             const y = inner.y + lh * @as(f32, @floatFromInt(i));
-            textRun(c, out, t.*, l.start, l.end, inner.x, y, f, lh, clip4, opacity, sel, inner_right, moving);
+            textRunLimit(c, out, t.*, l.start, l.end, inner.x, y, f, lh, clip4, opacity, sel, null, inner_right, moving, inner.w);
         }
     } else if (t.style.truncate != .none) {
         truncated(c, out, t.*, inner, inner_right, f, lh, clip4, opacity, sel, moving);
@@ -420,7 +430,7 @@ fn truncated(c: *Context, out: *std.ArrayList(metal.Instance), t: ctx_mod.Conten
     if (lay.width <= inner.w + 0.5) return textRun(c, out, t, 0, t.str.len, inner.x, inner.y, f, lh, clip4, opacity, sel, inner_right, moving);
     if (t.style.truncate == .fade) {
         const limit: Limit = .{ .end = inner.x + inner.w, .fade = @min(t.style.fade_width, inner.w / 2) };
-        return textRunLimit(c, out, t, 0, t.str.len, inner.x, inner.y, f, lh, clip4, opacity, sel, limit, inner_right, moving);
+        return textRunLimit(c, out, t, 0, t.str.len, inner.x, inner.y, f, lh, clip4, opacity, sel, limit, inner_right, moving, null);
     }
     const ellipsis = "\u{2026}";
     const room = inner.w - c.text.width(ellipsis, t.style);
@@ -436,11 +446,11 @@ fn truncated(c: *Context, out: *std.ArrayList(metal.Instance), t: ctx_mod.Conten
     while (cut > 0 and t.str[cut - 1] == ' ') cut -= 1;
     if (cut > 0) cut_x = c.text.layout(t.str[0..cut], t.style).width;
     const limit: Limit = .{ .end = inner.x + inner.w };
-    if (cut > 0) textRunLimit(c, out, t, 0, cut, inner.x, inner.y, f, lh, clip4, opacity, sel, limit, inner_right, moving);
+    if (cut > 0) textRunLimit(c, out, t, 0, cut, inner.x, inner.y, f, lh, clip4, opacity, sel, limit, inner_right, moving, null);
     var dots = t;
     dots.str = ellipsis;
     dots.spans = &.{};
-    textRunLimit(c, out, dots, 0, ellipsis.len, inner.x + cut_x, inner.y, f, lh, clip4, opacity, null, limit, inner_right, moving);
+    textRunLimit(c, out, dots, 0, ellipsis.len, inner.x + cut_x, inner.y, f, lh, clip4, opacity, null, limit, inner_right, moving, null);
 }
 
 /// Draws bytes [start, end) of `t`, each glyph in its span's color.
@@ -449,14 +459,14 @@ fn truncated(c: *Context, out: *std.ArrayList(metal.Instance), t: ctx_mod.Conten
 const Sel = struct { id: u64, index: u32, x0: f32, x1: f32 };
 
 fn textRun(c: *Context, out: *std.ArrayList(metal.Instance), t: ctx_mod.Content.Text, start: usize, end: usize, x: f32, y: f32, f: text_mod.Font, lh: f32, clip4: [4]f32, opacity: f32, sel: ?Sel, inner_right: f32, moving: bool) void {
-    textRunLimit(c, out, t, start, end, x, y, f, lh, clip4, opacity, sel, null, inner_right, moving);
+    textRunLimit(c, out, t, start, end, x, y, f, lh, clip4, opacity, sel, null, inner_right, moving, null);
 }
 
-fn textRunLimit(c: *Context, out: *std.ArrayList(metal.Instance), t: ctx_mod.Content.Text, start: usize, end: usize, x: f32, y: f32, f: text_mod.Font, lh: f32, clip4: [4]f32, opacity: f32, sel: ?Sel, limit: ?Limit, inner_right: f32, moving: bool) void {
+fn textRunLimit(c: *Context, out: *std.ArrayList(metal.Instance), t: ctx_mod.Content.Text, start: usize, end: usize, origin_x: f32, y: f32, f: text_mod.Font, lh: f32, clip4: [4]f32, opacity: f32, sel: ?Sel, limit: ?Limit, inner_right: f32, moving: bool, wrap_width: ?f32) void {
     const style = t.style;
     // Cull lines wholly above or below the clip before shaping them; a
     // selectable one still counts for where the pointer is.
-    if (y > clip4[3] or y + lh < clip4[1] or x > clip4[2]) {
+    if (y > clip4[3] or y + lh < clip4[1] or origin_x > clip4[2]) {
         if (sel) |s| if (y + lh <= c.input.mouse.y) {
             c.selection.below = .{ .id = s.id, .at = end };
             const count: u32 = @intCast(c.selection.next_order.count());
@@ -464,10 +474,17 @@ fn textRunLimit(c: *Context, out: *std.ArrayList(metal.Instance), t: ctx_mod.Con
                 g.value_ptr.* = count;
             };
         };
-        if (y > clip4[3] + 128 or y + lh < clip4[1] - 128 or x > clip4[2]) return;
+        if (y > clip4[3] + skirt or y + lh < clip4[1] - skirt or origin_x > clip4[2]) return;
     }
     const styled = t.spans.len > 0 and rich.styled(t.spans);
     const lay = t.cut_lay orelse if (styled) rich.layout(c.text, t.str[start..end], style, t.spans, start) else c.text.layout(t.str[start..end], style);
+    // The paint layout can differ from the paragraph advances used to wrap it.
+    const space = if (wrap_width) |w| @max(0, w - lay.width) else 0;
+    const x = origin_x + switch (style.text_align) {
+        .start => 0,
+        .center => space / 2,
+        .end => space,
+    };
     if (lay.glyphs.len == 0 or x + lay.width < clip4[0]) return;
     const scale = c.scale;
     // The line's extra height (its leading) goes half above, half below.
@@ -510,10 +527,27 @@ fn textRunLimit(c: *Context, out: *std.ArrayList(metal.Instance), t: ctx_mod.Con
             color[3] *= std.math.clamp((inner_right - fd.clear - (x + g.x)) / @max(fd.ramp, 0.001), 0, 1);
             if (color[3] <= 0) continue;
         }
+        if (@hasField(text_mod.Glyph, "host") and g.host != 0) {
+            // A character no font has, drawn by the host and tinted.
+            const h = c.text.fallback_glyphs orelse continue;
+            const shown = t.str[start..end];
+            if (g.index + g.host > shown.len) continue;
+            const p = c.text.fallback_cache.place(c.text.gpa, &c.text.images, h, shown[g.index..][0..g.host], style.size * c.text.zoom, scale) orelse continue;
+            push(c, out, .{
+                .rect = .{ px / scale - p.left, baseline - g.y - p.ascent, p.w, p.h },
+                .color = .{ 1, 1, 1, color[3] },
+                .border_color = if (p.color) .{ 0, 0, 0, 0 } else .{ color[0], color[1], color[2], 1 },
+                .uv = p.uv,
+                .kind = metal.Kind.image,
+                .clip = if (limit) |l| .{ clip4[0], clip4[1], @min(clip4[2], l.end), clip4[3] } else clip4,
+            });
+            continue;
+        }
+        const colored = if (!text_mod.portable) c.text.colorGlyph(g, bin) else null;
         // Lighter text is drawn with thicker strokes, as macOS draws it.
-        const sp = c.text.glyph(g, bin, @TypeOf(c.text.*).dilationFor(tone.r, tone.g, tone.b)) orelse continue;
+        const sp = colored orelse c.text.glyph(g, bin, @TypeOf(c.text.*).dilationFor(tone.r, tone.g, tone.b)) orelse continue;
         var uv = sp.uv;
-        if (!sp.color and !text_mod.portable and 0.2126 * color[0] + 0.7152 * color[1] + 0.0722 * color[2] < 0.5) {
+        if (!text_mod.portable and colored == null and 0.2126 * color[0] + 0.7152 * color[1] + 0.0722 * color[2] < 0.5) {
             const du = uv[2] - uv[0];
             uv[0] += du;
             uv[2] += du;
@@ -522,7 +556,7 @@ fn textRunLimit(c: *Context, out: *std.ArrayList(metal.Instance), t: ctx_mod.Con
             .rect = .{ px / scale + sp.x, baseline - g.y + sp.y, sp.w, sp.h },
             .color = color,
             .uv = uv,
-            .kind = if (sp.color) metal.Kind.color_text else metal.Kind.text,
+            .kind = if (colored != null) metal.Kind.color_text else metal.Kind.text,
             // A fading line: its glyphs fade out toward `end`, and are
             // cut there (the shader reads these for glyphs).
             .radius = if (limit) |l| l.end else 0,
@@ -567,82 +601,6 @@ fn roundClip(items: []metal.Instance, box: types.Rect, visible: types.Rect, radi
             i.clip_round = metal.clipRound(radius, corners);
         } else if (near(had.radius, radius)) i.clip_round = metal.clipRound(radius, had.corners | corners);
     }
-}
-
-/// How long an overlay bar stays after the box last scrolled, then how
-/// long it takes to fade (GPUI's `MENU_SCROLLBAR_LINGER_MS`, `_FADE_MS`).
-const overlay_linger: f64 = 1.4;
-const overlay_fade: f64 = 0.26;
-
-fn paintOverlayBar(c: *Context, out: *std.ArrayList(metal.Instance), n: ctx_mod.Node, visible: types.Rect, opacity: f32, offset: f32, view_h: f32, content_h: f32, t: f32) void {
-    const color = n.style.scrollbar.overlay;
-    if (color.a <= 0 or opacity <= 0) return;
-    const gop = c.overlay_bars.getOrPut(c.gpa, n.id) catch return;
-    // First seen: nothing has scrolled yet.
-    if (!gop.found_existing) gop.value_ptr.* = .{ .offset = offset, .moved_at = -1e9 };
-    if (gop.value_ptr.offset != offset) gop.value_ptr.* = .{ .offset = offset, .moved_at = c.time };
-    const strip: types.Rect = .{ .x = n.rect.x + n.rect.w - 10, .y = n.rect.y, .w = 10, .h = n.rect.h };
-    const strip_vis = strip.intersect(visible);
-    if (strip_vis.w > 0 and strip_vis.h > 0) c.overlay_strips.append(c.gpa, strip_vis) catch {};
-    const dragging = if (c.scrollbar_drag) |drag| drag.id == n.id else false;
-    const over_bar = dragging or strip_vis.contains(c.input.mouse);
-    if (over_bar) c.over_overlay_strip = true;
-    if (dragging) c.wants_moves = true;
-    const since = c.time - gop.value_ptr.moved_at;
-    const fade: f32 = if (over_bar) 1 else @floatCast(std.math.clamp(1 - (since - overlay_linger) / overlay_fade, 0, 1));
-    if (!over_bar and since < overlay_linger + overlay_fade) {
-        // Wake for the fade's start, then animate smoothly at display refresh.
-        if (since < overlay_linger) {
-            c.frameIn(@floatCast(overlay_linger - since));
-        } else {
-            c.animationFrame();
-        }
-    }
-    if (fade <= 0) return;
-    const inset: f32 = 4;
-    const track = view_h - 2 * inset;
-    const bar_h = @max(24, track * view_h / content_h);
-    const w: f32 = if (over_bar) 5 else 3;
-    const thumb: types.Rect = .{ .x = n.rect.x + n.rect.w - 2 - w, .y = n.rect.y + inset + (track - bar_h) * std.math.clamp(t, 0, 1), .w = w, .h = bar_h };
-    const hit = thumb.intersect(visible);
-    if (track > bar_h and hit.w > 0 and hit.h > 0) {
-        c.scrollbars.put(c.gpa, n.id, .{
-            .track_x = strip.x,
-            .track_y = n.rect.y + inset,
-            .track_h = track,
-            .thumb_y = thumb.y,
-            .thumb_h = thumb.h,
-            .max_scroll = content_h - view_h,
-            .thumb_hit = hit,
-        }) catch {};
-    }
-    push(c, out, .{
-        .rect = .{ thumb.x, thumb.y, thumb.w, thumb.h },
-        .color = metal.color4(color.alpha(color.a * @as(f32, if (over_bar) 0.68 / 0.5 else 1) * fade * opacity)),
-        .radius = w / 2,
-        .clip = metal.clip4(visible),
-    });
-}
-
-fn paintScrollbar(c: *Context, out: *std.ArrayList(metal.Instance), n: ctx_mod.Node, visible: types.Rect, opacity: f32) void {
-    const offset = c.scroll.get(n.id) orelse 0;
-    // The content's height: from the first child's top to the last child's bottom.
-    if (n.first_child == none) return;
-    const first = c.node(n.first_child).rect;
-    const last = c.node(n.last_child).rect;
-    const content_h = last.y + last.h - first.y + n.style.padding.vertical();
-    const view_h = n.rect.h;
-    if (content_h <= view_h + 0.5) return;
-    const t = offset / (content_h - view_h);
-    if (n.style.scrollbar == .overlay) return paintOverlayBar(c, out, n, visible, opacity, offset, view_h, content_h, t);
-    const bar_h = @max(24, view_h * view_h / content_h);
-    const y = n.rect.y + (view_h - bar_h) * std.math.clamp(t, 0, 1);
-    push(c, out, .{
-        .rect = .{ n.rect.x + n.rect.w - 7, y + 2, 4, bar_h - 4 },
-        .color = metal.color4(c.theme.muted.alpha(0.5 * opacity)),
-        .radius = 2,
-        .clip = metal.clip4(visible),
-    });
 }
 
 /// A box's gradient of many stops into the frame's gradients, its uv

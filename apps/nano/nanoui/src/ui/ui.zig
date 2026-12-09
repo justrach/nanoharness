@@ -47,6 +47,8 @@ pub const A11yItem = ctx_mod.A11yItem;
 pub const access = @import("access.zig");
 /// Key combinations as the platform writes them: `ui.keys.label("⌘P")`.
 pub const keys = @import("keys.zig");
+/// The line icons drawn where there are no SF Symbols, by name.
+pub const icons = @import("icons.zig");
 /// A monotonic clock in seconds.
 pub const clock = @import("clock.zig");
 /// PNG files from pixels (and back, `png_decode`).
@@ -64,6 +66,7 @@ pub const Length = types.Length;
 pub const Style = types.Style;
 pub const Pulse = types.Pulse;
 pub const TextStyle = types.TextStyle;
+pub const TextAlign = types.TextAlign;
 pub const PositionedTextLine = ctx_mod.Content.PositionedLine;
 pub const WrapRule = types.WrapRule;
 pub const BaselineRule = types.BaselineRule;
@@ -110,7 +113,16 @@ pub const dock = struct {
 /// as marked text: off, each typed letter is committed as it's typed, as
 /// a search field wants. On by default; no effect elsewhere.
 pub fn setInlinePredictions(on: bool) void {
-    if (comptime @import("builtin").os.tag == .macos) @import("textinput.zig").inline_predictions = on;
+    if (comptime @import("builtin").os.tag != .macos) return;
+    @import("textinput.zig").inline_predictions = on;
+    // The runtime library (`rt.zig`) keeps its own copy, and its text input
+    // reads that one.
+    if (comptime @import("../rt.zig").enabled) {
+        const Ext = struct {
+            extern fn nanoui_rt_set_inline_predictions(on: u8) callconv(.c) void;
+        };
+        Ext.nanoui_rt_set_inline_predictions(@intFromBool(on));
+    }
 }
 /// Holds the menu bar's key equivalents back while a view captures key
 /// combinations (a shortcut editor): ⌘ chords reach the view instead.
@@ -120,7 +132,17 @@ pub const suspendMenuKeyEquivalents = keys.suspendMenuKeyEquivalents;
 /// glyph at its outline's own weight, as a renderer of its own would. Set it
 /// before the first frame: glyphs already in the atlas keep their weight.
 pub fn setFontSmoothing(on: bool) void {
-    if (comptime !@import("text.zig").portable) @import("atlas.zig").smoothing_allowed = on;
+    if (comptime @import("text.zig").portable) return;
+    @import("atlas.zig").smoothing_allowed = on;
+    // The runtime library (`rt.zig`) keeps its own copy. Frames it draws read
+    // that one, so without this a frame the app's copy drew and one the
+    // library drew give the same glyphs different weights.
+    if (comptime @import("../rt.zig").enabled) {
+        const Ext = struct {
+            extern fn nanoui_rt_set_font_smoothing(on: u8) callconv(.c) void;
+        };
+        Ext.nanoui_rt_set_font_smoothing(@intFromBool(on));
+    }
 }
 
 pub const key = widgets.key;
@@ -152,6 +174,13 @@ pub const TextureFormat = @import("gpu.zig").Format;
 pub const VideoRange = @import("gpu.zig").Range;
 pub const VideoMatrix = @import("gpu.zig").Matrix;
 pub const VideoTransfer = @import("gpu.zig").Transfer;
+/// What an app's RGB texture already is (`Texture.encoding`), for apps
+/// that manage colour themselves.
+pub const TextureEncoding = @import("gpu.zig").Encoding;
+/// What a window's surface shows (`Surface.setColour`), and what the display
+/// under it can show (`Context.display_info`).
+pub const SurfaceColour = @import("gpu.zig").SurfaceColour;
+pub const DisplayInfo = @import("gpu.zig").DisplayInfo;
 /// A 3D LUT for a texture's colour stage (`ui.lut`).
 pub const Lut = @import("gpu.zig").Lut;
 pub const lut = @import("ui_gpu.zig").lut;
@@ -160,6 +189,8 @@ pub const lut = @import("ui_gpu.zig").lut;
 pub const pixelBufferTexture = @import("pixel_buffer.zig").texture;
 /// The app's own GPU passes before each frame's (`Surface.before_encode`).
 pub const BeforeEncode = @import("gpu.zig").BeforeEncode;
+pub const webgpuDevice = @import("ui_gpu.zig").webgpuDevice;
+pub const webgpuDeviceGeneration = @import("ui_gpu.zig").webgpuDeviceGeneration;
 pub const metalDevice = @import("ui_gpu.zig").metalDevice;
 pub const d3d11Device = @import("ui_gpu.zig").d3d11Device;
 pub const d3d11DeviceGeneration = @import("ui_gpu.zig").d3d11DeviceGeneration;
@@ -183,6 +214,7 @@ pub const FontFaceOptions = @import("font_registry.zig").FaceOptions;
 pub const fillFontFace = @import("font_registry.zig").fillFace;
 /// Takes away the families `registerFontFace` added whose names start so.
 pub const unregisterFontFamilies = @import("font_registry.zig").unregisterFamilies;
+pub const unscopedFontGeneration = @import("font_registry.zig").unscopedGeneration;
 /// How far a face's description is from a style, as CSS's font matching ranks them.
 pub const fontFaceScore = @import("font_registry.zig").score;
 /// Text shaped by nanoui's own TrueType reader, not the system's.
@@ -231,6 +263,7 @@ pub const ListOptions = @import("list.zig").Options;
 pub const ListRows = @import("list.zig").Rows;
 pub const Tester = @import("tester.zig").Tester;
 pub const TesterOptions = @import("tester.zig").Options;
+pub const TesterShared = @import("tester.zig").Shared;
 pub const textArea = @import("textarea.zig").textArea;
 pub const AreaOptions = @import("textarea.zig").AreaOptions;
 /// Focuses the field built next (`c.focusNext`), selecting all its text if asked.
@@ -239,6 +272,8 @@ pub const focusNext = @import("context_hooks.zig").focusNext;
 /// across panels (`drag_payload.zig`): `dragSource` on the box it starts
 /// from, `dragOver`/`dropTarget` on where it may land.
 pub const dragSource = @import("drag_payload.zig").dragSource;
+pub const dragSourceWith = @import("drag_payload.zig").dragSourceWith;
+pub const DragSourceOptions = @import("drag_payload.zig").Options;
 pub const dragOver = @import("drag_payload.zig").dragOver;
 pub const dropTarget = @import("drag_payload.zig").dropTarget;
 pub const dragging = @import("drag_payload.zig").dragging;
@@ -259,6 +294,8 @@ pub const markdown = @import("markdown.zig");
 pub const Drop = @import("input.zig").Drop;
 pub const MouseButton = @import("input.zig").Button;
 pub const ScrollPhase = @import("input.zig").ScrollPhase;
+/// A pen's pressure, tilt and buttons (`Input.pen`, `pen.zig`).
+pub const Pen = @import("pen.zig").Pen;
 /// Offscreen pixels a CPU window reuses (`canvas.zig`).
 pub const PixelCanvas = @import("canvas.zig").Canvas;
 /// CPU raster (Linux/Windows). `raster.shapes.shadow_samples` is 8 to match Metal.
@@ -268,8 +305,9 @@ pub const raster = @import("raster.zig");
 pub const View = struct {
     ptr: *anyopaque,
     build: *const fn (ptr: *anyopaque, c: *Context) void,
-    /// Once after a completed CPU frame, including retained scroll frames.
-    /// Does not imply GPU completion or presentation; must not mutate the tree.
+    /// Called once after a completed CPU frame, including retained scroll
+    /// frames. Does not imply GPU completion or presentation; must not
+    /// mutate the UI tree.
     after_frame: ?*const fn (ptr: *anyopaque, c: *Context) void = null,
 
     /// `View.init(&state, State.view)` where `fn view(s: *State, c: *ui.Context) void`.
@@ -287,9 +325,11 @@ pub const View = struct {
 };
 
 test {
-    _ = @import("scroll_fade.zig");
-    _ = @import("tests_scroll_fade.zig");
+    _ = @import("tests_shader_sync.zig");
     _ = @import("tests_ruler.zig");
+    // The one press in flight: a second button ignored, a stale press replaced.
+    _ = @import("pointer_press.zig");
+    _ = @import("pen.zig");
     _ = @import("tests_caret_activity.zig");
     _ = @import("tests_motion.zig");
     _ = @import("motion/tests_catalog.zig");
@@ -298,23 +338,29 @@ test {
     _ = @import("tests_context_parity.zig");
     _ = @import("tests_tooltip_parity.zig");
     _ = @import("tests_text_parity.zig");
+    _ = @import("tests_glyph_fallback.zig");
     _ = @import("tests_paint_parity.zig");
     _ = @import("tests_textfield_parity.zig");
     _ = @import("tests_live_theme.zig");
     _ = @import("tests_field_layout.zig");
     _ = frame_log;
     _ = @import("present_slots.zig");
+    // The disk format and temporary-directory cache tests need no D3D device.
+    _ = @import("d3d11_shader_cache.zig");
     _ = @import("tests_effects.zig");
     _ = @import("tests_scroll_x.zig");
     _ = @import("tests_a11y_adjust.zig");
     _ = @import("tests_access.zig");
+    _ = @import("tests_access_modal.zig");
     _ = @import("tests_text_select.zig");
     _ = @import("tests_shadow_x.zig");
     _ = @import("tests_text_style.zig");
     _ = @import("tests_text_extras.zig");
+    _ = @import("tests_text_lifetime.zig");
     _ = @import("tests_turn.zig");
     _ = @import("tests_transform.zig");
     _ = @import("tests_settle.zig");
+    _ = @import("tests_tester_shared.zig");
     _ = types;
     _ = device;
     _ = @import("panes.zig");
@@ -336,14 +382,19 @@ test {
     _ = @import("textfield_tests.zig");
     _ = @import("tests_frame_part.zig");
     _ = @import("tests.zig");
+    _ = @import("tests_grow.zig");
     _ = @import("tests_keymap.zig");
     _ = @import("tests_multiline.zig");
     _ = @import("tests_handles.zig");
+    _ = @import("tap_menu.zig");
     _ = @import("tests_texture.zig");
     _ = @import("tests_texture_affine.zig");
     _ = @import("tests_texture_color.zig");
     _ = @import("tests_lut.zig");
+    _ = @import("tests_texture_encoding.zig");
+    _ = @import("tests_hdr_surface.zig");
     _ = @import("tests_gpu_hook.zig");
+    _ = @import("tests_encode_into.zig");
     _ = @import("color.zig");
     _ = @import("ui_gpu.zig");
     _ = @import("tests_hole.zig");
@@ -365,14 +416,20 @@ test {
     }
     _ = @import("raster.zig");
     _ = @import("tests_raster.zig");
+    _ = @import("tests_raster_groups.zig");
+    _ = @import("raster_group.zig");
     _ = @import("glass.zig");
     _ = @import("tests_glass.zig");
+    _ = @import("scroll_fade.zig");
+    _ = @import("tests_scroll_fade.zig");
+    _ = @import("tests_scroll_polish.zig");
     _ = @import("tests_overlay_bar.zig");
     _ = @import("tests_border.zig");
     _ = @import("tests_scrollbar.zig");
     if (@import("builtin").os.tag == .linux) _ = @import("tests_opengl.zig");
     _ = @import("tt/raster.zig");
     _ = @import("tt/tests.zig");
+    _ = @import("tt/tests_collection.zig");
     _ = @import("tt/tests_decode.zig");
     _ = @import("tt/brotli.zig");
     _ = @import("font_registry.zig");
@@ -382,7 +439,12 @@ test {
     _ = @import("jpeg_decode.zig");
     _ = @import("gif_decode.zig");
     _ = @import("images.zig");
+    _ = @import("images_decode.zig");
+    _ = @import("images_room.zig");
     _ = @import("tests_images.zig");
+    _ = @import("tests_images_scroll.zig");
+    _ = @import("tests_images_room.zig");
+    if (!@import("text.zig").portable) _ = @import("tests_image_orientation.zig");
     _ = @import("pacing.zig");
     _ = @import("svg.zig");
     _ = @import("tests_svg.zig");
@@ -395,14 +457,22 @@ test {
     if (@import("builtin").os.tag == .windows) _ = @import("d3d11_device.zig");
     if (@import("builtin").os.tag == .windows) _ = @import("d3d11_video.zig");
     if (@import("builtin").os.tag == .windows) _ = @import("d3d11_texture.zig");
+    // An extended (scRGB) frame: the compose and the plane (Windows only).
+    if (@import("builtin").os.tag == .windows) _ = @import("tests_d3d11_hdr.zig");
+    if (@import("builtin").os.tag == .windows) _ = @import("d3d11_hdr.zig");
     _ = @import("icons.zig");
     _ = @import("frame_pace.zig");
     _ = keys;
     _ = @import("tests_textedit.zig");
     _ = @import("tests_field.zig");
+    _ = @import("text_selection.zig");
+    _ = @import("tests_text_selection.zig");
     _ = @import("tests_input.zig");
+    _ = @import("tests_key_up.zig");
     _ = @import("tests_backtab.zig");
     _ = @import("retain.zig");
+    _ = @import("layout_wrap.zig");
+    _ = @import("tests_after_frame.zig");
     if (@import("builtin").os.tag == .macos) {
         _ = @import("tests_menu.zig");
         _ = @import("tests_a11y.zig");

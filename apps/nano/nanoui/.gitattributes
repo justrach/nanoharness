@@ -2,6 +2,8 @@
 src/ui/tt/data/*.bin binary
 LICENSE -whitespace
 third_party/licenses/* -whitespace
-src/ui/grapheme_break_test.txt -whitespace
+src/ui/grapheme_break_test_*.txt -whitespace
 # Unmodified upstream fixture retains its terminal blank line.
 src/kit/tests.zig -whitespace
+# Upstream shader ends in a blank line.
+src/ui/corner_sdf.hlsl -whitespace

@@ -11,6 +11,18 @@ const Lights = @import("window_lights.zig").Lights;
 const window_types = @import("window_types.zig");
 pub const Asset = window_types.Asset;
 pub const PageOptions = window_types.PageOptions;
+pub const PageHeader = window_types.PageHeader;
+pub const PageRequest = window_types.PageRequest;
+pub const PageDropDecision = window_types.PageDropDecision;
+pub const PageDropPhase = window_types.PageDropPhase;
+pub const PageDropOffer = window_types.PageDropOffer;
+pub const PageDropEvent = window_types.PageDropEvent;
+pub const PageFileDrop = window_types.PageFileDrop;
+pub const PageDownloadRequest = window_types.PageDownloadRequest;
+pub const PageDownloadStatus = window_types.PageDownloadStatus;
+pub const PageDownloadResult = window_types.PageDownloadResult;
+pub const PageDownloadDestination = window_types.PageDownloadDestination;
+pub const PageDownload = window_types.PageDownload;
 pub const Content = window_types.Content;
 pub const TitleBar = window_types.TitleBar;
 pub const Callback = window_types.Callback(Window);
@@ -44,8 +56,10 @@ pub const Window = struct {
     on_fullscreen: ?Callback = null,
     on_key: ?Callback = null,
     should_close: ?ShouldClose = null,
-    /// The traffic lights kept where `Options.traffic_lights` put them.
+    /// The traffic lights kept where `Options.traffic_lights` or the view's top bar put them.
     lights: ?Lights = null,
+    can_place_lights: bool = false,
+    options_lights: ?ui.Point = null,
     closed: bool = false,
     /// When a popover last hid itself, losing the keys.
     resigned_at: f64 = 0,
@@ -87,6 +101,7 @@ pub const Window = struct {
         var behavior: objc.NSUInteger = 0;
         // NSWindowCollectionBehaviorCanJoinAllSpaces | FullScreenAuxiliary.
         if (options.all_spaces) behavior |= (1 << 0) | (1 << 8);
+        if (options.stationary) behavior |= 1 << 4; // Stationary (unaffected by Exposé)
         // The Mac has no taskbar, and the Dock and Command-Tab list apps, not
         // windows: what a window can leave is Command-` and the Window menu.
         if (options.skip_taskbar) behavior |= 1 << 6; // IgnoresCycle
@@ -116,7 +131,7 @@ pub const Window = struct {
                 .{ .name = "windowDidBecomeKey:", .imp = &keyChanged, .types = "v@:@" },
                 .{ .name = "windowDidResignKey:", .imp = &keyChanged, .types = "v@:@" },
                 .{ .name = "windowShouldClose:", .imp = &shouldClose, .types = "c@:@" },
-                .{ .name = "lightsMoved:", .imp = &lightsMoved, .types = "v@:@" },
+                .{ .name = "lightsMoved:", .imp = &Lights.moved, .types = "v@:@" },
             },
         });
         const delegate = objc.msg(objc.Object, delegate_class, "new", .{});
@@ -128,6 +143,8 @@ pub const Window = struct {
             .nswindow = nswindow,
             .delegate = delegate,
             .title_bar = options.title_bar,
+            .can_place_lights = options.title_bar == .hidden and !borderless,
+            .options_lights = options.traffic_lights,
             .on_close = options.on_close,
             .on_resize = options.on_resize,
             .on_move = options.on_move,
@@ -140,11 +157,8 @@ pub const Window = struct {
             .page => |p| self.page = try Page.create(self, p),
             .view => |v| self.surface = try Surface.create(self, v, options.theme),
         }
-        if (options.traffic_lights) |p| if (options.title_bar == .hidden and !borderless) {
-            self.lights = Lights.init(nswindow, p.x, p.y);
-            Lights.observe(nswindow, delegate);
-            self.lights.?.place(nswindow);
-        };
+        if (self.surface) |s| s.setRenderScale(options.render_scale);
+        if (self.surface == null) Lights.sync(self, options.traffic_lights, 28);
         if (popover) {
             objc.msg(void, nswindow, "setOpaque:", .{objc.NO});
             objc.msg(void, nswindow, "setBackgroundColor:", .{objc.msg(objc.Object, objc.class("NSColor"), "clearColor", .{})});
@@ -152,7 +166,8 @@ pub const Window = struct {
             objc.msg(void, nswindow, "setLevel:", .{@as(objc.NSInteger, 101)}); // NSPopUpMenuWindowLevel
             objc.msg(void, nswindow, "setHidesOnDeactivate:", .{objc.NO});
             // On every space, over full screen apps, out of Exposé.
-            objc.msg(void, nswindow, "setCollectionBehavior:", .{@as(objc.NSUInteger, (1 << 0) | (1 << 3) | (1 << 8))});
+            const pop_behavior: objc.NSUInteger = (1 << 0) | (1 << 3) | (1 << 8) | (if (options.stationary) @as(objc.NSUInteger, 1 << 4) else 0);
+            objc.msg(void, nswindow, "setCollectionBehavior:", .{pop_behavior});
             const content = objc.msg(objc.Object, nswindow, "contentView", .{});
             objc.msg(void, content, "setWantsLayer:", .{objc.YES});
             if (objc.msg(?objc.Object, content, "layer", .{})) |layer| {
@@ -213,12 +228,23 @@ pub const Window = struct {
         objc.msg(void, self.nswindow, "zoom:", .{@as(?objc.Object, null)});
     }
 
+    /// Whether the window is zoomed (maximised): NSWindow keeps the state.
+    pub fn isMaximized(self: *Window) bool {
+        return objc.msg(objc.BOOL, self.nswindow, "isZoomed", .{});
+    }
+
     pub const Frame = struct { x: f64, y: f64, width: f64, height: f64 };
 
     /// The window's frame in screen points from the primary screen's top left.
     pub fn frame(self: *Window) Frame {
         const f = objc.msg(objc.CGRect, self.nswindow, "frame", .{});
         return .{ .x = f.origin.x, .y = primaryHeight() - f.origin.y - f.size.height, .width = f.size.width, .height = f.size.height };
+    }
+
+    /// Pointer location in screen points from the primary screen's top left.
+    pub fn mouseLocation() [2]f64 {
+        const at = objc.msg(objc.CGPoint, objc.class("NSEvent"), "mouseLocation", .{});
+        return .{ at.x, primaryHeight() - at.y };
     }
 
     /// The size of the window's content, without its title bar.
@@ -247,6 +273,15 @@ pub const Window = struct {
         objc.msg(void, self.nswindow, "center", .{});
     }
 
+    /// The drawable's share of the display's pixels (`Options.render_scale`), from now on.
+    pub fn setRenderScale(self: *Window, scale: f32) void {
+        if (self.surface) |s| s.setRenderScale(scale);
+    }
+
+    pub fn renderScale(self: *Window) f32 {
+        return if (self.surface) |s| s.render_scale else 1;
+    }
+
     pub fn setMinSize(self: *Window, width: f64, height: f64) void {
         objc.msg(void, self.nswindow, "setContentMinSize:", .{objc.CGSize{ .width = width, .height = height }});
     }
@@ -268,11 +303,11 @@ pub const Window = struct {
 
     /// Stacks the window at `level` (above the menu bar at `.status`).
     pub fn setLevel(self: *Window, lv: Level) void {
-        objc.msg(void, self.nswindow, "setLevel:", .{@as(objc.NSInteger, @intFromEnum(lv))});
+        objc.msg(void, self.nswindow, "setLevel:", .{@as(objc.NSInteger, @backingInt(lv))});
     }
 
     pub fn level(self: *Window) Level {
-        return @enumFromInt(@as(i32, @intCast(objc.msg(objc.NSInteger, self.nswindow, "level", .{}))));
+        return @fromBackingInt(@intCast(@as(i32, @intCast(objc.msg(objc.NSInteger, self.nswindow, "level", .{})))));
     }
 
     /// Lets clicks and the pointer through to what is behind the window.
@@ -300,6 +335,11 @@ pub const Window = struct {
     pub fn setOpacity(self: *Window, opacity: f64) void {
         objc.msg(void, self.nswindow, "setAlphaValue:", .{std.math.clamp(opacity, 0, 1)});
     }
+
+    /// Windows 11's materials are the DWM's; AppKit has no counterpart, so
+    /// this is accepted and does nothing — the shape `Options.backdrop` has on
+    /// every platform but Windows.
+    pub fn setBackdrop(_: *Window, _: @import("window_types.zig").Backdrop, _: @import("window_types.zig").BackdropTint) void {}
 
     /// The visible frame of the screen the window is on, in points: the menu
     /// bar and the Dock left out, so it is the room there is for a window.
@@ -357,6 +397,7 @@ pub const Window = struct {
     }
 
     pub fn redraw(self: *Window) void {
+        if (self.app.flags.hidden) return;
         if (self.surface) |s| s.requestFrame();
     }
 
@@ -388,6 +429,25 @@ pub const Window = struct {
     /// absolute `http(s)://` one. No effect on a native-UI window.
     pub fn setPageUrl(self: *Window, url: []const u8) void {
         if (self.page) |p| p.load(url);
+    }
+
+    /// Starts an explicit GET navigation with optional per-request headers
+    /// (`Authorization`, etc.) on the window's `.page` webview.
+    pub fn loadPageRequest(self: *Window, req: PageRequest) @import("page_request.zig").Error!void {
+        const p = self.page orelse return error.NoPage;
+        return p.loadRequest(req);
+    }
+
+    /// The current press of this window's opted-in page. Main thread only.
+    pub fn pageFileDragGesture(self: *const Window) ?window_types.PageFileDrag.Gesture {
+        const p = self.page orelse return null;
+        return p.fileDragGesture();
+    }
+
+    /// Starts a copy-only page file drag. Main thread only.
+    pub fn startPageFileDrag(self: *Window, offer: window_types.PageFileDrag) !void {
+        const p = self.page orelse return error.NoPage;
+        try p.startFileDrag(offer);
     }
 
     /// Shows entry `i` of `PageOptions.pages` (the bar's buttons).
@@ -463,30 +523,6 @@ fn screenChanged(self_obj: objc.Object, _: objc.SEL, _: objc.Object) callconv(.c
     if (w.surface) |s| s.screenChanged();
 }
 
-/// The title bar's views moved, or are about to be left where AppKit put them.
-fn lightsMoved(self_obj: objc.Object, _: objc.SEL, _: objc.Object) callconv(.c) void {
-    const w = objc.getZig(Window, self_obj) orelse return;
-    const l = if (w.lights) |*l| l else return;
-    if (l.placing or l.pending) return;
-    l.pending = true;
-    l.place(w.nswindow);
-    // Frame notifications can arrive halfway through AppKit's layout; its
-    // remaining writes can undo the synchronous placement of the last button.
-    // Retain the delegate, not Window: teardown clears its Zig pointer.
-    _ = objc.retain(self_obj);
-    objc.dispatchMain(self_obj, finishLightsLayout);
-}
-
-fn finishLightsLayout(ctx: ?*anyopaque) callconv(.c) void {
-    const delegate: objc.Object = @ptrCast(ctx orelse return);
-    defer objc.release(delegate);
-    const w = objc.getZig(Window, delegate) orelse return;
-    if (w.lights) |*l| {
-        l.pending = false;
-        l.place(w.nswindow);
-    }
-}
-
 fn didResize(self_obj: objc.Object, _: objc.SEL, _: objc.Object) callconv(.c) void {
     const w = objc.getZig(Window, self_obj) orelse return;
     if (w.lights) |*l| l.place(w.nswindow);
@@ -526,7 +562,11 @@ fn keyChanged(self_obj: objc.Object, _: objc.SEL, _: objc.Object) callconv(.c) v
     }
     if (w.on_key) |cb| cb.func(cb.ctx, w);
     const w2 = objc.getZig(Window, self_obj) orelse return;
-    if (w2.surface) |s| if (s.visible()) s.requestFrame() else s.frame();
+    const s = w2.surface orelse return;
+    const tok = s.token();
+    @import("ui/surface_keys.zig").keyWindowChanged(s, w2.isFocused());
+    if (!Surface.alive(tok)) return;
+    if (s.visible()) s.requestFrame() else s.frame();
 }
 
 fn shouldClose(self_obj: objc.Object, _: objc.SEL, _: objc.Object) callconv(.c) objc.BOOL {
