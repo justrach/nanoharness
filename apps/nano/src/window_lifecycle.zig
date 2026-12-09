@@ -62,6 +62,12 @@ pub const Lifecycle = struct {
         for (urls) |url| navigation.openURL(self.state, url);
     }
 
+    /// A link handed over at launch (`HARNESS_OPEN_ROUTE`), the same way
+    /// the OS delivers one to a running app.
+    pub fn openRoute(self: *Lifecycle, url: []const u8) void {
+        openURLs(self, &.{url});
+    }
+
     fn notificationActivated(ctx: *anyopaque, chat: []const u8, workspace: []const u8) void {
         const self: *Lifecycle = @ptrCast(@alignCast(ctx));
         const navigation = self.navigation orelse return;
@@ -337,6 +343,83 @@ test "external navigation real native URL delegate reopens hidden window and foc
     lifecycle.detach();
     try testing.expect(native.options.on_open_urls == null);
     try testing.expect(navigation.presenter == null);
+}
+
+// `harness FOLDER` started the app itself (Linux, Windows, a developer
+// binary): the link in HARNESS_OPEN_ROUTE takes the same way in.
+test "external navigation startup route opens a folder link like a delivered URL" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    const testing = std.testing;
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(testing.io, "Synthetic notebook");
+    const root = try tmp.dir.realPathFileAlloc(testing.io, ".", arena.allocator());
+    const want = try std.fs.path.join(arena.allocator(), &.{ root, "Synthetic notebook" });
+    var url: std.ArrayList(u8) = .empty;
+    try url.appendSlice(arena.allocator(), "harness://open/folder?path=");
+    for (want) |b| {
+        if (std.ascii.isAlphanumeric(b) or b == '-' or b == '_' or b == '.' or b == '~') {
+            try url.append(arena.allocator(), b);
+        } else try url.print(arena.allocator(), "%{X:0>2}", .{b});
+    }
+    var h: @import("tests_ui_tab_strip.zig").Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    h.a.chats_synced = true;
+    var navigation: @import("app_external_navigation.zig").State = .{};
+    defer navigation.deinit(testing.allocator);
+    var lifecycle: Lifecycle = .{ .state = &h.a, .navigation = &navigation };
+    defer @import("native_notification.zig").clearActivationHandler(&lifecycle);
+    lifecycle.openRoute(url.items);
+    try testing.expect(h.a.view.project_setup.open);
+    try testing.expectEqualStrings(want, h.a.view.project_setup.folder.?.path);
+}
+
+// What `open -a CodeGraff.app harness://open/folder?path=…` delivers to a
+// running app: the folder's project form in a shown window.
+test "external navigation real native URL delegate opens a folder link as a new project form" {
+    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    const testing = std.testing;
+    const objc = nanoui.objc;
+    const pool = objc.Pool.push();
+    defer pool.pop();
+    @import("theme.zig").registerFonts();
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    var env: std.process.Environ.Map = .init(testing.allocator);
+    defer env.deinit();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(testing.io, "Synthetic notebook");
+    const root = try tmp.dir.realPathFileAlloc(testing.io, ".", arena.allocator());
+    const want = try std.fs.path.join(arena.allocator(), &.{ root, "Synthetic notebook" });
+    var url: std.ArrayList(u8) = .empty;
+    try url.appendSlice(arena.allocator(), "harness://open/folder?path=");
+    for (want) |b| {
+        if (std.ascii.isAlphanumeric(b) or b == '-' or b == '_' or b == '.' or b == '~') {
+            try url.append(arena.allocator(), b);
+        } else try url.print(arena.allocator(), "%{X:0>2}", .{b});
+    }
+    var h: @import("tests_ui_tab_strip.zig").Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    h.a.chats_synced = true;
+    var navigation: @import("app_external_navigation.zig").State = .{};
+    defer navigation.deinit(testing.allocator);
+    var lifecycle: Lifecycle = .{ .state = &h.a, .navigation = &navigation };
+    const native = try testNative(&arena, &env, &lifecycle);
+    defer native.destroy();
+    lifecycle.native = native;
+    defer lifecycle.detach();
+    const nsurl = objc.msg(objc.Object, objc.class("NSURL"), "URLWithString:", .{objc.nsString(url.items)});
+    const urls = objc.msg(objc.Object, objc.class("NSArray"), "arrayWithObject:", .{nsurl});
+    objc.msg(void, native.delegate, "application:openURLs:", .{ native.nsapp, urls });
+    try testing.expect(h.a.window != null);
+    try testing.expect(h.a.view.project_setup.open);
+    try testing.expectEqualStrings(want, h.a.view.project_setup.folder.?.path);
+    try testing.expectEqualStrings("Synthetic notebook", h.a.view.project_setup.name.text());
 }
 
 test "warm native reopen: real close and Dock delegate preserve the same workspace" {

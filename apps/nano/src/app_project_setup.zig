@@ -88,6 +88,22 @@ pub fn openOnDevice(a: *App, device: ?[]const u8) void {
     a.redraw();
 }
 
+/// A folder named from outside (`codegraff FOLDER`): the form at its details
+/// step with the folder and its name filled in. Nothing is created until the
+/// person confirms.
+pub fn openFolder(a: *App, device: []const u8, path: []const u8, git: bool) void {
+    openOnDevice(a, device);
+    const s = &a.view.project_setup;
+    if (!s.open or s.busy) return;
+    s.folder = .{ .device = s.keep(device), .device_name = s.keep(a.deviceName(device)), .path = s.keep(path), .git = git };
+    s.name.set(std.fs.path.basename(path));
+}
+
+/// An existing project, opened the way the form's Open project button does.
+pub fn openProject(a: *App, id: []const u8) void {
+    finish(a, id);
+}
+
 /// Reuse the host browser without creating a project or changing the live draft.
 pub fn openStartingFolder(a: *App) void {
     if (a.view.project_setup.busy) return;

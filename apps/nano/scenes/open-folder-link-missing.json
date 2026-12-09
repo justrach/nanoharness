@@ -1,0 +1,49 @@
+{
+  "width": 1200,
+  "height": 780,
+  "dark": false,
+  "surface": "opaque",
+  "spaces": [
+    {
+      "id": "synthetic-space",
+      "deviceId": "synthetic-device",
+      "path": "/synthetic/fieldnotes",
+      "name": "Synthetic fieldnotes",
+      "gitDetected": true,
+      "createdAt": "2026-11-01T00:00:00Z"
+    }
+  ],
+  "devices": [
+    {
+      "id": "synthetic-device",
+      "name": "Synthetic Mac"
+    }
+  ],
+  "chats": [
+    {
+      "id": "synthetic",
+      "deviceId": "synthetic-device",
+      "title": "Synthetic onboarding",
+      "cwd": "/synthetic/fieldnotes",
+      "spaceId": "synthetic-space",
+      "archived": false,
+      "createdAt": "2026-11-01T00:00:00Z",
+      "lastMessageAt": "2026-11-01T00:00:00Z"
+    }
+  ],
+  "open": "synthetic",
+  "steps": [
+    {
+      "openURL": "harness://open/folder?path=%2Fsynthetic%2FSynthetic%20notebook"
+    },
+    {
+      "expect": "No folder at /synthetic/Synthetic notebook"
+    },
+    {
+      "expectNot": "Create project"
+    },
+    {
+      "snap": "open-folder-link-missing"
+    }
+  ]
+}

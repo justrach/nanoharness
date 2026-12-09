@@ -3,6 +3,7 @@
 const std = @import("std");
 const App = @import("app.zig").App;
 const Scope = @import("app_account.zig").Scope;
+const open_folder = @import("app_open_folder.zig");
 const Allocator = std.mem.Allocator;
 const prefix = "harness://open/chat/";
 const max_component = 4096;
@@ -17,9 +18,12 @@ pub const State = struct {
     synced: ?[16]u8 = null,
     development: ?[16]u8 = null,
     presenter: ?Presenter = null,
+    /// `harness://open/folder?path=…` waiting for this computer to be known.
+    folder: open_folder.State = .{},
 
     pub fn deinit(s: *State, gpa: Allocator) void {
         s.clear(gpa);
+        s.folder.deinit(gpa);
         s.* = .{};
     }
     fn clear(s: *State, gpa: Allocator) void {
@@ -60,6 +64,10 @@ pub const State = struct {
     }
 
     pub fn openURL(s: *State, a: *App, url: []const u8) void {
+        if (open_folder.isFolderLink(url)) {
+            open_folder.request(&s.folder, a, url);
+            return open_folder.settle(&s.folder, a, s.presenter);
+        }
         const link = parse(a.gpa, url) catch {
             a.setSidebarNotice("Not a valid CodeGraff conversation link", null);
             return;
@@ -83,6 +91,7 @@ pub const State = struct {
     /// Called after engine replies, before the tree. Late identity/chat frames
     /// re-evaluate the same owned target, and successful navigation consumes it.
     pub fn settle(s: *State, a: *App) void {
+        open_folder.settle(&s.folder, a, s.presenter);
         const pending = s.pending orelse return;
         const current = s.locator(a) orelse return;
         if (!std.mem.eql(u8, &current, &pending.workspace)) {
