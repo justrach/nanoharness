@@ -363,6 +363,68 @@ test "the reconnect card names the chat's own computer; an error the chat moved 
     try testing.expect(!h.t.hasText("Reconnect ChatGPT"));
 }
 
+/// The `QueueCommand` run requests the engine received, as JSON text.
+fn runRequests(h: *Harness, out: *std.ArrayList([]u8)) !void {
+    for (h.a.engine.sent.items) |frame| {
+        const p = try std.json.parseFromSlice(std.json.Value, testing.allocator, frame, .{});
+        defer p.deinit();
+        if (!std.mem.eql(u8, p.value.object.get("method").?.string, "QueueCommand")) continue;
+        const req = p.value.object.get("params").?.object.get("command").?.object.get("request").?;
+        try out.append(testing.allocator, try std.json.Stringify.valueAlloc(testing.allocator, req, .{}));
+    }
+}
+
+test "the reconnect card: Resume runs as an ordinary send in that chat would: its sandbox, reasoning and options" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    // A read-only chat with no working directory of its own, a saved
+    // reasoning level its model no longer offers, and a preview flag.
+    try replace(&h.a.chats,
+        \\[{"id":"graff-locked","deviceId":"here","title":"Read-only review","archived":false,"lastMessageAt":"2026-10-01T00:00:00Z",
+        \\  "config":{"harness":"graff","model":"openai/synthetic-fast","reasoning":"xhigh","modelOptions":{"harnessAcpV2Preview":true},"sandbox":"read-only"}}]
+    );
+    try replace(&h.a.models,
+        \\[{"id":"openai/synthetic-fast","label":"Synthetic Fast","maker":"openai","billing":"credits","reasoningLevels":["low","medium"]}]
+    );
+    try h.show("graff-locked", reauth_error);
+    const locked: rr.Row = .{ .chat_id = "graff-locked", .row_id = "a1#e" };
+    _ = try h.a.reauth.rec.request(key("here"), locked);
+    try h.a.reauth.rec.set(key("here"), .reconnected);
+    h.a.engine.scene = try std.json.parseFromSlice(std.json.Value, testing.allocator, "{\"QueueCommand\":{}}", .{});
+    h.a.engine.state = .connected;
+    h.t.settle(0.1);
+    try h.t.clickText("Resume conversation");
+    h.t.settle(0.1);
+    // The person's next message in the same chat, sent the ordinary way.
+    h.a.composer.set("Synthetic follow-up");
+    h.a.send();
+    h.t.settle(0.1);
+    var reqs: std.ArrayList([]u8) = .empty;
+    defer {
+        for (reqs.items) |r| testing.allocator.free(r);
+        reqs.deinit(testing.allocator);
+    }
+    try runRequests(&h, &reqs);
+    try testing.expectEqual(@as(usize, 2), reqs.items.len);
+    var parsed: [2]std.json.Parsed(std.json.Value) = undefined;
+    for (&parsed, reqs.items) |*p, r| p.* = try std.json.parseFromSlice(std.json.Value, testing.allocator, r, .{});
+    defer for (parsed) |p| p.deinit();
+    const resume_req = parsed[0].value.object;
+    const send_req = parsed[1].value.object;
+    try testing.expectEqualStrings(rr.resume_prompt, resume_req.get("prompt").?.string);
+    // Never more access than the chat was given.
+    try testing.expectEqualStrings("read-only", resume_req.get("sandbox").?.string);
+    for ([_][]const u8{ "harness", "model", "reasoning", "modelOptions", "cwd", "sandbox", "autoApprove", "turnOrigin" }) |field| {
+        const x = try std.json.Stringify.valueAlloc(testing.allocator, resume_req.get(field) orelse .null, .{});
+        defer testing.allocator.free(x);
+        const y = try std.json.Stringify.valueAlloc(testing.allocator, send_req.get(field) orelse .null, .{});
+        defer testing.allocator.free(y);
+        if (!std.mem.eql(u8, x, y)) std.debug.print("{s}: resume {s}, send {s}\n", .{ field, x, y });
+        try testing.expectEqualStrings(y, x);
+    }
+}
+
 /// "YYYY-MM-DDTHH:MM:SSZ" for `ms` since the epoch.
 fn isoNow(buf: []u8, ms: i64) []const u8 {
     const es: std.time.epoch.EpochSeconds = .{ .secs = @intCast(@divTrunc(ms, 1000)) };
