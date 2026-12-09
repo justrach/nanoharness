@@ -375,6 +375,23 @@ pub fn readWorkspaceFile(params: WorkspaceFileRead) Request(WorkspaceFileRead) {
     return .{ .method = "ReadWorkspaceFile", .params = params };
 }
 
+/// A chunk of a workspace picture (`ReadWorkspaceImage`): the same target
+/// and path the text read used, fenced to the checkout that read saw. A
+/// continuation names the content hash the first chunk gave.
+pub const WorkspaceImageRead = struct {
+    chatId: ?[]const u8 = null,
+    spaceId: ?[]const u8 = null,
+    checkoutPath: ?[]const u8 = null,
+    targetDeviceId: ?[]const u8 = null,
+    path: []const u8,
+    expectedCheckoutId: []const u8,
+    offset: u64,
+    expectedContentHash: ?[]const u8 = null,
+};
+pub fn readWorkspaceImage(params: WorkspaceImageRead) Request(WorkspaceImageRead) {
+    return .{ .method = "ReadWorkspaceImage", .params = params };
+}
+
 pub const WorkspaceFileWrite = struct {
     chatId: ?[]const u8 = null,
     spaceId: ?[]const u8 = null,

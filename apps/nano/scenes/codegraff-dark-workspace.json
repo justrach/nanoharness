@@ -40,6 +40,9 @@
     {"composer": "Keep `parseOnce` as the only loader."},
     {"expect": "Keep `parseOnce` as the only loader."},
     {"press": "cmd+a"},
-    {"snap": "window"}
+    {"snap": "window"},
+    {"press": "ctrl+cmd+f"},
+    {"wait": 0.5},
+    {"snap": "fullscreen"}
   ]
 }

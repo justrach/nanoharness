@@ -1113,6 +1113,9 @@ fn partRows(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, parts:
     const chat = if (at.chat_id) |cid| a.findChat(cid) else null;
     const cwd = if (chat) |ch| ch.cwd else null;
     const ba_on = a.settings.get(.design_before_after_enabled);
+    // The turn's latest todo is its live checklist card, drawn under its
+    // group rather than folded into it (as an app call is).
+    const live_todo: ?[]const u8 = if (@import("activity_card.zig").liveTodo(e.parts.items)) |i| e.parts.items[i].id else null;
     const paired_runs = c.alloc().alloc(bool, runs.len) catch return;
     @memset(paired_runs, false);
     var skip: usize = 0;
@@ -1136,10 +1139,15 @@ fn partRows(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, parts:
             const held = c.alloc().alloc(tr.Part, run.len) catch return;
             const apps = c.alloc().alloc(tr.Part, run.len) catch return;
             const split = tools.splitApps(held, apps, run);
-            if (split.held.len > 0) group(c, a, k, e, split.held, tail, at.chat_id);
+            const todo = holdOut(split.held, live_todo);
+            if (todo.rest.len > 0) group(c, a, k, e, todo.rest, tail, at.chat_id);
             for (split.apps) |*app| {
                 ui.key(c, c.print("app-row-{s}-{s}", .{ e.id, app.id }));
                 treeRow(c, a, k, e, app, true, at.chat_id);
+            }
+            if (todo.held) |plan| {
+                ui.key(c, c.print("checklist-row-{s}-{s}", .{ e.id, plan.id }));
+                @import("view_tool_tree.zig").checklistCard(c, a, k, e, &plan, at.chat_id);
             }
             continue;
         }
@@ -1192,6 +1200,18 @@ fn partRows(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, parts:
         }
         part(c, a, k, e, p, at, answer);
     }
+}
+
+/// `parts` without the part whose id is `id` (the turn's live todo), and
+/// that part; `parts` is a frame copy, reordered in place.
+fn holdOut(parts: []tr.Part, id: ?[]const u8) struct { rest: []tr.Part, held: ?tr.Part } {
+    const want = id orelse return .{ .rest = parts, .held = null };
+    for (parts, 0..) |p, i| if (std.mem.eql(u8, p.id, want)) {
+        const held = p;
+        std.mem.copyForwards(tr.Part, parts[i .. parts.len - 1], parts[i + 1 ..]);
+        return .{ .rest = parts[0 .. parts.len - 1], .held = held };
+    };
+    return .{ .rest = parts, .held = null };
 }
 
 pub fn streamMarkdown(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, p: *const tr.Part, chat_id: ?[]const u8) void {
@@ -1271,8 +1291,16 @@ fn compactParts(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, at
     var work: std.ArrayList(tr.Part) = .empty;
     var views: std.ArrayList(tr.Part) = .empty;
     var first: ?usize = null;
+    // The turn's latest todo stays in sight as its checklist card, after
+    // the work line, rather than folded behind it.
+    const live_todo = @import("activity_card.zig").liveTodo(items);
+    var plan: ?*const tr.Part = null;
     for (items, 0..) |*p, i| if (compact.isWork(i, p, reply)) {
         if (first == null) first = i;
+        if (live_todo == i) {
+            plan = p;
+            continue;
+        }
         // Read-only copies: the rows draw from them this frame only.
         (if (compact.isView(p)) &views else &work).append(c.alloc(), p.*) catch return;
     };
@@ -1297,6 +1325,10 @@ fn compactParts(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, at
                 workLine(c, a, k, e, work.items, at);
             }
             if (views.items.len > 0) partRows(c, a, k, e, views.items, at, false, answer);
+            if (plan) |todo| {
+                ui.key(c, c.print("checklist-row-{s}-{s}", .{ e.id, todo.id }));
+                @import("view_tool_tree.zig").checklistCard(c, a, k, e, todo, at.chat_id);
+            }
             continue;
         }
         ui.key(c, c.print("part-{s}-{s}", .{ e.id, p.id }));
@@ -1493,10 +1525,9 @@ fn workRows(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, work: 
             continue;
         }
         if (e.status == .streaming and tool_run_count == 1) {
-            for (tool_parts.items, 0..) |*tp, idx| {
-                ui.key(c, c.print("work-tool-{s}-{s}", .{ e.id, tp.id }));
-                treeRow(c, a, k, e, tp, idx + 1 == tool_parts.items.len, at.chat_id);
-            }
+            // One card for the live steps, newest last as they arrive.
+            ui.key(c, c.print("work-tools-{s}-{s}", .{ e.id, tool_parts.items[0].id }));
+            @import("view_tool_tree.zig").rows(c, a, k, e, tool_parts.items, at.chat_id);
         } else {
             group(c, a, k, e, tool_parts.items, false, at.chat_id);
         }

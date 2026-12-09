@@ -40,11 +40,30 @@ pub fn draw(c: *ui.Context, a: *App, k: theme.Colors, chat_id: ?[]const u8, src:
     if (loaded) |image| {
         if (image.status == .ready) {
             const available = if (c.rects.get(c.node(box.index).id)) |r| r.w else @min(c.size.w, 480);
+            // A picture large in bytes or pixels is never decoded on the UI
+            // thread: it is drawn from the worker's larger copy, waits for
+            // it, or says it can't be previewed where none is coming
+            // (`activity_card.drawsDirectly`).
+            const card = @import("activity_card.zig");
+            const orig = card.original(image.bytes.items);
+            const is_picture = @import("file_preview.zig").sniff(image.bytes.items) != null;
+            const source = card.previewSourceFor(.ready, orig, image.large.items.len);
+            const drawn: ?[]const u8 = switch (source) {
+                .original => image.bytes.items,
+                .large => image.large.items,
+                .none => blk: {
+                    // Not a picture at all: the plain fallback below.
+                    if (!is_picture) break :blk null;
+                    const cant = card.previewUnavailableFor(.ready, orig, image.large.items.len, images.copyPending(image));
+                    ui.text(c, if (cant) card.cant_preview else "Loading image…", .{ .size = 12, .color = k.muted });
+                    return;
+                },
+            };
             // Never feed empty/partial bytes to nanoui: a failed decode under
             // that key would otherwise poison the later completed picture.
-            if (ui.image(c, .{
-                .key = c.print("reply:{s}:{s}:{x}", .{ image.device, image.path, image.content_hash }),
-                .source = .{ .encoded = image.bytes.items },
+            if (drawn != null and ui.image(c, .{
+                .key = c.print("reply:{s}:{s}:{x}:{s}", .{ image.device, image.path, image.content_hash, @tagName(source) }),
+                .source = .{ .encoded = drawn.? },
                 .max_width = @max(1, @min(available, width orelse 480)),
                 .max_height = 360,
                 .scale = 1,

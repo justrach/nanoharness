@@ -13,6 +13,7 @@ const kit = @import("view_kit.zig");
 const tip = @import("view_tooltip.zig");
 const panels = @import("app_panels.zig");
 const highlight = @import("highlight.zig");
+const preview = @import("file_preview.zig");
 const App = @import("app.zig").App;
 
 pub const width: f32 = 520;
@@ -341,41 +342,54 @@ fn picker(c: *ui.Context, a: *App, k: theme.Colors) void {
     }
 }
 
+const crumb_gap: f32 = 5;
+const crumb_style: ui.TextStyle = .{ .size = 11 };
+const button_style: ui.TextStyle = .{ .size = 11.5 };
+
+/// A header button's width as `fileButton` lays it out.
+fn buttonWidth(c: *ui.Context, label: []const u8) f32 {
+    return c.text.width(label, button_style) + 14;
+}
+
 fn file(c: *ui.Context, a: *App, k: theme.Colors, path: []const u8) void {
     const editor = if (a.panels.activeTab()) |tab| tab.editor else null;
+    // Markdown, SVG and HTML have a rendered view beside their source.
+    const previewable = @import("view_file_render.zig").isPreviewable(path);
+    // Only text is saved; a picture or a file that isn't shown has nothing to.
+    const text_surface = if (editor) |e| e.surface == .text else true;
     {
-        // The breadcrumbs' `FileEditorTooltip`: the whole path.
-        const bar = tip.on(ui.div(c).row().wFull().h(36).px(12).gap(5).itemsCenter().border(k.border).borderW(0).clip(), k, .{ .text = path, .look = .file });
-        defer bar.end();
-        {
-            const crumbs = ui.div(c).row().grow().w(0).gap(5).itemsCenter().clip();
-            defer crumbs.end();
-            file_icons.icon(c, path, false, k.dark, 12);
-            var it = std.mem.splitScalar(u8, path, '/');
-            var first = true;
-            while (it.next()) |seg| {
-                if (!first) ui.text(c, "›", .{ .size = 11, .color = k.faint });
-                first = false;
-                ui.text(c, seg, .{ .size = 11, .color = if (it.peek() == null) k.muted else k.faint });
-            }
+        // What's right of the path, measured first, so the path gets the rest.
+        var right: f32 = 0;
+        if (editor) |e| {
+            if (e.dirty()) right += crumb_gap + c.text.width("Modified", crumb_style);
+            if (e.editable and previewable) right += crumb_gap + buttonWidth(c, if (e.preview) "Source" else "Preview");
+            if (text_surface) right += crumb_gap + buttonWidth(c, if (e.pending != null) "Saving…" else "Save file");
+            right += crumb_gap + buttonWidth(c, "Reload file");
         }
+        const bar = ui.div(c).row().wFull().h(36).px(12).gap(crumb_gap).itemsCenter().border(k.border).borderW(0).clip();
+        defer bar.end();
+        const room = @max(0, a.view.chrome.host_width - 24 - right - 12 - crumb_gap);
+        breadcrumb(c, k, path, room);
         if (editor) |e| {
             if (e.dirty()) ui.text(c, "Modified", .{ .size = 11, .color = k.muted });
             if (e.editable) {
-                if (@import("view_file_render.zig").isPreviewable(path)) {
+                if (previewable) {
                     if (fileButton(c, k, if (e.preview) "Source" else "Preview", true)) {
                         e.preview = !e.preview;
                         e.focus = !e.preview;
                     }
                 }
             }
-            if (fileButton(c, k, if (e.pending != null) "Saving…" else "Save file", e.editable and !e.composing and e.dirty() and e.pending == null and !e.conflict)) _ = e.save();
-            if (fileButton(c, k, "Reload file", e.pending == null and !e.loading)) @import("app_file_editor.zig").requestReload(a, e);
+            if (text_surface) {
+                if (fileButton(c, k, if (e.pending != null) "Saving…" else "Save file", e.editable and !e.composing and e.dirty() and e.pending == null and !e.conflict)) _ = e.save();
+            }
+            if (fileButton(c, k, "Reload file", e.pending == null and !e.loading and e.picture.status != .loading)) @import("app_file_editor.zig").requestReload(a, e);
         }
     }
     _ = c.leaf(.{ .width = .fill, .height = .{ .px = 1 }, .background = k.border }, .none, null);
     if (editor) |e| {
         if (e.loading) return centered(c, k, "Loading…");
+        if (e.surface != .text) return previewSurface(c, a, k, e);
         if (e.error_text) |message| ui.text(c, message, .{ .size = 12, .color = if (e.editable) k.danger else k.muted, .wrap = true });
         e.focused = false;
         if (e.editable and !e.preview) {
@@ -431,6 +445,131 @@ fn file(c: *ui.Context, a: *App, k: theme.Colors, path: []const u8) void {
     if (f.loading) return centered(c, k, "Loading…");
     const text = f.text orelse return centered(c, k, f.reason orelse "This file can't be shown.");
     previewFile(c, a, k, path, text, a.selected, null);
+}
+
+/// The path as "root › … › folder › file", shortened in the middle by whole
+/// segments to fit `room` (`file_preview.crumbPlan`). The whole path shows
+/// as a tooltip only when some of it isn't drawn.
+fn breadcrumb(c: *ui.Context, k: theme.Colors, path: []const u8, room: f32) void {
+    var segs: [256][]const u8 = undefined;
+    var widths: [256]f32 = undefined;
+    var n: usize = 0;
+    var it = std.mem.splitScalar(u8, path, '/');
+    while (it.next()) |seg| {
+        if (n == segs.len) break;
+        segs[n] = seg;
+        widths[n] = c.text.width(seg, crumb_style);
+        n += 1;
+    }
+    const sep = crumb_gap + c.text.width("›", crumb_style) + crumb_gap;
+    ui.key(c, "file-pane-breadcrumb");
+    var crumbs = ui.div(c).row().grow().w(0).gap(crumb_gap).itemsCenter().clip();
+    // The row as last laid out, less the icon; the pane's width before then.
+    // A point of slack keeps rounding from clipping the file's last letter.
+    const laid = if (c.rects.get(c.node(crumbs.index).id)) |r| r.w - 12 - crumb_gap else room;
+    const plan = preview.crumbPlan(widths[0..n], sep, c.text.width("…", crumb_style), @max(0, @min(room, laid) - 1));
+    // The breadcrumbs' `FileEditorTooltip`, only when it says more than
+    // the row: hung below the header, it would cover the file's first line
+    // for nothing.
+    if (plan.elided or plan.cut) crumbs = tip.on(crumbs, k, .{ .text = path, .look = .file });
+    defer crumbs.end();
+    file_icons.icon(c, path, false, k.dark, 12);
+    var first = true;
+    var gap_drawn = false;
+    for (segs[0..n], 0..) |seg, i| {
+        if (!plan.shows(i, n)) {
+            if (!gap_drawn) {
+                gap_drawn = true;
+                if (!first) ui.text(c, "›", .{ .size = 11, .color = k.faint });
+                first = false;
+                ui.text(c, "…", .{ .size = 11, .color = k.faint });
+            }
+            continue;
+        }
+        if (!first) ui.text(c, "›", .{ .size = 11, .color = k.faint });
+        first = false;
+        const last = i + 1 == n;
+        const st: ui.TextStyle = .{ .size = 11, .color = if (last) k.muted else k.faint };
+        if (plan.cut and last) {
+            kit.ellipsisText(c, seg, st, plan.file_max);
+        } else if (plan.cut and i + 2 == n) {
+            kit.ellipsisText(c, seg, st, plan.parent_max);
+        } else ui.text(c, seg, st);
+    }
+}
+
+/// A file that isn't text: its picture, or why there's none.
+fn previewSurface(c: *ui.Context, a: *App, k: theme.Colors, e: *@import("app_file_editor.zig").Editor) void {
+    var size_buf: [32]u8 = undefined;
+    const size = preview.sizeLabel(&size_buf, e.size);
+    switch (e.surface) {
+        .text => {},
+        .image => switch (e.picture.status) {
+            .idle, .loading => notice(c, a, k, .@"file-image", "Loading image…", null),
+            .failed => notice(c, a, k, .@"file-image", "Couldn't load this image", e.error_text),
+            .ready => picture(c, a, k, e),
+        },
+        .empty => notice(c, a, k, .@"file-image", "This image file is empty", size),
+        .binary => notice(c, a, k, .document, "Can't preview this file", size),
+        .too_large => {
+            var limit_buf: [32]u8 = undefined;
+            const limit = preview.sizeLabel(&limit_buf, preview.max_image_bytes);
+            notice(c, a, k, if (preview.imageFormatOfPath(e.path) != null) .@"file-image" else .document, "Too large to preview", c.print("{s} · previews are limited to {s}", .{ size, limit }));
+        },
+        .unavailable => if (e.error_text) |why|
+            notice(c, a, k, .document, preview.readFailureTitle(why), why)
+        else
+            notice(c, a, k, .document, "Can't preview this file", e.unavailable),
+    }
+}
+
+/// The pane's empty state: a quiet glyph, what's the case, and a detail.
+fn notice(c: *ui.Context, a: *const App, k: theme.Colors, glyph: icons.Name, title: []const u8, detail: ?[]const u8) void {
+    const box = ui.div(c).column().wFull().grow().center().gap(6).p(24);
+    defer box.end();
+    icons.icon(c, glyph, 22, k.faint, 0);
+    ui.text(c, title, .{ .size = 12, .weight = .medium, .color = k.muted });
+    const d = detail orelse return;
+    if (d.len == 0) return;
+    var st: ui.TextStyle = .{ .size = 11.5, .color = k.muted, .tabular = true };
+    // A short detail sits centred under the title; a long one wraps.
+    st.wrap = c.text.width(d, st) > a.view.chrome.host_width - 48;
+    ui.text(c, d, st);
+}
+
+/// The picture, scaled down to fit the pane and centred, with its pixel
+/// size and file size under it. No gutter, no caret: nothing to edit.
+fn picture(c: *ui.Context, a: *App, k: theme.Colors, e: *@import("app_file_editor.zig").Editor) void {
+    const bytes = e.picture.bytes;
+    const format = preview.sniff(bytes) orelse return notice(c, a, k, .@"file-image", "Couldn't load this image", "Its contents aren't an image this pane can draw.");
+    if (!ui.imageTypeDecodes(format.mime())) return notice(c, a, k, .@"file-image", "Can't preview this image here", c.print("This system can't draw {s} images.", .{format.mime()}));
+    const key = c.print("file-pane:{d}:{d}", .{ e.id, e.picture.generation });
+    const natural = ui.imageSize(c, key, bytes) orelse return notice(c, a, k, .@"file-image", "Couldn't decode this image", "It may be damaged, or larger than 64 megapixels.");
+    const caption_h: f32 = 18;
+    const pad: f32 = 16;
+    ui.key(c, c.print("file-pane-picture-{d}", .{e.id}));
+    const area = ui.div(c).column().wFull().grow().h(0).p(pad).gap(8).center().clip();
+    defer area.end();
+    // The room this frame has, from the last layout; the pane's own width and
+    // what's under the header the first time, then once more when laid out.
+    const last = c.rects.get(c.node(area.index).id);
+    if (last == null) c.frameIn(0);
+    const room: ui.Rect = .{
+        .x = 0,
+        .y = 0,
+        .w = (if (last) |r| r.w else a.view.chrome.host_width) - 2 * pad,
+        .h = (if (last) |r| r.h else a.view.chrome.height - 37) - 2 * pad - caption_h - 8,
+    };
+    const fit = preview.fitRect(natural, room);
+    if (fit.w >= 1 and fit.h >= 1) _ = ui.image(c, .{
+        .key = key,
+        .source = .{ .encoded = bytes },
+        .box = .{ .w = fit.w, .h = fit.h },
+        .radius = 0,
+    });
+    var buf: [96]u8 = undefined;
+    const text = preview.caption(&buf, @intFromFloat(natural.w), @intFromFloat(natural.h), bytes.len);
+    ui.text(c, c.print("{s}", .{text}), .{ .size = 11, .color = k.muted, .tabular = true });
 }
 
 fn previewFile(c: *ui.Context, a: *App, k: theme.Colors, path: []const u8, text: []const u8, owner: ?[]const u8, checkout_root: ?[]const u8) void {

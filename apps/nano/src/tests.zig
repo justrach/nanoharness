@@ -58,6 +58,8 @@ test {
     _ = @import("parity.zig");
     _ = @import("app_files.zig");
     _ = @import("tests_file_editor.zig");
+    _ = @import("tests_ui_file_preview.zig");
+    _ = @import("file_preview.zig");
     _ = @import("queue.zig");
     _ = @import("app_queue.zig");
     _ = @import("chat_mode.zig");
@@ -228,6 +230,8 @@ test {
     _ = @import("view_account_usage.zig");
     _ = @import("tests_ui_desktop_sidebar_composer.zig");
     _ = @import("tests_ui_tool_tree.zig");
+    _ = @import("tests_activity_card.zig");
+    _ = @import("tests_ui_activity_card.zig");
     _ = @import("tests_ui_turn_changes.zig");
     _ = @import("tests_ui_actions_toolbar.zig");
     _ = @import("tests_ui_command_terminal.zig");
