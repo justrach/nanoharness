@@ -2,7 +2,7 @@
 
 ## Workspace commands
 
-Every harness gets Harness actions in the `/` picker. Selecting one runs the action
+Every harness gets CodeGraff actions in the `/` picker. Selecting one runs the action
 immediately; it does not create a model turn. Actions that require a conversation
 are shown only in an existing chat.
 
@@ -10,8 +10,8 @@ are shown only in an existing chat.
 | --- | --- |
 | `/model` | Choose agent, model and reasoning |
 | `/new` | Start a new session |
-| `/resume` | Resume a Harness session |
-| `/settings` | Open Harness settings |
+| `/resume` | Resume a CodeGraff session |
+| `/settings` | Open CodeGraff settings |
 | `/help` | Show keyboard shortcuts |
 | `/custom-theme` | Create or pick a custom theme and animated backdrop |
 | `/zen` | Toggle Zen / Developer workspace mode |

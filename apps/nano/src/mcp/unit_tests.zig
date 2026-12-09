@@ -453,7 +453,7 @@ test "mcp protocol: initialize, ping, list, and protocol errors match the Rust s
     try testing.expectEqualStrings("2025-03-26", sval(init_v, &.{ "result", "protocolVersion" }).?);
     try testing.expectEqualStrings("harness", sval(init_v, &.{ "result", "serverInfo", "name" }).?);
     try testing.expect(u.boolean(u.get(u.get(u.get(init_v, "result").?, "capabilities").?, "tools").?, "listChanged").? == false);
-    try testing.expect(std.mem.startsWith(u8, sval(init_v, &.{ "result", "instructions" }).?, "Harness runs coding agents"));
+    try testing.expect(std.mem.startsWith(u8, sval(init_v, &.{ "result", "instructions" }).?, "CodeGraff runs coding agents"));
     const newest = try mcp.handleRequest(&f.t, a, u.i(2), "initialize", try json.parseFromSliceLeaky(Value, a, "{\"protocolVersion\":\"1999-01-01\"}", .{}));
     try testing.expect(std.mem.indexOf(u8, newest, "\"protocolVersion\":\"2025-06-18\"") != null);
 
@@ -759,7 +759,7 @@ test "mcp respond_to_input refuses tool-approval prompts and peer relayDepth rea
         \\ {"id":"a1","role":"assistant","createdAt":2,"deviceId":"dev-local","status":"streaming","parts":[
         \\   {"kind":"input","id":"i2","requestId":"req-perm","questions":[{"id":"q1","header":"Approve tool","prompt":"Run shell command?","requiresHumanUi":true}],"resolved":false}]}]
     ;
-    try expectErr(try w.call("respond_to_input", "{\"chat\":\"Alpha\",\"answers\":[{\"question_id\":\"q1\",\"labels\":[\"Yes\"]}]}"), "this prompt requires human approval in the Harness UI");
+    try expectErr(try w.call("respond_to_input", "{\"chat\":\"Alpha\",\"answers\":[{\"question_id\":\"q1\",\"labels\":[\"Yes\"]}]}"), "this prompt requires human approval in the CodeGraff UI");
     try testing.expect(w.lastWrite("QueueCommand") == null);
 
     const room_msg =
@@ -874,8 +874,8 @@ test "mcp rooms: list, create, join, read, inbox, release, archive, destroy and 
     try testing.expectEqualStrings("room/room_unknown/leave", u.str(w.lastWrite("RoomRequest").?, "path").?);
 
     w.t.origin = .{};
-    try expectErr(try w.call("list_rooms", "{}"), "room tools speak for a Harness chat; this server has no HARNESS_CHAT_ID");
-    try expectErr(try w.call("room_inbox", "{}"), "room tools speak for a Harness chat; this server has no HARNESS_CHAT_ID");
+    try expectErr(try w.call("list_rooms", "{}"), "room tools speak for a CodeGraff chat; this server has no HARNESS_CHAT_ID");
+    try expectErr(try w.call("room_inbox", "{}"), "room tools speak for a CodeGraff chat; this server has no HARNESS_CHAT_ID");
 }
 
 test "mcp rooms: the edge's refusals read as errors, and a reply that is not an object is never a success" {

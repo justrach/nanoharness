@@ -750,6 +750,58 @@ test "model picker memory keeps GPUI's favorites options other agents and unknow
     try testing.expectEqual(@as(i64, 2), root.get("syntheticKeep").?.object.get("nested").?.array.items[1].integer);
 }
 
+test "a graff default, its options and a favorite saved on the codex alias read as chatgpt-new; other agents' ids stay" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const relative = try std.fmt.allocPrint(testing.allocator, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    defer testing.allocator.free(relative);
+    const base = try std.Io.Dir.cwd().realPathFileAlloc(testing.io, relative, testing.allocator);
+    defer testing.allocator.free(base);
+    const settings_path = try std.fs.path.join(testing.allocator, &.{ base, "ui-settings.json" });
+    defer testing.allocator.free(settings_path);
+    const defaults_path = try std.fs.path.join(testing.allocator, &.{ base, "composer-defaults.json" });
+    defer testing.allocator.free(defaults_path);
+    const saved =
+        \\{"harness":"graff",
+        \\ "modelByHarness":{"graff":{"id":"codex/gpt-6-astra","label":"GPT-6 Astra"},
+        \\                   "codex":{"id":"codex/gpt-5-codex","label":"Codex CLI model"}},
+        \\ "modelOptionsByModel":{"graff":{"codex:gpt-6-astra":{"orchestrator":"on","serviceTier":"fast"}},
+        \\                        "codex":{"codex/gpt-5-codex":{"serviceTier":"fast"}}},
+        \\ "favorites":[{"harness":"graff","model":"codex/gpt-6-astra"},
+        \\              {"harness":"graff","model":"gpt-5-codex"},
+        \\              {"harness":"codex","model":"codex/gpt-5-codex"}]}
+    ;
+    try std.Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = defaults_path, .data = saved });
+
+    var app: App = .init(testing.allocator, testing.io, 1);
+    defer app.deinit();
+    app.settings.path = try testing.allocator.dupe(u8, settings_path);
+    app.new_harness = try testing.allocator.dupe(u8, "graff");
+    const defaults = @import("composer_defaults.zig");
+    defaults.apply(&app);
+    try testing.expectEqualStrings("graff", app.new_harness);
+    try testing.expectEqualStrings("chatgpt-new/gpt-6-astra", app.new_model.?);
+    try testing.expectEqualStrings("on", app.new_orchestrator.?);
+    try testing.expectEqualStrings("fast", app.new_service_tier.?);
+
+    @import("view_picker.zig").opened(&app);
+    const p = &app.view.model_picker;
+    try testing.expect(p.favorite("graff", "chatgpt-new/gpt-6-astra"));
+    try testing.expect(!p.favorite("graff", "codex/gpt-6-astra"));
+    // A model name containing "codex", and another agent's `codex/…` id, stay.
+    try testing.expect(p.favorite("graff", "gpt-5-codex"));
+    try testing.expect(p.favorite("codex", "codex/gpt-5-codex"));
+
+    defaults.adopt(&app, "codex");
+    try testing.expectEqualStrings("codex/gpt-5-codex", app.new_model.?);
+    try testing.expectEqualStrings("fast", app.new_service_tier.?);
+
+    // Reading never rewrites the file.
+    const body = try std.Io.Dir.cwd().readFileAlloc(testing.io, defaults_path, testing.allocator, .limited(1 << 20));
+    defer testing.allocator.free(body);
+    try testing.expectEqualStrings(saved, body);
+}
+
 test "large model catalogs only build the rows in view" {
     var h: Harness = undefined;
     try h.init(false);
@@ -826,7 +878,7 @@ test "compact model picker exposes Orchestrator Off Auto On, sends Mutate setCha
     h.t.settle(1);
 
     const orch_catalog = try std.json.parseFromSlice(std.json.Value, testing.allocator,
-        \\[{"id":"codex/gpt-6-astra","label":"GPT-6 Astra","maker":"openai","billing":"plan","context":272000,
+        \\[{"id":"chatgpt-new/gpt-6-astra","label":"GPT-6 Astra","maker":"openai","billing":"plan","context":272000,
         \\  "reasoningLevels":["low","medium","high","xhigh"],
         \\  "options":[{"id":"orchestrator","label":"Orchestrator","choices":[{"id":"off","label":"Off"},{"id":"auto","label":"Auto"},{"id":"on","label":"On"}],"defaultChoice":"auto"}]}]
     , .{});
@@ -836,7 +888,7 @@ test "compact model picker exposes Orchestrator Off Auto On, sends Mutate setCha
     // 1. Open chat: picking "On" sends Mutate(setChatConfig) with modelOptions.orchestrator == "on".
     const chats = try std.json.parseFromSlice(std.json.Value, testing.allocator,
         \\[{"id":"c-orch","deviceId":"synthetic-device","title":"Orchestrator chat","spaceId":"synthetic-project","archived":false,
-        \\  "config":{"harness":"graff","model":"codex/gpt-6-astra","reasoning":"high","modelOptions":{}}}]
+        \\  "config":{"harness":"graff","model":"chatgpt-new/gpt-6-astra","reasoning":"high","modelOptions":{}}}]
     , .{});
     defer chats.deinit();
     try h.a.chats.replace(chats.value);
@@ -894,7 +946,7 @@ test "compact model picker new-chat Orchestrator choice writes modelOptionsByMod
     defer h.deinit();
     h.a.togglePicker(); // close initial full picker
     const orch_catalog = try std.json.parseFromSlice(std.json.Value, testing.allocator,
-        \\[{"id":"codex/gpt-6-astra","label":"GPT-6 Astra","maker":"openai","billing":"plan","context":272000,
+        \\[{"id":"chatgpt-new/gpt-6-astra","label":"GPT-6 Astra","maker":"openai","billing":"plan","context":272000,
         \\  "reasoningLevels":["low","medium","high","xhigh"],
         \\  "options":[{"id":"orchestrator","label":"Orchestrator","choices":[{"id":"off","label":"Off"},{"id":"auto","label":"Auto"},{"id":"on","label":"On"}],"defaultChoice":"auto"}]}]
     , .{});
@@ -902,7 +954,7 @@ test "compact model picker new-chat Orchestrator choice writes modelOptionsByMod
     try h.a.models.replace(orch_catalog.value);
 
     h.a.settings.path = try testing.allocator.dupe(u8, settings_path);
-    h.a.new_model = try testing.allocator.dupe(u8, "codex/gpt-6-astra");
+    h.a.new_model = try testing.allocator.dupe(u8, "chatgpt-new/gpt-6-astra");
     h.t.settle(1);
 
     h.a.togglePickerCompact();
@@ -915,9 +967,15 @@ test "compact model picker new-chat Orchestrator choice writes modelOptionsByMod
     var saved_arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer saved_arena.deinit();
     const saved = try std.json.parseFromSliceLeaky(std.json.Value, saved_arena.allocator(), body, .{});
-    const per_model = saved.object.get("modelOptionsByModel").?.object.get("graff").?.object.get("codex/gpt-6-astra").?.object;
+    // Options saved under graff's `codex` alias carry over to the canonical
+    // id; the old entry is left as it was.
+    const by_model = saved.object.get("modelOptionsByModel").?.object.get("graff").?.object;
+    const per_model = by_model.get("chatgpt-new/gpt-6-astra").?.object;
     try testing.expectEqualStrings("on", per_model.get("orchestrator").?.string);
     try testing.expectEqualStrings("on", per_model.get("fastMode").?.string);
+    const legacy = by_model.get("codex/gpt-6-astra").?.object;
+    try testing.expect(legacy.get("orchestrator") == null);
+    try testing.expectEqualStrings("on", legacy.get("fastMode").?.string);
 }
 
 test "live graff chat renders account usage ring alongside context ring and opens graff accounts popover" {
@@ -928,7 +986,7 @@ test "live graff chat renders account usage ring alongside context ring and open
 
     const chats = try std.json.parseFromSlice(std.json.Value, testing.allocator,
         \\[{"id":"c-graff-usage","deviceId":"synthetic-device","title":"Graff usage footer session","spaceId":"synthetic-project","archived":false,
-        \\  "config":{"harness":"graff","model":"codex/gpt-6-astra","reasoning":"high","modelOptions":{}}}]
+        \\  "config":{"harness":"graff","model":"chatgpt-new/gpt-6-astra","reasoning":"high","modelOptions":{}}}]
     , .{});
     defer chats.deinit();
     try h.a.chats.replace(chats.value);
@@ -1035,7 +1093,7 @@ test "compact model picker exposes Speed Ultra Fast and matches the catalog tier
     h.t.settle(1);
 
     const catalog_62 =
-        \\[{"id":"codex/gpt-6.2-sol","label":"GPT-6.2 Sol","maker":"openai","billing":"plan","context":500000,
+        \\[{"id":"chatgpt-new/gpt-6.2-sol","label":"GPT-6.2 Sol","maker":"openai","billing":"plan","context":500000,
         \\  "reasoningLevels":["low","medium","high","xhigh","ultra"],
         \\  "options":[
         \\    {"id":"serviceTier","label":"Service Tier","choices":[{"id":"default","label":"Standard"},{"id":"fast","label":"Fast"},{"id":"ultrafast","label":"Ultra Fast"}],"defaultChoice":"default"},
@@ -1051,7 +1109,7 @@ test "compact model picker exposes Speed Ultra Fast and matches the catalog tier
 
     const chats = try std.json.parseFromSlice(std.json.Value, testing.allocator,
         \\[{"id":"c-tier","deviceId":"synthetic-device","title":"Ultrafast chat","spaceId":"synthetic-project","archived":false,
-        \\  "config":{"harness":"graff","model":"codex/gpt-6.2-sol","reasoning":"high","modelOptions":{}}}]
+        \\  "config":{"harness":"graff","model":"chatgpt-new/gpt-6.2-sol","reasoning":"high","modelOptions":{}}}]
     , .{});
     defer chats.deinit();
     try h.a.chats.replace(chats.value);
@@ -1082,7 +1140,7 @@ test "compact model picker exposes Speed Ultra Fast and matches the catalog tier
 
     h.a.newTab();
     h.a.pickDraftDevice("synthetic-device");
-    h.a.setModel("codex/gpt-6.2-sol");
+    h.a.setModel("chatgpt-new/gpt-6.2-sol");
     h.t.settle(1);
     h.a.togglePickerCompact();
     h.t.settle(1);
@@ -1098,7 +1156,7 @@ test "compact model picker exposes Speed Ultra Fast and matches the catalog tier
     // Simulate a catalog refresh that drops Ultra Fast while the chat still
     // has that choice persisted. The picker and the queued turn must agree.
     const fast_catalog =
-        \\[{"id":"codex/gpt-6.2-sol","label":"GPT-6.2 Sol","maker":"openai","billing":"plan",
+        \\[{"id":"chatgpt-new/gpt-6.2-sol","label":"GPT-6.2 Sol","maker":"openai","billing":"plan",
         \\  "options":[{"id":"serviceTier","label":"Service Tier","choices":[{"id":"default","label":"Standard"},{"id":"fast","label":"Fast"}],"defaultChoice":"default"}]}]
     ;
     const refreshed = try std.json.parseFromSlice(std.json.Value, testing.allocator, scene_prefix ++ fast_catalog ++ "}", .{});
@@ -1165,7 +1223,7 @@ test "graff model with empty reasoningLevels never inherits harness ladder or se
     try h.a.harnesses.replace(graff_harnesses.value);
 
     const graff_models = try std.json.parseFromSlice(std.json.Value, testing.allocator,
-        \\[{"id":"codex/gpt-6.2-sol","label":"GPT-6.2 Sol","maker":"openai","billing":"plan","context":500000,
+        \\[{"id":"chatgpt-new/gpt-6.2-sol","label":"GPT-6.2 Sol","maker":"openai","billing":"plan","context":500000,
         \\  "reasoningLevels":["low","medium","high","xhigh","ultra"]},
         \\ {"id":"nanoattention/flint","label":"Flint","maker":"nanoattention","billing":"local","context":65536,
         \\  "reasoningLevels":[]},
@@ -1180,7 +1238,7 @@ test "graff model with empty reasoningLevels never inherits harness ladder or se
     }
 
     // Start on GPT-6.2 Sol with sticky xhigh reasoning, then switch to Flint (which has no effort levels).
-    h.a.pickModelAndReasoning("codex/gpt-6.2-sol", "xhigh");
+    h.a.pickModelAndReasoning("chatgpt-new/gpt-6.2-sol", "xhigh");
     h.a.setModel("nanoattention/flint");
     // Simulate a cold-start sticky composer-defaults.json that left xhigh on Flint.
     if (h.a.new_reasoning) |old| h.a.gpa.free(old);

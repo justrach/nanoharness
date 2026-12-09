@@ -43,7 +43,7 @@ struct OnboardingAgent: Identifiable, Equatable {
 
     static let all: [OnboardingAgent] = [
         OnboardingAgent(id: "graff", name: "Graff",
-                        blurb: "CodeGraff's own agent, built into the Harness app."),
+                        blurb: "CodeGraff's own agent, built into the CodeGraff app."),
         OnboardingAgent(id: "claude-code", name: "Claude Code",
                         blurb: "Anthropic's coding agent. Install Claude Code and sign in on your computer."),
         OnboardingAgent(id: "codex", name: "OpenAI Codex",

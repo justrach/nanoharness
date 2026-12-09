@@ -73,6 +73,12 @@ pub mod methods {
     pub const GET_NATIVE_FLINT_STATUS: &str = "GetNativeFlintStatus";
     pub const START_NATIVE_FLINT: &str = "StartNativeFlint";
     pub const STOP_NATIVE_FLINT: &str = "StopNativeFlint";
+    /// A local model's in-app weights download: start (also resume and
+    /// retry), pause, cancel. Each takes `{ modelKind }` and replies with the
+    /// native status, whose `downloads` carries the progress.
+    pub const START_NATIVE_MODEL_DOWNLOAD: &str = "StartNativeModelDownload";
+    pub const PAUSE_NATIVE_MODEL_DOWNLOAD: &str = "PauseNativeModelDownload";
+    pub const CANCEL_NATIVE_MODEL_DOWNLOAD: &str = "CancelNativeModelDownload";
     /// Keep the device awake while its agents work. Replies
     /// `{ enabled, supported }`; `supported: false` where the engine cannot
     /// hold a sleep assertion (clients hide the setting there).
@@ -239,7 +245,7 @@ pub mod methods {
     pub const CODEGRAFF_CANCEL_JOB: &str = "CodegraffCancelJob";
     /// The account's cloud sandboxes (`GET /v1/sandboxes`); `enabled: false` hides the card.
     pub const CODEGRAFF_SANDBOXES: &str = "CodegraffSandboxes";
-    /// `{size?}` → create the account's Harness cloud sandbox (fleet, persistent, kept running),
+    /// `{size?}` → create the account's CodeGraff cloud sandbox (fleet, persistent, kept running),
     /// `size` a personal size id from the list's `sizes` (default size when absent).
     pub const CODEGRAFF_CREATE_SANDBOX: &str = "CodegraffCreateSandbox";
     /// `{}` → a temporary API/tool sandbox (`auto`, ephemeral, 30 minutes). Fleet first with

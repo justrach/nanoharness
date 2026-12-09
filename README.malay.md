@@ -1,21 +1,21 @@
-<p align="center"><img src="dist/macos/icon-1024.png" alt="Ikon aplikasi Harness" width="112"></p>
+<p align="center"><img src="dist/macos/icon-1024.png" alt="Ikon aplikasi CodeGraff" width="112"></p>
 
-<h1 align="center">Harness</h1>
+<h1 align="center">CodeGraff</h1>
 
 <p align="center">Ruang kerja natif untuk ejen pengekodan pada peranti anda.</p>
 
 <p align="center"><a href="README.md">English</a> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.de.md">Deutsch</a> · <a href="README.es.md">Español</a> · <a href="README.hindi.md">हिन्दी</a> · <a href="README.thai.md">ไทย</a> · <a href="README.indo.md">Bahasa Indonesia</a> · Bahasa Melayu</p>
 
-Harness menyatukan **CodeGraff (graff)**, Claude Code, Codex, Cursor, Devin,
+CodeGraff menyatukan **graff**, Claude Code, Codex, Cursor, Devin,
 Grok, Hermes, Pi, OpenCode dan Antigravity dalam satu aplikasi desktop.
 Mulakan secara setempat tanpa akaun. Hidupkan penyegerakan apabila anda mahu
 mengikuti sesi daripada peranti lain yang dipercayai.
 
-## Di dalam Harness
+## Di dalam CodeGraff
 
 | Pilih ejen | Bekerja dengan graff |
 | :---: | :---: |
-| <img src="docs/media/readme/nanoharness-agents-light.png" alt="Tetapan ejen Harness terkini dalam tema Light Mode" width="520"> | <img src="docs/media/readme/nanoharness-workspace-light.png" alt="Perbualan contoh dengan graff dalam tema Light Mode" width="520"> |
+| <img src="docs/media/readme/nanoharness-agents-light.png" alt="Tetapan ejen CodeGraff terkini dalam tema Light Mode" width="520"> | <img src="docs/media/readme/nanoharness-workspace-light.png" alt="Perbualan contoh dengan graff dalam tema Light Mode" width="520"> |
 
 Pilih model, semak perubahan di sisi perbualan, serta buka fail dan pelayar
 tanpa meninggalkan aplikasi. Desktop dibina dengan Zig di atas nanoui
@@ -24,7 +24,7 @@ yang disegerakkan.
 
 ### Bersama CodeGraff
 
-Harness mempunyai penyesuai khusus untuk [CodeGraff](https://github.com/justrach/codegraff).
+CodeGraff mempunyai penyesuai khusus untuk [CodeGraff](https://github.com/justrach/codegraff).
 Lambang dan ilustrasi di bawah berasal daripada projek CodeGraff. Kreditnya
 terdapat dalam [notis pihak ketiga](THIRD_PARTY_NOTICES.md).
 
@@ -67,12 +67,12 @@ kembali ke profil tersebut.
 
 ## Lesen
 
-Harness tersedia di bawah [GNU Affero General Public License versi 3 yang
+CodeGraff tersedia di bawah [GNU Affero General Public License versi 3 yang
 diubah suai](LICENSE) (AGPL-3.0 dengan terma tambahan), dibina dengan cara yang
 sama seperti lesen [CodeGraff](https://github.com/justrach/codegraff).
 Penggunaan melalui rangkaian mencetuskan Seksyen 13. Standard Harness Pte. Ltd.,
 Rach Pradhan (justrach) dan Yu Xi Lim (yxlyx) menyimpan hak untuk menawarkan
-versi proprietari atau dihoskan bagi sumbangan Harness asal yang mereka miliki.
+versi proprietari atau dihoskan bagi sumbangan CodeGraff asal yang mereka miliki.
 Lesen AGPL penerima kekal kecuali penerima sendiri melanggarnya. Kebenaran
 komersial tanpa copyleft hanya wujud jika ketiga-tiganya memberikannya bersama
 secara bertulis, dan boleh ditarik balik. Bahan lain kekal dengan hak cipta dan
@@ -81,7 +81,7 @@ lesen asalnya. Lihat [notis pihak ketiga](THIRD_PARTY_NOTICES.md).
 **Syarikat memerlukan lesen komersial.** Setiap versi selepas v0.2.108
 menambah satu terma. Organisasi anda, dikira bersama organisasi yang mengawalnya,
 yang dikawalnya, atau yang berada di bawah kawalan yang sama,
-memerlukan lesen komersial untuk sebarang penggunaan Harness (termasuk pada
+memerlukan lesen komersial untuk sebarang penggunaan CodeGraff (termasuk pada
 mesin, awan, CI dan rangkaiannya sendiri) jika memenuhi **mana-mana satu**
 daripada:
 
@@ -93,7 +93,7 @@ daripada:
   dalam mana-mana tempoh 12 bulan.
 
 Syarikat yang melepasi mana-mana had mesti menghubungi kami dalam masa 5 hari
-bekerja. Individu sentiasa menggunakan Harness di bawah AGPL, tidak kira
+bekerja. Individu sentiasa menggunakan CodeGraff di bawah AGPL, tidak kira
 pendapatan mereka, begitu juga organisasi yang tidak memenuhi mana-mana terma
 ini. Versi sehingga v0.2.108 kekal dengan lesen yang disertakan semasa
 dikeluarkan. Tidak pasti? Anggap organisasi anda diliputi dan hubungi [rach@standardharness.com](mailto:rach@standardharness.com).

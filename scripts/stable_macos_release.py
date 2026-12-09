@@ -34,6 +34,12 @@ from pathlib import Path
 
 
 REPO = "justrach/nanoharness"
+
+# The updater tarball keeps `Harness.app` inside: every shipped updater
+# (0.2.262 and later) only stages a top-level `Harness.app`. The DMG ships
+# the same signed bundle under its user-facing name.
+TARBALL_APP = "Harness.app"
+DMG_APP = "CodeGraff.app"
 ROOT = Path(__file__).resolve().parent.parent
 COMPANION_PLATFORMS = (
     "linux-aarch64.pkg.tar.zst",
@@ -193,14 +199,14 @@ def check_app_tarball(
             require(members, f"empty app archive: {archive}")
             require(
                 all(
-                    member.name == "Harness.app"
-                    or member.name.startswith("Harness.app/")
+                    member.name == TARBALL_APP
+                    or member.name.startswith(TARBALL_APP + "/")
                     for member in members
                 ),
-                "app archive contains paths outside Harness.app",
+                f"app archive contains paths outside {TARBALL_APP}",
             )
             stream.extractall(temp, filter="data")
-        return check_bundle(Path(temp) / "Harness.app", version, graff_version)
+        return check_bundle(Path(temp) / TARBALL_APP, version, graff_version)
 
 
 def check_dmg(dmg: Path, version: str, graff_version: str) -> tuple[str, ...]:
@@ -216,7 +222,11 @@ def check_dmg(dmg: Path, version: str, graff_version: str) -> tuple[str, ...]:
         mount.mkdir()
         run("hdiutil", "attach", "-readonly", "-nobrowse", "-mountpoint", mount, dmg)
         try:
-            return check_bundle(mount / "Harness.app", version, graff_version)
+            require(
+                not (mount / TARBALL_APP).exists(),
+                f"DMG still ships {TARBALL_APP}; it must hold only {DMG_APP}",
+            )
+            return check_bundle(mount / DMG_APP, version, graff_version)
         finally:
             run("hdiutil", "detach", mount)
 
@@ -278,7 +288,7 @@ def prepare(args: argparse.Namespace) -> None:
     source = args.package_dir
     dmg = source / f"harness-{version}-macos-arm64.dmg"
     app_tarball = source / f"harness-{version}-macos-arm64-app.tar.gz"
-    app_hashes = check_bundle(source / "Harness.app", version, graff)
+    app_hashes = check_bundle(source / TARBALL_APP, version, graff)
     require(
         check_app_tarball(app_tarball, version, graff) == app_hashes,
         "app tarball contains different executables from the signed app",
@@ -358,7 +368,7 @@ def upload(args: argparse.Namespace) -> None:
         require(notes.is_file(), f"missing release notes: {notes}")
         run(
             "gh", "release", "create", f"v{version}", "-R", REPO, "--draft",
-            "--verify-tag", "--title", f"NanoHarness v{version}", "--notes-file", notes,
+            "--verify-tag", "--title", f"CodeGraff v{version}", "--notes-file", notes,
         )
         release = release_state(version)
     require(release is not None and release["tagName"] == f"v{version}", "release tag mismatch")

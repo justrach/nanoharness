@@ -1,8 +1,10 @@
 #!/usr/bin/env swift
 import AppKit
+import CoreText
 
 // The illustration is a text-free ImageGen plate. Finder supplies the actual
-// draggable icons; AppKit draws exact, sharp copy over the plate at 1x and 2x.
+// draggable icons; AppKit draws exact, sharp, flat copy (no glow, bevel or
+// shadow) over the plate at 1x and 2x, in nanofont.
 let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
 let output = root.appendingPathComponent("dist/macos")
 let source = output.appendingPathComponent("dmg-workshop-imagegen.png")
@@ -11,6 +13,24 @@ guard let plate = NSImage(contentsOf: source) else {
 }
 let canvas = NSSize(width: 660, height: 400)
 
+// The type is nanofont (the bundled Nanosans faces), registered from the
+// repo so the render never depends on what is installed on the machine.
+let fontDirectory = root.appendingPathComponent("apps/nano/assets/fonts")
+for face in ["Nanosans-Regular", "Nanosans-SemiBold", "Nanosans-Bold"] {
+    let url = fontDirectory.appendingPathComponent("\(face).ttf")
+    var error: Unmanaged<CFError>?
+    guard CTFontManagerRegisterFontsForURL(url as CFURL, .process, &error) else {
+        fatalError("Could not register nanofont face \(face): \(String(describing: error))")
+    }
+}
+
+func nanofont(_ postScriptName: String, size: CGFloat) -> NSFont {
+    guard let font = NSFont(name: postScriptName, size: size) else {
+        fatalError("Missing nanofont face \(postScriptName)")
+    }
+    return font
+}
+
 func color(_ hex: UInt32) -> NSColor {
     NSColor(srgbRed: CGFloat((hex >> 16) & 255) / 255,
             green: CGFloat((hex >> 8) & 255) / 255,
@@ -18,11 +38,11 @@ func color(_ hex: UInt32) -> NSColor {
 }
 
 func label(_ value: String, x: CGFloat, y: CGFloat, width: CGFloat,
-           size: CGFloat, weight: NSFont.Weight, ink: NSColor) {
+           size: CGFloat, face: String, ink: NSColor) {
     let paragraph = NSMutableParagraphStyle()
     paragraph.alignment = .center
     let attributes: [NSAttributedString.Key: Any] = [
-        .font: NSFont.systemFont(ofSize: size, weight: weight),
+        .font: nanofont(face, size: size),
         .foregroundColor: ink,
         .paragraphStyle: paragraph,
     ]
@@ -49,13 +69,13 @@ func render(scale: Int, filename: String) throws {
     let muted = color(0x60554b)
     let coral = color(0xd45a43)
     label("CODEGRAFF", x: 220, y: 365, width: 220,
-          size: 10, weight: .bold, ink: coral)
-    label("Install Harness", x: 160, y: 324, width: 340,
-          size: 26, weight: .semibold, ink: ink)
-    label("Drag Harness into Applications", x: 145, y: 297, width: 370,
-          size: 13, weight: .regular, ink: muted)
-    label("Then open Harness from Applications.", x: 135, y: 22, width: 390,
-          size: 12, weight: .regular, ink: muted)
+          size: 10, face: "Nanosans-Bold", ink: coral)
+    label("Install CodeGraff", x: 145, y: 324, width: 370,
+          size: 26, face: "Nanosans-SemiBold", ink: ink)
+    label("Drag CodeGraff into Applications", x: 130, y: 297, width: 400,
+          size: 13, face: "Nanosans-Regular", ink: muted)
+    label("Then open CodeGraff from Applications.", x: 120, y: 22, width: 420,
+          size: 12, face: "Nanosans-Regular", ink: muted)
     NSGraphicsContext.restoreGraphicsState()
 
     guard let png = rep.representation(using: .png, properties: [:]) else {

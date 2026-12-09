@@ -1285,7 +1285,7 @@ fn respondToInput(c: *Ctx, args: Value) !Value {
     if (pending) |p| {
         for (u.array(p, "questions") orelse u.none) |q| {
             if (isHumanApprovalQuestion(q)) {
-                return c.failMsg("this prompt requires human approval in the Harness UI");
+                return c.failMsg("this prompt requires human approval in the CodeGraff UI");
             }
         }
     }

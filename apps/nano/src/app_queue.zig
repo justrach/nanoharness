@@ -138,7 +138,7 @@ pub fn queueMessage(a: *App, text: []const u8, prompt_quotes: []const requests.P
 pub const FollowUp = enum { queue, steer };
 
 /// True when `model` is a GPT-6.0+ model (`gpt-6*`, `gpt-6.0`, `gpt-6.1-sol`,
-/// `gpt-6-astra`, `chatgpt-new/gpt-6.1-sol`, `codex/gpt-6-sol`, `gpt-7*`, …).
+/// `gpt-6-astra`, `chatgpt-new/gpt-6.1-sol`, `chatgpt-new:gpt-6-sol`, `gpt-7*`, …).
 pub fn isGpt6PlusModel(model: ?[]const u8) bool {
     const raw = model orelse return false;
     var bare = raw;
@@ -210,7 +210,7 @@ pub fn steerUnavailable(live: bool, has_text: bool, has_attachments: bool, queue
     if (!live) return "Steer is available while a run is active";
     if (!has_text) return "Steer needs text in the composer";
     if (has_attachments) return "Steer only supports text; remove attachments or screenshots";
-    if (!queue_actions) return "Update Harness on this device and the chat host to use this action";
+    if (!queue_actions) return "Update CodeGraff on this device and the chat host to use this action";
     if (!step_boundary) return "This agent does not support steering during a turn";
     return null;
 }
@@ -219,7 +219,7 @@ test "follow-ups check opposite behavior and steer blockers" {
     const t = std.testing;
     try t.expectEqual(FollowUp.steer, opposite(.queue));
     try t.expectEqualStrings("Steer only supports text; remove attachments or screenshots", steerUnavailable(true, true, true, true, true).?);
-    try t.expectEqualStrings("Update Harness on this device and the chat host to use this action", steerUnavailable(true, true, false, false, true).?);
+    try t.expectEqualStrings("Update CodeGraff on this device and the chat host to use this action", steerUnavailable(true, true, false, false, true).?);
     try t.expectEqualStrings("This agent does not support steering during a turn", steerUnavailable(true, true, false, true, false).?);
     try t.expect(steerUnavailable(true, true, false, true, true) == null);
 }
@@ -232,6 +232,8 @@ test "Codex and GPT-6.0+ models default to Steer; older and non-GPT models defau
     try t.expect(isGpt6PlusModel("gpt-6-astra"));
     try t.expect(isGpt6PlusModel("gpt-6-sol"));
     try t.expect(isGpt6PlusModel("chatgpt-new/gpt-6.1-sol"));
+    try t.expect(isGpt6PlusModel("chatgpt-new:gpt-6-sol"));
+    // A chat saved on graff's `codex` alias of the ChatGPT plan route.
     try t.expect(isGpt6PlusModel("codex/gpt-6-sol"));
     try t.expect(isGpt6PlusModel("openai:gpt-6.2"));
     try t.expect(isGpt6PlusModel("gpt-7"));

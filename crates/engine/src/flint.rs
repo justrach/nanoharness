@@ -26,13 +26,17 @@ use harness_adapters::NativeFlintEnv;
 
 use crate::flint_policy::{
     FlintHardware, FlintRamAssessment, NativeModelKind, RamTier, assess_hardware,
-    clamp_context_for_assessment, discover_default_checkpoint_for, estimated_footprint_gb_for,
-    probe_host_hardware, resolve_flint_binary, resolve_nano_binary, resolve_runtime_binary,
-    validate_checkpoint_dir, validate_context_for_assessment,
+    clamp_context_for_assessment, detect_qwen4_draft_dir, discover_default_checkpoint_for,
+    estimated_footprint_gb_for, probe_host_hardware, resolve_flint_binary, resolve_nano_binary,
+    resolve_runtime_binary, validate_checkpoint_dir, validate_context_for_assessment,
 };
 use crate::flint_protocol::{
     AdapterError, DEFAULT_MAX_OUTPUT_TOKENS, FlintBackend, FlintTokenizer, FlintWorker,
     WorkerRequest, WorkerResponse, sse_events, validate_request_for_model,
+};
+use crate::model_download::{
+    DownloadState, HttpTransport, ModelDownloadStatus, ModelDownloader, VolumeProbe,
+    default_models_root, shipped_manifests,
 };
 use crate::registry::HarnessRegistry;
 
@@ -128,10 +132,27 @@ pub struct NativeFlintStatus {
     pub inkling_checkpoint_dir: String,
     pub inkling_checkpoint_valid: bool,
     pub inkling_checkpoint_hint: Option<String>,
+    pub qwen4_checkpoint_dir: String,
+    pub qwen4_checkpoint_valid: bool,
+    pub qwen4_checkpoint_hint: Option<String>,
+    #[serde(default)]
+    pub qwen4_draft_detected: bool,
+    /// One entry per model that downloads in the app (`model_download.rs`);
+    /// a model without one keeps its browser link.
+    #[serde(default)]
+    pub downloads: Vec<ModelDownloadStatus>,
     pub state: NativeFlintState,
     pub context: u32,
     pub endpoint_url: Option<String>,
     pub error: Option<String>,
+}
+
+/// `StartNativeModelDownload`, `PauseNativeModelDownload` and
+/// `CancelNativeModelDownload`.
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NativeModelDownloadParams {
+    pub model_kind: NativeModelKind,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -209,6 +230,8 @@ pub struct FlintManager {
     registry: Arc<HarnessRegistry>,
     hardware: FlintHardware,
     inner: Mutex<Inner>,
+    /// The in-app weights downloads; `None` where none are offered.
+    downloader: Option<Arc<ModelDownloader>>,
 }
 
 fn validate_expected_checkpoint(dir: &Path, expected: NativeModelKind) -> (bool, Option<String>) {
@@ -229,8 +252,16 @@ fn validate_expected_checkpoint(dir: &Path, expected: NativeModelKind) -> (bool,
 }
 
 impl FlintManager {
+    /// The app's manager: this Mac's hardware, and the shipped downloads
+    /// over HTTPS into `~/.harness/models`.
     pub fn new(data_dir: PathBuf, registry: Arc<HarnessRegistry>) -> Self {
-        Self::with_hardware(data_dir, registry, probe_host_hardware())
+        let downloader = Arc::new(ModelDownloader::new(
+            default_models_root(&data_dir),
+            shipped_manifests(),
+            Arc::new(HttpTransport::default()),
+            Arc::new(VolumeProbe),
+        ));
+        Self::with_model_downloader(data_dir, registry, probe_host_hardware(), downloader)
     }
 
     pub fn with_hardware(
@@ -247,13 +278,74 @@ impl FlintManager {
                 server: None,
                 last_error: None,
             }),
+            downloader: None,
         }
+    }
+
+    /// As `with_hardware`, with the downloader `status` reports and the
+    /// download requests drive.
+    pub fn with_model_downloader(
+        data_dir: PathBuf,
+        registry: Arc<HarnessRegistry>,
+        hardware: FlintHardware,
+        downloader: Arc<ModelDownloader>,
+    ) -> Self {
+        // A finished download becomes its model's weights folder, so the
+        // card and the server use it. The selected model stays as it is.
+        let saved_to = registry.clone();
+        downloader.set_observer(Arc::new(move |download: &ModelDownloadStatus| {
+            if download.state == DownloadState::Complete
+                && let Some(kind) = NativeModelKind::parse(&download.model)
+            {
+                saved_to.set_native_checkpoint_dir(kind, download.destination.clone());
+            }
+        }));
+        let mut manager = Self::with_hardware(data_dir, registry, hardware);
+        manager.downloader = Some(downloader);
+        manager
+    }
+
+    /// The downloader, if `kind` downloads in the app; else where its
+    /// weights come from instead.
+    fn downloader_for(&self, kind: NativeModelKind) -> Result<&Arc<ModelDownloader>, String> {
+        self.downloader
+            .as_ref()
+            .filter(|downloader| downloader.status(kind.as_str()).is_some())
+            .ok_or_else(|| {
+                format!(
+                    "{} has no in-app download. Get its weights from {}.",
+                    kind.label(),
+                    kind.download_page()
+                )
+            })
+    }
+
+    /// Starts, resumes or retries `kind`'s in-app download.
+    pub fn start_model_download(&self, kind: NativeModelKind) -> Result<NativeFlintStatus, String> {
+        self.downloader_for(kind)?.start(kind.as_str())?;
+        Ok(self.status())
+    }
+
+    /// Pauses `kind`'s in-app download.
+    pub fn pause_model_download(&self, kind: NativeModelKind) -> Result<NativeFlintStatus, String> {
+        self.downloader_for(kind)?.pause(kind.as_str())?;
+        Ok(self.status())
+    }
+
+    /// Cancels `kind`'s in-app download.
+    pub fn cancel_model_download(
+        &self,
+        kind: NativeModelKind,
+    ) -> Result<NativeFlintStatus, String> {
+        self.downloader_for(kind)?.cancel(kind.as_str())?;
+        Ok(self.status())
     }
 
     pub fn status(&self) -> NativeFlintStatus {
         let assessment = assess_hardware(self.hardware);
         let saved_flint_dir = self.registry.native_flint_checkpoint_dir();
         let saved_inkling_dir = self.registry.native_inkling_checkpoint_dir();
+        let saved_qwen4_dir = self.registry.native_qwen4_checkpoint_dir();
         let saved_kind = self
             .registry
             .native_model_kind()
@@ -300,11 +392,23 @@ impl FlintManager {
                 &self.data_dir,
             ),
         };
+        let qwen4_dir = match (&running_dir, active_kind) {
+            (Some(dir), NativeModelKind::Qwen4) => dir.clone(),
+            _ => discover_default_checkpoint_for(
+                NativeModelKind::Qwen4,
+                saved_qwen4_dir.as_deref(),
+                &self.data_dir,
+            ),
+        };
 
         let (flint_checkpoint_valid, flint_checkpoint_hint) =
             validate_expected_checkpoint(&flint_dir, NativeModelKind::Flint);
         let (inkling_checkpoint_valid, inkling_checkpoint_hint) =
             validate_expected_checkpoint(&inkling_dir, NativeModelKind::Inkling);
+        let (qwen4_checkpoint_valid, qwen4_checkpoint_hint) =
+            validate_expected_checkpoint(&qwen4_dir, NativeModelKind::Qwen4);
+        let qwen4_draft_detected =
+            qwen4_checkpoint_valid && detect_qwen4_draft_dir(&qwen4_dir).is_some();
 
         let (binary, active_dir, checkpoint_valid, checkpoint_hint) = match active_kind {
             NativeModelKind::Flint => (
@@ -318,6 +422,12 @@ impl FlintManager {
                 inkling_dir.clone(),
                 inkling_checkpoint_valid,
                 inkling_checkpoint_hint.clone(),
+            ),
+            NativeModelKind::Qwen4 => (
+                nano_binary.clone(),
+                qwen4_dir.clone(),
+                qwen4_checkpoint_valid,
+                qwen4_checkpoint_hint.clone(),
             ),
         };
         let footprint_ctx = if active_ctx > 0 {
@@ -353,6 +463,15 @@ impl FlintManager {
             inkling_checkpoint_dir: inkling_dir.display().to_string(),
             inkling_checkpoint_valid,
             inkling_checkpoint_hint,
+            qwen4_checkpoint_dir: qwen4_dir.display().to_string(),
+            qwen4_checkpoint_valid,
+            qwen4_checkpoint_hint,
+            qwen4_draft_detected,
+            downloads: self
+                .downloader
+                .as_ref()
+                .map(|downloader| downloader.statuses())
+                .unwrap_or_default(),
             state,
             context: active_ctx,
             endpoint_url,
@@ -375,6 +494,7 @@ impl FlintManager {
         let saved_dir = match requested_kind {
             NativeModelKind::Flint => self.registry.native_flint_checkpoint_dir(),
             NativeModelKind::Inkling => self.registry.native_inkling_checkpoint_dir(),
+            NativeModelKind::Qwen4 => self.registry.native_qwen4_checkpoint_dir(),
         };
 
         let checkpoint_dir = match params
@@ -419,8 +539,17 @@ impl FlintManager {
                 NativeModelKind::Inkling => {
                     "Native Inkling runtime (`nano`) was not found in this app bundle or beside `flint` (set NANO_BINARY).".to_string()
                 }
+                NativeModelKind::Qwen4 => {
+                    "Native Qwen4 runtime (`nano`) was not found in this app bundle or beside `flint` (set NANO_BINARY).".to_string()
+                }
             }
         })?;
+
+        let draft_dir = if effective_kind == NativeModelKind::Qwen4 {
+            detect_qwen4_draft_dir(&checkpoint_dir)
+        } else {
+            None
+        };
 
         self.registry.set_native_model_prefs(
             effective_kind,
@@ -440,7 +569,15 @@ impl FlintManager {
             prev.stop();
         }
 
-        match start_native_backend(binary, checkpoint_dir.clone(), checkpoint_cfg, context).await {
+        match start_native_backend(
+            binary,
+            checkpoint_dir.clone(),
+            checkpoint_cfg,
+            context,
+            draft_dir,
+        )
+        .await
+        {
             Ok((addr, api_key, cancel, backend)) => {
                 let url = format!("http://{addr}/v1/chat/completions");
                 {
@@ -537,32 +674,54 @@ struct ChildFlintWorker {
     stdout: BufReader<ChildStdout>,
 }
 
+fn session_args(
+    checkpoint_dir: &Path,
+    context: u32,
+    model_kind: NativeModelKind,
+    draft_dir: Option<&Path>,
+) -> Vec<std::ffi::OsString> {
+    let mut args = vec![
+        std::ffi::OsString::from("session"),
+        checkpoint_dir.as_os_str().to_os_string(),
+        std::ffi::OsString::from("--context"),
+        std::ffi::OsString::from(context.to_string()),
+    ];
+    match model_kind {
+        NativeModelKind::Flint => {
+            args.push("--mlx-attention".into());
+            args.push("1".into());
+            args.push("--staged-row-tile".into());
+            args.push("2".into());
+        }
+        NativeModelKind::Inkling => {
+            for knob in INKLING_KNOBS {
+                args.push("--knob".into());
+                args.push((*knob).into());
+            }
+        }
+        NativeModelKind::Qwen4 => {
+            args.push("--knobs".into());
+            args.push("qwen4".into());
+            if let Some(draft) = draft_dir {
+                args.push("--draft".into());
+                args.push(draft.as_os_str().to_os_string());
+            }
+        }
+    }
+    args
+}
+
 impl ChildFlintWorker {
     fn spawn(
         binary: &Path,
         checkpoint_dir: &Path,
         context: u32,
         model_kind: NativeModelKind,
+        draft_dir: Option<&Path>,
     ) -> Result<Self, String> {
         let mut cmd = Command::new(binary);
-        cmd.arg("session")
-            .arg(checkpoint_dir)
-            .arg("--context")
-            .arg(context.to_string());
-        match model_kind {
-            NativeModelKind::Flint => {
-                cmd.arg("--mlx-attention")
-                    .arg("1")
-                    .arg("--staged-row-tile")
-                    .arg("2");
-            }
-            NativeModelKind::Inkling => {
-                for knob in INKLING_KNOBS {
-                    cmd.arg("--knob").arg(knob);
-                }
-            }
-        }
-        cmd.stdin(Stdio::piped())
+        cmd.args(session_args(checkpoint_dir, context, model_kind, draft_dir))
+            .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
         let mut child = cmd
@@ -636,6 +795,7 @@ async fn start_native_backend(
     checkpoint_dir: PathBuf,
     cfg: crate::flint_policy::CheckpointConfig,
     context: u32,
+    draft_dir: Option<PathBuf>,
 ) -> Result<
     (
         SocketAddr,
@@ -659,7 +819,15 @@ async fn start_native_backend(
     let model_kind = cfg.model_kind;
     let backend: Box<dyn DynBackend> = Box::new(FlintBackend::new_for_model(
         tokenizer,
-        Box::new(move || ChildFlintWorker::spawn(&worker_binary, &worker_dir, context, model_kind)),
+        Box::new(move || {
+            ChildFlintWorker::spawn(
+                &worker_binary,
+                &worker_dir,
+                context,
+                model_kind,
+                draft_dir.as_deref(),
+            )
+        }),
         model_kind,
         context,
         cfg.eos_token_ids,
@@ -674,6 +842,7 @@ async fn start_native_backend(
     _checkpoint_dir: PathBuf,
     _cfg: crate::flint_policy::CheckpointConfig,
     _context: u32,
+    _draft_dir: Option<PathBuf>,
 ) -> Result<
     (
         SocketAddr,
@@ -1422,6 +1591,185 @@ mod tests {
         assert_eq!(resp["model"], "inkling-2-mini");
         assert_eq!(resp["choices"][0]["message"]["content"], "inkling ok");
 
+        cancel.cancel();
+    }
+
+    #[test]
+    fn qwen4_session_args_include_knobs_and_optional_dflash2_draft() {
+        let dir = Path::new("/tmp/qwen4-35b-a3b-mlx-4bit");
+        let draft = Path::new("/tmp/qwen4-35b-a3b-dflash2");
+
+        let no_draft = session_args(dir, 65_536, NativeModelKind::Qwen4, None);
+        assert_eq!(
+            no_draft
+                .iter()
+                .map(|s| s.to_string_lossy().into_owned())
+                .collect::<Vec<_>>(),
+            vec![
+                "session",
+                "/tmp/qwen4-35b-a3b-mlx-4bit",
+                "--context",
+                "65536",
+                "--knobs",
+                "qwen4",
+            ]
+        );
+
+        let with_draft = session_args(dir, 131_072, NativeModelKind::Qwen4, Some(draft));
+        assert_eq!(
+            with_draft
+                .iter()
+                .map(|s| s.to_string_lossy().into_owned())
+                .collect::<Vec<_>>(),
+            vec![
+                "session",
+                "/tmp/qwen4-35b-a3b-mlx-4bit",
+                "--context",
+                "131072",
+                "--knobs",
+                "qwen4",
+                "--draft",
+                "/tmp/qwen4-35b-a3b-dflash2",
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn status_and_http_serve_qwen4_with_dflash2_detection() {
+        let root = tempfile::tempdir().unwrap();
+        let qwen4_dir = root.path().join("qwen4-35b-a3b-mlx-4bit");
+        std::fs::create_dir_all(&qwen4_dir).unwrap();
+        std::fs::write(
+            qwen4_dir.join("config.json"),
+            r#"{"model_type":"qwen4_moe","eos_token_id":[248046,248044],"text_config":{"model_type":"qwen4_moe_text","vocab_size":248320,"max_position_embeddings":1048576}}"#,
+        )
+        .unwrap();
+        std::fs::write(qwen4_dir.join("tokenizer.json"), "{}").unwrap();
+        std::fs::write(qwen4_dir.join("model-00001.safetensors"), b"").unwrap();
+
+        let draft_dir = root.path().join("qwen4-35b-a3b-dflash2");
+        std::fs::create_dir_all(&draft_dir).unwrap();
+        std::fs::write(
+            draft_dir.join("config.json"),
+            r#"{"model_type":"qwen3","architectures":["DFlash2DraftModel"],"target_layer_ids":[1,5,9]}"#,
+        )
+        .unwrap();
+        std::fs::write(draft_dir.join("model.safetensors"), b"").unwrap();
+
+        let registry = Arc::new(HarnessRegistry::new());
+        registry.set_native_model_prefs(
+            NativeModelKind::Qwen4,
+            Some(qwen4_dir.display().to_string()),
+            Some(65_536),
+        );
+        let mgr = FlintManager::with_hardware(
+            root.path().to_path_buf(),
+            registry,
+            FlintHardware {
+                macos_arm64: true,
+                total_ram_bytes: 128 * GIB,
+            },
+        );
+        let st = mgr.status();
+        assert_eq!(st.model_kind, NativeModelKind::Qwen4);
+        assert_eq!(st.model_id, "qwen4-35b-a3b");
+        assert!(st.qwen4_checkpoint_valid);
+        assert!(st.qwen4_draft_detected);
+        assert_eq!(st.qwen4_checkpoint_hint, None);
+        assert_eq!(st.estimated_footprint_gb, 28);
+
+        struct Qwen4HttpTok;
+        impl FlintTokenizer for Qwen4HttpTok {
+            fn encode(&self, text: &str) -> Result<Vec<u32>, String> {
+                let mut out = Vec::new();
+                let mut rest = text;
+                while !rest.is_empty() {
+                    if let Some(after) = rest.strip_prefix("<|im_end|>") {
+                        out.push(253);
+                        rest = after;
+                    } else {
+                        out.push(rest.as_bytes()[0] as u32);
+                        rest = &rest[1..];
+                    }
+                }
+                Ok(out)
+            }
+            fn decode(&self, ids: &[u32]) -> Result<String, String> {
+                let mut out = String::new();
+                let mut buf = Vec::new();
+                for &id in ids {
+                    if id == 253 {
+                        out.push_str(
+                            &String::from_utf8(std::mem::take(&mut buf))
+                                .map_err(|e| e.to_string())?,
+                        );
+                        out.push_str("<|im_end|>");
+                    } else {
+                        buf.push(id as u8);
+                    }
+                }
+                out.push_str(&String::from_utf8(buf).map_err(|e| e.to_string())?);
+                Ok(out)
+            }
+        }
+        struct Qwen4HttpWorker {
+            cache_len: u32,
+        }
+        impl FlintWorker for Qwen4HttpWorker {
+            fn request(&mut self, req: &WorkerRequest) -> Result<WorkerResponse, String> {
+                if req.reset {
+                    self.cache_len = 0;
+                }
+                let before = self.cache_len;
+                let msg = "step</think>qwen4 ok";
+                let mut reply: Vec<u32> = msg.bytes().map(|b| b as u32).collect();
+                reply.push(253);
+                self.cache_len = before + (req.tokens.len() as u32) + (reply.len() as u32);
+                Ok(WorkerResponse {
+                    id: req.id,
+                    eos: true,
+                    tokens: reply.clone(),
+                    cache_before: before,
+                    cache_after: self.cache_len,
+                    prefill_tokens: req.tokens.len(),
+                    decode_forward_tokens: reply.len(),
+                    reused_prefix_tokens: before,
+                    prefill_seconds: 0.01,
+                    decode_seconds: 0.01,
+                    kv_allocated_bytes: 1024,
+                    kv_valid_bytes: 256,
+                    kv_storage: "fp32".into(),
+                })
+            }
+            fn close(&mut self, _graceful: bool) {}
+        }
+
+        let backend: Box<dyn DynBackend> = Box::new(FlintBackend::new_for_model(
+            Qwen4HttpTok,
+            Box::new(|| Ok(Qwen4HttpWorker { cache_len: 0 })),
+            NativeModelKind::Qwen4,
+            65_536,
+            vec![253],
+            300,
+        ));
+        let (addr, api_key, cancel, _shared) = spawn_http_server(backend).await.unwrap();
+        let client = reqwest::Client::new();
+        let http_resp = client
+            .post(format!("http://{addr}/v1/chat/completions"))
+            .bearer_auth(&api_key)
+            .json(&json!({
+                "model": "qwen4-35b-a3b",
+                "messages": [{"role": "user", "content": "hi"}],
+                "stream": false
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(http_resp.status(), 200);
+        let resp: Value = http_resp.json().await.unwrap();
+        assert_eq!(resp["model"], "qwen4-35b-a3b");
+        assert_eq!(resp["choices"][0]["message"]["content"], "qwen4 ok");
+        assert_eq!(resp["choices"][0]["message"]["reasoning_content"], "step");
         cancel.cancel();
     }
 }

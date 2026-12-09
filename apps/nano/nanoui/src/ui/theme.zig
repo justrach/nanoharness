@@ -13,6 +13,10 @@ pub const Theme = struct {
     accent: Color,
     accent_hover: Color,
     accent_text: Color,
+    /// Text selection fill. Defaults to a 28% accent wash.
+    selection: Color,
+    /// Caret and focus ring. Defaults to `accent`.
+    caret: Color = Color.hex(0x0a84ff),
     track: Color,
     knob: Color,
     danger: Color,
@@ -34,6 +38,8 @@ pub const Theme = struct {
         .accent = .hex(0x0a84ff),
         .accent_hover = .hex(0x0071e3),
         .accent_text = .white,
+        .selection = Color.hex(0x0a84ff).alpha(0.28),
+        .caret = .hex(0x0a84ff),
         .track = .hex(0xe0e0e5),
         .knob = .white,
         .danger = .hex(0xff3b30),
@@ -52,6 +58,8 @@ pub const Theme = struct {
         .accent = .hex(0x0a84ff),
         .accent_hover = .hex(0x409cff),
         .accent_text = .white,
+        .selection = Color.hex(0x0a84ff).alpha(0.28),
+        .caret = .hex(0x0a84ff),
         .track = .hex(0x48484a),
         .knob = .hex(0xf5f5f7),
         .danger = .hex(0xff453a),

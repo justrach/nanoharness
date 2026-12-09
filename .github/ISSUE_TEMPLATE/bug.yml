@@ -1,5 +1,5 @@
 name: Bug report
-description: Something in Harness doesn't work. Include a screenshot that shows it.
+description: Something in the CodeGraff app doesn't work. Include a screenshot that shows it.
 body:
   - type: markdown
     attributes:
@@ -8,8 +8,8 @@ body:
   - type: input
     id: harness
     attributes:
-      label: Harness version
-      description: About Harness on macOS, or Settings → Devices.
+      label: CodeGraff version
+      description: About CodeGraff on macOS, or Settings → Devices.
       placeholder: "0.2.133 (latest: 0.2.133)"
     validations:
       required: true

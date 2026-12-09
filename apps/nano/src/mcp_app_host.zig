@@ -7,7 +7,7 @@ const json = std.json;
 const Allocator = std.mem.Allocator;
 
 pub const protocol_version = "2026-01-26";
-pub const host_name = "NanoHarness";
+pub const host_name = "CodeGraff";
 /// Harness's own version (`Cargo.toml`), as the engine reports it.
 pub const host_version = @import("build_info").version;
 pub const max_bridge_message_bytes: usize = 512 * 1024;

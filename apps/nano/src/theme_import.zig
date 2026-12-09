@@ -744,7 +744,7 @@ fn convert(a: Allocator, io: std.Io, theme: Normalized, options: ImportOptions) 
     out.treatment = "opaque";
     var report: Report = .{};
     for (theme.files.items) |f| try report.source_files.append(a, f);
-    try report.fallbacks.append(a, "surface treatment inferred as opaque because VS Code palettes target solid workbench backgrounds; the user's Harness surface preference can override it");
+    try report.fallbacks.append(a, "surface treatment inferred as opaque because VS Code palettes target solid workbench backgrounds; the user's CodeGraff surface preference can override it");
     const appearance_word = if (options.dark) "dark" else "light";
 
     const Apply = struct {
@@ -758,7 +758,7 @@ fn convert(a: Allocator, io: std.Io, theme: Normalized, options: ImportOptions) 
                 }
                 try rep.warnings.append(al, try std.fmt.allocPrint(al, "ignored unsupported color {s}={s}", .{ key, value }));
             }
-            try rep.fallbacks.append(al, try std.fmt.allocPrint(al, "{s} retained the Harness {s} fallback", .{ role, word }));
+            try rep.fallbacks.append(al, try std.fmt.allocPrint(al, "{s} retained the CodeGraff {s} fallback", .{ role, word }));
         }
     };
     const ap = Apply.apply;
@@ -796,7 +796,7 @@ fn convert(a: Allocator, io: std.Io, theme: Normalized, options: ImportOptions) 
         const cand = report.accent_candidates.items[0];
         out.accent = Accent.derive(Rgba.css(cand.value).?, options.dark, out.colors.background);
         try report.mappings.append(a, .{ .role = "accent.*", .key = cand.key, .value = cand.value });
-    } else try report.fallbacks.append(a, "accent.* retained the Harness fallback; curate a native accent");
+    } else try report.fallbacks.append(a, "accent.* retained the CodeGraff fallback; curate a native accent");
 
     try ap(a, &theme, &report, appearance_word, "terminal.background", &.{"terminal.background"}, &out.terminal.background);
     try ap(a, &theme, &report, appearance_word, "terminal.foreground", &.{"terminal.foreground"}, &out.terminal.foreground);
@@ -950,15 +950,15 @@ fn mapSyntax(a: Allocator, theme: *const Normalized, out: *Variant, report: *Rep
 fn roleForScope(a: Allocator, scope: []const u8) ?[]const u8 {
     const lower = std.ascii.allocLowerString(a, scope) catch return null;
     const pairs = [_][2][]const u8{
-        .{ "comment", "comment" },                 .{ "invalid", "invalid" },
-        .{ "keyword", "keyword" },                 .{ "storage", "keyword" },
-        .{ "string", "string" },                   .{ "constant.numeric", "number" },
-        .{ "constant.language", "boolean" },       .{ "entity.name.type", "type" },
-        .{ "support.type", "typeBuiltin" },        .{ "entity.name.function", "function" },
+        .{ "comment", "comment" },                  .{ "invalid", "invalid" },
+        .{ "keyword", "keyword" },                  .{ "storage", "keyword" },
+        .{ "string", "string" },                    .{ "constant.numeric", "number" },
+        .{ "constant.language", "boolean" },        .{ "entity.name.type", "type" },
+        .{ "support.type", "typeBuiltin" },         .{ "entity.name.function", "function" },
         .{ "support.function", "functionBuiltin" }, .{ "entity.other.attribute", "attribute" },
-        .{ "entity.name.tag", "tag" },             .{ "variable.parameter", "parameter" },
+        .{ "entity.name.tag", "tag" },              .{ "variable.parameter", "parameter" },
         .{ "variable.other.property", "property" }, .{ "variable", "variable" },
-        .{ "constant", "constant" },               .{ "keyword.operator", "operator" },
+        .{ "constant", "constant" },                .{ "keyword.operator", "operator" },
         .{ "punctuation", "punctuation" },
     };
     for (pairs) |p| if (std.mem.indexOf(u8, lower, p[0]) != null) return p[1];
@@ -969,11 +969,11 @@ fn roleForSemantic(selector: []const u8) ?[]const u8 {
     const end = std.mem.indexOfAny(u8, selector, ".:") orelse selector.len;
     const token = selector[0..end];
     const roles = [_][2][]const u8{
-        .{ "comment", "comment" },   .{ "keyword", "keyword" },     .{ "modifier", "keyword" },
-        .{ "string", "string" },     .{ "regexp", "string" },       .{ "number", "number" },
-        .{ "type", "type" },         .{ "class", "type" },          .{ "interface", "type" },
-        .{ "enum", "type" },         .{ "struct", "type" },         .{ "function", "function" },
-        .{ "method", "function" },   .{ "property", "property" },   .{ "enummember", "property" },
+        .{ "comment", "comment" },     .{ "keyword", "keyword" },   .{ "modifier", "keyword" },
+        .{ "string", "string" },       .{ "regexp", "string" },     .{ "number", "number" },
+        .{ "type", "type" },           .{ "class", "type" },        .{ "interface", "type" },
+        .{ "enum", "type" },           .{ "struct", "type" },       .{ "function", "function" },
+        .{ "method", "function" },     .{ "property", "property" }, .{ "enummember", "property" },
         .{ "parameter", "parameter" }, .{ "variable", "variable" }, .{ "macro", "macro" },
         .{ "decorator", "attribute" },
     };

@@ -43,9 +43,9 @@ pub mod graff_client;
 mod graff_connections;
 mod graff_models;
 pub use graff_models::{ModelMismatch, parse_model_mismatch};
+pub mod graff_extensions;
 pub mod graff_login;
 pub mod graff_mcp;
-pub mod graff_extensions;
 pub mod graff_worktree;
 pub mod agent_mcp;
 mod normalize;
@@ -613,8 +613,7 @@ fn cancel_params(session_id: &str, reason: Option<&str>) -> Value {
 }
 
 fn harness_mcp_servers(harness: HarnessId, origin: Option<&crate::RunOrigin>) -> Value {
-    let (HarnessId::Graff, Some(origin), Some(program)) =
-        (harness, origin, mcp_bridge_program())
+    let (HarnessId::Graff, Some(origin), Some(program)) = (harness, origin, mcp_bridge_program())
     else {
         return json!([]);
     };
@@ -2591,7 +2590,12 @@ impl Harness for AcpHarness {
         // the main checkout makes Graff create or reuse its named tree and
         // run the session there (named trees survive between runs).
         let graff_worktree = (self.id() == HarnessId::Graff)
-            .then(|| request.worktree.as_ref().and_then(|spec| spec.agent_name.clone()))
+            .then(|| {
+                request
+                    .worktree
+                    .as_ref()
+                    .and_then(|spec| spec.agent_name.clone())
+            })
             .flatten()
             .filter(|name| harness_proto::graff_worktree::valid_name(name));
         if let Some(name) = &graff_worktree {
@@ -2601,9 +2605,15 @@ impl Harness for AcpHarness {
                 .as_ref()
                 .expect("named worktree has a spec");
             // "Send now" and other follow-ups rebuild the request from the
-            // re-homed row. Normalize before creation too, never nest a tree
-            // inside the chat's existing tree (codegraff#1693).
-            request.cwd = harness_proto::graff_worktree::launch_root(&request.cwd).to_owned();
+            // re-homed row: the tree, a folder in it, or another checkout
+            // Graff switched the session to. Launch from the spec's repo, the
+            // checkout the tree belongs to, never from inside the tree or
+            // beside it, where `-w` asks for a second tree on the branch the
+            // first one holds (codegraff#1693, #234).
+            let repo = Some(spec.repo_path.as_str())
+                .filter(|repo| std::path::Path::new(repo).is_absolute())
+                .unwrap_or(&request.cwd);
+            request.cwd = harness_proto::graff_worktree::launch_root(repo).to_owned();
             graff_worktree::ensure_worktree(&program, &request.cwd, name, &spec.base).await?;
             launch_args.extend(["-w".to_owned(), name.clone()]);
         }
@@ -2792,7 +2802,7 @@ fn initialize_params_with_subagents(harness: HarnessId, graff_subagents: bool) -
         "protocolVersion": 1,
         "clientInfo": {
             "name": "harness",
-            "title": "Harness",
+            "title": "CodeGraff",
             "version": env!("CARGO_PKG_VERSION"),
         },
         // Declined: agents fall back to their own fs/terminal access, which
@@ -3087,13 +3097,7 @@ const READ_ONLY_MODES: &[&str] = &["plan", "read-only", "read_only", "readOnly",
 
 /// Workspace session modes: edits in the workspace go through, anything
 /// else asks (claude-agent-acp `acceptEdits`, codex-acp `auto`).
-const WORKSPACE_MODES: &[&str] = &[
-    "acceptEdits",
-    "accept_edits",
-    "auto",
-    "agent",
-    "default",
-];
+const WORKSPACE_MODES: &[&str] = &["acceptEdits", "accept_edits", "auto", "agent", "default"];
 
 /// The session modes to prefer for the run's autonomy (see
 /// [`harness_proto::Autonomy`]): full access unless the engine stamped a
@@ -4611,7 +4615,8 @@ async fn run_session(session: Session) {
                     Ok(response) => {
                         let was_thought =
                             is_thought_level_config_option(&options_snapshot, &config_id);
-                        if let Some(updated) = response.get("configOptions").filter(|v| v.is_array())
+                        if let Some(updated) =
+                            response.get("configOptions").filter(|v| v.is_array())
                         {
                             options_snapshot["configOptions"] = updated.clone();
                         }
@@ -4667,7 +4672,17 @@ async fn run_session(session: Session) {
         let session_cwd = (harness == HarnessId::Graff)
             .then(|| graff_worktree::session_cwd(&options_snapshot))
             .flatten();
-        Ok::<(String, bool, Vec<SlashCommand>, Option<String>, Option<String>, bool), HarnessError>((
+        Ok::<
+            (
+                String,
+                bool,
+                Vec<SlashCommand>,
+                Option<String>,
+                Option<String>,
+                bool,
+            ),
+            HarnessError,
+        >((
             session_id,
             steer_ext,
             init_commands,
@@ -6091,7 +6106,12 @@ mod tests {
 
         let mut grok = Command::new("grok");
         AcpHarness::grok().configure_adapter_environment(&mut grok, Path::new("grok"));
-        assert!(!grok.as_std_mut().get_envs().any(|(key, _)| key == "GRAFF_CODEX_WS"));
+        assert!(
+            !grok
+                .as_std_mut()
+                .get_envs()
+                .any(|(key, _)| key == "GRAFF_CODEX_WS")
+        );
     }
 
     #[test]
@@ -6161,7 +6181,10 @@ mod tests {
             );
         }
         if std::env::var_os("GRAFF_CONTEXT").is_none() {
-            assert_eq!(env_of(&mut running, "GRAFF_CONTEXT").as_deref(), Some("32768"));
+            assert_eq!(
+                env_of(&mut running, "GRAFF_CONTEXT").as_deref(),
+                Some("32768")
+            );
         }
 
         let mut grok = Command::new("grok");
@@ -7354,7 +7377,10 @@ mod tests {
             vec![("mode".to_string(), json!({"value": "bypassPermissions"}))]
         );
         assert!(asks_permission(&autonomy_request("read-only", false)));
-        assert!(!asks_permission(&autonomy_request("danger-full-access", false)));
+        assert!(!asks_permission(&autonomy_request(
+            "danger-full-access",
+            false
+        )));
     }
 
     #[test]
@@ -7925,7 +7951,13 @@ fn codegraff_usage_notification_maps_to_plan_usage_event() {
             ]
         }
     });
-    let events = session_update_events("_codegraff/usage", &params, "s1", &mut subagents, &mut trackers);
+    let events = session_update_events(
+        "_codegraff/usage",
+        &params,
+        "s1",
+        &mut subagents,
+        &mut trackers,
+    );
     assert_eq!(events.len(), 1);
     let AgentEvent::PlanUsage { provider, windows } = &events[0] else {
         panic!("expected PlanUsage event, got {events:?}");

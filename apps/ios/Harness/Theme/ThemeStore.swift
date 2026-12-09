@@ -98,10 +98,13 @@ final class ThemeStore {
     var mode: Mode { (followDesktop ? desktopMode : nil) ?? ownMode }
 
     func selectedId(for appearance: ThemeAppearance) -> String {
+        let raw: String
         if isMatchingDesktop, let desktop {
-            return appearance == .dark ? desktop.dark : desktop.light
+            raw = appearance == .dark ? desktop.dark : desktop.light
+        } else {
+            raw = appearance == .dark ? ownDark : ownLight
         }
-        return appearance == .dark ? ownDark : ownLight
+        return Self.canonicalId(raw)
     }
 
     /// The active palette's color scheme (for environment values).
@@ -228,9 +231,15 @@ final class ThemeStore {
         traits.userInterfaceStyle == .light ? .light : .dark
     }
 
+    /// Saved `graff-moon` is the old opt-in id for today's default dark.
+    static func canonicalId(_ id: String) -> String {
+        id == "graff-moon" ? defaultDark : id
+    }
+
     /// The desktop's fallback rule: an unknown id, or one of the wrong
     /// appearance, resolves to the Harness variant for that appearance.
     private static func variant(in catalog: ThemeCatalog, id: String, appearance: ThemeAppearance) -> ThemeVariant {
+        let id = canonicalId(id)
         if let variant = catalog.variant(id), variant.appearance == appearance { return variant }
         let fallback = appearance == .dark ? fallbackDark : fallbackLight
         guard let variant = catalog.variant(fallback) else {
@@ -246,7 +255,7 @@ struct ThemePalette {
     let isDark: Bool
     let bg, surface, surfaceRaised, surfaceDialog, elementHover, elementActive: Color
     let border, borderStrong, text, textMuted, textFaint: Color
-    let accent, accentStrong, danger, dangerSoft, warning: Color
+    let accent, accentStrong, caret, danger, dangerSoft, warning: Color
     let statusWorking, statusCompleted, inlineCodeText, inlineCodeWash: Color
     let tokenKeyword, tokenString, tokenNumber: Color
     /// The session's page beside another column (`Theme.liftedPage`).
@@ -273,13 +282,22 @@ struct ThemePalette {
         textFaint = colors.textFaint.color
         self.accent = accent.primary.color
         accentStrong = accent.strong.color
+        caret = accent.caret.color
         danger = colors.danger.color
         dangerSoft = colors.dangerMuted.color
         warning = colors.warning.color
         statusWorking = accent.activity.color
         statusCompleted = colors.success.color
-        inlineCodeText = accent.primary.color
-        inlineCodeWash = accent.wash.color
+        // Light paints accent on accent.wash. Codegraff Dark authors a
+        // lighter chip hue and composites a Light-alpha accent tint over
+        // raised — the dark mirror of Light's amber chips.
+        if let chip = accent.chip {
+            inlineCodeText = chip.color
+            inlineCodeWash = colors.raised.overlaid(with: accent.primary.withAlpha(31.0 / 255.0)).color
+        } else {
+            inlineCodeText = accent.primary.color
+            inlineCodeWash = accent.wash.color
+        }
         let syntax = { (key: String) in variant.syntax[key]?.color ?? accent.primary.color }
         tokenKeyword = syntax("keyword")
         tokenString = syntax("string")

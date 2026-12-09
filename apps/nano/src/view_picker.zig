@@ -1462,7 +1462,7 @@ fn search(c: *ui.Context, a: *App, k: theme.Colors) void {
             ui.text(c, if (query.len > 0) query else placeholder, .{ .size = 14, .weight = .medium, .line_height = 22.75, .color = if (query.len > 0) k.text else k.faint });
         } else {
             const at = c.nodes.items.len;
-            const r = ui.textField(c, &p.query, .{ .placeholder = placeholder, .placeholder_color = k.faint, .width = .fill, .bare = true, .size = 14, .weight = .medium, .line_height = 22.75, .caret = @import("view_composer.zig").message_caret, .caret_color = k.accent });
+            const r = ui.textField(c, &p.query, .{ .placeholder = placeholder, .placeholder_color = k.faint, .width = .fill, .bare = true, .size = 14, .weight = .medium, .line_height = 22.75, .caret = @import("view_composer.zig").message_caret, .caret_color = k.caretColor() });
             const id = c.node(@intCast(at)).id;
             if (p.focus or c.focus != id) {
                 c.focus = id;
@@ -1522,7 +1522,10 @@ fn loadFavorites(a: *App) void {
         if (f != .object) continue;
         const h = f.object.get("harness") orelse continue;
         const m = f.object.get("model") orelse continue;
-        if (h == .string and m == .string and !p.favorite(h.string, m.string)) p.toggleFavorite(a.gpa, h.string, m.string);
+        if (h != .string or m != .string) continue;
+        // graff's `codex` alias is the `chatgpt-new` route; other agents' ids stay.
+        const model = if (std.mem.eql(u8, h.string, "graff")) @import("accounts.zig").canonicalGraffModelId(gpa, m.string) catch m.string else m.string;
+        if (!p.favorite(h.string, model)) p.toggleFavorite(a.gpa, h.string, model);
     }
 }
 

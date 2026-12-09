@@ -38,8 +38,8 @@ pub const propose_instructions =
 pub const none_instructions = "This Harness tool server offers no tools to this agent.";
 
 pub const instructions =
-    "Harness runs coding agents in chats, each hosted on a device inside a project " ++
-    "(a folder on that device). These tools operate the local Harness engine: " ++
+    "CodeGraff runs coding agents in chats, each hosted on a device inside a project " ++
+    "(a folder on that device). These tools operate the local CodeGraff engine: " ++
     "discover devices/projects/chats, create chats with a chosen harness and " ++
     "model, read transcripts, and send messages between chats.\n" ++
     "\n" ++

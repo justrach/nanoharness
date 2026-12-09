@@ -50,7 +50,7 @@ pub fn capture(gpa: Allocator, env: *const Map) ![]Pair {
     return out.toOwnedSlice(gpa);
 }
 
-fn writeXmlEscaped(w: *Io.Writer, s: []const u8) !void {
+pub fn writeXmlEscaped(w: *Io.Writer, s: []const u8) !void {
     for (s) |ch| switch (ch) {
         '&' => try w.writeAll("&amp;"),
         '<' => try w.writeAll("&lt;"),

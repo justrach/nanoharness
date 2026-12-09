@@ -174,6 +174,7 @@ pub fn entries(a: *const App, gpa: std.mem.Allocator, query: []const u8) ![]Entr
             .chat_pinned = chat_pinned,
             .chat_running = chat_running,
             .has_workspace = sel_chat != null or a.newChatSpace() != null,
+            .has_live_preview = a.previews.services.len > 0,
         });
         const mode = a.settings.uiMode();
         for (actions.slice()) |e| {
@@ -274,6 +275,11 @@ pub fn activateWith(ctx: ?*ui.Context, a: *App, e: Entry) void {
             a.redraw();
         },
         .open_diffs => @import("app_panels.zig").addDiffsTab(a),
+        .open_preview => _ = @import("app_previews.zig").openFirst(a),
+        .export_review_html => {
+            const dark = a.dark orelse nanoui.isDark();
+            @import("review_export.zig").exportAndOpen(a, @import("view_settings_appearance.zig").withAccent(theme.colors(dark), a));
+        },
         .archive_chat => if (a.selected) |cid| {
             var buf: [256]u8 = undefined;
             const own = buf[0..@min(cid.len, buf.len)];
@@ -297,7 +303,7 @@ pub fn activateWith(ctx: ?*ui.Context, a: *App, e: Entry) void {
             var buf: [512]u8 = undefined;
             if (a.external_navigation.conversationLink(&buf, a, cid)) |link| {
                 ui_ctx.clipboard.write(ui_ctx.clipboard.ctx, link);
-                a.setNotice("Harness conversation link copied");
+                a.setNotice("CodeGraff conversation link copied");
                 a.redraw();
             }
         },
@@ -1008,6 +1014,10 @@ fn row(c: *ui.Context, a: *App, k: theme.Colors, e: Entry, lit: bool, query: []c
             } else if (e == .theme and e.theme == .system) {
                 const sys_active = @import("view_settings_appearance.zig").isSystemDefault(a);
                 ui.text(c, if (sys_active) "Active" else "Auto · System", .{ .size = 11, .line_height = 11 * phi, .color = if (sys_active) k.accent else k.muted.alpha(0.75) });
+            } else if (e == .open_preview and a.previews.services.len > 0) {
+                var lbl_buf: [160]u8 = undefined;
+                const lbl = @import("app_previews.zig").formatLabel(&lbl_buf, a.previews.services[0]);
+                ui.text(c, c.print("{s}", .{lbl}), .{ .size = 11, .line_height = 11 * phi, .color = k.accent });
             } else if (e == .custom_theme) {
                 if (@import("custom_themes.zig").findPreset(e.custom_theme)) |preset| {
                     ui.text(c, c.print("{s} · {s}", .{ if (preset.variant.dark) "Dark" else "Light", preset.backdrop.motif.label() }), .{ .size = 11, .line_height = 11 * phi, .color = k.muted.alpha(0.75) });
@@ -1054,6 +1064,8 @@ fn entryIcon(k: theme.Colors, e: Entry) icons.Name {
         .chat_history => .@"clock-circle",
         .open_model_picker => .@"magic-stick-3",
         .open_diffs => .@"file-code",
+        .open_preview => .globe,
+        .export_review_html => .@"arrow-up-right",
         .archive_chat => .@"archive-minimalistic",
         .toggle_pin_chat => .pin,
         .rename_chat => .pen,

@@ -49,7 +49,7 @@ pub const usage =
     \\  logout     Remove the saved session; the next start is local-only
     \\  status     Show workspace mode, optional auth, and engine status
     \\  sync       Show the running engine's sync state
-    \\  mcp        Serve the Harness MCP server on stdin/stdout
+    \\  mcp        Serve the CodeGraff MCP server on stdin/stdout
     \\  update     Install a newer release for this install
     \\  daemon     install | uninstall | start | stop | restart | status
     \\  version    Print the version
@@ -241,8 +241,8 @@ pub fn holderPid(buf: *[24]u8, h: Holder) []const u8 {
 /// `InstanceLock::acquire`'s contention error, in the Rust engine's words.
 pub fn alreadyRunningText(buf: []u8, data_dir: []const u8, h: Holder) []const u8 {
     var pid_buf: [24]u8 = undefined;
-    return std.fmt.bufPrint(buf, "another Harness engine is already running on {s} (pid {s}); stop it or use a different data dir (HARNESS_DATA_DIR)", .{ data_dir, holderPid(&pid_buf, h) }) catch
-        "another Harness engine is already running; stop it or use a different data dir (HARNESS_DATA_DIR)";
+    return std.fmt.bufPrint(buf, "another CodeGraff engine is already running on {s} (pid {s}); stop it or use a different data dir (HARNESS_DATA_DIR)", .{ data_dir, holderPid(&pid_buf, h) }) catch
+        "another CodeGraff engine is already running; stop it or use a different data dir (HARNESS_DATA_DIR)";
 }
 
 /// The engine's start-up lock: the data folder is created, then locked.
@@ -780,7 +780,7 @@ pub fn sync(c: Context) !u8 {
     const ipc_token = ws.resolveIpcToken(c.gpa, c.io, c.env.get("HARNESS_IPC_TOKEN"), data_dir, c.port, false);
     defer if (ipc_token) |t| c.gpa.free(t);
     const reply = rpcCallWithBearer(c.gpa, c.io, c.port, ipc_token, "SyncStatus", "{}", 5000) catch |err| {
-        try c.out.print("harness-engine: no engine listening on 127.0.0.1:{d} ({t}) — is Harness running?\n", .{ c.port, err });
+        try c.out.print("harness-engine: no engine listening on 127.0.0.1:{d} ({t}) — is CodeGraff running?\n", .{ c.port, err });
         try c.out.flush();
         return 1;
     };
@@ -889,7 +889,7 @@ fn lockForChange(c: Context, data_dir: []const u8, verb: []const u8) !?InstanceL
             try printErr(
                 c,
                 "harness-engine: {s}\n" ++
-                    "Cannot {s} while an engine is running — stop it first (`harness-engine daemon stop`, or quit the Harness app), or use the running app instead.\n",
+                    "Cannot {s} while an engine is running. Stop it first (`harness-engine daemon stop`, or quit the CodeGraff app), or use the running app instead.\n",
                 .{ alreadyRunningText(&buf, data_dir, lockHolder(c.gpa, c.io, data_dir)), verb },
             );
             return null;
@@ -937,7 +937,7 @@ fn startSignIn(c: Context, auth: *auth_host.AuthManager, cfg: AuthEnv) !void {
     defer c.gpa.free(callback);
     const url = try auth.startBrowserSignIn(c.io, callback);
     defer c.gpa.free(url);
-    try c.out.print("Sign in to Harness:\n\n  {s}\n\nThen paste the code shown in the browser here and press enter.\n", .{url});
+    try c.out.print("Sign in to CodeGraff:\n\n  {s}\n\nThen paste the code shown in the browser here and press enter.\n", .{url});
     try c.out.flush();
 }
 
@@ -956,7 +956,7 @@ const Org = struct { id: []const u8, name: []const u8 };
 fn chooseWorkspace(c: Context, auth: *auth_host.AuthManager, cfg: AuthEnv) !bool {
     _ = cfg;
     const listed = auth.listOrgsJson(c.io) catch |err| {
-        try c.out.print("Could not list workspaces ({s}) \u{2014} create or select one from the Harness UI to continue.\n", .{auth.errorText(err)});
+        try c.out.print("Could not list workspaces ({s}). Create or select one from the CodeGraff UI to continue.\n", .{auth.errorText(err)});
         return false;
     };
     defer c.gpa.free(listed);
@@ -1041,7 +1041,7 @@ pub fn login(c: Context) !u8 {
         try c.out.flush();
         return 1;
     }
-    for ([_][2][]const u8{ .{ "Harness edge", cfg.edge_url }, .{ "CodeGraff OAuth", cfg.api_base } }) |pair| {
+    for ([_][2][]const u8{ .{ "CodeGraff edge", cfg.edge_url }, .{ "CodeGraff OAuth", cfg.api_base } }) |pair| {
         if (!isSecureUrl(pair[1])) {
             try c.out.print("harness-engine: {s} URL must use https (or http on a numeric loopback address): {s}\n", .{ pair[0], pair[1] });
             try c.out.flush();
@@ -1078,7 +1078,7 @@ pub fn login(c: Context) !u8 {
     }
     try c.out.print("\nSigned in as {s}", .{auth.email});
     if (auth.org_id) |o| try c.out.print(" (workspace {s})", .{o});
-    try c.out.writeAll(".\nSync is ready. Start or restart Harness to open the synced workspace; existing local sessions will stay local.\n");
+    try c.out.writeAll(".\nSync is ready. Start or restart CodeGraff to open the synced workspace; existing local sessions will stay local.\n");
     try c.out.flush();
     return 0;
 }
@@ -1559,7 +1559,7 @@ test "fix-sec 18: lock errors go to stderr, not stdout" {
     var cap: Captured = .init("");
     defer cap.deinit();
     try testing.expectEqual(@as(u8, 1), try logout(cap.ctx(&env, 1, true)));
-    try testing.expect(std.mem.indexOf(u8, cap.errText(), "another Harness engine is already running") != null);
+    try testing.expect(std.mem.indexOf(u8, cap.errText(), "another CodeGraff engine is already running") != null);
     try testing.expect(std.mem.indexOf(u8, cap.text(), "already running") == null);
 }
 

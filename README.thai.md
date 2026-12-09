@@ -1,27 +1,27 @@
-<p align="center"><img src="dist/macos/icon-1024.png" alt="ไอคอนแอป Harness" width="112"></p>
+<p align="center"><img src="dist/macos/icon-1024.png" alt="ไอคอนแอป CodeGraff" width="112"></p>
 
-<h1 align="center">Harness</h1>
+<h1 align="center">CodeGraff</h1>
 
 <p align="center">พื้นที่ทำงานแบบเนทีฟสำหรับเอเจนต์เขียนโค้ดบนเครื่องของคุณ</p>
 
 <p align="center"><a href="README.md">English</a> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.de.md">Deutsch</a> · <a href="README.es.md">Español</a> · <a href="README.hindi.md">हिन्दी</a> · ไทย · <a href="README.indo.md">Bahasa Indonesia</a> · <a href="README.malay.md">Bahasa Melayu</a></p>
 
-Harness รวม **CodeGraff (graff)**, Claude Code, Codex, Cursor, Devin, Grok,
+CodeGraff รวม **graff**, Claude Code, Codex, Cursor, Devin, Grok,
 Hermes, Pi, OpenCode และ Antigravity ไว้ในแอปเดสก์ท็อปเดียว เริ่มใช้งานบนเครื่อง
 ได้โดยไม่ต้องมีบัญชี แล้วค่อยเปิดการซิงก์เมื่อต้องการติดตามเซสชันจากอุปกรณ์ที่เชื่อถือ
 
-## ภายใน Harness
+## ภายใน CodeGraff
 
 | เลือกเอเจนต์ | ทำงานกับ graff |
 | :---: | :---: |
-| <img src="docs/media/readme/nanoharness-agents-light.png" alt="การตั้งค่าเอเจนต์ปัจจุบันของ Harness ในธีม Light Mode" width="520"> | <img src="docs/media/readme/nanoharness-workspace-light.png" alt="บทสนทนาตัวอย่างกับ graff ในธีม Light Mode" width="520"> |
+| <img src="docs/media/readme/nanoharness-agents-light.png" alt="การตั้งค่าเอเจนต์ปัจจุบันของ CodeGraff ในธีม Light Mode" width="520"> | <img src="docs/media/readme/nanoharness-workspace-light.png" alt="บทสนทนาตัวอย่างกับ graff ในธีม Light Mode" width="520"> |
 
 เลือกโมเดล ตรวจการเปลี่ยนแปลงข้างบทสนทนา และเปิดไฟล์หรือเบราว์เซอร์ในแอปได้เลย
 แอปเดสก์ท็อปเขียนด้วย Zig บน nanoui และเอนจินเขียนด้วย Rust ส่วนแอป iOS ใช้ SwiftUI เพื่อดูเซสชันที่ซิงก์
 
 ### ทำงานร่วมกับ CodeGraff
 
-Harness มีอะแดปเตอร์สำหรับ [CodeGraff](https://github.com/justrach/codegraff)
+CodeGraff มีอะแดปเตอร์สำหรับ [CodeGraff](https://github.com/justrach/codegraff)
 โดยเฉพาะ สัญลักษณ์และภาพด้านล่างมาจากโครงการ CodeGraff ดูที่มาและสิทธิ์ได้ใน
 [ประกาศซอฟต์แวร์ภายนอก](THIRD_PARTY_NOTICES.md)
 
@@ -61,11 +61,11 @@ harness daemon start
 
 ## สัญญาอนุญาต
 
-Harness เผยแพร่ภายใต้ [GNU Affero General Public License รุ่น 3 ฉบับแก้ไข](LICENSE)
+CodeGraff เผยแพร่ภายใต้ [GNU Affero General Public License รุ่น 3 ฉบับแก้ไข](LICENSE)
 (AGPL-3.0 พร้อมข้อกำหนดเพิ่มเติม) ซึ่งมีโครงสร้างเดียวกับสัญญาอนุญาตของ
 [CodeGraff](https://github.com/justrach/codegraff) การใช้งานผ่านเครือข่ายจะทำให้
 มาตรา 13 มีผล Standard Harness Pte. Ltd., Rach Pradhan (justrach) และ Yu Xi Lim
-(yxlyx) สงวนสิทธิ์ในการเสนอเวอร์ชันแบบกรรมสิทธิ์หรือแบบโฮสต์สำหรับผลงาน Harness
+(yxlyx) สงวนสิทธิ์ในการเสนอเวอร์ชันแบบกรรมสิทธิ์หรือแบบโฮสต์สำหรับผลงาน CodeGraff
 ต้นฉบับที่ตนเป็นเจ้าของ สัญญาอนุญาต AGPL ของผู้รับมีผลถาวร เว้นแต่ผู้รับจะละเมิดเอง
 การอนุญาตเชิงพาณิชย์โดยไม่ต้องทำตาม copyleft จะมีได้ก็ต่อเมื่อทั้งสามฝ่ายให้ร่วมกัน
 เป็นลายลักษณ์อักษร และเพิกถอนได้ ส่วนผลงานอื่นยังคงประกาศลิขสิทธิ์และสัญญาอนุญาต
@@ -73,7 +73,7 @@ Harness เผยแพร่ภายใต้ [GNU Affero General Public Licen
 
 **บริษัทต้องมีสัญญาอนุญาตเชิงพาณิชย์** ทุกเวอร์ชันหลัง v0.2.108 มีข้อกำหนดเพิ่ม
 หนึ่งข้อ องค์กรของคุณ เมื่อนับรวมองค์กรที่ควบคุมองค์กรนี้ ถูกองค์กรนี้ควบคุม หรืออยู่ภายใต้การควบคุมเดียวกัน ต้องมีสัญญาอนุญาตเชิงพาณิชย์สำหรับ
-การใช้ Harness ทุกรูปแบบ (รวมถึงบนเครื่อง คลาวด์ CI และเครือข่ายของตนเอง) หากเข้า
+การใช้ CodeGraff ทุกรูปแบบ (รวมถึงบนเครื่อง คลาวด์ CI และเครือข่ายของตนเอง) หากเข้า
 เงื่อนไข**ข้อใดข้อหนึ่ง**ต่อไปนี้
 
 - ระดมทุนจากนักลงทุนหรือผู้ให้กู้รวมกันเกิน **500,000 ดอลลาร์สหรัฐ**
@@ -81,6 +81,6 @@ Harness เผยแพร่ภายใต้ [GNU Affero General Public Licen
 - รายได้รวมในปีบัญชีล่าสุด หรือในช่วง 12 เดือนใดก็ตาม เกิน
   **100,000 ดอลลาร์สหรัฐ**
 
-บริษัทที่เข้าเงื่อนไขข้อใดข้อหนึ่งต้องติดต่อเราภายใน 5 วันทำการ บุคคลธรรมดาใช้ Harness ภายใต้ AGPL เสมอ ไม่ว่าจะมีรายได้เท่าใด เช่นเดียวกับองค์กรที่ไม่เข้าเงื่อนไข
+บริษัทที่เข้าเงื่อนไขข้อใดข้อหนึ่งต้องติดต่อเราภายใน 5 วันทำการ บุคคลธรรมดาใช้ CodeGraff ภายใต้ AGPL เสมอ ไม่ว่าจะมีรายได้เท่าใด เช่นเดียวกับองค์กรที่ไม่เข้าเงื่อนไข
 ข้อใดเลย เวอร์ชันจนถึง v0.2.108 ยังคงใช้สัญญาอนุญาตที่มาพร้อมตอนเผยแพร่ หากไม่แน่ใจ
 ให้ถือว่าคุณเข้าเงื่อนไขและติดต่อ [rach@standardharness.com](mailto:rach@standardharness.com)

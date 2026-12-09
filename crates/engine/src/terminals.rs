@@ -29,6 +29,7 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use portable_pty::PtySize;
 #[cfg(not(windows))]
 use portable_pty::{CommandBuilder, native_pty_system};
+mod staging;
 #[cfg(windows)]
 mod windows;
 
@@ -60,9 +61,53 @@ const TERMINATE_GRACE: Duration = Duration::from_millis(500);
 #[cfg(not(windows))]
 const KILL_WAIT: Duration = Duration::from_secs(2);
 
+/// A staged initial command (see [`staging`]), deleted when dropped. Unix
+/// keeps a private (0600) temp file; Windows keeps the file in its own
+/// owner-only directory, which also holds nothing else.
+struct InitialScript {
+    path: std::path::PathBuf,
+    #[cfg(not(windows))]
+    _file: tempfile::NamedTempFile,
+    #[cfg(windows)]
+    _dir: windows::PrivateDir,
+}
+
+impl InitialScript {
+    #[cfg(not(windows))]
+    fn create(suffix: &str, contents: &[u8]) -> std::io::Result<Self> {
+        let mut file = tempfile::Builder::new()
+            .prefix("harness-action-")
+            .suffix(suffix)
+            .tempfile()?;
+        file.write_all(contents)?;
+        file.flush()?;
+        Ok(Self {
+            path: file.path().to_path_buf(),
+            _file: file,
+        })
+    }
+
+    #[cfg(windows)]
+    fn create(suffix: &str, contents: &[u8]) -> std::io::Result<Self> {
+        let dir = windows::PrivateDir::create(&std::env::temp_dir())?;
+        let path = dir.path().join(format!("action{suffix}"));
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)?;
+        file.write_all(contents)?;
+        file.flush()?;
+        Ok(Self { path, _dir: dir })
+    }
+
+    fn path(&self) -> &std::path::Path {
+        &self.path
+    }
+}
+
 struct LiveTerminal {
     // Keep the private action script alive until the shell exits or the tab is closed.
-    initial_script: Option<tempfile::NamedTempFile>,
+    initial_script: Option<InitialScript>,
     master: Option<Box<dyn portable_pty::MasterPty + Send>>,
     writer: Option<Box<dyn Write + Send>>,
     #[cfg(windows)]
@@ -440,6 +485,23 @@ impl Drop for TerminalsInner {
     }
 }
 
+/// Once per engine: remove staged scripts a crashed engine left behind.
+#[cfg(windows)]
+fn sweep_stale_scripts() {
+    static SWEEP: std::sync::Once = std::sync::Once::new();
+    SWEEP.call_once(|| {
+        let _ = std::thread::Builder::new()
+            .name("harness-action-sweep".into())
+            .spawn(|| {
+                staging::sweep_stale_script_dirs(
+                    &std::env::temp_dir(),
+                    std::process::id(),
+                    windows::process_is_alive,
+                )
+            });
+    });
+}
+
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -490,6 +552,8 @@ impl Terminals {
             }),
         };
         tokio::spawn(reaper_task(Arc::downgrade(&terminals.inner)));
+        #[cfg(windows)]
+        sweep_stale_scripts();
         terminals
     }
 
@@ -533,8 +597,10 @@ impl Terminals {
         self.open_session(cwd, cols, rows, shell, environment, None)
     }
 
-    /// Run an exact command in a fresh interactive login shell. On Unix, only a
-    /// short bootstrap crosses the PTY's limited initial canonical line buffer.
+    /// Run an exact command in a fresh interactive login shell. The command is
+    /// staged in a private script (see `staging`): on Unix only a short
+    /// bootstrap crosses the PTY's limited initial canonical line buffer, and
+    /// cmd.exe and PowerShell are started with fixed arguments that run it.
     pub fn open_with_command(
         &self,
         cwd: &str,
@@ -593,29 +659,54 @@ impl Terminals {
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_else(|| shell.clone());
 
+        // Stage the command in a private script the shell runs (see `staging`);
+        // only a short fixed bootstrap, if anything, crosses the PTY.
         #[cfg(windows)]
-        let (initial_script, bootstrap) = (None, command.map(|command| format!("{command}\r")));
+        let console_code_page = windows::console_code_page();
         #[cfg(not(windows))]
-        let (initial_script, bootstrap) = if let Some(command) = command {
-            let (suffix, source) = match shell_name.as_str() {
-                "fish" => (".fish", "source \"$HARNESS_ACTION_SCRIPT\"\r"),
-                _ => (".sh", ". \"$HARNESS_ACTION_SCRIPT\"\r"),
-            };
-            let mut script = tempfile::Builder::new()
-                .prefix("harness-action-")
-                .suffix(suffix)
-                .tempfile()?;
-            script.write_all(command.as_bytes())?;
-            script.flush()?;
-            (Some(script), Some(source.to_string()))
-        } else {
-            (None, None)
+        let console_code_page = 0;
+        let plan = command.map(|command| {
+            staging::plan_initial_command(&shell_name, cfg!(windows), command, console_code_page)
+        });
+        let (initial_script, launch_arguments, bootstrap) = match plan {
+            None => (None, None, None),
+            Some(staging::InitialCommand::Typed(input)) => (None, None, Some(input)),
+            Some(staging::InitialCommand::Script {
+                suffix,
+                contents,
+                launch,
+            }) => {
+                let script = InitialScript::create(suffix, &contents)?;
+                match launch {
+                    staging::Launch::Typed(bootstrap) => {
+                        (Some(script), None, Some(bootstrap.to_string()))
+                    }
+                    staging::Launch::Arguments(arguments) => (Some(script), Some(arguments), None),
+                }
+            }
         };
 
         #[cfg(windows)]
-        let (master, mut child) =
-            windows::open(&shell, cwd, clamp_size(cols, rows), environment)
-                .map_err(|e| EngineError::Other(format!("could not open Windows terminal: {e}")))?;
+        let (master, mut child) = {
+            let mut environment = environment.clone();
+            if let Some(script) = initial_script.as_ref() {
+                let path = script.path().to_str().ok_or_else(|| {
+                    EngineError::Other("The temporary folder's path is not valid Unicode".into())
+                })?;
+                environment.insert(staging::SCRIPT_ENV.to_string(), path.to_string());
+            }
+            windows::open(
+                &shell,
+                cwd,
+                clamp_size(cols, rows),
+                &environment,
+                launch_arguments,
+            )
+            .map_err(|e| EngineError::Other(format!("could not open Windows terminal: {e}")))?
+        };
+        // A Unix shell is never started with arguments (see `staging::Launch`).
+        #[cfg(not(windows))]
+        debug_assert!(launch_arguments.is_none());
         #[cfg(not(windows))]
         let (master, mut child) = {
             let pty = native_pty_system();
@@ -637,7 +728,7 @@ impl Terminals {
                 cmd.env(name, value);
             }
             if let Some(script) = initial_script.as_ref() {
-                cmd.env("HARNESS_ACTION_SCRIPT", script.path());
+                cmd.env(staging::SCRIPT_ENV, script.path());
             }
             let child = pair
                 .slave
@@ -862,17 +953,23 @@ fn dispose(sessions: impl IntoIterator<Item = Arc<Mutex<LiveTerminal>>>) -> bool
                 tracing::debug!(error = %err, "terminal kill failed (already exited?)");
             }
         }
-        session.initial_script.take();
         #[cfg(not(windows))]
-        shells.push(session.child.clone());
+        {
+            session.initial_script.take();
+            shells.push(session.child.clone());
+        }
         #[cfg(windows)]
         {
+            // Delete the script once the shell is gone: cmd.exe reopens a
+            // batch file for each line, and an open file cannot be removed.
+            let script = session.initial_script.take();
             let cleanup = windows::Cleanup::start(&mut session);
             drop(session);
             if !cleanup.wait(Duration::from_secs(5)) {
                 tracing::warn!("Windows terminal cleanup did not acknowledge completion");
                 finished = false;
             }
+            drop(script);
         }
     }
     #[cfg(not(windows))]
@@ -1607,6 +1704,256 @@ mod windows_tests {
         ));
         assert!(rx.recv().await.is_none());
         terminals.close(&id).unwrap();
+    }
+
+    fn cmd() -> PathBuf {
+        let path = PathBuf::from(std::env::var_os("SystemRoot").expect("SystemRoot is set"))
+            .join("System32")
+            .join("cmd.exe");
+        assert!(
+            path.is_file(),
+            "cmd.exe fixture missing: {}",
+            path.display()
+        );
+        path
+    }
+
+    /// Wait for a file the staged command writes, collecting terminal output
+    /// meanwhile so a failure shows what the shell printed.
+    async fn until_file(
+        rx: &mut super::TerminalSubscription,
+        events: &mut Vec<TerminalEvent>,
+        path: &Path,
+    ) -> String {
+        let deadline = tokio::time::Instant::now() + EVENT_TIMEOUT;
+        loop {
+            if let Ok(text) = std::fs::read_to_string(path)
+                && !text.is_empty()
+            {
+                return text;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "{} never appeared; transcript: {:?}",
+                path.display(),
+                decoded(events)
+            );
+            match tokio::time::timeout(Duration::from_millis(100), rx.recv()).await {
+                Ok(Some(event)) => events.push(event),
+                Ok(None) => panic!(
+                    "terminal ended before {} appeared; transcript: {:?}",
+                    path.display(),
+                    decoded(events)
+                ),
+                Err(_) => {}
+            }
+        }
+    }
+
+    fn staged_script(terminals: &Terminals, id: &str) -> PathBuf {
+        super::lock(&terminals.session(id).unwrap())
+            .initial_script
+            .as_ref()
+            .expect("the command was staged")
+            .path()
+            .to_path_buf()
+    }
+
+    /// Longer than cmd.exe's 8191-character line, as the old typed command
+    /// had to be, in lines a batch file accepts.
+    fn long_lines(count: usize, line: impl Fn(usize) -> String) -> String {
+        let text = (0..count).map(line).collect::<Vec<_>>().join("\n");
+        assert!(text.len() > 8191);
+        text
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn cmd_runs_a_long_multiline_command_from_a_private_batch_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cwd = tmp.path();
+        let lines = long_lines(250, |i| {
+            format!(">>lines.txt echo line {i:03} {}", "x".repeat(30))
+        });
+        let command = format!(
+            "set \"HARNESS_TEST_META=a&b|c<d>e^f\"\n\
+             set \"HARNESS_TEST_PERCENT=100%%\"\n\
+             set \"HARNESS_TEST_BANG=wow!\"\n\
+             set \"HARNESS_TEST_QUOTE=say \"hi\"\"\n\
+             >\"uni-雪☃.txt\" echo snow\n\
+             {lines}\n\
+             set HARNESS_TEST_ > vars.txt\n\
+             >done.txt echo done"
+        );
+        let terminals = Terminals::new();
+        let session = terminals
+            .open_session(
+                &cwd.to_string_lossy(),
+                120,
+                30,
+                Some(&cmd().to_string_lossy()),
+                &std::collections::HashMap::new(),
+                Some(&command),
+            )
+            .expect("open cmd.exe with a staged command");
+        let script = staged_script(&terminals, &session.id);
+        let dir = script.parent().unwrap().to_path_buf();
+        assert_eq!(
+            super::staging::script_dir_owner(&dir.file_name().unwrap().to_string_lossy()),
+            Some(std::process::id())
+        );
+        assert_eq!(script.extension().unwrap(), "cmd");
+        let mut rx = terminals.subscribe(&session.id, None).unwrap();
+        let mut events = Vec::new();
+        until_file(&mut rx, &mut events, &cwd.join("done.txt")).await;
+
+        let vars = std::fs::read_to_string(cwd.join("vars.txt")).unwrap();
+        for expected in [
+            "HARNESS_TEST_META=a&b|c<d>e^f",
+            "HARNESS_TEST_PERCENT=100%",
+            "HARNESS_TEST_BANG=wow!",
+            "HARNESS_TEST_QUOTE=say \"hi\"",
+        ] {
+            assert!(
+                vars.lines().any(|line| line == expected),
+                "{expected} missing from {vars:?}; transcript: {:?}",
+                decoded(&events)
+            );
+        }
+        let written = std::fs::read_to_string(cwd.join("lines.txt")).unwrap();
+        assert_eq!(written.lines().count(), 250);
+        assert!(written.lines().last().unwrap().starts_with("line 249 x"));
+        assert!(cwd.join("uni-雪☃.txt").is_file(), "Unicode file name");
+        assert!(!decoded(&events).contains("The input line is too long"));
+
+        // The batch file ran in the interactive shell, which kept its state.
+        write_line(
+            &terminals,
+            &session.id,
+            "set HARNESS_TEST_META > persisted.txt",
+        );
+        let persisted = until_file(&mut rx, &mut events, &cwd.join("persisted.txt")).await;
+        assert_eq!(persisted.trim_end(), "HARNESS_TEST_META=a&b|c<d>e^f");
+
+        assert!(script.is_file());
+        terminals.close(&session.id).unwrap();
+        assert!(
+            !script.exists() && !dir.exists(),
+            "close removes the script"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn powershell_runs_a_long_multiline_command_and_deletes_its_script() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cwd = tmp.path();
+        let lines = long_lines(250, |i| format!("  'line {i:03} {}'", "x".repeat(30)));
+        let command = format!(
+            "$harnessMeta = 'a&b|c<d>e^f %PATH% !x! \"q\" 100%'\n\
+             [IO.File]::WriteAllText((Join-Path (Get-Location) 'meta.txt'), $harnessMeta)\n\
+             New-Item -ItemType File -Path 'uni-雪☃.txt' | Out-Null\n\
+             $harnessLines = @(\n{lines}\n)\n\
+             [IO.File]::WriteAllLines((Join-Path (Get-Location) 'lines.txt'), [string[]]$harnessLines)\n\
+             [IO.File]::WriteAllText((Join-Path (Get-Location) 'done.txt'), 'done')"
+        );
+        let terminals = Terminals::new();
+        let session = terminals
+            .open_session(
+                &cwd.to_string_lossy(),
+                120,
+                30,
+                Some(&powershell().to_string_lossy()),
+                &std::collections::HashMap::new(),
+                Some(&command),
+            )
+            .expect("open PowerShell with a staged command");
+        let script = staged_script(&terminals, &session.id);
+        let dir = script.parent().unwrap().to_path_buf();
+        assert_eq!(script.extension().unwrap(), "ps1");
+        let mut rx = terminals.subscribe(&session.id, None).unwrap();
+        let mut events = Vec::new();
+        until_file(&mut rx, &mut events, &cwd.join("done.txt")).await;
+
+        assert_eq!(
+            std::fs::read_to_string(cwd.join("meta.txt")).unwrap(),
+            "a&b|c<d>e^f %PATH% !x! \"q\" 100%"
+        );
+        let written = std::fs::read_to_string(cwd.join("lines.txt")).unwrap();
+        assert_eq!(written.lines().count(), 250);
+        assert!(cwd.join("uni-雪☃.txt").is_file(), "Unicode file name");
+        assert!(
+            !script.exists(),
+            "PowerShell deletes the script once it has read it"
+        );
+
+        // Dot-sourced: the shell is interactive and kept the script's variables.
+        wait_for_powershell_prompt(&mut rx, &mut events).await;
+        write_line(
+            &terminals,
+            &session.id,
+            "[IO.File]::WriteAllText((Join-Path (Get-Location) 'persisted.txt'), $harnessMeta)",
+        );
+        let persisted = until_file(&mut rx, &mut events, &cwd.join("persisted.txt")).await;
+        assert_eq!(persisted, "a&b|c<d>e^f %PATH% !x! \"q\" 100%");
+
+        terminals.close(&session.id).unwrap();
+        assert!(!dir.exists(), "close removes the script directory");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn staged_script_directory_is_private_and_removed_on_drop() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = super::windows::PrivateDir::create(tmp.path()).unwrap();
+        let path = dir.path().to_path_buf();
+        assert!(path.is_dir());
+        let file = path.join("action.cmd");
+        std::fs::write(&file, "echo synthetic").unwrap();
+        // Only OWNER RIGHTS and SYSTEM on the directory, nothing inherited
+        // from the parent; the file inside grants nothing to broad groups
+        // (Everyone, Users, Authenticated Users).
+        // .NET Framework calls, not Get-Acl: Windows PowerShell started from
+        // PowerShell 7 (CI's step shell) inherits a PSModulePath whose
+        // Microsoft.PowerShell.Security module it cannot load.
+        let quote = |path: &Path| path.to_string_lossy().replace('\'', "''");
+        let probe = format!(
+            "$sid = [Security.Principal.SecurityIdentifier]; \
+             $dir = [IO.Directory]::GetAccessControl('{}'); \
+             $dirSids = @($dir.GetAccessRules($true, $true, $sid) | ForEach-Object {{ $_.IdentityReference.Value }}); \
+             $fileSids = @([IO.File]::GetAccessControl('{}').GetAccessRules($true, $true, $sid) | ForEach-Object {{ $_.IdentityReference.Value }}); \
+             $private = $dir.AreAccessRulesProtected -and $dirSids.Count -gt 0 -and -not ($dirSids | Where-Object {{ $_ -notin 'S-1-3-4','S-1-5-18' }}); \
+             $narrow = $fileSids.Count -gt 0 -and -not ($fileSids | Where-Object {{ $_ -in 'S-1-1-0','S-1-5-32-545','S-1-5-11' }}); \
+             Write-Host ('dir: ' + ($dirSids -join ',') + ' file: ' + ($fileSids -join ',')); \
+             if ($private -and $narrow) {{ exit 0 }} else {{ exit 1 }}",
+            quote(&path),
+            quote(&file)
+        );
+        let status = tokio::process::Command::new(powershell())
+            .env_remove("PSModulePath")
+            .args([
+                "-NoLogo",
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                &probe,
+            ])
+            .status()
+            .await
+            .unwrap();
+        assert!(status.success(), "the directory must not inherit access");
+        drop(dir);
+        assert!(!path.exists());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn process_liveness_tells_a_running_engine_from_a_finished_one() {
+        assert!(super::windows::process_is_alive(std::process::id()));
+        let mut child = std::process::Command::new(cmd())
+            .args(["/d", "/c", "exit 0"])
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        child.wait().unwrap();
+        drop(child);
+        assert!(!super::windows::process_is_alive(pid));
     }
 }
 

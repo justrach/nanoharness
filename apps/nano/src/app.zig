@@ -402,7 +402,7 @@ pub const View = struct {
         @import("text_buffer.zig").deinit(&v.subagent_steer);
         v.project_setup.deinit();
         v.open_chooser.deinit();
-        v.design.deinit();
+        v.design.deinit(gpa);
         v.tab_overview.deinit();
         @import("text_buffer.zig").deinit(&v.custom_theme_prompt);
         if (v.custom_theme_req_id) |id| gpa.free(id);
@@ -712,6 +712,8 @@ pub const App = struct {
     browse_conn: ?*@import("browse_connect.zig").Client = null,
     /// codegraff #941: tells graff when a preview's last browser tab closed.
     preview_consumers: @import("preview_consumers_file.zig").Sink = .{},
+    /// Live local dev-server previews streamed by `WatchPreviews` for the active chat.
+    previews: @import("app_previews.zig").State = .{},
 
     pub fn init(gpa: Allocator, io: std.Io, port: u16) App {
         return .{
@@ -820,6 +822,7 @@ pub const App = struct {
         // Its tabs are gone with it: graff may stop what only they showed.
         a.preview_consumers.leave(a.gpa, a.io);
         a.preview_consumers.deinit(a.gpa);
+        a.previews.deinit(a.gpa);
         if (a.browse_conn) |bc| {
             bc.deinit();
             a.gpa.destroy(bc);
@@ -958,6 +961,7 @@ pub const App = struct {
                     a.watchDoc(true);
                     queue_mod.watch(a);
                     @import("app_panels.zig").chatChanged(a);
+                    @import("app_previews.zig").sync(a);
                 }
                 @import("app_actions.zig").reconnected(a);
                 settingsReconnected(a);
@@ -976,6 +980,7 @@ pub const App = struct {
                 change_requests.disconnected(a);
                 @import("agent_updates.zig").disconnected(a);
                 @import("app_actions.zig").disconnected(a);
+                @import("app_previews.zig").disconnected(a);
                 // Nothing answers: start an engine, as a person would.
                 if (s == .disconnected) @import("engine_start.zig").disconnected(a);
             },
@@ -1049,6 +1054,7 @@ pub const App = struct {
         if (change_requests.tick(a, now)) |t| next = if (next) |n| @min(n, t) else t;
         if (@import("agent_updates.zig").tick(a, now)) |t| next = if (next) |n| @min(n, t) else t;
         if (@import("app_subagents.zig").tick(a, now)) |t| next = if (next) |n| @min(n, t) else t;
+        if (@import("view_settings_agents.zig").tick(a, now)) |t| next = if (next) |n| @min(n, t) else t;
         if (@import("app_panels.zig").tickFiles(a, now)) |t| next = if (next) |n| @min(n, t) else t;
         if (a.window != null and !a.offscreen) if (a.browse_conn) |bc| {
             const ux_bc = @import("ux_rules.zig").BrowseConnect;
@@ -2464,7 +2470,7 @@ pub const App = struct {
         if (prompt.len == 0) return;
         if (a.engine.state != .connected) {
             // The Send button is dimmed for this; a click or Return says why.
-            a.setNotice("The engine isn't connected yet, so nothing was sent. Your message is kept; send it once Harness reconnects.");
+            a.setNotice("The engine isn't connected yet, so nothing was sent. Your message is kept; send it once CodeGraff reconnects.");
             return a.redraw();
         }
         if (a.selected == null and !a.new_chat_mode and !a.new_no_project and

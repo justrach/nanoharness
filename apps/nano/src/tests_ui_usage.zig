@@ -50,16 +50,16 @@ test "settings usage discovers and renders local tokens by runtime in both theme
         try testing.expectEqual(Section.usage, h.a.settings.section);
         var row_visible = false;
         for (h.t.ctx.nodes.items) |node| switch (node.content) {
-            .text => |tx| if (std.mem.indexOf(u8, tx.str, "sample-model-a (Harness)") != null) {
+            .text => |tx| if (std.mem.indexOf(u8, tx.str, "sample-model-a (CodeGraff)") != null) {
                 row_visible = node.rect.x >= 0 and node.rect.y >= 0 and
                     node.rect.x + node.rect.w <= 1200 and node.rect.y + node.rect.h <= 780 and node.rect.w > 0;
             },
             else => {},
         };
         try testing.expect(row_visible);
-        try testing.expect(h.t.containsText("sample-model-a (Harness)"));
+        try testing.expect(h.t.containsText("sample-model-a (CodeGraff)"));
         try testing.expect(h.t.containsText("sample-model-a (Codex)"));
-        try testing.expect(h.t.containsText("sample-model-b (Harness)"));
+        try testing.expect(h.t.containsText("sample-model-b (CodeGraff)"));
         try testing.expect(h.t.containsText("sample-model-e (AGY)"));
         try testing.expect(h.t.hasText("Nov 1, 2026 – Nov 23, 2026"));
         try testing.expect(!h.t.containsText("T01:02:03"));
@@ -129,7 +129,7 @@ test "perceived speed: refreshing usage keeps the last chart on screen" {
     usage.load(&a, true);
     t.frame();
     try testing.expect(t.containsText("Recorded tokens by model"));
-    try testing.expect(t.containsText("sample-model-a (Harness)"));
+    try testing.expect(t.containsText("sample-model-a (CodeGraff)"));
     try testing.expect(!t.containsText("Reading this device"));
     try testing.expect(t.containsText("Refreshing"));
     _ = a.engine.pump();

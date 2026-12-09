@@ -24,18 +24,26 @@ pub const RestartNotice = enum {
 };
 
 pub fn restartNotice(message: []const u8) ?RestartNotice {
-    if (std.mem.eql(u8, message, "Harness restarted — picking this run back up") or
-        std.mem.eql(u8, message, "Harness restarted — answer the question to pick this run back up")) return .restart;
-    const prefix = "Harness updated to v";
-    const suffix = " — picking this run back up";
-    if (!std.mem.startsWith(u8, message, prefix) or !std.mem.endsWith(u8, message, suffix) or
-        message.len <= prefix.len + suffix.len) return null;
-    const version = message[prefix.len .. message.len - suffix.len];
-    if (!std.ascii.isDigit(version[0])) return null;
-    for (version) |ch| {
-        if (!std.ascii.isAlphanumeric(ch) and ch != '.' and ch != '-' and ch != '+') return null;
+    const products = [_][]const u8{ "CodeGraff", "Harness" };
+    const resume_suffix = " — picking this run back up";
+    inline for (products) |product| {
+        if (std.mem.eql(u8, message, product ++ " restarted — picking this run back up") or
+            std.mem.eql(u8, message, product ++ " restarted — answer the question to pick this run back up")) return .restart;
+        const prefix = product ++ " updated to v";
+        if (std.mem.startsWith(u8, message, prefix) and std.mem.endsWith(u8, message, resume_suffix) and
+            message.len > prefix.len + resume_suffix.len)
+        {
+            const version = message[prefix.len .. message.len - resume_suffix.len];
+            if (std.ascii.isDigit(version[0])) {
+                var ok = true;
+                for (version) |ch| {
+                    if (!std.ascii.isAlphanumeric(ch) and ch != '.' and ch != '-' and ch != '+') ok = false;
+                }
+                if (ok) return .update;
+            }
+        }
     }
-    return .update;
+    return null;
 }
 
 /// `ProviderProblem`: a reason a turn couldn't run that signing in fixes.

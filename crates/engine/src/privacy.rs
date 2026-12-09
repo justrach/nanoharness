@@ -101,7 +101,7 @@ mod tests {
             "engine/src/agent_accounts.rs",
             "agent sign-in and usage the accounts screen asks for",
         ),
-        ("engine/src/auth.rs", "Harness sign-in and token refresh"),
+        ("engine/src/auth.rs", "CodeGraff sign-in and token refresh"),
         (
             "engine/src/browse_link/mod.rs",
             "the paired local browser, at the user's request",
@@ -123,6 +123,10 @@ mod tests {
         (
             "engine/src/mcp_apps.rs",
             "MCP servers the user configured, when they list or open an app",
+        ),
+        (
+            "engine/src/model_download.rs",
+            "model weights, only when the user starts a download",
         ),
         ("engine/src/simulators/mod.rs", "loopback simulator helper"),
         (

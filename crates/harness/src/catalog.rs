@@ -1,11 +1,11 @@
 //! A failed refresh is not a new catalog. Keep the last successful response
 //! for the same credential context, coalesce callers, and respect rate limits.
 use crate::{CatalogFailure, CatalogFailureCode, HarnessError, ModelCatalog};
+use harness_proto::Model;
 use std::{
     future::Future,
     time::{Duration, Instant},
 };
-use harness_proto::Model;
 
 #[derive(Default)]
 pub(crate) struct Catalog {
@@ -106,7 +106,7 @@ impl Catalog {
                     Ok(_) => {
                         error = CatalogFailure {
                             code: CatalogFailureCode::Failed,
-                            message: "Harness returned an empty model catalog".into(),
+                            message: "The agent returned an empty model catalog".into(),
                         }
                     }
                     Err(e) => error = e.into(),
@@ -124,14 +124,14 @@ impl Catalog {
             .unwrap_or_else(|_| {
                 Err(CatalogFailure {
                     code: CatalogFailureCode::Timeout,
-                    message: "Harness model discovery timed out".into(),
+                    message: "Model discovery timed out".into(),
                 })
             });
         // Never publish a response from a login that changed during the request.
         if context()? != key {
             *state = State::default();
             return Err(HarnessError::Protocol(
-                "Harness credentials changed during model discovery; retry".into(),
+                "Agent credentials changed during model discovery; retry".into(),
             ));
         }
         let source = if result.is_ok() { "live" } else { "cache" };
@@ -184,7 +184,7 @@ fn cached(state: &State) -> Result<Vec<Model>, HarnessError> {
             .clone()
             .unwrap_or_else(|| CatalogFailure {
                 code: CatalogFailureCode::Failed,
-                message: "Harness model catalog is unavailable; retry".into(),
+                message: "Model catalog is unavailable; retry".into(),
             })
             .into()
     })

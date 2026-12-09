@@ -199,7 +199,7 @@ fn answer(
         let offers_protocol = request["protocol"]
             .as_array()
             .is_some_and(|p| p.iter().any(|v| v == wire::PROTOCOL));
-        if request["name"] != "Harness" || !offers_protocol {
+        if request["name"] != "CodeGraff" || !offers_protocol {
             seen.faults.push(format!("/pair {request}"));
             return (
                 400,
@@ -511,7 +511,7 @@ async fn the_full_flow_against_a_fake_browse() {
     .await;
     assert_eq!(
         tool_text(&body),
-        "the user didn't allow Harness to use their tabs in browse"
+        "the user didn't allow CodeGraff to use their tabs in browse"
     );
 
     // Two requests over one kept-alive connection (graff's client reuses it).
@@ -612,7 +612,7 @@ async fn the_full_flow_against_a_fake_browse() {
         body["error"]["message"]
             .as_str()
             .unwrap()
-            .contains("no longer knows Harness"),
+            .contains("no longer knows CodeGraff"),
         "{body}"
     );
     assert!(!link.status().paired);

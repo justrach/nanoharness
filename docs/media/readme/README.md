@@ -1,6 +1,6 @@
 # README screenshots
 
-These are Retina (`2×`) offscreen captures of the production NanoHarness desktop
+These are Retina (`2×`) offscreen captures of the production CodeGraff desktop
 shell (`apps/nano`, Zig + nanoui) in **light mode**, rendered entirely from
 synthetic workspaces, conversations, PRs, and agent catalogs.
 

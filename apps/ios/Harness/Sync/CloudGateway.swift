@@ -30,7 +30,7 @@ struct CloudGateway: Sendable {
 
     func create(size: PersonalSize?) async throws -> CodegraffSandbox {
         var body: [String: Any] = [
-            "provider": "fleet", "persistent": true, "name": "Harness cloud",
+            "provider": "fleet", "persistent": true, "name": "CodeGraff cloud",
             "autoStopMinutes": 30, "keepRunning": true,
         ]
         if let size {
@@ -109,7 +109,7 @@ struct CloudGateway: Sendable {
 
     static func deviceName(for sandboxID: String) -> String {
         let digest = SHA256.hash(data: Data(sandboxID.utf8)).map { String(format: "%02x", $0) }.joined()
-        return "Harness phone \(digest.prefix(26))" // gateway limit is 40 legal ASCII characters
+        return "CodeGraff phone \(digest.prefix(26))" // gateway limit is 40 legal ASCII characters
     }
 
     private func get(_ path: String) async throws -> Data {
@@ -242,7 +242,7 @@ actor PhoneCloudSandboxCoordinator {
         } else if candidates.count == 1 {
             existing = candidates.first
         } else if candidates.count > 1 {
-            throw CloudGatewayError.unavailable("More than one Harness cloud sandbox exists. Choose one in Settings before starting from Home.")
+            throw CloudGatewayError.unavailable("More than one CodeGraff cloud sandbox exists. Choose one in Settings before starting from Home.")
         } else {
             existing = nil
         }
@@ -261,7 +261,7 @@ actor PhoneCloudSandboxCoordinator {
         do { created = try await gateway.create(size: chosen) }
         catch { throw error } // Leave marker set: never blindly repeat an ambiguous billable POST.
         guard !created.id.isEmpty, created.provider == "fleet" else {
-            throw CloudGatewayError.unavailable("CodeGraff created a sandbox but did not identify a Harness fleet sandbox.")
+            throw CloudGatewayError.unavailable("CodeGraff created a sandbox but did not identify a fleet sandbox.")
         }
         UserDefaults.standard.set(created.id, forKey: key)
         UserDefaults.standard.removeObject(forKey: createMarker)

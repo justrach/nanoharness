@@ -153,9 +153,9 @@ pub fn screenAccessFor(c: *ui.Context, a: *App, k: theme.Colors, granted: bool) 
     const description = if (granted)
         "Agents can take screenshots, for example to check a UI they built."
     else if (p.screen_requested)
-        "Turn on Harness under Screen Recording, then quit and reopen Harness. Running agents stop when Harness quits; your chats are kept."
+        "Turn on CodeGraff under Screen Recording, then quit and reopen CodeGraff. Running agents stop when CodeGraff quits; your chats are kept."
     else
-        "Lets agents take screenshots, for example to check a UI they built. macOS asks once, and the change applies after you quit and reopen Harness.";
+        "Lets agents take screenshots, for example to check a UI they built. macOS asks once, and the change applies after you quit and reopen CodeGraff.";
     const inner = cardInner();
     // The words take what the controls leave, at least 200; less, and
     // the controls wrap under them.
@@ -343,16 +343,21 @@ pub fn nativeFlintCard(c: *ui.Context, a: *App, k: theme.Colors) void {
     set.space(c, 12);
     const model_bin_ok = flint.binaryAvailableFor(st, model);
     const model_ckpt_ok = flint.checkpointValidFor(st, model);
+    // The model's in-app weights download, if the engine offers one.
+    const download: ?flint.Download = if (ready) flint.downloadFor(st, model) else null;
+    const download_under_way = if (download) |d| d.underWay() else false;
     if (ready and st.platform_supported) {
         const shown_dir = if (has_custom) p.flint_custom_dir.items else flint.checkpointDirFor(st, model);
         const dir_row = ui.div(c).row().wFull().gap(8).itemsCenter();
         defer dir_row.end();
         kit.dot(c, 6, if (model_ckpt_ok or has_custom) k.success else k.ink(0.22));
         const label_w = @max(w - 14, 120);
-        const dir_text = if (shown_dir.len > 0)
-            c.print("Weights: {s}", .{shown_dir})
-        else
-            "Weights folder not configured";
+        const dir_text = if (shown_dir.len > 0) blk: {
+            if (!has_custom and model == .qwen4 and st.qwen4_draft_detected) {
+                break :blk c.print("Weights: {s} · DFlash2 draft detected", .{shown_dir});
+            }
+            break :blk c.print("Weights: {s}", .{shown_dir});
+        } else "Weights folder not configured";
         kit.ellipsisText(c, dir_text, set.st(c, 12, .{ .color = if (model_ckpt_ok or has_custom) k.text else k.muted }), label_w);
     }
 
@@ -365,7 +370,14 @@ pub fn nativeFlintCard(c: *ui.Context, a: *App, k: theme.Colors) void {
         set.space(c, 6);
         const live_note = ui.div(c).column().w(w);
         defer live_note.end();
-        ui.text(c, c.print("Active in Graff as {s} · single request at a time.", .{model.modelId()}), set.st(c, 11.5, .{ .wrap = true, .color = k.success_muted.alpha(0.9) }));
+        const active_text = if (model == .qwen4 and st.qwen4_draft_detected)
+            c.print("Active in Graff as {s} · DFlash2 draft · single request at a time.", .{model.modelId()})
+        else
+            c.print("Active in Graff as {s} · single request at a time.", .{model.modelId()});
+        ui.text(c, active_text, set.st(c, 11.5, .{ .wrap = true, .color = k.success_muted.alpha(0.9) }));
+    } else if (download_under_way) {
+        // The download's own lines below say what is happening; "Download
+        // the … weights" would contradict them.
     } else if (ready and st.platform_supported and st.ram_supported and !model_ckpt_ok and !has_custom) {
         set.space(c, 6);
         const hint_box = ui.div(c).column().w(w);
@@ -376,6 +388,8 @@ pub fn nativeFlintCard(c: *ui.Context, a: *App, k: theme.Colors) void {
         if (hint.len > 0) ui.text(c, hint, set.st(c, 11.5, .{ .wrap = true, .color = k.warning.alpha(0.95) }));
         ui.text(c, model.setupText(), set.st(c, 11.5, .{ .wrap = true, .color = k.muted }));
     }
+
+    if (download) |d| if (d.underWay()) downloadLines(c, k, d, w);
 
     // A failed request from here first; else why the server itself failed.
     const failure = if (p.flint_err.items.len > 0) p.flint_err.items else if (ready) flint.failureText(st) else "";
@@ -394,9 +408,97 @@ pub fn nativeFlintCard(c: *ui.Context, a: *App, k: theme.Colors) void {
             ui.key(c, "native-flint-choose-folder");
             if (cardAction(c, k, "Choose weights folder…", model.dialogTitle())) page.pickFlintFolder(a);
         }
-        ui.key(c, "native-flint-download");
-        if (cardAction(c, k, flint.download_label, model.downloadNote())) _ = nanoui.shell.openUrl(model.downloadUrl());
+        if (download) |d| {
+            downloadActions(c, a, k, d, model_ckpt_ok);
+        } else {
+            // No in-app download for this model: its page, in the browser.
+            ui.key(c, "native-flint-download");
+            if (cardAction(c, k, flint.download_label, model.downloadNote())) page.openDownloadPage(a, model.downloadUrl());
+        }
     }
+}
+
+/// What an in-app weights download is doing, how far it got, and why it
+/// stopped if it failed. The words follow the engine's status.
+fn downloadLines(c: *ui.Context, k: theme.Colors, d: @import("native_flint.zig").Download, w: f32) void {
+    const flint = @import("native_flint.zig");
+    set.space(c, 8);
+    const box = ui.div(c).column().w(w).gap(6);
+    defer box.end();
+    const doing: []const u8 = switch (d.state) {
+        .downloading => if (d.current_file.len > 0) c.print("Downloading {s}", .{d.current_file}) else "Starting the download…",
+        .verifying => if (d.current_file.len > 0) c.print("Verifying {s}", .{d.current_file}) else "Verifying the downloaded files…",
+        else => "",
+    };
+    if (doing.len > 0) kit.ellipsisText(c, doing, set.st(c, 12, .{ .weight = .medium, .color = k.text }), w);
+    if (d.state == .failed) {
+        const why = if (d.err.len > 0) d.err else "The download stopped. Try it again.";
+        ui.text(c, why, set.st(c, 12, .{ .wrap = true, .color = k.danger_muted.alpha(0.9) }));
+    }
+    const line_buf = c.alloc().alloc(u8, 128) catch return;
+    const line = flint.downloadProgressLine(line_buf, d);
+    if (line.len == 0) return;
+    {
+        // How much is on disk. Green only while bytes are arriving.
+        const frac = flint.downloadFraction(d);
+        const meter = ui.div(c).row().w(w).h(5).roundedFull().bg(k.ink(0.08)).clip();
+        defer meter.end();
+        if (frac > 0) _ = c.leaf(.{
+            .width = .{ .px = w * @max(frac, 0.01) },
+            .height = .{ .px = 5 },
+            .radius = 2.5,
+            .background = if (d.active()) k.success.alpha(0.85) else k.ink(0.32),
+        }, .none, null);
+    }
+    ui.text(c, line, set.st(c, 11.5, .{ .color = k.muted }));
+}
+
+/// The one or two things that can be done to a download in its state.
+/// Start, resume and retry are one request under the name that fits.
+/// `accepted`: the engine takes the folder as the model's weights.
+fn downloadActions(c: *ui.Context, a: *App, k: theme.Colors, d: @import("native_flint.zig").Download, accepted: bool) void {
+    const flint = @import("native_flint.zig");
+    const Offer = enum { download, pause, @"resume", retry, verify, none };
+    const offer: Offer = switch (d.state) {
+        .not_downloaded => .download,
+        .downloading, .verifying => .pause,
+        .paused => .@"resume",
+        // After a failure trying again can't fix, the offer comes back for
+        // once the cause is dealt with.
+        .failed => if (d.retryable) .retry else .download,
+        // Every file is there by size, yet the engine doesn't take the
+        // folder: starting again hashes each file and fetches a wrong one.
+        .complete => if (accepted) .none else .verify,
+    };
+    // Sized for the note, which names the folder in full.
+    const buf = c.alloc().alloc(u8, @max(512, flint.downloadNoteLen(d))) catch return;
+    switch (offer) {
+        .download => {
+            ui.key(c, "native-flint-download");
+            if (cardAction(c, k, flint.download_label, flint.downloadNote(buf, d))) page.downloadWeights(a, .start);
+            return;
+        },
+        .pause => {
+            ui.key(c, "native-flint-download-pause");
+            if (cardAction(c, k, "Pause", "Stops after the piece in flight and keeps what was downloaded. Resume continues from there.")) page.downloadWeights(a, .pause);
+        },
+        .@"resume" => {
+            ui.key(c, "native-flint-download-resume");
+            if (cardAction(c, k, "Resume", "Continues the download from what is already on disk.")) page.downloadWeights(a, .start);
+        },
+        .retry => {
+            ui.key(c, "native-flint-download-retry");
+            if (cardAction(c, k, "Retry", "Tries again, continuing from what is already on disk.")) page.downloadWeights(a, .start);
+        },
+        .verify => {
+            ui.key(c, "native-flint-download-verify");
+            if (cardAction(c, k, "Verify weights", "Checks every downloaded file against its SHA-256 and downloads again any that doesn't match.")) page.downloadWeights(a, .start);
+            return;
+        },
+        .none => return,
+    }
+    ui.key(c, "native-flint-download-cancel");
+    if (cardAction(c, k, "Cancel", flint.downloadCancelNote(buf, d))) page.downloadWeights(a, .cancel);
 }
 
 /// A card's text button: 32 points tall, Enter or Space activates it as a
@@ -447,7 +549,7 @@ pub fn botsCard(c: *ui.Context, a: *App, k: theme.Colors) void {
             const col = ui.div(c).column().w(w);
             defer col.end();
             title(c, k, "Experimental: Bots", w);
-            subtitleIn(c, k, "Standing roles with one job, their own memory, and routines that start by themselves while Harness is open. They appear under your chats. Turning this off keeps every bot and runs nothing.", w);
+            subtitleIn(c, k, "Standing roles with one job, their own memory, and routines that start by themselves while CodeGraff is open. They appear under your chats. Turning this off keeps every bot and runs nothing.", w);
         }
         ui.key(c, "bots-enabled");
         if (toggle(c, k, ready and b.enabled, ready and !b.busy)) bots.act(a, .{ .action = if (b.enabled) "disable" else "enable" });
@@ -494,7 +596,7 @@ pub fn autonomyCard(c: *ui.Context, a: *App, k: theme.Colors) void {
         }
         const note: []const u8 = switch (p.autonomy) {
             .ready => if (p.autonomy_chosen) p.autonomy_level.blurb() else c.print("{s} The default until you pick one.", .{p.autonomy_level.blurb()}),
-            .failed => "Update Harness on that computer to set this.",
+            .failed => "Update CodeGraff on that computer to set this.",
             else => "",
         };
         if (note.len > 0) {

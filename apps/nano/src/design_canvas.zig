@@ -50,6 +50,7 @@ pub const Audit = struct {
 
 pub const SourceKind = enum {
     theme_preview,
+    local_preview,
     browse_snapshot,
 };
 
@@ -69,11 +70,23 @@ pub const State = struct {
     focus_pin: ?usize = null,
     source: SourceKind = .theme_preview,
     preview_url: ui.TextBuffer = .{},
+    /// Last PNG captured from an embedded loopback WKWebView preview tab.
+    local_png: ?[]u8 = null,
+    local_png_seq: u64 = 0,
 
-    pub fn deinit(s: *State) void {
+    pub fn deinit(s: *State, gpa: Allocator) void {
         @import("text_buffer.zig").deinit(&s.preview_url);
+        if (s.local_png) |png| gpa.free(png);
         for (&s.pins) |*p| p.deinit();
         s.* = .{};
+    }
+
+    pub fn setLocalSnapshot(s: *State, gpa: Allocator, png: []const u8) void {
+        if (png.len == 0) return;
+        const copy = gpa.dupe(u8, png) catch return;
+        if (s.local_png) |old| gpa.free(old);
+        s.local_png = copy;
+        s.local_png_seq +%= 1;
     }
 
     pub fn setPreset(s: *State, preset: ux.ArtboardPreset) void {
@@ -385,7 +398,7 @@ pub fn renderAnnotatedArtboardPng(gpa: Allocator, s: *const State, k: theme.Colo
 
 test "design canvas state clamps zoom and pins and formats its critique" {
     var s: State = .{};
-    defer s.deinit();
+    defer s.deinit(std.testing.allocator);
 
     s.stepZoom(true);
     try std.testing.expectEqual(@as(u32, 125), s.zoom_pct);

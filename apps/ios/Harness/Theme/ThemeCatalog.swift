@@ -58,7 +58,10 @@ struct ThemeVariant: Decodable, Identifiable, Equatable {
     }
 
     struct Accent: Decodable, Equatable {
-        let primary, strong, wash, on, selection, activity: HexColor
+        let primary, strong, wash, on, selection, caret, activity: HexColor
+        /// Lighter chip text in the accent family. Present on Codegraff Dark
+        /// so inline code can stay 7:1 on a tinted wash.
+        let chip: HexColor?
         /// The accent family's light, mid and deep tones (the desktop's `GlyphPalette`), top row first.
         let glyph: [HexColor]?
     }
@@ -100,5 +103,18 @@ struct HexColor: Decodable, Equatable {
         green = Double(bytes >> 16 & 0xff) / 255
         blue = Double(bytes >> 8 & 0xff) / 255
         alpha = Double(bytes & 0xff) / 255
+    }
+
+    func withAlpha(_ a: Double) -> HexColor {
+        HexColor(red: red, green: green, blue: blue, alpha: a)
+    }
+
+    /// GPU-style 8-bit over, matching `themes.over` on desktop.
+    func overlaid(with top: HexColor) -> HexColor {
+        let a = (top.alpha * 255).rounded() / 255
+        func ch(_ b: Double, _ t: Double) -> Double {
+            ((b + (t - b) * a) * 255).rounded() / 255
+        }
+        return HexColor(red: ch(red, top.red), green: ch(green, top.green), blue: ch(blue, top.blue), alpha: 1)
     }
 }

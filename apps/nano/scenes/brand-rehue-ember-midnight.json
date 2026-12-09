@@ -1,0 +1,163 @@
+{
+  "width": 1200,
+  "height": 780,
+  "dark": true,
+  "darkTheme": "codegraff-dark",
+  "scale": 2,
+  "uiMode": "developer",
+  "surface": "opaque",
+  "workspaceScope": "local",
+  "devices": [
+    {
+      "id": "dev-syn",
+      "name": "Studio"
+    }
+  ],
+  "spaces": [
+    {
+      "id": "s",
+      "deviceId": "dev-syn",
+      "path": "/synthetic/cedar",
+      "gitDetected": true,
+      "createdAt": "2026-11-01T00:00:00Z"
+    }
+  ],
+  "chats": [
+    {
+      "id": "a",
+      "deviceId": "dev-syn",
+      "title": "Import the cedar fixtures",
+      "cwd": "/synthetic/cedar",
+      "spaceId": "s",
+      "archived": false,
+      "config": {
+        "harness": "graff",
+        "model": "synthetic-model",
+        "reasoning": null,
+        "modelOptions": {},
+        "sandbox": "workspace-write"
+      },
+      "createdAt": "2026-11-01T00:00:00Z",
+      "lastMessageAt": "2026-11-24T03:00:00Z"
+    },
+    {
+      "id": "b",
+      "deviceId": "dev-syn",
+      "title": "Index the rowan tables",
+      "spaceId": "s",
+      "archived": false,
+      "lastMessageAt": "2026-11-24T02:00:00Z"
+    },
+    {
+      "id": "c",
+      "deviceId": "dev-syn",
+      "title": "Interface copy pass",
+      "spaceId": "s",
+      "archived": false,
+      "lastMessageAt": "2026-11-24T01:00:00Z"
+    },
+    {
+      "id": "d",
+      "deviceId": "dev-syn",
+      "title": "Illustrate the 0.0.3 release",
+      "spaceId": "s",
+      "archived": false,
+      "lastMessageAt": "2026-11-23T01:00:00Z"
+    }
+  ],
+  "open": "a",
+  "transcripts": {
+    "a": [
+      {
+        "id": "u1",
+        "role": "user",
+        "createdAt": 1793491200000,
+        "deviceId": "dev-syn",
+        "parts": [
+          {
+            "id": "t",
+            "kind": "text",
+            "text": "Is the Importer reading each fixture once now? Confirm `fold_rows` and `ledger_entry`."
+          }
+        ]
+      },
+      {
+        "id": "a1",
+        "role": "assistant",
+        "status": "complete",
+        "durationMs": 1051000,
+        "createdAt": 1793492251000,
+        "deviceId": "dev-syn",
+        "parts": [
+          {
+            "id": "x",
+            "kind": "tool",
+            "resolved": true,
+            "call": {
+              "kind": "exec",
+              "command": "zig build test --summary all"
+            },
+            "output": "Build Summary: 3/3 steps succeeded; 48/48 tests passed\ntest\n\u2514\u2500 run test 48 passed 412ms MaxRSS:21M"
+          },
+          {
+            "id": "e1",
+            "kind": "tool",
+            "resolved": true,
+            "call": {
+              "kind": "editFile",
+              "path": "src/importer.zig"
+            },
+            "diff": {
+              "path": "src/importer.zig",
+              "oldText": "fn load(text: []const u8) ![]Row {\n    const rows = try parseTwice(text);\n    return rows;\n}\n",
+              "newText": "fn load(text: []const u8) ![]Row {\n    const rows = try parseOnce(text);\n    return rows;\n}\n"
+            }
+          },
+          {
+            "id": "e2",
+            "kind": "tool",
+            "resolved": true,
+            "call": {
+              "kind": "editFile",
+              "path": "src/importer_test.zig"
+            },
+            "diffStats": [
+              {
+                "path": "src/importer_test.zig",
+                "additions": 11,
+                "deletions": 3
+              }
+            ]
+          },
+          {
+            "id": "t",
+            "kind": "text",
+            "text": "## Importer check-in\n\nIt is. The **cedar importer** reads each fixture once, and *Indexing* starts as soon as the first row lands. In `load()` the call to `parseTwice` became `parseOnce`, and `--fixtures ./synthetic` still works.\n\nSet `LEDGER_BATCH=64` if the `token_table` is cold.\n\n```zig\nfn next(it: *Iter) ?Row {\n    const line = it.lines.next() orelse return null;\n    const n: u32 = 64;\n    return Row.parse(line, \"once\") catch null; // Il1 O0 {}[]\n}\n```\n\n```diff\n@@ -1,4 +1,4 @@\n fn load(text: []const u8) ![]Row {\n-    const rows = try parseTwice(text);\n+    const rows = try parseOnce(text);\n     return rows;\n```\n\nTotals: 12,480 rows in 4.31 s, down from 9.06 s. Identifiers like Il1 and O0 stay distinct."
+          }
+        ]
+      }
+    ]
+  },
+  "steps": [
+    {
+      "expect": "Importer check-in"
+    },
+    {
+      "expect": "fold_rows"
+    },
+    {
+      "composer": "Keep `parseOnce` as the only loader."
+    },
+    {
+      "expect": "Keep `parseOnce` as the only loader."
+    },
+    {
+      "press": "cmd+a"
+    },
+    {
+      "snap": "window"
+    }
+  ],
+  "themeOverride": "ember-midnight",
+  "themeOverrideFile": "scenes/brand-rehue-candidates.json"
+}

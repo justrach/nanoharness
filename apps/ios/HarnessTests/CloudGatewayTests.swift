@@ -20,7 +20,7 @@ final class CloudGatewayTests: XCTestCase {
         XCTAssertEqual(first, CloudGateway.deviceName(for: "cnd_0123456789abcdef"))
         XCTAssertNotEqual(first, second)
         XCTAssertEqual(first.count, 40)
-        XCTAssertTrue(first.hasPrefix("Harness phone "))
+        XCTAssertTrue(first.hasPrefix("CodeGraff phone "))
         XCTAssertTrue(first.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || " ._-".contains($0)) })
     }
 
@@ -45,7 +45,7 @@ final class CloudGatewayTests: XCTestCase {
         let sandboxId = "cnd_0123456789abcdef"
         let expectedName = CloudGateway.deviceName(for: sandboxId)
         let exact = DeviceRow(id: "cloud-device", name: expectedName, platform: "linux")
-        let misleading = DeviceRow(id: "wrong-device", name: "Harness phone 0123", platform: "linux")
+        let misleading = DeviceRow(id: "wrong-device", name: "CodeGraff phone 0123", platform: "linux")
         XCTAssertNil(PhoneCloudReadinessRules.host(sandboxId: sandboxId, devices: [misleading], online: { _ in true }))
         XCTAssertNil(PhoneCloudReadinessRules.host(sandboxId: sandboxId, devices: [exact], online: { _ in false }))
         XCTAssertNil(PhoneCloudReadinessRules.host(sandboxId: sandboxId, devices: [exact, exact], online: { _ in true }))
