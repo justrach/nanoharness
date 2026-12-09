@@ -48,5 +48,417 @@
         {"name": "the app's read-only tool", "params": {"name": "list_seats"}, "expect": "run", "line": "list_seats ran · read-only"}
       ]
     }
+  ],
+  "cspComment": "What a real app may load (docs/test-plans/mcp-apps-real-apps.md, B1 and B5). `cspDomains`: one entry of _meta.ui.csp.{connect,resource,frame}Domains and its canonical form, or null when it is refused; both the engine (crates/engine/src/mcp_apps.rs `sanitize_csp_domain`) and the desktop (apps/nano/src/mcp_app_policy.zig `canonicalDeclaredOrigin`) give exactly `out`. Only https origins on public names: no other scheme, no loopback, private-network, link-local or local-only name, no IP literal in any spelling, no wildcard, path, query, fragment, userinfo, trailing dot, whitespace or non-ASCII. `domainLists`: a whole declaration and the lists each side keeps (duplicates dropped, a list longer than 32 dropped whole). `resourceMeta`: a resources/read item's _meta.ui, the reply's prefersBorder (null when absent or not a boolean) and permissions (the spec's four names whose value is an object, in that order), and what the desktop then does (frame border and background, the frame's `allow`). `serverKeys` and `toolInfo` are the engine's alone.",
+  "cspDomains": [
+    {"in": "https://cdn.example.com", "out": "https://cdn.example.com"},
+    {"in": "https://cdn.example.com/", "out": "https://cdn.example.com", "why": "a bare trailing slash"},
+    {"in": "https://CDN.Example.COM", "out": "https://cdn.example.com", "why": "uppercase host"},
+    {"in": "HTTPS://cdn.example.com", "out": "https://cdn.example.com", "why": "uppercase scheme"},
+    {"in": "https://api.example.com:8443", "out": "https://api.example.com:8443", "why": "a port"},
+    {"in": "https://api.example.com:8443/", "out": "https://api.example.com:8443"},
+    {"in": "https://api.example.com:443", "out": "https://api.example.com", "why": "the default port"},
+    {"in": "https://xn--pple-43d.com", "out": "https://xn--pple-43d.com", "why": "punycode is kept as it is and shown as it is"},
+    {"in": "https://аpple.com", "out": null, "why": "a Unicode look-alike host (Cyrillic a): never converted"},
+    {"in": "https://cdn.example.com.", "out": null, "why": "trailing dot"},
+    {"in": "https://*.example.com", "out": null, "why": "wildcard (the spec allows it in resourceDomains; this host doesn't, Q2)"},
+    {"in": "*", "out": null},
+    {"in": "https://cdn.example.com/lib.js", "out": null, "why": "a path"},
+    {"in": "https://cdn.example.com?x=1", "out": null, "why": "a query"},
+    {"in": "https://cdn.example.com#top", "out": null, "why": "a fragment"},
+    {"in": "https://user@cdn.example.com", "out": null, "why": "userinfo"},
+    {"in": "https://user:pw@cdn.example.com", "out": null, "why": "userinfo"},
+    {"in": " https://cdn.example.com", "out": null, "why": "whitespace"},
+    {"in": "https://cdn.example.com 'unsafe-eval'", "out": null, "why": "a second token"},
+    {"in": "https://cdn.example.com;script-src 'unsafe-eval'", "out": null, "why": "a directive"},
+    {"in": "'self'", "out": null},
+    {"in": "'unsafe-inline'", "out": null},
+    {"in": "http://cdn.example.com", "out": null, "why": "plain http"},
+    {"in": "http://127.0.0.1:4123", "out": null, "why": "loopback (allowed on main before this change, Q1)"},
+    {"in": "http://localhost:3000", "out": null, "why": "loopback by name (allowed on main before this change, Q1)"},
+    {"in": "http://[::1]:8080", "out": null, "why": "loopback IPv6 (allowed on main before this change, Q1)"},
+    {"in": "https://localhost", "out": null, "why": "loopback by name"},
+    {"in": "https://app.localhost", "out": null, "why": "*.localhost is loopback"},
+    {"in": "https://127.0.0.1", "out": null, "why": "IP literal, loopback"},
+    {"in": "https://127.0.0.1:4100", "out": null, "why": "an engine-style local port"},
+    {"in": "https://[::1]", "out": null, "why": "IP literal, loopback"},
+    {"in": "https://10.0.0.5", "out": null, "why": "private network"},
+    {"in": "https://192.168.1.20", "out": null, "why": "private network"},
+    {"in": "https://169.254.169.254", "out": null, "why": "link-local (cloud metadata)"},
+    {"in": "https://[2001:db8::1]", "out": null, "why": "IP literal"},
+    {"in": "https://93.184.216.34", "out": null, "why": "a public IP literal: no name to show the person"},
+    {"in": "https://0x7f.1", "out": null, "why": "hex IPv4"},
+    {"in": "https://2130706433", "out": null, "why": "decimal IPv4"},
+    {"in": "https://0177.0.0.1", "out": null, "why": "octal IPv4"},
+    {"in": "https://printer.local", "out": null, "why": "mDNS, local network"},
+    {"in": "https://nas.home.arpa", "out": null, "why": "home network"},
+    {"in": "https://db.internal", "out": null, "why": "a private-use name"},
+    {"in": "wss://realtime.example.com", "out": null, "why": "WebSocket (the spec's example; this host keeps https only, Q2)"},
+    {"in": "harness://engine", "out": null},
+    {"in": "mcp-app://host/1", "out": null},
+    {"in": "file:///etc/passwd", "out": null},
+    {"in": "data:text/html,x", "out": null},
+    {"in": "blob:https://cdn.example.com/1", "out": null},
+    {"in": "javascript:alert(1)", "out": null},
+    {"in": "https://", "out": null},
+    {"in": "", "out": null},
+    {"in": "https://cdn.example.com:0", "out": null, "why": "port 0"},
+    {"in": "https://cdn.example.com:99999", "out": null, "why": "port out of range"},
+    {"in": "https://-bad.example.com", "out": null, "why": "a label starting with -"},
+    {"in": "https://cdn..example.com", "out": null, "why": "an empty label"},
+    {"in": "https://cdn.example.123", "out": null, "why": "a numeric last label"},
+    {"in": "https://127.1", "out": null, "why": "breaker: short IPv4 (two parts)"},
+    {"in": "https://0x7f000001", "out": null, "why": "breaker: hex IPv4, one part"},
+    {"in": "https://017700000001", "out": null, "why": "breaker: octal IPv4, one part"},
+    {"in": "https://0x7f.0x0.0x0.0x1", "out": null, "why": "breaker: hex IPv4, four parts"},
+    {"in": "https://127.0.0.1.", "out": null, "why": "breaker: IPv4 with a trailing dot"},
+    {"in": "https://0.0.0.0", "out": null, "why": "breaker: the unspecified address"},
+    {"in": "https://[::]", "out": null, "why": "breaker: the IPv6 unspecified address"},
+    {"in": "https://[::ffff:127.0.0.1]", "out": null, "why": "breaker: IPv4-mapped IPv6 loopback"},
+    {"in": "https://[::ffff:7f00:1]", "out": null, "why": "breaker: IPv4-mapped IPv6 loopback, hex"},
+    {"in": "https://[fe80::1%25en0]", "out": null, "why": "breaker: link-local IPv6 with a zone"},
+    {"in": "https://[fe80::1%en0]", "out": null, "why": "breaker: link-local IPv6 with a raw zone"},
+    {"in": "https://localhost.", "out": null, "why": "breaker: localhost with a trailing dot"},
+    {"in": "https://LOCALHOST", "out": null, "why": "breaker: localhost, uppercase"},
+    {"in": "https://localhost:443", "out": null, "why": "breaker: localhost with the default port"},
+    {"in": "https://localhost.localdomain", "out": null, "why": "breaker: localhost.localdomain"},
+    {"in": "https://Printer.LOCAL", "out": null, "why": "breaker: mDNS, uppercase"},
+    {"in": "https://intranet", "out": null, "why": "breaker: a single-label name"},
+    {"in": "https://nas", "out": null, "why": "breaker: a single-label name no list names (a LAN host)"},
+    {"in": "https://NAS:8443", "out": null, "why": "breaker: a single-label name with a port"},
+    {"in": "https://example", "out": null, "why": "breaker: a single-label name that is a word"},
+    {"in": "https://metadata.google.internal", "out": null, "why": "breaker: a private-use name (cloud metadata)"},
+    {"in": "https://app.test", "out": null, "why": "breaker: a reserved test name"},
+    {"in": "https://app.invalid", "out": null, "why": "breaker: a reserved invalid name"},
+    {"in": "https://1.0.0.127.in-addr.arpa", "out": null, "why": "breaker: a reverse-lookup name"},
+    {"in": "https://localhost.example.com", "out": "https://localhost.example.com", "why": "breaker: a public name whose first label is localhost"},
+    {"in": "Https://Cdn.Example.Com", "out": "https://cdn.example.com", "why": "breaker: mixed case"},
+    {"in": "https://cdn.example.com:443/", "out": "https://cdn.example.com", "why": "breaker: the default port and a trailing slash"},
+    {"in": "https://cdn.example.com:00443", "out": "https://cdn.example.com", "why": "breaker: the default port with leading zeros"},
+    {"in": "https://cdn.example.com:08443", "out": "https://cdn.example.com:8443", "why": "breaker: a port with a leading zero"},
+    {"in": "https://cdn.example.com:65535", "out": "https://cdn.example.com:65535", "why": "breaker: the highest port"},
+    {"in": "https://cdn.example.com:65536", "out": null, "why": "breaker: a port past the highest"},
+    {"in": "https://cdn.example.com:-1", "out": null, "why": "breaker: a negative port"},
+    {"in": "https://cdn.example.com:+80", "out": null, "why": "breaker: a signed port"},
+    {"in": "https://cdn.example.com:", "out": null, "why": "breaker: an empty port"},
+    {"in": "https://cdn.example.com:8443:80", "out": null, "why": "breaker: two ports"},
+    {"in": "https://cdn.example.com//", "out": null, "why": "breaker: an empty path segment"},
+    {"in": "https://cdn.example.com/./", "out": null, "why": "breaker: a dot segment"},
+    {"in": "https://cdn.example.com\\", "out": null, "why": "breaker: a backslash"},
+    {"in": "https://cdn%2eexample.com", "out": null, "why": "breaker: a percent-encoded dot"},
+    {"in": "https://@cdn.example.com", "out": null, "why": "breaker: empty userinfo"},
+    {"in": "https://cdn.example.com@evil.example", "out": null, "why": "breaker: userinfo naming another host"},
+    {"in": "https://cdn_x.example.com", "out": null, "why": "breaker: an underscore"},
+    {"in": "https://cdn.example.c0m", "out": null, "why": "breaker: a last label with a digit"},
+    {"in": "https://xn--80ak6aa92e.xn--p1ai", "out": "https://xn--80ak6aa92e.xn--p1ai", "why": "breaker: a punycode last label"},
+    {"in": "https://example.XN--P1AI", "out": "https://example.xn--p1ai", "why": "breaker: an uppercase punycode last label"},
+    {"in": "https://xn--.example.com", "out": null, "why": "breaker: a label ending with -"},
+    {"in": "https://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example.com", "out": "https://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example.com", "why": "breaker: a 63-byte label"},
+    {"in": "https://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example.com", "out": null, "why": "breaker: a 64-byte label"},
+    {"in": "https:/cdn.example.com", "out": null, "why": "breaker: one slash"},
+    {"in": "https:cdn.example.com", "out": null, "why": "breaker: no slashes"},
+    {"in": "//cdn.example.com", "out": null, "why": "breaker: no scheme"},
+    {"in": "ftp://cdn.example.com", "out": null, "why": "breaker: ftp"},
+    {"in": "ws://cdn.example.com", "out": null, "why": "breaker: plain WebSocket"},
+    {"in": "https://cdn.example.com\t", "out": null, "why": "breaker: a trailing tab"},
+    {"in": "https://cdn.example.com​", "out": null, "why": "breaker: a zero-width space"},
+    {"in": "https://cdn.example.com‮", "out": null, "why": "breaker: a bidi override"}
+  ],
+  "domainLists": [
+    {
+      "name": "duplicates and refusals drop out, order is kept",
+      "csp": {
+        "resourceDomains": [
+          "https://cdn.example.com",
+          "https://CDN.example.com/",
+          "http://127.0.0.1:9",
+          "https://fonts.example.net"
+        ],
+        "connectDomains": [
+          "https://api.example.com",
+          "wss://live.example.com"
+        ],
+        "frameDomains": [
+          "https://embed.example.org"
+        ],
+        "baseUriDomains": [
+          "https://cdn.example.com"
+        ]
+      },
+      "kept": {
+        "resourceDomains": [
+          "https://cdn.example.com",
+          "https://fonts.example.net"
+        ],
+        "connectDomains": [
+          "https://api.example.com"
+        ],
+        "frameDomains": [
+          "https://embed.example.org"
+        ]
+      },
+      "tooMany": false
+    },
+    {
+      "name": "a list of 33 is dropped whole, the others stay",
+      "csp": {
+        "resourceDomains": [
+          "https://cdn0.example.com",
+          "https://cdn1.example.com",
+          "https://cdn2.example.com",
+          "https://cdn3.example.com",
+          "https://cdn4.example.com",
+          "https://cdn5.example.com",
+          "https://cdn6.example.com",
+          "https://cdn7.example.com",
+          "https://cdn8.example.com",
+          "https://cdn9.example.com",
+          "https://cdn10.example.com",
+          "https://cdn11.example.com",
+          "https://cdn12.example.com",
+          "https://cdn13.example.com",
+          "https://cdn14.example.com",
+          "https://cdn15.example.com",
+          "https://cdn16.example.com",
+          "https://cdn17.example.com",
+          "https://cdn18.example.com",
+          "https://cdn19.example.com",
+          "https://cdn20.example.com",
+          "https://cdn21.example.com",
+          "https://cdn22.example.com",
+          "https://cdn23.example.com",
+          "https://cdn24.example.com",
+          "https://cdn25.example.com",
+          "https://cdn26.example.com",
+          "https://cdn27.example.com",
+          "https://cdn28.example.com",
+          "https://cdn29.example.com",
+          "https://cdn30.example.com",
+          "https://cdn31.example.com",
+          "https://cdn32.example.com"
+        ],
+        "connectDomains": [
+          "https://api.example.com"
+        ]
+      },
+      "kept": {
+        "resourceDomains": [],
+        "connectDomains": [
+          "https://api.example.com"
+        ],
+        "frameDomains": []
+      },
+      "tooMany": true
+    },
+    {
+      "name": "a list that isn't a list of strings keeps nothing",
+      "csp": {
+        "resourceDomains": "https://cdn.example.com",
+        "connectDomains": [
+          7,
+          null,
+          {
+            "a": 1
+          },
+          "https://api.example.com"
+        ]
+      },
+      "kept": {
+        "resourceDomains": [],
+        "connectDomains": [
+          "https://api.example.com"
+        ],
+        "frameDomains": []
+      },
+      "tooMany": false
+    }
+  ],
+  "resourceMeta": [
+    {
+      "name": "asks for a border, camera and microphone",
+      "ui": {
+        "prefersBorder": true,
+        "permissions": {
+          "camera": {},
+          "microphone": {}
+        }
+      },
+      "reply": {
+        "prefersBorder": true,
+        "permissions": [
+          "camera",
+          "microphone"
+        ]
+      },
+      "desktop": {
+        "border": true,
+        "background": true,
+        "allow": "camera; microphone"
+      }
+    },
+    {
+      "name": "asks for no border",
+      "ui": {
+        "prefersBorder": false
+      },
+      "reply": {
+        "prefersBorder": false,
+        "permissions": []
+      },
+      "desktop": {
+        "border": false,
+        "background": false,
+        "allow": ""
+      }
+    },
+    {
+      "name": "says nothing: the host decides, and draws neither",
+      "ui": {},
+      "reply": {
+        "prefersBorder": null,
+        "permissions": []
+      },
+      "desktop": {
+        "border": false,
+        "background": false,
+        "allow": ""
+      }
+    },
+    {
+      "name": "a string hint, a non-object permission, unknown and ungateable ones",
+      "ui": {
+        "prefersBorder": "true",
+        "permissions": {
+          "camera": true,
+          "geolocation": {},
+          "clipboardWrite": {},
+          "usb": {},
+          "microphone ": {}
+        }
+      },
+      "reply": {
+        "prefersBorder": null,
+        "permissions": [
+          "geolocation",
+          "clipboardWrite"
+        ]
+      },
+      "desktop": {
+        "border": false,
+        "background": false,
+        "allow": ""
+      }
+    },
+    {
+      "name": "permissions as a list are not the spec's shape",
+      "ui": {
+        "permissions": [
+          "camera"
+        ]
+      },
+      "reply": {
+        "prefersBorder": null,
+        "permissions": []
+      },
+      "desktop": {
+        "border": false,
+        "background": false,
+        "allow": ""
+      }
+    }
+  ],
+  "serverKeys": [
+    {
+      "a": "https://seatmap.example/mcp",
+      "b": "https://seatmap.example/mcp",
+      "same": true
+    },
+    {
+      "a": "https://seatmap.example/mcp",
+      "b": "https://SEATMAP.example/mcp",
+      "same": true
+    },
+    {
+      "a": "https://seatmap.example/mcp",
+      "b": "https://seatmap.example/other",
+      "same": false
+    },
+    {
+      "a": "https://seatmap.example/mcp",
+      "b": "https://seatmap.example:8443/mcp",
+      "same": false
+    },
+    {
+      "a": "https://seatmap.example/mcp",
+      "b": "https://seatmap.example.net/mcp",
+      "same": false
+    },
+    {
+      "a": "http://127.0.0.1:4100/mcp",
+      "b": "http://127.0.0.1:4200/mcp",
+      "same": false
+    }
+  ],
+  "toolInfo": [
+    {
+      "name": "the call's own tool, without its _meta",
+      "tools": [
+        {
+          "name": "list_seats",
+          "description": "Seats left",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "row": {
+                "type": "string"
+              }
+            }
+          },
+          "annotations": {
+            "readOnlyHint": true
+          },
+          "_meta": {
+            "ui": {
+              "resourceUri": "ui://seatmap/board.html"
+            }
+          }
+        },
+        {
+          "name": "reserve_seat",
+          "inputSchema": {
+            "type": "object"
+          }
+        }
+      ],
+      "tool": "list_seats",
+      "toolInfo": {
+        "name": "list_seats",
+        "description": "Seats left",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "row": {
+              "type": "string"
+            }
+          }
+        },
+        "annotations": {
+          "readOnlyHint": true
+        }
+      }
+    },
+    {
+      "name": "a tool the server doesn't list",
+      "tools": [
+        {
+          "name": "reserve_seat",
+          "inputSchema": {
+            "type": "object"
+          }
+        }
+      ],
+      "tool": "list_seats",
+      "toolInfo": null
+    }
   ]
 }

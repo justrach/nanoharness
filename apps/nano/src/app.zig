@@ -832,6 +832,7 @@ pub const App = struct {
         a.optimistic.deinit(a.gpa);
         question.deinit(a);
         queue_mod.deinit(a);
+        a.mcp_apps.closing = true;
         a.panels.deinit();
         a.mcp_apps.deinit(a.gpa);
         // Its tabs are gone with it: graff may stop what only they showed.
@@ -1072,6 +1073,7 @@ pub const App = struct {
         if (change_requests.tick(a, now)) |t| next = if (next) |n| @min(n, t) else t;
         if (@import("agent_updates.zig").tick(a, now)) |t| next = if (next) |n| @min(n, t) else t;
         if (@import("app_subagents.zig").tick(a, now)) |t| next = if (next) |n| @min(n, t) else t;
+        if (@import("app_mcp_apps.zig").tick(a, now)) |t| next = if (next) |n| @min(n, t) else t;
         if (@import("view_settings_agents.zig").tick(a, now)) |t| next = if (next) |n| @min(n, t) else t;
         if (@import("app_panels.zig").tickFiles(a, now)) |t| next = if (next) |n| @min(n, t) else t;
         if (@import("app_dictation.zig").tick(a, now)) |t| next = if (next) |n| @min(n, t) else t;
@@ -2069,6 +2071,8 @@ pub const App = struct {
                 a.chats_synced = true;
                 a.resort();
                 a.restoreTabs();
+                // The MCP app tabs the last run had open, fetched on first show.
+                @import("app_mcp_apps.zig").restoreTabs(a);
                 // The open chat's agent and folder are known now: list its
                 // models, and fill panels that waited for them.
                 a.ensureModels(a.target().harness);

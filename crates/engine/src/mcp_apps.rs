@@ -213,49 +213,99 @@ pub fn is_allowed_server_url(raw: &str) -> bool {
     }
 }
 
-/// Sanitize one origin entry from `_meta.ui.csp.{resourceDomains,connectDomains,frameDomains}`.
-/// Permits only `https://<host>[:port]` or loopback `http://127.0.0.1[:port]` / `localhost[:port]`.
+/// The longest declared list kept; a longer one is dropped whole.
+pub const MAX_DECLARED_DOMAINS: usize = 32;
+/// Longest canonical origin kept: `https://` + a 253-byte host + `:65535`.
+const MAX_ORIGIN_LEN: usize = "https://".len() + 253 + ":65535".len();
+
+/// Last labels that name only this computer or a private network (RFC 6761,
+/// RFC 6762 appendix G, RFC 8375's `home.arpa`, ICANN's `internal`). The
+/// desktop's `mcp_app_policy.local_only_tlds` is the same list.
+const LOCAL_ONLY_TLDS: &[&str] = &[
+    "localhost",
+    "local",
+    "internal",
+    "localdomain",
+    "lan",
+    "home",
+    "corp",
+    "intranet",
+    "private",
+    "test",
+    "invalid",
+    "arpa",
+];
+
+/// One origin declared in `_meta.ui.csp.{resourceDomains,connectDomains,frameDomains}`,
+/// in its canonical form, or `None` when refused (docs/test-plans/mcp-apps-real-apps.md
+/// B1-2, B5; pinned by `cspDomains` in `protocol/desktop/mcp-apps.json`, which the
+/// desktop's `canonicalDeclaredOrigin` also runs).
+///
+/// Kept: `https://<host>[:port]` only, the scheme and host lowercased, a bare trailing
+/// `/` and the default port `:443` dropped. The host is two or more DNS labels of ASCII
+/// letters, digits and `-` (punycode `xn--` kept as it is), and its last label is
+/// alphabetic or punycode. Refused: any other scheme (`http:` included), whitespace,
+/// non-ASCII, a wildcard, a path, a query, a fragment, userinfo, an IP literal in any
+/// spelling, a trailing dot, an empty label, `localhost` and every local-only name
+/// (`LOCAL_ONLY_TLDS`), and anything longer than a real host name. Loopback and private
+/// addresses are refused outright (Q1): an app's frame never reaches this computer or
+/// its network by a name the person can see. A public name can still resolve to a
+/// local address; nothing here can see that.
 pub fn sanitize_csp_domain(raw: &str) -> Option<String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty()
-        || trimmed.contains('*')
-        || trimmed.contains('?')
-        || trimmed.contains('#')
-        || trimmed.contains('@')
-        || trimmed
-            .bytes()
-            .any(|b| b.is_ascii_control() || b.is_ascii_whitespace())
+    if raw.is_empty() || raw.len() > 512 || raw.bytes().any(|b| b <= 0x20 || b >= 0x7f) {
+        return None;
+    }
+    let scheme_len = "https://".len();
+    if raw.len() < scheme_len || !raw[..scheme_len].eq_ignore_ascii_case("https://") {
+        return None;
+    }
+    let rest = &raw[scheme_len..];
+    let rest = rest.strip_suffix('/').unwrap_or(rest);
+    if rest
+        .bytes()
+        .any(|b| !(b.is_ascii_alphanumeric() || b == b'.' || b == b'-' || b == b':'))
     {
         return None;
     }
-    let parsed = reqwest::Url::parse(trimmed).ok()?;
-    if !parsed.username().is_empty()
-        || parsed.password().is_some()
-        || parsed.query().is_some()
-        || parsed.fragment().is_some()
-    {
-        return None;
-    }
-    if parsed.path() != "" && parsed.path() != "/" {
-        return None;
-    }
-    let host = parsed.host_str()?;
-    if host.is_empty() {
-        return None;
-    }
-    let scheme = parsed.scheme();
-    let allowed = match scheme {
-        "https" => true,
-        "http" => is_loopback_host(host),
-        _ => false,
+    let (host, port) = match rest.split_once(':') {
+        None => (rest, None),
+        Some((host, port)) => {
+            if port.is_empty() || port.len() > 5 || !port.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            let value: u32 = port.parse().ok()?;
+            if value == 0 || value > 65_535 {
+                return None;
+            }
+            (host, if value == 443 { None } else { Some(value) })
+        }
     };
-    if !allowed {
+    let host = host.to_ascii_lowercase();
+    if host.is_empty() || host.len() > 253 {
         return None;
     }
-    Some(match parsed.port() {
-        Some(port) => format!("{scheme}://{host}:{port}"),
-        None => format!("{scheme}://{host}"),
-    })
+    let labels: Vec<&str> = host.split('.').collect();
+    if labels.len() < 2 {
+        return None;
+    }
+    for label in &labels {
+        if label.is_empty() || label.len() > 63 || label.starts_with('-') || label.ends_with('-') {
+            return None;
+        }
+    }
+    let last = labels[labels.len() - 1];
+    let punycode = last.len() > 4 && last.starts_with("xn--");
+    if !punycode && !last.bytes().all(|b| b.is_ascii_lowercase()) {
+        return None;
+    }
+    if LOCAL_ONLY_TLDS.contains(&last) {
+        return None;
+    }
+    let origin = match port {
+        Some(p) => format!("https://{host}:{p}"),
+        None => format!("https://{host}"),
+    };
+    (origin.len() <= MAX_ORIGIN_LEN).then_some(origin)
 }
 
 /// Returns true for `text/html;profile=mcp-app` (tolerating parameter whitespace or extra params).
@@ -992,42 +1042,122 @@ impl McpHttpSession {
     }
 }
 
-fn sanitize_domain_list(val: Option<&Value>) -> Vec<String> {
-    val.and_then(Value::as_array)
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(Value::as_str)
-                .filter_map(sanitize_csp_domain)
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-fn extract_csp(content_item: &Value) -> McpAppCsp {
-    let ui = content_item
-        .pointer("/_meta/ui/csp")
-        .or_else(|| content_item.pointer("/_meta/ui~1csp"));
-    let Some(csp) = ui else {
-        return McpAppCsp::default();
+/// One declared list: each entry through [`sanitize_csp_domain`], duplicates
+/// dropped, order kept. A value that isn't a list keeps nothing; a list longer
+/// than [`MAX_DECLARED_DOMAINS`] is dropped whole (`None`), not cut.
+fn sanitize_domain_list(val: Option<&Value>) -> Option<Vec<String>> {
+    let Some(items) = val.and_then(Value::as_array) else {
+        return Some(Vec::new());
     };
-    McpAppCsp {
-        resource_domains: sanitize_domain_list(csp.get("resourceDomains")),
-        connect_domains: sanitize_domain_list(csp.get("connectDomains")),
-        frame_domains: sanitize_domain_list(csp.get("frameDomains")),
+    if items.len() > MAX_DECLARED_DOMAINS {
+        return None;
     }
+    let mut kept: Vec<String> = Vec::new();
+    for origin in items
+        .iter()
+        .filter_map(Value::as_str)
+        .filter_map(sanitize_csp_domain)
+    {
+        if !kept.contains(&origin) {
+            kept.push(origin);
+        }
+    }
+    Some(kept)
 }
 
-fn extract_prefers_border(content_item: &Value) -> bool {
+fn ui_meta<'a>(content_item: &'a Value, key: &str) -> Option<&'a Value> {
     content_item
-        .pointer("/_meta/ui/prefersBorder")
-        .and_then(Value::as_bool)
-        .or_else(|| {
-            content_item
-                .pointer("/_meta/ui~1prefersBorder")
-                .and_then(Value::as_bool)
+        .pointer(&format!("/_meta/ui/{key}"))
+        .or_else(|| content_item.pointer(&format!("/_meta/ui~1{key}")))
+}
+
+// ── Real apps (docs/test-plans/mcp-apps-real-apps.md) ──────────────────
+//
+// The rules are pinned by `protocol/desktop/mcp-apps.json` (`cspDomains`,
+// `domainLists`, `resourceMeta`, `serverKeys`, `toolInfo`) and the tests
+// named in the plan; harness-nano runs the same vectors.
+
+/// A whole `_meta.ui.csp` declaration as the desktop receives it: each list
+/// through [`sanitize_csp_domain`], duplicates dropped, order kept, and a
+/// list longer than 32 entries dropped whole (`true` when one was).
+/// `baseUriDomains` is not honoured: the frame's `base-uri` is `'none'`.
+pub fn declared_csp(csp: Option<&Value>) -> (McpAppCsp, bool) {
+    let Some(csp) = csp else {
+        return (McpAppCsp::default(), false);
+    };
+    let mut too_many = false;
+    let mut list = |key: &str| {
+        sanitize_domain_list(csp.get(key)).unwrap_or_else(|| {
+            too_many = true;
+            Vec::new()
         })
-        .unwrap_or(true)
+    };
+    let csp = McpAppCsp {
+        resource_domains: list("resourceDomains"),
+        connect_domains: list("connectDomains"),
+        frame_domains: list("frameDomains"),
+    };
+    (csp, too_many)
+}
+
+/// `_meta.ui.prefersBorder` of a `resources/read` item: `Some` only for a
+/// JSON boolean; absent (or any other value) is `None`, "the host decides".
+pub fn resource_prefers_border(content_item: &Value) -> Option<bool> {
+    ui_meta(content_item, "prefersBorder").and_then(Value::as_bool)
+}
+
+/// `_meta.ui.permissions` of a `resources/read` item: the spec's four names
+/// (`camera`, `microphone`, `geolocation`, `clipboardWrite`) whose value is
+/// a JSON object, in that order. Anything else is ignored.
+pub fn resource_permissions(content_item: &Value) -> Vec<String> {
+    let Some(perms) = ui_meta(content_item, "permissions").and_then(Value::as_object) else {
+        return Vec::new();
+    };
+    ["camera", "microphone", "geolocation", "clipboardWrite"]
+        .into_iter()
+        .filter(|name| perms.get(*name).is_some_and(Value::is_object))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// An opaque key for the server a config entry's URL resolves to (32
+/// lowercase hex), the same for URLs that normalize alike and different
+/// otherwise. The desktop remembers "Always" decisions about an app's
+/// declared origins under it, so a same-named server at another URL never
+/// inherits one. A hash of the normalized URL: it doesn't contain the URL,
+/// though someone who already knows a URL could check it against the key.
+pub fn server_consent_key(url: &str) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    let normalized = normalized_url(url)?;
+    let mut hasher = Sha256::new();
+    hasher.update(b"codegraff mcp-app server key v1\0");
+    hasher.update(normalized.as_bytes());
+    let digest = hasher.finalize();
+    Some(digest[..16].iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// `hostContext.toolInfo.tool` for an app opened from a call to `tool_name`:
+/// that tool's `tools/list` entry with only `name`, `title`, `description`,
+/// `inputSchema`, `outputSchema` and `annotations` kept. `None` when the
+/// server doesn't list it.
+pub fn tool_info_for(tools: &[Value], tool_name: &str) -> Option<Value> {
+    let tool = tools
+        .iter()
+        .find(|t| t.get("name").and_then(Value::as_str) == Some(tool_name))?;
+    let mut out = serde_json::Map::new();
+    for key in [
+        "name",
+        "title",
+        "description",
+        "inputSchema",
+        "outputSchema",
+        "annotations",
+    ] {
+        if let Some(v) = tool.get(key) {
+            out.insert(key.to_owned(), v.clone());
+        }
+    }
+    Some(Value::Object(out)).filter(is_bounded_mcp_app_json)
 }
 
 /// List interactive `ui://` MCP Apps declared by `server_name`.
@@ -1099,11 +1229,37 @@ pub async fn fetch_resource(
     resource_uri: &str,
     codegraff_key: Option<&str>,
 ) -> Result<McpAppResource, McpAppError> {
+    fetch_resource_for_call(
+        sessions,
+        graff_home,
+        cwd,
+        server_name,
+        resource_uri,
+        None,
+        codegraff_key,
+    )
+    .await
+}
+
+/// [`fetch_resource`] for an app opened from a call to `tool_name` (the
+/// journal entry's): the reply's `toolInfo` is that tool's `tools/list`
+/// entry ([`tool_info_for`]). From Settings there is no call and no
+/// `toolInfo`.
+pub async fn fetch_resource_for_call(
+    sessions: &McpAppSessions,
+    graff_home: &Path,
+    cwd: Option<&Path>,
+    server_name: &str,
+    resource_uri: &str,
+    tool_name: Option<&str>,
+    codegraff_key: Option<&str>,
+) -> Result<McpAppResource, McpAppError> {
     if !is_valid_mcp_ui_uri(resource_uri) {
         return Err(McpAppError::InvalidRequest("invalid MCP App resource URI"));
     }
     let cfg = resolve_server_config_with_key(graff_home, cwd, server_name, codegraff_key)?;
     let pinned = cfg.pin();
+    let server_key = server_consent_key(&cfg.url);
     let mut session = McpHttpSession::new(cfg)?;
     session.initialize().await?;
 
@@ -1153,17 +1309,24 @@ pub async fn fetch_resource(
         read_only: read_only_app_tools,
     } = app_tool_lists(&tools);
 
+    let tool_info = tool_name.and_then(|name| tool_info_for(&tools, name));
+    let (csp, csp_too_many) = declared_csp(ui_meta(item, "csp"));
+
     let app_session_id = sessions.open(server_name, cwd, pinned, Instant::now());
     Ok(McpAppResource {
         server_name: server_name.to_owned(),
         resource_uri: resource_uri.to_owned(),
         mime_type: mime_type.to_owned(),
         html: html.to_owned(),
-        prefers_border: extract_prefers_border(item),
-        csp: extract_csp(item),
+        prefers_border: resource_prefers_border(item),
+        csp,
+        csp_too_many,
+        permissions: resource_permissions(item),
         allowed_app_tools,
         read_only_app_tools,
         app_session_id,
+        server_key,
+        tool_info,
         tool_input: None,
         tool_result: None,
     })
@@ -1174,6 +1337,8 @@ pub async fn fetch_resource(
 pub struct McpAppPayload {
     pub tool_input: Option<Value>,
     pub tool_result: Option<Value>,
+    /// The call's tool (the journal entry's `toolName`), for `toolInfo`.
+    pub tool_name: String,
 }
 
 /// Longest chat id / tool call id accepted from the desktop.
@@ -1223,6 +1388,7 @@ pub fn find_app_payload(
     Ok(Some(McpAppPayload {
         tool_input: app.tool_input.clone(),
         tool_result: app.tool_result.clone(),
+        tool_name: app.tool_name.clone(),
     }))
 }
 
@@ -1444,6 +1610,7 @@ mod tests {
                                             "_meta": {
                                                 "ui": {
                                                     "prefersBorder": true,
+                                                    "permissions": { "camera": {} },
                                                     "csp": {
                                                         "resourceDomains": [
                                                             "https://cdn.example.com/",
@@ -1521,10 +1688,8 @@ mod tests {
             sanitize_csp_domain("https://cdn.example.com/"),
             Some("https://cdn.example.com".into())
         );
-        assert_eq!(
-            sanitize_csp_domain("http://127.0.0.1:8788"),
-            Some("http://127.0.0.1:8788".into())
-        );
+        // Loopback is refused outright (Q1, docs/test-plans/mcp-apps-real-apps.md).
+        assert_eq!(sanitize_csp_domain("http://127.0.0.1:8788"), None);
         assert_eq!(sanitize_csp_domain("https://cdn.example.com/subpath"), None);
         assert_eq!(sanitize_csp_domain("https://*.example.com"), None);
         assert_eq!(sanitize_csp_domain("http://evil.com"), None);
@@ -1570,6 +1735,162 @@ mod tests {
             ran += 1;
         }
         assert!(ran > 0, "no case lists a server's tools");
+    }
+
+    fn desktop_vectors() -> Value {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../protocol/desktop/mcp-apps.json"
+        );
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    }
+
+    fn strings(v: &Value) -> Vec<String> {
+        v.as_array()
+            .map(|a| a.iter().map(|s| s.as_str().unwrap().to_owned()).collect())
+            .unwrap_or_default()
+    }
+
+    /// B1-2, B5-1..B5-11 (docs/test-plans/mcp-apps-real-apps.md): which
+    /// declared origins survive, and in what form. The desktop runs the
+    /// same list (`mcp app real: vectors`).
+    #[test]
+    fn desktop_vectors_pin_which_declared_origins_are_kept() {
+        let vectors = desktop_vectors();
+        let mut wrong = Vec::new();
+        for case in vectors["cspDomains"].as_array().unwrap() {
+            let input = case["in"].as_str().unwrap();
+            let want = case["out"].as_str().map(str::to_owned);
+            let got = sanitize_csp_domain(input);
+            if got != want {
+                wrong.push(format!("{input:?}: got {got:?}, want {want:?}"));
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+        // Longer than any real host name: refused, whatever it spells.
+        let long = format!("https://{}.example.com", "a".repeat(300));
+        assert_eq!(sanitize_csp_domain(&long), None);
+    }
+
+    /// B1-3, B5-12: a whole declaration, as the reply carries it.
+    #[test]
+    fn desktop_vectors_pin_declared_lists_dedup_and_cap() {
+        let vectors = desktop_vectors();
+        for case in vectors["domainLists"].as_array().unwrap() {
+            let name = case["name"].as_str().unwrap();
+            let (csp, too_many) = declared_csp(case.get("csp"));
+            let kept = &case["kept"];
+            assert_eq!(
+                csp.resource_domains,
+                strings(&kept["resourceDomains"]),
+                "{name}"
+            );
+            assert_eq!(
+                csp.connect_domains,
+                strings(&kept["connectDomains"]),
+                "{name}"
+            );
+            assert_eq!(csp.frame_domains, strings(&kept["frameDomains"]), "{name}");
+            assert_eq!(too_many, case["tooMany"].as_bool().unwrap(), "{name}");
+        }
+    }
+
+    /// A7-1, B3-1: `prefersBorder` stays tri-state and `permissions` keeps
+    /// the spec's four names only.
+    #[test]
+    fn desktop_vectors_pin_resource_border_and_permissions() {
+        let vectors = desktop_vectors();
+        for case in vectors["resourceMeta"].as_array().unwrap() {
+            let name = case["name"].as_str().unwrap();
+            let item = json!({ "uri": "ui://seatmap/board.html", "_meta": { "ui": case["ui"] } });
+            assert_eq!(
+                resource_prefers_border(&item),
+                case["reply"]["prefersBorder"].as_bool(),
+                "{name}"
+            );
+            assert_eq!(
+                resource_permissions(&item),
+                strings(&case["reply"]["permissions"]),
+                "{name}"
+            );
+        }
+    }
+
+    /// B5-15: the key a remembered decision is kept under names the
+    /// server's resolved URL, never shows it, and differs between URLs.
+    #[test]
+    fn server_keys_tell_servers_apart_without_revealing_their_url() {
+        let vectors = desktop_vectors();
+        for case in vectors["serverKeys"].as_array().unwrap() {
+            let a = case["a"].as_str().unwrap();
+            let b = case["b"].as_str().unwrap();
+            let ka = server_consent_key(a).expect("a key for a valid URL");
+            let kb = server_consent_key(b).expect("a key for a valid URL");
+            for k in [&ka, &kb] {
+                assert_eq!(k.len(), 32, "{k}");
+                assert!(
+                    k.bytes()
+                        .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+                );
+            }
+            assert_eq!(ka == kb, case["same"].as_bool().unwrap(), "{a} vs {b}");
+        }
+        let k = server_consent_key("https://seatmap.example/mcp").unwrap();
+        assert!(!k.contains("seatmap"));
+    }
+
+    /// A7-6: `hostContext.toolInfo` is the call's own tool, trimmed.
+    #[test]
+    fn desktop_vectors_pin_the_tool_info_an_app_is_given() {
+        let vectors = desktop_vectors();
+        for case in vectors["toolInfo"].as_array().unwrap() {
+            let name = case["name"].as_str().unwrap();
+            let tools = case["tools"].as_array().unwrap();
+            let got = tool_info_for(tools, case["tool"].as_str().unwrap());
+            let want = match &case["toolInfo"] {
+                Value::Null => None,
+                v => Some(v.clone()),
+            };
+            assert_eq!(got, want, "{name}");
+        }
+    }
+
+    /// B3-1, A7-1, B5-15 end to end: the fetch reply carries the resource's
+    /// permissions, its border hint and a server key, and no part of the
+    /// server's URL.
+    #[tokio::test]
+    async fn a_fetch_reply_carries_permissions_border_and_a_server_key_but_no_url() {
+        let (url, _srv) = spawn_mock_mcp_server(false).await;
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(home.path().join(".codegraff")).unwrap();
+        std::fs::write(
+            home.path().join(".codegraff/mcp.json"),
+            json!({ "mcpServers": { "mockapp": { "url": url } } }).to_string(),
+        )
+        .unwrap();
+        let sessions = McpAppSessions::default();
+        let fetch = || {
+            fetch_resource(
+                &sessions,
+                home.path(),
+                None,
+                "mockapp",
+                "ui://mock/studio.html",
+                None,
+            )
+        };
+        let first = serde_json::to_value(fetch().await.unwrap()).unwrap();
+        let second = serde_json::to_value(fetch().await.unwrap()).unwrap();
+        assert_eq!(first["permissions"], json!(["camera"]));
+        assert_eq!(first["prefersBorder"], json!(true));
+        let key = first["serverKey"].as_str().expect("a serverKey");
+        assert_eq!(key.len(), 32);
+        assert_eq!(second["serverKey"], first["serverKey"]);
+        // The mock declares a loopback frame origin: refused (B1-2, Q1).
+        assert_eq!(first["csp"]["frameDomains"], json!([]));
+        let text = first.to_string();
+        assert!(!text.contains("127.0.0.1"), "{text}");
+        assert!(!text.contains(&url), "{text}");
     }
 
     #[test]
@@ -1675,7 +1996,8 @@ mod tests {
             res.csp.connect_domains,
             vec!["https://api.example.com:8443"]
         );
-        assert_eq!(res.csp.frame_domains, vec!["http://127.0.0.1:8788"]);
+        // The mock's loopback frame origin is refused (Q1).
+        assert!(res.csp.frame_domains.is_empty());
         assert_eq!(
             res.allowed_app_tools,
             vec!["list_screens", "app_only_submit"]
