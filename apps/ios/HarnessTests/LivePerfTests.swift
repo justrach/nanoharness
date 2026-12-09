@@ -208,7 +208,7 @@ final class LivePerfTests: XCTestCase {
     }
 
     func testHiddenAndOffscreenTranscriptsPauseMonitoring() async throws {
-        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let scene = try await TestWindowScene.connected()
         let window = UIWindow(windowScene: scene)
         window.frame = scene.screen.bounds
         let controller = UIViewController()

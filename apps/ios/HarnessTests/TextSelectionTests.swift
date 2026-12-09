@@ -8,8 +8,8 @@ final class TextSelectionTests: XCTestCase {
         (view as? UITextView).map { [$0] } ?? view.subviews.flatMap { textViews(in: $0) }
     }
 
-    private func mount<V: View>(_ content: V, width: CGFloat = 350) async -> (UIWindow, UIHostingController<V>) {
-        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first!
+    private func mount<V: View>(_ content: V, width: CGFloat = 350) async throws -> (UIWindow, UIHostingController<V>) {
+        let scene = try await TestWindowScene.connected()
         let window = UIWindow(windowScene: scene)
         window.frame = CGRect(x: 0, y: 0, width: width, height: 700)
         let host = UIHostingController(rootView: content)
@@ -25,7 +25,7 @@ final class TextSelectionTests: XCTestCase {
     func testAReusedTextViewCarriesNothingFromItsLastRow() async throws {
         TextViewPool.drain()
         let original = "Keep this passage selected"
-        let (window, host) = await mount(AnyView(SelectableText(text: NSAttributedString(string: original))))
+        let (window, host) = try await mount(AnyView(SelectableText(text: NSAttributedString(string: original))))
         defer { window.isHidden = true; window.rootViewController = nil }
         let first = try XCTUnwrap(textViews(in: host.view).first)
         XCTAssertTrue(first.becomeFirstResponder())
@@ -131,7 +131,7 @@ final class TextSelectionTests: XCTestCase {
 
     func testLineMetricChangesInvalidateMountedMeasurementCache() async throws {
         let text = [InlineRun(text: "", style: .plain)].selectableAttributed()
-        let (window, host) = await mount(SelectableText(text: text, lineHeight: 24).fixedSize(horizontal: false, vertical: true))
+        let (window, host) = try await mount(SelectableText(text: text, lineHeight: 24).fixedSize(horizontal: false, vertical: true))
         defer { window.isHidden = true; window.rootViewController = nil }
         let view = try XCTUnwrap(textViews(in: host.view).first)
         let before = view.bounds.height
@@ -153,7 +153,7 @@ final class TextSelectionTests: XCTestCase {
             .codeBlock(language: "swift", code: "let first = 1\n\nlet second = 2"),
         ]
         for block in blocks {
-            let (window, host) = await mount(MarkdownBlockView(block: block))
+            let (window, host) = try await mount(MarkdownBlockView(block: block))
             defer { window.isHidden = true; window.rootViewController = nil }
             let views = textViews(in: host.view)
             XCTAssertFalse(views.isEmpty, "No native text selection in \(block)")
@@ -173,7 +173,7 @@ final class TextSelectionTests: XCTestCase {
 
     func testPaintUpdatesAndAppendsPreserveUTF16Selection() async throws {
         let source = "Keep 👩🏽‍💻 café selected"
-        let (window, host) = await mount(SelectableText(text: NSAttributedString(string: source)))
+        let (window, host) = try await mount(SelectableText(text: NSAttributedString(string: source)))
         defer { window.isHidden = true; window.rootViewController = nil }
         let view = try XCTUnwrap(textViews(in: host.view).first)
         let range = (source as NSString).range(of: "👩🏽‍💻 café")
@@ -195,7 +195,7 @@ final class TextSelectionTests: XCTestCase {
                                 kind: .markdown(block: block, streaming: true), entryId: "reply",
                                 timestamp: nil, partKey: "reply#t0")
         let veils = VeilStore()
-        let (window, host) = await mount(MarkdownRowView(row: row, block: block, streaming: true, veils: veils))
+        let (window, host) = try await mount(MarkdownRowView(row: row, block: block, streaming: true, veils: veils))
         defer { window.isHidden = true; window.rootViewController = nil }
         let view = try XCTUnwrap(textViews(in: host.view).first)
         let range = (view.text as NSString).range(of: "this passage")
@@ -210,7 +210,7 @@ final class TextSelectionTests: XCTestCase {
     func testCorrectedOrShortenedTextDoesNotLeaveAStaleSelection() async throws {
         for replacement in ["Read THAT passage", "Short", ""] {
             let original = "Keep THIS passage"
-            let (window, host) = await mount(SelectableText(text: NSAttributedString(string: original)))
+            let (window, host) = try await mount(SelectableText(text: NSAttributedString(string: original)))
             defer { window.isHidden = true; window.rootViewController = nil }
             let view = try XCTUnwrap(textViews(in: host.view).first)
             view.selectedRange = (original as NSString).range(of: "THIS")
@@ -222,7 +222,7 @@ final class TextSelectionTests: XCTestCase {
 
     func testBlurClearsInactiveRangeAndRepaintsDoNotStealComposerFocus() async throws {
         let original = "Keep this passage selected"
-        let (window, host) = await mount(SelectableText(text: NSAttributedString(string: original)))
+        let (window, host) = try await mount(SelectableText(text: NSAttributedString(string: original)))
         defer { window.isHidden = true; window.rootViewController = nil }
         let view = try XCTUnwrap(textViews(in: host.view).first)
         XCTAssertTrue(view.becomeFirstResponder())
@@ -257,7 +257,7 @@ final class TextSelectionTests: XCTestCase {
 
     func testGraphemeExtensionPreservesASelectionEarlierInTheText() async throws {
         let original = "Keep e"
-        let (window, host) = await mount(SelectableText(text: NSAttributedString(string: original)))
+        let (window, host) = try await mount(SelectableText(text: NSAttributedString(string: original)))
         defer { window.isHidden = true; window.rootViewController = nil }
         let view = try XCTUnwrap(textViews(in: host.view).first)
         let range = (original as NSString).range(of: "Keep")
@@ -272,7 +272,7 @@ final class TextSelectionTests: XCTestCase {
         // String.hasPrefix considers these canonically equal, but TextKit's
         // UTF-16 offsets differ: keeping the old range would copy "ail ".
         let original = "cafe\u{301} tail"
-        let (window, host) = await mount(SelectableText(text: NSAttributedString(string: original)))
+        let (window, host) = try await mount(SelectableText(text: NSAttributedString(string: original)))
         defer { window.isHidden = true; window.rootViewController = nil }
         let view = try XCTUnwrap(textViews(in: host.view).first)
         view.selectedRange = (original as NSString).range(of: "tail")
@@ -283,7 +283,7 @@ final class TextSelectionTests: XCTestCase {
 
     func testAppendThatExtendsAGraphemeDoesNotSplitTheSelection() async throws {
         for (original, appended) in [("👩", "👩🏽‍💻"), ("e", "e\u{301}"), ("🇺", "🇺🇸")] {
-            let (window, host) = await mount(SelectableText(text: NSAttributedString(string: original)))
+            let (window, host) = try await mount(SelectableText(text: NSAttributedString(string: original)))
             defer { window.isHidden = true; window.rootViewController = nil }
             let view = try XCTUnwrap(textViews(in: host.view).first)
             view.selectedRange = NSRange(location: 0, length: original.utf16.count)
@@ -303,7 +303,7 @@ final class TextSelectionTests: XCTestCase {
             InlineRun(text: "a link", style: InlineStyle(italic: true, link: "https://example.com")),
             InlineRun(text: " 終わり", style: InlineStyle(strikethrough: true)),
         ]
-        let (window, host) = await mount(SelectableMarkdownText(runs: runs))
+        let (window, host) = try await mount(SelectableMarkdownText(runs: runs))
         defer { window.isHidden = true; window.rootViewController = nil }
         let view = try XCTUnwrap(textViews(in: host.view).first)
         let expected = "bold\n👩🏽‍💻 café\ta link"
@@ -315,7 +315,7 @@ final class TextSelectionTests: XCTestCase {
 
     func testEmptyAndWhitespaceOnlyCodePreservesEveryNewlineAndTab() async throws {
         for code in ["", "\n", "\n\n", "a\n", "a\n\n", "\t\n  \t\n", "👩🏽‍💻\t café\n"] {
-            let (window, host) = await mount(CodeBlockView(language: nil, code: code))
+            let (window, host) = try await mount(CodeBlockView(language: nil, code: code))
             defer { window.isHidden = true; window.rootViewController = nil }
             let view = try XCTUnwrap(textViews(in: host.view).first)
             XCTAssertEqual(view.text, code)
@@ -334,7 +334,7 @@ final class TextSelectionTests: XCTestCase {
         for typeSize in [DynamicTypeSize.large, .accessibility3] {
             var heights: [CGFloat] = []
             for code in ["x", "", "\n", "\n\n"] {
-                let (window, host) = await mount(CodeBlockView(language: nil, code: code)
+                let (window, host) = try await mount(CodeBlockView(language: nil, code: code)
                     .environment(\.dynamicTypeSize, typeSize))
                 defer { window.isHidden = true; window.rootViewController = nil }
                 let view = try XCTUnwrap(textViews(in: host.view).first)
@@ -353,7 +353,7 @@ final class TextSelectionTests: XCTestCase {
         let cell = [InlineRun(text: "x", style: .plain)]
         let block = MDBlock.table(header: [header, header, header], rows: [[cell, cell, cell]],
                                   align: [.left, .center, .right])
-        let (window, host) = await mount(MarkdownBlockView(block: block))
+        let (window, host) = try await mount(MarkdownBlockView(block: block))
         defer { window.isHidden = true; window.rootViewController = nil }
         let views = textViews(in: host.view)
         XCTAssertEqual(views.count, 6)
@@ -378,7 +378,7 @@ final class TextSelectionTests: XCTestCase {
 
     func testNarrowAccessibilityLayoutDoesNotClipSelectableText() async throws {
         let runs = [InlineRun(text: String(repeating: "Long 👩🏽‍💻 café output ", count: 12), style: .plain)]
-        let (window, host) = await mount(SelectableMarkdownText(runs: runs)
+        let (window, host) = try await mount(SelectableMarkdownText(runs: runs)
             .environment(\.dynamicTypeSize, .accessibility3), width: 180)
         defer { window.isHidden = true; window.rootViewController = nil }
         let view = try XCTUnwrap(textViews(in: host.view).first)
