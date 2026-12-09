@@ -35,12 +35,28 @@ struct PendingSend {
     var started: Int64
 }
 
+private final class CommandChanges: @unchecked Sendable {
+    private let lock = NSLock()
+    private var generation: UInt64 = 0
+
+    func observe(_ event: DiffEvent) {
+        guard event.events.contains(where: { $0.path.first?.index == .key(key: "commands") }) else { return }
+        lock.withLock { generation &+= 1 }
+    }
+
+    var current: UInt64 { lock.withLock { generation } }
+}
+
 @MainActor
 @Observable
 final class SessionStore {
     let chatId: String
     /// The chat's host device — nudge target for cold-host command drains.
-    var hostDeviceId: String?
+    var hostDeviceId: String? {
+        didSet {
+            if oldValue != hostDeviceId { refreshImageAvailability() }
+        }
+    }
     private(set) var entries: [MessageEntry] = []
     /// Bumped on every change to `entries` / `pendingSends`. The transcript's
     /// row builder memoizes on it, so a body re-eval that was triggered by
@@ -222,7 +238,11 @@ final class SessionStore {
         // launch preloads. The memo stays correct: it has heard of nothing yet,
         // and decodes whatever it has not heard of.
         let cache = entryCache
-        subscriptions.append(doc.subscribeRoot { cache.observe($0) })
+        let changes = commandChanges
+        subscriptions.append(doc.subscribeRoot {
+            cache.observe($0)
+            changes.observe($0)
+        })
         saver = DocSaver { [weak self] in
             guard let self else { return false }
             guard SnapshotLease.isCurrent(self.chatId, self.leaseToken) else { return false }
@@ -262,9 +282,7 @@ final class SessionStore {
         subscriptions.append(localSub)
         connectIfReady()
         project()
-        // A relaunch mid-send: re-arm the attachment escorts for any of our
-        // still-pending commands whose bytes sit in the stash.
-        respawnEscorts()
+        // Initial projection re-arms any unadopted, live image attempts.
     }
 
     /// Registry projection hook (AppModel forwards the chat row's roomGen).
@@ -692,24 +710,41 @@ final class SessionStore {
         let cache = started ? entryCache : nil
         let generation = lifecycleGeneration
         let epoch = queueEpoch
+        let commandGeneration = commandChanges.current
+        let readLedger = commandGeneration != projectedCommandGeneration
         docJobs += 1
         Task { @MainActor [weak self] in
-            let (decoded, usage, asked, stop) = await Task.detached(priority: .userInitiated) {
+            let (decoded, usage, asked, stop, attempts) = await Task.detached(priority: .userInitiated) {
                 let ledger = doc.getList(id: "commands").getDeepValue().listValue ?? []
+                let attempts = readLedger ? Self.readAttempts(doc, deviceId: deviceId) : nil
                 return (Self.decodeEntries(from: doc, cache: cache), Self.contextUsage(from: doc),
                         QuestionOutcomes.commands(in: ledger),
-                        stopId.flatMap { ConfirmedStopOutcome.read(in: ledger, id: $0, deviceId: deviceId) })
+                        stopId.flatMap { ConfirmedStopOutcome.read(in: ledger, id: $0, deviceId: deviceId) },
+                        attempts)
             }.value
             self?.docJobs -= 1
             guard let self, !self.stopped,
                   self.lifecycleGeneration == generation else { return }
             self.projecting = false
             self.lastProjectionAt = .now()
+            let firstLedger = self.projectedCommandGeneration == nil
+            let latestLedger = self.commandChanges.current == commandGeneration && epoch == self.queueEpoch
+            if let attempts, latestLedger {
+                self.projectedCommandGeneration = commandGeneration
+                self.sendAttempts = attempts
+            } else if readLedger, !latestLedger {
+                self.projectPending = true
+            }
             if let decoded {
                 // A read from before a deferred write would undo what the
                 // queue already shows; that write projects again when it lands.
                 let current = epoch == self.queueEpoch && self.deferredWrites == 0
-                self.apply(decoded.entries, queue: current ? decoded.queue : self.queue)
+                self.apply(decoded.entries, queue: current ? decoded.queue : self.queue,
+                           restoreImages: attempts != nil && latestLedger)
+            }
+            if readLedger, latestLedger {
+                self.refreshImageAvailability()
+                if firstLedger { self.respawnEscorts(from: self.sendAttempts) }
             }
             if usage != self.contextUsage { self.contextUsage = usage }
             if asked != self.questionCommands { self.questionCommands = asked }
@@ -778,8 +813,11 @@ final class SessionStore {
     /// Moves when a deferred write starts or lands, so a projection can tell it
     /// read the queue from before one.
     @ObservationIgnored private var queueEpoch: UInt64 = 0
-    /// The commands as last read, for a view that can't wait for the doc.
-    @ObservationIgnored private var knownCommands: [LoroValue] = []
+    @ObservationIgnored private let commandChanges = CommandChanges()
+    @ObservationIgnored private var projectedCommandGeneration: UInt64?
+    /// Indexed by stable message ID; status ticks never read Loro or the stash.
+    private var sendAttempts: [String: SendAttempts] = [:]
+    private var missingImageRefs: [String: [String]] = [:]
 
     var docIsBusy: Bool { docJobs > 0 || deferredWrites > 0 }
 
@@ -816,24 +854,28 @@ final class SessionStore {
         return nil
     }
 
-    /// The commands once every write already asked for has landed, read off main.
-    private func readCommands() async -> [LoroValue] {
-        await deferredWriteTail?.value
-        let doc = self.doc
-        return await docJob { doc.getList(id: "commands").getDeepValue().listValue ?? [] }
-    }
-
     /// What a write the doc hasn't taken yet will make the queue.
     func showQueue(_ next: [QueuedMessage]) {
         if next != queue { queue = next }
     }
 
-    private func apply(_ decoded: [MessageEntry], queue decodedQueue: [QueuedMessage] = []) {
+    private func apply(_ decoded: [MessageEntry], queue decodedQueue: [QueuedMessage] = [],
+                       restoreImages: Bool) {
         entries = decoded
         if decodedQueue != queue { queue = decodedQueue }
         // Drop echoes the host has materialized.
         let ids = Set(entries.map(\.id))
         pendingSends.removeAll { ids.contains($0.messageId) }
+        if restoreImages {
+            let reflected = ids.union(pendingSends.map(\.messageId))
+            let recovered = sendAttempts.compactMap { id, attempts -> PendingSend? in
+                let latest = attempts.latest
+                guard !reflected.contains(id), !latest.refs.isEmpty,
+                      let prompt = latest.prompt else { return nil }
+                return PendingSend(messageId: id, text: prompt, at: attempts.firstIssuedAt, started: latest.issuedAt)
+            }.sorted { ($0.at, $0.messageId) < ($1.at, $1.messageId) }
+            pendingSends.append(contentsOf: recovered)
+        }
         revision &+= 1
         // If no transcript view is open, settle the parses now (off-main) so
         // the eventual open is memo hits all the way down.
@@ -1118,25 +1160,34 @@ final class SessionStore {
     /// the online bus). The host defers the command until every ref's bytes
     /// land, then rewrites the refs to absolute paths at dispatch. An image
     /// send no longer dies with a dead link.
+    @discardableResult
     func sendWithTransfers(prompt: String, chat: Chat, live: Bool,
                            transfers: [AttachmentTransfer],
-                           worktree: WorktreeSpec? = nil) {
-        // A closed gate refuses before any bytes are stashed or escorted:
-        // nothing would ever claim them.
-        guard remoteControlGate.maySubmit else { return }
-        // Stash bytes FIRST — before anything references them — so escorts
-        // survive a relaunch and retries can re-derive their transfers.
-        for transfer in transfers {
-            UploadStash.save(uploadId: transfer.uploadId, data: transfer.data)
+                           worktree: WorktreeSpec? = nil) -> Bool {
+        guard remoteControlGate.maySubmit, !stopped else { return false }
+        guard let batch = try? UploadStash.Batch(transfers) else { return false }
+        guard submitStagedImages(prompt: prompt, chat: chat, live: live, batch: batch, worktree: worktree) else {
+            batch.rollback()
+            return false
         }
-        let refs = transfers.map { UploadStash.pendingRef(uploadId: $0.uploadId, name: $0.name) }
+        return true
+    }
+
+    /// New chats prepare the batch before creating the chat row. Submission
+    /// takes ownership only on success; it never writes the image bytes again.
+    func submitStagedImages(prompt: String, chat: Chat, live: Bool,
+                            batch: UploadStash.Batch, worktree: WorktreeSpec? = nil) -> Bool {
+        guard remoteControlGate.maySubmit, !stopped else { return false }
+        let refs = batch.transfers.map { UploadStash.pendingRef(uploadId: $0.uploadId, name: $0.name) }
         let content = withAttachments(text: prompt, paths: refs)
-        if live {
-            sendSteer(prompt: content)
-        } else {
-            sendRun(prompt: content, chat: chat, attachments: refs, worktree: worktree)
+        guard live ? sendSteer(prompt: content)
+                   : sendRun(prompt: content, chat: chat, attachments: refs, worktree: worktree) else { return false }
+        for (ref, transfer) in zip(refs, batch.transfers) {
+            AttachmentImageCache.shared.seed(deviceId: chat.deviceId, path: ref,
+                                             name: transfer.name, data: transfer.data)
         }
-        spawnEscort(transfers: transfers)
+        if offline { batch.rollback() } else { spawnEscort(transfers: batch.transfers) }
+        return true
     }
 
     func sendInterrupt() {
@@ -1176,12 +1227,13 @@ final class SessionStore {
         let turnId = lastEntryId
         let issuedAt = nowMs()
         let expiresAt = issuedAt + commandDefaultTtlMs
-        knownCommands.append(.map(value: [
-            "issuedBy": .string(value: deviceId),
-            "status": .string(value: "pending"),
-            "expiresAt": .i64(value: expiresAt),
-            "payload": payloadValue,
-        ]))
+        if let attempt = SendAttempt([
+            "id": .string(value: id), "kind": .string(value: kind),
+            "issuedBy": .string(value: deviceId), "status": .string(value: "pending"),
+            "issuedAt": .i64(value: issuedAt), "expiresAt": .i64(value: expiresAt), "payload": payloadValue,
+        ], deviceId: deviceId) {
+            Self.record(attempt, in: &sendAttempts)
+        }
         writeDoc({ doc in
             do {
                 let map = try doc.getList(id: "commands").pushContainer(child: LoroMap())
@@ -1219,7 +1271,7 @@ final class SessionStore {
     /// (doc_host.rs nudge_remote_host). Fire-and-forget; the command is
     /// durable in the doc regardless.
     func nudgeHost() {
-        guard let hostDeviceId else { return }
+        guard !offline, let hostDeviceId else { return }
         Task { [config, chatId] in
             await config.nudge(deviceId: hostDeviceId, chatId: chatId)
         }
@@ -1262,6 +1314,7 @@ final class SessionStore {
     /// Success commits every upload and nudges the drain; the command stays
     /// durably queued in the doc no matter what happens here.
     private func spawnEscort(transfers: [AttachmentTransfer]) {
+        guard !offline else { return }
         let remaining = transfers.filter { !activeEscorts.contains($0.uploadId) }
         guard !remaining.isEmpty else { return }
         for transfer in remaining {
@@ -1282,6 +1335,7 @@ final class SessionStore {
                 do {
                     while let transfer = pending.first {
                         let doneBytes = totalBytes - pending.reduce(0) { $0 + $1.data.count }
+                        let host = self.hostDeviceId
                         _ = try await uploadAttachmentChunked(
                             relay: self.relayToHost(),
                             name: transfer.name, data: transfer.data,
@@ -1290,7 +1344,12 @@ final class SessionStore {
                                 (Double(doneBytes) + fraction * Double(transfer.data.count))
                                     / Double(totalBytes), 0.99)
                         }
-                        UploadStash.delete(uploadId: transfer.uploadId)
+                        let ref = UploadStash.pendingRef(uploadId: transfer.uploadId, name: transfer.name)
+                        if !self.stopped, let host,
+                           (try? UploadStash.recordCommit(host: host, ref: ref)) != nil,
+                           host == self.hostDeviceId {
+                            UploadStash.delete(uploadId: transfer.uploadId)
+                        }
                         pending.removeFirst()
                     }
                     self.nudgeHost()
@@ -1307,90 +1366,168 @@ final class SessionStore {
         }
     }
 
-    /// Re-derive escorts from the doc's own pending commands (retry taps,
-    /// app relaunch): scan our unexpired pending entries for pending:// refs
-    /// and re-push any whose bytes are still stashed. Idempotent — a re-push
-    /// re-commits the same file; the host's processed ledger keeps execution
-    /// exactly-once.
-    private func respawnEscorts() {
-        respawnEscorts(from: doc.getList(id: "commands").getDeepValue().listValue ?? [])
+    private struct SendAttempt: Sendable {
+        let messageId: String
+        let kind: String
+        let payload: [String: LoroValue]
+        let issuedAt: Int64
+        let expiresAt: Int64
+        let status: String
+        let refs: [String]
+        let prompt: String?
+
+        init?(_ row: [String: LoroValue], deviceId: String) {
+            guard row["issuedBy"]?.stringValue == deviceId,
+                  let kind = row["kind"]?.stringValue, kind == "run" || kind == "steer",
+                  let payload = row["payload"]?.mapValue,
+                  let id = payload["messageId"]?.stringValue, !id.isEmpty else { return nil }
+            self.messageId = id
+            self.kind = kind
+            self.payload = payload
+            issuedAt = row["issuedAt"]?.i64Value ?? 0
+            expiresAt = row["expiresAt"]?.i64Value ?? .max
+            status = row["status"]?.stringValue ?? "pending"
+            let request = payload["request"]?.mapValue
+            prompt = kind == "run" ? request?["prompt"]?.stringValue : payload["prompt"]?.stringValue
+            let listed = request?["attachments"]?.listValue?.compactMap(\.stringValue) ?? []
+            let trailer = prompt.map { parseUserMessageImages($0).attachments.map(\.path) } ?? []
+            var seen = Set<String>()
+            refs = (listed + trailer).filter { $0.hasPrefix(UploadStash.pendingRefPrefix) && seen.insert($0).inserted }
+        }
+
+        func canReissue(now: Int64) -> Bool {
+            status == "expired" || status == "rejected" || (status == "pending" && expiresAt <= now)
+        }
     }
 
-    private func respawnEscorts(from commands: [LoroValue]) {
-        guard !commands.isEmpty else { return }
-        let now = nowMs()
-        var transfers: [AttachmentTransfer] = []
-        var seen = Set<String>()
-        for value in commands {
-            guard let m = value.mapValue,
-                  m["status"]?.stringValue == "pending",
-                  m["issuedBy"]?.stringValue == config.deviceId,
-                  let payload = m["payload"]?.mapValue else { continue }
-            if let expires = m["expiresAt"]?.i64Value, expires <= now { continue }
-            var refs: [String] = []
-            if let request = payload["request"]?.mapValue,
-               let attachments = request["attachments"]?.listValue {
-                refs += attachments.compactMap(\.stringValue)
+    private struct SendAttempts: Sendable {
+        var latest: SendAttempt
+        var firstIssuedAt: Int64
+        var pendingUntil: Int64?
+        var pendingRefs: [String: Int64] = [:]
+        // An accepted attempt can be visible in the ledger before its echo.
+        var hasNonRetryableAttempt: Bool
+
+        func isLive(now: Int64) -> Bool { pendingUntil.map { now < $0 } ?? false }
+    }
+
+    nonisolated private static func record(_ attempt: SendAttempt, in index: inout [String: SendAttempts]) {
+        let id = attempt.messageId
+        var group = index[id] ?? SendAttempts(latest: attempt, firstIssuedAt: attempt.issuedAt,
+                                              hasNonRetryableAttempt: false)
+        if attempt.issuedAt >= group.latest.issuedAt { group.latest = attempt }
+        group.firstIssuedAt = min(group.firstIssuedAt, attempt.issuedAt)
+        if attempt.status == "pending" {
+            group.pendingUntil = max(group.pendingUntil ?? .min, attempt.expiresAt)
+            for ref in attempt.refs {
+                group.pendingRefs[ref] = max(group.pendingRefs[ref] ?? .min, attempt.expiresAt)
             }
-            if let prompt = payload["prompt"]?.stringValue {
-                refs += prompt.split(separator: "\n").compactMap { line in
-                    let trimmed = line.trimmingCharacters(in: .whitespaces)
-                    guard trimmed.hasPrefix("- \(UploadStash.pendingRefPrefix)") else { return nil }
-                    return String(trimmed.dropFirst(2))
-                }
-            }
-            for ref in refs {
-                guard let (uploadId, name) = UploadStash.parseRef(ref),
-                      seen.insert(uploadId).inserted,
-                      let data = UploadStash.load(uploadId: uploadId) else { continue }
-                transfers.append(AttachmentTransfer(uploadId: uploadId, name: name, data: data))
-            }
+        } else if !attempt.canReissue(now: attempt.issuedAt) {
+            group.hasNonRetryableAttempt = true
         }
-        guard !transfers.isEmpty else { return }
-        roomLog.info("chat2 \(self.chatId, privacy: .public): respawning \(transfers.count) attachment escort(s)")
+        index[id] = group
+    }
+
+    nonisolated private static func readAttempts(_ doc: LoroDoc, deviceId: String) -> [String: SendAttempts] {
+        var index: [String: SendAttempts] = [:]
+        for value in doc.getList(id: "commands").getDeepValue().listValue ?? [] {
+            guard let row = value.mapValue, let attempt = SendAttempt(row, deviceId: deviceId) else { continue }
+            record(attempt, in: &index)
+        }
+        return index
+    }
+
+    private func respawnEscorts(from attempts: [String: SendAttempts]) {
+        let now = nowMs()
+        let pending = Set(pendingSends.map(\.messageId))
+        var seen = Set<String>()
+        let refs = attempts.values.filter { pending.contains($0.latest.messageId) }.flatMap { group in
+            group.pendingRefs.compactMap { ref, expiry in expiry > now ? ref : nil }
+        }
+        let transfers = refs.compactMap { ref -> AttachmentTransfer? in
+            guard let (id, name) = UploadStash.parseRef(ref), !activeEscorts.contains(id),
+                  seen.insert(id).inserted, let data = UploadStash.load(uploadId: id) else { return nil }
+            return AttachmentTransfer(uploadId: id, name: name, data: data)
+        }
         spawnEscort(transfers: transfers)
     }
 
-    /// The "Not delivered — tap to retry" affordance (doc_host.rs
-    /// retry_delivery): restart the grace clock so the surface returns to
-    /// Sending/Queued, re-issue dead attempts, kick the room on fresh
-    /// backoff, nudge the host, and re-derive attachment escorts from the
-    /// still-pending refs (a re-issued command's refs are included).
+    func undeliverableSends(now: Int64) -> Set<String> {
+        Set(pendingSends.compactMap { send in
+            guard let attempts = sendAttempts[send.messageId] else { return send.messageId }
+            return attempts.isLive(now: now) || attempts.hasNonRetryableAttempt ? nil : send.messageId
+        })
+    }
+
+    private func unavailableRefs(_ refs: [String], requireReadable: Bool = false) -> [String] {
+        refs.filter { ref in
+            guard let (id, _) = UploadStash.parseRef(ref) else { return true }
+            if let hostDeviceId, UploadStash.hasCommit(host: hostDeviceId, ref: ref) { return false }
+            return requireReadable ? UploadStash.load(uploadId: id) == nil : !UploadStash.hasBytes(uploadId: id)
+        }
+    }
+
+    private func refreshImageAvailability() {
+        var unavailable: [String: [String]] = [:]
+        for send in pendingSends {
+            if let refs = sendAttempts[send.messageId]?.latest.refs, !refs.isEmpty {
+                let missing = unavailableRefs(refs)
+                if !missing.isEmpty { unavailable[send.messageId] = missing }
+            }
+        }
+        if unavailable != missingImageRefs { missingImageRefs = unavailable }
+    }
+
+    struct ImageRecovery: Identifiable {
+        var id: String { messageId }
+        let messageId: String
+        let refs: [String]
+    }
+
+    func imageRecovery(now: Int64) -> ImageRecovery? {
+        guard !missingImageRefs.isEmpty else { return nil }
+        for send in pendingSends {
+            guard let refs = missingImageRefs[send.messageId], let attempts = sendAttempts[send.messageId],
+                  !attempts.isLive(now: now), !attempts.hasNonRetryableAttempt,
+                  attempts.latest.canReissue(now: now) else { continue }
+            return ImageRecovery(messageId: send.messageId, refs: refs)
+        }
+        return nil
+    }
+
+    var retryAllowed: Bool { remoteControlGate.maySubmit && !stopped }
+    @ObservationIgnored private var retryQueued = false
+
+    /// A user retry may wait behind a doc import. Coalesce taps, then check
+    /// both the ledger and the landed messages before appending anything.
     func retryDelivery() {
+        guard retryAllowed, !retryQueued else { return }
+        kickRoom()
+        nudgeHost()
+        if docIsBusy {
+            retryQueued = true
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                defer { self.retryQueued = false }
+                while self.docIsBusy && self.retryAllowed {
+                    try? await Task.sleep(for: .milliseconds(25))
+                }
+                self.retryWhenIdle()
+            }
+        } else {
+            retryWhenIdle()
+        }
+    }
+
+    private func retryWhenIdle() {
+        guard retryAllowed, !docIsBusy else { return }
+        reissueDeadSends()
         let now = nowMs()
-        for ix in pendingSends.indices {
+        for ix in pendingSends.indices where sendAttempts[pendingSends[ix].messageId]?.isLive(now: now) == true {
             pendingSends[ix].started = now
         }
         revision &+= 1
-        guard !docIsBusy else {
-            kickRoom()
-            nudgeHost()
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                self.reissueDeadSends(from: await self.readCommands())
-                self.respawnEscorts(from: await self.readCommands())
-            }
-            return
-        }
-        reissueDeadSends()
-        kickRoom()
-        nudgeHost()
-        respawnEscorts()
-    }
-
-    /// Pending sends no command can run any more (#413): none of this
-    /// device's attempts for the message is still pending and unexpired. A
-    /// missed delivery deadline is not one of these; the host can adopt a
-    /// pending command at any time until it expires.
-    func undeliverableSends(now: Int64) -> Set<String> {
-        guard !pendingSends.isEmpty else { return [] }
-        // A view asks this while it renders, so it never waits for the doc: a
-        // rejection read a moment late is fine, a hung frame isn't.
-        if !docIsBusy {
-            knownCommands = doc.getList(id: "commands").getDeepValue().listValue ?? []
-        }
-        return Self.undeliverable(pending: pendingSends.map(\.messageId), commands: knownCommands,
-                                  deviceId: config.deviceId, now: now)
+        respawnEscorts(from: sendAttempts)
     }
 
     nonisolated static func undeliverable(pending: [String], commands: [LoroValue],
@@ -1417,47 +1554,119 @@ final class SessionStore {
     /// dedupes by message id). One re-issue per message (latest attempt);
     /// a live pending unexpired attempt for the same message skips it.
     func reissueDeadSends() {
-        reissueDeadSends(from: doc.getList(id: "commands").getDeepValue().listValue ?? [])
+        guard retryAllowed, !docIsBusy else { return }
+        let landed = landedMessageIds()
+        sendAttempts = Self.readAttempts(doc, deviceId: deviceId)
+        let now = nowMs()
+        let candidates = sendAttempts.values.filter {
+            !landed.contains($0.latest.messageId) && !$0.hasNonRetryableAttempt && !$0.isLive(now: now)
+                && $0.latest.canReissue(now: now)
+        }
+        for group in candidates {
+            let attempt = group.latest
+            guard unavailableRefs(attempt.refs, requireReadable: true).isEmpty,
+                  let payload = LoroValue.map(value: attempt.payload).jsonObject as? [String: Any] else { continue }
+            queueCommand(kind: attempt.kind, payload: payload)
+        }
+        refreshImageAvailability()
     }
 
-    private func reissueDeadSends(from commands: [LoroValue]) {
-        guard !commands.isEmpty else { return }
-        let landed = Set(entries.map(\.id))
-        let now = nowMs()
-        struct DeadAttempt {
-            var kind: String
-            var payload: [String: Any]
-            var issuedAt: Int64
-            var oldId: String
+    /// Consult the live document on an explicit retry: a remote echo can have
+    /// arrived since the last transcript frame. Read only the ID of each row.
+    private func landedMessageIds() -> Set<String> {
+        let rows: (UInt32, (UInt32) -> ValueOrContainer?)
+        if case .container(.root(_, .movableList))? = doc.getValue().mapValue?["messages"] {
+            let list = doc.getMovableList(id: "messages")
+            rows = (list.len(), { list.get(index: $0) })
+        } else {
+            let list = doc.getList(id: "messages")
+            rows = (list.len(), { list.get(index: $0) })
         }
-        var latestDead: [String: DeadAttempt] = [:]
-        var liveMessageIds: Set<String> = []
-        for value in commands {
-            guard let m = value.mapValue,
-                  m["issuedBy"]?.stringValue == config.deviceId,
-                  let kind = m["kind"]?.stringValue, kind == "run" || kind == "steer",
-                  let id = m["id"]?.stringValue,
-                  let payload = m["payload"]?.mapValue,
-                  let messageId = payload["messageId"]?.stringValue,
-                  !landed.contains(messageId) else { continue }
-            let status = m["status"]?.stringValue ?? "pending"
-            let expired = (m["expiresAt"]?.i64Value).map { $0 <= now } ?? false
-            if status == "pending", !expired {
-                liveMessageIds.insert(messageId)
-                continue
+        return Set((0..<rows.0).compactMap { index in
+            let item = rows.1(index)
+            return item?.asLoroMap()?.get(key: "id")?.asValue()?.stringValue
+                ?? item?.asValue()?.mapValue?["id"]?.stringValue
+        })
+    }
+
+    #if DEBUG
+    func seedMissingImageFixture() {
+        let ref = UploadStash.pendingRef(uploadId: UUID().uuidString, name: "synthetic.png")
+        let payload: [String: Any] = ["kind": "steer", "messageId": "synthetic-image-send",
+                                      "prompt": withAttachments(text: "Review the synthetic image", paths: [ref])]
+        if let row = try? doc.getList(id: "commands").pushContainer(child: LoroMap()) {
+            try? row.insert(key: "kind", v: "steer")
+            try? row.insert(key: "issuedBy", v: deviceId)
+            try? row.insert(key: "status", v: "expired")
+            try? row.insert(key: "issuedAt", v: nowMs() - commandDefaultTtlMs)
+            try? row.insert(key: "payload", v: LoroValue.fromJSON(payload))
+            doc.commit()
+        }
+        project()
+    }
+    #endif
+
+    enum ImageRecoveryError: LocalizedError {
+        case unavailable, count(Int), staging
+
+        var errorDescription: String? {
+            switch self {
+            case .unavailable: "This send changed or sending is unavailable. Check its status and try again."
+            case .count(let count): "Choose \(count) replacement image(s). The message has not been resent."
+            case .staging: "Couldn't save the replacement images on this iPhone. The message has not been resent."
             }
-            guard status == "rejected" || status == "expired"
-                || (status == "pending" && expired) else { continue }
-            let issuedAt = m["issuedAt"]?.i64Value ?? 0
-            if let existing = latestDead[messageId], existing.issuedAt >= issuedAt { continue }
-            guard let object = LoroValue.map(value: payload).jsonObject as? [String: Any] else { continue }
-            latestDead[messageId] = DeadAttempt(kind: kind, payload: object,
-                                                issuedAt: issuedAt, oldId: id)
         }
-        for (messageId, attempt) in latestDead where !liveMessageIds.contains(messageId) {
-            roomLog.info("chat2 \(self.chatId, privacy: .public): retry re-issues a dead send attempt (old=\(attempt.oldId, privacy: .public))")
-            queueCommand(kind: attempt.kind, payload: attempt.payload)
+    }
+
+    /// Reattach to the original message, never the composer draft. Revalidate
+    /// after the picker returns and change both the prompt trailer and the
+    /// structured Run attachments without rewriting the user's text.
+    func recoverImages(_ recovery: ImageRecovery, transfers: [AttachmentTransfer]) throws {
+        guard retryAllowed, !docIsBusy, !landedMessageIds().contains(recovery.messageId),
+              let group = Self.readAttempts(doc, deviceId: deviceId)[recovery.messageId],
+              !group.isLive(now: nowMs()), !group.hasNonRetryableAttempt,
+              group.latest.canReissue(now: nowMs()),
+              let prompt = group.latest.prompt,
+              unavailableRefs(group.latest.refs, requireReadable: true) == recovery.refs,
+              !recovery.refs.isEmpty,
+              var payload = LoroValue.map(value: group.latest.payload).jsonObject as? [String: Any] else {
+            throw ImageRecoveryError.unavailable
         }
+        guard transfers.count == recovery.refs.count else { throw ImageRecoveryError.count(recovery.refs.count) }
+        let newRefs = transfers.map { UploadStash.pendingRef(uploadId: $0.uploadId, name: $0.name) }
+        let replacements = Dictionary(uniqueKeysWithValues: zip(recovery.refs, newRefs))
+        let header = "\n\nAttached images (local files — open them to view):\n"
+        var content = prompt
+        if let range = prompt.range(of: header, options: .backwards) {
+            let tail = prompt[range.upperBound...].components(separatedBy: "\n").map { line -> String in
+                guard line.hasPrefix("- "), let replacement = replacements[String(line.dropFirst(2))] else { return line }
+                return "- \(replacement)"
+            }
+            content = String(prompt[..<range.upperBound]) + tail.joined(separator: "\n")
+        }
+        if group.latest.kind == "run", var request = payload["request"] as? [String: Any] {
+            let refs = request["attachments"] as? [String] ?? []
+            request["attachments"] = refs.map { replacements[$0] ?? $0 }
+            request["prompt"] = content
+            payload["request"] = request
+        } else {
+            payload["prompt"] = content
+        }
+        guard let batch = try? UploadStash.Batch(transfers) else { throw ImageRecoveryError.staging }
+        queueCommand(kind: group.latest.kind, payload: payload)
+        if let ix = pendingSends.firstIndex(where: { $0.messageId == recovery.messageId }) {
+            let old = pendingSends[ix]
+            pendingSends[ix] = PendingSend(messageId: old.messageId, text: content, at: old.at, started: nowMs())
+        }
+        if let hostDeviceId {
+            for (ref, transfer) in zip(newRefs, transfers) {
+                AttachmentImageCache.shared.seed(deviceId: hostDeviceId, path: ref, name: transfer.name, data: transfer.data)
+            }
+        }
+        refreshImageAvailability()
+        spawnEscort(transfers: batch.transfers)
+        respawnEscorts(from: sendAttempts)
+        revision &+= 1
     }
 }
 

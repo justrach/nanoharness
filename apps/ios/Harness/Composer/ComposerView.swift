@@ -1348,7 +1348,7 @@ struct ComposerView: View {
         defer { recheckAfterSend() }
 
         if staged.isEmpty && stagedFiles.isEmpty {
-            Perf.measure(PerfSpan.sendApply) { deliver(content: prompt, paths: []) }
+            guard Perf.measure(PerfSpan.sendApply, { deliver(content: prompt, paths: []) }) else { return }
             mentionIndex.clear()
             clearDraft(matching: submittedText)
             return
@@ -1364,16 +1364,12 @@ struct ComposerView: View {
                 AttachmentTransfer(uploadId: UUID().uuidString.lowercased(),
                                    name: $0.name, data: $0.data)
             }
-            for (transfer, att) in zip(transfers, staged) {
-                // Seed under the pending ref — the echo's thumbnail renders
-                // from local bytes while the upload crosses the relay.
-                AttachmentImageCache.shared.seed(
-                    deviceId: chat.deviceId,
-                    path: UploadStash.pendingRef(uploadId: transfer.uploadId, name: transfer.name),
-                    name: att.name, data: att.data)
+            guard store.sendWithTransfers(prompt: prompt, chat: chat, live: runLive, transfers: transfers) else {
+                uploadError = store.remoteControlGate.refusal
+                    ?? "Couldn't save the images on this iPhone. Your draft is still here; try Send again."
+                return
             }
-            store.sendWithTransfers(prompt: prompt, chat: chat, live: runLive,
-                                    transfers: transfers)
+            uploadError = nil
             attachments = []
             mentionIndex.clear()
             clearDraft(matching: submittedText)
@@ -1436,7 +1432,7 @@ struct ComposerView: View {
                 if !imagePaths.isEmpty {
                     content = withAttachments(text: content, paths: imagePaths)
                 }
-                deliver(content: content, paths: imagePaths)
+                guard deliver(content: content, paths: imagePaths) else { return }
                 attachments = []
                 fileAttachments = []
                 mentionIndex.clear()
@@ -1463,17 +1459,20 @@ struct ComposerView: View {
         steerOverride ?? MessageQueue.defaultSteersNow(harness: harness, model: currentModel.id)
     }
 
-    private func deliver(content: String, paths: [String]) {
+    private func deliver(content: String, paths: [String]) -> Bool {
+        let accepted: Bool
         // Active-turn messages steer into the live turn on Codex / GPT-6.0+ or
         // when toggled to Steer, and wait in the queue otherwise (#787).
         if runLive {
             let queueText = model.hostSupportsCleanQueueAttachmentText(chat)
                 ? MessageQueue.visibleText(content, attachments: paths)
                 : content
-            store.enqueueMessage(text: queueText, attachments: paths, holdForTurnEnd: !effectiveSteersNow)
+            accepted = store.enqueueMessage(text: queueText, attachments: paths, holdForTurnEnd: !effectiveSteersNow) != nil
         } else {
-            store.sendRun(prompt: content, chat: chat, attachments: paths)
+            accepted = store.sendRun(prompt: content, chat: chat, attachments: paths)
         }
+        uploadError = accepted ? nil : (store.remoteControlGate.refusal ?? "Couldn't send. Your draft is still here.")
+        return accepted
     }
 
     private var isQueueSteeringDemo: Bool {
