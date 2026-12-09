@@ -1143,6 +1143,17 @@ final class SessionStore {
         ])
     }
 
+    /// Cancel question: one `dismissInput` command in the ledger, as this
+    /// phone, through the same write as an answer (#423). The host writes its
+    /// status beside it, which the question card reads. Never for an MCP
+    /// server proposal, which only its host may close.
+    func dismissInput(requestId: String) {
+        guard McpProposalPhone.phoneCanAnswer(requestId: requestId,
+                                              questions: QuestionOutcomes.inputPart(requestId, in: entries)?.questions ?? [])
+        else { return }
+        queueCommand(kind: "dismissInput", payload: ["kind": "dismissInput", "requestId": requestId])
+    }
+
     /// schema.rs queue_command, field for field.
     private func queueCommand(kind: String, payload: [String: Any]) {
         let id = UUID().uuidString.lowercased()

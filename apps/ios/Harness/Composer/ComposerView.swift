@@ -1557,7 +1557,7 @@ struct QuestionPanel: View {
     @State private var promptHeight: CGFloat = 0
     @State private var submittedSummary: [(header: String, labels: [String])]?
     /// What this panel sent and when, until the ledger shows it (QuestionOutcomes).
-    @State private var sentHere: (requestId: String, kind: QuestionCommandKind, at: Int64)?
+    @State private var sentHere: QuestionPanelSend?
     @FocusState private var typing: Bool
     @Environment(\.verticalSizeClass) private var verticalSizeClass
 
@@ -1602,14 +1602,7 @@ struct QuestionPanel: View {
     /// The host's outcome for what this device sent, read from the ledger; waiting while a send
     /// from this panel hasn't reached the ledger yet. Nil when nothing was sent.
     private func shownOutcome(now: Int64) -> QuestionOutcome? {
-        if let sentHere, sentHere.requestId == requestId, (sent?.issuedAt ?? .min) < sentHere.at {
-            let pending = LedgerQuestionCommand(id: "", kind: sentHere.kind, requestId: requestId, issuedBy: "",
-                                                issuedAt: sentHere.at, expiresAt: nil, status: "pending",
-                                                resolution: nil, labels: [])
-            return QuestionOutcomes.outcome(for: pending, questionOpen: true, host: hostName, now: now)
-        }
-        guard let sent else { return nil }
-        return QuestionOutcomes.outcome(for: sent, questionOpen: true, host: hostName, now: now)
+        QuestionOutcomes.shown(requestId: requestId, sentHere: sentHere, sent: sent, host: hostName, now: now)
     }
 
     /// "Catalog source: Local device": the answer that was sent.
@@ -1626,13 +1619,12 @@ struct QuestionPanel: View {
     /// The answer given back, ready to send again: picks restored when the panel has none
     /// (after a relaunch, say). A typed answer comes back as typed.
     private func restoreSent() {
-        guard let sent, sent.kind == .answer, questions.count == 1, let question = questions.first,
-              picked[question.id, default: []].isEmpty, (typed[question.id] ?? "").isEmpty,
-              !sent.labels.isEmpty else { return }
-        if sent.labels.allSatisfy(question.options.contains) {
-            picked[question.id] = Set(sent.labels)
-        } else {
-            typed[question.id] = sent.labels.joined(separator: ", ")
+        guard questions.count == 1, let question = questions.first,
+              picked[question.id, default: []].isEmpty, (typed[question.id] ?? "").isEmpty else { return }
+        switch QuestionOutcomes.refill(sent, into: question) {
+        case .picked(let labels)?: picked[question.id] = labels
+        case .typed(let text)?: typed[question.id] = text
+        case nil: break
         }
     }
 
@@ -1770,6 +1762,7 @@ struct QuestionPanel: View {
                 .strokeBorder(isPicked ? ink(0.16) : .clear, lineWidth: 1))
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(isPicked ? .isSelected : [])
     }
 
     private func pick(question: UserInputQuestion, option: String) {
@@ -1797,7 +1790,7 @@ struct QuestionPanel: View {
     private func dismissQuestion() {
         autoAdvanceTask?.cancel()
         typing = false
-        sentHere = (requestId, .dismiss, nowMs())
+        sentHere = QuestionPanelSend(requestId: requestId, kind: .dismiss, at: nowMs())
         if let onDismiss {
             onDismiss()
         } else {
@@ -1823,7 +1816,7 @@ struct QuestionPanel: View {
             (header: q.header.isEmpty ? q.question : q.header, labels: ans.labels)
         }
         typing = false
-        sentHere = (requestId, .answer, nowMs())
+        sentHere = QuestionPanelSend(requestId: requestId, kind: .answer, at: nowMs())
         respond(requestId, answers)
     }
 }

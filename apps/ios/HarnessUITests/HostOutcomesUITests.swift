@@ -71,6 +71,16 @@ final class HostOutcomesUITests: XCTestCase {
         capture("question-outcome-rejected")
     }
 
+    /// HB-19: the answer given back comes back picked, so VoiceOver reads it as selected and Submit sends it again.
+    func testARejectedAnswerComesBackPicked() {
+        launch(["-demo-question-ledger", "rejected"])
+        let local = option("Local device")
+        XCTAssertTrue(local.waitForExistence(timeout: 8))
+        XCTAssertTrue(local.isSelected, "the answer given back is picked again")
+        XCTAssertFalse(option("Space's device").isSelected)
+        XCTAssertTrue(app.buttons["Submit"].isEnabled, "ready to send again")
+    }
+
     /// UI-3: an applied answer reads Answered, from the ledger, after a relaunch.
     func testAnAppliedAnswerReadsAnsweredAfterARelaunch() {
         launch(["-demo-question-ledger", "applied"])

@@ -260,6 +260,45 @@ enum QuestionOutcomes {
         }
         return "Answered on another device"
     }
+
+    /// The card the question panel shows: the host's word on this device's
+    /// newest command in the ledger, or waiting while a send from this panel
+    /// isn't in the ledger yet. That wait ends when the command would have
+    /// expired, so a send that never reached the ledger is given back rather
+    /// than waiting while the panel lives. Nil when nothing was sent for `requestId`.
+    static func shown(requestId: String, sentHere: QuestionPanelSend?, sent: LedgerQuestionCommand?,
+                      host: String, now: Int64) -> QuestionOutcome? {
+        if let sentHere, sentHere.requestId == requestId, (sent?.issuedAt ?? .min) < sentHere.at {
+            let pending = LedgerQuestionCommand(id: "", kind: sentHere.kind, requestId: requestId, issuedBy: "",
+                                                issuedAt: sentHere.at, expiresAt: sentHere.at + commandDefaultTtlMs,
+                                                status: "pending", resolution: nil, labels: [])
+            return outcome(for: pending, questionOpen: true, host: host, now: now)
+        }
+        guard let sent else { return nil }
+        return outcome(for: sent, questionOpen: true, host: host, now: now)
+    }
+
+    /// What a given-back answer puts back in the panel: its options picked
+    /// when each label is one, otherwise the labels as typed text. Nil when
+    /// there is nothing to put back.
+    static func refill(_ sent: LedgerQuestionCommand?, into question: UserInputQuestion) -> QuestionRefill? {
+        guard let sent, sent.kind == .answer, !sent.labels.isEmpty else { return nil }
+        if sent.labels.allSatisfy(question.options.contains) { return .picked(Set(sent.labels)) }
+        return .typed(sent.labels.joined(separator: ", "))
+    }
+}
+
+/// What the question panel sent and when, until the ledger shows it.
+struct QuestionPanelSend: Equatable, Sendable {
+    var requestId: String
+    var kind: QuestionCommandKind
+    var at: Int64
+}
+
+/// A given-back answer, ready to send again.
+enum QuestionRefill: Equatable, Sendable {
+    case picked(Set<String>)
+    case typed(String)
 }
 
 // MARK: - MCP server proposals

@@ -117,6 +117,103 @@ on the phone; they are outside this change.
 | UI-4 | Opens a proposal (`-demo-mcp-proposal open`), Light then Dark | `mcp-proposal-card` names notes-mcp and "Only MacBook Pro can add this server"; no Add, Don't add or answer field | `testAProposalIsReadOnlyOnThePhoneAndNamesTheHost` |
 | UI-5 | Opens a declined proposal at the largest accessibility text size | "Not added: declined on MacBook Pro", no host-only line, fits the width | `testADecidedProposalShowsTheHostsOutcomeAtTheLargestTextSize` |
 
+### Breaker (agent three)
+
+Rows the mutation and attack passes added. Unit tests are in
+`apps/ios/HarnessTests/HostOutcomesBreakerTests.swift`; HB-19 is in
+`HostOutcomesUITests.swift`. "Kills" names the mutant (see "Mutation pass"
+below) the row's test was written for; "Defect" rows failed on the
+implementer's commit and pass with the fix.
+
+| Id | The user or caller | Then | Layer | Test |
+|---|---|---|---|---|
+| HB-1 | Two of this device's commands share an `issuedAt` | The later in the ledger decides, for the card and the chip (kills M12) | rule | `testOnATieTheLaterCommandInTheLedgerDecides` |
+| HB-2 | An answer to two questions | Every question's labels are kept, in order (kills M15) | decode | `testAnAnswerToSeveralQuestionsKeepsEveryLabel` |
+| HB-3 | The ledger shows the panel's send, in the same millisecond, refused | The host's refusal shows, never a lasting "Waiting" (kills M41, M42) | rule | `testTheLedgersWordReplacesThePanelsOwnRecordOfASend` |
+| HB-4 | The panel sent again after an older refusal | Waiting for the new send | rule | `testASendTheLedgerDoesntShowYetWaitsOverAnOlderOutcome` |
+| HB-5 | The panel's record is for another question | It never decides this one | rule | `testAPanelSendForAnotherQuestionDoesntDecide` |
+| HB-6 | **Defect:** a send never reaches the ledger (its write failed) | It used to read "Waiting" with the options hidden for the panel's life; it now expires as its ledger row would and is given back | rule | `testASendThatNeverReachesTheLedgerIsGivenBackAtItsExpiry` |
+| HB-7 | An answer is given back | Its options come back picked, anything else as typed text; a dismissal or nothing puts nothing back | rule | `testAGivenBackAnswerRefillsThePanelAsSent` |
+| HB-8 | `SessionStore.respondInput` for a proposal | Nothing is written; an ordinary question still is (kills M37) | state | `testTheStoreNeverWritesAnAnswerToAProposal` |
+| HB-9 | Cancel question on a proposal | Nothing is written and no relay is opened (kills M38) | state | `testCancelQuestionNeverDismissesAProposal` |
+| HB-10 | The phone sends an answer | `SessionStore.questionCommands` shows it at once, pending, as this phone (kills M39) | state | `testASentAnswerIsInTheStoresLedgerAtOnce` |
+| HB-11 | A propose call has text but hasn't finished | Never added (kills M27) | view model | `testAProposeCallsOutputCountsOnlyOnceTheCallFinished` |
+| HB-12 | Two propose calls in one turn | The one next to the question is its result (kills M28) | view model | `testTheProposeCallNearestTheQuestionIsItsResult` |
+| HB-13 | A tool named `mcp____propose_mcp_server` | Not the propose tool (kills M29) | rule | `testAnEmptyServerNameIsNotTheProposeTool` |
+| HB-14 | A 4000-character output | Kept as 1024 scalars, marked cut (kills M35) | decode | `testALongOutputIsKeptShortAndMarkedCut` |
+| HB-15 | A cut output whose kept start reads `[exit code 1]` | Failed, never No match (kills M32) | decode | `testACutOutputIsNeverNoMatch` |
+| HB-16 | **Defect (#423):** Cancel question | One `dismissInput` in the ledger as this phone, through `SessionStore`'s write; no direct `QueueCommand`. Before: the ledger write plus an unattributed relay call whose refusal was dropped, or, where admitted, a second dismissal | state | `testCancelQuestionGoesOnceThroughTheLedgerAndNeverAsADirectCall` |
+| HB-17 | **Defect:** a Duo tool strip with one blocked, one no-match and one failed command | Chips "1 blocked", "1 no match", "1 failed", only the last in danger, as its VoiceOver summary says. Before: "3 failed" in danger | view model | `testTheDuoToolStripCountsBlockedAndNoMatchApartFromFailures` |
+| HB-18 | **Defect:** the same commands in the Duo's Inspect terminal | "blocked", "no match", and "failed" only for the failure. Before: all three "failed" in danger | view model | `testTheDuoInspectTerminalNamesEachOutcome` |
+| HB-19 | Opens the chat with its answer rejected | "Local device" comes back selected (VoiceOver reads it so; the option rows now carry the selected trait) and Submit is enabled (kills M44) | UI | `testARejectedAnswerComesBackPicked` |
+
+## Mutation pass (breaker)
+
+Each mutant was compiled in behind a run-time switch (mutant schemata, never
+committed), so one build served all of them: the unit-level ones ran in one
+process against `HostOutcomesTests`, the `testHostOutcomes…` cases of
+`ParityTests`, `DuoChatTests`, `DuoInspectTests` and
+`ComposerMentionsAndQuestionsTests`; M43 and M44 ran `HostOutcomesUITests`.
+M01 to M05 were also run one build each as a cross-check, with the same
+verdicts. **Of 44 mutants of the implementation (M01 to M44), the first
+tests killed 31 and 13 survived. Each survivor now has a test, and all 44 are
+killed.** M46 to M48 mutate the breaker's own fixes; each is killed by the
+test that showed its defect.
+
+| Mutant | Change | First tests | Now killed by |
+|---|---|---|---|
+| M01 | No status reads applied | killed (parity) | |
+| M02 | An unknown status reads Answered | killed (parity) | |
+| M03 | Expiry at exactly `now` still pending | killed (parity) | |
+| M04 | Expiry ignored | killed | |
+| M05 | Applied answer and applied Cancel swap words | killed | |
+| M06 | A refusal after the question closed is given back | killed | |
+| M07 | A rejected answer reads Answered | killed | |
+| M08 | The host's reason keeps its full stop | killed (parity) | |
+| M09 | Withdrawn reads "Another answer came first" | killed (parity) | |
+| M10 | Another device's command decides | killed (parity) | |
+| M11 | Another request's command decides | killed | |
+| M12 | On an `issuedAt` tie the earlier row wins | **survived** | HB-1 |
+| M13 | The oldest command wins | killed | |
+| M14 | A legacy row (kind only in the payload) is dropped | killed (parity) | |
+| M15 | Only the last answer's labels are kept | **survived** | HB-2 |
+| M16 | An open question's chip says who answered | killed (parity) | |
+| M17 | Any status counts as applied for the chip | killed | |
+| M18 | An applied Cancel reads Answered on the chip | killed (parity) | |
+| M19 | The chip always says Answered (here) | killed | |
+| M20 | The `mcp-proposal-` prefix no longer blocks an answer | killed | |
+| M21 | A proposal card under another id no longer blocks it | killed (parity) | |
+| M22 | "Added" marked as an error reads added | killed (parity) | |
+| M23 | An open proposal reads its result | killed | |
+| M24 | Declined reads added | killed | |
+| M25 | Unknown words read declined | killed (parity) | |
+| M26 | "The person added" anywhere reads added | killed (parity) | |
+| M27 | An unfinished propose call's text counts | **survived** | HB-11 |
+| M28 | The farthest propose call is the result | **survived** | HB-12 |
+| M29 | `mcp____propose_mcp_server` is the propose tool | **survived** | HB-13 |
+| M30 | "Only MacBook Pro can add…" stays once decided | killed | |
+| M31 | Blocked and No match drawn in danger | killed (parity) | |
+| M32 | A cut output can read No match | **survived** | HB-15 |
+| M33 | `tool denied (` no longer reads Blocked | killed (parity) | |
+| M34 | The host's name isn't trimmed | killed (parity) | |
+| M35 | A cut output loses its cut mark | **survived** | HB-14, HB-15 |
+| M36 | Duo Approve answers a proposal | killed | |
+| M37 | `SessionStore.respondInput` sends to a proposal | **survived** | HB-8 |
+| M38 | `AppModel.dismissInput` dismisses a proposal | **survived** | HB-9 (the store now guards too; the demo path still tells them apart) |
+| M39 | No ledger re-read after the phone's own write | **survived** | HB-10, HB-16 |
+| M40 | A proposal gets an answer card | killed | |
+| M41 | The panel's record wins a same-millisecond tie with the ledger | **survived** | HB-3 |
+| M42 | The panel's record wins over the ledger (an optimistic state survives a refusal) | **survived** | HB-3 |
+| M43 | The options show under an applied answer | killed (UI-3) | |
+| M44 | A given-back answer isn't refilled | **survived** | HB-19 |
+| M46 | The panel's record never expires (HB-6's fix undone) | **survived** | HB-6 |
+| M47 | The Duo strip counts every error as failed (HB-17's fix undone) | **survived** | HB-17 |
+| M48 | The Duo terminal marks every error failed (HB-18's fix undone) | **survived** | HB-18 |
+
+M41, M42 and M44 lived in the panel view, where no unit test reaches; the
+breaker pulled the panel's rule into `QuestionOutcomes.shown` and
+`QuestionOutcomes.refill` (no behaviour change) so a test can call them.
+
 ## Stubs and fixtures added
 
 - `apps/ios/Harness/Models/HostOutcomes.swift`: `QuestionCommandKind`,

@@ -517,49 +517,12 @@ extension AppModel {
             return
         }
 
-        if let store {
-            let commands = store.doc.getList(id: "commands")
-            let payload: [String: Any] = [
-                "kind": "dismissInput",
-                "requestId": requestId,
-            ]
-            do {
-                let map = try commands.pushContainer(child: LoroMap())
-                try map.insert(key: "id", v: UUID().uuidString.lowercased())
-                try map.insert(key: "kind", v: "dismissInput")
-                try map.insert(key: "payload", v: LoroValue.fromJSON(payload))
-                try map.insert(key: "issuedBy", v: store.deviceId)
-                try map.insert(key: "issuedAt", v: nowMs())
-                if let turnId = store.lastEntryId {
-                    try map.insert(key: "basedOn", v: LoroValue.map(value: [
-                        "turnId": .string(value: turnId),
-                        "frontier": .null,
-                    ]))
-                }
-                try map.insert(key: "expiresAt", v: nowMs() + commandDefaultTtlMs)
-                try map.insert(key: "status", v: "pending")
-                store.doc.commit()
-            } catch {}
-            store.refreshQuestionCommands()
-            store.nudgeHost()
-        }
-
-        if let workspace {
-            let relay = workspace.relay(for: deviceId)
-            Task {
-                struct Reply: Decodable { var commandId: String? }
-                let _: Reply? = try? await relay.call(
-                    method: "QueueCommand",
-                    params: [
-                        "chatId": chatId,
-                        "command": [
-                            "kind": "dismissInput",
-                            "requestId": requestId,
-                        ],
-                    ]
-                )
-            }
-        }
+        // The ledger is the one route (#423). The host reads who asked from the
+        // row and writes its answer beside it, where the question card shows it.
+        // A direct QueueCommand sent as well named no device, so the host
+        // refused it and the refusal was dropped; where it was let through (a
+        // cloud sandbox host), it ran as a second dismissal of the same question.
+        store?.dismissInput(requestId: requestId)
     }
 
     private func resolveDemoInput(store: SessionStore, chatId: String, requestId: String) {
