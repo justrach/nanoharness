@@ -1713,6 +1713,70 @@ impl Repos {
         Ok(())
     }
 
+    /// Graff's tree branches (`worktree-<name>`) in the checkout at `root`,
+    /// by tree name, each with the folder that has it checked out when that
+    /// folder still exists (a registration whose folder was deleted by hand
+    /// counts as no checkout).
+    pub async fn graff_tree_branches(
+        &self,
+        root: &Path,
+    ) -> Result<HashMap<String, Option<String>>, EngineError> {
+        const PREFIX: &str = "refs/heads/worktree-";
+        let refs = self
+            .git(
+                &[
+                    "for-each-ref",
+                    "--format=%(refname)",
+                    "refs/heads/worktree-*",
+                ],
+                Some(root),
+            )
+            .await?;
+        let listed = self
+            .git(&["worktree", "list", "--porcelain"], Some(root))
+            .await?;
+        let mut checked_out = HashMap::new();
+        let mut path = None;
+        for line in listed.lines() {
+            if let Some(at) = line.strip_prefix("worktree ") {
+                path = Some(at.to_owned());
+            } else if let Some(branch) = line.strip_prefix("branch ")
+                && let Some(at) = path.take()
+                && Path::new(&at).exists()
+            {
+                checked_out.insert(branch.to_owned(), at);
+            }
+        }
+        Ok(refs
+            .lines()
+            .filter_map(|full| {
+                let name = full.strip_prefix(PREFIX)?;
+                Some((name.to_owned(), checked_out.get(full).cloned()))
+            })
+            .collect())
+    }
+
+    /// Check an existing `branch` out again at `path`, a linked worktree of
+    /// the checkout at `root` whose folder was removed. Never creates, moves
+    /// or resets a branch: the branch may hold a chat's only copy of its work.
+    pub async fn reattach_worktree(
+        &self,
+        root: &Path,
+        path: &Path,
+        branch: &str,
+    ) -> Result<(), EngineError> {
+        let _mutation = self.lock_worktree_mutations(root).await?;
+        // Forget the deleted folder's registration, which would otherwise
+        // keep the branch "checked out" there.
+        let _ = self.git(&["worktree", "prune"], Some(root)).await;
+        self.git(
+            &["worktree", "add", &path.to_string_lossy(), branch],
+            Some(root),
+        )
+        .await
+        .map(|_| ())
+    }
+
     // ── ListFolders ─────────────────────────────────────────────────────────
 
     /// One directory level (home by default): dotfiles hidden, directories first,

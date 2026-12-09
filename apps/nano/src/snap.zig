@@ -17,7 +17,10 @@
 //!      "openGitHub": true, "openGitHubRepository": true, // with "replies"
 //!      "steps": [{"press": "cmd+d"}, {"key": "tab"}, {"composer": "hey"}, {"type": "x"},
 //!                {"click": "visible text"}, {"clickAt": [x, y]},
+//!                {"clickPicture": [min_w, min_h]}, // the last raster picture at least that big
 //!                {"openURL": "harness://open/folder?path=%2F…"},
+//!                {"splitWith": "chat id"}, {"focusPane": 0}, {"fullScreen": true},
+//!                {"openGitHubLink": "https://github.com/o/r/issues/1"},
 //!                {"hover": [x, y]}, {"drag": [x1, y1, x2, y2]},
 //!                {"resize": [w, h]}, {"wait": 0.5},
 //!                {"expect": "text"}, {"expectNot": "text"},
@@ -186,6 +189,18 @@ pub fn main(init: std.process.Init) !void {
             t.clickText(s) catch return fail(n, "no text to click: {s}", .{s});
         } else if (workspaceStep(&t, &a, o) catch return fail(n, "step failed: {s}", .{"workspace step"})) {} else if (point(o, "clickAt")) |p| {
             t.click(p[0], p[1]);
+        } else if (point(o, "clickPicture")) |p| {
+            // The last raster picture drawn at least p[0] × p[1] (not an
+            // SVG icon): a picture in the transcript, wherever layout put it.
+            var at: ?ui.Rect = null;
+            for (t.ctx.nodes.items) |node| switch (node.content) {
+                .image => |img| if (!img.snap and img.source == .encoded and !std.mem.startsWith(u8, img.source.encoded, "<svg") and node.rect.w >= p[0] and node.rect.h >= p[1]) {
+                    at = node.rect;
+                },
+                else => {},
+            };
+            const r = at orelse return fail(n, "no picture at least {d} x {d}", .{ p[0], p[1] });
+            t.click(r.x + r.w / 2, r.y + r.h / 2);
         } else if (point(o, "hover")) |p| {
             t.moveTo(p[0], p[1]);
         } else if (o.get("scroll")) |v| {
@@ -663,6 +678,20 @@ fn workspaceStep(t: *ui.Tester, a: *App, o: json.ObjectMap) !bool {
     } else if (str(o, "paneTab")) |id| {
         a.addChatTab(false);
         a.openChat(id, null);
+    } else if (str(o, "splitWith")) |id| {
+        // ⌘D, then the chat opened in the new pane.
+        a.splitPane(.horizontal);
+        a.openChat(id, null);
+    } else if (o.get("focusPane")) |v| {
+        if (v != .integer or v.integer < 0) return error.BadPane;
+        a.focusPane(@intCast(v.integer));
+    } else if (str(o, "openGitHubLink")) |url| {
+        // A GitHub issue or pull request link clicked in the focused chat.
+        const target = @import("github_link.zig").parse(url) orelse return error.NotAGitHubLink;
+        @import("app_github_repository.zig").openLinked(a, target);
+    } else if (o.get("fullScreen")) |v| {
+        if (v != .bool) return error.BadFullScreen;
+        a.setFullScreen(v.bool);
     } else if (flag(o, "clickMic")) {
         const mic_svg = @import("icons_svg").get("microphone");
         const r = micButtonRect(t, mic_svg) orelse return error.NoMicButton;

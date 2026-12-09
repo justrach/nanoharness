@@ -20,6 +20,7 @@ const file_icons = @import("file_icons.zig");
 const card = @import("activity_card.zig");
 const images = @import("app_attachment_images.zig");
 const activateRow = @import("control_behavior.zig").activateIndex;
+const zoom_view = @import("view_image_zoom.zig");
 
 const Arrival = struct {
     row: state.Row = .{},
@@ -246,28 +247,17 @@ fn thumbFor(c: *ui.Context, image: ?*images.Image) ?Thumb {
 
 /// The thumbnail: filled to its 44 × 28 box with the picture cropped, never
 /// letterboxed, 4 px corners and a hairline edge drawn over the picture's own.
-fn drawThumb(c: *ui.Context, k: theme.Colors, t: Thumb) void {
+/// Returns its box's node, which an enlarged picture grows out of.
+fn drawThumb(c: *ui.Context, k: theme.Colors, t: Thumb) u32 {
     const box: ui.Size = .{ .w = card.thumb_w, .h = card.thumb_h };
     const holder = ui.div(c).row().size(box.w, box.h).rounded(card.thumb_radius).border(k.border).borderW(card.hairline).clip();
     defer holder.end();
-    _ = ui.image(c, .{ .key = t.key, .source = .{ .encoded = t.bytes }, .box = box, .radius = card.thumb_radius, .part = coverPart(t.natural, box) });
+    _ = ui.image(c, .{ .key = t.key, .source = .{ .encoded = t.bytes }, .box = box, .radius = card.thumb_radius, .part = @import("image_zoom.zig").coverPart(.{ .w = t.natural.w, .h = t.natural.h }, .{ .w = box.w, .h = box.h }) });
     // The edge on top of the pixels, so a picture's own border colours
     // can't hide it.
     const edge = ui.div(c).absolute().offset(0, 0).size(box.w, box.h).rounded(card.thumb_radius).border(k.border).borderW(card.hairline);
     edge.end();
-}
-
-/// The part of a picture of `natural` size that covers `box`, centred.
-fn coverPart(natural: ui.Size, box: ui.Size) [4]f32 {
-    if (!(natural.w > 0 and natural.h > 0 and box.w > 0 and box.h > 0)) return .{ 0, 0, 1, 1 };
-    const pic = natural.w / natural.h;
-    const want = box.w / box.h;
-    if (pic > want) {
-        const f = want / pic;
-        return .{ (1 - f) / 2, 0, (1 + f) / 2, 1 };
-    }
-    const f = pic / want;
-    return .{ 0, (1 - f) / 2, 1, (1 + f) / 2 };
+    return holder.index;
 }
 
 fn rowImpl(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, p: *const tr.Part, parent: ?[]const u8, arrival: Arrival) void {
@@ -296,6 +286,8 @@ fn rowImpl(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, p: *con
     const cwd = if (chat) |ch| ch.cwd else null;
     const picture_path = card.thumbnailPath(c.alloc(), cwd, &effective);
     const image = if (picture_path) |path| images.get(a, parent, path) else null;
+    // The turn's pictures, which Left and Right step through when enlarged.
+    const picture_group = std.hash.Wyhash.hash(0x1a6e, c.print("{s}/{s}", .{ parent orelse "", e.id }));
     // A path inside the chat's checkout opens in the side pane.
     const relative: ?[]const u8 = if (words.kind == .path and p.path.len > 0 and parent != null and a.selected != null and std.mem.eql(u8, a.selected.?, parent.?) and cwd != null)
         rules.workspacePath(c.alloc(), cwd.?, p.path)
@@ -441,7 +433,25 @@ fn rowImpl(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, p: *con
         if (thumb) |t| {
             const slot_thumb = ui.div(c).row().pl(card.meta_gap).itemsCenter();
             defer slot_thumb.end();
-            drawThumb(c, k, t);
+            // Its own control, a 32 px target around the 44 × 28 picture:
+            // a press enlarges the picture out of it (the row folds only
+            // from the rest of the row).
+            const label = c.print("Enlarge {s}", .{file_icons.basename(p.path)});
+            ui.key(c, "thumb");
+            var hit = ui.div(c).row().w(card.thumb_w).h(card.hit_target).itemsCenter().control();
+            hit = @import("view_tooltip.zig").on(hit, k, .{ .text = label });
+            const pressed = activateRow(c, hit.index, k, label, true, false);
+            const box = drawThumb(c, k, t);
+            hit.end();
+            if (image) |im| {
+                const origin: zoom_view.Origin = .{ .node = box, .control = hit.index, .radius = card.thumb_radius, .group = picture_group };
+                zoom_view.observe(c, a, parent, im, origin);
+                if (pressed) switch (@import("image_zoom.zig").pressAction(.thumbnail, zoom_view.canOpen(c, im))) {
+                    .enlarge => zoom_view.open(c, a, parent, im, origin),
+                    .toggle_row => a.view.toggleGroup(a.gpa, detail_key, p.kind == .reasoning),
+                    else => {},
+                };
+            }
         }
         if (has_chevron) {
             const outer = ui.div(c).row().pl(card.meta_gap).itemsCenter();
@@ -471,7 +481,7 @@ fn rowImpl(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, p: *con
     if (plan != null) settleHeight(c, a, fold_id, body.index) else rememberHeight(c, a, fold_id, body.index);
     if (is_animating) c.animationFrame();
     if (p.kind == .reasoning) return transcript_view.streamMarkdown(c, a, k, e, p, parent);
-    if (plan) |pl| return inlinePreview(c, a, k, parent, p, image, relative, inner, pl);
+    if (plan) |pl| return inlinePreview(c, a, k, parent, p, image, picture_group, inner, pl);
     if (is_todo_list) return checklistItems(c, k, p.todo_items, false);
     if (p.agent) return agentInlineDetail(c, a, parent, k, p, live_prog);
     if (p.invocation.len > 0) textDetailLinked(c, a, parent, k, p.invocation, false, 24);
@@ -576,7 +586,7 @@ fn previewPlan(c: *ui.Context, image: ?*images.Image, content_w: f32) PreviewPla
 /// size under it. A large original waits for the worker's copy, or says it
 /// can't be previewed here when none is coming; one that can't be loaded
 /// says so on one line, with the engine's reason.
-fn inlinePreview(c: *ui.Context, a: *App, k: theme.Colors, parent: ?[]const u8, p: *const tr.Part, image: ?*images.Image, relative: ?[]const u8, content_w: f32, plan: PreviewPlan) void {
+fn inlinePreview(c: *ui.Context, a: *App, k: theme.Colors, parent: ?[]const u8, p: *const tr.Part, image: ?*images.Image, picture_group: u64, content_w: f32, plan: PreviewPlan) void {
     ui.key(c, c.print("tool-preview-{s}", .{p.id}));
     const line_st = kit.style(c, 12, preview_line_h, .{ .color = k.muted });
     switch (plan.mode) {
@@ -601,19 +611,21 @@ fn inlinePreview(c: *ui.Context, a: *App, k: theme.Colors, parent: ?[]const u8, 
     if (fit.w >= 1 and fit.h >= 1) {
         const name = file_icons.basename(p.path);
         var holder = ui.div(c).row().size(fit.w + 2 * card.hairline, fit.h + 2 * card.hairline).p(card.hairline).rounded(card.preview_radius).border(k.border).borderW(card.hairline).clip();
-        if (plan.mode == .picture) holder = @import("view_tooltip.zig").on(holder.control(), k, .{ .text = c.print("Open {s}", .{name}) });
+        if (plan.mode == .picture) holder = @import("view_tooltip.zig").on(holder.control(), k, .{ .text = c.print("Enlarge {s}", .{name}) });
         defer holder.end();
         if (plan.mode == .picture) {
-            const opened = activateRow(c, holder.index, k, c.print("Open {s}", .{name}), true, false);
+            const opened = activateRow(c, holder.index, k, c.print("Enlarge {s}", .{name}), true, false);
             _ = ui.image(c, .{
                 .key = c.print("tool-preview:{s}:{s}:{x}:{s}", .{ im.device, im.path, im.content_hash, @tagName(plan.source) }),
                 .source = .{ .encoded = plan.bytes },
                 .box = .{ .w = fit.w, .h = fit.h },
                 .radius = kit.nestedRadius(card.preview_radius, card.hairline),
             });
-            if (opened) {
-                if (relative) |file| @import("app_files.zig").openFile(a, file) else @import("view_image_preview.zig").open(a, parent, im);
-            }
+            // A press enlarges it in place; the side panel is the file
+            // name's, and the enlarged view's "Open in side panel".
+            const origin: zoom_view.Origin = .{ .node = holder.index, .radius = card.preview_radius, .group = picture_group };
+            zoom_view.observe(c, a, parent, im, origin);
+            if (opened) zoom_view.open(c, a, parent, im, origin);
         }
     }
     var buf: [96]u8 = undefined;

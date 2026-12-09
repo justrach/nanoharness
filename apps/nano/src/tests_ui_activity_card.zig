@@ -1077,10 +1077,10 @@ test "activity card preview clicking an image row opens the picture inside the c
     }
 }
 
-test "activity card preview the picture and the file name open the file in the side pane" {
+test "activity card preview the file name opens the file in the side pane, the picture enlarges in place" {
     for ([_]bool{ true, false }) |picture| {
         var f: Fixture = undefined;
-        try f.init(.{ .image = .fixture });
+        try f.init(.{ .image = .fixture, .full = true, .width = 1440 });
         defer f.deinit();
         _ = try openMixed(&f);
         _ = f.a.engine.pump();
@@ -1093,14 +1093,18 @@ test "activity card preview the picture and the file name open the file in the s
             if (pics.len != 1) return error.PreviewMissing;
             const r = f.node(pics[0]).rect;
             f.t.click(r.x + r.w / 2, centerY(r));
+            f.t.settle(1);
+            // Enlarged over the window (tests_ui_image_zoom.zig), not a side tab.
+            try testing.expect(!f.a.panels.host_open);
+            try testing.expect(@import("view_image_zoom.zig").visible(&f.a));
         } else {
             const shot = try findRow(&f.t, try mixedCard(&f), "Read", "synthetic-");
             const r = f.node(shot.object).rect;
             f.t.click(r.x + r.w / 2, centerY(r));
+            f.t.settle(1);
+            try testing.expect(f.a.panels.host_open);
+            try testing.expectEqualStrings("assets/" ++ long_name, f.a.panels.selected orelse return error.NoFileSelected);
         }
-        f.t.settle(1);
-        try testing.expect(f.a.panels.host_open);
-        try testing.expectEqualStrings("assets/" ++ long_name, f.a.panels.selected orelse return error.NoFileSelected);
     }
 }
 
