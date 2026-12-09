@@ -75,6 +75,18 @@ final class AppModel {
     /// Graced connectivity truth — one stream every consumer inherits calm
     /// from (home pill, composer notice, Queued/Failed badges).
     let connectivity = ConnectivityCenter()
+    /// Each host's answer to "would you run this phone's prompts?" (#379), in
+    /// memory only. See AppModel+RemoteControl.swift. Settable so a test can
+    /// script the host's answers.
+    @ObservationIgnored lazy var remoteControl = RemoteControlMonitor(fetch: { [weak self] host in
+        await self?.fetchRemoteControl(hostDeviceId: host) ?? .unreachable
+    })
+    /// Hosts whose chat composer is on screen, counted per composer.
+    @ObservationIgnored var remoteControlVisibleHosts: [String: Int] = [:]
+    /// The app went to the background since it last became active.
+    @ObservationIgnored var remoteControlBackgrounded = false
+    /// `-demo-remote-control-off-once`: how many more checks answer off.
+    @ObservationIgnored var demoRemoteControlOffRemaining = 1
     private var sessionStores: [String: SessionStore] = [:]
     @ObservationIgnored private var storeLastUsed: [String: UInt64] = [:]
     @ObservationIgnored private var usageClock: UInt64 = 0
@@ -1489,12 +1501,14 @@ final class AppModel {
         CrashReports.shared.uploadPending()
         // A recording waiting on the speech permission can ask now.
         WatchBridge.shared.modelReady()
+        remoteControlForegrounded()
     }
 
     /// Background hook: stop scheduling status wake-ups; iOS suspends the app anyway, and `foregrounded()`
     /// catches up on whatever aged out.
     func backgrounded() {
         workspace?.setActive(false)
+        remoteControlBackgrounded = true
     }
 
     /// Spend the refresh while the app is in front (and may finish it), not on whichever socket redials
@@ -1638,6 +1652,17 @@ final class AppModel {
         store.start()
         store.updateRoomGen(chat.roomGen)
         return store
+    }
+
+    /// The remote-control gate a review sheet obeys (#379), without opening a
+    /// store for a chat that has none: closed when the chat's composer has
+    /// closed its store, or when the host's fresh answer closes it although the
+    /// composer is off screen (a question panel in its place). The sheet shows why.
+    func openStoreRemoteControlGate(_ chatId: String) -> ComposerGate {
+        let store = demo != nil ? demo?.existingSessionStore(for: chatId) : sessionStores[chatId]
+        if let store, !store.remoteControlGate.maySubmit { return store.remoteControlGate }
+        guard let chat = chat(id: chatId) else { return .open }
+        return composerGate(for: chat, store: store)
     }
 
     // MARK: Delivery truth (state.rs chat_delivery_degraded / send_* ports)

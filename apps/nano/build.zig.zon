@@ -33,5 +33,6 @@
         // its build output or lazily downloaded platform dependencies.
         "nanoui/build.zig",               "nanoui/build.zig.zon",         "nanoui/src",           "nanoui/tools/ios",  "nanoui/tools/android",  "nanoui/LICENSE",
         "nanoui/THIRD_PARTY_NOTICES.md",  "nanoui/third_party/licenses",  "nanoui/PROVENANCE.md",
+        "nanoui/tools/web/build.zig",     "nanoui/tools/fixtures",
     },
 }

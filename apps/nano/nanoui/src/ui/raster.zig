@@ -12,6 +12,8 @@ const types = @import("types.zig");
 const gpu = @import("gpu.zig");
 const glass = @import("glass.zig");
 const pic = @import("raster_picture.zig");
+const group = @import("raster_group.zig");
+pub const freeLayers = group.freeLayers;
 
 /// The glyph atlas, as the shader samples it: one byte per texel.
 pub const Mask = struct {
@@ -46,43 +48,43 @@ pub fn draw(out: gpu.Pixels, instances: []const gpu.Instance, mask: Mask, pictur
 /// `out` is kept. Over the pixels of an earlier frame, with the `damage`
 /// between the two, it makes the same pixels as drawing it all.
 pub fn drawRegion(out: gpu.Pixels, instances: []const gpu.Instance, mask: Mask, pictures: Pictures, scale: f32, clear: types.Color, region: [4]usize) void {
+    drawRegionDepth(out, instances, mask, pictures, scale, clear, region, 0);
+}
+
+/// `drawRegion`, keeping nested group layers at `depth` and deeper so a
+/// masked group does not reuse its own or an ancestor's layer buffer.
+pub fn drawRegionDepth(out: gpu.Pixels, instances: []const gpu.Instance, mask: Mask, pictures: Pictures, scale: f32, clear: types.Color, region: [4]usize, depth: u16) void {
     // Opaque, but on the Mac and for a transparent window (a clear of nothing).
     const alpha = if (mask.native_pixels.len > 0 or clear.a == 0) clear.a else 1;
     const px: [4]u8 = .{ unit(clear.b * alpha), unit(clear.g * alpha), unit(clear.r * alpha), unit(alpha) };
-    for (instances) |*inst_chk| if (inst_chk.kind == gpu.Kind.layer_begin) {
-        const words: []u32 = @alignCast(std.mem.bytesAsSlice(u32, out.bytes[0 .. out.width * out.height * 4]));
-        for (region[1]..region[3]) |y| @memset(words[y * out.width + region[0] .. y * out.width + region[2]], @bitCast(px));
-        var k: usize = 0;
-        while (k < instances.len) {
-            const inst = &instances[k];
-            if (inst.kind == gpu.Kind.layer_begin) {
-                const end_at = gpu.groupEnd(instances, k) orelse instances.len;
-                if (end_at > k + 1 and end_at < instances.len) {
-                    drawGroup(out, instances[k + 1 .. end_at], &instances[k], &instances[end_at], mask, pictures, scale, region);
-                }
-                k = if (end_at < instances.len) end_at + 1 else instances.len;
-                continue;
-            }
-            drawOne(out, inst, mask, pictures, scale, region);
-            k += 1;
-        }
-        return;
-    };
-
     var job: Band = .{ .out = out, .instances = instances, .mask = mask, .pictures = pictures, .scale = scale, .clear = @bitCast(px), .region = region };
-    // Glass reads what's drawn beyond its band: the bands meet before each
-    // pane, which one thread draws.
+    // Glass reads what's drawn beyond its band, and a group is drawn whole
+    // before it is composited: the bands meet before each, which one thread
+    // draws.
     var start: usize = 0;
     while (true) {
         var end = start;
-        while (end < instances.len and instances[end].kind != gpu.Kind.glass) end += 1;
+        while (end < instances.len and !barrier(instances[end].kind)) end += 1;
         job.instances = instances[start..end];
-        job.share();
+        if (job.instances.len > 0 or job.clear != null) job.share();
         job.clear = null;
         if (end == instances.len) break;
-        drawOne(out, &instances[end], mask, pictures, scale, region);
-        start = end + 1;
+        if (instances[end].kind == gpu.Kind.glass) {
+            drawOne(out, &instances[end], mask, pictures, scale, region);
+            start = end + 1;
+            continue;
+        }
+        const end_at = gpu.groupEnd(instances, end) orelse instances.len;
+        if (end_at > end + 1 and end_at < instances.len) {
+            const span = instances[end + 1 .. end_at];
+            group.draw(out, span, &instances[end], &instances[end_at], mask, pictures, scale, region, depth);
+        }
+        start = if (end_at < instances.len) end_at + 1 else instances.len;
     }
+}
+
+fn barrier(kind: f32) bool {
+    return kind == gpu.Kind.glass or kind == gpu.Kind.layer_begin;
 }
 
 /// The most threads a region is drawn on; 1 draws it on the caller's
@@ -115,11 +117,30 @@ const Band = struct {
         for (job.instances) |*i| drawOne(job.out, i, job.mask, job.pictures, job.scale, r);
     }
 
+    /// About how many pixels the band's instances cover in its region (all
+    /// of it when the rows are cleared): a few small instances between
+    /// groups or glass are not worth a thread.
+    fn work(job: Band) usize {
+        const r = job.region;
+        const whole = (r[2] - r[0]) * (r[3] - r[1]);
+        if (job.clear != null) return whole;
+        var sum: usize = 0;
+        for (job.instances) |*i| {
+            const b = bounds(job.out, i, job.scale) orelse continue;
+            const w = @min(b[2], r[2]) -| @max(b[0], r[0]);
+            const h = @min(b[3], r[3]) -| @max(b[1], r[1]);
+            sum += w * h;
+            if (sum >= whole) return whole;
+        }
+        return sum;
+    }
+
     /// Draws the region's rows, shared among threads when there are many.
     fn share(job: Band) void {
+        if (@import("builtin").single_threaded) return job.rows(job.region[1], job.region[3]);
         const height = job.region[3] - job.region[1];
         const cpus = std.Thread.getCpuCount() catch 1;
-        const n = @max(1, @min(threads, thread_limit, cpus, height * (job.region[2] - job.region[0]) / min_pixels));
+        const n = @max(1, @min(threads, thread_limit, cpus, job.work() / min_pixels));
         var started: [thread_limit]?std.Thread = @splat(null);
         for (1..n) |k| {
             const y0 = job.region[1] + height * k / n;
@@ -173,53 +194,7 @@ fn cover(region: *?[4]usize, b: ?[4]usize) void {
     const add = b orelse return;
     region.* = if (region.*) |r| .{ @min(r[0], add[0]), @min(r[1], add[1]), @max(r[2], add[2]), @max(r[3], add[3]) } else add;
 }
-fn drawGroup(out: gpu.Pixels, span: []const gpu.Instance, begin_inst: *const gpu.Instance, end_inst: *const gpu.Instance, mask: Mask, pictures: Pictures, scale: f32, region: [4]usize) void {
-    const masked = end_inst.border_color[2] > 0 or end_inst.border_color[3] > 0;
-    if (!masked) {
-        var at: usize = 0;
-        while (at < span.len) : (at += 1) {
-            if (span[at].kind == gpu.Kind.layer_begin) {
-                at = gpu.groupEnd(span, at) orelse break;
-                continue;
-            }
-            if (span[at].kind == gpu.Kind.glass) drawOne(out, &span[at], mask, pictures, scale, region);
-        }
-    }
-    const b = bounds(out, begin_inst, scale) orelse return;
-    const tmp_bytes = std.heap.page_allocator.alloc(u8, out.width * out.height * 4) catch return;
-    defer std.heap.page_allocator.free(tmp_bytes);
-    @memset(tmp_bytes, 0);
-    const tmp: gpu.Pixels = .{ .bytes = tmp_bytes, .width = out.width, .height = out.height };
-    if (masked) drawRegion(tmp, span, mask, pictures, scale, types.Color.transparent, region);
-    var at: usize = 0;
-    while (!masked and at < span.len) {
-        const gi = &span[at];
-        if (gi.kind == gpu.Kind.layer_begin) {
-            const end_at = gpu.groupEnd(span, at) orelse break;
-            drawGroup(tmp, span[at + 1 .. end_at], gi, &span[end_at], mask, pictures, scale, region);
-            at = end_at + 1;
-            continue;
-        }
-        if (gi.kind != gpu.Kind.glass and gi.kind != gpu.Kind.layer_end) drawOne(tmp, gi, mask, pictures, scale, region);
-        at += 1;
-    }
-    const alpha = std.math.clamp(end_inst.color[3], 0, 1);
-    if (alpha <= 0) return;
-    const inv = 1 / scale;
-    for (b[1]..b[3]) |y| {
-        const wy = (@as(f32, @floatFromInt(y)) + 0.5) * inv;
-        const row = y * out.width * 4;
-        for (b[0]..b[2]) |x| {
-            const wx = (@as(f32, @floatFromInt(x)) + 0.5) * inv;
-            const s = tmp.bytes[row + x * 4 ..][0..4];
-            if (s[3] == 0) continue;
-            const local = unmatrix(end_inst, wx, wy);
-            const k = alpha * @import("scroll_fade.zig").alpha(end_inst.border_color, local[1]) * clipCover(end_inst, wx, wy, inv) / 255.0;
-            blend(out.bytes, row + x * 4, @as(f32, @floatFromInt(s[2])) * k, @as(f32, @floatFromInt(s[1])) * k, @as(f32, @floatFromInt(s[0])) * k, @as(f32, @floatFromInt(s[3])) * k);
-        }
-    }
-}
-fn unit(v: f32) u8 {
+pub fn unit(v: f32) u8 {
     return @intFromFloat(@round(std.math.clamp(v, 0, 1) * 255));
 }
 /// Where a pixel is before the instance's plane transform (`Instance.m`).
@@ -260,7 +235,7 @@ pub inline fn unrotate(i: *const gpu.Instance, wx_in: f32, wy_in: f32) [2]f32 {
 
 /// The pixels an instance covers: its quad (grown for a shadow's blur),
 /// within its clip and the frame.
-fn bounds(out: gpu.Pixels, i: *const gpu.Instance, scale: f32) ?[4]usize {
+pub fn bounds(out: gpu.Pixels, i: *const gpu.Instance, scale: f32) ?[4]usize {
     const grow: f32 = if (i.kind == gpu.Kind.shadow or i.kind == gpu.Kind.shadow_out) i.border_width * 3 else 0;
     var rx0 = i.rect[0] - grow;
     var ry0 = i.rect[1] - grow;
@@ -322,13 +297,13 @@ fn bounds(out: gpu.Pixels, i: *const gpu.Instance, scale: f32) ?[4]usize {
     return .{ @intFromFloat(px0), @intFromFloat(py0), @intFromFloat(px1), @intFromFloat(py1) };
 }
 
-fn drawOne(out: gpu.Pixels, i: *const gpu.Instance, mask: Mask, pictures: Pictures, scale: f32, region: [4]usize) void {
+pub fn drawOne(out: gpu.Pixels, i: *const gpu.Instance, mask: Mask, pictures: Pictures, scale: f32, region: [4]usize) void {
     if (i.kind == gpu.Kind.layer_begin or i.kind == gpu.Kind.layer_end or i.kind == gpu.Kind.layer_composite) return;
     const all = bounds(out, i, scale) orelse return;
     const b: [4]usize = .{ @max(all[0], region[0]), @max(all[1], region[1]), @min(all[2], region[2]), @min(all[3], region[3]) };
     if (b[2] <= b[0] or b[3] <= b[1]) return;
-    if (i.kind == gpu.Kind.text) return glyph(out, i, mask, scale, b);
-    if (i.kind == gpu.Kind.image) return pic.picture(out, i, .atlas(pictures), scale, b);
+    if (i.kind == gpu.Kind.text) return @import("raster_glyph.zig").glyph(out, i, mask, scale, b);
+    if (i.kind == gpu.Kind.image or i.kind == gpu.Kind.color_text) return pic.picture(out, i, .atlas(pictures), scale, b);
     if (i.kind == gpu.Kind.texture) {
         const slot: usize = @intFromFloat(i.border_width);
         if (slot < pictures.textures.len) pic.texture(out, i, pictures.textures[slot], scale, b);
@@ -492,85 +467,11 @@ fn quad(out: gpu.Pixels, i: *const gpu.Instance, gradients: []const [4]f32, scal
     }
 }
 
-/// The atlas sampled as Metal's linear filter with clamped edges does.
-fn sample(mask: Mask, u: f32, v: f32) f32 {
-    const s: f32 = @floatFromInt(mask.size);
-    const fx = u * s - 0.5;
-    const fy = v * s - 0.5;
-    const x0f = @floor(fx);
-    const y0f = @floor(fy);
-    const tx = fx - x0f;
-    const ty = fy - y0f;
-    const max: i64 = @as(i64, mask.size) - 1;
-    const x0: usize = @intCast(std.math.clamp(@as(i64, @intFromFloat(x0f)), 0, max));
-    const y0: usize = @intCast(std.math.clamp(@as(i64, @intFromFloat(y0f)), 0, max));
-    const x1: usize = @intCast(std.math.clamp(@as(i64, @intFromFloat(x0f)) + 1, 0, max));
-    const y1: usize = @intCast(std.math.clamp(@as(i64, @intFromFloat(y0f)) + 1, 0, max));
-    const n: usize = mask.size;
-    const a = @as(f32, @floatFromInt(mask.pixels[y0 * n + x0]));
-    const bb = @as(f32, @floatFromInt(mask.pixels[y0 * n + x1]));
-    const c = @as(f32, @floatFromInt(mask.pixels[y1 * n + x0]));
-    const d = @as(f32, @floatFromInt(mask.pixels[y1 * n + x1]));
-    const top = a + (bb - a) * tx;
-    const bottom = c + (d - c) * tx;
-    return (top + (bottom - top) * ty) / 255;
-}
-fn glyph(out: gpu.Pixels, i: *const gpu.Instance, mask: Mask, scale: f32, b: [4]usize) void {
-    if (mask.size == 0) return;
-    const inv = 1 / scale;
-    const c = i.color;
-    const rot = i.xf[0] != 0 or gpu.hasMatrix(i);
-    for (b[1]..b[3]) |y| {
-        const wy = (@as(f32, @floatFromInt(y)) + 0.5) * inv;
-        const row = y * out.width * 4;
-        for (b[0]..b[2]) |x| {
-            const wx = (@as(f32, @floatFromInt(x)) + 0.5) * inv;
-            const up = unrotate(i, wx, wy);
-            if (rot and (up[0] < i.rect[0] or up[1] < i.rect[1] or up[0] > i.rect[0] + i.rect[2] or up[1] > i.rect[1] + i.rect[3])) continue;
-            const tx = (up[0] - i.rect[0]) / i.rect[2];
-            const ty = (up[1] - i.rect[1]) / i.rect[3];
-            const u = i.uv[0] + (i.uv[2] - i.uv[0]) * tx;
-            const v = i.uv[1] + (i.uv[3] - i.uv[1]) * ty;
-            var opacity = c[3] * clipCover(i, wx, wy, inv);
-            // A truncated line fading out, as the shader fades it.
-            if (i.border_width > 0) opacity *= std.math.clamp((i.radius - wx) / i.border_width, 0, 1);
-            const at = row + x * 4;
-            if (mask.native_pixels.len > 0) {
-                const side: f32 = @floatFromInt(mask.size);
-                const ax: usize = @intFromFloat(std.math.clamp(@floor(u * side), 0, side - 1));
-                const ay: usize = @intFromFloat(std.math.clamp(@floor(v * side), 0, side - 1));
-                const native = mask.native_pixels[(ay * mask.size + ax) * 4 ..][0..4];
-                if (native[3] != 0) {
-                    const classic = native[3] == 254 or native[3] == 127;
-                    const text_params = if (classic) mask.classic_text_params else mask.text_params;
-                    const gray_params = if (classic) mask.classic_gray_params else mask.text_params;
-                    const lightness = 0.30 * c[0] + 0.59 * c[1] + 0.11 * c[2];
-                    // ClearType requires an opaque destination. Transparent
-                    // pixels retain genuine grayscale coverage and alpha.
-                    if ((native[3] == 255 or native[3] == 254) and out.bytes[at + 3] == 255) {
-                        for (0..3) |channel| {
-                            const cov = text_params.coverage(@as(f32, @floatFromInt(native[channel])) / 255, c[channel], lightness, true) * opacity;
-                            const dest = at + 2 - channel; // output is BGRA
-                            out.bytes[dest] = unit(c[channel] * cov + @as(f32, @floatFromInt(out.bytes[dest])) / 255 * (1 - cov));
-                        }
-                        continue;
-                    }
-                    const a = gray_params.coverage(sample(mask, u, v), 0.25 * c[0] + 0.5 * c[1] + 0.25 * c[2], lightness, false) * opacity;
-                    blend(out.bytes, at, c[0] * a, c[1] * a, c[2] * a, a);
-                    continue;
-                }
-            }
-            const a = sample(mask, u, v) * opacity;
-            blend(out.bytes, row + x * 4, c[0] * a, c[1] * a, c[2] * a, a);
-        }
-    }
-}
-
 /// A pane of glass over what was drawn before it, as `glass.metal` draws
 /// it: its backdrop read from the pixels so far, then its color at each
 /// pixel, by its rounded edge's coverage.
 fn pane(out: gpu.Pixels, i: *const gpu.Instance, scale: f32, b: [4]usize) void {
-    const plan = glass.backdropOf(i.rect, i.border_width, scale, out.width, out.height) orelse return;
+    const plan = glass.backdropFor(i.*, scale, out.width, out.height) orelse return;
     const im = glass.readBackdrop(std.heap.page_allocator, out, plan) catch return;
     defer std.heap.page_allocator.free(im.pix);
     const inv = 1 / scale;
@@ -601,23 +502,64 @@ fn shadow(out: gpu.Pixels, i: *const gpu.Instance, scale: f32, b: [4]usize) void
     const sigma = @max(i.border_width, 0.25);
     const c = i.color;
     const inv = 1 / scale;
+    const knockout = i.kind == gpu.Kind.shadow_out;
+    if (gpu.hasMatrix(i) or i.xf[0] != 0) {
+        for (b[1]..b[3]) |y| {
+            const wy = (@as(f32, @floatFromInt(y)) + 0.5) * inv;
+            const row = y * out.width * 4;
+            for (b[0]..b[2]) |x| {
+                const wx = (@as(f32, @floatFromInt(x)) + 0.5) * inv;
+                const up = unrotate(i, wx, wy);
+                const pxl = up[0] - cx;
+                const py = up[1] - cy;
+                var a = shapes.shadowAlpha(pxl, py, hw, hh, r, sigma) * c[3] * clipCover(i, wx, wy, inv);
+                // Knocked out: nothing inside the box (`uv` its offset from the shadow's rect).
+                if (knockout) {
+                    const s = i.uv[2];
+                    const rb: f32 = if (r < 0) -@max(-r - s, 0) else @max(r - s, 0);
+                    a *= std.math.clamp(cornerSdf(pxl - i.uv[0], py - i.uv[1], @max(hw - s, 0), @max(hh - s, 0), rb)[0] + 0.5, 0, 1);
+                }
+                if (a > 0) a = std.math.clamp(a + shapes.shadowDither(x, y), 0, 1);
+                blend(out.bytes, row + x * 4, c[0] * a, c[1] * a, c[2] * a, a);
+            }
+        }
+        return;
+    }
+    const has_round_clip = i.clip_round != 0;
+    const step4: shapes.F4 = .{ 0, inv, inv * 2, inv * 3 };
+    const c3: shapes.F4 = @splat(c[3]);
     for (b[1]..b[3]) |y| {
         const wy = (@as(f32, @floatFromInt(y)) + 0.5) * inv;
+        const py = wy - cy;
+        const srow = shapes.ShadowRow.init(py, hw, hh, r, sigma) orelse continue;
         const row = y * out.width * 4;
-        for (b[0]..b[2]) |x| {
+        var x = b[0];
+        if (!has_round_clip and !knockout) {
+            while (x + 4 <= b[2]) : (x += 4) {
+                const wx0 = (@as(f32, @floatFromInt(x)) + 0.5) * inv;
+                const a4 = srow.eval4(@as(shapes.F4, @splat(wx0 - cx)) + step4) * c3;
+                inline for (0..4) |lane| {
+                    var a = a4[lane];
+                    if (a > 0) {
+                        a = std.math.clamp(a + shapes.shadowDither(x + lane, y), 0, 1);
+                        blend(out.bytes, row + (x + lane) * 4, c[0] * a, c[1] * a, c[2] * a, a);
+                    }
+                }
+            }
+        }
+        while (x < b[2]) : (x += 1) {
             const wx = (@as(f32, @floatFromInt(x)) + 0.5) * inv;
-            const up = unrotate(i, wx, wy);
-            const pxl = up[0] - cx;
-            const py = up[1] - cy;
-            var a = shapes.shadowAlpha(pxl, py, hw, hh, r, sigma) * c[3] * clipCover(i, wx, wy, inv);
-            // Knocked out: nothing inside the box (`uv` its offset from the shadow's rect).
-            if (i.kind == gpu.Kind.shadow_out) {
+            const pxl = wx - cx;
+            var a = srow.evalScalar(pxl) * c[3] * (if (has_round_clip) clipCover(i, wx, wy, inv) else @as(f32, 1));
+            if (knockout) {
                 const s = i.uv[2];
                 const rb: f32 = if (r < 0) -@max(-r - s, 0) else @max(r - s, 0);
                 a *= std.math.clamp(cornerSdf(pxl - i.uv[0], py - i.uv[1], @max(hw - s, 0), @max(hh - s, 0), rb)[0] + 0.5, 0, 1);
             }
-            if (a > 0) a = std.math.clamp(a + shapes.shadowDither(x, y), 0, 1);
-            blend(out.bytes, row + x * 4, c[0] * a, c[1] * a, c[2] * a, a);
+            if (a > 0) {
+                a = std.math.clamp(a + shapes.shadowDither(x, y), 0, 1);
+                blend(out.bytes, row + x * 4, c[0] * a, c[1] * a, c[2] * a, a);
+            }
         }
     }
 }

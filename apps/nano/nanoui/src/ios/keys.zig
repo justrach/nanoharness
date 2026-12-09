@@ -147,16 +147,7 @@ pub fn pushOp(s: *Surface, op: ctx_mod.TextOp) void {
 }
 
 fn push(s: *Surface, op: ctx_mod.TextOp) void {
-    const st = &s.keys;
-    st.ops.append(s.gpa, op) catch return;
-    s.ctx.input.ops = st.ops.items;
-    st.text.editing = true;
-    s.frame();
-    if (s.dead) return;
-    st.text.editing = false;
-    s.ctx.input.ops = &.{};
-    st.ops.clearRetainingCapacity();
-    _ = st.arena.reset(.retain_capacity);
+    textinput.apply(s, &.{op});
 }
 
 fn dupe(s: *Surface, str: []const u8) []const u8 {
@@ -214,6 +205,7 @@ fn keyOf(code: objc.NSInteger) ?Key {
     return switch (code) {
         0x2A => .backspace,
         0x4C => .delete,
+        0x49 => .insert,
         0x50 => .left,
         0x4F => .right,
         0x51 => .down,
@@ -371,7 +363,8 @@ fn handle(s: *Surface, key: objc.Object) bool {
     const moves = base == ui.Shortcut.up or base == ui.Shortcut.down or base == ui.Shortcut.tab or base == ui.Shortcut.escape;
     if (base != 0 and (in.cmd or in.ctrl or (in.alt and !focused) or moves)) {
         const sc: ui.Shortcut = .{ .key = base, .cmd = in.cmd, .ctrl = in.ctrl, .alt = in.alt, .shift = in.shift };
-        if (s.window.app.accelerator(sc)) return true;
+        @import("scenes.zig").noteActive(s.window);
+        if (s.window.app.acceleratorFor(s.window, sc)) return true;
         s.ctx.shortcut_taken = false;
         in.shortcut = sc;
         s.frame();

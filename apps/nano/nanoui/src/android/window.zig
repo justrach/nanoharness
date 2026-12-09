@@ -8,10 +8,23 @@ const std = @import("std");
 const App = @import("app.zig").App;
 const Surface = @import("surface.zig").Surface;
 const window_types = @import("../window_types.zig");
+const page_request = @import("../page_request.zig");
 const ui = @import("../ui/ui.zig");
 
 pub const Asset = window_types.Asset;
 pub const PageOptions = window_types.PageOptions;
+pub const PageHeader = window_types.PageHeader;
+pub const PageRequest = window_types.PageRequest;
+pub const PageDropDecision = window_types.PageDropDecision;
+pub const PageDropPhase = window_types.PageDropPhase;
+pub const PageDropOffer = window_types.PageDropOffer;
+pub const PageDropEvent = window_types.PageDropEvent;
+pub const PageFileDrop = window_types.PageFileDrop;
+pub const PageDownloadRequest = window_types.PageDownloadRequest;
+pub const PageDownloadStatus = window_types.PageDownloadStatus;
+pub const PageDownloadResult = window_types.PageDownloadResult;
+pub const PageDownloadDestination = window_types.PageDownloadDestination;
+pub const PageDownload = window_types.PageDownload;
 pub const Content = window_types.Content;
 pub const TitleBar = window_types.TitleBar;
 pub const Callback = window_types.Callback(Window);
@@ -98,6 +111,12 @@ pub const Window = struct {
     pub fn minimize(_: *Window) void {}
     pub fn zoom(_: *Window) void {}
 
+    /// Whether the window is maximised. A phone's window is the screen: it is never a maximised window, and
+    /// `zoom` does nothing there either.
+    pub fn isMaximized(_: *Window) bool {
+        return false;
+    }
+
     pub fn frame(self: *Window) Frame {
         if (self.surface) |s| if (s.size.w > 0) return .{ .x = 0, .y = 0, .width = s.size.w, .height = s.size.h };
         return .{ .x = 0, .y = 0, .width = self.width, .height = self.height };
@@ -113,9 +132,17 @@ pub const Window = struct {
     pub fn setPosition(_: *Window, _: f64, _: f64) void {}
     pub fn center(_: *Window) void {}
     pub fn setMinSize(_: *Window, _: f64, _: f64) void {}
+    /// Every pixel is drawn here (`Options.render_scale` is the Mac's).
+    pub fn setRenderScale(_: *Window, _: f32) void {}
+    pub fn renderScale(_: *Window) f32 {
+        return 1;
+    }
     pub fn setResizable(_: *Window, _: bool) void {}
     pub fn setAlwaysOnTop(_: *Window, _: bool) void {}
     pub fn setOpacity(_: *Window, _: f64) void {}
+    /// No system material on a phone; accepted so a shared window
+    /// description compiles (`Options.backdrop`).
+    pub fn setBackdrop(_: *Window, _: @import("../window_types.zig").Backdrop, _: @import("../window_types.zig").BackdropTint) void {}
 
     /// The window is the screen.
     pub fn monitorSize(self: *Window) [2]f64 {
@@ -146,6 +173,11 @@ pub const Window = struct {
 
     pub fn redraw(self: *Window) void {
         if (self.surface) |s| s.requestFrame();
+    }
+
+    /// Points a page's window at `url`. Pages are not supported on Android yet.
+    pub fn loadPageRequest(_: *Window, _: PageRequest) page_request.Error!void {
+        return error.PagesUnsupported;
     }
 
     pub fn setTitle(self: *Window, title: []const u8) void {

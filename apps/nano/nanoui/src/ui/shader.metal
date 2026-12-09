@@ -208,7 +208,7 @@ static float corner_sdf(float2 p, float2 half_size, float r_in) {
     return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - cr;
 }
 
-static float4 shade(VOut in, Instance i, texture2d<float> atlas, texture2d<float> images, texture2d<float> layer_tex, texture2d<float> frame, texture2d<float> color_atlas, constant float4 *grads);
+static float4 shade(VOut in, Instance i, texture2d<float> atlas, texture2d<float> images, texture2d<float> layer_tex, texture2d<float> frame, constant float4 *grads);
 
 // A dashed border's coverage at `p` (from the box's centre), as GPUI's quad
 // shader lays dashes: twice the border's width long, once it apart, evenly
@@ -343,14 +343,13 @@ fragment float4 fs(VOut in [[stage_in]],
                    texture2d<float> images [[texture(1)]],
                    texture2d<float> layer_tex [[texture(2)]],
                    texture2d<float> frame [[texture(3)]],
-                   texture2d<float> color_atlas [[texture(4)]],
                    constant float4 *grads [[buffer(3)]]) {
     Instance i = instances[in.inst];
     float clip_cover = clip_coverage(in, i);
-    return shade(in, i, atlas, images, layer_tex, frame, color_atlas, grads) * (clip_cover * in.pulse_alpha);
+    return shade(in, i, atlas, images, layer_tex, frame, grads) * (clip_cover * in.pulse_alpha);
 }
 
-static float4 shade(VOut in, Instance i, texture2d<float> atlas, texture2d<float> images, texture2d<float> layer_tex, texture2d<float> frame, texture2d<float> color_atlas, constant float4 *grads) {
+static float4 shade(VOut in, Instance i, texture2d<float> atlas, texture2d<float> images, texture2d<float> layer_tex, texture2d<float> frame, constant float4 *grads) {
     if (i.kind == 11.0) {
         // Mask the already-composited premultiplied subtree, not its
         // overlapping primitives or the surface underneath it.
@@ -364,6 +363,24 @@ static float4 shade(VOut in, Instance i, texture2d<float> atlas, texture2d<float
     }
 
     bool blur = length(in.vel) > 0.5;
+    if (i.kind == 13.0) {
+        constexpr sampler s(filter::linear, address::clamp_to_edge);
+        float4 px = float4(0.0);
+        if (blur) {
+            float2 duv = in.vel / max(i.rect.zw, float2(1e-4)) * (i.uv.zw - i.uv.xy);
+            for (int k = 0; k < 5; k++) {
+                float2 uvk = in.uv - duv * (float(k) * 0.25 - 0.5);
+                if (uvk.x >= i.uv.x && uvk.x <= i.uv.z && uvk.y >= i.uv.y && uvk.y <= i.uv.w) {
+                    px += images.sample(s, uvk);
+                }
+            }
+            px *= 0.2;
+        } else {
+            px = images.sample(s, in.uv);
+        }
+        if (i.border_width > 0.0) px *= clamp((i.radius - in.world.x) / i.border_width, 0.0, 1.0);
+        return px * i.color.a;
+    }
     if (i.kind == 1.0) {
         constexpr sampler s(filter::linear, address::clamp_to_edge);
         float a = 0.0;
@@ -382,25 +399,6 @@ static float4 shade(VOut in, Instance i, texture2d<float> atlas, texture2d<float
         // A truncated line fading out: `border_width` points before `radius`.
         if (i.border_width > 0.0) a *= clamp((i.radius - in.world.x) / i.border_width, 0.0, 1.0);
         return float4(i.color.rgb * a, a);
-    }
-
-    if (i.kind == 13.0) {
-        constexpr sampler s(filter::linear, address::clamp_to_edge);
-        float4 px = float4(0.0);
-        if (blur) {
-            float2 duv = in.vel / max(i.rect.zw, float2(1e-4)) * (i.uv.zw - i.uv.xy);
-            for (int k = 0; k < 5; k++) {
-                float2 uvk = in.uv - duv * (float(k) * 0.25 - 0.5);
-                if (uvk.x >= i.uv.x && uvk.x <= i.uv.z && uvk.y >= i.uv.y && uvk.y <= i.uv.w) {
-                    px += color_atlas.sample(s, uvk);
-                }
-            }
-            px *= 0.2 * i.color.a;
-        } else {
-            px = color_atlas.sample(s, in.uv) * i.color.a;
-        }
-        if (i.border_width > 0.0) px *= clamp((i.radius - in.world.x) / i.border_width, 0.0, 1.0);
-        return px;
     }
 
     if (i.kind == 6.0) return line_color(in.world, i);
@@ -435,7 +433,8 @@ static float4 shade(VOut in, Instance i, texture2d<float> atlas, texture2d<float
         return px * (coverage * i.color.a);
     }
     if (i.kind == 8.0) {
-        constexpr sampler s(filter::linear, address::clamp_to_edge);
+        // An app's mipmapped texture shown smaller than it is reads its mips.
+        constexpr sampler s(filter::linear, mip_filter::linear, address::clamp_to_edge);
         float coverage = 1.0 - smoothstep(-aa, aa, d);
         return frame.sample(s, in.uv) * (coverage * i.color.a);
     }
@@ -476,4 +475,68 @@ static float4 shade(VOut in, Instance i, texture2d<float> atlas, texture2d<float
         c = mix(c, b + c * (1.0 - b.a), inner);
     }
     return c * coverage;
+}
+
+// An extended surface's plane (metal.zig's `encodeExtended`): a
+// `.surface_linear` texture's colour, un-premultiplied and without its
+// edge's coverage, wherever any of it shows. The hole cut in the UI for it
+// carries the coverage and the texture's alpha, so `fs_hdr_compose`'s
+// (1 - ui.a) weighs this colour by both, and by whatever the UI then drew
+// over it.
+fragment float4 fs_plane(VOut in [[stage_in]],
+                         constant Instance *instances [[buffer(0)]],
+                         texture2d<float> atlas [[texture(0)]],
+                         texture2d<float> images [[texture(1)]],
+                         texture2d<float> layer_tex [[texture(2)]],
+                         texture2d<float> frame [[texture(3)]],
+                         constant float4 *grads [[buffer(3)]]) {
+    Instance i = instances[in.inst];
+    float cover = clip_coverage(in, i) * in.pulse_alpha;
+    if ((shade(in, i, atlas, images, layer_tex, frame, grads) * cover).a <= 0.0) discard_fragment();
+    constexpr sampler s(filter::linear, mip_filter::linear, address::clamp_to_edge);
+    float4 px = frame.sample(s, in.uv);
+    return float4(px.a > 0.0 ? px.rgb / px.a : float3(0.0), 1.0);
+}
+
+// An extended surface's last pass (`Surface.setColour`, metal.zig's
+// `encodeExtended`): the UI, drawn in 8-bit display sRGB into a target of
+// its own, decoded to linear light and scaled to SDR white (`scale`), with
+// the frame's `.surface_linear` textures (their plane: linear light, each
+// texture's own colour, `fs_plane`) under it where the UI let them through:
+//   ui_lin = srgbEOTF(ui.rgb / ui.a) * ui.a
+//   out    = scale * ui_lin + (1 - ui.a) * plane
+// The UI is decoded un-premultiplied, so an antialiased edge composites as
+// its coverage says. `plane` 0: no texture this frame, the plane unread.
+struct HdrCompose {
+    float scale;
+    uint plane;
+};
+
+vertex float4 vs_hdr_compose(uint vid [[vertex_id]]) {
+    float2 uv = float2(float((vid << 1) & 2u), float(vid & 2u));
+    return float4(uv * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.0, 1.0);
+}
+
+static float srgb_eotf(float c) {
+    return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4);
+}
+
+fragment float4 fs_hdr_compose(float4 pos [[position]],
+                               constant HdrCompose &k [[buffer(0)]],
+                               texture2d<float> ui [[texture(0)]],
+                               texture2d<float> plane [[texture(1)]]) {
+    uint2 p = uint2(pos.xy);
+    float4 u = ui.read(p);
+    float3 lin = float3(0.0);
+    if (u.a > 0.0) {
+        float3 c = clamp(u.rgb / u.a, 0.0, 1.0);
+        lin = float3(srgb_eotf(c.r), srgb_eotf(c.g), srgb_eotf(c.b)) * u.a;
+    }
+    float4 out = float4(k.scale * lin, u.a);
+    if (k.plane != 0u) {
+        float4 v = plane.read(p);
+        out.rgb += (1.0 - u.a) * v.rgb;
+        out.a += (1.0 - u.a) * v.a;
+    }
+    return out;
 }

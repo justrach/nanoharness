@@ -17,6 +17,14 @@ const raster = @import("raster.zig");
 const portable = text.portable;
 const metal = if (portable) struct {
     pub const Renderer = void;
+    pub const LinearPixels = struct {
+        rgba: []f32,
+        width: usize,
+        height: usize,
+        pub fn deinit(p: @This(), gpa: std.mem.Allocator) void {
+            gpa.free(p.rgba);
+        }
+    };
 } else @import("metal.zig");
 const image = if (portable) void else @import("image.zig");
 const frame_mod = @import("frame.zig");
@@ -36,12 +44,27 @@ pub const Options = struct {
     dark: bool = false,
     /// Colors of its own, as a window's `theme` option gives.
     theme: ?Theme = null,
+    /// Draw and shape with these, kept from one Tester to the next, rather
+    /// than a renderer and text system of its own. Null: the process's own
+    /// when nanoui is built with `-Dtester-shares-caches` (tests only) and no
+    /// other Tester has it, else its own.
+    shared: ?*Shared = null,
 };
+
+pub const Shared = @import("tester_shared.zig").Shared;
+
+/// Whether a Tester given no `shared` borrows the process's own.
+const share_by_default = @import("builtin").is_test and @hasDecl(@import("build_options"), "tester_shares_caches") and @import("build_options").tester_shares_caches;
 
 pub const Tester = struct {
     gpa: std.mem.Allocator,
-    renderer: metal.Renderer,
-    text: text.TextSystem,
+    renderer: *metal.Renderer,
+    text: *text.TextSystem,
+    /// Whose renderer and text system these are: lent, or (`owned`) made
+    /// for it alone. On the heap either way, so a copy of the Tester still
+    /// points at them.
+    shared: *Shared,
+    owned: bool,
     ctx: Context,
     view: View,
     size: types.Size,
@@ -62,6 +85,12 @@ pub const Tester = struct {
     app_verbs: ?AppVerbs = null,
     /// Another thread asked for a frame (`requestFrameFromAnyThread`).
     woken: std.atomic.Value(bool) = .init(false),
+    /// The display the view is told it is on (`Context.display_info`),
+    /// and what its surface shows (`Context.surface_colour`): an SDR
+    /// display unless a test says otherwise. Snapshots (`render`) are SDR
+    /// frames whatever these say; `renderLinear` draws an extended one.
+    display_info: gpu.DisplayInfo = .{},
+    surface_colour: gpu.SurfaceColour = .sdr_srgb,
 
     /// A script step nanoui doesn't know, offered to the app: true if it
     /// ran it (`op` is before the colon, `arg` after).
@@ -74,7 +103,9 @@ pub const Tester = struct {
     /// the first frame.
     pub fn init(t: *Tester, gpa: std.mem.Allocator, view: View, opts: Options) !void {
         if (@import("../rt.zig").enabled) {
-            const Ext = struct { extern fn nanoui_rt_tester_init(t: *Tester, gpa_ptr: *const std.mem.Allocator, view_ptr: *const View, opts_ptr: *const Options) callconv(.c) u8; };
+            const Ext = struct {
+                extern fn nanoui_rt_tester_init(t: *Tester, gpa_ptr: *const std.mem.Allocator, view_ptr: *const View, opts_ptr: *const Options) callconv(.c) u8;
+            };
             if (Ext.nanoui_rt_tester_init(t, &gpa, &view, &opts) != 0) return error.TesterInitFailed;
             return;
         }
@@ -82,12 +113,25 @@ pub const Tester = struct {
     }
 
     pub fn initImpl(t: *Tester, gpa: std.mem.Allocator, view: View, opts: Options) !void {
-        var renderer: metal.Renderer = if (portable) {} else try metal.Renderer.init();
-        errdefer if (!portable) renderer.deinit();
+        const lent: ?*Shared = opts.shared orelse if (share_by_default) try Shared.process() else null;
+        // A second Tester open at once makes its own.
+        const shared = if (lent) |sh| sh else own: {
+            const sh = try gpa.create(Shared);
+            errdefer gpa.destroy(sh);
+            try sh.init(gpa);
+            break :own sh;
+        };
+        errdefer if (lent == null) {
+            shared.deinit();
+            gpa.destroy(shared);
+        };
+        if (lent) |sh| try sh.lend();
         t.* = .{
             .gpa = gpa,
-            .renderer = renderer,
-            .text = if (portable) .init(gpa) else .init(gpa, renderer.device),
+            .renderer = &shared.renderer,
+            .text = &shared.text,
+            .shared = shared,
+            .owned = lent == null,
             .ctx = undefined,
             .view = view,
             .size = .{ .w = opts.width, .h = opts.height },
@@ -95,7 +139,7 @@ pub const Tester = struct {
             .theme = opts.theme orelse if (opts.dark) Theme.dark_theme else Theme.light,
         };
         t.text.setScale(opts.scale);
-        t.ctx = .init(gpa, &t.text);
+        t.ctx = .init(gpa, t.text);
         t.ctx.clipboard = .{ .ctx = t, .write = clipWrite, .write_image = clipWriteImage };
         t.ctx.waker = .{ .ctx = t, .wake = wakeFrom };
         t.frame();
@@ -129,41 +173,58 @@ pub const Tester = struct {
 
     pub fn deinit(t: *Tester) void {
         if (@import("../rt.zig").enabled) {
-            const Ext = struct { extern fn nanoui_rt_tester_deinit(t: *Tester) callconv(.c) void; };
+            const Ext = struct {
+                extern fn nanoui_rt_tester_deinit(t: *Tester) callconv(.c) void;
+            };
             return Ext.nanoui_rt_tester_deinit(t);
         }
         t.deinitImpl();
     }
 
     pub fn deinitImpl(t: *Tester) void {
+        @import("raster.zig").freeLayers();
         t.clipboard.deinit(t.gpa);
         t.clipboard_image.deinit(t.gpa);
         t.instances.deinit(t.gpa);
         t.ctx.deinit();
-        t.text.deinit();
-        if (!portable) t.renderer.deinit();
+        if (t.owned) {
+            t.shared.deinit();
+            t.gpa.destroy(t.shared);
+        } else t.shared.giveBack();
     }
 
     pub fn frame(t: *Tester) void {
         if (@import("../rt.zig").enabled) {
-            const Ext = struct { extern fn nanoui_rt_tester_frame(t: *Tester) callconv(.c) void; };
+            const Ext = struct {
+                extern fn nanoui_rt_tester_frame(t: *Tester) callconv(.c) void;
+            };
             return Ext.nanoui_rt_tester_frame(t);
         }
         t.frameImpl();
     }
 
     pub fn frameImpl(t: *Tester) void {
-        _ = frame_mod.run(&t.ctx, t.view, &t.text, &t.instances, t.size, t.scale, t.theme, t.dt, t.time);
+        t.ctx.display_info = t.display_info;
+        t.ctx.surface_colour = t.surface_colour;
+        _ = frame_mod.run(&t.ctx, t.view, t.text, &t.instances, t.size, t.scale, t.theme, t.dt, t.time);
         // The simulated clock is the real one here: a view reads its rate off it.
         t.ctx.frame_time = t.dt;
         t.time += t.dt;
     }
 
-    /// Runs frames until animations settle (at most `max_seconds` of them).
+    /// Runs frames until animations settle (at most `max_seconds` of them),
+    /// and draws the frames a view asks for at once (`frameIn(0)`), as a
+    /// window would: a few, so a view that always asks can't hold it.
     pub fn settle(t: *Tester, max_seconds: f32) void {
         var elapsed: f32 = 0;
+        var at_once: u8 = 0;
         t.frame();
-        while (t.ctx.animating and elapsed < max_seconds) : (elapsed += t.dt) t.frame();
+        while (elapsed < max_seconds) : (elapsed += t.dt) {
+            const now = t.ctx.frame_in == 0 and at_once < 4;
+            if (!t.ctx.animating and !now) break;
+            if (now) at_once += 1;
+            t.frame();
+        }
     }
 
     /// Advances time by `seconds`, a frame at a time.
@@ -270,6 +331,20 @@ pub const Tester = struct {
 
     pub fn key(t: *Tester, k: ctx_mod.Key) void {
         t.ctx.input.key = k;
+        t.frame();
+    }
+
+    /// A key let go, as a window's `keyUp:` or WM_KEYUP. A view that holds
+    /// keys reads them only where `ctx.key_up_supported`, which a test sets.
+    pub fn keyUp(t: *Tester, s: ctx_mod.Shortcut) void {
+        t.ctx.input.queueKeyUp(t.gpa, s);
+        t.frame();
+    }
+
+    /// The keyboard goes elsewhere, as when a window loses focus: a frame
+    /// with `input.keys_released`, the modifiers up.
+    pub fn releaseKeys(t: *Tester) void {
+        t.ctx.input.releaseKeys();
         t.frame();
     }
 
@@ -400,7 +475,6 @@ pub const Tester = struct {
     /// The last frame's pixels (BGRA, premultiplied); free with `deinit`.
     pub fn render(t: *Tester, gpa: std.mem.Allocator) !gpu.Pixels {
         if (!portable) t.renderer.syncImages(&t.text.images);
-        if (!portable) t.renderer.color_atlas_texture = t.text.colorTexture();
         if (!portable) t.renderer.textures = t.ctx.textures.items;
         if (!portable) t.renderer.gradients = t.ctx.gradients.items;
         if (!portable) return t.renderer.drawOffscreen(gpa, t.instances.items, t.text.texture(), t.size, t.scale, t.ctx.theme.background);
@@ -412,6 +486,33 @@ pub const Tester = struct {
         pictures.gradients = t.ctx.gradients.items;
         raster.draw(out, t.instances.items, t.text.atlas.mask(), pictures, t.scale, t.ctx.theme.background);
         return out;
+    }
+
+    /// The last frame drawn as an extended surface draws it (linear light,
+    /// the UI decoded and scaled by `display_info.sdr_white_scale`, the
+    /// `.surface_linear` textures in its plane): RGBA floats, for HDR
+    /// tests. Metal only (`error.Unsupported` on the CPU renderer).
+    pub fn renderLinear(t: *Tester, gpa: std.mem.Allocator) !metal.LinearPixels {
+        if (comptime portable) return error.Unsupported;
+        t.renderer.syncImages(&t.text.images);
+        t.renderer.textures = t.ctx.textures.items;
+        t.renderer.gradients = t.ctx.gradients.items;
+        const was = t.renderer.sdr_white_scale;
+        defer t.renderer.sdr_white_scale = was;
+        t.renderer.sdr_white_scale = t.display_info.sdr_white_scale;
+        return t.renderer.drawOffscreenLinear(gpa, t.instances.items, t.text.texture(), t.size, t.scale, t.ctx.theme.background);
+    }
+
+    /// Encodes the last frame into the app's own MTLTexture `target`, in
+    /// its MTLCommandBuffer `cmd`, with no commit, wait or readback
+    /// (`Renderer.encodeInto`): a view shown in an app's Metal scene each
+    /// frame. False on the CPU renderer, or when nothing was encoded.
+    pub fn encodeInto(t: *Tester, cmd: *anyopaque, target: *anyopaque) bool {
+        if (comptime portable) return false;
+        t.renderer.syncImages(&t.text.images);
+        t.renderer.textures = t.ctx.textures.items;
+        t.renderer.gradients = t.ctx.gradients.items;
+        return t.renderer.encodeInto(@ptrCast(cmd), @ptrCast(target), t.instances.items, t.text.texture(), t.size, t.ctx.theme.background);
     }
 
     /// Runs a script of steps separated by `;` (`tester_script.zig` lists

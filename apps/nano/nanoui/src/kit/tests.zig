@@ -40,6 +40,7 @@ const App = struct {
             if (m.clicked) a.menu = !a.menu;
             a.menu_anchor = m.rect;
             if (kit.button(c, "Toast", .{ .variant = .ghost }).clicked) a.toaster.push(.{ .status = .success, .title = "Saved", .message = "All good.", .duration = 1 });
+            kit.kbd(c, ui.keys.label("⌘K"));
         }
         _ = kit.tabs(c, &.{ "One", "Two", "Three" }, &a.tab, .{});
         if (kit.collapsible(c, "more", "More", &a.open)) |s| {
@@ -96,6 +97,8 @@ test "buttons, tabs, radios, the number input and pagination" {
     var path_buf: [256]u8 = undefined;
     try t.screenshot(try @import("../temp_path.zig").tempPath(&path_buf, "nanoui-kit.png"));
     try testing.expect(t.hasText("AL"));
+    // One cap per key: ⌘ and K, or Ctrl and K.
+    try testing.expect(t.hasText(if (ui.keys.mac) "⌘" else "Ctrl") and t.hasText("K"));
 }
 
 /// The opacity of the button labeled `label`.
@@ -218,4 +221,126 @@ test "toasts come and go; a collapsible opens to its content's height; a select 
     try testing.expectEqual(@as(?usize, 1), a.choice);
 }
 
+test "glass pill buttons: circular SDF, press_scale, Reduce Motion and Reduce Transparency" {
+    const GlassApp = struct {
+        fn view(_: *@This(), c: *ui.Context) void {
+            const root = ui.div(c).row().sizeFull().p(16).gap(12).bg(c.theme.background);
+            defer root.end();
+            _ = kit.button(c, "GlassPill", .{ .glass = true, .pill = true, .press_scale = 0.94 });
+        }
+    };
+    var ga: GlassApp = .{};
+    var t: ui.Tester = undefined;
+    try t.init(testing.allocator, .init(&ga, GlassApp.view), .{ .width = 400, .height = 120 });
+    defer t.deinit();
+    t.settle(0.5);
 
+    const findBtn = struct {
+        fn f(tester: *ui.Tester) @TypeOf(tester.ctx.nodes.items[0]) {
+            for (tester.ctx.nodes.items) |n| switch (n.content) {
+                .text => |tx| if (std.mem.eql(u8, tx.str, "GlassPill")) return tester.ctx.nodes.items[n.parent],
+                else => {},
+            };
+            unreachable;
+        }
+    }.f;
+
+    const initial = findBtn(&t);
+    try testing.expect(initial.style.corner_circular);
+    try testing.expect(initial.style.glass != null);
+    try testing.expect(initial.style.background == null);
+
+    // Press contracts toward press_scale = 0.94; Reduce Motion holds scale at 1.
+    const r = t.findText("GlassPill").?;
+    t.down(r.x + 2, r.y + 2);
+    t.settle(1.0);
+    try testing.expectApproxEqAbs(@as(f32, 0.94), findBtn(&t).style.scale, 0.02);
+
+    t.ctx.reduced_motion = true;
+    t.frame();
+    try testing.expectApproxEqAbs(@as(f32, 1.0), findBtn(&t).style.scale, 0.001);
+    t.up();
+
+    // Reduce Transparency replaces glass with a solid surface + border.
+    t.ctx.access.reduce_transparency = true;
+    t.frame();
+    const fallback = findBtn(&t);
+    try testing.expect(fallback.style.glass == null);
+    try testing.expect(fallback.style.background != null);
+    try testing.expect(fallback.style.border != null);
+}
+
+test "kit progress fill uses the track width on the first frame and on resize" {
+    const Meter = struct {
+        width: ui.Length = .{ .px = 120 },
+        track: u32 = 0,
+        fn view(s: *@This(), c: *ui.Context) void {
+            s.track = @intCast(c.nodes.items.len);
+            const row = ui.div(c).row();
+            defer row.end();
+            s.track += 1;
+            kit.progress(c, 0.25, .{ .width = s.width });
+        }
+    };
+    var meter: Meter = .{};
+    var t: ui.Tester = undefined;
+    try t.init(testing.allocator, .init(&meter, Meter.view), .{});
+    defer t.deinit();
+    try testing.expectApproxEqAbs(@as(f32, 30), t.ctx.node(meter.track + 1).rect.w, 0.01);
+    meter.width = .{ .px = 280 };
+    t.frame();
+    try testing.expectApproxEqAbs(@as(f32, 70), t.ctx.node(meter.track + 1).rect.w, 0.01);
+    meter.width = .auto;
+    t.frame();
+    try testing.expectApproxEqAbs(@as(f32, 200), t.ctx.node(meter.track).rect.w, 0.01);
+    try testing.expectApproxEqAbs(@as(f32, 50), t.ctx.node(meter.track + 1).rect.w, 0.01);
+}
+
+test "named kit progress exposes its real value and respects Reduce Motion" {
+    const Meter = struct {
+        value: ?f32 = 0.42,
+        fn view(m: *@This(), c: *ui.Context) void {
+            kit.progress(c, m.value, .{ .label = "Export", .width = .{ .px = 120 } });
+        }
+    };
+    var meter: Meter = .{};
+    var t: ui.Tester = undefined;
+    try t.init(testing.allocator, .init(&meter, Meter.view), .{});
+    defer t.deinit();
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var tree: std.ArrayList(ui.access.Element) = .empty;
+    try ui.access.tree(&t.ctx, arena.allocator(), &tree);
+    try testing.expectEqual(@as(usize, 1), tree.items.len);
+    try testing.expectEqual(ui.access.Role.progress_indicator, tree.items[0].role);
+    try testing.expectEqualStrings("Export", tree.items[0].label);
+    try testing.expectEqualStrings("42%", tree.items[0].value);
+    try testing.expectEqual(@as(?u8, 42), tree.items[0].progress_percent);
+    try testing.expect(!tree.items[0].adjustable);
+    var initial_hash: std.hash.Wyhash = .init(0);
+    ui.access.hashLayoutValue(&initial_hash, tree.items[0]);
+    meter.value = 0.6;
+    t.frame();
+    tree.clearRetainingCapacity();
+    try ui.access.tree(&t.ctx, arena.allocator(), &tree);
+    var changed_hash: std.hash.Wyhash = .init(0);
+    ui.access.hashLayoutValue(&changed_hash, tree.items[0]);
+    try testing.expectEqualStrings("60%", tree.items[0].value);
+    try testing.expectEqual(initial_hash.final(), changed_hash.final());
+
+    meter.value = null;
+    t.frame();
+    try testing.expect(t.ctx.animating);
+    t.ctx.reduced_motion = true;
+    t.frame();
+    try testing.expect(!t.ctx.animating);
+    tree.clearRetainingCapacity();
+    try ui.access.tree(&t.ctx, arena.allocator(), &tree);
+    try testing.expectEqual(@as(usize, 1), tree.items.len);
+    try testing.expectEqual(@as(?u8, null), tree.items[0].progress_percent);
+    try testing.expectEqualStrings("In progress", tree.items[0].value);
+    var busy_hash: std.hash.Wyhash = .init(0);
+    ui.access.hashLayoutValue(&busy_hash, tree.items[0]);
+    try testing.expect(busy_hash.final() != initial_hash.final());
+    try testing.expectEqual(@as(usize, 0), t.ctx.access.announcement_len);
+}
