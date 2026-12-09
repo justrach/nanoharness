@@ -1832,11 +1832,12 @@ mod tests {
         let data_dir = tmp.path().join("data");
         let exe_dir = tmp.path().join("exe");
         let parakeet_override = tmp.path().join("override/parakeet-worker");
-        let sibling = exe_dir.join("harness-nano");
-        let managed = data_dir.join("bin/harness-nano");
-        let nano_override = tmp.path().join("override/harness-nano");
+        // The resolver looks for `harness-nano.exe` on Windows.
+        let sibling = exe_dir.join(nano_binary_name());
+        let managed = data_dir.join("bin").join(nano_binary_name());
+        let nano_override = tmp.path().join("override").join(nano_binary_name());
         let path_dir = tmp.path().join("generic-path");
-        let path_bin = path_dir.join("harness-nano");
+        let path_bin = path_dir.join(nano_binary_name());
 
         make_executable(&parakeet_override, "#!/bin/sh\n");
         make_executable(&sibling, "#!/bin/sh\n");
@@ -1881,13 +1882,16 @@ mod tests {
             None
         );
 
-        // 6. Non-executable file is ignored.
-        let non_exec = tmp.path().join("non-exec");
-        std::fs::write(&non_exec, "not executable").unwrap();
-        assert_eq!(
-            resolve_worker_binary_with(Some(&non_exec), None, &data_dir, None),
-            None
-        );
+        // 6. Non-executable file is ignored. Unix only: Windows has no execute bit.
+        #[cfg(unix)]
+        {
+            let non_exec = tmp.path().join("non-exec");
+            std::fs::write(&non_exec, "not executable").unwrap();
+            assert_eq!(
+                resolve_worker_binary_with(Some(&non_exec), None, &data_dir, None),
+                None
+            );
+        }
     }
 
     #[tokio::test]
@@ -2019,6 +2023,49 @@ mod tests {
         assert!(!part_path.exists());
     }
 
+    /// Off Apple Silicon (Windows included) the engine refuses a download and a
+    /// transcription before any download or worker starts, which is why the
+    /// worker-process tests below run on Unix only.
+    #[tokio::test]
+    async fn unsupported_platform_refuses_download_and_transcribe_before_the_worker() {
+        let dir = tempfile::tempdir().unwrap();
+        let mgr = DictationManager::new(dir.path().to_path_buf());
+        assert_eq!(
+            mgr.status().await.unwrap().platform_supported,
+            cfg!(all(target_os = "macos", target_arch = "aarch64"))
+        );
+
+        let worker_bin = dir.path().join("never-spawned-worker");
+        mgr.configure_test_overrides(
+            false,
+            DictationCatalog::default(),
+            Some(worker_bin),
+            Some(1 << 40),
+        );
+        let download = mgr.start_download_with_env(|_| None).await.unwrap_err();
+        assert!(
+            download.contains("requires an Apple Silicon Mac"),
+            "{download}"
+        );
+        let pcm = base64::engine::general_purpose::STANDARD.encode(vec![1u8; 6400]);
+        let transcribe = mgr
+            .transcribe(TranscribeAudioParams {
+                take_id: None,
+                audio_base64: Some(pcm),
+                format: Some("pcm_s16le".into()),
+                sample_rate: Some(16_000),
+                ..Default::default()
+            })
+            .await
+            .unwrap_err();
+        assert!(
+            transcribe.contains("requires an Apple Silicon Mac"),
+            "{transcribe}"
+        );
+        assert!(!dir.path().join("models").exists());
+    }
+
+    #[cfg(unix)]
     async fn spawn_range_server(
         body: Vec<u8>,
     ) -> (
@@ -2078,6 +2125,8 @@ mod tests {
         (port, ranges, handle)
     }
 
+    // Unix only: the engine never starts the speech worker on Windows (`platform_supported` is false there), and this fake worker is a POSIX script.
+    #[cfg(unix)]
     #[tokio::test]
     async fn loopback_download_resumes_verifies_converts_and_removes() {
         let dir = tempfile::tempdir().unwrap();
@@ -2169,6 +2218,8 @@ for line in sys.stdin:
         server.abort();
     }
 
+    // Unix only: the engine never starts the speech worker on Windows (`platform_supported` is false there), and this fake worker is a POSIX script.
+    #[cfg(unix)]
     #[tokio::test]
     async fn transcribe_uses_warm_worker_and_cleans_0600_temp_file() {
         let dir = tempfile::tempdir().unwrap();
@@ -2471,6 +2522,8 @@ for line in sys.stdin:
         mgr.shutdown();
     }
 
+    // Unix only: the engine never starts the speech worker on Windows (`platform_supported` is false there), and this fake worker is a POSIX script.
+    #[cfg(unix)]
     #[tokio::test]
     async fn worker_crash_mid_transcribe_cleans_temp_file_and_recovers_on_next_call() {
         let dir = tempfile::tempdir().unwrap();
@@ -2568,6 +2621,8 @@ for line in sys.stdin:
         mgr.shutdown();
     }
 
+    // Unix only: the engine never starts the speech worker on Windows (`platform_supported` is false there), and this fake worker is a POSIX script.
+    #[cfg(unix)]
     #[tokio::test]
     async fn single_shot_empty_pcm16_handled_cleanly_without_crash() {
         let dir = tempfile::tempdir().unwrap();
@@ -2630,6 +2685,8 @@ for line in sys.stdin:
         mgr.shutdown();
     }
 
+    // Unix only: the engine never starts the speech worker on Windows (`platform_supported` is false there), and this fake worker is a POSIX script.
+    #[cfg(unix)]
     #[tokio::test]
     async fn cancel_download_during_installing_prevents_final_install() {
         let dir = tempfile::tempdir().unwrap();
@@ -2755,6 +2812,8 @@ for line in sys.stdin:
         assert_eq!(c.engine_tag, COHERE_ENGINE_TAG);
     }
 
+    // Unix only: the engine never starts the speech worker on Windows (`platform_supported` is false there), and this fake worker is a POSIX script.
+    #[cfg(unix)]
     #[tokio::test]
     async fn cohere_prebuilt_download_installs_license_verifies_transcribes_and_isolates_parakeet() {
         let dir = tempfile::tempdir().unwrap();
