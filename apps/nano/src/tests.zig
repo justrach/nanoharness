@@ -54,6 +54,7 @@ test {
     _ = @import("image_annotate.zig");
     _ = @import("dom_inspector.zig");
     _ = @import("wizard.zig");
+    _ = @import("question_outcome.zig");
     _ = @import("termlog.zig");
     _ = @import("parity.zig");
     _ = @import("app_files.zig");

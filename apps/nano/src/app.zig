@@ -592,6 +592,9 @@ pub const App = struct {
     notice_link: ?NoticeLink = null,
     /// The notice's one remedy, when it is an in-app button action.
     notice_action: ?NoticeAction = null,
+    /// The notice reports progress, not a failure: drawn quietly, not as an
+    /// error (a question's answer still waiting on the host, #241).
+    notice_calm: bool = false,
     /// The view's clock, as of its last frame.
     now: f64 = 0,
     dark: ?bool = null,
@@ -2180,6 +2183,13 @@ pub const App = struct {
         a.notice_len = n;
         a.notice_link = null;
         a.notice_action = null;
+        a.notice_calm = false;
+    }
+
+    /// A notice that something is still in progress, not that it failed.
+    pub fn setCalmNotice(a: *App, text: []const u8) void {
+        a.setNotice(text);
+        a.notice_calm = true;
     }
 
     /// A notice whose remedy is a link (`label` and `url` are static).
@@ -2214,6 +2224,7 @@ pub const App = struct {
         a.notice_len = 0;
         a.notice_link = null;
         a.notice_action = null;
+        a.notice_calm = false;
     }
 
     pub fn noticeText(a: *const App) ?[]const u8 {

@@ -448,15 +448,23 @@ fn noticeBanner(c: *ui.Context, a: *App, k: theme.Colors, w: f32, has_gap: bool)
     const show_icon = w >= 160;
     const chrome_w = border_w + pad_x * 2 + (if (show_icon) icon_w + gap else 0) + gap + close_w;
     const text_w = @max(1, w - chrome_w);
+    // Progress (an answer the host still holds) is not an error: no danger
+    // colour or warning sign for something that hasn't failed (#241).
+    const calm = a.notice_calm and !is_setup_prompt;
+    const tone = if (calm) k.muted else k.danger;
     const card_bg = if (is_setup_prompt)
         k.accent.alpha(if (k.dark) 0.12 else 0.08)
+    else if (calm)
+        k.ink(if (k.dark) 0.08 else 0.05)
     else
         k.danger.alpha(if (k.dark) 0.14 else 0.08);
     const card_border = if (is_setup_prompt)
         k.accent.alpha(if (k.dark) 0.28 else 0.24)
+    else if (calm)
+        k.border
     else
         k.danger.alpha(if (k.dark) 0.30 else 0.22);
-    const fg = if (is_setup_prompt) k.text else k.danger;
+    const fg = if (is_setup_prompt) k.text else tone;
     const card = ui.div(c).row().wFull().px(pad_x).py(6).gap(gap).itemsStart().rounded(10)
         .bg(card_bg)
         .border(card_border).borderW(1);
@@ -464,7 +472,13 @@ fn noticeBanner(c: *ui.Context, a: *App, k: theme.Colors, w: f32, has_gap: bool)
     if (show_icon) {
         const ic = ui.div(c).row().pt(1.5);
         defer ic.end();
-        icons.icon(c, if (is_setup_prompt) .microphone else .@"danger-triangle", icon_w, if (is_setup_prompt) k.accent else k.danger, 0);
+        icons.icon(
+            c,
+            if (is_setup_prompt) .microphone else if (calm) .@"clock-circle" else .@"danger-triangle",
+            icon_w,
+            if (is_setup_prompt) k.accent else tone,
+            0,
+        );
     }
     {
         const body = ui.div(c).column().w(text_w).maxH(120).scrollY();
@@ -507,7 +521,7 @@ fn noticeBanner(c: *ui.Context, a: *App, k: theme.Colors, w: f32, has_gap: bool)
         .size = close_w,
         .radius = 4,
         .icon = 11,
-        .color = if (is_setup_prompt) k.muted else k.danger.alpha(0.78),
+        .color = if (is_setup_prompt) k.muted else tone.alpha(0.78),
         .label = "Dismiss notice",
     })) {
         a.clearNotice();
