@@ -332,3 +332,51 @@ Narrow runs: `cargo test -p harness-rpc --lib remote_control`, `cargo test -p
 harness-engine --test remote_control`, and `xcodebuild test
 -only-testing:HarnessTests/RemoteControlGateTests
 -only-testing:HarnessTests/ParityTests`.
+
+| # | Where | Mutant | Result | Killed by |
+|---|---|---|---|---|
+| M1 | host rule | `deviceAllowed` for any caller (no `relay_caller_identified` check) | killed | `relay_status_says_…`, `the_remote_control_gate_vector_matches_the_host` |
+| M2 | host rule | `deviceAllowed` flipped | killed | same |
+| M3 | host rule | `enabled` flipped | killed | same |
+| M4 | host rule | the placeholder `unknown` counts as a device | killed | the two above, `unidentified_callers_are_refused_not_parked`, `allow_once_grant_…` |
+| M5 | relay wiring | `deviceAllowed` from `true` instead of `approved` | killed | `get_remote_control_tells_…`, `asking_about_any_device_id_…` |
+| M6 | relay wiring | the `GetRemoteControl` method check flipped | killed | `get_remote_control_tells_…`, `a_cloud_sandbox_…`, `asking_about_any_device_id_…` |
+| M7 | relay wiring | `identified` instead of `approved` | killed | `get_remote_control_tells_…`, `asking_about_any_device_id_…` |
+| S1 | freshness | `receivedAtMs > activeSinceMs` | killed | `testTwoHostsAreCheckedSeparately` and three more |
+| S2 | freshness | `receivedAtMs < nowMs` | killed | `testTwoHostsAreCheckedSeparately`, RC-B6 |
+| S3 | freshness | `<= staleAfterMs` | killed | `testAnOldAnswerIsNeverTrusted`, the vector |
+| S4 | gate | `hostStatus != .offline` removed | killed | `testAnOfflineHostKeepsTodaysWaitingBehaviour`, the vector |
+| S5 | reply reading | `strictBool` takes any number as a boolean | killed by RC-B5 | `testAMalformedOrHostileReplyNeverBlocks`; the implementer's tests had no numeric reply, so it would have survived them |
+| S6 | send path | `sendWithTransfers` guard removed | killed | `testAClosedGateStashesNoImageBytes` |
+| S7 | send path | `sendRun` guard removed | killed | RC-B9, RC-B11 |
+| S8 | send path | `enqueueMessage` guard removed | killed | `testAClosedGateSendsNothingAndQueuesNothing` |
+| S9 | gate | closes on any answer but `on` | killed | `testAnOlderHostThatDoesNotSayIsNotBlocked`, `testAFailedRecheckLiftsTheGate`, RC-B5 |
+| S10 | gate | `phoneOnline` dropped | killed | `testAnOfflineHostKeepsTodaysWaitingBehaviour`, the vector |
+| S11 | `needsCheck` | "one check at a time" dropped | killed | `testNoAnswerYetNeedsACheckAndDoesNotBlock` |
+| S12 | monitor | the return doesn't move `activeSinceMs` | killed | `testReturningToTheAppRechecksAndDropsTheOldAnswer` |
+| S13 | send path | `sendSteer` guard removed | killed | `testAClosedGateSendsNothingAndQueuesNothing`, RC-B11 |
+| S14 | send path | a refused `sendRun` reports sent | killed | RC-B9, RC-B11 |
+| S15 | Watch | the store's stale copy isn't brought up to date | killed | RC-B7 |
+| S16 | review | the review ignores the fresh answer | killed | RC-B8 |
+| S17 | reply reading | a reply that isn't an object reads as a confirmed off | killed | RC-B5 |
+| E1 | monitor | `refresh` joins an in-flight check of an older foreground period | **survives, equivalent** | `appBecameActive` disowns every in-flight check before it asks, so no in-flight check of an older period exists when `refresh` looks; the generation check in the join is a second guard |
+
+Tried 25, killed 24, one equivalent. Each breaker fix was also reverted on its
+own: dropping the late-answer guard, keeping old in-flight checks on return,
+no re-ask after unreachable, keeping bidi controls, the Watch reading the
+store's copy, the review reading only the store's copy, a silent Voice Mode
+refusal, and a Resume spent on refusal each fail their RC-B test.
+
+### Results on the breaker's commit
+
+| Run | Command | Result |
+|---|---|---|
+| harness-rpc | `cargo test -p harness-rpc --lib remote_control` | 15 pass |
+| harness-engine | `cargo test -p harness-engine --test remote_control` | 18 pass (one new: `asking_about_any_device_id_reveals_one_bit_and_changes_nothing`) |
+| iOS unit | `-only-testing:HarnessTests/RemoteControlGateTests -only-testing:HarnessTests/ParityTests` | 72 pass (36 `RemoteControlGateTests`, 11 of them the breaker's) |
+| iOS UI | `-only-testing:HarnessUITests/RemoteControlGateUITests` | 3 pass |
+| iOS, every unit test | `-only-testing:HarnessTests` | 994 run; the same two tests fail as on `be72f02f` (`ChildSessionVisibilityTests.testChildChatsCannotBeOpenedOrPagedToFromTheAppModel`, `CloudGatewayTests.testStablePhoneDeviceNameIsLegalAndCollisionResistant`) |
+
+Not covered by a test: the composer handing the store its gate when it comes
+back on screen (`onAppear`), and the Voice Mode and Resume view wiring beyond
+`VoicePrompt.send` and `ReauthOutcomes.resume`, which the tests call.
