@@ -34,3 +34,14 @@ to), then runs `wrangler deploy`. It needs a Wrangler login for the account in
 Check `GET /health` and `GET /source` afterwards. To roll back, run
 `npx wrangler rollback <version-id>` and re-run the archive upload from that
 version's commit.
+
+## Release downloads
+
+`GET|HEAD /releases/*` no longer needs a copy of each release in the bucket.
+`latest.txt`, `manifest.json` and the unversioned `CodeGraff-*` and `Harness-*`
+aliases redirect (302, `max-age=60`) to
+`https://github.com/justrach/nanoharness/releases/latest/download/<name>`.
+A versioned name (`harness-<version>-...`) is served from the bucket when it is
+still there, and otherwise redirects (302, `max-age=300`) to
+`https://github.com/justrach/nanoharness/releases/download/v<version>/<name>`.
+`/install.sh` and the source archive are unchanged.

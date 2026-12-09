@@ -73,11 +73,12 @@ pub fn build(b: *std.Build) void {
         math_index = index;
     }
     // Harness's bundled fonts (assets/fonts), in a module that embeds them:
-    // Nanosans (default), Geist, and Geist Mono aren't installed on most Macs.
+    // Nanosans (the interface default), Geist (an interface choice) and
+    // Nanosans Mono (code and terminal) aren't installed on most Macs.
     const font_files = b.addWriteFiles();
     _ = font_files.addCopyDirectory(b.path("assets/fonts"), "fonts", .{ .include_extensions = &.{".ttf"} });
     const fonts_root = font_files.add("fonts.zig",
-        \\//! Nanosans, Geist, and Geist Mono bundled with Harness.
+        \\//! Nanosans, Geist, and Nanosans Mono bundled with Harness.
         \\pub const all = [_][]const u8{
         \\    @embedFile("fonts/Nanosans-Regular.ttf"),
         \\    @embedFile("fonts/Nanosans-Italic.ttf"),
@@ -95,14 +96,14 @@ pub fn build(b: *std.Build) void {
         \\    @embedFile("fonts/Geist-SemiBoldItalic.ttf"),
         \\    @embedFile("fonts/Geist-Bold.ttf"),
         \\    @embedFile("fonts/Geist-BoldItalic.ttf"),
-        \\    @embedFile("fonts/GeistMono.ttf"),
-        \\    @embedFile("fonts/GeistMono-Italic.ttf"),
-        \\    @embedFile("fonts/GeistMono-Medium.ttf"),
-        \\    @embedFile("fonts/GeistMono-MediumItalic.ttf"),
-        \\    @embedFile("fonts/GeistMono-SemiBold.ttf"),
-        \\    @embedFile("fonts/GeistMono-SemiBoldItalic.ttf"),
-        \\    @embedFile("fonts/GeistMono-Bold.ttf"),
-        \\    @embedFile("fonts/GeistMono-BoldItalic.ttf"),
+        \\    @embedFile("fonts/NanosansMono-Regular.ttf"),
+        \\    @embedFile("fonts/NanosansMono-Italic.ttf"),
+        \\    @embedFile("fonts/NanosansMono-Medium.ttf"),
+        \\    @embedFile("fonts/NanosansMono-MediumItalic.ttf"),
+        \\    @embedFile("fonts/NanosansMono-SemiBold.ttf"),
+        \\    @embedFile("fonts/NanosansMono-SemiBoldItalic.ttf"),
+        \\    @embedFile("fonts/NanosansMono-Bold.ttf"),
+        \\    @embedFile("fonts/NanosansMono-BoldItalic.ttf"),
         \\};
         \\
     );

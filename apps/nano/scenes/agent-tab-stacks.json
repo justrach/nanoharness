@@ -1,0 +1,50 @@
+{
+  "width": 1320,
+  "height": 620,
+  "scale": 2,
+  "dark": true,
+  "surface": "opaque",
+  "uiMode": "zen",
+  "devices": [{"id": "local", "name": "Studio"}],
+  "spaces": [{"id": "p", "deviceId": "local", "path": "/synthetic/fieldnotes"}],
+  "chats": [
+    {"id": "a", "deviceId": "local", "spaceId": "p", "title": "Cedar notes", "config": {"harness": "graff", "model": "codegraff/synthetic"}},
+    {"id": "b", "deviceId": "local", "spaceId": "p", "title": "Maple draft", "config": {"harness": "claude-code"}},
+    {"id": "c", "deviceId": "local", "spaceId": "p", "title": "Juniper review", "config": {"harness": "codex"}},
+    {"id": "d", "deviceId": "local", "spaceId": "p", "title": "Willow layout", "config": {"harness": "cursor"}}
+  ],
+  "open": "a",
+  "transcripts": {
+    "a": [{"id": "answer", "role": "assistant", "status": "complete", "parts": [{"id": "p", "kind": "text", "text": "Cedar spacing is ready."}]}],
+    "b": [{"id": "answer", "role": "assistant", "status": "complete", "parts": [{"id": "p", "kind": "text", "text": "Maple copy is ready."}]}],
+    "c": [{"id": "answer", "role": "assistant", "status": "complete", "parts": [{"id": "p", "kind": "text", "text": "Juniper passes review."}]}],
+    "d": [{"id": "answer", "role": "assistant", "status": "complete", "parts": [{"id": "p", "kind": "text", "text": "Willow has two columns."}]}]
+  },
+  "steps": [
+    {"newTabChat": "d"},
+    {"press": "ctrl+1"},
+    {"press": "cmd+d"},
+    {"paneTab": "b"},
+    {"expect": "Maple copy is ready."},
+    {"press": "cmd+d"},
+    {"paneTab": "c"},
+    {"sessionsNow": [{"chatId": "a", "status": "awaitingInput"}]},
+    {"expect": "Cedar spacing is ready."},
+    {"expect": "Maple copy is ready."},
+    {"expect": "Juniper passes review."},
+    {"expect": "Juniper review"},
+    {"hover": [650, 2]},
+    {"expect": "Willow layout"},
+    {"snap": "window"},
+    {"press": "ctrl+cmd+f"},
+    {"hover": [650, 2]},
+    {"expect": "Juniper review"},
+    {"expect": "Willow layout"},
+    {"snap": "fullscreen"},
+    {"press": "ctrl+cmd+f"},
+    {"press": "ctrl+2"},
+    {"expect": "Willow has two columns."},
+    {"expect": "Juniper review"},
+    {"snap": "parked"}
+  ]
+}

@@ -125,6 +125,20 @@ pub fn hash_comment(l: hl.Language) Profile {
     };
 }
 
+/// Zig: `//` comments, `fn` definitions, optional/error-union punctuation.
+pub const zig: Profile = .{
+    .block_comment = false,
+    .quotes = "\"'",
+    .escapes = true,
+    .capitals = true,
+    .keywords = &.{ "align", "allowzero", "and", "anyframe", "anytype", "asm", "async", "await", "break", "callconv", "catch", "comptime", "const", "continue", "defer", "else", "enum", "errdefer", "error", "export", "extern", "fn", "for", "if", "inline", "linksection", "noalias", "noinline", "nosuspend", "opaque", "or", "orelse", "packed", "pub", "resume", "return", "struct", "suspend", "switch", "test", "threadlocal", "try", "union", "unreachable", "usingnamespace", "var", "volatile", "while" },
+    .constants = &.{ "true", "false", "null", "undefined" },
+    .types = &.{ "bool", "void", "type", "anyerror", "noreturn", "comptime_int", "comptime_float", "isize", "usize", "i8", "i16", "i32", "i64", "i128", "u8", "u16", "u32", "u64", "u128", "f16", "f32", "f64", "f80", "f128", "c_char", "c_short", "c_ushort", "c_int", "c_uint", "c_long", "c_ulong", "c_longlong", "c_ulonglong", "c_longdouble" },
+    .operators = &.{ "*=", "/=", "%=", "+=", "-=", "<<=", ">>=", "&=", "^=", "|=", "==", "!=", "<=", ">=", "<<", ">>", "++", "--", ".*", "*?", "||", "&&", "*", "&", "?", "!", "|", "%", "^", "+", "-", "/", "=", "<", ">", "~" },
+    .punctuation = &.{ "(", ")", "[", "]", "{", "}", ".", ",", ";", ":", "=>" },
+    .defs = &.{"fn"},
+};
+
 /// SQL and Lua: `--` comments.
 pub fn dash_comment(l: hl.Language) Profile {
     if (l == .sql) return .{

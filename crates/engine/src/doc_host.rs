@@ -5939,9 +5939,7 @@ impl DocHost {
                         None
                     }
                     Some(spec) => {
-                        let (cwd, fresh) = self
-                            .materialize_worktree(chat_id, &spec, &request.prompt)
-                            .await?;
+                        let (cwd, fresh) = self.materialize_worktree(chat_id, &spec).await?;
                         request.cwd = cwd;
                         fresh
                     }
@@ -5953,8 +5951,7 @@ impl DocHost {
                     ws.claim_chat(chat_id, Some(&request.cwd))?;
                     // A pre-existing row (the client's createChat raced ahead)
                     // still carries the repo folder — repoint it at the fresh
-                    // worktree, and stamp the actual task branch so
-                    // the footer and the title-rename flow see it.
+                    // worktree, and stamp the actual task branch for the footer.
                     if let Some(wt) = &fresh_worktree {
                         if let Err(err) = ws.set_chat_cwd(chat_id, &wt.path) {
                             tracing::warn!(chat = %chat_id, error = %err, "worktree cwd stamp failed");
@@ -6077,7 +6074,7 @@ impl DocHost {
                 if *from_agent {
                     return Ok((
                         SessionCommandStatus::Rejected,
-                        Some("this prompt requires human approval in the Harness UI".into()),
+                        Some("this prompt requires human approval in the CodeGraff UI".into()),
                     ));
                 }
                 self.answer_branch_drift(sessions, handle, request_id, Some(answers.as_slice()))
@@ -6157,7 +6154,7 @@ impl DocHost {
                 {
                     return Ok((
                         SessionCommandStatus::Rejected,
-                        Some("this prompt requires human approval in the Harness UI".into()),
+                        Some("this prompt requires human approval in the CodeGraff UI".into()),
                     ));
                 }
                 // The run died under the question (engine restart, crash).
@@ -6484,7 +6481,6 @@ impl DocHost {
         &self,
         chat_id: &str,
         spec: &harness_proto::WorktreeSpec,
-        task: &str,
     ) -> Result<(String, Option<harness_proto::Worktree>), EngineError> {
         if let Some(ws) = self.workspace()
             && let Ok(Some(chat)) = ws.chat(chat_id)
@@ -6502,7 +6498,7 @@ impl DocHost {
             .get()
             .ok_or_else(|| EngineError::Other("repos engine not wired".into()))?;
         let worktree = repos
-            .create_worktree_for_task(std::path::Path::new(&spec.repo_path), &spec.base, task)
+            .create_worktree_for_chat(std::path::Path::new(&spec.repo_path), &spec.base, chat_id)
             .await?;
         tracing::info!(
             chat = %chat_id,

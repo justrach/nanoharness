@@ -18,7 +18,7 @@ fn load(h: *Harness, tool: bool) !void {
     if (tool) {
         try h.t.clickText("Ran 1 command");
         h.t.settle(1);
-        try h.t.clickText("Run");
+        try h.t.clickText("echo synthetic");
         h.t.settle(1);
     }
 }
@@ -38,7 +38,7 @@ test "link actions 348 inline-code and tool-output context menus copy exact dest
         defer h.deinit();
         try load(&h, tool);
         try rightClickLink(&h);
-        try testing.expect(h.t.hasText("Open in Harness"));
+        try testing.expect(h.t.hasText("Open in CodeGraff"));
         try testing.expect(h.t.hasText("Open in browser"));
         try h.t.clickText("Copy link");
         h.t.settle(0.2);
@@ -52,7 +52,7 @@ test "link actions 348 internal open retains the conversation and a hidden sourc
     defer h.deinit();
     try load(&h, false);
     try rightClickLink(&h);
-    try h.t.clickText("Open in Harness");
+    try h.t.clickText("Open in CodeGraff");
     h.t.settle(0.2);
     try testing.expectEqualStrings("a", h.a.panels.tabs.items[0].browser.?.parent);
     try testing.expectEqualStrings(url, h.a.panels.tabs.items[0].browser.?.url);
@@ -87,7 +87,7 @@ test "transcript link return: closing the last in-app page gives the prompt the 
     defer h.deinit();
     try load(&h, false);
     try rightClickLink(&h);
-    try h.t.clickText("Open in Harness");
+    try h.t.clickText("Open in CodeGraff");
     h.t.settle(0.2);
     try testing.expect(h.a.panels.host_open);
     try testing.expect(h.a.view.strip.focused == .host);

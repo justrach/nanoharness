@@ -99,8 +99,141 @@ test "interface font theme default uses Nanosans on all platforms" {
     const dark = theme.ui(true);
     try testing.expectEqualStrings("Nanosans", light.font orelse "");
     try testing.expectEqualStrings("Nanosans", dark.font orelse "");
-    try testing.expectEqualStrings("Geist Mono", light.mono_font orelse "");
-    try testing.expectEqualStrings("Geist Mono", dark.mono_font orelse "");
+}
+
+test "font: Nanosans Mono is the default face for code and terminal text" {
+    const light = theme.ui(false);
+    const dark = theme.ui(true);
+    try testing.expectEqualStrings("Nanosans Mono", light.mono_font orelse "");
+    try testing.expectEqualStrings("Nanosans Mono", dark.mono_font orelse "");
+}
+
+test "font: one role table decides interface, code, numeric and math faces" {
+    const interface = theme.face(.interface);
+    try testing.expectEqualStrings("Nanosans", interface.family);
+    try testing.expect(!interface.mono and !interface.tabular);
+
+    const code = theme.face(.code);
+    try testing.expectEqualStrings("Nanosans Mono", code.family);
+    try testing.expect(code.mono and !code.tabular);
+
+    // Changing numbers keep the interface face, with tabular figures, never mono.
+    const numeric = theme.face(.numeric);
+    try testing.expectEqualStrings(interface.family, numeric.family);
+    try testing.expect(numeric.tabular and !numeric.mono);
+
+    try testing.expectEqualStrings("STIX Two Math", theme.face(.math).family);
+
+    // The theme reads its two families from the table.
+    try testing.expectEqualStrings(interface.family, theme.ui(true).font orelse "");
+    try testing.expectEqualStrings(code.family, theme.ui(true).mono_font orelse "");
+
+    // A style set in a role takes the role's switches and keeps the rest.
+    const st = theme.roleStyle(.numeric, .{ .size = 11, .mono = true, .weight = .medium });
+    try testing.expect(st.tabular and !st.mono);
+    try testing.expectEqual(@as(f32, 11), st.size);
+    try testing.expectEqual(ui.Weight.medium, st.weight);
+    const cst = theme.roleStyle(.code, .{ .size = 12 });
+    try testing.expect(cst.mono and !cst.tabular);
+}
+
+/// The name table's record `id` (Windows platform, UTF-16BE), ASCII only, in `buf`.
+fn nameRecord(ttf: []const u8, id: u16, buf: []u8) ?[]const u8 {
+    const be = std.mem.readInt;
+    if (ttf.len < 12) return null;
+    const tables = be(u16, ttf[4..6], .big);
+    for (0..tables) |i| {
+        const rec = 12 + i * 16;
+        if (rec + 16 > ttf.len) return null;
+        if (!std.mem.eql(u8, ttf[rec..][0..4], "name")) continue;
+        const tbl = ttf[be(u32, ttf[rec + 8 ..][0..4], .big)..];
+        const count = be(u16, tbl[2..4], .big);
+        const strings = be(u16, tbl[4..6], .big);
+        for (0..count) |j| {
+            const r = tbl[6 + j * 12 ..][0..12];
+            if (be(u16, r[0..2], .big) != 3 or be(u16, r[6..8], .big) != id) continue;
+            const s = tbl[strings + be(u16, r[10..12], .big) ..][0..be(u16, r[8..10], .big)];
+            var n: usize = 0;
+            while (n * 2 + 1 < s.len and n < buf.len) : (n += 1) buf[n] = s[n * 2 + 1];
+            return buf[0..n];
+        }
+    }
+    return null;
+}
+
+/// The bundled face whose PostScript name is `ps`.
+fn bundled(ps: []const u8) ?[]const u8 {
+    for (@import("fonts").all) |f| {
+        var buf: [64]u8 = undefined;
+        if (std.mem.eql(u8, nameRecord(f, 6, &buf) orelse continue, ps)) return f;
+    }
+    return null;
+}
+
+const styles = [_][]const u8{ "Regular", "Italic", "Medium", "MediumItalic", "SemiBold", "SemiBoldItalic", "Bold", "BoldItalic" };
+
+test "font: bundled Nanosans and Nanosans Mono are version 0.0.3, Geist Mono is gone" {
+    for ([_][]const u8{ "Nanosans", "NanosansMono" }) |fam| for (styles) |s| {
+        var ps: [64]u8 = undefined;
+        const name = try std.fmt.bufPrint(&ps, "{s}-{s}", .{ fam, s });
+        const f = bundled(name) orelse {
+            std.debug.print("not bundled: {s}\n", .{name});
+            return error.MissingFace;
+        };
+        var buf: [64]u8 = undefined;
+        try testing.expectEqualStrings("Version 0.0.3", nameRecord(f, 5, &buf) orelse "");
+    };
+    // Nothing selects Geist Mono any more; Geist stays for the interface choice.
+    for (@import("fonts").all) |f| {
+        var buf: [64]u8 = undefined;
+        try testing.expect(!std.mem.startsWith(u8, nameRecord(f, 6, &buf) orelse "", "GeistMono"));
+    }
+    try testing.expect(bundled("Geist-Regular") != null);
+}
+
+test "font: Nanosans Mono resolves every weight and italic, 0.6 em to a character" {
+    theme.registerFonts();
+    const Blank = struct {
+        fn view(_: *@This(), _: *ui.Context) void {}
+    };
+    var b: Blank = .{};
+    var t: ui.Tester = undefined;
+    try t.init(testing.allocator, .init(&b, Blank.view), .{ .width = 320, .height = 120, .theme = theme.ui(false) });
+    defer t.deinit();
+    const th = theme.ui(false);
+    t.text.setFamilies(th.font, th.mono_font);
+    for ([_]ui.Weight{ .regular, .medium, .semibold, .bold }) |w| for ([_]bool{ false, true }) |it| {
+        var buf: [64]u8 = undefined;
+        try testing.expectEqualStrings("Nanosans Mono", t.text.familyName(.{ .size = 12, .mono = true, .weight = w, .italic = it }, &buf));
+    };
+    // Terminal and tool output, diffs and code line up in columns: every
+    // character is 0.6 em, so 80 columns at 12 px are 576 px whatever they hold.
+    const st: ui.TextStyle = .{ .size = 12, .mono = true };
+    const row = "il|1 MW@_il|1 MW@_il|1 MW@_il|1 MW@_il|1 MW@_il|1 MW@_il|1 MW@_il|1 MW@_iiiiiiii";
+    try testing.expectEqual(@as(usize, 80), row.len);
+    try testing.expectApproxEqAbs(@as(f32, 576), t.text.width(row, st), 0.5);
+    try testing.expectApproxEqAbs(t.text.width("iiiiiiiiii", st), t.text.width("MMMMMMMMMM", st), 0.01);
+}
+
+test "font: interface numbers that change use Nanosans tabular figures" {
+    theme.registerFonts();
+    const Blank = struct {
+        fn view(_: *@This(), _: *ui.Context) void {}
+    };
+    var b: Blank = .{};
+    var t: ui.Tester = undefined;
+    try t.init(testing.allocator, .init(&b, Blank.view), .{ .width = 320, .height = 120, .theme = theme.ui(false) });
+    defer t.deinit();
+    const th = theme.ui(false);
+    t.text.setFamilies(th.font, th.mono_font);
+    // Proportional by default: a 1 is narrower than a 0.
+    const prop: ui.TextStyle = .{ .size = 13 };
+    try testing.expect(t.text.width("1111", prop) + 1 < t.text.width("0000", prop));
+    // `tnum` applied: every digit as wide, in Nanosans (not a mono face).
+    const tab: ui.TextStyle = .{ .size = 13, .tabular = true };
+    try testing.expectApproxEqAbs(t.text.width("1111", tab), t.text.width("0000", tab), 0.01);
+    var buf: [64]u8 = undefined;
+    try testing.expectEqualStrings("Nanosans", t.text.familyName(tab, &buf));
 }
 
 test "interface font registers and resolves all Nanosans and Geist weights" {
@@ -118,7 +251,7 @@ test "interface font registers and resolves all Nanosans and Geist weights" {
     const weights = [_]ui.Weight{ .regular, .medium, .semibold, .bold };
     const italics = [_]bool{ false, true };
     for ([_][]const u8{ "Nanosans", "Geist" }) |fam| {
-        t.text.setFamilies(fam, "Geist Mono");
+        t.text.setFamilies(fam, theme.ui(false).mono_font);
         for (weights) |w| {
             for (italics) |it| {
                 var buf: [64]u8 = undefined;
@@ -140,7 +273,7 @@ test "interface font picker renders accessible Nanosans, Geist, and System choic
     // The size is a stepper showing the size in use; code and terminal
     // faces are a caption, not rows that can't be changed.
     try testing.expect(h.t.hasText("16 px"));
-    try testing.expect(h.t.hasText("Code and terminal use Geist Mono."));
+    try testing.expect(h.t.hasText("Code and terminal use Nanosans Mono."));
     try testing.expect(!h.t.containsText("can't be changed"));
 
     const nano = try fontButton(&h.t.ctx, "Nanosans", header.y - 24);

@@ -456,7 +456,7 @@ fn slotRect(h: *Harness, pane: usize) !ui.Rect {
     var rects: [tabs.max_panes + 2]ui.Rect = undefined;
     var n: usize = 0;
     for (h.t.ctx.nodes.items) |node| {
-        if (@abs(node.rect.h - chrome.tab_height) > 0.1 or node.style.radius != 6) continue;
+        if (@abs(node.rect.h - chrome.tab_height) > 0.1 or !node.style.clip or !node.style.control) continue;
         if (node.rect.y >= chrome.header_height + chrome.tab_height or node.rect.w < 20) continue;
         if (n == rects.len) return error.TooManySlots;
         rects[n] = node.rect;

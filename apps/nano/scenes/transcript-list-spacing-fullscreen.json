@@ -1,0 +1,73 @@
+{
+ "width": 1200,
+ "height": 780,
+ "scale": 2,
+ "dark": true,
+ "surface": "opaque",
+ "spaces": [
+  {
+   "id": "s",
+   "deviceId": "d",
+   "path": "/synthetic/cedar",
+   "gitDetected": true
+  }
+ ],
+ "devices": [
+  {
+   "id": "d",
+   "name": "Synthetic"
+  }
+ ],
+ "chats": [
+  {
+   "id": "a",
+   "deviceId": "d",
+   "title": "Cedar importer",
+   "archived": false,
+   "spaceId": "s",
+   "lastMessageAt": "2026-11-24T01:00:00Z"
+  }
+ ],
+ "open": "a",
+ "transcripts": {
+  "a": [
+   {
+    "id": "u",
+    "role": "user",
+    "parts": [
+     {
+      "id": "p",
+      "kind": "text",
+      "text": "Where did the cedar importer work land?"
+     }
+    ]
+   },
+   {
+    "id": "r",
+    "role": "assistant",
+    "status": "complete",
+    "parts": [
+     {
+      "id": "p",
+      "kind": "text",
+      "text": "The cedar importer now reads every synthetic fixture in one pass, and the slow path that parsed each row twice is gone.\n\nI left three PRs open:\n\n- **#291 Cedar importer** batches the fixture reads and drops the second parse, which keeps the synthetic benchmark under a second on every run\n- **#295 Rowan index** keeps the token table warm between runs so the lookups for search stay fast after a restart of the sample service\n- **#298 Docs** notes the new flag\n\nEach one has its own test, and none of them depends on another, so they can land in any order."
+     }
+    ]
+   }
+  ]
+ },
+ "steps": [
+  {
+   "expect": "I left three PRs open:"
+  },
+  {
+   "press": "ctrl+cmd+f"
+  },
+  {
+   "wait": 1
+  },
+  {
+   "snap": "shot"
+  }
+ ]
+}

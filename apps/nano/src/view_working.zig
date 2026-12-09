@@ -91,6 +91,11 @@ pub fn elapsedLabel(buf: []u8, seconds: i64) []const u8 {
         std.fmt.bufPrint(buf, "{d}d {d}h", .{ @divTrunc(s, 86400), @divTrunc(@mod(s, 86400), 3600) }) catch "";
 }
 
+/// The headline while a `harness:build-wait` marker is live (#266). The
+/// marker doesn't say which tool waits, so the words name a queued local
+/// command rather than the turn or the latest tool row.
+pub const build_wait_label = "A local build command is queued";
+
 pub fn trailer(c: *ui.Context, a: *App, k: theme.Colors, chat_id: ?[]const u8, t: *const tr.Transcript) void {
     const id = chat_id orelse return;
     const pending = @import("app_send_feedback.zig").active(a, id, t);
@@ -119,7 +124,7 @@ pub fn trailer(c: *ui.Context, a: *App, k: theme.Colors, chat_id: ?[]const u8, t
     for (t.entries.items) |e| for (e.parts.items) |p| {
         if (p.kind == .input and !p.resolved) return;
     };
-    const wait_label: ?[]const u8 = if (build_wait != null) "Waiting for build slot" else if (pending) |p| (if (p.delivery_pending) (if (p.waiting_for_attachments) "Waiting for attachments" else "Waiting for host") else null) else null;
+    const wait_label: ?[]const u8 = if (build_wait != null) build_wait_label else if (pending) |p| (if (p.delivery_pending) (if (p.waiting_for_attachments) "Waiting for attachments" else "Waiting for host") else null) else null;
     const started: ?i64 = if (build_wait) |since| (std.math.mul(i64, since, 1000) catch now) else if (pending) |p| p.started_ms else session.?.started_ms;
     const elapsed = if (started) |start| @divTrunc(@max(now - start, 0), 1000) else 0;
     ui.key(c, "working-trailer");

@@ -1,8 +1,8 @@
 # Transcript web links
 
-A web link in an agent message, a tool's output or a Markdown file preview belongs to that conversation. Clicking it opens the system browser. GitHub links follow **Open GitHub links in Harness** in **Settings → Links & browsing**: on, they open beside the chat in Harness; off, in the system browser.
+A web link in an agent message, a tool's output or a Markdown file preview belongs to that conversation. Clicking it opens the system browser. GitHub links follow **Open GitHub links in CodeGraff** in **Settings → Links & browsing**: on, they open beside the chat in CodeGraff; off, in the system browser.
 
-Right-click a web link for **Open in Harness** (a Browser tab in the conversation, opening the side panel if needed), **Open in browser** or **Copy link**. A link to a local file offers **Open file** and **Copy link**. Up and Down move through the menu, Enter chooses, and Escape or a click outside closes it. The menu closes when its link's conversation is no longer the one showing. Copy never navigates.
+Right-click a web link for **Open in CodeGraff** (a Browser tab in the conversation, opening the side panel if needed), **Open in browser** or **Copy link**. A link to a local file offers **Open file** and **Copy link**. Up and Down move through the menu, Enter chooses, and Escape or a click outside closes it. The menu closes when its link's conversation is no longer the one showing. Copy never navigates.
 
 An inline code span that holds only an HTTP(S) URL is a link too, and its context menu copies the exact destination.
 

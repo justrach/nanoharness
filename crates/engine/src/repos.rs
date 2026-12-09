@@ -204,6 +204,11 @@ impl Repos {
         &self.inner.data_dir
     }
 
+    /// Where this engine creates worktrees (`<root>/<repo>/<name>`).
+    pub(crate) fn worktrees_root(&self) -> &Path {
+        &self.inner.worktrees_root
+    }
+
     /// `data_dir` holds `repos.json` + cloned/created repos; the worktree root
     /// comes from `$HARNESS_WORKTREES_DIR` or `~/.harness/worktrees`.
     pub fn new(data_dir: &Path, device_id: &str) -> Self {
@@ -1343,8 +1348,7 @@ impl Repos {
         })
     }
 
-    /// Create a worktree before a task is available (the legacy RPC path).
-    /// Session runs use `create_worktree_for_task` so their branches describe work.
+    /// Create a worktree with no associated chat (the legacy RPC path).
     pub async fn create_worktree(
         &self,
         repo_path: &Path,
@@ -1354,9 +1358,22 @@ impl Repos {
             .await
     }
 
-    /// `git worktree add` an isolated checkout named for the first task request,
-    /// on a fresh `task/<slug>` branch off `branch`. Repeated tasks get a numeric
-    /// suffix rather than an unrelated random label.
+    /// Create a host-owned chat worktree. Share Graff's stable opaque label so
+    /// neither the checkout directory nor its Git branch contains chat text.
+    pub(crate) async fn create_worktree_for_chat(
+        &self,
+        repo_path: &Path,
+        branch: &str,
+        chat_id: &str,
+    ) -> Result<Worktree, EngineError> {
+        let label = harness_proto::graff_worktree::default_name(chat_id);
+        self.create_worktree_for_task(repo_path, branch, &label)
+            .await
+    }
+
+    /// Create an isolated checkout on `task/<slug>` from an explicit label.
+    /// Collisions get a numeric suffix. Automatic chat creation must use
+    /// `create_worktree_for_chat`, not pass a prompt or title here.
     pub async fn create_worktree_for_task(
         &self,
         repo_path: &Path,
@@ -1430,6 +1447,17 @@ impl Repos {
         self.record_worktree_branch_owner(&path, &branch_name, &checkout.git_dir)
             .await?;
         drop(mutation);
+        // Before setup, which may already build: Zig projects in the new
+        // checkout use the repository's shared local cache.
+        let shared = (self.inner.data_dir.clone(), path.clone());
+        if let Ok(linked) = tokio::task::spawn_blocking(move || {
+            crate::worktree_caches::link_shared_zig_caches(&shared.0, &shared.1)
+        })
+        .await
+            && !linked.is_empty()
+        {
+            tracing::info!(worktree = %path.display(), ?linked, "linked the shared Zig cache");
+        }
         // User setup can take arbitrarily long; it must not hold the repository
         // allocation lock while other independent sessions are starting.
         crate::agents_prepare::prepare_worktree(repo_path, &path).await;
@@ -1525,8 +1553,8 @@ impl Repos {
         })
     }
 
-    /// Rename a newly created worktree branch after its chat's generated title
-    /// (port of harness's `renameWorktreeBranch`). Guards:
+    /// Rename an owned worktree branch to an explicitly requested label.
+    /// Automatic chat titles must not be passed here. Guards:
     /// - respect an external checkout/rename: only act while the worktree is still
     ///   on `expected_branch` AND that branch is the original managed branch;
     /// - a title-slug collision gets a stable 6-hex suffix (hash of the worktree
@@ -1898,7 +1926,7 @@ fn list_folders_in(
 ) -> Result<FolderListing, EngineError> {
     let read = std::fs::read_dir(target).map_err(|e| match e.kind() {
         std::io::ErrorKind::PermissionDenied => {
-            EngineError::Other("Harness doesn't have access to this folder on the device.".into())
+            EngineError::Other("CodeGraff doesn't have access to this folder on the device.".into())
         }
         _ => EngineError::Other(format!("could not read that folder: {e}")),
     })?;

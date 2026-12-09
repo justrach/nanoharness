@@ -70,7 +70,7 @@ pub mod methods {
     pub const GET_NATIVE_FLINT_STATUS: &str = "GetNativeFlintStatus";
     pub const START_NATIVE_FLINT: &str = "StartNativeFlint";
     pub const STOP_NATIVE_FLINT: &str = "StopNativeFlint";
-    /// On-device Parakeet dictation model lifecycle & audio transcription
+    /// On-device dictation model lifecycle & audio transcription
     /// (ControlRpc, relay-forwardable to an Apple Silicon Mac host).
     pub const GET_DICTATION_STATUS: &str = "GetDictationStatus";
     pub const DOWNLOAD_DICTATION_MODEL: &str = "DownloadDictationModel";
@@ -78,6 +78,12 @@ pub mod methods {
     pub const REMOVE_DICTATION_MODEL: &str = "RemoveDictationModel";
     pub const STAGE_AUDIO_CHUNK: &str = "StageAudioChunk";
     pub const TRANSCRIBE_AUDIO: &str = "TranscribeAudio";
+    /// A local model's in-app weights download: start (also resume and
+    /// retry), pause, cancel. Each takes `{ modelKind }` and replies with the
+    /// native status, whose `downloads` carries the progress.
+    pub const START_NATIVE_MODEL_DOWNLOAD: &str = "StartNativeModelDownload";
+    pub const PAUSE_NATIVE_MODEL_DOWNLOAD: &str = "PauseNativeModelDownload";
+    pub const CANCEL_NATIVE_MODEL_DOWNLOAD: &str = "CancelNativeModelDownload";
     /// Keep the device awake while its agents work. Replies
     /// `{ enabled, supported }`; `supported: false` where the engine cannot
     /// hold a sleep assertion (clients hide the setting there).
@@ -244,7 +250,7 @@ pub mod methods {
     pub const CODEGRAFF_CANCEL_JOB: &str = "CodegraffCancelJob";
     /// The account's cloud sandboxes (`GET /v1/sandboxes`); `enabled: false` hides the card.
     pub const CODEGRAFF_SANDBOXES: &str = "CodegraffSandboxes";
-    /// `{size?}` → create the account's Harness cloud sandbox (fleet, persistent, kept running),
+    /// `{size?}` → create the account's CodeGraff cloud sandbox (fleet, persistent, kept running),
     /// `size` a personal size id from the list's `sizes` (default size when absent).
     pub const CODEGRAFF_CREATE_SANDBOX: &str = "CodegraffCreateSandbox";
     /// `{}` → a temporary API/tool sandbox (`auto`, ephemeral, 30 minutes). Fleet first with
@@ -304,6 +310,10 @@ pub mod methods {
     pub const WATCH_WORKSPACE_FILES: &str = "WatchWorkspaceFiles";
     pub const CREATE_WORKTREE: &str = "CreateWorktree";
     pub const DELETE_WORKTREE: &str = "DeleteWorktree";
+    /// Remove build output from idle engine-created worktrees (and empty
+    /// unused shared Zig caches). `{ dryRun? }` → `WorktreeCacheSweep`.
+    /// Local only: never served over the relay.
+    pub const SWEEP_WORKTREE_CACHES: &str = "SweepWorktreeCaches";
     /// Land, archive or remove the Graff-owned worktree a chat runs in.
     /// `{ chatId, action: "merge"|"archive"|"remove"|"discard" }` →
     /// `{ outcome: "done"|"kept"|"failed", message }`; on "done" the chat

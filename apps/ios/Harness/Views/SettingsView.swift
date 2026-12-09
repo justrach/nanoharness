@@ -250,6 +250,7 @@ struct SettingsView: View {
                 .harnessListRow()
 
                 Section("About") {
+                    LabeledContent("CodeGraff", value: "by Standard Harness")
                     LabeledContent("Version", value: version)
                     Link("Privacy policy", destination: Endpoints.privacyURL)
                     Link("Help and feedback", destination: Endpoints.supportURL)

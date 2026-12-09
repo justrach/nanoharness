@@ -65,7 +65,7 @@ struct BringYourAgentView: View {
                 Text("Or start one in the cloud")
                     .font(Theme.sans(16, weight: .semibold))
                     .foregroundStyle(Theme.text)
-                Text("Harness will prepare a private cloud machine and open a Graff chat when it is actually ready.")
+                Text("CodeGraff will prepare a private cloud machine and open a graff chat when it is actually ready.")
                     .font(Theme.sans(13))
                     .foregroundStyle(Theme.textMuted)
                     .fixedSize(horizontal: false, vertical: true)
@@ -150,7 +150,7 @@ struct BringYourAgentView: View {
         do {
             let id = try await model.startPhoneCloudSandbox(size: nil)
             phoneCloudSandboxId = id
-            phoneCloudStatus = "Waiting for Harness and Graff to come online…"
+            phoneCloudStatus = "Waiting for CodeGraff and graff to come online…"
             phoneCloudBusy = false
             await waitForPhoneCloud(id: id)
         } catch {
@@ -193,7 +193,7 @@ struct BringYourAgentView: View {
             Text("Bring in your agent")
                 .font(Theme.sans(22, weight: .semibold))
                 .foregroundStyle(Theme.text)
-            Text("Harness runs your agent on your computer, and this app is the remote. Add one of these there, then start a session from here.")
+            Text("CodeGraff runs your agent on your computer, and this app is the remote. Add one of these there, then start a session from here.")
                 .font(Theme.sans(14))
                 .foregroundStyle(Theme.textMuted)
                 .fixedSize(horizontal: false, vertical: true)
@@ -204,15 +204,15 @@ struct BringYourAgentView: View {
     private var getHarness: some View {
         SheetCard {
             VStack(alignment: .leading, spacing: 10) {
-                Text("Get Harness on your computer")
+                Text("Get CodeGraff on your computer")
                     .font(Theme.sans(16, weight: .semibold))
                     .foregroundStyle(Theme.text)
-                Text("Open the link on your computer, install Harness, and sign in with the same CodeGraff account. Your computer shows up here once it's online.")
+                Text("Open the link on your computer, install CodeGraff, and sign in with the same CodeGraff account. Your computer shows up here once it's online.")
                     .font(Theme.sans(13))
                     .foregroundStyle(Theme.textMuted)
                     .fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: 10) {
-                    ShareLink(item: downloadURL, message: Text("Get Harness for your computer")) {
+                    ShareLink(item: downloadURL, message: Text("Get CodeGraff for your computer")) {
                         Label("Send the link to your computer", systemImage: "square.and.arrow.up")
                             .font(Theme.sans(14, weight: .semibold))
                             .foregroundStyle(Theme.bg)

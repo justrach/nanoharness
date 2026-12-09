@@ -1423,6 +1423,33 @@ impl EngineRpc {
         self.file_search_root(p).await
     }
 
+    /// Remove build output from idle engine-created worktrees now. Kept off
+    /// the dispatcher's stack; the sweep itself runs on its own thread.
+    #[inline(never)]
+    fn sweep_worktree_caches(
+        &self,
+        params: serde_json::Value,
+    ) -> futures::future::BoxFuture<'_, Result<RpcReply, RpcError>> {
+        Box::pin(async move {
+            let p: harness_proto::SweepWorktreeCachesParams = if params.is_null() {
+                Default::default()
+            } else {
+                parse_params(params)?
+            };
+            let report = crate::worktree_caches::Sweeper::for_engine(
+                &self.repos,
+                self.sessions.clone(),
+                self.terminals.clone(),
+                self.previews.clone(),
+                self.workspace.clone(),
+            )
+            .sweep(p.dry_run)
+            .await
+            .map_err(|error| RpcError::Failed(error.to_string()))?;
+            RpcReply::value(&report)
+        })
+    }
+
     /// Kept off the dispatcher's stack: `gh` runs three subprocesses here.
     #[inline(never)]
     fn merge_change_request(
@@ -2111,6 +2138,9 @@ fn forwardable(method: &str) -> bool {
             | methods::REMOVE_DICTATION_MODEL
             | methods::STAGE_AUDIO_CHUNK
             | methods::TRANSCRIBE_AUDIO
+            | methods::START_NATIVE_MODEL_DOWNLOAD
+            | methods::PAUSE_NATIVE_MODEL_DOWNLOAD
+            | methods::CANCEL_NATIVE_MODEL_DOWNLOAD
             | methods::GET_KEEP_AWAKE
             | methods::SET_KEEP_AWAKE
             | methods::SET_HARNESS_ENABLED
@@ -2645,6 +2675,9 @@ impl RpcService for EngineRpc {
         if method == methods::MERGE_CHANGE_REQUEST {
             return self.merge_change_request(params).await;
         }
+        if method == methods::SWEEP_WORKTREE_CACHES {
+            return self.sweep_worktree_caches(params).await;
+        }
         match method {
             methods::CODEGRAFF_SIGN_IN => {
                 let auth = crate::codegraff_auth::CodegraffAuth::shared(self.repos.data_dir());
@@ -3071,6 +3104,25 @@ impl RpcService for EngineRpc {
                 let p: crate::dictation::TranscribeAudioParams = parse_params(params)?;
                 let reply = dictation.transcribe(p).await.map_err(RpcError::Failed)?;
                 RpcReply::value(&reply)
+            }
+            methods::START_NATIVE_MODEL_DOWNLOAD
+            | methods::PAUSE_NATIVE_MODEL_DOWNLOAD
+            | methods::CANCEL_NATIVE_MODEL_DOWNLOAD => {
+                let flint = self.flint.as_ref().ok_or_else(|| {
+                    RpcError::Failed("Native Flint is unavailable on this engine".into())
+                })?;
+                let p: crate::flint::NativeModelDownloadParams = parse_params(params)?;
+                let status = match method {
+                    methods::START_NATIVE_MODEL_DOWNLOAD => {
+                        flint.start_model_download(p.model_kind)
+                    }
+                    methods::PAUSE_NATIVE_MODEL_DOWNLOAD => {
+                        flint.pause_model_download(p.model_kind)
+                    }
+                    _ => flint.cancel_model_download(p.model_kind),
+                }
+                .map_err(RpcError::Failed)?;
+                RpcReply::value(&status)
             }
             methods::SET_TITLE_SETTINGS => {
                 let p: crate::registry::TitleSettings = parse_params(params)?;
@@ -5072,9 +5124,9 @@ impl RpcService for EngineRpc {
             }
             methods::CLOSE_TERMINAL => {
                 let p: TerminalIdParams = parse_params(params)?;
-                self.terminals
-                    .close(&p.terminal_id)
-                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                // Closing waits (boundedly) for a shell that ignores SIGHUP.
+                let terminals = self.terminals.clone();
+                rpc_blocking(move || terminals.close(&p.terminal_id).map_err(rpc_failed)).await?;
                 RpcReply::value(&serde_json::json!({ "ok": true }))
             }
             methods::LIST_AGENT_ACCOUNTS => {

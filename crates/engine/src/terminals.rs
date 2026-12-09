@@ -11,10 +11,17 @@
 //! - Ownership: M5 is single-user local — every IPC/relay caller is the device
 //!   owner, so the per-user owner re-checks from harness's Router land with real
 //!   multi-account auth in M6.
+//! - Memory is bounded on the output path: the reader thread buffers at most
+//!   [`PTY_PIPE_CAP`] ahead of the pump (then waits, back-pressuring the shell),
+//!   and each subscriber queues at most [`MAX_SUBSCRIBER_BACKLOG_BYTES`] (then
+//!   loses its oldest output, with a notice in its stream).
+//! - Unix teardown escalates SIGHUP → SIGTERM → SIGKILL with short bounded waits
+//!   and reaps the shell; the shell is waited on by a dedicated thread, never
+//!   Tokio's blocking pool, so a runtime can always shut down.
 
 use std::collections::{HashMap, VecDeque};
 use std::io::{Read, Write};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
 use base64::Engine as _;
@@ -22,9 +29,9 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use portable_pty::PtySize;
 #[cfg(not(windows))]
 use portable_pty::{CommandBuilder, native_pty_system};
+mod staging;
 #[cfg(windows)]
 mod windows;
-use tokio::sync::mpsc;
 
 use harness_doc::TERMINAL_OUTPUT_BATCH_MS;
 use harness_proto::{TerminalEvent, TerminalSession};
@@ -36,23 +43,89 @@ const MAX_INPUT_BYTES: usize = 64 * 1024;
 const MAX_REPLAY_BYTES: usize = 1024 * 1024;
 const EXITED_TTL: Duration = Duration::from_secs(30 * 60);
 const REAPER_INTERVAL: Duration = Duration::from_secs(60);
+/// Raw PTY bytes the reader thread may buffer ahead of the output pump. A chunk
+/// that would go past it is refused, and the reader waits for the pump to drain,
+/// so a flood back-pressures the shell instead of growing memory.
+const PTY_PIPE_CAP: usize = 256 * 1024;
+const PTY_READ_CHUNK: usize = 64 * 1024;
+const _: () = assert!(PTY_READ_CHUNK <= PTY_PIPE_CAP);
+/// Base64 bytes queued for one subscriber that is not reading. Twice the replay
+/// window, so a full replay plus live output never trips it on subscribe.
+const MAX_SUBSCRIBER_BACKLOG_BYTES: usize = 2 * MAX_REPLAY_BYTES;
+/// Unix teardown: how long a shell gets after SIGHUP, then after SIGTERM, and
+/// how long to wait for the reap after SIGKILL.
+#[cfg(not(windows))]
+const HANGUP_GRACE: Duration = Duration::from_millis(500);
+#[cfg(not(windows))]
+const TERMINATE_GRACE: Duration = Duration::from_millis(500);
+#[cfg(not(windows))]
+const KILL_WAIT: Duration = Duration::from_secs(2);
+
+/// A staged initial command (see [`staging`]), deleted when dropped. Unix
+/// keeps a private (0600) temp file; Windows keeps the file in its own
+/// owner-only directory, which also holds nothing else.
+struct InitialScript {
+    path: std::path::PathBuf,
+    #[cfg(not(windows))]
+    _file: tempfile::NamedTempFile,
+    #[cfg(windows)]
+    _dir: windows::PrivateDir,
+}
+
+impl InitialScript {
+    #[cfg(not(windows))]
+    fn create(suffix: &str, contents: &[u8]) -> std::io::Result<Self> {
+        let mut file = tempfile::Builder::new()
+            .prefix("harness-action-")
+            .suffix(suffix)
+            .tempfile()?;
+        file.write_all(contents)?;
+        file.flush()?;
+        Ok(Self {
+            path: file.path().to_path_buf(),
+            _file: file,
+        })
+    }
+
+    #[cfg(windows)]
+    fn create(suffix: &str, contents: &[u8]) -> std::io::Result<Self> {
+        let dir = windows::PrivateDir::create(&std::env::temp_dir())?;
+        let path = dir.path().join(format!("action{suffix}"));
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)?;
+        file.write_all(contents)?;
+        file.flush()?;
+        Ok(Self { path, _dir: dir })
+    }
+
+    fn path(&self) -> &std::path::Path {
+        &self.path
+    }
+}
 
 struct LiveTerminal {
     // Keep the private action script alive until the shell exits or the tab is closed.
-    initial_script: Option<tempfile::NamedTempFile>,
+    initial_script: Option<InitialScript>,
     master: Option<Box<dyn portable_pty::MasterPty + Send>>,
     writer: Option<Box<dyn Write + Send>>,
+    #[cfg(windows)]
     killer: Box<dyn portable_pty::ChildKiller + Send + Sync>,
+    #[cfg(not(windows))]
+    child: Arc<ChildWatch>,
     #[cfg(windows)]
     reader_thread: Option<std::thread::JoinHandle<()>>,
     #[cfg(windows)]
     cleanup: Option<Arc<windows::Cleanup>>,
-    subscribers: Vec<mpsc::UnboundedSender<TerminalEvent>>,
+    subscribers: Vec<SubscriberTx>,
     replay: VecDeque<TerminalEvent>,
     replay_bytes: usize,
     seq: u64,
     last_active_at: std::time::Instant,
     exited: bool,
+    /// The folder the shell started in (the worktree cache sweep keeps it).
+    cwd: std::path::PathBuf,
 }
 
 impl LiveTerminal {
@@ -75,7 +148,7 @@ impl LiveTerminal {
                 };
             }
         }
-        self.subscribers.retain(|tx| tx.send(event.clone()).is_ok());
+        self.subscribers.retain(|tx| tx.send(event.clone()));
         if matches!(event, TerminalEvent::Exit { .. }) {
             self.initial_script.take();
             self.exited = true;
@@ -87,6 +160,314 @@ impl LiveTerminal {
         self.seq += 1;
         self.seq
     }
+}
+
+/// What one queued event costs a subscriber: its base64 payload.
+fn event_cost(event: &TerminalEvent) -> usize {
+    match event {
+        TerminalEvent::Data { data, .. } => data.len(),
+        TerminalEvent::Exit { .. } => 16,
+    }
+}
+
+fn event_seq(event: &TerminalEvent) -> u64 {
+    match event {
+        TerminalEvent::Data { seq, .. } | TerminalEvent::Exit { seq, .. } => *seq,
+    }
+}
+
+/// Raw byte length of a base64 payload.
+fn decoded_len(data: &str) -> usize {
+    let padding = data.bytes().rev().take_while(|&b| b == b'=').count();
+    (data.len() / 4 * 3).saturating_sub(padding)
+}
+
+/// Output a lagging subscriber lost; its notice stands at the front of the queue.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct OutputGap {
+    dropped_bytes: usize,
+    last_seq: u64,
+}
+
+impl OutputGap {
+    /// A `Data` event in the gap's place, so the loss shows in that viewer's
+    /// terminal. It carries the last dropped seq: seqs stay increasing, and a
+    /// resume from it continues after the gap.
+    fn notice(self) -> TerminalEvent {
+        let text = format!(
+            "\r\n\x1b[0m\x1b[2m[{} bytes of output dropped: this view fell behind]\x1b[0m\r\n",
+            self.dropped_bytes
+        );
+        TerminalEvent::Data {
+            seq: self.last_seq,
+            data: BASE64.encode(text),
+        }
+    }
+}
+
+/// One subscriber's queue. A subscriber that falls behind loses its OLDEST
+/// output rather than blocking the PTY or growing memory, and a notice takes
+/// the gap's place in its stream. The newest event, and so `Exit`, is never
+/// dropped.
+#[derive(Default)]
+struct SubscriberState {
+    events: VecDeque<TerminalEvent>,
+    bytes: usize,
+    /// Set exactly while `events[0]` is this gap's notice.
+    gap: Option<OutputGap>,
+    closed: bool,
+    receiver_gone: bool,
+}
+
+impl SubscriberState {
+    fn push(&mut self, event: TerminalEvent, cap: usize) {
+        self.bytes += event_cost(&event);
+        self.events.push_back(event);
+        if self.bytes <= cap {
+            return;
+        }
+        // An earlier notice is rebuilt below to cover the whole gap.
+        let mut gap = self.gap.take();
+        if gap.is_some()
+            && let Some(notice) = self.events.pop_front()
+        {
+            self.bytes -= event_cost(&notice);
+        }
+        while self.bytes > cap && self.events.len() > 1 {
+            let Some(old) = self.events.pop_front() else {
+                break;
+            };
+            self.bytes -= event_cost(&old);
+            let lost = gap.get_or_insert(OutputGap {
+                dropped_bytes: 0,
+                last_seq: 0,
+            });
+            if let TerminalEvent::Data { data, .. } = &old {
+                lost.dropped_bytes += decoded_len(data);
+            }
+            lost.last_seq = event_seq(&old);
+        }
+        if let Some(gap) = gap {
+            let notice = gap.notice();
+            self.bytes += event_cost(&notice);
+            self.events.push_front(notice);
+            self.gap = Some(gap);
+        }
+    }
+
+    fn pop(&mut self) -> Option<TerminalEvent> {
+        let event = self.events.pop_front()?;
+        self.bytes -= event_cost(&event);
+        // The notice is always first: once it is out, the gap is reported.
+        self.gap = None;
+        Some(event)
+    }
+}
+
+struct SubscriberQueue {
+    state: Mutex<SubscriberState>,
+    ready: tokio::sync::Notify,
+}
+
+/// The engine's end of one subscription. Dropping it ends the stream after
+/// the queued events.
+struct SubscriberTx(Arc<SubscriberQueue>);
+
+impl SubscriberTx {
+    /// Queue an event without ever blocking; false once the subscriber is gone.
+    fn send(&self, event: TerminalEvent) -> bool {
+        {
+            let mut state = lock(&self.0.state);
+            if state.receiver_gone {
+                return false;
+            }
+            state.push(event, MAX_SUBSCRIBER_BACKLOG_BYTES);
+        }
+        // A single receiver: notify_one stores a permit if it is not waiting.
+        self.0.ready.notify_one();
+        true
+    }
+}
+
+impl Drop for SubscriberTx {
+    fn drop(&mut self) {
+        lock(&self.0.state).closed = true;
+        self.0.ready.notify_one();
+    }
+}
+
+/// A `SubscribeTerminal` stream: replay, then live output, then `Exit`.
+pub struct TerminalSubscription(Arc<SubscriberQueue>);
+
+impl TerminalSubscription {
+    /// The next event, or `None` once the stream has ended.
+    pub async fn recv(&mut self) -> Option<TerminalEvent> {
+        loop {
+            {
+                let mut state = lock(&self.0.state);
+                if let Some(event) = state.pop() {
+                    return Some(event);
+                }
+                if state.closed {
+                    return None;
+                }
+            }
+            self.0.ready.notified().await;
+        }
+    }
+}
+
+impl Drop for TerminalSubscription {
+    fn drop(&mut self) {
+        let mut state = lock(&self.0.state);
+        state.receiver_gone = true;
+        state.events.clear();
+        state.bytes = 0;
+    }
+}
+
+fn subscription() -> (SubscriberTx, TerminalSubscription) {
+    let queue = Arc::new(SubscriberQueue {
+        state: Mutex::new(SubscriberState::default()),
+        ready: tokio::sync::Notify::new(),
+    });
+    (SubscriberTx(queue.clone()), TerminalSubscription(queue))
+}
+
+#[cfg(not(windows))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ChildState {
+    Running,
+    /// Exited but not yet reaped: the pid is still ours, but needs no signal.
+    Exited,
+    Reaped,
+}
+
+/// A Unix shell's lifetime, shared by its wait thread and teardown. The wait
+/// thread waits for exit WITHOUT reaping (`WNOWAIT`) and marks the shell exited
+/// under the lock that signalling takes, then reaps it; so teardown never
+/// signals a pid that could have been reused by another process.
+#[cfg(not(windows))]
+struct ChildWatch {
+    pid: Option<libc::pid_t>,
+    state: Mutex<ChildState>,
+    changed: Condvar,
+}
+
+#[cfg(not(windows))]
+impl ChildWatch {
+    fn new(pid: Option<u32>) -> Arc<Self> {
+        Arc::new(Self {
+            pid: pid.and_then(|pid| libc::pid_t::try_from(pid).ok()),
+            state: Mutex::new(ChildState::Running),
+            changed: Condvar::new(),
+        })
+    }
+
+    fn set(&self, state: ChildState) {
+        *lock(&self.state) = state;
+        self.changed.notify_all();
+    }
+
+    fn reaped(&self) -> bool {
+        *lock(&self.state) == ChildState::Reaped
+    }
+
+    /// Send `signal` if the shell has not exited.
+    fn signal(&self, signal: libc::c_int) {
+        let state = lock(&self.state);
+        if *state != ChildState::Running {
+            return;
+        }
+        if let Some(pid) = self.pid {
+            // SAFETY: plain kill(2). The shell is unreaped while `state` is
+            // Running under this lock, so `pid` still names it.
+            if unsafe { libc::kill(pid, signal) } != 0 {
+                tracing::debug!(
+                    error = %std::io::Error::last_os_error(),
+                    signal,
+                    "terminal signal failed"
+                );
+            }
+        }
+    }
+
+    fn wait_reaped_until(&self, deadline: std::time::Instant) -> bool {
+        let mut state = lock(&self.state);
+        while *state != ChildState::Reaped {
+            let now = std::time::Instant::now();
+            if now >= deadline {
+                return false;
+            }
+            state = self
+                .changed
+                .wait_timeout(state, deadline - now)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
+        true
+    }
+
+    /// The wait thread's body: see [`ChildWatch`].
+    fn wait(
+        &self,
+        child: &mut (dyn portable_pty::Child + Send + Sync),
+    ) -> std::io::Result<portable_pty::ExitStatus> {
+        if let Some(pid) = self.pid {
+            loop {
+                // SAFETY: waitid(2) with a zeroed out-parameter it fills in.
+                let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+                let rc = unsafe {
+                    libc::waitid(
+                        libc::P_PID,
+                        pid as libc::id_t,
+                        &mut info,
+                        libc::WEXITED | libc::WNOWAIT,
+                    )
+                };
+                if rc == 0
+                    || std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted
+                {
+                    break;
+                }
+            }
+        }
+        self.set(ChildState::Exited);
+        let status = child.wait();
+        self.set(ChildState::Reaped);
+        status
+    }
+}
+
+/// Terminate Unix shells: SIGHUP, then SIGTERM, then SIGKILL, each followed by
+/// a short bounded wait for the reap. A shell may ignore SIGHUP (a `trap`), and
+/// interactive shells ignore SIGTERM by default, so a single SIGHUP is not
+/// enough. Shells are signalled together, so the bound does not grow with
+/// their number.
+#[cfg(not(windows))]
+fn terminate_shells(shells: &[Arc<ChildWatch>]) -> bool {
+    for (signal, grace) in [
+        (libc::SIGHUP, HANGUP_GRACE),
+        (libc::SIGTERM, TERMINATE_GRACE),
+        (libc::SIGKILL, KILL_WAIT),
+    ] {
+        let live: Vec<_> = shells.iter().filter(|shell| !shell.reaped()).collect();
+        if live.is_empty() {
+            return true;
+        }
+        for shell in &live {
+            shell.signal(signal);
+        }
+        let deadline = std::time::Instant::now() + grace;
+        for shell in &live {
+            shell.wait_reaped_until(deadline);
+        }
+    }
+    let reaped = shells.iter().all(|shell| shell.reaped());
+    if !reaped {
+        tracing::warn!("terminal shell was not reaped after SIGKILL");
+    }
+    reaped
 }
 
 struct TerminalsInner {
@@ -102,10 +483,25 @@ impl Drop for TerminalsInner {
             .drain()
             .map(|(_, session)| session)
             .collect::<Vec<_>>();
-        for session in sessions {
-            dispose(&session, true);
-        }
+        dispose(sessions);
     }
+}
+
+/// Once per engine: remove staged scripts a crashed engine left behind.
+#[cfg(windows)]
+fn sweep_stale_scripts() {
+    static SWEEP: std::sync::Once = std::sync::Once::new();
+    SWEEP.call_once(|| {
+        let _ = std::thread::Builder::new()
+            .name("harness-action-sweep".into())
+            .spawn(|| {
+                staging::sweep_stale_script_dirs(
+                    &std::env::temp_dir(),
+                    std::process::id(),
+                    windows::process_is_alive,
+                )
+            });
+    });
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -158,6 +554,8 @@ impl Terminals {
             }),
         };
         tokio::spawn(reaper_task(Arc::downgrade(&terminals.inner)));
+        #[cfg(windows)]
+        sweep_stale_scripts();
         terminals
     }
 
@@ -201,8 +599,10 @@ impl Terminals {
         self.open_session(cwd, cols, rows, shell, environment, None)
     }
 
-    /// Run an exact command in a fresh interactive login shell. On Unix, only a
-    /// short bootstrap crosses the PTY's limited initial canonical line buffer.
+    /// Run an exact command in a fresh interactive login shell. The command is
+    /// staged in a private script (see `staging`): on Unix only a short
+    /// bootstrap crosses the PTY's limited initial canonical line buffer, and
+    /// cmd.exe and PowerShell are started with fixed arguments that run it.
     pub fn open_with_command(
         &self,
         cwd: &str,
@@ -261,29 +661,54 @@ impl Terminals {
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_else(|| shell.clone());
 
+        // Stage the command in a private script the shell runs (see `staging`);
+        // only a short fixed bootstrap, if anything, crosses the PTY.
         #[cfg(windows)]
-        let (initial_script, bootstrap) = (None, command.map(|command| format!("{command}\r")));
+        let console_code_page = windows::console_code_page();
         #[cfg(not(windows))]
-        let (initial_script, bootstrap) = if let Some(command) = command {
-            let (suffix, source) = match shell_name.as_str() {
-                "fish" => (".fish", "source \"$HARNESS_ACTION_SCRIPT\"\r"),
-                _ => (".sh", ". \"$HARNESS_ACTION_SCRIPT\"\r"),
-            };
-            let mut script = tempfile::Builder::new()
-                .prefix("harness-action-")
-                .suffix(suffix)
-                .tempfile()?;
-            script.write_all(command.as_bytes())?;
-            script.flush()?;
-            (Some(script), Some(source.to_string()))
-        } else {
-            (None, None)
+        let console_code_page = 0;
+        let plan = command.map(|command| {
+            staging::plan_initial_command(&shell_name, cfg!(windows), command, console_code_page)
+        });
+        let (initial_script, launch_arguments, bootstrap) = match plan {
+            None => (None, None, None),
+            Some(staging::InitialCommand::Typed(input)) => (None, None, Some(input)),
+            Some(staging::InitialCommand::Script {
+                suffix,
+                contents,
+                launch,
+            }) => {
+                let script = InitialScript::create(suffix, &contents)?;
+                match launch {
+                    staging::Launch::Typed(bootstrap) => {
+                        (Some(script), None, Some(bootstrap.to_string()))
+                    }
+                    staging::Launch::Arguments(arguments) => (Some(script), Some(arguments), None),
+                }
+            }
         };
 
         #[cfg(windows)]
-        let (master, mut child) =
-            windows::open(&shell, cwd, clamp_size(cols, rows), environment)
-                .map_err(|e| EngineError::Other(format!("could not open Windows terminal: {e}")))?;
+        let (master, mut child) = {
+            let mut environment = environment.clone();
+            if let Some(script) = initial_script.as_ref() {
+                let path = script.path().to_str().ok_or_else(|| {
+                    EngineError::Other("The temporary folder's path is not valid Unicode".into())
+                })?;
+                environment.insert(staging::SCRIPT_ENV.to_string(), path.to_string());
+            }
+            windows::open(
+                &shell,
+                cwd,
+                clamp_size(cols, rows),
+                &environment,
+                launch_arguments,
+            )
+            .map_err(|e| EngineError::Other(format!("could not open Windows terminal: {e}")))?
+        };
+        // A Unix shell is never started with arguments (see `staging::Launch`).
+        #[cfg(not(windows))]
+        debug_assert!(launch_arguments.is_none());
         #[cfg(not(windows))]
         let (master, mut child) = {
             let pty = native_pty_system();
@@ -305,7 +730,7 @@ impl Terminals {
                 cmd.env(name, value);
             }
             if let Some(script) = initial_script.as_ref() {
-                cmd.env("HARNESS_ACTION_SCRIPT", script.path());
+                cmd.env(staging::SCRIPT_ENV, script.path());
             }
             let child = pair
                 .slave
@@ -314,7 +739,10 @@ impl Terminals {
             drop(pair.slave);
             (pair.master, child)
         };
+        #[cfg(windows)]
         let killer = child.clone_killer();
+        #[cfg(not(windows))]
+        let watch = ChildWatch::new(child.process_id());
         let reader = master
             .try_clone_reader()
             .map_err(|e| EngineError::Other(format!("pty reader: {e}")))?;
@@ -327,7 +755,10 @@ impl Terminals {
             initial_script,
             master: Some(master),
             writer: Some(writer),
+            #[cfg(windows)]
             killer,
+            #[cfg(not(windows))]
+            child: watch.clone(),
             #[cfg(windows)]
             reader_thread: None,
             #[cfg(windows)]
@@ -338,6 +769,7 @@ impl Terminals {
             seq: 0,
             last_active_at: std::time::Instant::now(),
             exited: false,
+            cwd: std::path::PathBuf::from(cwd),
         }));
         lock(&self.inner.sessions).insert(id.clone(), session.clone());
 
@@ -350,7 +782,7 @@ impl Terminals {
                 #[cfg(windows)]
                 {
                     lock(&self.inner.sessions).remove(&id);
-                    dispose(&session, true);
+                    dispose([session.clone()]);
                 }
                 EngineError::Other(format!("pty reader thread: {e}"))
             })?;
@@ -360,21 +792,23 @@ impl Terminals {
         }
         #[cfg(not(windows))]
         drop(reader_thread);
-        #[cfg(not(windows))]
-        let wait = tokio::task::spawn_blocking(move || child.wait());
-        #[cfg(windows)]
+        // A dedicated thread, never Tokio's blocking pool: a shell can outlive
+        // every request, and a pool worker parked on it would hold runtime
+        // shutdown (and other process pipes) until the shell exits.
         let wait = {
-            // Shell lifetime must not consume workers needed by other Windows
-            // process pipes, nor delay resuming a new terminal behind them.
             let (tx, rx) = tokio::sync::oneshot::channel();
             std::thread::Builder::new()
                 .name(format!("pty-wait-{id}"))
                 .spawn(move || {
-                    let _ = tx.send(child.wait());
+                    #[cfg(not(windows))]
+                    let status = watch.wait(child.as_mut());
+                    #[cfg(windows)]
+                    let status = child.wait();
+                    let _ = tx.send(status);
                 })
                 .map_err(|e| {
                     lock(&self.inner.sessions).remove(&id);
-                    dispose(&session, true);
+                    dispose([session.clone()]);
                     EngineError::Other(format!("pty wait thread: {e}"))
                 })?;
             tokio::spawn(async move { rx.await.map_err(std::io::Error::other)? })
@@ -404,22 +838,21 @@ impl Terminals {
 
     /// Replay (from `after_seq`, bounded 1MB window) then live tail. The stream
     /// ends after `Exit`; detaching (dropping the stream) leaves the PTY running.
+    /// A subscriber that falls more than [`MAX_SUBSCRIBER_BACKLOG_BYTES`] behind
+    /// loses its oldest output and is shown a notice where it was dropped.
     pub fn subscribe(
         &self,
         terminal_id: &str,
         after_seq: Option<u64>,
-    ) -> Result<mpsc::UnboundedReceiver<TerminalEvent>, EngineError> {
+    ) -> Result<TerminalSubscription, EngineError> {
         let session = self.session(terminal_id)?;
         let mut session = lock(&session);
         session.last_active_at = std::time::Instant::now();
-        let (tx, rx) = mpsc::unbounded_channel();
+        let (tx, rx) = subscription();
         let after = after_seq.unwrap_or(0);
         for event in &session.replay {
-            let seq = match event {
-                TerminalEvent::Data { seq, .. } | TerminalEvent::Exit { seq, .. } => *seq,
-            };
-            if seq > after {
-                let _ = tx.send(event.clone());
+            if event_seq(event) > after {
+                tx.send(event.clone());
             }
         }
         if !session.exited {
@@ -475,11 +908,13 @@ impl Terminals {
     }
 
     /// Kill the shell (if still running) and drop the session + replay buffer.
+    /// On Unix this returns once the shell is reaped, or after a bounded
+    /// escalation to SIGKILL (about three seconds at most).
     pub fn close(&self, terminal_id: &str) -> Result<(), EngineError> {
         let session = lock(&self.inner.sessions)
             .remove(terminal_id)
             .ok_or_else(|| EngineError::Other("Terminal not found".into()))?;
-        if dispose(&session, true) {
+        if dispose([session]) {
             Ok(())
         } else {
             Err(EngineError::Other(
@@ -494,35 +929,65 @@ impl Terminals {
         !lock(&self.inner.sessions).is_empty()
     }
 
+    /// The start folder of every terminal this engine holds, exited ones the
+    /// reaper hasn't pruned yet included.
+    pub fn open_cwds(&self) -> Vec<std::path::PathBuf> {
+        let sessions: Vec<_> = lock(&self.inner.sessions).values().cloned().collect();
+        sessions
+            .iter()
+            .map(|session| lock(session).cwd.clone())
+            .collect()
+    }
+
     /// Engine shutdown: kill every live shell.
     pub fn shutdown(&self) {
         let sessions: Vec<_> = lock(&self.inner.sessions).drain().map(|(_, s)| s).collect();
-        for session in sessions {
-            dispose(&session, true);
-        }
+        dispose(sessions);
     }
 }
 
-fn dispose(session: &Arc<Mutex<LiveTerminal>>, kill: bool) -> bool {
-    let mut session = lock(session);
-    session.subscribers.clear();
-    if kill
-        && !session.exited
-        && let Err(err) = session.killer.kill()
-    {
-        tracing::debug!(error = %err, "terminal kill failed (already exited?)");
-    }
-    session.initial_script.take();
-    #[cfg(windows)]
-    {
-        let cleanup = windows::Cleanup::start(&mut session);
-        drop(session);
-        if !cleanup.wait(Duration::from_secs(5)) {
-            tracing::warn!("Windows terminal cleanup did not acknowledge completion");
-            return false;
+/// End sessions already removed from the map: detach their subscribers, drop
+/// their action scripts and kill their shells. On Unix the shells are
+/// terminated together with bounded escalation and reaped (see
+/// [`terminate_shells`]). False when Windows cleanup did not finish.
+fn dispose(sessions: impl IntoIterator<Item = Arc<Mutex<LiveTerminal>>>) -> bool {
+    #[cfg(not(windows))]
+    let mut shells = Vec::new();
+    #[allow(unused_mut)]
+    let mut finished = true;
+    for session in sessions {
+        let mut session = lock(&session);
+        session.subscribers.clear();
+        #[cfg(windows)]
+        {
+            if !session.exited
+                && let Err(err) = session.killer.kill()
+            {
+                tracing::debug!(error = %err, "terminal kill failed (already exited?)");
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            session.initial_script.take();
+            shells.push(session.child.clone());
+        }
+        #[cfg(windows)]
+        {
+            // Delete the script once the shell is gone: cmd.exe reopens a
+            // batch file for each line, and an open file cannot be removed.
+            let script = session.initial_script.take();
+            let cleanup = windows::Cleanup::start(&mut session);
+            drop(session);
+            if !cleanup.wait(Duration::from_secs(5)) {
+                tracing::warn!("Windows terminal cleanup did not acknowledge completion");
+                finished = false;
+            }
+            drop(script);
         }
     }
-    true
+    #[cfg(not(windows))]
+    terminate_shells(&shells);
+    finished
 }
 
 /// Blocking PTY reader: forwards raw chunks until EOF. A closed PTY reads as an
@@ -532,9 +997,12 @@ fn dispose(session: &Arc<Mutex<LiveTerminal>>, kill: bool) -> bool {
 /// rather than one channel message and cross-thread wakeup per read, the
 /// reader appends to a single buffer and wakes the pump only when that buffer
 /// goes from empty to non-empty. The pump takes everything at once.
+/// The buffer holds at most [`PTY_PIPE_CAP`] bytes; past that the reader waits.
 struct PtyPipe {
     state: Mutex<PtyPipeState>,
     ready: tokio::sync::Notify,
+    /// Signalled when the pump drains the buffer or goes away.
+    room: Condvar,
 }
 
 #[derive(Default)]
@@ -542,6 +1010,16 @@ struct PtyPipeState {
     buf: Vec<u8>,
     closed: bool,
     receiver_gone: bool,
+    /// Set while the pump cannot drain (Windows ConPTY close waits on the reader).
+    uncapped: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum PushError {
+    /// The chunk would take the buffer past [`PTY_PIPE_CAP`]; nothing was buffered.
+    Full,
+    /// The pump is gone.
+    Closed,
 }
 
 struct PtyWriter(Arc<PtyPipe>);
@@ -551,17 +1029,21 @@ fn pty_pipe() -> (PtyWriter, PtyReceiver) {
     let pipe = Arc::new(PtyPipe {
         state: Mutex::new(PtyPipeState::default()),
         ready: tokio::sync::Notify::new(),
+        room: Condvar::new(),
     });
     (PtyWriter(pipe.clone()), PtyReceiver(pipe))
 }
 
 impl PtyWriter {
-    /// Append output; false once the pump is gone.
-    fn push(&self, bytes: &[u8]) -> bool {
+    /// Append output, or refuse the whole chunk if it does not fit under the cap.
+    fn push(&self, bytes: &[u8]) -> Result<(), PushError> {
         let wake = {
             let mut state = lock(&self.0.state);
             if state.receiver_gone {
-                return false;
+                return Err(PushError::Closed);
+            }
+            if !state.uncapped && state.buf.len() + bytes.len() > PTY_PIPE_CAP {
+                return Err(PushError::Full);
             }
             let wake = state.buf.is_empty();
             state.buf.extend_from_slice(bytes);
@@ -571,7 +1053,19 @@ impl PtyWriter {
             // notify_one stores a permit when nobody waits yet: never lost.
             self.0.ready.notify_one();
         }
-        true
+        Ok(())
+    }
+
+    /// Block until `len` more bytes fit; false once the pump is gone.
+    fn wait_for_room(&self, len: usize) -> bool {
+        let state = self
+            .0
+            .room
+            .wait_while(lock(&self.0.state), |state| {
+                !state.receiver_gone && !state.uncapped && state.buf.len() + len > PTY_PIPE_CAP
+            })
+            .unwrap_or_else(PoisonError::into_inner);
+        !state.receiver_gone
     }
 }
 
@@ -590,7 +1084,9 @@ impl PtyReceiver {
             {
                 let mut state = lock(&self.0.state);
                 if !state.buf.is_empty() {
-                    return Some(std::mem::take(&mut state.buf));
+                    let chunk = std::mem::take(&mut state.buf);
+                    self.0.room.notify_all();
+                    return Some(chunk);
                 }
                 if state.closed {
                     return None;
@@ -599,27 +1095,49 @@ impl PtyReceiver {
             self.0.ready.notified().await;
         }
     }
+
+    /// Lift the cap for good: the pump is about to stop draining while
+    /// something it waits for depends on the reader finishing.
+    #[cfg(windows)]
+    fn uncap(&self) {
+        lock(&self.0.state).uncapped = true;
+        self.0.room.notify_all();
+    }
 }
 
 impl Drop for PtyReceiver {
     fn drop(&mut self) {
         lock(&self.0.state).receiver_gone = true;
+        self.0.room.notify_all();
     }
 }
 
 fn read_pty(mut reader: Box<dyn Read + Send>, tx: PtyWriter) {
-    let mut buf = vec![0u8; 64 * 1024];
+    let mut buf = vec![0u8; PTY_READ_CHUNK];
     loop {
-        match reader.read(&mut buf) {
+        let n = match reader.read(&mut buf) {
             Ok(0) | Err(_) => break,
-            Ok(n) => {
-                if !tx.push(&buf[..n]) {
-                    // ConPTY must finish writing even when the output pump is
-                    // gone; stopping this reader can deadlock ClosePseudoConsole.
-                    #[cfg(not(windows))]
-                    break;
+            Ok(n) => n,
+        };
+        // A full pipe refuses the chunk: wait for the pump to drain instead of
+        // dropping output or growing the buffer. The shell then blocks on its
+        // own writes, which is the backpressure.
+        let delivered = loop {
+            match tx.push(&buf[..n]) {
+                Ok(()) => break true,
+                Err(PushError::Full) => {
+                    if !tx.wait_for_room(n) {
+                        break false;
+                    }
                 }
+                Err(PushError::Closed) => break false,
             }
+        };
+        if !delivered {
+            // ConPTY must finish writing even when the output pump is
+            // gone; stopping this reader can deadlock ClosePseudoConsole.
+            #[cfg(not(windows))]
+            break;
         }
     }
 }
@@ -665,6 +1183,11 @@ async fn pump_output(
                     } else {
                         buffer.extend_from_slice(&chunk);
                     }
+                    // A flood fills a batch before its timer: emit now, so one
+                    // event stays small next to a subscriber's backlog cap.
+                    if buffer.len() >= PTY_PIPE_CAP && !emit(std::mem::take(&mut buffer)) {
+                        return;
+                    }
                 },
                 None => raw_open = false,
             },
@@ -686,6 +1209,10 @@ async fn pump_output(
                 };
                 #[cfg(windows)]
                 {
+                    // ConPTY close below waits for the reader, and this task
+                    // stops draining while it waits: the reader must not wait
+                    // for room meanwhile. The remaining output is finite.
+                    raw_rx.uncap();
                     let cleanup = windows::Cleanup::start(&mut lock(&session));
                     if !cleanup.wait_async().await {
                         tracing::warn!("Windows terminal cleanup failed");
@@ -860,7 +1387,7 @@ mod windows_tests {
     }
 
     async fn collect_until(
-        rx: &mut tokio::sync::mpsc::UnboundedReceiver<TerminalEvent>,
+        rx: &mut super::TerminalSubscription,
         events: &mut Vec<TerminalEvent>,
         predicate: impl Fn(&[TerminalEvent]) -> bool,
     ) {
@@ -942,7 +1469,7 @@ mod windows_tests {
     /// writing commands into ConPTY stdin. Writing immediately after launch can
     /// race PSReadLine initialization on busy runners and drop the first line.
     async fn wait_for_powershell_prompt(
-        rx: &mut tokio::sync::mpsc::UnboundedReceiver<TerminalEvent>,
+        rx: &mut super::TerminalSubscription,
         events: &mut Vec<TerminalEvent>,
     ) {
         collect_until(rx, events, |events| {
@@ -1191,6 +1718,256 @@ mod windows_tests {
         assert!(rx.recv().await.is_none());
         terminals.close(&id).unwrap();
     }
+
+    fn cmd() -> PathBuf {
+        let path = PathBuf::from(std::env::var_os("SystemRoot").expect("SystemRoot is set"))
+            .join("System32")
+            .join("cmd.exe");
+        assert!(
+            path.is_file(),
+            "cmd.exe fixture missing: {}",
+            path.display()
+        );
+        path
+    }
+
+    /// Wait for a file the staged command writes, collecting terminal output
+    /// meanwhile so a failure shows what the shell printed.
+    async fn until_file(
+        rx: &mut super::TerminalSubscription,
+        events: &mut Vec<TerminalEvent>,
+        path: &Path,
+    ) -> String {
+        let deadline = tokio::time::Instant::now() + EVENT_TIMEOUT;
+        loop {
+            if let Ok(text) = std::fs::read_to_string(path)
+                && !text.is_empty()
+            {
+                return text;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "{} never appeared; transcript: {:?}",
+                path.display(),
+                decoded(events)
+            );
+            match tokio::time::timeout(Duration::from_millis(100), rx.recv()).await {
+                Ok(Some(event)) => events.push(event),
+                Ok(None) => panic!(
+                    "terminal ended before {} appeared; transcript: {:?}",
+                    path.display(),
+                    decoded(events)
+                ),
+                Err(_) => {}
+            }
+        }
+    }
+
+    fn staged_script(terminals: &Terminals, id: &str) -> PathBuf {
+        super::lock(&terminals.session(id).unwrap())
+            .initial_script
+            .as_ref()
+            .expect("the command was staged")
+            .path()
+            .to_path_buf()
+    }
+
+    /// Longer than cmd.exe's 8191-character line, as the old typed command
+    /// had to be, in lines a batch file accepts.
+    fn long_lines(count: usize, line: impl Fn(usize) -> String) -> String {
+        let text = (0..count).map(line).collect::<Vec<_>>().join("\n");
+        assert!(text.len() > 8191);
+        text
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn cmd_runs_a_long_multiline_command_from_a_private_batch_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cwd = tmp.path();
+        let lines = long_lines(250, |i| {
+            format!(">>lines.txt echo line {i:03} {}", "x".repeat(30))
+        });
+        let command = format!(
+            "set \"HARNESS_TEST_META=a&b|c<d>e^f\"\n\
+             set \"HARNESS_TEST_PERCENT=100%%\"\n\
+             set \"HARNESS_TEST_BANG=wow!\"\n\
+             set \"HARNESS_TEST_QUOTE=say \"hi\"\"\n\
+             >\"uni-雪☃.txt\" echo snow\n\
+             {lines}\n\
+             set HARNESS_TEST_ > vars.txt\n\
+             >done.txt echo done"
+        );
+        let terminals = Terminals::new();
+        let session = terminals
+            .open_session(
+                &cwd.to_string_lossy(),
+                120,
+                30,
+                Some(&cmd().to_string_lossy()),
+                &std::collections::HashMap::new(),
+                Some(&command),
+            )
+            .expect("open cmd.exe with a staged command");
+        let script = staged_script(&terminals, &session.id);
+        let dir = script.parent().unwrap().to_path_buf();
+        assert_eq!(
+            super::staging::script_dir_owner(&dir.file_name().unwrap().to_string_lossy()),
+            Some(std::process::id())
+        );
+        assert_eq!(script.extension().unwrap(), "cmd");
+        let mut rx = terminals.subscribe(&session.id, None).unwrap();
+        let mut events = Vec::new();
+        until_file(&mut rx, &mut events, &cwd.join("done.txt")).await;
+
+        let vars = std::fs::read_to_string(cwd.join("vars.txt")).unwrap();
+        for expected in [
+            "HARNESS_TEST_META=a&b|c<d>e^f",
+            "HARNESS_TEST_PERCENT=100%",
+            "HARNESS_TEST_BANG=wow!",
+            "HARNESS_TEST_QUOTE=say \"hi\"",
+        ] {
+            assert!(
+                vars.lines().any(|line| line == expected),
+                "{expected} missing from {vars:?}; transcript: {:?}",
+                decoded(&events)
+            );
+        }
+        let written = std::fs::read_to_string(cwd.join("lines.txt")).unwrap();
+        assert_eq!(written.lines().count(), 250);
+        assert!(written.lines().last().unwrap().starts_with("line 249 x"));
+        assert!(cwd.join("uni-雪☃.txt").is_file(), "Unicode file name");
+        assert!(!decoded(&events).contains("The input line is too long"));
+
+        // The batch file ran in the interactive shell, which kept its state.
+        write_line(
+            &terminals,
+            &session.id,
+            "set HARNESS_TEST_META > persisted.txt",
+        );
+        let persisted = until_file(&mut rx, &mut events, &cwd.join("persisted.txt")).await;
+        assert_eq!(persisted.trim_end(), "HARNESS_TEST_META=a&b|c<d>e^f");
+
+        assert!(script.is_file());
+        terminals.close(&session.id).unwrap();
+        assert!(
+            !script.exists() && !dir.exists(),
+            "close removes the script"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn powershell_runs_a_long_multiline_command_and_deletes_its_script() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cwd = tmp.path();
+        let lines = long_lines(250, |i| format!("  'line {i:03} {}'", "x".repeat(30)));
+        let command = format!(
+            "$harnessMeta = 'a&b|c<d>e^f %PATH% !x! \"q\" 100%'\n\
+             [IO.File]::WriteAllText((Join-Path (Get-Location) 'meta.txt'), $harnessMeta)\n\
+             New-Item -ItemType File -Path 'uni-雪☃.txt' | Out-Null\n\
+             $harnessLines = @(\n{lines}\n)\n\
+             [IO.File]::WriteAllLines((Join-Path (Get-Location) 'lines.txt'), [string[]]$harnessLines)\n\
+             [IO.File]::WriteAllText((Join-Path (Get-Location) 'done.txt'), 'done')"
+        );
+        let terminals = Terminals::new();
+        let session = terminals
+            .open_session(
+                &cwd.to_string_lossy(),
+                120,
+                30,
+                Some(&powershell().to_string_lossy()),
+                &std::collections::HashMap::new(),
+                Some(&command),
+            )
+            .expect("open PowerShell with a staged command");
+        let script = staged_script(&terminals, &session.id);
+        let dir = script.parent().unwrap().to_path_buf();
+        assert_eq!(script.extension().unwrap(), "ps1");
+        let mut rx = terminals.subscribe(&session.id, None).unwrap();
+        let mut events = Vec::new();
+        until_file(&mut rx, &mut events, &cwd.join("done.txt")).await;
+
+        assert_eq!(
+            std::fs::read_to_string(cwd.join("meta.txt")).unwrap(),
+            "a&b|c<d>e^f %PATH% !x! \"q\" 100%"
+        );
+        let written = std::fs::read_to_string(cwd.join("lines.txt")).unwrap();
+        assert_eq!(written.lines().count(), 250);
+        assert!(cwd.join("uni-雪☃.txt").is_file(), "Unicode file name");
+        assert!(
+            !script.exists(),
+            "PowerShell deletes the script once it has read it"
+        );
+
+        // Dot-sourced: the shell is interactive and kept the script's variables.
+        wait_for_powershell_prompt(&mut rx, &mut events).await;
+        write_line(
+            &terminals,
+            &session.id,
+            "[IO.File]::WriteAllText((Join-Path (Get-Location) 'persisted.txt'), $harnessMeta)",
+        );
+        let persisted = until_file(&mut rx, &mut events, &cwd.join("persisted.txt")).await;
+        assert_eq!(persisted, "a&b|c<d>e^f %PATH% !x! \"q\" 100%");
+
+        terminals.close(&session.id).unwrap();
+        assert!(!dir.exists(), "close removes the script directory");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn staged_script_directory_is_private_and_removed_on_drop() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = super::windows::PrivateDir::create(tmp.path()).unwrap();
+        let path = dir.path().to_path_buf();
+        assert!(path.is_dir());
+        let file = path.join("action.cmd");
+        std::fs::write(&file, "echo synthetic").unwrap();
+        // Only OWNER RIGHTS and SYSTEM on the directory, nothing inherited
+        // from the parent; the file inside grants nothing to broad groups
+        // (Everyone, Users, Authenticated Users).
+        // .NET Framework calls, not Get-Acl: Windows PowerShell started from
+        // PowerShell 7 (CI's step shell) inherits a PSModulePath whose
+        // Microsoft.PowerShell.Security module it cannot load.
+        let quote = |path: &Path| path.to_string_lossy().replace('\'', "''");
+        let probe = format!(
+            "$sid = [Security.Principal.SecurityIdentifier]; \
+             $dir = [IO.Directory]::GetAccessControl('{}'); \
+             $dirSids = @($dir.GetAccessRules($true, $true, $sid) | ForEach-Object {{ $_.IdentityReference.Value }}); \
+             $fileSids = @([IO.File]::GetAccessControl('{}').GetAccessRules($true, $true, $sid) | ForEach-Object {{ $_.IdentityReference.Value }}); \
+             $private = $dir.AreAccessRulesProtected -and $dirSids.Count -gt 0 -and -not ($dirSids | Where-Object {{ $_ -notin 'S-1-3-4','S-1-5-18' }}); \
+             $narrow = $fileSids.Count -gt 0 -and -not ($fileSids | Where-Object {{ $_ -in 'S-1-1-0','S-1-5-32-545','S-1-5-11' }}); \
+             Write-Host ('dir: ' + ($dirSids -join ',') + ' file: ' + ($fileSids -join ',')); \
+             if ($private -and $narrow) {{ exit 0 }} else {{ exit 1 }}",
+            quote(&path),
+            quote(&file)
+        );
+        let status = tokio::process::Command::new(powershell())
+            .env_remove("PSModulePath")
+            .args([
+                "-NoLogo",
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                &probe,
+            ])
+            .status()
+            .await
+            .unwrap();
+        assert!(status.success(), "the directory must not inherit access");
+        drop(dir);
+        assert!(!path.exists());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn process_liveness_tells_a_running_engine_from_a_finished_one() {
+        assert!(super::windows::process_is_alive(std::process::id()));
+        let mut child = std::process::Command::new(cmd())
+            .args(["/d", "/c", "exit 0"])
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        child.wait().unwrap();
+        drop(child);
+        assert!(!super::windows::process_is_alive(pid));
+    }
 }
 
 #[cfg(all(test, unix))]
@@ -1356,7 +2133,7 @@ mod pty_pipe_tests {
         let (tx, mut rx) = pty_pipe();
         let reader = std::thread::spawn(move || {
             for chunk in [b"ab".as_slice(), b"cd", b"ef"] {
-                assert!(tx.push(chunk));
+                assert_eq!(tx.push(chunk), Ok(()));
             }
             // tx drops here: the pipe closes after the buffered bytes.
         });
@@ -1377,10 +2154,472 @@ mod pty_pipe_tests {
             (first, rx)
         });
         tokio::task::yield_now().await;
-        assert!(tx.push(b"late"));
+        assert_eq!(tx.push(b"late"), Ok(()));
         let (first, rx) = waiter.await.unwrap();
         assert_eq!(first.as_deref(), Some(b"late".as_slice()));
         drop(rx);
-        assert!(!tx.push(b"x"), "the reader learns the pump is gone");
+        assert_eq!(
+            tx.push(b"x"),
+            Err(PushError::Closed),
+            "the reader learns the pump is gone"
+        );
+        assert!(!tx.wait_for_room(1), "and never waits on a gone pump");
+    }
+
+    #[tokio::test]
+    async fn pty_pipe_refuses_writes_past_its_cap() {
+        let (tx, mut rx) = pty_pipe();
+        let chunk = vec![b'x'; PTY_READ_CHUNK];
+        let mut accepted = 0;
+        for _ in 0..(PTY_PIPE_CAP / PTY_READ_CHUNK) * 4 {
+            match tx.push(&chunk) {
+                Ok(()) => accepted += chunk.len(),
+                Err(error) => {
+                    assert_eq!(error, PushError::Full);
+                    break;
+                }
+            }
+        }
+        assert_eq!(
+            accepted, PTY_PIPE_CAP,
+            "the buffer fills exactly to the cap"
+        );
+        assert_eq!(
+            tx.push(b"x"),
+            Err(PushError::Full),
+            "one byte more is refused"
+        );
+        assert_eq!(
+            lock(&tx.0.state).buf.len(),
+            PTY_PIPE_CAP,
+            "nothing past the cap"
+        );
+        // Draining makes room again.
+        assert_eq!(rx.recv().await.map(|b| b.len()), Some(PTY_PIPE_CAP));
+        assert!(tx.wait_for_room(chunk.len()));
+        assert_eq!(tx.push(&chunk), Ok(()));
+    }
+
+    /// Yields `total` bytes in reads of at most [`PTY_READ_CHUNK`].
+    struct Flood {
+        left: usize,
+    }
+
+    impl Read for Flood {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let n = self.left.min(buf.len());
+            buf[..n].fill(b'f');
+            self.left -= n;
+            Ok(n)
+        }
+    }
+
+    #[tokio::test]
+    async fn pty_reader_waits_for_room_instead_of_dropping_output() {
+        let total = PTY_PIPE_CAP * 8;
+        let (tx, mut rx) = pty_pipe();
+        let pipe = tx.0.clone();
+        let reader = std::thread::spawn(move || read_pty(Box::new(Flood { left: total }), tx));
+        let mut received = 0;
+        let mut peak = 0;
+        while let Some(chunk) = rx.recv().await {
+            peak = peak.max(chunk.len());
+            received += chunk.len();
+            // A slow pump: the reader must wait, not drop or overfill.
+            tokio::time::sleep(Duration::from_millis(2)).await;
+            peak = peak.max(lock(&pipe.state).buf.len());
+        }
+        reader.join().unwrap();
+        assert_eq!(received, total, "no output lost under backpressure");
+        assert!(
+            peak <= PTY_PIPE_CAP,
+            "buffered {peak} bytes, cap {PTY_PIPE_CAP}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod subscriber_queue_tests {
+    use super::*;
+
+    fn data(seq: u64, raw: usize) -> TerminalEvent {
+        TerminalEvent::Data {
+            seq,
+            data: BASE64.encode(vec![b'o'; raw]),
+        }
+    }
+
+    fn text(event: &TerminalEvent) -> String {
+        match event {
+            TerminalEvent::Data { data, .. } => {
+                String::from_utf8(BASE64.decode(data).unwrap()).unwrap()
+            }
+            TerminalEvent::Exit { .. } => String::new(),
+        }
+    }
+
+    #[test]
+    fn decoded_len_matches_base64() {
+        for raw in 0..10 {
+            assert_eq!(decoded_len(&BASE64.encode(vec![0u8; raw])), raw);
+        }
+    }
+
+    #[test]
+    fn a_lagging_subscriber_loses_its_oldest_output_behind_one_notice() {
+        // 300 raw bytes encode to 400 base64 bytes; the cap holds two events
+        // (plus room for an Exit next to a notice).
+        let cap = 850;
+        let mut queue = SubscriberState::default();
+        for seq in 1..=2 {
+            queue.push(data(seq, 300), cap);
+        }
+        assert!(queue.gap.is_none(), "within the cap nothing is dropped");
+        queue.push(data(3, 300), cap);
+        queue.push(data(4, 300), cap);
+        assert_eq!(
+            queue.gap,
+            Some(OutputGap {
+                dropped_bytes: 600,
+                last_seq: 2
+            }),
+        );
+        // Further overflow widens the same gap instead of adding notices.
+        queue.push(data(5, 300), cap);
+        queue.push(
+            TerminalEvent::Exit {
+                seq: 6,
+                exit_code: 0,
+                signal: None,
+            },
+            cap,
+        );
+        let notices = queue
+            .events
+            .iter()
+            .filter(|event| text(event).contains("output dropped"))
+            .count();
+        assert_eq!(notices, 1);
+        assert!(queue.bytes <= cap + event_cost(&queue.gap.unwrap().notice()));
+
+        let notice = queue.pop().unwrap();
+        assert_eq!(
+            event_seq(&notice),
+            3,
+            "the notice carries the last dropped seq"
+        );
+        assert!(text(&notice).contains("[900 bytes of output dropped"));
+        assert!(queue.gap.is_none(), "reported once");
+        let rest: Vec<_> = std::iter::from_fn(|| queue.pop()).collect();
+        assert_eq!(
+            rest.iter().map(event_seq).collect::<Vec<_>>(),
+            vec![4, 5, 6]
+        );
+        assert!(matches!(rest.last(), Some(TerminalEvent::Exit { .. })));
+        assert_eq!(queue.bytes, 0);
+    }
+
+    #[test]
+    fn the_newest_event_is_kept_even_when_it_alone_exceeds_the_cap() {
+        let mut queue = SubscriberState::default();
+        queue.push(data(1, 30), 100);
+        queue.push(data(2, 3000), 100);
+        let events: Vec<_> = std::iter::from_fn(|| queue.pop()).collect();
+        assert_eq!(events.iter().map(event_seq).collect::<Vec<_>>(), vec![1, 2]);
+        assert!(text(&events[0]).contains("[30 bytes of output dropped"));
+    }
+
+    #[tokio::test]
+    async fn a_reading_subscriber_gets_everything_in_order_and_the_stream_ends() {
+        let (tx, mut rx) = subscription();
+        for seq in 1..=3 {
+            assert!(tx.send(data(seq, 10)));
+        }
+        drop(tx);
+        let mut seqs = Vec::new();
+        while let Some(event) = rx.recv().await {
+            assert!(!text(&event).contains("output dropped"));
+            seqs.push(event_seq(&event));
+        }
+        assert_eq!(seqs, vec![1, 2, 3]);
+    }
+
+    #[test]
+    fn a_dropped_subscription_is_pruned_and_frees_its_queue() {
+        let (tx, rx) = subscription();
+        assert!(tx.send(data(1, 10)));
+        drop(rx);
+        assert!(!tx.send(data(2, 10)), "the engine stops sending");
+        assert_eq!(lock(&tx.0.state).bytes, 0);
+    }
+}
+
+/// #252 and #276: teardown of a shell that ignores hangup finishes in bounded
+/// time and reaps the shell; a subscriber that stops reading cannot grow the
+/// engine's memory without bound, and is told what it lost.
+#[cfg(all(test, unix))]
+mod teardown_and_bounds_tests {
+    use super::*;
+    use std::panic::AssertUnwindSafe;
+    use std::sync::atomic::{AtomicI32, Ordering};
+
+    /// Teardown of a stubborn shell must finish well inside this, escalation included.
+    const TEARDOWN_BOUND: Duration = Duration::from_secs(5);
+    /// Guard for the whole fixture, so a regression fails instead of hanging the run.
+    const FIXTURE_DEADLINE: Duration = Duration::from_secs(20);
+    /// A stalled subscriber's backlog: the queue cap plus one output batch
+    /// (at most two pipe-fulls, base64-encoded) plus the notice.
+    const STALLED_BACKLOG_LIMIT: usize = 3 * 1024 * 1024;
+    const _: () = assert!(
+        MAX_SUBSCRIBER_BACKLOG_BYTES + 2 * PTY_PIPE_CAP * 4 / 3 + 256 <= STALLED_BACKLOG_LIMIT
+    );
+
+    #[derive(Clone, Copy, Debug)]
+    enum Teardown {
+        Close,
+        Shutdown,
+        FinalOwnerDrop,
+    }
+
+    fn pid_alive(pid: i32) -> bool {
+        // A zombie still answers signal 0: this also checks the shell was reaped.
+        unsafe { libc::kill(pid, 0) == 0 }
+    }
+
+    fn kill_fixture(pid: &AtomicI32) {
+        let pid = pid.load(Ordering::SeqCst);
+        if pid > 0 {
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+        }
+    }
+
+    /// A synthetic shell: `before` runs ahead of the line that reports `$$`,
+    /// `after` behind it.
+    #[derive(Clone, Copy)]
+    struct Fixture {
+        shell: &'static str,
+        before: &'static str,
+        after: &'static str,
+    }
+
+    /// Ignores SIGHUP and SIGTERM and stays busy without printing, so nothing
+    /// but a signal it cannot ignore ends it.
+    const STUBBORN: Fixture = Fixture {
+        shell: "/bin/sh",
+        before: "trap '' HUP TERM; ",
+        after: "; while :; do sleep 1; done",
+    };
+    /// A plain shell at its prompt.
+    const COOPERATIVE: Fixture = Fixture {
+        shell: "/bin/sh",
+        before: "",
+        after: "",
+    };
+
+    /// Open `fixture` in a fresh runtime, tear it down by `op`, then drop the
+    /// runtime. Returns how long teardown plus runtime drop took.
+    fn shell_teardown(op: Teardown, fixture: Fixture, pid_slot: &AtomicI32) -> Duration {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let cwd = root.path().to_str().unwrap().to_string();
+        let pid_file = root.path().join("shell.pid");
+        // No real profile: the login shell starts from an empty home.
+        let environment = HashMap::from([
+            ("HOME".to_string(), cwd.clone()),
+            ("ZDOTDIR".to_string(), cwd.clone()),
+        ]);
+        let started = runtime.block_on(async {
+            let terminals = Terminals::new();
+            let command = format!(
+                "{}printf '%s' $$ > shell.pid.tmp; mv shell.pid.tmp shell.pid{}",
+                fixture.before, fixture.after
+            );
+            let session = terminals
+                .open_session(
+                    &cwd,
+                    80,
+                    24,
+                    Some(fixture.shell),
+                    &environment,
+                    Some(&command),
+                )
+                .unwrap();
+            let pid = tokio::time::timeout(Duration::from_secs(10), async {
+                loop {
+                    if let Ok(text) = std::fs::read_to_string(&pid_file)
+                        && let Ok(pid) = text.trim().parse::<i32>()
+                    {
+                        break pid;
+                    }
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .expect("the fixture shell reported its pid");
+            pid_slot.store(pid, Ordering::SeqCst);
+            assert!(pid_alive(pid), "fixture shell is running");
+            let started = std::time::Instant::now();
+            match op {
+                Teardown::Close => terminals.close(&session.id).unwrap(),
+                Teardown::Shutdown => terminals.shutdown(),
+                Teardown::FinalOwnerDrop => drop(terminals),
+            }
+            started
+        });
+        // Runtime drop must not wait on the shell.
+        drop(runtime);
+        let elapsed = started.elapsed();
+        let pid = pid_slot.load(Ordering::SeqCst);
+        assert!(
+            !pid_alive(pid),
+            "{op:?}: the shell (pid {pid}) is still running or unreaped after teardown"
+        );
+        elapsed
+    }
+
+    /// Run the fixture on its own thread under [`FIXTURE_DEADLINE`]. On a hang,
+    /// SIGKILL the shell so the stuck runtime unwinds, then fail.
+    fn guarded_teardown(op: Teardown, fixture: Fixture) -> Duration {
+        let pid = Arc::new(AtomicI32::new(0));
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let worker_pid = pid.clone();
+        let worker = std::thread::spawn(move || {
+            let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
+                shell_teardown(op, fixture, &worker_pid)
+            }));
+            let _ = done_tx.send(result.map_err(|panic| {
+                panic
+                    .downcast_ref::<String>()
+                    .cloned()
+                    .or_else(|| panic.downcast_ref::<&str>().map(|s| s.to_string()))
+                    .unwrap_or_default()
+            }));
+        });
+        match done_rx.recv_timeout(FIXTURE_DEADLINE) {
+            Ok(Ok(elapsed)) => {
+                worker.join().unwrap();
+                elapsed
+            }
+            Ok(Err(message)) => {
+                kill_fixture(&pid);
+                let _ = worker.join();
+                panic!("{op:?}: {message}");
+            }
+            Err(_) => {
+                kill_fixture(&pid);
+                let _ = done_rx.recv_timeout(Duration::from_secs(10));
+                panic!(
+                    "{op:?}: teardown of a shell that ignores SIGHUP did not finish within {FIXTURE_DEADLINE:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn teardown_reaps_a_shell_that_ignores_hangup_within_a_bound() {
+        for op in [
+            Teardown::Close,
+            Teardown::Shutdown,
+            Teardown::FinalOwnerDrop,
+        ] {
+            let elapsed = guarded_teardown(op, STUBBORN);
+            assert!(
+                elapsed < TEARDOWN_BOUND,
+                "{op:?}: teardown took {elapsed:?}, bound {TEARDOWN_BOUND:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn teardown_of_a_shell_that_honours_hangup_does_not_wait_for_escalation() {
+        let elapsed = guarded_teardown(Teardown::Close, COOPERATIVE);
+        assert!(
+            elapsed < Duration::from_millis(450),
+            "a cooperative shell waited for escalation: {elapsed:?}"
+        );
+    }
+
+    fn base64_len(event: &TerminalEvent) -> usize {
+        match event {
+            TerminalEvent::Data { data, .. } => data.len(),
+            TerminalEvent::Exit { .. } => 0,
+        }
+    }
+
+    /// Print `volume` bytes to a subscriber that never reads; return what it
+    /// was still holding when the shell exited.
+    async fn stalled_subscriber_backlog(volume: usize) -> Vec<TerminalEvent> {
+        let root = tempfile::tempdir().unwrap();
+        let terminals = Terminals::new();
+        let command = format!("head -c {volume} /dev/zero | tr '\\000' x; exit 0");
+        let cwd = root.path().to_str().unwrap();
+        let environment = HashMap::from([("HOME".to_string(), cwd.to_string())]);
+        let session = terminals
+            .open_session(cwd, 80, 24, Some("/bin/sh"), &environment, Some(&command))
+            .unwrap();
+        let mut stalled = terminals.subscribe(&session.id, None).unwrap();
+        let live = terminals.session(&session.id).unwrap();
+        tokio::time::timeout(Duration::from_secs(60), async {
+            while !lock(&live).exited {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the flood finished and the shell exited");
+
+        // The shell is gone; everything still queued for the stalled subscriber
+        // is what it would have held in memory.
+        let mut events = Vec::new();
+        while let Some(event) = stalled.recv().await {
+            events.push(event);
+        }
+        terminals.close(&session.id).unwrap();
+        events
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn stalled_subscriber_backlog_is_capped_and_marks_dropped_output() {
+        let small = stalled_subscriber_backlog(2_000_000).await;
+        let large = stalled_subscriber_backlog(8_000_000).await;
+        let backlog = |events: &[TerminalEvent]| events.iter().map(base64_len).sum::<usize>();
+        let (small_bytes, large_bytes) = (backlog(&small), backlog(&large));
+        // Shape: four times the output must not mean four times the backlog.
+        assert!(
+            (large_bytes as f64) < (small_bytes as f64) * 1.5,
+            "backlog grew with output volume: {small_bytes} -> {large_bytes} base64 bytes"
+        );
+        for events in [&small, &large] {
+            let bytes = backlog(events);
+            assert!(
+                bytes <= STALLED_BACKLOG_LIMIT,
+                "{bytes} base64 bytes queued for a subscriber that never read"
+            );
+            let mut output = Vec::new();
+            for event in events.iter() {
+                if let TerminalEvent::Data { data, .. } = event {
+                    output.extend(BASE64.decode(data).unwrap());
+                }
+            }
+            assert!(
+                String::from_utf8_lossy(&output).contains("output dropped"),
+                "the stalled subscriber was not told output was dropped"
+            );
+            assert!(
+                events
+                    .windows(2)
+                    .all(|w| event_seq(&w[0]) < event_seq(&w[1])),
+                "seqs stay increasing across the gap"
+            );
+            assert!(
+                matches!(
+                    events.last(),
+                    Some(TerminalEvent::Exit { exit_code: 0, .. })
+                ),
+                "Exit is never dropped"
+            );
+        }
     }
 }

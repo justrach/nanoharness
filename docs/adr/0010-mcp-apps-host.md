@@ -5,11 +5,11 @@
 
 ## Context
 
-NanoHarness previously handled `_meta["graff/view"]` (`{ kind: "mcp_app", id }`) only as static offline HTML snapshots saved under `~/.graff/mcp-apps/<32-hex>.html` and loaded through `graff-view://mcp-app/<id>` in `apps/nano/src/browser_native.zig`. Those pages ran with `connect-src 'none'` and no host bridge (`tests_browser_native.zig` asserts zero `WKUserScript` injections and zero native IPC bridges on ordinary/generated browser panes).
+CodeGraff previously handled `_meta["graff/view"]` (`{ kind: "mcp_app", id }`) only as static offline HTML snapshots saved under `~/.graff/mcp-apps/<32-hex>.html` and loaded through `graff-view://mcp-app/<id>` in `apps/nano/src/browser_native.zig`. Those pages ran with `connect-src 'none'` and no host bridge (`tests_browser_native.zig` asserts zero `WKUserScript` injections and zero native IPC bridges on ordinary/generated browser panes).
 
 Interactive MCP Apps implementing the SEP-1865 (`2026-01-26`) specification (such as the StandardHarness Review Studio) return dynamic `ui://...` HTML resources (`text/html;profile=mcp-app`) from remote or local Streamable HTTP MCP servers and rely on a structured JSON-RPC `postMessage` channel to receive host theme tokens and initial tool payloads, call allowlisted server tools (`tools/call`), offer context for the model (`ui/update-model-context`, which this host does not support: nothing reaches the model), open external links safely (`ui/open-link`), and toggle inline/fullscreen presentation (`ui/request-display-mode`).
 
-Loading external or dynamic app HTML inside the same `WKWebView` context as `nanoui`, or granting arbitrary scripts direct access to Harness's WebSocket IPC (`HeadlessRpc`), would break NanoHarness's process and credential isolation boundaries.
+Loading external or dynamic app HTML inside the same `WKWebView` context as `nanoui`, or granting arbitrary scripts direct access to Harness's WebSocket IPC (`HeadlessRpc`), would break CodeGraff's process and credential isolation boundaries.
 
 ## Decision
 

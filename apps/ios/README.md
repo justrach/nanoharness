@@ -1,6 +1,6 @@
-# Harness for iOS
+# CodeGraff for iOS
 
-A native SwiftUI viewport onto the Harness sync mesh. The phone is a **peer
+A native SwiftUI viewport onto the CodeGraff sync mesh. The phone is a **peer
 device**: it joins the same Loro CRDT rooms as every other device (workspace
 doc + per-chat session docs over the edge's Durable Objects), renders the
 mirrors, and drives remote engines through the durable command queue. No
@@ -21,7 +21,7 @@ automatically): [loro-swift 1.13.x](https://github.com/loro-dev/loro-swift)
 (matches the engine's loro 1.13), [swift-markdown](https://github.com/swiftlang/swift-markdown)
 (cmark-gfm: tables, strikethrough and task lists).
 
-The Xcode project, scheme, and application use the Harness name.
+The Xcode project, scheme, and bundle id still use the Harness name so existing installs upgrade in place. The home-screen name is CodeGraff.
 
 ### Walk through the app after a change
 
@@ -90,7 +90,7 @@ Never put credentials in this repository. App Store Connect's final privacy
 Publish action also includes an accuracy/compliance agreement; saved draft
 answers and published responses are different states.
 
-The app is **Harness by CodeGraff** (App Store Connect app 6816844026) on
+The app is **CodeGraff by Standard Harness** (App Store Connect app 6816844026) on
 team `WWP9DLJ27P`. The workflow uses the `IOS_AC_API_KEY_P8`,
 `IOS_AC_API_KEY_ID`, and `IOS_AC_API_ISSUER_ID` repository secrets: an App
 Store Connect API key with the Admin role, which automatic signing needs to
@@ -100,8 +100,8 @@ Developer-role `AC_API_KEY_*` secrets the macOS release notarizes with.
 ### Connecting
 
 - **CodeGraff**: the native sign-in button opens CodeGraff OAuth with PKCE.
-  The `harness://callback` response is exchanged at the Harness edge; the
-  account receives a personal sync workspace and short-lived Harness bearer.
+  The `harness://callback` response is exchanged at the CodeGraff edge; the
+  account receives a personal sync workspace and short-lived CodeGraff bearer.
 - **Dev**: against an `AUTH_MODE=dev` edge (e.g. `wrangler dev`), enter a user
   id + org id; the bearer is `userId@orgId`.
 - **Demo mode**: fully offline dataset with a scripted streaming reply —
@@ -111,7 +111,7 @@ Developer-role `AC_API_KEY_*` secrets the macOS release notarizes with.
 ### Phone-only cloud start
 
 On a signed-in phone with no computer online, Home can provision or reuse one
-Harness fleet sandbox, show its current hourly rate before confirmation, and
+CodeGraff fleet sandbox, show its current hourly rate before confirmation, and
 wait for the exact sandbox-derived device name, a live Graff catalog, and a
 live hosted Auto model before opening the chat composer. The gateway API key is
 separate from sync credentials and stored in Keychain. Settings → Cloud
@@ -196,7 +196,8 @@ Transcript/
 Composer/               glass pill, Send→Steer→Stop morph, QuestionPanel
                         (paged, numbered options, 220ms auto-advance)
 Theme/                  oklch→sRGB converter, exact palette,
-                        Nanosans/Geist Mono, motion timings + flavour words
+                        Nanosans/Nanosans Mono roles (`Theme.face`), motion
+                        timings + flavour words
 ```
 
 ### Parity notes (desktop ⇄ mobile translations)

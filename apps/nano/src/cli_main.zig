@@ -2,7 +2,7 @@
 //! Replaces `apps/harness` (Rust) while forwarding `headless` and `exo-acp` to
 //! the sibling `harness-engine` binary, and serving `mcp`, `visual-check`,
 //! `preview-servers`, `preview-daemon`, `update-daemon`, `status`, `sync`,
-//! `login`, `logout`, `daemon`, and `update` natively in Zig.
+//! `sweep-caches`, `login`, `logout`, `daemon`, and `update` natively in Zig.
 const std = @import("std");
 const builtin = @import("builtin");
 const Io = std.Io;
@@ -21,7 +21,7 @@ const default_ipc_port: u16 = 27664;
 const default_edge_url = "https://edge.codegraff.com";
 
 pub const usage =
-    \\Harness — native workspace & multi-device controller for coding agents
+    \\CodeGraff: native workspace for coding agents, by Standard Harness
     \\
     \\Usage: harness [OPTIONS] [FOLDER|URL]
     \\       harness <COMMAND>
@@ -33,7 +33,10 @@ pub const usage =
     \\  logout           Remove the saved session and return to local-only
     \\  status           Show workspace mode, optional auth, and engine status
     \\  sync             Show live sync state from the running engine
-    \\  mcp              Serve the Harness MCP server on stdin/stdout
+    \\  sweep-caches [--dry-run]
+    \\                   Remove build output (target, node_modules, ...) from
+    \\                   idle worktrees the engine created
+    \\  mcp              Serve the CodeGraff MCP server on stdin/stdout
     \\  daemon           install | uninstall | start | stop | restart | status
     \\  update [--check] Check for or apply a release update
     \\  visual-check     Validate a Luau show_visual script on stdin
@@ -56,6 +59,7 @@ pub const Action = union(enum) {
     mcp,
     status,
     sync,
+    sweep_caches: struct { dry_run: bool = false },
     login,
     logout,
     appshot,
@@ -67,7 +71,7 @@ pub const Action = union(enum) {
         port: u16 = preview_catalog.proxy_port_default,
         catalog_file: ?[]const u8 = null,
         device_id: []const u8 = "local",
-        device_name: []const u8 = "Harness",
+        device_name: []const u8 = "CodeGraff",
     },
     update_daemon: struct { edge_url: ?[]const u8 = null },
 };
@@ -106,6 +110,19 @@ pub fn parseArgs(args: []const []const u8) ParseOutcome {
     if (std.mem.eql(u8, first, "sync")) {
         if (rest.len > 0) return .{ .bad_arg = rest[0] };
         return .{ .ok = .sync };
+    }
+    if (std.mem.eql(u8, first, "sweep-caches")) {
+        var dry_run = false;
+        for (rest) |arg| {
+            if (std.mem.eql(u8, arg, "--dry-run")) {
+                dry_run = true;
+            } else if (std.mem.eql(u8, arg, "-h") or std.mem.eql(u8, arg, "--help")) {
+                return .{ .ok = .help };
+            } else {
+                return .{ .bad_arg = arg };
+            }
+        }
+        return .{ .ok = .{ .sweep_caches = .{ .dry_run = dry_run } } };
     }
     if (std.mem.eql(u8, first, "login")) {
         if (rest.len > 0) return .{ .bad_arg = rest[0] };
@@ -160,7 +177,7 @@ pub fn parseArgs(args: []const []const u8) ParseOutcome {
         var port: u16 = preview_catalog.proxy_port_default;
         var catalog_file: ?[]const u8 = null;
         var device_id: []const u8 = "local";
-        var device_name: []const u8 = "Harness";
+        var device_name: []const u8 = "CodeGraff";
         var i: usize = 0;
         while (i < rest.len) : (i += 1) {
             const flag = rest[i];
@@ -338,7 +355,7 @@ fn run(init: std.process.Init) !u8 {
             };
             return 0;
         },
-        .status, .sync, .login, .logout => {
+        .status, .sync, .sweep_caches, .login, .logout => {
             var in_buf: [8192]u8 = undefined;
             var stdin_r = Io.File.stdin().readerStreaming(io, &in_buf);
             const ctx: engine_cli.Context = .{
@@ -354,6 +371,7 @@ fn run(init: std.process.Init) !u8 {
             return switch (action) {
                 .status => try engine_cli.status(ctx),
                 .sync => try engine_cli.sync(ctx),
+                .sweep_caches => |sc| try engine_cli.sweepCaches(ctx, sc.dry_run),
                 .login => try engine_cli.login(ctx),
                 .logout => try engine_cli.logout(ctx),
                 else => unreachable,
@@ -523,7 +541,7 @@ fn runAppshot(gpa: Allocator, io: Io, env: *const Map, err_w: *Io.Writer) !u8 {
     switch (linux.errno(send_rc)) {
         .SUCCESS => return 0,
         else => |eno| {
-            try err_w.print("no running headed Harness at {s}: {t}\n", .{ sock_path, eno });
+            try err_w.print("no running headed CodeGraff at {s}: {t}\n", .{ sock_path, eno });
             try err_w.flush();
             return 1;
         },
@@ -694,14 +712,22 @@ fn runHeaded(
             // including from a script without a TTY, must reopen that same app
             // through LaunchServices rather than spawning a second Dock app.
             var handoff_bundle = if (self_exe) |p| @import("mac_bundle.zig").ancestor(p) else null;
+            // CodeGraff.app first, then Harness.app (the name before the
+            // first-launch rename), in /Applications, then ~/Applications.
             if (handoff_bundle == null) {
-                if (macBundleExists(io, arena, "/Applications/Harness.app")) {
-                    handoff_bundle = "/Applications/Harness.app";
-                } else if (env.get("HOME")) |home| {
-                    const user_app = try std.fs.path.join(arena, &.{ home, "Applications", "Harness.app" });
-                    if (macBundleExists(io, arena, user_app)) handoff_bundle = user_app;
+                inline for (@import("brand.zig").bundle_folders) |folder| {
+                    if (handoff_bundle == null and macBundleExists(io, arena, "/Applications/" ++ folder))
+                        handoff_bundle = "/Applications/" ++ folder;
                 }
             }
+            if (handoff_bundle == null) if (env.get("HOME")) |home| {
+                inline for (@import("brand.zig").bundle_folders) |folder| {
+                    if (handoff_bundle == null) {
+                        const user_app = try std.fs.path.join(arena, &.{ home, "Applications", folder });
+                        if (macBundleExists(io, arena, user_app)) handoff_bundle = user_app;
+                    }
+                }
+            };
             if (handoff_bundle) |bundle| {
                 var open_argv: std.ArrayList([]const u8) = .empty;
                 try open_argv.appendSlice(arena, &.{ "/usr/bin/open", "-a", bundle });
@@ -760,6 +786,10 @@ test "cli_main parses subcommands, flags, and unexpected arguments" {
 
     const upd_check = parseArgs(&.{ "update", "--check" }).ok;
     try testing.expect(upd_check.update.check);
+
+    try testing.expect(!parseArgs(&.{"sweep-caches"}).ok.sweep_caches.dry_run);
+    try testing.expect(parseArgs(&.{ "sweep-caches", "--dry-run" }).ok.sweep_caches.dry_run);
+    try testing.expectEqualStrings("--all", parseArgs(&.{ "sweep-caches", "--all" }).bad_arg);
 
     const pd = parseArgs(&.{ "preview-daemon", "--port", "7331", "--device-id", "d1", "--device-name", "Mac", "--catalog", "/tmp/c.json" }).ok;
     try testing.expectEqual(@as(u16, 7331), pd.preview_daemon.port);

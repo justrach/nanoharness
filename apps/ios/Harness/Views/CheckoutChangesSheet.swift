@@ -772,10 +772,10 @@ struct CheckoutChangesSheet: View {
                         .truncationMode(.middle)
                     Spacer(minLength: 8)
                     if let adds = file.additions {
-                        Text("+\(adds)").font(Theme.mono(12)).foregroundStyle(Theme.statusCompleted)
+                        Text("+\(adds)").font(Theme.numeric(12)).foregroundStyle(Theme.statusCompleted)
                     }
                     if let dels = file.deletions {
-                        Text("-\(dels)").font(Theme.mono(12)).foregroundStyle(Theme.danger)
+                        Text("-\(dels)").font(Theme.numeric(12)).foregroundStyle(Theme.danger)
                     }
                 }
                 .padding(.horizontal, 12)

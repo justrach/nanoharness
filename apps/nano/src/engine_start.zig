@@ -102,14 +102,26 @@ fn candidatesFor(gpa: Allocator, env: *const Map, self_exe: ?[]const u8, os: @Ty
     if (self_exe) |exe| if (std.fs.path.dirname(exe)) |dir| {
         try out.append(gpa, try std.fs.path.join(gpa, &.{ dir, engine_name }));
     };
-    const in_app = "Applications/Harness.app/Contents/MacOS/harness";
-    try out.append(gpa, try gpa.dupe(u8, "/" ++ in_app));
-    if (env.get("HOME")) |home| if (home.len > 0) try out.append(gpa, try std.fs.path.join(gpa, &.{ home, in_app }));
+    try appendInstalledApps(gpa, &out, env, "harness");
     if (env.get("PATH")) |path| {
         var dirs = std.mem.tokenizeScalar(u8, path, if (os == .windows) ';' else ':');
         while (dirs.next()) |dir| try out.append(gpa, try std.fs.path.join(gpa, &.{ dir, engine_name }));
     }
     return out.toOwnedSlice(gpa);
+}
+
+/// The installed app's copies of `exe`: CodeGraff.app before Harness.app
+/// (the name before the first-launch rename), in /Applications, then
+/// ~/Applications.
+fn appendInstalledApps(gpa: Allocator, out: *std.ArrayList([]u8), env: *const Map, comptime exe: []const u8) !void {
+    inline for (@import("brand.zig").bundle_folders) |folder| {
+        try out.append(gpa, try gpa.dupe(u8, "/Applications/" ++ folder ++ "/Contents/MacOS/" ++ exe));
+    }
+    if (env.get("HOME")) |home| if (home.len > 0) {
+        inline for (@import("brand.zig").bundle_folders) |folder| {
+            try out.append(gpa, try std.fs.path.join(gpa, &.{ home, "Applications/" ++ folder ++ "/Contents/MacOS/" ++ exe }));
+        }
+    };
 }
 
 /// Direct `harness-engine` binary paths (skips the `harness` CLI wrapper exec hop).
@@ -124,9 +136,7 @@ fn directEngineCandidatesFor(gpa: Allocator, env: *const Map, self_exe: ?[]const
     if (self_exe) |exe| if (std.fs.path.dirname(exe)) |dir| {
         try out.append(gpa, try std.fs.path.join(gpa, &.{ dir, engine_name }));
     };
-    const in_app = "Applications/Harness.app/Contents/MacOS/harness-engine";
-    try out.append(gpa, try gpa.dupe(u8, "/" ++ in_app));
-    if (env.get("HOME")) |home| if (home.len > 0) try out.append(gpa, try std.fs.path.join(gpa, &.{ home, in_app }));
+    try appendInstalledApps(gpa, &out, env, "harness-engine");
     if (env.get("PATH")) |path| {
         var dirs = std.mem.tokenizeScalar(u8, path, if (os == .windows) ';' else ':');
         while (dirs.next()) |dir| try out.append(gpa, try std.fs.path.join(gpa, &.{ dir, engine_name }));
@@ -229,7 +239,7 @@ fn onUpdateStop(a: *App, _: u64, reply: @import("rpc.zig").Reply) void {
     // let tick/reap observe any child we own before starting another engine.
     s.failed = 0;
     s.last_start = std.math.minInt(i64) / 2;
-    a.engine.reconnect_fast.store(true, .release);
+    a.engine.expectReplacement();
 }
 
 /// Best-effort: relaunching the UI never requires forcibly stopping a process.
@@ -286,7 +296,7 @@ pub fn tick(a: *App) void {
                 s.failed += 1;
                 return;
             };
-            a.engine.wakeReconnect();
+            a.engine.wakeAfterSpawn();
             setStatus(a, .starting);
         },
     }
@@ -344,8 +354,8 @@ fn setStatus(a: *App, status: Status) void {
     const text = switch (status) {
         .idle => "",
         .starting => "Starting the engine…",
-        .missing => "Harness isn't installed: install it, or start an engine with `harness headless`",
-        .failed => std.fmt.bufPrint(&s.message, "The engine didn't start: see {s} in {s}/logs", .{ log_name, a.settings.dataDir() orelse "Harness's data folder" }) catch "The engine didn't start",
+        .missing => "CodeGraff isn't installed: install it, or start an engine with `harness headless`",
+        .failed => std.fmt.bufPrint(&s.message, "The engine didn't start: see {s} in {s}/logs", .{ log_name, a.settings.dataDir() orelse "the data folder" }) catch "The engine didn't start",
     };
     if (text.ptr != @as([*]const u8, &s.message)) @memcpy(s.message[0..text.len], text);
     s.message_len = text.len;
@@ -400,7 +410,9 @@ test "harness is looked for in the override, the app, ~/Applications, then PATH"
     }
     const want = [_][]const u8{
         "/tmp/fake-harness",
+        "/Applications/CodeGraff.app/Contents/MacOS/harness",
         "/Applications/Harness.app/Contents/MacOS/harness",
+        "/Users/synthetic" ++ std.fs.path.sep_str ++ "Applications/CodeGraff.app/Contents/MacOS/harness",
         "/Users/synthetic" ++ std.fs.path.sep_str ++ "Applications/Harness.app/Contents/MacOS/harness",
         "/opt/a" ++ std.fs.path.sep_str ++ "harness",
         "/usr/local/bin" ++ std.fs.path.sep_str ++ "harness",
@@ -425,10 +437,10 @@ test "Windows portable Nano finds its sibling and PATH harness executables" {
     defer testing.allocator.free(path_first);
     const path_second = try std.fs.path.join(testing.allocator, &.{ "D:\\Harness", "harness.exe" });
     defer testing.allocator.free(path_second);
-    try testing.expectEqual(@as(usize, 5), got.len);
+    try testing.expectEqual(@as(usize, 7), got.len);
     try testing.expectEqualStrings(sibling, got[0]);
-    try testing.expectEqualStrings(path_first, got[3]);
-    try testing.expectEqualStrings(path_second, got[4]);
+    try testing.expectEqualStrings(path_first, got[5]);
+    try testing.expectEqualStrings(path_second, got[6]);
 }
 
 test "direct engine candidates prefer sibling harness-engine binary" {
@@ -480,7 +492,7 @@ test "engine update ignores a stale stamp and only a matching engine reply arms 
         try testing.expectEqual(@as(i64, 2_000_000_000), req.value.object.get("params").?.object.get("pid").?.integer);
         try testing.expect(a.engine.pump());
         try testing.expect(a.engine_start.update_stop_pid == null);
-        try testing.expectEqual(i == 3, a.engine.reconnect_fast.load(.acquire));
+        try testing.expectEqual(i == 3, a.engine.retry_hint.load(.acquire) == .replacing);
         try testing.expectEqual(.connected, a.engine.state);
         try testing.expect(a.engine_start.pid == null);
         try testing.expectEqual(i + 1, a.engine.sent.items.len);

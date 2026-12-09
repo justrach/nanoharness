@@ -519,9 +519,11 @@ async fn a_saved_answer_forks_from_the_recorded_head_without_copying_dirty_work(
             2
         );
         core.shutdown().await;
+        let expected_name = harness_proto::graff_worktree::default_name(CHAT);
         assert_eq!(
-            isolated_branch, "task/synthetic-task",
-            "recovery uses the existing task title"
+            isolated_branch,
+            format!("task/{expected_name}"),
+            "recovery names the branch from the chat id, not the chat title"
         );
     }
 }

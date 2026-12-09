@@ -38,35 +38,45 @@ Harness bundles the SVG icon set and filename/folder associations from
 Symbols is MIT licensed. The complete upstream license and copyright notice is
 retained at `apps/nano/assets/file-icons/LICENSE.symbols`.
 
-## On-device dictation: speech model and engine
+## On-device dictation: speech models and engines
 
-On Apple Silicon Macs, on-device dictation runs **NVIDIA Parakeet Unified
-English 0.6B** ([`nvidia/parakeet-unified-en-0.6b`](https://huggingface.co/nvidia/parakeet-unified-en-0.6b),
-commit `d4ac992`). Harness does not ship the model: when the person turns the
-feature on, it downloads one file,
-`parakeet-unified-en-0.6b-Q8_0.gguf` from
-[`handy-computer/parakeet-unified-en-0.6b-gguf`](https://huggingface.co/handy-computer/parakeet-unified-en-0.6b-gguf)
-at revision `7e948f21b7bdbac698d3318db9d350f1096f3b6c` (SHA-256
-`4b50b6dd862bf6e346929aaf4f5eaacec003bfa3f56462d6c874b41ef2f38795`,
-731,357,568 bytes), a GGUF conversion by handy-computer for transcribe.cpp,
-and converts it on the Mac into the layout its engine reads. No weight value
-changes.
+On Apple Silicon Macs, on-device dictation supports two selectable local models:
 
-Licensed by NVIDIA Corporation under the NVIDIA Open Model License.
-The model's governing terms are the
-[NVIDIA Open Model License Agreement](https://www.nvidia.com/en-us/agreements/enterprise-software/nvidia-open-model-license/);
-a copy of the version in force when this was written (October 24, 2025) is
-in [`third_party/licenses/NVIDIA-Open-Model-License.txt`](third_party/licenses/NVIDIA-Open-Model-License.txt).
-Its use must also be consistent with NVIDIA's
-[Trustworthy AI terms](https://www.nvidia.com/en-us/agreements/trustworthy-ai/terms/).
-The conversion's model card lists CC-BY-4.0 as inherited from the base
-model; the base model's own card names the NVIDIA Open Model License, and
-that is what this notice follows. The GGUF conversion is credited to
-handy-computer.
+1. **NVIDIA Parakeet Unified English 0.6B** ([`nvidia/parakeet-unified-en-0.6b`](https://huggingface.co/nvidia/parakeet-unified-en-0.6b),
+   commit `d4ac992`). When enabled, Harness downloads one file,
+   `parakeet-unified-en-0.6b-Q8_0.gguf` from
+   [codegraff.com/parakeet](https://codegraff.com/parakeet) (an unmodified
+   mirror of
+   [`handy-computer/parakeet-unified-en-0.6b-gguf`](https://huggingface.co/handy-computer/parakeet-unified-en-0.6b-gguf)
+   at revision `7e948f21b7bdbac698d3318db9d350f1096f3b6c`, SHA-256
+   `4b50b6dd862bf6e346929aaf4f5eaacec003bfa3f56462d6c874b41ef2f38795`,
+   731,357,568 bytes, originally converted by handy-computer for transcribe.cpp)
+   and converts it on the Mac into the layout its engine reads. No weight value
+   changes.
 
-The engine is [nanoattention](https://github.com/justrach/nanoattention)
-v0.3.5's Parakeet module (MIT, Copyright (c) 2026 justrach), compiled into
-the macOS Apple Silicon build. Its own notices are in that release's
+   Licensed by NVIDIA Corporation under the NVIDIA Open Model License.
+   The model's governing terms are the
+   [NVIDIA Open Model License Agreement](https://www.nvidia.com/en-us/agreements/enterprise-software/nvidia-open-model-license/);
+   a copy of the version in force when this was written (October 24, 2025) is
+   in [`third_party/licenses/NVIDIA-Open-Model-License.txt`](third_party/licenses/NVIDIA-Open-Model-License.txt).
+   Its use must also be consistent with NVIDIA's
+   [Trustworthy AI terms](https://www.nvidia.com/en-us/agreements/trustworthy-ai/terms/).
+   The conversion's model card lists CC-BY-4.0 as inherited from the base
+   model; the base model's own card names the NVIDIA Open Model License, and
+   that is what this notice follows. The GGUF conversion is credited to
+   handy-computer.
+
+2. **Cohere Transcribe 2.0 Nano** ([`CohereLabs/cohere-transcribe-2.0-nano`](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano),
+   revision `5c711e69110b7a9759876fe2e1ad4d831ab7bdc8`, 14 languages). When
+   selected, Harness downloads the pre-converted affine Q8_0 (`group_size=64`,
+   472,661,154 bytes across `model.safetensors`, `config.json`, `LICENSE`, and
+   `NOTICE`) from [codegraff.com/cohere-transcribe](https://codegraff.com/cohere-transcribe).
+   Licensed under the Apache License, Version 2.0; a complete copy is
+   retained in [`third_party/licenses/Cohere-Transcribe-APACHE-2.0.txt`](third_party/licenses/Cohere-Transcribe-APACHE-2.0.txt).
+
+The engines are [nanoattention](https://github.com/justrach/nanoattention)
+`v0.3.76`'s `parakeet` and `cohere` modules (MIT, Copyright (c) 2026 justrach),
+compiled into the macOS Apple Silicon build. Its own notices are in that release's
 `THIRD_PARTY_NOTICES.md`. The download, staged install, engine thread and
 microphone capture are adapted from
 [nanowhisper](https://github.com/justrach/nanowhisper) (MIT, Copyright (c)
@@ -186,11 +196,18 @@ written Harness code.
 
 ## Fonts
 
-The mobile apps bundle [Geist](https://github.com/vercel/geist-font) (sans),
-Copyright 2024 The Geist Project Authors, and the Android app bundles
-[Google Sans Code](https://github.com/googlefonts/googlesans-code) (code),
-Copyright 2025 The Google Sans Code Project Authors. Both are licensed under the
-SIL Open Font License 1.1; the notices are retained in
+The desktop, iOS and Watch apps and the landing page bundle
+[Nanosans and Nanosans Mono](https://github.com/justrach/nanofont) 0.0.3
+(commit `8117a5cc12aa8d07706e26851958e812418928a8`), Copyright 2026 The
+Nanosans Project Authors. Nanosans is derived from
+[Geist](https://github.com/vercel/geist-font), Copyright 2024 The Geist Project
+Authors, which the desktop app also bundles as an interface font choice.
+Nanosans Mono is a modified version of
+[Google Sans Code](https://github.com/googlefonts/googlesans-code), Copyright
+2025 The Google Sans Code Project Authors; "Google Sans Code" is a trademark of
+Google LLC, and Nanosans Mono is not affiliated with or endorsed by Google. All
+are licensed under the SIL Open Font License 1.1; the notices are retained in
+[`apps/nano/assets/fonts/licenses/`](apps/nano/assets/fonts/licenses/),
 [`third_party/licenses/Geist-OFL.txt`](third_party/licenses/Geist-OFL.txt) and
 [`third_party/licenses/GoogleSansCode-OFL.txt`](third_party/licenses/GoogleSansCode-OFL.txt).
 

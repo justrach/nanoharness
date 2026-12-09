@@ -305,7 +305,8 @@ pub fn drawTopPeek(c: *ui.Context, a: *App, strip_layout: strip.rendering.Layout
     const bar_w = @max(0, c.size.w - bar_x);
     ui.key(c, "fullscreen-top-peek-backdrop");
     {
-        const bg = ui.div(c).fixed().offset(bar_x, 0).size(bar_w, chrome.header_height).column().bg(ui.Color.black.alpha(0.95)).layer(2);
+        // Pane captions still draw underneath the revealed strip.
+        const bg = ui.div(c).fixed().offset(bar_x, 0).size(bar_w, chrome.header_height).column().bg(ui.Color.black).layer(2);
         defer bg.end();
         ui.spacer(c);
         ui.div(c).wFull().h(1).bg(ui.Color.white.alpha(0.10)).end();

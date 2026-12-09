@@ -582,7 +582,7 @@ final class AppModel {
                 accountDeletionError = message
             }
         } catch {
-            accountDeletionError = "Couldn't reach Harness. Check your connection and try again."
+            accountDeletionError = "Couldn't reach CodeGraff. Check your connection and try again."
         }
     }
 

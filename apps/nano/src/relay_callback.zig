@@ -35,9 +35,9 @@ const poll_ms: i32 = 100;
 /// How long one request has to send its first line (`set_read_timeout`).
 const read_ms: i64 = 5000;
 
-const done_page = "<!doctype html><meta charset=utf-8><title>Harness</title>" ++
+const done_page = "<!doctype html><meta charset=utf-8><title>CodeGraff</title>" ++
     "<body style=\"font-family:-apple-system,system-ui,sans-serif;margin:4rem auto;max-width:28rem\">" ++
-    "<h2>Sign-in sent to Harness</h2><p>You can close this tab and go back to Harness.</p></body>";
+    "<h2>Sign-in sent to CodeGraff</h2><p>You can close this tab and go back to CodeGraff.</p></body>";
 
 pub const Target = struct { port: u16, path: []const u8 };
 
@@ -340,7 +340,7 @@ test "a browser redirect is caught and answered" {
     try testing.expect(probe.got.load(.acquire) == null);
     const r = try get(port, "GET /auth/callback?code=abc&state=st HTTP/1.1\r\nHost: x\r\n\r\n", &reply);
     try testing.expect(std.mem.startsWith(u8, r, "HTTP/1.1 200"));
-    try testing.expect(std.mem.indexOf(u8, r, "Sign-in sent to Harness") != null);
+    try testing.expect(std.mem.indexOf(u8, r, "Sign-in sent to CodeGraff") != null);
     var waited: usize = 0;
     while (probe.got.load(.acquire) == null and waited < 500) : (waited += 1) try std.Io.sleep(testing.io, .fromMilliseconds(10), .awake);
     const landed = probe.got.load(.acquire) orelse return error.NotLanded;

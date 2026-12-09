@@ -21,7 +21,7 @@ use tokio_util::sync::CancellationToken;
 pub const MODEL_ID: &str = "parakeet-unified-en-0.6b";
 pub const MODEL_TITLE: &str = "NVIDIA Parakeet Unified English 0.6B";
 pub const MODEL_FILE_NAME: &str = "parakeet-unified-en-0.6b-Q8_0.gguf";
-pub const MODEL_URL: &str = "https://huggingface.co/handy-computer/parakeet-unified-en-0.6b-gguf/resolve/7e948f21b7bdbac698d3318db9d350f1096f3b6c/parakeet-unified-en-0.6b-Q8_0.gguf";
+pub const MODEL_URL: &str = "https://codegraff.com/parakeet/files/weights/parakeet-unified-en-0.6b-Q8_0.gguf";
 pub const MODEL_SHA256: &str = "4b50b6dd862bf6e346929aaf4f5eaacec003bfa3f56462d6c874b41ef2f38795";
 pub const MODEL_BYTES: u64 = 731_357_568;
 pub const CONVERTED_BYTES: u64 = 765_278_974;

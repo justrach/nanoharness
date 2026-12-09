@@ -17,6 +17,7 @@ pub const Entry = struct {
     toggling: bool = false,
     pending_open: bool = false,
     auto_opened: bool = false,
+    last_part_sig: u64 = 0,
     chat_id: ?[]u8 = null,
     title: ?[]u8 = null,
     err: ?[]u8 = null,
@@ -89,21 +90,56 @@ pub fn hasFreshFrameUrl(e: *const Entry, now_s: i64) bool {
     return true;
 }
 
+fn artifactPartSig(p: anytype) u64 {
+    var h = std.hash.Wyhash.init(0x4152_5449_4641_4354);
+    for ([_][]const u8{ p.text.items, p.artifact_format, p.artifact_visibility, p.artifact_url }) |part| {
+        h.update(std.mem.asBytes(&part.len));
+        h.update(part);
+    }
+    return h.final();
+}
+
+fn hasOpenTab(a: *const App, chat_id: []const u8, artifact_id: []const u8) ?*@import("app_browser.zig").Browser {
+    for (a.panels.tabs.items) |tab| {
+        const b = tab.browser orelse continue;
+        if (tab.kind != .browser or !std.mem.eql(u8, b.parent, chat_id)) continue;
+        const eid = b.artifact_id orelse continue;
+        if (std.mem.eql(u8, eid, artifact_id)) return b;
+    }
+    return null;
+}
+
 /// Called after applying a `WatchDocMessages` frame on the selected chat.
 /// Historical `reset` frames mark artifacts seen without auto-opening; live `upsert`
-/// frames auto-open newly created artifacts once when an interactive window is active.
+/// frames auto-open newly created artifacts once when an interactive window is active,
+/// and reload an already-open artifact tab when `update_artifact` changes its metadata.
 pub fn onTranscriptFrame(a: *App, was_reset: bool) void {
     const chat_id = a.selected orelse return;
     for (a.transcript.entries.items) |*msg| {
         for (msg.parts.items) |*p| {
             if (p.kind != .artifact or !art.isValidId(p.artifact_id)) continue;
             const e = ensureEntry(a, p.artifact_id) orelse continue;
+            const sig = artifactPartSig(p);
             if (was_reset) {
                 e.auto_opened = true;
+                e.last_part_sig = sig;
             } else if (!e.auto_opened) {
                 e.auto_opened = true;
+                e.last_part_sig = sig;
                 if (!builtin.is_test and a.window != null and !a.offscreen) {
                     open(a, chat_id, p.artifact_id, p.text.items);
+                }
+            } else if (sig != e.last_part_sig) {
+                e.last_part_sig = sig;
+                if (hasOpenTab(a, chat_id, p.artifact_id)) |b| {
+                    if (p.text.items.len > 0) b.title.set(p.text.items);
+                    replaceOpt(a.gpa, &e.frame_url, null);
+                    e.frame_expires_at = null;
+                    b.reload();
+                    if (!builtin.is_test and a.window != null and !a.offscreen) {
+                        open(a, chat_id, p.artifact_id, p.text.items);
+                    }
+                    a.redraw();
                 }
             }
         }

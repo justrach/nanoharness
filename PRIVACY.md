@@ -1,6 +1,6 @@
 # Privacy
 
-NanoHarness does not ship PostHog, Sentry, or any other analytics/crash SDK in the desktop, engine, or iOS apps. Product telemetry is opt-in on desktop and on-by-default on iOS (see [defaults awaiting a maintainer decision](#defaults-awaiting-a-maintainer-decision)). This file lists every outbound call the product can make.
+CodeGraff does not ship PostHog, Sentry, or any other analytics/crash SDK in the desktop, engine, or iOS apps. Product telemetry is opt-in on desktop and on-by-default on iOS (see [defaults awaiting a maintainer decision](#defaults-awaiting-a-maintainer-decision)). This file lists every outbound call the product can make.
 
 Killswitches, honored everywhere below:
 
@@ -9,7 +9,7 @@ Killswitches, honored everywhere below:
 | `DO_NOT_TRACK=1` (`true` / `yes` also work) | No product telemetry, no crash uploads, no telemetry IDs, no background update/catalog/npm pings |
 | `HARNESS_OFFLINE=1` | Same as `DO_NOT_TRACK`, a no-network killswitch for product-initiated background calls |
 
-User-initiated agent turns, signed-in workspace sync, and GitHub review are **not** blocked by these variables. They are the product. Set them in the process environment (`~/.harness/env` on a managed install, or the shell that launches Harness). An iPhone app has no user-editable environment, so on iOS they apply only to builds launched with them (Xcode schemes, tests).
+User-initiated agent turns, signed-in workspace sync, and GitHub review are **not** blocked by these variables. They are the product. Set them in the process environment (`~/.harness/env` on a managed install, or the shell that launches CodeGraff). An iPhone app has no user-editable environment, so on iOS they apply only to builds launched with them (Xcode schemes, tests).
 
 Update checks are blocked whether they are scheduled or started by hand. A check someone starts (Settings → Check for updates, the `CheckForUpdates` and `CheckHarnessUpdates` calls, `harness update`) fails with "Update checks are off because DO_NOT_TRACK is on." (or `HARNESS_OFFLINE`) instead of doing nothing.
 
@@ -90,7 +90,7 @@ Product telemetry never includes prompts, replies, diffs, file paths, emails, MA
 These would change what a new install does. They are **not** in this change:
 
 1. iOS performance sharing: on-by-default → opt-in
-2. iOS crash “Send to Harness”: on-by-default → opt-in
+2. iOS crash “Send to CodeGraff”: on-by-default → opt-in
 3. Marketing PostHog pageviews: on-by-default (DNT already honored) → require a cookie banner / fail-closed opt-in
 4. Background update checks: on-by-default → opt-in (would also need a Settings toggle that stops the GitHub ping, not only auto-install)
 5. Creating `{data_dir}/device-id` before the user enables sync

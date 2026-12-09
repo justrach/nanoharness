@@ -166,8 +166,8 @@ test "settings controls: screen recording offers no restart button that only say
     }
     try testing.expect(t.hasText("Screen Recording"));
     try testing.expect(t.hasText("Open System Settings"));
-    try testing.expect(!t.hasText("Restart Harness"));
-    try testing.expect(t.containsText("quit and reopen Harness"));
+    try testing.expect(!t.hasText("Restart CodeGraff"));
+    try testing.expect(t.containsText("quit and reopen CodeGraff"));
 }
 
 fn isCloseLabel(label: []const u8) bool {

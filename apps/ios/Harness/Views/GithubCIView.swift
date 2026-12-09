@@ -62,7 +62,7 @@ struct GithubCIView: View {
         List {
             if hosts.isEmpty {
                 ContentUnavailableView("No computers yet", systemImage: "desktopcomputer",
-                    description: Text("GitHub CI is set up through the computers that run your agents. Open Harness on one and sign in."))
+                    description: Text("GitHub CI is set up through the computers that run your agents. Open CodeGraff on one and sign in."))
             } else {
                 Section {
                     Text(Self.subtitle)
@@ -143,7 +143,7 @@ struct GithubCIView: View {
             switch GithubRunnerRules.panel(runners) {
             case .signedOut:
                 Section {
-                    Text("This computer isn't signed in to Codegraff. Sign in with Codegraff in Harness on it to run GitHub Actions on Codegraff.")
+                    Text("This computer isn't signed in to CodeGraff. Sign in with CodeGraff in the CodeGraff app on it to run GitHub Actions on CodeGraff.")
                         .foregroundStyle(.secondary)
                 }
                 .harnessListRow()

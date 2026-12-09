@@ -2,7 +2,7 @@
 //! Surface treatment is resolved separately; the sidebar shares the shell,
 //! while rounded conversation panels use the background writing plane.
 //! Nanosans interface type by default (Geist and System selectable in
-//! Settings -> Appearance); Geist Mono for code.
+//! Settings -> Appearance); Nanosans Mono for code (`face`).
 const nanoui = @import("nanoui");
 const Color = nanoui.ui.Color;
 
@@ -36,8 +36,24 @@ pub const Colors = struct {
     accent: Color,
     accent_strong: Color,
     on_accent: Color,
-    /// Accent behind inline code and selections.
+    /// Accent behind search matches. Inline code uses `chip` on `chip_wash`
+    /// instead: Light's amber chips, and the dark mirror of those chips
+    /// (a translucent accent tint over raised, with brighter accent-hue text).
     accent_wash: Color,
+    /// Inline code chip text. Defaults to `accent`. Codegraff Dark uses a
+    /// lighter blue than send so chips stay 7:1 on the wash.
+    chip: Color = .transparent,
+    /// Inline code chip fill. Defaults to `accent_wash`. Codegraff Dark
+    /// composites a Light-alpha accent tint over the raised surface.
+    chip_wash: Color = .transparent,
+    /// Legacy opt-in for body text on raised. Bundled Codegraff Dark no
+    /// longer sets this; it uses tinted chips like Light.
+    inline_on_raised: bool = false,
+    /// Text selection fill (`accent.selection`): a tinted wash, not a recolor.
+    selection: Color = .transparent,
+    /// Caret and focus ring. Defaults to `accent` when unset. Codegraff Dark
+    /// uses a brighter orange here while send stays the Flame robin accent.
+    caret: Color = .transparent,
     /// The snake spinner's three rows: accent lighter, accent, deeper.
     glyph: [3]Color,
     danger: Color,
@@ -50,7 +66,7 @@ pub const Colors = struct {
     border_strong: Color,
     /// element_hover: a control under the pointer.
     hover: Color,
-    /// The selected session row: wash(.11) dark, wash(.06) light.
+    /// The selected session row: the same tinted accent wash as text selection.
     selected: Color,
     user_bubble: Color,
     /// The composer's fill: `input` flattened on the background.
@@ -99,6 +115,11 @@ pub const Colors = struct {
         return if (k.dark) k.composer else k.composer.mix(white, 0.82);
     }
 
+    /// Caret and focus: the authored caret, or the accent when unset.
+    pub fn caretColor(k: Colors) Color {
+        return if (k.caret.a > 0) k.caret else k.accent;
+    }
+
     /// Words and glyphs on an accent fill (`on_primary_accent`): the
     /// near-white `on_accent` where it reads at 4.5:1, else black or white,
     /// whichever reads better.
@@ -130,6 +151,22 @@ pub fn contrast(x: Color, y: Color) f32 {
     const a = luminance(x);
     const b = luminance(y);
     return (@max(a, b) + 0.05) / (@min(a, b) + 0.05);
+}
+
+/// `c` (opaque) moved toward black or white, whichever stands further from
+/// `ground`, a twentieth at a time until it reads at `minimum` there; `c`
+/// itself when it already does (`model_color.Rgba.ensureContrast`).
+pub fn ensureContrast(c: Color, ground: Color, minimum: f32) Color {
+    var solid = c;
+    solid.a = 1;
+    if (contrast(solid, ground) >= minimum) return solid;
+    const target = if (contrast(black, ground) >= contrast(white, ground)) black else white;
+    var step: usize = 1;
+    while (step <= 20) : (step += 1) {
+        const candidate = solid.mix(target, @as(f32, @floatFromInt(step)) / 20);
+        if (contrast(candidate, ground) >= minimum) return candidate;
+    }
+    return target;
 }
 
 const std = @import("std");
@@ -182,6 +219,9 @@ pub fn fallback(dark: bool) Colors {
             .accent_strong = accent,
             .on_accent = black,
             .accent_wash = accent.alpha(0.22),
+            .chip = accent,
+            .chip_wash = accent.alpha(0.22),
+            .selection = accent.alpha(0.28),
             .glyph = .{ .hex(0xeebd73), accent, .hex(0xbe8632) },
             .danger = .hex(0xd2674f),
             .danger_muted = .hex(0xda8c78),
@@ -224,6 +264,9 @@ pub fn fallback(dark: bool) Colors {
         .accent_strong = accent,
         .on_accent = black,
         .accent_wash = accent.alpha(0.12),
+        .chip = accent,
+        .chip_wash = accent.alpha(0.12),
+        .selection = accent.alpha(0.28),
         .glyph = .{ .hex(0xd09346), accent, .hex(0x935d18) },
         .danger = .hex(0xb14228),
         .danger_muted = .hex(0x873622),
@@ -293,20 +336,69 @@ pub fn ui(dark: bool) nanoui.ui.Theme {
     t.muted = k.muted;
     t.border = k.border;
     t.accent = k.accent;
+    t.selection = if (k.selection.a > 0) k.selection else k.accent.alpha(0.28);
+    t.caret = if (k.caret.a > 0) k.caret else k.accent;
     const adj = @import("model_color.zig").adjustLightnessOklch(k.accent.r, k.accent.g, k.accent.b, if (dark) 0.06 else -0.06);
     t.accent_hover = .{ .r = adj.r, .g = adj.g, .b = adj.b, .a = k.accent.a };
     t.accent_text = k.onAccent();
     t.track = k.raised;
     t.danger = k.danger;
     t.success = k.success;
-    t.font = "Nanosans";
-    t.mono_font = "Geist Mono";
+    t.font = face(.interface).family;
+    t.mono_font = face(.code).family;
     return t;
+}
+
+/// What a run of text is for, which decides its face (DESIGN.md, "Type,
+/// rhythm, and shape"). iOS states the same table in `Theme.face(_:)`.
+pub const TypeRole = enum {
+    /// Sidebar, tabs, buttons, settings, transcript prose, the composer.
+    interface,
+    /// Code blocks, inline code, diffs, terminal and tool output, and paths
+    /// and commands shown as code.
+    code,
+    /// Numbers that change or line up in columns: timers ("Worked for 17m
+    /// 31s"), token and cost counters, diff stats, badges, table columns.
+    numeric,
+    /// Display math, drawn by the native math engine, not nanoui.
+    math,
+};
+
+/// A role's face: its family, and the text-style switches that select it.
+pub const Face = struct {
+    /// The default family; `.interface` and `.numeric` follow the person's
+    /// Interface font choice instead when they made one.
+    family: []const u8,
+    /// `TextStyle.mono`: the theme's mono family.
+    mono: bool = false,
+    /// `TextStyle.tabular`: OpenType `tnum`, every digit as wide.
+    tabular: bool = false,
+};
+
+/// One rule for every role. `case` is not in it: in Nanosans it only moves
+/// three combining overlay marks (U+0335, U+0337, U+0338), nothing an
+/// all-caps label holds. Nor is `ss05`: the serifed capital I stays.
+pub fn face(role: TypeRole) Face {
+    return switch (role) {
+        .interface => .{ .family = "Nanosans" },
+        .code => .{ .family = "Nanosans Mono", .mono = true },
+        .numeric => .{ .family = "Nanosans", .tabular = true },
+        .math => .{ .family = "STIX Two Math" },
+    };
+}
+
+/// `base` set in `role`'s face.
+pub fn roleStyle(role: TypeRole, base: nanoui.ui.TextStyle) nanoui.ui.TextStyle {
+    const f = face(role);
+    var out = base;
+    out.mono = f.mono;
+    out.tabular = f.tabular;
+    return out;
 }
 
 var fonts_registered = false;
 
-/// Bundled Nanosans, Geist, and Geist Mono registered before any window:
+/// Bundled Nanosans, Geist, and Nanosans Mono registered before any window:
 /// most Macs don't have them installed, and a missing family falls back
 /// to the system's font.
 pub fn registerFonts() void {

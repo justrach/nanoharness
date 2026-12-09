@@ -48,6 +48,7 @@ pub mod localhost_view;
 pub mod mcp_apps;
 pub mod mcp_servers;
 mod model_catalogs;
+pub mod model_download;
 pub mod native_extensions;
 pub mod preview_bridge;
 pub mod privacy;
@@ -68,6 +69,7 @@ pub mod update_bridge;
 pub mod uploads;
 pub mod workspace_files;
 pub mod workspace_host;
+pub mod worktree_caches;
 pub mod zig_helper;
 
 pub use agent_accounts::{AgentAccounts, AgentAccountsConfig};
@@ -203,6 +205,9 @@ pub struct EngineCore {
     /// Holds the Mac awake while agents work (see [`keep_awake`]); owned so
     /// shutdown releases the assertion.
     keep_awake: std::sync::Mutex<Option<tokio_util::task::AbortOnDropHandle<()>>>,
+    /// The daily sweep of build output from idle worktrees (see
+    /// [`worktree_caches`]); owned so the engine's end stops it.
+    cache_sweep: std::sync::Mutex<Option<tokio_util::task::AbortOnDropHandle<()>>>,
     /// Exclusive data-dir lock — held for the engine's lifetime (single-instance).
     _instance_lock: InstanceLock,
 }
@@ -399,11 +404,7 @@ impl EngineCore {
             registry.clone(),
         ));
         let dictation = Arc::new(dictation::DictationManager::new(data_dir.to_path_buf()));
-        sessions.set_titles(TitleGenerator::new(
-            workspace.clone(),
-            registry.clone(),
-            repos.clone(),
-        ));
+        sessions.set_titles(TitleGenerator::new(workspace.clone(), registry.clone()));
         let diff_sync = CheckoutDiffSync::start(repos.clone(), workspace.clone(), &device_id, edge);
         // Turn starts snapshot the checkout tree — the "Latest turn" diff base.
         let turn_diff = diff_sync.clone();
@@ -441,6 +442,7 @@ impl EngineCore {
             updater: std::sync::Mutex::new(None),
             updater_wake: std::sync::Mutex::new(None),
             keep_awake: std::sync::Mutex::new(None),
+            cache_sweep: std::sync::Mutex::new(None),
             _instance_lock: lock,
         })
     }
@@ -510,6 +512,30 @@ impl EngineCore {
         );
         *self
             .keep_awake
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(task);
+    }
+
+    /// The worktree cache sweep for this engine's worktrees and live work.
+    pub fn cache_sweeper(&self) -> worktree_caches::Sweeper {
+        worktree_caches::Sweeper::for_engine(
+            &self.repos,
+            self.sessions.clone(),
+            self.terminals.clone(),
+            Some(self.previews.clone()),
+            self.workspace.clone(),
+        )
+    }
+
+    /// Sweep idle worktrees' build output after start-up and then daily,
+    /// unless `HARNESS_WORKTREE_CACHE_SWEEP=0`.
+    fn start_cache_sweep(&self) {
+        if !worktree_caches::enabled_from_env() {
+            return;
+        }
+        let task = self.cache_sweeper().spawn_daily();
+        *self
+            .cache_sweep
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(task);
     }
@@ -688,6 +714,14 @@ impl EngineCore {
             keep_awake.abort();
             let _ = keep_awake.await;
         }
+        // Stops the schedule; a sweep thread already working finishes its
+        // current pass on its own (it only removes regenerable output).
+        drop(
+            self.cache_sweep
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take(),
+        );
         let updater = self
             .updater
             .lock()
@@ -913,6 +947,7 @@ impl EngineRuntime {
             previews.start(projects).await;
         });
         self.core.start_keep_awake();
+        self.core.start_cache_sweep();
         self.core.harness_updates.start();
         // Installed desktop bundles and managed servers use a public stable
         // release feed, so update checks also run for local-only, signed-out
@@ -1416,10 +1451,7 @@ fn write_secret_token_file(path: &Path, token: &str) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let tmp = path.with_file_name(format!(
-        ".ipc-token-{}.tmp",
-        uuid::Uuid::new_v4().simple()
-    ));
+    let tmp = path.with_file_name(format!(".ipc-token-{}.tmp", uuid::Uuid::new_v4().simple()));
     let mut opts = std::fs::OpenOptions::new();
     opts.write(true).create_new(true);
     #[cfg(unix)]
@@ -1450,9 +1482,7 @@ pub fn serve_ipc_authenticated_listener(
 ) -> tokio::task::JoinHandle<()> {
     let port = listener.local_addr().ok().map(|addr| addr.port());
     tracing::info!(?port, "IPC server listening (authenticated)");
-    tokio::spawn(harness_rpc::serve_ws_listener_authenticated(
-        listener, auth,
-    ))
+    tokio::spawn(harness_rpc::serve_ws_listener_authenticated(listener, auth))
 }
 
 /// Serving here means any viewport can just attach.
@@ -1515,7 +1545,7 @@ pub async fn terminal_sign_in(auth: &Auth) -> Result<(), EngineError> {
                 if stdin_reader.is_none() {
                     auth.ensure_secure_transport()?;
                     let url = auth.start_headless_sign_in();
-                    println!("Sign in to Harness:\n\n  {url}\n");
+                    println!("Sign in to CodeGraff:\n\n  {url}\n");
                     println!("Then paste the code shown in the browser here and press enter.");
                     let auth = auth.clone();
                     stdin_reader = Some(tokio::spawn(async move {
@@ -1572,7 +1602,7 @@ async fn run_org_onboarding(auth: Auth) {
         Ok(orgs) => orgs,
         Err(err) => {
             println!(
-                "Could not list workspaces ({err}) — create or select one from the Harness UI to continue."
+                "Could not list workspaces ({err}). Create or select one from the CodeGraff UI to continue."
             );
             return;
         }

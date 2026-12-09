@@ -3,9 +3,9 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>Harness — control your coding agents from any device</title>
-<meta name="description" content="Harness runs Claude Code, Codex, Grok, Hermes and Pi on your machines. Control them from any device, live." />
-<meta property="og:title" content="Harness" />
+<title>CodeGraff, control your coding agents from any device</title>
+<meta name="description" content="CodeGraff runs Claude Code, Codex, Grok, Hermes and Pi on your machines. Control them from any device, live." />
+<meta property="og:title" content="CodeGraff" />
 <meta property="og:description" content="Control your coding agents from any of your devices." />
 <meta property="og:image" content="/assets/harness-agents.png" />
 <link rel="icon" href="/assets/harness-favicon.png" type="image/png" sizes="128x128" />
@@ -67,12 +67,14 @@
     font-style: italic;
     font-display: swap;
   }
-  @font-face {
-    font-family: "Geist Mono";
-    src: url("/assets/geist-mono-latin.woff2") format("woff2");
-    font-weight: 100 900;
-    font-display: swap;
-  }
+  @font-face { font-family: "Nanosans Mono"; src: url("/assets/NanosansMono-Regular.woff2") format("woff2"); font-weight: 400; font-style: normal; font-display: swap; }
+  @font-face { font-family: "Nanosans Mono"; src: url("/assets/NanosansMono-Italic.woff2") format("woff2"); font-weight: 400; font-style: italic; font-display: swap; }
+  @font-face { font-family: "Nanosans Mono"; src: url("/assets/NanosansMono-Medium.woff2") format("woff2"); font-weight: 500; font-style: normal; font-display: swap; }
+  @font-face { font-family: "Nanosans Mono"; src: url("/assets/NanosansMono-MediumItalic.woff2") format("woff2"); font-weight: 500; font-style: italic; font-display: swap; }
+  @font-face { font-family: "Nanosans Mono"; src: url("/assets/NanosansMono-SemiBold.woff2") format("woff2"); font-weight: 600; font-style: normal; font-display: swap; }
+  @font-face { font-family: "Nanosans Mono"; src: url("/assets/NanosansMono-SemiBoldItalic.woff2") format("woff2"); font-weight: 600; font-style: italic; font-display: swap; }
+  @font-face { font-family: "Nanosans Mono"; src: url("/assets/NanosansMono-Bold.woff2") format("woff2"); font-weight: 700; font-style: normal; font-display: swap; }
+  @font-face { font-family: "Nanosans Mono"; src: url("/assets/NanosansMono-BoldItalic.woff2") format("woff2"); font-weight: 700; font-style: italic; font-display: swap; }
   :root {
     --bg: #06040a;
     --bg-raise: #0c0913;
@@ -86,7 +88,7 @@
     --purple-deep: #5b34b8;
     --nav-control-height: 30px;
     --sans: "Nanosans", system-ui, -apple-system, sans-serif;
-    --mono: "Geist Mono", ui-monospace, "SF Mono", Menlo, monospace;
+    --mono: "Nanosans Mono", ui-monospace, "SF Mono", Menlo, monospace;
   }
   * { margin: 0; padding: 0; box-sizing: border-box; }
   html {
@@ -826,9 +828,9 @@
 
   <nav>
     <div class="wrap nav-inner">
-      <a class="logo" href="/" aria-label="Harness home">
+      <a class="logo" href="/" aria-label="CodeGraff home">
         <img class="logo-mark" src="/assets/harness-app-icon.png?v=2" width="128" height="128" alt="" />
-        <span>Harness</span>
+        <span>CodeGraff</span>
       </a>
       <div class="links">
         <a class="gh-icon" href="https://github.com/justrach/harness" aria-label="GitHub">
@@ -844,7 +846,7 @@
       <div>
         <h1>Access your agents from any device.</h1>
         <p class="sub">
-          Harness runs Claude Code, Codex, Grok, Hermes and Pi on your
+          CodeGraff runs Claude Code, Codex, Grok, Hermes and Pi on your
           machines. You steer them from one window, on any device, live.
         </p>
         <div class="cta-row">
@@ -916,7 +918,7 @@
     <div class="dither dither-left" aria-hidden="true"><canvas></canvas></div>
     <div class="dither dither-right" aria-hidden="true"><canvas></canvas></div>
     <div class="wrap">
-      <img src="/assets/harness-agents.png" alt="Harness agent settings in the native desktop app" />
+      <img src="/assets/harness-agents.png" alt="CodeGraff agent settings in the native desktop app" />
     </div>
   </section>
 
@@ -978,8 +980,8 @@
         </div>
         <div class="p-copy">
           <h2>Runs what you already use</h2>
-          <p>Harness brings together Claude Code, Codex, Cursor,
-             Grok, Hermes and Pi — the same sessions and tools you use each day,
+          <p>CodeGraff brings together Claude Code, Codex, Cursor,
+             Grok, Hermes and Pi, the same sessions and tools you use each day,
              in one fast native window on every device.</p>
           <div class="cta-row">
             <a class="btn ghost" href="https://github.com/justrach/harness">Star on GitHub ↗</a>
@@ -988,11 +990,11 @@
       </div>
       <div class="panel-row p-gallery">
         <figure>
-          <img src="/assets/harness-chat-codegraff.png" alt="Harness conversation with graff in the Codegraff Dark theme" loading="lazy" width="2400" height="1520" />
+          <img src="/assets/harness-chat-codegraff.png" alt="CodeGraff conversation with graff in the Codegraff Dark theme" loading="lazy" width="2400" height="1520" />
           <figcaption>Keep the conversation together</figcaption>
         </figure>
         <figure>
-          <img src="/assets/harness-agents.png" alt="Current Harness agent settings with graff listed first" loading="lazy" width="2400" height="1520" />
+          <img src="/assets/harness-agents.png" alt="Current CodeGraff agent settings with graff listed first" loading="lazy" width="2400" height="1520" />
           <figcaption>Choose the agents on this device</figcaption>
         </figure>
         <figure>
@@ -1054,13 +1056,13 @@
   <section class="downloads" aria-labelledby="downloads-title">
     <div class="wrap" id="downloads">
       <div class="dl-lede">
-        <h2 id="downloads-title">Get Harness.</h2>
+        <h2 id="downloads-title">Get CodeGraff.</h2>
         <p class="sub">Build from source on macOS, Windows, and Linux. iOS is in development.</p>
       </div>
       <div class="dl-rows">
         <div class="dl-row">
           <div class="dl-lead">
-            <h3>Harness for desktop.</h3>
+            <h3>CodeGraff for desktop.</h3>
             <p>macOS, Windows and Linux.</p>
           </div>
           <ul class="dl-list">
@@ -1071,7 +1073,7 @@
         </div>
         <div class="dl-row">
           <div class="dl-lead">
-            <h3>Harness for mobile.</h3>
+            <h3>CodeGraff for mobile.</h3>
             <p>iPhone and iPad.</p>
           </div>
           <ul class="dl-list">
@@ -1089,7 +1091,7 @@
     <canvas class="hand-ascii hand-down" aria-hidden="true"></canvas>
     <div class="wrap">
       <h2>Bring your agents together.</h2>
-      <p>One window for every machine you own. Harness is available under a modified AGPLv3.</p>
+      <p>One window for every machine you own. CodeGraff is available under a modified AGPLv3.</p>
       <div class="cta-row">
         <a class="btn" id="closing-download" href="#downloads">Get source</a>
         <a class="btn ghost" href="https://github.com/justrach/harness">Star on GitHub ↗</a>
@@ -1100,7 +1102,7 @@
   <footer>
     <canvas class="hand-ascii hand-up" aria-hidden="true"></canvas>
     <div class="wrap footer-inner">
-      <span>Harness</span>
+      <span>CodeGraff by Standard Harness</span>
       <div class="right">
         <a href="https://codegraff.com/privacy#harness">Privacy</a>
         <a href="https://codegraff.com/support">Help</a>
@@ -1135,7 +1137,7 @@
         p.cv.width = w * dpr;
         p.cv.height = h * dpr;
         p.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-        p.ctx.font = '10px "Geist Mono", monospace';
+        p.ctx.font = '10px "Nanosans Mono", monospace';
         p.ctx.textBaseline = "top";
         p.cols = Math.ceil(w / CW);
         p.rows = Math.ceil(h / CH);
@@ -1380,7 +1382,7 @@
       h.cv.style.width = h.cols * CW + "px";
       h.cv.style.height = h.rows * CH + "px";
       h.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      h.ctx.font = '10px "Geist Mono", monospace';
+      h.ctx.font = '10px "Nanosans Mono", monospace';
       h.ctx.textBaseline = "top";
     }
     const field = (x, y, t) => {

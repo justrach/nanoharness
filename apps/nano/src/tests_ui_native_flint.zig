@@ -12,15 +12,19 @@ const mock_harnesses =
 ;
 
 const status_stopped_128gb =
-    \\{"platformSupported":true,"ramSupported":true,"ramTier":"optimal","totalRamGb":128,"minRamGb":32,"recommendedContext":65536,"maxContext":131072,"estimatedFootprintGb":37,"modelKind":"flint","binaryAvailable":true,"flintBinaryAvailable":true,"nanoBinaryAvailable":true,"checkpointDir":"/Users/demo/models/flint-int4","checkpointValid":true,"flintCheckpointDir":"/Users/demo/models/flint-int4","flintCheckpointValid":true,"inklingCheckpointDir":"/Users/demo/models/inkling-2-mini","inklingCheckpointValid":true,"state":"stopped","context":65536}
+    \\{"platformSupported":true,"ramSupported":true,"ramTier":"optimal","totalRamGb":128,"minRamGb":32,"recommendedContext":65536,"maxContext":131072,"estimatedFootprintGb":37,"modelKind":"flint","binaryAvailable":true,"flintBinaryAvailable":true,"nanoBinaryAvailable":true,"checkpointDir":"/Users/demo/models/flint-int4","checkpointValid":true,"flintCheckpointDir":"/Users/demo/models/flint-int4","flintCheckpointValid":true,"inklingCheckpointDir":"/Users/demo/models/inkling-2-mini","inklingCheckpointValid":true,"qwen4CheckpointDir":"/Users/demo/models/qwen4-35b-a3b-mlx-4bit","qwen4CheckpointValid":true,"qwen4DraftDetected":true,"state":"stopped","context":65536}
 ;
 
 const status_running_128gb =
-    \\{"platformSupported":true,"ramSupported":true,"ramTier":"optimal","totalRamGb":128,"minRamGb":32,"recommendedContext":65536,"maxContext":131072,"estimatedFootprintGb":37,"modelKind":"flint","binaryAvailable":true,"flintBinaryAvailable":true,"nanoBinaryAvailable":true,"checkpointDir":"/Users/demo/models/flint-int4","checkpointValid":true,"flintCheckpointDir":"/Users/demo/models/flint-int4","flintCheckpointValid":true,"inklingCheckpointDir":"/Users/demo/models/inkling-2-mini","inklingCheckpointValid":true,"state":"running","context":65536,"endpointUrl":"http://127.0.0.1:41234/v1/chat/completions"}
+    \\{"platformSupported":true,"ramSupported":true,"ramTier":"optimal","totalRamGb":128,"minRamGb":32,"recommendedContext":65536,"maxContext":131072,"estimatedFootprintGb":37,"modelKind":"flint","binaryAvailable":true,"flintBinaryAvailable":true,"nanoBinaryAvailable":true,"checkpointDir":"/Users/demo/models/flint-int4","checkpointValid":true,"flintCheckpointDir":"/Users/demo/models/flint-int4","flintCheckpointValid":true,"inklingCheckpointDir":"/Users/demo/models/inkling-2-mini","inklingCheckpointValid":true,"qwen4CheckpointDir":"/Users/demo/models/qwen4-35b-a3b-mlx-4bit","qwen4CheckpointValid":true,"qwen4DraftDetected":true,"state":"running","context":65536,"endpointUrl":"http://127.0.0.1:41234/v1/chat/completions"}
 ;
 
 const status_running_inkling =
-    \\{"platformSupported":true,"ramSupported":true,"ramTier":"optimal","totalRamGb":128,"minRamGb":32,"recommendedContext":65536,"maxContext":131072,"estimatedFootprintGb":27,"modelKind":"inkling","modelId":"inkling-2-mini","binaryAvailable":true,"flintBinaryAvailable":true,"nanoBinaryAvailable":true,"checkpointDir":"/Users/demo/models/inkling-2-mini","checkpointValid":true,"flintCheckpointDir":"/Users/demo/models/flint-int4","flintCheckpointValid":true,"inklingCheckpointDir":"/Users/demo/models/inkling-2-mini","inklingCheckpointValid":true,"state":"running","context":32768,"endpointUrl":"http://127.0.0.1:41235/v1/chat/completions"}
+    \\{"platformSupported":true,"ramSupported":true,"ramTier":"optimal","totalRamGb":128,"minRamGb":32,"recommendedContext":65536,"maxContext":131072,"estimatedFootprintGb":27,"modelKind":"inkling","modelId":"inkling-2-mini","binaryAvailable":true,"flintBinaryAvailable":true,"nanoBinaryAvailable":true,"checkpointDir":"/Users/demo/models/inkling-2-mini","checkpointValid":true,"flintCheckpointDir":"/Users/demo/models/flint-int4","flintCheckpointValid":true,"inklingCheckpointDir":"/Users/demo/models/inkling-2-mini","inklingCheckpointValid":true,"qwen4CheckpointDir":"/Users/demo/models/qwen4-35b-a3b-mlx-4bit","qwen4CheckpointValid":true,"qwen4DraftDetected":true,"state":"running","context":32768,"endpointUrl":"http://127.0.0.1:41235/v1/chat/completions"}
+;
+
+const status_running_qwen4 =
+    \\{"platformSupported":true,"ramSupported":true,"ramTier":"optimal","totalRamGb":128,"minRamGb":32,"recommendedContext":65536,"maxContext":131072,"estimatedFootprintGb":28,"modelKind":"qwen4","modelId":"qwen4-35b-a3b","binaryAvailable":true,"flintBinaryAvailable":true,"nanoBinaryAvailable":true,"checkpointDir":"/Users/demo/models/qwen4-35b-a3b-mlx-4bit","checkpointValid":true,"flintCheckpointDir":"/Users/demo/models/flint-int4","flintCheckpointValid":true,"inklingCheckpointDir":"/Users/demo/models/inkling-2-mini","inklingCheckpointValid":true,"qwen4CheckpointDir":"/Users/demo/models/qwen4-35b-a3b-mlx-4bit","qwen4CheckpointValid":true,"qwen4DraftDetected":true,"state":"running","context":65536,"endpointUrl":"http://127.0.0.1:41236/v1/chat/completions"}
 ;
 
 const status_low_ram_16gb =
@@ -66,6 +70,7 @@ test "Native Flint card shows RAM headroom, context pills, and running route on 
     try testing.expect(t.hasText("NanoAttention"));
     try testing.expect(t.hasText("Flint INT4"));
     try testing.expect(t.hasText("Inkling 2 Mini"));
+    try testing.expect(t.hasText("Qwen4-35B-A3B"));
     try testing.expect(t.hasText("Off"));
     try testing.expect(t.containsText("128 GB unified memory"));
     try testing.expect(t.hasText("64K"));
@@ -84,6 +89,13 @@ test "Native Flint card shows RAM headroom, context pills, and running route on 
     try testing.expect(t.containsText("~27 GB estimated for 32K context"));
     try testing.expect(t.containsText("Weights: /Users/demo/models/inkling-2-mini"));
     snap(&t, "native-inkling-stopped-light");
+
+    // Switching to Qwen4-35B-A3B updates RAM footprint, weights path, and DFlash2 detection.
+    try t.clickText("Qwen4-35B-A3B");
+    t.settle(1);
+    try testing.expect(t.containsText("~26 GB estimated for 32K context"));
+    try testing.expect(t.containsText("Weights: /Users/demo/models/qwen4-35b-a3b-mlx-4bit · DFlash2 draft detected"));
+    snap(&t, "native-qwen4-stopped-light");
 
     // Switch back to Flint and simulate running state.
     try t.clickText("Flint INT4");
@@ -104,6 +116,15 @@ test "Native Flint card shows RAM headroom, context pills, and running route on 
     try testing.expect(t.hasText("Running"));
     try testing.expect(t.containsText("Active in Graff as nanoattention/inkling-2-mini"));
     snap(&t, "native-inkling-running-light");
+
+    // Simulate running Qwen4-35B-A3B + DFlash2 state.
+    const running_qwen4 = try std.json.parseFromSlice(std.json.Value, testing.allocator, status_running_qwen4, .{});
+    defer running_qwen4.deinit();
+    agents_view.setFlintStatus(&a, running_qwen4.value);
+    t.settle(1);
+    try testing.expect(t.hasText("Running"));
+    try testing.expect(t.containsText("Active in Graff as nanoattention/qwen4-35b-a3b · DFlash2 draft"));
+    snap(&t, "native-qwen4-running-light");
 }
 
 test "Native Flint card blocks low-RAM Macs and caps 32 GB Macs cleanly" {
@@ -154,7 +175,7 @@ test "NanoAttention model choice and buttons are 32-point keyboard controls" {
         t.deinit();
         a.deinit();
     }
-    for ([_][]const u8{ "Flint INT4", "Inkling 2 Mini", "Download weights", "Choose weights folder…" }) |label| {
+    for ([_][]const u8{ "Flint INT4", "Inkling 2 Mini", "Qwen4-35B-A3B", "Download weights", "Choose weights folder…" }) |label| {
         const item = named(&t.ctx, label) orelse return error.MissingControl;
         const rect = t.ctx.rects.get(item.id) orelse return error.MissingControlRect;
         try testing.expect(rect.h >= 32);
@@ -171,12 +192,18 @@ test "NanoAttention model choice and buttons are 32-point keyboard controls" {
     try testing.expectEqual(@as(?Kind, .inkling), a.view.agents.flint_model);
     try testing.expect(t.containsText("~31 GB estimated for 64K context"));
     try testing.expect(t.containsText("Weights: /Users/demo/models/inkling-2-mini"));
+    t.key(.right);
+    try testing.expectEqual(named(&t.ctx, "Qwen4-35B-A3B").?.id, t.ctx.focus);
+    t.key(.enter);
+    t.settle(0.1);
+    try testing.expectEqual(@as(?Kind, .qwen4), a.view.agents.flint_model);
+    try testing.expect(t.containsText("~28 GB estimated for 64K context"));
     // The download says where it leads and how big it is before it opens.
     try t.hoverText("Download weights");
     t.advance(1);
     t.frame();
     const tip = t.tooltipText() orelse return error.MissingTooltip;
-    try testing.expect(std.mem.indexOf(u8, tip, "about 20 GB") != null);
+    try testing.expect(std.mem.indexOf(u8, tip, "about 32 GB") != null);
     try testing.expect(std.mem.indexOf(u8, tip, "32 GB of unified memory") != null);
 }
 
@@ -255,6 +282,7 @@ test "NanoAttention card states each model's setup honestly" {
         }
         try testing.expect(t.hasText("Apple Silicon only"));
         try testing.expect(named(&t.ctx, "Inkling 2 Mini") == null);
+        try testing.expect(named(&t.ctx, "Qwen4-35B-A3B") == null);
         try testing.expect(t.containsText("Requires macOS on Apple Silicon"));
     }
     {

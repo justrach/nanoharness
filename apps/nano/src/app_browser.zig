@@ -57,6 +57,52 @@ fn source(a: *const App, parent: []const u8) ?Source {
     return if (std.mem.eql(u8, selected, parent) and std.mem.eql(u8, active, parent)) result else null;
 }
 
+/// Responsive width presets for embedded loopback previews (`390` / `768` / `1440` / full pane).
+pub const Viewport = enum {
+    fill,
+    desktop,
+    tablet,
+    mobile,
+
+    pub fn widthPx(v: Viewport) ?f32 {
+        return switch (v) {
+            .fill => null,
+            .desktop => 1440,
+            .tablet => 768,
+            .mobile => 390,
+        };
+    }
+
+    pub fn label(v: Viewport) []const u8 {
+        return switch (v) {
+            .fill => "Fill",
+            .desktop => "1440",
+            .tablet => "768",
+            .mobile => "390",
+        };
+    }
+
+    pub fn artboardPreset(v: Viewport) @import("ux_rules.zig").DesignCanvas.ArtboardPreset {
+        return switch (v) {
+            .mobile => .mobile,
+            .tablet => .tablet,
+            .fill, .desktop => .desktop,
+        };
+    }
+};
+
+/// Constrains `body` horizontally to the selected responsive viewport width, centered.
+pub fn viewportRect(body: nanoui.ui.Rect, viewport: Viewport) nanoui.ui.Rect {
+    const cap = viewport.widthPx() orelse return body;
+    if (cap >= body.w) return body;
+    return .{
+        .x = body.x + (body.w - cap) * 0.5,
+        .y = body.y,
+        .w = cap,
+        .h = body.h,
+    };
+}
+
 pub const Browser = struct {
     app: *App,
     parent: []u8,
@@ -70,10 +116,12 @@ pub const Browser = struct {
     artifact_id: ?[]u8 = null,
     frame_url: ?[]u8 = null,
     native: ?*Native = null,
+    viewport: Viewport = .fill,
     zoom: f64 = 1.0,
     body_node: u64 = 0,
     editing: bool = false,
     focus_address: bool = true,
+    inspecting: bool = false,
 
     pub fn create(a: *App, parent: []const u8) !*Browser {
         const b = try a.gpa.create(Browser);
@@ -98,7 +146,13 @@ pub const Browser = struct {
     }
 
     pub fn usesEmbeddedWebView(b: *const Browser) bool {
-        return b.mcp_app != null or b.artifact_id != null or @import("ux_rules.zig").BrowseConnect.routeUrl(b.url) == .local_saved_view;
+        const route = @import("ux_rules.zig").BrowseConnect.routeUrl(b.url);
+        return b.mcp_app != null or b.artifact_id != null or route == .local_saved_view or route == .local_preview;
+    }
+
+    pub fn isLocalPreview(b: *const Browser) bool {
+        return b.saved_view == null and b.artifact_id == null and b.mcp_app == null and b.url.len > 0 and
+            @import("ux_rules.zig").BrowseConnect.routeUrl(b.url) == .local_preview;
     }
 
     pub fn belongsTo(b: *const Browser, parent: ?[]const u8) bool {
@@ -124,6 +178,7 @@ pub const Browser = struct {
         b.address.set(url);
         b.notice.clear();
         b.focus_address = false;
+        b.inspecting = false;
         if (b.usesEmbeddedWebView()) {
             if (comptime builtin.os.tag == .macos) if (b.native) |n| n.navigate(b.frame_url orelse b.url);
         } else {
@@ -190,6 +245,7 @@ pub const Browser = struct {
             } else |_| {}
         }
         if (!b.editing and b.artifact_id == null and url.len > 0) b.address.set(url);
+        if (!n.inspecting) b.inspecting = false;
         if (n.error_len > 0) b.notice.set(n.error_text[0..n.error_len]) else b.notice.clear();
         b.app.redraw();
     }
@@ -281,7 +337,7 @@ pub fn syncPreviewConsumers(a: *App) void {
     var urls: std.ArrayList([]const u8) = .empty;
     defer urls.deinit(a.gpa);
     for (a.panels.tabs.items) |t| if (t.browser) |b| {
-        if (b.usesEmbeddedWebView() or b.url.len == 0) continue;
+        if (b.saved_view != null or b.mcp_app != null or b.artifact_id != null or b.url.len == 0) continue;
         urls.append(a.gpa, b.url) catch return;
     };
     a.preview_consumers.sync(a.gpa, a.io, urls.items);
@@ -297,11 +353,84 @@ pub fn openLink(a: *App, parent: []const u8, url: []const u8) void {
         if (a.settings.get(.open_github_links_in_harness)) return openInternalLink(a, parent, url);
         return openExternalLink(a, parent, url);
     }
+    if (@import("ux_rules.zig").BrowseConnect.routeUrl(url) == .local_preview) {
+        openInternalLink(a, parent, url);
+        return;
+    }
     if (!builtin.is_test and a.window != null and !a.offscreen) {
         openExternalLink(a, parent, url);
         return;
     }
     openInternalLink(a, parent, url);
+}
+
+/// Open or focus a local dev-server preview inside the embedded loopback WKWebView.
+pub fn openPreview(a: *App, parent: []const u8, url: []const u8, title: []const u8) void {
+    if (linkOwner(a, parent, url) == null) return;
+    const norm = web.normalize(a.gpa, url) catch return;
+    defer a.gpa.free(norm);
+    for (a.panels.tabs.items, 0..) |tab, idx| {
+        const existing = tab.browser orelse continue;
+        if (tab.kind != .browser or existing.saved_view != null or existing.artifact_id != null or existing.mcp_app != null) continue;
+        if (!std.mem.eql(u8, existing.parent, parent)) continue;
+        if (!std.mem.eql(u8, existing.url, norm)) continue;
+        if (title.len > 0) existing.title.set(title);
+        existing.reload();
+        a.panels.active = idx;
+        a.panels.host_open = true;
+        a.view.strip.focused = .host;
+        a.redraw();
+        return;
+    }
+    const owner = source(a, parent) orelse return;
+    const b = Browser.create(a, parent) catch return;
+    b.pending_source = owner;
+    b.navigate(norm);
+    if (title.len > 0) b.title.set(title);
+    if (a.panels.pending_browser) |old| old.destroy();
+    a.panels.pending_browser = b;
+    a.redraw();
+}
+
+/// Returns the active chat's most recently shown embedded loopback preview tab, if any.
+pub fn findActiveLocalPreview(a: *App) ?*Browser {
+    var best: ?*Browser = null;
+    var best_shown: u64 = 0;
+    for (a.panels.tabs.items) |tab| {
+        const b = tab.browser orelse continue;
+        if (tab.kind != .browser or !b.belongsTo(a.selected) or !b.isLocalPreview()) continue;
+        if (best == null or tab.shown >= best_shown) {
+            best = b;
+            best_shown = tab.shown;
+        }
+    }
+    return best;
+}
+
+fn onDesignSnapshot(ctx: *anyopaque, png: []const u8) void {
+    const a: *App = @ptrCast(@alignCast(ctx));
+    a.view.design.setLocalSnapshot(a.gpa, png);
+    a.redraw();
+}
+
+/// Capture an embedded loopback preview tab's live pixels into Design Canvas.
+pub fn captureForDesignCanvas(a: *App, b: *Browser) void {
+    a.view.design.source = .local_preview;
+    a.view.design.preview_url.set(b.url);
+    a.view.design.setPreset(b.viewport.artboardPreset());
+    if (comptime builtin.os.tag == .macos) {
+        if (a.window != null and !a.offscreen) {
+            if (b.native) |n| n.captureSnapshot(a, onDesignSnapshot);
+        }
+    }
+    a.redraw();
+}
+
+/// Snapshot a live loopback preview tab and jump directly into Design Canvas to critique it.
+pub fn sendToDesignCanvas(a: *App, b: *Browser) void {
+    captureForDesignCanvas(a, b);
+    a.settings.applyUiMode(.design);
+    @import("app_panels.zig").openDesignCanvas(a);
 }
 
 pub fn openBlank(a: *App) void {
@@ -458,8 +587,9 @@ pub fn syncNative(a: *App, c: *nanoui.ui.Context) void {
         const n = b.native orelse continue;
         if (visible) {
             if (c.rects.get(b.body_node)) |rect| {
-                if (rect.w > 0 and rect.h > 0 and !overlayCovers(c, rect)) {
-                    n.mount(nanoui.objc.msg(nanoui.objc.Object, window.nswindow, "contentView", .{}), rect);
+                const mount_rect = if (b.isLocalPreview()) viewportRect(rect, b.viewport) else rect;
+                if (mount_rect.w > 0 and mount_rect.h > 0 and !overlayCovers(c, mount_rect)) {
+                    n.mount(nanoui.objc.msg(nanoui.objc.Object, window.nswindow, "contentView", .{}), mount_rect);
                     continue;
                 }
             } else c.changed = true;

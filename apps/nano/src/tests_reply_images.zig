@@ -703,3 +703,44 @@ test "reply images Escape peels pin note focus then annotate mode before closing
     tester.settle(1);
     try t.expect(cache.preview == null);
 }
+
+test "reply images a small file with enormous pixel dimensions is never decoded on the UI thread" {
+    // Added by the implementer with the breaker's AC-B10: an 8 KB PNG whose
+    // header says 8192 × 8192 is small in bytes but a 256 MB decode. As a
+    // reply picture it is never handed to `ui.image` as it is; with no
+    // off-thread copy coming it says so on one line.
+    const huge = @embedFile("huge-dimension-fixture.png");
+    var a: App = .init(t.allocator, t.io, 1);
+    defer a.deinit();
+    a.offscreen = true;
+    a.device_id = try a.gpa.dupe(u8, "local-synthetic");
+    const encoded = try a.gpa.alloc(u8, std.base64.standard.Encoder.calcSize(huge.len));
+    defer a.gpa.free(encoded);
+    _ = std.base64.standard.Encoder.encode(encoded, huge);
+    const replies = try std.json.Stringify.valueAlloc(a.gpa, .{ .ReadAttachmentChunk = .{ .mimeType = "image/png", .data = encoded, .done = true, .nextOffset = encoded.len } }, .{});
+    defer a.gpa.free(replies);
+    a.engine.scene = try std.json.parseFromSlice(std.json.Value, a.gpa, replies, .{});
+    a.engine.state = .connected;
+    const chats = try std.json.parseFromSlice(std.json.Value, a.gpa,
+        \\[ {"id":"reply-owner","deviceId":"remote-synthetic","cwd":"/synthetic/workspace","config":{"harness":"mock"}} ]
+    , .{});
+    defer chats.deinit();
+    try a.chats.replace(chats.value);
+    a.select("reply-owner", null);
+    try reset(&a, false);
+    var tester: ui.Tester = undefined;
+    try initTester(&a, &tester);
+    defer tester.deinit();
+    const item = a.attachments.images.items.items[0];
+    // No worker in a test: the copy is tried and none comes.
+    item.shrink_attempted = true;
+    _ = a.engine.pump();
+    tester.settle(3);
+    try t.expect(item.status == .ready);
+    for (tester.ctx.nodes.items) |n| switch (n.content) {
+        .image => |img| if (img.source == .encoded) try t.expect(img.source.encoded.ptr != item.bytes.items.ptr),
+        else => {},
+    };
+    try t.expect(tester.hasText("Can't preview this image here"));
+    try t.expect(!tester.hasText("Loading image…"));
+}

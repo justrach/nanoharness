@@ -215,7 +215,13 @@ test "By status, the default: Needs you above Today above Earlier, under the pro
     try testing.expect(filter.y < needs.y and filter.y < 38 + 26 + 10 + 40);
 }
 
-test "file tool badges preserve Harness identity colors and reuse their cached SVGs" {
+test "file tool badges preserve CodeGraff identity colors and reuse their cached SVGs" {
+    // Amended for the activity card (docs/test-plans/activity-card.md
+    // AC-U16): rows no longer lead with a tool icon, but a file row keeps
+    // its file type's own badge, small and on the same line, right before
+    // the file name and after the verb, in the file's identity colours.
+    const file_icons = @import("file_icons.zig");
+    const paths = [_][]const u8{ "/work/demo/README.md", "/work/demo/Cargo.toml", "/work/demo/src/main.rs" };
     for ([_]bool{ false, true }) |dark| {
         var h: Harness = undefined;
         try h.init();
@@ -233,20 +239,42 @@ test "file tool badges preserve Harness identity colors and reuse their cached S
         try h.t.clickText("Read 3 files");
         h.t.settle(1);
         h.snap(if (dark) "file-icons-dark" else "file-icons-light");
-        var identities: usize = 0;
-        var previous_y: ?f32 = null;
-        for (h.t.ctx.nodes.items) |node| switch (node.content) {
-            .image => |im| if (im.tint == null) {
-                if (previous_y) |y| try testing.expectApproxEqAbs(@as(f32, 32), node.rect.y - y, 0.01);
-                previous_y = node.rect.y;
-                identities += 1;
-            },
-            else => {},
-        };
-        try testing.expectEqual(@as(usize, 3), identities);
-        try testing.expect(h.t.hasText("README.md"));
-        try testing.expect(h.t.hasText("Cargo.toml"));
-        try testing.expect(h.t.hasText("main.rs"));
+        var ys: [paths.len]f32 = undefined;
+        for (paths, 0..) |path, i| {
+            const name = file_icons.basename(path);
+            const text = h.t.findText(name) orelse return error.FileNameMissing;
+            const want = file_icons.svg(file_icons.asset(path, false), dark);
+            var badge: ?ui.Rect = null;
+            for (h.t.ctx.nodes.items) |node| switch (node.content) {
+                .image => |im| if (im.tint == null and im.source == .encoded and std.mem.eql(u8, im.source.encoded, want) and
+                    @abs((node.rect.y + node.rect.h / 2) - (text.y + text.h / 2)) < 2 and node.rect.x + node.rect.w <= text.x + 0.5)
+                {
+                    badge = node.rect;
+                },
+                else => {},
+            };
+            const b = badge orelse {
+                std.debug.print("no {s} badge beside {s}\n", .{ if (dark) "dark" else "light", name });
+                return error.FileBadgeMissing;
+            };
+            // Small, inside the line, beside the name; the verb comes first.
+            try testing.expect(b.w <= 16 and b.h <= 16);
+            try testing.expect(text.x - (b.x + b.w) <= 8);
+            var verb_left = false;
+            for (h.t.ctx.nodes.items) |node| switch (node.content) {
+                .text => |tx| if (std.mem.eql(u8, tx.str, "Read") and node.rect.x + node.rect.w <= b.x + 0.5 and
+                    @abs((node.rect.y + node.rect.h / 2) - (text.y + text.h / 2)) < 2)
+                {
+                    verb_left = true;
+                },
+                else => {},
+            };
+            try testing.expect(verb_left);
+            ys[i] = b.y;
+        }
+        // One badge a row, a row apart.
+        std.mem.sort(f32, &ys, {}, std.sort.asc(f32));
+        for (1..ys.len) |i| try testing.expectApproxEqAbs(@import("activity_card.zig").row_height + @import("activity_card.zig").hairline, ys[i] - ys[i - 1], 0.5);
         const cached = h.t.text.images.decoded.count();
         h.t.frame();
         try testing.expectEqual(cached, h.t.text.images.decoded.count());
@@ -267,7 +295,7 @@ test "ACP tool output is available from its transcript chip" {
     h.t.settle(1);
     try h.t.clickText("Ran 1 command");
     h.t.settle(1);
-    try h.t.clickText("Run");
+    try h.t.clickText("printf synthetic");
     h.t.settle(1);
     try testing.expect(h.t.hasText("Synthetic ACP tool output"));
 }
@@ -388,7 +416,7 @@ test "an ACP chip lazily fetches its full output from the engine" {
     h.t.settle(1);
     try h.t.clickText("Ran 1 command");
     h.t.settle(1);
-    try h.t.clickText("Run");
+    try h.t.clickText("printf synthetic");
     h.t.settle(1);
     try h.t.clickText("Show full output");
     h.t.settle(1);
@@ -804,6 +832,10 @@ test "Settings › Appearance: the dark theme's picker lists the dark themes, an
     try testing.expectEqual(@as(?bool, true), h.a.view.theme_menu);
     try testing.expect(h.t.containsText("D\u{200A}A\u{200A}R\u{200A}K"));
     try testing.expect(h.t.hasText("Dracula"));
+    try testing.expect(!h.t.hasText("Graff Moon"));
+    try testing.expect(!h.t.hasText("Flame robin"));
+    try testing.expect(!h.t.hasText("Indigo Dusk"));
+    try testing.expect(!h.t.hasText("Ember OLED"));
     // A light theme isn't among the dark ones.
     try testing.expect(!h.t.hasText("Catppuccin Latte"));
     try h.t.clickText("Dracula");
@@ -816,6 +848,45 @@ test "Settings › Appearance: the dark theme's picker lists the dark themes, an
     // The trigger names it now, and the light theme stays Codegraff's.
     try testing.expect(h.t.hasText("Dracula"));
     try testing.expectEqualStrings("codegraff-light", h.a.settings.themeId(false));
+}
+
+test "the default dark theme paints chips as warm chip text on a warm wash" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    const theme = @import("theme.zig");
+    try testing.expectEqualStrings("codegraff-dark", h.a.settings.themeId(true));
+    const dark = @import("themes.zig").find("codegraff-dark").?;
+    const pal = @import("view_markdown.zig").inlinePalette(theme.colors(true));
+    try testing.expect(std.meta.eql(pal.code, dark.colors.chip));
+    try testing.expect(std.meta.eql(pal.code_bg, dark.colors.chip_wash));
+    try testing.expect(!std.meta.eql(pal.code, dark.colors.text));
+    try testing.expect(!std.meta.eql(pal.code_bg, dark.colors.raised));
+    try testing.expect(theme.contrast(pal.code, pal.code_bg) >= 9);
+}
+
+test "a saved graff-moon selection aliases to Codegraff Dark" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    const theme = @import("theme.zig");
+    defer {
+        theme.light_id = "codegraff-light";
+        theme.dark_id = "codegraff-dark";
+    }
+    h.a.settings.setTheme(true, "graff-moon");
+    try testing.expectEqualStrings("codegraff-dark", h.a.settings.themeId(true));
+    theme.dark_id = h.a.settings.themeId(true);
+    try testing.expectEqualStrings("codegraff-light", h.a.settings.themeId(false));
+    const dark = @import("themes.zig").find("graff-moon").?;
+    try testing.expectEqualStrings("codegraff-dark", dark.id);
+    try testing.expectEqual(dark.colors.shell, theme.colors(true).shell);
+    const pal = @import("view_markdown.zig").inlinePalette(theme.colors(true));
+    try testing.expect(std.meta.eql(pal.code, dark.colors.chip));
+    try testing.expect(std.meta.eql(pal.code_bg, dark.colors.chip_wash));
+    try testing.expect(!std.meta.eql(pal.code, dark.colors.text));
+    try testing.expect(!std.meta.eql(pal.code_bg, dark.colors.raised));
+    try testing.expect(theme.contrast(pal.code, pal.code_bg) >= 9);
 }
 
 test "a session dragged from the sidebar onto the right target opens in a new pane to the right" {
@@ -1069,7 +1140,7 @@ test "a session's ⋯ menu pins it after the last pin, and unpins it" {
     try testing.expectEqualStrings("a", h.a.settings.pins.items[0]);
 }
 
-test "Copy › Harness conversation link copies the GPUI app's link; a press outside closes the menu" {
+test "Copy › CodeGraff conversation link copies the GPUI app's link; a press outside closes the menu" {
     var h: Harness = undefined;
     try h.init();
     defer h.deinit();
@@ -1079,13 +1150,13 @@ test "Copy › Harness conversation link copies the GPUI app's link; a press out
     try h.t.clickText("Copy");
     h.t.settle(1);
     try testing.expect(h.t.hasText("Back"));
-    try testing.expect(!h.t.hasText("Harness session ID"));
+    try testing.expect(!h.t.hasText("CodeGraff session ID"));
     h.snap("chat-menu-copy");
-    try h.t.clickText("Harness conversation link");
+    try h.t.clickText("CodeGraff conversation link");
     h.t.settle(1);
     var buf: [512]u8 = undefined;
     try testing.expectEqualStrings(@import("view_chat_menu.zig").conversationLink(&buf, "b", "dev").?, h.t.clipboard.items);
-    try testing.expectEqualStrings("Harness conversation link copied", h.a.noticeText().?);
+    try testing.expectEqualStrings("CodeGraff conversation link copied", h.a.noticeText().?);
     try openRowMenu(&h, "Beta");
     h.t.click(700, 400);
     h.t.settle(1);
@@ -1785,7 +1856,7 @@ test "Settings › Accounts: without an engine, as the GPUI app's: loading cards
     try h.init();
     defer h.deinit();
     openAccounts(&h);
-    for ([_][]const u8{ "Accounts", "Refresh", "CodeGraff", "View usage", "ChatGPT", "Continue with ChatGPT", "Separate from Codex · graff login chatgpt-new", "graff providers", "Engine not connected", "Click to retry" }) |want| {
+    for ([_][]const u8{ "Accounts", "Refresh", "CodeGraff", "View usage", "ChatGPT", "Continue with ChatGPT", "graff login chatgpt-new", "graff providers", "Engine not connected", "Click to retry" }) |want| {
         if (!h.t.hasText(want)) std.debug.print("missing: {s}\n", .{want});
         try testing.expect(h.t.hasText(want));
     }
@@ -1811,7 +1882,7 @@ const accounts_snapshot =
     \\   "usageWindows": [{"label": "5h", "usedFraction": 0.42, "resetsAt": null}, {"label": "Weekly", "usedFraction": 0.86, "resetsAt": null}]},
     \\  {"id": "c2", "harness": "claude-code", "email": "bea@example.com", "planLabel": "Pro", "active": false, "switchable": true},
     \\  {"id": "c3", "harness": "claude-code", "email": null, "displayName": "Kit", "planLabel": null, "active": false, "switchable": false}],
-    \\ "warnings": [{"harness": "codex", "message": "Keychain didn't let Harness read the Codex login."}]}
+    \\ "warnings": [{"harness": "codex", "message": "Keychain didn't let CodeGraff read the Codex login."}]}
 ;
 
 test "Settings › Accounts: accounts with plans, Active, meters; empty providers; CodeGraff usage; graff's sign-ins" {
@@ -1846,8 +1917,6 @@ test "Settings › Accounts: accounts with plans, Active, meters; empty provider
         "xAI",
         "Signed in as x@example.com",
         "Sign in again",
-        "ChatGPT (old Codex)",
-        "Not signed in — add a Codex account below",
         "Kimi",
         "Sign in",
         "Claude Code",
@@ -1864,7 +1933,7 @@ test "Settings › Accounts: accounts with plans, Active, meters; empty provider
         "Switch",
         "Kit",
         "Credentials unavailable",
-        "Keychain didn't let Harness read the Codex login.",
+        "Keychain didn't let CodeGraff read the Codex login.",
         "No Codex login detected on this device — sign in with \u{201C}codex\u{201D} or add an account.",
         "Cursor isn't connected on this device — connect it to run Cursor sessions.",
         "Add account",
@@ -1873,9 +1942,12 @@ test "Settings › Accounts: accounts with plans, Active, meters; empty provider
         try testing.expect(h.t.hasText(want));
     }
     try testing.expect(!h.t.hasText("Engine not connected"));
-    // The legacy Codex row comes second, after graff's first provider.
-    try testing.expect(h.t.findText("xAI").?.y < h.t.findText("ChatGPT (old Codex)").?.y);
-    try testing.expect(h.t.findText("ChatGPT (old Codex)").?.y < h.t.findText("Kimi").?.y);
+    // graff's `codex` is only an alias of the ChatGPT sign-in: no row of its
+    // own, and graff's providers follow the listing's order.
+    try testing.expect(!h.t.containsText("old Codex"));
+    try testing.expect(!h.t.containsText("Separate from Codex"));
+    try testing.expect(!h.t.containsText("legacy Codex login"));
+    try testing.expect(h.t.findText("xAI").?.y < h.t.findText("Kimi").?.y);
     // The engine's order holds: the active account isn't moved first.
     try testing.expect(h.t.findText("ada@example.com").?.y < h.t.findText("bea@example.com").?.y);
     h.snap("accounts-ready");
@@ -1916,7 +1988,7 @@ test "Settings › Accounts: the add-account dialog's paste-code and browser bod
     p.login.flow = .{ .stage = .browser, .harness = .graff, .provider = try testing.allocator.dupe(u8, "xai"), .start = .{ .login_id = "l2", .url = "https://example.com/device", .mode = .browser, .code = "WXYZ-1234" } };
     h.t.settle(1);
     try testing.expect(h.t.hasText("Sign in to xAI"));
-    try testing.expect(h.t.hasText("Finish signing in to xAI in your browser. graff saves the login itself, so nothing is copied into Harness."));
+    try testing.expect(h.t.hasText("Finish signing in to xAI in your browser. graff saves the login itself, so nothing is copied into CodeGraff."));
     try testing.expect(h.t.hasText("Confirm this code on the page"));
     try testing.expect(h.t.hasText("WXYZ-1234"));
     try testing.expect(h.t.hasText("Waiting for the browser…"));
@@ -1953,15 +2025,15 @@ test "Settings › Accounts: cloud sandboxes with each one's buttons, Delete ask
         "Running · 2 vCPU · 4 GB · $0.10/h",
         "Keep running",
         "Half set up",
-        "Running · Harness not set up",
-        "Set up Harness",
+        "Running · CodeGraff not set up",
+        "Set up CodeGraff",
         "Napping box",
         "Paused — memory and files kept",
         "Start",
         "Temporary sandbox",
         "Paused",
         "Copy ID",
-        "Harness cloud",
+        "CodeGraff cloud",
         "Standard",
         "2 vCPU · 4 GB · 40 GB · $0.10/h",
         "Large",
@@ -2510,7 +2582,7 @@ test "Settings Devices and the sidebar footer surface desktop app updates and ho
     @import("view_settings.zig").open(&h.a);
     h.t.settle(1);
     h.snap("settings-devices-update-card");
-    try testing.expect(h.t.hasText("Harness v99.0.0 is available."));
+    try testing.expect(h.t.hasText("CodeGraff v99.0.0 is available."));
     try testing.expect(h.t.hasText("Update to v99.0.0"));
     try testing.expect(h.t.hasText("Automatic update checks"));
     try testing.expect(!h.t.hasText("Restart automatically to install updates"));

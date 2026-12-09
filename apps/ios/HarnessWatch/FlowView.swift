@@ -50,7 +50,7 @@ private struct RecordingView: View {
         VStack(spacing: 10) {
             switch recorder.state {
             case .denied:
-                Problem(text: "Allow the microphone for Harness in the Watch's Settings.") { recorder.reset(); finish(nil) }
+                Problem(text: "Allow the microphone for CodeGraff in the Watch's Settings.") { recorder.reset(); finish(nil) }
             case .failed(let why):
                 Problem(text: why) { recorder.reset(); finish(nil) }
             case .idle, .recording:
@@ -96,11 +96,11 @@ private struct RecordingView: View {
         if case .recording(let started) = recorder.state {
             TimelineView(.periodic(from: started, by: 1)) { context in
                 Text(Duration.seconds(context.date.timeIntervalSince(started)).formatted(.time(pattern: .minuteSecond)))
-                    .font(WatchTheme.mono(22))
+                    .font(WatchTheme.numeric(22))
                     .foregroundStyle(WatchTheme.text)
             }
         } else {
-            Text("0:00").font(WatchTheme.mono(22)).foregroundStyle(WatchTheme.faint)
+            Text("0:00").font(WatchTheme.numeric(22)).foregroundStyle(WatchTheme.faint)
         }
     }
 
@@ -303,7 +303,7 @@ private struct AwayView: View {
                 Text("Your iPhone isn't nearby")
                     .font(WatchTheme.sans(16, .semibold))
                     .foregroundStyle(WatchTheme.text)
-                Text("Harness on your iPhone writes the recording out and sends it to \(store.targetTitle) when they reconnect.")
+                Text("CodeGraff on your iPhone writes the recording out and sends it to \(store.targetTitle) when they reconnect.")
                     .font(WatchTheme.sans(13))
                     .foregroundStyle(WatchTheme.muted)
                     .multilineTextAlignment(.center)

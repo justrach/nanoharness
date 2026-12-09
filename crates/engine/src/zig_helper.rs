@@ -20,6 +20,14 @@ struct ZigLocalServer {
     folder: Option<String>,
 }
 
+/// The installed app's CLI: CodeGraff.app first, then Harness.app, the name
+/// before the app's first-launch rename.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+const INSTALLED_APP_CLIS: [&str; 2] = [
+    "/Applications/CodeGraff.app/Contents/MacOS/harness",
+    "/Applications/Harness.app/Contents/MacOS/harness",
+];
+
 /// Locate the Zig `harness` binary, checking `HARNESS_ZIG_CLI`, a sibling next
 /// to the current executable, the workspace Zig build output, and `/Applications`.
 pub fn find_zig_cli() -> Option<PathBuf> {
@@ -45,9 +53,11 @@ pub fn find_zig_cli() -> Option<PathBuf> {
     }
     #[cfg(target_os = "macos")]
     {
-        let bundle = Path::new("/Applications/Harness.app/Contents/MacOS/harness");
-        if bundle.is_file() {
-            return Some(bundle.to_path_buf());
+        for cli in INSTALLED_APP_CLIS {
+            let bundle = Path::new(cli);
+            if bundle.is_file() {
+                return Some(bundle.to_path_buf());
+            }
         }
     }
     None
@@ -117,4 +127,20 @@ pub fn scan_local_servers(ignore_pid: u32) -> Vec<crate::localhost_view::LocalSe
             folder: row.folder,
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::INSTALLED_APP_CLIS;
+
+    #[test]
+    fn installed_app_cli_prefers_codegraff_app_then_harness_app() {
+        assert_eq!(
+            INSTALLED_APP_CLIS,
+            [
+                "/Applications/CodeGraff.app/Contents/MacOS/harness",
+                "/Applications/Harness.app/Contents/MacOS/harness",
+            ]
+        );
+    }
 }

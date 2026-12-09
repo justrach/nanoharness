@@ -9,6 +9,7 @@ const std = @import("std");
 const nanoui = @import("nanoui");
 const ui = nanoui.ui;
 const theme = @import("theme.zig");
+const hl = @import("highlight.zig");
 const md = @import("markdown.zig");
 const cache_mod = @import("markdown_cache.zig");
 var active_cache: ?*cache_mod.Cache = null;
@@ -213,7 +214,7 @@ fn veilElemId(block_ix: usize, kind: u8, row_ix: usize, col_ix: usize) usize {
 pub fn markdown(c: *ui.Context, colors: theme.Colors, src: []const u8, feedback: *kit.CopyFeedback) void {
     k = colors;
     body = kit.style(c, 15, 22.5, .{ .wrap = true });
-    const palette: md.Palette = .{ .code = k.accent, .code_bg = k.accent_wash, .link = k.text, .muted = k.muted };
+    const palette = inlinePalette(k);
     const blocks = if (active_stream) |s| streamBlocks(c, s, src, palette) else blk: {
         const src_in = if (active_streaming) veil_mod.balanceStreamingMarkdown(c.alloc(), src) else src;
         break :blk if (active_cache) |cache| cache.parse(c.gpa, c.alloc(), src_in, palette) else md.parse(c.alloc(), src_in, palette);
@@ -221,16 +222,37 @@ pub fn markdown(c: *ui.Context, colors: theme.Colors, src: []const u8, feedback:
     const col = ui.div(c).column().wFull();
     c.node(col.index).style.selectable = true;
     defer col.end();
+    // The widest marker at each depth (the parser caps it at 6) of the run
+    // of list items being drawn, code in its items included: a run hangs
+    // its text on one edge per depth, clear of its widest marker ("10."
+    // beside "1."). `text_x`: that edge, for the code in an item.
+    var run_widest: [md.max_list_depth + 1]f32 = @splat(0);
+    var text_x: [md.max_list_depth + 1]f32 = @splat(0);
     for (blocks, 0..) |b, i| {
-        // Items of a list sit 4 apart (the list's `gap(4)`); other blocks
-        // 12 (`MD_BLOCK_GAP`).
-        if (i > 0) {
-            const tight = b == .item and blocks[i - 1] == .item;
-            _ = c.leaf(.{ .height = .{ .px = if (tight) 4 else 12 } }, .none, null);
+        if (i > 0) _ = c.leaf(.{ .height = .{ .px = blockGap(blocks[i - 1], b) } }, .none, null);
+        if (b == .item and (i == 0 or !inList(blocks[i - 1]))) {
+            run_widest = @splat(0);
+            text_x = @splat(0);
+            for (blocks[i..]) |next| {
+                if (!inList(next)) break;
+                if (next != .item) continue;
+                const d = @min(next.item.depth, run_widest.len - 1);
+                run_widest[d] = @max(run_widest[d], markerWidth(c, next.item));
+            }
         }
         current_elem_ix = veilElemId(i, 0, 0, 0);
         ui.key(c, c.print("md-{d}", .{i}));
-        block(c, b, i == 0, i, feedback);
+        const widest = if (b == .item) run_widest[@min(b.item.depth, run_widest.len - 1)] else 0;
+        if (b == .item) {
+            const d = @min(b.item.depth, text_x.len - 1);
+            text_x[d] = listItemGeometry(b.item.depth, markerWidth(c, b.item), widest).text_x;
+        }
+        const indent = blockIndent(b, &text_x);
+        if (indent > 0) {
+            const hang = ui.div(c).column().wFull().pl(indent);
+            defer hang.end();
+            block(c, b, i == 0, i, feedback, widest);
+        } else block(c, b, i == 0, i, feedback, widest);
     }
     if (active_veil) |v| {
         v.finishSeeding();
@@ -239,6 +261,32 @@ pub fn markdown(c: *ui.Context, colors: theme.Colors, src: []const u8, feedback:
             c.frameIn(1.0 / 120.0);
         }
     }
+}
+
+/// The colours inline marks take in a reply. Inline code is set apart by
+/// its face: chip text on the chip wash (Light's amber chips; Codegraff
+/// Dark the same idea in peach over a dark warm wash). Links read as body text.
+pub fn inlinePalette(colors: theme.Colors) md.Palette {
+    const code = if (colors.chip.a > 0) colors.chip else colors.accent;
+    const code_bg = if (colors.chip_wash.a > 0) colors.chip_wash else colors.accent_wash;
+    return .{ .code = code, .code_bg = code_bg, .link = colors.text, .muted = colors.muted };
+}
+
+/// Whether a block is part of a list's run: an item, or code in one.
+fn inList(b: md.Block) bool {
+    return b == .item or (b == .code and b.code.list_depth != null);
+}
+
+/// How far in from the paragraph's edge a block starts: code in a list
+/// item on that item's text edge (`listItemGeometry`'s `text_x`, as last
+/// drawn at its depth: `item_text_x`), everything else at the edge (an
+/// item lays out its own marker and hang).
+pub fn blockIndent(b: md.Block, item_text_x: []const f32) f32 {
+    if (b != .code) return 0;
+    const depth = b.code.list_depth orelse return 0;
+    const d = @min(depth, item_text_x.len - 1);
+    // An item at that depth always comes first; if not, its hang.
+    return if (item_text_x[d] > 0) item_text_x[d] else @as(f32, @floatFromInt(@as(usize, depth) + 1)) * list_hang;
 }
 
 fn rich(c: *ui.Context, in: md.Inline, style: ui.TextStyle) void {
@@ -327,7 +375,9 @@ fn rich(c: *ui.Context, in: md.Inline, style: ui.TextStyle) void {
     // Its wash 2 points past its glyphs, 2 in from the line's box, 4.5
     // round (`INLINE_CODE_PAD_X`, `INLINE_CODE_INSET_Y`,
     // `INLINE_CODE_RADIUS`; nanoui's `span_box`).
-    if (comptime @hasField(ui.TextStyle, "span_box")) st.span_box = .{ .pad_x = 2, .inset_y = 2, .radius = 4.5 };
+    if (comptime @hasField(ui.TextStyle, "span_box")) {
+        st.span_box = .{ .pad_x = 2, .inset_y = 2, .radius = 4.5 };
+    }
     if (in.maths.len > 0) return @import("native_math_flow.zig").draw(c, in, st, k.text, rich);
     const spans: []const ui.Span = if (active_veil) |v| blk: {
         const v_spans = v.advance(c.gpa, c.alloc(), current_elem_ix, in.text, veil_now_ms);
@@ -404,7 +454,7 @@ fn richWidth(c: *ui.Context, in: md.Inline, style: ui.TextStyle, start: usize, e
     return width;
 }
 
-fn block(c: *ui.Context, b: md.Block, first: bool, block_ix: usize, feedback: *kit.CopyFeedback) void {
+fn block(c: *ui.Context, b: md.Block, first: bool, block_ix: usize, feedback: *kit.CopyFeedback, widest_marker: f32) void {
     switch (b) {
         .paragraph => |in| rich(c, in, body),
         .heading => |h| {
@@ -418,7 +468,7 @@ fn block(c: *ui.Context, b: md.Block, first: bool, block_ix: usize, feedback: *k
             rich(c, h.text, kit.style(c, size, line, .{ .wrap = true, .weight = .semibold }));
             if (h.level == 1) _ = c.leaf(.{ .width = .fill, .height = .{ .px = 1 }, .background = k.border }, .none, null);
         },
-        .item => |it| item(c, it),
+        .item => |it| item(c, it, widest_marker),
         .quote => |in| {
             const r = ui.div(c).row().wFull().bg(k.accent.alpha(0.05)).rounded(6);
             defer r.end();
@@ -443,20 +493,96 @@ fn block(c: *ui.Context, b: md.Block, first: bool, block_ix: usize, feedback: *k
     }
 }
 
-fn item(c: *ui.Context, it: @FieldType(md.Block, "item")) void {
-    const r = ui.div(c).row().wFull().gap(8).pl(@as(f32, @floatFromInt(it.depth)) * 20);
+/// Space above block `next`, after `prev`, on the 4 / 8 / 12 px steps
+/// (DESIGN.md): 12 between blocks (`MD_BLOCK_GAP`); 8 between the items of a
+/// list, which is more than the 7.5 points of leading between the lines of
+/// one wrapped item, so an item's lines read as one; and 8 from a paragraph
+/// to the list it leads into, so the list stays with its lead-in.
+pub fn blockGap(prev: md.Block, next: md.Block) f32 {
+    if (next == .item and (prev == .item or prev == .paragraph)) return list_item_gap;
+    return block_gap;
+}
+pub const block_gap: f32 = 12;
+pub const list_item_gap: f32 = 8;
+
+/// A list item's text starts `list_hang` past its nesting indent (an em and
+/// a third of the 15-point body), and each depth indents by the same step,
+/// so a nested marker sits under its parent's text. The marker ends
+/// `list_marker_gap` (about half an em) before the text, so every line of
+/// the item, wrapped or not, starts on the same edge.
+pub const list_hang: f32 = 20;
+pub const list_marker_gap: f32 = 8;
+/// The bullet's dot.
+pub const list_dot: f32 = 5;
+/// A task's box (and the check that replaces it when done).
+pub const task_box: f32 = 13;
+
+/// What a list item's marker is drawn in: bullets and numbers in the
+/// accent; an open task's empty box in the muted text colour; a done
+/// task's check in the success colour.
+pub const ListPaint = struct { marker: ui.Color, task_open: ui.Color, task_done: ui.Color };
+pub fn listPaint(colors: theme.Colors) ListPaint {
+    return .{ .marker = colors.accent, .task_open = colors.muted, .task_done = colors.success };
+}
+
+/// A task item's mark: an empty box until it is done, then the check.
+pub const TaskMark = enum { empty_box, check };
+pub fn taskMark(done: bool) TaskMark {
+    return if (done) .check else .empty_box;
+}
+
+pub const ListItemGeometry = struct {
+    /// The nesting indent, from the paragraph's edge.
+    indent: f32,
+    /// The marker's left edge and the text's, from the paragraph's edge.
+    marker_x: f32,
+    text_x: f32,
+};
+
+/// Where an item's marker and text sit: `marker_w` is its own marker's
+/// width, `widest_w` the widest marker at its depth in its run of items, so
+/// "10." pushes the text of "1." and "2." out with it.
+pub fn listItemGeometry(depth: u8, marker_w: f32, widest_w: f32) ListItemGeometry {
+    const indent = @as(f32, @floatFromInt(depth)) * list_hang;
+    const text_x = indent + @max(list_hang, @ceil(@max(marker_w, widest_w) + list_marker_gap));
+    return .{ .indent = indent, .marker_x = text_x - list_marker_gap - marker_w, .text_x = text_x };
+}
+
+fn markerWidth(c: *ui.Context, it: @FieldType(md.Block, "item")) f32 {
+    if (it.task != null) return task_box;
+    if (std.mem.eql(u8, it.marker, "•")) return list_dot;
+    var st = body;
+    st.wrap = false;
+    return c.text.width(it.marker, st);
+}
+
+fn item(c: *ui.Context, it: @FieldType(md.Block, "item"), widest_marker: f32) void {
+    const geo = listItemGeometry(it.depth, markerWidth(c, it), widest_marker);
+    const r = ui.div(c).row().wFull().pl(geo.indent);
     defer r.end();
     {
-        // The marker's column, 18 points at least, so wrapped lines hang.
-        const m = ui.div(c).row().minW(18).h(c.text.lineHeight(body)).itemsCenter().control();
+        // The marker's column: the marker at its end, `list_marker_gap`
+        // before the text, so wrapped lines hang under the first line's text.
+        const m = ui.div(c).row().w(geo.text_x - geo.indent).pr(list_marker_gap).h(c.text.lineHeight(body)).itemsCenter().justifyEnd().control();
         defer m.end();
-        if (it.task) |done| {
-            icons.icon(c, .check, 13, if (done) k.success else k.muted, 0);
+        const paint = listPaint(k);
+        if (it.task) |done| switch (taskMark(done)) {
+            .check => icons.icon(c, .check, task_box, paint.task_done, 0),
+            // A box the size of the check, on the letters (DESIGN.md rule 4).
+            .empty_box => _ = c.leaf(.{
+                .width = .{ .px = task_box - 1 },
+                .height = .{ .px = task_box - 1 },
+                .radius = 3,
+                .border = paint.task_open,
+                .border_width = 1.5,
+                .offset = .{ .y = kit.capNudge(body.size) },
+            }, .none, null),
         } else if (std.mem.eql(u8, it.marker, "•")) {
-            _ = c.leaf(.{ .width = .{ .px = 5 }, .height = .{ .px = 5 }, .radius = 2.5, .background = k.accent, .offset = .{ .x = 1 } }, .none, null);
+            // Centred on the x-height, not the line box (DESIGN.md rule 4).
+            _ = c.leaf(.{ .width = .{ .px = list_dot }, .height = .{ .px = list_dot }, .radius = list_dot / 2, .background = paint.marker, .offset = .{ .y = kit.capNudge(body.size) } }, .none, null);
         } else {
             var st = body;
-            st.color = k.accent;
+            st.color = paint.marker;
             st.wrap = false;
             ui.text(c, it.marker, st);
         }
@@ -475,7 +601,7 @@ fn codeBlock(c: *ui.Context, lang: []const u8, src: []const u8, feedback: *kit.C
     const block_id = c.peekId("code-block");
     const show_source = !can_draw_mermaid or mermaidShowsSource(block_id);
     // GPUI's `border_1` is inside the box: header and code a point in.
-    const box = ui.div(c).column().wFull().bg(k.code_bg).rounded(10).border(k.border).borderW(1).p(1).clip();
+    var box = ui.div(c).column().wFull().bg(k.code_bg).rounded(10).border(k.border).borderW(1).p(1).clip();
     defer box.end();
     {
         // `CODE_HEADER_HEIGHT` 28 with its `border_b_1`, the hairline under it.
@@ -536,9 +662,27 @@ fn codeBlock(c: *ui.Context, lang: []const u8, src: []const u8, feedback: *kit.C
             const local = veil_mod.sliceSpans(c.alloc(), code_veils, line_offset, line_offset + l.len);
             break :blk veil_mod.applyVeil(c.alloc(), l.len, raw_spans, local, st.color orelse k.text);
         } else raw_spans;
+        if (hl.language(lang) == .diff) if (diffLineWash(k, l)) |bg| {
+            const row = ui.div(c).wFull().bg(bg).rounded(3);
+            defer row.end();
+            ui.richText(c, if (l.len == 0) " " else l, spans, st);
+            line_offset += l.len + 1;
+            continue;
+        };
         ui.richText(c, if (l.len == 0) " " else l, spans, st);
         line_offset += l.len + 1;
     }
+}
+
+/// Sage/rose wash behind a unified-diff added or removed line. File headers
+/// (`+++`/`---`) stay unwashed. Pulled out so a test can name the tint.
+pub fn diffLineWash(colors: theme.Colors, line: []const u8) ?ui.Color {
+    if (line.len == 0) return null;
+    const add = colors.diff_add.alpha(if (colors.dark) 0.18 else 0.12);
+    const del = colors.diff_del.alpha(if (colors.dark) 0.18 else 0.12);
+    if (line[0] == '+' and !std.mem.startsWith(u8, line, "+++")) return add;
+    if (line[0] == '-' and !std.mem.startsWith(u8, line, "---")) return del;
+    return null;
 }
 
 fn table(c: *ui.Context, block_ix: usize, header: []const md.Inline, rows: []const []const md.Inline) void {
@@ -859,6 +1003,188 @@ test "narrow pane markdown table preserves readable column widths and scrolls ho
     tester.hscroll(vp.x + vp.w / 2, vp.y + vp.h / 2, -160);
     tester.settle(1);
     try testing.expect((tester.ctx.scroll_x.get(scroll_id) orelse 0) > 40);
+}
+
+test "a markdown list hangs its text about an em in, on one edge, and sits with its lead-in" {
+    const testing = std.testing;
+    const Fixture = struct {
+        feedback: kit.CopyFeedback = .{},
+        fn view(f: *@This(), c: *ui.Context) void {
+            const colors = theme.fallback(false);
+            const root = ui.div(c).column().sizeFull().bg(colors.background).p(12);
+            defer root.end();
+            markdown(c, colors,
+                \\Lead paragraph for the synthetic list.
+                \\
+                \\I left three notes open:
+                \\
+                \\- **#11 Alpha** wraps onto a second line here because this synthetic item is long enough to wrap
+                \\- **#12 Beta** stays short
+                \\- **#13 Gamma** also wraps onto a second line because its synthetic description runs long
+                \\
+                \\Closing paragraph after the list.
+                \\
+                \\1. First numbered step
+                \\2. Second numbered step
+                \\10. Tenth numbered step
+            , &f.feedback);
+        }
+    };
+    theme.registerFonts();
+    var f: Fixture = .{};
+    var tester: ui.Tester = undefined;
+    try tester.init(testing.allocator, .init(&f, Fixture.view), .{ .width = 420, .height = 900 });
+    defer tester.deinit();
+    tester.settle(3);
+
+    const Find = struct {
+        fn text(t: *ui.Tester, needle: []const u8) !ui.Rect {
+            for (t.ctx.nodes.items) |node| {
+                if (node.content == .text and std.mem.startsWith(u8, node.content.text.str, needle)) return node.rect;
+            }
+            return error.MissingText;
+        }
+    };
+    const em: f32 = 15;
+    const line_h: f32 = 22.5;
+    const lead = try Find.text(&tester, "I left three");
+    const first = try Find.text(&tester, "#11 Alpha");
+    const second = try Find.text(&tester, "#12 Beta");
+    const third = try Find.text(&tester, "#13 Gamma");
+    const after = try Find.text(&tester, "Closing paragraph");
+    // The synthetic items really wrap.
+    try testing.expect(first.h > line_h * 1.5 and third.h > line_h * 1.5);
+
+    // The text hangs 1.2 to 1.5 em in from the paragraph's edge, every item on
+    // the same edge, so a wrapped line starts under the first line's text.
+    const hang = first.x - lead.x;
+    try testing.expect(hang >= 1.2 * em and hang <= 1.5 * em);
+    try testing.expectEqual(first.x, second.x);
+    try testing.expectEqual(first.x, third.x);
+
+    // The dot: a small indent, then about half an em to the text, centred on
+    // the x-height (the line's middle, nudged down as `kit.capNudge` says).
+    var dots: [3]ui.Rect = undefined;
+    var n: usize = 0;
+    for (tester.ctx.nodes.items) |node| {
+        if (node.style.radius == 2.5 and node.style.background != null and node.rect.w == 5 and node.rect.h == 5) {
+            if (n < dots.len) dots[n] = node.rect;
+            n += 1;
+        }
+    }
+    try testing.expectEqual(@as(usize, 3), n);
+    const items = [_]ui.Rect{ first, second, third };
+    for (dots, items) |dot, it| {
+        try testing.expect(dot.x - lead.x > 0 and dot.x - lead.x <= 8);
+        const gap = it.x - (dot.x + dot.w);
+        try testing.expect(gap >= 0.4 * em and gap <= 0.6 * em);
+        try testing.expectApproxEqAbs(it.y + line_h / 2 + kit.capNudge(em), dot.y + dot.h / 2, 0.01);
+    }
+
+    // Items sit a step apart; the list sits as close to its lead-in as its
+    // items to each other, and further from the paragraph after it.
+    const item_gap = second.y - (first.y + first.h);
+    try testing.expectApproxEqAbs(item_gap, third.y - (second.y + second.h), 0.01);
+    try testing.expectApproxEqAbs(item_gap, first.y - (lead.y + lead.h), 0.01);
+    try testing.expect(after.y - (third.y + third.h) > item_gap);
+    // Wider than the gap between two lines of one item (the line's leading).
+    try testing.expect(item_gap >= 8);
+
+    // An ordered list's text shares one edge however wide its numbers.
+    const one = try Find.text(&tester, "First numbered");
+    const ten = try Find.text(&tester, "Tenth numbered");
+    try testing.expectEqual(one.x, ten.x);
+}
+
+test "list item geometry hangs text past the widest marker of its depth" {
+    const testing = std.testing;
+    // A bullet: a 7-point indent, the dot, 8 points, then the text at 20.
+    const dot = listItemGeometry(0, list_dot, list_dot);
+    try testing.expectEqual(@as(f32, 7), dot.marker_x);
+    try testing.expectEqual(@as(f32, 20), dot.text_x);
+    try testing.expectEqual(list_marker_gap, dot.text_x - (dot.marker_x + list_dot));
+    // Nested one deeper: indented by the same step, its dot under the
+    // parent's text.
+    const nested = listItemGeometry(1, list_dot, list_dot);
+    try testing.expectEqual(@as(f32, 20), nested.indent);
+    try testing.expectEqual(@as(f32, 40), nested.text_x);
+    try testing.expect(nested.marker_x > dot.text_x);
+    // "1." beside "10.": one text edge, the narrow number right-aligned to
+    // the wide one, and never left of the paragraph's edge.
+    const one = listItemGeometry(0, 12, 20);
+    const ten = listItemGeometry(0, 20, 20);
+    try testing.expectEqual(one.text_x, ten.text_x);
+    try testing.expectEqual(one.marker_x + 12, ten.marker_x + 20);
+    try testing.expect(ten.marker_x >= 0);
+    // A task's 13-point check keeps the full gap.
+    const task = listItemGeometry(0, 13, 13);
+    try testing.expectEqual(list_marker_gap, task.text_x - (task.marker_x + 13));
+    try testing.expect(task.marker_x >= 0);
+}
+
+test "list items sit 8 apart and 8 below their lead-in; other blocks 12" {
+    const testing = std.testing;
+    const p: md.Block = .{ .paragraph = .{ .text = "", .spans = &.{} } };
+    const li: md.Block = .{ .item = .{ .depth = 0, .marker = "•", .text = .{ .text = "", .spans = &.{} } } };
+    const code: md.Block = .{ .code = .{ .lang = "", .text = "" } };
+    try testing.expectEqual(@as(f32, 8), blockGap(li, li));
+    try testing.expectEqual(@as(f32, 8), blockGap(p, li));
+    try testing.expectEqual(@as(f32, 12), blockGap(li, p));
+    try testing.expectEqual(@as(f32, 12), blockGap(p, p));
+    try testing.expectEqual(@as(f32, 12), blockGap(li, code));
+    try testing.expectEqual(@as(f32, 12), blockGap(code, li));
+}
+
+test "inline code is accent on the accent wash and list markers are accent; task boxes muted and success" {
+    const testing = std.testing;
+    const colors = theme.builtin(false);
+    const pal = inlinePalette(colors);
+    try testing.expect(std.meta.eql(pal.code, colors.accent));
+    try testing.expect(std.meta.eql(pal.code_bg, colors.accent_wash));
+    try testing.expect(std.meta.eql(pal.link, colors.text));
+    const paint = listPaint(colors);
+    try testing.expect(std.meta.eql(paint.marker, colors.accent));
+    try testing.expect(std.meta.eql(paint.task_open, colors.muted));
+    try testing.expect(std.meta.eql(paint.task_done, colors.success));
+    try testing.expectEqual(TaskMark.empty_box, taskMark(false));
+    try testing.expectEqual(TaskMark.check, taskMark(true));
+}
+
+test "Codegraff Dark inline code is warm chip text on a warm wash over raised, not body text" {
+    const testing = std.testing;
+    const dark = @import("themes.zig").find("codegraff-dark") orelse return error.Missing;
+    const colors = dark.colors;
+    const pal = inlinePalette(colors);
+    try testing.expect(!colors.inline_on_raised);
+    try testing.expect(std.meta.eql(pal.code, colors.chip));
+    try testing.expect(std.meta.eql(pal.code_bg, colors.chip_wash));
+    try testing.expect(!std.meta.eql(pal.code, colors.text));
+    try testing.expect(!std.meta.eql(pal.code, colors.accent));
+    try testing.expect(!std.meta.eql(pal.code_bg, colors.raised));
+    try testing.expect(!std.meta.eql(pal.code_bg, colors.accent_wash));
+    try testing.expect(theme.contrast(pal.code, pal.code_bg) >= 9);
+    const paint = listPaint(colors);
+    try testing.expect(std.meta.eql(paint.marker, colors.accent));
+    const aliased = @import("themes.zig").find("graff-moon") orelse return error.Missing;
+    try testing.expect(std.meta.eql(inlinePalette(aliased.colors).code, pal.code));
+    try testing.expect(std.meta.eql(inlinePalette(aliased.colors).code_bg, pal.code_bg));
+}
+
+test "code in a list item starts on that item's text edge; other blocks on the paragraph's" {
+    const testing = std.testing;
+    const text_x = [_]f32{ 27, 47, 0, 0, 0, 0, 0 };
+    const in_item: md.Block = .{ .code = .{ .lang = "", .text = "", .list_depth = 0 } };
+    const in_nested: md.Block = .{ .code = .{ .lang = "", .text = "", .list_depth = 1 } };
+    const in_unseen: md.Block = .{ .code = .{ .lang = "", .text = "", .list_depth = 2 } };
+    const top: md.Block = .{ .code = .{ .lang = "", .text = "" } };
+    const p: md.Block = .{ .paragraph = .{ .text = "", .spans = &.{} } };
+    try testing.expectEqual(@as(f32, 27), blockIndent(in_item, &text_x));
+    try testing.expectEqual(@as(f32, 47), blockIndent(in_nested, &text_x));
+    try testing.expectEqual(3 * list_hang, blockIndent(in_unseen, &text_x));
+    try testing.expectEqual(@as(f32, 0), blockIndent(top, &text_x));
+    try testing.expectEqual(@as(f32, 0), blockIndent(p, &text_x));
+    // The edge it hangs on is the item's own text edge.
+    try testing.expectEqual(listItemGeometry(0, 12, 20).text_x, blockIndent(.{ .code = .{ .lang = "", .text = "", .list_depth = 0 } }, &.{listItemGeometry(0, 12, 20).text_x}));
 }
 
 test "streaming veil deterministic block and cell ids prevent replaying finished blocks" {

@@ -40,9 +40,30 @@ pub const Harness = struct {
         _ = h.t.shortcut(key);
         h.t.settle(1);
     }
-    fn topText(h: *Harness, text: []const u8) ?ui.Rect {
-        for (h.t.ctx.nodes.items) |node| switch (node.content) {
-            .text => |tx| if (std.mem.eql(u8, tx.str, text) and node.rect.y < chrome.header_height and node.rect.x >= h.a.view.sidebar_width) return node.rect,
+    pub fn revealWorkspaceTabs(h: *Harness) void {
+        if (h.a.view.full_screen or !strip.rendering.paneRowShown(&h.a)) return;
+        h.t.moveTo((h.t.ctx.size.w + h.a.view.sidebar_width) / 2, 90);
+        h.t.moveTo((h.t.ctx.size.w + h.a.view.sidebar_width) / 2, 1);
+        h.t.moveTo(1, 90);
+        h.t.settle(1);
+    }
+
+    pub fn inWorkspaceStrip(h: *Harness, ix: usize) bool {
+        const nodes = h.t.ctx.nodes.items;
+        if (!@import("view_tab_strip_render.zig").windowedPeekOpen(&h.a)) return nodes[ix].rect.y < chrome.header_height;
+        // The windowed peek is an overlay in the pane-heading band. Its own
+        // clip distinguishes its tabs from the pane headings underneath.
+        var at: usize = ix;
+        while (at != std.math.maxInt(u32)) : (at = nodes[at].parent) {
+            const node = nodes[at];
+            if (node.style.fixed and node.style.clip and node.style.layer == 3 and node.rect.y == chrome.header_height) return true;
+        }
+        return false;
+    }
+
+    pub fn topText(h: *Harness, text: []const u8) ?ui.Rect {
+        for (h.t.ctx.nodes.items, 0..) |node, ix| switch (node.content) {
+            .text => |tx| if (std.mem.eql(u8, tx.str, text) and h.inWorkspaceStrip(ix) and node.rect.x >= h.a.view.sidebar_width) return node.rect,
             else => {},
         };
         return null;
@@ -374,13 +395,15 @@ test "workspace chrome hides the unused side panel control and keeps New tab acc
     h.a.view.sidebar_open = false;
     h.a.splitPane(.horizontal);
     h.t.settle(1);
+    h.revealWorkspaceTabs();
 
     var plus: ?ui.Rect = null;
     for (h.t.ctx.a11y_items.items) |item| {
         const r = h.t.ctx.rects.get(item.id) orelse continue;
-        if (r.y >= chrome.header_height) continue;
-        try testing.expect(!std.mem.eql(u8, item.label, "Toggle side panel"));
-        if (std.mem.eql(u8, item.label, "New tab")) plus = r;
+        if (r.y < chrome.header_height or h.inWorkspaceStrip(item.node_index)) {
+            try testing.expect(!std.mem.eql(u8, item.label, "Toggle side panel"));
+        }
+        if (std.mem.eql(u8, item.label, "New tab") and h.inWorkspaceStrip(item.node_index)) plus = r;
     }
     const rect = plus orelse return error.MissingNewTabButton;
     h.t.moveTo(rect.x + rect.w / 2, rect.y + rect.h / 2);
@@ -1030,7 +1053,7 @@ test "strip slot close button closes a tab and then its panel" {
     try testing.expectEqual(@as(usize, 2), h.a.tabs.layout().?.panes.items.len);
     try testing.expectEqual(@as(usize, 2), h.a.tabs.layout().?.groups[1].count());
     for (0..2) |closed| {
-        const slot = h.a.view.strip.active_tab_anchor orelse return error.MissingRightSlot;
+        const slot = h.a.view.strip.pane_header_anchor orelse return error.MissingRightSlot;
         try testing.expect(slot.y >= chrome.header_height and slot.y + slot.h <= h.a.view.chrome.y);
         h.t.moveTo(slot.x + slot.w / 2, slot.y + slot.h / 2);
         h.t.settle(1);
@@ -1409,6 +1432,26 @@ test "singleWindow pure layout matches visible slot for first, last, and narrow 
     try testing.expectApproxEqAbs(@as(f32, 90), narrow.slot_w, 0.01);
     try testing.expectApproxEqAbs(@as(f32, 0), narrow.selected_left, 0.01);
     try testing.expectApproxEqAbs(@as(f32, 90), narrow.selected_right, 0.01);
+}
+
+test "compact top tabs cap a roomy run while keeping all tabs visible and aligned" {
+    const render = @import("view_tab_strip_render.zig");
+    const room: f32 = 27;
+    const gap: f32 = @floatFromInt(@import("top_bar_rules.zig").tab_gap);
+    const normal = render.singleWindow(720, 2, 0, room);
+    const wide = render.singleWindow(1320, 2, 1, room);
+    for ([_]render.TabWindow{ normal, wide }) |win| {
+        try testing.expectEqual(@as(usize, 0), win.win_start);
+        try testing.expectEqual(@as(usize, 2), win.win_end);
+        try testing.expectEqual(@as(usize, 0), win.hidden_count);
+        // Leave the existing 160 pt two-slot fit alone, while keeping the
+        // generous layout tighter than the old 240 pt slots.
+        try testing.expect(win.slot_w >= 160 and win.slot_w <= 200);
+    }
+    try testing.expectEqual(normal.slot_w, wide.slot_w);
+    try testing.expectEqual(normal.slot_w, normal.selected_right);
+    try testing.expectEqual(wide.slot_w + gap, wide.selected_left);
+    try testing.expectEqual(2 * wide.slot_w + gap, wide.selected_right);
 }
 
 test "switching into a workspace with local panel tabs keeps all global workspaces reachable (#47)" {
@@ -1819,15 +1862,15 @@ test "narrow side panel picker cards stay unclipped and topbar plus never overla
 
     // 2. Topbar `+` (`instrument-new-tab`) sits cleanly left of `Toggle side panel` with zero overlap,
     //    and all 4 split tabs stay evenly sized across the top bar.
+    h.revealWorkspaceTabs();
     const active_tab = h.a.view.strip.active_tab_anchor orelse return error.MissingActiveTabAnchor;
     try testing.expect(active_tab.w >= 100);
     var plus_rect: ?ui.Rect = null;
     var toggle_rect: ?ui.Rect = null;
     for (h.t.ctx.a11y_items.items) |item| {
         const r = h.t.ctx.rects.get(item.id) orelse continue;
-        if (r.y >= chrome.header_height) continue;
-        if (std.mem.eql(u8, item.label, "New tab")) plus_rect = r;
-        if (std.mem.eql(u8, item.label, "Toggle side panel")) toggle_rect = r;
+        if (std.mem.eql(u8, item.label, "New tab") and h.inWorkspaceStrip(item.node_index)) plus_rect = r;
+        if (std.mem.eql(u8, item.label, "Toggle side panel") and r.y < chrome.header_height) toggle_rect = r;
     }
     const plus = plus_rect orelse return error.MissingNewTabButton;
     const toggle = toggle_rect orelse return error.MissingSidePanelToggle;
@@ -1988,9 +2031,9 @@ fn browseTabBar() !void {
     defer h.deinit();
     h.a.settings.applyUiMode(.zen);
     const topPrefix = struct {
-        fn find(ctx: *ui.Context, side_w: f32, prefix: []const u8) ?ui.Rect {
-            for (ctx.nodes.items) |node| switch (node.content) {
-                .text => |tx| if (std.mem.startsWith(u8, tx.str, prefix) and node.rect.y < chrome.header_height and node.rect.x >= side_w) return node.rect,
+        fn find(harness: *Harness, prefix: []const u8) ?ui.Rect {
+            for (harness.t.ctx.nodes.items, 0..) |node, ix| switch (node.content) {
+                .text => |tx| if (std.mem.startsWith(u8, tx.str, prefix) and harness.inWorkspaceStrip(ix) and node.rect.x >= harness.a.view.sidebar_width) return node.rect,
                 else => {},
             };
             return null;
@@ -2037,6 +2080,36 @@ fn browseTabBar() !void {
     h.a.view.sidebar_width = 0;
     h.t.resize(1280, 680);
     h.t.settle(2);
+    // With the peek tucked away, just the focused pane header is tinted.
+    var pane_active: usize = 0;
+    var pane_inactive: usize = 0;
+    var pane_active_x: f32 = 0;
+    var pane_inactive_x: f32 = 0;
+    for (h.t.ctx.nodes.items) |node| {
+        const r = node.rect;
+        if (!node.style.control) continue;
+        if (r.y >= chrome.header_height - 0.5 and r.y < h.a.view.chrome.y and @abs(r.h - chrome.tab_height) < 0.5 and @abs(node.style.radius - 6) < 0.5) {
+            const bg = node.style.background orelse return error.MissingPaneHeaderBackground;
+            // The focused pane is tinted below the raised workspace pill.
+            try testing.expectEqual(@as(usize, 0), node.style.shadows.len);
+            if (bg.a > 0) {
+                try testing.expect(bg.a < 0.5);
+                try testing.expect(node.style.border != null);
+                pane_active += 1;
+                pane_active_x = r.x;
+            } else {
+                try testing.expectEqual(@as(f32, 0), bg.a);
+                try testing.expect(node.style.border == null);
+                pane_inactive += 1;
+                pane_inactive_x = r.x;
+            }
+        }
+    }
+    try testing.expectEqual(@as(usize, 1), pane_active);
+    try testing.expectEqual(@as(usize, 1), pane_inactive);
+    try testing.expect(pane_active_x > pane_inactive_x);
+
+    h.revealWorkspaceTabs();
     if (std.c.getenv("NANO_TAB_POLISH_SNAP_DIR")) |dir| {
         var buf: [1024]u8 = undefined;
         if (std.fmt.bufPrint(&buf, "{s}/after-tab-bar-split.png", .{std.mem.span(dir)})) |path| {
@@ -2048,14 +2121,14 @@ fn browseTabBar() !void {
     // Tabs are found by their titles' first word, as the single row's are
     // below: the split row has the single row's room (`topRowLane`), and with
     // Windows' caption buttons a 6-tab row cuts titles near nine characters.
-    const t0 = topPrefix(&h.t.ctx, h.a.view.sidebar_width, "Maple") orelse return error.MissingWorkspace0;
-    const t1 = topPrefix(&h.t.ctx, h.a.view.sidebar_width, "Alder") orelse return error.MissingWorkspace1;
+    const t0 = topPrefix(&h, "Maple") orelse return error.MissingWorkspace0;
+    const t1 = topPrefix(&h, "Alder") orelse return error.MissingWorkspace1;
     // The active split tab keeps a titled pane's name while its focused pane
     // is a new chat.
-    const t2 = topPrefix(&h.t.ctx, h.a.view.sidebar_width, "Willow") orelse return error.MissingActiveSplitTab;
-    const t3 = topPrefix(&h.t.ctx, h.a.view.sidebar_width, "Spruce") orelse return error.MissingWorkspace3;
-    const t4 = topPrefix(&h.t.ctx, h.a.view.sidebar_width, "Juniper") orelse return error.MissingWorkspace4;
-    const t5 = topPrefix(&h.t.ctx, h.a.view.sidebar_width, "Linden") orelse return error.MissingWorkspace5;
+    const t2 = topPrefix(&h, "Willow") orelse return error.MissingActiveSplitTab;
+    const t3 = topPrefix(&h, "Spruce") orelse return error.MissingWorkspace3;
+    const t4 = topPrefix(&h, "Juniper") orelse return error.MissingWorkspace4;
+    const t5 = topPrefix(&h, "Linden") orelse return error.MissingWorkspace5;
     try testing.expect(t0.x < t1.x and t1.x < t2.x and t2.x < t3.x and t3.x < t4.x and t4.x < t5.x);
 
     // 2. Only the active top workspace tab has a filled surface + border + shadow; the other 5 stay transparent.
@@ -2063,14 +2136,10 @@ fn browseTabBar() !void {
     var top_inactive: usize = 0;
     var active_x: f32 = 0;
     var rightmost_tab_right: f32 = 0;
-    var pane_active: usize = 0;
-    var pane_inactive: usize = 0;
-    var pane_active_x: f32 = 0;
-    var pane_inactive_x: f32 = 0;
-    for (h.t.ctx.nodes.items) |node| {
+    for (h.t.ctx.nodes.items, 0..) |node, ix| {
         const r = node.rect;
         if (!node.style.control) continue;
-        if (r.y < chrome.header_height and @abs(r.h - 28) < 0.5 and r.w >= 72) {
+        if (h.inWorkspaceStrip(ix) and @abs(r.h - 28) < 0.5 and r.w >= 72) {
             rightmost_tab_right = @max(rightmost_tab_right, r.x + r.w);
             const bg = node.style.background orelse return error.MissingTabBackground;
             if (bg.a > 0.5) {
@@ -2084,32 +2153,17 @@ fn browseTabBar() !void {
                 try testing.expectEqual(@as(usize, 0), node.style.shadows.len);
                 top_inactive += 1;
             }
-        } else if (r.y >= chrome.header_height - 0.5 and r.y < h.a.view.chrome.y and @abs(r.h - chrome.tab_height) < 0.5 and @abs(node.style.radius - 6) < 0.5) {
-            const bg = node.style.background orelse return error.MissingPaneHeaderBackground;
-            if (bg.a > 0.5) {
-                try testing.expect(node.style.border != null);
-                pane_active += 1;
-                pane_active_x = r.x;
-            } else {
-                try testing.expectEqual(@as(f32, 0), bg.a);
-                try testing.expect(node.style.border == null);
-                pane_inactive += 1;
-                pane_inactive_x = r.x;
-            }
         }
     }
     try testing.expectEqual(@as(usize, 1), top_active);
     try testing.expectEqual(@as(usize, 5), top_inactive);
     try testing.expect(active_x > t1.x and active_x < t3.x);
-    try testing.expectEqual(@as(usize, 1), pane_active);
-    try testing.expectEqual(@as(usize, 1), pane_inactive);
-    try testing.expect(pane_active_x > pane_inactive_x);
 
     // 3. New-tab (+) button sits immediately after the tab run instead of pinned far right.
     var plus_rect: ?ui.Rect = null;
     for (h.t.ctx.a11y_items.items) |item| {
         const r = h.t.ctx.rects.get(item.id) orelse continue;
-        if (r.y < chrome.header_height and std.mem.eql(u8, item.label, "New tab")) {
+        if (h.inWorkspaceStrip(item.node_index) and std.mem.eql(u8, item.label, "New tab")) {
             plus_rect = r;
             break;
         }
@@ -2127,15 +2181,15 @@ fn browseTabBar() !void {
             h.t.screenshot(path) catch {};
         } else |_| {}
     }
-    const juniper = topPrefix(&h.t.ctx, h.a.view.sidebar_width, "Juniper") orelse return error.MissingActiveSingleTab;
-    const linden = topPrefix(&h.t.ctx, h.a.view.sidebar_width, "Linden") orelse return error.MissingTrailingSingleTab;
+    const juniper = topPrefix(&h, "Juniper") orelse return error.MissingActiveSingleTab;
+    const linden = topPrefix(&h, "Linden") orelse return error.MissingTrailingSingleTab;
     var single_active: usize = 0;
     var single_inactive: usize = 0;
     var single_active_r: ui.Rect = .{};
-    for (h.t.ctx.nodes.items) |node| {
+    for (h.t.ctx.nodes.items, 0..) |node, ix| {
         const r = node.rect;
         if (!node.style.control) continue;
-        if (r.y < chrome.header_height and @abs(r.h - 28) < 0.5 and r.w >= 72) {
+        if (h.inWorkspaceStrip(ix) and @abs(r.h - 28) < 0.5 and r.w >= 72) {
             const bg = node.style.background orelse return error.MissingSingleTabBackground;
             if (bg.a > 0.5) {
                 try testing.expect(node.style.border != null);
@@ -2152,4 +2206,807 @@ fn browseTabBar() !void {
     try testing.expectEqual(@as(usize, 5), single_inactive);
     try testing.expect(juniper.x >= single_active_r.x and juniper.x < single_active_r.x + single_active_r.w);
     try testing.expect(linden.x >= single_active_r.x + single_active_r.w);
+}
+
+fn initCompactTabBar(h: *Harness) !void {
+    try h.init(false);
+    h.a.settings.applyUiMode(.zen);
+    h.a.newTab();
+    h.a.openChat("b", null);
+    h.a.showTab(0);
+    h.t.resize(1320, 620);
+    h.t.settle(2);
+}
+
+fn topBarButton(h: *Harness, label: []const u8) !ui.A11yItem {
+    var found: ?ui.A11yItem = null;
+    for (h.t.ctx.a11y_items.items) |item| {
+        if (!std.mem.eql(u8, item.label, label)) continue;
+        if (!h.inWorkspaceStrip(item.node_index)) continue;
+        if (h.t.ctx.rects.get(item.id) == null) continue;
+        try testing.expect(found == null);
+        try testing.expectEqual(ui.A11yRole.button, item.role);
+        try testing.expect(item.enabled and !item.hidden);
+        found = item;
+    }
+    return found orelse error.MissingTitlebarButton;
+}
+
+fn topNewTabControl(h: *Harness) !ui.Rect {
+    return h.t.ctx.rects.get((try topBarButton(h, "New tab")).id).?;
+}
+
+test "compact top tabs keep New tab with the run across selection split and overflow" {
+    var h: Harness = undefined;
+    try initCompactTabBar(&h);
+    defer h.deinit();
+
+    const wide = try topNewTabControl(&h);
+    const alpha = h.topText("Alpha") orelse return error.MissingAlphaTab;
+    try testing.expect(h.topText("Beta") != null);
+    h.a.splitPane(.horizontal);
+    h.t.settle(2);
+    h.revealWorkspaceTabs();
+    try testing.expectEqual(@as(usize, 2), h.a.tabs.layout().?.panes.items.len);
+    try testing.expectApproxEqAbs(wide.x, (try topNewTabControl(&h)).x, 1);
+    h.a.showTab(1);
+    h.t.settle(2);
+    try testing.expectEqualStrings("b", h.a.selected.?);
+    try testing.expectApproxEqAbs(wide.x, (try topNewTabControl(&h)).x, 1);
+
+    // Keep the sidebar and the remote computer picker present so two tabs
+    // genuinely overflow. New Tab should follow the overflow chip in either
+    // selection, while the current tab remains visible.
+    const caption = @import("window_chrome.zig");
+    h.t.resize(540 + caption.trailing, 620);
+    h.t.settle(2);
+    const narrow = try topNewTabControl(&h);
+    try testing.expect(h.topText("Beta") != null);
+    const more = h.topText("+1") orelse return error.MissingTabOverflow;
+    try testing.expect(narrow.x >= more.x + more.w);
+    try testing.expect(narrow.x + narrow.w <= h.t.ctx.size.w - caption.trailing);
+
+    h.a.showTab(0);
+    h.t.settle(2);
+    h.revealWorkspaceTabs();
+    try testing.expect(h.topText("+1") != null);
+    const after_switch = try topNewTabControl(&h);
+    try testing.expectApproxEqAbs(narrow.x, after_switch.x, 1);
+    h.t.click(after_switch.x + after_switch.w / 2, after_switch.y + after_switch.h / 2);
+    h.t.settle(2);
+    try testing.expectEqual(@as(usize, 3), h.a.tabs.items.items.len);
+    try testing.expect(h.a.selected == null);
+
+    h.a.closeTab(h.a.tabs.active);
+    h.t.resize(1320, 620);
+    h.t.settle(2);
+    h.revealWorkspaceTabs();
+    const restored = try topNewTabControl(&h);
+    try testing.expectApproxEqAbs(wide.x, restored.x, 1);
+    h.t.click(restored.x + restored.w / 2, restored.y + restored.h / 2);
+    h.t.settle(2);
+    try testing.expectEqual(@as(usize, 3), h.a.tabs.items.items.len);
+    try testing.expect(h.a.selected == null);
+
+    // The independent New Tab hit target follows the compact run, leaving
+    // open space before the trailing titlebar controls at a generous width.
+    try testing.expect(wide.x - alpha.x <= 420);
+}
+
+fn expectCompactTrack(h: *Harness, first: ui.Rect, last: ui.Rect) !void {
+    const plus = try topNewTabControl(h);
+    var tracks: usize = 0;
+    for (h.t.ctx.nodes.items, 0..) |node, ix| {
+        const r = node.rect;
+        const bg = node.style.background orelse continue;
+        if (bg.a <= 0 or node.style.radius <= 0) continue;
+        if (!h.inWorkspaceStrip(ix) or r.h > chrome.header_height) continue;
+        if (r.x > first.x or r.y > @min(first.y, last.y)) continue;
+        if (r.y + r.h < @max(first.y + first.h, last.y + last.h)) continue;
+        if (r.x + r.w < last.x + last.w) continue;
+        try testing.expect(!node.style.control);
+        try testing.expect(r.x + r.w <= plus.x);
+        tracks += 1;
+    }
+    try testing.expectEqual(@as(usize, 1), tracks);
+}
+
+test "compact top tabs share one passive track under the workspace tabs" {
+    var h: Harness = undefined;
+    try initCompactTabBar(&h);
+    defer h.deinit();
+
+    for ([_]bool{ false, true }) |split| {
+        if (split) {
+            h.a.splitPane(.horizontal);
+            h.t.settle(2);
+            try testing.expect(strip.rendering.paneRowShown(&h.a));
+            h.revealWorkspaceTabs();
+        }
+        const alpha = h.topText("Alpha") orelse return error.MissingAlphaTab;
+        const beta = h.topText("Beta") orelse return error.MissingBetaTab;
+        try expectCompactTrack(&h, alpha, beta);
+    }
+}
+
+test "compact top tabs stay actionable in the fullscreen peek" {
+    var h: Harness = undefined;
+    try initCompactTabBar(&h);
+    defer h.deinit();
+    h.a.splitPane(.horizontal);
+    h.a.setFullScreen(true);
+    h.t.moveTo(650, 2);
+    h.t.settle(2);
+    try testing.expect(h.a.view.fs_top_peek);
+    try testing.expect(strip.rendering.paneRowShown(&h.a));
+
+    const beta = h.topText("Beta") orelse return error.MissingBetaTab;
+    h.t.click(beta.x + beta.w / 2, beta.y + beta.h / 2);
+    h.t.settle(2);
+    try testing.expectEqualStrings("b", h.a.selected.?);
+
+    // A wide docked sidebar and the exit target leave room for one tab at
+    // the small window size. Selecting a tab dismisses the peek each time.
+    h.a.settings.setNumber("sidebarWidth", 380);
+    h.a.view.sidebar_open = true;
+    const caption = @import("window_chrome.zig");
+    h.t.resize(760 + caption.trailing, 620);
+    h.t.moveTo(650, 2);
+    h.t.settle(2);
+    const current = h.topText("Beta") orelse return error.MissingBetaTab;
+    const more = h.topText("+1") orelse return error.MissingTabOverflow;
+    try expectCompactTrack(&h, current, more);
+
+    h.t.click(more.x + more.w / 2, more.y + more.h / 2);
+    h.t.settle(2);
+    try testing.expectEqual(strip.Menu.history, h.a.view.strip.menu.?);
+    h.t.typeText("Alpha");
+    h.press(.{ .key = ui.Shortcut.enter });
+    try testing.expectEqual(@as(usize, 0), h.a.tabs.active);
+    try testing.expect(strip.rendering.paneRowShown(&h.a));
+    h.t.moveTo(650, 2);
+    h.t.settle(2);
+    const alpha = h.topText("Alpha") orelse return error.MissingAlphaTab;
+    try expectCompactTrack(&h, alpha, h.topText("+1") orelse return error.MissingTabOverflow);
+
+    const plus = try topBarButton(&h, "New tab");
+    const exit = try topBarButton(&h, "Exit full screen");
+    const plus_rect = h.t.ctx.rects.get(plus.id).?;
+    const exit_rect = h.t.ctx.rects.get(exit.id).?;
+    try testing.expect(plus_rect.x + plus_rect.w <= exit_rect.x);
+    h.t.ctx.a11yPress(plus.id);
+    h.t.settle(2);
+    try testing.expectEqual(@as(usize, 3), h.a.tabs.items.items.len);
+    try testing.expect(h.a.selected == null);
+}
+
+const BrandedTopTab = struct {
+    index: u32,
+    title: ui.Rect,
+
+    fn find(h: *Harness, title: []const u8) !BrandedTopTab {
+        const nodes = h.t.ctx.nodes.items;
+        for (nodes, 0..) |node, ix| switch (node.content) {
+            .text => |tx| {
+                if (!std.mem.eql(u8, tx.str, title) or node.rect.w <= 0 or
+                    !h.inWorkspaceStrip(ix) or node.rect.x < h.a.view.sidebar_width) continue;
+                var parent = node.parent;
+                var control: ?u32 = null;
+                while (parent != std.math.maxInt(u32)) : (parent = nodes[parent].parent) {
+                    const style = nodes[parent].style;
+                    if (control == null and style.control) control = parent;
+                    // Fullscreen pane captions can show the same title below the peek.
+                    if (control) |index| if (!h.a.view.full_screen or (style.fixed and style.layer == 2)) {
+                        return .{ .index = index, .title = node.rect };
+                    };
+                }
+            },
+            else => {},
+        };
+        std.debug.print("missing top tab titled \"{s}\"\n", .{title});
+        return error.MissingTopTab;
+    }
+
+    fn shows(t: BrandedTopTab, h: *Harness, ix: usize) bool {
+        const nodes = h.t.ctx.nodes.items;
+        const rect = nodes[ix].rect;
+        const bounds = nodes[t.index].rect;
+        if (rect.w <= 0 or rect.h <= 0 or rect.x < bounds.x - 0.1 or rect.y < bounds.y - 0.1 or
+            rect.x + rect.w > bounds.x + bounds.w + 0.1 or rect.y + rect.h > bounds.y + bounds.h + 0.1) return false;
+        var at: u32 = @intCast(ix);
+        while (at != std.math.maxInt(u32)) : (at = nodes[at].parent) {
+            if (nodes[at].style.opacity <= 0.01) return false;
+            if (at == t.index) return true;
+        }
+        return false;
+    }
+
+    fn expectMark(t: BrandedTopTab, h: *Harness, comptime name: []const u8) !void {
+        const bytes = @import("icons_svg").get(name);
+        var count: usize = 0;
+        for (h.t.ctx.nodes.items, 0..) |node, ix| switch (node.content) {
+            .image => |im| if (im.source == .encoded and std.mem.eql(u8, im.source.encoded, bytes) and
+                node.rect.x + node.rect.w <= t.title.x + 0.1 and t.shows(h, ix))
+            {
+                try t.expectBareMark(h, ix);
+                count += 1;
+            },
+            else => {},
+        };
+        if (count != 1) std.debug.print("expected one leading {s} SVG in the top tab, found {d}\n", .{ name, count });
+        try testing.expectEqual(@as(usize, 1), count);
+    }
+
+    fn expectBareMark(t: BrandedTopTab, h: *Harness, ix: usize) !void {
+        const nodes = h.t.ctx.nodes.items;
+        var at = ix;
+        while (at != t.index) : (at = nodes[at].parent) {
+            const style = nodes[at].style;
+            try testing.expect(style.background == null);
+            try testing.expect(style.border == null);
+        }
+    }
+
+    fn attentionDot(t: BrandedTopTab, h: *Harness) !ui.Rect {
+        for (h.t.ctx.nodes.items, 0..) |node, ix| {
+            if (node.rect.h > 10 or node.rect.w != node.rect.h or node.style.radius < node.rect.w / 2) continue;
+            const bg = node.style.background orelse continue;
+            if (bg.a > 0 and t.shows(h, ix)) return node.rect;
+        }
+        return error.MissingTopTabAttentionDot;
+    }
+};
+
+fn openBrandedTopTab(h: *Harness, id: []const u8) void {
+    h.a.newTab();
+    h.a.openChat(id, null);
+}
+
+test "top tab agent marks follow the configured harness in each tab" {
+    try configuredHarnessMarks();
+}
+
+test "top tab agent marks follow the configured harness in each tab with Windows caption buttons" {
+    // Windows' 138 pt of caption buttons narrow the lane: five tabs are
+    // 118 px wide in Developer, and "New tab" must still show whole.
+    const caption = @import("window_chrome.zig");
+    caption.useMetricsOf(.windows);
+    defer caption.useMetricsOf(@import("builtin").os.tag);
+    try configuredHarnessMarks();
+}
+
+fn configuredHarnessMarks() !void {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    try replace(&h.a.chats,
+        \\[{"id":"a","title":"Cedar","config":{"harness":"graff","model":"codegraff/gpt-synthetic"}},
+        \\ {"id":"b","title":"Maple","config":{"harness":"codex"}},
+        \\ {"id":"c","title":"Juniper","config":{"harness":"claude-code","model":"openai/synthetic"}},
+        \\ {"id":"d","title":"Willow","config":{"harness":"cursor"}}]
+    );
+    for ([_][]const u8{ "b", "c", "d" }) |id| openBrandedTopTab(&h, id);
+    h.a.newTab();
+
+    const UiMode = @import("motion_rules.zig").UiMode;
+    for ([_]UiMode{ .zen, .developer }) |mode| {
+        h.a.settings.applyUiMode(mode);
+        h.t.settle(1);
+        try (try BrandedTopTab.find(&h, "Cedar")).expectMark(&h, "graff-mark");
+        try (try BrandedTopTab.find(&h, "Maple")).expectMark(&h, "openai-mark");
+        try (try BrandedTopTab.find(&h, "Juniper")).expectMark(&h, "claude-mark");
+        try (try BrandedTopTab.find(&h, "Willow")).expectMark(&h, "cursor-mark");
+        try (try BrandedTopTab.find(&h, "New tab")).expectMark(&h, "chat-round-line");
+    }
+}
+
+test "top tab agent marks use OpenAI only for an explicit Graff route" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    h.a.settings.applyUiMode(.zen);
+    h.t.resize(1440, 680);
+    try replace(&h.a.chats,
+        \\[{"id":"a","title":"Cedar","config":{"harness":"graff","model":"chatgpt-new/synthetic"}},
+        \\ {"id":"b","title":"Maple","config":{"harness":"graff","model":"codex:synthetic"}},
+        \\ {"id":"c","title":"Juniper","config":{"harness":"graff","model":"openai/synthetic"}},
+        \\ {"id":"d","title":"Willow","config":{"harness":"graff","model":"gpt-synthetic"}},
+        \\ {"id":"e","title":"Fir","config":{"harness":"graff","model":"relay/openai/synthetic"}},
+        \\ {"id":"f","title":"Spruce"}]
+    );
+    for ([_][]const u8{ "b", "c", "d", "e", "f" }) |id| openBrandedTopTab(&h, id);
+    h.t.settle(1);
+    for ([_][]const u8{ "Cedar", "Maple", "Juniper" }) |title| {
+        try (try BrandedTopTab.find(&h, title)).expectMark(&h, "openai-mark");
+    }
+    for ([_][]const u8{ "Willow", "Fir", "Spruce" }) |title| {
+        try (try BrandedTopTab.find(&h, title)).expectMark(&h, "graff-mark");
+    }
+}
+
+test "top tab agent marks stay visible during work and while awaiting input" {
+    const view_status = @import("view_status.zig");
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    h.a.settings.applyUiMode(.zen);
+    try replace(&h.a.chats,
+        \\[{"id":"a","title":"Cedar","config":{"harness":"graff"}},
+        \\ {"id":"b","title":"Maple","config":{"harness":"graff","model":"chatgpt-new/synthetic"}}]
+    );
+    openBrandedTopTab(&h, "b");
+    h.a.showTab(0);
+    h.t.settle(1);
+    const idle = try BrandedTopTab.find(&h, "Maple");
+    const idle_tab = h.t.ctx.nodes.items[idle.index].rect;
+    var drawn: std.ArrayList(view_status.Drawn) = .empty;
+    defer drawn.deinit(testing.allocator);
+    view_status.test_drawn = &drawn;
+    defer view_status.test_drawn = null;
+    for ([_]struct { view_status.State, []const u8 }{
+        .{
+            .working,
+            \\[{"chatId":"b","status":"working"}]
+        },
+        .{
+            .needs_you,
+            \\[{"chatId":"b","status":"awaitingInput"}]
+        },
+    }) |case| {
+        try replace(&h.a.sessions, case[1]);
+        h.a.sessions.items[0].updated_ms = h.a.nowMs();
+        drawn.clearRetainingCapacity();
+        h.t.settle(1);
+        const tab = try BrandedTopTab.find(&h, "Maple");
+        try testing.expectEqual(@as(?view_status.State, case[0]), drawnFor(drawn.items, .tab, "b"));
+        if (case[0] == .needs_you) _ = try tab.attentionDot(&h);
+        try tab.expectMark(&h, "openai-mark");
+        const bounds = h.t.ctx.nodes.items[tab.index].rect;
+        try testing.expectApproxEqAbs(idle_tab.w, bounds.w, 1);
+        try testing.expectApproxEqAbs(idle.title.x - idle_tab.x, tab.title.x - bounds.x, 1);
+    }
+}
+
+test "top tab agent marks follow the split title while attention names its source chat" {
+    const view_status = @import("view_status.zig");
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    h.a.settings.applyUiMode(.zen);
+    try replace(&h.a.chats,
+        \\[{"id":"a","title":"Cedar","config":{"harness":"graff"}},
+        \\ {"id":"b","title":"Maple","config":{"harness":"claude-code"}},
+        \\ {"id":"c","title":"Juniper","config":{"harness":"codex"}}]
+    );
+    try replace(&h.a.sessions,
+        \\[{"chatId":"a","status":"awaitingInput"}]
+    );
+    openBrandedTopTab(&h, "c");
+    h.a.showTab(0);
+    h.a.splitOpening(.horizontal, "b");
+    var drawn: std.ArrayList(view_status.Drawn) = .empty;
+    defer drawn.deinit(testing.allocator);
+    view_status.test_drawn = &drawn;
+    defer view_status.test_drawn = null;
+    h.t.settle(1);
+
+    h.revealWorkspaceTabs();
+
+    const focused = try BrandedTopTab.find(&h, "Maple");
+    const dot = try focused.attentionDot(&h);
+    try testing.expectEqual(@as(?view_status.State, .needs_you), drawnFor(drawn.items, .tab, "a"));
+    try testing.expect(drawnFor(drawn.items, .tab, "b") == null);
+    try focused.expectMark(&h, "claude-mark");
+    h.t.moveTo(dot.x + dot.w / 2, dot.y + dot.h / 2);
+    h.t.advance(0.8);
+    const tip = h.t.tooltipText() orelse return error.MissingTopTabAttentionTooltip;
+    try testing.expect(std.mem.startsWith(u8, tip, "Cedar · Needs you"));
+
+    h.a.focusPane(0);
+    h.t.settle(1);
+    try (try BrandedTopTab.find(&h, "Cedar")).expectMark(&h, "graff-mark");
+    h.a.focusPane(1);
+    h.t.settle(1);
+    h.a.splitPane(.horizontal);
+    h.t.settle(1);
+    try testing.expect(h.a.selected == null);
+    try (try BrandedTopTab.find(&h, "Maple")).expectMark(&h, "claude-mark");
+
+    h.a.showTab(1);
+    h.t.settle(1);
+    const parked = try BrandedTopTab.find(&h, "Maple");
+    try parked.expectMark(&h, "claude-mark");
+    _ = try parked.attentionDot(&h);
+    try (try BrandedTopTab.find(&h, "Juniper")).expectMark(&h, "openai-mark");
+}
+
+test "top tab agent marks refresh Graff routes in the narrow fullscreen peek" {
+    const workspace = @import("workspace.zig");
+    const view_status = @import("view_status.zig");
+    const caption = @import("window_chrome.zig");
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    h.a.settings.applyUiMode(.zen);
+    try replace(&h.a.chats,
+        \\[{"id":"a","title":"Cedar","config":{"harness":"graff"}},
+        \\ {"id":"b","title":"Maple","config":{"harness":"codex"}},
+        \\ {"id":"c","title":"Juniper","config":{"harness":"graff","model":"chatgpt-new/synthetic"}}]
+    );
+    try replace(&h.a.sessions,
+        \\[{"chatId":"a","status":"awaitingInput"}]
+    );
+    openBrandedTopTab(&h, "b");
+    h.a.showTab(0);
+    h.a.splitOpening(.horizontal, "c");
+    h.a.setFullScreen(true);
+    h.a.settings.setNumber("sidebarWidth", 380);
+    h.a.view.sidebar_open = true;
+    h.t.resize(760 + caption.trailing, 620);
+    h.t.moveTo(650, 2);
+    h.t.settle(2);
+    try testing.expect(h.a.view.fs_top_peek);
+    try testing.expectEqual(@as(usize, 1), h.a.view.strip.top_hidden);
+
+    const initial = try BrandedTopTab.find(&h, "Juniper");
+    try initial.expectMark(&h, "openai-mark");
+    _ = try initial.attentionDot(&h);
+
+    var drawn: std.ArrayList(view_status.Drawn) = .empty;
+    defer drawn.deinit(testing.allocator);
+    view_status.test_drawn = &drawn;
+    defer view_status.test_drawn = null;
+    try testing.expect(workspace.setChatConfig(&h.a.chats, "c", "claude-agent/synthetic", null, null, null));
+    h.t.settle(1);
+    const changed = try BrandedTopTab.find(&h, "Juniper");
+    try changed.expectMark(&h, "graff-mark");
+    _ = try changed.attentionDot(&h);
+    try testing.expectEqual(@as(?view_status.State, .needs_you), drawnFor(drawn.items, .tab, "a"));
+}
+
+const StackMark = struct {
+    name: @import("icons.zig").Name,
+    index: usize,
+
+    const candidates = [_][]const u8{
+        "graff-mark",    "openai-mark", "claude-mark",     "cursor-mark", "devin-mark",
+        "opencode-mark", "widget",      "chat-round-line", "maker-kimi",  "maker-qwen",
+    };
+
+    fn fromBytes(bytes: []const u8) ?@import("icons.zig").Name {
+        inline for (candidates) |name| {
+            if (std.mem.eql(u8, bytes, @import("icons_svg").get(name))) return @field(@import("icons.zig").Name, name);
+        }
+        return null;
+    }
+};
+
+fn expectAgentTabStack(h: *Harness, tab: BrandedTopTab, front: @import("icons.zig").Name, rear_count: usize) !std.ArrayList(StackMark) {
+    // Children in a tab paint in tree order. Gather only the leading images
+    // in this tab, including the fallback glyphs an empty pane might add.
+    var marks: std.ArrayList(StackMark) = .empty;
+    errdefer marks.deinit(testing.allocator);
+    for (h.t.ctx.nodes.items, 0..) |node, ix| switch (node.content) {
+        .image => |im| {
+            if (im.source != .encoded or node.rect.x + node.rect.w > tab.title.x + 0.1 or !tab.shows(h, ix)) continue;
+            const name = StackMark.fromBytes(im.source.encoded) orelse continue;
+            try marks.append(testing.allocator, .{ .name = name, .index = ix });
+        },
+        else => {},
+    };
+
+    try testing.expectEqual(rear_count + 1, marks.items.len);
+    try testing.expectEqual(front, marks.items[rear_count].name);
+    for (marks.items, 0..) |mark, i| {
+        try testing.expect(mark.name != .widget and mark.name != .@"chat-round-line");
+        try tab.expectBareMark(h, mark.index);
+        for (marks.items[0..i]) |earlier| try testing.expect(earlier.name != mark.name);
+    }
+    return marks;
+}
+
+fn expectStackContains(marks: []const StackMark, name: @import("icons.zig").Name) !void {
+    for (marks) |mark| if (mark.name == name) return;
+    std.debug.print("missing {s} in the workspace tab stack\n", .{@tagName(name)});
+    return error.MissingStackMark;
+}
+
+test "workspace agent logo stack overlaps two bare marks on one line and keeps its attention dot" {
+    const view_status = @import("view_status.zig");
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    h.a.settings.applyUiMode(.zen);
+    // Use an opaque tab fill for the contrast check below.
+    h.a.settings.setText("surface", "opaque");
+    try replace(&h.a.chats,
+        \\[{ "id":"a", "title":"Cedar", "config":{"harness":"graff"} },
+        \\ { "id":"b", "title":"Maple", "config":{"harness":"claude-code"} }]
+    );
+    h.a.splitOpening(.horizontal, "b");
+    try replace(&h.a.sessions,
+        \\[{ "chatId":"a", "status":"awaitingInput" }]
+    );
+    h.a.sessions.items[0].updated_ms = h.a.nowMs();
+    var drawn: std.ArrayList(view_status.Drawn) = .empty;
+    defer drawn.deinit(testing.allocator);
+    view_status.test_drawn = &drawn;
+    defer view_status.test_drawn = null;
+    h.t.settle(2);
+
+    h.revealWorkspaceTabs();
+
+    const tab = try BrandedTopTab.find(&h, "Maple");
+    const dot = try tab.attentionDot(&h);
+    try testing.expectEqual(@as(?view_status.State, .needs_you), drawnFor(drawn.items, .tab, "a"));
+    try testing.expect(drawnFor(drawn.items, .tab, "b") == null);
+    var marks = try expectAgentTabStack(&h, tab, .@"claude-mark", 1);
+    defer marks.deinit(testing.allocator);
+    try testing.expectEqual(@import("icons.zig").Name.@"graff-mark", marks.items[0].name);
+    try testing.expect(dot.x + dot.w <= tab.title.x + 0.1);
+
+    const nodes = h.t.ctx.nodes.items;
+    const rear_glyph = nodes[marks.items[0].index];
+    const front_glyph = nodes[marks.items[1].index];
+    // Two logos of one size on one centre line, the front one leading, each
+    // inset on its own disc: the discs overlap, the logos never do.
+    const tab_parts = @import("tab_parts.zig");
+    try testing.expectEqual(tab_parts.stack_logo, front_glyph.rect.w);
+    try testing.expectEqual(front_glyph.rect.w, rear_glyph.rect.w);
+    try testing.expect(front_glyph.rect.x < rear_glyph.rect.x);
+    try testing.expectApproxEqAbs(tab_parts.mark_step, rear_glyph.rect.x - front_glyph.rect.x, 0.01);
+    try testing.expectEqual(@as(f32, 0), rear_glyph.rect.intersect(front_glyph.rect).w);
+    try testing.expectApproxEqAbs(rear_glyph.rect.y + rear_glyph.rect.h / 2, front_glyph.rect.y + front_glyph.rect.h / 2, 0.01);
+    // The attention dot has its own box after both marks.
+    try testing.expect(dot.x >= rear_glyph.rect.x + rear_glyph.rect.w);
+    const rear_ink = rear_glyph.content.image.tint.?;
+    const front_ink = front_glyph.content.image.tint.?;
+    try testing.expect(@max(rear_ink.r, rear_ink.g, rear_ink.b) - @min(rear_ink.r, rear_ink.g, rear_ink.b) <= 0.10);
+    try testing.expect(front_ink.r - front_ink.b >= 0.35);
+    const tab_surface = nodes[tab.index].style.background.?;
+    const contrast = @import("theme.zig").contrast;
+    try testing.expect(contrast(rear_ink, tab_surface) >= 4.5);
+    try testing.expect(contrast(front_ink, tab_surface) >= 4.5);
+}
+
+test "workspace agent logo stack uses Kimi and Qwen for saved Graff models" {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    h.a.settings.applyUiMode(.zen);
+    try replace(&h.a.chats,
+        \\[{"id":"a","title":"Cedar","config":{"harness":"graff"}},
+        \\ {"id":"b","title":"Maple","config":{"harness":"graff","model":"kimi/kimi-synthetic"}},
+        \\ {"id":"c","title":"Juniper","config":{"harness":"graff","model":"codegraff/qwen-synthetic"}}]
+    );
+    h.a.splitOpening(.vertical, "b");
+    h.a.splitOpening(.vertical, "c");
+    h.t.settle(2);
+    try testing.expectEqual(@as(usize, 0), h.a.models.items.len);
+
+    // Three agents show two marks: the titled chat's and the first other
+    // pane's.
+    var qwen = try expectAgentTabStack(&h, try BrandedTopTab.find(&h, "Juniper"), .@"maker-qwen", 1);
+    defer qwen.deinit(testing.allocator);
+    try expectStackContains(qwen.items, .@"graff-mark");
+    for (qwen.items) |mark| {
+        const image = h.t.ctx.nodes.items[mark.index].content.image;
+        switch (mark.name) {
+            .@"maker-kimi" => {
+                try testing.expect(image.tint == null);
+                try testing.expect(std.mem.indexOf(u8, image.source.encoded, "#1783FF") != null);
+            },
+            .@"maker-qwen" => try testing.expectEqual(ui.Color.hex(0x5945d0), image.tint.?),
+            else => {},
+        }
+    }
+
+    h.a.focusPane(1);
+    h.t.settle(2);
+    const kimi_tab = try BrandedTopTab.find(&h, "Maple");
+    var kimi = try expectAgentTabStack(&h, kimi_tab, .@"maker-kimi", 1);
+    defer kimi.deinit(testing.allocator);
+    try expectStackContains(kimi.items, .@"graff-mark");
+    const nodes = h.t.ctx.nodes.items;
+    const kimi_image = nodes[kimi.items[1].index].content.image;
+    try testing.expect(kimi_image.tint == null);
+    try testing.expect(std.mem.indexOf(u8, kimi_image.source.encoded, "#1783FF") != null);
+    const active_pill = nodes[kimi_tab.index];
+    try testing.expectApproxEqAbs(active_pill.rect.h / 2, active_pill.style.radius, 0.1);
+    // Kimi's blue dot sits at its artwork's right edge, where the mark
+    // behind starts: the front mark is painted last, over the ring that
+    // cuts it out, so the dot stays whole.
+    const front = nodes[kimi.items[1].index].rect;
+    const behind = nodes[kimi.items[0].index].rect;
+    try testing.expect(front.x < behind.x);
+    try testing.expect(kimi.items[1].index > kimi.items[0].index);
+}
+
+test "workspace agent logo stack uses the catalog maker after a Graff model switch" {
+    const workspace = @import("workspace.zig");
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    h.a.settings.applyUiMode(.zen);
+    try replace(&h.a.chats,
+        \\ [{"id":"a","title":"Cedar","config":{"harness":"graff"}},
+        \\  {"id":"b","title":"Maple","config":{"harness":"graff","model":"codegraff/kimi-synthetic"}}]
+    );
+    openBrandedTopTab(&h, "b");
+    h.a.models_for = try testing.allocator.dupe(u8, "graff");
+    try replace(&h.a.models,
+        \\ [{"id":"codegraff/studio-balanced","label":"Studio Balanced","maker":"alibaba"}]
+    );
+    h.t.settle(2);
+
+    const fallback = try BrandedTopTab.find(&h, "Maple");
+    try testing.expect(workspace.setChatConfig(&h.a.chats, "b", "codegraff/studio-balanced", null, null, null));
+    h.t.settle(2);
+    const switched = try BrandedTopTab.find(&h, "Maple");
+    try switched.expectMark(&h, "maker-qwen");
+    try testing.expectApproxEqAbs(fallback.title.x, switched.title.x, 0.1);
+
+    try testing.expect(workspace.setChatConfig(&h.a.chats, "b", "codegraff/kimi-synthetic", null, null, null));
+    h.t.settle(2);
+    try (try BrandedTopTab.find(&h, "Maple")).expectMark(&h, "maker-kimi");
+}
+
+test "workspace agent logo stack resolves Graff route separators and keeps native harness marks" {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    h.a.settings.applyUiMode(.zen);
+    h.t.resize(1440, 680);
+    try replace(&h.a.chats,
+        \\[{"id":"a","title":"Colon route","config":{"harness":"graff","model":"codegraff:qwen3-coder"}},
+        \\ {"id":"b","title":"Slash variant","config":{"harness":"graff","model":"openrouter/moonshotai/kimi-synthetic:free"}},
+        \\ {"id":"c","title":"Native harness","config":{"harness":"cursor","model":"kimi-synthetic"}},
+        \\ {"id":"d","title":"Opaque route","config":{"harness":"graff","model":"alibaba:preview-synthetic"}}]
+    );
+    for ([_][]const u8{ "b", "c", "d" }) |id| openBrandedTopTab(&h, id);
+    h.t.settle(1);
+
+    try (try BrandedTopTab.find(&h, "Colon route")).expectMark(&h, "maker-qwen");
+    try (try BrandedTopTab.find(&h, "Slash variant")).expectMark(&h, "maker-kimi");
+    try (try BrandedTopTab.find(&h, "Native harness")).expectMark(&h, "cursor-mark");
+    try (try BrandedTopTab.find(&h, "Opaque route")).expectMark(&h, "maker-qwen");
+}
+
+test "workspace agent logo stack follows the focused title and caps the marks at two" {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    h.a.settings.applyUiMode(.zen);
+    try replace(&h.a.chats,
+        \\[{ "id":"a", "title":"Cedar", "config":{"harness":"graff"} },
+        \\ { "id":"b", "title":"Maple", "config":{"harness":"claude-code"} },
+        \\ { "id":"c", "title":"Juniper", "config":{"harness":"codex"} },
+        \\ { "id":"d", "title":"Willow", "config":{"harness":"cursor"} },
+        \\ { "id":"e", "title":"Fir", "config":{"harness":"devin"} }]
+    );
+    openBrandedTopTab(&h, "e");
+    h.a.showTab(0);
+    h.a.splitOpening(.vertical, "b");
+    h.a.splitOpening(.vertical, "c");
+    h.t.settle(2);
+
+    // Three agents, two marks: the titled chat's and the first other
+    // pane's (each pane keeps its own slot in this row).
+    var three = try expectAgentTabStack(&h, try BrandedTopTab.find(&h, "Juniper"), .@"openai-mark", 1);
+    defer three.deinit(testing.allocator);
+    try testing.expectEqual(@import("icons.zig").Name.@"graff-mark", three.items[0].name);
+
+    h.a.splitOpening(.vertical, "d");
+    h.t.settle(2);
+    try testing.expectEqual(@as(usize, 4), h.a.tabs.layout().?.panes.items.len);
+    var four = try expectAgentTabStack(&h, try BrandedTopTab.find(&h, "Willow"), .@"cursor-mark", 1);
+    defer four.deinit(testing.allocator);
+    try testing.expectEqual(@import("icons.zig").Name.@"graff-mark", four.items[0].name);
+
+    h.a.focusPane(0);
+    h.t.settle(2);
+    var active = try expectAgentTabStack(&h, try BrandedTopTab.find(&h, "Cedar"), .@"graff-mark", 1);
+    defer active.deinit(testing.allocator);
+    h.press(@import("shortcuts.zig").zoom_pane);
+    h.t.settle(2);
+    try testing.expect(h.a.tabs.layout().?.zoomed);
+    var zoomed = try expectAgentTabStack(&h, try BrandedTopTab.find(&h, "Cedar"), .@"graff-mark", 1);
+    defer zoomed.deinit(testing.allocator);
+    for (zoomed.items, active.items) |mark, previous| try testing.expectEqual(previous.name, mark.name);
+    h.press(@import("shortcuts.zig").zoom_pane);
+    h.t.settle(2);
+    try testing.expect(!h.a.tabs.layout().?.zoomed);
+    h.a.showTab(1);
+    h.t.settle(2);
+    var parked = try expectAgentTabStack(&h, try BrandedTopTab.find(&h, "Cedar"), .@"graff-mark", 1);
+    defer parked.deinit(testing.allocator);
+    for (parked.items, active.items) |mark, previous| try testing.expectEqual(previous.name, mark.name);
+}
+
+test "workspace agent logo stack ignores blank panes, duplicate brands, and parked pane tabs" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    h.a.settings.applyUiMode(.zen);
+    try replace(&h.a.chats,
+        \\[{ "id":"a", "title":"Cedar", "config":{"harness":"graff","model":"chatgpt-new/synthetic"} },
+        \\ { "id":"b", "title":"Maple", "config":{"harness":"codex"} },
+        \\ { "id":"c", "title":"Juniper", "config":{"harness":"claude-code"} },
+        \\ { "id":"d", "title":"Willow", "config":{"harness":"cursor"} }]
+    );
+    h.a.splitOpening(.vertical, "b");
+    h.a.splitOpening(.vertical, "c");
+    h.a.addChatTab(false);
+    h.a.openChat("d", null);
+    h.t.settle(2);
+    try testing.expectEqualStrings("c", h.a.tabs.layout().?.groups[2].items.items[0].chat.?);
+    h.a.splitPane(.vertical);
+    h.t.settle(2);
+    try testing.expect(h.a.selected == null);
+
+    var blank = try expectAgentTabStack(&h, try BrandedTopTab.find(&h, "Willow"), .@"cursor-mark", 1);
+    defer blank.deinit(testing.allocator);
+    try expectStackContains(blank.items, .@"openai-mark");
+
+    h.a.focusPane(2);
+    h.a.showPaneTab(0);
+    h.t.settle(2);
+    var switched = try expectAgentTabStack(&h, try BrandedTopTab.find(&h, "Juniper"), .@"claude-mark", 1);
+    defer switched.deinit(testing.allocator);
+    try expectStackContains(switched.items, .@"openai-mark");
+}
+
+test "workspace agent logo stack shows the aggregate tooltip over the rear logo in fullscreen" {
+    const caption = @import("window_chrome.zig");
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    h.a.settings.applyUiMode(.zen);
+    try replace(&h.a.chats,
+        \\[{ "id":"a", "title":"Cedar", "config":{"harness":"graff"} },
+        \\ { "id":"b", "title":"Maple", "config":{"harness":"codex"} },
+        \\ { "id":"c", "title":"Juniper", "config":{"harness":"claude-code"} },
+        \\ { "id":"d", "title":"Willow", "config":{"harness":"cursor"} }]
+    );
+    try replace(&h.a.sessions,
+        \\[{ "chatId":"a", "status":"awaitingInput" }]
+    );
+    h.a.sessions.items[0].updated_ms = h.a.nowMs();
+    openBrandedTopTab(&h, "d");
+    h.a.showTab(0);
+    h.a.splitOpening(.horizontal, "b");
+    h.a.splitOpening(.horizontal, "c");
+    h.a.setFullScreen(true);
+    h.a.settings.setNumber("sidebarWidth", 380);
+    h.a.view.sidebar_open = true;
+    h.t.resize(760 + caption.trailing, 620);
+    h.t.moveTo(650, 2);
+    h.t.settle(2);
+    try testing.expect(h.a.view.fs_top_peek);
+    try testing.expectEqual(@as(usize, 1), h.a.view.strip.top_hidden);
+
+    const tab = try BrandedTopTab.find(&h, "Juniper");
+    var marks = try expectAgentTabStack(&h, tab, .@"claude-mark", 1);
+    defer marks.deinit(testing.allocator);
+    const front = h.t.ctx.nodes.items[marks.items[1].index].rect;
+    const rear = h.t.ctx.nodes.items[marks.items[0].index].rect;
+    const dot = try tab.attentionDot(&h);
+
+    h.t.moveTo(front.x + front.w / 2, front.y + front.h / 2);
+    h.t.advance(0.8);
+    const front_tip = h.t.tooltipText() orelse return error.MissingFrontTileTooltip;
+    try testing.expect(std.mem.startsWith(u8, front_tip, "Juniper · Needs you"));
+
+    h.t.moveTo(dot.x + dot.w / 2, dot.y + dot.h / 2);
+    h.t.advance(0.8);
+    const dot_tip = h.t.tooltipText() orelse return error.MissingTopTabAttentionTooltip;
+    try testing.expect(std.mem.startsWith(u8, dot_tip, "Cedar · Needs you"));
+
+    const point: ui.Point = .{ .x = rear.x + rear.w / 2, .y = rear.y + rear.h / 2 };
+    try testing.expect(h.t.ctx.nodes.items[tab.index].rect.contains(point));
+    try testing.expect(!front.contains(point) and !dot.contains(point));
+    h.t.moveTo(point.x, point.y);
+    h.t.advance(0.8);
+    const rear_tip = h.t.tooltipText() orelse return error.MissingRearTileTooltip;
+    try testing.expect(std.mem.startsWith(u8, rear_tip, "Juniper · Needs you"));
 }

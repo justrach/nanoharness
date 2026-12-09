@@ -74,7 +74,7 @@ pub fn docked(c: *ui.Context, a: *App, k: theme.Colors) void {
     }
     const expanded = attachments.count(a) > 0 or quotes.count(a) > 0 or composerFlip(
         a.view.composer_expanded,
-        c.text.width(a.composer.text(), .{ .size = 14, .line_height = 22.75 }),
+        c.text.width(a.composer.text(), .{ .size = text_size, .line_height = line_height }),
         compactCapacity(w, dictate.shown(a)),
         std.mem.indexOfScalar(u8, a.composer.text(), '\n') != null,
     );
@@ -149,6 +149,108 @@ pub const radius: f32 = 16;
 pub const textarea_min: f32 = 60;
 pub const expanded_min: f32 = textarea_min + 42 + 2;
 
+/// The compact pill's height (`COMPACT_TOTAL_HEIGHT`): its 1-point edges
+/// round a 47-point row of 28-point controls.
+pub const compact_h: f32 = 49;
+/// The prompt's type: 14-point text on 22.75-point lines.
+pub const text_size: f32 = 14;
+pub const line_height: f32 = 22.75;
+/// The round controls in the pill: attach, the mic, Send/Stop.
+pub const control_size: f32 = 28;
+
+/// The writing plane's fill. 0.2.172 keeps it opaque over a glass shell:
+/// the selected theme's, before the shell's translucent material.
+pub fn planeFill(k: theme.Colors) ui.Color {
+    return if (k.frosted) theme.colors(k.dark).pill() else k.pill();
+}
+
+/// The plane's hairline, the accent at 0.55 while its field has the keys
+/// (`pill_border`).
+pub fn planeEdge(k: theme.Colors, focused: bool) ui.Color {
+    if (!focused) return k.border;
+    const caret = k.caretColor();
+    // Codegraff Dark (and a snap overlay that asks) uses an opaque 2px caret ring.
+    if (@import("themes.zig").composerFocusOpaque(k)) return caret;
+    return caret.alpha(0.55);
+}
+
+/// The composer's writing plane, the one box every prompt field draws:
+/// the opaque fill, the hairline (accent while focused), the large soft
+/// shadow and `corner` radius. The caller sizes it and lays it out.
+pub fn plane(c: *ui.Context, k: theme.Colors, focused: bool, corner: f32) ui.Div {
+    const fill = planeFill(k);
+    const ring_w: f32 = @import("themes.zig").composerFocusRingPx(k);
+    const box = ui.div(c).bg(fill).border(planeEdge(k, focused)).borderW(ring_w).rounded(corner).p(1);
+    return kit.shadowLg(box).bg(fill).clip();
+}
+
+/// A one-line prompt in the compact composer's plane, for a field that
+/// sends somewhere other than the chat (a subagent's steer field): the
+/// same plane, height, type, placeholder colour, caret and round Send
+/// button, with an optional mark where the composer has Attach.
+pub const CompactField = struct {
+    /// The field's key, so its focus and caret survive the frames.
+    key: []const u8,
+    placeholder: []const u8,
+    /// Drawn at the leading edge in the attach button's 28-point slot.
+    mark: ?Mark = null,
+    send: SendButton,
+    /// Send's tooltip: what a click does, or why it can't now.
+    send_tip: []const u8 = "Send",
+
+    pub const Mark = struct {
+        name: icons.Name,
+        color: ui.Color,
+        /// Its tooltip and accessible name.
+        label: []const u8,
+    };
+};
+
+pub const CompactFieldResult = struct {
+    /// Return was pressed or Send clicked while Send acts.
+    submitted: bool = false,
+    focused: bool = false,
+};
+
+pub fn compactField(c: *ui.Context, k: theme.Colors, buffer: *ui.TextBuffer, o: CompactField) CompactFieldResult {
+    const box = plane(c, k, false, radius).wFull().column().h(compact_h);
+    defer box.end();
+    const area = ui.div(c).row().wFull().h(compact_h - 2).px(8).itemsCenter();
+    defer area.end();
+    if (o.mark) |m| {
+        const slot = @import("view_tooltip.zig").on(ui.div(c).row().size(control_size, control_size).center(), k, .{ .text = m.label });
+        c.addA11y(slot.index, .image, m.label, "", false, true);
+        icons.icon(c, m.name, 16, m.color, 0);
+        slot.end();
+    }
+    var result: CompactFieldResult = .{};
+    {
+        const inner = ui.div(c).row().grow().w(0).px(8).pt(1).itemsCenter();
+        defer inner.end();
+        const id = c.peekId(o.key);
+        // The whole plane focuses its field, padding included.
+        if (box.clicked()) c.focus = id;
+        ui.key(c, o.key);
+        const r = ui.textField(c, buffer, .{
+            .placeholder = o.placeholder,
+            .width = .fill,
+            .bare = true,
+            .size = text_size,
+            .line_height = line_height,
+            .placeholder_color = k.muted,
+            .caret = message_caret,
+            .caret_color = k.caretColor(),
+        });
+        result.focused = r.focused;
+        if (r.submitted and o.send.acts) result.submitted = true;
+    }
+    if (result.focused) c.node(box.index).style.border = planeEdge(k, true);
+    const pad = ui.div(c).row().pl(8);
+    defer pad.end();
+    if (sendCircle(c, k, o.send, o.send_tip, "Send")) result.submitted = true;
+    return result;
+}
+
 pub const ExpandedActionsLayout = struct {
     px: f32,
     send_pl: f32,
@@ -194,13 +296,9 @@ pub fn pill(c: *ui.Context, a: *App, k: theme.Colors, w: f32, shape: Shape, corn
     // field's id is last frame's, which `keepFocus` keeps current.
     if (a.view.focus_composer and a.view.composer_id != 0) c.focus = a.view.composer_id;
     const focused = a.view.composer_id != 0 and c.focus == a.view.composer_id;
-    const edge = if (focused) k.accent.alpha(0.55) else k.border;
     ui.key(c, "composer-surface");
-    //0.2.172 keeps the writing plane opaque over a glass shell. Use the
-    // selected theme before the shell's translucent material is applied.
-    const fill = if (k.frosted) theme.colors(k.dark).pill() else k.pill();
-    const p = kit.shadowLg(ui.div(c).w(w).bg(fill).border(edge).borderW(1).rounded(corner).p(1)).bg(fill).clip();
-    const box = if (shape == .compact) p.column().h(49) else p.column();
+    const p = plane(c, k, focused, corner).w(w);
+    const box = if (shape == .compact) p.column().h(compact_h) else p.column();
     defer box.end();
     // The whole writing plane focuses the input, including its padding.
     // Picker controls keep their own focus when they open.
@@ -219,7 +317,7 @@ pub fn pill(c: *ui.Context, a: *App, k: theme.Colors, w: f32, shape: Shape, corn
         // not need to be recreated when the first newline expands the pill.
         ui.key(c, "composer-text-area");
         const area = if (shape == .compact)
-            ui.div(c).row().wFull().h(47).px(8).itemsCenter()
+            ui.div(c).row().wFull().h(compact_h - 2).px(8).itemsCenter()
         else
             ui.div(c).row().wFull();
         if (shape == .expanded) c.node(area.index).style.min_height = textarea_min;
@@ -439,22 +537,22 @@ fn input(c: *ui.Context, a: *App, k: theme.Colors, shape: Shape) void {
     const prev_caret: ?usize = if (prev_edit) |e| e.caret else null;
     const prev_anchor: ?usize = if (prev_edit) |e| e.anchor else null;
     const viewport = transcript_view.paneHeight(c, a) orelse c.size.h;
-    const max_lines: u16 = @intFromFloat(@max(1, @min(11, @floor(viewport * 0.35 / 22.75))));
+    const max_lines: u16 = @intFromFloat(@max(1, @min(11, @floor(viewport * 0.35 / line_height))));
     const field_index: u32 = @intCast(c.nodes.items.len);
     const r = ui.textField(c, &a.composer, .{
         .placeholder = placeholder,
         .width = .fill,
         .bare = true,
-        .size = 14,
+        .size = text_size,
         // GPUI's composer: 22.75-point lines; with mentions on, its
         // placeholder is muted, not faint (`ComposerInput::render`).
-        .line_height = 22.75,
+        .line_height = line_height,
         .placeholder_color = k.muted,
         .multiline = true,
         .selection_mode = .prompt,
         .max_lines = if (shape == .compact) 1 else max_lines,
         .caret = message_caret,
-        .caret_color = k.accent,
+        .caret_color = k.caretColor(),
         .range_wash_context = a,
         .range_wash_provider = completionWashes,
     });
@@ -816,20 +914,27 @@ fn send(c: *ui.Context, a: *App, k: theme.Colors, pad_left: f32) void {
     const stop = state.stop;
     const pad = ui.div(c).row().pl(pad_left);
     defer pad.end();
-    // Filled with the primary accent, its glyph contrast-checked on it
-    // (`render_send_button`, `on_primary_accent`). `.circular()` renders a
-    // true analytical Euclidean circle rather than a squircle polygon.
-    var b = ui.div(c).row().size(28, 28).center().roundedFull().circular().bg(k.accent);
-    b = @import("view_tooltip.zig").on(b, k, .{ .text = sendTip(stop) });
-    b = b.opacity(if (state.dimmed) 0.35 else if (b.hovered()) 0.85 else 1);
-    defer b.end();
     const label: []const u8 = if (state.stopping) "Stopping…" else if (stop) "Stop" else "Send";
-    if (@import("control_behavior.zig").activate(c, b.control(), k, label, state.acts, false)) {
+    if (sendCircle(c, k, state, sendTip(stop), label)) {
         if (stop) a.interrupt() else a.send();
     }
-    if (stop) {
+}
+
+/// The round Send/Stop button: filled with the primary accent, its glyph
+/// contrast-checked on it (`render_send_button`, `on_primary_accent`),
+/// faint while a click would not send. `.circular()` renders a true
+/// analytical Euclidean circle rather than a squircle polygon. True when
+/// a click (or the keyboard) pressed it while it acts.
+pub fn sendCircle(c: *ui.Context, k: theme.Colors, state: SendButton, tip: []const u8, label: []const u8) bool {
+    var b = ui.div(c).row().size(control_size, control_size).center().roundedFull().circular().bg(k.accent);
+    b = @import("view_tooltip.zig").on(b, k, .{ .text = tip });
+    b = b.opacity(if (state.dimmed) 0.35 else if (b.hovered()) 0.85 else 1);
+    defer b.end();
+    const pressed = @import("control_behavior.zig").activate(c, b.control(), k, label, state.acts, false);
+    if (state.stop) {
         _ = c.leaf(.{ .width = .{ .px = 11 }, .height = .{ .px = 11 }, .radius = 3, .background = k.onAccent() }, .none, null);
     } else {
         icons.icon(c, .@"arrow-up", 14, k.onAccent(), 0);
     }
+    return pressed;
 }

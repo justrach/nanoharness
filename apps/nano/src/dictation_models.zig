@@ -59,7 +59,7 @@ pub const parakeet: Model = .{
     .id = "parakeet-unified-en-0.6b",
     .title = "NVIDIA Parakeet Unified English 0.6B",
     .file_name = "parakeet-unified-en-0.6b-Q8_0.gguf",
-    .url = "https://huggingface.co/handy-computer/parakeet-unified-en-0.6b-gguf/resolve/7e948f21b7bdbac698d3318db9d350f1096f3b6c/parakeet-unified-en-0.6b-Q8_0.gguf",
+    .url = "https://codegraff.com/parakeet/files/weights/parakeet-unified-en-0.6b-Q8_0.gguf",
     .sha256 = "4b50b6dd862bf6e346929aaf4f5eaacec003bfa3f56462d6c874b41ef2f38795",
     .bytes = 731_357_568,
     // nanoattention 0.3.5's conversion of that file, measured: weights
@@ -228,7 +228,7 @@ const testing = std.testing;
 
 test "on-device dictation: the catalog pins one model by revision, hash and exact size" {
     const m = parakeet;
-    try testing.expect(std.mem.startsWith(u8, m.url, "https://huggingface.co/handy-computer/parakeet-unified-en-0.6b-gguf/resolve/7e948f21b7bdbac698d3318db9d350f1096f3b6c/"));
+    try testing.expectEqualStrings("https://codegraff.com/parakeet/files/weights/parakeet-unified-en-0.6b-Q8_0.gguf", m.url);
     try testing.expect(std.mem.endsWith(u8, m.url, m.file_name));
     try testing.expectEqual(@as(usize, 64), m.sha256.len);
     for (m.sha256) |ch| try testing.expect(std.ascii.isDigit(ch) or (ch >= 'a' and ch <= 'f'));

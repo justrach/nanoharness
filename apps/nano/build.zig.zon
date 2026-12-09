@@ -22,8 +22,8 @@
         // bundled flint/nano binaries (scripts/package-macos.sh) stay pinned
         // separately.
         .nanoattention = .{
-            .url = "git+https://github.com/justrach/nanoattention?ref=feat/cohere-transcribe-2-nano#b640e0b6941a6b184850c35427958b49a39b3685",
-            .hash = "nanoattention-0.3.75-H38coM9ccwDL5yZqLCCflcrce4e0XEg_y2u3VHV29J_q",
+            .url = "git+https://github.com/justrach/nanoattention?ref=v0.3.76#beca3c5560541bbbb98a94ff1c026d2e538391ff",
+            .hash = "nanoattention-0.3.76-H38coNBccwD5ThuTAf7RJoFmCpUNGlLvplkYSMSGDt4D",
             .lazy = true,
         },
     },

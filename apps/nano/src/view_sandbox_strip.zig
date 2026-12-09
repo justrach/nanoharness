@@ -367,7 +367,7 @@ pub fn computers(c: *ui.Context, a: *App, k: theme.Colors) void {
         const hd = ui.div(c).row().wFull().px(16).pt(7).itemsCenter().justifyBetween();
         defer hd.end();
         ui.text(c, "Computers", st(c, 10.5, .{ .weight = .medium, .color = k.muted }));
-        ui.text(c, c.print("{d}", .{total}), st(c, 10.5, .{ .mono = true, .color = k.faint }));
+        ui.text(c, c.print("{d}", .{total}), theme.roleStyle(.numeric, st(c, 10.5, .{ .color = k.faint })));
     }
     const cards = ui.div(c).column().wFull().px(8).pt(6).pb(3).gap(5);
     defer cards.end();
@@ -501,7 +501,7 @@ test "friendlyName personalizes generic computer names and preserves custom host
     try testing.expectEqualStrings("Rach's computer", friendlyName(ar, "Rach", "Cloud computer", true, false, true));
     try testing.expectEqualStrings("Chris' computer", friendlyName(ar, "Chris", null, true, false, true));
     try testing.expectEqualStrings("Rach's computer", friendlyName(ar, "Rach", "Cloud sandbox", false, false, false));
-    try testing.expectEqualStrings("Rach's sandbox", friendlyName(ar, "Rach", "Harness cloud", false, false, true));
+    try testing.expectEqualStrings("Rach's sandbox", friendlyName(ar, "Rach", "CodeGraff cloud", false, false, true));
     try testing.expectEqualStrings("rach-node-c", friendlyName(ar, "Rach", "rach-node-c", true, false, true));
     try testing.expectEqualStrings("Temporary sandbox", friendlyName(ar, "Rach", "Temporary sandbox", false, true, true));
     try testing.expectEqualStrings("Cloud computer", friendlyName(ar, null, null, true, false, true));

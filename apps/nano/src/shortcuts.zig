@@ -43,6 +43,9 @@ const jump_description = "Open the session at this place in the sidebar list.";
 /// it; the file keeps it as saved.
 pub const appshot: Shortcut = .{ .key = "captureAppshot", .group = .sessions, .title = "Capture Appshot", .description = "", .default = "ctrl-alt-space" };
 
+pub const split_right: Shortcut = .{ .key = "splitTerminal", .group = .panels, .title = "Split chat right", .description = "Split the chat column to the right, like Ghostty ⌘D, with a new chat in the new pane.", .default = "mod-d" };
+pub const new_chat: Shortcut = .{ .key = "newSession", .group = .sessions, .title = "New chat", .description = "Open a new chat tab, preserving the current chat and split layout.", .default = "mod-t" };
+
 /// In the page's order (`ShortcutId::ALL`, Appshots' left out). The keys
 /// stay the GPUI app's (`splitTerminal`), so saved bindings still load; the
 /// titles say what the keys do here.
@@ -53,9 +56,9 @@ pub const all = [_]Shortcut{
     .{ .key = "toggleChanges", .group = .panels, .title = "Toggle right sidebar", .description = "Show or hide the right sidebar for the current session.", .default = "mod-r" },
     .{ .key = "toggleFiles", .group = .panels, .title = "Toggle files panel", .description = "Show or hide the files panel for the current session.", .default = "mod-e" },
     .{ .key = "toggleTerminal", .group = .panels, .title = "Toggle terminal", .description = "Show or hide the terminal for the current session.", .default = "mod-j" },
-    .{ .key = "splitTerminal", .group = .panels, .title = "Split chat right", .description = "Split the chat column to the right, like Ghostty ⌘D, with a new chat in the new pane.", .default = "mod-d" },
+    split_right,
     .{ .key = "splitTerminalDown", .group = .panels, .title = "Split chat down", .description = "Split the chat column downward, with a new chat in the new pane.", .default = "" },
-    .{ .key = "newSession", .group = .sessions, .title = "New chat", .description = "Open a new chat tab, preserving the current chat and split layout.", .default = "mod-t" },
+    new_chat,
     .{ .key = "openModelPicker", .group = .sessions, .title = "Open model picker", .description = "Open the model picker for the current session.", .default = "mod-/" },
     .{ .key = "nextSession", .group = .sessions, .title = "Next tab or session", .description = "Switch to the next tab when two or more are open; otherwise select the next session in the sidebar.", .default = "ctrl-tab" },
     .{ .key = "prevSession", .group = .sessions, .title = "Previous tab or session", .description = "Switch to the previous tab when two or more are open; otherwise select the previous session in the sidebar.", .default = "ctrl-shift-tab" },
@@ -104,7 +107,7 @@ pub const fixed = [_]Fixed{
     .{ .title = "Last chat tab", .keys = "Ctrl+9" },
     .{ .title = "Jump to the message box", .keys = "Cmd+L" },
     .{ .title = "Write the message on a full page (and back)", .keys = "Cmd+Shift+E" },
-    .{ .title = "Command palette", .keys = "Cmd+K" },
+    .{ .title = command_palette_title, .keys = "Cmd+K" },
     .{ .title = "Visual tab overview", .keys = "Cmd+Shift+\\" },
     .{ .title = "Enter or exit full screen", .keys = "Ctrl+Cmd+F" },
     .{ .title = "Toggle Zen / Developer mode", .chord = cycle_ui_mode },
@@ -117,25 +120,30 @@ pub const fixed = [_]Fixed{
     .{ .title = "Actual size (reset zoom)", .keys = "Cmd+0" },
 };
 
+fn badgeParts(combo: []const u8) struct { mods: []const u8, key: []const u8 } {
+    // In a binding such as `mod-alt--`, the final hyphen is the key.
+    const separators = if (std.mem.endsWith(u8, combo, "--")) combo[0 .. combo.len - 1] else combo;
+    const cut = std.mem.lastIndexOfScalar(u8, separators, '-') orelse return .{ .mods = "", .key = combo };
+    return .{ .mods = combo[0..cut], .key = combo[cut + 1 ..] };
+}
+
 /// "mod-shift-n" as a key-cap shows it, "⇧⌘N" (`badge_combo` on the Mac):
 /// the modifiers' glyphs in ⌃⌥⇧⌘ order, then the key, its first letter
 /// upper case.
 pub fn badge(buf: []u8, combo: []const u8) []const u8 {
     var w: std.Io.Writer = .fixed(buf);
-    const cut = std.mem.lastIndexOfScalar(u8, combo, '-');
-    const key = if (cut) |i| combo[i + 1 ..] else combo;
-    const mods = if (cut) |i| combo[0..i] else "";
+    const parts = badgeParts(combo);
     const order = [_][2][]const u8{ .{ "ctrl", "⌃" }, .{ "alt", "⌥" }, .{ "shift", "⇧" }, .{ "mod", "⌘" } };
     for (order) |o| {
-        var it = std.mem.splitScalar(u8, mods, '-');
+        var it = std.mem.splitScalar(u8, parts.mods, '-');
         while (it.next()) |part| if (std.mem.eql(u8, part, o[0])) {
             w.writeAll(o[1]) catch {};
             break;
         };
     }
-    if (key.len > 0) {
-        w.writeByte(std.ascii.toUpper(key[0])) catch {};
-        w.writeAll(key[1..]) catch {};
+    if (parts.key.len > 0) {
+        w.writeByte(std.ascii.toUpper(parts.key[0])) catch {};
+        w.writeAll(parts.key[1..]) catch {};
     }
     return w.buffered();
 }
@@ -145,13 +153,11 @@ pub fn badge(buf: []u8, combo: []const u8) []const u8 {
 pub fn platformBadgeFor(os: std.Target.Os.Tag, buf: []u8, combo: []const u8) []const u8 {
     if (os == .macos) return badge(buf, combo);
     var w: std.Io.Writer = .fixed(buf);
-    const cut = std.mem.lastIndexOfScalar(u8, combo, '-');
-    const key = if (cut) |i| combo[i + 1 ..] else combo;
-    const mods = if (cut) |i| combo[0..i] else "";
+    const parts = badgeParts(combo);
     const order = [_][2][]const u8{ .{ "ctrl", "Ctrl" }, .{ "mod", "Ctrl" }, .{ "alt", "Alt" }, .{ "shift", "Shift" } };
     var wrote_ctrl = false;
     for (order) |o| {
-        var it = std.mem.splitScalar(u8, mods, '-');
+        var it = std.mem.splitScalar(u8, parts.mods, '-');
         while (it.next()) |part| if (std.mem.eql(u8, part, o[0])) {
             if (std.mem.eql(u8, o[1], "Ctrl")) {
                 if (wrote_ctrl) break;
@@ -162,9 +168,9 @@ pub fn platformBadgeFor(os: std.Target.Os.Tag, buf: []u8, combo: []const u8) []c
             break;
         };
     }
-    if (key.len > 0) {
-        w.writeByte(std.ascii.toUpper(key[0])) catch {};
-        w.writeAll(key[1..]) catch {};
+    if (parts.key.len > 0) {
+        w.writeByte(std.ascii.toUpper(parts.key[0])) catch {};
+        w.writeAll(parts.key[1..]) catch {};
     }
     return w.buffered();
 }
@@ -298,9 +304,20 @@ test "key-caps as the GPUI app's badges on the Mac (`badge_combos_use_mac_glyphs
     try testing.expectEqualStrings("⇧⌘M", chordBadgeFor(.macos, &buf, cycle_ui_mode));
 }
 
+test "key-caps preserve a literal minus on every desktop platform" {
+    var buf: [64]u8 = undefined;
+    try testing.expectEqualStrings("⌥⌘-", platformBadgeFor(.macos, &buf, "mod-alt--"));
+    try testing.expectEqualStrings("Ctrl+Alt+-", platformBadgeFor(.windows, &buf, "mod-alt--"));
+    try testing.expectEqualStrings("Ctrl+Alt+-", platformBadgeFor(.linux, &buf, "ctrl-alt--"));
+}
+
 /// The command palette's key: fixed, as the GPUI app binds it
 /// (`KeyBinding::new(&platform_combo("mod-k"), ToggleCommandPalette)`).
 pub const command_palette: ui.Shortcut = .{ .key = 'k', .cmd = true };
+pub const command_palette_title = "Command palette";
+
+/// The New chat alias available even when its configurable key is cleared.
+pub const new_chat_fallback: ui.Shortcut = .{ .key = 'n', .cmd = true };
 
 /// Command maps to Control off macOS. Use a distinct chord there so Ctrl+Arrow
 /// is available to editors and Ctrl+Alt+Arrow can still switch panes.

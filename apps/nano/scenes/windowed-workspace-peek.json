@@ -1,0 +1,55 @@
+{
+  "width": 1200,
+  "height": 720,
+  "scale": 2,
+  "dark": false,
+  "surface": "opaque",
+  "uiMode": "zen",
+  "devices": [
+    {"id": "d", "name": "Studio"}
+  ],
+  "spaces": [
+    {"id": "s", "deviceId": "d", "path": "/synthetic/fieldnotes"},
+    {"id": "t", "deviceId": "d", "path": "/synthetic/northwind"}
+  ],
+  "chats": [
+    {"id": "export", "deviceId": "d", "spaceId": "s", "title": "Export layout", "harness": "graff"},
+    {"id": "empty", "deviceId": "d", "spaceId": "t", "title": "Review the empty state", "harness": "claude"},
+    {"id": "release", "deviceId": "d", "spaceId": "t", "title": "Release notes", "harness": "codex"}
+  ],
+  "openTabs": ["release"],
+  "open": "export",
+  "splitChat": "empty",
+  "transcripts": {
+    "export": [
+      {"id": "u1", "role": "user", "parts": [{"kind": "text", "text": "Can we check what happens after an export?"}]},
+      {"id": "a1", "role": "assistant", "status": "complete", "parts": [{"kind": "text", "text": "The export finishes and the file opens."}]}
+    ],
+    "empty": [
+      {"id": "u2", "role": "user", "parts": [{"kind": "text", "text": "What does a new project look like?"}]},
+      {"id": "a2", "role": "assistant", "status": "complete", "parts": [{"kind": "text", "text": "The empty state shows when there are no saved exports."}]}
+    ]
+  },
+  "steps": [
+    {"press": "cmd+b"},
+    {"composer": "Keep this draft"},
+    {"expect": "Export layout"},
+    {"expect": "Review the empty state"},
+    {"expectNot": "Release notes"},
+    {"snap": "windowed-collapsed"},
+    {"hover": [600, 1]},
+    {"expect": "Release notes"},
+    {"snap": "windowed-revealed"},
+    {"press": "escape"},
+    {"expectNot": "Release notes"},
+    {"expect": "Keep this draft"},
+    {"snap": "windowed-dismissed"},
+    {"hover": [600, 300]},
+    {"press": "ctrl+cmd+f"},
+    {"expectNot": "Release notes"},
+    {"snap": "fullscreen-collapsed"},
+    {"clickAt": [600, 5]},
+    {"expect": "Release notes"},
+    {"snap": "fullscreen-revealed"}
+  ]
+}

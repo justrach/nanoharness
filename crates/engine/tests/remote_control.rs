@@ -404,7 +404,7 @@ async fn each_refusal_names_its_case_the_host_and_the_device() {
     assert_eq!(
         unidentified,
         "This action wasn't run: Studio Mac couldn't tell which device sent it, so it \
-         can't be approved. Update Harness on this device, then try again."
+         can't be approved. Update CodeGraff on this device, then try again."
     );
 
     let pending = registry.pending_remote_approvals();
@@ -856,6 +856,7 @@ async fn sandbox_runtime_admits_remote_commands_and_relay_actions_while_blocking
         methods::SET_E2EE,
         methods::APPROVE_REMOTE_ACTION,
         methods::DENY_REMOTE_ACTION,
+        methods::SWEEP_WORKTREE_CACHES,
     ] {
         let err = stub_relay
             .call(method, json!({ "relayDeviceId": "mac-client" }))

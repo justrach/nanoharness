@@ -166,7 +166,6 @@
 				Fonts/Nanosans-Medium.ttf,
 				Fonts/Nanosans-SemiBold.ttf,
 				Fonts/Nanosans-Regular.ttf,
-				Fonts/GeistMono.ttf,
 			);
 			target = A4000000000000000000T001 /* HarnessWatch */;
 		};
@@ -633,7 +632,7 @@
 					"$(inherited)",
 				);
 				HARNESS_APP_BUNDLE_ID = harness.codegraff.ios;
-				HARNESS_DISPLAY_NAME = Harness;
+				HARNESS_DISPLAY_NAME = CodeGraff;
 				HARNESS_HINGE_API = HINGE_API;
 				"HARNESS_HINGE_API[sdk=iphone*26.*]" = NO_HINGE_API;
 				"HARNESS_HINGE_API[sdk=iphone*27.0*]" = NO_HINGE_API;
@@ -660,7 +659,7 @@
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				GCC_C_LANGUAGE_STANDARD = gnu17;
 				HARNESS_APP_BUNDLE_ID = harness.codegraff.ios;
-				HARNESS_DISPLAY_NAME = Harness;
+				HARNESS_DISPLAY_NAME = CodeGraff;
 				HARNESS_HINGE_API = HINGE_API;
 				"HARNESS_HINGE_API[sdk=iphone*26.*]" = NO_HINGE_API;
 				"HARNESS_HINGE_API[sdk=iphone*27.0*]" = NO_HINGE_API;

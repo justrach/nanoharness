@@ -2,7 +2,11 @@
 # macOS packaging: build the release binary for the host arch and produce
 #   target/package/harness-<version>-macos-<arch>.dmg          (user download)
 #   target/package/harness-<version>-macos-<arch>-app.tar.gz   (auto-updater)
-# containing Harness.app (unsigned unless CODESIGN_IDENTITY is set).
+# (unsigned unless CODESIGN_IDENTITY is set). The DMG holds CodeGraff.app; the
+# updater tarball holds the same signed bundle as Harness.app, because every
+# shipped updater (0.2.262 on) stages only a top-level Harness.app. The app
+# renames its installed copy to CodeGraff.app on first launch
+# (apps/nano/src/bundle_rename.zig).
 #
 # Usage: scripts/package-macos.sh
 # Env:   CODESIGN_IDENTITY="Developer ID Application: …" to sign the bundle.
@@ -33,6 +37,8 @@ ZIG_ARCH="$ARCH"
 MIN_MACOS="${MIN_MACOS:-12.0}"
 OUT_DIR="$ROOT/target/package"
 APP="$OUT_DIR/Harness.app"
+DMG_APP_NAME="CodeGraff.app"
+DMG_STAGE="$OUT_DIR/dmg-stage"
 DMG="$OUT_DIR/harness-$VERSION-macos-$ARCH.dmg"
 APP_TARBALL="$OUT_DIR/harness-$VERSION-macos-$ARCH-app.tar.gz"
 if [[ -n "${GRAFF_BINARY:-}" ]]; then
@@ -46,12 +52,26 @@ if [[ -n "${HARNESS_BINARY:-}" ]]; then
 else
   # PROFILE=release for a quicker local package; `headless` is the smaller shipped engine.
   PROFILE="${PROFILE:-headless}"
-  cargo build --profile "$PROFILE" -p harness-engine --bin harness-engine
+  # Strip this machine's paths from the engine (scripts/cargo-remap-paths.sh).
+  cargo build --config "$("$ROOT/scripts/cargo-remap-paths.sh")" --profile "$PROFILE" -p harness-engine --bin harness-engine
   TARGET_DIR="$(cargo metadata --format-version 1 --no-deps | sed -n 's/.*"target_directory":"\([^"]*\)".*/\1/p')"
   ENGINE_BINARY="$TARGET_DIR/$PROFILE/harness-engine"
+  # Size budget for the shipped engine: 14,585,360 bytes on macOS arm64 when
+  # set, about 3% under this. A change that needs more raises the number here,
+  # in its own pull request, with the measured size and what it buys
+  # (node scripts/bench-engine-size.mjs main=<main's> branch=<yours>).
+  # HARNESS_ENGINE_MAX_BYTES overrides it for one local build.
+  ENGINE_MAX_BYTES="${HARNESS_ENGINE_MAX_BYTES:-15000000}"
+  if [[ "$PROFILE" == "headless" ]]; then
+    ENGINE_BYTES="$(stat -f %z "$ENGINE_BINARY")"
+    if (( ENGINE_BYTES > ENGINE_MAX_BYTES )); then
+      echo "harness-engine is $ENGINE_BYTES bytes, over its $ENGINE_MAX_BYTES-byte budget (scripts/package-macos.sh)" >&2
+      exit 1
+    fi
+  fi
 fi
 
-rm -rf "$APP" "$OUT_DIR"/harness-*-macos-*.dmg "$OUT_DIR"/harness-*-macos-*-app.tar.gz
+rm -rf "$APP" "$DMG_STAGE" "$OUT_DIR"/harness-*-macos-*.dmg "$OUT_DIR"/harness-*-macos-*-app.tar.gz
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/bin"
 (cd "$ROOT/apps/nano" && "$ROOT/scripts/heavy-build.sh" zig build -Doptimize=ReleaseSafe -Dtarget="${ZIG_ARCH}-macos.${MIN_MACOS}")
 install -m 755 "$ENGINE_BINARY" "$APP/Contents/MacOS/harness-engine"
@@ -112,13 +132,13 @@ fi
 echo "bundled $("$APP/Contents/Resources/bin/codedb" --version | head -1)"
 # flint and nano (justrach/nanoattention) ship inside Apple Silicon macOS
 # bundles only (Contents/Resources/bin/{flint,nano}) for managed local
-# inference. v0.3.2 targets macOS 15; later builds may raise that minimum. Pin
-# each archive as well as the tag. FLINT_BINARY / NANO_BINARY are local
-# development overrides.
+# inference. v0.3.76 runs Qwen4-35B-A3B, Parakeet, and Cohere Transcribe 2.0
+# Nano and still targets macOS 15. Pin each archive as well as the tag;
+# FLINT_BINARY / NANO_BINARY are local development overrides.
 if [[ "$ARCH" == "arm64" ]]; then
-  NANOATTENTION_URL="${FLINT_RELEASES_URL:-https://github.com/justrach/nanoattention/releases/download/v0.3.2}"
-  FLINT_SHA256="ae5108ee9cb4e6efcf414b2bdab597594b78076413e6b6a77a97bf77b9f25119"
-  NANO_SHA256="fa8e4a0eea790a4f171bb18a63cdf5fdfacb42a5597f04758ac6e00885e6d0e3"
+  NANOATTENTION_URL="${FLINT_RELEASES_URL:-https://github.com/justrach/nanoattention/releases/download/v0.3.76}"
+  FLINT_SHA256="f97e3bca366536574fe20c2cbc3faca92d220e0709cc34f95d6088c4fc0c1c29"
+  NANO_SHA256="05e0cd457c86f947d4d37fa9d0b40138a76e777a9a8cd14d9f42f7487dbaf11e"
   install_nanoattention_bin() {
     local name="$1"
     local override="$2"
@@ -259,7 +279,7 @@ fi
 if [[ "${CI:-}" != "true" && "${SKIP_SMOKE_LAUNCH:-0}" != "1" ]]; then
   SMOKE_HOME="$(mktemp -d)"
   echo "running 3s live smoke check on $APP/Contents/MacOS/harness-nano..."
-  HOME="$SMOKE_HOME" HARNESS_IPC_PORT=49877 "$APP/Contents/MacOS/harness-nano" >/dev/null 2>&1 &
+  HOME="$SMOKE_HOME" HARNESS_IPC_PORT=49877 HARNESS_NO_BUNDLE_RENAME=1 "$APP/Contents/MacOS/harness-nano" >/dev/null 2>&1 &
   SMOKE_PID=$!
   sleep 3
   if ! kill -0 "$SMOKE_PID" 2>/dev/null; then
@@ -309,19 +329,68 @@ fi
 COPYFILE_DISABLE=1 tar -czf "$APP_TARBALL" -C "$OUT_DIR" Harness.app
 echo "packaged: $APP_TARBALL"
 
+# The DMG's copy carries the user-facing name. `ditto` keeps the signature
+# and stapled ticket intact: neither covers the bundle's folder name.
+rm -rf "$DMG_STAGE" && mkdir -p "$DMG_STAGE"
+ditto "$APP" "$DMG_STAGE/$DMG_APP_NAME"
+if [[ -n "${CODESIGN_IDENTITY:-}" ]]; then
+  codesign --verify --strict --deep "$DMG_STAGE/$DMG_APP_NAME"
+fi
+
 # The dmg presents the classic drag-into-Applications layout over the
 # Codegraff workshop artwork (committed renders from scripts/dmg-background.swift).
 # dmgbuild writes the .DS_Store (background, icon view, icon positions)
 # directly — no Finder scripting, so it also works on headless CI runners.
-PY_BIN=python3
-if ! python3 -c 'import dmgbuild' 2>/dev/null &&
-  ! python3 -m pip install --quiet --user dmgbuild 2>/dev/null &&
-  ! python3 -m pip install --quiet --user --break-system-packages dmgbuild 2>/dev/null; then
-  # An active virtualenv refuses --user installs; use a throwaway venv.
-  python3 -m venv "$OUT_DIR/dmgbuild-venv"
-  "$OUT_DIR/dmgbuild-venv/bin/pip" install --quiet dmgbuild
-  PY_BIN="$OUT_DIR/dmgbuild-venv/bin/python"
-fi
+# Always build with a pinned dmgbuild in a private venv. A user-local or
+# system dmgbuild may be 2.x, which attaches through `diskutil image attach`
+# at /Volumes/<volume_name> and ignores the private mountroot below; on the
+# self-hosted Mac the runner may not write to /Volumes (macOS privacy
+# controls), so copying `.VolumeIcon.icns` fails with EPERM. dmgbuild 1.6.x
+# attaches with hdiutil, which honours `-mountroot`.
+DMGBUILD_VERSION="1.6.7"
+DMGBUILD_VENV="$OUT_DIR/dmgbuild-venv"
+rm -rf "$DMGBUILD_VENV"
+python3 -m venv "$DMGBUILD_VENV"
+"$DMGBUILD_VENV/bin/pip" install --quiet --disable-pip-version-check \
+  "dmgbuild==$DMGBUILD_VERSION"
+PY_BIN="$DMGBUILD_VENV/bin/python"
+"$PY_BIN" -c 'import dmgbuild, dmgbuild.core as c; print("dmgbuild", dmgbuild.__file__); assert hasattr(c, "hdiutil"), "dmgbuild without core.hdiutil"'
+
+# dmgbuild writes `.VolumeIcon.icns` onto the attached volume. A leftover
+# read-only /Volumes/CodeGraff (self-hosted Mac, including Codegraff GUI
+# sync) makes that copy raise PermissionError. Detach well-known paths even
+# when `hdiutil info` lists none, and attach the build image under a private
+# mountroot so packaging never opens /Volumes/CodeGraff.
+detach_stale_codegraff_volumes() {
+  local mp p info plist
+  if ! command -v hdiutil >/dev/null 2>&1; then
+    return 0
+  fi
+  echo "detaching leftover CodeGraff DMG volumes"
+  ls -la /Volumes 2>/dev/null || true
+  info="$(hdiutil info 2>/dev/null || true)"
+  plist="$(hdiutil info -plist 2>/dev/null || true)"
+  while IFS= read -r mp; do
+    [[ -n "$mp" ]] || continue
+    echo "detaching leftover DMG volume: $mp"
+    hdiutil detach -force "$mp" >/dev/null 2>&1 || true
+    diskutil unmount force "$mp" >/dev/null 2>&1 || true
+  done < <(
+    { printf '%s\n' "$info" | python3 "$ROOT/scripts/macos_dmg_volume.py" --from-hdiutil || true
+      printf '%s' "$plist" | python3 "$ROOT/scripts/macos_dmg_volume.py" --from-hdiutil-plist || true
+      python3 "$ROOT/scripts/macos_dmg_volume.py" --well-known || true
+    } | awk 'NF && !seen[$0]++'
+  )
+  (
+    shopt -s nullglob
+    for p in /Volumes/CodeGraff*; do
+      echo "detaching leftover DMG volume: $p"
+      hdiutil detach -force "$p" >/dev/null 2>&1 || true
+      diskutil unmount force "$p" >/dev/null 2>&1 || true
+    done
+  )
+  return 0
+}
 
 # Pair the 1x/2x background renders into a hidpi tiff so the artwork stays
 # crisp on retina displays.
@@ -329,14 +398,45 @@ BG_TIFF="$OUT_DIR/dmg-background.tiff"
 tiffutil -cathidpicheck "$ROOT/dist/macos/dmg-background.png" \
   "$ROOT/dist/macos/dmg-background@2x.png" -out "$BG_TIFF" >/dev/null 2>&1
 
-APP="$APP" DMG="$DMG" BG_TIFF="$BG_TIFF" "$PY_BIN" - <<'PY'
+detach_stale_codegraff_volumes
+trap 'detach_stale_codegraff_volumes' EXIT
+
+DMG_MOUNTROOT="$OUT_DIR/dmg-mnt"
+mkdir -p "$DMG_MOUNTROOT"
+APP="$DMG_STAGE/$DMG_APP_NAME" DMG="$DMG" BG_TIFF="$BG_TIFF" DMG_MOUNTROOT="$DMG_MOUNTROOT" ROOT="$ROOT" "$PY_BIN" - <<'PY'
+import importlib.util
 import os
 import dmgbuild
+
+# dmgbuild 1.6 attaches at /Volumes/<volume_name>. A leftover CodeGraff
+# volume that bash did not list still captures that path. Point attach at a
+# private mountroot; the HFS volume name stays CodeGraff.
+mountroot = os.environ["DMG_MOUNTROOT"]
+spec = importlib.util.spec_from_file_location(
+    "macos_dmg_volume",
+    os.path.join(os.environ["ROOT"], "scripts/macos_dmg_volume.py"),
+)
+vol = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(vol)
+try:
+    from dmgbuild import core as dmg_core
+except ImportError:
+    dmg_core = None
+if dmg_core is not None and hasattr(dmg_core, "hdiutil"):
+    _hdiutil = dmg_core.hdiutil
+
+    def hdiutil(cmd, *args, **kwargs):
+        return _hdiutil(cmd, *vol.hdiutil_attach_args(cmd, args, mountroot), **kwargs)
+
+    dmg_core.hdiutil = hdiutil
+    print("dmgbuild attach mountroot:", mountroot)
+else:
+    raise SystemExit("dmgbuild has no core.hdiutil; cannot attach under the private mountroot")
 
 app = os.environ["APP"]
 dmgbuild.build_dmg(
     filename=os.environ["DMG"],
-    volume_name="Harness",
+    volume_name="CodeGraff",
     settings={
         "format": "UDZO",
         "files": [app],
@@ -353,10 +453,13 @@ dmgbuild.build_dmg(
         "window_rect": ((200, 120), (660, 400)),
         "icon_size": 104,
         "text_size": 12,
-        "icon_locations": {"Harness.app": (165, 195), "Applications": (495, 195)},
+        "icon_locations": {os.path.basename(app): (165, 195), "Applications": (495, 195)},
     },
 )
 PY
+trap - EXIT
+detach_stale_codegraff_volumes
+rm -rf "$DMG_MOUNTROOT" "$DMGBUILD_VENV" "$DMG_STAGE"
 rm -f "$BG_TIFF"
 if [[ -n "${CODESIGN_IDENTITY:-}" ]]; then
   # Gatekeeper assesses the dmg's own signature too, not just the app inside.

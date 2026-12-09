@@ -341,8 +341,8 @@ pub const Style = struct {
     layer: u8 = 0,
     /// Children are clipped to the box.
     clip: bool = false,
-    /// Which corners `radius` rounds when it clips its children (1 top left,
-    /// 2 top right, 4 bottom right, 8 bottom left).
+    /// Which corners `radius` rounds for the fill, border and child clip
+    /// (1 top left, 2 top right, 4 bottom right, 8 bottom left).
     clip_corners: u4 = 15,
     /// The box and everything in it drawn through this, in the window's
     /// coordinates, after layout: any mix of turning, scaling, skewing and

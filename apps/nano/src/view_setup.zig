@@ -16,6 +16,7 @@ const theme = @import("theme.zig");
 const icons = @import("icons.zig");
 const kit = @import("view_kit.zig");
 const set = @import("view_settings.zig");
+const shortcuts = @import("shortcuts.zig");
 const rpc = @import("rpc.zig");
 const rules = @import("rules.zig");
 const workspace = @import("workspace.zig");
@@ -633,7 +634,7 @@ fn copy(a: *const App, s: *const Setup) [2][]const u8 {
             .{ "Start with Graff", "Graff is already connected through your CodeGraff sign-in. Add Claude Code or ChatGPT (Codex CLI) below, or install any missing CLI right here." },
         1 => .{ "How hard should it think?", "Your default for new Graff sessions. Change it per message from the composer." },
         2 => .{ "How much can it do without asking?", "Applies to every agent on this computer. Change it any time in Settings > Agents." },
-        3 => .{ "Ping you when it needs you?", "A desktop banner when a session waits on you or finishes while Harness is in the background." },
+        3 => .{ "Ping you when it needs you?", "A desktop banner when a session waits on you or finishes while CodeGraff is in the background." },
         else => .{ "Your first agent is ready", "Graff is live on this computer." },
     };
 }
@@ -1036,20 +1037,49 @@ fn readyPane(c: *ui.Context, a: *App, k: theme.Colors, s: *Setup, right_w: f32) 
         }
     }
     ui.text(c, "Start with a prompt, or open an empty session", set.st(c, 12, .{ .color = k.muted }));
-    const chips = ui.div(c).row().gap(8);
-    defer chips.end();
-    for (starter_labels, 0..) |label, i| {
-        const on = s.starter == i;
-        ui.key(c, c.print("setup-starter-{d}", .{i}));
-        var ch = ui.div(c).row().px(14).py(8).roundedFull().borderW(1);
-        ch = if (on) ch.border(k.text).bg(k.selected) else ch.border(k.border).bg(k.card).hover(k.ink(0.04));
-        defer ch.end();
-        ui.text(c, label, set.st(c, 13, .{ .color = k.text }));
-        if (ch.clicked()) {
-            s.starter = if (on) null else i;
-            a.redraw();
+    {
+        const chips = ui.div(c).row().gap(8);
+        defer chips.end();
+        for (starter_labels, 0..) |label, i| {
+            const on = s.starter == i;
+            ui.key(c, c.print("setup-starter-{d}", .{i}));
+            var ch = ui.div(c).row().px(14).py(8).roundedFull().borderW(1);
+            ch = if (on) ch.border(k.text).bg(k.selected) else ch.border(k.border).bg(k.card).hover(k.ink(0.04));
+            defer ch.end();
+            ui.text(c, label, set.st(c, 13, .{ .color = k.text }));
+            if (ch.clicked()) {
+                s.starter = if (on) null else i;
+                a.redraw();
+            }
         }
     }
+    readyShortcuts(c, a, k, right_w);
+}
+
+fn readyShortcuts(c: *ui.Context, a: *const App, k: theme.Colors, right_w: f32) void {
+    const list = ui.div(c).column().w(@min(256, right_w)).gap(4);
+    defer list.end();
+    var buf: [64]u8 = undefined;
+    shortcutHint(c, k, shortcuts.command_palette_title, shortcuts.chordBadge(&buf, shortcuts.command_palette));
+    const new_chat = a.settings.combo(shortcuts.new_chat);
+    shortcutHint(c, k, shortcuts.new_chat.title, if (new_chat.len == 0)
+        shortcuts.chordBadge(&buf, shortcuts.new_chat_fallback)
+    else
+        shortcuts.platformBadge(&buf, new_chat));
+    // The workspace handles the fixed New chat key before Split chat right.
+    const split_right = a.settings.combo(shortcuts.split_right);
+    const split_badge = if (shortcuts.matches(split_right, shortcuts.new_chat_fallback))
+        ""
+    else
+        shortcuts.platformBadge(&buf, split_right);
+    shortcutHint(c, k, shortcuts.split_right.title, split_badge);
+}
+
+fn shortcutHint(c: *ui.Context, k: theme.Colors, label: []const u8, badge: []const u8) void {
+    const row = ui.div(c).row().wFull().gap(8).itemsCenter().justifyBetween();
+    defer row.end();
+    ui.text(c, label, set.st(c, 12, .{ .color = k.muted }));
+    if (badge.len > 0) kit.kbdHint(c, k, badge);
 }
 
 const testing = std.testing;

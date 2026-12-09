@@ -22,6 +22,9 @@ pub fn main(init: std.process.Init) !void {
         }
     }
     if (comptime @import("builtin").os.tag == .macos) {
+        // An installed Harness.app renames itself to CodeGraff.app once and
+        // relaunches from there; this returns when there is nothing to do.
+        @import("bundle_rename.zig").run(init.gpa, init.io, init.environ_map, args.len > 1);
         @import("mac_bundle.zig").seed(init.gpa, init.io, init.environ_map);
     }
     theme.registerFonts();

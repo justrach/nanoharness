@@ -48,7 +48,7 @@ struct SignInView: View {
                     HarnessMark()
                         .frame(width: 72, height: 72)
                     VStack(spacing: 6) {
-                        Text("Harness")
+                        Text("CodeGraff")
                             .font(Theme.sans(28, weight: .semibold))
                             .kerning(-0.5)
                             .foregroundStyle(Theme.text)
@@ -67,7 +67,7 @@ struct SignInView: View {
                                 ProgressView()
                                     .tint(Theme.bg)
                             } else {
-                                Text("Log in to Harness")
+                                Text("Log in to CodeGraff")
                                     .font(Theme.sans(15, weight: .semibold))
                                     .foregroundStyle(Theme.bg)
                             }

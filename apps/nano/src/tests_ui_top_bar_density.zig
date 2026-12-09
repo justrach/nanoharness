@@ -293,15 +293,6 @@ fn replace(list: anytype, text: []const u8) !void {
     try list.replace(parsed.value);
 }
 
-/// A text node in the top row (above the panes' headers), right of the sidebar.
-fn topText(h: *Harness, text: []const u8) ?ui.Rect {
-    for (h.t.ctx.nodes.items) |node| switch (node.content) {
-        .text => |tx| if (std.mem.eql(u8, tx.str, text) and node.rect.y < chrome.header_height and node.rect.x >= h.a.view.sidebar_width) return node.rect,
-        else => {},
-    };
-    return null;
-}
-
 fn tipAt(h: *Harness, x: f32, y: f32) ?[]const u8 {
     h.t.moveTo(1, 700);
     h.t.advance(0.1);
@@ -324,20 +315,56 @@ fn initSplit(h: *Harness) !void {
     h.t.settle(1);
 }
 
+test "top bar density: horizontal split corners round only the outer sides of the pane group" {
+    var h: Harness = undefined;
+    try initSplit(&h);
+    defer h.deinit();
+    h.a.splitOpening(.horizontal, "c");
+    h.a.focusPane(1);
+    h.t.settle(1);
+    try testing.expectEqual(@as(usize, 3), h.a.tabs.layout().?.panes.items.len);
+
+    for ([_]bool{ false, true }) |fullscreen| {
+        h.a.setFullScreen(fullscreen);
+        h.t.settle(1);
+        // The pane anchors are read from the preceding frame's layout.
+        h.t.frame();
+        for ([_]u4{ 0b1001, 0, 0b0110 }, 0..) |mask, i| {
+            errdefer std.debug.print("pane {d}, fullscreen={}\n", .{ i, fullscreen });
+            const pane = h.a.view.strip.panes[i];
+            try expectCornersAt(&h, pane.body_rect orelse return error.MissingPaneBody, chrome.zen_radius, mask);
+            if (!fullscreen) {
+                try expectCornersAt(&h, pane.slot_rect orelse return error.MissingPaneHeading, 6, mask);
+            }
+        }
+    }
+}
+
+fn expectCornersAt(h: *Harness, rect: ui.Rect, radius: f32, mask: u4) !void {
+    for (h.t.ctx.nodes.items) |node| {
+        if (node.style.clip and node.style.radius == radius and std.meta.eql(node.rect, rect)) {
+            try testing.expectEqual(mask, node.style.clip_corners);
+            return;
+        }
+    }
+    return error.MissingPaneSurface;
+}
+
 test "top bar density TBD-11: a split tab reads as its focused pane's chat, with a pane count" {
     var h: Harness = undefined;
     try initSplit(&h);
     defer h.deinit();
+    h.revealWorkspaceTabs();
     try testing.expectEqual(@as(usize, 2), h.a.tabs.layout().?.panes.items.len);
     try testing.expect(!h.t.containsText("Split · 2 panes"));
-    try testing.expect(topText(&h, "Beta") != null);
-    try testing.expect(topText(&h, "2") != null);
+    try testing.expect(h.topText("Beta") != null);
+    try testing.expect(h.topText("2") != null);
     // Focus moves to the other pane: the tab's title follows.
     h.a.focusPane(0);
     h.t.settle(1);
-    try testing.expect(topText(&h, "Alpha") != null);
-    try testing.expect(topText(&h, "Beta") == null);
-    try testing.expect(topText(&h, "2") != null);
+    try testing.expect(h.topText("Alpha") != null);
+    try testing.expect(h.topText("Beta") == null);
+    try testing.expect(h.topText("2") != null);
 }
 
 test "top bar density TBD-12: an inactive split tab keeps its focused pane's title and count" {
@@ -347,8 +374,8 @@ test "top bar density TBD-12: an inactive split tab keeps its focused pane's tit
     h.a.newTab();
     h.t.settle(1);
     try testing.expectEqual(@as(usize, 2), h.a.tabs.items.items.len);
-    try testing.expect(topText(&h, "Beta") != null);
-    try testing.expect(topText(&h, "2") != null);
+    try testing.expect(h.topText("Beta") != null);
+    try testing.expect(h.topText("2") != null);
     try testing.expect(!h.t.containsText("2 split panes"));
 }
 
@@ -356,14 +383,19 @@ test "top bar density TBD-13: a split tab's state is its loudest pane's, and its
     var h: Harness = undefined;
     try initSplit(&h);
     defer h.deinit();
+    h.revealWorkspaceTabs();
     try replace(&h.a.sessions,
         \\[{"chatId":"b","status":"awaitingInput"}]
     );
     h.a.focusPane(0);
     h.t.settle(1);
-    const title = topText(&h, "Alpha") orelse return error.MissingSplitTitle;
-    // The mark sits just before the title: 6 of gap, 13 of mark.
-    const tip = tipAt(&h, title.x - 6 - 6.5, title.y + title.h / 2) orelse return error.MissingStateTooltip;
+    const title = h.topText("Alpha") orelse return error.MissingSplitTitle;
+    // The mark leads the tab, its pane count right after it
+    // (`tab_parts.layout`): one mark's box ends a gap before the count.
+    const count = h.topText("2") orelse return error.MissingSplitCount;
+    try testing.expect(count.x + count.w < title.x);
+    const parts = @import("tab_parts.zig");
+    const tip = tipAt(&h, count.x - parts.part_gap - parts.bare_mark / 2, title.y + title.h / 2) orelse return error.MissingStateTooltip;
     var buf: [64]u8 = undefined;
     const chord = shortcuts.chordBadge(&buf, shortcuts.next_needing_you);
     var want_buf: [128]u8 = undefined;
@@ -543,7 +575,7 @@ test "top bar density TBD-19: the top row's +N chip carries the loudest hidden s
     };
     const r = chip orelse return error.MissingTopMoreChip;
     // Beta, the second tab, scrolled out of the window: it needs the person.
-    try testing.expect(topText(&h, "Beta") == null);
+    try testing.expect(h.topText("Beta") == null);
     const tip = tipAt(&h, r.x + r.w / 2, r.y + r.h / 2) orelse return error.MissingMoreTooltip;
     try testing.expect(std.mem.indexOf(u8, tip, "more open tab") != null);
     try testing.expect(std.mem.indexOf(u8, tip, "Needs you") != null);
@@ -593,18 +625,20 @@ test "top bar density TBD-24: Cmd+D never renames the split tab; its count ticks
     h.t.settle(1);
     for ([_]usize{ 2, 3 }) |n| {
         h.press(.{ .key = 'd', .cmd = true });
+        h.revealWorkspaceTabs();
         try testing.expectEqual(n, h.a.tabs.layout().?.panes.items.len);
         try testing.expect(h.a.selected == null);
-        try testing.expect(topText(&h, "Alpha") != null);
-        try testing.expect(topText(&h, "New tab") == null);
+        try testing.expect(h.topText("Alpha") != null);
+        try testing.expect(h.topText("New tab") == null);
         var buf: [4]u8 = undefined;
-        try testing.expect(topText(&h, std.fmt.bufPrint(&buf, "{d}", .{n}) catch unreachable) != null);
+        try testing.expect(h.topText(std.fmt.bufPrint(&buf, "{d}", .{n}) catch unreachable) != null);
     }
     // A tab of new chats alone reads New tab.
     h.a.newTab();
     h.t.settle(1);
     h.press(.{ .key = 'd', .cmd = true });
-    try testing.expect(topText(&h, "New tab") != null);
+    h.revealWorkspaceTabs();
+    try testing.expect(h.topText("New tab") != null);
 }
 
 test "top bar density TBD-25: focus slides one highlight from pane to pane and retargets mid-way" {
@@ -686,6 +720,8 @@ test "top bar density TBD-28: the first Cmd+D morphs the tab into the split pill
     h.t.settle(1);
     const single_w = h.a.view.strip.top_pill_w;
     try testing.expect(single_w > 0);
+    // Enter the reveal edge on the split frame to watch the pill morph.
+    h.t.ctx.input.mouse = .{ .x = (h.t.ctx.size.w + h.a.view.sidebar_width) / 2, .y = 1 };
     _ = h.t.shortcut(.{ .key = 'd', .cmd = true });
     h.t.frame();
     h.t.frame();
@@ -709,8 +745,12 @@ test "top bar density TBD-32: an idle mark's tooltip names the chat and Idle" {
     var h: Harness = undefined;
     try initSplit(&h);
     defer h.deinit();
-    const title = topText(&h, "Beta") orelse return error.MissingSplitTitle;
-    const text = tipAt(&h, title.x - 6 - 6.5, title.y + title.h / 2) orelse return error.MissingStateTooltip;
+    h.revealWorkspaceTabs();
+    const title = h.topText("Beta") orelse return error.MissingSplitTitle;
+    // The mark's box ends a gap before the pane count (`tab_parts.layout`).
+    const count = h.topText("2") orelse return error.MissingSplitCount;
+    const parts = @import("tab_parts.zig");
+    const text = tipAt(&h, count.x - parts.part_gap - parts.bare_mark / 2, title.y + title.h / 2) orelse return error.MissingStateTooltip;
     try testing.expect(std.mem.startsWith(u8, text, "Beta · Idle"));
 }
 
@@ -773,6 +813,7 @@ fn splitKeepsTopRow() !void {
         h.press(.{ .key = 'd', .cmd = true });
         h.t.settle(2);
         try testing.expectEqual(@as(usize, 2), h.a.tabs.layout().?.panes.items.len);
+        h.revealWorkspaceTabs();
         const two = try topRow(&h);
         try testing.expectApproxEqAbs(one.x, two.x, 0.5);
         try testing.expectEqual(one.hidden, two.hidden);

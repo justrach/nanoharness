@@ -23,6 +23,7 @@ const Event = @import("event.zig").Event;
 
 pub const Options = struct {
     name: []const u8 = "nanoui",
+    display_name: ?[]const u8 = null,
     /// Quit when the last window closes: the activity finishes.
     quit_on_last_window_closed: bool = true,
 };

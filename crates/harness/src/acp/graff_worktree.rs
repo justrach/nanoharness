@@ -121,6 +121,58 @@ fn outcome_for(code: Option<i32>, output: &str) -> GraffWorktreeOutcome {
     }
 }
 
+/// One creation per tree at a time. A replaced run is waited on only for a
+/// bounded time, so two runs of one chat can both find no tree; the second
+/// waits here and then reuses the first one's tree instead of racing Graff's
+/// "already a worktree or branch" check.
+async fn creation_lock(path: &str) -> tokio::sync::OwnedMutexGuard<()> {
+    static LOCKS: std::sync::LazyLock<
+        std::sync::Mutex<std::collections::HashMap<String, std::sync::Arc<tokio::sync::Mutex<()>>>>,
+    > = std::sync::LazyLock::new(Default::default);
+    let lock = LOCKS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .entry(path.to_owned())
+        .or_default()
+        .clone();
+    lock.lock_owned().await
+}
+
+async fn git_in(root: &str, args: &[&str]) -> Option<String> {
+    let mut command = crate::process::Command::new("git");
+    command
+        .args(args)
+        .current_dir(root)
+        .stdin(crate::process::Stdio::null())
+        .kill_on_drop(true);
+    match tokio::time::timeout(std::time::Duration::from_secs(15), command.output()).await {
+        Ok(Ok(output)) if output.status.success() => {
+            Some(String::from_utf8_lossy(&output.stdout).into_owned())
+        }
+        _ => None,
+    }
+}
+
+/// Whether `branch` is a local branch of the checkout at `root` that no
+/// worktree has checked out: what a tree leaves behind when its folder is
+/// deleted and git prunes the registration.
+async fn branch_without_tree(root: &str, branch: &str) -> bool {
+    let full = format!("refs/heads/{branch}");
+    if git_in(root, &["show-ref", "--verify", "--quiet", &full])
+        .await
+        .is_none()
+    {
+        return false;
+    }
+    git_in(root, &["worktree", "list", "--porcelain"])
+        .await
+        .is_some_and(|list| {
+            !list
+                .lines()
+                .any(|line| line.strip_prefix("branch ") == Some(&full))
+        })
+}
+
 /// Materialize the selected base before `acp -w`, whose implicit creation
 /// chooses Graff's default base instead. Existing per-chat trees keep their work.
 pub(super) async fn ensure_worktree(
@@ -130,6 +182,7 @@ pub(super) async fn ensure_worktree(
     base: &str,
 ) -> Result<(), HarnessError> {
     let path = harness_proto::graff_worktree::GraffWorktree::path_in(root, name);
+    let _creating = creation_lock(&path).await;
     if tokio::fs::try_exists(&path).await? {
         return Ok(());
     }
@@ -149,6 +202,22 @@ pub(super) async fn ensure_worktree(
         || classify_worktree_output(&String::from_utf8_lossy(&output.stdout))
             != GraffWorktreeOutcome::Done
     {
+        let tree = format!(".graff/worktrees/{name}");
+        let branch = format!("worktree-{name}");
+        if !tokio::fs::try_exists(&path).await.unwrap_or(true)
+            && branch_without_tree(root, &branch).await
+        {
+            // The tree's folder went (deleted by hand, then pruned) and its
+            // branch stayed. Graff creates trees only on new branches, and
+            // `-w` would refuse the same way. Never delete or reset the
+            // branch: it may hold the chat's only copy of its commits.
+            return Err(HarnessError::Protocol(format!(
+                "Graff worktree creation failed: this chat's worktree folder {tree} is missing, \
+                 but its branch {branch} still exists, and Graff only creates a worktree on a \
+                 new branch. To continue on that branch, run `git worktree add {tree} {branch}` in \
+                 {root}, then send again. The branch and its commits were left as they are."
+            )));
+        }
         return Err(HarnessError::Protocol(format!(
             "Graff worktree creation failed: {} {}",
             String::from_utf8_lossy(&output.stdout).trim(),

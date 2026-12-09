@@ -149,7 +149,7 @@ test "github links default real Markdown click opens another repository closed P
     try testing.expect(h.t.hasText(pull.detail.?.title));
     // The state chip and the number, as the list and footer badge show them.
     try testing.expect(h.t.hasText("Closed"));
-    try testing.expect(h.t.containsText("#42 · "));
+    try testing.expect(h.t.hasText("#42"));
     try testing.expect(h.t.hasText("Summary"));
     try testing.expect(h.t.hasText("Code"));
     try testing.expect(h.t.hasText("Activity"));
@@ -206,7 +206,7 @@ test "github links explicit internal action overrides preference off" {
     defer h.deinit();
     h.a.settings.set(.open_github_links_in_harness, false);
     try clickPull(&h, true);
-    try h.t.clickText("Open in Harness");
+    try h.t.clickText("Open in CodeGraff");
     h.t.settle(0.2);
     try nativeOnly(&h);
     try request(&h, "pull", 42);
