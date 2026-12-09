@@ -1237,10 +1237,11 @@ fn read_image_blocking(
 /// still has the revision that was hashed (device, inode, length, modified
 /// and changed times; see [`ImageRevision`]) reads only its own range and
 /// reuses the hash from `hashes`. Anything else (a changed file, an evicted
-/// or never-cached hash, a non-Unix host) takes the full path again, which
-/// keeps the "Image changed between chunks" verdict. The path jail and the
-/// open-time checks run for every chunk either way. `bytes_read` counts the
-/// file bytes read, for tests.
+/// or never-cached hash, a file modified or changed in the last two seconds,
+/// a non-Unix host) takes the full path again, which keeps the "Image
+/// changed between chunks" verdict. The path jail and the open-time checks
+/// run for every chunk either way. `bytes_read` counts the file bytes read,
+/// for tests.
 fn read_image_chunk(
     root: &Path,
     relative: &WorkspaceRelativePath,
@@ -1364,7 +1365,7 @@ fn read_image_chunk(
     let hash = hash_bytes(&bytes);
     if let Some(revision) = revision
         && ImageRevision::of(&handle_after).as_ref() == Some(&revision)
-        && revision.settled(std::time::SystemTime::now())
+        && revision.settled((hashes.now)())
     {
         hashes.insert(root, relative.as_path(), revision, hash.clone());
     }
@@ -1427,9 +1428,10 @@ struct ImageRevision {
     changed: (i64, i64),
 }
 
-/// A revision modified this recently is not cached: on a filesystem with a
-/// coarse clock a second write within the same tick keeps the same times,
-/// so such a file is rehashed on every chunk (git's racy-clean rule).
+/// A revision modified or changed this recently is not cached: on a
+/// filesystem with a coarse clock a second write within the same tick keeps
+/// the same times, so such a file is rehashed on every chunk (git's
+/// racy-clean rule).
 #[cfg_attr(not(unix), allow(dead_code))]
 const IMAGE_REVISION_SETTLE: Duration = Duration::from_secs(2);
 
@@ -1449,12 +1451,20 @@ impl ImageRevision {
         })
     }
 
-    /// Safe to cache: last modified at least [`IMAGE_REVISION_SETTLE`]
-    /// before `now`, so an ordinary later write moves the modified time.
-    /// Never off Unix.
+    /// Safe to cache: modified and changed at least
+    /// [`IMAGE_REVISION_SETTLE`] before `now`, so a later write moves a time
+    /// this revision compares, even on a filesystem with a coarse clock (a
+    /// modified time set back does not settle a file just written). Never
+    /// off Unix.
     #[cfg(unix)]
     fn settled(&self, now: std::time::SystemTime) -> bool {
-        now.duration_since(self.modified)
+        let (secs, nanos) = self.changed;
+        let (Ok(secs), Ok(nanos)) = (u64::try_from(secs), u32::try_from(nanos)) else {
+            return false;
+        };
+        let changed = std::time::UNIX_EPOCH + Duration::new(secs, nanos.min(999_999_999));
+        let latest = self.modified.max(changed);
+        now.duration_since(latest)
             .is_ok_and(|age| age >= IMAGE_REVISION_SETTLE)
     }
 
@@ -1469,6 +1479,8 @@ impl ImageRevision {
 struct ImageHashCache {
     entries: Mutex<std::collections::VecDeque<ImageHashEntry>>,
     capacity: usize,
+    /// Wall clock for [`ImageRevision::settled`] (tests move it forward).
+    now: fn() -> std::time::SystemTime,
 }
 
 struct ImageHashEntry {
@@ -1487,9 +1499,14 @@ static IMAGE_HASHES: ImageHashCache = ImageHashCache::new(IMAGE_HASH_CACHE_ENTRI
 
 impl ImageHashCache {
     const fn new(capacity: usize) -> Self {
+        Self::with_clock(capacity, std::time::SystemTime::now)
+    }
+
+    const fn with_clock(capacity: usize, now: fn() -> std::time::SystemTime) -> Self {
         Self {
             entries: Mutex::new(std::collections::VecDeque::new()),
             capacity,
+            now,
         }
     }
 
@@ -3167,6 +3184,15 @@ mod image_tests {
             .unwrap();
     }
 
+    /// A cache whose clock runs an hour ahead, so files written by the
+    /// test are settled and their hashes are reused.
+    #[cfg(unix)]
+    fn settled_cache() -> ImageHashCache {
+        ImageHashCache::with_clock(4, || {
+            std::time::SystemTime::now() + Duration::from_secs(3600)
+        })
+    }
+
     #[cfg(unix)]
     fn synthetic_image(len: usize) -> Vec<u8> {
         (0..len).map(|i| (i * 31 % 251) as u8).collect()
@@ -3215,7 +3241,7 @@ mod image_tests {
         let (old_data, old_read, chunks) =
             read_whole_image(&root, &path, &ImageHashCache::new(0)).unwrap();
         let (new_data, new_read, new_chunks) =
-            read_whole_image(&root, &path, &ImageHashCache::new(4)).unwrap();
+            read_whole_image(&root, &path, &settled_cache()).unwrap();
         assert!(
             old_data == image && new_data == image,
             "both paths return the image"
@@ -3247,7 +3273,7 @@ mod image_tests {
             let image = synthetic_image(2 * WORKSPACE_IMAGE_CHUNK_BYTES + 7);
             write_settled(&file, &image);
             let path = WorkspaceRelativePath::file("image.png").unwrap();
-            let hashes = ImageHashCache::new(4);
+            let hashes = settled_cache();
             let mut request = request();
             let mut read = 0;
             let first = read_image_chunk(&root, &path, &request, &hashes, &mut read).unwrap();
@@ -3304,7 +3330,7 @@ mod image_tests {
             // An identical copy outside the workspace with a settled time.
             write_settled(&outside.join("image.png"), &image);
             let path = WorkspaceRelativePath::file("dir/image.png").unwrap();
-            let hashes = ImageHashCache::new(4);
+            let hashes = settled_cache();
             let mut request = request();
             request.path = "dir/image.png".into();
             let mut read = 0;
@@ -3344,5 +3370,32 @@ mod image_tests {
             let error = read_image_chunk(&root, &path, &request, &hashes, &mut read).unwrap_err();
             assert_eq!(error.to_string(), expected);
         }
+    }
+
+    /// A file whose modified time was set back but whose inode changed just
+    /// now is not settled: its revision is not cached, so the next chunk
+    /// rereads and rehashes the whole file.
+    #[cfg(unix)]
+    #[test]
+    fn a_recently_changed_image_is_not_cached_even_with_an_old_modified_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let image = synthetic_image(2 * WORKSPACE_IMAGE_CHUNK_BYTES + 7);
+        // Old modified time; setting it changes the inode's changed time now.
+        write_settled(&root.join("image.png"), &image);
+        let path = WorkspaceRelativePath::file("image.png").unwrap();
+        let hashes = ImageHashCache::new(4);
+        let mut request = request();
+        let mut read = 0;
+        let first = read_image_chunk(&root, &path, &request, &hashes, &mut read).unwrap();
+        request.offset = first.next_offset;
+        request.expected_content_hash = Some(first.content_hash);
+        let mut read = 0;
+        read_image_chunk(&root, &path, &request, &hashes, &mut read).unwrap();
+        assert_eq!(
+            read,
+            image.len() as u64,
+            "a revision changed under two seconds ago must not be served from the cache"
+        );
     }
 }
