@@ -520,3 +520,141 @@ test "typed run error: a stalled turn whose automatic retry was refused: its cla
     try testing.expect(!h.t.hasText("Response stalled"));
     try testing.expect(!h.t.hasText("Retry"));
 }
+
+// ── Breaker additions for #397 ──────────────────────────────────────────
+
+const typed_stall =
+    \\{"kind":"error","id":"e","message":"
+++ stalled_detail ++
+    \\","errorClass":"stallRetryRejected"}
+;
+
+/// The named control `label` as assistive technology sees it.
+fn control(h: *Harness, label: []const u8) !ui.A11yItem {
+    for (h.t.ctx.a11y_items.items) |item| {
+        if (item.role == .button and std.mem.eql(u8, item.label, label)) return item;
+    }
+    std.debug.print("no button named {s}\n", .{label});
+    return error.NoSuchButton;
+}
+
+/// The `QueueCommand` run requests the engine received, as JSON text.
+fn runRequests(h: *Harness, out: *std.ArrayList([]u8)) !void {
+    for (h.a.engine.sent.items) |frame| {
+        const p = try std.json.parseFromSlice(std.json.Value, testing.allocator, frame, .{});
+        defer p.deinit();
+        if (!std.mem.eql(u8, p.value.object.get("method").?.string, "QueueCommand")) continue;
+        const req = p.value.object.get("params").?.object.get("command").?.object.get("request").?;
+        try out.append(testing.allocator, try std.json.Stringify.valueAlloc(testing.allocator, req, .{}));
+    }
+}
+
+test "typed run error: a part with a typed sign-in route keeps the reconnect card, not the class" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    try h.show("graff-here", failed(
+        \\{"kind":"error","id":"e","message":"ChatGPT needs you to sign in again.","reauth":"chatgpt-new","errorClass":"stallRetryRejected"}
+    ));
+    try h.expectText("Reconnect ChatGPT");
+    try testing.expect(!h.t.hasText("Response stalled"));
+    try testing.expect(!h.t.hasText("Retry"));
+}
+
+test "typed run error: Retry runs as an ordinary send in that chat would: its sandbox, reasoning and options" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    try replace(&h.a.chats,
+        \\[{"id":"graff-locked","deviceId":"here","title":"Read-only review","archived":false,"lastMessageAt":"2026-10-01T00:00:00Z",
+        \\  "config":{"harness":"graff","model":"chatgpt/gpt-5","reasoning":"high","modelOptions":{"harnessAcpV2Preview":true},"sandbox":"read-only"}}]
+    );
+    try h.show("graff-locked", stalled_turn ++ typed_stall ++ "]}]");
+    h.a.engine.scene = try std.json.parseFromSlice(std.json.Value, testing.allocator, "{\"QueueCommand\":{}}", .{});
+    h.a.engine.state = .connected;
+    try h.t.clickText("Retry");
+    h.t.settle(0.1);
+    h.a.composer.set("Synthetic follow-up");
+    h.a.send();
+    h.t.settle(0.1);
+    var reqs: std.ArrayList([]u8) = .empty;
+    defer {
+        for (reqs.items) |r| testing.allocator.free(r);
+        reqs.deinit(testing.allocator);
+    }
+    try runRequests(&h, &reqs);
+    try testing.expectEqual(@as(usize, 2), reqs.items.len);
+    var parsed: [2]std.json.Parsed(std.json.Value) = undefined;
+    for (&parsed, reqs.items) |*p, r| p.* = try std.json.parseFromSlice(std.json.Value, testing.allocator, r, .{});
+    defer for (parsed) |p| p.deinit();
+    const retry_req = parsed[0].value.object;
+    const send_req = parsed[1].value.object;
+    try testing.expectEqualStrings("read-only", retry_req.get("sandbox").?.string);
+    for ([_][]const u8{ "harness", "model", "reasoning", "modelOptions", "cwd", "sandbox", "autoApprove", "turnOrigin" }) |field| {
+        const x = try std.json.Stringify.valueAlloc(testing.allocator, retry_req.get(field) orelse .null, .{});
+        defer testing.allocator.free(x);
+        const y = try std.json.Stringify.valueAlloc(testing.allocator, send_req.get(field) orelse .null, .{});
+        defer testing.allocator.free(y);
+        if (!std.mem.eql(u8, x, y)) std.debug.print("{s}: retry {s}, send {s}\n", .{ field, x, y });
+        try testing.expectEqualStrings(y, x);
+    }
+}
+
+test "typed run error: Retry and Details are named buttons with a 32 px target that the keyboard works" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    try h.show("graff-here", stalled_turn ++ typed_stall ++ "]}]");
+    for ([_][]const u8{ "Retry", "Details" }) |label| {
+        const item = try control(&h, label);
+        const r = h.t.ctx.node(item.node_index).rect;
+        if (r.h < 32) std.debug.print("{s} is {d} px tall\n", .{ label, r.h });
+        try testing.expect(r.h >= 32);
+    }
+    // Details opens and closes from the keyboard.
+    try testing.expect(!h.t.containsText("Bad Request"));
+    h.t.ctx.focus = (try control(&h, "Details")).id;
+    h.t.key(.enter);
+    h.t.settle(0.1);
+    try h.expectText(stalled_detail);
+    h.t.ctx.focus = (try control(&h, "Details")).id;
+    h.t.key(.enter);
+    h.t.settle(0.1);
+    try testing.expect(!h.t.containsText("Bad Request"));
+    // Retry sends once from the keyboard.
+    h.a.engine.scene = try std.json.parseFromSlice(std.json.Value, testing.allocator, "{\"QueueCommand\":{}}", .{});
+    h.a.engine.state = .connected;
+    h.t.ctx.focus = (try control(&h, "Retry")).id;
+    h.t.key(.enter);
+    h.t.settle(0.1);
+    var reqs: std.ArrayList([]u8) = .empty;
+    defer {
+        for (reqs.items) |r| testing.allocator.free(r);
+        reqs.deinit(testing.allocator);
+    }
+    try runRequests(&h, &reqs);
+    try testing.expectEqual(@as(usize, 1), reqs.items.len);
+    try testing.expect(!h.t.hasText("Retry"));
+}
+
+test "typed run error: no Retry while the chat's turn runs, nor without its saved agent and model" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    const turn = stalled_turn ++ typed_stall ++ "]}]";
+    try h.show("graff-here", turn);
+    try h.expectText("Retry");
+    // A turn running (a later send) in this chat: Retry would race it.
+    const working = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\[{"chatId":"graff-here","status":"working","updatedAt":"2099-01-01T00:00:00Z"}]
+    , .{});
+    defer working.deinit();
+    try h.a.sessions.replace(working.value);
+    h.t.settle(0.1);
+    try h.expectText("Response stalled");
+    try testing.expect(!h.t.hasText("Retry"));
+    // A chat with no saved model: a Retry would fall back to a default.
+    try h.show("orphan", turn);
+    try h.expectText("Response stalled");
+    try testing.expect(!h.t.hasText("Retry"));
+}

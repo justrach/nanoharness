@@ -134,6 +134,12 @@ struct TranscriptView: View {
         return earlier
     }
 
+    /// The class card an error row shows, if any: a typed sign-in route keeps its reconnect card
+    /// even when the part also carries a class, as on the desktop (`view_transcript.errorPart`).
+    static func classCard(reauth: AgentReauthProvider?, errorClass: RunErrorClass?) -> RunErrorClass? {
+        reauth == nil ? errorClass : nil
+    }
+
     /// The chat's own agent and model are stored, and no turn is running: resuming never falls
     /// back to a default model.
     private var canResume: Bool { chat?.config?.model != nil && !runLive }
@@ -232,11 +238,13 @@ struct TranscriptView: View {
                                 folds: folds, onResize: { scroll.refreshLayout?() })
             case .inputChip(let header, let resolved):
                 InputChipView(header: header, resolved: resolved)
-            case .errorChip(let message, _, let errorClass?):
-                RunErrorClassCard(errorClass: errorClass, detail: message,
+            case .errorChip(let message, let reauth, let errorClass)
+                where Self.classCard(reauth: reauth, errorClass: errorClass) != nil:
+                let shown = Self.classCard(reauth: reauth, errorClass: errorClass)!
+                RunErrorClassCard(errorClass: shown, detail: message,
                                   canRetry: canResume && !earlier && !retriedRows.contains(row.id),
-                                  onRetry: { retry(row.id, errorClass) })
-            case .errorChip(let message, let reauth, nil):
+                                  onRetry: { retry(row.id, shown) })
+            case .errorChip(let message, let reauth, _):
                 // A host-typed failure keeps its reconnect controls. Plain signed-out errors also offer
                 // inline re-authentication when the chat's own stored harness supports host OAuth login.
                 let problem = reauth == nil ? RunErrors.providerProblem(message) : nil

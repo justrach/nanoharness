@@ -380,4 +380,42 @@ mod tests {
         }
         assert_eq!(RunErrorClass::parse("somethingNewer"), None);
     }
+
+    /// A long attempt list reads in one pass and only its order decides:
+    /// the stall may be anywhere before the final rejection, and one
+    /// malformed attempt anywhere makes the list untyped.
+    #[test]
+    fn a_long_attempt_list_is_read_by_its_order_alone() {
+        let attempt = |outcome: &str| serde_json::json!({ "outcome": outcome });
+        let mut attempts = vec![attempt("stream_stalled")];
+        attempts.extend((0..100_000).map(|_| attempt("succeeded")));
+        attempts.push(attempt("request_rejected"));
+        let typed = serde_json::json!({ "attempts": attempts.clone() });
+        assert_eq!(
+            RunErrorClass::from_acp(&typed),
+            Some(RunErrorClass::StallRetryRejected)
+        );
+        let mut broken = attempts.clone();
+        broken[50_000] = serde_json::json!({ "outcome": 1 });
+        assert_eq!(
+            RunErrorClass::from_acp(&serde_json::json!({ "attempts": broken })),
+            None
+        );
+        let mut no_stall = attempts;
+        no_stall[0] = attempt("succeeded");
+        assert_eq!(
+            RunErrorClass::from_acp(&serde_json::json!({ "attempts": no_stall })),
+            None
+        );
+        // Nesting as deep as a JSON-RPC line can carry, inside an attempt.
+        let deep = format!(
+            "{{\"attempts\":[{{\"outcome\":\"stream_stalled\",\"x\":{}0{}}},{{\"outcome\":\"request_rejected\"}}]}}",
+            "[".repeat(120),
+            "]".repeat(120)
+        );
+        assert_eq!(
+            RunErrorClass::from_acp(&serde_json::from_str(&deep).unwrap()),
+            Some(RunErrorClass::StallRetryRejected)
+        );
+    }
 }

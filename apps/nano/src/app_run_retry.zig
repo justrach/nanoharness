@@ -64,14 +64,23 @@ pub fn retry(a: *App, chat_id: []const u8, row_id: []const u8, class: run_errors
     s.sent.append(s.gpa, .{ .call = in_call, .key = key }) catch return s.gpa.free(key);
     var mb: [36]u8 = undefined;
     const message_id = @import("ids.zig").uuid(a.io, &mb);
-    const tier = @import("app_agent.zig").sendServiceTier(a, chat.harness orelse "graff", chat.model, chat.service_tier);
+    // The run an ordinary send in this chat makes (`App.sendFollowUp`): its
+    // own sandbox above all, so a Retry never runs with more access than
+    // the chat was given.
+    const agent = @import("app_agent.zig");
+    const harness = chat.harness orelse "graff";
     const id = a.engine.call("QueueCommand", requests.run(chat.id, message_id, .{
         .prompt = class.retryPrompt(),
         .harness = chat.harness,
         .model = chat.model,
-        .reasoning = chat.reasoning,
-        .modelOptions = .{ .orchestrator = chat.orchestrator, .serviceTier = tier },
-        .cwd = chat.cwd orelse ".",
+        .reasoning = agent.sendReasoning(a, harness, chat.model, chat.reasoning),
+        .modelOptions = .{
+            .orchestrator = chat.orchestrator,
+            .serviceTier = agent.sendServiceTier(a, harness, chat.model, chat.service_tier),
+            .harnessAcpV2Preview = if (chat.acp_v2_preview) true else null,
+        },
+        .cwd = chat.cwd orelse "~",
+        .sandbox = chat.sandbox orelse "workspace-write",
     }).params, .of(App, a, onReply));
     for (s.sent.items) |*x| if (x.call == in_call) {
         x.call = id orelse 0;

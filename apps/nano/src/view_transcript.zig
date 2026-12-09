@@ -1721,20 +1721,21 @@ fn classCard(c: *ui.Context, a: *App, k: theme.Colors, chat_id: ?[]const u8, row
     const key = c.print("{s}/{s}/run-error-details", .{ chat_id orelse "", row_id });
     const open = a.view.groupOpen(key, false);
     {
-        const r = ui.div(c).row().pt(2).gap(8).itemsCenter().control();
+        const r = ui.div(c).row().pt(2).gap(8).itemsCenter();
         defer r.end();
+        // Both are named buttons with the 32 px target (DESIGN.md, design
+        // rule 1) that Tab reaches and Enter or Space works (rule 5).
         if (retry.offered(a, chat_id, row_id, later)) {
-            // `btn_primary` at px(10) py(5) rounded(7), 12 points, as "Log in".
-            const b = ui.div(c).row().px(10).py(5).rounded(7).bg(k.solid);
-            defer b.end();
-            ui.text(c, class.actionLabel(), rows_st(c, 12, .{ .weight = .medium, .color = k.on_solid }));
-            if (b.clicked()) retry.retry(a, chat_id.?, row_id, class);
+            if (kit.actionButton(c, k, class.actionLabel(), .{ .kind = .primary, .key = c.print("{s}/retry", .{key}) }))
+                retry.retry(a, chat_id.?, row_id, class);
         }
-        const d = ui.div(c).row().gap(4).px(6).py(5).rounded(7).itemsCenter().hover(k.ink(0.06));
+        ui.key(c, c.print("{s}/toggle", .{key}));
+        const d = ui.div(c).row().gap(4).px(6).h(kit.hit_target).rounded(kit.radius_control).itemsCenter().hover(k.ink(0.06));
+        const toggled = @import("control_behavior.zig").activate(c, d, k, class.detailsLabel(), true, open);
         defer d.end();
         ui.text(c, class.detailsLabel(), rows_st(c, 12, .{ .color = if (d.hovered()) k.text else k.muted }));
         @import("view_tool_rows.zig").chevron(c, k, open, 12);
-        if (d.clicked()) a.view.toggleGroup(a.gpa, key, false);
+        if (toggled) a.view.toggleGroup(a.gpa, key, false);
     }
     if (open) ui.text(c, detail, rows_st(c, 11, .{ .wrap = true, .mono = true, .color = k.muted }));
 }

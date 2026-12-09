@@ -2179,6 +2179,56 @@ mod tests {
         }
     }
 
+    /// The shared decode vector's error parts read the same class here as on
+    /// the phone (`ParityTests.testSessionDocsDecodeTheSameWay`) and the
+    /// desktop (`transcript.zig`): a known name only, never from a non-error
+    /// part, a non-string or a different spelling, and the part still loads.
+    #[test]
+    fn error_parts_in_the_shared_decode_vector_read_the_same_class() {
+        let vector: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../apps/parity/vectors/transcript-decode.json"
+        ))
+        .unwrap();
+        let mut checked = 0;
+        for case in vector["cases"].as_array().unwrap() {
+            let expected: Vec<&str> = case["entries"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .flat_map(|e| e["parts"].as_array().unwrap())
+                .filter_map(|p| p.as_str())
+                .collect();
+            for message in case["messages"].as_array().unwrap() {
+                let Ok(entry) = entry_from_json(message.clone()) else {
+                    continue;
+                };
+                for part in &entry.parts {
+                    let MessagePart::Error {
+                        id, error_class, ..
+                    } = part
+                    else {
+                        continue;
+                    };
+                    let Some(line) = expected
+                        .iter()
+                        .find(|l| l.starts_with(&format!("error {id} ")))
+                    else {
+                        continue;
+                    };
+                    let want = line.rsplit_once(" class=").map(|(_, class)| class);
+                    assert_eq!(
+                        error_class.map(|c| c.as_str()),
+                        want,
+                        "{}: {line}",
+                        case["name"]
+                    );
+                    checked += 1;
+                }
+            }
+        }
+        assert!(checked >= 8, "only {checked} error parts checked");
+    }
+
     #[test]
     fn opening_tail_bounds_parts_and_preserves_continuation_ids() {
         let doc = SessionDoc::init("whale").unwrap();

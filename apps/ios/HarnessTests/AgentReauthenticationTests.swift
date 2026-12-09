@@ -441,6 +441,15 @@ final class AgentReauthenticationTests: XCTestCase {
         XCTAssertEqual(TranscriptView.earlierReauthRows(rows), ["s1"])
     }
 
+    /// A part with a typed sign-in route and a class keeps the reconnect card, not the class card
+    /// and its Retry, as the desktop does.
+    func testATypedSignInWinsOverARunErrorClass() {
+        XCTAssertNil(TranscriptView.classCard(reauth: .codex, errorClass: .stallRetryRejected))
+        XCTAssertNil(TranscriptView.classCard(reauth: .chatGPTNew, errorClass: .stallRetryRejected))
+        XCTAssertEqual(TranscriptView.classCard(reauth: nil, errorClass: .stallRetryRejected), .stallRetryRejected)
+        XCTAssertNil(TranscriptView.classCard(reauth: nil, errorClass: nil))
+    }
+
     // graff's ChatGPT sign-in finished on the phone (relay-browser).
     private static let authorize = "https://auth.openai.com/api/accounts/authorize?client_id=dynamic_agent_client&response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A1455%2Fauth%2Fcallback&state=st4te&code_challenge=c&code_challenge_method=S256"
     private static let landed = "http://127.0.0.1:1455/auth/callback?code=abc&state=st4te"

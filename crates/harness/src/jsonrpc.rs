@@ -256,9 +256,12 @@ fn response_failure(error: &Value) -> HarnessError {
     }
     // A failure the agent typed by its ordered attempts (a stalled stream,
     // then a rejected retry): its class, never its prose, picks the card.
-    if let Some(class) = error
-        .get("data")
-        .and_then(harness_proto::run_errors::RunErrorClass::from_acp)
+    // ACP's auth_required (-32000) stays a sign-in failure whatever its
+    // attempts say: signing in, not Retry, is what can succeed.
+    if error.get("code").and_then(Value::as_i64) != Some(-32000)
+        && let Some(class) = error
+            .get("data")
+            .and_then(harness_proto::run_errors::RunErrorClass::from_acp)
     {
         let mut message = error
             .get("message")
@@ -487,6 +490,31 @@ mod tests {
                 "{error}"
             );
         }
+    }
+
+    /// ACP reserves -32000 for auth_required. A sign-in failure that also
+    /// lists stalled attempts is still a sign-in failure: its card says to
+    /// sign in, and no Retry is offered that can't succeed.
+    #[test]
+    fn auth_required_keeps_its_sign_in_card_even_with_stalled_attempts() {
+        let attempts = json!([{"outcome":"stream_stalled"},{"outcome":"request_rejected"}]);
+        let failure = response_failure(
+            &json!({"code":-32000,"message":"Authentication required","data":{"attempts":attempts}}),
+        );
+        assert!(
+            matches!(&failure, HarnessError::Protocol(m) if m.contains("(code -32000)")),
+            "{failure:?}"
+        );
+        // A typed sign-in route still wins outright.
+        assert!(matches!(
+            response_failure(&json!({"code":-32000,"message":"x","data":{
+                "kind":"reauth_required","provider":"codex",
+                "login":{"command":"codex","args":["login"]},
+                "attempts":attempts}})),
+            HarnessError::ReauthRequired {
+                provider: harness_proto::ReauthProvider::Codex
+            }
+        ));
     }
 
     #[test]

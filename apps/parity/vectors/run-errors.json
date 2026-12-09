@@ -63,6 +63,27 @@
     { "data": { "attempts": [] }, "expect": null },
     { "data": { "attempts": ["stream_stalled", "request_rejected"] }, "expect": null },
     { "data": "the response stalled and the retry was rejected", "expect": null },
-    { "data": null, "expect": null }
+    { "data": null, "expect": null },
+    { "data": { "attempts": [{ "outcome": "request_rejected" }, { "outcome": "stream_stalled" }, { "outcome": "request_rejected" }] }, "expect": "stallRetryRejected" },
+    { "data": { "attempts": [{ "outcome": "stream_stalled" }, { "outcome": "request_rejected" }, { "outcome": "stream_stalled" }] }, "expect": null },
+    { "data": { "attempts": [{ "outcome": "stream_stalled" }, { "outcome": "request_rejected" }, { "outcome": "succeeded" }] }, "expect": null },
+    { "data": { "attempts": [{ "outcome": "stream_stalled" }, { "outcome": "network_reset" }, { "outcome": "request_rejected" }] }, "expect": "stallRetryRejected" },
+    { "data": { "attempts": [{ "outcome": "request_rejected" }, { "outcome": "request_rejected" }] }, "expect": null },
+    { "data": { "attempts": [{ "outcome": "stream_stalled" }, { "outcome": null }, { "outcome": "request_rejected" }] }, "expect": null },
+    { "data": { "attempts": [{ "outcome": "stream_stalled" }, {}, { "outcome": "request_rejected" }] }, "expect": null },
+    { "data": { "attempts": [{ "outcome": "stream_stalled" }, 7, { "outcome": "request_rejected" }] }, "expect": null },
+    { "data": { "attempts": [{ "outcome": ["stream_stalled"] }, { "outcome": "request_rejected" }] }, "expect": null },
+    { "data": { "attempts": [{ "outcome": "stream_stalled" }, { "outcome": { "kind": "request_rejected" } }] }, "expect": null },
+    { "data": { "attempts": [{ "outcome": "STREAM_STALLED" }, { "outcome": "Request_Rejected" }] }, "expect": null },
+    { "data": { "attempts": [{ "outcome": " stream_stalled" }, { "outcome": "request_rejected " }] }, "expect": null },
+    { "data": { "attempts": [{ "status": "stream_stalled" }, { "status": "request_rejected" }] }, "expect": null },
+    { "data": { "attempts": { "0": { "outcome": "stream_stalled" }, "1": { "outcome": "request_rejected" } } }, "expect": null },
+    { "data": { "attempts": "stream_stalled,request_rejected" }, "expect": null },
+    { "data": { "attempts": null }, "expect": null },
+    { "data": { "Attempts": [{ "outcome": "stream_stalled" }, { "outcome": "request_rejected" }] }, "expect": null },
+    { "data": [{ "attempts": [{ "outcome": "stream_stalled" }, { "outcome": "request_rejected" }] }], "expect": null },
+    { "data": { "error": { "attempts": [{ "outcome": "stream_stalled" }, { "outcome": "request_rejected" }] } }, "expect": null },
+    { "data": { "message": "stream_stalled then request_rejected", "outcome": "request_rejected" }, "expect": null },
+    { "data": { "kind": "something_newer", "note": { "deep": [[[{ "outcome": "stream_stalled" }]]] }, "attempts": [{ "outcome": "stream_stalled", "at": 1, "extra": { "a": [1, { "b": null }] } }, { "outcome": "request_rejected", "status": 400, "message": "the retry was rejected" }] }, "expect": "stallRetryRejected" }
   ]
 }

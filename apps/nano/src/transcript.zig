@@ -792,6 +792,47 @@ test "typed run error: an error part keeps its class, only a known one" {
     try testing.expect(ps[2].error_class == null);
 }
 
+// The shared decode vector's error parts read the same class here as on the
+// phone and in the engine (schema.rs `error_parts_in_the_shared_decode_vector_read_the_same_class`).
+test "typed run error: the shared decode vector's error parts read the same class" {
+    var ar: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer ar.deinit();
+    const path = try std.fs.path.join(ar.allocator(), &.{ @import("parity_options").vectors_dir, "transcript-decode.json" });
+    const text = try std.Io.Dir.cwd().readFileAlloc(testing.io, path, ar.allocator(), .limited(1 << 20));
+    const v = try json.parseFromSliceLeaky(json.Value, ar.allocator(), text, .{});
+    var checked: usize = 0;
+    for (v.object.get("cases").?.array.items) |case| {
+        for (case.object.get("messages").?.array.items) |message| {
+            var t: Transcript = .{ .gpa = testing.allocator };
+            defer t.deinit();
+            const body = try json.Stringify.valueAlloc(ar.allocator(), message, .{});
+            const frame = try std.fmt.allocPrint(ar.allocator(), "{{\"reset\":[{s}]}}", .{body});
+            const parsed = try json.parseFromSliceLeaky(json.Value, ar.allocator(), frame, .{});
+            t.apply(parsed) catch continue;
+            for (t.entries.items) |e| for (e.parts.items) |p| {
+                if (p.kind != .@"error") continue;
+                const prefix = try std.fmt.allocPrint(ar.allocator(), "error {s} ", .{p.id});
+                var found: ?[]const u8 = null;
+                for (case.object.get("entries").?.array.items) |want| {
+                    for (want.object.get("parts").?.array.items) |s| {
+                        if (std.mem.startsWith(u8, s.string, prefix)) found = s.string;
+                    }
+                }
+                const line = found orelse continue;
+                const class: ?[]const u8 = if (std.mem.lastIndexOf(u8, line, " class=")) |i| line[i + " class=".len ..] else null;
+                if (class) |name| {
+                    try testing.expectEqualStrings(name, (p.error_class orelse return error.ClassMissing).asStr());
+                } else if (p.error_class != null) {
+                    std.debug.print("unexpected class on {s}\n", .{line});
+                    return error.UnexpectedClass;
+                }
+                checked += 1;
+            };
+        }
+    }
+    try testing.expect(checked >= 8);
+}
+
 test "a tool part with mcpApp metadata decodes cleanly" {
     var t: Transcript = .{ .gpa = testing.allocator };
     defer t.deinit();
