@@ -216,6 +216,7 @@ yet (snap ignores unknown steps), noted in its `comment`:
 | `mcp-apps-restored.json` | An app tab after a restart | scene key `settings`, step `{"restoreAppTabs": true}` | `expect` "Seat map" |
 | `mcp-apps-unstyled.json`, `-dark` | The surface behind an unstyled app | `{"mcpAppProbe": {...}}` | nothing: offscreen has no web view; A2-4 is the check |
 | `mcp-apps-covered.json` | The panel under a menu | `{"mcpAppCovered": true}` | nothing: A4-2 is the check |
+| `mcp-apps-zoom-off.json`, `-dark` (added by the implementer) | The disabled Zoom and its tooltip, window and fullscreen | — | `expect` "This app doesn't offer a fullscreen view." |
 
 ## Commands
 
@@ -250,7 +251,9 @@ scripts/heavy-build.sh cargo test --locked -p harness-engine --lib mcp_apps
 
 Run on the implementer's commit: the MCP app tests in the client
 (`zig build test-build -Dtest-filter="mcp_app"`, twenty runs, the same each
-time) **115 passed, 4 failed**; the engine's `mcp_apps` tests **28 passed**.
+time) **115 passed, 4 failed**; the whole client suite (`zig build test`)
+**2655 passed, 19 skipped, 4 failed** (the same four); the engine's
+`mcp_apps` tests **28 passed** (`--lib mcp`: 41).
 The four failures are tests this implementation believes are wrong, left as
 they are for the test author or the breaker (the rule each row states is
 implemented):
