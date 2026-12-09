@@ -59,6 +59,8 @@ pub const State = struct {
     force_generation: u64 = 0,
     force_error: [160]u8 = undefined,
     force_error_len: usize = 0,
+    /// Restart timeouts armed and not yet fired (`forceTimerFired`).
+    force_timers: u32 = 0,
     /// What the composer says while it waits.
     message: [256]u8 = undefined,
     message_len: usize = 0,
@@ -73,6 +75,8 @@ const tick_ms = 2_000;
 const starting_tick_ms = 400;
 /// Give active work time to finish and an acknowledged stop time to disconnect.
 const update_retry_ms = 10_000;
+/// How long a confirmed restart may wait for the engine to go and come back.
+const force_timeout_ms = 20_000;
 const UpdateStopMode = union(enum) { once, automatic, retry: u32 };
 const UpdateStop = struct { pid: u32, automatic: bool };
 
@@ -336,6 +340,15 @@ pub fn observeEngineVersion(a: *App, app_version: []const u8, engine_version: []
     return true;
 }
 
+/// Whether "Restart engine…" and "Stop and restart" can act now: the stale
+/// version was reported on the connection that is still up, and no stop is
+/// already under way. Otherwise those controls aren't drawn.
+pub fn canConfirmForceRestart(a: *const App) bool {
+    const s = &a.engine_start;
+    return s.stale_engine and !s.force_pending and s.update_stop == null and
+        a.engine.up() and s.stale_generation == s.connection_generation;
+}
+
 /// Opens the explicit destructive-action confirmation when it is safe.
 pub fn openForceRestart(a: *App) bool {
     const s = &a.engine_start;
@@ -373,9 +386,9 @@ pub fn confirmForceRestart(a: *App) void {
     s.force_acknowledged = false;
     s.force_generation = s.connection_generation;
     s.force_request = a.engine.call("StopEngine", .{}, .of(App, a, onForceStop));
-    if (s.force_request) |request| {
-        if (!builtin.is_test) nanoui.App.after(20_000, a, onForceTimeout);
-        _ = request;
+    if (s.force_request != null) {
+        s.force_timers +%= 1;
+        if (!builtin.is_test) nanoui.App.after(force_timeout_ms, a, onForceTimeout);
     } else {
         forceFailure(a, "Couldn't request the restart: the engine is not responding.");
     }
@@ -384,12 +397,31 @@ pub fn confirmForceRestart(a: *App) void {
 
 fn onForceTimeout(ctx: ?*anyopaque) callconv(.c) void {
     const a: *App = @ptrCast(@alignCast(ctx.?));
-    forceRestartTimedOut(a);
+    forceTimerFired(a);
+}
+
+/// Every attempt arms one timer of the same length, so they fire in order.
+/// Only the newest attempt's timer may end the pending restart; an earlier
+/// attempt's must not cut a later one short.
+pub fn forceTimerFired(a: *App) void {
+    const s = &a.engine_start;
+    s.force_timers -|= 1;
+    if (s.force_timers == 0) forceRestartTimedOut(a);
 }
 
 pub fn forceRestartTimedOut(a: *App) void {
     const s = &a.engine_start;
-    if (!s.force_pending or s.force_generation != s.connection_generation) return;
+    if (!s.force_pending) return;
+    if (s.force_generation != s.connection_generation) {
+        // The old engine went away. A reconnect's EngineInfo settles the
+        // restart (`observeEngineVersion`); without one in time, release the
+        // dialog rather than hold every key behind it.
+        forceFailure(a, if (a.engine.up())
+            "The engine reconnected but hasn't reported its version yet."
+        else
+            "The engine stopped but hasn't reconnected yet. CodeGraff keeps trying to start it.");
+        return;
+    }
     if (s.force_request) |request| a.engine.cancel(request);
     if (s.force_acknowledged) {
         forceFailure(a, "The engine acknowledged shutdown but didn't disconnect in time. You can try again.");

@@ -239,6 +239,76 @@ test "an acknowledged stop that never disconnects returns an actionable timeout"
     try testing.expect(std.mem.indexOf(u8, a.engine_start.force_error[0..a.engine_start.force_error_len], "didn't disconnect") != null);
 }
 
+test "a confirmed restart whose engine never reconnects releases the dialog" {
+    const gpa = testing.allocator;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var env = Map.init(gpa);
+    defer env.deinit();
+    var a: App = .init(gpa, testing.io, 1);
+    defer a.deinit();
+    const lock = try staleRestartFixture(&a, &tmp, &env,
+        \\{"StopEngine":{"ok":true}}
+    );
+    defer lock.close(testing.io);
+    try testing.expect(engine_start.observeEngineVersion(&a, "0.2.180", "0.2.179"));
+    try testing.expect(engine_start.openForceRestart(&a));
+    engine_start.confirmForceRestart(&a);
+    try testing.expect(a.engine.pump());
+    try testing.expect(a.engine_start.force_pending);
+
+    // The old engine exits and nothing answers on the socket again.
+    engine_start.connectionChanged(&a);
+    a.engine.state = .disconnected;
+    try testing.expect(a.engine_start.force_pending);
+    engine_start.forceRestartTimedOut(&a);
+    try testing.expect(!a.engine_start.force_pending);
+    const err = a.engine_start.force_error[0..a.engine_start.force_error_len];
+    try testing.expect(std.mem.indexOf(u8, err, "hasn't reconnected") != null);
+    // Nothing to stop, so no restart is offered; closing sends nothing.
+    try testing.expect(!engine_start.canConfirmForceRestart(&a));
+    try testing.expect(!engine_start.openForceRestart(&a));
+    engine_start.cancelForceRestart(&a);
+    try testing.expect(!a.engine_start.force_confirm_open);
+    try testing.expectEqual(@as(usize, 0), a.engine_start.force_error_len);
+    try testing.expectEqual(@as(usize, 1), a.engine.sent.items.len);
+}
+
+test "an earlier attempt's timeout doesn't cut a later restart short" {
+    const gpa = testing.allocator;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var env = Map.init(gpa);
+    defer env.deinit();
+    var a: App = .init(gpa, testing.io, 1);
+    defer a.deinit();
+    const lock = try staleRestartFixture(&a, &tmp, &env,
+        \\{"StopEngine":{"$seq":[{"$err":"temporarily unavailable"},{"ok":true}]}}
+    );
+    defer lock.close(testing.io);
+    try testing.expect(engine_start.observeEngineVersion(&a, "0.2.180", "0.2.179"));
+    try testing.expect(engine_start.openForceRestart(&a));
+    engine_start.confirmForceRestart(&a);
+    try testing.expect(a.engine.pump());
+    try testing.expect(!a.engine_start.force_pending);
+    try testing.expect(a.engine_start.force_confirm_open);
+
+    // Try again from the error; the engine acknowledges this time.
+    engine_start.confirmForceRestart(&a);
+    try testing.expectEqual(@as(usize, 2), a.engine.sent.items.len);
+    try testing.expect(a.engine.pump());
+    try testing.expect(a.engine_start.force_acknowledged);
+
+    // The first attempt's timer fires first and leaves the second pending.
+    engine_start.forceTimerFired(&a);
+    try testing.expect(a.engine_start.force_pending);
+    try testing.expectEqual(@as(usize, 0), a.engine_start.force_error_len);
+    engine_start.forceTimerFired(&a);
+    try testing.expect(!a.engine_start.force_pending);
+    const err = a.engine_start.force_error[0..a.engine_start.force_error_len];
+    try testing.expect(std.mem.indexOf(u8, err, "didn't disconnect") != null);
+}
+
 test "cancelling stale restart sends no RPC and duplicate confirmation is ignored" {
     const gpa = testing.allocator;
     var tmp = testing.tmpDir(.{});

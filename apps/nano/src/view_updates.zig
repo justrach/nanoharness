@@ -1147,18 +1147,25 @@ pub fn forceRestartDialog(c: *ui.Context, a: *App, k: theme.Colors) void {
     defer scrim.end();
     const card = ui.div(c).column().w(@min(@as(f32, 420), c.size.w - 32)).px(24).py(20).gap(12).rounded(12).bg(k.composer).border(k.border).borderW(1);
     defer card.end();
-    ui.text(c, if (a.engine_start.force_pending) "Restarting the local engine…" else "Restart the older local engine?", .{ .size = 17, .weight = theme.ui_medium_weight, .color = k.text });
-    ui.text(c, if (a.engine_start.force_pending) "Waiting for it to disconnect and reconnect with the current version. Other CodeGraff clients and running chats may be interrupted." else "This stops the shared local engine. Other CodeGraff clients and running chats may be interrupted.", .{ .size = 13, .wrap = true, .color = k.text.alpha(0.8) });
+    const pending = a.engine_start.force_pending;
+    // With no connection to the old engine there is nothing to stop, so the
+    // dialog only reports what happened and closes.
+    const can_confirm = @import("engine_start.zig").canConfirmForceRestart(a);
+    const title = if (pending) "Restarting the local engine…" else if (can_confirm) "Restart the older local engine?" else "Engine restart not finished";
+    ui.text(c, title, .{ .size = 17, .weight = theme.ui_medium_weight, .color = k.text });
+    if (pending or can_confirm) ui.text(c, if (pending) "Waiting for it to disconnect and reconnect with the current version. Other CodeGraff clients and running chats may be interrupted." else "This stops the shared local engine. Other CodeGraff clients and running chats may be interrupted.", .{ .size = 13, .wrap = true, .color = k.text.alpha(0.8) });
     if (a.engine_start.force_error_len > 0) ui.text(c, a.engine_start.force_error[0..a.engine_start.force_error_len], .{ .size = 12, .wrap = true, .color = k.danger });
-    if (!a.engine_start.force_pending) {
+    if (!pending) {
         const row = ui.div(c).row().gap(8).justifyEnd();
         defer row.end();
         {
+            const label = if (can_confirm) "Cancel" else "Close";
             const cancel = ui.div(c).px(12).py(7).rounded(7).border(k.border).borderW(1);
             defer cancel.end();
-            ui.text(c, "Cancel", .{ .size = 13, .color = k.text });
-            if (@import("control_behavior.zig").activate(c, cancel.control(), k, "Cancel", true, false)) @import("engine_start.zig").cancelForceRestart(a);
+            ui.text(c, label, .{ .size = 13, .color = k.text });
+            if (@import("control_behavior.zig").activate(c, cancel.control(), k, label, true, false)) @import("engine_start.zig").cancelForceRestart(a);
         }
+        if (!can_confirm) return;
         const confirm = ui.div(c).px(12).py(7).rounded(7).bg(k.danger);
         defer confirm.end();
         ui.text(c, "Stop and restart", .{ .size = 13, .color = .white });

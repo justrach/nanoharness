@@ -1790,6 +1790,11 @@ fn notice(c: *ui.Context, a: *App, k: theme.Colors) void {
         ui.text(c, message, .{ .size = 11, .wrap = true, .color = k.danger });
         if (a.engine_start.force_pending or a.engine_start.update_stop != null) {
             ui.text(c, "Restarting engine…", .{ .size = 11.5, .weight = theme.ui_medium_weight, .color = k.accent });
+        } else if (!@import("engine_start.zig").canConfirmForceRestart(a)) {
+            // No connection to the engine that reported the old version: a
+            // restart button here couldn't do anything.
+            const waiting = if (a.engine.up()) "Checking the engine version…" else "Waiting for the engine to reconnect…";
+            ui.text(c, waiting, .{ .size = 11.5, .wrap = true, .color = k.text.alpha(0.7) });
         } else {
             const button = ui.div(c).row().px(9).py(5).rounded(6).bg(k.ink(if (k.dark) 0.12 else 0.07));
             defer button.end();
