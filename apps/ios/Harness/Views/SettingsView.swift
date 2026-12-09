@@ -11,6 +11,7 @@ struct SettingsView: View {
     @AppStorage(HomeMovingPart.overridesStorageKey) private var uiPartOverridesRaw = ""
     @AppStorage(ActivitySleepRules.archiveAfterKey) private var archiveAfterDays: Int = 0
     @AppStorage(TranscriptionProvider.storageKey) private var transcriptionProviderRaw = TranscriptionProvider.desktopParakeet.rawValue
+    @AppStorage(Haptics.storageKey) private var hapticsEnabled = true
     @State private var selectedAppIcon = AppIconChoice.from(alternateIconName: UIApplication.shared.alternateIconName)
     /// Opens straight onto Crash reports (the `-sheet crashreports` rig).
     @State private var showCrashReports: Bool
@@ -97,6 +98,15 @@ struct SettingsView: View {
                     }
                     .harnessListRow()
                 }
+
+                // The desktop's Haptic feedback: the tap a dragged slider or dial gives as it lands on a level.
+                Section {
+                    Toggle("Haptic feedback", isOn: $hapticsEnabled)
+                        .accessibilityIdentifier("settings-haptics")
+                } footer: {
+                    Text("A tap when a slider or dial you drag snaps into place.")
+                }
+                .harnessListRow()
 
                 Section("Sessions") {
                     Picker("Archive Idle Chats", selection: $archiveAfterDays) {
