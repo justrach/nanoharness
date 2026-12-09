@@ -32,6 +32,11 @@ const HOST_UPLINK_BYTES_PER_SEC: u64 = 1024 * 1024;
 const CLIENT_DELAY: Duration = Duration::from_millis(10);
 const BULK_BYTES: usize = 2 * 1024 * 1024;
 const SMALL_CALLS: usize = 20;
+/// The bulk bytes again as image-chunk-sized replies (384 KiB chunks are
+/// about 512 KiB as base64 JSON).
+const CHUNKS: usize = 4;
+/// The bulk bytes again as pieces a split reply would cross the wire in.
+const PIECE: usize = 32 * 1024;
 const CLIENTS: [&str; 3] = ["bench-a", "bench-b", "bench-c"];
 
 struct BenchService;
@@ -162,6 +167,50 @@ async fn relay_bench() {
         small_calls(&small_caller).await,
     ));
     let bulk_elapsed = bulk.await.expect("bulk task");
+
+    // The same 2 MiB as four image-chunk-sized replies, all queued at once.
+    let chunks = (0..CHUNKS)
+        .map(|_| {
+            let client = bulk_caller.clone();
+            tokio::spawn(async move {
+                client
+                    .call("Bulk", serde_json::json!({ "bytes": BULK_BYTES / CHUNKS }))
+                    .await
+                    .expect("chunk reply");
+            })
+        })
+        .collect::<Vec<_>>();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    rows.push(row(
+        "small call, four 512 KiB replies to another client queued",
+        small_calls(&small_caller).await,
+    ));
+    for chunk in chunks {
+        chunk.await.expect("chunk task");
+    }
+
+    // The same 2 MiB as 32 KiB replies: what splitting one large reply into
+    // bounded pieces on the wire would give (docs/transport-reliability.md,
+    // "Splitting large replies").
+    let pieces = (0..BULK_BYTES / PIECE)
+        .map(|_| {
+            let client = bulk_caller.clone();
+            tokio::spawn(async move {
+                client
+                    .call("Bulk", serde_json::json!({ "bytes": PIECE }))
+                    .await
+                    .expect("piece reply");
+            })
+        })
+        .collect::<Vec<_>>();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    rows.push(row(
+        "small call, 64 replies of 32 KiB to another client queued",
+        small_calls(&small_caller).await,
+    ));
+    for piece in pieces {
+        piece.await.expect("piece task");
+    }
 
     let mut stuck = relay.non_reading_client("bench-host", "bench-stuck").await;
     stuck

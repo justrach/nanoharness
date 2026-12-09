@@ -25,6 +25,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 
+use crate::relay_outbox::{HostOutbox, OutboxReader, StreamKey};
 use crate::{RpcClient, RpcError, RpcService, serve_connection};
 
 /// Relay-emitted control frames. MUST byte-match the DO's `RELAY_KIND` (yes, it has a
@@ -444,7 +445,7 @@ struct VirtualConn {
 fn make_virtual_conn(
     service: Arc<dyn RpcService>,
     conn_id: String,
-    host_out: mpsc::Sender<Vec<u8>>,
+    host_out: Arc<HostOutbox>,
 ) -> VirtualConn {
     let (in_tx, in_rx) = mpsc::channel::<String>(256);
     let (srv_out_tx, mut srv_out_rx) = mpsc::channel::<String>(256);
@@ -454,7 +455,11 @@ fn make_virtual_conn(
             let header = DeviceFrameHeader::new(RPC_KIND, RPC_KIND).with_to(conn_id.clone());
             match encode_device_frame(&header, text.as_bytes()) {
                 Ok(frame) => {
-                    if host_out.send(frame).await.is_err() {
+                    // Each RPC id is its own logical stream: replies to
+                    // different calls may pass each other, one call's
+                    // frames never do (relay_outbox.rs).
+                    let stream = StreamKey::of_rpc(conn_id.as_str(), text.as_bytes());
+                    if host_out.data(stream, frame).await.is_err() {
                         break; // relay socket gone
                     }
                 }
@@ -475,16 +480,20 @@ async fn host_session(
         .await
         .map_err(|e| RpcError::Transport(format!("device room unreachable: {e}")))?;
     tracing::info!("device-room: host connected");
-    let (out_tx, out_rx) = mpsc::channel::<Vec<u8>>(256);
+    // Every client's replies share this socket: a lane queue, not a FIFO,
+    // decides what goes next (relay_outbox.rs).
+    let delivery = Arc::new(harness_sync::socket::Delivery::default());
+    let out_tx = HostOutbox::new(Some(delivery.clone()));
     let (in_tx, mut in_rx) = mpsc::channel::<Vec<u8>>(1);
-    let transport = harness_sync::socket::pump_with_timing(
+    let transport = harness_sync::socket::pump_outbox(
         ws,
-        out_rx,
+        OutboxReader(out_tx.clone()),
         in_tx,
         WsMessage::Binary,
         binary_frame,
         PING_INTERVAL,
         SILENCE_LEASE,
+        Some(delivery),
     );
     let mut conns: HashMap<String, VirtualConn> = HashMap::new();
     let dispatch = async {
@@ -512,7 +521,7 @@ async fn handle_host_frame(
     bytes: &[u8],
     conns: &mut HashMap<String, VirtualConn>,
     service: &Arc<dyn RpcService>,
-    out_tx: &mpsc::Sender<Vec<u8>>,
+    out_tx: &Arc<HostOutbox>,
     on_nudge: &NudgeHandler,
 ) {
     let (header, payload) = match decode_device_frame(bytes) {
@@ -540,7 +549,7 @@ async fn handle_host_frame(
             let reply = DeviceFrameHeader::new(ECHO_KIND, ECHO_KIND).with_to(from);
             match encode_device_frame(&reply, &payload) {
                 Ok(frame) => {
-                    let _ = out_tx.send(frame).await;
+                    out_tx.control(frame);
                 }
                 Err(err) => tracing::error!(error = %err, "device-room: echo encode failed"),
             }
@@ -564,7 +573,7 @@ async fn handle_host_frame(
                         &DeviceFrameHeader::new(&nudge.chat_id, "nudgeAck"),
                         &payload,
                     ) {
-                        let _ = out_tx.send(frame).await;
+                        out_tx.control(frame);
                     }
                 }
             }
@@ -589,7 +598,7 @@ async fn handle_host_frame(
         conns.remove(&from);
         let reply = DeviceFrameHeader::new(RPC_KIND, RELAY_KIND).with_to(from);
         if let Ok(frame) = encode_device_frame(&reply, br#"{"error":"peer_unavailable"}"#) {
-            let _ = out_tx.send(frame).await;
+            out_tx.control(frame);
         }
     }
 }
@@ -1320,6 +1329,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_full_virtual_queue_does_not_delay_a_healthy_peer_or_liveness() {
+        use harness_sync::socket::Outbox;
         struct Echo;
         #[async_trait]
         impl RpcService for Echo {
@@ -1338,7 +1348,8 @@ mod tests {
         }
         let service: Arc<dyn RpcService> = Arc::new(Echo);
         let on_nudge: NudgeHandler = Arc::new(|id| id == "chat");
-        let (out, mut replies) = mpsc::channel(8);
+        let out = HostOutbox::new(None);
+        let mut replies = OutboxReader(out.clone());
         let (full, _held) = mpsc::channel(1);
         full.try_send(String::new()).unwrap();
         let mut conns = HashMap::from([("slow".into(), VirtualConn { in_tx: full })]);
@@ -1378,7 +1389,7 @@ mod tests {
             handle_host_frame(&nudge, &mut conns, &service, &out, &on_nudge).await;
             let mut kinds = Vec::new();
             for _ in 0..4 {
-                let (h, p) = decode_device_frame(&replies.recv().await.unwrap()).unwrap();
+                let (h, p) = decode_device_frame(&replies.next().await.unwrap()).unwrap();
                 match h.k.as_str() {
                     RELAY_KIND => {
                         assert_eq!(h.to.as_deref(), Some("slow"));
