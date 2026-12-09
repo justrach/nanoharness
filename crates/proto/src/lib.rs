@@ -13,6 +13,7 @@ pub mod entities;
 pub mod file_mentions;
 pub mod graff_worktree;
 pub mod invocation;
+pub mod mcp_paste;
 pub mod mcp_servers;
 pub mod motion;
 pub mod peer_mail;

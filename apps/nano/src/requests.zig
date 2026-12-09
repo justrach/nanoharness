@@ -190,6 +190,32 @@ pub fn mcpAppCallTool(server: []const u8, tool: []const u8, app_session_id: []co
     return .{ .method = "McpAppCallTool", .params = .{ .serverName = server, .toolName = tool, .appSessionId = app_session_id, .arguments = arguments } };
 }
 
+// ── MCP servers: Add server and Remove ──────────────────────────────
+// The person's own engine only (never an agent's token, never relayed): a
+// paste carries secrets. The page never parses a paste; the engine replies
+// with a masked preview and its `previewId`, and Add sends only that id.
+
+/// Where an add is saved or a remove deletes from: the project's
+/// `.mcp.json`, or the user's `~/.codegraff/mcp.json`.
+pub const McpScope = enum { project, user };
+
+/// Reads `text` (a URL, a command line or JSON). `name` names a paste of
+/// one server; `cwd` is the page's project, which also counts for names
+/// already in use at user level.
+pub fn previewMcpServer(text: []const u8, name: ?[]const u8, scope: McpScope, cwd: ?[]const u8) Request(struct { text: []const u8, name: ?[]const u8, scope: McpScope, cwd: ?[]const u8 }) {
+    return .{ .method = "PreviewMcpServer", .params = .{ .text = text, .name = name, .scope = scope, .cwd = cwd } };
+}
+
+/// Writes exactly the preview the engine showed.
+pub fn addMcpServer(preview_id: []const u8) Request(struct { previewId: []const u8 }) {
+    return .{ .method = "AddMcpServer", .params = .{ .previewId = preview_id } };
+}
+
+/// Deletes one server from the scope's file; the reply is the whole list.
+pub fn removeMcpServer(name: []const u8, scope: McpScope, cwd: ?[]const u8) Request(struct { name: []const u8, scope: McpScope, cwd: ?[]const u8 }) {
+    return .{ .method = "RemoveMcpServer", .params = .{ .name = name, .scope = scope, .cwd = cwd } };
+}
+
 /// A host's update status, as a stream (settings/devices/updates.rs).
 pub fn updateStatus(target: []const u8) Request(struct { targetDeviceId: []const u8 }) {
     return .{ .method = "UpdateStatus", .params = .{ .targetDeviceId = target } };

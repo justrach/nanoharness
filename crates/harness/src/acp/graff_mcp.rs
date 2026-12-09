@@ -49,6 +49,33 @@ pub async fn mcp_command(
     Ok(cmd)
 }
 
+/// A ready-to-spawn `graff mcp add - [--everywhere]` run in `cwd`: the
+/// servers come as `{"mcpServers":{…}}` JSON on stdin, so no secret is ever
+/// on a command line, where `ps` shows it. `everywhere` saves to the user's
+/// `~/.codegraff/mcp.json`; else graff saves to `./.mcp.json` in `cwd`.
+///
+/// Nothing else follows `-`: graff 0.302.74 takes an unknown flag after
+/// `add` as the command to save. Its own builder, so `VERBS` (what the
+/// page's other controls may launch) never includes `add`.
+pub async fn mcp_add_command(
+    everywhere: bool,
+    cwd: Option<&Path>,
+) -> Result<Command, HarnessError> {
+    let (program, _) = super::AcpHarness::graff().resolve_program(false).await?;
+    let mut cmd = Command::new(&program);
+    crate::apply_run_environment(&mut cmd, None);
+    crate::compose_child_path(&mut cmd, &program);
+    cmd.arg("mcp").arg("add").arg("-");
+    if everywhere {
+        cmd.arg("--everywhere");
+    }
+    if let Some(dir) = cwd {
+        cmd.current_dir(dir);
+    }
+    cmd.env("NO_COLOR", "1");
+    Ok(cmd)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

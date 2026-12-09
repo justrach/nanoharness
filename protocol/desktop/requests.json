@@ -103,6 +103,10 @@
     {"name": "list an MCP server's apps", "method": "McpAppList", "stream": false, "params": {"serverName":"parity-apps","cwd":"$DIR"}},
     {"name": "open an MCP app from its tool row", "method": "McpAppFetchResource", "stream": false, "params": {"serverName":"parity-apps","resourceUri":"ui://parity-apps/board.html","cwd":"$DIR","chatId":"chat-parity","toolCallId":"call-parity"}},
     {"name": "open an MCP app from Settings", "method": "McpAppFetchResource", "stream": false, "params": {"serverName":"parity-apps","resourceUri":"ui://parity-apps/board.html","cwd":"$DIR"}},
-    {"name": "call an MCP app's tool", "method": "McpAppCallTool", "stream": false, "params": {"serverName":"parity-apps","toolName":"show_board","appSessionId":"parity-app-session"}}
+    {"name": "call an MCP app's tool", "method": "McpAppCallTool", "stream": false, "params": {"serverName":"parity-apps","toolName":"show_board","appSessionId":"parity-app-session"}},
+    {"name": "preview an MCP server to add", "method": "PreviewMcpServer", "stream": false, "params": {"text":"https://mcp.example.test/sse","scope":"project","cwd":"$DIR"}},
+    {"name": "preview a named MCP server for every project", "method": "PreviewMcpServer", "stream": false, "params": {"text":"{\"command\":\"acme-parity\"}","name":"parity-docs","scope":"user"}},
+    {"name": "add a previewed MCP server", "method": "AddMcpServer", "stream": false, "params": {"previewId":"parity-preview"}},
+    {"name": "remove an MCP server", "method": "RemoveMcpServer", "stream": false, "params": {"name":"parity-docs","scope":"project","cwd":"$DIR"}}
   ]
 }
