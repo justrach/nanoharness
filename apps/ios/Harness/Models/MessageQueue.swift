@@ -250,24 +250,62 @@ extension MessageQueue {
     static func composerDelivery(turnRunning: Bool, hasAttachments: Bool,
                                  hostSupportsActions: Bool, hostOnline: Bool,
                                  agentSteers: Bool, holdForTurnEnd: Bool) -> ComposerDelivery {
-        // STUB (#432): today's behaviour. Every mid-turn send queues and the
-        // chip shows the preference whatever steering can do.
-        ComposerDelivery(action: turnRunning ? .queue : .send, steerBlock: nil,
-                         chipLabel: holdForTurnEnd ? "Queue" : "Steer",
-                         accessibilityLabel: turnRunning ? "Queue message" : "Send message",
-                         notice: nil)
+        // The draft as the row it would become: #449's row rule decides.
+        let draft = QueuedMessage(id: "draft", text: "draft",
+                                  attachments: hasAttachments ? ["draft"] : [])
+        let steers = !holdForTurnEnd && canSteer(draft, supportsActions: hostSupportsActions,
+                                                 supportsSteering: hostOnline && agentSteers,
+                                                 pending: false)
+        let chip = steers ? "Steer" : "Queue"
+        guard turnRunning else {
+            return ComposerDelivery(action: .send, steerBlock: nil, chipLabel: chip,
+                                    accessibilityLabel: "Send message", notice: nil)
+        }
+        if steers {
+            return ComposerDelivery(action: .steer, steerBlock: nil, chipLabel: chip,
+                                    accessibilityLabel: "Steer message", notice: nil)
+        }
+        // Queue was chosen: waiting is what the user asked for.
+        let block: ComposerSteerBlock? = holdForTurnEnd ? nil
+            : hasAttachments ? .attachments
+            : !hostSupportsActions ? .hostOutdated
+            : !hostOnline ? .hostOffline
+            : .agent
+        return ComposerDelivery(action: .queue, steerBlock: block, chipLabel: chip,
+                                accessibilityLabel: "Queue message",
+                                notice: block.map(composerSteerBlockNotice))
+    }
+
+    /// Why a chosen Steer waits, in the composer's words.
+    static func composerSteerBlockNotice(_ block: ComposerSteerBlock) -> String {
+        switch block {
+        case .attachments:
+            return "Steer takes text only, so this message will wait for the turn to end."
+        case .hostOutdated:
+            return "Update the chat host to steer. This message will wait for the turn to end."
+        case .hostOffline:
+            return "The chat host is offline, so this message will wait for the turn to end."
+        case .agent:
+            return "This agent can’t take a message mid-turn, so this one will wait for the turn to end."
+        }
     }
 
     /// Reads the host's answer to the composer's steer. `acknowledged` is
     /// nil when the call failed (refused with an error, or unreachable);
     /// `rowStillQueued` is whether the row is still in this phone's queue.
     static func composerSteerOutcome(acknowledged: Bool?, rowStillQueued: Bool) -> ComposerSteerOutcome {
-        .keptQueued  // STUB (#432)
+        if acknowledged == true { return .steered }
+        // Not taken as a steer: if the row left the queue, the host's drain
+        // already sent it as the next turn.
+        return rowStillQueued ? .keptQueued : .delivered
     }
 
     /// What the composer says after a steer; nil when nothing needs saying.
     static func composerSteerNotice(_ outcome: ComposerSteerOutcome) -> String? {
-        nil  // STUB (#432)
+        switch outcome {
+        case .steered, .delivered: return nil
+        case .keptQueued: return "The host didn’t take the steer. Your message is queued for when the turn ends."
+        }
     }
 }
 
@@ -297,15 +335,46 @@ extension MessageQueue {
     /// Reads the host's answer to `FinishQueuedMessageEdit(cancel)` sent when
     /// the Attachments editor closed without saving.
     static func leaseRelease(_ result: QueueEditFinishResult) -> QueueLeaseReleaseOutcome {
-        // STUB (#438): today's behaviour. The result is ignored and the row
-        // reads as released.
-        QueueLeaseReleaseOutcome(row: .released, notice: nil, offersRetry: false)
+        switch result {
+        case .finished:
+            return QueueLeaseReleaseOutcome(row: .released, notice: nil, offersRetry: false)
+        case .unavailable:
+            // No answer: the host may still hold the row for this phone until
+            // the lease expires into review.
+            return QueueLeaseReleaseOutcome(
+                row: .held,
+                notice: "The chat host didn’t confirm it let the queued message go. Retry, or it will need review before it sends.",
+                offersRetry: true)
+        case .conflict:
+            return QueueLeaseReleaseOutcome(
+                row: .held,
+                notice: "The chat host didn’t release the queued message. Retry, or review it in the queue.",
+                offersRetry: true)
+        case .lost:
+            return QueueLeaseReleaseOutcome(
+                row: .hostDecides,
+                notice: "Edit protection changed on the chat host. Check the message in the queue.",
+                offersRetry: false)
+        case .missing:
+            return QueueLeaseReleaseOutcome(row: .gone, notice: "That queued message is no longer available.",
+                                            offersRetry: false)
+        }
     }
 
     /// The status a queue row shows in place of its text; nil shows the text.
     static func rowStatus(_ item: QueuedMessage, editingHere: Bool, pending: Bool,
                           releaseUnconfirmed: Bool) -> String? {
-        nil  // STUB (#438)
+        if pending { return "Updating…" }
+        if editingHere { return "Editing below" }
+        switch item.deliveryGate {
+        case .editing(let owner, _):
+            // The host still holds it for the lease this phone couldn't give back.
+            return releaseUnconfirmed ? "Release not confirmed" : "Editing on \(owner)"
+        case .reviewRequired:
+            return "Needs review"
+        case nil:
+            return nil
+        }
     }
 }
 
@@ -322,24 +391,57 @@ struct QueueLeaseReleaseState: Equatable, Sendable {
 
     /// Record the host's answer to a release (the first on close, or a retry).
     mutating func record(_ result: QueueEditFinishResult, releasing lease: QueueEditLease) {
-        // STUB (#438)
+        let outcome = MessageQueue.leaseRelease(result)
+        if outcome.row == .held {
+            self.lease = lease
+            notice = outcome.notice
+            return
+        }
+        // An answer about another lease leaves the one kept here alone.
+        if let kept = self.lease, kept.leaseId != lease.leaseId { return }
+        self.lease = nil
+        notice = outcome.notice
     }
 
     /// The lease to reopen the Attachments editor on for `rowId`, instead of
     /// asking the host for a new one it would refuse while this one holds.
     func lease(toReopen rowId: String) -> QueueEditLease? {
-        nil  // STUB (#438)
+        lease?.rowId == rowId ? lease : nil
     }
 
     /// Whether `rowId`'s release is still unconfirmed.
     func releaseUnconfirmed(for rowId: String) -> Bool {
-        false  // STUB (#438)
+        lease?.rowId == rowId
     }
 
     /// Follow the host's projection: keep the lease only while the row is
     /// still held for this device (editing or review); drop it when the
     /// row is gone, free, or held for another device.
     mutating func reconcile(with queue: [QueuedMessage], ownDeviceId: String) {
-        // STUB (#438)
+        guard let kept = lease else { return }
+        let heldHere: Bool = {
+            switch queue.first(where: { $0.id == kept.rowId })?.deliveryGate {
+            case .editing(let owner, _): return owner == ownDeviceId
+            case .reviewRequired(let owner): return owner == ownDeviceId
+            case nil: return false
+            }
+        }()
+        guard !heldHere else { return }
+        lease = nil
+        notice = nil
+    }
+
+    /// The editor reopened on the kept lease: it is the editor's again, and
+    /// its close or save answers for it.
+    mutating func take(_ taken: QueueEditLease) {
+        guard lease?.leaseId == taken.leaseId else { return }
+        lease = nil
+        notice = nil
+    }
+
+    /// Drop a notice that offers nothing to retry, once the user moves on.
+    mutating func clearNotice() {
+        guard lease == nil else { return }
+        notice = nil
     }
 }

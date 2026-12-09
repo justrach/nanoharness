@@ -163,6 +163,9 @@ tests in `crates/engine/tests/message_queue.rs`.
 | CS-15 | Turn ends between tap and steer; the host's drain already sent the row | `.delivered`; no error | store | `testATurnThatEndedFirstDeliversTheMessageWithoutAnError` |
 | CS-16 | Taps again while the steer is on its way | Second call asks nothing (nil); one RPC in all | store | `testASecondTapWhileTheSteerIsOnItsWayAsksNothingMore` |
 | CS-17 | Steer for a missing row or a row with attachments | nil; the host is never called | store | `testRowsThatCannotSteerAreNeverSentToTheHost` |
+| CS-18 | Steers a just-queued row that hasn't reached the host yet (`sent: false`), and the host takes it on a retry | Asked again; `.steered`; only `SteerQueuedMessageNow` | store | `ComposerSteerRaceTests.testASteerThatBeatsItsRowToTheHostIsAskedAgain` |
+| CS-19 | The host keeps answering `sent: false`, or the row leaves the queue between asks | Stops after its retries (`.keptQueued`, refused notice), or at once when the row is gone (`.delivered`) | store | `testItStopsAskingWhenTheTriesRunOutOrTheRowLeaves` |
+| CS-20 | The host answers the steer with an error | Not retried; `.keptQueued`; nothing pending | store | `testAnErrorIsNotRetried` |
 | CS-P1 | The `composerDelivery` table (13 cases, reason order included) | Matches the vector | vector | `ParityTests.testComposerDeliveryMatchesTheVector` |
 | CS-P2 | The `composerSteerOutcome` table | Matches the vector | vector | `ParityTests.testComposerSteerOutcomeMatchesTheVector` |
 | CS-P3 | New copy | Every contract string is a literal in the SwiftUI sources | vector | `ParityTests.testEveryContractStringIsInTheSwiftSource` |
@@ -194,6 +197,31 @@ tests in `crates/engine/tests/message_queue.rs`.
   Attachments editor holds a demo lease and the local row shows the host's
   `.editing` gate for this phone; each release on close answers `.unavailable`;
   **Retry release** answers `.finished` and clears the gate.
+
+## Implementer's notes
+
+- **The steer can beat its row to the host.** The phone writes the row into
+  the doc (it reaches the host through the chat room) and sends the steer over
+  the relay; the host answers `sent: false` for a row it hasn't read yet. The
+  composer calls `SessionStore.steerJustQueuedRow`, which asks again after
+  0.3 s, 0.7 s and 1.5 s while the row is still queued and ungated here, then
+  reads the last answer through `steerComposerRow` as before (CS-18 … CS-20).
+  An error is never retried. `steerComposerRow` itself still asks once.
+- **The agent's answer is cached per chat, host and agent**
+  (`ComposerQueueMemory.agentSteers`) and asked once each time a turn starts
+  on a host that advertises queue actions, so the composer knows it before
+  anything is queued, with no call per keystroke. The queue rows' Steer reads
+  the same answer.
+- **The kept lease outlives the composer view** (`ComposerQueueMemory.leaseReleases`,
+  per chat): closing the chat closes the editor, and the release's answer
+  still lands where the chat's composer finds it when it comes back.
+- Reopening the editor takes the kept lease out of the state (`take`) and
+  renews it once; its close or save then answers for it. Attachments stays
+  enabled on the row only while the host shows the `.editing` gate for this
+  phone and the lease is kept; after expiry into review the row reads
+  "Needs review" and Attachments is off, but Retry release stays.
+- A notice with nothing to retry (lease lost, row gone) clears on the next
+  send or Attachments edit (`clearNotice`).
 
 ## Not covered, and why
 

@@ -64,8 +64,23 @@ is known) and queues for everything else (`defaultFollowUpFor` in
 is working chooses Queue or Steer independently of the Enter/Cmd/Ctrl+Enter submit
 preference. Each queued row offers Edit, Steer, Remove and **Send now**, which interrupts
 the turn and sends that row. When steering is unavailable, the
-effective action is Queue and the composer explains why. iOS holds active-turn
-messages until turn end and has no Queue/Steer preference.
+effective action is Queue and the composer explains why. On iOS the composer's
+Steer / Queue chip does the same (`MessageQueue.composerDelivery`): Steer queues
+the message, then asks the host to steer that row (`SteerQueuedMessageNow`),
+asking again for a moment if the steer reaches the host before the row does.
+When steering can't happen (attachments, an outdated or offline host, an agent
+that doesn't steer at a step boundary), the chip and the send button say Queue
+and a notice says why. The phone asks the host's catalog whether the agent
+steers once when a turn starts, not per keystroke.
+
+Closing the iOS Attachments editor without saving cancels its lease. If the
+host doesn't confirm (unreachable, or a conflict), the phone keeps the lease:
+the row reads **Release not confirmed**, a notice offers **Retry release**, and
+reopening Attachments on that row uses the kept lease instead of asking for a
+new one the host would refuse. The kept lease follows the host's projection
+and is dropped once the row is free, gone or another device's. The host's
+cancel also accepts the lease after it expires into review, so Retry clears a
+review too.
 
 With Enter-to-send and text in the composer, Ctrl+Enter (Cmd+Enter on macOS)
 uses the opposite follow-up behaviour for one message while a turn is active;

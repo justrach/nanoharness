@@ -19,6 +19,9 @@ struct QueuePanel: View {
     var onAction: (QueuedMessage, QueueAction) -> Void
     /// Open the Attachments editor on a row; nil hides the action.
     var onAttachments: ((QueuedMessage) -> Void)? = nil
+    /// The row whose closed Attachments editor this phone couldn't confirm
+    /// it released (#438): the host still holds it for this phone.
+    var heldLeaseRowId: String? = nil
 
     @State private var dragging: String?
     @State private var attachmentSteerNotice: AttachmentSteerNotice?
@@ -78,18 +81,10 @@ struct QueuePanel: View {
 
     private func row(_ item: QueuedMessage, index: Int, count: Int) -> some View {
         let editing = editingId == item.id
-        let displayText: String = {
-            if store.queueActionsPending.contains(item.id) { return "Updating…" }
-            if editing { return "Editing below" }
-            switch item.deliveryGate {
-            case .editing(let owner, _): return "Editing on \(owner)"
-            case .reviewRequired: return "Needs review"
-            case nil:
-                return MessageQueue.oneLine(
-                    MessageQueue.visibleText(item.text, attachments: item.attachments)
-                )
-            }
-        }()
+        let displayText = MessageQueue.rowStatus(
+            item, editingHere: editing, pending: store.queueActionsPending.contains(item.id),
+            releaseUnconfirmed: heldLeaseRowId == item.id
+        ) ?? MessageQueue.oneLine(MessageQueue.visibleText(item.text, attachments: item.attachments))
         let sources = AppshotContext.presentations(item.text)
         let sourceNames = item.attachments.map { sources[$0].map { "\($0.appName) Appshot" } ?? "Image" }
         let content = HStack(spacing: 0) {
@@ -170,6 +165,13 @@ struct QueuePanel: View {
             if case .editing = item.deliveryGate { return !editing }
             return false
         }()
+        // The host still holds this row for the lease this phone kept: the
+        // Attachments editor reopens on it rather than asking for another.
+        let reopensHeldLease: Bool = {
+            guard heldLeaseRowId == item.id, !pending,
+                  case .editing(let owner, _) = item.deliveryGate else { return false }
+            return owner == store.deviceId
+        }()
         return HStack(spacing: 0) {
             iconButton(editing ? Image(systemName: "xmark") : glyph("queue-edit"),
                        label: editing ? "Stop editing" : "Edit",
@@ -197,7 +199,7 @@ struct QueuePanel: View {
                         attachmentSteerNotice = nil
                         onAttachments(item)
                     }
-                    .disabled(gated || editingId != nil)
+                    .disabled((gated && !reopensHeldLease) || editingId != nil)
                 }
                 Button("Move up", systemImage: "chevron.up") { store.moveQueued(id: item.id, by: -1) }
                     .disabled(index == 0 || gated)
