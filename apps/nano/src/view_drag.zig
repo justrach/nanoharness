@@ -5,6 +5,7 @@
 //! the session in a new pane that way. The row rides under the pointer.
 const std = @import("std");
 const nanoui = @import("nanoui");
+const haptic = @import("haptic_drags.zig");
 const ui = nanoui.ui;
 const theme = @import("theme.zig");
 const kit = @import("view_kit.zig");
@@ -112,13 +113,39 @@ pub fn update(c: *ui.Context, a: *App) void {
     if (!d.active and c.input.down) {
         const dx = c.input.mouse.x - d.origin.x;
         const dy = c.input.mouse.y - d.origin.y;
-        if (dx * dx + dy * dy >= threshold * threshold) d.active = true;
+        if (dx * dx + dy * dy >= threshold * threshold) {
+            d.active = true;
+            haptic.beginSessionDrag(&a.haptic);
+        }
     }
     if (!d.active) return;
     const visible = sidebar.visiblePins(a, c.alloc());
     var from_pins = false;
     for (visible) |p| from_pins = from_pins or std.mem.eql(u8, p, d.id.items);
-    d.target = targetAt(a, c.input.mouse, from_pins, visible.len);
+    // The slot shown holds within a few points of its edges, and the
+    // trackpad ticks as a new one is taken (`haptic_drags.zig`).
+    const p = c.input.mouse;
+    const b = haptic.slot_band;
+    var around: [4]?haptic.SlotId = undefined;
+    for ([_]ui.Point{ .{ .x = p.x, .y = p.y - b }, .{ .x = p.x, .y = p.y + b }, .{ .x = p.x - b, .y = p.y }, .{ .x = p.x + b, .y = p.y } }, &around) |q, *out|
+        out.* = slotId(targetAt(a, q, from_pins, visible.len));
+    const held = haptic.holdSlot(slotId(d.target), slotId(targetAt(a, p, from_pins, visible.len)), &around);
+    d.target = pinsTarget(held);
+    if (haptic.slot(&a.haptic, held, .drag)) |pat| haptic.fire(a, pat);
+}
+
+fn slotId(t: ?pins.Target) ?haptic.SlotId {
+    return switch (t orelse return null) {
+        .pinned => |i| .{ .pinned = i },
+        .regular => .regular,
+    };
+}
+
+fn pinsTarget(t: ?haptic.SlotId) ?pins.Target {
+    return switch (t orelse return null) {
+        .pinned => |i| .{ .pinned = i },
+        .regular => .regular,
+    };
 }
 
 /// Dropped in the sidebar: the pins as `pins.dropPins` has them, written
@@ -173,10 +200,13 @@ pub fn overlay(c: *ui.Context, a: *App, k: theme.Colors) void {
     const x0 = a.view.sidebar_width + a.view.seam_inset;
     var buf: [2]Zone = undefined;
     const targets = if (a.view.settings_open) buf[0..0] else zones(a, x0, transcript_view.contentWidth(c, a), c.size.h, &buf);
-    var over: ?Zone = null;
-    for (targets) |z| if (z.rect.contains(c.input.mouse)) {
-        over = z;
-    };
+    // The target under the pointer holds a few points past its edge, and
+    // the trackpad clicks as one is entered (`haptic_drags.zig`).
+    var rects: [2]ui.Rect = undefined;
+    for (targets, 0..) |z, i| rects[i] = z.rect;
+    const zone = haptic.splitZone(&a.haptic, c.input.mouse, rects[0..targets.len], .drag);
+    if (zone.play) |pat| haptic.fire(a, pat);
+    const over: ?Zone = if (zone.over) |i| targets[i] else null;
     for (targets) |z| {
         const hot = over != null and over.?.axis == z.axis;
         var box = ui.div(c).fixed().offset(z.rect.x, z.rect.y).size(z.rect.w, z.rect.h).layer(6).center().rounded(12)

@@ -669,6 +669,8 @@ pub const App = struct {
     peers: std.ArrayList(Peer) = .empty,
     /// A split's divider being dragged.
     pane_drag: ?tabs_mod.Drag = null,
+    /// Each drag's landings, and under test what they would have played.
+    haptic: @import("haptic_drags.zig").Feel = .{},
     /// Each chat's unsent prompt by its id, and "" the new chat's while a
     /// chat shows (app_drafts.zig).
     drafts: std.StringHashMapUnmanaged([]u8) = .empty,

@@ -1077,6 +1077,172 @@ test "a drag released off the targets does nothing, and isn't a click" {
 
 const tabs_axis = @import("tabs.zig").Axis;
 
+const Pattern = @import("haptic_drags.zig").Pattern;
+
+/// The split's divider grip: the point between the panes where the
+/// pointer turns to the left-right resize cursor.
+fn dividerGrip(h: *Harness, y: f32) !ui.Point {
+    var x: f32 = 560;
+    while (x < 900) : (x += 2) {
+        h.t.moveTo(x, y);
+        if (h.t.ctx.cursor == .resize_left_right) return .{ .x = x, .y = y };
+    }
+    return error.NoDivider;
+}
+
+/// Two chats side by side, evenly.
+fn splitTwo(h: *Harness) !void {
+    h.a.splitOpening(.horizontal, "b");
+    h.t.settle(1);
+    const s = h.a.tabs.layout() orelse return error.NoSplit;
+    try testing.expectApproxEqAbs(@as(f32, 0.5), s.shares.items[0], 1e-4);
+}
+
+test "haptic: dragging a split's divider onto the half clicks once, sits there, and stays there on release" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    try splitTwo(&h);
+    const g = try dividerGrip(&h, 400);
+    const w = h.a.view.chrome.chat_width;
+    h.a.haptic.log.clear();
+    h.t.down(g.x, g.y);
+    // Away from the half, then back within 3% of it.
+    h.t.move(g.x + 0.1 * w, g.y);
+    try testing.expectEqual(@as(usize, 0), h.a.haptic.log.slice().len);
+    h.t.move(g.x + 0.012 * w, g.y);
+    try testing.expectEqualSlices(Pattern, &.{.alignment}, h.a.haptic.log.slice());
+    // It sits on the half while near it: the pill says so.
+    try testing.expect(h.t.hasText("50% \u{00b7} 50%"));
+    h.t.move(g.x + 0.02 * w, g.y);
+    h.t.move(g.x - 0.01 * w, g.y);
+    try testing.expectEqual(@as(usize, 1), h.a.haptic.log.slice().len);
+    h.t.up();
+    h.t.settle(0.5);
+    try testing.expectApproxEqAbs(@as(f32, 0.5), h.a.tabs.layout().?.shares.items[0], 1e-6);
+    try testing.expectEqual(@as(usize, 1), h.a.haptic.log.slice().len);
+}
+
+test "haptic: a divider dragged to its end clicks once, generic; past it, nothing more" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    try splitTwo(&h);
+    const g = try dividerGrip(&h, 400);
+    h.a.haptic.log.clear();
+    h.t.down(g.x, g.y);
+    h.t.move(g.x - 200, g.y);
+    h.t.move(g.x - 2000, g.y);
+    h.t.move(g.x - 2100, g.y);
+    try testing.expectEqualSlices(Pattern, &.{.generic}, h.a.haptic.log.slice());
+    h.t.up();
+}
+
+test "haptic: with Haptic feedback off, a divider landing plays nothing" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    h.a.settings.set(.haptics_enabled, false);
+    try splitTwo(&h);
+    const g = try dividerGrip(&h, 400);
+    const w = h.a.view.chrome.chat_width;
+    h.a.haptic.log.clear();
+    h.t.down(g.x, g.y);
+    h.t.move(g.x + 0.1 * w, g.y);
+    h.t.move(g.x, g.y);
+    h.t.move(g.x - 2000, g.y);
+    h.t.up();
+    try testing.expectEqual(@as(usize, 0), h.a.haptic.log.slice().len);
+}
+
+test "haptic: a session dragged onto a split target clicks once per target, not while moving inside it" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    h.a.haptic.log.clear();
+    const beta = h.t.findText("Beta") orelse return error.NoRow;
+    h.t.moveTo(beta.x + 4, beta.y + 4);
+    h.t.ctx.pointerDown();
+    h.t.frame();
+    h.t.ctx.input.mouse = .{ .x = 700, .y = 300 };
+    h.t.frame();
+    try testing.expectEqual(@as(usize, 0), h.a.haptic.log.slice().len);
+    // Onto "Open to the right", around in it, then onto "Open below".
+    for ([_]ui.Point{ .{ .x = 1100, .y = 400 }, .{ .x = 1090, .y = 420 }, .{ .x = 1120, .y = 300 } }) |p| {
+        h.t.ctx.input.mouse = p;
+        h.t.frame();
+    }
+    try testing.expectEqualSlices(Pattern, &.{.alignment}, h.a.haptic.log.slice());
+    h.t.ctx.input.mouse = .{ .x = 600, .y = 700 };
+    h.t.frame();
+    try testing.expectEqualSlices(Pattern, &.{ .alignment, .alignment }, h.a.haptic.log.slice());
+    h.t.ctx.pointerUp();
+    h.t.frame();
+    h.t.settle(1);
+    try testing.expectEqual(@as(usize, 2), h.a.haptic.log.slice().len);
+}
+
+/// Below the first pin's middle by more than the slot's band (a point
+/// within it keeps the slot above: the hysteresis).
+fn wellBelowFirstPinsMiddle(h: *Harness) ui.Point {
+    const r = h.a.view.pin_rows.?;
+    const slot = @import("view_sidebar.zig").row_slot;
+    return .{ .x = r.x + 20, .y = r.y + 4 + (slot - 2) / 2 + 3 * @import("haptic_drags.zig").slot_band };
+}
+
+test "haptic: a session dragged into the pins ticks once per slot it takes" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    try dragRow(&h, "Beta", pinnedHeader);
+    h.a.haptic.log.clear();
+    // Alpha: from its own section (quiet), into the pins (a tick), just
+    // past the first pin's middle (held: quiet), clearly past it (a tick),
+    // back to Sessions (a tick).
+    const r = sessionText(&h, "Alpha") orelse return error.NoRow;
+    h.t.moveTo(r.x + 4, r.y + 4);
+    h.t.ctx.pointerDown();
+    h.t.frame();
+    h.t.ctx.input.mouse = .{ .x = r.x + 4, .y = r.y + 14 };
+    h.t.frame();
+    h.t.frame();
+    try testing.expectEqual(@as(usize, 0), h.a.haptic.log.slice().len);
+    // belowFirstPin is within the band of the first pin's middle: the
+    // slot above holds, and it doesn't tick.
+    inline for (.{ pinnedHeader, belowFirstPin, wellBelowFirstPinsMiddle, sessionsHeader }) |to| {
+        h.t.ctx.input.mouse = to(&h);
+        h.t.frame();
+        h.t.frame();
+    }
+    try testing.expectEqualSlices(Pattern, &.{ .level_change, .level_change, .level_change }, h.a.haptic.log.slice());
+    h.t.ctx.pointerUp();
+    h.t.frame();
+    h.t.settle(1);
+}
+
+test "haptic: a click, a hover and a drag that lands nowhere play nothing" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    h.a.haptic.log.clear();
+    const beta = h.t.findText("Beta") orelse return error.NoRow;
+    h.t.click(beta.x + 4, beta.y + 4);
+    h.t.settle(1);
+    try splitTwo(&h);
+    _ = try dividerGrip(&h, 400);
+    // Off the targets and back to where it began.
+    const r = sessionText(&h, "Alpha") orelse return error.NoRow;
+    h.t.moveTo(r.x + 4, r.y + 4);
+    h.t.ctx.pointerDown();
+    h.t.frame();
+    h.t.ctx.input.mouse = .{ .x = 700, .y = 300 };
+    h.t.frame();
+    h.t.ctx.pointerUp();
+    h.t.frame();
+    h.t.settle(1);
+    try testing.expectEqual(@as(usize, 0), h.a.haptic.log.slice().len);
+}
+
 /// Presses on `from`, moves (past the drag threshold) to what `to` gives
 /// once the drag has laid the sidebar out, and lets go.
 fn dragRow(h: *Harness, from: []const u8, comptime to: fn (*Harness) ui.Point) !void {
