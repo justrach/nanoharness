@@ -1097,7 +1097,8 @@ test "deep interface light mode selection paints a visible wash and copies exact
     const rect = h.t.findText("First synthetic paragraph.") orelse return error.TextMissing;
     var wash = false;
     for (h.t.instances.items) |instance| {
-        if (@abs(instance.color[3] - 0.28) < 0.001 and instance.rect[0] >= rect.x and instance.rect[1] >= rect.y - 1 and instance.rect[1] <= rect.y + rect.h and instance.rect[2] > 10) wash = true;
+        const sel_a = @import("theme.zig").colors(false).selection.a;
+        if (@abs(instance.color[3] - sel_a) < 0.02 and instance.rect[0] >= rect.x and instance.rect[1] >= rect.y - 1 and instance.rect[1] <= rect.y + rect.h and instance.rect[2] > 10) wash = true;
     }
     try testing.expect(wash);
     try h.snap("deep-light-selection-179");

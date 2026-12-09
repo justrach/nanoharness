@@ -136,7 +136,7 @@ validated canonical URL for the selected item.
 
 ### Transcript PR and issue links
 
-**Settings → General → Links & browsing → Open GitHub links in Harness**
+**Settings → General → Links & browsing → Open GitHub links in CodeGraff**
 controls the default click destination (on by default, saved per desktop).
 Turn it off to use the default browser. The link menu's explicit **Open in
 Harness** still opens the native panel regardless of the preference. Search

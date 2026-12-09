@@ -46,11 +46,24 @@ test "a linked agent stays visible and opens its transcript without changing the
         \\ {"id":"read","kind":"tool","resolved":true,"call":{"kind":"readFile","path":"synthetic.zig"}},
         \\ {"id":"spawn","kind":"tool","resolved":true,"subagentRef":"synthetic-parent--sub--spawn","subagentStatus":"running","call":{"kind":"unknown","name":"Agent: Audit synthetic links"}}]}]}
     );
-    // The whole Agent row is the link, including its original bot icon,
-    // not only the task-title text. The label is 16 points right of it.
+    // The whole subagent row is the link, not only the task-title text.
+    // Amended for the activity card (docs/test-plans/activity-card.md): the
+    // row reads "Ran subagent Audit synthetic links" with its open
+    // affordance (an arrow) at the right; a click in the row's inset, left
+    // of the verb, opens it.
     try testing.expect(h.t.hasText("Audit synthetic links"));
-    const label = h.t.findText("Agent") orelse return error.MissingAgentLabel;
-    h.t.click(label.x - 16, label.y + label.h / 2);
+    const verb = h.t.findText("Ran subagent") orelse h.t.findText("Running subagent") orelse return error.MissingAgentLabel;
+    const title = h.t.findText("Audit synthetic links").?;
+    try testing.expect(@abs((verb.y + verb.h / 2) - (title.y + title.h / 2)) < 2 and verb.x < title.x);
+    var affordance = false;
+    for (h.t.ctx.nodes.items) |node| switch (node.content) {
+        .image => if (node.rect.x > title.x + title.w and @abs((node.rect.y + node.rect.h / 2) - (title.y + title.h / 2)) < 3) {
+            affordance = true;
+        },
+        else => {},
+    };
+    try testing.expect(affordance);
+    h.t.click(verb.x - 6, verb.y + verb.h / 2);
     h.t.settle(1);
     try testing.expect(h.a.panels.host_open);
     try testing.expectEqualStrings("synthetic-parent", h.a.selected.?);
@@ -183,7 +196,7 @@ test "a stray subagent ref on a command does not offer an agent surface" {
     );
     try h.t.clickText("Ran 1 command");
     h.t.settle(0.1);
-    try h.t.clickText("Run");
+    try h.t.clickText("printf synthetic");
     h.t.settle(0.1);
     try testing.expect(h.t.hasText("Synthetic command result"));
     try testing.expect(!h.a.panels.host_open);
@@ -483,7 +496,7 @@ test "command w closes the page beside the chat before the chat" {
     try testing.expectEqualStrings("synthetic-parent", h.a.selected.?);
 }
 
-test "in-app browser routes http/https URLs to justrach/browse Connected Apps and supports external handoff" {
+test "in-app browser routes loopback previews locally and public http/https URLs to justrach/browse with external handoff" {
     const browser = @import("app_browser.zig");
     const Capture = struct {
         var last_url: [256]u8 = undefined;
@@ -505,16 +518,23 @@ test "in-app browser routes http/https URLs to justrach/browse Connected Apps an
     browser.openInternalLink(&h.a, "synthetic-parent", "http://localhost:31997/preview");
     h.t.settle(0.2);
     const b = h.a.panels.tabs.items[0].browser.?;
+    const embedded_label = if (@import("builtin").os.tag == .macos)
+        "Integrated browser"
+    else
+        "The integrated browser is available on macOS.";
+    try testing.expect(b.usesEmbeddedWebView());
+    try testing.expect(h.t.hasText(embedded_label));
+
+    b.navigate("https://auth.openai.com/log-in?synthetic=1");
+    h.t.settle(0.2);
+    try testing.expect(!b.usesEmbeddedWebView());
     try testing.expect(b.native == null);
+    h.a.ensureBrowseClient().state = .waiting_browse_launch;
+    h.t.settle(0.1);
     try testing.expect(h.t.hasText("browse.app is installed — launch it to pair"));
 
     h.a.ensureBrowseClient().state = .needs_browse_install;
     h.t.settle(0.1);
-    try testing.expect(h.t.hasText("Keep your logins & passkeys with browse.app"));
-
-    b.navigate("https://auth.openai.com/log-in?synthetic=1");
-    h.t.settle(0.2);
-    try testing.expect(b.native == null);
     try testing.expect(h.t.hasText("Keep your logins & passkeys with browse.app"));
     try h.t.clickText("Open externally");
     h.t.settle(0.1);

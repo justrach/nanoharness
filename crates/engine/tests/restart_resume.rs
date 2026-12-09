@@ -20,11 +20,11 @@ use async_trait::async_trait;
 use futures::StreamExt;
 use futures::stream::BoxStream;
 
+use harness_adapters::{Harness, HarnessError, RunControls};
 use harness_doc::{
     MessagePart, MessageRole, MessageStatus, SessionCommandPayload, SessionDoc, SessionMessageEntry,
 };
 use harness_engine::{EngineCore, HarnessRegistry, RunJournal};
-use harness_adapters::{Harness, HarnessError, RunControls};
 use harness_proto::{
     AgentEvent, DoneStatus, HarnessId, Model, ReasoningLevel, RunRequest, SandboxLevel,
     SteeringMode,
@@ -1223,7 +1223,11 @@ async fn a_quit_with_background_work_running_tells_the_agent_on_the_next_boot() 
         .iter()
         .find(|r| r.prompt.contains("background work"))
         .unwrap_or_else(|| panic!("the agent was not told about its stopped work: {dispatched:?}"));
-    assert!(note.prompt.contains("Harness restarted"), "{}", note.prompt);
+    assert!(
+        note.prompt.contains("CodeGraff restarted"),
+        "{}",
+        note.prompt
+    );
     assert_eq!(note.resume.as_deref(), Some("hs-before-quit"));
 }
 

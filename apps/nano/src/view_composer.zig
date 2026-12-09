@@ -167,7 +167,11 @@ pub fn planeFill(k: theme.Colors) ui.Color {
 /// The plane's hairline, the accent at 0.55 while its field has the keys
 /// (`pill_border`).
 pub fn planeEdge(k: theme.Colors, focused: bool) ui.Color {
-    return if (focused) k.accent.alpha(0.55) else k.border;
+    if (!focused) return k.border;
+    const caret = k.caretColor();
+    // Codegraff Dark (and a snap overlay that asks) uses an opaque 2px caret ring.
+    if (@import("themes.zig").composerFocusOpaque(k)) return caret;
+    return caret.alpha(0.55);
 }
 
 /// The composer's writing plane, the one box every prompt field draws:
@@ -175,7 +179,9 @@ pub fn planeEdge(k: theme.Colors, focused: bool) ui.Color {
 /// shadow and `corner` radius. The caller sizes it and lays it out.
 pub fn plane(c: *ui.Context, k: theme.Colors, focused: bool, corner: f32) ui.Div {
     const fill = planeFill(k);
-    return kit.shadowLg(ui.div(c).bg(fill).border(planeEdge(k, focused)).borderW(1).rounded(corner).p(1)).bg(fill).clip();
+    const ring_w: f32 = @import("themes.zig").composerFocusRingPx(k);
+    const box = ui.div(c).bg(fill).border(planeEdge(k, focused)).borderW(ring_w).rounded(corner).p(1);
+    return kit.shadowLg(box).bg(fill).clip();
 }
 
 /// A one-line prompt in the compact composer's plane, for a field that
@@ -233,7 +239,7 @@ pub fn compactField(c: *ui.Context, k: theme.Colors, buffer: *ui.TextBuffer, o: 
             .line_height = line_height,
             .placeholder_color = k.muted,
             .caret = message_caret,
-            .caret_color = k.accent,
+            .caret_color = k.caretColor(),
         });
         result.focused = r.focused;
         if (r.submitted and o.send.acts) result.submitted = true;
@@ -492,7 +498,7 @@ fn input(c: *ui.Context, a: *App, k: theme.Colors, shape: Shape) void {
         .selection_mode = .prompt,
         .max_lines = if (shape == .compact) 1 else max_lines,
         .caret = message_caret,
-        .caret_color = k.accent,
+        .caret_color = k.caretColor(),
         .range_wash_context = a,
         .range_wash_provider = completionWashes,
     });

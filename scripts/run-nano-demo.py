@@ -293,7 +293,7 @@ def local_binary(value, default):
 
 
 def stage_bundle(base, nano, env, profile):
-    app = base / 'Harness Nano Demo.app'
+    app = base / 'CodeGraff Nano Demo.app'
     contents = app / 'Contents'
     macos = contents / 'MacOS'
     macos.mkdir(parents=True)
@@ -311,7 +311,7 @@ def stage_bundle(base, nano, env, profile):
     with (contents / 'Info.plist').open('wb') as file:
         plistlib.dump({
             'CFBundleIdentifier': 'com.codegraff.harness.nano-demo',
-            'CFBundleName': 'Harness Nano Demo', 'CFBundleDisplayName': 'Harness Nano Demo',
+            'CFBundleName': 'CodeGraff Nano Demo', 'CFBundleDisplayName': 'CodeGraff Nano Demo',
             'CFBundleExecutable': wrapper.name, 'CFBundlePackageType': 'APPL',
             'CFBundleShortVersionString': '1.0', 'CFBundleVersion': '1',
             'LSMinimumSystemVersion': '13.0', 'NSPrincipalClass': 'NSApplication',
@@ -386,7 +386,7 @@ def resolve_session(value):
 
 def stop_session(value):
     base, state = resolve_session(value)
-    expected = {'preview': str(base / 'Harness Nano Demo.app/Contents/MacOS/harness-nano'),
+    expected = {'preview': str(base / 'CodeGraff Nano Demo.app/Contents/MacOS/harness-nano'),
                 'engine': str(base / 'bin/harness') + ' headless'}
     for role in ('preview', 'engine'):
         stopped = stop_owned(state.get(role), expected[role])
@@ -443,7 +443,7 @@ def launch(args):
             'sharePerformanceStats': False, 'surface': 'opaque',
         })
         profile = base / 'demo.sb'
-        preview_binary = base / 'Harness Nano Demo.app/Contents/MacOS/harness-nano'
+        preview_binary = base / 'CodeGraff Nano Demo.app/Contents/MacOS/harness-nano'
         profile.write_text(sandbox_profile([engine_path, harness, preview_binary, git,
                                            base / 'bin/git']), encoding='utf-8')
         app, preview_binary = stage_bundle(base, nano, env, profile)
@@ -497,7 +497,7 @@ def launch(args):
             else:
                 raise RuntimeError('Demo bundle did not become ready; see this session\'s preview.log')
             state['status'] = 'running'
-            print('Opened Harness Nano Demo — synthetic Git, mock conversation; no live GitHub account.')
+            print('Opened CodeGraff Nano Demo — synthetic Git, mock conversation; no live GitHub account.')
             print('Stop only this demo: python3 scripts/run-nano-demo.py --stop ' + shlex.quote(str(base)))
         write_json(base / 'session.json', state)
     except BaseException:
@@ -519,7 +519,7 @@ def launch(args):
             except (OSError, ValueError):
                 pass
         if state.get('preview'):
-            stop_owned(state['preview'], str(base / 'Harness Nano Demo.app/Contents/MacOS/harness-nano'))
+            stop_owned(state['preview'], str(base / 'CodeGraff Nano Demo.app/Contents/MacOS/harness-nano'))
         raise
     finally:
         if engine is not None and (args.snapshot or state['status'] != 'running'):

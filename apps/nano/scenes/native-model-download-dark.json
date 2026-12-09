@@ -1,0 +1,37 @@
+{
+  "comment": "Settings > Agents > NanoAttention with Qwen4-35B-A3B part way through its in-app weights download, in a window and in fullscreen, in Codegraff Dark: the dark twin of native-model-download.json. Synthetic engine replies; nothing is downloaded. Plan: docs/test-plans/native-model-download.md (ND-70).",
+  "width": 1280,
+  "height": 1100,
+  "dark": true,
+  "scale": 2,
+  "surface": "opaque",
+  "workspaceScope": "local",
+  "openSettings": "harnesses",
+  "devices": [{"id": "dev-syn", "name": "Studio"}],
+  "spaces": [{"id": "s", "deviceId": "dev-syn", "path": "/work/fieldnotes", "gitDetected": true}],
+  "chats": [{"id": "a", "deviceId": "dev-syn", "title": "Plan the board layout", "archived": false, "spaceId": "s"}],
+  "open": "a",
+  "replies": {
+    "ListHarnesses": [{"id": "graff", "name": "graff", "installed": true, "canInstall": false, "enabled": true, "supportsSteering": true, "steeringMode": "step-boundary", "reasoningLevels": ["medium", "high"]}],
+    "GetNativeFlintStatus": {"platformSupported": true, "ramSupported": true, "ramTier": "optimal", "totalRamGb": 128, "minRamGb": 32, "recommendedContext": 65536, "maxContext": 131072, "estimatedFootprintGb": 28, "modelKind": "qwen4", "modelId": "qwen4-35b-a3b", "binaryAvailable": true, "flintBinaryAvailable": true, "nanoBinaryAvailable": true, "checkpointDir": "/Users/demo/.harness/models/qwen4-35b-a3b-mlx-4bit", "checkpointValid": false, "checkpointHint": "Checkpoint folder not found: /Users/demo/.harness/models/qwen4-35b-a3b-mlx-4bit", "flintCheckpointDir": "/Users/demo/models/flint-int4", "flintCheckpointValid": false, "flintCheckpointHint": "Checkpoint folder not found: /Users/demo/models/flint-int4", "inklingCheckpointDir": "/Users/demo/models/inkling-2-mini", "inklingCheckpointValid": false, "inklingCheckpointHint": "Checkpoint folder not found: /Users/demo/models/inkling-2-mini", "qwen4CheckpointDir": "/Users/demo/.harness/models/qwen4-35b-a3b-mlx-4bit", "qwen4CheckpointValid": false, "qwen4CheckpointHint": "Checkpoint folder not found: /Users/demo/.harness/models/qwen4-35b-a3b-mlx-4bit", "qwen4DraftDetected": false, "state": "stopped", "context": 65536, "downloads": [{"model": "qwen4", "state": "downloading", "bytesDone": 12449000000, "bytesTotal": 32945284137, "currentFile": "model-00003-of-00007.safetensors", "destination": "/Users/demo/.harness/models/qwen4-35b-a3b-mlx-4bit", "error": null, "retryable": false}]}
+  },
+  "steps": [
+    {"wait": 0.6},
+    {"expect": "NanoAttention"},
+    {"expect": "Qwen4-35B-A3B"},
+    {"expect": "Downloading model-00003-of-00007.safetensors"},
+    {"expect": "12.4 GB of 32.9 GB"},
+    {"expect": "37%"},
+    {"expect": "Pause"},
+    {"expect": "Cancel"},
+    {"expectNot": "Download weights"},
+    {"snap": "native-model-download-dark"},
+    {"press": "ctrl+cmd+f"},
+    {"wait": 0.8},
+    {"expect": "Downloading model-00003-of-00007.safetensors"},
+    {"expect": "12.4 GB of 32.9 GB"},
+    {"expect": "Pause"},
+    {"expectNot": "Download weights"},
+    {"snap": "native-model-download-dark-fullscreen"}
+  ]
+}

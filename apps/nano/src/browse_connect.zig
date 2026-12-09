@@ -862,7 +862,12 @@ pub fn parseStyleNodesJson(gpa: Allocator, mcp_json: []const u8, out: *[8]StyleN
 test "browse Connected Apps P-256 X9.63 key, DER sign+verify, 6-digit code, and routing" {
     try std.testing.expectEqual(ux.BrowserRoute.local_saved_view, ux.routeUrl("graff-view://html/abc"));
     try std.testing.expectEqual(ux.BrowserRoute.external_browse, ux.routeUrl("https://github.com/justrach/browse"));
-    try std.testing.expectEqual(ux.BrowserRoute.external_browse, ux.routeUrl("http://localhost:3000"));
+    try std.testing.expectEqual(ux.BrowserRoute.local_preview, ux.routeUrl("http://localhost:3000"));
+    try std.testing.expectEqual(ux.BrowserRoute.local_preview, ux.routeUrl("http://127.0.0.1:5173/pricing"));
+    try std.testing.expectEqual(ux.BrowserRoute.local_preview, ux.routeUrl("http://[::1]:8080/"));
+    try std.testing.expectEqual(ux.BrowserRoute.local_preview, ux.routeUrl("http://acme-web.localhost:7331/"));
+    try std.testing.expectEqual(ux.BrowserRoute.external_browse, ux.routeUrl("http://localhost@evil.com/"));
+    try std.testing.expectEqual(ux.BrowserRoute.external_browse, ux.routeUrl("https://localhost.evil.com/"));
 
     const client_seed: [Ecdsa.KeyPair.seed_length]u8 = @splat(0x11);
     const browse_seed: [Ecdsa.KeyPair.seed_length]u8 = @splat(0x22);

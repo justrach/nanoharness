@@ -67,8 +67,8 @@ test "ux_proof_vectors CSV matches every Lean 4 UX kernel 100%" {
             try testing.expectEqual(bt, got.branch_text_max);
             try testing.expectEqual(sa, got.show_actions);
         } else if (std.mem.eql(u8, kind, "overlay")) {
-            const cur: ux.OverlayMutex.OverlayKind = @enumFromInt(try parseU32(it.next().?));
-            const nxt: ux.OverlayMutex.OverlayKind = @enumFromInt(try parseU32(it.next().?));
+            const cur: ux.OverlayMutex.OverlayKind = @fromBackingInt(@intCast(try parseU32(it.next().?)));
+            const nxt: ux.OverlayMutex.OverlayKind = @fromBackingInt(@intCast(try parseU32(it.next().?)));
             const res_id = try parseU32(it.next().?);
             const tog_id = try parseU32(it.next().?);
             const t_val = try parseU32(it.next().?);
@@ -77,8 +77,8 @@ test "ux_proof_vectors CSV matches every Lean 4 UX kernel 100%" {
             const keys_val = try parseBool01(it.next().?);
             const got = ux.OverlayMutex.openOverlay(cur, nxt);
             const got_tog = ux.OverlayMutex.toggleOverlay(cur, nxt);
-            try testing.expectEqual(res_id, @intFromEnum(got));
-            try testing.expectEqual(tog_id, @intFromEnum(got_tog));
+            try testing.expectEqual(res_id, @backingInt(got));
+            try testing.expectEqual(tog_id, @backingInt(got_tog));
             try testing.expectEqual(t_val, ux.OverlayMutex.tier(got));
             try testing.expectEqual(layer_val, ux.OverlayMutex.activeLayer(got));
             try testing.expectEqual(scrim_val, ux.OverlayMutex.scrimActive(got));
@@ -92,7 +92,7 @@ test "ux_proof_vectors CSV matches every Lean 4 UX kernel 100%" {
             const st = escStateCase(idx);
             const got_act = ux.EscapeTermination.escAction(st);
             const next_st = ux.EscapeTermination.stepEsc(st);
-            try testing.expectEqual(act_id, @intFromEnum(got_act));
+            try testing.expectEqual(act_id, @backingInt(got_act));
             try testing.expectEqual(w0, ux.EscapeTermination.escWeight(st));
             try testing.expectEqual(w1, ux.EscapeTermination.escWeight(next_st));
             try testing.expectEqual(rc, ux.EscapeTermination.restoresComposer(got_act));
@@ -108,7 +108,7 @@ test "ux_proof_vectors CSV matches every Lean 4 UX kernel 100%" {
             try testing.expectEqual(lw, ux.HoverStability.tabLabelWidth(cw, act, hov, cc));
             try testing.expectEqual(op, ux.HoverStability.tabCloseGlyphOpacityPct(act, hov, cc));
         } else if (std.mem.eql(u8, kind, "close")) {
-            const sf: ux.FocusAndClose.SurfaceFocus = @enumFromInt(try parseU32(it.next().?));
+            const sf: ux.FocusAndClose.SurfaceFocus = @fromBackingInt(@intCast(try parseU32(it.next().?)));
             const cc = try parseBool01(it.next().?);
             const gt = try parseU32(it.next().?);
             const sp = try parseU32(it.next().?);
@@ -117,7 +117,7 @@ test "ux_proof_vectors CSV matches every Lean 4 UX kernel 100%" {
             const ic = try parseBool01(it.next().?);
             const na = try parseBool01(it.next().?);
             const dec_id = try parseU32(it.next().?);
-            try testing.expectEqual(dec_id, @intFromEnum(ux.FocusAndClose.decideClose(sf, cc, gt, sp, hb, ex, ic, na)));
+            try testing.expectEqual(dec_id, @backingInt(ux.FocusAndClose.decideClose(sf, cc, gt, sp, hb, ex, ic, na)));
         } else if (std.mem.eql(u8, kind, "tabcycle")) {
             const tot = try parseU32(it.next().?);
             const cur = try parseU32(it.next().?);
@@ -125,7 +125,7 @@ test "ux_proof_vectors CSV matches every Lean 4 UX kernel 100%" {
             const expected_idx = try parseU32(it.next().?);
             try testing.expectEqual(expected_idx, ux.TabNavModel.stepFlatTab(tot, cur, fwd));
         } else if (std.mem.eql(u8, kind, "mode3")) {
-            const mode: ux.UiMode3.UiMode = @enumFromInt(try parseU32(it.next().?));
+            const mode: ux.UiMode3.UiMode = @fromBackingInt(@intCast(try parseU32(it.next().?)));
             const settings_open = try parseBool01(it.next().?);
             const got = ux.UiMode3.profileOf(mode);
             try testing.expectEqual(try parseBool01(it.next().?), got.shows_workspace_tree);
@@ -142,9 +142,9 @@ test "ux_proof_vectors CSV matches every Lean 4 UX kernel 100%" {
             try testing.expectEqual(try parseU32(it.next().?), got.composer_corner_radius);
             try testing.expectEqual(try parseU32(it.next().?), got.trailing_button_count);
             try testing.expectEqual(try parseU32(it.next().?), ux.UiMode3.trailingReservePx(mode, settings_open));
-            try testing.expectEqual(try parseU32(it.next().?), @intFromEnum(ux.UiMode3.nextMode(mode)));
+            try testing.expectEqual(try parseU32(it.next().?), @backingInt(ux.UiMode3.nextMode(mode)));
         } else if (std.mem.eql(u8, kind, "mode3_resp")) {
-            const mode: ux.UiMode3.UiMode = @enumFromInt(try parseU32(it.next().?));
+            const mode: ux.UiMode3.UiMode = @fromBackingInt(@intCast(try parseU32(it.next().?)));
             const settings_open = try parseBool01(it.next().?);
             const avail = try parseU32(it.next().?);
             const last_slot = try parseU32(it.next().?);
@@ -167,8 +167,12 @@ test "ux_proof_vectors CSV matches every Lean 4 UX kernel 100%" {
             try testing.expectEqual(try parseBool01(it.next().?), ux.DesignCanvas.meetsWcagAA(la, lb, false));
             try testing.expectEqual(try parseBool01(it.next().?), ux.DesignCanvas.meetsWcagAA(la, lb, true));
         } else if (std.mem.eql(u8, kind, "browse_route")) {
-            const scheme: ux.BrowseConnect.UrlScheme = @enumFromInt(try parseU32(it.next().?));
-            try testing.expectEqual(try parseU32(it.next().?), @intFromEnum(ux.BrowseConnect.routeScheme(scheme)));
+            const scheme: ux.BrowseConnect.UrlScheme = @fromBackingInt(@intCast(try parseU32(it.next().?)));
+            try testing.expectEqual(try parseU32(it.next().?), @backingInt(ux.BrowseConnect.routeScheme(scheme)));
+        } else if (std.mem.eql(u8, kind, "browse_route_target")) {
+            const scheme: ux.BrowseConnect.UrlScheme = @fromBackingInt(@intCast(try parseU32(it.next().?)));
+            const host: ux.BrowseConnect.HostKind = @fromBackingInt(@intCast(try parseU32(it.next().?)));
+            try testing.expectEqual(try parseU32(it.next().?), @backingInt(ux.BrowseConnect.routeTarget(scheme, host)));
         } else if (std.mem.eql(u8, kind, "browse_code")) {
             const be = try parseU32(it.next().?);
             try testing.expectEqual(try parseU32(it.next().?), ux.BrowseConnect.pairingCode(be));
@@ -177,13 +181,13 @@ test "ux_proof_vectors CSV matches every Lean 4 UX kernel 100%" {
             const skew = try parseU32(it.next().?);
             try testing.expectEqual(try parseBool01(it.next().?), ux.BrowseConnect.nonceAccepted(seen, skew));
         } else if (std.mem.eql(u8, kind, "browse_poll")) {
-            const st: ux.BrowseConnect.ConnState = @enumFromInt(try parseU32(it.next().?));
+            const st: ux.BrowseConnect.ConnState = @fromBackingInt(@intCast(try parseU32(it.next().?)));
             const vis = try parseBool01(it.next().?);
             const elapsed = try parseU32(it.next().?);
             const inf = try parseBool01(it.next().?);
             try testing.expectEqual(try parseBool01(it.next().?), ux.BrowseConnect.shouldPollFrame(st, vis, elapsed, inf));
         } else if (std.mem.eql(u8, kind, "a11y")) {
-            const role: ux.WindowA11yFocus.A11yRole = @enumFromInt(try parseU32(it.next().?));
+            const role: ux.WindowA11yFocus.A11yRole = @fromBackingInt(@intCast(try parseU32(it.next().?)));
             const has_label = try parseBool01(it.next().?);
             const enabled = try parseBool01(it.next().?);
             const focused = try parseBool01(it.next().?);

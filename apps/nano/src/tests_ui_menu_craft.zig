@@ -628,7 +628,7 @@ test "menu craft: the usage menu's caption keeps the card to its rows' height" {
     @import("view_settings_accounts.zig").setSnapshot(&h.a, accts.value);
     h.a.view.account_usage.open = true;
     h.t.settle(1);
-    try testing.expect(h.t.hasText("Harness can't switch to this account."));
+    try testing.expect(h.t.hasText("CodeGraff can't switch to this account."));
     // Three rows and a heading: well under 260 points, not the window's height.
     const card = h.a.view.account_usage.card orelse return error.NoCard;
     try testing.expect(card.h < 260);

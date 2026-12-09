@@ -2090,6 +2090,9 @@ fn forwardable(method: &str) -> bool {
             | methods::GET_NATIVE_FLINT_STATUS
             | methods::START_NATIVE_FLINT
             | methods::STOP_NATIVE_FLINT
+            | methods::START_NATIVE_MODEL_DOWNLOAD
+            | methods::PAUSE_NATIVE_MODEL_DOWNLOAD
+            | methods::CANCEL_NATIVE_MODEL_DOWNLOAD
             | methods::GET_KEEP_AWAKE
             | methods::SET_KEEP_AWAKE
             | methods::SET_HARNESS_ENABLED
@@ -2974,6 +2977,25 @@ impl RpcService for EngineRpc {
                     RpcError::Failed("Native Flint is unavailable on this engine".into())
                 })?;
                 RpcReply::value(&flint.stop())
+            }
+            methods::START_NATIVE_MODEL_DOWNLOAD
+            | methods::PAUSE_NATIVE_MODEL_DOWNLOAD
+            | methods::CANCEL_NATIVE_MODEL_DOWNLOAD => {
+                let flint = self.flint.as_ref().ok_or_else(|| {
+                    RpcError::Failed("Native Flint is unavailable on this engine".into())
+                })?;
+                let p: crate::flint::NativeModelDownloadParams = parse_params(params)?;
+                let status = match method {
+                    methods::START_NATIVE_MODEL_DOWNLOAD => {
+                        flint.start_model_download(p.model_kind)
+                    }
+                    methods::PAUSE_NATIVE_MODEL_DOWNLOAD => {
+                        flint.pause_model_download(p.model_kind)
+                    }
+                    _ => flint.cancel_model_download(p.model_kind),
+                }
+                .map_err(RpcError::Failed)?;
+                RpcReply::value(&status)
             }
             methods::SET_TITLE_SETTINGS => {
                 let p: crate::registry::TitleSettings = parse_params(params)?;

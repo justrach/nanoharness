@@ -1,6 +1,6 @@
-# Contributing to Harness (NanoHarness)
+# Contributing to CodeGraff
 
-Thanks for contributing to **Harness / NanoHarness**!
+Thanks for contributing to **CodeGraff** (repo `nanoharness`).
 
 ## Contributor License Agreement (Required)
 

@@ -96,6 +96,9 @@ jobs:
         if: steps.selected.outputs.tag != '' && steps.cache.outputs.cache-hit != 'true'
         env:
           GRAFF_BINARY: ${{ steps.graff.outputs.binary }}
+          # A lock of its own, so a stale holder of the machine-wide lock
+          # cannot hold this job (and the runner) for its whole timeout.
+          HARNESS_HEAVY_BUILD_LOCK: ${{ runner.temp }}/sync-package-macos.lock
         run: |
           rustup show active-toolchain || rustup toolchain install
           ./scripts/heavy-build.sh scripts/package-macos.sh

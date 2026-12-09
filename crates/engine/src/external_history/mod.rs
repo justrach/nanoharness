@@ -388,7 +388,7 @@ impl ExternalHistory {
                 .unwrap_or_default();
             let cwd_available = usable_cwd(chat.cwd.as_deref());
             let mut warnings = codex_warnings(cwd_available, false);
-            warnings.push("This conversation is already in Harness. Continuing uses its current Harness history.".into());
+            warnings.push("This conversation is already in CodeGraff. Continuing uses its current CodeGraff history.".into());
             return Ok(CodexConversationPreview {
                 id: id.clone(),
                 title: chat.title.unwrap_or_else(|| "Codex conversation".into()),
@@ -470,7 +470,7 @@ impl ExternalHistory {
                     .as_deref()
                     .and_then(|path| fs::canonicalize(path).ok());
                 if existing.as_deref() != fs::canonicalize(&selected).ok().as_deref() {
-                    return Err(EngineError::Other("That conversation is already imported with a different working folder. Open it in Harness and change its working folder before continuing.".into()));
+                    return Err(EngineError::Other("That conversation is already imported with a different working folder. Open it in CodeGraff and change its working folder before continuing.".into()));
                 }
             }
             validated_cwd(chat.cwd.as_deref())?;

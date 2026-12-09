@@ -1,0 +1,434 @@
+{
+  "width": 1440,
+  "height": 900,
+  "dark": true,
+  "darkTheme": "codegraff-dark",
+  "scale": 2,
+  "uiMode": "developer",
+  "surface": "opaque",
+  "workspaceScope": "local",
+  "transcriptCompactMode": false,
+  "undoToast": true,
+  "attachments": [
+    {
+      "name": "cedar-notes.txt",
+      "text": "Synthetic cedar fixture list for the importer."
+    }
+  ],
+  "devices": [
+    {
+      "id": "dev-syn",
+      "name": "Studio"
+    }
+  ],
+  "spaces": [
+    {
+      "id": "cedar",
+      "deviceId": "dev-syn",
+      "path": "/synthetic/cedar",
+      "gitDetected": true,
+      "createdAt": "2026-11-01T00:00:00Z"
+    },
+    {
+      "id": "rowan",
+      "deviceId": "dev-syn",
+      "path": "/synthetic/rowan",
+      "gitDetected": true,
+      "createdAt": "2026-11-01T00:00:00Z"
+    },
+    {
+      "id": "atlas",
+      "deviceId": "dev-syn",
+      "path": "/synthetic/atlas",
+      "gitDetected": true,
+      "createdAt": "2026-11-02T00:00:00Z"
+    }
+  ],
+  "chats": [
+    {
+      "id": "a",
+      "deviceId": "dev-syn",
+      "title": "Import the cedar fixtures",
+      "cwd": "/synthetic/cedar",
+      "spaceId": "cedar",
+      "archived": false,
+      "config": {
+        "harness": "graff",
+        "model": "synthetic-model",
+        "reasoning": null,
+        "modelOptions": {},
+        "sandbox": "workspace-write"
+      },
+      "createdAt": "2026-11-01T00:00:00Z",
+      "lastMessageAt": "2026-11-24T03:00:00Z"
+    },
+    {
+      "id": "b",
+      "deviceId": "dev-syn",
+      "title": "Index the rowan tables",
+      "spaceId": "rowan",
+      "archived": false,
+      "lastMessageAt": "2026-11-24T02:40:00Z"
+    },
+    {
+      "id": "c",
+      "deviceId": "dev-syn",
+      "title": "Cedar copy pass",
+      "spaceId": "cedar",
+      "archived": false,
+      "lastMessageAt": "2026-11-24T02:20:00Z"
+    },
+    {
+      "id": "d",
+      "deviceId": "dev-syn",
+      "title": "Illustrate the 0.0.3 release",
+      "spaceId": "atlas",
+      "archived": false,
+      "lastMessageAt": "2026-11-24T02:00:00Z"
+    },
+    {
+      "id": "e",
+      "deviceId": "dev-syn",
+      "title": "Rowan ledger dry run",
+      "spaceId": "rowan",
+      "archived": false,
+      "lastMessageAt": "2026-11-24T01:40:00Z"
+    },
+    {
+      "id": "f",
+      "deviceId": "dev-syn",
+      "title": "Atlas caption set",
+      "spaceId": "atlas",
+      "archived": false,
+      "lastMessageAt": "2026-11-24T01:20:00Z"
+    },
+    {
+      "id": "g",
+      "deviceId": "dev-syn",
+      "title": "Cedar night snapshot",
+      "spaceId": "cedar",
+      "archived": false,
+      "lastMessageAt": "2026-11-23T22:00:00Z"
+    },
+    {
+      "id": "h",
+      "deviceId": "dev-syn",
+      "title": "Fix the rowan fold",
+      "spaceId": "rowan",
+      "archived": false,
+      "lastMessageAt": "2026-11-23T18:00:00Z"
+    }
+  ],
+  "sessions": [
+    {
+      "chatId": "a",
+      "status": "working",
+      "updatedAt": "2099-01-01T00:00:00Z"
+    },
+    {
+      "chatId": "b",
+      "status": "awaitingInput",
+      "updatedAt": "2026-11-24T02:40:00Z"
+    },
+    {
+      "chatId": "c",
+      "status": "idle",
+      "lastCompletedTurn": "c-done",
+      "updatedAt": "2026-11-24T02:20:00Z"
+    },
+    {
+      "chatId": "d",
+      "status": "errored",
+      "updatedAt": "2026-11-24T02:00:00Z"
+    },
+    {
+      "chatId": "e",
+      "status": "working",
+      "updatedAt": "2026-11-01T00:00:00Z"
+    },
+    {
+      "chatId": "f",
+      "status": "idle",
+      "updatedAt": "2026-11-24T01:20:00Z"
+    },
+    {
+      "chatId": "g",
+      "status": "idle",
+      "lastCompletedTurn": "g-done",
+      "updatedAt": "2026-11-23T22:00:00Z"
+    },
+    {
+      "chatId": "h",
+      "status": "idle",
+      "updatedAt": "2026-11-23T18:00:00Z"
+    }
+  ],
+  "open": "a",
+  "queue": [
+    {
+      "id": "q1",
+      "text": "Then tidy the cedar changelog headings"
+    },
+    {
+      "id": "q2",
+      "text": "And bump the fixture count"
+    }
+  ],
+  "harnesses": [
+    {
+      "id": "graff",
+      "name": "graff",
+      "enabled": true
+    }
+  ],
+  "models": [
+    {
+      "id": "synthetic-model",
+      "label": "Synthetic Model",
+      "description": "128k context",
+      "maker": "openai",
+      "billing": "credits",
+      "reasoningLevels": [
+        "low",
+        "high"
+      ]
+    },
+    {
+      "id": "synthetic-fast",
+      "label": "Synthetic Fast",
+      "description": "64k context",
+      "maker": "openai",
+      "billing": "credits"
+    }
+  ],
+  "replies": {
+    "FocusChat": {},
+    "WatchDocMessages": [],
+    "ListCommands": [
+      {
+        "name": "model",
+        "description": "Switch this agent's model"
+      },
+      {
+        "name": "compact",
+        "description": "Compact the context"
+      }
+    ],
+    "UploadChunk": {},
+    "UploadCommit": {
+      "path": "/synthetic/uploads/cedar-notes.txt"
+    }
+  },
+  "contextUsage": {
+    "tokens": 42000,
+    "window": 200000
+  },
+  "transcripts": {
+    "a": [
+      {
+        "id": "u0",
+        "role": "user",
+        "createdAt": 1793491000000,
+        "deviceId": "dev-syn",
+        "parts": [
+          {
+            "id": "t",
+            "kind": "text",
+            "text": "Read `src/importer.zig` and sketch a one-pass load. Keep fold_rows."
+          }
+        ]
+      },
+      {
+        "id": "a0",
+        "role": "assistant",
+        "status": "complete",
+        "durationMs": 42000,
+        "createdAt": 1793491042000,
+        "deviceId": "dev-syn",
+        "parts": [
+          {
+            "id": "r0",
+            "kind": "tool",
+            "resolved": true,
+            "call": {
+              "kind": "readFile",
+              "path": "src/importer.zig"
+            },
+            "output": "fn load(text: []const u8) ![]Row {\n    return parseTwice(text);\n}\n"
+          },
+          {
+            "id": "t0",
+            "kind": "text",
+            "text": "The loader still calls `parseTwice`. I will switch it to one pass."
+          }
+        ]
+      },
+      {
+        "id": "u1",
+        "role": "user",
+        "createdAt": 1793491200000,
+        "deviceId": "dev-syn",
+        "parts": [
+          {
+            "id": "t",
+            "kind": "text",
+            "text": "Do it. Confirm `fold_rows` and `ledger_entry`, and keep the [cedar notes](https://example.invalid/cedar)."
+          }
+        ]
+      },
+      {
+        "id": "a1",
+        "role": "assistant",
+        "status": "streaming",
+        "durationMs": 88000,
+        "createdAt": 1793491288000,
+        "deviceId": "dev-syn",
+        "parts": [
+          {
+            "id": "plan",
+            "kind": "tool",
+            "resolved": true,
+            "call": {
+              "kind": "todo",
+              "items": [
+                {
+                  "text": "Switch load() to parseOnce",
+                  "done": true
+                },
+                {
+                  "text": "Prove fold_rows on cold token_table",
+                  "done": false
+                },
+                {
+                  "text": "Snapshot the OLED workspace",
+                  "done": false
+                }
+              ]
+            }
+          },
+          {
+            "id": "exec",
+            "kind": "tool",
+            "resolved": true,
+            "call": {
+              "kind": "exec",
+              "command": "zig build test --summary all"
+            },
+            "output": "Build Summary: 3/3 steps succeeded; 48/48 tests passed\ntest\n\u2514\u2500 run test 48 passed 412ms MaxRSS:21M"
+          },
+          {
+            "id": "exec-fail",
+            "kind": "tool",
+            "resolved": true,
+            "isError": true,
+            "call": {
+              "kind": "exec",
+              "command": "zig build check"
+            },
+            "output": "error: 1 failed  (warning: fixture clock skew)"
+          },
+          {
+            "id": "read",
+            "kind": "tool",
+            "resolved": true,
+            "call": {
+              "kind": "readFile",
+              "path": "src/importer.zig"
+            }
+          },
+          {
+            "id": "edit",
+            "kind": "tool",
+            "resolved": true,
+            "call": {
+              "kind": "editFile",
+              "path": "src/importer.zig"
+            },
+            "diff": {
+              "path": "src/importer.zig",
+              "oldText": "fn load(text: []const u8) ![]Row {\n    const rows = try parseTwice(text);\n    return rows;\n}\n",
+              "newText": "fn load(text: []const u8) ![]Row {\n    const rows = try parseOnce(text);\n    return rows;\n}\n"
+            },
+            "diffStats": [
+              {
+                "path": "src/importer.zig",
+                "additions": 1,
+                "deletions": 1
+              }
+            ]
+          },
+          {
+            "id": "edit2",
+            "kind": "tool",
+            "resolved": true,
+            "call": {
+              "kind": "editFile",
+              "path": "src/importer_test.zig"
+            },
+            "diffStats": [
+              {
+                "path": "src/importer_test.zig",
+                "additions": 11,
+                "deletions": 3
+              }
+            ]
+          },
+          {
+            "id": "live",
+            "kind": "tool",
+            "resolved": false,
+            "call": {
+              "kind": "exec",
+              "command": "zig build snap -- scenes/cedar.json"
+            }
+          },
+          {
+            "id": "t",
+            "kind": "text",
+            "text": "## Importer check-in\n\nIt is. The **cedar importer** reads each fixture once, and *Indexing* starts as soon as the first row lands. In `load()` the call to `parseTwice` became `parseOnce`, and `--fixtures ./synthetic` still works.\n\nSet `LEDGER_BATCH=64` if the `token_table` is cold. Totals: **12,480** rows in 4.31 s, down from 9.06 s.\n\nSee the [cedar notes](https://example.invalid/cedar) for the fixture list.\n\n```zig\nfn next(it: *Iter) ?Row {\n    const line = it.lines.next() orelse return null;\n    const n: u32 = 64;\n    return Row.parse(line, \"once\") catch null; // Il1 O0 {}[]\n}\n```\n\n```diff\n@@ -1,4 +1,4 @@\n fn load(text: []const u8) ![]Row {\n-    const rows = try parseTwice(text);\n+    const rows = try parseOnce(text);\n     return rows;\n```\n\nIdentifiers like Il1 and O0 stay distinct. Status: tests passed, check warned, snap still running."
+          }
+        ]
+      }
+    ]
+  },
+  "steps": [
+    {
+      "expect": "Importer check-in"
+    },
+    {
+      "composer": "Keep `parseOnce` as the only loader."
+    },
+    {
+      "expect": "Keep `parseOnce` as the only loader."
+    },
+    {
+      "press": "cmd+a"
+    },
+    {
+      "snap": "window"
+    },
+    {
+      "clickPrefix": "Ran 3 commands"
+    },
+    {
+      "wait": 1.2
+    },
+    {
+      "snap": "tools"
+    },
+    {
+      "press": "cmd+k"
+    },
+    {
+      "type": "cedar"
+    },
+    {
+      "expect": "Import the cedar fixtures"
+    },
+    {
+      "snap": "palette"
+    }
+  ],
+  "themeOverrideFile": "scenes/brand-rehue-birds.json",
+  "themeOverride": "bird-4-american-redstart"
+}

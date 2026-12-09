@@ -17,7 +17,7 @@ struct AppearanceView: View {
                 ThemePreviewCard(variant: store.active)
                 variantSection(.dark, title: "Dark theme")
                 variantSection(.light, title: "Light theme")
-                Text("The same themes as Harness on your desktop.")
+                Text("The same themes as CodeGraff on your desktop.")
                     .font(Theme.sans(12.5))
                     .foregroundStyle(Theme.textFaint)
                     .frame(maxWidth: .infinity)

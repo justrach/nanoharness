@@ -20,7 +20,7 @@ const Allocator = std.mem.Allocator;
 /// Where this engine's work lives (`WorkspaceScope`).
 pub const Scope = enum { local, synced, development };
 
-/// Server-assigned / canonical Harness member card traits (value type; no heap fields).
+/// Server-assigned / canonical CodeGraff member card traits (value type; no heap fields).
 pub const WireCardTraits = struct {
     scene: u32,
     sky: u32,
@@ -29,7 +29,7 @@ pub const WireCardTraits = struct {
     seal: u32,
 };
 
-/// A signed-in person's identity & Harness member card fields (owned).
+/// A signed-in person's identity & CodeGraff member card fields (owned).
 pub const User = struct {
     id: []u8 = &.{},
     name: ?[]u8 = null,

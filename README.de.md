@@ -1,12 +1,12 @@
-<p align="center"><img src="dist/macos/icon-1024.png" alt="Harness-App-Symbol" width="112"></p>
+<p align="center"><img src="dist/macos/icon-1024.png" alt="CodeGraff-App-Symbol" width="112"></p>
 
-<h1 align="center">Harness</h1>
+<h1 align="center">CodeGraff</h1>
 
 <p align="center">Ein nativer Arbeitsbereich für die Coding-Agents auf deinen Geräten.</p>
 
 <p align="center"><a href="README.md">English</a> · <a href="README.zh-CN.md">简体中文</a> · Deutsch · <a href="README.es.md">Español</a> · <a href="README.hindi.md">हिन्दी</a> · <a href="README.thai.md">ไทย</a> · <a href="README.indo.md">Bahasa Indonesia</a> · <a href="README.malay.md">Bahasa Melayu</a></p>
 
-Harness vereint **CodeGraff (graff)**, Claude Code, Codex, Cursor, Devin, Grok,
+CodeGraff vereint **graff**, Claude Code, Codex, Cursor, Devin, Grok,
 Hermes, Pi, OpenCode und Antigravity in einer Desktop-Oberfläche. Du kannst
 ohne Konto lokal beginnen und später Sitzungen mit vertrauenswürdigen Geräten
 synchronisieren.
@@ -18,12 +18,12 @@ synchronisieren.
 | <img src="docs/media/readme/nanoharness-agents-light.png" alt="Aktuelle Agent-Einstellungen im Light-Mode-Design" width="520"> | <img src="docs/media/readme/nanoharness-workspace-light.png" alt="Beispielgespräch mit graff im Light-Mode-Design" width="520"> |
 
 Modell und Arbeitsverzeichnis auswählen, Änderungen neben dem Chat prüfen
-und Dateien oder den Browser direkt in Harness öffnen. Die Desktop-App ist in
+und Dateien oder den Browser direkt in CodeGraff öffnen. Die Desktop-App ist in
 Zig auf nanoui gebaut, die Engine in Rust; die iOS-App zeigt synchronisierte Sitzungen in SwiftUI an.
 
 ### Mit CodeGraff verbunden
 
-Harness enthält einen eigenen Adapter für [CodeGraff](https://github.com/justrach/codegraff).
+CodeGraff enthält einen eigenen Adapter für [CodeGraff](https://github.com/justrach/codegraff).
 Symbol und Illustration unten stammen aus dem CodeGraff-Projekt; ihre Herkunft
 steht in den [Hinweisen zu Drittanbietern](THIRD_PARTY_NOTICES.md).
 
@@ -43,7 +43,7 @@ Das macOS-Skript baut `target/macos-dev/Harness.app` mit eigenen Daten und eigen
 Engine-Port und startet es. Hinweise zu [Windows](docs/reference/windows-development.md)
 stehen in der Dokumentation.
 
-## So funktioniert Harness
+## So funktioniert CodeGraff
 
 Jeder Desktop betreibt eine eigene Engine und speichert lokale Sitzungen selbst.
 `harness` öffnet die Oberfläche; `harness headless` betreibt die Engine ohne
@@ -66,12 +66,12 @@ lokalen Profil; mit `harness logout` und einem Neustart kehrst du dorthin zurüc
 
 ## Lizenz
 
-Harness steht unter der [modifizierten GNU Affero General Public License,
+CodeGraff steht unter der [modifizierten GNU Affero General Public License,
 Version 3](LICENSE) (AGPL-3.0 mit zusätzlichen Bedingungen), aufgebaut wie die
 Lizenz von [CodeGraff](https://github.com/justrach/codegraff). Die Nutzung über
 ein Netzwerk löst Abschnitt 13 aus. Standard Harness Pte. Ltd., Rach Pradhan
 (justrach) und Yu Xi Lim (yxlyx) behalten sich vor, proprietäre oder gehostete
-Versionen der eigenen Harness-Beiträge anzubieten. Die AGPL-Lizenz eines
+Versionen der eigenen CodeGraff-Beiträge anzubieten. Die AGPL-Lizenz eines
 Empfängers gilt dauerhaft, solange er sie nicht verletzt. Eine kommerzielle
 Erlaubnis ohne Copyleft gibt es nur, wenn alle drei sie gemeinsam schriftlich
 erteilen; sie ist widerrufbar. Frühere und fremde Beiträge behalten ihre
@@ -82,7 +82,7 @@ jeweiligen Hinweise und Lizenzen. Siehe
 enthält eine zusätzliche Bedingung. Ihre Organisation braucht, zusammen mit den Organisationen gerechnet, die sie
 beherrschen, von ihr beherrscht werden oder mit ihr unter gemeinsamer
 Beherrschung stehen, eine kommerzielle Lizenz für jede
-Nutzung von Harness (auch auf eigenen Rechnern, in der Cloud, in CI und im
+Nutzung von CodeGraff (auch auf eigenen Rechnern, in der Cloud, in CI und im
 eigenen Netzwerk), wenn sie **eine** dieser Bedingungen erfüllt:
 
 - sie hat insgesamt mehr als **500.000 US-Dollar** von Investoren oder
@@ -92,7 +92,7 @@ eigenen Netzwerk), wenn sie **eine** dieser Bedingungen erfüllt:
   Zeitraum von 12 Monaten über **100.000 US-Dollar**.
 
 Ein Unternehmen, das eine dieser Grenzen überschreitet, muss sich innerhalb von
-5 Arbeitstagen bei uns melden. Privatpersonen nutzen Harness immer unter der
+5 Arbeitstagen bei uns melden. Privatpersonen nutzen CodeGraff immer unter der
 AGPL, unabhängig von ihrem Einkommen, ebenso Organisationen, die keine dieser
 Bedingungen erfüllen. Versionen bis v0.2.108 behalten die Lizenz, mit der sie
 veröffentlicht wurden. Unsicher? Behandeln Sie sich als erfasst und schreiben Sie an

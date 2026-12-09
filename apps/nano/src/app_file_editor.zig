@@ -17,6 +17,27 @@ pub const Target = struct {
     targetDeviceId: ?[]const u8 = null,
 };
 const Snapshot = struct { text: []u8, revision: u64 };
+const preview = @import("file_preview.zig");
+
+/// A picture file's bytes, read in chunks through `ReadWorkspaceImage`
+/// from the checkout the text read saw. Nothing else reads them.
+pub const Picture = struct {
+    status: enum { idle, loading, ready, failed } = .idle,
+    /// Base64 as it arrives, until the last chunk.
+    encoded: std.ArrayList(u8) = .empty,
+    /// The decoded file; frames borrow it, so it is retired, never freed
+    /// in place.
+    bytes: []u8 = &.{},
+    /// The first chunk's content hash, which every continuation names.
+    hash: []u8 = &.{},
+    offset: u64 = 0,
+    chunks: usize = 0,
+    request: ?u64 = null,
+    /// Bumped by each load: part of the picture's key, so a reload decodes
+    /// what's on disk now, not the last frame's picture.
+    generation: u64 = 0,
+};
+
 pub const Editor = struct {
     app: *App,
     target: Target,
@@ -44,6 +65,13 @@ pub const Editor = struct {
     focus: bool = false,
     focused: bool = false,
     preview: bool = false,
+    /// What the pane shows (`file_preview.route`): the editor only for text.
+    surface: preview.Route = .text,
+    /// The file's size as the last read gave it.
+    size: u64 = 0,
+    /// Why a file that isn't read is shown as unavailable.
+    unavailable: []const u8 = "",
+    picture: Picture = .{},
 
     pub fn create(a: *App, path: []const u8) !*Editor {
         if (!validPath(path)) return error.InvalidWorkspacePath;
@@ -75,6 +103,7 @@ pub const Editor = struct {
             if (e.read_id) |id| a.engine.cancel(id);
             if (e.save_id) |id| a.engine.cancel(id);
         }
+        e.resetPicture();
         if (e.pending) |pending| a.gpa.free(pending.text);
         @import("text_buffer.zig").deinit(&e.buffer);
         a.gpa.free(e.path);
@@ -122,6 +151,8 @@ pub const Editor = struct {
         if (e.read_id != null or e.pending != null or e.dirty()) return;
         e.loading = true;
         e.errorMessage(null);
+        // Reload reads the picture again too, after the file.
+        e.resetPicture();
         e.read_id = e.app.engine.mux.next_id;
         e.read_id = e.app.send_(@import("requests.zig").readWorkspaceFile(.{ .chatId = e.target.chatId, .spaceId = e.target.spaceId, .checkoutPath = e.target.checkoutPath, .targetDeviceId = e.target.targetDeviceId, .path = e.path }), .of(Editor, e, onRead));
     }
@@ -131,7 +162,17 @@ pub const Editor = struct {
         e.loading = false;
         switch (reply) {
             .ok => |value| e.acceptRead(value) catch e.errorMessage("Could not retain file contents"),
-            .err => |why| e.errorMessage(why),
+            .err => |why| {
+                e.errorMessage(why);
+                // Nothing shown yet, or not text: the pane says why, in
+                // place of an empty editor. Text already on screen stays
+                // under the error.
+                if (e.surface != .text or e.checkout.len == 0) {
+                    e.editable = false;
+                    e.surface = .unavailable;
+                    e.unavailable = "";
+                }
+            },
             else => return,
         }
         e.app.redraw();
@@ -142,9 +183,15 @@ pub const Editor = struct {
         if (value != .object) return e.errorMessage("Invalid file read response");
         const returned_path = str(value, "path") orelse return e.errorMessage("Missing file path in read response");
         if (!std.mem.eql(u8, returned_path, e.path)) return e.errorMessage("File read returned a different path");
+        const size_value = value.object.get("size");
+        e.size = if (size_value) |v| (if (v == .integer and v.integer >= 0) @intCast(v.integer) else 0) else 0;
+        const read_only = str(value, "readOnlyReason");
+        const surface = preview.route(e.path, str(value, "text") != null, read_only, e.size);
+        if (surface != .text) return e.acceptPreview(value, surface, read_only);
+        e.surface = .text;
         const text = str(value, "text") orelse {
             e.editable = false;
-            return e.errorMessage(str(value, "readOnlyReason") orelse "This file cannot be shown as text");
+            return e.errorMessage(read_only orelse "This file cannot be shown as text");
         };
         const baseline = try e.app.gpa.dupe(u8, text);
         e.app.gpa.free(e.baseline);
@@ -173,6 +220,123 @@ pub const Editor = struct {
         e.revision = 0;
         e.saved_revision = 0;
         e.errorMessage(if (e.editable) null else str(value, "readOnlyReason") orelse "Read-only file: missing writable snapshot authority");
+    }
+    /// A file that isn't text: no editor, no text, nothing to save. A
+    /// picture is read next, from the checkout this read came from.
+    fn acceptPreview(e: *Editor, value: std.json.Value, surface: preview.Route, reason: ?[]const u8) !void {
+        const gpa = e.app.gpa;
+        const checkout = try gpa.dupe(u8, str(value, "checkoutId") orelse "");
+        gpa.free(e.checkout);
+        e.checkout = checkout;
+        gpa.free(e.baseline);
+        e.baseline = &.{};
+        e.buffer.set("");
+        gpa.free(e.hash);
+        e.hash = &.{};
+        e.editable = false;
+        e.conflict = false;
+        e.revision = 0;
+        e.saved_revision = 0;
+        e.autosave_at = null;
+        e.surface = surface;
+        e.unavailable = preview.unavailableMessage(reason);
+        e.errorMessage(null);
+        if (surface == .image) e.loadPicture() else e.resetPicture();
+    }
+    /// Drops the picture and any chunk still coming.
+    fn resetPicture(e: *Editor) void {
+        const a = e.app;
+        const p = &e.picture;
+        if (p.request) |id| if (!a.engine.stopping.load(.acquire)) a.engine.cancel(id);
+        p.request = null;
+        p.encoded.clearAndFree(a.gpa);
+        a.retireSlice(p.bytes);
+        p.bytes = &.{};
+        a.gpa.free(p.hash);
+        p.hash = &.{};
+        p.offset = 0;
+        p.chunks = 0;
+        p.status = .idle;
+    }
+    fn loadPicture(e: *Editor) void {
+        e.resetPicture();
+        e.picture.generation +%= 1;
+        if (e.checkout.len == 0) return e.pictureFailed("The workspace didn't say which checkout this file is in.");
+        e.picture.status = .loading;
+        e.nextPictureChunk();
+    }
+    fn nextPictureChunk(e: *Editor) void {
+        const p = &e.picture;
+        p.request = e.app.engine.mux.next_id;
+        p.request = e.app.send_(@import("requests.zig").readWorkspaceImage(.{
+            .chatId = e.target.chatId,
+            .spaceId = e.target.spaceId,
+            .checkoutPath = e.target.checkoutPath,
+            .targetDeviceId = e.target.targetDeviceId,
+            .path = e.path,
+            .expectedCheckoutId = e.checkout,
+            .offset = p.offset,
+            .expectedContentHash = if (p.offset > 0) p.hash else null,
+        }), .of(Editor, e, onPictureChunk));
+        // A send that fails without calling back still ends the load.
+        if (p.request == null and p.status == .loading) e.pictureFailed("Couldn't ask the workspace for this image.");
+    }
+    fn pictureFailed(e: *Editor, why: []const u8) void {
+        const p = &e.picture;
+        p.request = null;
+        p.status = .failed;
+        p.encoded.clearAndFree(e.app.gpa);
+        e.errorMessage(why);
+        e.app.redraw();
+    }
+    fn onPictureChunk(e: *Editor, id: u64, reply: rpc.Reply) void {
+        const p = &e.picture;
+        if (p.status != .loading or (id != 0 and p.request != id)) return;
+        p.request = null;
+        const value = switch (reply) {
+            .ok => |v| v,
+            .err => |why| return e.pictureFailed(why),
+            else => return e.pictureFailed("The image read ended before its data arrived."),
+        };
+        const bad = "The workspace sent an image this pane can't read.";
+        if (value != .object) return e.pictureFailed(bad);
+        const o = value.object;
+        const data = str(value, "data") orelse return e.pictureFailed(bad);
+        const mime = str(value, "mimeType") orelse return e.pictureFailed(bad);
+        const hash = str(value, "contentHash") orelse return e.pictureFailed(bad);
+        const done = o.get("done") orelse return e.pictureFailed(bad);
+        if (done != .bool or !std.mem.startsWith(u8, mime, "image/") or hash.len == 0) return e.pictureFailed(bad);
+        if (str(value, "checkoutId")) |checkout| if (!std.mem.eql(u8, checkout, e.checkout)) return e.pictureFailed("The workspace changed while this image loaded. Reload to see it now.");
+        if (p.offset == 0) {
+            const owned = e.app.gpa.dupe(u8, hash) catch return e.pictureFailed("Not enough memory to show this image.");
+            e.app.gpa.free(p.hash);
+            p.hash = owned;
+        } else if (!std.mem.eql(u8, hash, p.hash)) return e.pictureFailed("The image changed while it loaded. Reload to see it now.");
+        const max_encoded = std.base64.standard.Encoder.calcSize(preview.max_image_bytes);
+        if (p.chunks >= preview.max_image_chunks or p.encoded.items.len + data.len > max_encoded) return e.pictureFailed("This image is larger than the preview limit.");
+        p.chunks += 1;
+        p.encoded.appendSlice(e.app.gpa, data) catch return e.pictureFailed("Not enough memory to show this image.");
+        if (!done.bool) {
+            const next = o.get("nextOffset") orelse return e.pictureFailed(bad);
+            if (next != .integer or next.integer <= 0 or @as(u64, @intCast(next.integer)) <= p.offset) return e.pictureFailed(bad);
+            p.offset = @intCast(next.integer);
+            return e.nextPictureChunk();
+        }
+        const decoder = std.base64.standard.Decoder;
+        const size = decoder.calcSizeForSlice(p.encoded.items) catch return e.pictureFailed(bad);
+        if (size > preview.max_image_bytes) return e.pictureFailed("This image is larger than the preview limit.");
+        const bytes = e.app.gpa.alloc(u8, size) catch return e.pictureFailed("Not enough memory to show this image.");
+        decoder.decode(bytes, p.encoded.items) catch {
+            e.app.gpa.free(bytes);
+            return e.pictureFailed(bad);
+        };
+        p.encoded.clearAndFree(e.app.gpa);
+        e.app.retireSlice(p.bytes);
+        p.bytes = bytes;
+        e.size = size;
+        p.status = .ready;
+        e.errorMessage(null);
+        e.app.redraw();
     }
     pub fn save(e: *Editor) bool {
         if (!e.editable or e.loading or e.pending != null or e.conflict or e.composing or !e.dirty()) return false;

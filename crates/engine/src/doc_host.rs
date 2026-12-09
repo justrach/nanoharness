@@ -6100,7 +6100,7 @@ impl DocHost {
                 if *from_agent {
                     return Ok((
                         SessionCommandStatus::Rejected,
-                        Some("this prompt requires human approval in the Harness UI".into()),
+                        Some("this prompt requires human approval in the CodeGraff UI".into()),
                     ));
                 }
                 self.answer_branch_drift(sessions, handle, request_id, Some(answers.as_slice()))
@@ -6180,7 +6180,7 @@ impl DocHost {
                 {
                     return Ok((
                         SessionCommandStatus::Rejected,
-                        Some("this prompt requires human approval in the Harness UI".into()),
+                        Some("this prompt requires human approval in the CodeGraff UI".into()),
                     ));
                 }
                 // The run died under the question (engine restart, crash).

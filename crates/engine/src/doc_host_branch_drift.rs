@@ -307,12 +307,12 @@ fn continue_note(drift: &Drift) -> String {
     );
     if drift.checkout_replaced {
         format!(
-            "[Harness: this folder now holds a different checkout, on {to}. \
+            "[CodeGraff: this folder now holds a different checkout, on {to}. \
              Earlier turns in this conversation ran in the previous checkout, on {from}.]"
         )
     } else {
         format!(
-            "[Harness: the checkout is now on {to}. Earlier turns in this \
+            "[CodeGraff: the checkout is now on {to}. Earlier turns in this \
              conversation ran on {from}; their changes may not be here.]"
         )
     }

@@ -23,12 +23,31 @@ pub(super) fn launch_args(model: Option<&str>) -> Vec<String> {
     }
 }
 
+/// graff's provider id `codex` is only an alias of `chatgpt-new`, the
+/// ChatGPT sign-in: chats saved as `codex/<model>` keep their route under
+/// the canonical id. Only a provider id is mapped, never a model name.
+pub(super) fn canonical_provider(provider: &str) -> &str {
+    match provider {
+        "codex" => "chatgpt-new",
+        other => other,
+    }
+}
+
 /// Older duplicate-seat picker ids used `provider:model`. Keep the selected
 /// provider when launching a saved chat. A bare id has no reliable provenance.
+/// Either form names graff's canonical provider (`codex/…` → `chatgpt-new/…`).
 pub(super) fn normalize_legacy_id(id: &str) -> Cow<'_, str> {
-    let Some((provider, name)) = id.split_once(':') else {
+    let Some(sep) = id.find(['/', ':']) else {
         return Cow::Borrowed(id);
     };
+    let (provider, name) = (&id[..sep], &id[sep + 1..]);
+    if id.as_bytes()[sep] == b'/' {
+        let canonical = canonical_provider(provider);
+        if canonical == provider || name.is_empty() {
+            return Cow::Borrowed(id);
+        }
+        return Cow::Owned(format!("{canonical}/{name}"));
+    }
     if name.is_empty()
         || !matches!(
             provider,
@@ -52,7 +71,7 @@ pub(super) fn normalize_legacy_id(id: &str) -> Cow<'_, str> {
     {
         return Cow::Borrowed(id);
     }
-    Cow::Owned(format!("{provider}/{name}"))
+    Cow::Owned(format!("{}/{name}", canonical_provider(provider)))
 }
 
 fn effort_value(level: ReasoningLevel) -> &'static str {
@@ -152,6 +171,9 @@ pub(super) fn verify_resumed_model(catalog: &Value, requested: &str) -> Result<(
     let Some((provider, name)) = requested.split_once('/') else {
         return Ok(()); // Preserve legacy bare-name resolution.
     };
+    // An alias on either side (`codex` from an older chat or an older
+    // graff) names the same route as its canonical id.
+    let provider = canonical_provider(provider);
     let current = catalog.get("current");
     let current_provider = current
         .and_then(|value| value.get("provider"))
@@ -159,7 +181,7 @@ pub(super) fn verify_resumed_model(catalog: &Value, requested: &str) -> Result<(
     let current_model = current
         .and_then(|value| value.get("model"))
         .and_then(Value::as_str);
-    if current_provider == Some(provider) && current_model == Some(name) {
+    if current_provider.map(canonical_provider) == Some(provider) && current_model == Some(name) {
         return Ok(());
     }
     let restored = match (current_provider, current_model) {
@@ -365,7 +387,7 @@ async fn discover_legacy(exe: &Path, timeout: Duration) -> Result<Vec<Model>, Ha
     }
     let listing = run(exe, &["models"], timeout).await?;
     let mut seats = parse_models_listing(&listing);
-    promote_missing_codex_seats(&mut seats, &providers);
+    promote_missing_chatgpt_seats(&mut seats, &providers);
     let models = models_from_seats(&seats, &providers, default.as_deref(), &advertised);
     if models.is_empty() {
         return Err(HarnessError::Protocol(
@@ -480,7 +502,7 @@ fn parse_provider_row(line: &str) -> Option<(String, Vec<String>)> {
     Some((provider, models))
 }
 
-/// A graff row's picker tagline: `codex · 272k context`, `anthropic · 1M context`.
+/// A graff row's picker tagline: `chatgpt-new · 272k context`, `anthropic · 1M context`.
 fn describe(provider: &str, context: Option<u64>) -> String {
     match context {
         Some(context) => format!("{provider} · {} context", context_label(context)),
@@ -627,16 +649,20 @@ fn parse_listing_model(line: &str) -> Option<(&str, Option<u64>)> {
     Some((name, context))
 }
 
-/// Codex's account snapshot often omits baked seats the TUI still shows
-/// (`gpt-6-sol`). If OpenRouter lists `openai/gpt-6-sol` and Codex is logged
-/// in, surface the Codex row so search is not only gateway slugs.
-fn promote_missing_codex_seats(seats: &mut Vec<Seat>, providers: &[String]) {
-    if !providers.iter().any(|provider| provider == "codex") {
+/// The ChatGPT plan's account snapshot often omits baked seats the TUI still
+/// shows (`gpt-6-sol`). If OpenRouter lists `openai/gpt-6-sol` and ChatGPT is
+/// signed in, surface the plan's row so search is not only gateway slugs.
+/// Older graff builds still name that route `codex`; either id counts.
+fn promote_missing_chatgpt_seats(seats: &mut Vec<Seat>, providers: &[String]) {
+    let Some(route) = ["chatgpt-new", "codex"]
+        .into_iter()
+        .find(|route| providers.iter().any(|provider| provider == route))
+    else {
         return;
-    }
+    };
     let have: HashSet<&str> = seats
         .iter()
-        .filter(|seat| seat.provider == "codex")
+        .filter(|seat| canonical_provider(&seat.provider) == "chatgpt-new")
         .map(|seat| seat.name.as_str())
         .collect();
     let missing: Vec<String> = seats
@@ -648,7 +674,7 @@ fn promote_missing_codex_seats(seats: &mut Vec<Seat>, providers: &[String]) {
         .collect();
     for name in missing {
         seats.push(Seat {
-            provider: "codex".into(),
+            provider: route.into(),
             name,
             context: Some(272_000),
         });
@@ -669,8 +695,18 @@ fn close_sibling(default: &str, name: &str) -> bool {
     name != default && !rest.contains('-')
 }
 
+/// A signed-in ChatGPT plan leads, ahead of the API-key providers; an older
+/// graff's `codex` alias ranks with it.
 fn provider_pref(provider: &str, table_rank: usize) -> usize {
-    const HOME: &[&str] = &["codex", "xai", "openai", "anthropic", "kimi", "codegraff"];
+    const HOME: &[&str] = &[
+        "chatgpt-new",
+        "xai",
+        "openai",
+        "anthropic",
+        "kimi",
+        "codegraff",
+    ];
+    let provider = canonical_provider(provider);
     HOME.iter()
         .position(|home| *home == provider)
         .unwrap_or(100 + table_rank)
@@ -786,19 +822,19 @@ mod tests {
     const ROUTE: &str = "session default: codegraff/claude-sonnet-5 · auth: OAuth/login · billing: metered\n\n\
         provider     auth           billing        frontier / mid / small\n\
         codegraff    OAuth/login    metered        claude-opus-5 / gpt-5.6-sol / gpt-5.6-luna\n\
-        codex        OAuth/login    subscription   gpt-5.6-sol / - / gpt-5.6-luna\n\n\
+        chatgpt-new  OAuth/login    subscription   gpt-5.6-sol / - / gpt-5.6-luna\n\n\
         usage: graff route <model> [<model>…]\n";
 
     #[test]
     fn resumed_model_mismatch_names_both_models_and_parses_back() {
-        let catalog = json!({"current": {"provider": "codex", "model": "gpt-6-sol"}});
-        assert!(verify_resumed_model(&catalog, "codex/gpt-6-sol").is_ok());
+        let catalog = json!({"current": {"provider": "chatgpt-new", "model": "gpt-6-sol"}});
+        assert!(verify_resumed_model(&catalog, "chatgpt-new/gpt-6-sol").is_ok());
         let error = verify_resumed_model(&catalog, "kimi/k3").unwrap_err().to_string();
         assert_eq!(
             parse_model_mismatch(&error),
             Some(ModelMismatch {
                 requested: "kimi/k3".into(),
-                restored: Some("codex/gpt-6-sol".into()),
+                restored: Some("chatgpt-new/gpt-6-sol".into()),
             })
         );
         // Older builds didn't name the restored model.
@@ -818,7 +854,7 @@ mod tests {
     fn parses_route_table() {
         let (default, providers, advertised) = parse_route(ROUTE);
         assert_eq!(default.as_deref(), Some("claude-sonnet-5"));
-        assert_eq!(providers, vec!["codegraff", "codex"]);
+        assert_eq!(providers, vec!["codegraff", "chatgpt-new"]);
         assert_eq!(
             advertised,
             vec!["claude-opus-5", "gpt-5.6-sol", "gpt-5.6-luna"]
@@ -829,7 +865,7 @@ mod tests {
     fn keeps_reachable_models_default_first_and_deduplicated() {
         let schema = serde_json::json!({"models": [
             {"provider": "anthropic", "name": "claude-opus-5", "context": 1000000},
-            {"provider": "codex", "name": "gpt-5.6-sol", "context": 1050000},
+            {"provider": "chatgpt-new", "name": "gpt-5.6-sol", "context": 1050000},
             {"provider": "codegraff", "name": "gpt-5.6-sol", "context": 1050000},
             {"provider": "codegraff", "name": "claude-sonnet-5", "context": 1000000},
         ]});
@@ -841,7 +877,7 @@ mod tests {
         assert_eq!(models[1].context, Some(1_050_000));
         assert_eq!(
             models[1].description.as_deref(),
-            Some("codex · 1.05M context")
+            Some("chatgpt-new · 1.05M context")
         );
     }
 
@@ -881,10 +917,6 @@ mod tests {
     fn launch_args_pass_the_bare_model() {
         assert_eq!(launch_args(Some("k3")), vec!["--model", "k3"]);
         assert_eq!(
-            launch_args(Some("codex:gpt-6-sol")),
-            vec!["--model", "codex/gpt-6-sol"]
-        );
-        assert_eq!(
             launch_args(Some("codegraff:gpt-6-sol")),
             vec!["--model", "codegraff/gpt-6-sol"]
         );
@@ -894,42 +926,130 @@ mod tests {
             vec!["--model", "claude-agent/claude-opus-5-5"]
         );
         assert_eq!(
+            launch_args(Some("chatgpt-new:gpt-6-sol")),
+            vec!["--model", "chatgpt-new/gpt-6-sol"]
+        );
+        assert_eq!(
             launch_args(Some("gpt-6-sol:batch")),
             vec!["--model", "gpt-6-sol:batch"]
+        );
+        assert_eq!(
+            launch_args(Some("openrouter:openai/gpt-6-sol")),
+            vec!["--model", "openrouter/openai/gpt-6-sol"]
         );
         assert!(launch_args(Some(" ")).is_empty());
         assert!(launch_args(None).is_empty());
     }
 
     #[test]
-    fn listing_keeps_codex_sol_ahead_of_openrouter_slugs() {
-        const LISTING: &str = "\
-model catalog — 8 entries\n\n\
-codex (dynamic cache):\n\
+    fn saved_codex_route_launches_on_chatgpt_new() {
+        for saved in ["codex/gpt-6-sol", "codex:gpt-6-sol", " codex/gpt-6-sol "] {
+            assert_eq!(
+                launch_args(Some(saved)),
+                vec!["--model", "chatgpt-new/gpt-6-sol"],
+                "{saved}"
+            );
+        }
+        assert_eq!(
+            normalize_legacy_id("codex/gpt-6-sol"),
+            "chatgpt-new/gpt-6-sol"
+        );
+        assert_eq!(
+            normalize_legacy_id("codex:gpt-6-sol"),
+            "chatgpt-new/gpt-6-sol"
+        );
+        // Only the provider id is an alias: model names and other routes
+        // that merely contain "codex" are left alone.
+        for kept in [
+            "gpt-5-codex",
+            "codex",
+            "codex/",
+            "codex:",
+            "openai/gpt-5-codex",
+            "openrouter/openai/gpt-5.1-codex-max",
+            "chatgpt-new/gpt-5-codex",
+            "openai-codex/gpt-6-sol",
+            "codexish/gpt-6-sol",
+            "gpt-5-codex:batch",
+        ] {
+            assert_eq!(normalize_legacy_id(kept), kept, "{kept}");
+        }
+        assert_eq!(
+            normalize_legacy_id("openai:gpt-5-codex"),
+            "openai/gpt-5-codex"
+        );
+    }
+
+    #[test]
+    fn saved_codex_chat_resumes_on_a_graff_reporting_chatgpt_new() {
+        let current = json!({"current": {"provider": "chatgpt-new", "model": "gpt-6-sol"}});
+        for saved in ["codex/gpt-6-sol", "codex:gpt-6-sol"] {
+            let requested = normalize_legacy_id(saved);
+            assert!(
+                verify_resumed_model(&current, &requested).is_ok(),
+                "{saved}"
+            );
+        }
+        // Even unnormalised, the alias names the same route.
+        assert!(verify_resumed_model(&current, "codex/gpt-6-sol").is_ok());
+        // An older graff still reporting `codex` matches a canonical pick.
+        let older = json!({"current": {"provider": "codex", "model": "gpt-6-sol"}});
+        assert!(verify_resumed_model(&older, "chatgpt-new/gpt-6-sol").is_ok());
+        // A different model or route is still a mismatch.
+        assert!(verify_resumed_model(&current, "codex/gpt-6-astra").is_err());
+        assert!(verify_resumed_model(&current, "openai/gpt-6-sol").is_err());
+        let error = verify_resumed_model(&current, "codegraff/gpt-6-sol")
+            .unwrap_err()
+            .to_string();
+        assert_eq!(
+            parse_model_mismatch(&error).and_then(|m| m.restored),
+            Some("chatgpt-new/gpt-6-sol".into())
+        );
+    }
+
+    #[test]
+    fn chatgpt_plan_outranks_api_key_providers() {
+        assert_eq!(provider_pref("chatgpt-new", 7), 0);
+        assert_eq!(provider_pref("codex", 7), 0);
+        assert!(provider_pref("chatgpt-new", 0) < provider_pref("openai", 0));
+        assert!(provider_pref("chatgpt-new", 0) < provider_pref("anthropic", 0));
+        assert_eq!(provider_pref("openrouter", 3), 103);
+    }
+
+    #[test]
+    fn listing_keeps_chatgpt_sol_ahead_of_openrouter_slugs() {
+        // Current graff names the plan route `chatgpt-new`; older builds `codex`.
+        for route in ["chatgpt-new", "codex"] {
+            let listing = format!(
+                "model catalog — 8 entries\n\n\
+{route} (dynamic cache):\n\
   gpt-5.6-sol                           270000 ctx   (subscription)\n\
 openrouter:\n\
   openai/gpt-6-sol                     1050000 ctx   (unpriced)\n\
-  openai/gpt-6-sol:batch               1050000 ctx   (unpriced)\n\
-";
-        const ROUTE: &str = "session default: xai/grok-4.6 · auth: OAuth/login · billing: subscription\n\n\
-            provider     auth           billing        frontier / mid / small\n\
-            codex        OAuth/login    subscription   gpt-5.6-sol / - / -\n\
-            openrouter   secure store   metered        x-ai/grok-4.5 / - / -\n\n";
-        let (default, providers, advertised) = parse_route(ROUTE);
-        let mut seats = parse_models_listing(LISTING);
-        promote_missing_codex_seats(&mut seats, &providers);
-        let models = models_from_seats(&seats, &providers, default.as_deref(), &advertised);
-        let labels: Vec<&str> = models.iter().map(|m| m.label.as_str()).collect();
-        assert!(labels.contains(&"gpt-6-sol"), "{labels:?}");
-        let sol = models
-            .iter()
-            .find(|m| {
-                m.label == "gpt-6-sol" && m.description.as_deref() == Some("codex · 272k context")
-            })
-            .expect("codex gpt-6-sol");
-        assert_eq!(sol.id, "gpt-6-sol");
-        assert!(sol.reasoning_levels.is_empty());
-        assert!(!models.iter().any(|m| m.label.contains(":batch")));
+  openai/gpt-6-sol:batch               1050000 ctx   (unpriced)\n"
+            );
+            let table = format!(
+                "session default: xai/grok-4.6 · auth: OAuth/login · billing: subscription\n\n\
+                provider     auth           billing        frontier / mid / small\n\
+                {route:<12} OAuth/login    subscription   gpt-5.6-sol / - / -\n\
+                openrouter   secure store   metered        x-ai/grok-4.5 / - / -\n\n"
+            );
+            let (default, providers, advertised) = parse_route(&table);
+            assert_eq!(providers, vec![route, "openrouter"]);
+            let mut seats = parse_models_listing(&listing);
+            promote_missing_chatgpt_seats(&mut seats, &providers);
+            let models = models_from_seats(&seats, &providers, default.as_deref(), &advertised);
+            let labels: Vec<&str> = models.iter().map(|m| m.label.as_str()).collect();
+            assert!(labels.contains(&"gpt-6-sol"), "{route}: {labels:?}");
+            let tagline = format!("{route} · 272k context");
+            let sol = models
+                .iter()
+                .find(|m| m.label == "gpt-6-sol" && m.description.as_deref() == Some(&*tagline))
+                .expect("plan gpt-6-sol");
+            assert_eq!(sol.id, "gpt-6-sol");
+            assert!(sol.reasoning_levels.is_empty());
+            assert!(!models.iter().any(|m| m.label.contains(":batch")));
+        }
     }
 
     #[test]
@@ -1006,7 +1126,7 @@ openrouter:\n\
     #[test]
     fn acp_catalog_keeps_each_rows_billing_and_maker() {
         let catalog = json!({"models": [
-            {"provider": "codex", "name": "gpt-6-sol", "authenticated": true,
+            {"provider": "chatgpt-new", "name": "gpt-6-sol", "authenticated": true,
              "cost": "plan", "maker": "openai"},
             {"provider": "codegraff", "name": "mimo-v2.6-flash", "authenticated": true,
              "cost": "credits"},
@@ -1033,7 +1153,7 @@ openrouter:\n\
         let catalog = json!({"models": [
             {"provider": "claude-agent", "name": "claude-opus-5-5", "authenticated": true,
              "context": 1000000},
-            {"provider": "codex", "name": "gpt-6-sol", "authenticated": true,
+            {"provider": "chatgpt-new", "name": "gpt-6-sol", "authenticated": true,
              "context": 272000},
             {"provider": "lmstudio", "name": "local", "authenticated": true}
         ]});
@@ -1046,7 +1166,7 @@ openrouter:\n\
             rows,
             [
                 (Some(1_000_000), Some("claude-agent · 1M context")),
-                (Some(272_000), Some("codex · 272k context")),
+                (Some(272_000), Some("chatgpt-new · 272k context")),
                 (None, Some("lmstudio"))
             ]
         );
@@ -1092,12 +1212,12 @@ openrouter:\n\
     fn acp_catalog_surfaces_orchestrator_option_for_supported_models() {
         let catalog = json!({
             "models": [
-                {"provider": "codex", "name": "gpt-6-astra", "authenticated": true,
+                {"provider": "chatgpt-new", "name": "gpt-6-astra", "authenticated": true,
                  "orchestratorSupported": true, "executorModel": "gpt-6-spark"},
-                {"provider": "codex", "name": "gpt-6-spark", "authenticated": true,
+                {"provider": "chatgpt-new", "name": "gpt-6-spark", "authenticated": true,
                  "orchestratorSupported": false}
             ],
-            "current": {"provider": "codex", "model": "gpt-6-astra", "orchestrator": "on"}
+            "current": {"provider": "chatgpt-new", "model": "gpt-6-astra", "orchestrator": "on"}
         });
         let models = models_from_acp(&catalog).unwrap();
         assert_eq!(models[0].options.len(), 1);
@@ -1128,19 +1248,19 @@ openrouter:\n\
         );
         let catalog = json!({
             "models": [
-                {"provider": "codex", "name": "gpt-6.2-sol", "authenticated": true,
+                {"provider": "chatgpt-new", "name": "gpt-6.2-sol", "authenticated": true,
                  "fastSupported": true, "ultrafastSupported": true,
                  "serviceTiers": ["fast", "ultrafast"]},
                 {"provider": "chatgpt-new", "name": "gpt-6.2-astra", "authenticated": true,
                  "fastSupported": true, "ultrafastSupported": true,
                  "serviceTiers": ["fast", "ultrafast"]},
-                {"provider": "codex", "name": "gpt-6.1-sol", "authenticated": true,
+                {"provider": "chatgpt-new", "name": "gpt-6.1-sol", "authenticated": true,
                  "fastSupported": true, "ultrafastSupported": false,
                  "serviceTiers": ["fast"]},
                 {"provider": "openai", "name": "gpt-6.2-sol", "authenticated": true,
                  "fastSupported": false, "ultrafastSupported": false, "serviceTiers": []}
             ],
-            "current": {"provider": "codex", "model": "gpt-6.2-sol", "serviceTier": "ultrafast"}
+            "current": {"provider": "chatgpt-new", "model": "gpt-6.2-sol", "serviceTier": "ultrafast"}
         });
         let models = models_from_acp(&catalog).unwrap();
         let sol = models[0]

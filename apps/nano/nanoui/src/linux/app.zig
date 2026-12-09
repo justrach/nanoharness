@@ -14,6 +14,9 @@ const Window = window_mod.Window;
 
 pub const Options = struct {
     name: []const u8 = "nanoui",
+    /// Shown in window chrome. Defaults to `name`. Keep `name` stable when it
+    /// is also a data-directory folder.
+    display_name: ?[]const u8 = null,
     /// Quit when the last window closes.
     quit_on_last_window_closed: bool = true,
     // The macOS app's hooks, accepted here and not called yet.
@@ -28,6 +31,10 @@ pub const Options = struct {
     on_terminate: ?*const fn (ctx: ?*anyopaque) void = null,
     on_continue_activity: ?*const fn (ctx: ?*anyopaque, url: []const u8) void = null,
     on_active: ?*const fn (ctx: ?*anyopaque, active: bool) void = null,
+
+    pub fn shownName(o: Options) []const u8 {
+        return o.display_name orelse o.name;
+    }
 };
 
 /// GTK 4's main loop, while it runs.

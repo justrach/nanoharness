@@ -404,7 +404,7 @@ async fn each_refusal_names_its_case_the_host_and_the_device() {
     assert_eq!(
         unidentified,
         "This action wasn't run: Studio Mac couldn't tell which device sent it, so it \
-         can't be approved. Update Harness on this device, then try again."
+         can't be approved. Update CodeGraff on this device, then try again."
     );
 
     let pending = registry.pending_remote_approvals();

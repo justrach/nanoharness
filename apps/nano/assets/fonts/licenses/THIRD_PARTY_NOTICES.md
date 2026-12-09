@@ -1,6 +1,6 @@
 # Bundled font notices
 
-Harness embeds the following font software in its desktop binary:
+CodeGraff embeds the following font software in its desktop binary:
 
 - Nanosans 0.0.3, copyright The Nanosans Project Authors, derived from Geist
   with softened corners and looser spacing. License: `Nanosans-OFL.txt`.

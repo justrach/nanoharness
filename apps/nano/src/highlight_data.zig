@@ -570,3 +570,26 @@ pub fn css(p: Paint, src: []const u8, st: *hl.State) void {
         i += 1;
     }
 }
+
+/// Unified diffs: `+` added (sage), `-` removed (rose), `@@` hunks, file
+/// headers as comments. The rest of an added or removed line stays body
+/// text so a sage/rose wash behind it still reads.
+pub fn diff(p: Paint, src: []const u8) void {
+    if (src.len == 0) return;
+    if (std.mem.startsWith(u8, src, "+++") or std.mem.startsWith(u8, src, "---") or std.mem.startsWith(u8, src, "diff ") or std.mem.startsWith(u8, src, "index ")) {
+        p.put(0, src.len, .comment);
+        return;
+    }
+    if (std.mem.startsWith(u8, src, "@@")) {
+        p.put(0, src.len, .keyword);
+        return;
+    }
+    if (src[0] == '+') {
+        p.put(0, 1, .string);
+        return;
+    }
+    if (src[0] == '-') {
+        p.put(0, 1, .tag);
+        return;
+    }
+}

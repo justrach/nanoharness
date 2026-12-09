@@ -1,9 +1,12 @@
 //! The new chat's remembered agent, model and reasoning
 //! (`{data_dir}/composer-defaults.json`, crates/ui/src/settings/composer.rs):
 //! the GPUI app's own file, merged key by key so its favorites, model options
-//! and fields this app doesn't know stay as they are.
+//! and fields this app doesn't know stay as they are. graff ids saved on its
+//! `codex` alias are read as the `chatgpt-new` route they name; the file
+//! itself is only rewritten by a pick.
 const std = @import("std");
 const json = std.json;
+const accounts = @import("accounts.zig");
 const App = @import("app.zig").App;
 const Allocator = std.mem.Allocator;
 
@@ -22,7 +25,7 @@ pub fn apply(a: *App) void {
     setHarness(a, harness);
     if (root.get("modelByHarness")) |by_harness| if (by_harness == .object) {
         if (by_harness.object.get(harness)) |remembered| if (remembered == .object) {
-            if (remembered.object.get("id")) |id| if (id == .string and id.string.len > 0) setNew(a, &a.new_model, id.string);
+            if (remembered.object.get("id")) |id| if (id == .string and id.string.len > 0) setNew(a, &a.new_model, readModelId(root_storage.arena.allocator(), harness, id.string));
         };
     };
     if (root.get("reasoning")) |reasoning| switch (reasoning) {
@@ -46,7 +49,7 @@ pub fn adopt(a: *App, harness: []const u8) void {
     if (root.get("modelByHarness")) |by_harness| if (by_harness == .object) {
         if (by_harness.object.get(harness)) |remembered| if (remembered == .object) {
             if (remembered.object.get("id")) |id| if (id == .string and id.string.len > 0) {
-                setNew(a, &a.new_model, id.string);
+                setNew(a, &a.new_model, readModelId(root_storage.arena.allocator(), harness, id.string));
             };
         };
     };
@@ -157,8 +160,12 @@ fn save(a: *App, change: Change) void {
                 by_model = v.object;
             };
             var opts: json.ObjectMap = .empty;
-            if (by_model.get(id)) |v| if (v == .object) {
-                opts = v.object;
+            if (by_model.get(id)) |v| {
+                if (v == .object) opts = v.object;
+            } else if (modelOptions(by_model, a.new_harness, id)) |v| if (v == .object) {
+                // Carry options saved under graff's `codex` alias over to the
+                // canonical id, leaving the old entry as it was.
+                opts = v.object.clone(gpa) catch return;
             };
             if (change == .orchestrator) {
                 if (a.new_orchestrator) |choice| {
@@ -185,7 +192,7 @@ fn readModelOrchestrator(root: json.ObjectMap, harness: []const u8, model_id: ?[
     if (by_harness != .object) return null;
     const by_model = by_harness.object.get(harness) orelse return null;
     if (by_model != .object) return null;
-    const opts = by_model.object.get(id) orelse return null;
+    const opts = modelOptions(by_model.object, harness, id) orelse return null;
     if (opts != .object) return null;
     const val = opts.object.get("orchestrator") orelse return null;
     if (val != .string) return null;
@@ -201,13 +208,30 @@ fn readModelServiceTier(root: json.ObjectMap, harness: []const u8, model_id: ?[]
     if (by_harness != .object) return null;
     const by_model = by_harness.object.get(harness) orelse return null;
     if (by_model != .object) return null;
-    const opts = by_model.object.get(id) orelse return null;
+    const opts = modelOptions(by_model.object, harness, id) orelse return null;
     if (opts != .object) return null;
     const val = opts.object.get("serviceTier") orelse return null;
     if (val != .string) return null;
     if (std.mem.eql(u8, val.string, "default") or std.mem.eql(u8, val.string, "fast") or std.mem.eql(u8, val.string, "ultrafast")) {
         return val.string;
     }
+    return null;
+}
+
+/// A remembered model id as this app reads it: graff's on its canonical
+/// route (`codex/<m>` → `chatgpt-new/<m>`), other agents' as saved.
+fn readModelId(arena: Allocator, harness: []const u8, id: []const u8) []const u8 {
+    if (!std.mem.eql(u8, harness, "graff")) return id;
+    return accounts.canonicalGraffModelId(arena, id) catch id;
+}
+
+/// The options remembered for `id`. graff's may still sit under the `codex`
+/// alias of a canonical id; an entry under the id itself wins.
+fn modelOptions(by_model: json.ObjectMap, harness: []const u8, id: []const u8) ?json.Value {
+    if (by_model.get(id)) |v| return v;
+    if (!std.mem.eql(u8, harness, "graff")) return null;
+    var it = by_model.iterator();
+    while (it.next()) |e| if (accounts.sameGraffModel(e.key_ptr.*, id)) return e.value_ptr.*;
     return null;
 }
 

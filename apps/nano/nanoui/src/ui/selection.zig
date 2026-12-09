@@ -157,7 +157,7 @@ pub fn line(c: anytype, out: *std.ArrayList(gpu.Instance), id: u64, index: u32, 
     const x1 = if (b >= end and r[1] > end) x + lay.width + 4 else x + xAt(lay, b - start);
     if (x1 > x0) out.append(c.gpa, .{
         .rect = .{ x0, y, x1 - x0, lh },
-        .color = gpu.color4(c.theme.accent.alpha(0.28)),
+        .color = gpu.color4(c.theme.selection),
         .clip = clip4,
     }) catch {};
     if (s.text.items.len > 0 and s.last_id != 0) {

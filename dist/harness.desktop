@@ -1,8 +1,8 @@
 [Desktop Entry]
 Type=Application
-Name=Harness
+Name=CodeGraff
 GenericName=Coding Agent Controller
-Comment=Multi-device controller for coding agents
+Comment=Native workspace for coding agents, by Standard Harness
 Exec=harness %u
 TryExec=harness
 Icon=harness

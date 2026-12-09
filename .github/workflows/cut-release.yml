@@ -67,7 +67,7 @@ jobs:
           name=$(gh api "users/$MERGED_BY" --jq '.name // .login')
           git -c user.name="$name" \
               -c user.email="$MERGED_BY_ID+$MERGED_BY@users.noreply.github.com" \
-              tag -a "$tag" -m "NanoHarness $tag" "$MERGE_SHA"
+              tag -a "$tag" -m "CodeGraff $tag" "$MERGE_SHA"
           git push origin "refs/tags/$tag"
           echo "created=true" >> "$GITHUB_OUTPUT"
 
