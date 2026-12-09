@@ -138,6 +138,9 @@ Layers: **rule** (pure function), **vector** (shared JSON, both runners),
 | RC-UI-1 | Opens the chat with the demo host off, types, taps the disabled Send, leaves and comes back | The notice explains; Send is disabled; no bubble; the draft stays, also after leaving and coming back | UI | `RemoteControlGateUITests.testTheGateExplainsKeepsTheDraftAndSendsNothing` | no notice |
 | RC-UI-2 | With the demo host off once, types and taps Check again | The notice goes, Send is enabled, the draft is kept | UI | `RemoteControlGateUITests.testCheckAgainReopensSendingAndKeepsTheDraft` | no notice |
 | RC-UI-3 | At AccessibilityXXXL | The notice fits; Check again is hittable | UI | `RemoteControlGateUITests.testTheGateFitsAtTheLargestTextSize` | no notice |
+| RC-I1 | Sends an image prompt while closed (implementer) | No bytes are stashed and no escort starts | model | `testAClosedGateStashesNoImageBytes` | the stash is written before `sendRun` refuses |
+| RC-I2 | Sends review comments from the diff sheet while closed (implementer) | Refused and reported (`sendReviewPrompt` is false), so the comments are kept | model | `testAReviewPromptIsRefusedWhileTheGateIsClosed` | no gate on the review path; the sheet cleared comments that never left |
+| RC-I3 | The host's relay dial hangs (implementer) | The check gives up at its deadline and reads as unreachable | rule | `testTheCheckDeadlineDoesNotWaitForAHungCall` | no deadline existed |
 
 What the host enforces doesn't change: `admit_remote_command`,
 `admit_relay_caller`, `park_unapproved_remote` and their tests
@@ -243,3 +246,29 @@ Existing tests in the same runs still pass.
 Before the stub tests, a scratch test (not committed) confirmed the premise
 behind RC-12 on this base: after `approve_remote_device`, a chat2 Run from that
 device drains with remote control off.
+
+## Results on the implementer's commit
+
+| Run | Command | Result |
+|---|---|---|
+| harness-rpc | `cargo test -p harness-rpc --lib remote_control` | 15 pass (13 existing, 2 new) |
+| harness-rpc, whole crate | `cargo test -p harness-rpc` | 40 + 13 pass, 1 ignored (as before) |
+| harness-engine | `cargo test -p harness-engine --test remote_control` | 17 pass (15 existing, 2 new) |
+| harness-engine, other relay users | `--test mcp_propose --test mcp_server_config`, `--lib rpc::` | 40, 39 and 30 pass |
+| iOS unit | `-only-testing:HarnessTests/RemoteControlGateTests -only-testing:HarnessTests/ParityTests` | 61 pass (25 `RemoteControlGateTests`, 3 of them the implementer's, and 36 `ParityTests`) |
+| iOS UI | `-only-testing:HarnessUITests/RemoteControlGateUITests` | 3 pass |
+| iOS, every unit test | `-only-testing:HarnessTests` | 983 run, 981 pass. The two failures (`ChildSessionVisibilityTests.testChildChatsCannotBeOpenedOrPagedToFromTheAppModel`, `CloudGatewayTests.testStablePhoneDeviceNameIsLegalAndCollisionResistant`) fail the same way on `be72f02f` in the same simulator, so they predate this change |
+
+The relay keeps the inner `GetRemoteControl` reply as it is and only adds
+`deviceAllowed` for an identified caller, so the existing
+`relay_rpc_refuses_queue_command_until_remote_control_is_on` (whose inner
+service echoes the method) still passes unchanged.
+
+Where the composer's gate also applies: the store refuses while it is closed,
+so the two review-comment sheets (diff sheet and the Duo's Inspect) disable
+Send with the reason and keep the comments, a Watch dictation to that chat is
+answered with the notice's sentence instead of "delivered", Voice Mode's button
+is hidden, and the full-height Write page's Send is disabled with the hint. When
+the composer leaves the screen the store's gate opens again: nothing on screen
+would explain a refusal, so other senders keep today's behaviour (the host
+parks the prompt).
