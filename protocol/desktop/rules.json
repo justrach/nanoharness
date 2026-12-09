@@ -755,6 +755,19 @@
       "expect": "failed"
     }
   ],
+  "toolStatusWords": {
+    "running": "Running",
+    "ok": "",
+    "blocked": "Blocked",
+    "noMatch": "No match",
+    "failed": "Failed"
+  },
+  "toolStatusTones": {
+    "ok": "muted",
+    "blocked": "muted",
+    "noMatch": "muted",
+    "failed": "danger"
+  },
   "displayStatus": [
     {
       "name": "no session, never answered",

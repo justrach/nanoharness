@@ -143,6 +143,34 @@ test "rules: a tool call's outcome, through the transcript's own parsing" {
     }
 }
 
+test "rules: host outcomes, a tool row's status word and tone, which the phone shares" {
+    // The activity card's status slot (activity_card.zig); the iOS runner
+    // checks the phone's row against the same keys (ParityTests+HostOutcomes).
+    const card = @import("activity_card.zig");
+    var ar: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer ar.deinit();
+    const v = try load(ar.allocator(), "rules.json");
+    const words = v.object.get("toolStatusWords").?;
+    try testing.expectEqualStrings(str(words, "running"), card.statusWord(.running));
+    try testing.expectEqualStrings(str(words, "ok"), card.statusWord(.none));
+    try testing.expectEqualStrings(str(words, "blocked"), card.statusWord(.blocked));
+    try testing.expectEqualStrings(str(words, "noMatch"), card.statusWord(.no_match));
+    try testing.expectEqualStrings(str(words, "failed"), card.statusWord(.failed));
+    const tones = v.object.get("toolStatusTones").?;
+    const pairs = .{ .{ "ok", card.Status.none }, .{ "blocked", card.Status.blocked }, .{ "noMatch", card.Status.no_match }, .{ "failed", card.Status.failed } };
+    inline for (pairs) |pair| {
+        const want = str(tones, pair[0]);
+        const got: []const u8 = switch (card.statusTone(pair[1])) {
+            .muted => "muted",
+            .danger => "danger",
+        };
+        testing.expectEqualStrings(want, got) catch |e| {
+            std.debug.print("tone: {s}\n", .{pair[0]});
+            return e;
+        };
+    }
+}
+
 fn markName(m: workspace.Mark) []const u8 {
     return switch (m) {
         .working => "working",

@@ -59,6 +59,7 @@ test {
     _ = @import("question_outcome.zig");
     _ = @import("termlog.zig");
     _ = @import("parity.zig");
+    _ = @import("parity_host_outcomes.zig");
     _ = @import("app_files.zig");
     _ = @import("tests_file_editor.zig");
     _ = @import("tests_ui_file_preview.zig");

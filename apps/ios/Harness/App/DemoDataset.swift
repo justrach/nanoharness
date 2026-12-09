@@ -361,6 +361,7 @@ final class DemoDataset {
                     savings: ContextSavings(handleBytes: 182_000, compactedTokens: 41_000, cacheReadTokens: 260_000))
             }
         }
+        DemoHostOutcomes.seed(store, chatId: chatId)
         store.demoResponder = { [weak self, weak store] prompt in
             guard let self, let store else { return }
             self.simulateTurn(store: store, chatId: chatId, prompt: prompt)
