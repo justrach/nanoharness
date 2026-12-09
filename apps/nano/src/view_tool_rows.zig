@@ -7,6 +7,7 @@ const rows = @import("tool_rows.zig");
 const kit = @import("view_kit.zig");
 const theme = @import("theme.zig");
 const tr = @import("transcript.zig");
+const outcome = @import("tool_outcome.zig");
 
 /// The disclosure rotates over 140ms; both sizes share 17 cached SVGs.
 pub fn chevron(c: *ui.Context, k: theme.Colors, open: bool, size: f32) void {
@@ -89,19 +90,19 @@ pub fn title(c: *ui.Context, k: theme.Colors, full: []const u8, parts: []const t
     var box = ui.div(c).row().maxW(max_w).clip();
     defer box.end();
     if (overflow) {
-        var calls: usize = 0;
-        var failures: usize = 0;
-        for (parts) |p| if (p.kind == .tool) {
-            calls += 1;
-            if (p.is_error) failures += 1;
-        };
-        if (calls > 0) {
-            text = c.print("{d} tool call{s}", .{ calls, if (calls == 1) "" else "s" });
-            if (failures > 0) {
-                const with_failures = c.print("{s} · {d} failed", .{ text, failures });
-                if (c.text.width(with_failures, st) <= max_w) text = with_failures;
+        // Blocked calls and empty searches are named apart from failures
+        // (#380); when they don't all fit, the failures are kept.
+        const n = outcome.count(parts);
+        if (n.calls > 0) {
+            text = "Tools";
+            for ([_]outcome.Detail{ .all, .failures, .none }) |detail| {
+                const buf = c.alloc().alloc(u8, 128) catch break;
+                const short = outcome.shortLabel(buf, n, detail);
+                if (c.text.width(short, st) <= max_w) {
+                    text = short;
+                    break;
+                }
             }
-            if (c.text.width(text, st) > max_w) text = "Tools";
         }
         box = @import("view_tooltip.zig").on(box, k, .{ .text = full });
     }

@@ -543,6 +543,42 @@ test "activity card rule guard the collapsed summary keeps tools.label wording" 
     try testing.expectEqualStrings("Ran 2 commands · edited 1 file · read 1 file · searched 1 time · 1 failed", tools.label(&buf, f.parts()));
 }
 
+test "activity card rule a group summary counts blocked calls and empty searches apart from failures (#380)" {
+    // Three shell calls, each with `isError` and the output the doc keeps:
+    // one refused by the planning gate before it ran, one search that ran
+    // and matched nothing (grep exits 1 and prints nothing), one that ran
+    // and failed. Only the last is a failure.
+    var f: Fixture = undefined;
+    try f.init(
+        \\{"id":"a","kind":"tool","resolved":true,"isError":true,"call":{"kind":"exec","command":"sed -n '1,1p' sample.txt"},"output":"orchestrator Phase 1 planning is read-only — only read-only commands run now. Include this command in exit_plan_mode(plan) for Phase 2."},
+        \\{"id":"b","kind":"tool","resolved":true,"isError":true,"call":{"kind":"exec","command":"grep -nF -- beta sample.txt"},"output":"[exit code 1]"},
+        \\{"id":"c","kind":"tool","resolved":true,"isError":true,"call":{"kind":"exec","command":"cat missing.txt"},"output":"cat: missing.txt: No such file or directory\n[exit code 1]"}
+    , "complete");
+    defer f.deinit();
+    var buf: [160]u8 = undefined;
+    try testing.expectEqualStrings("Ran 3 commands · 1 blocked · 1 no match · 1 failed", tools.label(&buf, f.parts()));
+}
+
+test "activity card rule a blocked call and an empty search say so in muted words, a failure in danger (#380)" {
+    var f: Fixture = undefined;
+    try f.init(
+        \\{"id":"a","kind":"tool","resolved":true,"isError":true,"call":{"kind":"exec","command":"sed -n '1,1p' sample.txt"},"output":"orchestrator Phase 1 planning is read-only — only read-only commands run now. Include this command in exit_plan_mode(plan) for Phase 2."},
+        \\{"id":"b","kind":"tool","resolved":true,"isError":true,"call":{"kind":"exec","command":"grep -nF -- beta sample.txt"},"output":"[exit code 1]"},
+        \\{"id":"c","kind":"tool","resolved":true,"isError":true,"call":{"kind":"exec","command":"cat missing.txt"},"output":"cat: missing.txt: No such file or directory\n[exit code 1]"},
+        \\{"id":"d","kind":"tool","resolved":true,"isError":true,"call":{"kind":"writeFile","path":"notes.md"},"output":"user declined this tool call. Do not retry it, a reworded equivalent, or the same action through another tool or a subagent."}
+    , "complete");
+    defer f.deinit();
+    const want = [_]card.Status{ .blocked, .no_match, .failed, .blocked };
+    for (f.parts(), want) |*p, st| try testing.expectEqual(st, card.status(p, false, null));
+    try testing.expectEqualStrings("Blocked", card.statusWord(.blocked));
+    try testing.expectEqualStrings("No match", card.statusWord(.no_match));
+    try testing.expectEqual(card.Tone.muted, card.statusTone(.blocked));
+    try testing.expectEqual(card.Tone.muted, card.statusTone(.no_match));
+    try testing.expectEqual(card.Tone.danger, card.statusTone(.failed));
+    var buf: [160]u8 = undefined;
+    try testing.expectEqualStrings("Ran 3 commands · edited 1 file · 2 blocked · 1 no match · 1 failed", tools.label(&buf, f.parts()));
+}
+
 // ------------------------------------------------------------------ breaker
 
 test "activity card breaker a call that finished while its turn still runs reads in the past tense" {

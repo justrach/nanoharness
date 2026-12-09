@@ -208,7 +208,7 @@
       },
       "expect": {
         "label": "MCP",
-        "detail": "codedb · search"
+        "detail": "codedb \u00b7 search"
       }
     },
     {
@@ -346,7 +346,7 @@
           }
         }
       ],
-      "expect": "Ran 1 command · read 1 file · 1 failed"
+      "expect": "Ran 1 command \u00b7 read 1 file \u00b7 1 failed"
     },
     {
       "tools": [
@@ -403,7 +403,7 @@
           }
         }
       ],
-      "expect": "Searched 3 times · fetched 1 page"
+      "expect": "Searched 3 times \u00b7 fetched 1 page"
     },
     {
       "tools": [
@@ -461,7 +461,278 @@
           }
         }
       ],
-      "expect": "Ran 1 command · read 2 files"
+      "expect": "Ran 1 command \u00b7 read 2 files"
+    },
+    {
+      "tools": [
+        {
+          "call": {
+            "kind": "exec",
+            "command": "sed -n '1,1p' sample.txt"
+          },
+          "isError": true,
+          "output": "orchestrator Phase 1 planning is read-only \u2014 only read-only commands run now. Include this command in exit_plan_mode(plan) for Phase 2."
+        },
+        {
+          "call": {
+            "kind": "exec",
+            "command": "grep -nF -- beta sample.txt"
+          },
+          "isError": true,
+          "output": "[exit code 1]"
+        },
+        {
+          "call": {
+            "kind": "exec",
+            "command": "cat missing.txt"
+          },
+          "isError": true,
+          "output": "cat: missing.txt: No such file or directory\n[exit code 1]"
+        }
+      ],
+      "expect": "Ran 3 commands \u00b7 1 blocked \u00b7 1 no match \u00b7 1 failed"
+    }
+  ],
+  "toolOutcome": [
+    {
+      "name": "a call that succeeded",
+      "call": {
+        "kind": "exec",
+        "command": "cat a.txt"
+      },
+      "isError": false,
+      "output": "alpha",
+      "expect": "ok"
+    },
+    {
+      "name": "a search that succeeded with nothing printed",
+      "call": {
+        "kind": "exec",
+        "command": "grep -n beta a.txt"
+      },
+      "isError": false,
+      "output": "",
+      "expect": "ok"
+    },
+    {
+      "name": "refused by orchestrator planning",
+      "call": {
+        "kind": "exec",
+        "command": "sed -n '1,1p' a.txt"
+      },
+      "isError": true,
+      "output": "orchestrator Phase 1 planning is read-only \u2014 only read-only commands run now. Include this command in exit_plan_mode(plan) for Phase 2.",
+      "expect": "blocked"
+    },
+    {
+      "name": "declined by the person",
+      "call": {
+        "kind": "writeFile",
+        "path": "notes.md"
+      },
+      "isError": true,
+      "output": "user declined this tool call. Do not retry it, a reworded equivalent, or the same action through another tool or a subagent.",
+      "expect": "blocked"
+    },
+    {
+      "name": "denied with no one to ask",
+      "call": {
+        "kind": "exec",
+        "command": "make"
+      },
+      "isError": true,
+      "output": "tool denied (run: make): not pre-approved, and no interactive user to ask.",
+      "expect": "blocked"
+    },
+    {
+      "name": "refused in plan mode",
+      "call": {
+        "kind": "exec",
+        "command": "touch x"
+      },
+      "isError": true,
+      "output": "plan mode is on \u2014 only read-only commands run (ls/cat/grep/git status\u2026). Put this command in the plan instead.",
+      "expect": "blocked"
+    },
+    {
+      "name": "an unsupported git query in plan mode",
+      "call": {
+        "kind": "exec",
+        "command": "git -c a=b log"
+      },
+      "isError": true,
+      "output": "plan mode is on: this Git query form is not supported, so it was not run.",
+      "expect": "blocked"
+    },
+    {
+      "name": "a read outside the project declined in plan mode",
+      "call": {
+        "kind": "exec",
+        "command": "cat /etc/hosts"
+      },
+      "isError": true,
+      "output": "plan mode \u2014 read-only access outside the project was declined",
+      "expect": "blocked"
+    },
+    {
+      "name": "destructive git refused for a subagent",
+      "call": {
+        "kind": "exec",
+        "command": "git reset --hard"
+      },
+      "isError": true,
+      "output": "destructive git is blocked for subagents (no one to confirm)",
+      "expect": "blocked"
+    },
+    {
+      "name": "an edit refused for a read-only subagent",
+      "call": {
+        "kind": "editFile",
+        "path": "a.zig"
+      },
+      "isError": true,
+      "output": "this subagent is read-only (an informational task)",
+      "expect": "blocked"
+    },
+    {
+      "name": "grep that matched nothing",
+      "call": {
+        "kind": "exec",
+        "command": "grep -nF -- beta a.txt"
+      },
+      "isError": true,
+      "output": "[exit code 1]",
+      "expect": "noMatch"
+    },
+    {
+      "name": "rg that matched nothing",
+      "call": {
+        "kind": "exec",
+        "command": "rg beta"
+      },
+      "isError": true,
+      "output": "\n[exit code 1]\n",
+      "expect": "noMatch"
+    },
+    {
+      "name": "git grep that matched nothing",
+      "call": {
+        "kind": "exec",
+        "command": "git grep -n beta"
+      },
+      "isError": true,
+      "output": "[exit code 1]",
+      "expect": "noMatch"
+    },
+    {
+      "name": "a pipeline ending in grep, a quoted bar inside",
+      "call": {
+        "kind": "exec",
+        "command": "cat a.txt | /usr/bin/grep -E 'a|b'"
+      },
+      "isError": true,
+      "output": "[exit code 1]",
+      "expect": "noMatch"
+    },
+    {
+      "name": "a missing file",
+      "call": {
+        "kind": "exec",
+        "command": "cat missing.txt"
+      },
+      "isError": true,
+      "output": "cat: missing.txt: No such file or directory\n[exit code 1]",
+      "expect": "failed"
+    },
+    {
+      "name": "exit 1 from something that isn't a search",
+      "call": {
+        "kind": "exec",
+        "command": "false"
+      },
+      "isError": true,
+      "output": "[exit code 1]",
+      "expect": "failed"
+    },
+    {
+      "name": "grep's own error",
+      "call": {
+        "kind": "exec",
+        "command": "grep beta missing.txt"
+      },
+      "isError": true,
+      "output": "grep: missing.txt: No such file or directory\n[exit code 2]",
+      "expect": "failed"
+    },
+    {
+      "name": "grep -c printing 0",
+      "call": {
+        "kind": "exec",
+        "command": "grep -c beta a.txt"
+      },
+      "isError": true,
+      "output": "0\n[exit code 1]",
+      "expect": "failed"
+    },
+    {
+      "name": "grep with no output kept",
+      "call": {
+        "kind": "exec",
+        "command": "grep beta a.txt"
+      },
+      "isError": true,
+      "output": "",
+      "expect": "failed"
+    },
+    {
+      "name": "grep after &&, whose exit may be the first command's",
+      "call": {
+        "kind": "exec",
+        "command": "test -f a.txt && grep beta a.txt"
+      },
+      "isError": true,
+      "output": "[exit code 1]",
+      "expect": "failed"
+    },
+    {
+      "name": "grep piped into another program",
+      "call": {
+        "kind": "exec",
+        "command": "grep beta a.txt | wc -l"
+      },
+      "isError": true,
+      "output": "[exit code 1]",
+      "expect": "failed"
+    },
+    {
+      "name": "the engine's own search tool",
+      "call": {
+        "kind": "search",
+        "pattern": "beta"
+      },
+      "isError": true,
+      "output": "[exit code 1]",
+      "expect": "failed"
+    },
+    {
+      "name": "a failed test run",
+      "call": {
+        "kind": "exec",
+        "command": "zig build test"
+      },
+      "isError": true,
+      "output": "1 failed",
+      "expect": "failed"
+    },
+    {
+      "name": "a refusal's words quoted later in the output",
+      "call": {
+        "kind": "exec",
+        "command": "cat log.txt"
+      },
+      "isError": true,
+      "output": "error: tool denied (run: x)",
+      "expect": "failed"
     }
   ],
   "displayStatus": [

@@ -157,7 +157,7 @@ pub fn truncation(kind: ObjectKind) Truncate {
 }
 
 /// The word, if any, in a row's status slot at its right edge.
-pub const Status = enum { none, running, failed, stopped, ended };
+pub const Status = enum { none, running, failed, blocked, no_match, stopped, ended };
 
 /// `p`'s status. `live`: its turn is running. `agent`: the subagent's
 /// resolved state (`agent_work.resolveAgentState`), for agent rows only.
@@ -172,18 +172,26 @@ pub fn status(p: *const tr.Part, live: bool, agent: ?aw.AgentState) Status {
             .completed => .none,
         };
     }
-    if (p.is_error) return .failed;
+    // A refused call and an empty search aren't failures (#380).
+    switch (@import("tool_outcome.zig").of(p)) {
+        .ok => {},
+        .blocked => return .blocked,
+        .no_match => return .no_match,
+        .failed => return .failed,
+    }
     if (live and !p.resolved and p.kind == .tool) return .running;
     return .none;
 }
 
-/// The status slot's words: "Running", "Failed", "Stopped", "Ended", or
-/// nothing.
+/// The status slot's words: "Running", "Failed", "Blocked", "No match",
+/// "Stopped", "Ended", or nothing.
 pub fn statusWord(s: Status) []const u8 {
     return switch (s) {
         .none => "",
         .running => "Running",
         .failed => "Failed",
+        .blocked => "Blocked",
+        .no_match => "No match",
         .stopped => "Stopped",
         .ended => "Ended",
     };

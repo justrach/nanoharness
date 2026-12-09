@@ -1,0 +1,148 @@
+{
+  "width": 1100,
+  "height": 640,
+  "dark": true,
+  "surface": "opaque",
+  "transcriptCompactMode": false,
+  "spaces": [
+    {
+      "id": "synthetic-space",
+      "deviceId": "synthetic-device",
+      "path": "/synthetic",
+      "gitDetected": true,
+      "createdAt": "2026-11-01T00:00:00Z"
+    }
+  ],
+  "chats": [
+    {
+      "id": "synthetic",
+      "deviceId": "synthetic-device",
+      "title": "Synthetic onboarding",
+      "cwd": "/synthetic",
+      "spaceId": "synthetic-space",
+      "archived": false,
+      "config": {
+        "harness": "graff",
+        "model": "synthetic-model",
+        "reasoning": null,
+        "modelOptions": {},
+        "sandbox": "workspace-write"
+      },
+      "createdAt": "2026-11-01T00:00:00Z",
+      "lastMessageAt": "2026-11-01T00:00:00Z"
+    }
+  ],
+  "open": "synthetic",
+  "transcripts": {
+    "synthetic": [
+      {
+        "id": "prompt",
+        "role": "user",
+        "createdAt": 1793491200000,
+        "deviceId": "synthetic-device",
+        "parts": [
+          {
+            "id": "text",
+            "kind": "text",
+            "text": "Find beta in the sample file"
+          }
+        ]
+      },
+      {
+        "id": "reply",
+        "role": "assistant",
+        "status": "complete",
+        "durationMs": 3000,
+        "createdAt": 1793491203000,
+        "deviceId": "synthetic-device",
+        "parts": [
+          {
+            "id": "sed",
+            "kind": "tool",
+            "call": {
+              "kind": "exec",
+              "command": "sed -n '1,1p' sample.txt"
+            },
+            "resolved": true,
+            "isError": true,
+            "output": "orchestrator Phase 1 planning is read-only — only read-only commands run now. Include this command in exit_plan_mode(plan) for Phase 2."
+          },
+          {
+            "id": "grep",
+            "kind": "tool",
+            "call": {
+              "kind": "exec",
+              "command": "grep -nF -- beta sample.txt"
+            },
+            "resolved": true,
+            "isError": true,
+            "output": "[exit code 1]"
+          },
+          {
+            "id": "cat",
+            "kind": "tool",
+            "call": {
+              "kind": "exec",
+              "command": "cat missing.txt"
+            },
+            "resolved": true,
+            "isError": true,
+            "output": "cat: missing.txt: No such file or directory\n[exit code 1]"
+          },
+          {
+            "id": "answer",
+            "kind": "text",
+            "text": "The sample file has no line with beta."
+          }
+        ]
+      }
+    ]
+  },
+  "steps": [
+    {
+      "wait": 0.4
+    },
+    {
+      "expect": "Ran 3 commands · 1 blocked · 1 no match · 1 failed"
+    },
+    {
+      "snap": "summary"
+    },
+    {
+      "click": "Ran 3 commands · 1 blocked · 1 no match · 1 failed"
+    },
+    {
+      "wait": 0.4
+    },
+    {
+      "expect": "Blocked"
+    },
+    {
+      "expect": "No match"
+    },
+    {
+      "expect": "Failed"
+    },
+    {
+      "snap": "rows"
+    },
+    {
+      "click": "Ran 3 commands · 1 blocked · 1 no match · 1 failed"
+    },
+    {
+      "wait": 0.3
+    },
+    {
+      "resize": [
+        430,
+        640
+      ]
+    },
+    {
+      "wait": 0.4
+    },
+    {
+      "snap": "narrow"
+    }
+  ]
+}

@@ -221,13 +221,13 @@ pub fn olderEngineNotice(buf: []u8, app_ver: []const u8, engine_ver: ?[]const u8
     if (engine_ver) |ev| {
         return std.fmt.bufPrint(
             buf,
-            "CodeGraff {s} is connected to an engine that is still running {s}, so some changes won't apply yet. To update it, run `harness daemon stop`, then quit and reopen CodeGraff. Chats that are running will stop.",
+            "CodeGraff {s} is connected to an engine that is still running {s}, so some changes won't apply yet. Restarting the shared engine can interrupt other clients and running chats.",
             .{ app_ver, ev },
         ) catch null;
     }
     return std.fmt.bufPrint(
         buf,
-        "CodeGraff {s} is connected to an engine that is still running an older version, so some changes won't apply yet. To update it, run `harness daemon stop`, then quit and reopen CodeGraff. Chats that are running will stop.",
+        "CodeGraff {s} is connected to an engine that is still running an older version, so some changes won't apply yet. Restarting the shared engine can interrupt other clients and running chats.",
         .{app_ver},
     ) catch null;
 }
@@ -1137,6 +1137,40 @@ pub fn titlebarControl(c: *ui.Context, a: *App, k: theme.Colors) void {
         ui.div(c).absolute().offset(24 - 3 - 6, 3).size(6, 6).roundedFull().bg(k.accent).end();
     }
     if (b.clicked()) triggerAppUpdate(a, ver);
+}
+
+/// Confirmation for stopping the shared local engine. It is intentionally
+/// explicit: other clients and running chats may be interrupted.
+pub fn forceRestartDialog(c: *ui.Context, a: *App, k: theme.Colors) void {
+    if (!a.engine_start.force_confirm_open and !a.engine_start.force_pending and a.engine_start.force_error_len == 0) return;
+    const scrim = ui.div(c).absolute().offset(0, 0).size(c.size.w, c.size.h).center().bg(ui.Color.black.alpha(0.58)).layer(80);
+    defer scrim.end();
+    const card = ui.div(c).column().w(@min(@as(f32, 420), c.size.w - 32)).px(24).py(20).gap(12).rounded(12).bg(k.composer).border(k.border).borderW(1);
+    defer card.end();
+    const pending = a.engine_start.force_pending;
+    // With no connection to the old engine there is nothing to stop, so the
+    // dialog only reports what happened and closes.
+    const can_confirm = @import("engine_start.zig").canConfirmForceRestart(a);
+    const title = if (pending) "Restarting the local engine…" else if (can_confirm) "Restart the older local engine?" else "Engine restart not finished";
+    ui.text(c, title, .{ .size = 17, .weight = theme.ui_medium_weight, .color = k.text });
+    if (pending or can_confirm) ui.text(c, if (pending) "Waiting for it to disconnect and reconnect with the current version. Other CodeGraff clients and running chats may be interrupted." else "This stops the shared local engine. Other CodeGraff clients and running chats may be interrupted.", .{ .size = 13, .wrap = true, .color = k.text.alpha(0.8) });
+    if (a.engine_start.force_error_len > 0) ui.text(c, a.engine_start.force_error[0..a.engine_start.force_error_len], .{ .size = 12, .wrap = true, .color = k.danger });
+    if (!pending) {
+        const row = ui.div(c).row().gap(8).justifyEnd();
+        defer row.end();
+        {
+            const label = if (can_confirm) "Cancel" else "Close";
+            const cancel = ui.div(c).px(12).py(7).rounded(7).border(k.border).borderW(1);
+            defer cancel.end();
+            ui.text(c, label, .{ .size = 13, .color = k.text });
+            if (@import("control_behavior.zig").activate(c, cancel.control(), k, label, true, false)) @import("engine_start.zig").cancelForceRestart(a);
+        }
+        if (!can_confirm) return;
+        const confirm = ui.div(c).px(12).py(7).rounded(7).bg(k.danger);
+        defer confirm.end();
+        ui.text(c, "Stop and restart", .{ .size = 13, .color = .white });
+        if (@import("control_behavior.zig").activate(c, confirm.control(), k, "Stop and restart", true, false)) @import("engine_start.zig").confirmForceRestart(a);
+    }
 }
 
 /// Floating bottom-right card (`render_app_update_card` / `render_graff_notice`

@@ -4,7 +4,8 @@
 
 use chrono::{DateTime, Utc};
 use harness_proto::view::{
-    display_status, format_time_ago, sort_active, tool_chip_content, tool_group_summary,
+    ToolOutcome, display_status, format_time_ago, sort_active, tool_chip_content,
+    tool_group_summary, tool_outcome,
 };
 use harness_proto::{Chat, ChatIndicator, Session, ToolCall};
 use serde_json::Value;
@@ -62,16 +63,36 @@ fn tool_chips_read_as_the_vectors_say() {
 #[test]
 fn tool_group_summaries_read_as_the_vectors_say() {
     for case in vectors()["toolGroupSummary"].as_array().unwrap() {
-        let tools: Vec<(ToolCall, bool)> = case["tools"]
+        let tools: Vec<(ToolCall, ToolOutcome)> = case["tools"]
             .as_array()
             .unwrap()
             .iter()
             .map(|t| {
                 let call = serde_json::from_value(t["call"].clone()).unwrap();
-                (call, t["isError"].as_bool().unwrap_or(false))
+                let is_error = t["isError"].as_bool().unwrap_or(false);
+                let outcome = tool_outcome(&call, is_error, t["output"].as_str().unwrap_or(""));
+                (call, outcome)
             })
             .collect();
         assert_eq!(tool_group_summary(&tools), case["expect"].as_str().unwrap());
+    }
+}
+
+#[test]
+fn tool_outcomes_are_what_the_vectors_say() {
+    for case in vectors()["toolOutcome"].as_array().unwrap() {
+        let call: ToolCall = serde_json::from_value(case["call"].clone()).unwrap();
+        let got = match tool_outcome(
+            &call,
+            case["isError"].as_bool().unwrap(),
+            case["output"].as_str().unwrap(),
+        ) {
+            ToolOutcome::Ok => "ok",
+            ToolOutcome::Blocked => "blocked",
+            ToolOutcome::NoMatch => "noMatch",
+            ToolOutcome::Failed => "failed",
+        };
+        assert_eq!(got, case["expect"].as_str().unwrap(), "{}", case["name"]);
     }
 }
 

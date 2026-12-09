@@ -16,6 +16,7 @@ test {
     _ = @import("motion_rules.zig");
     _ = @import("veil.zig");
     _ = @import("tools.zig");
+    _ = @import("tool_outcome.zig");
     _ = @import("compact.zig");
     _ = @import("steer_order.zig");
     _ = @import("prompt_history.zig");

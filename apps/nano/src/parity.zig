@@ -10,6 +10,7 @@ const testing = std.testing;
 const nanoui = @import("nanoui");
 const rules = @import("rules.zig");
 const tools = @import("tools.zig");
+const outcome = @import("tool_outcome.zig");
 const workspace = @import("workspace.zig");
 const tr = @import("transcript.zig");
 const theme = @import("theme.zig");
@@ -87,6 +88,7 @@ test "rules: tool group summaries, through the transcript's own parsing" {
             try p.put(a, "id", .{ .string = try std.fmt.allocPrint(a, "t{d}", .{i}) });
             try p.put(a, "call", t.object.get("call").?);
             try p.put(a, "isError", t.object.get("isError") orelse .{ .bool = false });
+            if (t.object.get("output")) |o| try p.put(a, "output", o);
             try p.put(a, "resolved", .{ .bool = true });
             try parts.append(.{ .object = p });
         }
@@ -101,6 +103,43 @@ test "rules: tool group summaries, through the transcript's own parsing" {
         try t.apply(.{ .object = frame });
         var buf: [256]u8 = undefined;
         try testing.expectEqualStrings(str(c, "expect"), tools.label(&buf, t.entries.items[0].parts.items));
+    }
+}
+
+test "rules: a tool call's outcome, through the transcript's own parsing" {
+    var ar: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    const v = try load(a, "rules.json");
+    for (items(v, "toolOutcome")) |c| {
+        var p: json.ObjectMap = .empty;
+        try p.put(a, "kind", .{ .string = "tool" });
+        try p.put(a, "id", .{ .string = "t" });
+        try p.put(a, "call", c.object.get("call").?);
+        try p.put(a, "isError", c.object.get("isError").?);
+        try p.put(a, "output", c.object.get("output").?);
+        try p.put(a, "resolved", .{ .bool = true });
+        var parts: json.Array = .init(a);
+        try parts.append(.{ .object = p });
+        var entry: json.ObjectMap = .empty;
+        try entry.put(a, "id", .{ .string = "e" });
+        try entry.put(a, "role", .{ .string = "assistant" });
+        try entry.put(a, "parts", .{ .array = parts });
+        var frame: json.ObjectMap = .empty;
+        try frame.put(a, "reset", try one(a, .{ .object = entry }));
+        var t: tr.Transcript = .{ .gpa = testing.allocator };
+        defer t.deinit();
+        try t.apply(.{ .object = frame });
+        const got: []const u8 = switch (outcome.of(&t.entries.items[0].parts.items[0])) {
+            .ok => "ok",
+            .blocked => "blocked",
+            .no_match => "noMatch",
+            .failed => "failed",
+        };
+        testing.expectEqualStrings(str(c, "expect"), got) catch |e| {
+            std.debug.print("case: {s}\n", .{str(c, "name")});
+            return e;
+        };
     }
 }
 
