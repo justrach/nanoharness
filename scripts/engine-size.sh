@@ -11,15 +11,19 @@
 #          Check a built engine against the budget.
 #
 # Budget: set by #353 at 15,000,000 bytes. Built this way on macOS arm64,
-# #353's merge commit measures 14,701,744 bytes. A change that needs more
-# raises the number here, in its own pull request, with the measured size and
-# what it buys (node scripts/bench-engine-size.mjs main=<main's> branch=<yours>).
+# #353's merge commit measures 14,701,744 bytes. Raised to 15,400,000 when
+# v0.2.274's engine measured 15,100,592: the worktree cache sweep (#392),
+# dictation, and MCP servers from Settings (#354), proposed by agents (#355)
+# and handed to ACP agents (#358) added 398,848 bytes. That leaves 299,408
+# bytes (2%), the headroom #353 left. A change that needs more raises the
+# number here, in its own pull request, with the measured size and what it
+# buys (node scripts/bench-engine-size.mjs main=<main's> branch=<yours>).
 # HARNESS_ENGINE_MAX_BYTES overrides it for one local build.
 
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-ENGINE_MAX_BYTES_DEFAULT=15000000
+ENGINE_MAX_BYTES_DEFAULT=15400000
 
 usage() {
   echo "usage: scripts/engine-size.sh build | check <binary>" >&2
