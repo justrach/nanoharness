@@ -1563,6 +1563,23 @@ async fn workspace_file_surface_proxies_over_the_relay() {
 }
 
 #[tokio::test]
+async fn starting_pairing_on_a_peer_is_local_and_reports_unavailable_routes() {
+    let dirs = tempfile::tempdir().expect("tempdir");
+    let core = assemble(&dirs.path().join("solo"), "fixture-host");
+    let local = harness_rpc::memory_client(core.rpc_service());
+    let remote = harness_rpc::memory_client(core.relay_rpc_service());
+    let method = "OfferControlPairingToPeer";
+    let target = serde_json::json!({"targetDeviceId": "fixture-peer"});
+    let err = remote.call(method, target.clone()).await.unwrap_err();
+    assert!(err.to_string().contains("not forwardable"), "{err}");
+    let err = local.call(method, target).await.unwrap_err();
+    assert!(err.to_string().contains("remote routing unavailable"), "{err}");
+    let err = local.call(method, serde_json::json!({"targetDeviceId": "fixture-host"})).await.unwrap_err();
+    assert!(err.to_string().contains("another device"), "{err}");
+    core.shutdown().await;
+}
+
+#[tokio::test]
 async fn remote_target_without_links_fails_clearly() {
     let dirs = tempfile::tempdir().expect("tempdir");
     let core = assemble(&dirs.path().join("solo"), "device-solo");
