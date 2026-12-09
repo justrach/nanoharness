@@ -555,5 +555,285 @@
     "expectTextsAfter": [
       "second"
     ]
-  }
+  },
+  "composerDelivery": [
+    {
+      "name": "text on a capable host and agent steers",
+      "turnRunning": true,
+      "hasAttachments": false,
+      "hostSupportsActions": true,
+      "hostOnline": true,
+      "agentSteers": true,
+      "holdForTurnEnd": false,
+      "expect": {
+        "action": "steer",
+        "steerBlock": null,
+        "chipLabel": "Steer",
+        "accessibilityLabel": "Steer message",
+        "notice": null
+      }
+    },
+    {
+      "name": "Queue chosen waits without a notice",
+      "turnRunning": true,
+      "hasAttachments": false,
+      "hostSupportsActions": true,
+      "hostOnline": true,
+      "agentSteers": true,
+      "holdForTurnEnd": true,
+      "expect": {
+        "action": "queue",
+        "steerBlock": null,
+        "chipLabel": "Queue",
+        "accessibilityLabel": "Queue message",
+        "notice": null
+      }
+    },
+    {
+      "name": "attachments wait and say why",
+      "turnRunning": true,
+      "hasAttachments": true,
+      "hostSupportsActions": true,
+      "hostOnline": true,
+      "agentSteers": true,
+      "holdForTurnEnd": false,
+      "expect": {
+        "action": "queue",
+        "steerBlock": "attachments",
+        "chipLabel": "Queue",
+        "accessibilityLabel": "Queue message",
+        "notice": "Steer takes text only, so this message will wait for the turn to end."
+      }
+    },
+    {
+      "name": "an outdated host waits and says why",
+      "turnRunning": true,
+      "hasAttachments": false,
+      "hostSupportsActions": false,
+      "hostOnline": true,
+      "agentSteers": true,
+      "holdForTurnEnd": false,
+      "expect": {
+        "action": "queue",
+        "steerBlock": "hostOutdated",
+        "chipLabel": "Queue",
+        "accessibilityLabel": "Queue message",
+        "notice": "Update the chat host to steer. This message will wait for the turn to end."
+      }
+    },
+    {
+      "name": "an offline host waits and says why",
+      "turnRunning": true,
+      "hasAttachments": false,
+      "hostSupportsActions": true,
+      "hostOnline": false,
+      "agentSteers": true,
+      "holdForTurnEnd": false,
+      "expect": {
+        "action": "queue",
+        "steerBlock": "hostOffline",
+        "chipLabel": "Queue",
+        "accessibilityLabel": "Queue message",
+        "notice": "The chat host is offline, so this message will wait for the turn to end."
+      }
+    },
+    {
+      "name": "an agent that can't steer waits and says why",
+      "turnRunning": true,
+      "hasAttachments": false,
+      "hostSupportsActions": true,
+      "hostOnline": true,
+      "agentSteers": false,
+      "holdForTurnEnd": false,
+      "expect": {
+        "action": "queue",
+        "steerBlock": "agent",
+        "chipLabel": "Queue",
+        "accessibilityLabel": "Queue message",
+        "notice": "This agent can’t take a message mid-turn, so this one will wait for the turn to end."
+      }
+    },
+    {
+      "name": "attachments are named before every other reason",
+      "turnRunning": true,
+      "hasAttachments": true,
+      "hostSupportsActions": false,
+      "hostOnline": false,
+      "agentSteers": false,
+      "holdForTurnEnd": false,
+      "expect": {
+        "action": "queue",
+        "steerBlock": "attachments",
+        "chipLabel": "Queue",
+        "accessibilityLabel": "Queue message",
+        "notice": "Steer takes text only, so this message will wait for the turn to end."
+      }
+    },
+    {
+      "name": "an outdated host is named before offline and the agent",
+      "turnRunning": true,
+      "hasAttachments": false,
+      "hostSupportsActions": false,
+      "hostOnline": false,
+      "agentSteers": false,
+      "holdForTurnEnd": false,
+      "expect": {
+        "action": "queue",
+        "steerBlock": "hostOutdated",
+        "chipLabel": "Queue",
+        "accessibilityLabel": "Queue message",
+        "notice": "Update the chat host to steer. This message will wait for the turn to end."
+      }
+    },
+    {
+      "name": "offline is named before the agent",
+      "turnRunning": true,
+      "hasAttachments": false,
+      "hostSupportsActions": true,
+      "hostOnline": false,
+      "agentSteers": false,
+      "holdForTurnEnd": false,
+      "expect": {
+        "action": "queue",
+        "steerBlock": "hostOffline",
+        "chipLabel": "Queue",
+        "accessibilityLabel": "Queue message",
+        "notice": "The chat host is offline, so this message will wait for the turn to end."
+      }
+    },
+    {
+      "name": "no turn running sends normally",
+      "turnRunning": false,
+      "hasAttachments": false,
+      "hostSupportsActions": true,
+      "hostOnline": true,
+      "agentSteers": true,
+      "holdForTurnEnd": false,
+      "expect": {
+        "action": "send",
+        "steerBlock": null,
+        "chipLabel": "Steer",
+        "accessibilityLabel": "Send message",
+        "notice": null
+      }
+    },
+    {
+      "name": "no turn running sends normally, even with attachments",
+      "turnRunning": false,
+      "hasAttachments": true,
+      "hostSupportsActions": true,
+      "hostOnline": true,
+      "agentSteers": true,
+      "holdForTurnEnd": false,
+      "expect": {
+        "action": "send",
+        "steerBlock": null,
+        "chipLabel": "Queue",
+        "accessibilityLabel": "Send message",
+        "notice": null
+      }
+    },
+    {
+      "name": "no turn running sends normally on an incapable host",
+      "turnRunning": false,
+      "hasAttachments": false,
+      "hostSupportsActions": false,
+      "hostOnline": false,
+      "agentSteers": false,
+      "holdForTurnEnd": false,
+      "expect": {
+        "action": "send",
+        "steerBlock": null,
+        "chipLabel": "Queue",
+        "accessibilityLabel": "Send message",
+        "notice": null
+      }
+    },
+    {
+      "name": "no turn running with Queue chosen sends normally",
+      "turnRunning": false,
+      "hasAttachments": false,
+      "hostSupportsActions": true,
+      "hostOnline": true,
+      "agentSteers": true,
+      "holdForTurnEnd": true,
+      "expect": {
+        "action": "send",
+        "steerBlock": null,
+        "chipLabel": "Queue",
+        "accessibilityLabel": "Send message",
+        "notice": null
+      }
+    }
+  ],
+  "composerSteerOutcome": [
+    {
+      "acknowledged": true,
+      "rowStillQueued": true,
+      "expect": "steered",
+      "notice": null
+    },
+    {
+      "acknowledged": true,
+      "rowStillQueued": false,
+      "expect": "steered",
+      "notice": null
+    },
+    {
+      "acknowledged": false,
+      "rowStillQueued": true,
+      "expect": "keptQueued",
+      "notice": "The host didn’t take the steer. Your message is queued for when the turn ends."
+    },
+    {
+      "acknowledged": false,
+      "rowStillQueued": false,
+      "expect": "delivered",
+      "notice": null
+    },
+    {
+      "acknowledged": null,
+      "rowStillQueued": true,
+      "expect": "keptQueued",
+      "notice": "The host didn’t take the steer. Your message is queued for when the turn ends."
+    },
+    {
+      "acknowledged": null,
+      "rowStillQueued": false,
+      "expect": "delivered",
+      "notice": null
+    }
+  ],
+  "leaseRelease": [
+    {
+      "result": "finished",
+      "row": "released",
+      "notice": null,
+      "offersRetry": false
+    },
+    {
+      "result": "unavailable",
+      "row": "held",
+      "notice": "The chat host didn’t confirm it let the queued message go. Retry, or it will need review before it sends.",
+      "offersRetry": true
+    },
+    {
+      "result": "conflict",
+      "row": "held",
+      "notice": "The chat host didn’t release the queued message. Retry, or review it in the queue.",
+      "offersRetry": true
+    },
+    {
+      "result": "lost",
+      "row": "hostDecides",
+      "notice": "Edit protection changed on the chat host. Check the message in the queue.",
+      "offersRetry": false
+    },
+    {
+      "result": "missing",
+      "row": "gone",
+      "notice": "That queued message is no longer available.",
+      "offersRetry": false
+    }
+  ]
 }
