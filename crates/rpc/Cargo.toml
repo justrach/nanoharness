@@ -19,6 +19,11 @@ uuid.workspace = true
 
 [dev-dependencies]
 harness-doc.workspace = true
+# relay_bench's compression estimate only (measured, not shipped).
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
+lz4_flex = "0.11"
+base64 = "0.22"
+loro.workspace = true
 
 # Deterministic stalled-transport deadlines.
 tokio = { workspace = true, features = ["test-util"] }

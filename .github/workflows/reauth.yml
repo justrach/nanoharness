@@ -102,6 +102,7 @@ jobs:
             -IDEPackageSupportDisableManifestSandbox=YES \
             -IDEPackageSupportDisablePluginExecutionSandbox=YES \
             -resultBundlePath "$RUNNER_TEMP/scroll-matrix-tests.xcresult" \
+            -only-testing:HarnessTests/TestWindowSceneTests \
             -only-testing:HarnessTests/TranscriptScrollMatrixTests \
             -only-testing:HarnessTests/TextSelectionTests \
             SWIFTC_DISABLE_SANDBOX=YES CODE_SIGNING_ALLOWED=NO test
