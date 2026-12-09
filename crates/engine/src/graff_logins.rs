@@ -142,6 +142,8 @@ fn empty_row(id: &str, name: &str) -> GraffLoginProvider {
         usage_windows: Vec::new(),
         prepaid_cents: None,
         reset_credits: None,
+        needs_sign_in: false,
+        check_error: None,
     }
 }
 
@@ -345,7 +347,10 @@ pub fn credential_stamp(home: &Path, provider: &str) -> Option<SystemTime> {
         .ok()
 }
 
-/// Remove the credential file. Already signed out is success. ChatGPT's
+/// Remove the credential file, and for the Anthropic Console also graff's
+/// older file (`<home>/.anthropic/credentials/graff-oauth.json`), which the
+/// listing counts too. Already signed out is success; a credential the
+/// listing still counts afterwards is an error, never a success. ChatGPT's
 /// record is not removed here: `graff logout chatgpt-new` revokes its session
 /// and keeps the registration (see `AgentAccounts::sign_out_graff_login`).
 pub fn sign_out(home: &Path, provider: &str) -> std::io::Result<()> {
@@ -355,9 +360,26 @@ pub fn sign_out(home: &Path, provider: &str) -> std::io::Result<()> {
             format!("graff has no sign-in for {provider}"),
         ));
     };
-    match std::fs::remove_file(path) {
-        Err(err) if err.kind() != std::io::ErrorKind::NotFound => Err(err),
-        _ => Ok(()),
+    // graff's own older file goes first: if it can't be removed, the
+    // Anthropic CLI's sign-in is left as it was.
+    let mut paths = Vec::new();
+    if provider == "anthropic" {
+        paths.push(
+            home.join(".anthropic")
+                .join("credentials")
+                .join("graff-oauth.json"),
+        );
+    }
+    paths.push(path);
+    for path in paths {
+        match std::fs::remove_file(path) {
+            Err(err) if err.kind() != std::io::ErrorKind::NotFound => return Err(err),
+            _ => {}
+        }
+    }
+    match existing_credential_path(home, provider) {
+        Some(_) => Err(std::io::Error::other("its credential is still there")),
+        None => Ok(()),
     }
 }
 
@@ -893,6 +915,216 @@ mod tests {
         // Already signed out is fine; an unknown provider is refused.
         sign_out(dir.path(), "xai").unwrap();
         assert!(sign_out(dir.path(), "codex").is_err());
+    }
+
+    /// accounts-by-agent AB-E7: the listing counts graff's older Console
+    /// file (`<home>/.anthropic/credentials/graff-oauth.json`) as signed in,
+    /// so a sign out that leaves it behind must not report success while the
+    /// row stays signed in.
+    #[test]
+    fn signing_out_of_the_console_leaves_it_signed_out_or_says_why() {
+        // `sign_out` resolves the Console path from the process environment;
+        // with any of these set it would point outside the temporary home,
+        // at a real file. Never touch one: skip instead.
+        if [
+            "ANTHROPIC_CONFIG_DIR",
+            "ANTHROPIC_PROFILE",
+            "XDG_CONFIG_HOME",
+            "APPDATA",
+        ]
+        .iter()
+        .any(|name| std::env::var_os(name).is_some_and(|v| !v.is_empty()))
+        {
+            eprintln!("skipped: the Console path depends on this environment");
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let fallback = home
+            .join(".anthropic")
+            .join("credentials")
+            .join("graff-oauth.json");
+        std::fs::create_dir_all(fallback.parent().unwrap()).unwrap();
+        std::fs::write(
+            &fallback,
+            r#"{"access_token":"synthetic","email":"ada@example.test"}"#,
+        )
+        .unwrap();
+        let console = |home: &Path| {
+            list(home)
+                .into_iter()
+                .find(|row| row.id == "anthropic")
+                .unwrap()
+        };
+        assert!(console(home).signed_in);
+        let result = sign_out(home, "anthropic");
+        assert!(
+            result.is_err() || !console(home).signed_in,
+            "sign out reported success but the Console row is still signed in"
+        );
+    }
+
+    fn console_env_is_set() -> bool {
+        [
+            "ANTHROPIC_CONFIG_DIR",
+            "ANTHROPIC_PROFILE",
+            "XDG_CONFIG_HOME",
+            "APPDATA",
+        ]
+        .iter()
+        .any(|name| std::env::var_os(name).is_some_and(|v| !v.is_empty()))
+    }
+
+    /// Every file the listing counts for `provider` under `home`.
+    fn counted_files(home: &Path, provider: &str) -> Vec<PathBuf> {
+        let mut files = vec![credential_path(home, provider).unwrap()];
+        if provider == "anthropic" {
+            files.push(
+                home.join(".anthropic")
+                    .join("credentials")
+                    .join("graff-oauth.json"),
+            );
+        }
+        files
+    }
+
+    /// accounts-by-agent, AB-E7 for every row: whatever files the listing
+    /// counts, Sign out (Turn off) leaves the row signed out, and only that
+    /// row.
+    #[test]
+    fn signing_out_of_any_provider_leaves_its_row_signed_out() {
+        if console_env_is_set() {
+            eprintln!("skipped: the Console path depends on this environment");
+            return;
+        }
+        let row = |home: &Path, id: &str| {
+            list(home)
+                .into_iter()
+                .find(|row| row.id == id)
+                .unwrap()
+                .signed_in
+        };
+        for (id, _) in GRAFF_LOGIN_PROVIDERS {
+            // ChatGPT signs out through `graff logout` (its record outlives
+            // a sign out); see `AgentAccounts::graff_logout`.
+            if *id == "chatgpt-new" {
+                continue;
+            }
+            let files = counted_files(Path::new("/"), id);
+            // Each file alone, then all of them together.
+            for only in (0..files.len()).map(Some).chain([None]) {
+                let dir = tempfile::tempdir().unwrap();
+                let home = dir.path();
+                for (i, path) in counted_files(home, id).into_iter().enumerate() {
+                    if only.is_none_or(|o| o == i) {
+                        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                        std::fs::write(&path, r#"{"access_token":"synthetic"}"#).unwrap();
+                    }
+                }
+                let other = if *id == "kimi" { "zai" } else { "kimi" };
+                let other_path = credential_path(home, other).unwrap();
+                std::fs::create_dir_all(other_path.parent().unwrap()).unwrap();
+                std::fs::write(&other_path, "{}").unwrap();
+                assert!(row(home, id), "{id} {only:?}: signed in before");
+                sign_out(home, id).unwrap_or_else(|err| panic!("{id} {only:?}: {err}"));
+                assert!(!row(home, id), "{id} {only:?}: still signed in");
+                assert!(row(home, other), "{id} {only:?}: signed {other} out too");
+            }
+        }
+    }
+
+    /// Turn off removes graff's note of the choice, never Claude Code's own
+    /// login or its account file.
+    #[test]
+    fn turning_claude_agent_off_leaves_claude_code_signed_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let claude_cfg = home.join(".claude.json");
+        let cfg =
+            r#"{"oauthAccount":{"emailAddress":"bea@example.test","accountUuid":"synthetic"}}"#;
+        std::fs::write(&claude_cfg, cfg).unwrap();
+        let claude_creds = home.join(".claude").join(".credentials.json");
+        std::fs::create_dir_all(claude_creds.parent().unwrap()).unwrap();
+        std::fs::write(
+            &claude_creds,
+            r#"{"claudeAiOauth":{"accessToken":"synthetic"}}"#,
+        )
+        .unwrap();
+        let marker = credential_path(home, "claude-agent").unwrap();
+        std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
+        std::fs::write(&marker, r#"{"email":"bea@example.test"}"#).unwrap();
+        let on = list_with_claude_config(home, Some(&claude_cfg));
+        assert!(on.iter().any(|r| r.id == "claude-agent" && r.signed_in));
+
+        sign_out(home, "claude-agent").unwrap();
+        assert!(!marker.exists());
+        assert_eq!(std::fs::read_to_string(&claude_cfg).unwrap(), cfg);
+        assert!(claude_creds.exists());
+        let off = list_with_claude_config(home, Some(&claude_cfg));
+        assert!(off.iter().any(|r| r.id == "claude-agent" && !r.signed_in));
+    }
+
+    /// A Console sign out that can't remove graff's older file fails, says
+    /// so, leaves the row signed in, and leaves the Anthropic CLI's own
+    /// sign-in where it was.
+    #[cfg(unix)]
+    #[test]
+    fn a_console_sign_out_that_fails_half_way_says_so_and_stays_signed_in() {
+        use std::os::unix::fs::PermissionsExt;
+        if console_env_is_set() {
+            eprintln!("skipped: the Console path depends on this environment");
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let [older, cli] = [
+            home.join(".anthropic")
+                .join("credentials")
+                .join("graff-oauth.json"),
+            credential_path(home, "anthropic").unwrap(),
+        ];
+        for path in [&older, &cli] {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, r#"{"access_token":"synthetic"}"#).unwrap();
+        }
+        let locked = older.parent().unwrap().to_path_buf();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let result = sign_out(home, "anthropic");
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+        if result.is_ok() && !older.exists() {
+            eprintln!("skipped: this user can remove files from a read-only folder");
+            return;
+        }
+        assert!(result.is_err(), "reported success with a file left");
+        let console = list(home)
+            .into_iter()
+            .find(|r| r.id == "anthropic")
+            .unwrap();
+        assert!(console.signed_in, "the row must stay signed in");
+        assert!(
+            cli.exists(),
+            "the Anthropic CLI was signed out by a failed sign out"
+        );
+    }
+
+    /// No two providers' rows count the same file, so one's sign out (or a
+    /// check remembered for one) is never another's.
+    #[test]
+    fn no_two_providers_share_a_credential_file() {
+        if console_env_is_set() {
+            eprintln!("skipped: the Console path depends on this environment");
+            return;
+        }
+        let home = Path::new("/synthetic-home");
+        let mut seen: Vec<(PathBuf, &str)> = Vec::new();
+        for (id, _) in GRAFF_LOGIN_PROVIDERS {
+            for path in counted_files(home, id) {
+                if let Some((_, other)) = seen.iter().find(|(p, _)| *p == path) {
+                    panic!("{id} and {other} both count {}", path.display());
+                }
+                seen.push((path, id));
+            }
+        }
     }
 
     #[test]
