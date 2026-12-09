@@ -363,17 +363,6 @@ test "the reconnect card names the chat's own computer; an error the chat moved 
     try testing.expect(!h.t.hasText("Reconnect ChatGPT"));
 }
 
-/// The `QueueCommand` run requests the engine received, as JSON text.
-fn runRequests(h: *Harness, out: *std.ArrayList([]u8)) !void {
-    for (h.a.engine.sent.items) |frame| {
-        const p = try std.json.parseFromSlice(std.json.Value, testing.allocator, frame, .{});
-        defer p.deinit();
-        if (!std.mem.eql(u8, p.value.object.get("method").?.string, "QueueCommand")) continue;
-        const req = p.value.object.get("params").?.object.get("command").?.object.get("request").?;
-        try out.append(testing.allocator, try std.json.Stringify.valueAlloc(testing.allocator, req, .{}));
-    }
-}
-
 test "the reconnect card: Resume runs as an ordinary send in that chat would: its sandbox, reasoning and options" {
     var h: Harness = undefined;
     try h.init();
@@ -753,4 +742,63 @@ test "typed run error: Retry sends one turn however often it is activated, and n
     reqs.clearRetainingCapacity();
     try runRequests(&h, &reqs);
     try testing.expectEqual(@as(usize, 1), reqs.items.len);
+}
+
+test "one run for a chat: Retry, Resume and an ordinary send carry the same agent, sandbox, reasoning and options" {
+    const class = @import("run_errors.zig").RunErrorClass.stall_retry_rejected;
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    // A read-only chat with no working directory of its own, a saved
+    // reasoning level its model no longer offers, and a preview flag.
+    try replace(&h.a.chats,
+        \\[{"id":"graff-locked","deviceId":"here","title":"Read-only review","archived":false,"lastMessageAt":"2026-10-01T00:00:00Z",
+        \\  "config":{"harness":"graff","model":"openai/synthetic-fast","reasoning":"xhigh","modelOptions":{"harnessAcpV2Preview":true},"sandbox":"read-only"}}]
+    );
+    try replace(&h.a.models,
+        \\[{"id":"openai/synthetic-fast","label":"Synthetic Fast","maker":"openai","billing":"credits","reasoningLevels":["low","medium"]}]
+    );
+    try h.show("graff-locked", stalled_turn ++ typed_stall ++ "]}]");
+    h.a.engine.scene = try std.json.parseFromSlice(std.json.Value, testing.allocator, "{\"QueueCommand\":{}}", .{});
+    h.a.engine.state = .connected;
+    // Retry under the stalled turn's card.
+    @import("app_run_retry.zig").retry(&h.a, "graff-locked", "a1#e", class);
+    // Resume under a reconnect card in the same chat.
+    const signed_in: rr.Row = .{ .chat_id = "graff-locked", .row_id = "a9#e" };
+    _ = try h.a.reauth.rec.request(key("here"), signed_in);
+    try h.a.reauth.rec.set(key("here"), .reconnected);
+    driver.action(&h.a, signed_in.chat_id, signed_in.row_id, .chatgpt_new, .@"resume");
+    // The person's next message, sent the ordinary way.
+    h.a.composer.set("Synthetic follow-up");
+    h.a.send();
+    h.t.settle(0.1);
+    var reqs: std.ArrayList([]u8) = .empty;
+    defer {
+        for (reqs.items) |r| testing.allocator.free(r);
+        reqs.deinit(testing.allocator);
+    }
+    try runRequests(&h, &reqs);
+    try testing.expectEqual(@as(usize, 3), reqs.items.len);
+    var parsed: [3]std.json.Parsed(std.json.Value) = undefined;
+    for (&parsed, reqs.items) |*p, r| p.* = try std.json.parseFromSlice(std.json.Value, testing.allocator, r, .{});
+    defer for (parsed) |p| p.deinit();
+    const retry_req = parsed[0].value.object;
+    const resume_req = parsed[1].value.object;
+    const send_req = parsed[2].value.object;
+    try testing.expectEqualStrings(class.retryPrompt(), retry_req.get("prompt").?.string);
+    try testing.expectEqualStrings(rr.resume_prompt, resume_req.get("prompt").?.string);
+    try testing.expectEqualStrings("Synthetic follow-up", send_req.get("prompt").?.string);
+    // The chat's own access, and its reasoning as the model's catalog allows.
+    try testing.expectEqualStrings("read-only", send_req.get("sandbox").?.string);
+    try testing.expect((send_req.get("reasoning") orelse std.json.Value.null) == .null);
+    for ([_][]const u8{ "harness", "model", "reasoning", "modelOptions", "cwd", "sandbox", "autoApprove", "turnOrigin" }) |field| {
+        const want = try std.json.Stringify.valueAlloc(testing.allocator, send_req.get(field) orelse .null, .{});
+        defer testing.allocator.free(want);
+        for ([_]struct { []const u8, std.json.ObjectMap }{ .{ "retry", retry_req }, .{ "resume", resume_req } }) |pair| {
+            const got = try std.json.Stringify.valueAlloc(testing.allocator, pair[1].get(field) orelse .null, .{});
+            defer testing.allocator.free(got);
+            if (!std.mem.eql(u8, want, got)) std.debug.print("{s}: {s} {s}, send {s}\n", .{ field, pair[0], got, want });
+            try testing.expectEqualStrings(want, got);
+        }
+    }
 }

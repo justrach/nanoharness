@@ -271,17 +271,34 @@ fn writeValidatedOrigins(wr: *std.Io.Writer, domains: []const []const u8, had_pr
     return wrote_any;
 }
 
+/// The directives a declared resource origin reaches (SEP-1865
+/// `resourceDomains`: "Maps to img-src, script-src, style-src, font-src,
+/// media-src"), each after its own inline or data sources.
+fn writeResourceDirectives(wr: *std.Io.Writer, resource_domains: []const []const u8) !void {
+    try wr.writeAll("; script-src 'unsafe-inline'");
+    _ = try writeValidatedOrigins(wr, resource_domains, true);
+    try wr.writeAll("; style-src 'unsafe-inline'");
+    _ = try writeValidatedOrigins(wr, resource_domains, true);
+    try wr.writeAll("; img-src data: blob:");
+    _ = try writeValidatedOrigins(wr, resource_domains, true);
+    try wr.writeAll("; media-src data: blob:");
+    _ = try writeValidatedOrigins(wr, resource_domains, true);
+    try wr.writeAll("; font-src data:");
+    _ = try writeValidatedOrigins(wr, resource_domains, true);
+}
+
 /// Builds the `<meta http-equiv="Content-Security-Policy">` string injected into the sandboxed `srcdoc` app.
+/// Default deny: no `'self'` (the frame's origin is opaque, and `'self'`
+/// would name the `mcp-app://` shell), no eval, no plugins, no forms, no
+/// `<base>`. The origins in `csp` are the ones the person allowed
+/// (`mcp_app_policy.approvedFor`), already canonical.
 pub fn buildAppCsp(gpa: Allocator, csp: Csp) ![]u8 {
     var aw: std.Io.Writer.Allocating = .init(gpa);
     errdefer aw.deinit();
     const wr = &aw.writer;
 
-    try wr.writeAll("default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:");
-    _ = try writeValidatedOrigins(wr, csp.resource_domains, true);
-
-    try wr.writeAll("; media-src data: blob:; font-src data:");
-    _ = try writeValidatedOrigins(wr, csp.resource_domains, true);
+    try wr.writeAll("default-src 'none'");
+    try writeResourceDirectives(wr, csp.resource_domains);
 
     try wr.writeAll("; connect-src ");
     if (!(try writeValidatedOrigins(wr, csp.connect_domains, false))) {
@@ -293,13 +310,13 @@ pub fn buildAppCsp(gpa: Allocator, csp: Csp) ![]u8 {
         try wr.writeAll("'none'");
     }
 
-    try wr.writeAll("; form-action 'none'; base-uri 'none'");
+    try wr.writeAll("; object-src 'none'; form-action 'none'; base-uri 'none'");
     return aw.toOwnedSlice();
 }
 
 /// Baseline outer shell CSP string (`mcp-app://host/<session-id>`).
 pub fn buildShellCsp() []const u8 {
-    return "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; frame-src 'self' about:; child-src 'self' about:; form-action 'none'; base-uri 'none'";
+    return "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; frame-src 'self' about:; child-src 'self' about:; object-src 'none'; form-action 'none'; base-uri 'none'";
 }
 
 /// Outer shell HTTP header CSP including sanitized app domains so WebKit's `srcdoc`
@@ -312,10 +329,8 @@ pub fn buildShellHeaderCsp(gpa: Allocator, csp: Csp) ![]u8 {
     var aw: std.Io.Writer.Allocating = .init(gpa);
     errdefer aw.deinit();
     const wr = &aw.writer;
-    try wr.writeAll("default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:");
-    _ = try writeValidatedOrigins(wr, csp.resource_domains, true);
-    try wr.writeAll("; media-src data: blob:; font-src data:");
-    _ = try writeValidatedOrigins(wr, csp.resource_domains, true);
+    try wr.writeAll("default-src 'none'");
+    try writeResourceDirectives(wr, csp.resource_domains);
     try wr.writeAll("; connect-src ");
     if (!(try writeValidatedOrigins(wr, csp.connect_domains, false))) {
         try wr.writeAll("'none'");
@@ -324,7 +339,7 @@ pub fn buildShellHeaderCsp(gpa: Allocator, csp: Csp) ![]u8 {
     _ = try writeValidatedOrigins(wr, csp.frame_domains, true);
     try wr.writeAll("; child-src 'self' about:");
     _ = try writeValidatedOrigins(wr, csp.frame_domains, true);
-    try wr.writeAll("; form-action 'none'; base-uri 'none'");
+    try wr.writeAll("; object-src 'none'; form-action 'none'; base-uri 'none'");
     return aw.toOwnedSlice();
 }
 
@@ -385,7 +400,29 @@ pub fn buildHostShellHtml(gpa: Allocator, raw_html: []const u8, csp: Csp) ![]u8 
 /// `buildHostShellHtml`; `meta` false leaves the app's own CSP meta out, so
 /// a test can check that the shell's header CSP alone reaches the frame.
 pub fn buildHostShellHtmlWith(gpa: Allocator, raw_html: []const u8, csp: Csp, meta: bool) ![]u8 {
+    return buildHostShellHtmlOpts(gpa, raw_html, csp, .{ .meta = meta });
+}
+
+pub const ShellOptions = struct {
+    meta: bool = true,
+    /// The frame's `allow` attribute (`mcp_app_policy.allowAttribute`):
+    /// only `camera` and `microphone`, separated by `; `. Empty: none.
+    allow: []const u8 = "",
+};
+
+/// Only the Permissions Policy names this host may put on the frame.
+fn allowAttributeSafe(allow: []const u8) bool {
+    var it = std.mem.splitSequence(u8, allow, "; ");
+    while (it.next()) |name| {
+        if (!std.mem.eql(u8, name, "camera") and !std.mem.eql(u8, name, "microphone")) return false;
+    }
+    return true;
+}
+
+pub fn buildHostShellHtmlOpts(gpa: Allocator, raw_html: []const u8, csp: Csp, opts: ShellOptions) ![]u8 {
+    const meta = opts.meta;
     if (raw_html.len > max_html_bytes) return error.HtmlTooLarge;
+    if (opts.allow.len > 0 and !allowAttributeSafe(opts.allow)) return error.InvalidAllow;
     const app_csp = try buildAppCsp(gpa, csp);
     defer gpa.free(app_csp);
     const app_with_csp = if (meta) try injectMetaCsp(gpa, raw_html, app_csp) else try gpa.dupe(u8, raw_html);
@@ -400,8 +437,16 @@ pub fn buildHostShellHtmlWith(gpa: Allocator, raw_html: []const u8, csp: Csp, me
         \\<html><head><meta charset="utf-8"><style>
         \\html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:transparent;}
         \\#mcp-app-frame{width:100%;height:100%;border:0;display:block;}
-        \\</style></head><body><iframe id="mcp-app-frame" sandbox="allow-scripts" referrerpolicy="no-referrer" srcdoc="
+        \\</style></head><body><iframe id="mcp-app-frame" sandbox="allow-scripts" referrerpolicy="no-referrer"
     );
+    if (opts.allow.len > 0) {
+        // Listing a feature grants nothing: each capture still asks the
+        // host (`requestPermission`), which asks the person.
+        try wr.writeAll(" allow=\"");
+        try writeHtmlAttrEscaped(wr, opts.allow);
+        try wr.writeByte('"');
+    }
+    try wr.writeAll(" srcdoc=\"");
     try writeHtmlAttrEscaped(wr, app_with_csp);
     try wr.writeAll(
         \\"></iframe><script>
@@ -410,6 +455,9 @@ pub fn buildHostShellHtmlWith(gpa: Allocator, raw_html: []const u8, csp: Csp, me
         \\  var loads=0;
         \\  var detached=false;
         \\  var outbox=[];
+        \\  // Ids of the requests the host sent the app (ui/resource-teardown):
+        \\  // the only responses that cross back, each once, rebuilt here.
+        \\  var asked={};
         \\  var allowed={
         \\    'ui/initialize':1,
         \\    'ui/notifications/initialized':1,
@@ -448,7 +496,17 @@ pub fn buildHostShellHtmlWith(gpa: Allocator, raw_html: []const u8, csp: Csp, me
         \\  window.addEventListener('message',function(ev){
         \\    if(detached||loads!==1||!frame||ev.source!==frame.contentWindow)return;
         \\    var d=ev.data;
-        \\    if(!d||typeof d!=='object'||d.jsonrpc!=='2.0'||typeof d.method!=='string')return;
+        \\    if(!d||typeof d!=='object'||d.jsonrpc!=='2.0')return;
+        \\    if(d.method===undefined){
+        \\      // A response: only to a request the host itself sent, and only
+        \\      // whether it was a result or an error; nothing the app wrote.
+        \\      var key=typeof d.id==='number'?String(d.id):null;
+        \\      if(key===null||!Object.prototype.hasOwnProperty.call(asked,key))return;
+        \\      delete asked[key];
+        \\      bridge(JSON.stringify(d.error!==undefined?{jsonrpc:'2.0',id:d.id,error:{code:-32000,message:'error'}}:{jsonrpc:'2.0',id:d.id,result:{}}));
+        \\      return;
+        \\    }
+        \\    if(typeof d.method!=='string')return;
         \\    if(!Object.prototype.hasOwnProperty.call(allowed,d.method)){
         \\      // Answered here: an unlisted method never reaches the host.
         \\      if(d.id!==undefined&&d.id!==null)ev.source.postMessage({jsonrpc:'2.0',id:d.id,error:{code:-32601,message:'Method not found'}},'*');
@@ -466,6 +524,7 @@ pub fn buildHostShellHtmlWith(gpa: Allocator, raw_html: []const u8, csp: Csp, me
         \\    for(var i=0;i<bin.length;i++)bytes[i]=bin.charCodeAt(i);
         \\    var text=new TextDecoder('utf-8').decode(bytes);
         \\    var msg=JSON.parse(text);
+        \\    if(msg&&typeof msg.method==='string'&&typeof msg.id==='number')asked[String(msg.id)]=1;
         \\    outbox.push(msg);
         \\    flush();
         \\  };
@@ -587,12 +646,13 @@ pub const style_variable_count = 37 + 21;
 
 /// `acct` is null unless the person shared their account with this server
 /// (Settings → MCP servers); then no account field is sent at all.
-fn writeHostContextFields(wr: *std.Io.Writer, k: theme.Colors, mode: DisplayMode, acct: ?HostAccount) !void {
+fn writeHostContextFields(wr: *std.Io.Writer, k: theme.Colors, mode: DisplayMode, acct: ?HostAccount, fullscreen_offered: bool) !void {
     try wr.writeAll("\"theme\":");
     try json.Stringify.value(if (k.dark) @as([]const u8, "dark") else "light", .{}, wr);
     try wr.writeAll(",\"displayMode\":");
     try json.Stringify.value(mode.asWireString(), .{}, wr);
-    try wr.writeAll(",\"availableDisplayModes\":[\"inline\",\"fullscreen\"]");
+    // Only the modes both this host and the app list (Q3).
+    try wr.writeAll(if (fullscreen_offered) ",\"availableDisplayModes\":[\"inline\",\"fullscreen\"]" else ",\"availableDisplayModes\":[\"inline\"]");
     try wr.writeAll(",\"platform\":\"desktop\",\"userAgent\":");
     try json.Stringify.value(host_name ++ "/" ++ host_version, .{}, wr);
     if (acct) |ac| {
@@ -624,6 +684,81 @@ fn writeRpcId(wr: *std.Io.Writer, id: RpcId) !void {
 }
 
 pub fn buildInitializeResult(gpa: Allocator, id: RpcId, k: theme.Colors, mode: DisplayMode, acct: ?HostAccount) ![]u8 {
+    return buildInitializeResultWith(gpa, id, k, mode, acct, .{});
+}
+
+/// What else a real app is told (docs/test-plans/mcp-apps-real-apps.md
+/// A1, A3, A7, B2, B3): the modes it is offered, its container, the
+/// locale and time zone, the call's tool, and what its sandbox holds.
+pub const ContextExtra = struct {
+    /// `availableDisplayModes`: the host's modes the app also lists.
+    fullscreen_offered: bool = false,
+    container: ?struct { width: u32, height: u32 } = null,
+    locale: ?[]const u8 = null,
+    time_zone: ?[]const u8 = null,
+    /// The call's own `tools/list` entry, as JSON (`hostContext.toolInfo.tool`).
+    tool_json: ?[]const u8 = null,
+    /// `hostCapabilities.sandbox`, at `ui/initialize` only.
+    sandbox: ?Sandbox = null,
+};
+
+pub const Sandbox = struct {
+    /// What the app's frame may load: the origins the person allowed.
+    csp: Csp = .{},
+    camera: bool = false,
+    microphone: bool = false,
+};
+
+fn writeExtraContext(wr: *std.Io.Writer, x: ContextExtra) !void {
+    if (x.container) |d| try wr.print(",\"containerDimensions\":{{\"width\":{d},\"height\":{d}}}", .{ d.width, d.height });
+    if (x.locale) |l| {
+        try wr.writeAll(",\"locale\":");
+        try json.Stringify.value(l, .{}, wr);
+    }
+    if (x.time_zone) |tz| {
+        try wr.writeAll(",\"timeZone\":");
+        try json.Stringify.value(tz, .{}, wr);
+    }
+    try wr.writeAll(",\"deviceCapabilities\":{\"touch\":false,\"hover\":true}");
+    try wr.writeAll(",\"safeAreaInsets\":{\"top\":0,\"right\":0,\"bottom\":0,\"left\":0}");
+    // The session keeps only a bounded JSON object it stringified itself.
+    if (x.tool_json) |t| if (t.len > 1 and t[0] == '{') {
+        try wr.writeAll(",\"toolInfo\":{\"tool\":");
+        try wr.writeAll(t);
+        try wr.writeByte('}');
+    };
+}
+
+fn writeOriginList(wr: *std.Io.Writer, list: []const []const u8) !void {
+    try wr.writeByte('[');
+    var n: usize = 0;
+    for (list) |o| {
+        if (!validateCspOrigin(o)) continue;
+        if (n > 0) try wr.writeByte(',');
+        try json.Stringify.value(o, .{}, wr);
+        n += 1;
+    }
+    try wr.writeByte(']');
+}
+
+fn writeSandbox(wr: *std.Io.Writer, sb: Sandbox) !void {
+    try wr.writeAll(",\"sandbox\":{\"permissions\":{");
+    var n: usize = 0;
+    inline for (.{ "camera", "microphone" }) |name| if (@field(sb, name)) {
+        if (n > 0) try wr.writeByte(',');
+        try wr.writeAll("\"" ++ name ++ "\":{}");
+        n += 1;
+    };
+    try wr.writeAll("},\"csp\":{\"resourceDomains\":");
+    try writeOriginList(wr, sb.csp.resource_domains);
+    try wr.writeAll(",\"connectDomains\":");
+    try writeOriginList(wr, sb.csp.connect_domains);
+    try wr.writeAll(",\"frameDomains\":");
+    try writeOriginList(wr, sb.csp.frame_domains);
+    try wr.writeAll("}}");
+}
+
+pub fn buildInitializeResultWith(gpa: Allocator, id: RpcId, k: theme.Colors, mode: DisplayMode, acct: ?HostAccount, extra: ContextExtra) ![]u8 {
     var aw: std.Io.Writer.Allocating = .init(gpa);
     errdefer aw.deinit();
     const wr = &aw.writer;
@@ -636,19 +771,29 @@ pub fn buildInitializeResult(gpa: Allocator, id: RpcId, k: theme.Colors, mode: D
     try json.Stringify.value(host_name, .{}, wr);
     try wr.writeAll(",\"version\":");
     try json.Stringify.value(host_version, .{}, wr);
-    try wr.writeAll("},\"hostCapabilities\":{\"openLinks\":{},\"serverTools\":{},\"message\":{}},\"hostContext\":{");
-    try writeHostContextFields(wr, k, mode, acct);
+    try wr.writeAll("},\"hostCapabilities\":{\"openLinks\":{},\"serverTools\":{},\"message\":{}");
+    if (extra.sandbox) |sb| try writeSandbox(wr, sb);
+    try wr.writeAll("},\"hostContext\":{");
+    try writeHostContextFields(wr, k, mode, acct, extra.fullscreen_offered);
+    try writeExtraContext(wr, extra);
     try wr.writeAll("}}}");
     return aw.toOwnedSlice();
 }
 
 pub fn buildHostContextChangedNotification(gpa: Allocator, k: theme.Colors, mode: DisplayMode, acct: ?HostAccount) ![]u8 {
+    return buildHostContextChangedWith(gpa, k, mode, acct, .{});
+}
+
+pub fn buildHostContextChangedWith(gpa: Allocator, k: theme.Colors, mode: DisplayMode, acct: ?HostAccount, extra: ContextExtra) ![]u8 {
     var aw: std.Io.Writer.Allocating = .init(gpa);
     errdefer aw.deinit();
     const wr = &aw.writer;
 
     try wr.writeAll("{\"jsonrpc\":\"2.0\",\"method\":\"ui/notifications/host-context-changed\",\"params\":{");
-    try writeHostContextFields(wr, k, mode, acct);
+    try writeHostContextFields(wr, k, mode, acct, extra.fullscreen_offered);
+    var no_sandbox = extra;
+    no_sandbox.sandbox = null;
+    try writeExtraContext(wr, no_sandbox);
     try wr.writeAll("}}");
     return aw.toOwnedSlice();
 }
@@ -725,7 +870,30 @@ pub fn buildRpcError(gpa: Allocator, id: RpcId, code: i32, message: []const u8) 
 }
 
 pub fn buildTeardownRequest(gpa: Allocator, id: u64) ![]u8 {
-    return std.fmt.allocPrint(gpa, "{{\"jsonrpc\":\"2.0\",\"id\":{d},\"method\":\"ui/resource-teardown\",\"params\":{{}}}}", .{id});
+    return buildTeardownRequestFor(gpa, id, "closed");
+}
+
+/// `ui/resource-teardown` with the spec's `reason` (`closed`, `reload`).
+pub fn buildTeardownRequestFor(gpa: Allocator, id: u64, comptime reason: []const u8) ![]u8 {
+    return std.fmt.allocPrint(gpa, "{{\"jsonrpc\":\"2.0\",\"id\":{d},\"method\":\"ui/resource-teardown\",\"params\":{{\"reason\":\"" ++ reason ++ "\"}}}}", .{id});
+}
+
+/// A response the shell bridged (`{"jsonrpc":"2.0","id":N,"result"|"error":…}`,
+/// only ever to a request the host sent): its integer id, else null.
+pub fn parseBridgeResponseId(gpa: Allocator, raw: []const u8) ?u64 {
+    if (raw.len == 0 or raw.len > 4096) return null;
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const val = json.parseFromSliceLeaky(json.Value, arena.allocator(), raw, .{}) catch return null;
+    if (val != .object) return null;
+    const obj = val.object;
+    const ver = obj.get("jsonrpc") orelse return null;
+    if (ver != .string or !std.mem.eql(u8, ver.string, "2.0")) return null;
+    if (obj.get("method") != null) return null;
+    if (obj.get("result") == null and obj.get("error") == null) return null;
+    const id = obj.get("id") orelse return null;
+    if (id != .integer or id.integer < 0) return null;
+    return @intCast(id.integer);
 }
 
 pub fn parseBridgeMessage(gpa: Allocator, raw: []const u8) !ParsedBridgeMessage {
@@ -795,7 +963,7 @@ test "buildAppCsp and buildHostShellHtml enforce sandbox, meta CSP, and escaping
     defer testing.allocator.free(csp_str);
 
     try testing.expectEqualStrings(
-        "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob: https://cdn.example.com; media-src data: blob:; font-src data: https://cdn.example.com; connect-src https://api.example.com:8443; frame-src 'none'; form-action 'none'; base-uri 'none'",
+        "default-src 'none'; script-src 'unsafe-inline' https://cdn.example.com; style-src 'unsafe-inline' https://cdn.example.com; img-src data: blob: https://cdn.example.com; media-src data: blob: https://cdn.example.com; font-src data: https://cdn.example.com; connect-src https://api.example.com:8443; frame-src 'none'; object-src 'none'; form-action 'none'; base-uri 'none'",
         csp_str,
     );
 

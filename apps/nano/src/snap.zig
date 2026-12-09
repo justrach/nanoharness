@@ -13,6 +13,7 @@
 //!      "transcriptCompactMode": false,          // optional; default on
 //!      "env": {"DO_NOT_TRACK": "1"},            // optional; the app's environment
 //!      "workspaceScope": "local", "auth": {...}, "codegraff": {...},
+//!      "settings": {"mcpAppTabs": "[...]"},    // optional; text settings as saved
 //!      "transcripts": {"chat id": [entry, ...]},  // as a doc reset's
 //!      "openGitHub": true, "openGitHubRepository": true, // with "replies"
 //!      "steps": [{"press": "cmd+d"}, {"key": "tab"}, {"composer": "hey"}, {"type": "x"},
@@ -78,6 +79,12 @@ pub fn main(init: std.process.Init) !void {
     a.dark = dark;
     a.offscreen = true;
     if (str(scene, "surface")) |s| a.settings.setText("surface", s);
+    // Text settings as a previous run saved them (the app tabs a restart
+    // brings back, say).
+    if (scene.get("settings")) |v| if (v == .object) {
+        var sit = v.object.iterator();
+        while (sit.next()) |e| if (e.value_ptr.* == .string) a.settings.setText(e.key_ptr.*, e.value_ptr.string);
+    };
     // Earlier session snapshots, as the engine's watch would have sent them
     // before the scene's own: the history a row's state is read from.
     if (scene.get("sessionsBefore")) |v| if (v == .array) for (v.array.items) |snapshot| try a.sessions.replace(snapshot);
@@ -665,6 +672,13 @@ fn settle(t: *ui.Tester, a: *App, transcripts: ?json.ObjectMap, context_usage: ?
 /// - `{"paneTab": "id"}`: a new tab in the focused pane, holding that chat.
 /// - `{"mcpAppMessage": "<JSON-RPC>"}`: what the newest open MCP app's frame
 ///   posts through its shell (a `tools/call`, say); offscreen has no WebKit.
+/// - `{"mcpAppPermission": "camera"}`: the newest app's frame asks for a
+///   permission (`camera`, `microphone`, `geolocation`, `clipboardWrite`).
+/// - `{"mcpAppProbe": {"text": "#000000", "backgroundOpaque": false}}`: what
+///   a look at the newest app's pixels found (offscreen has none to look at).
+/// - `{"mcpAppCovered": true}`: a menu or tooltip covers the newest app.
+/// - `{"restoreAppTabs": true}`: the app tabs the `settings` saved come back
+///   as at launch, and the person shows the first one.
 fn workspaceStep(t: *ui.Tester, a: *App, o: json.ObjectMap) !bool {
     if (str(o, "clickPrefix")) |s| {
         const r = textWithPrefix(t, s) orelse return error.NoSuchText;
@@ -697,15 +711,49 @@ fn workspaceStep(t: *ui.Tester, a: *App, o: json.ObjectMap) !bool {
         const r = micButtonRect(t, mic_svg) orelse return error.NoMicButton;
         t.click(r.x + r.w / 2, r.y + r.h / 2);
     } else if (str(o, "mcpAppMessage")) |raw| {
-        var newest: ?*@import("app_mcp_apps.zig").Session = null;
-        var it = a.mcp_apps.sessions.valueIterator();
-        while (it.next()) |s| if (newest == null or s.*.id > newest.?.id) {
-            newest = s.*;
+        (newestMcpApp(a) orelse return error.NoMcpApp).handleBridgeMessage(raw);
+        a.redraw();
+    } else if (str(o, "mcpAppPermission")) |name| {
+        const policy = @import("mcp_app_policy.zig");
+        const p = for (std.meta.tags(policy.Permission)) |pp| {
+            if (std.mem.eql(u8, pp.wireName(), name)) break pp;
+        } else return error.NoSuchPermission;
+        const Sink = struct {
+            var unused: u8 = 0;
+            fn take(_: *anyopaque, _: bool) void {}
         };
-        (newest orelse return error.NoMcpApp).handleBridgeMessage(raw);
+        (newestMcpApp(a) orelse return error.NoMcpApp).requestPermission(p, .{ .ctx = &Sink.unused, .func = Sink.take });
+        a.redraw();
+    } else if (o.get("mcpAppProbe")) |v| {
+        if (v != .object) return error.BadProbe;
+        const text = str(v.object, "text") orelse return error.BadProbe;
+        if (text.len != 7 or text[0] != '#') return error.BadProbe;
+        const rgb = std.fmt.parseUnsigned(u24, text[1..], 16) catch return error.BadProbe;
+        (newestMcpApp(a) orelse return error.NoMcpApp).probe = .{ .text = ui.Color.hex(rgb), .background_opaque = flag(v.object, "backgroundOpaque") };
+        a.redraw();
+    } else if (o.get("mcpAppCovered")) |v| {
+        if (v != .bool) return error.BadCover;
+        (newestMcpApp(a) orelse return error.NoMcpApp).setCovered(v.bool);
+        a.redraw();
+    } else if (flag(o, "restoreAppTabs")) {
+        @import("app_mcp_apps.zig").restoreTabs(a);
+        for (a.panels.tabs.items, 0..) |tab, i| if (tab.browser) |b| if (b.mcp_app != null) {
+            @import("app_panels.zig").showTab(a, i);
+            a.panels.host_open = true;
+            break;
+        };
         a.redraw();
     } else return false;
     return true;
+}
+
+fn newestMcpApp(a: *App) ?*@import("app_mcp_apps.zig").Session {
+    var newest: ?*@import("app_mcp_apps.zig").Session = null;
+    var it = a.mcp_apps.sessions.valueIterator();
+    while (it.next()) |s| if (newest == null or s.*.id > newest.?.id) {
+        newest = s.*;
+    };
+    return newest;
 }
 
 test "walkthrough steps open tabs, pane tabs and change a session's state" {

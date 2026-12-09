@@ -1,0 +1,175 @@
+{
+  "comment": "A4-1 (docs/test-plans/mcp-apps-real-apps.md): the panel while a menu covers the app. Offscreen there is no web view: the `mcpAppCovered` step (new) sets the cover; the still image itself is checked in a real web view (A4-2).",
+  "width": 1280,
+  "height": 800,
+  "dark": true,
+  "scale": 2,
+  "surface": "opaque",
+  "workspaceScope": "local",
+  "transcriptCompactMode": false,
+  "devices": [
+    {
+      "id": "dev-syn",
+      "name": "Studio"
+    }
+  ],
+  "spaces": [
+    {
+      "id": "s",
+      "deviceId": "dev-syn",
+      "path": "/work/offsite",
+      "gitDetected": true
+    }
+  ],
+  "chats": [
+    {
+      "id": "a",
+      "deviceId": "dev-syn",
+      "title": "Pick seats for the offsite",
+      "archived": false,
+      "spaceId": "s",
+      "config": {
+        "harness": "graff",
+        "model": "synthetic-model",
+        "reasoning": null,
+        "modelOptions": {},
+        "sandbox": "workspace-write"
+      }
+    }
+  ],
+  "open": "a",
+  "replies": {
+    "FocusChat": {},
+    "WatchDocMessages": [],
+    "McpAppFetchResource": {
+      "html": "<main>Synthetic seat map</main>",
+      "mimeType": "text/html;profile=mcp-app",
+      "csp": {},
+      "allowedAppTools": [
+        "list_seats",
+        "reserve_seat"
+      ],
+      "readOnlyAppTools": [
+        "list_seats"
+      ],
+      "appSessionId": "synthetic-seatmap-session",
+      "serverKey": "0123456789abcdef0123456789abcdef",
+      "toolInput": {
+        "event": "offsite"
+      },
+      "toolResult": {
+        "content": [
+          {
+            "type": "text",
+            "text": "12 seats left."
+          }
+        ]
+      }
+    },
+    "McpAppCallTool": {
+      "content": [
+        {
+          "type": "text",
+          "text": "Row C: seats 2, 4 and 7 are open."
+        }
+      ]
+    }
+  },
+  "transcripts": {
+    "a": [
+      {
+        "id": "prompt",
+        "role": "user",
+        "createdAt": 1793491200000,
+        "deviceId": "dev-syn",
+        "parts": [
+          {
+            "id": "text",
+            "kind": "text",
+            "text": "Which seats are left for the offsite?"
+          }
+        ]
+      },
+      {
+        "id": "reply",
+        "role": "assistant",
+        "status": "complete",
+        "durationMs": 3000,
+        "createdAt": 1793491203000,
+        "deviceId": "dev-syn",
+        "parts": [
+          {
+            "id": "read",
+            "kind": "tool",
+            "resolved": true,
+            "call": {
+              "kind": "readFile",
+              "path": "notes/offsite.md"
+            }
+          },
+          {
+            "id": "count",
+            "kind": "tool",
+            "resolved": true,
+            "output": "12",
+            "call": {
+              "kind": "exec",
+              "command": "grep -c open notes/seats.txt"
+            }
+          },
+          {
+            "id": "seats",
+            "kind": "tool",
+            "resolved": true,
+            "output": "12 seats left: rows C to F, aisle seats in C and E.",
+            "call": {
+              "kind": "mcp",
+              "server": "seatmap",
+              "tool": "list_seats"
+            },
+            "mcpApp": {
+              "serverName": "seatmap",
+              "resourceUri": "ui://seatmap/board.html",
+              "toolName": "list_seats",
+              "title": "Seat map"
+            }
+          },
+          {
+            "id": "say",
+            "kind": "text",
+            "text": "Twelve seats are left, in rows C to F. Open the seat map beside the chat to pick one."
+          }
+        ]
+      }
+    ]
+  },
+  "steps": [
+    {
+      "wait": 0.6
+    },
+    {
+      "click": "Open app"
+    },
+    {
+      "wait": 0.6
+    },
+    {
+      "mcpAppCovered": true
+    },
+    {
+      "wait": 0.2
+    },
+    {
+      "snap": "covered-window"
+    },
+    {
+      "mcpAppCovered": false
+    },
+    {
+      "wait": 0.2
+    },
+    {
+      "snap": "uncovered-window"
+    }
+  ]
+}
