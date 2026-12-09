@@ -170,6 +170,21 @@ check the cost and that every rect, size and line count is unchanged.
 `Node` and `Context` gained fields, so rebuild the native runtime through the
 package graph rather than reusing one compiled against the older layout.
 
+Trackpad haptics are ported from upstream proposal
+https://github.com/justrach/nanoui/pull/461 (`src/basics/{haptics,detents,tests_detents}.zig`
+and the `haptics` doc comment in `src/nanoui.zig`). `haptics.perform(.alignment |
+.level_change | .generic, .{ .timing })` plays AppKit's
+`NSHapticFeedbackManager.defaultPerformer` on the Mac's Force Touch trackpad and
+UIKit's feedback generators on iOS, looks every class and selector up at
+runtime, reaches AppKit and UIKit on the main thread, and does nothing
+elsewhere; `setEnabled` silences every haptics call. `Detents`, `Steps` and
+`Zones` are the pure once-per-landing rule. The upstream proposal also maps
+`perform` to Android's view feedback, which this 0.13.0 base has no backend
+for, so the port leaves the Android lines out; nothing else differs.
+`apps/parity/vectors/haptic-landings.json` is the rule's shared vector, run
+against this copy by `src/tests_haptic_drags.zig` and by the iOS app's
+`ParityTests`.
+
 These changes live in this checked-in package, not an ignored download cache.
 
 To update: start with the pinned upstream distribution, retain the notices,
