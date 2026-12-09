@@ -27,7 +27,7 @@ const Fixture = struct {
     server: std.Io.net.Server,
     port: u16,
     thread: ?std.Thread = null,
-    mutex: std.Thread.Mutex = .{},
+    mutex: std.atomic.Mutex = .unlocked,
     paths: std.ArrayList([]u8) = .empty,
     stop: std.atomic.Value(bool) = .init(false),
     redirect_to: ?u16 = null,
@@ -49,7 +49,7 @@ const Fixture = struct {
             _ = reader.interface.peekGreedy(1) catch continue;
             const head = reader.interface.buffered();
             const path = requestPath(head) orelse continue;
-            f.mutex.lock();
+            while (!f.mutex.tryLock()) std.Thread.yield() catch {};
             if (testing.allocator.dupe(u8, path)) |copy| {
                 f.paths.append(testing.allocator, copy) catch testing.allocator.free(copy);
             } else |_| {}
@@ -88,14 +88,14 @@ const Fixture = struct {
     }
 
     fn requested(f: *Fixture, path: []const u8) bool {
-        f.mutex.lock();
+        while (!f.mutex.tryLock()) std.Thread.yield() catch {};
         defer f.mutex.unlock();
         for (f.paths.items) |p| if (std.mem.eql(u8, p, path)) return true;
         return false;
     }
 
     fn count(f: *Fixture) usize {
-        f.mutex.lock();
+        while (!f.mutex.tryLock()) std.Thread.yield() catch {};
         defer f.mutex.unlock();
         return f.paths.items.len;
     }

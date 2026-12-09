@@ -66,7 +66,7 @@ Files: `tests_mcp_app_policy.zig` (rule, vector), `tests_mcp_app_real.zig`
 | A4-3 | Uncovered, the same live document returns (not reloaded, still initialized, its JS state intact) | Lifecycle | WebKit | same |
 | A4-4 | Picture of the covered state | — | scene | `scenes/mcp-apps-covered.json` (picture only) |
 | A5-1 | An open app tab is saved as identifiers only (chat, server, resource, tool, title, the row's chat and call ids, the config folder): no payload, HTML, session id or consent | — | rule | `A5-1 an app tab is saved as identifiers only and read back` |
-| A5-2 | After a restart the tab is back; nothing is fetched until it shows; then one `McpAppFetchResource` with the row's `chatId`/`toolCallId`, and no `McpAppCallTool` (the tool doesn't run again) | Lifecycle (tool-input / tool-result from the original call) | UI tree | `A5-2 A5-3 an app tab comes back after a restart, fetches on first show, runs no tool, and keeps Always` |
+| A5-2 | After a restart the tab is back, with the panel left closed; nothing is fetched until it shows; then one `McpAppFetchResource` with the row's `chatId`/`toolCallId`, and no `McpAppCallTool` (the tool doesn't run again) | Lifecycle (tool-input / tool-result from the original call) | UI tree | `A5-2 A5-3 an app tab comes back after a restart, fetches on first show, runs no tool, and keeps Always` |
 | A5-3 | An "Always" for its origins comes back; an "Allow once" doesn't; tool grants (per app session) don't | — | UI tree | same; `A5-3 an Allow once doesn't survive a restart` |
 | A5-4 | A saved entry `McpAppRef` would refuse, or with only one of chat/call id, or garbage, is skipped; at most 16 come back | — | rule | `A5-4 saved tabs that aren't well formed are skipped, and at most 16 come back` |
 | A5-5 | Picture of a restored tab | — | scene | `scenes/mcp-apps-restored.json` |
@@ -229,6 +229,18 @@ zig-out/bin/test 2>&1 | cat
 scripts/heavy-build.sh cargo test --locked -p harness-engine --lib mcp_apps
 ```
 
-## Result on the test author's branch
+## Run on the test author's branch
 
-Recorded below after the run (see "Run on the test author's branch").
+- Zig: `../../scripts/heavy-build.sh zig build test-build -Dtest-filter="mcp_app"`
+  then `zig-out/bin/test 2>&1 | cat` runs every MCP app test in the client:
+  **65 passed, 53 failed** (three runs, the same). The 53 are exactly the
+  new `mcp app real:` tests (23 rule and vector, 16 session, 8 UI tree,
+  6 WebKit); every existing MCP app test passes. Each fails on its stub
+  (for example "got https://cdn.example.com/, want https://cdn.example.com",
+  "expected .refuse, found .grant", `NoSnapshot`, "expected 1, found 0" for a
+  teardown that doesn't wait), not on a crash or a compile error.
+- Rust: `scripts/heavy-build.sh cargo test --locked -p harness-engine --lib mcp_apps`:
+  **22 passed, 6 failed**; the 6 are the new tests named above.
+- Scenes: `mcp-apps-domains`, `-permission`, `-arguments` (each Light and
+  Dark) and `-restored` fail on their first new `expect`;
+  `mcp-apps-unstyled` and `mcp-apps-covered` are pictures and pass.
