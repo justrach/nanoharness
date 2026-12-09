@@ -92,6 +92,7 @@ test {
     _ = @import("tests_settings_controls.zig");
     _ = @import("tests_ui_usage.zig");
     _ = @import("tests_settings_reconnect.zig");
+    _ = @import("tests_ui_accounts_by_agent.zig");
     _ = @import("view_settings_devices.zig");
     _ = @import("view_settings_devices_updates.zig");
     _ = @import("view_settings_shortcuts.zig");
@@ -136,6 +137,7 @@ test {
     _ = @import("view_sandbox_strip.zig");
     _ = @import("tests_ui_computer.zig");
     _ = @import("parity_sandboxes.zig");
+    _ = @import("parity_attachment_refs.zig");
     _ = @import("haptic_drags.zig");
     _ = @import("tests_ui_sandboxes.zig");
     _ = @import("run_errors.zig");

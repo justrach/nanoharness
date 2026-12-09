@@ -5,10 +5,12 @@
 // full-size preview lightbox.
 //
 // The transport is TEXT: local paths appended to the prompt under an
-// "Attached images (local files — open them to view):" trailer — that's what
-// persists in the doc, what the agent reads, and what every client parses
-// back out to render thumbnails. RunRequest.attachments additionally carries
-// the paths so a harness can inline the bytes.
+// "Attached files (local files — open them to view):" trailer, then an
+// "Attached images (local files — open them to view):" one (AttachmentRefs,
+// apps/parity/vectors/attachment-refs.json) — that's what persists in the
+// doc, what the agent reads, and what every client parses back out to render
+// thumbnails and file rows. RunRequest.attachments additionally carries the
+// image paths so a harness can inline the bytes.
 
 import ImageIO
 import Photos
@@ -21,24 +23,21 @@ import UniformTypeIdentifiers
 let attachmentOnlyText = "See the attached image(s)."
 /// The body used for non-image file-only sends.
 let fileAttachmentOnlyText = "See the attached file(s)."
-let attachedFilesHeader = "Attached files (local files — open them to view):"
+let attachedFilesHeader = AttachmentRefs.fileHeader
 
 /// use-attachments.ts `withAttachments`: plain local paths appended to the
 /// text — the files are staged on the device that runs the agent.
 func withAttachments(text: String, paths: [String]) -> String {
     guard !paths.isEmpty else { return text }
-    let body = text.isEmpty ? attachmentOnlyText : text
-    let refs = paths.map { "- \($0)" }.joined(separator: "\n")
-    return "\(body)\n\nAttached images (local files — open them to view):\n\(refs)"
+    return AttachmentRefs.write(body: text.isEmpty ? attachmentOnlyText : text, images: paths, files: [])
 }
 
 /// Append staged non-image file paths under a separate trailer so image parsing
-/// (`parseUserMessageImages`) remains 100% untouched.
+/// (`parseUserMessageImages`) remains 100% untouched. Applied before
+/// `withAttachments`, the two write `AttachmentRefs.write`'s files-then-images.
 func withFileAttachments(text: String, paths: [String]) -> String {
     guard !paths.isEmpty else { return text }
-    let body = text.isEmpty ? fileAttachmentOnlyText : text
-    let refs = paths.map { "- \($0)" }.joined(separator: "\n")
-    return "\(body)\n\n\(attachedFilesHeader)\n\(refs)"
+    return AttachmentRefs.write(body: text.isEmpty ? fileAttachmentOnlyText : text, images: [], files: paths)
 }
 
 /// An attachment ref parsed back out of a user message's text.
@@ -173,6 +172,40 @@ func parseUserMessageFiles(_ rawContent: String) -> ParsedUserFiles {
     case (false, false): combined = before.trimmingCharacters(in: .whitespacesAndNewlines) + "\n\n" + after
     }
     return ParsedUserFiles(text: combined == fileAttachmentOnlyText ? "" : combined, files: files)
+}
+
+/// What a user bubble shows (#436): the prompt's text, its pictures and its
+/// other files, classified by the shared rule (`AttachmentRefs`), so a file
+/// sent from either app is a file row, never a picture to decode.
+struct ParsedUserBubble {
+    var text: String
+    var images: [UserImageAttachment]
+    var files: [UserFileAttachment]
+}
+
+func parseUserMessage(_ rawContent: String) -> ParsedUserBubble {
+    let content = stripRoomDeliveryTag(rawContent)
+    let parsed = AttachmentRefs.parse(content)
+    guard !parsed.refs.isEmpty else {
+        return ParsedUserBubble(text: AppshotContext.visibleText(content), images: [], files: [])
+    }
+    let presentations = AppshotContext.presentations(content)
+    var images: [UserImageAttachment] = []
+    var files: [UserFileAttachment] = []
+    for (ix, ref) in parsed.refs.enumerated() {
+        let name = AttachmentRefs.displayName(ref.path)
+        switch ref.kind {
+        case .image:
+            images.append(UserImageAttachment(id: "\(ix):\(ref.path)", path: ref.path, name: name,
+                                              appshot: presentations[ref.path]))
+        case .file:
+            files.append(UserFileAttachment(id: "\(ix):\(ref.path)", path: ref.path, name: name))
+        }
+    }
+    // The body an attachment-only send carries is the app's, not the person's.
+    let visible = AppshotContext.visibleText(parsed.text)
+    let placeholder = visible == attachmentOnlyText || visible == fileAttachmentOnlyText
+    return ParsedUserBubble(text: placeholder ? "" : visible, images: images, files: files)
 }
 
 // MARK: - Staging (use-attachments.ts intake)
@@ -756,6 +789,49 @@ struct UserAttachmentsStrip: View {
             .frame(maxWidth: .infinity, alignment: .trailing)
             .clipped()
         }
+    }
+}
+
+/// The files a prompt carried (#436): one row each with the file's kind and
+/// name, right-aligned above the bubble like the pictures. Never decoded: the
+/// file stays on the chat's host, so the row only names it and does nothing
+/// when tapped.
+struct UserFileAttachmentsList: View {
+    let files: [UserFileAttachment]
+
+    var body: some View {
+        VStack(alignment: .trailing, spacing: 6) {
+            ForEach(files) { file in
+                HStack(spacing: 8) {
+                    Image(systemName: Self.iconName(file.name))
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(Theme.textMuted)
+                    Text(file.name)
+                        .font(Theme.sans(14))
+                        .foregroundStyle(Theme.text)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                .padding(.horizontal, 12)
+                .frame(minHeight: 36)
+                .background(ink(0.05), in: RoundedRectangle(cornerRadius: 10))
+                .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(hairline(0.11), lineWidth: 1))
+                .frame(maxWidth: 280, alignment: .trailing)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Attached file \(file.name)")
+                .accessibilityIdentifier("user-file-attachment")
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .trailing)
+    }
+
+    /// The composer chip's icons (`FileAttachmentStripView`), by extension.
+    static func iconName(_ name: String) -> String {
+        let type = UTType(filenameExtension: (name as NSString).pathExtension)
+        if type?.conforms(to: .pdf) == true { return "doc.richtext" }
+        if type?.conforms(to: .sourceCode) == true { return "chevron.left.forwardslash.chevron.right" }
+        if type?.conforms(to: .text) == true { return "doc.text" }
+        return "doc"
     }
 }
 

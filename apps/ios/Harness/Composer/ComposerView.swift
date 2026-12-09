@@ -10,6 +10,18 @@
 
 import SwiftUI
 
+struct ComposerErrorNotice: View {
+    let message: String
+
+    var body: some View {
+        Text(message)
+            .font(Theme.sans(12))
+            .foregroundStyle(Theme.danger)
+            .lineLimit(2)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
 /// Shared glass shell + input + action row. `chips` render in the expanded
 /// toolbar row between the attach and send circles.
 struct ComposerShell<Chips: View>: View {
@@ -17,6 +29,9 @@ struct ComposerShell<Chips: View>: View {
     var placeholder = "Message"
     var sendEnabled: Bool
     var sendLabel = "Send message"
+    /// VoiceOver's reason when Send is unavailable for a reason other than an
+    /// empty box (the host's remote control is off, #379).
+    var sendHint: String? = nil
     /// Treat an empty box as sendable. Only the queue-edit path wants this:
     /// emptying a queued message is how you throw it away, so the button has
     /// to stay live with nothing typed.
@@ -347,6 +362,7 @@ struct ComposerShell<Chips: View>: View {
         }
         .buttonStyle(PressScaleButtonStyle(scale: 0.92))
         .accessibilityLabel(showStop && !hasContent ? "Stop response" : sendLabel)
+        .accessibilityHint(showStop && !hasContent ? "" : (sendHint ?? ""))
         .accessibilityIdentifier("composer-send")
         .disabled(!buttonActive)
         .motionAnimation(Motion.fadeQuick, value: showStop)
@@ -433,6 +449,8 @@ struct ComposerView: View {
     @State private var catalogSource: String?
     /// A successful reply listed this chat's catalog (not just the cache).
     @State private var catalogConfirmed = false
+    /// Key of the live host catalog that confirmed mid-turn steering.
+    @State private var queueSteeringConfirmedFor: String?
     @State private var queueEdit: QueueComposerEdit?
     private var editingQueuedId: String? { queueEdit?.lease.rowId }
     private var queueEditLease: QueueEditLease? { queueEdit?.lease }
@@ -460,6 +478,81 @@ struct ComposerView: View {
     }
 
     private var harness: String { chat.config?.harness ?? "claude-code" }
+
+    // MARK: Remote-control gate (#379)
+
+    /// The device this chat's prompts go to.
+    private var gateHost: String { model.remoteControlHost(for: chat, store: store) }
+
+    /// Closed only when the host confirmed, in this foreground period, that it
+    /// would park this phone's prompts. Unknown, offline, unreachable: open.
+    private var gate: ComposerGate { model.composerGate(for: chat, store: store) }
+
+    /// Whether this composer submits a new prompt (a queued row being edited
+    /// is not one: the queue's own actions are unchanged).
+    private var gateBlocksSend: Bool { !gate.maySubmit && editingQueuedId == nil }
+
+    /// The notice above the box: what is wrong, where to fix it, and Check again.
+    @ViewBuilder
+    private var remoteControlNotice: some View {
+        if case .remoteControlOff(let host) = gate {
+            let checking = model.remoteControl.isChecking(gateHost)
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .center, spacing: 12) {
+                    remoteControlNoticeText(host: host)
+                    remoteControlCheckAgain(checking: checking)
+                }
+                VStack(alignment: .leading, spacing: 8) {
+                    remoteControlNoticeText(host: host)
+                    remoteControlCheckAgain(checking: checking)
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .background(Theme.surfaceRaised, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(Theme.border, lineWidth: 0.5))
+            .padding(.horizontal, 16)
+            .transition(.opacity)
+        }
+    }
+
+    private func remoteControlNoticeText(host: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(RemoteControlGate.title)
+                .font(Theme.sans(14, weight: .semibold, relativeTo: .subheadline))
+                .foregroundStyle(Theme.text)
+            Text(RemoteControlGate.body(host: host))
+                .font(Theme.sans(13, relativeTo: .footnote))
+                .foregroundStyle(Theme.textMuted)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(RemoteControlGate.accessibilityLabel(host: host))
+        .accessibilityIdentifier("remote-control-off-notice")
+    }
+
+    private func remoteControlCheckAgain(checking: Bool) -> some View {
+        Button {
+            Task { await model.remoteControl.refresh(gateHost) }
+        } label: {
+            Text(RemoteControlGate.checkAgainLabel(checking: checking))
+                .font(Theme.sans(13, weight: .medium, relativeTo: .footnote))
+                .foregroundStyle(Theme.text)
+                .padding(.horizontal, 14)
+                .frame(minHeight: 36)
+                .background(Theme.surface, in: Capsule())
+                .overlay(Capsule().strokeBorder(Theme.border, lineWidth: 0.5))
+                .fixedSize()
+                // A 36 pt capsule with a 44 pt hit area, as the chips have.
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(checking)
+        .accessibilityIdentifier("remote-control-check-again")
+    }
 
     /// iPhone Duo: the chips as one token on the composer's line. A tap opens the model picker, which also
     /// sets the reasoning; a model's other options are a press and hold away.
@@ -545,12 +638,8 @@ struct ComposerView: View {
         let _ = model.connectivity.pulse
         return VStack(spacing: 6) {
             if let error = attachmentDraft.error ?? uploadError ?? store.queueActionError {
-                Text(error)
-                    .font(Theme.sans(12))
-                    .foregroundStyle(Theme.danger)
-                    .lineLimit(2)
+                ComposerErrorNotice(message: error)
                     .padding(.horizontal, 24)
-                    .frame(maxWidth: .infinity, alignment: .leading)
             }
             if attachmentDraft.loading {
                 Text("Importing images…")
@@ -599,6 +688,7 @@ struct ComposerView: View {
                            onEdit: { item in Task { await beginQueueEdit(item) } },
                            onCancelEdit: { Task { await cancelQueueEdit() } },
                            supportsActions: supportsQueueActions,
+                           supportsSteering: supportsQueuedSteering && !queueEditBusy && attachmentEdit == nil,
                            onAction: performQueueAction,
                            onAttachments: { item in Task { await beginAttachmentEdit(item) } })
             }
@@ -627,12 +717,17 @@ struct ComposerView: View {
                     onSelect: { applyMention($0, replacing: active.range) }
                 )
             }
+            remoteControlNotice
             ComposerShell(
                 draft: $text,
-                placeholder: editingQueuedId == nil ? "Message" : "Edit queued message",
-                sendEnabled: true,
+                placeholder: editingQueuedId != nil ? "Edit queued message"
+                    : (gateBlocksSend ? RemoteControlGate.placeholder : "Message"),
+                sendEnabled: !gateBlocksSend,
                 sendLabel: editingQueuedId != nil ? "Save queued message"
                     : (runLive ? "Queue message" : "Send message"),
+                sendHint: gateBlocksSend
+                    ? RemoteControlGate.sendHint(host: RemoteControlGate.hostLabel(model.remoteControlHostName(gateHost)))
+                    : nil,
                 allowEmptySend: editingQueuedId != nil,
                 // A Duo stops from the status pill above the composer, never next to Send.
                 showStop: runLive && !duoChat,
@@ -663,7 +758,7 @@ struct ComposerView: View {
                 token: duoChat ? AnyView(chipToken) : nil,
                 focusTick: DuoComposerFocus.shared.tick(chat.id),
                 onExpand: { showWrite = true },
-                onVoice: editingQueuedId == nil ? { showVoiceMode = true } : nil
+                onVoice: editingQueuedId == nil && !gateBlocksSend ? { showVoiceMode = true } : nil
             ) {
                 if showsGitChrome, let pullRequest = model.changeRequest(for: chat) {
                     PullRequestBadge(
@@ -733,6 +828,10 @@ struct ComposerView: View {
                 sendLabel: editingQueuedId != nil ? "Save queued message"
                     : (runLive ? "Queue message" : "Send message"),
                 busy: uploading || queueEditBusy || attachmentDraft.loading,
+                sendBlocked: gateBlocksSend,
+                sendHint: gateBlocksSend
+                    ? RemoteControlGate.sendHint(host: RemoteControlGate.hostLabel(model.remoteControlHostName(gateHost)))
+                    : nil,
                 onSend: send,
                 onPasteImages: { stagePasted($0) },
                 pickerItems: $pickerItems
@@ -788,6 +887,14 @@ struct ComposerView: View {
             if catalog.isLive { catalogConfirmed = true }
             catalogsLoading = false
         }
+        .task(id: queueSteeringTarget) {
+            queueSteeringConfirmedFor = nil
+            guard let target = queueSteeringTarget, !isQueueSteeringDemo else { return }
+            let catalog = await model.listHarnesses(deviceId: queueHostDeviceId)
+            guard !Task.isCancelled, queueSteeringTarget == target, catalog.isLive,
+                  catalog.items.first(where: { $0.id == harness })?.midTurnSteering == true else { return }
+            queueSteeringConfirmedFor = target
+        }
         .task(id: queueEdit?.terminal == true ? nil : queueEditLease?.leaseId) {
             guard let lease = queueEditLease, queueEdit?.terminal != true, model.demo == nil else { return }
             while !Task.isCancelled, queueEditLease?.leaseId == lease.leaseId {
@@ -809,7 +916,32 @@ struct ComposerView: View {
         .onChange(of: ObjectIdentifier(attachmentDraft)) { _, _ in
             attachmentDraft.enabled = !uploading && !queueEditBusy
         }
+        // The store refuses what the composer refuses, so no other path on
+        // this screen sends a prompt the notice says can't go.
+        .onChange(of: gate, initial: true) { _, gate in
+            store.remoteControlGate = gate
+        }
+        // Ask the host when the composer opens (and when the chat's host
+        // changes), also when the last check learned nothing.
+        .task(id: gateHost) {
+            if model.remoteControl.checkOnOpen(gateHost) {
+                await model.remoteControl.refresh(gateHost)
+            }
+        }
+        // A closed gate is trusted for staleAfterMs at most: ask again then.
+        .task(id: gateExpiryKey) {
+            guard !gate.maySubmit,
+                  let expires = model.remoteControl.expiresAtMs(gateHost) else { return }
+            let wait = max(0, expires - nowMs())
+            try? await Task.sleep(for: .milliseconds(wait))
+            guard !Task.isCancelled else { return }
+            await model.remoteControl.refresh(gateHost)
+        }
         .onAppear {
+            model.remoteControlComposerVisible(gateHost, true)
+            // Back on screen (a pushed view popped): `onChange(initial:)` does
+            // not run again, so the store takes the gate here too.
+            store.remoteControlGate = gate
             attachmentDraft.enabled = !uploading && !queueEditBusy
             queueEditorVisible = true
             if model.launchSheet == "config" {
@@ -824,6 +956,10 @@ struct ComposerView: View {
             }
         }
         .onDisappear {
+            model.remoteControlComposerVisible(gateHost, false)
+            // Off screen, nothing explains a refusal: other senders keep
+            // today's behaviour (the host parks, and says so on the computer).
+            store.remoteControlGate = .open
             attachmentDraft.enabled = false
             attachmentDraft.targeted = false
             queueEditorVisible = false
@@ -1196,6 +1332,9 @@ struct ComposerView: View {
             Task { await commitQueueEdit() }
             return
         }
+        // The host confirmed it would park this prompt: nothing is uploaded,
+        // stashed, sent or queued, and the draft stays (#379).
+        guard gate.maySubmit else { return }
         let submittedText = text
         let rawPrompt = submittedText.trimmingCharacters(in: .whitespacesAndNewlines)
         let prompt = mentionIndex.encode(rawPrompt)
@@ -1206,6 +1345,7 @@ struct ComposerView: View {
             return
         }
         guard !prompt.isEmpty || !staged.isEmpty || !stagedFiles.isEmpty else { return }
+        defer { recheckAfterSend() }
 
         if staged.isEmpty && stagedFiles.isEmpty {
             Perf.measure(PerfSpan.sendApply) { deliver(content: prompt, paths: []) }
@@ -1307,6 +1447,18 @@ struct ComposerView: View {
         }
     }
 
+    /// After a send, ask the host again, so a setting turned off while the
+    /// draft was typed shows before the next one.
+    private func recheckAfterSend() {
+        let host = gateHost
+        Task { await model.remoteControl.refresh(host) }
+    }
+
+    /// Changes when the held answer changes, restarting the stale timer.
+    private var gateExpiryKey: String {
+        "\(gateHost)|\(model.remoteControl.check(for: gateHost)?.receivedAtMs ?? 0)|\(gate.maySubmit)"
+    }
+
     private var effectiveSteersNow: Bool {
         steerOverride ?? MessageQueue.defaultSteersNow(harness: harness, model: currentModel.id)
     }
@@ -1324,8 +1476,25 @@ struct ComposerView: View {
         }
     }
 
+    private var isQueueSteeringDemo: Bool {
+        model.demo != nil && ProcessInfo.processInfo.arguments.contains("-demo-queue-steering")
+    }
+
+    private var queueHostDeviceId: String { store.hostDeviceId ?? chat.deviceId }
+
     private var supportsQueueActions: Bool {
-        model.workspace?.deviceSupports(chat.deviceId, EngineCapability.messageQueueActionsV1) ?? false
+        isQueueSteeringDemo || model.workspace?.deviceSupports(queueHostDeviceId, EngineCapability.messageQueueActionsV1) == true
+    }
+
+    private var queueSteeringTarget: String? {
+        guard runLive, !store.queue.isEmpty, supportsQueueActions,
+              model.deviceOnline(queueHostDeviceId) else { return nil }
+        return "\(chat.id)/\(queueHostDeviceId)/\(harness)"
+    }
+
+    private var supportsQueuedSteering: Bool {
+        guard let target = queueSteeringTarget else { return false }
+        return isQueueSteeringDemo || queueSteeringConfirmedFor == target
     }
 
     private func advanceQueue() {
@@ -1339,7 +1508,10 @@ struct ComposerView: View {
     }
 
     private func performQueueAction(_ item: QueuedMessage, _ action: QueueAction) {
-        guard supportsQueueActions, !queueEditBusy else { return }
+        guard supportsQueueActions, !queueEditBusy, !isQueueSteeringDemo else { return }
+        if action == .steer {
+            guard supportsQueuedSteering, editingQueuedId == nil, attachmentEdit == nil else { return }
+        }
         uploadError = nil
         // Discard while the lease still blocks delivery; cancelling it first
         // would open a window in which the host could send the old text.

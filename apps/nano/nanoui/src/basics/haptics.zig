@@ -4,11 +4,11 @@
 //!   call: something lined up (`alignment`: snapped to a guide, a stop, a
 //!   drop target), a discrete step (`level_change`) or neither (`generic`).
 //!   On the Mac this is the Force Touch trackpad's click, AppKit's
-//!   `NSHapticFeedbackManager`; on iOS UIKit's feedback generators.
-//!   (Android's arrives with a later upstream base.) `detents.zig` says
-//!   when a drag has landed, so it plays once per landing.
+//!   `NSHapticFeedbackManager`; on iOS UIKit's feedback generators; on
+//!   Android the view's feedback. `detents.zig` says when a drag has landed,
+//!   so it plays once per landing.
 //! - `impact`, `selection`, `notify`: UIKit's three generators by name
-//!   (iOS).
+//!   (iOS, Android).
 //!
 //! Nothing on platforms without one (Windows, Linux), with a mouse, or a
 //! trackpad without Force Touch; the system's own setting ("Force Click and
@@ -19,6 +19,9 @@ const std = @import("std");
 const builtin = @import("builtin");
 const ios = builtin.os.tag == .ios;
 const mac = builtin.os.tag == .macos;
+const android = builtin.abi.isAndroid();
+const feedback = if (android) @import("../android/haptics.zig") else struct {};
+const effects = @import("../android/haptics_model.zig");
 const objc = if (ios or mac) @import("../objc.zig") else struct {};
 
 /// When a drag lands: `Detents`, `Steps` and `Zones`.
@@ -83,6 +86,11 @@ pub fn prepare() void {
 }
 
 fn play(pattern: Pattern, timing: Timing) void {
+    if (android) return switch (pattern) {
+        .alignment => feedback.play(effects.ofImpact(.rigid)),
+        .level_change => feedback.play(.tick),
+        .generic => feedback.play(effects.ofImpact(.light)),
+    };
     if (!(ios or mac)) return;
     onMain(hopContext(pattern, timing), playNow);
 }
@@ -175,6 +183,7 @@ fn prepareNow(_: usize) void {
 /// A physical tap of `weight`.
 pub fn impact(weight: Impact) void {
     if (!isEnabled()) return;
+    if (android) return feedback.play(effects.ofImpact(weight));
     if (!ios) return;
     const pool = objc.Pool.push();
     defer pool.pop();
@@ -186,6 +195,7 @@ pub fn impact(weight: Impact) void {
 /// The light tick of a selection changing.
 pub fn selection() void {
     if (!isEnabled()) return;
+    if (android) return feedback.play(.tick);
     if (!ios) return;
     const pool = objc.Pool.push();
     defer pool.pop();
@@ -197,6 +207,7 @@ pub fn selection() void {
 /// A task's outcome: success, a warning, a failure.
 pub fn notify(n: Notice) void {
     if (!isEnabled()) return;
+    if (android) return feedback.play(effects.ofNotice(n));
     if (!ios) return;
     const pool = objc.Pool.push();
     defer pool.pop();
@@ -206,7 +217,7 @@ pub fn notify(n: Notice) void {
 }
 
 test "no haptic engine: calls do nothing" {
-    if (ios) return error.SkipZigTest;
+    if (ios or android) return error.SkipZigTest;
     impact(.medium);
     selection();
     notify(.success);

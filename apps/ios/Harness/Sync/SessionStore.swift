@@ -64,6 +64,13 @@ final class SessionStore {
     var queueActionError: String?
     /// Local submission only; remote user entries never pull a reader to a new turn.
     private(set) var lastSubmittedMessageId: String?
+    /// The composer's remote-control gate for this chat's host (#379), set by
+    /// whoever shows the composer from `RemoteControlGate.gate`. While it is
+    /// closed, new prompts and follow-ups (`sendRun`, `sendSteer`,
+    /// `sendWithTransfers`, `enqueueMessage`) write nothing and add no
+    /// bubble; interrupts and question answers still go, and sends already
+    /// pending are left alone. A courtesy: the host's own gate enforces.
+    var remoteControlGate: ComposerGate = .open
     /// Presentation state survives navigation with the warm session store.
     var expandedUserMessages: Set<String> = []
     /// Every device's answers and dismissals in the doc's command ledger, with
@@ -1038,12 +1045,16 @@ final class SessionStore {
 
     // MARK: Command plane (ledger rule 1: append-only, own entries only)
 
+    /// False when nothing was sent: the remote-control gate is closed (#379),
+    /// and the caller says why.
+    @discardableResult
     func sendRun(prompt: String, chat: Chat, attachments: [String] = [],
-                 worktree: WorktreeSpec? = nil) {
+                 worktree: WorktreeSpec? = nil) -> Bool {
+        guard remoteControlGate.maySubmit else { return false }
         if offline {
             demoResponder?(prompt)
             lastSubmittedMessageId = entries.last(where: { $0.role == .user })?.id
-            return
+            return true
         }
         let messageId = UUID().uuidString.lowercased()
         let request = RunRequest(prompt: prompt,
@@ -1064,13 +1075,17 @@ final class SessionStore {
         pendingSends.append(PendingSend(messageId: messageId, text: prompt, at: now, started: now))
         lastSubmittedMessageId = messageId
         revision &+= 1
+        return true
     }
 
-    func sendSteer(prompt: String) {
+    /// False when nothing was sent (see `sendRun`).
+    @discardableResult
+    func sendSteer(prompt: String) -> Bool {
+        guard remoteControlGate.maySubmit else { return false }
         if offline {
             demoResponder?(prompt)
             lastSubmittedMessageId = entries.last(where: { $0.role == .user })?.id
-            return
+            return true
         }
         let messageId = UUID().uuidString.lowercased()
         queueCommand(kind: "steer", payload: [
@@ -1082,6 +1097,7 @@ final class SessionStore {
         pendingSends.append(PendingSend(messageId: messageId, text: prompt, at: now, started: now))
         lastSubmittedMessageId = messageId
         revision &+= 1
+        return true
     }
 
     /// The queued-attachment send (PR #168, host ≥ 0.2.12): the command
@@ -1093,6 +1109,9 @@ final class SessionStore {
     func sendWithTransfers(prompt: String, chat: Chat, live: Bool,
                            transfers: [AttachmentTransfer],
                            worktree: WorktreeSpec? = nil) {
+        // A closed gate refuses before any bytes are stashed or escorted:
+        // nothing would ever claim them.
+        guard remoteControlGate.maySubmit else { return }
         // Stash bytes FIRST — before anything references them — so escorts
         // survive a relaunch and retries can re-derive their transfers.
         for transfer in transfers {

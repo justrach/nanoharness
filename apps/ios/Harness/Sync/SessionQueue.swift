@@ -59,6 +59,8 @@ extension SessionStore {
     @discardableResult
     func enqueueMessage(text: String, attachments: [String] = [],
                         holdForTurnEnd: Bool = true) -> String? {
+        // A closed remote-control gate (#379) queues nothing new.
+        guard remoteControlGate.maySubmit else { return nil }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
         let id = UUID().uuidString.lowercased()
@@ -268,7 +270,7 @@ extension SessionStore {
                             call: ((String, [String: String]) async throws -> QueueActionReply)? = nil) async -> Bool {
         guard let row = queue.first(where: { $0.id == id }),
               !queueActionsPending.contains(id) else { return false }
-        guard action == .remove || row.deliveryGate == nil else { return false }
+        guard action.canApply(to: row) else { return false }
         queueActionsPending.insert(id)
         queueActionError = nil
         defer { queueActionsPending.remove(id) }

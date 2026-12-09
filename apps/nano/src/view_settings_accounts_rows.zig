@@ -120,25 +120,111 @@ pub fn primaryW(c: *ui.Context, label: []const u8) f32 {
     return 16 + c.text.width(label, .{ .size = 11.5, .weight = .medium });
 }
 
-/// `btn_ghost` made small, as the ChatGPT row's links.
-pub fn link(c: *ui.Context, k: theme.Colors, label: []const u8, dim: bool) bool {
-    var b = ui.div(c).row().px(8).py(4).rounded(6).hover(k.ink(0.06));
-    if (dim) b = b.opacity(0.5);
-    defer b.end();
-    ui.text(c, label, st(c, 11.5, .{ .color = if (b.hovered()) k.text else k.muted }));
-    return b.clicked();
+/// A control in words (accounts-by-agent): the solid small button for a
+/// row's one primary action, else quiet muted words ("Sign out", "Forget",
+/// "Turn off") where the trash icon was. Either sits in a target at least
+/// 32 points square, is on the Tab path, and is named `name` for assistive
+/// technology ("Sign out of xAI"). `dim` while it can't act (its action,
+/// or another that excludes it, in flight): it stays on the Tab path, says
+/// it is unavailable, and takes no press.
+pub fn word(c: *ui.Context, k: theme.Colors, label: []const u8, name: []const u8, solid: bool, dim: bool) bool {
+    const t = ui.div(c).row().minW(32).h(32).itemsCenter().justifyCenter().control();
+    defer t.end();
+    const hot = t.hovered();
+    {
+        var b = ui.div(c).row().px(8).py(4).rounded(6);
+        if (solid) {
+            b = b.bg(k.solid);
+            if (dim) b = b.opacity(0.5) else if (hot) b = b.opacity(0.9);
+        } else {
+            if (hot and !dim) b = b.bg(k.ink(0.06));
+            if (dim) b = b.opacity(0.5);
+        }
+        defer b.end();
+        ui.text(c, label, if (solid)
+            st(c, 11.5, .{ .weight = .medium, .color = k.on_solid })
+        else
+            st(c, 11.5, .{ .color = if (hot) k.text else k.muted }));
+    }
+    if (dim) {
+        c.addA11y(t.index, .button, name, "", false, false);
+        const it = c.interact(t.index, .{ .focusable = true });
+        @import("control_behavior.zig").indicate(c, t, k, it.focused);
+        return false;
+    }
+    return @import("control_behavior.zig").activate(c, t, k, name, true, false);
 }
 
-/// The icon-only Forget / sign-out: a trash can.
-pub fn trash(c: *ui.Context, k: theme.Colors, dim: bool) bool {
-    var b = ui.div(c).row().px(6).py(4).rounded(6).hover(k.ink(0.06));
-    if (dim) b = b.opacity(0.5);
-    defer b.end();
-    icons.icon(c, .@"trash-bin-minimalistic", 14, if (b.hovered()) k.text else k.muted, 0);
-    return b.clicked();
+/// `word`'s width.
+pub fn wordW(c: *ui.Context, label: []const u8, solid: bool) f32 {
+    const w = 16 + c.text.width(label, if (solid) .{ .size = 11.5, .weight = .medium } else .{ .size = 11.5 });
+    return @max(@as(f32, 32), w);
 }
 
-pub const trash_w: f32 = 26;
+/// A row's controls laid out: the quiet words, then the primary, 4 apart.
+pub fn wordsW(c: *ui.Context, ctl: accounts.Controls) f32 {
+    var w: f32 = 0;
+    for (ctl.quiet) |q| w += wordW(c, q, false) + 4;
+    if (ctl.primary) |p| w += wordW(c, p, true) else if (w > 0) w -= 4;
+    return w;
+}
+
+/// Which of a row's controls was pressed.
+pub const Pressed = union(enum) { none, primary: []const u8, quiet: []const u8 };
+
+/// Draws `ctl` for `subject` (quiet words first, the primary last) and says
+/// which was pressed. `busy` (this row's sign out in flight) dims all of
+/// them and swallows their presses, so a second click sends nothing;
+/// `blocked` (another row's in flight) dims only Sign out and Turn off,
+/// which wait for it.
+pub fn words(c: *ui.Context, k: theme.Colors, ctl: accounts.Controls, subject: []const u8, busy: bool, blocked: bool) Pressed {
+    var out: Pressed = .none;
+    const acts = ui.div(c).row().gap(4).itemsCenter();
+    defer acts.end();
+    for (ctl.quiet) |q| {
+        var nb: [name_max]u8 = undefined;
+        const waits = busy or (blocked and (std.mem.eql(u8, q, "Sign out") or std.mem.eql(u8, q, "Turn off")));
+        if (word(c, k, q, accounts.controlName(&nb, q, subject), false, waits)) out = .{ .quiet = q };
+    }
+    if (ctl.primary) |p| {
+        var nb: [name_max]u8 = undefined;
+        if (word(c, k, p, accounts.controlName(&nb, p, subject), true, busy)) out = .{ .primary = p };
+    }
+    return out;
+}
+
+/// Room for a control's accessible name: its words and a subject of up to
+/// `accounts.shown_max` bytes.
+pub const name_max = accounts.shown_max + 64;
+
+/// A group's caption under its heading: 12 points, muted, wrapped.
+pub fn caption(c: *ui.Context, k: theme.Colors, text: []const u8) void {
+    set.space(c, 4);
+    const w = ui.div(c).column().w(set.inner_w).pl(32);
+    defer w.end();
+    ui.text(c, text, st(c, 12, .{ .wrap = true, .color = k.muted }));
+}
+
+/// One line under a row, at its text's inset: a Console sign out's warning
+/// or a failed sign out's reason.
+pub fn rowNote(c: *ui.Context, k: theme.Colors, text: []const u8, tone: enum { warning, danger }) void {
+    const r = ui.div(c).row().wFull().pl(20 + 32 + 12).pr(20).pb(12).gap(8).itemsCenter();
+    defer r.end();
+    const color = switch (tone) {
+        .warning => k.warning.mix(k.text, 0.35),
+        .danger => k.danger_muted,
+    };
+    const w = ui.div(c).column().grow().w(0);
+    defer w.end();
+    ui.text(c, text, st(c, 11.5, .{ .wrap = true, .color = color }));
+}
+
+/// `text` on one line at most `w` wide, cut in the middle so an address
+/// keeps both ends ("ada.lovelace…@example.test").
+pub fn middleText(c: *ui.Context, text: []const u8, style: ui.TextStyle, w: f32) void {
+    if (w <= 0) return;
+    ui.text(c, @import("view_tool_rows.zig").middleEllipsized(c, text, style, w), style);
+}
 
 /// `error_strip`, its words at most the column's width; with "Click to
 /// retry" after them for a failed load. True when clicked.
@@ -271,8 +357,9 @@ pub fn meter(c: *ui.Context, k: theme.Colors, w: accounts.Window, width: f32, no
 /// What an account row asks of its page.
 pub const RowAction = enum { none, switch_to, forget };
 
-/// One account's row (`render_account_row`): avatar, email and meters (or
-/// the quiet fallback), badges over Forget and Switch on an inactive one.
+/// One account's row (`render_account_row`): avatar, address and meters (or
+/// the quiet fallback), the In use and plan chips, and, unless it's in use,
+/// a quiet Forget and Switch in words (`accounts.accountControls`).
 pub fn accountRow(c: *ui.Context, k: theme.Colors, account: accounts.Account, first: bool, busy: bool, now_ms: i64) RowAction {
     var out: RowAction = .none;
     if (!first) line(c, k);
@@ -285,15 +372,15 @@ pub fn accountRow(c: *ui.Context, k: theme.Colors, account: accounts.Account, fi
         avatar(c, k, name);
     }
     var badges_w: f32 = 0;
-    if (account.active) badges_w += badgeActiveW(c, "Active");
+    if (account.active) badges_w += badgeActiveW(c, "In use");
     if (account.plan_label) |p| badges_w += (if (badges_w > 0) @as(f32, 6) else 0) + badgeW(c, p);
-    const switch_label: []const u8 = if (busy) "Switching…" else "Switch";
-    const actions_w: f32 = if (account.active) 0 else trash_w + (if (account.switchable) 4 + primaryW(c, switch_label) else 0);
+    const ctl = accounts.accountControls(account);
+    const actions_w: f32 = wordsW(c, ctl);
     const col_w = rowInner() - 32 - 12 - 12 - @max(badges_w, actions_w);
     {
         const col = ui.div(c).column().grow().w(0);
         defer col.end();
-        title(c, k, name, col_w);
+        middleText(c, name, st(c, 13, .{ .weight = .medium, .color = k.text }), @max(col_w, 24));
         set.space(c, 6);
         if (account.usage.len == 0) {
             kit.ellipsisText(c, if (account.switchable) "Usage unavailable" else "Credentials unavailable", st(c, 11.5, .{ .color = k.muted.alpha(0.6) }), col_w);
@@ -311,16 +398,24 @@ pub fn accountRow(c: *ui.Context, k: theme.Colors, account: accounts.Account, fi
     {
         const b = ui.div(c).row().gap(6).itemsCenter();
         defer b.end();
-        if (account.active) badgeActive(c, k, "Active");
+        if (account.active) badgeActive(c, k, "In use");
         if (account.plan_label) |p| badge(c, k, p);
     }
-    if (!account.active) {
+    if (ctl.primary != null or ctl.quiet.len > 0) {
+        // While a Switch or Forget is in flight, its words say so and a
+        // second press sends nothing.
+        var shown = ctl;
+        if (busy and ctl.primary != null) shown.primary = "Switching\u{2026}";
         const acts = ui.div(c).row().gap(4).itemsCenter();
         defer acts.end();
-        if (trash(c, k, busy) and !busy) out = .forget;
-        if (account.switchable) if (primary(c, k, switch_label, busy) and !busy) {
-            out = .switch_to;
-        };
+        for (shown.quiet) |q| {
+            var nb: [name_max]u8 = undefined;
+            if (word(c, k, q, accounts.controlName(&nb, q, name), false, busy) and !busy) out = .forget;
+        }
+        if (shown.primary) |p| {
+            var nb: [name_max]u8 = undefined;
+            if (word(c, k, p, accounts.controlName(&nb, "Switch", name), true, busy) and !busy) out = .switch_to;
+        }
     }
     return out;
 }
@@ -342,17 +437,6 @@ pub fn providerHead(c: *ui.Context, k: theme.Colors, p: accounts.Provider, add: 
     if (!add) return false;
     ui.spacer(c);
     return ghost(c, k, .{ .label = "Add account", .icon = .@"add-circle" });
-}
-
-/// A loading provider section: its header and two ghost rows, the second
-/// dimmed.
-pub fn providerLoading(c: *ui.Context, k: theme.Colors, p: accounts.Provider) void {
-    ui.key(c, c.print("accounts-skeleton-{s}", .{p.harness.wire()}));
-    _ = providerHead(c, k, p, false);
-    const cd = card(c, k, 8);
-    defer cd.end();
-    skeleton(c, k, true, false);
-    skeleton(c, k, false, true);
 }
 
 /// A card's centred empty line (`px(20) py(32)` at 14).

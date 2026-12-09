@@ -637,6 +637,100 @@ final class ParityTests: XCTestCase {
         }
     }
 
+    // MARK: Remote-control gate (#379; the host runs `hostReplies` in crates/rpc/src/remote_control.rs)
+
+    private func remoteControlAnswer(_ text: String?) -> RemoteControlAnswer? {
+        switch text {
+        case "on": return .on
+        case "off:false": return .off(deviceAllowed: false)
+        case "off:true": return .off(deviceAllowed: true)
+        case "off:null": return .off(deviceAllowed: nil)
+        case "unreachable": return .unreachable
+        case "failed": return .failed
+        default: return nil
+        }
+    }
+
+    private func relayError(_ name: String) -> RelayError? {
+        switch name {
+        case "hostOffline": return .hostOffline
+        case "notConnected": return .notConnected
+        case "timeout": return .timeout
+        case "rpc": return .rpc("synthetic refusal")
+        default: return nil
+        }
+    }
+
+    func testTheRemoteControlGateMatches() throws {
+        let v = try load("vectors/remote-control-gate.json")
+        XCTAssertEqual(RemoteControlGate.method, v["method"] as? String)
+        XCTAssertEqual(RemoteControlGate.callerParam, v["callerParam"] as? String)
+        XCTAssertEqual(RemoteControlGate.checkTimeoutSeconds, (v["checkTimeoutSeconds"] as? NSNumber)?.uint64Value)
+        XCTAssertEqual(RemoteControlGate.staleAfterMs, (v["staleAfterMs"] as? NSNumber)?.int64Value)
+        let params = RemoteControlGate.params(phoneDeviceId: "phone-synthetic")
+        XCTAssertEqual(Array(params.keys), [v["callerParam"] as? String].compactMap { $0 })
+        XCTAssertEqual(params[RemoteControlGate.callerParam] as? String, "phone-synthetic")
+
+        let copy = try XCTUnwrap(v["copy"] as? [String: Any])
+        let host = "Studio Mac"
+        func filled(_ key: String) -> String? { (copy[key] as? String)?.replacingOccurrences(of: "{host}", with: host) }
+        XCTAssertEqual(RemoteControlGate.title, copy["title"] as? String)
+        XCTAssertEqual(RemoteControlGate.body(host: host), filled("body"))
+        XCTAssertEqual(RemoteControlGate.accessibilityLabel(host: host), filled("accessibilityLabel"))
+        XCTAssertEqual(RemoteControlGate.sendHint(host: host), filled("sendHint"))
+        XCTAssertEqual(RemoteControlGate.checkAgain, copy["checkAgain"] as? String)
+        XCTAssertEqual(RemoteControlGate.checking, copy["checking"] as? String)
+        XCTAssertEqual(RemoteControlGate.placeholder, copy["placeholder"] as? String)
+        XCTAssertEqual(RemoteControlGate.hostFallback, copy["hostFallback"] as? String)
+        for words in strings(copy["settingsPath"]) {
+            XCTAssertTrue(RemoteControlGate.body(host: host).contains(words), "the body names \(words)")
+        }
+
+        // The host's replies, as the phone reads them.
+        for c in try rows(v, "hostReplies") {
+            let reply = try XCTUnwrap(c["reply"] as? [String: Any])
+            let enabled = try XCTUnwrap(reply["enabled"] as? Bool)
+            let expected: RemoteControlAnswer = enabled ? .on : .off(deviceAllowed: reply["deviceAllowed"] as? Bool)
+            XCTAssertEqual(RemoteControlGate.answer(reply: reply), expected, c["name"] as? String ?? "?")
+        }
+        for c in try rows(v, "answers") {
+            let name = c["name"] as? String ?? "?"
+            let expected = try XCTUnwrap(remoteControlAnswer(c["answer"] as? String), name)
+            if let reply = c["reply"] as? [String: Any] {
+                XCTAssertEqual(RemoteControlGate.answer(reply: reply), expected, name)
+            } else {
+                let error = try XCTUnwrap(relayError(try XCTUnwrap(c["error"] as? String)), name)
+                XCTAssertEqual(RemoteControlGate.answer(error: error), expected, name)
+            }
+        }
+
+        for c in try rows(v, "cases") {
+            let name = c["name"] as? String ?? "?"
+            let check = remoteControlAnswer(c["answer"] as? String).map {
+                RemoteControlCheck(answer: $0, receivedAtMs: (c["receivedAtMs"] as! NSNumber).int64Value)
+            }
+            let hostStatus: HostStatus = switch c["hostStatus"] as? String {
+            case "online": .online
+            case "offline": .offline
+            default: .unknown
+            }
+            let activeSince = (c["activeSinceMs"] as! NSNumber).int64Value
+            let now = (c["nowMs"] as! NSNumber).int64Value
+            let gate = RemoteControlGate.gate(check: check, activeSinceMs: activeSince, nowMs: now,
+                                              hostStatus: hostStatus, phoneOnline: c["phoneOnline"] as! Bool,
+                                              hostName: c["host"] as! String)
+            let expected = c["gate"] as! String
+            if expected == "open" {
+                XCTAssertEqual(gate, .open, name)
+            } else {
+                XCTAssertEqual(gate, .remoteControlOff(host: String(expected.dropFirst("off:".count))), name)
+            }
+            XCTAssertEqual(RemoteControlGate.needsCheck(check: check, activeSinceMs: activeSince, nowMs: now,
+                                                        checking: false),
+                           c["needsCheck"] as? Bool, name)
+        }
+    }
+
     // MARK: Cloud sandboxes (the desktop runs the same cases in harness-ui's codegraff_sandboxes)
     //
     // The phone reaches cloud sandboxes through one of its computers' engines, which does the
@@ -930,5 +1024,61 @@ final class ParityTests: XCTestCase {
             .filter { $0["reset"] as? Bool != true }
         XCTAssertGreaterThan(frames.count, 0)
         XCTAssertEqual(checked, frames.count, "every frame of the vector ran")
+    }
+    // MARK: Attachment refs (vectors/attachment-refs.json, #436; the desktop runs the same cases in parity_attachment_refs.zig)
+
+    func testAttachmentRefsHeadersAndPictureExtensions() throws {
+        let vector = try load("vectors/attachment-refs.json")
+        XCTAssertEqual(AttachmentRefs.imageHeader, vector["imageHeader"] as? String)
+        XCTAssertEqual(AttachmentRefs.fileHeader, vector["fileHeader"] as? String)
+        XCTAssertEqual(attachedFilesHeader, vector["fileHeader"] as? String)
+        XCTAssertEqual(AttachmentRefs.legacyImageHeaders, strings(vector["legacyImageHeaders"]))
+        XCTAssertEqual(AttachmentRefs.imageExtensions, strings(vector["imageExtensions"]))
+    }
+
+    func testAttachmentRefsWrite() throws {
+        let vector = try load("vectors/attachment-refs.json")
+        for c in try rows(vector, "write") {
+            let name = c["name"] as? String ?? ""
+            let body = try XCTUnwrap(c["body"] as? String, name)
+            let images = strings(c["images"]), files = strings(c["files"])
+            let expect = try XCTUnwrap(c["expect"] as? String, name)
+            XCTAssertEqual(AttachmentRefs.write(body: body, images: images, files: files), expect, name)
+            // What the composer sends (ComposerView): files, then images.
+            XCTAssertEqual(withAttachments(text: withFileAttachments(text: body, paths: files), paths: images), expect, name)
+            let back = AttachmentRefs.parse(expect)
+            XCTAssertEqual(back.text, body, name)
+            XCTAssertEqual(back.refs, files.map { AttachmentRef(path: $0, kind: .file) } + images.map { AttachmentRef(path: $0, kind: .image) }, name)
+        }
+    }
+
+    func testAttachmentRefsParse() throws {
+        let vector = try load("vectors/attachment-refs.json")
+        for c in try rows(vector, "parse") {
+            let name = c["name"] as? String ?? ""
+            let expect = try XCTUnwrap(c["expect"] as? [String: Any], name)
+            let refs = try XCTUnwrap(expect["refs"] as? [[String: String]], name)
+            let got = AttachmentRefs.parse(try XCTUnwrap(c["text"] as? String, name))
+            XCTAssertEqual(got.text, expect["text"] as? String, name)
+            XCTAssertEqual(got.refs.map { [$0.path, $0.kind.rawValue] }, refs.map { [$0["path"] ?? "", $0["kind"] ?? ""] }, name)
+        }
+    }
+
+    /// What a user bubble shows for each case: images as pictures, every other
+    /// ref as a file row, and the text left over.
+    func testTranscriptShowsAttachmentRefsByKind() throws {
+        let vector = try load("vectors/attachment-refs.json")
+        for c in try rows(vector, "parse") {
+            let name = c["name"] as? String ?? ""
+            let text = try XCTUnwrap(c["text"] as? String, name)
+            let expect = try XCTUnwrap(c["expect"] as? [String: Any], name)
+            let refs = try XCTUnwrap(expect["refs"] as? [[String: String]], name)
+            let shown = parseUserMessage(text)
+            XCTAssertEqual(shown.images.map(\.path), refs.filter { $0["kind"] == "image" }.compactMap { $0["path"] }, name)
+            XCTAssertEqual(shown.files.map(\.path), refs.filter { $0["kind"] == "file" }.compactMap { $0["path"] }, name)
+            let body = try XCTUnwrap(expect["text"] as? String, name)
+            let placeholder = !refs.isEmpty && (body == attachmentOnlyText || body == fileAttachmentOnlyText)
+            XCTAssertEqual(shown.text, placeholder ? "" : body, name)
+        }
     }
 }

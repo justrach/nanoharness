@@ -258,6 +258,8 @@ final class DemoDataset {
         return path
     }
 
+    func existingSessionStore(for chatId: String) -> SessionStore? { stores[chatId] }
+
     func sessionStore(for chatId: String) -> SessionStore {
         if let existing = stores[chatId] { return existing }
         let store = SessionStore(chatId: chatId, config: Self.dummyConfig, offline: true)
@@ -402,6 +404,11 @@ final class DemoDataset {
         store.enqueueMessage(text: "Check the narrow layout." + context, attachments: paths)
         store.enqueueMessage(text: "Then review keyboard navigation.")
         store.hostDeviceId = "dev-mac"
+        if ProcessInfo.processInfo.arguments.contains("-demo-queue-steering") {
+            let now = nowMs()
+            sessions[store.chatId] = SessionRow(chatId: store.chatId, deviceId: "dev-mac", status: .working,
+                                                startedAt: now, updatedAt: now)
+        }
     }
 
     // MARK: Scripted transcripts

@@ -973,7 +973,19 @@ struct SessionView: View {
                         Text(reconnectingLabel)
                             .font(Theme.sans(11)).foregroundStyle(Theme.textFaint).monospacedDigit()
                     case .connected:
-                        normalStatus(chat: chat, status: status, store: store)
+                        let hostId = store.hostDeviceId ?? chat.deviceId
+                        if model.hostStatus(hostId) == .offline {
+                            Circle().fill(Theme.warning).frame(width: 5, height: 5)
+                            Text("\(model.deviceName(hostId)) is offline")
+                                .font(Theme.sans(11)).foregroundStyle(Theme.textFaint)
+                                .lineLimit(1)
+                        } else if model.connectivity.degradedChats.contains(chat.id) {
+                            ProgressView().controlSize(.mini).tint(Theme.textMuted)
+                            Text("Reconnecting…")
+                                .font(Theme.sans(11)).foregroundStyle(Theme.textFaint)
+                        } else {
+                            normalStatus(chat: chat, status: status, store: store)
+                        }
                     }
                 }
             }

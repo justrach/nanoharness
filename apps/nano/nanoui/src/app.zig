@@ -8,9 +8,12 @@ const ipc = @import("ipc.zig").ipc(window_mod.Window, App);
 const menu_mod = @import("menu.zig");
 const tray_mod = @import("tray.zig");
 const Window = window_mod.Window;
+const launch_mod = @import("app_launch.zig");
 
 pub const Options = struct {
     name: []const u8 = "nanoui",
+    /// Allow the macOS runtime to install Zig's debug signal handlers.
+    runtime_segfault_handler: bool = true,
     /// Shown in the menu bar, About, Hide, and Quit. Defaults to `name`.
     /// Keep `name` stable when it is also a data-directory folder.
     display_name: ?[]const u8 = null,
@@ -20,7 +23,9 @@ pub const Options = struct {
     ctx: ?*anyopaque = null,
     /// Links the system asks the app to open (the default browser's).
     on_open_urls: ?*const fn (ctx: ?*anyopaque, urls: []const []const u8) void = null,
-    /// The Dock icon was clicked with no window showing.
+    /// The Dock icon was clicked with no non-minimized window on screen; if a
+    /// window is minimized in the Dock, nanoui restores it instead of opening
+    /// a second window and calls `on_reopen` only when no window remains.
     on_reopen: ?*const fn (ctx: ?*anyopaque) void = null,
     /// The Dock icon's menu, above the system's items.
     dock_menu: ?[]const menu_mod.MenuItem = null,
@@ -36,6 +41,10 @@ pub const Options = struct {
     on_active: ?*const fn (ctx: ?*anyopaque, active: bool) void = null,
     /// What the About panel (the menu's `.about` role, `showAbout`) shows.
     about: extras.About = .{},
+    /// Settings… (⌘,), the menu's `.settings` role, calls this. Set, the
+    /// app menu has it after About; null, the app menu has none, and a
+    /// `.settings` item the menu bar names without a click is disabled.
+    on_settings: ?*const fn (ctx: ?*anyopaque) void = null,
     /// `.accessory`: a menu bar app (a tray, `LSUIElement`), with no Dock
     /// icon and no menu bar of its own, which can still show windows: it
     /// does not come forward at launch, and a window it shows comes
@@ -71,64 +80,6 @@ test "activation policies: accessory apps have no Dock icon, hidden runs nothing
     try std.testing.expectEqual(@as(objc.NSInteger, 2), activationPolicy(true, .regular));
 }
 
-test "native termination veto runs before stopping or termination callbacks" {
-    const testing = std.testing;
-    const pool = objc.Pool.push();
-    defer pool.pop();
-    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
-    defer arena.deinit();
-    var env: std.process.Environ.Map = .init(testing.allocator);
-    defer env.deinit();
-    const Gate = struct {
-        allow: bool = false,
-        asked: usize = 0,
-        terminated: usize = 0,
-        fn should(ctx: ?*anyopaque) bool {
-            const self: *@This() = @ptrCast(@alignCast(ctx.?));
-            self.asked += 1;
-            return self.allow;
-        }
-        fn done(ctx: ?*anyopaque) void {
-            const self: *@This() = @ptrCast(@alignCast(ctx.?));
-            self.terminated += 1;
-        }
-        fn view(_: *@This(), _: *@import("ui/ui.zig").Context) void {}
-    };
-    var gate: Gate = .{};
-    const app = try App.create(@as(std.process.Init, .{
-        .minimal = .{ .environ = .empty, .args = .{ .vector = &.{ "termination-veto-test", "--nanoui-hidden" } } },
-        .arena = &arena,
-        .gpa = testing.allocator,
-        .io = testing.io,
-        .environ_map = &env,
-        .preopens = .empty,
-    }), .{ .ctx = &gate, .should_terminate = Gate.should, .on_terminate = Gate.done });
-    defer app.destroy();
-    const window = try app.newWindow(.{ .visible = false, .content = .{ .view = .init(&gate, Gate.view) } });
-    try testing.expectEqual(objc.NO, objc.msg(objc.BOOL, window.nswindow, "isVisible", .{}));
-    // Real delegate + real hidden window; exercising a running quit would
-    // otherwise invoke NSApp.stop and deliver on_terminate immediately.
-    app.running = true;
-    defer app.running = false;
-    const response = objc.msg(objc.NSUInteger, app.delegate, "applicationShouldTerminate:", .{app.nsapp});
-    try testing.expectEqual(@as(objc.NSUInteger, 0), response);
-    try testing.expect(!app.stopping);
-    try testing.expectEqual(@as(usize, 1), gate.asked);
-    try testing.expectEqual(@as(usize, 0), gate.terminated);
-    app.quit();
-    try testing.expect(!app.stopping);
-    try testing.expectEqual(@as(usize, 2), gate.asked);
-    try testing.expectEqual(@as(usize, 0), gate.terminated);
-    gate.allow = true;
-    _ = objc.msg(objc.NSUInteger, app.delegate, "applicationShouldTerminate:", .{app.nsapp});
-    try testing.expect(app.stopping);
-    try testing.expectEqual(@as(usize, 3), gate.asked);
-    try testing.expectEqual(@as(usize, 1), gate.terminated);
-    app.quit();
-    try testing.expectEqual(@as(usize, 3), gate.asked);
-    try testing.expectEqual(@as(usize, 1), gate.terminated);
-}
-
 pub const App = struct {
     gpa: std.mem.Allocator,
     io: std.Io,
@@ -158,6 +109,9 @@ pub const App = struct {
     /// Told when the app goes out of sight: it resigns active, or a window
     /// hides or is covered (an update waiting may go in).
     away_hook: ?AwayHook = null,
+    /// AppKit's launch: finished by `run`, or before it by a dialog
+    /// (`app_launch.zig`); its work (activation) is done once.
+    launch: launch_mod.State = .{},
 
     pub const AwayHook = struct {
         ctx: *anyopaque,
@@ -215,23 +169,7 @@ pub const App = struct {
         const flags = try dev.Flags.parse(init);
 
         const nsapp = objc.msg(objc.Object, objc.class("NSApplication"), "sharedApplication", .{});
-        const delegate_class = objc.defineClass(.{
-            .name = "NanoUIAppDelegate",
-            .protocols = &.{"NSApplicationDelegate"},
-            .methods = &.{
-                .{ .name = "applicationDidFinishLaunching:", .imp = &didFinishLaunching, .types = "v@:@" },
-                .{ .name = "applicationShouldTerminate:", .imp = &shouldTerminate, .types = "Q@:@" },
-                .{ .name = "applicationShouldHandleReopen:hasVisibleWindows:", .imp = &shouldReopen, .types = "c@:@c" },
-                .{ .name = "application:openURLs:", .imp = &openURLs, .types = "v@:@@" },
-                .{ .name = "applicationDockMenu:", .imp = &dockMenu, .types = "@@:@" },
-                .{ .name = "application:continueUserActivity:restorationHandler:", .imp = &continueActivity, .types = "c@:@@@?" },
-                .{ .name = "applicationDidBecomeActive:", .imp = &becameActive, .types = "v@:@" },
-                .{ .name = "applicationDidResignActive:", .imp = &resignedActive, .types = "v@:@" },
-                // The menu's About (`menu.zig`'s `.about` role).
-                .{ .name = "nanouiAbout:", .imp = &aboutAction, .types = "v@:@" },
-            },
-        });
-        const delegate = objc.msg(objc.Object, delegate_class, "new", .{});
+        const delegate = objc.msg(objc.Object, delegateClass(), "new", .{});
         objc.setZig(delegate, self);
 
         self.* = .{
@@ -373,7 +311,12 @@ pub const App = struct {
         // Quit before the loop started: nothing to run.
         if (self.stopping) return;
         self.running = true;
-        if (self.flags.play) |steps| @import("play.zig").start(self, steps);
+        const steps = self.flags.play;
+        var player: @import("play.zig").Player(App) = undefined;
+        if (steps) |script| player.start(self, script);
+        defer if (steps != null) player.stop();
+        // `run` finishes launching, unless a dialog already did (`app_launch.zig`).
+        self.launch.finished = true;
         objc.msg(void, self.nsapp, "run", .{});
         self.running = false;
     }
@@ -466,27 +409,15 @@ pub const App = struct {
     /// main-queue blocks all wait while one of them runs a modal. Where to
     /// open the dialogs and context menus a view asked for.
     pub fn soon(ctx: ?*anyopaque, func: *const fn (?*anyopaque) callconv(.c) void) void {
-        const Job = struct { ctx: ?*anyopaque, func: *const fn (?*anyopaque) callconv(.c) void };
-        const job = std.heap.c_allocator.create(Job) catch return;
-        job.* = .{ .ctx = ctx, .func = func };
-        var tctx: cf_soon.Context = .{ .info = job };
-        const t = cf_soon.CFRunLoopTimerCreate(null, cf_soon.CFAbsoluteTimeGetCurrent(), 0, 0, 0, struct {
-            fn fire(timer: *anyopaque, info: ?*anyopaque) callconv(.c) void {
-                const j: *Job = @ptrCast(@alignCast(info));
-                const f = j.func;
-                const c = j.ctx;
-                std.heap.c_allocator.destroy(j);
-                cf_soon.CFRunLoopTimerInvalidate(timer);
-                cf_soon.CFRelease(timer);
-                f(c);
-            }
-        }.fire, &tctx);
-        cf_soon.CFRunLoopAddTimer(cf_soon.CFRunLoopGetMain(), t, cf_soon.kCFRunLoopCommonModes);
+        @import("cf_soon.zig").soon(ctx, func);
     }
 
     /// Replaces the menu bar with one built from `template`.
     pub fn setMenu(self: *App, template: []const menu_mod.MenuItem) !void {
-        const m = try menu_mod.Menu.create(self.gpa, self.options.shownName(), template);
+        const settings = self.options.on_settings != null;
+        const m = try menu_mod.Menu.createWith(self.gpa, self.options.shownName(), template, .{ .settings = settings });
+        // Settings… with nothing to call can't be chosen.
+        if (!settings) for (m.items.items) |it| if (it.role == .settings and it.click == null) it.setEnabled(false);
         objc.msg(void, self.nsapp, "setMainMenu:", .{m.ns});
         if (m.windows_menu) |w| objc.msg(void, self.nsapp, "setWindowsMenu:", .{w});
         if (self.main_menu) |old| old.destroy();
@@ -510,7 +441,8 @@ pub const App = struct {
         return t;
     }
 
-    /// The menu every app starts with: the app menu, Edit, View, Window.
+    /// The menu every app starts with: the app menu (with Settings… when
+    /// `Options.on_settings` is set), Edit, View, Window.
     pub const default_menu = [_]menu_mod.MenuItem{
         .{ .role = .app_menu },
         .{ .role = .edit_menu },
@@ -519,21 +451,26 @@ pub const App = struct {
     };
 };
 
-fn didFinishLaunching(self_obj: objc.Object, _: objc.SEL, _: objc.Object) callconv(.c) void {
-    if (objc.getZig(App, self_obj)) |app| {
-        if (app.flags.hidden) return;
-        // A menu bar app (launched at login, say) takes no focus until it
-        // shows a window with `Window.focus`.
-        if (app.options.activation == .accessory) return;
-        // Opened quietly by an update's restart: launching takes no focus,
-        // and windows made from now on come forward as usual.
-        if (app.quiet) {
-            app.quiet = false;
-            return;
-        }
-    }
-    const nsapp = objc.msg(objc.Object, objc.class("NSApplication"), "sharedApplication", .{});
-    objc.msg(void, nsapp, "activateIgnoringOtherApps:", .{objc.YES});
+/// The app's `NSApplicationDelegate`; its object carries the `App`.
+pub fn delegateClass() objc.Class {
+    return objc.defineClass(.{
+        .name = "NanoUIAppDelegate",
+        .protocols = &.{"NSApplicationDelegate"},
+        .methods = &.{
+            .{ .name = "applicationDidFinishLaunching:", .imp = &launch_mod.didFinishLaunching, .types = "v@:@" },
+            .{ .name = "applicationShouldTerminate:", .imp = &shouldTerminate, .types = "Q@:@" },
+            .{ .name = "applicationShouldHandleReopen:hasVisibleWindows:", .imp = &shouldReopen, .types = "c@:@c" },
+            .{ .name = "application:openURLs:", .imp = &openURLs, .types = "v@:@@" },
+            .{ .name = "applicationDockMenu:", .imp = &dockMenu, .types = "@@:@" },
+            .{ .name = "application:continueUserActivity:restorationHandler:", .imp = &continueActivity, .types = "c@:@@@?" },
+            .{ .name = "applicationDidBecomeActive:", .imp = &becameActive, .types = "v@:@" },
+            .{ .name = "applicationDidResignActive:", .imp = &resignedActive, .types = "v@:@" },
+            // The menu's About (`menu.zig`'s `.about` role).
+            .{ .name = "nanouiAbout:", .imp = &aboutAction, .types = "v@:@" },
+            // Its Settings… (`.settings`).
+            .{ .name = "nanouiSettings:", .imp = &settingsAction, .types = "v@:@" },
+        },
+    });
 }
 
 fn shouldTerminate(self_obj: objc.Object, _: objc.SEL, _: objc.Object) callconv(.c) objc.NSUInteger {
@@ -542,13 +479,43 @@ fn shouldTerminate(self_obj: objc.Object, _: objc.SEL, _: objc.Object) callconv(
     return 0; // NSTerminateCancel
 }
 
+pub const ReopenAction = enum { keep_visible, restore_minimized, call_reopen, appkit_default };
+
+/// Chooses Dock-reopen handling from the app's own windows rather than
+/// AppKit's `hasVisibleWindows:` flag, which is YES even when only a
+/// miniaturized window exists.
+pub fn decideReopen(has_on_screen: bool, has_minimized: bool, has_on_reopen: bool) ReopenAction {
+    if (has_on_screen) return .keep_visible;
+    if (has_minimized) return .restore_minimized;
+    if (has_on_reopen) return .call_reopen;
+    return .appkit_default;
+}
+
 fn shouldReopen(self_obj: objc.Object, _: objc.SEL, _: objc.Object, visible: objc.BOOL) callconv(.c) objc.BOOL {
-    const app = objc.getZig(App, self_obj) orelse return !visible;
-    if (!visible) if (app.options.on_reopen) |f| {
-        f(app.options.ctx);
-        return objc.NO;
+    _ = visible;
+    const app = objc.getZig(App, self_obj) orelse return objc.YES;
+    var has_on_screen = false;
+    var first_minimized: ?*Window = null;
+    for (app.windows.items) |w| {
+        if (w.closed) continue;
+        const mini = objc.msg(objc.BOOL, w.nswindow, "isMiniaturized", .{});
+        const vis = objc.msg(objc.BOOL, w.nswindow, "isVisible", .{});
+        if (vis and !mini) has_on_screen = true;
+        if (mini and first_minimized == null) first_minimized = w;
+    }
+    return switch (decideReopen(has_on_screen, first_minimized != null, app.options.on_reopen != null)) {
+        .keep_visible => objc.YES,
+        .restore_minimized => blk: {
+            objc.msg(void, first_minimized.?.nswindow, "deminiaturize:", .{@as(?objc.Object, null)});
+            first_minimized.?.focus();
+            break :blk objc.NO;
+        },
+        .call_reopen => blk: {
+            app.options.on_reopen.?(app.options.ctx);
+            break :blk objc.NO;
+        },
+        .appkit_default => objc.YES,
     };
-    return !visible;
 }
 
 fn openURLs(self_obj: objc.Object, _: objc.SEL, _: objc.Object, urls: objc.Object) callconv(.c) void {
@@ -606,19 +573,13 @@ fn aboutAction(self_obj: objc.Object, _: objc.SEL, _: ?objc.Object) callconv(.c)
     app.showAbout();
 }
 
+fn settingsAction(self_obj: objc.Object, _: objc.SEL, _: ?objc.Object) callconv(.c) void {
+    const app = objc.getZig(App, self_obj) orelse return;
+    if (app.options.on_settings) |f| f(app.options.ctx);
+}
+
 fn resignedActive(self_obj: objc.Object, _: objc.SEL, _: objc.Object) callconv(.c) void {
     const app = objc.getZig(App, self_obj) orelse return;
     if (app.options.on_active) |f| f(app.options.ctx, false);
     app.wentAway();
 }
-
-const cf_soon = struct {
-    const Context = extern struct { version: isize = 0, info: ?*anyopaque, retain: ?*const anyopaque = null, release: ?*const anyopaque = null, copyDescription: ?*const anyopaque = null };
-    extern "c" fn CFRunLoopTimerCreate(a: ?*anyopaque, fire: f64, interval: f64, flags: usize, order: isize, callout: *const fn (*anyopaque, ?*anyopaque) callconv(.c) void, ctx: *Context) *anyopaque;
-    extern "c" fn CFRunLoopAddTimer(rl: *anyopaque, t: *anyopaque, mode: *anyopaque) void;
-    extern "c" fn CFRunLoopTimerInvalidate(t: *anyopaque) void;
-    extern "c" fn CFRelease(p: *anyopaque) void;
-    extern "c" fn CFRunLoopGetMain() *anyopaque;
-    extern "c" fn CFAbsoluteTimeGetCurrent() f64;
-    extern "c" const kCFRunLoopCommonModes: *anyopaque;
-};

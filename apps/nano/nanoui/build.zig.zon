@@ -1,6 +1,6 @@
 .{
     .name = .nanoui,
-    .version = "0.13.0",
+    .version = "0.14.18",
     .fingerprint = 0xd93ac916310aedc1,
     .minimum_zig_version = "0.17.0",
     .dependencies = .{
@@ -13,6 +13,11 @@
         },
     },
     .paths = .{
+        "tools/web/build.zig",
+        "tools/fixtures/runtime_signal_policy.zig",
+        // build.zig imports it on macOS (missing from upstream's list).
+        "tools/fixtures/startup_alert_build.zig",
+        "tools/fixtures/startup_alert.zig",
         "build.zig",
         "build.zig.zon",
         "src",

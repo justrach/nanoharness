@@ -5,7 +5,8 @@
       "Updating…",
       "Editing below",
       "Needs review",
-      "Send now, interrupting the response",
+      "Steer into active turn",
+      "Stop and send",
       "More queue actions",
       "Move up",
       "Move down",
@@ -102,6 +103,13 @@
       "May incur API costs.",
       "Auto (smart) may incur API costs.",
       "Chat needs the hosted Auto models, which aren't available right now."
+    ],
+    "remoteControlGate": [
+      "Remote control is off",
+      "Check again",
+      "Checking…",
+      "Sending unavailable",
+      "the computer this chat runs on"
     ]
   },
   "queuePanelLayout": {

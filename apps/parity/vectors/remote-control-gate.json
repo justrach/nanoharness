@@ -1,0 +1,58 @@
+{
+  "comment": "The phone's courtesy gate for a chat whose host has Settings → Devices → Allow remote control off (#379). Before a prompt goes, the phone asks the host `GetRemoteControl` over the relay, naming itself as `relayDeviceId`. The host answers `enabled` and, for a caller it can identify, `deviceAllowed`: whether it runs that device's prompts anyway (Always allow, or a cloud sandbox), because a chat2 Run from such a device executes with remote control off. The composer closes only on a fresh, confirmed `enabled: false, deviceAllowed: false` from a host not known to be offline, with the phone online. Everything else (never checked, an answer older than this foreground period or staleAfterMs, an unreachable host, an error, an older host that does not say `deviceAllowed`) keeps today's composer and its wording. Answers live in memory only. The host's own gates are the enforcement; nothing here admits anything. Times are epoch ms. `{host}` is the host's device name; a blank name reads as `hostFallback`. iOS runs every section in ParityTests.swift; harness-rpc runs `hostReplies` and `settingsPath` in crates/rpc/src/remote_control.rs.",
+  "method": "GetRemoteControl",
+  "callerParam": "relayDeviceId",
+  "checkTimeoutSeconds": 5,
+  "staleAfterMs": 300000,
+  "copy": {
+    "title": "Remote control is off",
+    "body": "To send a prompt, open Settings → Devices on {host} and turn on Allow remote control.",
+    "accessibilityLabel": "Remote control is off. To send a prompt, open Settings → Devices on {host} and turn on Allow remote control.",
+    "sendHint": "Unavailable: remote control is off on {host}.",
+    "checkAgain": "Check again",
+    "checking": "Checking…",
+    "placeholder": "Sending unavailable",
+    "hostFallback": "the computer this chat runs on",
+    "settingsPath": ["Settings → Devices", "Allow remote control"]
+  },
+  "hostReplies": [
+    { "name": "off, an identified phone the host has not allowed", "remoteControl": false, "caller": "phone-synthetic", "callerApproved": false, "reply": { "enabled": false, "deviceAllowed": false } },
+    { "name": "off, an identified phone the host always allows", "remoteControl": false, "caller": "phone-synthetic", "callerApproved": true, "reply": { "enabled": false, "deviceAllowed": true } },
+    { "name": "on, an identified phone not yet allowed", "remoteControl": true, "caller": "phone-synthetic", "callerApproved": false, "reply": { "enabled": true, "deviceAllowed": false } },
+    { "name": "off, a request naming no device says only the setting", "remoteControl": false, "caller": "", "callerApproved": false, "reply": { "enabled": false } },
+    { "name": "off, the placeholder caller id is not a device", "remoteControl": false, "caller": "unknown", "callerApproved": true, "reply": { "enabled": false } },
+    { "name": "a cloud sandbox approves every caller", "remoteControl": true, "caller": "phone-synthetic", "callerApproved": true, "reply": { "enabled": true, "deviceAllowed": true } }
+  ],
+  "answers": [
+    { "name": "on", "reply": { "enabled": true }, "answer": "on" },
+    { "name": "on, with the device field", "reply": { "enabled": true, "deviceAllowed": false }, "answer": "on" },
+    { "name": "off, not allowed", "reply": { "enabled": false, "deviceAllowed": false }, "answer": "off:false" },
+    { "name": "off, always allowed", "reply": { "enabled": false, "deviceAllowed": true }, "answer": "off:true" },
+    { "name": "off, from a host that does not say", "reply": { "enabled": false }, "answer": "off:null" },
+    { "name": "a reply without the setting", "reply": { "method": "GetRemoteControl" }, "answer": "failed" },
+    { "name": "a setting that is not a boolean", "reply": { "enabled": "false" }, "answer": "failed" },
+    { "name": "the host is offline", "error": "hostOffline", "answer": "unreachable" },
+    { "name": "the relay is not connected", "error": "notConnected", "answer": "unreachable" },
+    { "name": "the host did not answer in time", "error": "timeout", "answer": "unreachable" },
+    { "name": "the host refused the call", "error": "rpc", "answer": "failed" }
+  ],
+  "cases": [
+    { "name": "never checked", "answer": null, "receivedAtMs": null, "activeSinceMs": 1000, "nowMs": 5000, "hostStatus": "online", "phoneOnline": true, "host": "Studio Mac", "gate": "open", "needsCheck": true },
+    { "name": "confirmed off", "answer": "off:false", "receivedAtMs": 4000, "activeSinceMs": 1000, "nowMs": 5000, "hostStatus": "online", "phoneOnline": true, "host": "Studio Mac", "gate": "off:Studio Mac", "needsCheck": false },
+    { "name": "confirmed off, presence not yet known", "answer": "off:false", "receivedAtMs": 4000, "activeSinceMs": 1000, "nowMs": 5000, "hostStatus": "unknown", "phoneOnline": true, "host": "Studio Mac", "gate": "off:Studio Mac", "needsCheck": false },
+    { "name": "confirmed off on a computer that is not a Mac", "answer": "off:false", "receivedAtMs": 4000, "activeSinceMs": 1000, "nowMs": 5000, "hostStatus": "online", "phoneOnline": true, "host": "Build PC", "gate": "off:Build PC", "needsCheck": false },
+    { "name": "confirmed off, a blank host name", "answer": "off:false", "receivedAtMs": 4000, "activeSinceMs": 1000, "nowMs": 5000, "hostStatus": "online", "phoneOnline": true, "host": "  ", "gate": "off:the computer this chat runs on", "needsCheck": false },
+    { "name": "on", "answer": "on", "receivedAtMs": 4000, "activeSinceMs": 1000, "nowMs": 5000, "hostStatus": "online", "phoneOnline": true, "host": "Studio Mac", "gate": "open", "needsCheck": false },
+    { "name": "off, but the host always allows this phone", "answer": "off:true", "receivedAtMs": 4000, "activeSinceMs": 1000, "nowMs": 5000, "hostStatus": "online", "phoneOnline": true, "host": "Studio Mac", "gate": "open", "needsCheck": false },
+    { "name": "off, from an older host that does not say", "answer": "off:null", "receivedAtMs": 4000, "activeSinceMs": 1000, "nowMs": 5000, "hostStatus": "online", "phoneOnline": true, "host": "Studio Mac", "gate": "open", "needsCheck": false },
+    { "name": "the host could not be reached", "answer": "unreachable", "receivedAtMs": 4000, "activeSinceMs": 1000, "nowMs": 5000, "hostStatus": "online", "phoneOnline": true, "host": "Studio Mac", "gate": "open", "needsCheck": false },
+    { "name": "the host answered with an error", "answer": "failed", "receivedAtMs": 4000, "activeSinceMs": 1000, "nowMs": 5000, "hostStatus": "online", "phoneOnline": true, "host": "Studio Mac", "gate": "open", "needsCheck": false },
+    { "name": "confirmed off, then the host went offline", "answer": "off:false", "receivedAtMs": 4000, "activeSinceMs": 1000, "nowMs": 5000, "hostStatus": "offline", "phoneOnline": true, "host": "Studio Mac", "gate": "open", "needsCheck": false },
+    { "name": "confirmed off, then the phone went offline", "answer": "off:false", "receivedAtMs": 4000, "activeSinceMs": 1000, "nowMs": 5000, "hostStatus": "online", "phoneOnline": false, "host": "Studio Mac", "gate": "open", "needsCheck": false },
+    { "name": "off from before the app last came back", "answer": "off:false", "receivedAtMs": 900, "activeSinceMs": 1000, "nowMs": 5000, "hostStatus": "online", "phoneOnline": true, "host": "Studio Mac", "gate": "open", "needsCheck": true },
+    { "name": "off, received the instant the app came back", "answer": "off:false", "receivedAtMs": 1000, "activeSinceMs": 1000, "nowMs": 5000, "hostStatus": "online", "phoneOnline": true, "host": "Studio Mac", "gate": "off:Studio Mac", "needsCheck": false },
+    { "name": "off, one ms short of stale", "answer": "off:false", "receivedAtMs": 4000, "activeSinceMs": 1000, "nowMs": 303999, "hostStatus": "online", "phoneOnline": true, "host": "Studio Mac", "gate": "off:Studio Mac", "needsCheck": false },
+    { "name": "off, exactly stale", "answer": "off:false", "receivedAtMs": 4000, "activeSinceMs": 1000, "nowMs": 304000, "hostStatus": "online", "phoneOnline": true, "host": "Studio Mac", "gate": "open", "needsCheck": true },
+    { "name": "off, received after a clock that went back", "answer": "off:false", "receivedAtMs": 9000, "activeSinceMs": 1000, "nowMs": 5000, "hostStatus": "online", "phoneOnline": true, "host": "Studio Mac", "gate": "open", "needsCheck": true }
+  ]
+}

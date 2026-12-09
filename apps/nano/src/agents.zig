@@ -66,7 +66,7 @@ pub const Descriptor = struct {
     enabled: ?bool = null,
 };
 
-fn parseDescriptor(a: Allocator, o: json.ObjectMap) ?Descriptor {
+pub fn parseDescriptor(a: Allocator, o: json.ObjectMap) ?Descriptor {
     const raw = o.get("id") orelse return null;
     if (raw != .string) return null;
     const id = Id.parse(raw.string) orelse return null;

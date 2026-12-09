@@ -392,6 +392,15 @@ final class ReauthOutcomes {
 
     /// A Resume that couldn't be sent: the row offers it again.
     func releaseResume(_ key: String) { resumed.remove(key) }
+
+    /// Claim a row's Resume and send it. A send the chat refused (its host's
+    /// remote control is off, #379) leaves the Resume offered.
+    func resume(_ key: String, send: () -> Bool) -> Bool {
+        guard claimResume(key) else { return false }
+        if send() { return true }
+        releaseResume(key)
+        return false
+    }
 }
 
 enum ReauthCopy {

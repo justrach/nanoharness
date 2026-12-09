@@ -58,9 +58,18 @@ pub const Content = union(enum) {
         /// Colored byte ranges, sorted; the rest is drawn in `color`.
         spans: []const types.Span = &.{},
         cut_lay: ?text.Layout = null,
+        /// The whole string when layout cut `str` to fit its box
+        /// (`TextStyle.truncate`, `max_lines`); empty when it fits.
+        whole: []const u8 = "",
         /// A selection-only text node whose visible content is drawn by
         /// other nodes. All lines share `str` and this node's selection ID.
         positioned_lines: []const PositionedLine = &.{},
+
+        /// What the text says: its whole string, though it may be drawn
+        /// cut. Screen readers hear this (`access.zig`).
+        pub fn says(t: Text) []const u8 {
+            return if (t.whole.len > 0) t.whole else t.str;
+        }
     };
 
     pub const PositionedLine = struct {

@@ -102,6 +102,143 @@ const MAX_PUSHES_IN_FLIGHT: usize = 32;
 /// queue.
 pub const MAX_PUSH_BYTES: usize = 1024 * 1024 - 4096;
 
+/// The room's push quota (`chat-room.ts`): 300 pushes and 8 MiB per device
+/// per chat in a fixed 60 s window. A streaming reply commits every 120 ms
+/// (`STREAM_COMMIT_MS`), 500 pushes a minute, so a long reply used to run
+/// into the quota and stall behind `retryAfterMs`. The client now keeps under
+/// it on its own ([`PushBudget`]) and merges what waits ([`COALESCE_WINDOW`]).
+const PUSH_BURST: f64 = 32.0;
+/// Sustained pushes per second: any 60 s holds at most
+/// `PUSH_BURST + 60 * PUSH_RATE` = 272 pushes, under the room's 300.
+const PUSH_RATE: f64 = 4.0;
+/// Byte burst and sustained bytes per second: any 60 s holds at most
+/// 4 + 3.5 = 7.5 MiB, under 8 MiB. The burst is large so that a person's
+/// edit after a large paste or attachment still goes at once; a streaming
+/// reply is KB-scale per commit and far under the sustained rate.
+const PUSH_BYTE_BURST: f64 = 4.0 * 1024.0 * 1024.0;
+const PUSH_BYTE_RATE: f64 = 3.5 * 1024.0 * 1024.0 / 60.0;
+/// A batch never sent waits at most this long after the previous fresh push;
+/// batches arriving meanwhile merge into one push (when the sink can merge).
+/// A push with no other fresh push in the window before it goes at once.
+pub const COALESCE_WINDOW: Duration = Duration::from_millis(250);
+
+/// Client-side push pacing: a token bucket over pushes and bytes, sized so
+/// that no 60 s window can exceed the room's quota. Every push this client
+/// puts on any wire spends from it: socket and HTTPS, fresh and replayed.
+#[derive(Debug, Clone, Copy, Default)]
+struct PushBudget {
+    pushes: f64,
+    bytes: f64,
+    /// Last refill; `None` = full.
+    at: Option<tokio::time::Instant>,
+}
+
+impl PushBudget {
+    fn refill(&mut self, now: tokio::time::Instant) {
+        match self.at {
+            None => {
+                self.pushes = PUSH_BURST;
+                self.bytes = PUSH_BYTE_BURST;
+            }
+            Some(at) => {
+                let dt = now.saturating_duration_since(at).as_secs_f64();
+                self.pushes = (self.pushes + dt * PUSH_RATE).min(PUSH_BURST);
+                self.bytes = (self.bytes + dt * PUSH_BYTE_RATE).min(PUSH_BYTE_BURST);
+            }
+        }
+        self.at = Some(now);
+    }
+
+    /// Spend one push of `len` bytes now, or say when it can go.
+    fn try_spend(
+        &mut self,
+        now: tokio::time::Instant,
+        len: usize,
+    ) -> Result<(), tokio::time::Instant> {
+        self.refill(now);
+        let len = (len as f64).min(PUSH_BYTE_BURST);
+        if self.pushes >= 1.0 && self.bytes >= len {
+            self.pushes -= 1.0;
+            self.bytes -= len;
+            return Ok(());
+        }
+        let wait_pushes = (1.0 - self.pushes).max(0.0) / PUSH_RATE;
+        let wait_bytes = (len - self.bytes).max(0.0) / PUSH_BYTE_RATE;
+        // Round up so the wake never lands a hair before the token.
+        let wait = Duration::from_secs_f64(wait_pushes.max(wait_bytes)) + Duration::from_millis(1);
+        Err(now + wait)
+    }
+
+    /// Spend regardless (a quota probe the room asked for): later pushes
+    /// wait the longer for it.
+    fn force_spend(&mut self, now: tokio::time::Instant, len: usize) {
+        self.refill(now);
+        self.pushes -= 1.0;
+        self.bytes -= (len as f64).min(PUSH_BYTE_BURST);
+    }
+}
+
+/// Batch id of a merged push: a digest of the outbox ids it replaces.
+/// 33 characters, under the room's 128.
+fn merged_batch_id(parts: &[String]) -> String {
+    use sha2::Digest as _;
+    let digest = sha2::Sha256::digest(parts.join("\n").as_bytes());
+    let hex: String = digest[..16].iter().map(|b| format!("{b:02x}")).collect();
+    format!("m{hex}")
+}
+
+/// Merge consecutive local update blobs of `doc` into one blob holding
+/// exactly their operations, exported from the doc (Loro update blobs do not
+/// concatenate). `None` when the batches are not plain update blobs, their
+/// operation ranges overlap or leave a hole, or the doc cannot export them:
+/// the caller then pushes them one by one, as before. A reader importing the
+/// merged blob ends in the same state as importing the parts in order.
+pub fn merge_local_updates(doc: &loro::LoroDoc, batches: &[&[u8]]) -> Option<Vec<u8>> {
+    use std::collections::BTreeMap;
+    if batches.len() < 2 {
+        return None;
+    }
+    // peer → (first counter, end counter, operations covered)
+    let mut ranges: BTreeMap<loro::PeerID, (i32, i32, i64)> = BTreeMap::new();
+    for bytes in batches {
+        let meta = loro::LoroDoc::decode_import_blob_meta(bytes, false).ok()?;
+        if !matches!(meta.mode, loro::EncodedBlobMode::Updates) {
+            return None;
+        }
+        for (peer, end) in meta.partial_end_vv.iter() {
+            let start = meta.partial_start_vv.get(peer).copied().unwrap_or(0);
+            if *end <= start {
+                continue;
+            }
+            let range = ranges.entry(*peer).or_insert((start, *end, 0));
+            range.0 = range.0.min(start);
+            range.1 = range.1.max(*end);
+            range.2 += i64::from(*end - start);
+        }
+    }
+    if ranges.is_empty()
+        || ranges
+            .values()
+            .any(|(start, end, covered)| i64::from(end - start) != *covered)
+    {
+        return None;
+    }
+    let spans: Vec<loro::IdSpan> = ranges
+        .iter()
+        .map(|(peer, (start, end, _))| loro::IdSpan::new(*peer, *start, *end))
+        .collect();
+    let merged = doc.export(loro::ExportMode::updates_in_range(spans)).ok()?;
+    let meta = loro::LoroDoc::decode_import_blob_meta(&merged, false).ok()?;
+    let exact = ranges.iter().all(|(peer, (start, end, _))| {
+        meta.partial_start_vv.get(peer).copied().unwrap_or(0) == *start
+            && meta.partial_end_vv.get(peer).copied().unwrap_or(0) == *end
+    }) && meta
+        .partial_end_vv
+        .iter()
+        .all(|(peer, end)| ranges.contains_key(peer) || *end == 0);
+    (exact && merged.len() <= MAX_PUSH_BYTES).then_some(merged)
+}
+
 /// Per-client tuning.
 #[derive(Clone, Copy, Debug)]
 pub struct ChatTuning {
@@ -175,6 +312,15 @@ pub trait ChatDocSink: Send + Sync + 'static {
     /// Keep permanently rejected operations durable until checkpointed.
     fn reject_update(&self, _batch_id: &str) -> Result<(), String> {
         Ok(())
+    }
+    /// Replace adjacent outbox batches `parts` (oldest first, never sent)
+    /// with one batch `merged_id` whose update has the same effect as the
+    /// parts applied in order ([`merge_local_updates`] for a Loro doc), in
+    /// one durable step at the first part's place in the outbox. Returns the
+    /// merged update, or `None` to leave the parts as they are (the
+    /// default): they are then pushed one by one.
+    fn merge_updates(&self, _merged_id: &str, _parts: &[(&str, &[u8])]) -> Option<Vec<u8>> {
+        None
     }
 
     /// Import one remote update row with a proposed contiguous cursor. A
@@ -309,6 +455,33 @@ struct PendingPush {
     batch_id: String,
     bytes: Vec<u8>,
     durable: bool,
+    /// May have been put on a wire: sent by this client, or found in the
+    /// outbox when it started (an earlier client may have sent it). Such a
+    /// batch is never merged: a replay must carry the id the room may hold.
+    sent: bool,
+    /// Being merged (see [`coalesce_fresh`]); holds its place meanwhile.
+    merging: bool,
+    /// Outbox ids this batch replaced, so a late re-enqueue of one of them
+    /// is recognised as already pending.
+    merged_from: Vec<String>,
+}
+
+impl PendingPush {
+    fn new(batch_id: String, bytes: Vec<u8>, durable: bool) -> Self {
+        Self {
+            batch_id,
+            bytes,
+            durable,
+            sent: false,
+            merging: false,
+            merged_from: Vec::new(),
+        }
+    }
+
+    /// Never sent, journaled and not being merged already.
+    fn mergeable(&self) -> bool {
+        !self.sent && self.durable && !self.merging
+    }
 }
 
 #[derive(Default)]
@@ -364,6 +537,185 @@ struct Shared {
     needs_checkpoint: bool,
     /// Prevent an overlapping HTTP/socket catch-up from clearing a newer gap.
     causal_gap_generation: u64,
+    /// Push pacing under the room's quota (see [`PushBudget`]).
+    budget: PushBudget,
+    /// When the last never-sent batch went out ([`COALESCE_WINDOW`]).
+    last_fresh_push: Option<tokio::time::Instant>,
+    /// Pushes are waiting on the window or the budget until then.
+    push_wake: Option<tokio::time::Instant>,
+}
+
+/// Merge each run of adjacent never-sent batches into one push. The sink
+/// runs without the client lock held (a doc export may commit and fire the
+/// local-update subscription, which enqueues here); the run's batches are
+/// marked `merging` meanwhile, so neither push path takes them or anything
+/// behind them, and a concurrent coalesce leaves them alone.
+fn coalesce_fresh(shared: &Mutex<Shared>, sink: &dyn ChatDocSink) {
+    struct Part {
+        id: String,
+        bytes: Vec<u8>,
+        merged_from: Vec<String>,
+    }
+    let runs: Vec<Vec<Part>> = {
+        let mut shared = lock(shared);
+        let shared = &mut *shared;
+        let mut runs = Vec::new();
+        let mut run: Vec<Part> = Vec::new();
+        let mut run_bytes = 0usize;
+        let mut close = |run: &mut Vec<Part>, run_bytes: &mut usize| {
+            if run.len() > 1 {
+                runs.push(std::mem::take(run));
+            }
+            run.clear();
+            *run_bytes = 0;
+        };
+        for push in &shared.pending {
+            if !push.mergeable() || shared.in_flight.contains(&push.batch_id) {
+                close(&mut run, &mut run_bytes);
+                continue;
+            }
+            if run_bytes + push.bytes.len() > MAX_PUSH_BYTES {
+                close(&mut run, &mut run_bytes);
+            }
+            run_bytes += push.bytes.len();
+            run.push(Part {
+                id: push.batch_id.clone(),
+                bytes: push.bytes.clone(),
+                merged_from: push.merged_from.clone(),
+            });
+        }
+        close(&mut run, &mut run_bytes);
+        for push in shared.pending.iter_mut() {
+            if runs.iter().flatten().any(|part| part.id == push.batch_id) {
+                push.merging = true;
+            }
+        }
+        runs
+    };
+    for run in runs {
+        let ids: Vec<String> = run.iter().map(|part| part.id.clone()).collect();
+        let merged_id = merged_batch_id(&ids);
+        let parts: Vec<(&str, &[u8])> = run
+            .iter()
+            .map(|part| (part.id.as_str(), part.bytes.as_slice()))
+            .collect();
+        // The sink has replaced the parts in the outbox when it returns
+        // Some. A sink that panics merged nothing: push the parts.
+        let merged = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            sink.merge_updates(&merged_id, &parts)
+        }))
+        .unwrap_or_else(|_| {
+            tracing::error!("chat2: outbox merge panicked; pushing batches one by one");
+            None
+        });
+        let mut shared = lock(shared);
+        let positions: Vec<usize> = ids
+            .iter()
+            .filter_map(|id| shared.pending.iter().position(|p| &p.batch_id == id))
+            .collect();
+        let Some(bytes) = merged else {
+            // Not merged: every part is an ordinary fresh batch again.
+            for &at in &positions {
+                shared.pending[at].merging = false;
+            }
+            continue;
+        };
+        // Whatever the queue did meanwhile, it must now match the outbox,
+        // which holds the merged batch in the parts' place.
+        let at = positions
+            .iter()
+            .copied()
+            .min()
+            .unwrap_or_else(|| shared.pending.iter().take_while(|p| p.sent).count());
+        if positions.len() != ids.len() || positions.windows(2).any(|w| w[1] != w[0] + 1) {
+            tracing::warn!("chat2: queue changed during an outbox merge; keeping the merged batch");
+        }
+        shared.pending.retain(|p| !ids.contains(&p.batch_id));
+        let at = at.min(shared.pending.len());
+        let mut push = PendingPush::new(merged_id, bytes, true);
+        // The whole chain: a re-enqueue of any outbox id it replaced, even
+        // through an earlier merge, is recognised as already pending.
+        push.merged_from = run
+            .into_iter()
+            .flat_map(|part| part.merged_from.into_iter().chain(std::iter::once(part.id)))
+            .collect();
+        shared.pending.insert(at, push);
+    }
+}
+
+/// The quota probe's batch: the queue head, unless it is being merged (it
+/// would go out under its own id and then again inside the merged batch).
+fn take_head(shared: &mut Shared, now: tokio::time::Instant) -> Option<PendingPush> {
+    let Shared {
+        pending,
+        in_flight,
+        budget,
+        retry_at,
+        ..
+    } = shared;
+    let head = pending.front_mut()?;
+    if head.merging {
+        *retry_at = Some(now + Duration::from_millis(10));
+        return None;
+    }
+    head.sent = true;
+    in_flight.insert(head.batch_id.clone());
+    budget.force_spend(now, head.bytes.len());
+    Some(head.clone())
+}
+
+/// Take the pending batches that may go out now, oldest first, at most
+/// `room`, under the coalescing window and the push budget; mark them sent.
+/// Order is kept: the first batch that must wait stops the selection, and
+/// `push_wake` says when to try again.
+fn take_pushable(shared: &mut Shared, room: usize, fresh_due: bool) -> Vec<PendingPush> {
+    let now = tokio::time::Instant::now();
+    let mut taken = Vec::new();
+    shared.push_wake = None;
+    let Shared {
+        pending,
+        in_flight,
+        budget,
+        last_fresh_push,
+        push_wake,
+        ..
+    } = shared;
+    for push in pending.iter_mut() {
+        if taken.len() >= room {
+            break;
+        }
+        if in_flight.contains(&push.batch_id) {
+            continue;
+        }
+        if push.merging {
+            // Another path is merging it; it is back in a moment.
+            *push_wake = Some(now + Duration::from_millis(10));
+            break;
+        }
+        if !push.sent && !fresh_due {
+            *push_wake = last_fresh_push.map(|at| at + COALESCE_WINDOW);
+            break;
+        }
+        if let Err(at) = budget.try_spend(now, push.bytes.len()) {
+            *push_wake = Some(at);
+            break;
+        }
+        if !push.sent {
+            // Fresh batches arriving after this wait a window and merge.
+            *last_fresh_push = Some(now);
+        }
+        push.sent = true;
+        in_flight.insert(push.batch_id.clone());
+        taken.push(push.clone());
+    }
+    taken
+}
+
+/// No fresh push went out within the window: a fresh batch may go now.
+fn fresh_due(shared: &Shared) -> bool {
+    shared
+        .last_fresh_push
+        .is_none_or(|at| tokio::time::Instant::now() >= at + COALESCE_WINDOW)
 }
 
 // Retry failed writes before network admission. Do not reinsert already-ACKed
@@ -743,10 +1095,11 @@ impl ChatClient {
                 .pending_updates()
                 .map_err(SyncError::Protocol)?
                 .into_iter()
-                .map(|(batch_id, bytes)| PendingPush {
-                    batch_id,
-                    bytes,
-                    durable: true,
+                .map(|(batch_id, bytes)| {
+                    // An earlier client may have sent it: replay, never merge.
+                    let mut push = PendingPush::new(batch_id, bytes, true);
+                    push.sent = true;
+                    push
                 })
                 .collect(),
             ..Shared::default()
@@ -844,12 +1197,15 @@ impl ChatClient {
         }
         {
             let mut shared = lock(&self.shared);
-            if !shared.pending.iter().any(|p| p.batch_id == batch_id) {
-                shared.pending.push_back(PendingPush {
-                    batch_id,
-                    bytes,
-                    durable,
-                });
+            // A batch already merged into a push is pending as its part.
+            if !shared
+                .pending
+                .iter()
+                .any(|p| p.batch_id == batch_id || p.merged_from.contains(&batch_id))
+            {
+                shared
+                    .pending
+                    .push_back(PendingPush::new(batch_id, bytes, durable));
             }
         }
         let _ = self.nudge.try_send(());
@@ -1498,9 +1854,14 @@ impl Actor {
             let quiet_probe_at = last_frame + self.tuning.probe_quiet;
             let deadline_at = probe_deadline
                 .unwrap_or_else(|| tokio::time::Instant::now() + Duration::from_secs(86_400));
-            let retry_at = lock(&self.shared)
-                .retry_at
-                .unwrap_or_else(|| tokio::time::Instant::now() + Duration::from_secs(86_400));
+            let (retry_at, push_wake) = {
+                let shared = lock(&self.shared);
+                let never = tokio::time::Instant::now() + Duration::from_secs(86_400);
+                (
+                    shared.retry_at.unwrap_or(never),
+                    shared.push_wake.filter(|_| !shared.quota_blocked),
+                )
+            };
             tokio::select! {
                 frame = pipe.rx.recv() => {
                     let Some(bytes) = frame else {
@@ -1543,6 +1904,12 @@ impl Actor {
                     }
                 }
                 _ = self.nudge_rx.recv() => {
+                    if !self.push_pending(&mut pipe).await {
+                        return SessionEnd::Reconnect;
+                    }
+                }
+                // Batches held by the coalescing window or the push budget.
+                _ = tokio::time::sleep_until(push_wake.unwrap_or(retry_at)), if push_wake.is_some() => {
                     if !self.push_pending(&mut pipe).await {
                         return SessionEnd::Reconnect;
                     }
@@ -1612,14 +1979,7 @@ impl Actor {
 
     /// Send only the queue's head batch — the quota-probe path.
     async fn push_head(&self, pipe: &mut BinPipe) -> bool {
-        let push = {
-            let mut shared = lock(&self.shared);
-            let push = shared.pending.front().cloned();
-            if let Some(push) = &push {
-                shared.in_flight.insert(push.batch_id.clone());
-            }
-            push
-        };
+        let push = take_head(&mut lock(&self.shared), tokio::time::Instant::now());
         let Some(push) = push else { return true };
         if !ensure_durable(&self.shared, self.sink.as_ref(), &push) {
             return false;
@@ -1657,15 +2017,24 @@ impl Actor {
             // Bounded per cycle so the pull below never waits behind an
             // outbox; during a quota hold, only the head probes, and only
             // once the room's window should have reopened.
+            let due = fresh_due(&lock(&shared));
+            if due {
+                coalesce_fresh(&shared, sink.as_ref());
+            }
             let batches: Vec<PendingPush> = {
-                let sh = lock(&shared);
+                let mut sh = lock(&shared);
                 let now = tokio::time::Instant::now();
                 let limit = match (sh.quota_blocked, sh.retry_at) {
                     (true, Some(at)) if at > now => 0,
                     (true, _) => 1,
                     (false, _) => MAX_PUSHES_IN_FLIGHT,
                 };
-                sh.pending.iter().take(limit).cloned().collect()
+                // This cycle owns the outbox head: the socket's in-flight
+                // set belongs to a session that is not running.
+                let in_flight = std::mem::take(&mut sh.in_flight);
+                let batches = take_pushable(&mut sh, limit, due);
+                sh.in_flight = in_flight;
+                batches
             };
             for push in batches {
                 if !ensure_durable(&shared, sink.as_ref(), &push) {
@@ -1921,11 +2290,18 @@ impl Actor {
     /// batches, oldest first. New edits never retransmit a slow-to-ack
     /// batch; a reconnect replays the durable outbox with the same batch ids.
     async fn push_pending(&self, pipe: &mut BinPipe) -> bool {
-        let batches: Vec<PendingPush> = {
-            let mut shared = lock(&self.shared);
+        let due = {
+            let shared = lock(&self.shared);
             if shared.quota_blocked {
                 return true; // push_head owns quota retries
             }
+            fresh_due(&shared)
+        };
+        if due {
+            coalesce_fresh(&self.shared, self.sink.as_ref());
+        }
+        let batches: Vec<PendingPush> = {
+            let mut shared = lock(&self.shared);
             let Shared {
                 pending, in_flight, ..
             } = &mut *shared;
@@ -1935,14 +2311,7 @@ impl Actor {
                 in_flight.retain(|id| pending.iter().any(|p| &p.batch_id == id));
             }
             let room = MAX_PUSHES_IN_FLIGHT.saturating_sub(in_flight.len());
-            let batches: Vec<PendingPush> = pending
-                .iter()
-                .filter(|p| !in_flight.contains(&p.batch_id))
-                .take(room)
-                .cloned()
-                .collect();
-            in_flight.extend(batches.iter().map(|p| p.batch_id.clone()));
-            batches
+            take_pushable(&mut shared, room, due)
         };
         for push in batches {
             if !ensure_durable(&self.shared, self.sink.as_ref(), &push) {

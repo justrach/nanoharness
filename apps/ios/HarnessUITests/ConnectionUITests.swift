@@ -8,12 +8,27 @@ final class ConnectionUITests: XCTestCase {
         continueAfterFailure = false
         app = XCUIApplication()
         XCUIDevice.shared.orientation = .portrait
-        app.launchArguments = ["-demo", "-sethomefilter", ""]
+    }
+
+    func testOpenChatShowsOfflineHostWhilePhoneIsConnected() {
+        // The demo cloud host is offline; the demo phone stays connected.
+        app.launchArguments = ["-demo", "-phoneSplit", "off", "-route", "chat:chat-deploy"]
         app.launch()
+
+        XCTAssertTrue(app.staticTexts["Wrangler deploy hygiene"].waitForExistence(timeout: 10))
+        let offline = app.staticTexts["Codegraff Cloud is offline"]
+        let appeared = offline.waitForExistence(timeout: 5)
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = "chat-host-offline"
+        shot.lifetime = .keepAlways
+        add(shot)
+        XCTAssertTrue(appeared, "An open chat should name its offline host, not leave the status strip empty")
     }
 
     /// Settings > Diagnostics > Connection answers "why offline?" in plain words, with a Copy button.
     func testConnectionScreenShowsSignInRegistryAndDevices() {
+        app.launchArguments = ["-demo", "-sethomefilter", ""]
+        app.launch()
         let settings = app.buttons["home-settings"]
         XCTAssertTrue(settings.waitForExistence(timeout: 10))
         settings.tap()

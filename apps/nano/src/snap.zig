@@ -25,10 +25,15 @@
 //!                {"hover": [x, y]}, {"drag": [x1, y1, x2, y2]},
 //!                {"resize": [w, h]}, {"wait": 0.5},
 //!                {"expect": "text"}, {"expectNot": "text"},
+//!                {"expectExact": "text"}, {"expectNotExact": "text"},
 //!                {"snap": "name"}],
 //!      "record": false} // true: no settling between steps, to film motion
 //!                       // with {"wait": 0.033}, {"snap": ...} pairs, and
 //!                       // {"dt": 0.004} for a shorter frame (slow motion)
+//!
+//! `expect` and `expectNot` match any drawn text containing the words;
+//! `expectExact` and `expectNotExact` only a drawn text that is exactly
+//! them (a "Signed in" chip, not "Signed in as ada@example.test").
 //!
 //! Without a `snap` step it saves the last frame as `final.png`.
 //!
@@ -224,10 +229,8 @@ pub fn main(init: std.process.Init) !void {
             // The simulated frame's length: 1/240 filmed and played at 60
             // fps is a 4x slow motion.
             t.dt = s;
-        } else if (str(o, "expect")) |s| {
-            if (!t.containsText(s)) return fail(n, "not drawn: {s}", .{s});
-        } else if (str(o, "expectNot")) |s| {
-            if (t.containsText(s)) return fail(n, "drawn, and shouldn't be: {s}", .{s});
+        } else if (expectation(&t, o)) |e| {
+            if (!e.met) return if (e.drawn) fail(n, "drawn, and shouldn't be: {s}", .{e.text}) else fail(n, "not drawn: {s}", .{e.text});
         } else if (str(o, "snap")) |name| {
             snaps += 1;
             try save(&t, out, snaps, name);
@@ -867,6 +870,66 @@ fn save(t: *ui.Tester, out: []const u8, n: usize, name: []const u8) !void {
     const path = try std.fmt.bufPrint(&buf, "{s}/{d:0>2}-{s}.png", .{ out, n, name });
     try t.screenshot(path);
     std.debug.print("{s}\n", .{path});
+}
+
+/// An `expect` step's verdict: whether it holds, and whether its text was
+/// drawn. `expect` and `expectNot` match any drawn text containing the
+/// words; `expectExact` and `expectNotExact` only a drawn text equal to
+/// them. Null for a step that isn't an expectation.
+const Expectation = struct { met: bool, drawn: bool, text: []const u8 };
+
+fn expectation(t: *ui.Tester, o: json.ObjectMap) ?Expectation {
+    const kinds = .{
+        .{ "expect", false, true },
+        .{ "expectNot", false, false },
+        .{ "expectExact", true, true },
+        .{ "expectNotExact", true, false },
+    };
+    inline for (kinds) |kind| if (str(o, kind[0])) |s| {
+        const drawn = if (kind[1]) t.hasText(s) else t.containsText(s);
+        return .{ .met = drawn == kind[2], .drawn = drawn, .text = s };
+    };
+    return null;
+}
+
+test "a scene's expectNotExact rules out a chip, not a line that starts with its words" {
+    theme.registerFonts();
+    // 0: the line alone; 1: the line and a "Signed in" chip beside it.
+    var state: u8 = 0;
+    var t: ui.Tester = undefined;
+    try t.init(std.testing.allocator, .init(&state, struct {
+        fn view(s: *u8, c: *ui.Context) void {
+            const k = theme.colors(false);
+            ui.text(c, "Signed in as ops@example.test", .{ .size = 12, .color = k.text });
+            if (s.* == 1) ui.text(c, "Signed in", .{ .size = 12, .color = k.text });
+        }
+    }.view), .{ .width = 400, .height = 200 });
+    defer t.deinit();
+    t.frame();
+    const verdict = struct {
+        fn of(tt: *ui.Tester, text: []const u8) !Expectation {
+            const v = try json.parseFromSlice(json.Value, std.testing.allocator, text, .{});
+            defer v.deinit();
+            const e = expectation(tt, v.value.object) orelse return error.NotAnExpectation;
+            return .{ .met = e.met, .drawn = e.drawn, .text = "" };
+        }
+    }.of;
+    // The line alone: a contains match sees "Signed in"; an exact one doesn't.
+    try std.testing.expect(!(try verdict(&t, "{\"expectNot\": \"Signed in\"}")).met);
+    try std.testing.expect((try verdict(&t, "{\"expectNotExact\": \"Signed in\"}")).met);
+    try std.testing.expect((try verdict(&t, "{\"expect\": \"Signed in as\"}")).met);
+    try std.testing.expect((try verdict(&t, "{\"expectExact\": \"Signed in as ops@example.test\"}")).met);
+    try std.testing.expect(!(try verdict(&t, "{\"expectExact\": \"Signed in as\"}")).met);
+    // With the chip drawn, expectNotExact fails, saying it was drawn.
+    state = 1;
+    t.frame();
+    const chip = try verdict(&t, "{\"expectNotExact\": \"Signed in\"}");
+    try std.testing.expect(!chip.met and chip.drawn);
+    try std.testing.expect((try verdict(&t, "{\"expectExact\": \"Signed in\"}")).met);
+    // Other steps are not expectations.
+    const snap_step = try json.parseFromSlice(json.Value, std.testing.allocator, "{\"snap\": \"x\"}", .{});
+    defer snap_step.deinit();
+    try std.testing.expect(expectation(&t, snap_step.value.object) == null);
 }
 
 fn fail(step: usize, comptime f: []const u8, args: anytype) error{StepFailed} {

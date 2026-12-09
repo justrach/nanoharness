@@ -116,7 +116,6 @@ pub fn dimensions(bytes: []const u8) ?Dimensions {
     return orientedDimensions(@intCast(width), @intCast(height), orientation);
 }
 
-
 /// A picture decoded straight to at most `max_side` pixels (ImageIO scales
 /// while it decodes: no full-size copy is made), with its own size.
 pub fn decodeFit(gpa: std.mem.Allocator, bytes: []const u8, max_side: u32) !Fitted {
@@ -138,9 +137,9 @@ pub fn decodeFit(gpa: std.mem.Allocator, bytes: []const u8, max_side: u32) !Fitt
     const orig_w = original.width;
     const orig_h = original.height;
     const orig_longest: u32 = @max(orig_w, orig_h);
-    // The direct small-image path does not apply EXIF transforms. Rotated or
-    // mirrored pictures must use the same transformed thumbnail path as large ones.
-    if (orientation == 1 and orig_longest > 0 and orig_longest <= 256) {
+    // The direct path does not apply EXIF transforms. Rotated or mirrored
+    // pictures must use the transformed thumbnail path even when small or <= max_side.
+    if (orientation == 1 and orig_longest > 0 and (orig_longest <= 256 or orig_longest <= max_side)) {
         const img = CGImageSourceCreateImageAtIndex(src, 0, null) orelse return error.NotImage;
         defer CGImageRelease(img);
         const iw = CGImageGetWidth(img);
