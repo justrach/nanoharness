@@ -197,12 +197,7 @@ pub fn count(a: *const App) usize {
 /// (`attachments::is_image_path`); anything else shows the file's icon,
 /// without trying to decode it.
 pub fn isImageName(name: []const u8) bool {
-    const ext = std.fs.path.extension(name);
-    if (ext.len < 2) return false;
-    for ([_][]const u8{ "png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "tif", "tiff" }) |e| {
-        if (std.ascii.eqlIgnoreCase(ext[1..], e)) return true;
-    }
-    return false;
+    return @import("attachment_refs.zig").isImagePath(name);
 }
 
 pub fn ready(a: *const App) bool {
@@ -322,18 +317,26 @@ pub fn paste(c: *ui.Context, a: *App) void {
     }
 }
 
-/// Same plain-text trailer the desktop persists and the agents understand.
-/// Nothing sends until every active file has a committed host-side path.
+/// Same plain-text trailer the desktop persists, the phone writes and the
+/// agents understand (`attachment_refs.write`): pictures under the image
+/// header, every other file under the file header, so neither app decodes a
+/// file as a picture (#436). Nothing sends until every active file has a
+/// committed host-side path.
 pub fn prompt(a: *App, text: []const u8) !?[]u8 {
     if (count(a) == 0) return null;
     if (!ready(a)) return error.AttachmentsNotReady;
+    const refs = @import("attachment_refs.zig");
+    var images: std.ArrayList([]const u8) = .empty;
+    defer images.deinit(a.gpa);
+    var files: std.ArrayList([]const u8) = .empty;
+    defer files.deinit(a.gpa);
+    for (a.attachments.items.items) |item| if (item.active(a)) {
+        const path = item.path.?;
+        try (if (refs.isImagePath(path)) &images else &files).append(a.gpa, path);
+    };
     var out: std.Io.Writer.Allocating = .init(a.gpa);
     errdefer out.deinit();
-    try out.writer.writeAll(if (text.len > 0) text else "See the attached file(s).");
-    try out.writer.writeAll("\n\nAttached images (local files — open them to view):");
-    for (a.attachments.items.items) |item| if (item.active(a)) {
-        try out.writer.print("\n- {s}", .{item.path.?});
-    };
+    try refs.write(&out.writer, if (text.len > 0) text else "See the attached file(s).", images.items, files.items);
     return try out.toOwnedSlice();
 }
 
