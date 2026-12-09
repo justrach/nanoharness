@@ -1025,4 +1025,60 @@ final class ParityTests: XCTestCase {
         XCTAssertGreaterThan(frames.count, 0)
         XCTAssertEqual(checked, frames.count, "every frame of the vector ran")
     }
+    // MARK: Attachment refs (vectors/attachment-refs.json, #436; the desktop runs the same cases in parity_attachment_refs.zig)
+
+    func testAttachmentRefsHeadersAndPictureExtensions() throws {
+        let vector = try load("vectors/attachment-refs.json")
+        XCTAssertEqual(AttachmentRefs.imageHeader, vector["imageHeader"] as? String)
+        XCTAssertEqual(AttachmentRefs.fileHeader, vector["fileHeader"] as? String)
+        XCTAssertEqual(attachedFilesHeader, vector["fileHeader"] as? String)
+        XCTAssertEqual(AttachmentRefs.legacyImageHeaders, strings(vector["legacyImageHeaders"]))
+        XCTAssertEqual(AttachmentRefs.imageExtensions, strings(vector["imageExtensions"]))
+    }
+
+    func testAttachmentRefsWrite() throws {
+        let vector = try load("vectors/attachment-refs.json")
+        for c in try rows(vector, "write") {
+            let name = c["name"] as? String ?? ""
+            let body = try XCTUnwrap(c["body"] as? String, name)
+            let images = strings(c["images"]), files = strings(c["files"])
+            let expect = try XCTUnwrap(c["expect"] as? String, name)
+            XCTAssertEqual(AttachmentRefs.write(body: body, images: images, files: files), expect, name)
+            // What the composer sends (ComposerView): files, then images.
+            XCTAssertEqual(withAttachments(text: withFileAttachments(text: body, paths: files), paths: images), expect, name)
+            let back = AttachmentRefs.parse(expect)
+            XCTAssertEqual(back.text, body, name)
+            XCTAssertEqual(back.refs, files.map { AttachmentRef(path: $0, kind: .file) } + images.map { AttachmentRef(path: $0, kind: .image) }, name)
+        }
+    }
+
+    func testAttachmentRefsParse() throws {
+        let vector = try load("vectors/attachment-refs.json")
+        for c in try rows(vector, "parse") {
+            let name = c["name"] as? String ?? ""
+            let expect = try XCTUnwrap(c["expect"] as? [String: Any], name)
+            let refs = try XCTUnwrap(expect["refs"] as? [[String: String]], name)
+            let got = AttachmentRefs.parse(try XCTUnwrap(c["text"] as? String, name))
+            XCTAssertEqual(got.text, expect["text"] as? String, name)
+            XCTAssertEqual(got.refs.map { [$0.path, $0.kind.rawValue] }, refs.map { [$0["path"] ?? "", $0["kind"] ?? ""] }, name)
+        }
+    }
+
+    /// What a user bubble shows for each case: images as pictures, every other
+    /// ref as a file row, and the text left over.
+    func testTranscriptShowsAttachmentRefsByKind() throws {
+        let vector = try load("vectors/attachment-refs.json")
+        for c in try rows(vector, "parse") {
+            let name = c["name"] as? String ?? ""
+            let text = try XCTUnwrap(c["text"] as? String, name)
+            let expect = try XCTUnwrap(c["expect"] as? [String: Any], name)
+            let refs = try XCTUnwrap(expect["refs"] as? [[String: String]], name)
+            let shown = parseUserMessage(text)
+            XCTAssertEqual(shown.images.map(\.path), refs.filter { $0["kind"] == "image" }.compactMap { $0["path"] }, name)
+            XCTAssertEqual(shown.files.map(\.path), refs.filter { $0["kind"] == "file" }.compactMap { $0["path"] }, name)
+            let body = try XCTUnwrap(expect["text"] as? String, name)
+            let placeholder = !refs.isEmpty && (body == attachmentOnlyText || body == fileAttachmentOnlyText)
+            XCTAssertEqual(shown.text, placeholder ? "" : body, name)
+        }
+    }
 }

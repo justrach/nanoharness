@@ -1,0 +1,189 @@
+{
+  "comment": "How a prompt lists the files attached to it (#436). Attachments ride the prompt as text: after the body, a header line and one `- <path>` line per attachment. Non-image files go under fileHeader and images under imageHeader, files first, each block after a blank line. A message with no attachments is the body alone. Reading: a header counts only as a whole line of its own outside a fenced code block, followed by at least one path line; a path is absolute (/, a drive letter or \\\\server) or a pending://<upload>/<name> ref, with no control characters or .. part, and its name's extension, if any, is letters and digits only. If any path line under a header is not a path, the whole block stays text. A block is taken out of the text and anything after it stays; the text left is trimmed of trailing newlines. A path under fileHeader is always a file. A path under imageHeader, or under the legacy image header, is an image when its extension is one of imageExtensions (any case) and a file otherwise: older desktop builds listed every path under the image header. The desktop (apps/nano/src/attachment_refs.zig) and the phone (apps/ios/Harness/Composer/AttachmentRefs.swift) each write and read with these rules. What the body says when the person typed nothing is each app's own copy and is not part of this rule.",
+  "imageHeader": "Attached images (local files — open them to view):",
+  "fileHeader": "Attached files (local files — open them to view):",
+  "legacyImageHeaders": ["Attached images (local files):"],
+  "imageExtensions": ["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "tif", "tiff"],
+  "write": [
+    {
+      "name": "no attachments leaves the body alone",
+      "body": "Just a question",
+      "images": [],
+      "files": [],
+      "expect": "Just a question"
+    },
+    {
+      "name": "images only: the bytes every image prompt already carries",
+      "body": "Inspect these screens",
+      "images": ["/synthetic/uploads/first shot.png", "/synthetic/uploads/second.JPG"],
+      "files": [],
+      "expect": "Inspect these screens\n\nAttached images (local files — open them to view):\n- /synthetic/uploads/first shot.png\n- /synthetic/uploads/second.JPG"
+    },
+    {
+      "name": "files only",
+      "body": "See the attached file(s).",
+      "images": [],
+      "files": ["/synthetic/uploads/notes.txt"],
+      "expect": "See the attached file(s).\n\nAttached files (local files — open them to view):\n- /synthetic/uploads/notes.txt"
+    },
+    {
+      "name": "files and images: files first",
+      "body": "Compare the spec with the mockup",
+      "images": ["/synthetic/uploads/mockup.png"],
+      "files": ["/synthetic/uploads/spec draft.md", "/synthetic/uploads/data.csv"],
+      "expect": "Compare the spec with the mockup\n\nAttached files (local files — open them to view):\n- /synthetic/uploads/spec draft.md\n- /synthetic/uploads/data.csv\n\nAttached images (local files — open them to view):\n- /synthetic/uploads/mockup.png"
+    }
+  ],
+  "parse": [
+    {
+      "name": "images only",
+      "text": "Inspect these screens\n\nAttached images (local files — open them to view):\n- /synthetic/uploads/first shot.png\n- /synthetic/uploads/second.JPG",
+      "expect": {
+        "text": "Inspect these screens",
+        "refs": [
+          { "path": "/synthetic/uploads/first shot.png", "kind": "image" },
+          { "path": "/synthetic/uploads/second.JPG", "kind": "image" }
+        ]
+      }
+    },
+    {
+      "name": "files only, as the phone writes them",
+      "text": "See the attached file(s).\n\nAttached files (local files — open them to view):\n- /synthetic/uploads/notes.txt",
+      "expect": {
+        "text": "See the attached file(s).",
+        "refs": [{ "path": "/synthetic/uploads/notes.txt", "kind": "file" }]
+      }
+    },
+    {
+      "name": "files and images",
+      "text": "Compare the spec with the mockup\n\nAttached files (local files — open them to view):\n- /synthetic/uploads/spec draft.md\n- /synthetic/uploads/data.csv\n\nAttached images (local files — open them to view):\n- /synthetic/uploads/mockup.png",
+      "expect": {
+        "text": "Compare the spec with the mockup",
+        "refs": [
+          { "path": "/synthetic/uploads/spec draft.md", "kind": "file" },
+          { "path": "/synthetic/uploads/data.csv", "kind": "file" },
+          { "path": "/synthetic/uploads/mockup.png", "kind": "image" }
+        ]
+      }
+    },
+    {
+      "name": "images block before the files block",
+      "text": "Look\n\nAttached images (local files — open them to view):\n- /synthetic/uploads/a.png\n\nAttached files (local files — open them to view):\n- /synthetic/uploads/b.log",
+      "expect": {
+        "text": "Look",
+        "refs": [
+          { "path": "/synthetic/uploads/a.png", "kind": "image" },
+          { "path": "/synthetic/uploads/b.log", "kind": "file" }
+        ]
+      }
+    },
+    {
+      "name": "legacy desktop: every path under the image header",
+      "text": "See the attached file(s).\n\nAttached images (local files — open them to view):\n- /synthetic/uploads/report.txt\n- /synthetic/uploads/image.png",
+      "expect": {
+        "text": "See the attached file(s).",
+        "refs": [
+          { "path": "/synthetic/uploads/report.txt", "kind": "file" },
+          { "path": "/synthetic/uploads/image.png", "kind": "image" }
+        ]
+      }
+    },
+    {
+      "name": "legacy image header",
+      "text": "Older prompt\n\nAttached images (local files):\n- /synthetic/uploads/old.png\n- /synthetic/uploads/old notes.pdf",
+      "expect": {
+        "text": "Older prompt",
+        "refs": [
+          { "path": "/synthetic/uploads/old.png", "kind": "image" },
+          { "path": "/synthetic/uploads/old notes.pdf", "kind": "file" }
+        ]
+      }
+    },
+    {
+      "name": "a picture sent as a file stays a file",
+      "text": "Keep this as a file\n\nAttached files (local files — open them to view):\n- /synthetic/uploads/diagram.png",
+      "expect": {
+        "text": "Keep this as a file",
+        "refs": [{ "path": "/synthetic/uploads/diagram.png", "kind": "file" }]
+      }
+    },
+    {
+      "name": "a name with no extension under the image header is a file",
+      "text": "Build this\n\nAttached images (local files — open them to view):\n- /synthetic/uploads/Makefile",
+      "expect": {
+        "text": "Build this",
+        "refs": [{ "path": "/synthetic/uploads/Makefile", "kind": "file" }]
+      }
+    },
+    {
+      "name": "Windows and UNC paths with spaces",
+      "text": "On Windows\n\nAttached files (local files — open them to view):\n- \\\\synthetic\\share\\café notes.txt\n\nAttached images (local files — open them to view):\n- C:\\synthetic\\other shot.JPG",
+      "expect": {
+        "text": "On Windows",
+        "refs": [
+          { "path": "\\\\synthetic\\share\\café notes.txt", "kind": "file" },
+          { "path": "C:\\synthetic\\other shot.JPG", "kind": "image" }
+        ]
+      }
+    },
+    {
+      "name": "a pending upload ref",
+      "text": "Queued look\n\nAttached images (local files — open them to view):\n- pending://u1/a b.png",
+      "expect": {
+        "text": "Queued look",
+        "refs": [{ "path": "pending://u1/a b.png", "kind": "image" }]
+      }
+    },
+    {
+      "name": "CRLF line endings",
+      "text": "Prompt\r\n\r\nAttached files (local files — open them to view):\r\n- /synthetic/uploads/notes.txt",
+      "expect": {
+        "text": "Prompt",
+        "refs": [{ "path": "/synthetic/uploads/notes.txt", "kind": "file" }]
+      }
+    },
+    {
+      "name": "prose after a block stays",
+      "text": "First\n\nAttached files (local files — open them to view):\n- /synthetic/uploads/a.txt\nLater prose stays.",
+      "expect": {
+        "text": "First\n\nLater prose stays.",
+        "refs": [{ "path": "/synthetic/uploads/a.txt", "kind": "file" }]
+      }
+    },
+    {
+      "name": "a header quoted inside a sentence stays text",
+      "text": "What does \"Attached files (local files — open them to view):\" mean?\n- /synthetic/uploads/notes.txt",
+      "expect": { "text": "What does \"Attached files (local files — open them to view):\" mean?\n- /synthetic/uploads/notes.txt", "refs": [] }
+    },
+    {
+      "name": "a header line followed by prose stays text",
+      "text": "I saw this line:\n\nAttached files (local files — open them to view):\nand nothing after it.",
+      "expect": { "text": "I saw this line:\n\nAttached files (local files — open them to view):\nand nothing after it.", "refs": [] }
+    },
+    {
+      "name": "a relative path stays text",
+      "text": "Prompt\n\nAttached files (local files — open them to view):\n- notes.txt",
+      "expect": { "text": "Prompt\n\nAttached files (local files — open them to view):\n- notes.txt", "refs": [] }
+    },
+    {
+      "name": "a path line with prose after the name stays text",
+      "text": "Prompt\n\nAttached images (local files — open them to view):\n- /synthetic/shot.png and I want Enter…",
+      "expect": { "text": "Prompt\n\nAttached images (local files — open them to view):\n- /synthetic/shot.png and I want Enter…", "refs": [] }
+    },
+    {
+      "name": "one bad line keeps the whole block as text",
+      "text": "Prompt\n\nAttached files (local files — open them to view):\n- /synthetic/uploads/a.txt\n- malformed",
+      "expect": { "text": "Prompt\n\nAttached files (local files — open them to view):\n- /synthetic/uploads/a.txt\n- malformed", "refs": [] }
+    },
+    {
+      "name": "a parent-directory part stays text",
+      "text": "Prompt\n\nAttached files (local files — open them to view):\n- /synthetic/../private.txt",
+      "expect": { "text": "Prompt\n\nAttached files (local files — open them to view):\n- /synthetic/../private.txt", "refs": [] }
+    },
+    {
+      "name": "a header inside a fenced code block stays text",
+      "text": "```text\nAttached files (local files — open them to view):\n- /synthetic/uploads/example.txt\n```",
+      "expect": { "text": "```text\nAttached files (local files — open them to view):\n- /synthetic/uploads/example.txt\n```", "refs": [] }
+    }
+  ]
+}

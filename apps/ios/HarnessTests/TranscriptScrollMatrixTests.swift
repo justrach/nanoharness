@@ -142,6 +142,8 @@ final class TranscriptScrollMatrixTests: XCTestCase {
             + (0..<30).map { "line \($0) *emphasis that never closes" }.joined(separator: "\n")),
     ]
 
+    /// Waited for in setUp: the first test can start before the host connects it.
+    private var scene: UIWindowScene!
     private var window: UIWindow!
     private var harness: Harness!
     private var key: String { harness.store.chatId }
@@ -155,7 +157,6 @@ final class TranscriptScrollMatrixTests: XCTestCase {
         store.setEntries(BenchRunner.syntheticEntries(turns: corpus.historyTurns))
         harness = Harness(store: store)
         harness.useEditor = useEditor
-        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first!
         window = UIWindow(windowScene: scene)
         let size = CGSize(width: 390, height: 844)
         window.frame = useEditor ? scene.screen.bounds : CGRect(origin: .zero, size: size)
@@ -173,6 +174,11 @@ final class TranscriptScrollMatrixTests: XCTestCase {
         harness = nil
         TranscriptLayoutProbe.tails.removeAll()
         TranscriptLayoutProbe.viewports.removeAll()
+    }
+
+    override func setUp() async throws {
+        try await super.setUp()
+        scene = try await TestWindowScene.connected()
     }
 
     override func tearDown() {

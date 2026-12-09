@@ -10,6 +10,18 @@
 
 import SwiftUI
 
+struct ComposerErrorNotice: View {
+    let message: String
+
+    var body: some View {
+        Text(message)
+            .font(Theme.sans(12))
+            .foregroundStyle(Theme.danger)
+            .lineLimit(2)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
 /// Shared glass shell + input + action row. `chips` render in the expanded
 /// toolbar row between the attach and send circles.
 struct ComposerShell<Chips: View>: View {
@@ -437,6 +449,8 @@ struct ComposerView: View {
     @State private var catalogSource: String?
     /// A successful reply listed this chat's catalog (not just the cache).
     @State private var catalogConfirmed = false
+    /// Key of the live host catalog that confirmed mid-turn steering.
+    @State private var queueSteeringConfirmedFor: String?
     @State private var queueEdit: QueueComposerEdit?
     private var editingQueuedId: String? { queueEdit?.lease.rowId }
     private var queueEditLease: QueueEditLease? { queueEdit?.lease }
@@ -624,12 +638,8 @@ struct ComposerView: View {
         let _ = model.connectivity.pulse
         return VStack(spacing: 6) {
             if let error = attachmentDraft.error ?? uploadError ?? store.queueActionError {
-                Text(error)
-                    .font(Theme.sans(12))
-                    .foregroundStyle(Theme.danger)
-                    .lineLimit(2)
+                ComposerErrorNotice(message: error)
                     .padding(.horizontal, 24)
-                    .frame(maxWidth: .infinity, alignment: .leading)
             }
             if attachmentDraft.loading {
                 Text("Importing images…")
@@ -678,6 +688,7 @@ struct ComposerView: View {
                            onEdit: { item in Task { await beginQueueEdit(item) } },
                            onCancelEdit: { Task { await cancelQueueEdit() } },
                            supportsActions: supportsQueueActions,
+                           supportsSteering: supportsQueuedSteering && !queueEditBusy && attachmentEdit == nil,
                            onAction: performQueueAction,
                            onAttachments: { item in Task { await beginAttachmentEdit(item) } })
             }
@@ -875,6 +886,14 @@ struct ComposerView: View {
             }
             if catalog.isLive { catalogConfirmed = true }
             catalogsLoading = false
+        }
+        .task(id: queueSteeringTarget) {
+            queueSteeringConfirmedFor = nil
+            guard let target = queueSteeringTarget, !isQueueSteeringDemo else { return }
+            let catalog = await model.listHarnesses(deviceId: queueHostDeviceId)
+            guard !Task.isCancelled, queueSteeringTarget == target, catalog.isLive,
+                  catalog.items.first(where: { $0.id == harness })?.midTurnSteering == true else { return }
+            queueSteeringConfirmedFor = target
         }
         .task(id: queueEdit?.terminal == true ? nil : queueEditLease?.leaseId) {
             guard let lease = queueEditLease, queueEdit?.terminal != true, model.demo == nil else { return }
@@ -1457,8 +1476,25 @@ struct ComposerView: View {
         }
     }
 
+    private var isQueueSteeringDemo: Bool {
+        model.demo != nil && ProcessInfo.processInfo.arguments.contains("-demo-queue-steering")
+    }
+
+    private var queueHostDeviceId: String { store.hostDeviceId ?? chat.deviceId }
+
     private var supportsQueueActions: Bool {
-        model.workspace?.deviceSupports(chat.deviceId, EngineCapability.messageQueueActionsV1) ?? false
+        isQueueSteeringDemo || model.workspace?.deviceSupports(queueHostDeviceId, EngineCapability.messageQueueActionsV1) == true
+    }
+
+    private var queueSteeringTarget: String? {
+        guard runLive, !store.queue.isEmpty, supportsQueueActions,
+              model.deviceOnline(queueHostDeviceId) else { return nil }
+        return "\(chat.id)/\(queueHostDeviceId)/\(harness)"
+    }
+
+    private var supportsQueuedSteering: Bool {
+        guard let target = queueSteeringTarget else { return false }
+        return isQueueSteeringDemo || queueSteeringConfirmedFor == target
     }
 
     private func advanceQueue() {
@@ -1472,7 +1508,10 @@ struct ComposerView: View {
     }
 
     private func performQueueAction(_ item: QueuedMessage, _ action: QueueAction) {
-        guard supportsQueueActions, !queueEditBusy else { return }
+        guard supportsQueueActions, !queueEditBusy, !isQueueSteeringDemo else { return }
+        if action == .steer {
+            guard supportsQueuedSteering, editingQueuedId == nil, attachmentEdit == nil else { return }
+        }
         uploadError = nil
         // Discard while the lease still blocks delivery; cancelling it first
         // would open a window in which the host could send the old text.
