@@ -106,15 +106,21 @@ test "attachment-only image sends work and failed uploads leave the draft intact
     try pump(&a);
 }
 
-test "attachment-only sends describe non-image and mixed files" {
+test "file refs 436: attachment-only sends list non-image files under the file header" {
+    // apps/parity/vectors/attachment-refs.json: files first, then images;
+    // an image-only prompt keeps the bytes it always had.
     const cases = .{
         .{
             .paths = &.{"/synthetic/uploads/report.txt"},
-            .expected = "See the attached file(s).\n\nAttached images (local files — open them to view):\n- /synthetic/uploads/report.txt",
+            .expected = "See the attached file(s).\n\nAttached files (local files — open them to view):\n- /synthetic/uploads/report.txt",
         },
         .{
             .paths = &.{ "/synthetic/uploads/report.txt", "/synthetic/uploads/image.png" },
-            .expected = "See the attached file(s).\n\nAttached images (local files — open them to view):\n- /synthetic/uploads/report.txt\n- /synthetic/uploads/image.png",
+            .expected = "See the attached file(s).\n\nAttached files (local files — open them to view):\n- /synthetic/uploads/report.txt\n\nAttached images (local files — open them to view):\n- /synthetic/uploads/image.png",
+        },
+        .{
+            .paths = &.{"/synthetic/uploads/image.png"},
+            .expected = "See the attached file(s).\n\nAttached images (local files — open them to view):\n- /synthetic/uploads/image.png",
         },
     };
     inline for (cases) |case| {
@@ -330,6 +336,47 @@ test "nano image parity sent user and queue edit show the staged attachment pict
     try testing.expectEqual(@as(usize, 2), attachments.count(&a));
     try testing.expectEqual(loaded, try countCalls(&a, "ReadAttachmentChunk"));
     try testing.expectEqualStrings(image_prompt ++ "\nLater prose", a.transcript.entries.items[0].parts.items[0].text.items);
+}
+
+test "file refs 436: a phone's file list and a legacy desktop file render as file chips, not text or pictures" {
+    const encoded = try encodePicture();
+    defer testing.allocator.free(encoded);
+    var a: App = undefined;
+    try editConnected(&a, image_prompt, .{ .name = "shot.png", .mimeType = "image/png", .data = encoded, .done = true });
+    defer a.deinit();
+    // What the phone writes (files, then images) and what older desktop
+    // builds wrote (a text file under the image header).
+    const phone = "Compare the spec with the mockup\n\nAttached files (local files — open them to view):\n- /synthetic/uploads/spec draft.md\n\n" ++ refs.marker ++ "\n- /synthetic/uploads/first shot.png";
+    const legacy = "Read the report\n\n" ++ refs.marker ++ "\n- /synthetic/uploads/report.txt";
+    const frame = try std.json.Stringify.valueAlloc(a.gpa, .{ .reset = .{
+        .{ .id = "synthetic-phone", .role = "user", .parts = .{.{ .id = "p", .kind = "text", .text = phone }} },
+        .{ .id = "synthetic-legacy", .role = "user", .parts = .{.{ .id = "q", .kind = "text", .text = legacy }} },
+    } }, .{});
+    defer a.gpa.free(frame);
+    const parsed = try std.json.parseFromSlice(std.json.Value, a.gpa, frame, .{});
+    defer parsed.deinit();
+    try a.transcript.apply(parsed.value);
+    @import("theme.zig").registerFonts();
+    var tester: ui.Tester = undefined;
+    try tester.init(a.gpa, .init(&a, attachmentView), .{ .width = 800, .height = 700, .dark = true });
+    defer tester.deinit();
+    tester.settle(2);
+    try pump(&a);
+    tester.settle(2);
+    try testing.expect(!tester.containsText("Attached files (local files"));
+    try testing.expect(!tester.containsText("/synthetic/uploads/"));
+    try testing.expect(tester.hasText("Compare the spec with the mockup"));
+    try testing.expect(tester.hasText("Read the report"));
+    // Each file is a named file chip; only the picture is read back.
+    var chips: usize = 0;
+    for (tester.ctx.a11y_items.items) |item| {
+        if (std.mem.eql(u8, item.label, "Attached file spec draft.md") or std.mem.eql(u8, item.label, "Attached file report.txt")) chips += 1;
+    }
+    try testing.expectEqual(@as(usize, 2), chips);
+    try testing.expect(tester.hasText("spec draft.md"));
+    try testing.expect(tester.hasText("report.txt"));
+    try testing.expectEqual(@as(usize, 1), a.attachments.images.items.items.len);
+    try testing.expectEqualStrings("/synthetic/uploads/first shot.png", a.attachments.images.items.items[0].path);
 }
 
 test "nano image parity readback chunks route to the owner and cache by device and path" {

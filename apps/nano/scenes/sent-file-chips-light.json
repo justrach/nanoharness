@@ -1,0 +1,100 @@
+{
+  "width": 1200,
+  "height": 780,
+  "dark": false,
+  "surface": "opaque",
+  "transcriptCompactMode": false,
+  "spaces": [
+    {
+      "id": "synthetic-space",
+      "deviceId": "synthetic-device",
+      "path": "/synthetic",
+      "gitDetected": true,
+      "createdAt": "2026-11-01T00:00:00Z"
+    }
+  ],
+  "chats": [
+    {
+      "id": "synthetic",
+      "deviceId": "synthetic-device",
+      "title": "Synthetic attachments",
+      "cwd": "/synthetic",
+      "spaceId": "synthetic-space",
+      "archived": false,
+      "config": {
+        "harness": "graff",
+        "model": "synthetic-model",
+        "reasoning": null,
+        "modelOptions": {},
+        "sandbox": "workspace-write"
+      },
+      "createdAt": "2026-11-01T00:00:00Z",
+      "lastMessageAt": "2026-11-01T00:00:00Z"
+    }
+  ],
+  "open": "synthetic",
+  "replies": {
+    "ReadAttachmentChunk": {
+      "mimeType": "image/png",
+      "data": "iVBORw0KGgoAAAANSUhEUgAAAPAAAAB4CAIAAABD1OhwAAAB60lEQVR4nO3SMRGDQAAAwfdCnToNdWzEAcIiAjmUdPRx8cwcO3MObsf5WTWh5ffVhMbtpx/S7acfEtBApwIa6FRAA50KaKBTAQ10KqCBTgU00KmABjoV0ECnAhroVEADnQpooFMBDXQqoIFOBTTQqYAGOhXQQKcCGuhUQAOdCmigUwENdCqggU4FNNCpgAY6FdBApwIa6FRAA50KaKBTAQ10KqCBTgU00KmABjoV0ECnAhroVEADnQpooFMBDXQqoIFOBTTQqYAGOhXQQKcCGuhUQAOdCmigUwENdCqggU4FNNCpgAY6FdBApwIa6FRAA50KaKBTAQ10KqCBTgU00KmABjoV0ECnAhroVOO9HZrQtb80IaCBTgU00KmABjoV0ECnAhroVEADnQpooFMBDXQqoIFOBTTQqYAGOhXQQKcCGuhUQAOdCmigUwENdCqggU4FNNCpgAY6FdBApwIa6FRAA50KaKBTAQ10KqCBTgU00KmABjoV0ECnAhroVEADnQpooFMBDXQqoIFOBTTQqYAGOhXQQKcCGuhUQAOdCmigUwENdCqggU4FNNCpgAY6FdBApwIa6FRAA50KaKBTAQ10KqCBTgU00KmABjoV0ECnAhroVEADnQpooFMBDXQqoIFOBTTQqYAGOtUf3zeOyGGEcn4AAAAASUVORK5CYII=",
+      "done": true,
+      "nextOffset": 732
+    }
+  },
+  "transcripts": {
+    "synthetic": [
+      {
+        "id": "phone",
+        "role": "user",
+        "createdAt": 1793491200000,
+        "deviceId": "synthetic-phone",
+        "parts": [
+          {
+            "id": "t",
+            "kind": "text",
+            "text": "Compare the spec with the mockup\n\nAttached files (local files — open them to view):\n- /synthetic/uploads/spec draft.md\n- /synthetic/uploads/metrics.csv\n\nAttached images (local files — open them to view):\n- /synthetic/uploads/mockup.png"
+          }
+        ]
+      },
+      {
+        "id": "reply",
+        "role": "assistant",
+        "status": "complete",
+        "durationMs": 3000,
+        "createdAt": 1793491203000,
+        "deviceId": "synthetic-device",
+        "parts": [
+          {
+            "id": "r",
+            "kind": "text",
+            "text": "The spec and the mockup agree on the layout; the metrics file lists three screens."
+          }
+        ]
+      },
+      {
+        "id": "legacy",
+        "role": "user",
+        "createdAt": 1793491260000,
+        "deviceId": "synthetic-device",
+        "parts": [
+          {
+            "id": "t2",
+            "kind": "text",
+            "text": "Read the report\n\nAttached images (local files — open them to view):\n- /synthetic/uploads/report.txt"
+          }
+        ]
+      }
+    ]
+  },
+  "steps": [
+    {
+      "wait": 0.5
+    },
+    {
+      "expect": "Compare the spec with the mockup"
+    },
+    {
+      "snap": "sent-file-chips"
+    }
+  ]
+}
