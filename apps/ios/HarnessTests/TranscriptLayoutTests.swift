@@ -35,6 +35,8 @@ final class TranscriptLayoutTests: XCTestCase {
         }
     }
 
+    /// Waited for in setUp: the first test can start before the host connects it.
+    private var scene: UIWindowScene!
     private var window: UIWindow!
     private var harness: Harness!
     private var key: String { harness.store.chatId }
@@ -48,7 +50,6 @@ final class TranscriptLayoutTests: XCTestCase {
         store.setEntries(BenchRunner.syntheticEntries(turns: turns))
         harness = Harness(store: store)
         harness.useEditor = useEditor
-        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first!
         window = UIWindow(windowScene: scene)
         window.frame = useEditor ? scene.screen.bounds : CGRect(origin: .zero, size: size)
         window.rootViewController = UIHostingController(rootView: Surface(harness: harness)
@@ -92,6 +93,11 @@ final class TranscriptLayoutTests: XCTestCase {
         XCTAssertLessThanOrEqual(tail.maxY, viewport.maxY + 2, file: file, line: line)
         XCTAssertLessThan(viewport.maxY - tail.maxY, 40, file: file, line: line)
         XCTAssertTrue(harness.scroll.pinned, file: file, line: line)
+    }
+
+    override func setUp() async throws {
+        try await super.setUp()
+        scene = try await TestWindowScene.connected()
     }
 
     override func tearDown() {
