@@ -661,6 +661,35 @@ final class ParityTests: XCTestCase {
         }
     }
 
+    /// #418, #421, #422: how the phone names itself on a relayed request,
+    /// the same rule the engine runs (`harness_rpc::stamp_relay_caller`).
+    /// Fails on the base: the stub stamps nothing.
+    func testTheRelayCallerRuleMatches() throws {
+        let v = try load("vectors/relay-caller.json")
+        XCTAssertEqual(RelayCaller.param, v["param"] as? String)
+        XCTAssertEqual(RelayCaller.unknownCaller, v["unknownCaller"] as? String)
+        let cases = try rows(v, "cases")
+        XCTAssertGreaterThanOrEqual(cases.count, 20)
+        func same(_ a: Any?, _ b: Any?) -> Bool {
+            let wrap: (Any?) -> Data? = { value in
+                try? JSONSerialization.data(withJSONObject: [value ?? NSNull()], options: [.sortedKeys, .fragmentsAllowed])
+            }
+            return wrap(a) == wrap(b)
+        }
+        for c in cases {
+            let name = c["name"] as? String ?? "?"
+            let device = try XCTUnwrap(c["deviceId"] as? String, name)
+            let params = c["params"] ?? NSNull()
+            let expected = c["stamped"] ?? NSNull()
+            let got = RelayCaller.stamp(json: params, deviceId: device)
+            XCTAssertTrue(same(got, expected), "\(name): got \(got), want \(expected)")
+            // The typed form DeviceRelayClient uses agrees on every object case.
+            if let object = params as? [String: Any] {
+                XCTAssertTrue(same(RelayCaller.stamp(object, deviceId: device), expected), "\(name) (typed)")
+            }
+        }
+    }
+
     func testTheRemoteControlGateMatches() throws {
         let v = try load("vectors/remote-control-gate.json")
         XCTAssertEqual(RemoteControlGate.method, v["method"] as? String)

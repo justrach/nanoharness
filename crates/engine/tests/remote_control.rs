@@ -1337,3 +1337,211 @@ async fn asking_about_any_device_id_reveals_one_bit_and_changes_nothing() {
     assert!(!core.registry.remote_control(), "asking turned nothing on");
     core.shutdown().await;
 }
+
+// #418, #421, #422: the iPhone's gated calls to a computer. The engine reads
+// the caller only from params; the phone named nobody, so each call below was
+// refused as unidentified. See docs/test-plans/ios-relay-caller-id.md.
+
+/// Records the params each call reaches the method's handler with.
+#[derive(Default)]
+struct RecordingInner {
+    seen: Mutex<Vec<(String, serde_json::Value)>>,
+}
+
+#[async_trait]
+impl RpcService for RecordingInner {
+    async fn handle(&self, method: &str, params: serde_json::Value) -> Result<RpcReply, RpcError> {
+        self.seen.lock().unwrap().push((method.to_string(), params));
+        RpcReply::value(&json!({ "method": method }))
+    }
+}
+
+/// Each first-action method the iPhone sends to a computer, with synthetic
+/// params shaped as the iOS call site sends them (no caller).
+fn phone_gated_calls() -> Vec<(&'static str, serde_json::Value)> {
+    vec![
+        (
+            methods::UPLOAD_COMMIT,
+            json!({ "uploadId": "upload-synthetic", "fileName": "synthetic.png" }),
+        ),
+        (
+            methods::OPEN_TERMINAL,
+            json!({ "chatId": "chat-synthetic", "cols": 80, "rows": 24, "cwd": "/synthetic/repo" }),
+        ),
+        (
+            methods::WRITE_TERMINAL,
+            json!({ "terminalId": "term-synthetic", "data": "bHMK" }),
+        ),
+        (
+            methods::RESIZE_TERMINAL,
+            json!({ "terminalId": "term-synthetic", "cols": 100, "rows": 30 }),
+        ),
+        (
+            methods::CLOSE_TERMINAL,
+            json!({ "terminalId": "term-synthetic" }),
+        ),
+        (
+            methods::SWITCH_REF,
+            json!({ "repoPath": "/synthetic/repo", "refName": "feature/synthetic" }),
+        ),
+        (
+            methods::CREATE_WORKTREE,
+            json!({ "repoPath": "/synthetic/repo", "branch": "main", "spaceId": "space-synthetic" }),
+        ),
+        (
+            methods::QUEUE_COMMAND,
+            json!({
+                "chatId": "chat-synthetic",
+                "command": { "kind": "dismissInput", "requestId": "req-synthetic" },
+            }),
+        ),
+    ]
+}
+
+fn with_caller(mut params: serde_json::Value, caller: serde_json::Value) -> serde_json::Value {
+    params
+        .as_object_mut()
+        .unwrap()
+        .insert("relayDeviceId".to_string(), caller);
+    params
+}
+
+/// RC-ID-10, guard (passes on the base): the host keeps refusing a gated
+/// call that names no usable device, so nothing here may be relaxed. Each
+/// method, with no caller, an empty one and the placeholder, is refused as
+/// unidentified, parks nothing and never reaches its handler.
+#[tokio::test]
+async fn phone_gated_calls_naming_no_usable_device_are_refused_and_park_nothing() {
+    let registry = Arc::new(HarnessRegistry::new());
+    registry.set_remote_control(true);
+    let inner = Arc::new(RecordingInner::default());
+    let client = harness_rpc::memory_client(RelayRpc::wrap(inner.clone(), registry.clone()));
+    for (method, params) in phone_gated_calls() {
+        for params in [
+            params.clone(),
+            with_caller(params.clone(), json!("")),
+            with_caller(params.clone(), json!("unknown")),
+        ] {
+            let err = client
+                .call(method, params.clone())
+                .await
+                .expect_err("a gated call naming no device is refused");
+            assert!(
+                err.to_string()
+                    .contains("couldn't tell which device sent it"),
+                "{method} {params}: {err}"
+            );
+        }
+    }
+    assert!(registry.pending_remote_approvals().is_empty());
+    assert!(inner.seen.lock().unwrap().is_empty());
+}
+
+/// RC-ID-11, guard (passes on the base): the same calls naming the phone
+/// reach the normal verdict. Unapproved, each parks one approval row under
+/// the phone; Always allow then runs each, and the handler gets the phone's
+/// params without `relayDeviceId`.
+#[tokio::test]
+async fn phone_gated_calls_naming_the_phone_reach_approval_and_then_run() {
+    let registry = Arc::new(HarnessRegistry::new());
+    registry.set_remote_control(true);
+    let inner = Arc::new(RecordingInner::default());
+    let client = harness_rpc::memory_client(RelayRpc::wrap(inner.clone(), registry.clone()));
+    for (method, params) in phone_gated_calls() {
+        let err = client
+            .call(method, with_caller(params, json!("phone-synthetic")))
+            .await
+            .expect_err("an unapproved phone's first action parks");
+        assert!(
+            err.to_string().contains("needs approval"),
+            "{method}: {err}"
+        );
+    }
+    let pending = registry.pending_remote_approvals();
+    for (method, _) in phone_gated_calls() {
+        assert!(
+            pending
+                .iter()
+                .any(|p| p.device_id == "phone-synthetic" && p.method.as_deref() == Some(method)),
+            "{method} has a row for the phone: {pending:?}"
+        );
+    }
+    assert!(
+        pending.iter().all(|p| p.device_id == "phone-synthetic"),
+        "{pending:?}"
+    );
+    assert!(inner.seen.lock().unwrap().is_empty(), "nothing ran yet");
+
+    registry.approve_remote_device("phone-synthetic");
+    for (method, params) in phone_gated_calls() {
+        let reply = client
+            .call(
+                method,
+                with_caller(params.clone(), json!("phone-synthetic")),
+            )
+            .await
+            .unwrap_or_else(|e| panic!("{method} runs for an approved phone: {e}"));
+        assert_eq!(reply["method"], method);
+        let seen = inner.seen.lock().unwrap().last().cloned().expect("ran");
+        assert_eq!(seen, (method.to_string(), params), "{method}");
+    }
+}
+
+/// RC-ID-12, guard (passes on the base): the stamped caller outranks a
+/// `deviceId` the payload carries (the phone's `Mutate createChat` names the
+/// host there), so the row names the phone, never the host.
+#[tokio::test]
+async fn a_relay_device_id_outranks_a_payload_device_id() {
+    let registry = Arc::new(HarnessRegistry::new());
+    registry.set_remote_control(true);
+    let client = harness_rpc::memory_client(RelayRpc::wrap(Arc::new(Inner), registry.clone()));
+    client
+        .call(
+            methods::SWITCH_REF,
+            json!({
+                "repoPath": "/synthetic/repo",
+                "refName": "main",
+                "deviceId": "mac-synthetic",
+                "relayDeviceId": "phone-synthetic",
+            }),
+        )
+        .await
+        .expect_err("parks");
+    let pending = registry.pending_remote_approvals();
+    assert_eq!(pending.len(), 1, "{pending:?}");
+    assert_eq!(pending[0].device_id, "phone-synthetic");
+}
+
+/// RC-ID-13: the phone's calls, stamped by the shared rule
+/// (`harness_rpc::stamp_relay_caller`, which `DeviceRelayClient` mirrors),
+/// reach approval as the phone, also when the payload names the host as
+/// `deviceId`. Fails on the base: the stub stamps nothing, so the first call
+/// is refused as unidentified.
+#[tokio::test]
+async fn phone_calls_stamped_by_the_shared_rule_reach_approval_as_the_phone() {
+    let registry = Arc::new(HarnessRegistry::new());
+    registry.set_remote_control(true);
+    let client = harness_rpc::memory_client(RelayRpc::wrap(Arc::new(Inner), registry.clone()));
+    let mut calls = phone_gated_calls();
+    calls.push((
+        methods::DISCARD_WORKING_TREE,
+        json!({ "chatId": "chat-synthetic", "deviceId": "mac-synthetic" }),
+    ));
+    for (method, params) in calls.iter().cloned() {
+        let params = harness_rpc::stamp_relay_caller(params, "phone-synthetic");
+        let err = client
+            .call(method, params)
+            .await
+            .expect_err("an unapproved phone's first action parks");
+        assert!(
+            err.to_string().contains("needs approval"),
+            "{method}: {err}"
+        );
+    }
+    let pending = registry.pending_remote_approvals();
+    assert_eq!(pending.len(), calls.len(), "{pending:?}");
+    assert!(
+        pending.iter().all(|p| p.device_id == "phone-synthetic"),
+        "{pending:?}"
+    );
+}

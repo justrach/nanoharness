@@ -318,6 +318,23 @@ pub fn relay_caller_identified(device_id: &str) -> bool {
     !device_id.is_empty() && device_id != UNKNOWN_CALLER
 }
 
+/// The params key a relayed request names its sending device under. The host
+/// reads it before the older keys (`crates/engine/src/rpc.rs`
+/// `relay_caller_device`) and strips it before the method's handler runs.
+pub const RELAY_CALLER_PARAM: &str = "relayDeviceId";
+
+/// Name the sending device on a relayed request's params: the rule every
+/// relay client follows (the engine's `EngineRpc::forward` on a computer,
+/// `DeviceRelayClient` on iOS), pinned by
+/// `apps/parity/vectors/relay-caller.json` (#418, #421, #422).
+/// See `docs/test-plans/ios-relay-caller-id.md` for the rule.
+pub fn stamp_relay_caller(params: serde_json::Value, device_id: &str) -> serde_json::Value {
+    // Test author's stub: returns the params unchanged. The implementer
+    // writes the rule.
+    let _ = device_id;
+    params
+}
+
 /// [`admit_relay_action`] for a caller id: a request that would need
 /// approval but names no device is [`RelayAdmit::UnidentifiedCaller`].
 pub fn admit_relay_caller(
@@ -787,6 +804,53 @@ mod tests {
             let back: RelayRemoteControlStatus =
                 serde_json::from_value(case["reply"].clone()).expect("reply reads back");
             assert_eq!(back, status, "{name}");
+        }
+    }
+
+    /// #418, #421, #422 (RC-ID-1..9): the engine side of
+    /// `apps/parity/vectors/relay-caller.json`. Fails on the base: the stub
+    /// stamps nothing.
+    #[test]
+    fn the_relay_caller_vector_matches_the_engine() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../apps/parity/vectors/relay-caller.json");
+        let text = std::fs::read_to_string(&path).expect("relay-caller.json");
+        let vector: serde_json::Value = serde_json::from_str(&text).expect("vector json");
+        assert_eq!(vector["param"], RELAY_CALLER_PARAM);
+        assert_eq!(vector["unknownCaller"], UNKNOWN_CALLER);
+        let cases = vector["cases"].as_array().expect("cases");
+        assert!(cases.len() >= 20, "{}", cases.len());
+        let mut failed = Vec::new();
+        for case in cases {
+            let name = case["name"].as_str().expect("name");
+            let device = case["deviceId"].as_str().expect("deviceId");
+            let got = stamp_relay_caller(case["params"].clone(), device);
+            if got != case["stamped"] {
+                failed.push(format!("{name}: got {got}, want {}", case["stamped"]));
+            }
+        }
+        assert!(failed.is_empty(), "{}", failed.join("\n"));
+    }
+
+    /// RC-ID-4: a stamped request is one the host identifies as this device,
+    /// whatever else its payload names. Fails on the base: unstamped.
+    #[test]
+    fn a_stamped_request_is_identified_as_the_device_that_stamped_it() {
+        let stamped = stamp_relay_caller(
+            serde_json::json!({ "deviceId": "mac-synthetic", "refName": "main" }),
+            "phone-synthetic",
+        );
+        assert_eq!(stamped[RELAY_CALLER_PARAM], "phone-synthetic", "{stamped}");
+        let caller = stamped[RELAY_CALLER_PARAM].as_str().unwrap_or("");
+        assert!(relay_caller_identified(caller));
+        assert_eq!(
+            admit_relay_caller(true, methods::SWITCH_REF, caller, false),
+            RelayAdmit::NeedsApproval
+        );
+        // And with no usable id of its own, nothing the host would identify.
+        for device in ["", " ", UNKNOWN_CALLER] {
+            let unstamped = stamp_relay_caller(serde_json::json!({}), device);
+            assert_eq!(unstamped, serde_json::json!({}), "{device:?}");
         }
     }
 

@@ -1001,16 +1001,25 @@ final class WorkspaceStore {
         }
     }
 
-    /// CreateWorktree — a fresh isolated worktree off the base ref; returns
-    /// its path.
+    /// What `CreateWorktree` came back with: the new worktree's path, or why
+    /// it wasn't made, in words the person can act on (#422).
+    enum WorktreeCreation: Equatable {
+        case created(path: String)
+        case refused(String)
+    }
+
+    /// CreateWorktree — a fresh isolated worktree off the base ref.
     func createWorktree(deviceId: String, spaceId: String,
-                        repoPath: String, branch: String) async -> String? {
+                        repoPath: String, branch: String) async -> WorktreeCreation {
         struct Reply: Decodable { var path: String }
+        // Test author's stub: still swallows the error (`try?`); the
+        // implementer reports it.
         let reply: Reply? = try? await relay(for: deviceId)
             .call(method: "CreateWorktree", params: ["repoPath": repoPath,
                                                        "branch": branch,
                                                        "spaceId": spaceId])
-        return reply?.path
+        if let reply { return .created(path: reply.path) }
+        return .refused("")
     }
 
     /// Retarget a session onto another checkout (the desktop's

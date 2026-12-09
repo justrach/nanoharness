@@ -974,9 +974,15 @@ final class AppModel {
             try? await Task.sleep(nanoseconds: 250_000_000)
             return demo.createWorktree(spacePath: space.path, base: base)
         }
-        return await workspace?.createWorktree(deviceId: space.deviceId,
-                                               spaceId: space.id,
-                                               repoPath: space.path, branch: base)
+        guard let workspace else { return nil }
+        // Test author's stub: drops the refusal, as before. The implementer
+        // decides how it reaches a caller (no view calls this today).
+        switch await workspace.createWorktree(deviceId: space.deviceId,
+                                              spaceId: space.id,
+                                              repoPath: space.path, branch: base) {
+        case .created(let path): return path
+        case .refused: return nil
+        }
     }
 
     @discardableResult
