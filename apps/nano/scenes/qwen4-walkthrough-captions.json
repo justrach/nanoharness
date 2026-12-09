@@ -1,0 +1,15 @@
+{
+ "fps": 30,
+ "fastTag": "Sped up in this video",
+ "captions": {
+  "c0": "Open Settings → Agents to find the NanoAttention card",
+  "c1": "Qwen4-35B-A3B runs locally on Apple Silicon",
+  "c2": "Download the weights and the DFlash2 draft in the app, about 33 GB",
+  "c3": "Pause and resume: a download picks up where it stopped",
+  "c4": "The download continues from where it paused",
+  "c5": "Each file is checked, then the card shows the weights folder and the draft",
+  "c6": "Turn on the local server",
+  "c7": "Back in a chat, the model is nanoattention/qwen4-35b-a3b",
+  "end": "Find it in Settings → Agents → NanoAttention"
+ }
+}
