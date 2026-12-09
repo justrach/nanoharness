@@ -153,6 +153,22 @@ pub fn contrast(x: Color, y: Color) f32 {
     return (@max(a, b) + 0.05) / (@min(a, b) + 0.05);
 }
 
+/// `c` (opaque) moved toward black or white, whichever stands further from
+/// `ground`, a twentieth at a time until it reads at `minimum` there; `c`
+/// itself when it already does (`model_color.Rgba.ensureContrast`).
+pub fn ensureContrast(c: Color, ground: Color, minimum: f32) Color {
+    var solid = c;
+    solid.a = 1;
+    if (contrast(solid, ground) >= minimum) return solid;
+    const target = if (contrast(black, ground) >= contrast(white, ground)) black else white;
+    var step: usize = 1;
+    while (step <= 20) : (step += 1) {
+        const candidate = solid.mix(target, @as(f32, @floatFromInt(step)) / 20);
+        if (contrast(candidate, ground) >= minimum) return candidate;
+    }
+    return target;
+}
+
 const std = @import("std");
 
 test "accent fills carry black on Codegraff's amber, as GPUI's on_primary_accent picks" {

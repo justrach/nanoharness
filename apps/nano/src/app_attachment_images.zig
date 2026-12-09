@@ -7,6 +7,7 @@ const attachments = @import("app_attachments.zig");
 const refs = @import("attachment_refs.zig");
 const Message = @import("app_workers.zig").Message;
 const max_shrinks = 4;
+const card = @import("activity_card.zig");
 
 pub const Cache = struct {
     items: std.ArrayList(*Image) = .empty,
@@ -39,6 +40,13 @@ pub const Image = struct {
     bytes: std.ArrayList(u8) = .empty,
     /// A small JPEG the tile can decode without blocking the frame.
     preview: std.ArrayList(u8) = .empty,
+    /// A larger JPEG (at most `large_side` px a side) for a picture drawn
+    /// inline at up to the transcript's width, made by the same worker job,
+    /// so a large original is never decoded on the UI thread.
+    large: std.ArrayList(u8) = .empty,
+    /// What the engine said when it refused the read, kept for the line a
+    /// failed picture shows ("Couldn't load this image: <reason>").
+    reason: ?[]u8 = null,
     encoded: std.ArrayList(u8) = .empty,
     status: enum { loading, ready, failed } = .loading,
     shrinking: bool = false,
@@ -57,17 +65,27 @@ pub const Image = struct {
         gpa.free(image.path);
         image.bytes.deinit(gpa);
         image.preview.deinit(gpa);
+        image.large.deinit(gpa);
+        if (image.reason) |r| gpa.free(r);
         image.encoded.deinit(gpa);
         gpa.destroy(image);
     }
 
     /// ImageIO on the UI thread is the beachball. A 112-point JPEG is
-    /// made here, off that thread, and the tile draws only that.
+    /// made here, off that thread, and the tile draws only that; the same
+    /// job makes the larger copy an inline picture draws (`large`).
     fn shrink(image: *Image) void {
-        if (comptime builtin.os.tag != .macos) return;
+        // No worker makes copies here: say so once, so a large picture's
+        // inline preview stops waiting (`activity_card.previewUnavailable`).
+        // A picture large in bytes or in pixels (`activity_card.needsCopy`)
+        // is never decoded on the UI thread, so it needs the worker's copies.
+        if (comptime builtin.os.tag != .macos) {
+            if (!image.shrink_attempted and card.needsCopy(image.bytes.items)) image.shrink_attempted = true;
+            return;
+        }
         const a = image.app;
         const cache = &a.attachments.images;
-        if (image.shrink_attempted or cache.shrinking >= max_shrinks or image.bytes.items.len <= 256 * 1024) return;
+        if (image.shrink_attempted or cache.shrinking >= max_shrinks or !card.needsCopy(image.bytes.items)) return;
         image.shrink_attempted = true;
         const job = a.gpa.create(Shrink) catch return;
         job.* = .{ .image = image, .bytes = image.bytes.items };
@@ -80,6 +98,13 @@ pub const Image = struct {
     }
 
     fn fail(image: *Image) void {
+        failWith(image, null);
+    }
+
+    fn failWith(image: *Image, reason: ?[]const u8) void {
+        if (reason) |r| if (image.reason == null) {
+            image.reason = image.app.gpa.dupe(u8, r) catch null;
+        };
         image.request = null;
         image.status = .failed;
         image.encoded.clearAndFree(image.app.gpa);
@@ -101,6 +126,7 @@ pub const Image = struct {
         image.request = null;
         const value = switch (reply) {
             .ok => |v| v,
+            .err => |why| return image.failWith(why),
             else => return image.fail(),
         };
         if (value != .object) return image.fail();
@@ -137,7 +163,18 @@ pub const Image = struct {
     }
 };
 
+/// The longest side of the inline picture's copy: twice the tallest inline
+/// stage and wider than any transcript column, so it stays sharp at 2x.
+pub const large_side = 1600;
+const thumb_side = 224;
+
 fn shrinkImageBytes(gpa: std.mem.Allocator, io: std.Io, bytes: []const u8, scratch_parent: []const u8) ?[]u8 {
+    return resizeImageBytes(gpa, io, bytes, scratch_parent, thumb_side, 60, 256 * 1024);
+}
+
+/// A JPEG copy of `bytes` at most `side` px a side, made by `sips` in a
+/// private scratch directory that is removed afterwards.
+fn resizeImageBytes(gpa: std.mem.Allocator, io: std.Io, bytes: []const u8, scratch_parent: []const u8, comptime side: u32, comptime quality: u32, limit: usize) ?[]u8 {
     var rnd: [16]u8 = undefined;
     io.random(&rnd);
     const dir_path = std.fmt.allocPrint(gpa, "{s}/harness-nano-thumb-{s}", .{ scratch_parent, &std.fmt.bytesToHex(rnd, .lower) }) catch return null;
@@ -166,7 +203,7 @@ fn shrinkImageBytes(gpa: std.mem.Allocator, io: std.Io, bytes: []const u8, scrat
         file.writeStreamingAll(io, bytes) catch return null;
     }
     var child = std.process.spawn(io, .{
-        .argv = &.{ "/usr/bin/sips", "-Z", "224", "-s", "format", "jpeg", "-s", "formatOptions", "60", path, "--out", out },
+        .argv = &.{ "/usr/bin/sips", "-Z", std.fmt.comptimePrint("{d}", .{side}), "-s", "format", "jpeg", "-s", "formatOptions", std.fmt.comptimePrint("{d}", .{quality}), path, "--out", out },
         .stdin = .ignore,
         .stdout = .ignore,
         .stderr = .ignore,
@@ -175,17 +212,20 @@ fn shrinkImageBytes(gpa: std.mem.Allocator, io: std.Io, bytes: []const u8, scrat
     defer worker_process.kill(io, &child);
     const term = worker_process.wait(io, &child) catch return null;
     if (term != .exited or term.exited != 0) return null;
-    return cwd.readFileAlloc(io, out, gpa, .limited(256 * 1024)) catch null;
+    return cwd.readFileAlloc(io, out, gpa, .limited(limit)) catch null;
 }
 
 const Shrink = struct {
     image: *Image, // main-thread delivery only
     bytes: []const u8, // immutable; the cache pin outlives the worker
     jpeg: ?[]u8 = null,
+    /// The inline picture's copy (`Image.large`).
+    large: ?[]u8 = null,
     message: Message = .{ .finish = finish },
 
     fn work(job: *Shrink, workers: *@import("app_workers.zig").Workers, gpa: std.mem.Allocator, io: std.Io) void {
         job.jpeg = shrinkImageBytes(gpa, io, job.bytes, "/tmp");
+        job.large = resizeImageBytes(gpa, io, job.bytes, "/tmp", large_side, 80, 4 * 1024 * 1024);
         workers.post(&job.message);
     }
 
@@ -200,6 +240,12 @@ const Shrink = struct {
             if (apply) {
                 image.preview.deinit(a.gpa);
                 image.preview = .fromOwnedSlice(bytes);
+            } else a.gpa.free(bytes);
+        }
+        if (job.large) |bytes| {
+            if (apply) {
+                image.large.deinit(a.gpa);
+                image.large = .fromOwnedSlice(bytes);
             } else a.gpa.free(bytes);
         }
         if (apply) a.redraw();
@@ -256,7 +302,7 @@ pub fn reap(a: *App) void {
     const cache = &a.attachments.images;
     cache.generation += 1;
     var bytes: usize = 0;
-    for (cache.items.items) |image| bytes += image.bytes.items.len + image.encoded.items.len + image.preview.items.len;
+    for (cache.items.items) |image| bytes += held(image);
     var i: usize = 0;
     while (i < cache.items.items.len) {
         const image = cache.items.items[i];
@@ -264,11 +310,26 @@ pub fn reap(a: *App) void {
             image.used + 1 < cache.generation and cache.preview != image and !image.shrinking)
         {
             if (image.request) |id| a.engine.cancel(id);
-            bytes -= image.bytes.items.len + image.encoded.items.len + image.preview.items.len;
+            bytes -= held(image);
             _ = cache.items.orderedRemove(i);
             image.destroy();
         } else i += 1;
     }
+}
+
+fn held(image: *const Image) usize {
+    return image.bytes.items.len + image.encoded.items.len + image.preview.items.len + image.large.items.len;
+}
+
+/// Why the engine refused `image`, if it said.
+pub fn failureReason(image: *const Image) ?[]const u8 {
+    return image.reason;
+}
+
+/// Whether smaller and larger copies of `image` may still come: the worker
+/// hasn't been asked yet (it starts when a slot frees), or is making them.
+pub fn copyPending(image: *const Image) bool {
+    return !image.shrink_attempted or image.shrinking;
 }
 
 pub fn withinReadBudget(encoded: usize, incoming: usize, chunks: usize) bool {
@@ -355,4 +416,71 @@ test "shrinkImageBytes removes temporary scratch files on success and failure" {
 
     var it = tmp.dir.iterate();
     try t.expect((try it.next(io)) == null);
+}
+
+test "activity card breaker the worker's larger copy reaches the inline picture, and is freed at shutdown" {
+    // Breaker (AC-B5): `Shrink.finish` hands the larger copy (`large`) to
+    // the image it was made for; once the workers have stopped, a late
+    // copy is freed, not applied and not leaked (the testing allocator
+    // checks).
+    const t = std.testing;
+    var a: App = .init(t.allocator, t.io, 1);
+    defer a.deinit();
+    const cache = &a.attachments.images;
+    const image = try t.allocator.create(Image);
+    image.* = .{ .app = &a, .device = &.{}, .path = &.{}, .status = .ready, .shrink_attempted = true, .shrinking = true };
+    cache.items.append(t.allocator, image) catch |err| {
+        t.allocator.destroy(image);
+        return err;
+    };
+    cache.shrinking = 1;
+    try t.expect(copyPending(image));
+    {
+        const job = try t.allocator.create(Shrink);
+        job.* = .{ .image = image, .bytes = image.bytes.items };
+        job.jpeg = try t.allocator.dupe(u8, "synthetic thumbnail");
+        job.large = try t.allocator.dupe(u8, "synthetic larger copy");
+        a.workers.post(&job.message);
+    }
+    a.workers.drain();
+    try t.expectEqualStrings("synthetic larger copy", image.large.items);
+    try t.expectEqualStrings("synthetic thumbnail", image.preview.items);
+    try t.expect(!copyPending(image));
+    try t.expectEqual(@as(usize, 0), cache.shrinking);
+    // A copy that arrives after the workers stopped is dropped.
+    image.shrinking = true;
+    cache.shrinking = 1;
+    a.stopWorkers();
+    {
+        const job = try t.allocator.create(Shrink);
+        job.* = .{ .image = image, .bytes = image.bytes.items };
+        job.jpeg = try t.allocator.dupe(u8, "late thumbnail");
+        job.large = try t.allocator.dupe(u8, "late larger copy");
+        a.workers.post(&job.message);
+    }
+    a.workers.drain();
+    try t.expectEqualStrings("synthetic larger copy", image.large.items);
+    try t.expect(!image.shrinking);
+}
+
+test "activity card breaker the larger copies count against the cache's budget" {
+    // Breaker (AC-B6): `held` counts `large`, so a cache of big inline
+    // copies is reaped like one of big originals.
+    const t = std.testing;
+    var a: App = .init(t.allocator, t.io, 1);
+    defer a.deinit();
+    const cache = &a.attachments.images;
+    const image = try t.allocator.create(Image);
+    image.* = .{ .app = &a, .device = &.{}, .path = &.{}, .status = .ready, .shrink_attempted = true };
+    cache.items.append(t.allocator, image) catch |err| {
+        t.allocator.destroy(image);
+        return err;
+    };
+    const big = try t.allocator.alloc(u8, 2 * attachments.max_bytes + 1);
+    @memset(big, 0);
+    image.large = .fromOwnedSlice(big);
+    // Not drawn for two frames: past the budget, it goes.
+    reap(&a);
+    reap(&a);
+    try t.expectEqual(@as(usize, 0), cache.items.items.len);
 }

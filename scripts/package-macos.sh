@@ -52,9 +52,23 @@ if [[ -n "${HARNESS_BINARY:-}" ]]; then
 else
   # PROFILE=release for a quicker local package; `headless` is the smaller shipped engine.
   PROFILE="${PROFILE:-headless}"
-  cargo build --profile "$PROFILE" -p harness-engine --bin harness-engine
+  # Strip this machine's paths from the engine (scripts/cargo-remap-paths.sh).
+  cargo build --config "$("$ROOT/scripts/cargo-remap-paths.sh")" --profile "$PROFILE" -p harness-engine --bin harness-engine
   TARGET_DIR="$(cargo metadata --format-version 1 --no-deps | sed -n 's/.*"target_directory":"\([^"]*\)".*/\1/p')"
   ENGINE_BINARY="$TARGET_DIR/$PROFILE/harness-engine"
+  # Size budget for the shipped engine: 14,585,360 bytes on macOS arm64 when
+  # set, about 3% under this. A change that needs more raises the number here,
+  # in its own pull request, with the measured size and what it buys
+  # (node scripts/bench-engine-size.mjs main=<main's> branch=<yours>).
+  # HARNESS_ENGINE_MAX_BYTES overrides it for one local build.
+  ENGINE_MAX_BYTES="${HARNESS_ENGINE_MAX_BYTES:-15000000}"
+  if [[ "$PROFILE" == "headless" ]]; then
+    ENGINE_BYTES="$(stat -f %z "$ENGINE_BINARY")"
+    if (( ENGINE_BYTES > ENGINE_MAX_BYTES )); then
+      echo "harness-engine is $ENGINE_BYTES bytes, over its $ENGINE_MAX_BYTES-byte budget (scripts/package-macos.sh)" >&2
+      exit 1
+    fi
+  fi
 fi
 
 rm -rf "$APP" "$DMG_STAGE" "$OUT_DIR"/harness-*-macos-*.dmg "$OUT_DIR"/harness-*-macos-*-app.tar.gz
@@ -118,13 +132,13 @@ fi
 echo "bundled $("$APP/Contents/Resources/bin/codedb" --version | head -1)"
 # flint and nano (justrach/nanoattention) ship inside Apple Silicon macOS
 # bundles only (Contents/Resources/bin/{flint,nano}) for managed local
-# inference. v0.3.2 targets macOS 15; later builds may raise that minimum. Pin
-# each archive as well as the tag. FLINT_BINARY / NANO_BINARY are local
-# development overrides.
+# inference. v0.3.76 runs Qwen4-35B-A3B, Parakeet, and Cohere Transcribe 2.0
+# Nano and still targets macOS 15. Pin each archive as well as the tag;
+# FLINT_BINARY / NANO_BINARY are local development overrides.
 if [[ "$ARCH" == "arm64" ]]; then
-  NANOATTENTION_URL="${FLINT_RELEASES_URL:-https://github.com/justrach/nanoattention/releases/download/v0.3.2}"
-  FLINT_SHA256="ae5108ee9cb4e6efcf414b2bdab597594b78076413e6b6a77a97bf77b9f25119"
-  NANO_SHA256="fa8e4a0eea790a4f171bb18a63cdf5fdfacb42a5597f04758ac6e00885e6d0e3"
+  NANOATTENTION_URL="${FLINT_RELEASES_URL:-https://github.com/justrach/nanoattention/releases/download/v0.3.76}"
+  FLINT_SHA256="f97e3bca366536574fe20c2cbc3faca92d220e0709cc34f95d6088c4fc0c1c29"
+  NANO_SHA256="05e0cd457c86f947d4d37fa9d0b40138a76e777a9a8cd14d9f42f7487dbaf11e"
   install_nanoattention_bin() {
     local name="$1"
     local override="$2"

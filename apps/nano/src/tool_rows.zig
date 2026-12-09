@@ -5,10 +5,8 @@ const tr = @import("transcript.zig");
 const Allocator = std.mem.Allocator;
 
 pub const row_height: f32 = 32;
-pub const gutter: f32 = 48;
 pub const text_gap: f32 = 8;
 pub const row_inset: f32 = 6;
-pub const wash_width: f32 = 112;
 pub const footer_height: f32 = 24;
 pub const footer_gap: f32 = 6;
 
@@ -66,10 +64,6 @@ pub const Result = union(enum) {
     diff: struct { additions: u64, deletions: u64 },
     failed: []const u8,
     passed: []const u8,
-
-    pub fn washed(r: Result) bool {
-        return r == .passed;
-    }
 };
 
 pub fn result(a: Allocator, p: *const tr.Part, elapsed_ms: ?u64) Result {
@@ -206,28 +200,6 @@ pub fn rowProgress(start: ?f64, now: f64, reduce: bool) f32 {
     return if (t >= 1) 1 else if (t <= 0) 0 else 1 - std.math.pow(f32, 2, -10 * t);
 }
 
-pub fn connectorProgress(start: ?f64, now: f64, reduce: bool) f32 {
-    const s = start orelse return 1;
-    return if (reduce) 1 else easeOutQuint(@floatCast((now - s) / 0.480));
-}
-
-pub fn connectorParts(progress: f32, predecessor: bool) struct { incoming: f32, branch: f32 } {
-    const p = std.math.clamp(progress, 0, 1);
-    const incoming_start: f32 = if (predecessor) 0.45 else 0;
-    const incoming_end: f32 = if (predecessor) 0.72 else 0.62;
-    const branch_start: f32 = if (predecessor) 0.68 else 0.58;
-    return .{ .incoming = std.math.clamp((p - incoming_start) / (incoming_end - incoming_start), 0, 1), .branch = std.math.clamp((p - branch_start) / (1 - branch_start), 0, 1) };
-}
-
-pub fn washCell(col: u32, row: u32, cols: u32, rows: u32) bool {
-    const bayer = [4][4]u8{ .{ 0, 8, 2, 10 }, .{ 12, 4, 14, 6 }, .{ 3, 11, 1, 9 }, .{ 15, 7, 13, 5 } };
-    const across = (@as(f32, @floatFromInt(col)) + 0.5) / @as(f32, @floatFromInt(@max(cols, 1)));
-    const edge = @as(f32, @floatFromInt(@min(row, rows -| (row + 1))));
-    const taper = @min(edge / @max(@as(f32, @floatFromInt(rows)) * 0.25, 1), 1);
-    const threshold = (@as(f32, @floatFromInt(bayer[row % 4][col % 4])) + 0.5) / 16;
-    return threshold < across * across * 0.6 * taper;
-}
-
 /// A tool badge is a link only within its chat's checkout. Absolute paths
 /// must share a component boundary; relative traversal cannot escape it.
 pub fn workspacePath(a: Allocator, root: []const u8, path: []const u8) ?[]const u8 {
@@ -354,8 +326,6 @@ test "scramble preserves unicode ends and separators and reduced motion snaps" {
     try std.testing.expect(std.mem.endsWith(u8, s, ".zig"));
     try std.testing.expect(std.unicode.utf8ValidateSlice(s));
     try std.testing.expectEqual(@as(f32, 1), rowProgress(1, 0, true));
-    try std.testing.expectEqual(@as(f32, 1), connectorProgress(null, 0, false));
-    try std.testing.expectEqual(@as(f32, 0), connectorParts(0.44, true).branch);
 }
 
 test "aggregate diffs merge a path once and saturate counts" {

@@ -103,6 +103,7 @@ fn onQueue(a: *App, id: u64, r: rpc.Reply) void {
             a.queue.replace(@import("queue.zig").items(v)) catch {};
             @import("app_optimistic.zig").reconcileQueue(a);
             if (a.selected) |chat| @import("app_send_feedback.zig").syncRemote(a, chat, v);
+            if (a.selected) |chat| @import("app_question.zig").onQueueFrame(a, chat, v);
         },
         .done, .err => a.w_queue = .{ .retry_at = a.now + 2 },
         .ok => {},
@@ -138,7 +139,7 @@ pub fn queueMessage(a: *App, text: []const u8, prompt_quotes: []const requests.P
 pub const FollowUp = enum { queue, steer };
 
 /// True when `model` is a GPT-6.0+ model (`gpt-6*`, `gpt-6.0`, `gpt-6.1-sol`,
-/// `gpt-6-astra`, `chatgpt-new/gpt-6.1-sol`, `codex/gpt-6-sol`, `gpt-7*`, …).
+/// `gpt-6-astra`, `chatgpt-new/gpt-6.1-sol`, `chatgpt-new:gpt-6-sol`, `gpt-7*`, …).
 pub fn isGpt6PlusModel(model: ?[]const u8) bool {
     const raw = model orelse return false;
     var bare = raw;
@@ -232,6 +233,8 @@ test "Codex and GPT-6.0+ models default to Steer; older and non-GPT models defau
     try t.expect(isGpt6PlusModel("gpt-6-astra"));
     try t.expect(isGpt6PlusModel("gpt-6-sol"));
     try t.expect(isGpt6PlusModel("chatgpt-new/gpt-6.1-sol"));
+    try t.expect(isGpt6PlusModel("chatgpt-new:gpt-6-sol"));
+    // A chat saved on graff's `codex` alias of the ChatGPT plan route.
     try t.expect(isGpt6PlusModel("codex/gpt-6-sol"));
     try t.expect(isGpt6PlusModel("openai:gpt-6.2"));
     try t.expect(isGpt6PlusModel("gpt-7"));

@@ -7,6 +7,7 @@ const std = @import("std");
 const ui = @import("nanoui").ui;
 const workspace = @import("workspace.zig");
 const icons = @import("icons.zig");
+const accounts = @import("accounts.zig");
 const App = @import("app.zig").App;
 const Allocator = std.mem.Allocator;
 
@@ -350,7 +351,7 @@ pub fn maker(m: workspace.Model) ?[]const u8 {
     const pairs = .{ .{ "claude", "anthropic" }, .{ "gpt", "openai" }, .{ "codex", "openai" }, .{ "o3", "openai" }, .{ "o4", "openai" }, .{ "grok", "xai" }, .{ "gemini", "google" }, .{ "gemma", "google" }, .{ "deepseek", "deepseek" }, .{ "mimo", "xiaomi" }, .{ "kimi", "moonshot" }, .{ "k2", "moonshot" }, .{ "k3", "moonshot" }, .{ "glm", "zai" }, .{ "qwen", "alibaba" }, .{ "minimax", "minimax" }, .{ "mistral", "mistral" }, .{ "codestral", "mistral" }, .{ "devstral", "mistral" }, .{ "muse-spark", "meta" }, .{ "llama", "meta" } };
     inline for (pairs) |pair| if (std.ascii.startsWithIgnoreCase(clean, pair[0])) return pair[1];
     const p = provider(m.id);
-    if (std.mem.eql(u8, p, "codex")) return "openai";
+    if (std.mem.eql(u8, accounts.canonicalGraffProvider(p), "chatgpt-new")) return "openai";
     if (std.mem.eql(u8, p, "kimi") or std.mem.eql(u8, p, "moonshot")) return "moonshot";
     for ([_][]const u8{ "anthropic", "openai", "xai", "google", "deepseek", "xiaomi", "zai", "alibaba", "minimax", "mistral", "meta" }) |lab| if (std.mem.eql(u8, p, lab)) return lab;
     return null;
@@ -377,9 +378,10 @@ pub fn searchRank(query: []const u8, m: workspace.Model) ?u8 {
 }
 
 /// The route a model is served through: its id's prefix (`claude-agent/…`),
-/// else its maker (`route`).
+/// else its maker (`route`). graff's `codex` alias groups with the ChatGPT
+/// plan it names (`chatgpt-new`).
 pub fn route(m: workspace.Model) []const u8 {
-    if (std.mem.indexOfScalar(u8, m.id, '/')) |slash| return m.id[0..slash];
+    if (std.mem.indexOfScalar(u8, m.id, '/')) |slash| return accounts.canonicalGraffProvider(m.id[0..slash]);
     return maker(m) orelse "other";
 }
 
@@ -402,7 +404,7 @@ pub fn providerInfo(id: []const u8) struct { name: []const u8, icon: icons.Name 
         .{ "fugu", "Sakana", .globe },                    .{ "fireworks", "Fireworks", .globe },
         .{ "mlx", "MLX", .globe },                        .{ "lmstudio", "LM Studio", .globe },
         .{ "omlx", "oMLX", .globe },                      .{ "chatgpt-new", "ChatGPT plan", .@"openai-mark" },
-        .{ "codex", "Codex / ChatGPT", .@"openai-mark" }, .{ "claude-agent", "Claude Agent", .@"claude-mark" },
+        .{ "claude-agent", "Claude Agent", .@"claude-mark" },
     };
     for (table) |p| if (std.mem.eql(u8, p[0], id)) return .{ .name = p[1], .icon = p[2] };
     return .{ .name = id, .icon = .globe };
@@ -419,7 +421,7 @@ pub fn brandHex(m: workspace.Model, harness: []const u8, dark: bool) ?u24 {
     const key = maker(m) orelse route(m);
     const Pair = struct { []const u8, u24, u24 };
     const table = [_]Pair{
-        .{ "openai", 0x66b5ff, 0x66b5ff },     .{ "codex", 0x66b5ff, 0x66b5ff },    .{ "chatgpt-new", 0x66b5ff, 0x66b5ff },
+        .{ "openai", 0x66b5ff, 0x66b5ff },     .{ "chatgpt-new", 0x66b5ff, 0x66b5ff },
         .{ "anthropic", 0xd97757, 0xd97757 },  .{ "moonshot", 0x00a1ff, 0x007cff }, .{ "kimi", 0x00a1ff, 0x007cff },
         .{ "deepseek", 0x3964fe, 0x3964fe },   .{ "google", 0x3186ff, 0x3186ff },   .{ "minimax", 0x1887fb, 0x1887fb },
         .{ "xiaomi", 0xff6900, 0xff6900 },     .{ "mistral", 0xff5229, 0xff5229 },  .{ "codegraff", 0x0285ff, 0x0285ff },
@@ -660,6 +662,34 @@ test "subscription models and routes come before non-subscription credits and AP
     try testing.expectEqualStrings("kimi/kimi-for-coding", searched[0].model.id);
     try testing.expectEqualStrings("kimi/k3.1-pro", searched[1].model.id);
     try testing.expectEqualStrings("codegraff/kimi-k3", searched[2].model.id);
+}
+
+test "graff's codex alias groups under the ChatGPT plan, with no section of its own" {
+    var a: App = .init(testing.allocator, testing.io, 1);
+    defer a.deinit();
+    a.new_harness = try testing.allocator.dupe(u8, "graff");
+    a.models_for = try testing.allocator.dupe(u8, "graff");
+    const sample = [_]workspace.Model{
+        .{ .id = "chatgpt-new/gpt-6-sol", .label = "gpt-6-sol", .billing = "plan" },
+        .{ .id = "openai/gpt-5-codex", .label = "gpt-5-codex", .billing = "api" },
+        .{ .id = "codex/gpt-6-astra", .label = "gpt-6-astra", .billing = "plan" },
+    };
+    try copyModels(&a.models, &sample);
+    try testing.expectEqualStrings("chatgpt-new", route(sample[2]));
+    // A model name containing "codex" keeps its own route.
+    try testing.expectEqualStrings("openai", route(sample[1]));
+    try testing.expectEqualStrings("openai", maker(.{ .id = "codex/o9", .label = "o9" }).?);
+
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const grouped = try rows(&a, arena.allocator());
+    try testing.expectEqual(@as(usize, 5), grouped.len);
+    try testing.expectEqualStrings("ChatGPT plan", grouped[0].header.?);
+    try testing.expectEqualStrings("chatgpt-new/gpt-6-sol", grouped[1].model.id);
+    try testing.expectEqualStrings("codex/gpt-6-astra", grouped[2].model.id);
+    try testing.expect(grouped[2].header == null);
+    try testing.expectEqualStrings("OpenAI", grouped[3].header.?);
+    try testing.expectEqualStrings("openai/gpt-5-codex", grouped[4].model.id);
 }
 
 test "Native Flint follows the live Graff catalog without invented reasoning" {

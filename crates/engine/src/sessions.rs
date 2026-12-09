@@ -560,6 +560,39 @@ impl SessionsEngine {
         lock(&self.inner.statuses).values().any(is_active)
     }
 
+    /// Chats with anything alive on this device: a run (a warm child parked
+    /// between turns included), a turn working or waiting on the user, or
+    /// background work its agent left open. Each comes with the cwd of its
+    /// last request when this engine dispatched one. The worktree cache sweep
+    /// keeps every checkout these are in.
+    pub fn live_chat_cwds(&self) -> Vec<(String, Option<String>)> {
+        let mut chats: std::collections::BTreeSet<String> =
+            lock(&self.inner.runs).keys().cloned().collect();
+        chats.extend(
+            lock(&self.inner.statuses)
+                .iter()
+                .filter(|(_, session)| is_active(session))
+                .map(|(chat_id, _)| chat_id.clone()),
+        );
+        chats.extend(
+            lock(&self.inner.background_open)
+                .iter()
+                .filter(|(_, open)| **open > 0)
+                .map(|(chat_id, _)| chat_id.clone()),
+        );
+        let requests = lock(&self.inner.last_requests);
+        chats
+            .into_iter()
+            .map(|chat_id| {
+                let cwd = requests
+                    .get(&chat_id)
+                    .map(|request| request.cwd.clone())
+                    .filter(|cwd| !cwd.is_empty());
+                (chat_id, cwd)
+            })
+            .collect()
+    }
+
     /// The last request dispatched for a chat (steer→new-turn fallback).
     pub fn last_request(&self, chat_id: &str) -> Option<RunRequest> {
         lock(&self.inner.last_requests).get(chat_id).cloned()
@@ -1857,7 +1890,7 @@ impl Inner {
                 return vec![];
             }
         }
-        let events = if let AgentEvent::GeneratedImage { id, path, .. } = leaf {
+        let events = if let AgentEvent::GeneratedImage { id, path, name, .. } = leaf {
             let key = std::iter::once(chat_id)
                 .chain(parents.iter().map(String::as_str))
                 .chain(std::iter::once(id.as_str()))
@@ -1866,9 +1899,18 @@ impl Inner {
             if seen.contains(&key) {
                 return vec![];
             }
+            let from_tool_stream = id.contains(":img:");
             let result = if let Some((uploads, allowed_root)) = self.generated_images.get() {
                 let uploads = uploads.clone();
-                let root = allowed_root.clone();
+                let root = if from_tool_stream {
+                    std::env::var_os("HOME")
+                        .or_else(|| std::env::var_os("USERPROFILE"))
+                        .filter(|v| !v.is_empty())
+                        .map(|h| std::path::PathBuf::from(h).join(".graff").join("views"))
+                        .unwrap_or_else(|| allowed_root.clone())
+                } else {
+                    allowed_root.clone()
+                };
                 let stable_key = key.clone();
                 tokio::task::spawn_blocking(move || {
                     uploads.import_generated_image(std::path::Path::new(&path), &root, &stable_key)
@@ -1883,26 +1925,35 @@ impl Inner {
             match result {
                 Ok(image) => {
                     seen.insert(key);
+                    let caption = if !name.trim().is_empty() {
+                        name
+                    } else {
+                        image.name
+                    };
                     vec![AgentEvent::GeneratedImage {
                         id,
                         path: image.path,
-                        name: image.name,
+                        name: caption,
                         mime_type: image.mime_type,
                     }]
                 }
                 Err(err) => {
                     tracing::warn!(chat = %chat_id, error = %err, "generated image import failed");
-                    vec![
-                        AgentEvent::ToolResult {
-                            id: id.strip_suffix(":image").unwrap_or(&id).into(),
-                            is_error: true,
-                            output: None,
-                            diff: None,
-                        },
-                        AgentEvent::Error {
-                            message: "Generated image unavailable".into(),
-                        },
-                    ]
+                    if from_tool_stream {
+                        vec![]
+                    } else {
+                        vec![
+                            AgentEvent::ToolResult {
+                                id: id.strip_suffix(":image").unwrap_or(&id).into(),
+                                is_error: true,
+                                output: None,
+                                diff: None,
+                            },
+                            AgentEvent::Error {
+                                message: "Generated image unavailable".into(),
+                            },
+                        ]
+                    }
                 }
             }
         } else {

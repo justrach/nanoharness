@@ -69,18 +69,20 @@ for line in sys.stdin:
             {'provider':'p2','name':'shared','authenticated':True,'effortLevels':['medium']},
             {'provider':'p3','name':'closed','authenticated':False,'effortLevels':['high']}]}
         if mode == 'ultrafast':
-            result = {'current':{'provider':'codex','model':'gpt-6.2-sol','effort':'low','serviceTier':'default'},
-                      'models':[{'provider':'codex','name':'gpt-6.2-sol','authenticated':True,
+            result = {'current':{'provider':'chatgpt-new','model':'gpt-6.2-sol','effort':'low','serviceTier':'default'},
+                      'models':[{'provider':'chatgpt-new','name':'gpt-6.2-sol','authenticated':True,
                                  'effortLevels':['low','high'],'fastSupported':True,
                                  'ultrafastSupported':True,'serviceTiers':['fast','ultrafast']}]}
         if mode.startswith('mimo'):
             result = {'current':{'provider':'xiaomi','model':'mimo-v2.6-flash','effort':'high'},
                       'models':[{'provider':'xiaomi','name':'mimo-v2.6-flash',
                                  'authenticated':True,'effortLevels':['none','high']}]}
-        if mode.startswith('legacy-codex'):
-            result = {'current':{'provider':'codegraff' if mode.endswith('mismatch') else 'codex',
+        if mode.startswith('plan-route'):
+            # graff's ChatGPT plan route; builds before the alias called it `codex`.
+            route = 'codex' if mode.endswith('older') else 'chatgpt-new'
+            result = {'current':{'provider':'codegraff' if mode.endswith('mismatch') else route,
                                  'model':'gpt-6-sol','effort':'high'},
-                      'models':[{'provider':'codex','name':'gpt-6-sol',
+                      'models':[{'provider':route,'name':'gpt-6-sol',
                                  'authenticated':True,'effortLevels':['low','high']}]}
         if mode == 'no-auth': result['models'] = []
     elif method == 'session/set_config_option':
@@ -437,14 +439,14 @@ async fn resumed_session_never_prompts_on_a_different_provider_than_qualified_pi
 #[tokio::test]
 async fn legacy_provider_qualified_chat_preserves_route_on_resume() {
     for (mode, expected) in [
-        ("legacy-codex-match", DoneStatus::Completed),
-        ("legacy-codex-mismatch", DoneStatus::Errored),
+        ("plan-route-match", DoneStatus::Completed),
+        ("plan-route-mismatch", DoneStatus::Errored),
     ] {
         let root = tempfile::tempdir().unwrap();
         fake_agent(root.path());
         std::fs::write(root.path().join("mode"), mode).unwrap();
         let mut selected = request(root.path(), ReasoningLevel::High);
-        selected.model = Some("codex:gpt-6-sol".into());
+        selected.model = Some("chatgpt-new:gpt-6-sol".into());
         selected.resume = Some("fixture".into());
         let events = run_selected(root.path(), selected).await;
         assert!(
@@ -454,13 +456,53 @@ async fn legacy_provider_qualified_chat_preserves_route_on_resume() {
         );
         let entries = wire(root.path());
         assert!(entries.iter().any(|entry| entry["argv"]
-            == serde_json::json!(["acp", "--yolo", "--model", "codex/gpt-6-sol"])));
+            == serde_json::json!(["acp", "--yolo", "--model", "chatgpt-new/gpt-6-sol"])));
         assert_eq!(
             entries
                 .iter()
                 .any(|entry| entry["method"] == "session/prompt"),
             expected == DoneStatus::Completed
         );
+    }
+}
+
+/// graff's `codex` provider is only an alias of `chatgpt-new` now: a chat
+/// saved on it launches and resumes on the ChatGPT plan route, whether graff
+/// reports the canonical id or (an older build) still the alias.
+#[tokio::test]
+async fn saved_codex_chat_launches_and_resumes_on_chatgpt_new() {
+    for saved in ["codex/gpt-6-sol", "codex:gpt-6-sol"] {
+        for (mode, expected) in [
+            ("plan-route-match", DoneStatus::Completed),
+            ("plan-route-older", DoneStatus::Completed),
+            ("plan-route-mismatch", DoneStatus::Errored),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            fake_agent(root.path());
+            std::fs::write(root.path().join("mode"), mode).unwrap();
+            let mut selected = request(root.path(), ReasoningLevel::High);
+            selected.model = Some(saved.into());
+            selected.resume = Some("fixture".into());
+            let events = run_selected(root.path(), selected).await;
+            assert!(
+                events.iter().any(|event| matches!(event,
+                AgentEvent::Done { status, .. } if *status == expected)),
+                "{saved} {mode}: {events:?}"
+            );
+            let entries = wire(root.path());
+            assert!(
+                entries.iter().any(|entry| entry["argv"]
+                    == serde_json::json!(["acp", "--yolo", "--model", "chatgpt-new/gpt-6-sol"])),
+                "{saved} {mode}: {entries:?}"
+            );
+            assert_eq!(
+                entries
+                    .iter()
+                    .any(|entry| entry["method"] == "session/prompt"),
+                expected == DoneStatus::Completed,
+                "{saved} {mode}"
+            );
+        }
     }
 }
 
@@ -472,7 +514,7 @@ async fn graff_model_catalog_forwards_force_flag_and_sets_ultrafast_service_tier
     let harness = AcpHarness::graff().with_executable(root.path().join("graff"));
 
     let cached_probe = harness.model_catalog(false).await.unwrap();
-    assert_eq!(cached_probe.models[0].id, "codex/gpt-6.2-sol");
+    assert_eq!(cached_probe.models[0].id, "chatgpt-new/gpt-6.2-sol");
     let tier = cached_probe.models[0]
         .options
         .iter()
@@ -496,7 +538,7 @@ async fn graff_model_catalog_forwards_force_flag_and_sets_ultrafast_service_tier
     assert_eq!(model_calls[1]["params"], serde_json::json!({"force": true}));
 
     let mut selected = request(root.path(), ReasoningLevel::High);
-    selected.model = Some("codex/gpt-6.2-sol".into());
+    selected.model = Some("chatgpt-new/gpt-6.2-sol".into());
     selected
         .model_options
         .insert("serviceTier".into(), serde_json::json!("ultrafast"));

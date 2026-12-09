@@ -21,18 +21,12 @@ pub const Row = struct {
     /// already resolved on first observation remains static on remount.
     started: ?f64 = null,
     reveal: ?f64 = null,
-    settled_at: ?f64 = null,
     resolved: bool = false,
     touched: f64 = 0,
 
     pub fn elapsed(r: Row, now: f64) ?u64 {
         const start = r.started orelse return null;
         return @intFromFloat(@max(now - start, 0) * 1000);
-    }
-
-    pub fn wash(r: Row, now: f64, reduced: bool) f32 {
-        const start = r.settled_at orelse return 1;
-        return if (reduced) 1 else rows.easeOutQuint(@floatCast((now - start) / 0.240));
     }
 };
 
@@ -118,7 +112,6 @@ pub const State = struct {
 
     pub fn observe(s: *State, a: Allocator, id: u64, resolved: bool, live: bool, now: f64, delay: f64) Row {
         if (s.rows.getPtr(id)) |r| {
-            if (resolved and !r.resolved and r.started != null) r.settled_at = now;
             r.resolved = resolved;
             r.touched = now;
             return r.*;
@@ -183,8 +176,7 @@ test "history is static, live timers survive remount and motion state is bounded
     _ = s.observe(t.allocator, 2, false, true, 2, 0);
     const remount = s.observe(t.allocator, 2, false, true, 5, 0);
     try t.expectEqual(@as(?u64, 3000), remount.elapsed(5));
-    const settled = s.observe(t.allocator, 2, true, false, 6, 0);
-    try t.expectEqual(@as(f32, 1), settled.wash(6, true));
+    _ = s.observe(t.allocator, 2, true, false, 6, 0);
     for (3..max_rows + 20) |i| _ = s.observe(t.allocator, @intCast(i), false, true, 10, 0);
     const retained = s.rows.get(3).?.reveal;
     for (3..max_rows + 20) |i| _ = s.observe(t.allocator, @intCast(i), false, true, 10.1, 0);

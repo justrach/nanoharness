@@ -9,17 +9,17 @@
         "shell": "#100f0e",
         "raised": "#1a1816",
         "card": "#1a1816",
-        "text": "#faf8f3",
+        "text": "#e6e1d8",
         "textMuted": "#b4a99f",
-        "textFaint": "#b4a99f",
-        "hover": "#443424",
-        "border": "#634e48",
-        "borderStrong": "#7f6e69",
+        "textFaint": "#9e948a",
+        "hover": "#30271e",
+        "border": "#524b45",
+        "borderStrong": "#6e655e",
         "danger": "#b98086",
         "dangerMuted": "#c7969b",
         "warning": "#c5b59b",
         "success": "#8ec3c5",
-        "solid": "#faf8f3",
+        "solid": "#e6e1d8",
         "onSolid": "#000000",
         "diffAdd": "#8ec3c5",
         "diffDelete": "#b98086"
@@ -41,7 +41,7 @@
         "#ed8723",
         "#ede1fd",
         "#bbe0e0",
-        "#faf8f3",
+        "#e6e1d8",
         "#b4a99f",
         "#c7969b",
         "#a7ccce",
@@ -49,7 +49,7 @@
         "#f6bd8c",
         "#edf2ff",
         "#b5cce4",
-        "#faf8f3"
+        "#f0ece5"
       ]
     },
     {

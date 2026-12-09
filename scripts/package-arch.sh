@@ -6,7 +6,7 @@
 # Reuses the binary package-linux.sh already built; builds only if missing.
 #
 # Usage: scripts/package-arch.sh
-# Env:   PROFILE=debug to package target/debug/harness, release for
+# Env:   PROFILE=debug to package target/debug/harness-engine, release for
 #        target/release; default headless (smaller shipped engine).
 #        BIN=<path> override the binary (dry-run/testing).
 #        NFPM_ARCH=amd64|arm64 override the package arch (default: uname -m).
@@ -26,7 +26,8 @@ if [[ ! -x "$BIN" ]]; then
   if [[ "$PROFILE" == "debug" ]]; then
     cargo build -p harness-engine --bin harness-engine
   else
-    cargo build --profile "$PROFILE" -p harness-engine --bin harness-engine
+    # Strip this machine's paths from the engine (scripts/cargo-remap-paths.sh).
+    cargo build --config "$("$ROOT/scripts/cargo-remap-paths.sh")" --profile "$PROFILE" -p harness-engine --bin harness-engine
   fi
   BIN="$ROOT/target/$PROFILE/harness-engine"
 fi

@@ -1550,7 +1550,7 @@ fn expandedLines(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, l
 
 fn expandedLinesWith(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, l: Look, lit: bool, hovered: bool, mark_state: session_state.State, space: ?workspace.Space, time: ?[]const u8) void {
     const inner = widthOf(a) - 16 - 16;
-    const subline = k.subline;
+    const subline = sublineInk(k, lit);
     var archive = false;
     if (l.label) {
         const line = ui.div(c).row().wFull().gap(8).itemsCenter();
@@ -1561,7 +1561,7 @@ fn expandedLinesWith(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Cha
             defer t.end();
             kit.fadeText(c, folderLabelWith(c, a, ch, space), .{ .size = 11, .line_height = 14, .color = subline }, inner - 8 - corner_w);
         }
-        archive = cornerWith(c, a, k, ch, hovered, k.subline, mark_state, time);
+        archive = cornerWith(c, a, k, ch, hovered, subline, mark_state, time);
     }
     {
         const line = ui.div(c).row().wFull().gap(8).itemsCenter();
@@ -1575,7 +1575,7 @@ fn expandedLinesWith(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Cha
             defer t.end();
             kit.fadeText(c, chatLabel(ch), kit.style(c, 13, 17, .{ .color = tc }), inner - marks_w - corner_w);
         }
-        if (!l.label) archive = cornerWith(c, a, k, ch, hovered, k.subline, mark_state, time);
+        if (!l.label) archive = cornerWith(c, a, k, ch, hovered, subline, mark_state, time);
     }
     if (l.branch) if (ch.branch) |b| {
         const line = ui.div(c).row().wFull().gap(4).itemsCenter();
@@ -1601,6 +1601,14 @@ fn cornerWidthWith(c: *ui.Context, a: *const App, ch: workspace.Chat, hovered: b
 /// 45-second status expires, including while a different pane is active.
 pub fn rowMark(a: *const App, ch: workspace.Chat) session_state.State {
     return session_state.of(ch, workspace.sessionOf(a.sessions.items, ch.id), a.sessions.outcomes.evidence(ch.id), @import("app_question.zig").needsInput(a, ch.id), a.optimistic.isStopping(ch.id), a.nowMs());
+}
+
+/// A row's secondary words (how long ago, the project, the branch).
+/// `subline` is half the muted ink laid over the shell, so it only reads
+/// on the bare shell; a lit row's fill takes the faint text role, which
+/// Codegraff Dark keeps at 4.5:1 on its selected and hovered fills.
+pub fn sublineInk(k: theme.Colors, lit: bool) ui.Color {
+    return if (lit) k.faint else k.subline;
 }
 
 /// The expanded row's corner glyph slot.
@@ -1758,7 +1766,7 @@ fn compactSearchRow(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat
                 defer b.end();
                 icons.icon(c, .@"remote-server", 13, k.muted.alpha(0.5), 0);
             }
-            ui.text(c, time, .{ .size = 11, .color = k.subline });
+            ui.text(c, time, .{ .size = 11, .color = sublineInk(k, o.lit) });
         }
     }
     if (archive) {
@@ -1887,7 +1895,7 @@ fn sessionRowWith(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, 
             }
             const tm = ui.div(c).row().pl(4);
             defer tm.end();
-            ui.text(c, time, .{ .size = 11, .tabular = true, .color = k.subline });
+            ui.text(c, time, .{ .size = 11, .tabular = true, .color = sublineInk(k, selected) });
         }
     } else if (!l.compact) {
         expandedLinesWith(c, a, k, ch, l, selected or hovered, hovered, mark_state, sp, time);
@@ -1934,7 +1942,7 @@ fn sessionRowWith(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, 
                 }
                 icons.icon(c, .@"more-horizontal", 13, k.muted, 0);
             } else {
-                ui.text(c, time, .{ .size = 11, .tabular = true, .color = k.subline });
+                ui.text(c, time, .{ .size = 11, .tabular = true, .color = sublineInk(k, selected) });
             }
         }
     }

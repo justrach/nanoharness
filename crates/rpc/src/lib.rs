@@ -70,6 +70,20 @@ pub mod methods {
     pub const GET_NATIVE_FLINT_STATUS: &str = "GetNativeFlintStatus";
     pub const START_NATIVE_FLINT: &str = "StartNativeFlint";
     pub const STOP_NATIVE_FLINT: &str = "StopNativeFlint";
+    /// On-device dictation model lifecycle & audio transcription
+    /// (ControlRpc, relay-forwardable to an Apple Silicon Mac host).
+    pub const GET_DICTATION_STATUS: &str = "GetDictationStatus";
+    pub const DOWNLOAD_DICTATION_MODEL: &str = "DownloadDictationModel";
+    pub const CANCEL_DICTATION_DOWNLOAD: &str = "CancelDictationDownload";
+    pub const REMOVE_DICTATION_MODEL: &str = "RemoveDictationModel";
+    pub const STAGE_AUDIO_CHUNK: &str = "StageAudioChunk";
+    pub const TRANSCRIBE_AUDIO: &str = "TranscribeAudio";
+    /// A local model's in-app weights download: start (also resume and
+    /// retry), pause, cancel. Each takes `{ modelKind }` and replies with the
+    /// native status, whose `downloads` carries the progress.
+    pub const START_NATIVE_MODEL_DOWNLOAD: &str = "StartNativeModelDownload";
+    pub const PAUSE_NATIVE_MODEL_DOWNLOAD: &str = "PauseNativeModelDownload";
+    pub const CANCEL_NATIVE_MODEL_DOWNLOAD: &str = "CancelNativeModelDownload";
     /// Keep the device awake while its agents work. Replies
     /// `{ enabled, supported }`; `supported: false` where the engine cannot
     /// hold a sleep assertion (clients hide the setting there).
@@ -296,6 +310,10 @@ pub mod methods {
     pub const WATCH_WORKSPACE_FILES: &str = "WatchWorkspaceFiles";
     pub const CREATE_WORKTREE: &str = "CreateWorktree";
     pub const DELETE_WORKTREE: &str = "DeleteWorktree";
+    /// Remove build output from idle engine-created worktrees (and empty
+    /// unused shared Zig caches). `{ dryRun? }` → `WorktreeCacheSweep`.
+    /// Local only: never served over the relay.
+    pub const SWEEP_WORKTREE_CACHES: &str = "SweepWorktreeCaches";
     /// Land, archive or remove the Graff-owned worktree a chat runs in.
     /// `{ chatId, action: "merge"|"archive"|"remove"|"discard" }` →
     /// `{ outcome: "done"|"kept"|"failed", message }`; on "done" the chat
@@ -375,6 +393,18 @@ pub mod methods {
     pub const MCP_APP_LIST: &str = "McpAppList";
     pub const MCP_APP_FETCH_RESOURCE: &str = "McpAppFetchResource";
     pub const MCP_APP_CALL_TOOL: &str = "McpAppCallTool";
+    /// Settings › MCP servers › Add server and each row's Remove
+    /// (`protocol/desktop/mcp-add.json`). `PreviewMcpServer { text, name?,
+    /// scope, cwd? }` reads a paste and replies with a masked preview and its
+    /// `previewId`, or `{ problem }`; `AddMcpServer { previewId }` writes
+    /// exactly that preview and replies with its rows; `RemoveMcpServer {
+    /// name, scope, cwd? }` deletes one server and replies with the whole list
+    /// after. The person's own app only: refused on `McpScopedRpc` (an
+    /// agent never adds or removes a server) and never relay-forwarded (a
+    /// paste carries secrets).
+    pub const PREVIEW_MCP_SERVER: &str = "PreviewMcpServer";
+    pub const ADD_MCP_SERVER: &str = "AddMcpServer";
+    pub const REMOVE_MCP_SERVER: &str = "RemoveMcpServer";
     // graff's Bots on a device (`graff bot --user …`): standing roles with
     // their own memory and routines; per-device like the MCP servers.
     pub const BOTS_STATE: &str = "BotsState";

@@ -130,15 +130,18 @@ pub fn snapOverlayActive() bool {
     return snap_overlay != null;
 }
 
-/// Codegraff Dark ships a 2px opaque caret ring. A snap overlay can pin another width.
+/// Every bundled theme focuses the composer with the same calm 1px edge,
+/// the caret colour at 55%. A snap overlay can pin another width.
 pub fn composerFocusRingPx(k: theme.Colors) f32 {
+    _ = k;
     if (snap_overlay != null) return snap_focus_ring_px;
-    return if (k.dark and k.is_warm_harp) 2 else 1;
+    return 1;
 }
 
 pub fn composerFocusOpaque(k: theme.Colors) bool {
+    _ = k;
     if (snap_overlay != null) return snap_focus_opaque;
-    return k.dark and k.is_warm_harp;
+    return false;
 }
 
 pub fn find(id: []const u8) ?*const Variant {
@@ -449,11 +452,13 @@ test "Codegraff Dark is Flame robin orange on true black and the default dark" {
     try testing.expect(same(dark.colors.shell, .hex(0x100f0e)));
     try testing.expectEqual(dark.colors.shell, dark.colors.sidebar);
     try testing.expect(same(dark.colors.raised, .hex(0x1a1816)));
-    try testing.expect(same(dark.colors.active, .hex(0x443424)));
-    try testing.expect(same(dark.colors.hover, .hex(0x443424)));
-    try testing.expect(same(dark.colors.border, .hex(0x634e48)));
-    try testing.expect(same(dark.colors.text, .hex(0xfaf8f3)));
+    try testing.expect(same(dark.colors.active, .hex(0x30271e)));
+    try testing.expect(same(dark.colors.hover, .hex(0x30271e)));
+    try testing.expect(same(dark.colors.border, .hex(0x524b45)));
+    try testing.expect(same(dark.colors.border_strong, .hex(0x6e655e)));
+    try testing.expect(same(dark.colors.text, .hex(0xe6e1d8)));
     try testing.expect(same(dark.colors.muted, .hex(0xb4a99f)));
+    try testing.expect(same(dark.colors.faint, .hex(0x9e948a)));
     try testing.expect(same(dark.colors.accent, .hex(0xed8723)));
     try testing.expect(same(dark.colors.caret, .hex(0xf78b2c)));
     try testing.expect(!same(dark.colors.caret, dark.colors.accent));
@@ -471,8 +476,10 @@ test "Codegraff Dark is Flame robin orange on true black and the default dark" {
     try testing.expect(!same(dark.colors.accent, light.colors.accent));
     try testing.expect(!same(dark.colors.syntax.keyword, dark.colors.accent));
     try testing.expect(!same(light.colors.syntax.keyword, light.colors.accent));
-    try testing.expectEqual(@as(f32, 2), composerFocusRingPx(dark.colors));
-    try testing.expect(composerFocusOpaque(dark.colors));
+    // A calm focus edge: the shared 1px hairline in the caret colour at
+    // 55%, not a 2px opaque ring.
+    try testing.expectEqual(@as(f32, 1), composerFocusRingPx(dark.colors));
+    try testing.expect(!composerFocusOpaque(dark.colors));
     const t = @import("theme.zig");
     const text_c = t.contrast(dark.colors.text, dark.colors.background);
     const muted_c = t.contrast(dark.colors.muted, dark.colors.background);
@@ -484,10 +491,47 @@ test "Codegraff Dark is Flame robin orange on true black and the default dark" {
     try testing.expect(chip_c >= 9);
     try testing.expect(ring_c >= 3);
     try testing.expect(border_c >= 2.4);
+    // Body text no longer glares: at most 17:1 on true black and 14:1 on
+    // the raised content plane (the old #FAF8F3 was 19.8:1 and 16.7:1).
+    try testing.expect(text_c <= 17);
+    try testing.expect(t.contrast(dark.colors.text, dark.colors.raised) <= 14);
+    // Three text tiers: faint is its own step below muted, and still
+    // reads at 4.5:1 on every ground it is drawn on, the selected and
+    // hovered rows included.
+    try testing.expect(!same(dark.colors.faint, dark.colors.muted));
+    try testing.expect(t.contrast(dark.colors.faint, dark.colors.background) < muted_c);
+    for ([_]Color{ dark.colors.background, dark.colors.shell, dark.colors.raised, dark.colors.hover, over(dark.colors.shell, dark.colors.selection), over(dark.colors.raised, dark.colors.selection) }) |ground|
+        try testing.expect(t.contrast(dark.colors.faint, ground) >= 4.5);
+    // The focused composer edge, as the GPU blends it, still stands out
+    // 3:1 from the plane inside it and the page around it.
+    const edge = @import("view_composer.zig").planeEdge(dark.colors, true);
+    try testing.expect(edge.a < 1);
+    try testing.expect(t.contrast(over(dark.colors.raised, edge), dark.colors.raised) >= 3);
+    try testing.expect(t.contrast(over(dark.colors.background, edge), dark.colors.background) >= 3);
+    // Hairlines stay quieter than the strong edge, which still bounds a
+    // control at 3:1 on the raised plane.
+    try testing.expect(t.contrast(dark.colors.border, dark.colors.raised) < t.contrast(dark.colors.border_strong, dark.colors.raised));
+    try testing.expect(t.contrast(dark.colors.border_strong, dark.colors.raised) >= 3);
+    // The active row is a calm wash: no brighter than a hovered row.
+    const black: Color = .hex(0x000000);
+    try testing.expect(t.contrast(over(dark.colors.shell, dark.colors.selection), black) <= t.contrast(dark.colors.hover, black) + 0.05);
     const sel = over(dark.colors.background, dark.colors.selection);
     try testing.expect(t.contrast(dark.colors.text, sel) >= 9);
     try testing.expectEqual(dark.colors.selection, dark.colors.selected);
     try testing.expect(t.contrast(.hex(0x000000), dark.colors.accent) >= 8);
+}
+
+test "Codegraff Dark's lit sidebar row keeps its time readable on the row's fill" {
+    const t = @import("theme.zig");
+    const k = (find("codegraff-dark") orelse return error.Missing).colors;
+    const sidebar = @import("view_sidebar.zig");
+    const selected = over(k.shell, k.selected);
+    // The shell-baked subline all but vanished on the selected wash.
+    try testing.expect(t.contrast(k.subline, selected) < 3);
+    try testing.expect(t.contrast(sidebar.sublineInk(k, true), selected) >= 4.5);
+    try testing.expect(t.contrast(sidebar.sublineInk(k, true), k.hover) >= 4.5);
+    try testing.expect(t.contrast(k.text, selected) >= 7);
+    try testing.expectEqual(k.subline, sidebar.sublineInk(k, false));
 }
 
 test "every bundled theme has a tinted selection wash and Light's text stays readable on it" {
@@ -554,7 +598,7 @@ test "a custom theme from the library joins the built-ins, its words made readab
     for ([_][2][]const u8{
         .{ "\"id\":\"codegraff-dark\"", "\"id\":\"custom-dim-dark\"" },
         .{ "\"name\":\"Codegraff Dark\"", "\"name\":\"Dim Dark\"" },
-        .{ "\"text\":\"#FAF8F3\"", "\"text\":\"#3a3a3a\"" },
+        .{ "\"text\":\"#E6E1D8\"", "\"text\":\"#3a3a3a\"" },
     }) |r| {
         const at = std.mem.indexOf(u8, edited.items, r[0]) orelse return error.NoField;
         try edited.replaceRange(testing.allocator, at, r[0].len, r[1]);

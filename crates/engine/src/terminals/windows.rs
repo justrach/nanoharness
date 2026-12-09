@@ -9,15 +9,25 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
 use std::sync::{Arc, Mutex};
 
 use portable_pty::{Child, ChildKiller, CommandBuilder, ExitStatus, MasterPty, PtySize};
-use windows_sys::Win32::Foundation::{INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT};
+use windows_sys::Win32::Foundation::{
+    ERROR_ALREADY_EXISTS, ERROR_INVALID_PARAMETER, INVALID_HANDLE_VALUE, LocalFree, STILL_ACTIVE,
+    WAIT_OBJECT_0, WAIT_TIMEOUT,
+};
+use windows_sys::Win32::Globalization::GetOEMCP;
+use windows_sys::Win32::Security::Authorization::{
+    ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+};
+use windows_sys::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
+use windows_sys::Win32::Storage::FileSystem::CreateDirectoryW;
 use windows_sys::Win32::System::Console::{
     COORD, ClosePseudoConsole, CreatePseudoConsole, HPCON, ResizePseudoConsole,
 };
 use windows_sys::Win32::System::Pipes::CreatePipe;
 use windows_sys::Win32::System::Threading::{
     CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessW, EXTENDED_STARTUPINFO_PRESENT,
-    GetExitCodeProcess, INFINITE, PROCESS_INFORMATION, ResumeThread, STARTF_USESTDHANDLES,
-    STARTUPINFOEXW, WaitForSingleObject,
+    GetExitCodeProcess, INFINITE, OpenProcess, PROCESS_INFORMATION,
+    PROCESS_QUERY_LIMITED_INFORMATION, ResumeThread, STARTF_USESTDHANDLES, STARTUPINFOEXW,
+    WaitForSingleObject,
 };
 use harness_adapters::windows_process::{Attributes, Job};
 
@@ -285,11 +295,109 @@ mod resolution_tests {
     }
 }
 
+/// The code page a new console starts in, which cmd.exe reads batch files in.
+pub(super) fn console_code_page() -> u32 {
+    // SAFETY: no arguments; reads a system setting.
+    unsafe { GetOEMCP() }
+}
+
+/// Whether `pid` names a running process. Unknown answers count as running,
+/// so a caller only ever keeps something it could have removed.
+pub(super) fn process_is_alive(pid: u32) -> bool {
+    // SAFETY: plain query; a returned handle is owned below.
+    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if handle.is_null() {
+        // No such process; anything else (access denied) means it exists.
+        return io::Error::last_os_error().raw_os_error() != Some(ERROR_INVALID_PARAMETER as i32);
+    }
+    // SAFETY: OpenProcess returned a new handle we now own.
+    let handle = unsafe { OwnedHandle::from_raw_handle(handle) };
+    let mut code = 0;
+    // SAFETY: valid process handle and output pointer.
+    let queried = unsafe { GetExitCodeProcess(handle.as_raw_handle(), &mut code) } != 0;
+    !queried || code == STILL_ACTIVE as u32
+}
+
+/// A directory only its owner (and SYSTEM) can open, with a random name that
+/// carries this engine's pid (see `staging::sweep_stale_script_dirs`). It is
+/// created with its access list in place, so there is no window in which the
+/// parent's (possibly shared) permissions apply, and it never reuses a name.
+/// Dropping it removes the directory and everything in it.
+pub(super) struct PrivateDir(std::path::PathBuf);
+
+impl PrivateDir {
+    pub(super) fn create(parent: &std::path::Path) -> io::Result<Self> {
+        // Protected DACL: inherit nothing; full control for the owner and SYSTEM,
+        // inherited by every file created inside.
+        let sddl = wide(OsStr::new("D:P(A;OICI;FA;;;OW)(A;OICI;FA;;;SY)"))?;
+        let mut descriptor: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+        // SAFETY: NUL-terminated input and a valid output pointer.
+        if unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                sddl.as_ptr(),
+                SDDL_REVISION_1,
+                &mut descriptor,
+                std::ptr::null_mut(),
+            )
+        } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        struct Descriptor(PSECURITY_DESCRIPTOR);
+        impl Drop for Descriptor {
+            fn drop(&mut self) {
+                // SAFETY: allocated by ConvertStringSecurityDescriptor...W.
+                unsafe { LocalFree(self.0) };
+            }
+        }
+        let descriptor = Descriptor(descriptor);
+        let attributes = SECURITY_ATTRIBUTES {
+            nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: descriptor.0,
+            bInheritHandle: 0,
+        };
+        for _ in 0..8 {
+            let path = parent.join(format!(
+                "{}{}-{}",
+                super::staging::SCRIPT_DIR_PREFIX,
+                std::process::id(),
+                uuid::Uuid::new_v4().simple()
+            ));
+            let name = wide(path.as_os_str())?;
+            // SAFETY: NUL-terminated path; attributes outlive the call.
+            if unsafe { CreateDirectoryW(name.as_ptr(), &attributes) } != 0 {
+                return Ok(Self(path));
+            }
+            let err = io::Error::last_os_error();
+            if err.raw_os_error() != Some(ERROR_ALREADY_EXISTS as i32) {
+                return Err(err);
+            }
+        }
+        Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "could not create a private script directory",
+        ))
+    }
+
+    pub(super) fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+impl Drop for PrivateDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// `arguments` is appended to the command line after the quoted executable,
+/// exactly as given (fixed text from `staging`, never user input).
 pub(super) fn open(
     shell: &str,
     cwd: &str,
     size: PtySize,
     overrides: &std::collections::HashMap<String, String>,
+    arguments: Option<&str>,
 ) -> anyhow::Result<(Box<dyn MasterPty + Send>, Box<dyn Child + Send + Sync>)> {
     // Only an executable name is accepted, matching Terminals::open_with_shell.
     // Quotes cannot occur in a Windows file name; reject instead of interpreting.
@@ -301,7 +409,13 @@ pub(super) fn open(
     let executable = wide(executable.as_os_str())?;
     let mut command = vec![b'"' as u16];
     command.extend_from_slice(&executable[..executable.len() - 1]);
-    command.extend([b'"' as u16, 0]);
+    command.push(b'"' as u16);
+    if let Some(arguments) = arguments {
+        anyhow::ensure!(!arguments.contains('\0'), "invalid shell arguments");
+        command.push(b' ' as u16);
+        command.extend(arguments.encode_utf16());
+    }
+    command.push(0);
     let cwd = wide(OsStr::new(cwd))?;
     let mut environment = std::collections::BTreeMap::new();
     let env_key = |key: &OsStr| -> OsString {

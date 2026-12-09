@@ -1508,6 +1508,24 @@ fn trailing(c: *ui.Context, a: *App, k: theme.Colors) void {
     defer bar.end();
     const sandbox = @import("view_sandbox_strip.zig");
     if (sandbox.toolbarVisible(a)) sandbox.toolbar(c, a, k);
+    const previews = @import("app_previews.zig");
+    if (previews.topbarVisible(a)) {
+        const svc = a.previews.services[0];
+        var lbl_buf: [160]u8 = undefined;
+        const tip_lbl = c.print("Open live preview ({s})", .{previews.formatLabel(&lbl_buf, svc)});
+        ui.key(c, "topbar-live-preview");
+        const pill = @import("view_tooltip.zig").on(
+            ui.div(c).row().size(previews.topbar_width, 28).px(8).gap(5).itemsCenter().center().rounded(7)
+                .bg(k.accent.alpha(0.10)).border(k.accent.alpha(0.32)).borderW(1).hover(k.accent.alpha(0.18)).control(),
+            k,
+            .{ .text = tip_lbl, .delay = @import("view_tooltip.zig").delayFor(.title_bar) },
+        );
+        c.addA11y(pill.index, .button, "Open live preview", tip_lbl, false, false);
+        ui.div(c).size(6, 6).roundedFull().bg(k.success).end();
+        ui.text(c, c.print(":{d}", .{svc.port}), .{ .size = 11.5, .weight = .medium, .tabular = true, .color = k.text });
+        if (pill.clicked()) _ = previews.openFirst(a);
+        pill.end();
+    }
     if (uw > 0) vu.topbarUpdatesButton(c, a, k);
 
     const tip = @import("view_tooltip.zig");

@@ -1,6 +1,7 @@
 //! Verified provider/model switching for resumed macOS chats.
 use super::{
-    graff_models::verify_resumed_model, request_draining_for_session, scan_available_commands,
+    graff_models::{canonical_provider, verify_resumed_model},
+    request_draining_for_session, scan_available_commands,
 };
 use crate::HarnessError;
 use crate::jsonrpc::{Incoming, RpcClient};
@@ -39,21 +40,15 @@ pub(super) async fn ensure_resumed_model(
             "Invalid graff provider/model selection".into(),
         ));
     }
-    let offered = catalog
-        .get("models")
-        .and_then(Value::as_array)
-        .is_some_and(|models| {
-            models.iter().any(|row| {
-                row["provider"].as_str() == Some(provider)
-                    && row["name"].as_str() == Some(model)
-                    && row["authenticated"] == true
-            })
-        });
-    if !offered {
+    // A chat saved on graff's `codex` alias resumes on its canonical route.
+    let provider = canonical_provider(provider);
+    let canonical = format!("{provider}/{model}");
+    let requested = canonical.as_str();
+    let Some(route) = offered_route(&catalog, provider, model) else {
         return Err(HarnessError::Protocol(format!(
             "graff cannot switch to {requested}: sign in to that connection and refresh its models before retrying"
         )));
-    }
+    };
     let mismatch = match verify_resumed_model(&catalog, requested) {
         Ok(()) => return Ok(()),
         Err(error) => error,
@@ -70,7 +65,7 @@ pub(super) async fn ensure_resumed_model(
     }
     let response = request_draining_for_session(
         client, incoming, "session/prompt",
-        json!({"sessionId":session_id,"prompt":[{"type":"text","text":format!("/model {provider} {model}")}]}),
+        json!({"sessionId":session_id,"prompt":[{"type":"text","text":format!("/model {route} {model}")}]}),
         Some(session_id),
     ).await?;
     if response["stopReason"] != "end_turn" {
@@ -89,13 +84,7 @@ pub(super) async fn ensure_resumed_model(
     .await?;
     retain_session_metadata(session, &confirmed);
     verify_resumed_model(&confirmed, requested)?;
-    if !confirmed["models"].as_array().is_some_and(|rows| {
-        rows.iter().any(|row| {
-            row["provider"].as_str() == Some(provider)
-                && row["name"].as_str() == Some(model)
-                && row["authenticated"] == true
-        })
-    }) {
+    if offered_route(&confirmed, provider, model).is_none() {
         return Err(HarnessError::Protocol(format!(
             "graff no longer offers an authenticated connection for {requested}; your message was not sent"
         )));
@@ -103,10 +92,72 @@ pub(super) async fn ensure_resumed_model(
     Ok(())
 }
 
+/// The provider id graff itself lists for an authenticated `provider/model`
+/// row, compared by canonical route. A row under the canonical id wins over
+/// an older graff's alias row (`codex`), so the switch names what graff offers.
+fn offered_route<'a>(catalog: &'a Value, provider: &str, model: &str) -> Option<&'a str> {
+    let mut found = None;
+    for row in catalog.get("models")?.as_array()? {
+        let Some(route) = row["provider"].as_str() else {
+            continue;
+        };
+        if canonical_provider(route) != provider
+            || row["name"].as_str() != Some(model)
+            || row["authenticated"] != true
+        {
+            continue;
+        }
+        if route == provider {
+            return Some(route);
+        }
+        found.get_or_insert(route);
+    }
+    found
+}
+
 fn retain_session_metadata(session: &mut Value, response: &Value) {
     for key in ["configOptions", "availableCommands"] {
         if response[key].is_array() {
             session[key] = response[key].clone();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn offered_route_matches_the_alias_by_canonical_provider() {
+        let current = json!({"models": [
+            {"provider": "chatgpt-new", "name": "gpt-6-sol", "authenticated": true},
+            {"provider": "openai", "name": "gpt-6-sol", "authenticated": false}
+        ]});
+        assert_eq!(
+            offered_route(&current, "chatgpt-new", "gpt-6-sol"),
+            Some("chatgpt-new")
+        );
+        assert_eq!(offered_route(&current, "openai", "gpt-6-sol"), None);
+        assert_eq!(offered_route(&current, "chatgpt-new", "gpt-6-astra"), None);
+        // An older graff lists the plan as `codex`, alone or beside the new id.
+        let older = json!({"models": [
+            {"provider": "codex", "name": "gpt-6-sol", "authenticated": true}
+        ]});
+        assert_eq!(
+            offered_route(&older, "chatgpt-new", "gpt-6-sol"),
+            Some("codex")
+        );
+        let both = json!({"models": [
+            {"provider": "codex", "name": "gpt-6-sol", "authenticated": true},
+            {"provider": "chatgpt-new", "name": "gpt-6-sol", "authenticated": true}
+        ]});
+        assert_eq!(
+            offered_route(&both, "chatgpt-new", "gpt-6-sol"),
+            Some("chatgpt-new")
+        );
+        let signed_out = json!({"models": [
+            {"provider": "codex", "name": "gpt-6-sol", "authenticated": false}
+        ]});
+        assert_eq!(offered_route(&signed_out, "chatgpt-new", "gpt-6-sol"), None);
     }
 }

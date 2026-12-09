@@ -140,6 +140,9 @@ pub const Prefs = struct {
     star_banner_dismissed: bool = false,
     /// The GitHub list's charts, folded under its summary line until opened.
     github_charts_expanded: bool = false,
+    /// Settings › Agents › On-device dictation: the mic dictates on this
+    /// Mac (Apple Silicon) once its speech model is installed.
+    local_dictation: bool = false,
 };
 
 /// One of `Prefs`'s switches.
@@ -177,6 +180,7 @@ pub const Flag = enum {
     restart_to_install_updates,
     star_banner_dismissed,
     github_charts_expanded,
+    local_dictation,
 };
 
 /// Settings › Appearance's "Reduce motion", as saved in `reduceMotion`.
@@ -483,6 +487,8 @@ pub const Store = struct {
     /// The GPUI app's `openTabs`: chats opened as tabs, in visual order.
     open_tabs: std.ArrayList([]const u8) = .empty,
     doc_arena: ?std.heap.ArenaAllocator = null,
+    /// Saved `dictationProvider` key (`"parakeet"`, `"cohere"`, or `"codex"`), or null if unchosen.
+    dictation_provider: ?[]const u8 = null,
     /// The file wasn't there to read: a first run (view_setup.zig).
     fresh: bool = false,
 
@@ -583,6 +589,17 @@ pub const Store = struct {
     pub fn setBackdropOpacity(s: *Store, alpha: f64) void {
         const clamped = if (std.math.isFinite(alpha)) std.math.clamp(alpha, 0.15, 1.0) else 0.72;
         s.setNumber("customThemeOpacity", clamped);
+    }
+
+    /// Saved dictation provider (`"parakeet"`, `"cohere"`, or `"codex"`), if explicitly chosen.
+    pub fn dictationProvider(s: *const Store) ?[]const u8 {
+        return s.dictation_provider orelse s.text("dictationProvider");
+    }
+
+    /// Persists the dictation provider (`"parakeet"`, `"cohere"`, or `"codex"`).
+    pub fn setDictationProvider(s: *Store, provider: []const u8) void {
+        s.setText("dictationProvider", provider);
+        s.dictation_provider = s.text("dictationProvider");
     }
 
     pub fn setText(s: *Store, key: []const u8, value: []const u8) void {
@@ -898,6 +915,9 @@ pub const Store = struct {
             .string, .integer, .float => s.remember(e.key_ptr.*, e.value_ptr.*),
             else => {},
         };
+        s.dictation_provider = null;
+        _ = s.doc.orderedRemove("dictationProvider");
+        if (o.get("dictationProvider")) |v| if (v == .string) s.remember("dictationProvider", v);
         // Pre-GPT-6.0+ files wrote `"followUpBehavior": "queue"` as the
         // struct default; drop that unchosen default so Codex / GPT-6.0+
         // models steer by default until the user picks a mode explicitly.

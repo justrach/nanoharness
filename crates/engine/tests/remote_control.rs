@@ -856,6 +856,7 @@ async fn sandbox_runtime_admits_remote_commands_and_relay_actions_while_blocking
         methods::SET_E2EE,
         methods::APPROVE_REMOTE_ACTION,
         methods::DENY_REMOTE_ACTION,
+        methods::SWEEP_WORKTREE_CACHES,
     ] {
         let err = stub_relay
             .call(method, json!({ "relayDeviceId": "mac-client" }))

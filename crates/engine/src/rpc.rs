@@ -844,6 +844,60 @@ struct McpServerActionParams {
     name: Option<String>,
 }
 
+/// No `Debug`: `text` is a paste that may hold secrets, and nothing here
+/// may print it.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PreviewMcpServerParams {
+    text: String,
+    /// The person's name for a paste of one server.
+    #[serde(default)]
+    name: Option<String>,
+    scope: harness_proto::mcp_paste::McpServerScope,
+    /// The page's project: where a project-level server is saved, and whose
+    /// servers count for names in use.
+    #[serde(default)]
+    cwd: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AddMcpServerParams {
+    preview_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RemoveMcpServerParams {
+    name: String,
+    scope: harness_proto::mcp_paste::McpServerScope,
+    #[serde(default)]
+    cwd: Option<String>,
+}
+
+/// Params for `PreviewMcpServer`, `AddMcpServer` and `RemoveMcpServer`. A
+/// refusal names the method and the shape it wants, never serde's words,
+/// which quote the value they couldn't read (a paste's secret among them),
+/// and the page shows the error as it is.
+fn mcp_add_params<T: serde::de::DeserializeOwned>(
+    method: &str,
+    params: serde_json::Value,
+) -> Result<T, RpcError> {
+    serde_json::from_value(params).map_err(|_| {
+        let shape = match method {
+            methods::PREVIEW_MCP_SERVER => {
+                r#"{ "text": string, "scope": "project" | "user", "name"?: string, "cwd"?: string }"#
+            }
+            methods::ADD_MCP_SERVER => r#"{ "previewId": string }"#,
+            methods::REMOVE_MCP_SERVER => {
+                r#"{ "name": string, "scope": "project" | "user", "cwd"?: string }"#
+            }
+            _ => "its own params",
+        };
+        RpcError::BadParams(format!("{method} takes {shape}."))
+    })
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct McpAppListParams {
@@ -1081,7 +1135,10 @@ pub struct EngineRpc {
     external_history: Option<crate::external_history::ExternalHistory>,
     local_usage_scan: std::sync::Arc<tokio::sync::Semaphore>,
     flint: Option<std::sync::Arc<crate::flint::FlintManager>>,
+    dictation: Option<std::sync::Arc<crate::dictation::DictationManager>>,
     engine_info: EngineInfo,
+    /// Settings › MCP servers' unconfirmed Add previews, by id (memory only).
+    mcp_adds: std::sync::Arc<crate::mcp_servers::PendingAdds>,
 }
 
 impl EngineRpc {
@@ -1132,7 +1189,9 @@ impl EngineRpc {
             external_history: None,
             local_usage_scan: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
             flint: None,
+            dictation: None,
             engine_info,
+            mcp_adds: std::sync::Arc::new(crate::mcp_servers::PendingAdds::new()),
         }
     }
 
@@ -1153,6 +1212,14 @@ impl EngineRpc {
 
     pub fn with_flint(mut self, flint: std::sync::Arc<crate::flint::FlintManager>) -> Self {
         self.flint = Some(flint);
+        self
+    }
+
+    pub fn with_dictation(
+        mut self,
+        dictation: std::sync::Arc<crate::dictation::DictationManager>,
+    ) -> Self {
+        self.dictation = Some(dictation);
         self
     }
 
@@ -1411,6 +1478,33 @@ impl EngineRpc {
             }
         }
         self.file_search_root(p).await
+    }
+
+    /// Remove build output from idle engine-created worktrees now. Kept off
+    /// the dispatcher's stack; the sweep itself runs on its own thread.
+    #[inline(never)]
+    fn sweep_worktree_caches(
+        &self,
+        params: serde_json::Value,
+    ) -> futures::future::BoxFuture<'_, Result<RpcReply, RpcError>> {
+        Box::pin(async move {
+            let p: harness_proto::SweepWorktreeCachesParams = if params.is_null() {
+                Default::default()
+            } else {
+                parse_params(params)?
+            };
+            let report = crate::worktree_caches::Sweeper::for_engine(
+                &self.repos,
+                self.sessions.clone(),
+                self.terminals.clone(),
+                self.previews.clone(),
+                self.workspace.clone(),
+            )
+            .sweep(p.dry_run)
+            .await
+            .map_err(|error| RpcError::Failed(error.to_string()))?;
+            RpcReply::value(&report)
+        })
     }
 
     /// Kept off the dispatcher's stack: `gh` runs three subprocesses here.
@@ -2062,8 +2156,13 @@ fn forward_deadline(method: &str) -> std::time::Duration {
         methods::RUN_BOT => Duration::from_secs(150),
         // A relayed sign-in finishes on the host after graff exchanges the code.
         methods::COMPLETE_AGENT_LOGIN => Duration::from_secs(120),
+        methods::TRANSCRIBE_AUDIO => Duration::from_secs(90),
         _ => Duration::from_secs(30),
     }
+}
+
+pub fn is_forwardable(method: &str) -> bool {
+    forwardable(method)
 }
 
 /// ControlRpc methods that honor `targetDeviceId` (feature-inventory §2.1). Extend this
@@ -2090,6 +2189,15 @@ fn forwardable(method: &str) -> bool {
             | methods::GET_NATIVE_FLINT_STATUS
             | methods::START_NATIVE_FLINT
             | methods::STOP_NATIVE_FLINT
+            | methods::GET_DICTATION_STATUS
+            | methods::DOWNLOAD_DICTATION_MODEL
+            | methods::CANCEL_DICTATION_DOWNLOAD
+            | methods::REMOVE_DICTATION_MODEL
+            | methods::STAGE_AUDIO_CHUNK
+            | methods::TRANSCRIBE_AUDIO
+            | methods::START_NATIVE_MODEL_DOWNLOAD
+            | methods::PAUSE_NATIVE_MODEL_DOWNLOAD
+            | methods::CANCEL_NATIVE_MODEL_DOWNLOAD
             | methods::GET_KEEP_AWAKE
             | methods::SET_KEEP_AWAKE
             | methods::SET_HARNESS_ENABLED
@@ -2624,6 +2732,9 @@ impl RpcService for EngineRpc {
         if method == methods::MERGE_CHANGE_REQUEST {
             return self.merge_change_request(params).await;
         }
+        if method == methods::SWEEP_WORKTREE_CACHES {
+            return self.sweep_worktree_caches(params).await;
+        }
         match method {
             methods::CODEGRAFF_SIGN_IN => {
                 let auth = crate::codegraff_auth::CodegraffAuth::shared(self.repos.data_dir());
@@ -2974,6 +3085,101 @@ impl RpcService for EngineRpc {
                     RpcError::Failed("Native Flint is unavailable on this engine".into())
                 })?;
                 RpcReply::value(&flint.stop())
+            }
+            methods::GET_DICTATION_STATUS => {
+                let dictation = self.dictation.as_ref().ok_or_else(|| {
+                    RpcError::Failed("Dictation is unavailable on this engine".into())
+                })?;
+                let p: crate::dictation::TargetDeviceParams = if params.is_null() {
+                    Default::default()
+                } else {
+                    parse_params(params)?
+                };
+                let status = dictation
+                    .status_for(p.model_id.as_deref())
+                    .await
+                    .map_err(RpcError::Failed)?;
+                RpcReply::value(&status)
+            }
+            methods::DOWNLOAD_DICTATION_MODEL => {
+                let dictation = self.dictation.as_ref().ok_or_else(|| {
+                    RpcError::Failed("Dictation is unavailable on this engine".into())
+                })?;
+                let p: crate::dictation::TargetDeviceParams = if params.is_null() {
+                    Default::default()
+                } else {
+                    parse_params(params)?
+                };
+                let status = dictation
+                    .start_download_for(p.model_id.as_deref())
+                    .await
+                    .map_err(RpcError::Failed)?;
+                RpcReply::value(&status)
+            }
+            methods::CANCEL_DICTATION_DOWNLOAD => {
+                let dictation = self.dictation.as_ref().ok_or_else(|| {
+                    RpcError::Failed("Dictation is unavailable on this engine".into())
+                })?;
+                let p: crate::dictation::TargetDeviceParams = if params.is_null() {
+                    Default::default()
+                } else {
+                    parse_params(params)?
+                };
+                let status = dictation
+                    .cancel_download_for(p.model_id.as_deref())
+                    .await
+                    .map_err(RpcError::Failed)?;
+                RpcReply::value(&status)
+            }
+            methods::REMOVE_DICTATION_MODEL => {
+                let dictation = self.dictation.as_ref().ok_or_else(|| {
+                    RpcError::Failed("Dictation is unavailable on this engine".into())
+                })?;
+                let p: crate::dictation::TargetDeviceParams = if params.is_null() {
+                    Default::default()
+                } else {
+                    parse_params(params)?
+                };
+                let status = dictation
+                    .remove_model_for(p.model_id.as_deref())
+                    .await
+                    .map_err(RpcError::Failed)?;
+                RpcReply::value(&status)
+            }
+            methods::STAGE_AUDIO_CHUNK => {
+                let dictation = self.dictation.as_ref().ok_or_else(|| {
+                    RpcError::Failed("Dictation is unavailable on this engine".into())
+                })?;
+                let p: crate::dictation::StageAudioChunkParams = parse_params(params)?;
+                let reply = dictation.stage_chunk(p).await.map_err(RpcError::Failed)?;
+                RpcReply::value(&reply)
+            }
+            methods::TRANSCRIBE_AUDIO => {
+                let dictation = self.dictation.as_ref().ok_or_else(|| {
+                    RpcError::Failed("Dictation is unavailable on this engine".into())
+                })?;
+                let p: crate::dictation::TranscribeAudioParams = parse_params(params)?;
+                let reply = dictation.transcribe(p).await.map_err(RpcError::Failed)?;
+                RpcReply::value(&reply)
+            }
+            methods::START_NATIVE_MODEL_DOWNLOAD
+            | methods::PAUSE_NATIVE_MODEL_DOWNLOAD
+            | methods::CANCEL_NATIVE_MODEL_DOWNLOAD => {
+                let flint = self.flint.as_ref().ok_or_else(|| {
+                    RpcError::Failed("Native Flint is unavailable on this engine".into())
+                })?;
+                let p: crate::flint::NativeModelDownloadParams = parse_params(params)?;
+                let status = match method {
+                    methods::START_NATIVE_MODEL_DOWNLOAD => {
+                        flint.start_model_download(p.model_kind)
+                    }
+                    methods::PAUSE_NATIVE_MODEL_DOWNLOAD => {
+                        flint.pause_model_download(p.model_kind)
+                    }
+                    _ => flint.cancel_model_download(p.model_kind),
+                }
+                .map_err(RpcError::Failed)?;
+                RpcReply::value(&status)
             }
             methods::SET_TITLE_SETTINGS => {
                 let p: crate::registry::TitleSettings = parse_params(params)?;
@@ -3412,39 +3618,48 @@ impl RpcService for EngineRpc {
                     items: &'a [harness_doc::QueuedMessage],
                     #[serde(rename = "pendingPrompts")]
                     pending_prompts: &'a [crate::doc_host::PendingPrompt],
+                    /// The host's outcome for recent answers and dismissals
+                    /// (protocol/desktop/question-outcomes.json). Clients that
+                    /// predate it ignore the field.
+                    commands: &'a [crate::doc_host::InputOutcome],
                 }
                 let p: ChatParams = parse_params(params)?;
                 // Opening a cold chat imports its whole doc; selecting a chat
                 // starts this watch alongside the transcript's, so keep that
                 // import off the async workers like the transcript path does.
                 let host = self.doc_host.clone();
-                let (rx, prompts) = rpc_blocking(move || {
+                let (rx, prompts, outcomes) = rpc_blocking(move || {
                     let handle = host.open(&p.chat_id).map_err(rpc_failed)?;
-                    // Prompts first: watch_queue's publish then fills both.
+                    // Prompts and outcomes first: watch_queue's publish then
+                    // fills all three.
                     let prompts = handle.watch_pending_prompts();
-                    Ok((handle.watch_queue(), prompts))
+                    let outcomes = handle.watch_input_outcomes();
+                    Ok((handle.watch_queue(), prompts, outcomes))
                 })
                 .await?;
                 Ok(RpcReply::StreamRaw(
                     futures::stream::unfold(
-                        (rx, prompts, true),
-                        |(mut rx, mut prompts, first)| async move {
+                        (rx, prompts, outcomes, true),
+                        |(mut rx, mut prompts, mut outcomes, first)| async move {
                             if !first {
                                 tokio::select! {
                                     changed = rx.changed() => changed.ok()?,
                                     changed = prompts.changed() => changed.ok()?,
+                                    changed = outcomes.changed() => changed.ok()?,
                                 }
                             }
                             let raw = {
                                 let items = rx.borrow_and_update();
                                 let pending = prompts.borrow_and_update();
+                                let commands = outcomes.borrow_and_update();
                                 serde_json::value::to_raw_value(&WatchQueueFrame {
                                     items: &items,
                                     pending_prompts: &pending,
+                                    commands: &commands,
                                 })
                                 .ok()?
                             };
-                            Some((raw, (rx, prompts, false)))
+                            Some((raw, (rx, prompts, outcomes, false)))
                         },
                     )
                     .boxed(),
@@ -5118,6 +5333,45 @@ impl RpcService for EngineRpc {
                 .map_err(|e| RpcError::Failed(e.to_string()))?;
                 RpcReply::value(&rows)
             }
+            // The person's own page only: none of the three is on an MCP
+            // token's allowlist or relay-forwardable, and none logs its
+            // params (a paste carries secrets).
+            methods::PREVIEW_MCP_SERVER => {
+                let p: PreviewMcpServerParams = mcp_add_params(method, params)?;
+                let home = self.agent_accounts.graff_home();
+                let reply = crate::mcp_servers::preview_add(
+                    &home,
+                    p.cwd.as_deref().map(std::path::Path::new),
+                    &p.text,
+                    p.name.as_deref(),
+                    p.scope,
+                    &self.mcp_adds,
+                )
+                .await
+                .map_err(|e| RpcError::Failed(e.to_string()))?;
+                RpcReply::value(&reply)
+            }
+            methods::ADD_MCP_SERVER => {
+                let p: AddMcpServerParams = mcp_add_params(method, params)?;
+                let home = self.agent_accounts.graff_home();
+                let rows = crate::mcp_servers::add(&home, &p.preview_id, &self.mcp_adds)
+                    .await
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                RpcReply::value(&rows)
+            }
+            methods::REMOVE_MCP_SERVER => {
+                let p: RemoveMcpServerParams = mcp_add_params(method, params)?;
+                let home = self.agent_accounts.graff_home();
+                let rows = crate::mcp_servers::remove(
+                    &home,
+                    p.cwd.as_deref().map(std::path::Path::new),
+                    &p.name,
+                    p.scope,
+                )
+                .await
+                .map_err(|e| RpcError::Failed(e.to_string()))?;
+                RpcReply::value(&rows)
+            }
             methods::MCP_APP_LIST => {
                 let p: McpAppListParams = parse_params(params)?;
                 let home = self.agent_accounts.graff_home();
@@ -6034,6 +6288,23 @@ mod tests {
             forward_deadline(methods::QUEUE_COMMAND),
             Duration::from_secs(30)
         );
+        assert_eq!(
+            forward_deadline(methods::TRANSCRIBE_AUDIO),
+            Duration::from_secs(90)
+        );
+        for method in [
+            methods::GET_DICTATION_STATUS,
+            methods::DOWNLOAD_DICTATION_MODEL,
+            methods::CANCEL_DICTATION_DOWNLOAD,
+            methods::REMOVE_DICTATION_MODEL,
+            methods::STAGE_AUDIO_CHUNK,
+        ] {
+            assert_eq!(
+                forward_deadline(method),
+                Duration::from_secs(30),
+                "{method}"
+            );
+        }
     }
 
     /// Simulator calls reach another computer only as device-addressed calls

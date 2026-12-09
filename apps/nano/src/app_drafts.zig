@@ -107,6 +107,7 @@ const testing = std.testing;
 test {
     _ = @import("tests_question_retention.zig");
     _ = @import("tests_engine_lifecycle_deep.zig");
+    _ = @import("tests_question_outcome.zig");
 }
 
 test "a projectless draft stays projectless when parked and restored" {

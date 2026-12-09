@@ -1,0 +1,54 @@
+{
+ "width": 1100,
+ "height": 720,
+ "dark": true,
+ "scale": 2,
+ "surface": "opaque",
+ "workspaceScope": "local",
+ "transcriptCompactMode": false,
+ "devices": [{"id": "dev-syn", "name": "Studio"}],
+ "spaces": [{"id": "space-syn", "deviceId": "dev-syn", "path": "/work/synthetic"}],
+ "chats": [
+  {"id": "chat-syn", "deviceId": "dev-syn", "title": "Synthetic checkout question", "spaceId": "space-syn",
+   "cwd": "/work/synthetic", "archived": false, "config": {"harness": "graff", "model": "gpt-6.1-sol"}}
+ ],
+ "sessions": [{"chatId": "chat-syn", "status": "awaiting_input", "updatedAt": 1000}],
+ "replies": {
+  "FocusChat": {},
+  "WatchDocMessages": [],
+  "ListCommands": [],
+  "ListSkills": [],
+  "QueueCommand": {"commandId": "synthetic-command"},
+  "WatchQueue": {"$items": [{"items": [], "pendingPrompts": [], "commands": [
+   {"id": "synthetic-command", "kind": "respondInput", "requestId": "synthetic-request", "status": "pending"}
+  ]}]}
+ },
+ "open": "chat-syn",
+ "transcripts": {
+  "chat-syn": [
+   {"id": "u1", "role": "user", "parts": [{"kind": "text", "text": "Add the synthetic export button"}]},
+   {"id": "a1", "role": "assistant", "parts": [
+    {"kind": "text", "text": "Another chat is using this checkout. How should this one continue?"},
+    {"kind": "input", "id": "input", "requestId": "synthetic-request", "resolved": false, "questions": [
+     {"id": "checkout", "header": "Shared checkout", "question": "Another chat works in this checkout. Continue here or on its own copy?",
+      "options": ["Continue independently", "Stay on the shared checkout"]}
+    ]}
+   ]}
+  ]
+ },
+ "steps": [
+  {"expect": "Continue independently"},
+  {"snap": "question"},
+  {"click": "Continue independently"},
+  {"wait": 1},
+  {"wait": 1},
+  {"wait": 1},
+  {"snap": "after-3s"},
+  {"wait": 5},
+  {"wait": 5},
+  {"snap": "after-13s"},
+  {"press": "ctrl+cmd+f"},
+  {"wait": 1},
+  {"snap": "after-14s-fullscreen"}
+ ]
+}
