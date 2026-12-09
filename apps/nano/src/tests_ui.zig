@@ -216,6 +216,12 @@ test "By status, the default: Needs you above Today above Earlier, under the pro
 }
 
 test "file tool badges preserve CodeGraff identity colors and reuse their cached SVGs" {
+    // Amended for the activity card (docs/test-plans/activity-card.md
+    // AC-U16): rows no longer lead with a tool icon, but a file row keeps
+    // its file type's own badge, small and on the same line, right before
+    // the file name and after the verb, in the file's identity colours.
+    const file_icons = @import("file_icons.zig");
+    const paths = [_][]const u8{ "/work/demo/README.md", "/work/demo/Cargo.toml", "/work/demo/src/main.rs" };
     for ([_]bool{ false, true }) |dark| {
         var h: Harness = undefined;
         try h.init();
@@ -233,20 +239,42 @@ test "file tool badges preserve CodeGraff identity colors and reuse their cached
         try h.t.clickText("Read 3 files");
         h.t.settle(1);
         h.snap(if (dark) "file-icons-dark" else "file-icons-light");
-        var identities: usize = 0;
-        var previous_y: ?f32 = null;
-        for (h.t.ctx.nodes.items) |node| switch (node.content) {
-            .image => |im| if (im.tint == null) {
-                if (previous_y) |y| try testing.expectApproxEqAbs(@as(f32, 32), node.rect.y - y, 0.01);
-                previous_y = node.rect.y;
-                identities += 1;
-            },
-            else => {},
-        };
-        try testing.expectEqual(@as(usize, 3), identities);
-        try testing.expect(h.t.hasText("README.md"));
-        try testing.expect(h.t.hasText("Cargo.toml"));
-        try testing.expect(h.t.hasText("main.rs"));
+        var ys: [paths.len]f32 = undefined;
+        for (paths, 0..) |path, i| {
+            const name = file_icons.basename(path);
+            const text = h.t.findText(name) orelse return error.FileNameMissing;
+            const want = file_icons.svg(file_icons.asset(path, false), dark);
+            var badge: ?ui.Rect = null;
+            for (h.t.ctx.nodes.items) |node| switch (node.content) {
+                .image => |im| if (im.tint == null and im.source == .encoded and std.mem.eql(u8, im.source.encoded, want) and
+                    @abs((node.rect.y + node.rect.h / 2) - (text.y + text.h / 2)) < 2 and node.rect.x + node.rect.w <= text.x + 0.5)
+                {
+                    badge = node.rect;
+                },
+                else => {},
+            };
+            const b = badge orelse {
+                std.debug.print("no {s} badge beside {s}\n", .{ if (dark) "dark" else "light", name });
+                return error.FileBadgeMissing;
+            };
+            // Small, inside the line, beside the name; the verb comes first.
+            try testing.expect(b.w <= 16 and b.h <= 16);
+            try testing.expect(text.x - (b.x + b.w) <= 8);
+            var verb_left = false;
+            for (h.t.ctx.nodes.items) |node| switch (node.content) {
+                .text => |tx| if (std.mem.eql(u8, tx.str, "Read") and node.rect.x + node.rect.w <= b.x + 0.5 and
+                    @abs((node.rect.y + node.rect.h / 2) - (text.y + text.h / 2)) < 2)
+                {
+                    verb_left = true;
+                },
+                else => {},
+            };
+            try testing.expect(verb_left);
+            ys[i] = b.y;
+        }
+        // One badge a row, a row apart.
+        std.mem.sort(f32, &ys, {}, std.sort.asc(f32));
+        for (1..ys.len) |i| try testing.expectApproxEqAbs(@import("activity_card.zig").row_height + @import("activity_card.zig").hairline, ys[i] - ys[i - 1], 0.5);
         const cached = h.t.text.images.decoded.count();
         h.t.frame();
         try testing.expectEqual(cached, h.t.text.images.decoded.count());
@@ -267,7 +295,7 @@ test "ACP tool output is available from its transcript chip" {
     h.t.settle(1);
     try h.t.clickText("Ran 1 command");
     h.t.settle(1);
-    try h.t.clickText("Run");
+    try h.t.clickText("printf synthetic");
     h.t.settle(1);
     try testing.expect(h.t.hasText("Synthetic ACP tool output"));
 }
@@ -388,7 +416,7 @@ test "an ACP chip lazily fetches its full output from the engine" {
     h.t.settle(1);
     try h.t.clickText("Ran 1 command");
     h.t.settle(1);
-    try h.t.clickText("Run");
+    try h.t.clickText("printf synthetic");
     h.t.settle(1);
     try h.t.clickText("Show full output");
     h.t.settle(1);

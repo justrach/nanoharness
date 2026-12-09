@@ -18,7 +18,7 @@ fn load(h: *Harness, tool: bool) !void {
     if (tool) {
         try h.t.clickText("Ran 1 command");
         h.t.settle(1);
-        try h.t.clickText("Run");
+        try h.t.clickText("echo synthetic");
         h.t.settle(1);
     }
 }

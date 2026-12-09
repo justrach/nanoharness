@@ -13,7 +13,7 @@ use std::sync::Arc;
 use harness_adapters::mock::MockHarness;
 use harness_engine::{EngineCore, HarnessRegistry};
 use harness_proto::HarnessId;
-use harness_rpc::{RpcError, RpcService};
+use harness_rpc::{RpcError, RpcReply, RpcService};
 use serde_json::Value;
 
 struct IsolatedPaths(Vec<(&'static str, Option<OsString>)>);
@@ -148,4 +148,40 @@ async fn the_engine_understands_every_request_harness_nano_sends() {
         "the engine refused:\n{}",
         refused.join("\n")
     );
+
+    // ND-112: `PauseNativeModelDownload` pauses and `CancelNativeModelDownload`
+    // cancels. They are told apart on what an engine killed part way leaves:
+    // a `.part` and no record reads as paused, until it is cancelled.
+    // Nothing is started, so nothing is fetched.
+    let download = |reply: Result<RpcReply, RpcError>| -> Value {
+        let status: Value = match reply {
+            Ok(RpcReply::Raw(raw)) => serde_json::from_str(raw.get()).unwrap(),
+            Ok(RpcReply::Value(value)) => value,
+            Ok(_) => panic!("a native status is one value, not a stream"),
+            Err(e) => panic!("the engine refused a Qwen4 download request: {e:?}"),
+        };
+        status["downloads"][0].clone()
+    };
+    let qwen4 = serde_json::json!({ "modelKind": "qwen4" });
+    let before = download(
+        rpc.handle("GetNativeFlintStatus", serde_json::json!({}))
+            .await,
+    );
+    assert_eq!(before["model"], "qwen4");
+    assert_eq!(before["state"], "not_downloaded");
+    // The models folder of this test's own home, and no other.
+    let weights = std::path::PathBuf::from(before["destination"].as_str().unwrap());
+    assert!(
+        weights.starts_with(dir.path().join("home")),
+        "{} is outside the test's folder",
+        weights.display()
+    );
+    std::fs::create_dir_all(&weights).unwrap();
+    std::fs::write(weights.join("config.json.part"), b"{\"synthetic\":").unwrap();
+    let paused = download(rpc.handle("PauseNativeModelDownload", qwen4.clone()).await);
+    assert_eq!(paused["state"], "paused");
+    assert_eq!(paused["bytesDone"], 13);
+    let cancelled = download(rpc.handle("CancelNativeModelDownload", qwen4).await);
+    assert_eq!(cancelled["state"], "not_downloaded");
+    assert_eq!(cancelled["bytesDone"], 13);
 }

@@ -70,6 +70,12 @@ pub mod methods {
     pub const GET_NATIVE_FLINT_STATUS: &str = "GetNativeFlintStatus";
     pub const START_NATIVE_FLINT: &str = "StartNativeFlint";
     pub const STOP_NATIVE_FLINT: &str = "StopNativeFlint";
+    /// A local model's in-app weights download: start (also resume and
+    /// retry), pause, cancel. Each takes `{ modelKind }` and replies with the
+    /// native status, whose `downloads` carries the progress.
+    pub const START_NATIVE_MODEL_DOWNLOAD: &str = "StartNativeModelDownload";
+    pub const PAUSE_NATIVE_MODEL_DOWNLOAD: &str = "PauseNativeModelDownload";
+    pub const CANCEL_NATIVE_MODEL_DOWNLOAD: &str = "CancelNativeModelDownload";
     /// Keep the device awake while its agents work. Replies
     /// `{ enabled, supported }`; `supported: false` where the engine cannot
     /// hold a sleep assertion (clients hide the setting there).

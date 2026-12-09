@@ -607,8 +607,18 @@ pub(crate) fn map_update(update: &Value) -> Vec<AgentEvent> {
             // Some agents send a single terminal-status `tool_call` with the
             // result inline instead of a follow-up update.
             if let Some(resolved) = resolved_result(update, id.clone()) {
+                let is_ok = matches!(
+                    &resolved,
+                    AgentEvent::ToolResult {
+                        is_error: false,
+                        ..
+                    }
+                );
                 events.push(resolved);
                 events.extend(tool_view(update, id.clone()));
+                if is_ok {
+                    events.extend(tool_images(update, &id));
+                }
                 events.extend(tool_mcp_app(update, id.clone()));
                 events.extend(tool_delegation(update, id));
             }
@@ -633,8 +643,18 @@ pub(crate) fn map_update(update: &Value) -> Vec<AgentEvent> {
                 });
             }
             if let Some(resolved) = resolved_result(update, id.clone()) {
+                let is_ok = matches!(
+                    &resolved,
+                    AgentEvent::ToolResult {
+                        is_error: false,
+                        ..
+                    }
+                );
                 events.push(resolved);
                 events.extend(tool_view(update, id.clone()));
+                if is_ok {
+                    events.extend(tool_images(update, &id));
+                }
                 events.extend(tool_mcp_app(update, id.clone()));
                 events.extend(tool_delegation(update, id));
             } else if let Some(output) = tool_output(update) {
@@ -802,6 +822,84 @@ fn tool_view(update: &Value, id: String) -> Option<AgentEvent> {
     };
     let view = ToolView::new(kind, meta.get("id").and_then(Value::as_str)?)?;
     Some(AgentEvent::ToolView { id, view })
+}
+
+fn is_hex_32(id: &str) -> bool {
+    id.len() == 32 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn image_ext_for_mime(mime: &str) -> Option<&'static str> {
+    match mime {
+        "image/png" => Some("png"),
+        "image/jpeg" | "image/jpg" => Some("jpg"),
+        "image/webp" => Some("webp"),
+        "image/gif" => Some("gif"),
+        _ => None,
+    }
+}
+
+fn graff_views_dir() -> Option<std::path::PathBuf> {
+    std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .filter(|v| !v.is_empty())
+        .map(|h| std::path::PathBuf::from(h).join(".graff").join("views"))
+}
+
+/// graff's `_meta["graff/images"]` on a finished tool: private image snapshots
+/// written under `$HOME/.graff/views/<32-hex>.<ext>` by `read_file`,
+/// `python_repl` `view_image`, `web_qa`, or MCP image tools. Never opens raw
+/// paths from agent output — always reconstructs from the validated 32-hex id
+/// and allowlisted MIME extension so the host jail stays intact.
+fn tool_images(update: &Value, tool_id: &str) -> Vec<AgentEvent> {
+    let Some(arr) = update
+        .pointer("/_meta/graff~1images")
+        .and_then(Value::as_array)
+    else {
+        return Vec::new();
+    };
+    let Some(views_dir) = graff_views_dir() else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for (idx, item) in arr.iter().take(16).enumerate() {
+        let Some(id) = item
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|s| is_hex_32(s))
+        else {
+            continue;
+        };
+        let Some(mime) = item.get("mimeType").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(ext) = image_ext_for_mime(mime) else {
+            continue;
+        };
+        let raw_label = item
+            .get("label")
+            .and_then(Value::as_str)
+            .map(harness_proto::view::single_line)
+            .unwrap_or_default();
+        let label = if raw_label.is_empty() {
+            format!("{id}.{ext}")
+        } else if raw_label.len() > 160 {
+            let mut end = 160;
+            while !raw_label.is_char_boundary(end) {
+                end -= 1;
+            }
+            raw_label[..end].to_owned()
+        } else {
+            raw_label
+        };
+        let path = views_dir.join(format!("{id}.{ext}"));
+        out.push(AgentEvent::GeneratedImage {
+            id: format!("{tool_id}:img:{idx}"),
+            path: path.to_string_lossy().into_owned(),
+            name: label,
+            mime_type: mime.to_owned(),
+        });
+    }
+    out
 }
 
 /// SEP-1865 MCP App metadata on a finished tool (`_meta.ui.resourceUri`,
@@ -1193,6 +1291,57 @@ mod tests {
                 output: "▸ read_file\n✗ failed".into(),
                 state: Some("failed".into()),
             }]
+        );
+    }
+
+    #[test]
+    fn graff_images_meta_on_completed_tool_becomes_generated_images() {
+        let id = "0123456789abcdef0123456789abcdef";
+        let events = map_update(&json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "qa-1",
+            "status": "completed",
+            "content": [{"type": "content", "content": {"type": "text", "text": "ok"}}],
+            "_meta": {"graff/images": [
+                {"id": id, "path": "/ignored/attacker/path.png", "mimeType": "image/png", "label": "Before: hero"},
+                {"id": "not-hex", "path": "/etc/passwd", "mimeType": "image/png", "label": "bad"},
+                {"id": id, "path": "/etc/passwd", "mimeType": "image/svg+xml", "label": "svg-blocked"}
+            ]}
+        }));
+        let imgs: Vec<_> = events
+            .iter()
+            .filter(|e| matches!(e, AgentEvent::GeneratedImage { .. }))
+            .collect();
+        assert_eq!(imgs.len(), 1);
+        match imgs[0] {
+            AgentEvent::GeneratedImage {
+                id: ev_id,
+                path,
+                name,
+                mime_type,
+            } => {
+                assert_eq!(ev_id, "qa-1:img:0");
+                assert_eq!(name, "Before: hero");
+                assert_eq!(mime_type, "image/png");
+                assert!(
+                    path.ends_with(&format!(".graff/views/{id}.png"))
+                        || path.ends_with(&format!(".graff\\views\\{id}.png"))
+                );
+                assert!(!path.contains("attacker"));
+            }
+            _ => unreachable!(),
+        }
+        // Failed tools must never emit images.
+        let failed = map_update(&json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "qa-2",
+            "status": "failed",
+            "_meta": {"graff/images": [{"id": id, "mimeType": "image/png", "label": "After: hero"}]}
+        }));
+        assert!(
+            !failed
+                .iter()
+                .any(|e| matches!(e, AgentEvent::GeneratedImage { .. }))
         );
     }
 

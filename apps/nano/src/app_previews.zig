@@ -193,3 +193,10 @@ pub fn openFirst(a: *App) bool {
 pub fn formatLabel(buf: []u8, svc: Service) []const u8 {
     return std.fmt.bufPrint(buf, "{s} · :{d}", .{ svc.name, svc.port }) catch svc.name;
 }
+
+/// Top-bar 1-click Live preview chip width & visibility (zero footprint when no server runs).
+pub const topbar_width: f32 = 76;
+
+pub fn topbarVisible(a: *const App) bool {
+    return !a.view.settings_open and a.previews.services.len > 0;
+}

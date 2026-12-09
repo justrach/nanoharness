@@ -375,6 +375,23 @@ pub fn readWorkspaceFile(params: WorkspaceFileRead) Request(WorkspaceFileRead) {
     return .{ .method = "ReadWorkspaceFile", .params = params };
 }
 
+/// A chunk of a workspace picture (`ReadWorkspaceImage`): the same target
+/// and path the text read used, fenced to the checkout that read saw. A
+/// continuation names the content hash the first chunk gave.
+pub const WorkspaceImageRead = struct {
+    chatId: ?[]const u8 = null,
+    spaceId: ?[]const u8 = null,
+    checkoutPath: ?[]const u8 = null,
+    targetDeviceId: ?[]const u8 = null,
+    path: []const u8,
+    expectedCheckoutId: []const u8,
+    offset: u64,
+    expectedContentHash: ?[]const u8 = null,
+};
+pub fn readWorkspaceImage(params: WorkspaceImageRead) Request(WorkspaceImageRead) {
+    return .{ .method = "ReadWorkspaceImage", .params = params };
+}
+
 pub const WorkspaceFileWrite = struct {
     chatId: ?[]const u8 = null,
     spaceId: ?[]const u8 = null,
@@ -525,4 +542,23 @@ pub fn startNativeFlint(checkpoint_dir: ?[]const u8, context: ?u32, target_devic
 
 pub fn stopNativeFlint(target_device_id: ?[]const u8) Request(NativeFlintTarget) {
     return .{ .method = "StopNativeFlint", .params = .{ .targetDeviceId = target_device_id } };
+}
+
+/// A model's in-app weights download: start (also resume and retry), pause,
+/// cancel. Each answers with the native status, as `GetNativeFlintStatus`.
+pub const NativeModelDownload = struct {
+    modelKind: []const u8,
+    targetDeviceId: ?[]const u8 = null,
+};
+
+pub fn startNativeModelDownload(model_kind: []const u8, target_device_id: ?[]const u8) Request(NativeModelDownload) {
+    return .{ .method = "StartNativeModelDownload", .params = .{ .modelKind = model_kind, .targetDeviceId = target_device_id } };
+}
+
+pub fn pauseNativeModelDownload(model_kind: []const u8, target_device_id: ?[]const u8) Request(NativeModelDownload) {
+    return .{ .method = "PauseNativeModelDownload", .params = .{ .modelKind = model_kind, .targetDeviceId = target_device_id } };
+}
+
+pub fn cancelNativeModelDownload(model_kind: []const u8, target_device_id: ?[]const u8) Request(NativeModelDownload) {
+    return .{ .method = "CancelNativeModelDownload", .params = .{ .modelKind = model_kind, .targetDeviceId = target_device_id } };
 }

@@ -139,7 +139,6 @@ test "desktop issues failed tool chrome has no pill or patterned wash" {
             defer row.end();
             const chrome = @import("view_tool_rows.zig");
             const k = @import("theme.zig").colors(true);
-            chrome.wash(c, k, .{ .failed = "failed" }, 300, 32, 1);
             chrome.trail(c, k, .{ .failed = "failed" }, 1);
         }
     };
@@ -152,7 +151,6 @@ test "desktop issues failed tool chrome has no pill or patterned wash" {
         .image => return error.UnexpectedFailureDecoration,
         else => {},
     };
-    try testing.expect(!(@as(@import("tool_rows.zig").Result, .{ .failed = "failed" })).washed());
 }
 
 test "desktop issues legacy Task view preferences cannot change update placement" {

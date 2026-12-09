@@ -1113,12 +1113,18 @@ fn partRows(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, parts:
     const chat = if (at.chat_id) |cid| a.findChat(cid) else null;
     const cwd = if (chat) |ch| ch.cwd else null;
     const ba_on = a.settings.get(.design_before_after_enabled);
+    // The turn's latest todo is its live checklist card, drawn under its
+    // group rather than folded into it (as an app call is).
+    const live_todo: ?[]const u8 = if (@import("activity_card.zig").liveTodo(e.parts.items)) |i| e.parts.items[i].id else null;
+    const paired_runs = c.alloc().alloc(bool, runs.len) catch return;
+    @memset(paired_runs, false);
     var skip: usize = 0;
     for (runs, 0..) |r, ri| {
         if (skip > 0) {
             skip -= 1;
             continue;
         }
+        if (paired_runs[ri]) continue;
         const p = &parts[r.start];
         ui.key(c, c.print("run-{s}-{s}", .{ e.id, p.id }));
         if (r.group) {
@@ -1133,24 +1139,41 @@ fn partRows(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, parts:
             const held = c.alloc().alloc(tr.Part, run.len) catch return;
             const apps = c.alloc().alloc(tr.Part, run.len) catch return;
             const split = tools.splitApps(held, apps, run);
-            if (split.held.len > 0) group(c, a, k, e, split.held, tail, at.chat_id);
+            const todo = holdOut(split.held, live_todo);
+            if (todo.rest.len > 0) group(c, a, k, e, todo.rest, tail, at.chat_id);
             for (split.apps) |*app| {
                 ui.key(c, c.print("app-row-{s}-{s}", .{ e.id, app.id }));
                 treeRow(c, a, k, e, app, true, at.chat_id);
             }
+            if (todo.held) |plan| {
+                ui.key(c, c.print("checklist-row-{s}-{s}", .{ e.id, plan.id }));
+                @import("view_tool_tree.zig").checklistCard(c, a, k, e, &plan, at.chat_id);
+            }
             continue;
         }
-        if (p.kind == .image and ba_on and ri + 1 < runs.len) {
-            const nr = runs[ri + 1];
-            if (!nr.group) {
+        if (p.kind == .image and ba_on) {
+            var match_ri: ?usize = null;
+            var match_caption: []const u8 = "";
+            var look = ri + 1;
+            while (look < runs.len) : (look += 1) {
+                if (paired_runs[look]) continue;
+                const nr = runs[look];
+                if (nr.group) continue; // allow intervening tool groups between Before & After captures
                 const np = &parts[nr.start];
+                if (np.kind == .tool or np.kind == .reasoning) continue;
                 if (np.kind == .image) {
                     if (before_after.matchPair(p.text.items, np.text.items)) |caption| {
-                        before_after.drawPair(c, a, k, at.chat_id, before_after.cardId(at.chat_id, e.id, p.id, np.id), p.path, p.text.items, np.path, np.text.items, caption, at.col);
-                        skip = 1;
-                        continue;
+                        match_ri = look;
+                        match_caption = caption;
                     }
                 }
+                break;
+            }
+            if (match_ri) |mri| {
+                const np = &parts[runs[mri].start];
+                before_after.drawPair(c, a, k, at.chat_id, before_after.cardId(at.chat_id, e.id, p.id, np.id), p.path, p.text.items, np.path, np.text.items, match_caption, at.col);
+                paired_runs[mri] = true;
+                continue;
             }
         }
         if (p.kind == .image and reply_images.resolve(c.alloc(), cwd, p.path) != null) {
@@ -1177,6 +1200,18 @@ fn partRows(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, parts:
         }
         part(c, a, k, e, p, at, answer);
     }
+}
+
+/// `parts` without the part whose id is `id` (the turn's live todo), and
+/// that part; `parts` is a frame copy, reordered in place.
+fn holdOut(parts: []tr.Part, id: ?[]const u8) struct { rest: []tr.Part, held: ?tr.Part } {
+    const want = id orelse return .{ .rest = parts, .held = null };
+    for (parts, 0..) |p, i| if (std.mem.eql(u8, p.id, want)) {
+        const held = p;
+        std.mem.copyForwards(tr.Part, parts[i .. parts.len - 1], parts[i + 1 ..]);
+        return .{ .rest = parts[0 .. parts.len - 1], .held = held };
+    };
+    return .{ .rest = parts, .held = null };
 }
 
 pub fn streamMarkdown(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, p: *const tr.Part, chat_id: ?[]const u8) void {
@@ -1256,8 +1291,16 @@ fn compactParts(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, at
     var work: std.ArrayList(tr.Part) = .empty;
     var views: std.ArrayList(tr.Part) = .empty;
     var first: ?usize = null;
+    // The turn's latest todo stays in sight as its checklist card, after
+    // the work line, rather than folded behind it.
+    const live_todo = @import("activity_card.zig").liveTodo(items);
+    var plan: ?*const tr.Part = null;
     for (items, 0..) |*p, i| if (compact.isWork(i, p, reply)) {
         if (first == null) first = i;
+        if (live_todo == i) {
+            plan = p;
+            continue;
+        }
         // Read-only copies: the rows draw from them this frame only.
         (if (compact.isView(p)) &views else &work).append(c.alloc(), p.*) catch return;
     };
@@ -1266,12 +1309,15 @@ fn compactParts(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, at
     const chat = if (at.chat_id) |cid| a.findChat(cid) else null;
     const cwd = if (chat) |ch| ch.cwd else null;
     const ba_on = a.settings.get(.design_before_after_enabled);
+    const paired_items = c.alloc().alloc(bool, items.len) catch return;
+    @memset(paired_items, false);
     var skip: usize = 0;
     for (items, 0..) |*p, i| {
         if (skip > 0) {
             skip -= 1;
             continue;
         }
+        if (paired_items[i]) continue;
         if (compact.isWork(i, p, reply)) {
             if (i != first.?) continue;
             if (work.items.len > 0) {
@@ -1279,17 +1325,34 @@ fn compactParts(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, at
                 workLine(c, a, k, e, work.items, at);
             }
             if (views.items.len > 0) partRows(c, a, k, e, views.items, at, false, answer);
+            if (plan) |todo| {
+                ui.key(c, c.print("checklist-row-{s}-{s}", .{ e.id, todo.id }));
+                @import("view_tool_tree.zig").checklistCard(c, a, k, e, todo, at.chat_id);
+            }
             continue;
         }
         ui.key(c, c.print("part-{s}-{s}", .{ e.id, p.id }));
-        if (p.kind == .image and ba_on and i + 1 < items.len) {
-            const np = &items[i + 1];
-            if (!compact.isWork(i + 1, np, reply) and np.kind == .image) {
-                if (before_after.matchPair(p.text.items, np.text.items)) |caption| {
-                    before_after.drawPair(c, a, k, at.chat_id, before_after.cardId(at.chat_id, e.id, p.id, np.id), p.path, p.text.items, np.path, np.text.items, caption, at.col);
-                    skip = 1;
-                    continue;
+        if (p.kind == .image and ba_on) {
+            var match_i: ?usize = null;
+            var match_caption: []const u8 = "";
+            var look = i + 1;
+            while (look < items.len) : (look += 1) {
+                if (paired_items[look]) continue;
+                const np = &items[look];
+                if (compact.isWork(look, np, reply)) continue;
+                if (np.kind == .image) {
+                    if (before_after.matchPair(p.text.items, np.text.items)) |caption| {
+                        match_i = look;
+                        match_caption = caption;
+                    }
                 }
+                break;
+            }
+            if (match_i) |mi| {
+                const np = &items[mi];
+                before_after.drawPair(c, a, k, at.chat_id, before_after.cardId(at.chat_id, e.id, p.id, np.id), p.path, p.text.items, np.path, np.text.items, match_caption, at.col);
+                paired_items[mi] = true;
+                continue;
             }
         }
         if (p.kind == .image and reply_images.resolve(c.alloc(), cwd, p.path) != null) {
@@ -1462,10 +1525,9 @@ fn workRows(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, work: 
             continue;
         }
         if (e.status == .streaming and tool_run_count == 1) {
-            for (tool_parts.items, 0..) |*tp, idx| {
-                ui.key(c, c.print("work-tool-{s}-{s}", .{ e.id, tp.id }));
-                treeRow(c, a, k, e, tp, idx + 1 == tool_parts.items.len, at.chat_id);
-            }
+            // One card for the live steps, newest last as they arrive.
+            ui.key(c, c.print("work-tools-{s}-{s}", .{ e.id, tool_parts.items[0].id }));
+            @import("view_tool_tree.zig").rows(c, a, k, e, tool_parts.items, at.chat_id);
         } else {
             group(c, a, k, e, tool_parts.items, false, at.chat_id);
         }

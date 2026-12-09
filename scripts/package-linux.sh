@@ -24,7 +24,8 @@ if [[ "$PROFILE" == "debug" ]]; then
   cargo build -p harness-engine --bin harness-engine
   ENGINE_BIN="$ROOT/target/debug/harness-engine"
 else
-  cargo build --profile "$PROFILE" -p harness-engine --bin harness-engine
+  # Strip this machine's paths from the engine (scripts/cargo-remap-paths.sh).
+  cargo build --config "$("$ROOT/scripts/cargo-remap-paths.sh")" --profile "$PROFILE" -p harness-engine --bin harness-engine
   ENGINE_BIN="$ROOT/target/$PROFILE/harness-engine"
 fi
 
