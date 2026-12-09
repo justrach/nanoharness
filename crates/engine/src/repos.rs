@@ -204,6 +204,11 @@ impl Repos {
         &self.inner.data_dir
     }
 
+    /// Where this engine creates worktrees (`<root>/<repo>/<name>`).
+    pub(crate) fn worktrees_root(&self) -> &Path {
+        &self.inner.worktrees_root
+    }
+
     /// `data_dir` holds `repos.json` + cloned/created repos; the worktree root
     /// comes from `$HARNESS_WORKTREES_DIR` or `~/.harness/worktrees`.
     pub fn new(data_dir: &Path, device_id: &str) -> Self {
@@ -1442,6 +1447,17 @@ impl Repos {
         self.record_worktree_branch_owner(&path, &branch_name, &checkout.git_dir)
             .await?;
         drop(mutation);
+        // Before setup, which may already build: Zig projects in the new
+        // checkout use the repository's shared local cache.
+        let shared = (self.inner.data_dir.clone(), path.clone());
+        if let Ok(linked) = tokio::task::spawn_blocking(move || {
+            crate::worktree_caches::link_shared_zig_caches(&shared.0, &shared.1)
+        })
+        .await
+            && !linked.is_empty()
+        {
+            tracing::info!(worktree = %path.display(), ?linked, "linked the shared Zig cache");
+        }
         // User setup can take arbitrarily long; it must not hold the repository
         // allocation lock while other independent sessions are starting.
         crate::agents_prepare::prepare_worktree(repo_path, &path).await;

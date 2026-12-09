@@ -215,6 +215,7 @@ fn relay_local_only_method(method: &str) -> bool {
             | methods::SET_E2EE
             | methods::APPROVE_REMOTE_ACTION
             | methods::DENY_REMOTE_ACTION
+            | methods::SWEEP_WORKTREE_CACHES
     )
 }
 
@@ -407,6 +408,8 @@ mod tests {
             methods::APPLY_UPDATE,
             methods::APPLY_HARNESS_UPDATE,
             methods::SET_E2EE,
+            // Deletes files on this computer.
+            methods::SWEEP_WORKTREE_CACHES,
         ] {
             assert_eq!(
                 admit_relay_rpc(false, method),

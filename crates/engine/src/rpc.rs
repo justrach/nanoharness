@@ -1413,6 +1413,33 @@ impl EngineRpc {
         self.file_search_root(p).await
     }
 
+    /// Remove build output from idle engine-created worktrees now. Kept off
+    /// the dispatcher's stack; the sweep itself runs on its own thread.
+    #[inline(never)]
+    fn sweep_worktree_caches(
+        &self,
+        params: serde_json::Value,
+    ) -> futures::future::BoxFuture<'_, Result<RpcReply, RpcError>> {
+        Box::pin(async move {
+            let p: harness_proto::SweepWorktreeCachesParams = if params.is_null() {
+                Default::default()
+            } else {
+                parse_params(params)?
+            };
+            let report = crate::worktree_caches::Sweeper::for_engine(
+                &self.repos,
+                self.sessions.clone(),
+                self.terminals.clone(),
+                self.previews.clone(),
+                self.workspace.clone(),
+            )
+            .sweep(p.dry_run)
+            .await
+            .map_err(|error| RpcError::Failed(error.to_string()))?;
+            RpcReply::value(&report)
+        })
+    }
+
     /// Kept off the dispatcher's stack: `gh` runs three subprocesses here.
     #[inline(never)]
     fn merge_change_request(
@@ -2626,6 +2653,9 @@ impl RpcService for EngineRpc {
         }
         if method == methods::MERGE_CHANGE_REQUEST {
             return self.merge_change_request(params).await;
+        }
+        if method == methods::SWEEP_WORKTREE_CACHES {
+            return self.sweep_worktree_caches(params).await;
         }
         match method {
             methods::CODEGRAFF_SIGN_IN => {
