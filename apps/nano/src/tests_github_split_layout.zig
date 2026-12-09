@@ -190,6 +190,17 @@ test "github split layout yields the panes farthest from GitHub to rails that br
 }
 
 test "github split layout too narrow for any pane beside GitHub still names every pane in the strip (#396)" {
+    // As on this platform, and with Windows' caption buttons beside the strip.
+    const caption = @import("window_chrome.zig");
+    const own = caption.trailing;
+    defer caption.trailing = own;
+    for ([_]f32{ own, caption.trailingFor(.windows) }) |trailing| {
+        caption.trailing = trailing;
+        try narrowOutlet();
+    }
+}
+
+fn narrowOutlet() !void {
     var h: Harness = undefined;
     try setup(&h, true, 900, 700);
     defer h.deinit();
@@ -197,11 +208,25 @@ test "github split layout too narrow for any pane beside GitHub still names ever
     openIssue(&h);
     snap(&h, "outlet-narrow-dark");
     // One focused outlet, but the other chats are not silently gone: each
-    // keeps its tab, and its tab brings it up.
+    // keeps its tab in the strip (titles may be cut to the mark where a
+    // platform's caption buttons leave less room), and its tab brings it up.
     try testing.expect(strip.layoutExpanded(&h.a) != null);
     try testing.expect(h.t.hasText(issue_title));
-    for (titles) |t| try testing.expect(headed(&h, t));
-    const cedar = headRect(&h, "Cedar") orelse return error.MissingCedarTab;
+    const lane = strip.rendering.layout(&h.t.ctx, &h.a);
+    var named: [4]bool = @splat(false);
+    var host = false;
+    for (lane.targets[0..lane.count]) |target| switch (target) {
+        .chat => |ix| named[ix] = true,
+        .host => host = true,
+        .files => {},
+    };
+    try testing.expect(host);
+    for (named) |n| try testing.expect(n);
+    // Where no caption buttons share the bar, every title shows.
+    if (@import("window_chrome.zig").trailing == 0) for (titles) |t| try testing.expect(headed(&h, t));
+    h.t.frame();
+    const cedar = h.a.view.strip.panes[2].slot_rect orelse return error.MissingCedarTab;
+    try testing.expect(cedar.w > 0 and cedar.y < h.a.view.chrome.y);
     h.t.click(cedar.x + cedar.w / 2, cedar.y + cedar.h / 2);
     h.t.settle(1);
     const shown = strip.layoutExpanded(&h.a) orelse return error.NoOutlet;
