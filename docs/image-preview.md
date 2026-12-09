@@ -4,7 +4,7 @@ Pressing a picture in the app enlarges it in place: an activity row's thumbnail 
 
 The picture is the surface. Around it there is only:
 
-- **Close**, a 32 px disc in the window's top right corner. Its tooltip is "Close (Esc)".
+- **Close**, a 32 px disc in the window's top right corner (below Windows' own caption buttons). Its tooltip is "Close (Esc)".
 - One bar under the picture: its name and "width × height · size", then icon controls, each with a tooltip and an accessible name: **Zoom out**, the percentage (it toggles **Actual size** and **Zoom to fit**, and says which), **Zoom in**, **Copy image**, **Annotate**, and **Open in side panel** for a picture in the open chat's checkout. A GitHub picture has no Annotate or Open in side panel. **Copy image** copies the original bytes and shows "Copied" or "Copy failed".
 
 Ways out: Esc, a click on the scrim, a click on the picture, or Close. Each works while it is still opening, and turns it round from where it is. It shrinks back into the rect it came from; if that rect has scrolled away, folded or gone, it fades where it is. Focus returns to the control that opened it.
