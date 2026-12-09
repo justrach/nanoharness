@@ -1545,3 +1545,36 @@ async fn phone_calls_stamped_by_the_shared_rule_reach_approval_as_the_phone() {
         "{pending:?}"
     );
 }
+
+/// RC-ID-21: a caller id of only whitespace names no device anyone could
+/// recognise on an approval row. The host refuses each gated call naming one
+/// as unidentified, parks nothing, runs nothing, and will not approve it.
+#[tokio::test]
+async fn phone_gated_calls_naming_a_blank_device_are_refused_and_park_nothing() {
+    let registry = Arc::new(HarnessRegistry::new());
+    registry.set_remote_control(true);
+    let inner = Arc::new(RecordingInner::default());
+    let client = harness_rpc::memory_client(RelayRpc::wrap(inner.clone(), registry.clone()));
+    for (method, params) in phone_gated_calls() {
+        for blank in [" ", " \t\n", "\u{a0}"] {
+            let params = with_caller(params.clone(), json!(blank));
+            let err = client
+                .call(method, params.clone())
+                .await
+                .expect_err("a gated call naming a blank device is refused");
+            assert!(
+                err.to_string()
+                    .contains("couldn't tell which device sent it"),
+                "{method} {params}: {err}"
+            );
+        }
+    }
+    assert!(registry.pending_remote_approvals().is_empty());
+    assert!(inner.seen.lock().unwrap().is_empty());
+
+    registry.approve_remote_device(" ");
+    assert!(
+        !registry.remote_device_approved(" "),
+        "a blank id is never approved"
+    );
+}

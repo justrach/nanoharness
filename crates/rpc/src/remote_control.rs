@@ -632,6 +632,41 @@ mod tests {
         assert_eq!(admit_relay_caller(true, git, "", true), RelayAdmit::Allow);
     }
 
+    /// A caller id of only whitespace names no device anyone could recognise
+    /// on an approval row: the host treats it as unidentified, the same rule
+    /// `stamp_relay_caller` uses for "usable". An id with whitespace around a
+    /// name is still that device's id, as sent.
+    #[test]
+    fn a_blank_caller_is_unidentified() {
+        let git = methods::APPLY_CHECKOUT_GIT_ACTION;
+        for caller in [" ", "   ", "\t", "\n", " \t\r\n ", "\u{a0}", "\u{3000}"] {
+            assert!(!relay_caller_identified(caller), "{caller:?}");
+            assert_eq!(
+                admit_relay_caller(true, git, caller, false),
+                RelayAdmit::UnidentifiedCaller,
+                "{caller:?}"
+            );
+            assert_eq!(
+                serde_json::to_value(relay_remote_control_status(false, caller, true)).unwrap(),
+                serde_json::json!({ "enabled": false }),
+                "{caller:?} learns only the setting"
+            );
+            let t0 = Instant::now();
+            assert!(
+                !grant(caller, git, "d", t0).admits(caller, git, "d", t0),
+                "{caller:?}"
+            );
+        }
+        for caller in [" phone-1", "phone-1 ", "\tphone-1\n"] {
+            assert!(relay_caller_identified(caller), "{caller:?}");
+            assert_eq!(
+                admit_relay_caller(true, git, caller, false),
+                RelayAdmit::NeedsApproval,
+                "{caller:?}"
+            );
+        }
+    }
+
     #[test]
     fn each_refusal_names_its_case_the_host_and_the_device() {
         let text =
