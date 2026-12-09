@@ -1,10 +1,9 @@
 name: Preview networking
+# PRs run this integration test as part of the full Rust workspace suite.
 on:
-  pull_request:
-    paths: ['apps/nano/src/preview/**', 'crates/proto/**', 'crates/engine/**', 'Cargo.toml', 'Cargo.lock', 'edge/**', 'protocol/**', '.github/workflows/preview-tests.yml']
   push:
     branches: [main]
-    paths: ['apps/nano/src/preview/**', 'crates/proto/**', 'crates/engine/**', 'Cargo.toml', 'Cargo.lock', 'edge/**', 'protocol/**', '.github/workflows/preview-tests.yml']
+    paths: ['apps/nano/src/preview/**', 'crates/proto/**', 'crates/engine/**', 'Cargo.toml', 'Cargo.lock', 'protocol/**', '.github/workflows/preview-tests.yml']
 permissions:
   contents: read
 concurrency:
@@ -16,7 +15,6 @@ jobs:
     timeout-minutes: 5
     outputs:
       preview_rust: ${{ steps.scope.outputs.preview_rust }}
-      preview_edge: ${{ steps.scope.outputs.preview_edge }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -49,22 +47,4 @@ jobs:
           secret-access-key: ${{ secrets.KACHE_S3_SECRET_ACCESS_KEY }}
           endpoint: ${{ secrets.KACHE_S3_ENDPOINT }}
           manifest-key: ${{ github.job }}-${{ strategy.job-index }}
-      - run: cargo test --locked -p harness-engine --test previews
-  coordinator:
-    needs: changes
-    if: needs.changes.outputs.preview_edge == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    defaults:
-      run:
-        working-directory: edge
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-          cache: npm
-          cache-dependency-path: edge/package-lock.json
-      - run: npm ci
-      - run: npm run typecheck
-      - run: npm test
+      - run: ./scripts/heavy-build.sh cargo test --locked -p harness-engine --test previews

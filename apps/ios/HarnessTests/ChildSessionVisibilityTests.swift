@@ -14,11 +14,14 @@ final class ChildSessionVisibilityTests: XCTestCase {
         doc.write(kind: "spaces", id: "project", op: .upsert, set: [
             "deviceId": .string("host"), "path": .string("/synthetic/project"),
         ])
+        // The switcher/pager intentionally ignore old idle chats. Keep all
+        // fixture chats recent so child visibility, not recency, filters them.
+        let recent = nowMs()
         func chat(_ id: String, parent: String? = nil, archived: Bool = false,
                   project: Bool = true) {
             var fields: [String: JSONValue] = [
                 "deviceId": .string("host"), "title": .string(id),
-                "archived": .bool(archived), "lastMessageAt": .int(100),
+                "archived": .bool(archived), "lastMessageAt": .int(recent),
                 "roomGen": .int(2),
             ]
             if project { fields["spaceId"] = .string("project") }

@@ -78,8 +78,10 @@ same change and run `zig build test -Dtest-filter="completion"`.
   and delete the setting afterwards.
 - UI tests that aren't about the phone split pass `-phoneSplit off`, because
   `PhoneSplitUITests`' "Try it" saves a split mode that later runs inherit.
-- No CI job runs the iOS UI tests (`HarnessUITests`), so verify iOS changes
-  locally. `parity.yml` runs `ParityTests` and `Chat2VectorTests` in CI.
+- No CI job runs the iOS UI tests (`HarnessUITests`), so verify UI changes
+  locally. `parity.yml` runs `ParityTests` and `Chat2VectorTests`; on iOS and
+  shared parity pull requests `reauth.yml` covers the other `HarnessTests`
+  across its existing Release and Debug steps.
 - Read results with `xcrun xcresulttool get test-results summary --path X.xcresult`.
   `xcrun xcresulttool export attachments` saves the failure screenshots.
 - Device crash and hang reports from TestFlight builds are unsymbolicated, and

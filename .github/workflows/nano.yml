@@ -1,0 +1,53 @@
+name: Nano tests
+
+# Windows has the full suite in windows.yml. The required Lean proof job
+# keeps its two filtered Zig checks; it does not run the full Nano suite.
+on:
+  pull_request:
+    paths:
+      - 'apps/nano/**'
+      - 'apps/parity/**'
+      - 'protocol/desktop/**'
+      - 'protocol/mcp-tools.json'
+      - 'protocol/privacy-killswitch.json'
+      - '.cargo/**'
+      - 'rust-toolchain.toml'
+      - 'scripts/heavy-build.sh'
+      - '.github/workflows/nano.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nano-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  nano:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq \
+            libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
+            libx11-dev libxcb1-dev libx11-xcb-dev \
+            libfontconfig1-dev libfreetype-dev libasound2-dev \
+            libvulkan-dev libunwind-dev pkg-config cmake libwebkit2gtk-4.1-dev libjson-glib-dev
+      - name: Install the pinned Rust toolchain (native math)
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.0
+      - name: Nano unit tests
+        working-directory: apps/nano
+        run: ../../scripts/heavy-build.sh zig build test --summary all
