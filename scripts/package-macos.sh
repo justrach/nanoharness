@@ -50,25 +50,11 @@ if [[ -n "${HARNESS_BINARY:-}" ]]; then
   [[ -x "$HARNESS_BINARY" ]] || { echo "HARNESS_BINARY is not executable" >&2; exit 1; }
   ENGINE_BINARY="${HARNESS_ENGINE_BINARY:-$(dirname "$HARNESS_BINARY")/harness-engine}"
 else
-  # PROFILE=release for a quicker local package; `headless` is the smaller shipped engine.
-  PROFILE="${PROFILE:-headless}"
-  # Strip this machine's paths from the engine (scripts/cargo-remap-paths.sh).
-  cargo build --config "$("$ROOT/scripts/cargo-remap-paths.sh")" --profile "$PROFILE" -p harness-engine --bin harness-engine
-  TARGET_DIR="$(cargo metadata --format-version 1 --no-deps | sed -n 's/.*"target_directory":"\([^"]*\)".*/\1/p')"
-  ENGINE_BINARY="$TARGET_DIR/$PROFILE/harness-engine"
-  # Size budget for the shipped engine: 14,585,360 bytes on macOS arm64 when
-  # set, about 3% under this. A change that needs more raises the number here,
-  # in its own pull request, with the measured size and what it buys
-  # (node scripts/bench-engine-size.mjs main=<main's> branch=<yours>).
-  # HARNESS_ENGINE_MAX_BYTES overrides it for one local build.
-  ENGINE_MAX_BYTES="${HARNESS_ENGINE_MAX_BYTES:-15000000}"
-  if [[ "$PROFILE" == "headless" ]]; then
-    ENGINE_BYTES="$(stat -f %z "$ENGINE_BINARY")"
-    if (( ENGINE_BYTES > ENGINE_MAX_BYTES )); then
-      echo "harness-engine is $ENGINE_BYTES bytes, over its $ENGINE_MAX_BYTES-byte budget (scripts/package-macos.sh)" >&2
-      exit 1
-    fi
-  fi
+  # PROFILE=release for a quicker local package; `headless` is the smaller
+  # shipped engine. scripts/engine-size.sh builds it with this machine's paths
+  # remapped and holds a `headless` build to the engine's size budget, the
+  # same check pull-request CI runs (.github/workflows/engine-size.yml).
+  ENGINE_BINARY="$("$ROOT/scripts/engine-size.sh" build)"
 fi
 
 rm -rf "$APP" "$DMG_STAGE" "$OUT_DIR"/harness-*-macos-*.dmg "$OUT_DIR"/harness-*-macos-*-app.tar.gz

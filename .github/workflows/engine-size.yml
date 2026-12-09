@@ -1,0 +1,113 @@
+name: Engine size
+
+# The macOS release refuses an engine over its size budget
+# (scripts/engine-size.sh). v0.2.274 found out only at release time, because
+# nothing else built the shipped `headless` engine. This builds it the same
+# way, through the same script, on every pull request and main push that can
+# change it, and routes to the same macOS arm64 runner the release uses.
+on:
+  pull_request:
+    paths:
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'rust-toolchain.toml'
+      - '.cargo/**'
+      - 'crates/**'
+      - 'protocol/**'
+      - 'scripts/engine-size.sh'
+      - 'scripts/test-engine-size.py'
+      - 'scripts/cargo-remap-paths.sh'
+      - 'scripts/ci-changed-scopes.py'
+      - 'scripts/test-ci-changed-scopes.py'
+      - '.github/workflows/engine-size.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'rust-toolchain.toml'
+      - '.cargo/**'
+      - 'crates/**'
+      - 'protocol/**'
+      - 'scripts/engine-size.sh'
+      - 'scripts/test-engine-size.py'
+      - 'scripts/cargo-remap-paths.sh'
+      - 'scripts/ci-changed-scopes.py'
+      - 'scripts/test-ci-changed-scopes.py'
+      - '.github/workflows/engine-size.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: engine-size-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      engine_size: ${{ steps.scope.outputs.engine_size }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Budget script tests
+        run: python3 scripts/test-engine-size.py -v
+      - id: scope
+        run: |
+          python3 scripts/ci-changed-scopes.py \
+            --event-name "${{ github.event_name }}" \
+            --base "${{ github.event.pull_request.base.sha || github.event.before }}" \
+            --head "${{ github.event.pull_request.head.sha || github.sha }}" \
+            --github-output "$GITHUB_OUTPUT"
+
+  # Same routing as the release's macOS job: the self-hosted Apple silicon
+  # Mac while its heartbeat is fresh, GitHub's macos-latest otherwise. Pull
+  # requests from forks always use macos-latest.
+  macos-runner:
+    needs: changes
+    if: needs.changes.outputs.engine_size == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      label: ${{ steps.pick.outputs.label }}
+    steps:
+      - id: pick
+        env:
+          HEARTBEAT: ${{ vars.HARNESS_MAC_HEARTBEAT }}
+          SAME_REPO: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+        run: |
+          now=$(date +%s)
+          if [ "$SAME_REPO" = "true" ] && [[ "$HEARTBEAT" =~ ^[0-9]+$ ]] && [ $((now - HEARTBEAT)) -lt 150 ]; then
+            echo "label=harness-macos-arm64" >> "$GITHUB_OUTPUT"
+            echo "Routing the engine size check to the self-hosted Mac (heartbeat $((now - HEARTBEAT))s old)"
+          else
+            echo "label=macos-latest" >> "$GITHUB_OUTPUT"
+            echo "Routing the engine size check to GitHub cloud macos-latest (same_repo=$SAME_REPO, heartbeat=${HEARTBEAT:-unset})"
+          fi
+
+  engine-size:
+    needs: [changes, macos-runner]
+    if: needs.changes.outputs.engine_size == 'true'
+    runs-on: ${{ needs.macos-runner.outputs.label || 'macos-latest' }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: rust toolchain (rust-toolchain.toml)
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: ./.github/actions/kache
+        with:
+          access-key-id: ${{ secrets.KACHE_S3_ACCESS_KEY_ID }}
+          secret-access-key: ${{ secrets.KACHE_S3_SECRET_ACCESS_KEY }}
+          endpoint: ${{ secrets.KACHE_S3_ENDPOINT }}
+          manifest-key: ${{ github.job }}-${{ strategy.job-index }}
+      - name: Build the shipped engine and check its size
+        run: |
+          engine="$(./scripts/heavy-build.sh scripts/engine-size.sh build)"
+          echo "harness-engine (headless, macOS $(uname -m)): $(wc -c <"$engine" | tr -d ' ') bytes" >> "$GITHUB_STEP_SUMMARY"
