@@ -167,7 +167,7 @@ test "cli open stops waiting for an app that does not answer" {
     const took = start.untilNow(io, .awake).toMilliseconds();
     try testing.expect(took < 5_000);
     // Killed and reaped: nothing is left running.
-    try testing.expectEqual(@as(c_int, -1), std.c.kill(pid, @enumFromInt(0)));
+    try testing.expectEqual(@as(c_int, -1), std.c.kill(pid, @fromBackingInt(@intCast(0))));
 }
 
 test "open folder link parse accepts only one absolute normalized path" {

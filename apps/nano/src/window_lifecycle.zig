@@ -62,6 +62,12 @@ pub const Lifecycle = struct {
         for (urls) |url| navigation.openURL(self.state, url);
     }
 
+    /// A link handed over at launch (`HARNESS_OPEN_ROUTE`), the same way
+    /// the OS delivers one to a running app.
+    pub fn openRoute(self: *Lifecycle, url: []const u8) void {
+        openURLs(self, &.{url});
+    }
+
     fn notificationActivated(ctx: *anyopaque, chat: []const u8, workspace: []const u8) void {
         const self: *Lifecycle = @ptrCast(@alignCast(ctx));
         const navigation = self.navigation orelse return;

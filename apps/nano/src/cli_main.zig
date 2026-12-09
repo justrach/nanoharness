@@ -10,6 +10,7 @@ const Allocator = std.mem.Allocator;
 const Map = std.process.Environ.Map;
 const build_info = @import("build_info");
 const engine_cli = @import("engine_cli.zig");
+const cli_open = @import("cli_open.zig");
 const engine_daemon = @import("engine_daemon.zig");
 const mcp_server = @import("mcp_server.zig");
 const updates_host = @import("updates_host.zig");
@@ -406,8 +407,16 @@ fn run(init: std.process.Init) !u8 {
             return 0;
         },
         .appshot => return runAppshot(gpa, io, env, err_w),
-        .headed => |h| return runHeaded(gpa, arena, io, env, h.open_arg, err_w),
+        .headed => |h| return runHeaded(gpa, arena, io, env, progName(all_args), h.open_arg, err_w),
     }
+}
+
+/// What the person typed to run this (`codegraff`, `harness`), for messages.
+fn progName(all_args: []const []const u8) []const u8 {
+    if (all_args.len == 0) return "harness";
+    const base = std.fs.path.basename(all_args[0]);
+    const stem = if (std.mem.endsWith(u8, base, ".exe")) base[0 .. base.len - 4] else base;
+    return if (stem.len == 0) "harness" else stem;
 }
 
 fn ipcPortFrom(env: *const Map) u16 {
@@ -440,22 +449,6 @@ fn stdinIsTty() bool {
         return w.GetConsoleMode(h, &mode) != 0;
     }
     return std.c.isatty(0) != 0;
-}
-
-fn stdoutIsTty() bool {
-    if (comptime builtin.os.tag == .windows) {
-        const w = struct {
-            const STD_OUTPUT_HANDLE: u32 = @bitCast(@as(i32, -11));
-            extern "kernel32" fn GetStdHandle(nStdHandle: u32) callconv(.winapi) ?*anyopaque;
-            extern "kernel32" fn GetConsoleMode(hConsoleHandle: *anyopaque, lpMode: *u32) callconv(.winapi) i32;
-        };
-        const h = w.GetStdHandle(w.STD_OUTPUT_HANDLE) orelse return false;
-        const invalid: *anyopaque = @ptrFromInt(std.math.maxInt(usize));
-        if (h == invalid) return false;
-        var mode: u32 = 0;
-        return w.GetConsoleMode(h, &mode) != 0;
-    }
-    return std.c.isatty(1) != 0;
 }
 
 fn attachParentConsole() void {
@@ -640,47 +633,6 @@ fn runEngineBinary(
     };
 }
 
-fn encodeUriComponent(arena: Allocator, raw: []const u8) ![]u8 {
-    var aw: Io.Writer.Allocating = .init(arena);
-    const w = &aw.writer;
-    const hex = "0123456789ABCDEF";
-    for (raw) |b| {
-        if (std.ascii.isAlphanumeric(b) or b == '-' or b == '_' or b == '.' or b == '~') {
-            try w.writeByte(b);
-        } else {
-            try w.writeByte('%');
-            try w.writeByte(hex[b >> 4]);
-            try w.writeByte(hex[b & 0x0F]);
-        }
-    }
-    return try aw.toOwnedSlice();
-}
-
-fn resolveOpenRoute(gpa: Allocator, arena: Allocator, io: Io, env: *const Map, open_arg: ?[]const u8, from_terminal: bool) !?[]const u8 {
-    if (open_arg) |arg| {
-        if (std.mem.startsWith(u8, arg, "harness://")) return arg;
-        const canon = try std.Io.Dir.cwd().realPathFileAlloc(io, arg, arena);
-        const stat = std.Io.Dir.cwd().statFile(io, canon, .{}) catch null;
-        const folder = if (stat != null and stat.?.kind == .directory)
-            canon
-        else
-            std.fs.path.dirname(canon) orelse return error.NotADirectory;
-        const enc = try encodeUriComponent(arena, folder);
-        return try std.fmt.allocPrint(arena, "harness://open/folder?path={s}", .{enc});
-    }
-    if (!from_terminal) return null;
-    const cwd = std.process.currentPathAlloc(io, arena) catch return null;
-    if (std.fs.path.dirname(cwd) == null) return null;
-    if (env.get("HOME")) |home_raw| {
-        if (std.Io.Dir.cwd().realPathFileAlloc(io, home_raw, arena)) |home| {
-            _ = gpa;
-            if (std.mem.eql(u8, cwd, home)) return null;
-        } else |_| {}
-    }
-    const enc = try encodeUriComponent(arena, cwd);
-    return try std.fmt.allocPrint(arena, "harness://open/folder?path={s}", .{enc});
-}
-
 fn macBundleExists(io: Io, arena: Allocator, bundle_path: []const u8) bool {
     const nano = std.fs.path.join(arena, &.{ bundle_path, "Contents", "MacOS", "harness-nano" }) catch return false;
     _ = Io.Dir.cwd().statFile(io, nano, .{}) catch return false;
@@ -692,14 +644,20 @@ fn runHeaded(
     arena: Allocator,
     io: Io,
     env: *const Map,
+    prog: []const u8,
     open_arg: ?[]const u8,
     err_w: *Io.Writer,
 ) !u8 {
-    const from_term = stdinIsTty() or stdoutIsTty();
-    const route = resolveOpenRoute(gpa, arena, io, env, open_arg, from_term) catch |e| {
-        try err_w.print("harness: {s}: {t}\n", .{ open_arg orelse "", e });
+    // Refuse a path that names no folder here, before the app is touched.
+    const resolved = cli_open.resolve(io, arena, Io.Dir.cwd(), open_arg);
+    if (cli_open.failure(arena, prog, open_arg orelse "", resolved)) |msg| {
+        try err_w.writeAll(msg);
         try err_w.flush();
         return 2;
+    }
+    const route: ?[]const u8 = switch (resolved) {
+        .route => |r| r,
+        else => null,
     };
 
     const self_exe = std.process.executablePathAlloc(io, arena) catch null;
@@ -729,23 +687,25 @@ fn runHeaded(
                 }
             };
             if (handoff_bundle) |bundle| {
-                var open_argv: std.ArrayList([]const u8) = .empty;
-                try open_argv.appendSlice(arena, &.{ "/usr/bin/open", "-a", bundle });
-                if (route) |r| {
-                    const env_arg = try std.fmt.allocPrint(arena, "HARNESS_OPEN_ROUTE={s}", .{r});
-                    try open_argv.appendSlice(arena, &.{ "--env", env_arg, r });
-                }
-                var open_child = try std.process.spawn(io, .{
-                    .argv = open_argv.items,
+                // The link alone, never `--env`: LaunchServices delivers it to
+                // a running app and launches one that is not running.
+                const open_child = try std.process.spawn(io, .{
+                    .argv = try cli_open.macOpenArgv(arena, bundle, route),
                     .stdin = .inherit,
                     .stdout = .inherit,
                     .stderr = .inherit,
                 });
-                const term = try open_child.wait(io);
-                return switch (term) {
-                    .exited => |code| code,
-                    else => 1,
-                };
+                const what = open_arg orelse "the request";
+                switch (cli_open.waitWithDeadline(io, open_child.id.?, cli_open.open_timeout_ms)) {
+                    .exited => |code| {
+                        if (code == 0) return 0;
+                        try err_w.print("{s}: could not hand {s} to CodeGraff (`open` exited with code {d}). Quit CodeGraff and run the command again.\n", .{ prog, what, code });
+                    },
+                    .signaled => try err_w.print("{s}: could not hand {s} to CodeGraff (`open` stopped unexpectedly). Run the command again.\n", .{ prog, what }),
+                    .timed_out => try err_w.print("{s}: CodeGraff did not answer within {d} seconds. If it is not responding, quit it and run the command again.\n", .{ prog, cli_open.open_timeout_ms / 1000 }),
+                }
+                try err_w.flush();
+                return 1;
             }
         }
     }

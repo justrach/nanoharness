@@ -130,16 +130,24 @@ test "open folder link prefills the new project form and creates only on confirm
         try testing.expectEqual(@as(usize, 0), try count(&h.a, "Mutate"));
         try testing.expectEqual(@as(usize, 0), try count(&h.a, "ListFolders"));
         try testing.expectEqualStrings("a", h.a.selected.?);
-        // The person confirms; only then is the project created, for that path.
-        h.press(.{ .key = ui.Shortcut.enter });
+        // The person confirms with Return in the name field; only then is the
+        // project created, for that path.
+        h.t.key(.enter);
+        h.t.settle(1);
         try testing.expectEqual(@as(usize, 1), try count(&h.a, "Mutate"));
-        const frame = h.a.engine.sent.items[h.a.engine.sent.items.len - 1];
-        const parsed = try std.json.parseFromSlice(std.json.Value, testing.allocator, frame, .{});
-        defer parsed.deinit();
-        const params = parsed.value.object.get("params").?.object;
-        try testing.expectEqualStrings("createSpace", params.get("op").?.string);
-        try testing.expectEqualStrings(want, params.get("path").?.string);
-        try testing.expectEqualStrings("local", params.get("deviceId").?.string);
+        var checked = false;
+        for (h.a.engine.sent.items) |frame| {
+            const parsed = try std.json.parseFromSlice(std.json.Value, testing.allocator, frame, .{});
+            defer parsed.deinit();
+            if (!std.mem.eql(u8, parsed.value.object.get("method").?.string, "Mutate")) continue;
+            checked = true;
+            const params = parsed.value.object.get("params").?.object;
+            try testing.expectEqualStrings("createSpace", params.get("op").?.string);
+            try testing.expectEqualStrings(want, params.get("path").?.string);
+            try testing.expectEqualStrings("local", params.get("deviceId").?.string);
+            try testing.expectEqualStrings(name, params.get("name").?.string);
+        }
+        try testing.expect(checked);
     }
 }
 
@@ -171,6 +179,9 @@ test "open folder link refuses a missing folder, a file, a symlink and hostile l
         defer h.deinit();
         try scene(&h.a);
         h.a.chats_synced = true;
+        // The connected window's own reads go out on its first frame; the
+        // link must add nothing to them.
+        h.t.settle(1);
         const tabs = h.a.tabs.items.items.len;
         const sent = h.a.engine.sent.items.len;
         h.a.external_navigation.openURL(&h.a, url);
