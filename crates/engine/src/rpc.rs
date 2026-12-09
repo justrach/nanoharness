@@ -3464,39 +3464,48 @@ impl RpcService for EngineRpc {
                     items: &'a [harness_doc::QueuedMessage],
                     #[serde(rename = "pendingPrompts")]
                     pending_prompts: &'a [crate::doc_host::PendingPrompt],
+                    /// The host's outcome for recent answers and dismissals
+                    /// (protocol/desktop/question-outcomes.json). Clients that
+                    /// predate it ignore the field.
+                    commands: &'a [crate::doc_host::InputOutcome],
                 }
                 let p: ChatParams = parse_params(params)?;
                 // Opening a cold chat imports its whole doc; selecting a chat
                 // starts this watch alongside the transcript's, so keep that
                 // import off the async workers like the transcript path does.
                 let host = self.doc_host.clone();
-                let (rx, prompts) = rpc_blocking(move || {
+                let (rx, prompts, outcomes) = rpc_blocking(move || {
                     let handle = host.open(&p.chat_id).map_err(rpc_failed)?;
-                    // Prompts first: watch_queue's publish then fills both.
+                    // Prompts and outcomes first: watch_queue's publish then
+                    // fills all three.
                     let prompts = handle.watch_pending_prompts();
-                    Ok((handle.watch_queue(), prompts))
+                    let outcomes = handle.watch_input_outcomes();
+                    Ok((handle.watch_queue(), prompts, outcomes))
                 })
                 .await?;
                 Ok(RpcReply::StreamRaw(
                     futures::stream::unfold(
-                        (rx, prompts, true),
-                        |(mut rx, mut prompts, first)| async move {
+                        (rx, prompts, outcomes, true),
+                        |(mut rx, mut prompts, mut outcomes, first)| async move {
                             if !first {
                                 tokio::select! {
                                     changed = rx.changed() => changed.ok()?,
                                     changed = prompts.changed() => changed.ok()?,
+                                    changed = outcomes.changed() => changed.ok()?,
                                 }
                             }
                             let raw = {
                                 let items = rx.borrow_and_update();
                                 let pending = prompts.borrow_and_update();
+                                let commands = outcomes.borrow_and_update();
                                 serde_json::value::to_raw_value(&WatchQueueFrame {
                                     items: &items,
                                     pending_prompts: &pending,
+                                    commands: &commands,
                                 })
                                 .ok()?
                             };
-                            Some((raw, (rx, prompts, false)))
+                            Some((raw, (rx, prompts, outcomes, false)))
                         },
                     )
                     .boxed(),

@@ -198,6 +198,9 @@ test "deep lifecycle an unanswered question command times out without losing the
 test "deep lifecycle acknowledged but unresolved question recovers its answer after safety timeout" {
     var a: App = .init(testing.allocator, testing.io, 1);
     defer a.deinit();
+    // An acknowledgement without a command id (an older engine) can't be
+    // matched to a host outcome. It no longer reopens two seconds after the
+    // reply (#241); the answer comes back once the reply window has passed.
     try scene(&a, "{\"QueueCommand\":{}}");
     try ask(&a);
     question.advance(&a);
@@ -205,6 +208,9 @@ test "deep lifecycle acknowledged but unresolved question recovers its answer af
     question.syncWizard(&a);
     try testing.expect(a.wizard == null);
     _ = question.tick(&a, 6);
+    question.syncWizard(&a);
+    try testing.expect(a.wizard == null);
+    _ = question.tick(&a, 31);
     question.syncWizard(&a);
     try testing.expect(a.wizard != null);
     try testing.expectEqualStrings("Synthetic answer kept for retry", a.composer.text());

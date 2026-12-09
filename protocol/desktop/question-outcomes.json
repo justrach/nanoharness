@@ -1,0 +1,42 @@
+{
+  "version": 1,
+  "about": "What happens to a question's answer or Cancel question after QueueCommand acknowledges it (#241). The WatchQueue frame's `commands` lists the host's outcome for the most recent answer and dismissal commands; the desktop matches its command id and acts on `status`.",
+  "field": "commands",
+  "kinds": ["respondInput", "dismissInput"],
+  "window": 32,
+  "statuses": {
+    "pending": "wait",
+    "applied": "applied",
+    "rejected": "reopen",
+    "expired": "reopen",
+    "superseded": "reopen",
+    "cancelled": "reopen"
+  },
+  "cases": [
+    {"name": "pending answer", "ledger": {"kind": "respondInput", "status": "pending"},
+     "frame": {"id": "synthetic-command", "kind": "respondInput", "requestId": "synthetic-request", "status": "pending"}, "desktop": "wait"},
+    {"name": "applied answer", "ledger": {"kind": "respondInput", "status": "applied"},
+     "frame": {"id": "synthetic-command", "kind": "respondInput", "requestId": "synthetic-request", "status": "applied"}, "desktop": "applied"},
+    {"name": "rejected answer keeps the host's reason", "ledger": {"kind": "respondInput", "status": "rejected", "resolution": "synthetic reason"},
+     "frame": {"id": "synthetic-command", "kind": "respondInput", "requestId": "synthetic-request", "status": "rejected", "resolution": "synthetic reason"}, "desktop": "reopen"},
+    {"name": "expired answer", "ledger": {"kind": "respondInput", "status": "expired"},
+     "frame": {"id": "synthetic-command", "kind": "respondInput", "requestId": "synthetic-request", "status": "expired"}, "desktop": "reopen"},
+    {"name": "superseded answer", "ledger": {"kind": "respondInput", "status": "superseded"},
+     "frame": {"id": "synthetic-command", "kind": "respondInput", "requestId": "synthetic-request", "status": "superseded"}, "desktop": "reopen"},
+    {"name": "cancelled answer", "ledger": {"kind": "respondInput", "status": "cancelled"},
+     "frame": {"id": "synthetic-command", "kind": "respondInput", "requestId": "synthetic-request", "status": "cancelled"}, "desktop": "reopen"},
+    {"name": "pending dismissal", "ledger": {"kind": "dismissInput", "status": "pending"},
+     "frame": {"id": "synthetic-command", "kind": "dismissInput", "requestId": "synthetic-request", "status": "pending"}, "desktop": "wait"},
+    {"name": "applied dismissal", "ledger": {"kind": "dismissInput", "status": "applied"},
+     "frame": {"id": "synthetic-command", "kind": "dismissInput", "requestId": "synthetic-request", "status": "applied"}, "desktop": "applied"},
+    {"name": "rejected dismissal keeps the host's reason", "ledger": {"kind": "dismissInput", "status": "rejected", "resolution": "no pending input request"},
+     "frame": {"id": "synthetic-command", "kind": "dismissInput", "requestId": "synthetic-request", "status": "rejected", "resolution": "no pending input request"}, "desktop": "reopen"},
+    {"name": "expired dismissal", "ledger": {"kind": "dismissInput", "status": "expired"},
+     "frame": {"id": "synthetic-command", "kind": "dismissInput", "requestId": "synthetic-request", "status": "expired"}, "desktop": "reopen"},
+    {"name": "superseded dismissal", "ledger": {"kind": "dismissInput", "status": "superseded"},
+     "frame": {"id": "synthetic-command", "kind": "dismissInput", "requestId": "synthetic-request", "status": "superseded"}, "desktop": "reopen"},
+    {"name": "a run is not a question outcome", "ledger": {"kind": "run", "status": "applied"}, "frame": null},
+    {"name": "a steer is not a question outcome", "ledger": {"kind": "steer", "status": "rejected", "resolution": "synthetic reason"}, "frame": null},
+    {"name": "an interrupt is not a question outcome", "ledger": {"kind": "interrupt", "status": "superseded"}, "frame": null}
+  ]
+}

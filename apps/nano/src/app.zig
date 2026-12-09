@@ -588,6 +588,9 @@ pub const App = struct {
     /// The last error the engine gave, shown under the composer.
     notice: [200]u8 = undefined,
     notice_len: usize = 0,
+    /// The notice reports progress, not a failure: drawn quietly, not as an
+    /// error (a question's answer still waiting on the host, #241).
+    notice_calm: bool = false,
     /// The view's clock, as of its last frame.
     now: f64 = 0,
     dark: ?bool = null,
@@ -2173,6 +2176,13 @@ pub const App = struct {
         const n = @min(text.len, a.notice.len);
         @memcpy(a.notice[0..n], text[0..n]);
         a.notice_len = n;
+        a.notice_calm = false;
+    }
+
+    /// A notice that something is still in progress, not that it failed.
+    pub fn setCalmNotice(a: *App, text: []const u8) void {
+        a.setNotice(text);
+        a.notice_calm = true;
     }
 
     pub fn clearNotice(a: *App) void {
