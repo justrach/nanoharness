@@ -24,6 +24,7 @@ pub use git_actions::*;
 pub mod github_repository;
 pub use github_repository::*;
 pub mod device_room;
+mod relay_outbox;
 mod remote_control;
 mod server;
 mod ws;
