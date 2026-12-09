@@ -290,6 +290,13 @@ pub fn setJobs(a: *App, v: json.Value) void {
 pub fn setGraffLogins(a: *App, v: json.Value) void {
     feed(a, "graff", accounts.parseGraffLogins, v);
 }
+/// The selected device's agents as `ListHarnesses` answers (each one's
+/// `enabled`), for which groups show (accounts-by-agent). Stub: the test
+/// author's; it keeps nothing yet.
+pub fn setAgents(a: *App, v: json.Value) void {
+    _ = a;
+    _ = v;
+}
 
 // Actions.
 

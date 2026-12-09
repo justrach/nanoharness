@@ -1,0 +1,192 @@
+{
+ "width": 1200,
+ "height": 1640,
+ "dark": false,
+ "scale": 2,
+ "surface": "opaque",
+ "devices": [
+  {
+   "id": "d",
+   "name": "Studio",
+   "platform": "macos"
+  }
+ ],
+ "replies": {
+  "ListHarnesses": [
+   {
+    "id": "graff",
+    "name": "graff",
+    "installed": true,
+    "enabled": true
+   },
+   {
+    "id": "claude-code",
+    "name": "Claude Code",
+    "installed": true,
+    "enabled": true
+   },
+   {
+    "id": "codex",
+    "name": "Codex",
+    "installed": true,
+    "enabled": true
+   },
+   {
+    "id": "cursor",
+    "name": "Cursor",
+    "installed": false,
+    "enabled": false
+   }
+  ],
+  "ListAgentAccounts": {
+   "accounts": [
+    {
+     "id": "c1",
+     "harness": "claude-code",
+     "email": "ada@example.test",
+     "planLabel": "Max",
+     "active": false,
+     "switchable": true
+    },
+    {
+     "id": "c2",
+     "harness": "claude-code",
+     "email": "bea@example.test",
+     "planLabel": "Pro",
+     "active": true,
+     "switchable": true,
+     "usageWindows": [
+      {
+       "label": "5h",
+       "usedFraction": 0.42,
+       "resetsAt": null
+      },
+      {
+       "label": "Weekly",
+       "usedFraction": 0.18,
+       "resetsAt": null
+      }
+     ]
+    },
+    {
+     "id": "x1",
+     "harness": "codex",
+     "email": "kit@example.test",
+     "planLabel": "Plus",
+     "active": true,
+     "switchable": true
+    }
+   ],
+   "warnings": []
+  },
+  "CodegraffUsage": null,
+  "CodegraffJobs": {
+   "jobs": []
+  },
+  "ListGraffLogins": [
+   {
+    "id": "xai",
+    "name": "xAI",
+    "signedIn": true,
+    "account": "ada@example.test",
+    "needsSignIn": true
+   },
+   {
+    "id": "kimi",
+    "name": "Kimi",
+    "signedIn": false
+   },
+   {
+    "id": "zai",
+    "name": "Z.AI",
+    "signedIn": false
+   },
+   {
+    "id": "chatgpt-new",
+    "name": "ChatGPT",
+    "signedIn": true,
+    "planUsage": true,
+    "account": "ada@example.test",
+    "planLabel": "ChatGPT Plus",
+    "usageWindows": [
+     {
+      "label": "Session",
+      "usedFraction": 0.38,
+      "resetsAt": null
+     }
+    ]
+   },
+   {
+    "id": "anthropic",
+    "name": "Anthropic Console",
+    "signedIn": true,
+    "account": "ops@example.test"
+   },
+   {
+    "id": "claude-agent",
+    "name": "Claude Agent",
+    "signedIn": true,
+    "account": "bea@example.test"
+   }
+  ],
+  "FocusChat": {},
+  "Mutate": {}
+ },
+ "openSettings": "agents",
+ "steps": [
+  {
+   "press": "ctrl+cmd+f"
+  },
+  {
+   "wait": 0.5
+  },
+  {
+   "expect": "Each sign-in is listed under the agent that uses it."
+  },
+  {
+   "expect": "graff runs models on these. No other agent uses them."
+  },
+  {
+   "expect": "Used by Claude Code, and by graff's Claude Agent."
+  },
+  {
+   "expect": "Used by Codex. Separate from graff's ChatGPT sign-in."
+  },
+  {
+   "expect": "Uses your Claude Code sign-in (bea@example.test)"
+  },
+  {
+   "expect": "Turn off"
+  },
+  {
+   "expect": "Sign-in expired"
+  },
+  {
+   "expect": "Sign in again"
+  },
+  {
+   "expect": "In use"
+  },
+  {
+   "expect": "Manage usage"
+  },
+  {
+   "expectNot": "graff providers"
+  },
+  {
+   "expectNot": "Continue with ChatGPT"
+  },
+  {
+   "expectNot": "Signed in"
+  },
+  {
+   "expectNot": "Active"
+  },
+  {
+   "expectNot": "Used by Cursor."
+  },
+  {
+   "snap": "settings-accounts-by-agent-fullscreen"
+  }
+ ]
+}

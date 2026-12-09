@@ -142,6 +142,8 @@ fn empty_row(id: &str, name: &str) -> GraffLoginProvider {
         usage_windows: Vec::new(),
         prepaid_cents: None,
         reset_credits: None,
+        needs_sign_in: false,
+        check_error: None,
     }
 }
 
@@ -893,6 +895,53 @@ mod tests {
         // Already signed out is fine; an unknown provider is refused.
         sign_out(dir.path(), "xai").unwrap();
         assert!(sign_out(dir.path(), "codex").is_err());
+    }
+
+    /// accounts-by-agent AB-E7: the listing counts graff's older Console
+    /// file (`<home>/.anthropic/credentials/graff-oauth.json`) as signed in,
+    /// so a sign out that leaves it behind must not report success while the
+    /// row stays signed in.
+    #[test]
+    fn signing_out_of_the_console_leaves_it_signed_out_or_says_why() {
+        // `sign_out` resolves the Console path from the process environment;
+        // with any of these set it would point outside the temporary home,
+        // at a real file. Never touch one: skip instead.
+        if [
+            "ANTHROPIC_CONFIG_DIR",
+            "ANTHROPIC_PROFILE",
+            "XDG_CONFIG_HOME",
+            "APPDATA",
+        ]
+        .iter()
+        .any(|name| std::env::var_os(name).is_some_and(|v| !v.is_empty()))
+        {
+            eprintln!("skipped: the Console path depends on this environment");
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let fallback = home
+            .join(".anthropic")
+            .join("credentials")
+            .join("graff-oauth.json");
+        std::fs::create_dir_all(fallback.parent().unwrap()).unwrap();
+        std::fs::write(
+            &fallback,
+            r#"{"access_token":"synthetic","email":"ada@example.test"}"#,
+        )
+        .unwrap();
+        let console = |home: &Path| {
+            list(home)
+                .into_iter()
+                .find(|row| row.id == "anthropic")
+                .unwrap()
+        };
+        assert!(console(home).signed_in);
+        let result = sign_out(home, "anthropic");
+        assert!(
+            result.is_err() || !console(home).signed_in,
+            "sign out reported success but the Console row is still signed in"
+        );
     }
 
     #[test]

@@ -1955,10 +1955,15 @@ test "Settings › Accounts: without an engine, as the GPUI app's: loading cards
     try h.init();
     defer h.deinit();
     openAccounts(&h);
-    for ([_][]const u8{ "Accounts", "Refresh", "CodeGraff", "View usage", "ChatGPT", "Continue with ChatGPT", "graff login chatgpt-new", "graff providers", "Engine not connected", "Click to retry" }) |want| {
+    // accounts-by-agent AB-U10: graff's group says it couldn't check, and
+    // offers no sign-in that can't work without an engine.
+    for ([_][]const u8{ "Accounts", "Refresh", "CodeGraff", "View usage", "graff", "Couldn't check: Engine not connected", "Engine not connected", "Click to retry" }) |want| {
         if (!h.t.hasText(want)) std.debug.print("missing: {s}\n", .{want});
         try testing.expect(h.t.hasText(want));
     }
+    try testing.expect(!h.t.hasText("Continue with ChatGPT"));
+    try testing.expect(!h.t.containsText("graff login chatgpt-new"));
+    try testing.expect(!h.t.hasText("graff providers"));
     try testing.expect(h.t.containsText("Switching rewrites the CLI"));
     try testing.expect(!h.t.hasText("Sign out"));
     try testing.expect(!h.t.hasText("Add account"));
@@ -1967,10 +1972,7 @@ test "Settings › Accounts: without an engine, as the GPUI app's: loading cards
     try h.t.clickText("Click to retry");
     h.t.settle(1);
     try testing.expect(h.t.hasText("Engine not connected"));
-    // Signing in needs an engine: the page says so.
-    try h.t.clickText("Continue with ChatGPT");
-    h.t.settle(1);
-    try testing.expectEqualStrings("Engine not connected", h.a.view.accounts.notice.items);
+    // No sign-in was offered, so none started.
     try testing.expect(h.a.view.accounts.login.flow == null);
     h.snap("accounts-no-engine");
 }
@@ -2011,16 +2013,16 @@ test "Settings › Accounts: accounts with plans, Active, meters; empty provider
         // "Key budget", cut at the meter's 48-point label as GPUI's.
         "25% used",
         "Team",
-        "Signed in as g@example.com · using your ChatGPT plan",
+        // accounts-by-agent: the plan chip says the plan; the line, who.
+        "Signed in as g@example.com",
         "Manage usage",
         "xAI",
         "Signed in as x@example.com",
-        "Sign in again",
         "Kimi",
         "Sign in",
         "Claude Code",
         "ada@example.com",
-        "Active",
+        "In use",
         "Max",
         "5h",
         "42% used",
@@ -2033,14 +2035,16 @@ test "Settings › Accounts: accounts with plans, Active, meters; empty provider
         "Kit",
         "Credentials unavailable",
         "Keychain didn't let CodeGraff read the Codex login.",
-        "No Codex login detected on this device — sign in with \u{201C}codex\u{201D} or add an account.",
-        "Cursor isn't connected on this device — connect it to run Cursor sessions.",
+        "No Codex login on this device. Sign in with \u{201C}codex\u{201D} or add an account.",
+        "Cursor isn't connected on this device. Connect it to run Cursor sessions.",
         "Add account",
     }) |want| {
         if (!h.t.hasText(want)) std.debug.print("missing: {s}\n", .{want});
         try testing.expect(h.t.hasText(want));
     }
     try testing.expect(!h.t.hasText("Engine not connected"));
+    // accounts-by-agent: nothing is wrong with xAI's sign-in, so no Sign in again.
+    try testing.expect(!h.t.hasText("Sign in again"));
     // graff's `codex` is only an alias of the ChatGPT sign-in: no row of its
     // own, and graff's providers follow the listing's order.
     try testing.expect(!h.t.containsText("old Codex"));
