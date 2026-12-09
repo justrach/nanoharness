@@ -279,7 +279,7 @@ test "github pull summary leads with state and title above the Markdown article"
     try testing.expect(article_order);
 }
 
-test "github child description and activity images open a bounded preview without navigating away" {
+test "github child description and activity images open the image viewer without navigating away" {
     var picture_detail = detail;
     picture_detail.detail.?.body = "![Synthetic image](https://raw.githubusercontent.com/demo/repo/media/image.png)";
     var picture_activity = activity;
@@ -302,46 +302,53 @@ test "github child description and activity images open a bounded preview withou
             h.t.click(image.x + image.w / 2, image.y + image.h / 2);
         } else try h.t.clickText("Preview image");
         h.t.settle(0.2);
-        try testing.expect(h.t.hasText("GitHub image preview"));
-        const origin = h.a.panels.github_repository.images.focus_scope.origin;
-        const focus_order = [_][]const u8{ "Close preview", "Zoom out", "Zoom in", "Fit", "Copy image", "Close preview" };
-        for (focus_order, 0..) |label, step| {
-            if (step > 0) h.t.key(.tab);
-            const focused_label = for (h.t.ctx.a11y_items.items) |item| {
-                if (item.id == h.t.ctx.focus and item.role == .button) break item.label;
-            } else return error.NoFocusedPreviewButton;
-            try testing.expectEqualStrings(label, focused_label);
+        // The app's one image viewer, over the whole window: no sheet in the pane.
+        const zv = @import("view_image_zoom.zig");
+        const s = &h.a.view.image_zoom;
+        try testing.expect(zv.visible(&h.a));
+        try testing.expect(!h.t.hasText("GitHub image preview"));
+        try testing.expect(!h.t.hasText("Close preview"));
+        try testing.expectEqual(h.t.size.w, s.drawn.scrim.?.w);
+        const origin = s.focus.origin;
+        // Tab goes round its own controls, back to Close; a GitHub picture
+        // is not the chat's, so it has no Annotate or Open in side panel.
+        try testing.expect(labeledControlOrNull(&h, "Annotate") == null);
+        try testing.expect(labeledControlOrNull(&h, "Open in side panel") == null);
+        const close = try labeledControl(&h, "Close");
+        try testing.expectEqual(close, h.t.ctx.focus);
+        var steps: usize = 0;
+        while (steps < 8) : (steps += 1) {
+            h.t.key(.tab);
+            if (h.t.ctx.focus == close) break;
         }
-        var preview_picture: @import("nanoui").ui.Rect = undefined;
-        for (h.t.ctx.nodes.items) |node| {
-            if (node.content == .image and node.rect.w > 100 and node.rect.h > 100) preview_picture = node.rect;
-        }
-        const px = preview_picture.x + preview_picture.w * 0.6;
-        const py = preview_picture.y + preview_picture.h * 0.5;
+        try testing.expect(steps >= 1 and steps < 8);
+        const picture = s.drawn.image.?;
+        const px = picture.x + picture.w * 0.6;
+        const py = picture.y + picture.h * 0.5;
         h.t.moveTo(px, py);
         h.t.scroll(px, py, 80);
-        const cache = &h.a.panels.github_repository.images;
-        try testing.expect(cache.zoom > 1);
-        try testing.expect(cache.inspection.inverse > 1 / cache.zoom and cache.inspection.inverse < 1);
-        try testing.expectApproxEqAbs(@as(f32, 0.6), cache.inspection.center.x + 0.1 * cache.inspection.inverse, 0.001);
         h.t.settle(3);
+        try testing.expect(s.scale > 0);
+        const zoomed = s.drawn.image.?.w;
+        try testing.expect(zoomed > picture.w);
         h.t.pinch(px, py, 1.25, 0, 0);
         h.t.settle(3);
-        try testing.expect(cache.zoom > 1.7);
-        try h.t.clickText("Fit");
+        try testing.expect(s.drawn.image.?.w >= zoomed);
+        const fit = labeledControlOrNull(&h, "Zoom to fit") orelse return error.MissingAccessibleControl;
+        _ = fit;
+        for (h.t.ctx.a11y_items.items) |item| if (std.mem.eql(u8, item.label, "Zoom to fit")) {
+            const r = h.t.ctx.node(item.node_index).rect;
+            h.t.click(r.x + r.w / 2, r.y + r.h / 2);
+        };
         h.t.settle(3);
-        try testing.expectEqual(@as(f32, 1), cache.inspection.inverse);
-        try h.t.clickText("Zoom in");
-        try testing.expect(h.a.panels.github_repository.images.zoom > 1);
-        h.a.view.strip.focused = .{ .chat = 0 };
-        try testing.expect(!@import("github_images.zig").keys(&h.t.ctx, &h.a));
-        h.a.view.strip.focused = .host;
-        const preview_title = textRect(&h, "GitHub image preview").?;
-        try testing.expect(preview_title.x > h.a.view.chrome.x + h.a.view.chrome.chat_width);
+        try testing.expectApproxEqAbs(picture.w, s.drawn.image.?.w, 0.5);
         try screenshot(&h, "image-preview");
-        if (i == 0) try h.t.clickText("Close preview") else _ = h.t.shortcut(.{ .key = @import("nanoui").ui.Shortcut.escape });
+        if (i == 0) {
+            const r = s.drawn.close.?;
+            h.t.click(r.x + r.w / 2, r.y + r.h / 2);
+        } else _ = h.t.shortcut(.{ .key = @import("nanoui").ui.Shortcut.escape });
         h.t.settle(0.2);
-        try testing.expect(!h.t.hasText("GitHub image preview"));
+        try testing.expect(!zv.visible(&h.a));
         try testing.expectEqual(origin, h.t.ctx.focus);
         // Settling the zoom crosses the unrelated live-progress retry timer.
         // No browsing or image fetching is allowed during inspection.
@@ -352,6 +359,10 @@ test "github child description and activity images open a bounded preview withou
         }
         try testing.expectEqual(if (i == 0) flow.Kind.pull else flow.Kind.activity, h.a.panels.github_repository.kind);
     }
+}
+
+fn labeledControlOrNull(h: *Harness, label: []const u8) ?u64 {
+    return labeledControl(h, label) catch null;
 }
 
 fn labeledControl(h: *Harness, label: []const u8) !u64 {

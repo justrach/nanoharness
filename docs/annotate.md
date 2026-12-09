@@ -4,13 +4,13 @@ Point at parts of an image before asking the agent about it: drop numbered pins 
 
 ## Flow
 
-1. Click an image in the chat (a reply's picture or one you sent). It opens in the image preview; see [image preview and zoom](image-preview.md).
-2. Choose **Annotate** in the preview's toolbar. The hint line changes to "Click image to drop callout pins · Click a pin to edit its note · Esc to exit annotate".
-3. Click the image to drop a numbered pin, up to eight. Its note field opens in the list under the image. Clicking an existing pin edits its note instead of adding another.
+1. Click a picture in the chat (an activity row's picture, a reply's picture or one you sent). It enlarges in place; see [the image viewer](image-preview.md).
+2. Choose **Annotate** (the pen) in the viewer's bar. A card of notes opens above the bar, and a click on the picture now drops a pin instead of closing it.
+3. Click the picture to drop a numbered pin, up to eight. Its note field opens in the card. Clicking an existing pin edits its note instead of adding another.
 4. The × beside a note deletes that pin. **Undo** removes the last pin and **Clear** removes them all.
-5. **Send feedback (N)** attaches the image to the chat's composer, adds the notes to the draft (after any text already there) and closes the preview. Nothing is sent until you send the message.
+5. **Send feedback (N)** attaches the image to the chat's composer, adds the notes to the draft (after any text already there) and closes the viewer. Nothing is sent until you send the message.
 
-Esc first leaves the note you are typing in, then annotate mode, then closes the preview.
+Esc first leaves the note you are typing in, then annotate mode, then closes the viewer.
 
 The draft gets one line per pin, its position as a percentage of the image's width and height:
 
@@ -25,8 +25,8 @@ A pin with no note reads `(marked area)`. Pins are not drawn into the image; the
 ## Code
 
 - `apps/nano/src/image_annotate.zig`: pin state (add, remove, undo, clear), screen-to-image mapping under zoom, and the feedback text.
-- `apps/nano/src/view_image_preview.zig`: the Annotate button, pins, notes and the feedback handoff.
-- `apps/nano/src/app_attachment_images.zig`: the preview's state.
+- `apps/nano/src/view_image_zoom.zig`: the Annotate control, pins, notes and the feedback handoff.
+- `apps/nano/src/app_attachment_images.zig`: the pins' state, and the picture the viewer shows.
 
 ## Tests
 

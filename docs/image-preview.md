@@ -1,29 +1,38 @@
-# Image preview and zoom
+# The image viewer
 
-Clicking a picture in the chat (a reply's image, a generated image, a gallery's stage or a picture you sent) opens it in the image preview, which covers the workspace below the title bar. The preview belongs to its chat: it shows only while that chat's pane is active.
+Pressing a picture in the app enlarges it in place: an activity row's thumbnail or the picture an opened row shows, a reply's image, a generated image, a gallery's stage, a before/after pair, a picture you sent, or a picture in a GitHub description or comment. The picture grows out of the rect it sits in, over a dimmed scrim, to the largest size that fits the window with a 64 px margin, never past its own pixels. The chat stays faintly visible behind the scrim and doesn't scroll or move. It covers the whole window, in a split as in fullscreen.
 
-The toolbar has **Close preview**, **Zoom out**, **Zoom in**, **Fit**, **Copy image** and **Annotate**, followed by the zoom percentage. **Copy image** copies the original bytes and shows "Copied" or "Copy failed". **Annotate** adds numbered pins; see [image annotation](annotate.md).
+The picture is the surface. Around it there is only:
 
-- Scroll or pinch over the image to zoom around the pointer; the page underneath does not scroll.
-- Drag to pan.
-- Zoom runs from 100% (the image fitted to the preview) to 400%. The buttons step by 1.5×; **Fit** returns to 100% and recentres.
-- Esc closes the preview (in annotate mode it first leaves the note you are typing, then annotate mode).
+- **Close**, a 32 px disc in the window's top right corner. Its tooltip is "Close (Esc)".
+- One bar under the picture: its name and "width × height · size", then icon controls, each with a tooltip and an accessible name: **Zoom out**, the percentage (it toggles **Actual size** and **Zoom to fit**, and says which), **Zoom in**, **Copy image**, **Annotate**, and **Open in side panel** for a picture in the open chat's checkout. A GitHub picture has no Annotate or Open in side panel. **Copy image** copies the original bytes and shows "Copied" or "Copy failed".
 
-Zoom and pan ease toward their target; with reduced motion they snap.
+Ways out: Esc, a click on the scrim, a click on the picture, or Close. Each works while it is still opening, and turns it round from where it is. It shrinks back into the rect it came from; if that rect has scrolled away, folded or gone, it fades where it is. Focus returns to the control that opened it.
 
-Image files opened in the Files panel are not shown as pictures: Files reports them as binary.
+- Scroll or pinch over the picture to zoom around the pointer; the page underneath does not scroll.
+- Drag to pan once it is larger than the room it has. A drag never closes it.
+- The percentage is the picture's own pixels: 100% is one pixel a point. Zoom runs from the fit to 400%; the buttons step by 1.5×.
+- Left and Right step through the pictures of one turn's activity card.
+- Esc closes it (in annotate mode it first leaves the note you are typing, then annotate mode).
+
+The open and close follow Settings → Appearance → Motion's spatial spring (the close is a little quicker), and the scrim and the corners move with the picture. With reduced motion it shows and hides at once.
+
+A large picture is never decoded on the UI thread: the viewer draws the worker's larger copy (at most 1600 px a side), or the thumbnail's until it comes.
 
 ## Code
 
-- `apps/nano/src/view_image_preview.zig`: the preview, its toolbar and keys.
-- `apps/nano/src/image_inspection.zig`: wheel, pinch and drag geometry.
-- `apps/nano/src/app_attachment_images.zig`: the image cache and the preview's state.
+- `apps/nano/src/image_zoom.zig`: the rules (where it lands, the spring, zoom, pan, keys).
+- `apps/nano/src/view_image_zoom.zig`: the viewer, its controls and keys.
+- `apps/nano/src/app_attachment_images.zig`: the image cache; the shown picture is pinned there.
 
 ## Tests
 
 From `apps/nano`:
 
 ```sh
+zig build test -Dtest-filter="image zoom"
 zig build test -Dtest-filter="reply images"
-zig build test -Dtest-filter="image preview"
+zig build test -Dtest-filter="image viewer"
 ```
+
+The plan is [`docs/test-plans/inline-image-zoom.md`](test-plans/inline-image-zoom.md).

@@ -8,8 +8,8 @@ journal or session document. Source files remain owned by Codex.
 The desktop transcript loads the imported file through the attachment cache
 (`apps/nano/src/app_attachment_images.zig`) and draws it in the reply
 (`view_reply_images.zig`); consecutive images share one gallery card
-(`view_image_gallery.zig`). Clicking an image opens the image preview
-(`view_image_preview.zig`). Media bytes stay on the host.
+(`view_image_gallery.zig`). Clicking an image enlarges it in the image viewer
+(`view_image_zoom.zig`). Media bytes stay on the host.
 
 ## Automated checks
 
