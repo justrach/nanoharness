@@ -143,7 +143,7 @@ pub fn card(c: *ui.Context, a: *App, k: theme.Colors) void {
         const buy_label = if (busy == .checkout)
             "Opening checkout…"
         else
-            c.print("Get Cloud Computer — ${d}/mo", .{info.price_monthly_usd});
+            c.print("Get Cloud Computer for ${d}/mo", .{info.price_monthly_usd});
         ui.key(c, "codegraff-cloud-computer-promo");
         const r = ui.div(c).row().wFull().px(20).py(12).gap(12).itemsCenter();
         defer r.end();
@@ -171,7 +171,7 @@ pub fn card(c: *ui.Context, a: *App, k: theme.Colors) void {
     {
         const col = ui.div(c).column().w(@max(w, 120));
         defer col.end();
-        rows.title(c, k, "Cloud Computers — Sold out", w);
+        rows.title(c, k, "Cloud Computers are sold out", w);
         set.space(c, 2);
         ui.text(c, "Dedicated persistent cloud computers are currently out of capacity.", st(c, 11.5, .{ .wrap = true, .color = k.muted }));
     }

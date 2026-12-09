@@ -244,6 +244,8 @@ pub fn parseGraffLogins(ar: Allocator, v: json.Value) ![]const GraffLogin {
             .usage_windows = try parseWindows(ar, o.get("usageWindows")),
             .prepaid_cents = int(o, "prepaidCents"),
             .reset_credits = number(o, "resetCredits"),
+            .needs_sign_in = flag(o, "needsSignIn"),
+            .check_error = try str(ar, o, "checkError"),
         });
     }
     return out.items;
@@ -632,46 +634,21 @@ pub const Chatgpt = union(enum) {
         if (r.plan_usage) |p| if (!p) return .{ .plan_off = r.account };
         return .signed_out;
     }
-
-    pub fn status(row: Chatgpt, buf: []u8) []const u8 {
-        return switch (row) {
-            .unknown => "graff login chatgpt-new",
-            .signed_out => "Not signed in",
-            .ready => |who| (if (who) |w| std.fmt.bufPrint(buf, "Signed in as {s} · using your ChatGPT plan", .{w}) else std.fmt.bufPrint(buf, "Signed in · using your ChatGPT plan", .{})) catch "",
-            .plan_off => |who| (if (who) |w| std.fmt.bufPrint(buf, "Signed in as {s} · plan usage is off. Continue with ChatGPT and allow it, or use an OpenAI API key (graff key set openai).", .{w}) else std.fmt.bufPrint(buf, "Signed in · plan usage is off. Continue with ChatGPT and allow it, or use an OpenAI API key (graff key set openai).", .{})) catch "",
-        };
-    }
 };
 
-/// A graff provider row's line.
+/// A graff provider row's line on this device (`statusLine` names
+/// another).
 pub fn graffStatus(buf: []u8, p: GraffLogin) []const u8 {
     if (!p.signed_in) return "Not signed in";
-    const head = if (p.account) |who|
-        std.fmt.bufPrint(buf, "Signed in as {s}", .{who}) catch return "Signed in"
-    else
-        std.fmt.bufPrint(buf, "Signed in on this device", .{}) catch return "Signed in";
-    var len = head.len;
-    if (p.organization) |org| {
-        if (std.fmt.bufPrint(buf[len..], " \u{00b7} {s}", .{org})) |tail| {
-            len += tail.len;
-        } else |_| {}
-    }
-    if (p.prepaid_cents) |cents| if (cents > 0) {
-        const dollars = @divTrunc(cents, 100);
-        const rem_cents: u64 = @intCast(@rem(cents, 100));
-        if (std.fmt.bufPrint(buf[len..], " \u{00b7} ${d}.{d:0>2} prepaid", .{ dollars, rem_cents })) |tail| {
-            len += tail.len;
-        } else |_| {}
-    };
-    return buf[0..len];
+    return signedInLine(buf, p, null);
 }
 
 /// What an empty provider card says.
 pub fn emptyCopy(buf: []u8, p: Provider) []const u8 {
     return (if (p.harness == .cursor)
-        std.fmt.bufPrint(buf, "{s} isn't connected on this device — connect it to run Cursor sessions.", .{p.name})
+        std.fmt.bufPrint(buf, "{s} isn't connected on this device. Connect it to run Cursor sessions.", .{p.name})
     else
-        std.fmt.bufPrint(buf, "No {s} login detected on this device — sign in with \u{201C}{s}\u{201D} or add an account.", .{ p.name, p.cli })) catch "";
+        std.fmt.bufPrint(buf, "No {s} login on this device. Sign in with \u{201C}{s}\u{201D} or add an account.", .{ p.name, p.cli })) catch "";
 }
 
 /// An avatar's letter: the first character, upper case, or "?".
@@ -824,8 +801,6 @@ pub fn jobSummary(ar: Allocator, j: Job) !struct { title: []const u8, detail: []
 
 // Settings › Accounts by agent (docs/test-plans/accounts-by-agent.md): each
 // sign-in under the agent that uses it, and every row saying what is true.
-// The functions below are the test author's stubs: they compile and return
-// wrong answers until the implementer writes them.
 
 /// The page's groups, in the order they show. A later agent with sign-ins
 /// of its own adds its group here, before nothing else moves.
@@ -841,9 +816,63 @@ pub const Origin = enum { graff_listing, agent_account };
 /// agent account is its agent's (`claude` and `claude-code` are Claude
 /// Code's); an agent account of an agent without a group is null.
 pub fn groupOf(origin: Origin, id: []const u8) ?Group {
-    _ = origin;
-    _ = id;
-    return .codegraff;
+    if (origin == .graff_listing) return .graff;
+    const agents_groups = [_]struct { []const u8, Group }{
+        .{ "claude-code", .claude_code },
+        .{ "claude", .claude_code },
+        .{ "codex", .codex },
+        .{ "cursor", .cursor },
+        .{ "graff", .graff },
+    };
+    for (agents_groups) |m| if (std.mem.eql(u8, id, m[0])) return m[1];
+    return null;
+}
+
+/// The Accounts page's question to `ListHarnesses`: whether each agent
+/// with a group is enabled on the selected device.
+pub const AgentOn = struct { group: Group, enabled: bool };
+
+/// `ListHarnesses`' reply, kept for the groups (`descriptorEnabled`: an
+/// engine predating `enabled` answers by install and default).
+pub fn parseAgents(ar: Allocator, v: json.Value) ![]const AgentOn {
+    if (v != .array) return error.Unexpected;
+    const agents = @import("agents.zig");
+    var out: std.ArrayList(AgentOn) = .empty;
+    for (v.array.items) |item| {
+        if (item != .object) continue;
+        const d = agents.parseDescriptor(ar, item.object) orelse continue;
+        const g = groupOf(.agent_account, d.id.wire()) orelse continue;
+        try out.append(ar, .{ .group = g, .enabled = agents.descriptorEnabled(d) });
+    }
+    return out.items;
+}
+
+/// Whether `group`'s agent is enabled in `list`; null while the list isn't
+/// known (not loaded, or it failed). An agent the list leaves out is off.
+pub fn agentEnabled(list: ?[]const AgentOn, group: Group) ?bool {
+    const l = list orelse return null;
+    for (l) |x| if (x.group == group) return x.enabled;
+    return false;
+}
+
+/// graff's rows in the order the page shows them: ChatGPT, Claude Agent,
+/// the Anthropic Console, xAI, Kimi, Z.AI, then any other in the listing's
+/// order. graff's `codex` is only an alias of ChatGPT's sign-in: no row.
+pub fn graffOrder(ar: Allocator, listing: []const GraffLogin) []const GraffLogin {
+    const known = [_][]const u8{ "chatgpt-new", "claude-agent", "anthropic", "xai", "kimi", "zai" };
+    var out: std.ArrayList(GraffLogin) = .empty;
+    for (known) |id| for (listing) |g| if (std.mem.eql(u8, g.id, id)) {
+        out.append(ar, g) catch return listing;
+        break;
+    };
+    for (listing) |g| {
+        if (std.mem.eql(u8, g.id, "codex")) continue;
+        const is_known = for (known) |id| {
+            if (std.mem.eql(u8, g.id, id)) break true;
+        } else false;
+        if (!is_known) out.append(ar, g) catch return listing;
+    }
+    return out.items;
 }
 
 /// A graff row's state. `plan_off` is ChatGPT's alone (its listing is the
@@ -860,14 +889,29 @@ pub const SignInState = enum {
     claude_code_signed_out,
 };
 
+fn isClaudeAgent(id: []const u8) bool {
+    return std.mem.eql(u8, id, "claude-agent");
+}
+
+fn isChatgpt(id: []const u8) bool {
+    return std.mem.eql(u8, canonicalGraffProvider(id), "chatgpt-new");
+}
+
 /// `g`'s state. `claude_code_signed_in` is `claudeCodeSignedIn` of the
 /// selected device's snapshot. Order: expired, then plan off, then not
 /// signed in, then Claude Code signed out (Claude Agent only), then
 /// couldn't check, else signed in.
 pub fn signInState(g: GraffLogin, claude_code_signed_in: bool) SignInState {
-    _ = g;
-    _ = claude_code_signed_in;
-    return .not_signed_in;
+    if (g.needs_sign_in) return .expired;
+    if (!g.signed_in) {
+        // A ChatGPT sign-in without plan usage: graff's record holds a
+        // token, but not one the plan can be used with.
+        if (g.plan_usage) |on| if (!on) return .plan_off;
+        return .not_signed_in;
+    }
+    if (isClaudeAgent(g.id) and !claude_code_signed_in) return .claude_code_signed_out;
+    if (g.check_error != null) return .couldnt_check;
+    return .signed_in;
 }
 
 /// What a row offers: at most one primary button, then quiet controls in
@@ -889,26 +933,58 @@ pub const Controls = struct {
 /// check said nothing; Sign in to Claude Code and Turn off when Claude Code
 /// is signed out. The Anthropic Console's Sign out asks first.
 pub fn controls(provider: []const u8, state: SignInState) Controls {
-    _ = provider;
-    _ = state;
-    return .{};
+    const chatgpt = isChatgpt(provider);
+    const agent = isClaudeAgent(provider);
+    // The Console's sign out also signs the Anthropic CLI out (`signOutWarning`).
+    const asks = std.mem.eql(u8, provider, "anthropic");
+    const out: []const []const u8 = if (agent) &.{"Turn off"} else &.{"Sign out"};
+    return switch (state) {
+        .not_signed_in => .{ .primary = if (chatgpt) "Continue with ChatGPT" else if (agent) "Turn on" else "Sign in" },
+        .signed_in => .{
+            .quiet = if (chatgpt) &.{ "Manage usage", "Sign out" } else out,
+            .asks_first = asks,
+        },
+        .expired => .{
+            .primary = if (chatgpt) "Continue with ChatGPT" else if (agent) "Sign in to Claude Code" else "Sign in again",
+            .quiet = out,
+            .asks_first = asks,
+        },
+        .plan_off => .{ .primary = "Continue with ChatGPT", .quiet = &.{ "Use an API key", "Sign out" }, .asks_first = asks },
+        .couldnt_check => .{ .quiet = out, .asks_first = asks },
+        .claude_code_signed_out => .{ .primary = "Sign in to Claude Code", .quiet = &.{"Turn off"} },
+    };
 }
 
 /// A tool row's controls (Claude Code, Codex, Cursor accounts): none while
 /// in use; else Switch (when it can be switched to) and a quiet Forget in
-/// words, where the trash icon was.
+/// words, where the trash icon was. Forget removes CodeGraff's saved copy;
+/// it doesn't sign the CLI out, so it isn't called Sign out.
 pub fn accountControls(acc: Account) Controls {
-    _ = acc;
-    return .{};
+    if (acc.active) return .{};
+    return .{ .primary = if (acc.switchable) "Switch" else null, .quiet = &.{"Forget"} };
 }
 
 /// A control's accessible name: the words on it, with what it acts on
 /// ("Sign out of xAI", "Sign in to Kimi", "Turn off Claude Agent",
-/// "Forget bea@example.test", "Switch to bea@example.test").
+/// "Forget bea@example.test", "Switch to bea@example.test"). Words that
+/// already name their subject ("Continue with ChatGPT", "Sign in to Claude
+/// Code") are their own name.
 pub fn controlName(buf: []u8, label: []const u8, subject: []const u8) []const u8 {
-    _ = buf;
-    _ = subject;
-    return label;
+    const eql = std.mem.eql;
+    const name = if (eql(u8, label, "Sign out"))
+        std.fmt.bufPrint(buf, "Sign out of {s}", .{subject})
+    else if (eql(u8, label, "Sign in") or eql(u8, label, "Sign in again") or eql(u8, label, "Switch"))
+        std.fmt.bufPrint(buf, "{s} to {s}", .{ label, subject })
+    else if (eql(u8, label, "Turn on") or eql(u8, label, "Turn off") or eql(u8, label, "Forget"))
+        std.fmt.bufPrint(buf, "{s} {s}", .{ label, subject })
+    else if (eql(u8, label, "Manage usage"))
+        std.fmt.bufPrint(buf, "Manage {s} usage", .{subject})
+    else if (eql(u8, label, "Use an API key"))
+        // ChatGPT's key is OpenAI's.
+        (if (isChatgpt(subject) or eql(u8, subject, "ChatGPT")) std.fmt.bufPrint(buf, "Use an OpenAI API key", .{}) else std.fmt.bufPrint(buf, "Use an API key for {s}", .{subject}))
+    else
+        return label;
+    return name catch label;
 }
 
 /// What the row's status line needs besides the listing row.
@@ -919,6 +995,29 @@ pub const StatusContext = struct {
     device: ?[]const u8 = null,
 };
 
+/// "Signed in as <who>" (with the organization and prepaid balance), or
+/// "Signed in on this device" ("on <device>").
+fn signedInLine(buf: []u8, p: GraffLogin, device: ?[]const u8) []const u8 {
+    const head = if (p.account) |who|
+        std.fmt.bufPrint(buf, "Signed in as {s}", .{who}) catch return "Signed in"
+    else
+        std.fmt.bufPrint(buf, "Signed in on {s}", .{device orelse "this device"}) catch return "Signed in";
+    var len = head.len;
+    if (p.organization) |org| {
+        if (std.fmt.bufPrint(buf[len..], " \u{00b7} {s}", .{org})) |tail| {
+            len += tail.len;
+        } else |_| {}
+    }
+    if (p.prepaid_cents) |cents| if (cents > 0) {
+        const dollars = @divTrunc(cents, 100);
+        const rem_cents: u64 = @intCast(@rem(cents, 100));
+        if (std.fmt.bufPrint(buf[len..], " \u{00b7} ${d}.{d:0>2} prepaid", .{ dollars, rem_cents })) |tail| {
+            len += tail.len;
+        } else |_| {}
+    };
+    return buf[0..len];
+}
+
 /// A graff row's status line in `state`: "Not signed in"; "Signed in as
 /// <who>" (with the organization and prepaid balance, as `graffStatus`) or
 /// "Signed in on this device" ("on <device>" for another); "Sign-in
@@ -927,45 +1026,68 @@ pub const StatusContext = struct {
 /// lets graff run Claude on your Claude Code plan" and "Claude Code isn't
 /// signed in".
 pub fn statusLine(buf: []u8, g: GraffLogin, state: SignInState, ctx: StatusContext) []const u8 {
-    _ = buf;
-    _ = g;
-    _ = state;
-    _ = ctx;
-    return "";
+    const agent = isClaudeAgent(g.id);
+    return switch (state) {
+        .not_signed_in => if (agent) "Off \u{00b7} lets graff run Claude on your Claude Code plan" else "Not signed in",
+        .expired => "Sign-in expired",
+        .couldnt_check => std.fmt.bufPrint(buf, "Couldn't check: {s}", .{g.check_error orelse "no answer"}) catch "Couldn't check",
+        .claude_code_signed_out => "Claude Code isn't signed in",
+        .plan_off => {
+            const head = signedInLine(buf, .{ .id = g.id, .name = g.name, .account = g.account }, ctx.device);
+            const tail = std.fmt.bufPrint(buf[head.len..], " \u{00b7} plan usage is off", .{}) catch return head;
+            return buf[0 .. head.len + tail.len];
+        },
+        .signed_in => if (agent)
+            (if (ctx.claude_code_who) |who| std.fmt.bufPrint(buf, "Uses your Claude Code sign-in ({s})", .{who}) catch "Uses your Claude Code sign-in" else "Uses your Claude Code sign-in")
+        else
+            signedInLine(buf, g, ctx.device),
+    };
+}
+
+fn isClaudeCode(acc: Account) bool {
+    return groupOf(.agent_account, acc.harness) == .claude_code;
 }
 
 /// Whether Claude Code has a login in use on the selected device: an
 /// active Claude Code account. Unknown (no snapshot) counts as signed in,
 /// so the page never claims a sign-out it hasn't seen.
 pub fn claudeCodeSignedIn(snap: ?Snapshot) bool {
-    _ = snap;
-    return true;
+    const s = snap orelse return true;
+    for (s.accounts) |acc| if (acc.active and isClaudeCode(acc)) return true;
+    return false;
 }
 
 /// The Claude Code account Claude Agent uses: the one in use in Claude
 /// Code's group (its email, else its name), else what graff's listing
 /// names.
 pub fn claudeAgentWho(listing_account: ?[]const u8, snap: ?Snapshot) ?[]const u8 {
-    _ = listing_account;
-    _ = snap;
-    return null;
+    if (snap) |s| for (s.accounts) |acc| if (acc.active and isClaudeCode(acc)) {
+        if (acc.email orelse acc.display_name) |who| return who;
+    };
+    return listing_account;
 }
 
 /// A group's caption under its heading, or null (CodeGraff has none).
 /// Claude Code's second clause shows only while Claude Agent is on.
 pub fn caption(group: Group, claude_agent_on: bool) ?[]const u8 {
-    _ = group;
-    _ = claude_agent_on;
-    return null;
+    return switch (group) {
+        .codegraff => null,
+        .graff => "graff runs models on these. No other agent uses them.",
+        .claude_code => if (claude_agent_on) "Used by Claude Code, and by graff's Claude Agent." else "Used by Claude Code.",
+        .codex => "Used by Codex. Separate from graff's ChatGPT sign-in.",
+        .cursor => "Used by Cursor.",
+    };
 }
 
 /// Whether `group` has a login on the selected device: graff, any listing
 /// row signed in, expired or with plan usage off; an agent, any of its
 /// accounts.
 pub fn hasLogin(group: Group, snap: ?Snapshot, listing: ?[]const GraffLogin) bool {
-    _ = group;
-    _ = snap;
-    _ = listing;
+    if (group == .graff) if (listing) |l| for (l) |g| {
+        if (g.signed_in or g.needs_sign_in) return true;
+        if (g.plan_usage) |on| if (!on) return true;
+    };
+    if (snap) |s| for (s.accounts) |acc| if (groupOf(.agent_account, acc.harness) == group) return true;
     return false;
 }
 
@@ -973,20 +1095,29 @@ pub fn hasLogin(group: Group, snap: ?Snapshot, listing: ?[]const GraffLogin) boo
 /// enabled on the selected device or has a login there. `enabled` null is
 /// not known yet (the agent list hasn't answered): shown.
 pub fn groupShown(group: Group, enabled: ?bool, has_login: bool) bool {
-    _ = group;
-    _ = enabled;
-    _ = has_login;
-    return true;
+    if (group == .codegraff) return true;
+    const on = enabled orelse return true;
+    return on or has_login;
+}
+
+/// A failed sign out, on its row: "Couldn't sign out of <name>: <why>". The
+/// engine's own "Could not sign out of <id>: " is dropped from `why`, so the
+/// provider is named once, by its name.
+pub fn signOutFailure(buf: []u8, name: []const u8, why: []const u8) []const u8 {
+    var reason = why;
+    const lead = "Could not sign out of ";
+    if (std.mem.startsWith(u8, reason, lead)) if (std.mem.indexOf(u8, reason, ": ")) |at| {
+        reason = reason[at + 2 ..];
+    };
+    return std.fmt.bufPrint(buf, "Couldn't sign out of {s}: {s}", .{ name, reason }) catch "Couldn't sign out";
 }
 
 /// What a sign out says before it acts, when it does more than its words:
 /// the Anthropic Console's also signs the Anthropic CLI out. `device` is
 /// another device's name; null is this one.
 pub fn signOutWarning(buf: []u8, provider: []const u8, device: ?[]const u8) ?[]const u8 {
-    _ = buf;
-    _ = provider;
-    _ = device;
-    return null;
+    if (!std.mem.eql(u8, provider, "anthropic")) return null;
+    return std.fmt.bufPrint(buf, "Also signs the Anthropic CLI out on {s}.", .{device orelse "this device"}) catch "Also signs the Anthropic CLI out.";
 }
 
 const testing = std.testing;
@@ -999,15 +1130,10 @@ test "the ChatGPT row is ready only with plan usage" {
     try testing.expect(Chatgpt.fromListing(null) == .unknown);
     try testing.expect(Chatgpt.fromListing(&.{}) == .signed_out);
     try testing.expect(Chatgpt.fromListing(&.{.{ .id = "chatgpt-new", .name = "ChatGPT" }}) == .signed_out);
-    var buf: [256]u8 = undefined;
     const ready = Chatgpt.fromListing(&.{.{ .id = "chatgpt-new", .name = "ChatGPT", .signed_in = true, .plan_usage = true, .account = "a@b.c" }});
-    try testing.expectEqualStrings("Signed in as a@b.c · using your ChatGPT plan", ready.status(&buf));
+    try testing.expect(ready == .ready);
     const off = Chatgpt.fromListing(&.{.{ .id = "chatgpt-new", .name = "ChatGPT", .plan_usage = false, .account = "a@b.c" }});
     try testing.expect(off == .plan_off);
-    try testing.expect(std.mem.startsWith(u8, off.status(&buf), "Signed in as a@b.c · plan usage is off."));
-    try testing.expect(std.mem.indexOf(u8, off.status(&buf), "or use an") != null);
-    try testing.expectEqualStrings("graff login chatgpt-new", Chatgpt.status(.unknown, &buf));
-    try testing.expectEqualStrings("Not signed in", Chatgpt.status(.signed_out, &buf));
 }
 
 test "job rows name the PR and where the run is" {
@@ -1605,4 +1731,63 @@ test "accounts by agent: the listing reads needsSignIn and checkError" {
     try testing.expect(!rows[1].needs_sign_in);
     try testing.expectEqualStrings("no answer in time", rows[1].check_error orelse "(none)");
     try testing.expect(!rows[2].needs_sign_in and rows[2].check_error == null);
+}
+
+// accounts-by-agent: the implementer's rule tests (rows AB-R12 to AB-R14).
+
+test "accounts by agent: graff's rows in the pinned order, the codex alias left out" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const listing = [_]GraffLogin{
+        .{ .id = "xai", .name = "xAI" },
+        .{ .id = "synthetic-plan", .name = "Synthetic Plan" },
+        .{ .id = "kimi", .name = "Kimi" },
+        .{ .id = "codex", .name = "old Codex" },
+        .{ .id = "zai", .name = "Z.AI" },
+        .{ .id = "chatgpt-new", .name = "ChatGPT" },
+        .{ .id = "synthetic-cloud", .name = "Synthetic Cloud" },
+        .{ .id = "anthropic", .name = "Anthropic Console" },
+        .{ .id = "claude-agent", .name = "Claude Agent" },
+    };
+    const got = graffOrder(arena.allocator(), &listing);
+    const want = [_][]const u8{ "chatgpt-new", "claude-agent", "anthropic", "xai", "kimi", "zai", "synthetic-plan", "synthetic-cloud" };
+    try testing.expectEqual(want.len, got.len);
+    for (want, got) |w, g| try testing.expectEqualStrings(w, g.id);
+    // A listing without some of them: the rest keep their places.
+    const some = graffOrder(arena.allocator(), &.{ .{ .id = "zai", .name = "Z.AI" }, .{ .id = "chatgpt-new", .name = "ChatGPT" } });
+    try testing.expectEqualStrings("chatgpt-new", some[0].id);
+    try testing.expectEqualStrings("zai", some[1].id);
+    try testing.expectEqual(@as(usize, 0), graffOrder(arena.allocator(), &.{}).len);
+}
+
+test "accounts by agent: a failed sign out names the provider once, and why" {
+    var buf: [256]u8 = undefined;
+    try testing.expectEqualStrings("Couldn't sign out of xAI: permission denied", signOutFailure(&buf, "xAI", "permission denied"));
+    // The engine's own lead-in is not said twice.
+    try testing.expectEqualStrings("Couldn't sign out of xAI: Permission denied (os error 13)", signOutFailure(&buf, "xAI", "Could not sign out of xai: Permission denied (os error 13)"));
+    try testing.expectEqualStrings("Couldn't sign out of ChatGPT: graff did not finish signing out.", signOutFailure(&buf, "ChatGPT", "graff did not finish signing out."));
+}
+
+test "accounts by agent: the agent list says which groups' agents are on" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const p = try parsed(
+        \\[{"id":"graff","name":"graff","enabled":false},
+        \\ {"id":"claude-code","name":"Claude Code","installed":true},
+        \\ {"id":"codex","name":"Codex","installed":false},
+        \\ {"id":"devin","name":"Devin","enabled":true},
+        \\ {"id":"cursor","name":"Cursor","enabled":true}]
+    );
+    defer p.deinit();
+    const list = try parseAgents(arena.allocator(), p.value);
+    try testing.expectEqual(@as(?bool, false), agentEnabled(list, .graff));
+    // No `enabled` (an older engine): installed and on by default.
+    try testing.expectEqual(@as(?bool, true), agentEnabled(list, .claude_code));
+    try testing.expectEqual(@as(?bool, false), agentEnabled(list, .codex));
+    try testing.expectEqual(@as(?bool, true), agentEnabled(list, .cursor));
+    // Not known yet: null, so every group shows.
+    try testing.expectEqual(@as(?bool, null), agentEnabled(null, .cursor));
+    // An agent the list leaves out is off.
+    try testing.expectEqual(@as(?bool, false), agentEnabled(&.{}, .codex));
+    try testing.expectError(error.Unexpected, parseAgents(arena.allocator(), .null));
 }

@@ -16,7 +16,8 @@
  },
  "openSettings": "agents",
  "steps": [
-  {"expect": "graff providers"},
+  {"expect": "graff runs models on these. No other agent uses them."},
+  {"expectNot": "graff providers"},
   {"expect": "Kimi"},
   {"snap": "graff-providers"}
  ]

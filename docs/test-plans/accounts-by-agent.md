@@ -163,6 +163,9 @@ and `tests_ui.zig`, nanoui's Tester), **scene** (`zig build snap`).
 | AB-C1 | Reads the page | subtitle and captions as pinned | UI tree | AB-U1 |
 | AB-C2 | Reads any text on the page, Light and Dark | no em dash; the Codex and Cursor empty lines plain | rule, UI tree | `CodeGraff usage, money, the key budget, avatars and empty copy` (updated), `accounts by agent ui: no em dashes anywhere on the page` |
 | AB-C3 | Looks at the chips | graff rows: the plan chip only; tool rows: "In use" | UI tree | AB-U2, AB-X10's test |
+| AB-R12 | graff's listing arrives in any order, with the `codex` alias and unknown ids | ChatGPT, Claude Agent, Console, xAI, Kimi, Z.AI, then the rest in listing order; no `codex` row | rule | `accounts by agent: graff's rows in the pinned order, the codex alias left out` (implementer) |
+| AB-R13 | A sign out fails with the engine's "Could not sign out of xai: …" | "Couldn't sign out of xAI: …", the provider named once | rule | `accounts by agent: a failed sign out names the provider once, and why` (implementer) |
+| AB-R14 | `ListHarnesses` answers, with or without `enabled` | each group's agent on or off as Settings › Agents reads it; unknown is null (shown) | rule | `accounts by agent: the agent list says which groups' agents are on` (implementer) |
 | AB-S1 | Scene, Codegraff Light, a window | ChatGPT ready, Claude Agent on, Kimi signed out, xAI expired, two Claude Code accounts, one Codex; expectations fail until implemented | scene | `apps/nano/scenes/settings-accounts-by-agent.json` |
 | AB-S2 | The same in fullscreen (`ctrl+cmd+f`) | the same rows and controls | scene | `settings-accounts-by-agent-fullscreen.json` |
 | AB-S3 | The same in Codegraff Dark | the same | scene | `settings-accounts-by-agent-dark.json` |
@@ -296,3 +299,36 @@ rustfmt --edition 2024 --config skip_children=true --check \
   implementation lands. The implementer runs them for the After pictures.
 - `entities.rs` has an older formatting difference near its
   `SidebarPreferencesState` test, left as it is.
+
+## Implementer's notes
+
+- **Tab on every Settings page stopped at the first nav row.** `navRow` in
+  `view_settings.zig` put each row on the Tab path twice (`activate` and
+  `kit.focusRing`), so `focusCycle` moved from a row to itself. AB-A1's Tab
+  walk found it; the row now registers once and paints its 2-point ring
+  itself.
+- **Engine.** `graff_usage::list_with_usage` records each probe's
+  `sign_in_check` in `AgentAccounts`' `SignInChecks` against the stamp of
+  the credential the listing counts (`existing_credential_path`, so the
+  Console's older file too), and every listing (cached, forced, the plain
+  one and a sign out's reply) shows it for signed-in rows. A sign out
+  forgets the provider's check and answers with the cached listing, so the
+  other rows keep their meters and states.
+- **AB-E7.** `graff_logins::sign_out` for the Console also removes graff's
+  older file and fails ("its credential is still there") if the listing
+  would still count one. The test keeps its environment guard.
+- **`Chatgpt.status`** was used only by the old row; it is removed with its
+  four assertions in `the ChatGPT row is ready only with plan usage` (the
+  `fromListing` assertions stay).
+- **Copy on the page without em dashes** also covers the Cloud Computer
+  card and the sign-in dialog's lines; the Claude Code dialog line said
+  "OpenAI" and now says "Claude".
+- **Before** for the PR is the old page rendered from these scenes' data
+  before the implementation; `settings-accounts-graff-providers.json` now
+  expects graff's caption and not "graff providers".
+- **For the test author: the three scenes' `{"expectNot": "Signed in"}`
+  can't pass.** A scene's `expectNot` matches any drawn text containing the
+  words (`containsText`), and the pinned design draws "Signed in as
+  ops@example.test" for the Console. The UI tests check the chip with an
+  exact match (`hasText`), which passes. The scenes are left as written;
+  the After pictures come from copies without that one step.

@@ -41,8 +41,7 @@ pub(crate) async fn list_with_usage(
     let claude_cfg = accounts.config().claude_config_file.clone();
     let mut rows = graff_logins::list_with_claude_config(&home, Some(&claude_cfg));
 
-    type ProbeFut<'a> =
-        Pin<Box<dyn Future<Output = (usize, String, Option<UsageSnapshot>)> + Send + 'a>>;
+    type ProbeFut<'a> = Pin<Box<dyn Future<Output = (usize, String, Probe)> + Send + 'a>>;
     let mut probes: Vec<ProbeFut<'_>> = Vec::new();
 
     for (idx, row) in rows.iter_mut().enumerate() {
@@ -77,27 +76,45 @@ pub(crate) async fn list_with_usage(
         let id = row.id.clone();
         let need_profile = row.account.is_none() || row.plan_label.is_none();
         probes.push(Box::pin(async move {
-            let snap = match id.as_str() {
+            // The credential as it was when probed: a sign-in that lands
+            // meanwhile is not judged by this probe.
+            let stamp = credential_stamp(&accounts.config().graff_home, &id);
+            let mut probe = match id.as_str() {
                 "chatgpt-new" => probe_chatgpt_new(accounts).await,
                 "anthropic" => probe_anthropic(accounts, need_profile).await,
                 "xai" => probe_xai(accounts).await,
-                _ => None,
+                _ => Probe::default(),
             };
-            (idx, cache_key, snap)
+            probe.stamp = stamp;
+            (idx, cache_key, probe)
         }));
     }
 
     if !probes.is_empty() {
         let results = futures::future::join_all(probes).await;
-        for (idx, key, snap) in results {
-            lock(accounts.usage_cache()).insert(key, (snap.clone(), Instant::now()));
-            if let Some(s) = snap {
+        for (idx, key, probe) in results {
+            lock(accounts.usage_cache()).insert(key, (probe.snap.clone(), Instant::now()));
+            lock(accounts.sign_in_checks()).record(
+                &rows[idx].id,
+                probe.stamp,
+                sign_in_check(&probe.outcomes),
+            );
+            if let Some(s) = probe.snap {
                 apply_snapshot(&mut rows[idx], s);
             }
         }
     }
 
+    apply_checks(accounts, &mut rows);
     rows
+}
+
+/// One provider's probes: what they found, and what each heard back.
+#[derive(Default)]
+struct Probe {
+    snap: Option<UsageSnapshot>,
+    outcomes: Vec<ProbeOutcome>,
+    stamp: Option<std::time::SystemTime>,
 }
 
 fn apply_snapshot(row: &mut GraffLoginProvider, snap: UsageSnapshot) {
@@ -124,29 +141,44 @@ fn apply_snapshot(row: &mut GraffLoginProvider, snap: UsageSnapshot) {
     }
 }
 
-async fn probe_chatgpt_new(accounts: &AgentAccounts) -> Option<UsageSnapshot> {
-    let path = graff_logins::credential_path(&accounts.config().graff_home, "chatgpt-new")?;
-    let json = read_json(&path)?;
-    let access_token = str_field(&json, "access_token")?;
+async fn probe_chatgpt_new(accounts: &AgentAccounts) -> Probe {
+    let Some(path) = graff_logins::credential_path(&accounts.config().graff_home, "chatgpt-new")
+    else {
+        return Probe::default();
+    };
+    let Some(json) = read_json(&path) else {
+        return Probe::default();
+    };
+    let Some(access_token) = str_field(&json, "access_token") else {
+        return Probe::default();
+    };
     let acct_id = chatgpt_account_id(&json, &access_token);
 
-    let mut body = fetch_codex_json(
+    let mut outcomes = Vec::new();
+    let (outcome, mut body) = fetch_codex_json(
         accounts.http(),
         &endpoint(OPENAI_CODEX_USAGE_URL),
         &access_token,
         acct_id.as_deref(),
     )
     .await;
+    outcomes.push(outcome);
     if body.is_none() {
-        body = fetch_codex_json(
+        let (outcome, second) = fetch_codex_json(
             accounts.http(),
             &endpoint(CODEX_USAGE_URL),
             &access_token,
             acct_id.as_deref(),
         )
         .await;
+        outcomes.push(outcome);
+        body = second;
     }
-    parse_codex_usage_body(&body?)
+    Probe {
+        snap: body.as_ref().and_then(parse_codex_usage_body),
+        outcomes,
+        stamp: None,
+    }
 }
 
 fn chatgpt_account_id(json: &serde_json::Value, access_token: &str) -> Option<String> {
@@ -170,19 +202,12 @@ async fn fetch_codex_json(
     url: &str,
     access_token: &str,
     acct_id: Option<&str>,
-) -> Option<serde_json::Value> {
+) -> (ProbeOutcome, Option<serde_json::Value>) {
     let mut req = http.get(url).bearer_auth(access_token);
     if let Some(id) = acct_id {
         req = req.header("chatgpt-account-id", id);
     }
-    req.send()
-        .await
-        .ok()?
-        .error_for_status()
-        .ok()?
-        .json()
-        .await
-        .ok()
+    get_json(req).await
 }
 
 pub(crate) fn parse_codex_usage_body(body: &serde_json::Value) -> Option<UsageSnapshot> {
@@ -224,10 +249,18 @@ pub(crate) fn parse_codex_usage_body(body: &serde_json::Value) -> Option<UsageSn
     )
 }
 
-async fn probe_anthropic(accounts: &AgentAccounts, need_profile: bool) -> Option<UsageSnapshot> {
-    let path = graff_logins::existing_credential_path(&accounts.config().graff_home, "anthropic")?;
-    let json = read_json(&path)?;
-    let access_token = str_field(&json, "access_token")?;
+async fn probe_anthropic(accounts: &AgentAccounts, need_profile: bool) -> Probe {
+    let Some(path) =
+        graff_logins::existing_credential_path(&accounts.config().graff_home, "anthropic")
+    else {
+        return Probe::default();
+    };
+    let Some(json) = read_json(&path) else {
+        return Probe::default();
+    };
+    let Some(access_token) = str_field(&json, "access_token") else {
+        return Probe::default();
+    };
 
     let usage_url = if cfg!(test) {
         let override_url = endpoint(CLAUDE_USAGE_URL);
@@ -240,22 +273,19 @@ async fn probe_anthropic(accounts: &AgentAccounts, need_profile: bool) -> Option
         CLAUDE_USAGE_URL.to_string()
     };
 
-    let mut snap = match accounts
-        .http()
-        .get(&usage_url)
-        .bearer_auth(&access_token)
-        .header("anthropic-beta", "oauth-2025-04-20")
-        .send()
-        .await
-    {
-        Ok(res) if res.status().is_success() => res
-            .json::<serde_json::Value>()
-            .await
-            .ok()
-            .and_then(|body| claude_usage_windows(&body))
-            .unwrap_or_default(),
-        _ => UsageSnapshot::default(),
-    };
+    let mut outcomes = Vec::new();
+    let (outcome, body) = get_json(
+        accounts
+            .http()
+            .get(&usage_url)
+            .bearer_auth(&access_token)
+            .header("anthropic-beta", "oauth-2025-04-20"),
+    )
+    .await;
+    outcomes.push(outcome);
+    let mut snap = body
+        .and_then(|body| claude_usage_windows(&body))
+        .unwrap_or_default();
 
     if need_profile {
         let profile_url = if cfg!(test) {
@@ -263,26 +293,30 @@ async fn probe_anthropic(accounts: &AgentAccounts, need_profile: bool) -> Option
         } else {
             CLAUDE_PROFILE_URL.to_string()
         };
-        if let Ok(res) = accounts
-            .http()
-            .get(&profile_url)
-            .bearer_auth(&access_token)
-            .header("anthropic-beta", "oauth-2025-04-20")
-            .send()
-            .await
-            && res.status().is_success()
-            && let Ok(pbody) = res.json::<serde_json::Value>().await
-        {
+        let (outcome, pbody) = get_json(
+            accounts
+                .http()
+                .get(&profile_url)
+                .bearer_auth(&access_token)
+                .header("anthropic-beta", "oauth-2025-04-20"),
+        )
+        .await;
+        outcomes.push(outcome);
+        if let Some(pbody) = pbody {
             merge_anthropic_profile(&mut snap, &pbody);
         }
     }
 
-    (!snap.windows.is_empty()
+    let found = !snap.windows.is_empty()
         || snap.account.is_some()
         || snap.display_name.is_some()
         || snap.organization.is_some()
-        || snap.plan_label.is_some())
-    .then_some(snap)
+        || snap.plan_label.is_some();
+    Probe {
+        snap: found.then_some(snap),
+        outcomes,
+        stamp: None,
+    }
 }
 
 fn merge_anthropic_profile(snap: &mut UsageSnapshot, body: &serde_json::Value) {
@@ -315,24 +349,30 @@ fn merge_anthropic_profile(snap: &mut UsageSnapshot, body: &serde_json::Value) {
         .or_else(|| has_pro.then(|| "Claude Pro".to_string()));
 }
 
-async fn probe_xai(accounts: &AgentAccounts) -> Option<UsageSnapshot> {
-    let path = graff_logins::existing_credential_path(&accounts.config().graff_home, "xai")?;
-    let json = read_json(&path)?;
-    let access_token = str_field(&json, "access_token")?;
-    let body: serde_json::Value = accounts
-        .http()
-        .get(endpoint(XAI_BILLING_URL))
-        .bearer_auth(&access_token)
-        .header("X-XAI-Token-Auth", "xai-grok-cli")
-        .send()
-        .await
-        .ok()?
-        .error_for_status()
-        .ok()?
-        .json()
-        .await
-        .ok()?;
-    parse_grok_billing(&body)
+async fn probe_xai(accounts: &AgentAccounts) -> Probe {
+    let Some(path) = graff_logins::existing_credential_path(&accounts.config().graff_home, "xai")
+    else {
+        return Probe::default();
+    };
+    let Some(json) = read_json(&path) else {
+        return Probe::default();
+    };
+    let Some(access_token) = str_field(&json, "access_token") else {
+        return Probe::default();
+    };
+    let (outcome, body) = get_json(
+        accounts
+            .http()
+            .get(endpoint(XAI_BILLING_URL))
+            .bearer_auth(&access_token)
+            .header("X-XAI-Token-Auth", "xai-grok-cli"),
+    )
+    .await;
+    Probe {
+        snap: body.as_ref().and_then(parse_grok_billing),
+        outcomes: vec![outcome],
+        stamp: None,
+    }
 }
 
 pub(crate) fn format_grok_tier(raw: &str) -> Option<String> {
@@ -438,8 +478,6 @@ pub(crate) fn parse_grok_billing(body: &serde_json::Value) -> Option<UsageSnapsh
 }
 
 /// What one usage or status probe for a graff sign-in heard back.
-// Stubbed until wired into the listing (accounts-by-agent).
-#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ProbeOutcome {
     /// The provider answered with this HTTP status.
@@ -448,12 +486,21 @@ pub(crate) enum ProbeOutcome {
     TimedOut,
     /// No answer at all (connection refused, DNS, TLS), with the client's
     /// reason. The reason is for logs; the row never shows it.
+    #[allow(dead_code)] // kept for logs and tests; the row never reads it
     Unreachable(String),
 }
 
+impl ProbeOutcome {
+    fn of_error(err: &reqwest::Error) -> Self {
+        if err.is_timeout() {
+            ProbeOutcome::TimedOut
+        } else {
+            ProbeOutcome::Unreachable(err.to_string())
+        }
+    }
+}
+
 /// What a provider's probes, together, say about its sign-in.
-// Stubbed until wired into the listing (accounts-by-agent).
-#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum SignInCheck {
     /// A probe succeeded: the sign-in works.
@@ -475,55 +522,115 @@ pub(crate) enum SignInCheck {
 /// "couldn't reach the provider", "the provider answered <status>"); no
 /// outcomes is `NotChecked`. A 403, 404, 429 or 5xx is not a refusal of
 /// the sign-in.
-///
-/// Stub (accounts-by-agent test author): always `NotChecked`.
-// Stubbed until wired into the listing (accounts-by-agent).
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn sign_in_check(outcomes: &[ProbeOutcome]) -> SignInCheck {
-    let _ = outcomes;
-    SignInCheck::NotChecked
+    const UNAUTHORIZED: u16 = 401;
+    if outcomes
+        .iter()
+        .any(|o| matches!(o, ProbeOutcome::Status(code) if (200..300).contains(code)))
+    {
+        return SignInCheck::Valid;
+    }
+    if outcomes.contains(&ProbeOutcome::Status(UNAUTHORIZED)) {
+        return SignInCheck::NeedsSignIn;
+    }
+    match outcomes.first() {
+        None => SignInCheck::NotChecked,
+        Some(ProbeOutcome::TimedOut) => SignInCheck::CouldntCheck("no answer in time".into()),
+        Some(ProbeOutcome::Unreachable(_)) => {
+            SignInCheck::CouldntCheck("couldn't reach the provider".into())
+        }
+        Some(ProbeOutcome::Status(code)) => {
+            SignInCheck::CouldntCheck(format!("the provider answered {code}"))
+        }
+    }
 }
 
 /// What the engine remembers about each provider's sign-in between
-/// listings, keyed by provider id and the credential's stamp
-/// ([`graff_logins::credential_stamp`]) when it was checked.
-// Stubbed until wired into the listing (accounts-by-agent).
-#[cfg_attr(not(test), allow(dead_code))]
+/// listings, keyed by provider id and the credential's stamp (its modified
+/// time, [`credential_stamp`]) when it was checked.
 #[derive(Debug, Default)]
 pub(crate) struct SignInChecks {
-    #[allow(dead_code)] // the stub never reads it
     seen: std::collections::HashMap<String, (Option<std::time::SystemTime>, SignInCheck)>,
 }
 
-// Stubbed until wired into the listing (accounts-by-agent).
-#[cfg_attr(not(test), allow(dead_code))]
 impl SignInChecks {
     /// Record `check` for `provider`, whose credential carried `stamp` when
     /// it was probed. `NotChecked` changes nothing; `CouldntCheck` keeps an
-    /// earlier `NeedsSignIn`.
-    ///
-    /// Stub: records nothing.
+    /// earlier `NeedsSignIn` of the same credential.
     pub(crate) fn record(
         &mut self,
         provider: &str,
         stamp: Option<std::time::SystemTime>,
         check: SignInCheck,
     ) {
-        let _ = (provider, stamp, check);
+        match check {
+            SignInCheck::NotChecked => {}
+            SignInCheck::CouldntCheck(_)
+                if self.seen.get(provider).is_some_and(|(at, known)| {
+                    *at == stamp && *known == SignInCheck::NeedsSignIn
+                }) => {}
+            check => {
+                self.seen.insert(provider.to_string(), (stamp, check));
+            }
+        }
+    }
+
+    /// Forget `provider` (signed out): nothing recorded shows again.
+    pub(crate) fn forget(&mut self, provider: &str) {
+        self.seen.remove(provider);
     }
 
     /// The row's `(needs_sign_in, check_error)` for `provider` whose
     /// credential now carries `stamp`. A different stamp is a new sign-in:
     /// nothing recorded before it shows.
-    ///
-    /// Stub: never anything.
     pub(crate) fn shown(
         &self,
         provider: &str,
         stamp: Option<std::time::SystemTime>,
     ) -> (bool, Option<String>) {
-        let _ = (provider, stamp);
-        (false, None)
+        match self.seen.get(provider) {
+            Some((at, check)) if *at == stamp => match check {
+                SignInCheck::NeedsSignIn => (true, None),
+                SignInCheck::CouldntCheck(why) => (false, Some(why.clone())),
+                SignInCheck::Valid | SignInCheck::NotChecked => (false, None),
+            },
+            _ => (false, None),
+        }
+    }
+}
+
+/// The credential the listing counts for `provider` (the Console's older
+/// file included), as its modified time: a new sign-in changes it.
+fn credential_stamp(home: &std::path::Path, provider: &str) -> Option<std::time::SystemTime> {
+    std::fs::metadata(graff_logins::existing_credential_path(home, provider)?)
+        .and_then(|meta| meta.modified())
+        .ok()
+}
+
+/// Every signed-in row says what the last check of its credential found.
+pub(crate) fn apply_checks(accounts: &AgentAccounts, rows: &mut [GraffLoginProvider]) {
+    let home = &accounts.config().graff_home;
+    let checks = lock(accounts.sign_in_checks());
+    for row in rows.iter_mut().filter(|row| row.signed_in) {
+        let (needs, why) = checks.shown(&row.id, credential_stamp(home, &row.id));
+        row.needs_sign_in = needs;
+        row.check_error = if needs { None } else { why };
+    }
+}
+
+/// A GET's status (and body, on success), or why there was no answer.
+async fn get_json(req: reqwest::RequestBuilder) -> (ProbeOutcome, Option<serde_json::Value>) {
+    match req.send().await {
+        Ok(res) => {
+            let status = res.status();
+            let body = if status.is_success() {
+                res.json().await.ok()
+            } else {
+                None
+            };
+            (ProbeOutcome::Status(status.as_u16()), body)
+        }
+        Err(err) => (ProbeOutcome::of_error(&err), None),
     }
 }
 

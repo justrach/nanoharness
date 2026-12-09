@@ -347,7 +347,10 @@ pub fn credential_stamp(home: &Path, provider: &str) -> Option<SystemTime> {
         .ok()
 }
 
-/// Remove the credential file. Already signed out is success. ChatGPT's
+/// Remove the credential file, and for the Anthropic Console also graff's
+/// older file (`<home>/.anthropic/credentials/graff-oauth.json`), which the
+/// listing counts too. Already signed out is success; a credential the
+/// listing still counts afterwards is an error, never a success. ChatGPT's
 /// record is not removed here: `graff logout chatgpt-new` revokes its session
 /// and keeps the registration (see `AgentAccounts::sign_out_graff_login`).
 pub fn sign_out(home: &Path, provider: &str) -> std::io::Result<()> {
@@ -357,9 +360,23 @@ pub fn sign_out(home: &Path, provider: &str) -> std::io::Result<()> {
             format!("graff has no sign-in for {provider}"),
         ));
     };
-    match std::fs::remove_file(path) {
-        Err(err) if err.kind() != std::io::ErrorKind::NotFound => Err(err),
-        _ => Ok(()),
+    let mut paths = vec![path];
+    if provider == "anthropic" {
+        paths.push(
+            home.join(".anthropic")
+                .join("credentials")
+                .join("graff-oauth.json"),
+        );
+    }
+    for path in paths {
+        match std::fs::remove_file(path) {
+            Err(err) if err.kind() != std::io::ErrorKind::NotFound => return Err(err),
+            _ => {}
+        }
+    }
+    match existing_credential_path(home, provider) {
+        Some(_) => Err(std::io::Error::other("its credential is still there")),
+        None => Ok(()),
     }
 }
 
