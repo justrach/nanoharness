@@ -91,10 +91,26 @@ pub fn elapsedLabel(buf: []u8, seconds: i64) []const u8 {
         std.fmt.bufPrint(buf, "{d}d {d}h", .{ @divTrunc(s, 86400), @divTrunc(@mod(s, 86400), 3600) }) catch "";
 }
 
-/// The headline while a `harness:build-wait` marker is live (#266). The
-/// marker doesn't say which tool waits, so the words name a queued local
-/// command rather than the turn or the latest tool row.
+/// The headline while a `harness:build-wait` marker is live and nothing names
+/// the command (an older engine or wrapper) (#266). It names a queued local
+/// command rather than the turn, and never borrows the latest tool row, which
+/// may be unrelated.
 pub const build_wait_label = "A local build command is queued";
+
+/// The headline while a build waits for the slot (#266). With the engine's
+/// `harness:build-wait-command` record it names the command the wrapper
+/// queued, from the wrapper itself, and how many more of the run's commands
+/// wait; otherwise `build_wait_label`.
+pub fn buildWaitLabel(buf: []u8, wait: ?@import("app_tool_progress.zig").BuildWaitCommand) []const u8 {
+    const w = wait orelse return build_wait_label;
+    var command_buf: [96]u8 = undefined;
+    const command = preview(&command_buf, w.command, 80);
+    if (command.len == 0) return build_wait_label;
+    return if (w.queued <= 1)
+        std.fmt.bufPrint(buf, "Queued for a build slot: {s}", .{command}) catch build_wait_label
+    else
+        std.fmt.bufPrint(buf, "Queued for a build slot: {s} and {d} more", .{ command, w.queued - 1 }) catch build_wait_label;
+}
 
 pub fn trailer(c: *ui.Context, a: *App, k: theme.Colors, chat_id: ?[]const u8, t: *const tr.Transcript) void {
     const id = chat_id orelse return;
@@ -124,7 +140,8 @@ pub fn trailer(c: *ui.Context, a: *App, k: theme.Colors, chat_id: ?[]const u8, t
     for (t.entries.items) |e| for (e.parts.items) |p| {
         if (p.kind == .input and !p.resolved) return;
     };
-    const wait_label: ?[]const u8 = if (build_wait != null) build_wait_label else if (pending) |p| (if (p.delivery_pending) (if (p.waiting_for_attachments) "Waiting for attachments" else "Waiting for host") else null) else null;
+    var build_wait_buf: [160]u8 = undefined;
+    const wait_label: ?[]const u8 = if (build_wait != null) c.print("{s}", .{buildWaitLabel(&build_wait_buf, @import("app_progress.zig").waitingCommand(a, id))}) else if (pending) |p| (if (p.delivery_pending) (if (p.waiting_for_attachments) "Waiting for attachments" else "Waiting for host") else null) else null;
     const started: ?i64 = if (build_wait) |since| (std.math.mul(i64, since, 1000) catch now) else if (pending) |p| p.started_ms else session.?.started_ms;
     const elapsed = if (started) |start| @divTrunc(@max(now - start, 0), 1000) else 0;
     ui.key(c, "working-trailer");
@@ -250,4 +267,20 @@ test "working trailer uses GPUI's elapsed formatting and seven-second vocabulary
     try testing.expectEqualStrings(word("synthetic", 0), word("synthetic", 6));
     try testing.expect(!std.mem.eql(u8, word("synthetic", 0), word("synthetic", 7)));
     try testing.expectEqualStrings(word("synthetic", 0), word("synthetic", 21 * 7));
+}
+
+test "build wait headline names the queued command, or says one is queued (#266)" {
+    const testing = std.testing;
+    var buf: [160]u8 = undefined;
+    try testing.expectEqualStrings("A local build command is queued", buildWaitLabel(&buf, null));
+    try testing.expectEqualStrings("Queued for a build slot: zig build test", buildWaitLabel(&buf, .{ .command = "zig build test" }));
+    try testing.expectEqualStrings("Queued for a build slot: cargo test -p synthetic and 2 more", buildWaitLabel(&buf, .{ .command = "cargo test -p synthetic", .queued = 3 }));
+    // One line, cut without splitting UTF-8, and nothing left is no name.
+    try testing.expectEqualStrings("Queued for a build slot: make check", buildWaitLabel(&buf, .{ .command = "make check\nsecond line" }));
+    var long: [120]u8 = undefined;
+    for (0..60) |i| @memcpy(long[i * 2 ..][0..2], "é");
+    const cut = buildWaitLabel(&buf, .{ .command = &long });
+    try testing.expect(std.unicode.utf8ValidateSlice(cut));
+    try testing.expect(std.mem.endsWith(u8, cut, "…"));
+    try testing.expectEqualStrings("A local build command is queued", buildWaitLabel(&buf, .{ .command = "\nonly a second line" }));
 }

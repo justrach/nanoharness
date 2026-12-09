@@ -233,7 +233,10 @@ done
 
 # The engine supplies a per-run directory; marker names are wrapper PIDs and
 # contents are Unix seconds of the first failed attempt, not the last poll.
+# "<pid>.cmd" beside it holds the one-line command that waits, written first
+# so the engine's status can name it; an older engine ignores it.
 wait_marker=""
+wait_command=""
 slot=""
 ticket=""
 ticket_tmp=""
@@ -245,9 +248,7 @@ cleanup() {
     wait "$poll_pid" 2>/dev/null || true
   fi
   leave_queue
-  if [[ -n "$wait_marker" ]]; then
-    rm -f "$wait_marker"
-  fi
+  clear_wait_marker
   # In particular, a cancelled waiter must never remove the active owner's
   # lock: only a slot this process took, and still holds, is released.
   if [[ -n "$slot" ]]; then
@@ -255,6 +256,17 @@ cleanup() {
     if [[ -z "$pid" || "$pid" == "$$" ]]; then
       rm -rf "$slot"
     fi
+  fi
+}
+# The marker first: a command file without its marker is never a wait.
+clear_wait_marker() {
+  if [[ -n "$wait_marker" ]]; then
+    rm -f "$wait_marker"
+    wait_marker=""
+  fi
+  if [[ -n "$wait_command" ]]; then
+    rm -f "$wait_command"
+    wait_command=""
   fi
 }
 trap cleanup EXIT
@@ -443,9 +455,11 @@ while :; do
     fi
   fi
   if [[ -z "$wait_marker" && -n "${HARNESS_BUILD_WAIT_DIR:-}" ]]; then
+    wait_command="$HARNESS_BUILD_WAIT_DIR/$$.cmd"
     wait_marker="$HARNESS_BUILD_WAIT_DIR/$$"
     # Optional status reporting must not prevent the command from running.
     # Only the engine creates this directory; do not resurrect a retired run.
+    { printf '%s\n' "$cmdline" >"$wait_command"; } 2>/dev/null || true
     (date +%s >"$wait_marker") 2>/dev/null || true
   fi
   report_long_holds
@@ -464,10 +478,7 @@ done
   printf '%s\n' "$cmdline" >"$slot/cmd"
 } 2>/dev/null
 leave_queue
-if [[ -n "$wait_marker" ]]; then
-  rm -f "$wait_marker"
-  wait_marker=""
-fi
+clear_wait_marker
 export HARNESS_HEAVY_BUILD_OWNER="$$"
 export HARNESS_HEAVY_BUILD_OWNERS="${HARNESS_HEAVY_BUILD_OWNERS:+$HARNESS_HEAVY_BUILD_OWNERS }$$"
 "$@"

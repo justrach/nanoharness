@@ -143,6 +143,10 @@ class HeavyBuildTests(unittest.TestCase):
         self.wait_for(lambda: bool(marker.read_text().strip()), "empty wait marker")
         return marker
 
+    def markers(self):
+        """The wait markers in the run's directory, without their command files."""
+        return [p.name for p in self.wait_dir.iterdir() if p.name.isdecimal()]
+
     def test_contention_marker_is_stable_and_acquisition_clears_it(self):
         owner, owner_release = self.hold_slot()
         waiter_started = self.root / "waiter-started"
@@ -158,11 +162,14 @@ class HeavyBuildTests(unittest.TestCase):
         # Cross a Unix-second boundary and many polling retries.
         time.sleep(1.1)
         self.assertEqual(marker.read_text().strip(), timestamp)
-        self.assertEqual(sorted(p.name for p in self.wait_dir.iterdir()), [str(waiter.pid)])
+        # The marker and, beside it, the command it waits to run (#266).
+        self.assertEqual(sorted(p.name for p in self.wait_dir.iterdir()),
+                         [str(waiter.pid), f"{waiter.pid}.cmd"])
         owner_release.touch()
         self.finish(owner)
         self.wait_for(waiter_started.exists, "queued command never acquired the slot")
         self.assertFalse(marker.exists(), "marker survived lock acquisition")
+        self.assertEqual(list(self.wait_dir.iterdir()), [], "command file survived lock acquisition")
         self.assertEqual((self.lock / "pid").read_text().strip(), str(waiter.pid))
         waiter_release.touch()
         self.finish(waiter)
@@ -175,11 +182,40 @@ class HeavyBuildTests(unittest.TestCase):
         waiter.send_signal(sig)
         self.finish(waiter, 128 + sig)
         self.assertFalse(marker.exists(), "cancelled wait marker survived")
+        self.assertEqual(list(self.wait_dir.iterdir()), [], "cancelled command file survived")
         self.assertIsNone(owner.poll())
         self.assertEqual((self.lock / "pid").read_text().strip(), str(owner.pid))
         release.touch()
         self.finish(owner)
         self.assertFalse(self.lock.exists())
+
+    def test_wait_marker_names_the_queued_command(self):
+        """#266: the engine can say what waits, not only that something does."""
+        owner, release = self.hold_slot()
+        argv = ["/bin/sh", "-c", "exit 0", "synthetic regression rerun", "a\nb"]
+        waiter = self.start_argv(argv)
+        marker = self.wait_marker(waiter)
+        command = self.wait_dir / f"{waiter.pid}.cmd"
+        self.assertTrue(command.exists(), "the command file must exist once the marker does")
+        # One line: the wrapper's own command line, newlines folded to spaces.
+        self.assertEqual(command.read_text(), "/bin/sh -c exit 0 synthetic regression rerun a b\n")
+        self.assertTrue(marker.read_text().strip().isdecimal(), "the marker keeps its timestamp format")
+        release.touch()
+        self.finish(owner)
+        self.finish(waiter)
+        self.assertEqual(list(self.wait_dir.iterdir()), [])
+
+    def test_wait_command_is_cut_to_one_short_line(self):
+        owner, release = self.hold_slot()
+        waiter = self.start_argv(["/bin/sh", "-c", "exit 0", "x" * 400])
+        self.wait_marker(waiter)
+        text = (self.wait_dir / f"{waiter.pid}.cmd").read_text()
+        self.assertEqual(text.count("\n"), 1)
+        self.assertEqual(len(text.rstrip("\n")), 160)
+        self.assertTrue(text.rstrip("\n").endswith("..."))
+        release.touch()
+        self.finish(owner)
+        self.finish(waiter)
 
     def test_queued_term_keeps_owners_lock(self):
         self.check_queued_cancellation(signal.SIGTERM)
@@ -440,7 +476,7 @@ class HeavyBuildTests(unittest.TestCase):
         self.wait_for(ready.exists, "a nested call in the owner's lane did not run at once")
         self.assertEqual(lines(log), ["same-lane"])
         # The owner of alpha holds nothing in beta, so it queues there.
-        self.wait_for(lambda: len(list(self.wait_dir.iterdir())) == 1, "nested call in another lane did not queue")
+        self.wait_for(lambda: len(self.markers()) == 1, "nested call in another lane did not queue")
         time.sleep(0.1)
         self.assertEqual(lines(log), ["same-lane"])
         beta_release.touch()

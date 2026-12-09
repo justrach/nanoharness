@@ -14,6 +14,21 @@
     {"name": "underscores rejected", "items": [{"toolId":"harness:build-wait","output":"1_000","state":"waiting"}], "expected":null},
     {"name": "overflow rejected", "items": [{"toolId":"harness:build-wait","output":"9223372036854775808","state":"waiting"}], "expected":null},
     {"name": "signed positive integer", "items": [{"toolId":"harness:build-wait","output":"+123","state":"waiting"}], "expected":123},
-    {"name": "invalid records do not hide valid waits", "items": [{"toolId":"harness:build-wait","output":"abc","state":"waiting"},{"toolId":"harness:build-wait","output":"55","state":"waiting"}], "expected":55}
+    {"name": "invalid records do not hide valid waits", "items": [{"toolId":"harness:build-wait","output":"abc","state":"waiting"},{"toolId":"harness:build-wait","output":"55","state":"waiting"}], "expected":55},
+    {"name": "the command record names what waits", "items": [{"toolId":"harness:build-wait","output":"123","state":"waiting"},{"toolId":"harness:build-wait-command","output":"{\"command\":\"zig build test\",\"queued\":1}","state":"waiting"}], "expected":123, "command":{"command":"zig build test","queued":1}},
+    {"name": "the command record counts every waiter", "items": [{"toolId":"harness:build-wait","output":"123","state":"waiting"},{"toolId":"harness:build-wait-command","output":"{\"command\":\"cargo test -p harness-proto\",\"queued\":3}","state":"waiting"}], "expected":123, "command":{"command":"cargo test -p harness-proto","queued":3}},
+    {"name": "a command record alone is not a wait", "items": [{"toolId":"harness:build-wait-command","output":"{\"command\":\"zig build test\",\"queued\":1}","state":"waiting"}], "expected":null, "command":{"command":"zig build test","queued":1}},
+    {"name": "command text is trimmed of ascii space", "items": [{"toolId":"harness:build-wait-command","output":"{\"command\":\"  zig build \\t\",\"queued\":1}","state":"waiting"}], "expected":null, "command":{"command":"zig build","queued":1}},
+    {"name": "missing count reads as one", "items": [{"toolId":"harness:build-wait-command","output":"{\"command\":\"a\"}","state":"waiting"}], "expected":null, "command":{"command":"a","queued":1}},
+    {"name": "zero count reads as one", "items": [{"toolId":"harness:build-wait-command","output":"{\"command\":\"a\",\"queued\":0}","state":"waiting"}], "expected":null, "command":{"command":"a","queued":1}},
+    {"name": "negative count reads as one", "items": [{"toolId":"harness:build-wait-command","output":"{\"command\":\"a\",\"queued\":-2}","state":"waiting"}], "expected":null, "command":{"command":"a","queued":1}},
+    {"name": "fractional count reads as one", "items": [{"toolId":"harness:build-wait-command","output":"{\"command\":\"a\",\"queued\":2.5}","state":"waiting"}], "expected":null, "command":{"command":"a","queued":1}},
+    {"name": "oversized count reads as one", "items": [{"toolId":"harness:build-wait-command","output":"{\"command\":\"a\",\"queued\":4294967296}","state":"waiting"}], "expected":null, "command":{"command":"a","queued":1}},
+    {"name": "empty command is no command", "items": [{"toolId":"harness:build-wait-command","output":"{\"command\":\" \",\"queued\":1}","state":"waiting"}], "expected":null},
+    {"name": "command must be a string", "items": [{"toolId":"harness:build-wait-command","output":"{\"command\":7,\"queued\":1}","state":"waiting"}], "expected":null},
+    {"name": "command output must be a json object", "items": [{"toolId":"harness:build-wait-command","output":"zig build test","state":"waiting"}], "expected":null},
+    {"name": "command record needs the waiting state", "items": [{"toolId":"harness:build-wait-command","output":"{\"command\":\"a\",\"queued\":1}","state":"acquired"}], "expected":null},
+    {"name": "command record needs its reserved id", "items": [{"toolId":"shell","output":"{\"command\":\"a\",\"queued\":1}","state":"waiting"}], "expected":null},
+    {"name": "an invalid command record does not hide a valid one", "items": [{"toolId":"harness:build-wait-command","output":"{}","state":"waiting"},{"toolId":"harness:build-wait-command","output":"{\"command\":\"b\",\"queued\":2}","state":"waiting"}], "expected":null, "command":{"command":"b","queued":2}}
   ]
 }
