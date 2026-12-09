@@ -196,16 +196,28 @@ fn drawLocalPreviewBar(c: *ui.Context, a: *App, k: theme.Colors, b: *Browser) vo
 }
 
 const mcp_apps = @import("app_mcp_apps.zig");
+const policy = @import("mcp_app_policy.zig");
 
 /// An MCP app's panel: who it comes from, what it is doing, what it asks
 /// for, what went wrong and what to do, then the app itself.
 fn drawMcpApp(c: *ui.Context, a: *App, k: theme.Colors, b: *Browser, s: *mcp_apps.Session) void {
+    // A tab restored after a restart fetches its app the first time it
+    // shows, never before (A5-2, Q15).
+    if (s.restored) {
+        s.restored = false;
+        s.fetchResource();
+    }
     s.syncDisplay();
     // After an engine restart the app loads again by itself.
     if (s.err_kind == .engine_down and !s.loading and a.engine.up()) s.fetchResource();
     mcpHeader(c, a, k, b, s);
     if (s.activity) |act| mcpActivity(c, k, act);
-    if (s.prompt) |p| mcpPrompt(c, k, s, p);
+    if (s.prompt) |*p| {
+        // Its first frame on screen starts the wait before it can allow
+        // anything (`policy.prompt_arm_s`).
+        if (p.shown_at == null) p.shown_at = c.time;
+        mcpPrompt(c, k, s, p.*);
+    }
     if (s.err) |detail| mcpError(c, a, k, b, s, detail);
     if (s.payload_missing and s.err == null) {
         // Said, not left as an app that silently shows nothing.
@@ -217,10 +229,42 @@ fn drawMcpApp(c: *ui.Context, a: *App, k: theme.Colors, b: *Browser, s: *mcp_app
         defer words.end();
         ui.text(c, "The app opened without its tool's input and result: they stay on the computer that ran the tool, or were too large to pass on.", .{ .size = 11.5, .line_height = 17, .wrap = true, .color = k.muted });
     }
-    const body = ui.div(c).column().wFull().grow().h(0).px(16).center().gap(8);
+    if (s.declared.too_many and s.err == null) {
+        ui.key(c, "mcp-app-too-many");
+        const line = ui.div(c).row().wFull().px(12).py(6).bg(k.ink(if (k.dark) 0.035 else 0.025));
+        defer line.end();
+        const room = if (c.rects.get(c.node(line.index).id)) |r| r.w - 24 else 360;
+        const words = ui.div(c).column().w(@max(120, room));
+        defer words.end();
+        ui.text(c, "The app listed more than 32 sites in one list, so none of that list loads.", .{ .size = 11.5, .line_height = 17, .wrap = true, .color = k.muted });
+    }
+    // The app's page is in its web view, or (offscreen, as in `zig build
+    // snap`, where there is no web view) would be.
+    const ready = s.readyToShow() or (comptime mcp_apps.webViewAvailable(builtin.os.tag)) and a.window == null and
+        s.shell_html != null and s.err == null and !s.loading;
+    // Behind the app's transparent frame: a surface its text reads on when
+    // it styles nothing (A2), else the background it asked for (A7).
+    const frame = policy.frameFor(s.prefers_border);
+    const surface: ?ui.Color = if (!ready) null else s.backdrop() orelse if (frame.background) (if (k.panel.a > 0) k.panel else k.raised) else null;
+    var body = ui.div(c).column().wFull().grow().h(0).px(16).center().gap(8);
+    if (surface) |col| body = body.bg(col);
+    if (ready and frame.border) body = body.border(k.border).borderW(1);
     defer body.end();
     b.body_node = c.node(body.index).id;
-    if (s.readyToShow()) return;
+    if (c.rects.get(b.body_node)) |r| s.noteContainer(r.w, r.h, a.nowMs());
+    if (ready) {
+        // Covered by a menu or tooltip: a still image of the app, or the
+        // panel's own surface until it comes; never a blank view (A4).
+        if (policy.presentation(true, true, s.covered, s.snapshot_png != null) == .snapshot) {
+            const r = c.rects.get(b.body_node) orelse ui.Rect{ .x = 0, .y = 0, .w = 320, .h = 240 };
+            _ = ui.image(c, .{
+                .key = c.print("mcp-app-still-{d}-{d}", .{ s.id, s.snapshot_seq }),
+                .source = .{ .encoded = s.snapshot_png.? },
+                .box = .{ .w = @max(1, r.w), .h = @max(1, r.h) },
+            });
+        }
+        return;
+    }
     const web_view = comptime mcp_apps.webViewAvailable(builtin.os.tag);
     const result_text = s.preview_text orelse mcp_apps.resultText(c.alloc(), s.tool_result_json);
     if (!web_view) {
@@ -234,7 +278,7 @@ fn drawMcpApp(c: *ui.Context, a: *App, k: theme.Colors, b: *Browser, s: *mcp_app
         if (s.err == null) if (s.saved_view) |view| if (panelButton(c, k, "Show saved result", false)) @import("app_browser.zig").openSaved(a, s.parent, view);
     } else if (s.loading) {
         ui.key(c, "mcp-app-loading");
-        ui.text(c, c.print("Loading {s}…", .{s.title}), .{ .size = 12, .color = k.muted });
+        ui.text(c, c.print("Loading {s}…", .{shown(c, s.title)}), .{ .size = 12, .color = k.muted });
     }
     // The tool's own output while the app loads, when it can't, or where
     // no web view can show it.
@@ -258,7 +302,7 @@ fn mcpHeader(c: *ui.Context, a: *App, k: theme.Colors, b: *Browser, s: *mcp_apps
         defer names.end();
         const room = if (c.rects.get(c.node(names.index).id)) |r| r.w else 180;
         const server_w = @min(c.text.width(s.server_name, .{ .size = 11 }), room * 0.4);
-        kit.ellipsisText(c, s.title, .{ .size = 12.5, .weight = .medium, .color = k.text }, @max(40, room - server_w - 12));
+        kit.ellipsisText(c, shown(c, s.title), .{ .size = 12.5, .weight = .medium, .color = k.text }, @max(40, room - server_w - 12));
         kit.ellipsisText(c, s.server_name, .{ .size = 11, .color = k.muted }, server_w);
     }
     if (mcp_apps.accountShared(a, s.server_name) and s.err == null) {
@@ -269,14 +313,26 @@ fn mcpHeader(c: *ui.Context, a: *App, k: theme.Colors, b: *Browser, s: *mcp_apps
     }
     const zoomed = if (a.view.strip.expanded) |e| e == .host else false;
     const zoom_label = if (zoomed) "Restore panes" else "Zoom panel";
-    ui.key(c, "mcp-app-zoom");
-    if (kit.iconButton(c, k, .@"expand-arrows", .{
-        .size = 32,
-        .icon = 13,
-        .on = zoomed,
-        .label = zoom_label,
-        .tip = .{ .text = tip.withChord(c, zoom_label, @import("shortcuts.zig").zoom_pane) },
-    })) @import("view_tab_strip.zig").queue(a, .{ .zoom = .host });
+    // An app that doesn't list fullscreen isn't zoomed from here (A3-4);
+    // the panes can still be restored.
+    const no_fullscreen = !zoomed and !s.offeredModes().fullscreen;
+    {
+        // A disabled button takes no pointer of its own: this box does, so
+        // the reason still shows on hover.
+        ui.key(c, "mcp-app-zoom-hold");
+        const hold = ui.div(c).row();
+        if (no_fullscreen) _ = hold.interaction();
+        defer hold.end();
+        ui.key(c, "mcp-app-zoom");
+        if (kit.iconButton(c, k, .@"expand-arrows", .{
+            .size = 32,
+            .icon = 13,
+            .on = zoomed,
+            .disabled = no_fullscreen,
+            .label = zoom_label,
+            .tip = .{ .text = if (no_fullscreen) policy.no_fullscreen_reason else tip.withChord(c, zoom_label, @import("shortcuts.zig").zoom_pane) },
+        }) and !no_fullscreen) @import("view_tab_strip.zig").queue(a, .{ .zoom = .host });
+    }
     // The browser bar's Reload, with its key (`browserReload`).
     ui.key(c, "mcp-app-reload");
     if (kit.iconButton(c, k, .refresh, .{
@@ -292,7 +348,8 @@ fn mcpActivity(c: *ui.Context, k: theme.Colors, act: mcp_apps.Activity) void {
     ui.key(c, "mcp-app-activity");
     const line = ui.div(c).row().wFull().h(26).px(12).gap(6).itemsCenter().bg(k.ink(if (k.dark) 0.035 else 0.025));
     defer line.end();
-    const tool = act.toolName();
+    // The name came from the app: shown, never applied (B4-3).
+    const tool = shown(c, act.toolName());
     switch (act.state) {
         .running => {
             icons.icon(c, .refresh, 12, k.muted, 0);
@@ -314,13 +371,28 @@ fn mcpActivity(c: *ui.Context, k: theme.Colors, act: mcp_apps.Activity) void {
 }
 
 fn panelButton(c: *ui.Context, k: theme.Colors, label: []const u8, primary: bool) bool {
+    return panelButtonOn(c, k, label, primary, true);
+}
+
+/// `panelButton`, off (drawn faded, taking no click or key) unless `enabled`.
+fn panelButtonOn(c: *ui.Context, k: theme.Colors, label: []const u8, primary: bool, enabled: bool) bool {
     ui.key(c, c.print("mcp-btn-{s}", .{label}));
-    var d = kit.pressFeedback(ui.div(c).row().h(32).px(12).itemsCenter().rounded(8).control());
-    d = if (primary) d.bg(k.solid).hover(k.solid.alpha(0.88)) else d.border(k.border).borderW(1).hover(k.hover);
-    const clicked = @import("control_behavior.zig").activate(c, d, k, label, true, false);
+    var d = ui.div(c).row().h(32).px(12).itemsCenter().rounded(8);
+    if (enabled) d = kit.pressFeedback(d.control());
+    d = if (primary) d.bg(if (enabled) k.solid else k.solid.alpha(0.45)) else d.border(k.border).borderW(1);
+    if (enabled) d = if (primary) d.hover(k.solid.alpha(0.88)) else d.hover(k.hover);
+    const clicked = @import("control_behavior.zig").activate(c, d, k, label, enabled, false);
     defer d.end();
-    ui.text(c, label, .{ .size = 12, .weight = .medium, .color = if (primary) k.on_solid else k.text });
-    return clicked;
+    const ink = if (primary) k.on_solid else k.text;
+    ui.text(c, label, .{ .size = 12, .weight = .medium, .color = if (enabled) ink else ink.alpha(0.55) });
+    return clicked and enabled;
+}
+
+/// Text an app or its server wrote, as the panel shows it: control, bidi
+/// and zero-width characters written out, never applied, and cut
+/// (`policy.shownText`).
+fn shown(c: *ui.Context, text: []const u8) []const u8 {
+    return policy.shownText(c.alloc(), text, policy.max_shown_text) catch "(not shown)";
 }
 
 /// What the app asks the person for, answered here.
@@ -330,38 +402,80 @@ fn mcpPrompt(c: *ui.Context, k: theme.Colors, s: *mcp_apps.Session, p: mcp_apps.
     defer box.end();
     const room = if (c.rects.get(c.node(box.index).id)) |r| r.w - 24 else 360;
     const words = ui.div(c).column().w(@max(120, room)).gap(4);
+    // Checked by the engine already; shown the same way regardless.
+    const server = shown(c, s.server_name);
     switch (p.kind) {
         .message => {
-            ui.text(c, c.print("{s} suggests a message for this chat", .{s.server_name}), .{ .size = 12, .weight = .medium, .color = k.text });
-            ui.text(c, p.text, .{ .size = 12, .line_height = 18, .wrap = true, .color = k.text.alpha(0.85) });
+            ui.text(c, c.print("{s} suggests a message for this chat", .{server}), .{ .size = 12, .weight = .medium, .color = k.text });
+            ui.text(c, shown(c, p.text), .{ .size = 12, .line_height = 18, .wrap = true, .color = k.text.alpha(0.85) });
         },
         .link => {
-            ui.text(c, c.print("{s} wants to open a page in your browser", .{s.server_name}), .{ .size = 12, .weight = .medium, .color = k.text });
-            ui.text(c, p.text, .{ .size = 12, .line_height = 18, .wrap = true, .mono = true, .color = k.text.alpha(0.85) });
+            ui.text(c, c.print("{s} wants to open a page in your browser", .{server}), .{ .size = 12, .weight = .medium, .color = k.text });
+            ui.text(c, shown(c, p.text), .{ .size = 12, .line_height = 18, .wrap = true, .mono = true, .color = k.text.alpha(0.85) });
         },
         .tool => {
-            ui.text(c, c.print("{s} wants to run {s}", .{ s.server_name, p.text }), .{ .size = 12, .weight = .medium, .color = k.text });
+            ui.text(c, c.print("{s} wants to run {s}", .{ server, shown(c, p.text) }), .{ .size = 12, .weight = .medium, .color = k.text });
             ui.text(c, "The server doesn't mark this tool read-only, so it may change things there.", .{ .size = 12, .line_height = 18, .wrap = true, .color = k.muted });
+            // What it would be run with, as plain text: markup stays
+            // literal, control and direction characters show as \u{…} (B4).
+            ui.text(c, "Arguments", .{ .size = 11, .weight = .medium, .color = k.faint });
+            const args = policy.argumentsPreview(c.alloc(), p.args_json) catch "(arguments not shown)";
+            ui.text(c, args, .{ .size = 11.5, .line_height = 17, .wrap = true, .mono = true, .color = k.text.alpha(0.85) });
+            ui.text(c, "Always for this app lasts until the app closes.", .{ .size = 11.5, .line_height = 17, .wrap = true, .color = k.faint });
+        },
+        .domains => {
+            ui.text(c, c.print("{s} wants to load content from other sites", .{server}), .{ .size = 12, .weight = .medium, .color = k.text });
+            ui.text(c, "Nothing from them loads until you answer. Deny opens the app without them.", .{ .size = 12, .line_height = 18, .wrap = true, .color = k.muted });
+            originList(c, k, policy.listPurpose(.resource), s.declared.resource);
+            originList(c, k, policy.listPurpose(.connect), s.declared.connect);
+            originList(c, k, policy.listPurpose(.frame), s.declared.frame);
+            if (s.canRememberDomains()) ui.text(c, "Always for this app remembers these sites for this app from this server, after restarts too, until the list changes.", .{ .size = 11.5, .line_height = 17, .wrap = true, .color = k.faint });
+        },
+        .permission => {
+            const t = policy.permissionText(p.permission orelse .camera);
+            ui.text(c, c.print("{s} wants to use your {s}", .{ server, t.name }), .{ .size = 12, .weight = .medium, .color = k.text });
+            ui.text(c, t.gives, .{ .size = 12, .line_height = 18, .wrap = true, .color = k.muted });
+            ui.text(c, "Allow once covers this request. Always for this app lasts until the app closes. macOS may ask too.", .{ .size = 11.5, .line_height = 17, .wrap = true, .color = k.faint });
         },
     }
     words.end();
     const row = ui.div(c).row().gap(8).itemsCenter();
     defer row.end();
+    // The answers that allow something wait a moment after the prompt
+    // first shows: it appears where the app was, so a click or key meant
+    // for the app can't land on them. Deny and Cancel work at once.
+    const armed = policy.promptArmed(p.shown_at, c.time);
+    if (!armed) if (p.shown_at) |t| c.frameIn(@floatCast(@max(0.001, t + policy.prompt_arm_s - c.time)));
     switch (p.kind) {
         .message => {
-            if (panelButton(c, k, "Insert into draft", true)) s.answer(.accept);
+            if (panelButtonOn(c, k, "Insert into draft", true, armed)) s.answer(.accept);
             if (panelButton(c, k, "Dismiss", false)) s.answer(.decline);
         },
         .link => {
-            if (panelButton(c, k, "Open", true)) s.answer(.accept);
+            if (panelButtonOn(c, k, "Open", true, armed)) s.answer(.accept);
             if (panelButton(c, k, "Cancel", false)) s.answer(.decline);
         },
-        .tool => {
-            if (panelButton(c, k, "Allow once", true)) s.answer(.accept);
-            if (panelButton(c, k, "Always for this app", false)) s.answer(.always);
+        .tool, .permission => {
+            if (panelButtonOn(c, k, "Allow once", true, armed)) s.answer(.accept);
+            if (panelButtonOn(c, k, "Always for this app", false, armed)) s.answer(.always);
+            if (panelButton(c, k, "Deny", false)) s.answer(.decline);
+        },
+        .domains => {
+            if (panelButtonOn(c, k, "Allow once", true, armed)) s.answer(.accept);
+            // Without the engine's key for this server there is nothing to
+            // keep an "Always" under (B2-7).
+            if (s.canRememberDomains()) if (panelButtonOn(c, k, "Always for this app", false, armed)) s.answer(.always);
             if (panelButton(c, k, "Deny", false)) s.answer(.decline);
         },
     }
+}
+
+/// One list of an app's declared origins under what it is for: each in
+/// full, as declared (punycode as it is, never the look-alike it spells).
+fn originList(c: *ui.Context, k: theme.Colors, purpose: []const u8, list: []const []const u8) void {
+    if (list.len == 0) return;
+    ui.text(c, purpose, .{ .size = 11, .weight = .medium, .color = k.faint });
+    for (list) |origin| ui.text(c, origin, .{ .size = 11.5, .line_height = 17, .wrap = true, .mono = true, .color = k.text.alpha(0.85) });
 }
 
 /// What went wrong, why, and the one thing that can fix it.
