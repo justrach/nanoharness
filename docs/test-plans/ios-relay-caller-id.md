@@ -182,3 +182,17 @@ the same 10 failed and the same 8 passed every time.
 The loopback host binds `127.0.0.1` with `requiredLocalEndpoint`. Don't use
 `acceptLocalOnly`: in the simulator it resets every connection, which shows up
 as "Not connected to the device".
+
+## Results with the implementation
+
+| Run | Command | Result |
+|---|---|---|
+| harness-rpc | `cargo test -p harness-rpc` | every target passes; the lib's 56 include the vector runner, RC-ID-4 and RC-ID-21 |
+| harness-engine | `cargo test -p harness-engine --test remote_control` | 23 pass, RC-ID-10 to RC-ID-13 and RC-ID-21 among them |
+| harness-engine | `--test device_routing`, `--test relay_delivery` | pass |
+| iOS unit | `-only-testing:HarnessTests/RelayCallerTests -only-testing:HarnessTests/ParityTests -only-testing:HarnessTests/RemoteControlGateTests` | 93 pass |
+| iOS unit, repeated | `test-without-building -test-iterations 20 -only-testing:HarnessTests/RelayCallerTests` | 360 of 360 pass |
+
+RC-ID-21 was added by the implementer as a failing test first (its own
+commit), then fixed: before the fix, a gated call naming `" "` parked an
+approval row ("needs approval") instead of being refused as unidentified.
