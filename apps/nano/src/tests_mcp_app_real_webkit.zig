@@ -491,3 +491,49 @@ test "mcp app real: B3-7 the app's web view asks the host before any camera or m
     // Without this delegate method WebKit decides by itself.
     try testing.expect(objc.msg(objc.BOOL, r.native.delegate, "respondsToSelector:", .{objc.sel("webView:requestMediaCapturePermissionForOrigin:initiatedByFrame:type:decisionHandler:")}));
 }
+
+// ── Found by the breaker ─────────────────────────────────────────────────
+
+test "mcp app real: X-4 a loaded app that is hidden or covered never keeps the loop busy" {
+    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    const pool = nanoui.objc.Pool.push();
+    defer pool.pop();
+    var r: Rig = undefined;
+    try r.init(true);
+    defer r.deinit();
+    try r.load(unstyled_app, .{});
+    // As `loadShellIfReady` marks it, long enough ago that both scheduled
+    // looks at its colours are due.
+    r.s.loaded_into_native = true;
+    r.s.loaded_at_ms = r.a.nowMs() - 5_000;
+    try testing.expect(r.s.nextProbeAt() != null);
+    const now: f64 = 1_000;
+    // Hidden (another tab is active): nothing is due, so no frame is asked for.
+    r.native.show(false);
+    for (0..3) |_| {
+        if (mcp.tick(&r.a, now)) |next| {
+            if (next - now < 0.1) std.debug.print("hidden: next frame in {d:.4}s\n", .{next - now});
+            try testing.expect(next - now >= 0.1);
+        }
+    }
+    // Covered by a menu: the same.
+    r.native.show(true);
+    r.s.covered = true;
+    for (0..3) |_| {
+        if (mcp.tick(&r.a, now)) |next| {
+            if (next - now < 0.1) std.debug.print("covered: next frame in {d:.4}s\n", .{next - now});
+            try testing.expect(next - now >= 0.1);
+        }
+    }
+    try testing.expectEqual(@as(u8, 0), r.s.probes);
+    // On screen again: the look runs.
+    r.s.covered = false;
+    _ = mcp.tick(&r.a, now);
+    try testing.expectEqual(@as(u8, 1), r.s.probes);
+    const landed = struct {
+        fn f(s: *mcp.Session) bool {
+            return !s.probe_in_flight;
+        }
+    }.f;
+    try testing.expect(pumpUntil(3, r.s, landed));
+}

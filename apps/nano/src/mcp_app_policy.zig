@@ -341,18 +341,36 @@ pub fn argumentsPreview(arena: Allocator, args_json: ?[]const u8) ![]const u8 {
         if (!host.jsonBounded(v, host.max_json_depth, host.max_json_nodes)) break :blk raw;
         break :blk json.Stringify.valueAlloc(arena, v, .{}) catch raw;
     };
+    return shownText(arena, compact, max_argument_preview);
+}
+
+/// Longest text from an app or its server (a suggested message, a link, a
+/// title, a tool name) a prompt or the panel shows before "…".
+pub const max_shown_text: usize = 1200;
+/// Longest app title kept (a tab's name; `SavedTab.title` allows 512).
+pub const max_title_len: usize = 200;
+
+/// Text an app or its server wrote, as the host shows it (B4-3, and every
+/// other place such text reaches the panel): cut at `max` bytes on a UTF-8
+/// boundary with "…", each control character (C0, DEL, C1) and each bidi
+/// or zero-width format character written as a visible `\u{XXXX}`, never
+/// applied, and an invalid byte as U+FFFD.
+pub fn shownText(arena: Allocator, raw: []const u8, max: usize) ![]const u8 {
     var out: std.ArrayList(u8) = .empty;
     var i: usize = 0;
-    while (i < compact.len) {
-        const len = std.unicode.utf8ByteSequenceLength(compact[i]) catch 1;
-        const unit = compact[i..@min(compact.len, i + len)];
-        const cp: ?u21 = if (len == unit.len) std.unicode.utf8Decode(unit) catch null else null;
+    while (i < raw.len) {
+        // A byte that starts no sequence (a lone continuation byte, 0xF8 and
+        // up) is one invalid byte: `utf8Decode` would take it as Latin-1.
+        const lead = std.unicode.utf8ByteSequenceLength(raw[i]) catch null;
+        const len = lead orelse 1;
+        const unit = raw[i..@min(raw.len, i + len)];
+        const cp: ?u21 = if (lead != null and len == unit.len) std.unicode.utf8Decode(unit) catch null else null;
         var esc: [12]u8 = undefined;
         const piece: []const u8 = if (cp) |c|
             (if (shownAsEscape(c)) std.fmt.bufPrint(&esc, "\\u{{{X:0>4}}}", .{c}) catch unreachable else unit)
         else
             "\u{FFFD}";
-        if (out.items.len + piece.len > max_argument_preview) {
+        if (out.items.len + piece.len > max) {
             try out.appendSlice(arena, "…");
             return out.items;
         }
@@ -360,6 +378,18 @@ pub fn argumentsPreview(arena: Allocator, args_json: ?[]const u8) ![]const u8 {
         i += unit.len;
     }
     return out.items;
+}
+
+/// How long a prompt's answers that allow something stay off after it
+/// first shows, so a click or key meant for the app (the prompt pushes the
+/// app down as it appears) can't land on them. Deny works at once.
+pub const prompt_arm_s: f64 = 0.5;
+
+/// Whether a prompt first shown at `shown_at` (UI seconds; null: not shown
+/// yet) may be allowed at `now`.
+pub fn promptArmed(shown_at: ?f64, now: f64) bool {
+    const t = shown_at orelse return false;
+    return now - t >= prompt_arm_s;
 }
 
 /// A character a prompt shows as `\u{XXXX}` rather than applies: C0, DEL,

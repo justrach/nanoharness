@@ -275,11 +275,29 @@ fn savedTabs(a: *const App, out: []policy.SavedTab) []policy.SavedTab {
 pub fn saveTabs(a: *App) void {
     if (!a.mcp_apps.tabs_armed) return;
     var buf: [policy.max_saved_tabs]policy.SavedTab = undefined;
-    const tabs = savedTabs(a, &buf);
+    var tabs = savedTabs(a, &buf);
     var fp = std.hash.Wyhash.init(0x7461_6273);
     for (a.panels.tabs.items) |tab| if (tab.browser) |b| if (b.mcp_app) |s| fp.update(std.mem.asBytes(&s.id));
     const print = fp.final();
     if (a.mcp_apps.saved_tabs_fp) |old| if (old == print) return;
+    // An app opened before the chats arrived (`restoreTabs` hasn't read
+    // the last run's tabs yet): those stay saved after it, to be restored.
+    var arena: std.heap.ArenaAllocator = .init(a.gpa);
+    defer arena.deinit();
+    if (!a.mcp_apps.tabs_restored) if (a.settings.text(policy.app_tabs_settings_key)) |prev| {
+        const earlier = policy.decodeTabs(arena.allocator(), prev) catch &.{};
+        var n = tabs.len;
+        for (earlier) |t| {
+            if (n == buf.len) break;
+            const open_now = for (buf[0..n]) |o| {
+                if (sameSavedTab(o, t)) break true;
+            } else false;
+            if (open_now) continue;
+            buf[n] = t;
+            n += 1;
+        }
+        tabs = buf[0..n];
+    };
     const text = policy.encodeTabs(a.gpa, tabs) catch return;
     defer a.gpa.free(text);
     a.mcp_apps.saved_tabs_fp = print;
@@ -288,6 +306,18 @@ pub fn saveTabs(a: *App) void {
     // Nothing open and nothing saved: nothing to write.
     if (old == null and tabs.len == 0) return;
     a.settings.setText(policy.app_tabs_settings_key, text);
+}
+
+/// The same app tab: one chat, server, resource and tool row.
+fn sameSavedTab(x: policy.SavedTab, y: policy.SavedTab) bool {
+    const eqlOpt = struct {
+        fn f(p: ?[]const u8, q: ?[]const u8) bool {
+            if (p == null or q == null) return p == null and q == null;
+            return std.mem.eql(u8, p.?, q.?);
+        }
+    }.f;
+    return std.mem.eql(u8, x.chat, y.chat) and std.mem.eql(u8, x.server_name, y.server_name) and
+        std.mem.eql(u8, x.resource_uri, y.resource_uri) and eqlOpt(x.chat_id, y.chat_id) and eqlOpt(x.tool_call_id, y.tool_call_id);
 }
 
 /// Reopens the app tabs `saveTabs` wrote, as tabs that fetch their app on
@@ -702,6 +732,9 @@ pub const Prompt = struct {
     /// goes (called exactly once).
     permission: ?policy.Permission = null,
     permission_reply: ?PermissionReply = null,
+    /// When the panel first drew it (UI seconds): its answers that allow
+    /// something wait `policy.prompt_arm_s` from then.
+    shown_at: ?f64 = null,
 
     fn deinit(p: *Prompt, gpa: Allocator) void {
         gpa.free(p.text);
@@ -866,7 +899,11 @@ pub const Session = struct {
         const tool_d = try gpa.dupe(u8, spec.tool_name);
         errdefer gpa.free(tool_d);
         const title_src = spec.title orelse (if (spec.tool_name.len > 0) spec.tool_name else spec.server_name);
-        const title_d = try gpa.dupe(u8, title_src);
+        // The server's words, kept as the tab, the header and a saved tab
+        // show them: control, bidi and zero-width characters written out.
+        var title_arena: std.heap.ArenaAllocator = .init(gpa);
+        defer title_arena.deinit();
+        const title_d = try gpa.dupe(u8, try policy.shownText(title_arena.allocator(), title_src, policy.max_title_len));
         errdefer gpa.free(title_d);
         const cwd_d: ?[]u8 = if (cwd_opt) |c| (if (c.len > 0) try gpa.dupe(u8, c) else null) else null;
         errdefer if (cwd_d) |c| gpa.free(c);
@@ -1782,7 +1819,7 @@ pub const Session = struct {
     pub fn requestProbe(s: *Session) void {
         if (comptime builtin.os.tag != .macos) return;
         const n = s.native orelse return;
-        if (!n.visible or s.covered or s.probe_in_flight or s.probes >= max_probes or s.teardown != null) return;
+        if (!s.canProbe()) return;
         const now = s.app.nowMs();
         if (s.last_probe_ms != 0 and now - s.last_probe_ms < probe_gap_ms) return;
         s.last_probe_ms = now;
@@ -1794,11 +1831,10 @@ pub const Session = struct {
     fn onProbe(ctx: *anyopaque, result: ?policy.RootProbe) void {
         const s: *Session = @ptrCast(@alignCast(ctx));
         s.probe_in_flight = false;
-        if (result) |r| {
-            const changed = if (s.probe) |old| !std.meta.eql(old, r) else true;
-            s.probe = r;
-            if (changed) s.app.redraw();
-        }
+        if (result) |r| s.probe = r;
+        // A frame either way: it draws a changed surface, and its `tick`
+        // schedules the next look (none is scheduled while one is in flight).
+        s.app.redraw();
     }
 
     pub fn tickProbe(s: *Session, now_ms: i64) void {
@@ -1806,9 +1842,19 @@ pub const Session = struct {
         if (now_ms >= at) s.requestProbe();
     }
 
-    /// When the next scheduled look is due.
+    /// Whether a look could start now: its web view on screen, uncovered,
+    /// none in flight, looks left, not closing.
+    fn canProbe(s: *const Session) bool {
+        if (comptime builtin.os.tag != .macos) return false;
+        const n = s.native orelse return false;
+        return n.visible and !s.covered and !s.probe_in_flight and s.probes < max_probes and s.teardown == null;
+    }
+
+    /// When the next scheduled look is due. None while one can't start
+    /// (hidden, covered, in flight): showing the app again draws a frame,
+    /// whose `tick` asks again, so a hidden app never keeps the loop busy.
     pub fn nextProbeAt(s: *const Session) ?i64 {
-        if (s.native == null or !s.loaded_into_native or s.loaded_at_ms == 0 or s.probes >= max_probes) return null;
+        if (s.native == null or !s.loaded_into_native or s.loaded_at_ms == 0 or !s.canProbe()) return null;
         for (probe_after_ms) |after| {
             const at = s.loaded_at_ms + after;
             if (s.last_probe_ms < at) return @max(at, s.last_probe_ms + probe_gap_ms);

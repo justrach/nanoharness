@@ -281,3 +281,48 @@ Choices the plan left open:
 - **Closing vs. destroying.** `Session.close` (a tab closing) waits for the
   teardown reply; `Session.destroy` (a session that was never in a tab, and
   every session while the app quits) goes at once, as before.
+
+## Breaker's adjudications
+
+The four tests the implementer left failing, decided by the row each names.
+Each correction asserts the row's rule at least as strictly as before.
+
+| Test | Decision | Why |
+|---|---|---|
+| `A1-1 the container's size is the panel body in CSS pixels` | Corrected: `containerDimensions(333.7, 400, 1.5)` is `{222, 266}`, and a new case checks that both sides round down | The row: "points ÷ page zoom, rounded down", for width and height alike. `{333, 266}` divided only the height, contradicting the row and the test's own first two cases. |
+| `A5-1 an app tab is saved as identifiers only and read back` | Corrected: instead of "no `html` anywhere", every saved entry holds only the identifier fields (`chat`, `serverName`, `resourceUri`, `toolName`, `title`, `chatId`, `toolCallId`, `cwd`), each a string that is one of that tab's own identifiers; no `<` or `>` (no markup), no payload, session, consent, CSP or permission words; and `SavedTab` itself has exactly those eight fields, so it can't grow a payload | The row saves the resource (`ui://seatmap/board.html`), which contains `html`. The rule is "identifiers only"; the new assertions say that, and more strictly than a word list. |
+| `B3-6 B5-14 a permission is never remembered across servers or sessions, …` | Corrected: the other session (same server, then another server) is made the panel's active tab, so it is on screen; it must then be asked (a camera question), not granted, and Deny refuses it | The old test asked a session in no tab, which is off screen; B3-4 refuses an off-screen request without asking, and refusal holds. Asking on screen proves nothing carried over; refusal off screen proved nothing about memory. |
+| `A3-4 the panel's Zoom is off, with a reason, …` | Corrected: `advance(1.5)` instead of `settle(1.5)` | `ui.Tester.settle` runs frames only while something animates, so the tooltip's 0.5 s delay never passed; `advance` runs the time, as `tests_ui_agent_work.zig` waits for a tooltip. The assertion is unchanged. |
+
+## Found by the breaker
+
+Each was a failing test before its fix (run on the implementer's code with
+only the new pure helpers added: X-1 "expected 2, found 1", X-2 and X-3
+`TestUnexpectedResult`, X-4 "hidden: next frame in 0.0010s", X-5 a raw
+`0xFF` byte passed on).
+
+| Id | Attack | Then | Layer | Test |
+|---|---|---|---|---|
+| X-1 | An app is opened before the chat list arrives (before `restoreTabs` read the last run's tabs) | The last run's tabs stay saved after the new one and come back when the list arrives. Before: the first frame's `saveTabs` wrote over them, so they were lost | UI tree | `X-1 an app opened before the chats arrive keeps the last run's saved tabs` |
+| X-2 | The app asks (a tool call) while the person is clicking in it: the prompt appears above the app, pushing it down, so the next click or key lands on "Allow once" | Answers that allow something stay off for `prompt_arm_s` (0.5 s) after the prompt first shows, by click or key; Deny, Cancel and Dismiss work at once | rule, UI tree | `X-2 X-3 shown text writes out what it would apply, and a prompt allows nothing at first`; `X-2 a prompt's answers that allow something wait a moment after it appears; Deny works at once` |
+| X-3 | Bidi, zero-width and control characters in a suggested message, a server's title (tab, header, loading line) and a made-up tool name in the activity line | Written out as `\u{XXXX}` everywhere, as in the tool prompt (`policy.shownText`); a title is kept that way and capped at 200 bytes. A link with any non-ASCII byte was already refused before any question | rule, UI tree | `X-2 X-3 …` (rule); `X-3 text from an app or its server is shown, never applied, everywhere in the panel` |
+| X-4 | An app that loaded, then is hidden (another tab) or covered (a menu) | No colour probe is scheduled while one can't start, so `tick` asks for no frame. Before: the probe's due time stayed in the past and `tick` asked for a frame every millisecond, forever, while the app was hidden | WebKit | `X-4 a loaded app that is hidden or covered never keeps the loop busy` |
+| X-5 | A byte that isn't UTF-8 (`0xFF`, a lone continuation byte) in a tool call's arguments | Shown as U+FFFD; before, `0xFF` reached the panel's text as it was, and `0x85` was shown as `\u{0085}` | rule | `X-5 a byte that isn't UTF-8 in a tool call's arguments is shown as the replacement character` |
+| X-6 | 256 remembered "Always" decisions plus lines that aren't keys, then one more | The lines that aren't keys are dropped, the oldest key goes, the new one is last, exactly 256 remain, and the new one is honoured (no tests covered the cap before) | session | `X-6 at most 256 Always decisions are kept, the oldest going first; stored lines that aren't keys are dropped` |
+| X-7 | The origin rule, both implementations, on 53 more spellings: IPv4 in short, hex, octal and one-part forms, mapped and zoned IPv6, `localhost.`, `LOCALHOST`, `localhost.localdomain`, `.local` in uppercase, single labels, `.internal`, `.test`, `.invalid`, `in-addr.arpa`, leading-zero, signed, empty, doubled and out-of-range ports, `//`, `/./`, a backslash, percent-encoding, empty and host-naming userinfo, `_`, a digit in the last label, punycode last labels, 63- and 64-byte labels, `https:/`, `https:`, `//`, `ftp`, `ws`, a tab, U+200B and U+202E | Engine and desktop agree on every one (a third model agreed too) | vector | `cspDomains` (B1-2's runners) |
+
+Checked and found holding (no defect): the shell bridges a response only
+for a numeric id it saw the host send, once (`delete asked[key]`); a string
+id, a reply for an id never sent, a second reply, and a reply after the
+frame navigated (`loads!==1`) never reach the host; each app has its own
+shell, so it can't answer another app's id; a closed app's session takes
+nothing but its own teardown reply, and a reply after a reload (to the
+`reload` teardown) is dropped. Closing during the wait can't race a reload
+or navigation (the tab is gone); quitting destroys everything at once
+(`closing`). The probe reads only pixels of the app's own web view (no
+script runs in its frame, nothing is sent back), at most 12 per load, and
+picks one of three surfaces behind the app's own rectangle. The prompt is
+laid out above the web view's rectangle, never under it, so the app can't
+draw over it. The policy never contains `'self'`, has `object-src 'none'`,
+and Deny loads with no declared origin (B1-4, B2-3). `saveTabs` hashes the
+open app tabs' ids each frame and writes only when they change.

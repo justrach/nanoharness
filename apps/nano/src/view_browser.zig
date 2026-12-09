@@ -212,7 +212,12 @@ fn drawMcpApp(c: *ui.Context, a: *App, k: theme.Colors, b: *Browser, s: *mcp_app
     if (s.err_kind == .engine_down and !s.loading and a.engine.up()) s.fetchResource();
     mcpHeader(c, a, k, b, s);
     if (s.activity) |act| mcpActivity(c, k, act);
-    if (s.prompt) |p| mcpPrompt(c, k, s, p);
+    if (s.prompt) |*p| {
+        // Its first frame on screen starts the wait before it can allow
+        // anything (`policy.prompt_arm_s`).
+        if (p.shown_at == null) p.shown_at = c.time;
+        mcpPrompt(c, k, s, p.*);
+    }
     if (s.err) |detail| mcpError(c, a, k, b, s, detail);
     if (s.payload_missing and s.err == null) {
         // Said, not left as an app that silently shows nothing.
@@ -273,7 +278,7 @@ fn drawMcpApp(c: *ui.Context, a: *App, k: theme.Colors, b: *Browser, s: *mcp_app
         if (s.err == null) if (s.saved_view) |view| if (panelButton(c, k, "Show saved result", false)) @import("app_browser.zig").openSaved(a, s.parent, view);
     } else if (s.loading) {
         ui.key(c, "mcp-app-loading");
-        ui.text(c, c.print("Loading {s}…", .{s.title}), .{ .size = 12, .color = k.muted });
+        ui.text(c, c.print("Loading {s}…", .{shown(c, s.title)}), .{ .size = 12, .color = k.muted });
     }
     // The tool's own output while the app loads, when it can't, or where
     // no web view can show it.
@@ -297,7 +302,7 @@ fn mcpHeader(c: *ui.Context, a: *App, k: theme.Colors, b: *Browser, s: *mcp_apps
         defer names.end();
         const room = if (c.rects.get(c.node(names.index).id)) |r| r.w else 180;
         const server_w = @min(c.text.width(s.server_name, .{ .size = 11 }), room * 0.4);
-        kit.ellipsisText(c, s.title, .{ .size = 12.5, .weight = .medium, .color = k.text }, @max(40, room - server_w - 12));
+        kit.ellipsisText(c, shown(c, s.title), .{ .size = 12.5, .weight = .medium, .color = k.text }, @max(40, room - server_w - 12));
         kit.ellipsisText(c, s.server_name, .{ .size = 11, .color = k.muted }, server_w);
     }
     if (mcp_apps.accountShared(a, s.server_name) and s.err == null) {
@@ -343,7 +348,8 @@ fn mcpActivity(c: *ui.Context, k: theme.Colors, act: mcp_apps.Activity) void {
     ui.key(c, "mcp-app-activity");
     const line = ui.div(c).row().wFull().h(26).px(12).gap(6).itemsCenter().bg(k.ink(if (k.dark) 0.035 else 0.025));
     defer line.end();
-    const tool = act.toolName();
+    // The name came from the app: shown, never applied (B4-3).
+    const tool = shown(c, act.toolName());
     switch (act.state) {
         .running => {
             icons.icon(c, .refresh, 12, k.muted, 0);
@@ -365,13 +371,28 @@ fn mcpActivity(c: *ui.Context, k: theme.Colors, act: mcp_apps.Activity) void {
 }
 
 fn panelButton(c: *ui.Context, k: theme.Colors, label: []const u8, primary: bool) bool {
+    return panelButtonOn(c, k, label, primary, true);
+}
+
+/// `panelButton`, off (drawn faded, taking no click or key) unless `enabled`.
+fn panelButtonOn(c: *ui.Context, k: theme.Colors, label: []const u8, primary: bool, enabled: bool) bool {
     ui.key(c, c.print("mcp-btn-{s}", .{label}));
-    var d = kit.pressFeedback(ui.div(c).row().h(32).px(12).itemsCenter().rounded(8).control());
-    d = if (primary) d.bg(k.solid).hover(k.solid.alpha(0.88)) else d.border(k.border).borderW(1).hover(k.hover);
-    const clicked = @import("control_behavior.zig").activate(c, d, k, label, true, false);
+    var d = ui.div(c).row().h(32).px(12).itemsCenter().rounded(8);
+    if (enabled) d = kit.pressFeedback(d.control());
+    d = if (primary) d.bg(if (enabled) k.solid else k.solid.alpha(0.45)) else d.border(k.border).borderW(1);
+    if (enabled) d = if (primary) d.hover(k.solid.alpha(0.88)) else d.hover(k.hover);
+    const clicked = @import("control_behavior.zig").activate(c, d, k, label, enabled, false);
     defer d.end();
-    ui.text(c, label, .{ .size = 12, .weight = .medium, .color = if (primary) k.on_solid else k.text });
-    return clicked;
+    const ink = if (primary) k.on_solid else k.text;
+    ui.text(c, label, .{ .size = 12, .weight = .medium, .color = if (enabled) ink else ink.alpha(0.55) });
+    return clicked and enabled;
+}
+
+/// Text an app or its server wrote, as the panel shows it: control, bidi
+/// and zero-width characters written out, never applied, and cut
+/// (`policy.shownText`).
+fn shown(c: *ui.Context, text: []const u8) []const u8 {
+    return policy.shownText(c.alloc(), text, policy.max_shown_text) catch "(not shown)";
 }
 
 /// What the app asks the person for, answered here.
@@ -381,17 +402,19 @@ fn mcpPrompt(c: *ui.Context, k: theme.Colors, s: *mcp_apps.Session, p: mcp_apps.
     defer box.end();
     const room = if (c.rects.get(c.node(box.index).id)) |r| r.w - 24 else 360;
     const words = ui.div(c).column().w(@max(120, room)).gap(4);
+    // Checked by the engine already; shown the same way regardless.
+    const server = shown(c, s.server_name);
     switch (p.kind) {
         .message => {
-            ui.text(c, c.print("{s} suggests a message for this chat", .{s.server_name}), .{ .size = 12, .weight = .medium, .color = k.text });
-            ui.text(c, p.text, .{ .size = 12, .line_height = 18, .wrap = true, .color = k.text.alpha(0.85) });
+            ui.text(c, c.print("{s} suggests a message for this chat", .{server}), .{ .size = 12, .weight = .medium, .color = k.text });
+            ui.text(c, shown(c, p.text), .{ .size = 12, .line_height = 18, .wrap = true, .color = k.text.alpha(0.85) });
         },
         .link => {
-            ui.text(c, c.print("{s} wants to open a page in your browser", .{s.server_name}), .{ .size = 12, .weight = .medium, .color = k.text });
-            ui.text(c, p.text, .{ .size = 12, .line_height = 18, .wrap = true, .mono = true, .color = k.text.alpha(0.85) });
+            ui.text(c, c.print("{s} wants to open a page in your browser", .{server}), .{ .size = 12, .weight = .medium, .color = k.text });
+            ui.text(c, shown(c, p.text), .{ .size = 12, .line_height = 18, .wrap = true, .mono = true, .color = k.text.alpha(0.85) });
         },
         .tool => {
-            ui.text(c, c.print("{s} wants to run {s}", .{ s.server_name, p.text }), .{ .size = 12, .weight = .medium, .color = k.text });
+            ui.text(c, c.print("{s} wants to run {s}", .{ server, shown(c, p.text) }), .{ .size = 12, .weight = .medium, .color = k.text });
             ui.text(c, "The server doesn't mark this tool read-only, so it may change things there.", .{ .size = 12, .line_height = 18, .wrap = true, .color = k.muted });
             // What it would be run with, as plain text: markup stays
             // literal, control and direction characters show as \u{…} (B4).
@@ -401,7 +424,7 @@ fn mcpPrompt(c: *ui.Context, k: theme.Colors, s: *mcp_apps.Session, p: mcp_apps.
             ui.text(c, "Always for this app lasts until the app closes.", .{ .size = 11.5, .line_height = 17, .wrap = true, .color = k.faint });
         },
         .domains => {
-            ui.text(c, c.print("{s} wants to load content from other sites", .{s.server_name}), .{ .size = 12, .weight = .medium, .color = k.text });
+            ui.text(c, c.print("{s} wants to load content from other sites", .{server}), .{ .size = 12, .weight = .medium, .color = k.text });
             ui.text(c, "Nothing from them loads until you answer. Deny opens the app without them.", .{ .size = 12, .line_height = 18, .wrap = true, .color = k.muted });
             originList(c, k, policy.listPurpose(.resource), s.declared.resource);
             originList(c, k, policy.listPurpose(.connect), s.declared.connect);
@@ -410,7 +433,7 @@ fn mcpPrompt(c: *ui.Context, k: theme.Colors, s: *mcp_apps.Session, p: mcp_apps.
         },
         .permission => {
             const t = policy.permissionText(p.permission orelse .camera);
-            ui.text(c, c.print("{s} wants to use your {s}", .{ s.server_name, t.name }), .{ .size = 12, .weight = .medium, .color = k.text });
+            ui.text(c, c.print("{s} wants to use your {s}", .{ server, t.name }), .{ .size = 12, .weight = .medium, .color = k.text });
             ui.text(c, t.gives, .{ .size = 12, .line_height = 18, .wrap = true, .color = k.muted });
             ui.text(c, "Allow once covers this request. Always for this app lasts until the app closes. macOS may ask too.", .{ .size = 11.5, .line_height = 17, .wrap = true, .color = k.faint });
         },
@@ -418,25 +441,30 @@ fn mcpPrompt(c: *ui.Context, k: theme.Colors, s: *mcp_apps.Session, p: mcp_apps.
     words.end();
     const row = ui.div(c).row().gap(8).itemsCenter();
     defer row.end();
+    // The answers that allow something wait a moment after the prompt
+    // first shows: it appears where the app was, so a click or key meant
+    // for the app can't land on them. Deny and Cancel work at once.
+    const armed = policy.promptArmed(p.shown_at, c.time);
+    if (!armed) if (p.shown_at) |t| c.frameIn(@floatCast(@max(0.001, t + policy.prompt_arm_s - c.time)));
     switch (p.kind) {
         .message => {
-            if (panelButton(c, k, "Insert into draft", true)) s.answer(.accept);
+            if (panelButtonOn(c, k, "Insert into draft", true, armed)) s.answer(.accept);
             if (panelButton(c, k, "Dismiss", false)) s.answer(.decline);
         },
         .link => {
-            if (panelButton(c, k, "Open", true)) s.answer(.accept);
+            if (panelButtonOn(c, k, "Open", true, armed)) s.answer(.accept);
             if (panelButton(c, k, "Cancel", false)) s.answer(.decline);
         },
         .tool, .permission => {
-            if (panelButton(c, k, "Allow once", true)) s.answer(.accept);
-            if (panelButton(c, k, "Always for this app", false)) s.answer(.always);
+            if (panelButtonOn(c, k, "Allow once", true, armed)) s.answer(.accept);
+            if (panelButtonOn(c, k, "Always for this app", false, armed)) s.answer(.always);
             if (panelButton(c, k, "Deny", false)) s.answer(.decline);
         },
         .domains => {
-            if (panelButton(c, k, "Allow once", true)) s.answer(.accept);
+            if (panelButtonOn(c, k, "Allow once", true, armed)) s.answer(.accept);
             // Without the engine's key for this server there is nothing to
             // keep an "Always" under (B2-7).
-            if (s.canRememberDomains()) if (panelButton(c, k, "Always for this app", false)) s.answer(.always);
+            if (s.canRememberDomains()) if (panelButtonOn(c, k, "Always for this app", false, armed)) s.answer(.always);
             if (panelButton(c, k, "Deny", false)) s.answer(.decline);
         },
     }

@@ -105,6 +105,20 @@ const Fx = struct {
         return mcp.Session.create(&f.a, "chat-1", sp, null);
     }
 
+    /// Another session of an app, opened as a tab that becomes the side
+    /// panel's active one (on screen); the tab owns it.
+    fn onScreen(f: *Fx, server: []const u8) !*mcp.Session {
+        var sp = spec;
+        sp.server_name = server;
+        const b = try Browser.create(&f.a, "chat-1");
+        const s = try mcp.Session.create(&f.a, "chat-1", sp, null);
+        b.mcp_app = s;
+        try f.a.panels.tabs.append(f.a.panels.gpa, .{ .kind = .browser, .browser = b });
+        f.a.panels.active = f.a.panels.tabs.items.len - 1;
+        s.deliver_override = .{ .ctx = &f.cap, .func = Capture.record };
+        return s;
+    }
+
     /// The app's `ui/initialize`, and the result it got.
     fn initialize(f: *Fx, s: *mcp.Session, params: []const u8) !json.Parsed(json.Value) {
         var buf: [512]u8 = undefined;
@@ -309,6 +323,9 @@ test "mcp app real: B3-2 B3-4 B5-14 a declared camera is asked for on screen; un
 }
 
 test "mcp app real: B3-6 B5-14 a permission is never remembered across servers or sessions, and the app is told what it holds" {
+    // Outlives the sessions: a question still up when one goes is answered.
+    var ans: Answers = .{};
+    defer ans.deinit();
     var f: Fx = undefined;
     try f.init();
     defer f.deinit();
@@ -318,8 +335,6 @@ test "mcp app real: B3-6 B5-14 a permission is never remembered across servers o
     const caps0 = init0.value.object.get("result").?.object.get("hostCapabilities").?.object;
     const sandbox0 = caps0.get("sandbox") orelse return error.NoSandbox;
     try testing.expectEqual(@as(usize, 0), sandbox0.object.get("permissions").?.object.count());
-    var ans: Answers = .{};
-    defer ans.deinit();
     f.s.requestPermission(.camera, ans.reply());
     f.s.answer(.always);
     var init1 = try f.initialize(f.s, "{}");
@@ -327,14 +342,26 @@ test "mcp app real: B3-6 B5-14 a permission is never remembered across servers o
     const perms = init1.value.object.get("result").?.object.get("hostCapabilities").?.object.get("sandbox").?.object.get("permissions").?.object;
     try testing.expect(perms.get("camera") != null);
     try testing.expect(perms.get("microphone") == null);
-    // Another session, of this server or another, holds nothing.
+    // Another session, of this server or another, holds nothing: on screen
+    // it is asked again, never granted. Corrected by the breaker: it was
+    // asked of a session in no tab, which is off screen, where B3-4 refuses
+    // without asking; the session is now the panel's active tab.
+    const before = ans.got.items.len;
     for ([_][]const u8{ "seatmap", "seatmap2" }) |server| {
-        const s2 = try f.another(server);
-        defer s2.destroy();
+        const s2 = try f.onScreen(server);
         try apply(s2, reply_camera);
+        try testing.expect(s2.visible());
+        try testing.expect(!s2.permissions_allowed.camera);
+        const asked_before = ans.got.items.len;
         s2.requestPermission(.camera, ans.reply());
-        try testing.expect(s2.prompt != null);
+        const p = s2.prompt orelse return error.NotAsked;
+        try testing.expect(p.kind == .permission and p.permission.? == .camera);
+        // Nothing was answered for it yet, and certainly not granted.
+        try testing.expectEqual(asked_before, ans.got.items.len);
+        s2.answer(.decline);
+        try testing.expectEqual(false, ans.got.items[ans.got.items.len - 1]);
     }
+    for (ans.got.items[before..]) |g| try testing.expect(!g);
 }
 
 test "mcp app real: B3-3 the app's frame may ask only for the camera and microphone it declared" {
@@ -575,4 +602,46 @@ test "mcp app real: A7-3 A7-6 hostContext carries locale, time zone, device capa
     var init2 = try f.initialize(s2, "{}");
     defer init2.deinit();
     try testing.expect(init2.value.object.get("result").?.object.get("hostContext").?.object.get("toolInfo") == null);
+}
+
+// ── Found by the breaker ─────────────────────────────────────────────────
+
+test "mcp app real: X-6 at most 256 Always decisions are kept, the oldest going first; stored lines that aren't keys are dropped" {
+    var f: Fx = undefined;
+    try f.init();
+    defer f.deinit();
+    var list: std.ArrayList(u8) = .empty;
+    defer list.deinit(testing.allocator);
+    var kb: [80]u8 = undefined;
+    try list.appendSlice(testing.allocator, "not a key\n\n");
+    for (0..policy.max_consents) |i| {
+        try list.appendSlice(testing.allocator, try std.fmt.bufPrint(&kb, "{x:0>64}\n", .{i}));
+    }
+    try list.appendSlice(testing.allocator, "ZZZZ");
+    f.a.settings.setText(policy.domain_consent_settings_key, list.items);
+    try apply(f.s, reply_with_domains);
+    try testing.expect(isDomainsPrompt(f.s));
+    f.s.answer(.always);
+    const kept = f.a.settings.text(policy.domain_consent_settings_key) orelse return error.NothingKept;
+    var n: usize = 0;
+    var first: []const u8 = "";
+    var last: []const u8 = "";
+    var it = std.mem.splitScalar(u8, kept, '\n');
+    while (it.next()) |line| {
+        try testing.expectEqual(policy.consent_key_len, line.len);
+        if (n == 0) first = line;
+        last = line;
+        n += 1;
+    }
+    try testing.expectEqual(policy.max_consents, n);
+    // The oldest went; the next oldest is first; the new one is last.
+    try testing.expectEqualStrings(try std.fmt.bufPrint(&kb, "{x:0>64}", .{1}), first);
+    var key_buf: [policy.consent_key_len]u8 = undefined;
+    const key = policy.consentKey(&key_buf, "seatmap", server_key, "ui://seatmap/board.html", f.s.declared) orelse return error.NoKey;
+    try testing.expectEqualStrings(key, last);
+    // And it is honoured: opened again, no question.
+    const s2 = try f.another("seatmap");
+    defer s2.destroy();
+    try apply(s2, reply_with_domains);
+    try testing.expect(s2.prompt == null);
 }

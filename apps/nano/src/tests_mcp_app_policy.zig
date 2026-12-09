@@ -368,7 +368,11 @@ test "mcp app real: A2-2 A2-3 an unstyled app reads at 4.5:1 in Codegraff Dark a
 test "mcp app real: A1-1 the container's size is the panel body in CSS pixels" {
     try testing.expectEqual(policy.Dims{ .width = 520, .height = 420 }, policy.containerDimensions(520, 420, 1));
     try testing.expectEqual(policy.Dims{ .width = 260, .height = 210 }, policy.containerDimensions(520, 420, 2));
-    try testing.expectEqual(policy.Dims{ .width = 333, .height = 266 }, policy.containerDimensions(333.7, 400, 1.5));
+    // Corrected by the breaker: both sides are divided by the zoom (the
+    // row's rule); `{333, 266}` divided only the height.
+    try testing.expectEqual(policy.Dims{ .width = 222, .height = 266 }, policy.containerDimensions(333.7, 400, 1.5));
+    // Rounded down, never up, on either side.
+    try testing.expectEqual(policy.Dims{ .width = 99, .height = 99 }, policy.containerDimensions(99.99, 99.99, 1));
 }
 
 test "mcp app real: A1-3 a dragged panel tells the app once, after it settles, and never the same size twice" {
@@ -450,8 +454,42 @@ test "mcp app real: A5-1 an app tab is saved as identifiers only and read back" 
         .{ .chat = "chat-2", .server_name = "board", .resource_uri = "ui://board/main.html", .cwd = "/synthetic/project" },
     };
     const text = try policy.encodeTabs(ar, &tabs);
-    for ([_][]const u8{ "toolInput", "toolResult", "html", "grant", "allow", "consent", "appSessionId" }) |word| {
+    // Corrected by the breaker: the rule is identifiers only, not "no
+    // `html` anywhere" (the resource `ui://seatmap/board.html` is one).
+    // No markup, no payload, no session or consent words at all.
+    for ([_][]const u8{ "<", ">", "toolInput", "toolResult", "grant", "allow", "consent", "appSessionId", "sess-", "csp", "Domains", "permissions" }) |word| {
         try testing.expect(std.mem.indexOf(u8, text, word) == null);
+    }
+    // Each entry holds only the identifier fields, each a string that was
+    // one of the tab's own identifiers.
+    const allowed = [_][]const u8{ "chat", "serverName", "resourceUri", "toolName", "title", "chatId", "toolCallId", "cwd" };
+    const wire = try json.parseFromSliceLeaky(json.Value, ar, text, .{});
+    try testing.expectEqual(@as(usize, 2), wire.array.items.len);
+    for (wire.array.items, 0..) |entry, i| {
+        var it = entry.object.iterator();
+        while (it.next()) |kv| {
+            const known = for (allowed) |k| {
+                if (std.mem.eql(u8, k, kv.key_ptr.*)) break true;
+            } else false;
+            if (!known) std.debug.print("saved tab field not an identifier: {s}\n", .{kv.key_ptr.*});
+            try testing.expect(known);
+            try testing.expect(kv.value_ptr.* == .string);
+            const t = tabs[i];
+            const own = [_]?[]const u8{ t.chat, t.server_name, t.resource_uri, t.tool_name, t.title, t.chat_id, t.tool_call_id, t.cwd };
+            const from_tab = for (own) |o| {
+                if (o) |x| if (std.mem.eql(u8, x, kv.value_ptr.string)) break true;
+            } else false;
+            try testing.expect(from_tab);
+        }
+    }
+    // And the saved shape itself can't grow a payload field.
+    const names = comptime std.meta.fieldNames(policy.SavedTab);
+    try testing.expectEqual(@as(usize, 8), names.len);
+    inline for (names) |fname| {
+        const ok = comptime for ([_][]const u8{ "chat", "server_name", "resource_uri", "tool_name", "title", "chat_id", "tool_call_id", "cwd" }) |n| {
+            if (std.mem.eql(u8, n, fname)) break true;
+        } else false;
+        try testing.expect(ok);
     }
     const back = try policy.decodeTabs(ar, text);
     try testing.expectEqual(@as(usize, 2), back.len);
@@ -484,4 +522,38 @@ test "mcp app real: A5-4 saved tabs that aren't well formed are skipped, and at 
     var many: std.ArrayList(policy.SavedTab) = .empty;
     for (0..40) |_| try many.append(ar, .{ .chat = "c", .server_name = "good", .resource_uri = "ui://good/app.html" });
     try testing.expectEqual(policy.max_saved_tabs, (try policy.decodeTabs(ar, try policy.encodeTabs(ar, many.items))).len);
+}
+
+// ── Found by the breaker ─────────────────────────────────────────────────
+
+test "mcp app real: X-2 X-3 shown text writes out what it would apply, and a prompt allows nothing at first" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    try testing.expectEqualStrings("a\\u{202E}b\\u{2066}c\\u{200B}d\\u{0000}e\\u{0085}f", try policy.shownText(ar, "a\u{202E}b\u{2066}c\u{200B}d\x00e\u{0085}f", 100));
+    try testing.expectEqualStrings("é漢字", try policy.shownText(ar, "é漢字", 100));
+    // Cut on a character, never inside one.
+    try testing.expectEqualStrings("ab…", try policy.shownText(ar, "ab漢字", 4));
+    // A broken byte is the replacement character, not passed on.
+    try testing.expectEqualStrings("a\u{FFFD}b", try policy.shownText(ar, "a\xffb", 100));
+    // Idempotent: shown text shown again is the same.
+    const once = try policy.shownText(ar, "x\u{202E}y", 100);
+    try testing.expectEqualStrings(once, try policy.shownText(ar, once, 100));
+    try testing.expect(!policy.promptArmed(null, 100));
+    try testing.expect(!policy.promptArmed(10, 10));
+    try testing.expect(!policy.promptArmed(10, 10 + policy.prompt_arm_s - 0.01));
+    try testing.expect(policy.promptArmed(10, 10 + policy.prompt_arm_s));
+    try testing.expect(policy.prompt_arm_s >= 0.3 and policy.prompt_arm_s <= 1.5);
+}
+
+test "mcp app real: X-5 a byte that isn't UTF-8 in a tool call's arguments is shown as the replacement character" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    // Not JSON (a raw byte): shown as text, the byte replaced, never passed on.
+    const shown = try policy.argumentsPreview(ar, "{\"seat\":\"C4\xff\x85\xc0\"}");
+    try testing.expect(std.unicode.utf8ValidateSlice(shown));
+    try testing.expect(std.mem.indexOf(u8, shown, "\u{FFFD}") != null);
+    // A lone continuation byte isn't U+0085.
+    try testing.expect(std.mem.indexOf(u8, shown, "\\u{0085}") == null);
 }

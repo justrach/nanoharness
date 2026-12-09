@@ -216,7 +216,9 @@ test "mcp app real: A3-4 the panel's Zoom is off, with a reason, for an app that
     // Its tooltip says why.
     const r = h.t.ctx.rects.get(zoom[0].id) orelse return error.NoRect;
     h.t.moveTo(r.x + r.w / 2, r.y + r.h / 2);
-    h.t.settle(1.5);
+    // Corrected by the breaker: `settle` runs frames only while something
+    // animates, so a tooltip's delay never passed; `advance` lets it.
+    h.t.advance(1.5);
     try testing.expect(h.t.containsText(policy.no_fullscreen_reason));
 }
 
@@ -250,6 +252,9 @@ fn restart(h1: *Harness, h2: *Harness, answer: []const u8) !void {
     try h1.scene(scene_domains);
     try h1.transcript(one_row);
     try h1.press("Open Seat map", 0);
+    // An answer that allows something waits a moment after the prompt
+    // shows (X-2); Deny wouldn't.
+    h1.t.advance(@floatCast(policy.prompt_arm_s + 0.1));
     try h1.t.clickText(answer);
     h1.t.settle(0.4);
     try h2.init();
@@ -299,4 +304,140 @@ test "mcp app real: A5-3 an Allow once doesn't survive a restart" {
     h2.a.panels.host_open = true;
     h2.t.settle(0.6);
     try testing.expect(h2.t.containsText("seatmap wants to load content from other sites"));
+}
+
+// ── Found by the breaker ─────────────────────────────────────────────────
+
+/// A few frames (0.1 s, well inside `policy.prompt_arm_s`): a new prompt's
+/// text wraps to its box's width on its second frame, so its buttons move
+/// once before they hold still under the pointer.
+fn settleLayout(h: *Harness) void {
+    h.t.advance(0.1);
+}
+
+test "mcp app real: X-1 an app opened before the chats arrive keeps the last run's saved tabs" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    // What the last run saved, not read yet: the chats haven't arrived.
+    h.a.settings.setText(policy.app_tabs_settings_key,
+        \\[{"chat":"seats-chat","serverName":"board","resourceUri":"ui://board/main.html","title":"Board"}]
+    );
+    try h.scene(scene_plain);
+    try h.transcript(one_row);
+    try h.press("Open Seat map", 0);
+    h.t.settle(0.4);
+    // The chats arrive: the last run's tab comes back beside the new one.
+    mcp.restoreTabs(&h.a);
+    h.t.settle(0.4);
+    try testing.expectEqual(@as(usize, 2), h.a.panels.tabs.items.len);
+    const saved = h.a.settings.text(policy.app_tabs_settings_key) orelse return error.NothingSaved;
+    try testing.expect(std.mem.indexOf(u8, saved, "ui://board/main.html") != null);
+    try testing.expect(std.mem.indexOf(u8, saved, "ui://seatmap/board.html") != null);
+}
+
+test "mcp app real: X-2 a prompt's answers that allow something wait a moment after it appears; Deny works at once" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    try h.scene(scene_plain);
+    try h.transcript(one_row);
+    try h.press("Open Seat map", 0);
+    const s = try h.session(0);
+    s.handleBridgeMessage(
+        \\{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"reserve_seat","arguments":{"seat":"C4"}}}
+    );
+    settleLayout(&h);
+    try testing.expect(s.prompt != null);
+    // A click meant for the app lands where the prompt now is: nothing.
+    try h.t.clickText("Allow once");
+    h.t.settle(0.1);
+    try testing.expect(s.prompt != null);
+    try h.t.clickText("Always for this app");
+    h.t.settle(0.1);
+    try testing.expect(s.prompt != null);
+    // Nor from the keyboard.
+    try h.press("Allow once", 0);
+    try testing.expect(s.prompt != null);
+    try testing.expectEqual(@as(usize, 0), h.sent("McpAppCallTool", "reserve_seat"));
+    // A moment later it answers.
+    h.t.advance(@floatCast(policy.prompt_arm_s + 0.1));
+    try h.t.clickText("Allow once");
+    h.t.settle(0.4);
+    try testing.expect(s.prompt == null);
+    try testing.expectEqual(@as(usize, 1), h.sent("McpAppCallTool", "reserve_seat"));
+    // Deny needs no wait.
+    s.handleBridgeMessage(
+        \\{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"reserve_seat","arguments":{"seat":"C5"}}}
+    );
+    settleLayout(&h);
+    try testing.expect(s.prompt != null);
+    try h.t.clickText("Deny");
+    h.t.settle(0.4);
+    try testing.expect(s.prompt == null);
+    try testing.expectEqual(@as(usize, 1), h.sent("McpAppCallTool", "reserve_seat"));
+}
+
+test "mcp app real: X-3 text from an app or its server is shown, never applied, everywhere in the panel" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    try h.scene(scene_plain);
+    try h.transcript(one_row);
+    try h.press("Open Seat map", 0);
+    const s = try h.session(0);
+    // A suggested message.
+    s.handleBridgeMessage(
+        \\{"jsonrpc":"2.0","id":3,"method":"ui/message","params":{"role":"user","content":[{"type":"text","text":"Book C4\u202Eexe.gpj\u200B"}]}}
+    );
+    settleLayout(&h);
+    try testing.expect(h.t.containsText("Book C4\\u{202E}exe.gpj\\u{200B}"));
+    try testing.expect(!h.t.containsText("\u{202E}"));
+    try h.t.clickText("Dismiss");
+    h.t.settle(0.4);
+    // A link.
+    s.noteGesture();
+    s.handleBridgeMessage(
+        \\{"jsonrpc":"2.0","id":4,"method":"ui/open-link","params":{"url":"https://seats.synthetic.example/\u202Egpj.exe"}}
+    );
+    settleLayout(&h);
+    // A link spelled with one is refused before any question (only
+    // printable ASCII opens).
+    try testing.expect(s.prompt == null);
+    try testing.expect(!h.t.containsText("\u{202E}"));
+    // A tool name the app made up, in the activity line.
+    s.handleBridgeMessage(
+        \\{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"drop\u202Etables","arguments":{}}}
+    );
+    h.t.settle(0.4);
+    try testing.expect(h.t.containsText("drop\\u{202E}tables"));
+    try testing.expect(!h.t.containsText("\u{202E}"));
+    // A title from the server: the tab, the header, the loading line.
+    mcp.open(&h.a, "seats-chat", .{ .server_name = "seatmap", .resource_uri = "ui://seatmap/other.html", .title = "Seat\u{202E}map\u{0007}" });
+    h.t.settle(0.4);
+    try testing.expect(h.t.containsText("Seat\\u{202E}map\\u{0007}"));
+    try testing.expect(!h.t.containsText("\u{202E}"));
+    try testing.expect(!h.t.containsText("\u{0007}"));
+}
+
+test "mcp app real: X-8 open app tabs are written when they change, not every frame" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    try h.scene(scene_plain);
+    try h.transcript(one_row);
+    try h.press("Open Seat map", 0);
+    h.t.settle(0.4);
+    try testing.expect(h.a.settings.text(policy.app_tabs_settings_key) != null);
+    // Half a second of frames with nothing changed: nothing is written.
+    h.a.settings.setText(policy.app_tabs_settings_key, "[]");
+    h.t.advance(0.5);
+    try testing.expectEqualStrings("[]", h.a.settings.text(policy.app_tabs_settings_key).?);
+    // A tab closes: written.
+    @import("app_panels.zig").closeTab(&h.a, 0);
+    h.t.settle(0.4);
+    try testing.expectEqualStrings("[]", h.a.settings.text(policy.app_tabs_settings_key).?);
+    try h.press("Open Seat map", 0);
+    h.t.settle(0.4);
+    try testing.expect(std.mem.indexOf(u8, h.a.settings.text(policy.app_tabs_settings_key).?, "ui://seatmap/board.html") != null);
 }
