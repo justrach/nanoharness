@@ -2767,6 +2767,23 @@ impl RpcService for EngineRpc {
                     .await;
                 RpcReply::value(&serde_json::json!({ "ok": true }))
             }
+            // Start an offer on THIS computer. The other computer still has to
+            // start an invitation and its user must compare and confirm the code.
+            "OfferControlPairingToPeer" => {
+                if self.arrival != crate::doc_host::Arrival::LocalApp {
+                    return Err(RpcError::Failed(harness_rpc::RELAY_LOCAL_ONLY.into()));
+                }
+                let target = params
+                    .get("targetDeviceId")
+                    .and_then(serde_json::Value::as_str)
+                    .filter(|id| !id.trim().is_empty() && *id != self.doc_host.device_id())
+                    .ok_or_else(|| RpcError::BadParams("Choose another device to pair with.".into()))?;
+                let links = self.links.as_ref().ok_or_else(|| {
+                    RpcError::Failed("Cannot pair: remote routing unavailable (offline).".into())
+                })?;
+                let code = links.offer_control_pairing(target).await?;
+                RpcReply::value(&serde_json::json!({ "code": code }))
+            }
             methods::BROWSE_LINK_STATUS => {
                 let link = crate::browse_link::BrowseLink::shared(self.repos.data_dir());
                 // Scopes changed in browse, or Harness revoked there, show now.
