@@ -146,11 +146,21 @@ struct ComposerEditor: UIViewRepresentable {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     func makeUIView(context: Context) -> UITextView {
+        Self.makeTextView(controller: controller)
+    }
+
+    /// The inline prompt's text view, as `makeUIView` builds it.
+    static func makeTextView(controller: ComposerEditorController) -> ComposerTextView {
         let view = ComposerTextView()
         view.backgroundColor = .clear
         view.textContainerInset = .zero
         view.textContainer.lineFragmentPadding = 0
         view.showsVerticalScrollIndicator = false
+        // A swipe down that starts in the prompt drags the keyboard away, as
+        // in the Write sheet. Bouncing lets a short draft, which has nothing
+        // to scroll, still carry the drag (#446).
+        view.keyboardDismissMode = .interactive
+        view.alwaysBounceVertical = true
         view.keyboardAppearance = .default
         view.accessibilityIdentifier = "composer-input"
         view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
