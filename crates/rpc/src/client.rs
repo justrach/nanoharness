@@ -364,7 +364,7 @@ impl RpcClient {
                 "direct control params must be an object".into(),
             ));
         };
-        if let Some(target) = params.get("targetDeviceId").filter(|v| !v.is_null()) {
+        if let Some(target) = params.get("targetDeviceId") {
             let target = target
                 .as_str()
                 .ok_or_else(|| RpcError::BadParams("targetDeviceId must be a string".into()))?;
@@ -950,14 +950,16 @@ mod tests {
         }
 
         let (client, mut host) = signed_link(SyntheticSigner::new());
-        let mismatching_target = client
-            .call(methods::SWITCH_REF, json!({"targetDeviceId":"other"}))
-            .await;
-        assert!(matches!(mismatching_target, Err(RpcError::BadParams(_))));
-        assert!(matches!(
-            host.sent.try_recv(),
-            Err(mpsc::error::TryRecvError::Empty)
-        ));
+        for target in [json!("other"), Value::Null] {
+            let mismatching_target = client
+                .call(methods::SWITCH_REF, json!({"targetDeviceId":target}))
+                .await;
+            assert!(matches!(mismatching_target, Err(RpcError::BadParams(_))));
+            assert!(matches!(
+                host.sent.try_recv(),
+                Err(mpsc::error::TryRecvError::Empty)
+            ));
+        }
         let call = client.call(methods::SWITCH_REF, json!({"refName":"synthetic-ref"}));
         let observe = async {
             let frame = host.next().await;
