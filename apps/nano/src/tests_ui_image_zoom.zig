@@ -875,3 +875,100 @@ test "image zoom viewer annotate drops pins on the picture and sends them to the
     try testing.expect(std.mem.indexOf(u8, f.a.composer.text(), "Synthetic note") != null);
     try testing.expect(std.mem.indexOf(u8, f.a.composer.text(), shot_name) != null);
 }
+
+// ----------------------------------------------------------------- breaker
+
+/// Puts the transcript at its top again (its scroll box, as a person would
+/// leave it), so a later move can be told from none.
+fn transcriptTop(f: *Fixture) !ui.Rect {
+    return f.node(textNode(f, "Check the synthetic diagrams") orelse return error.PromptMissing).rect;
+}
+
+test "image zoom breaker a wheel over the scrim never scrolls the transcript behind" {
+    var f: Fixture = undefined;
+    try f.init(.{ .height = 360 });
+    defer f.deinit();
+    // Over the transcript, right of where the picture lands and above the bar.
+    const at: ui.Point = .{ .x = f.t.size.w - 140, .y = f.t.size.h / 2 };
+    // The same wheel moves it when nothing is over it: the test can tell.
+    const start = try transcriptTop(&f);
+    f.t.moveTo(at.x, at.y);
+    f.t.scroll(at.x, at.y, 160);
+    f.t.settle(1);
+    const moved = try transcriptTop(&f);
+    try testing.expect(@abs(moved.y - start.y) > 1);
+    try openFromThumb(&f, flow_name);
+    const before = try transcriptTop(&f);
+    f.t.moveTo(at.x, at.y);
+    f.t.scroll(at.x, at.y, -160);
+    f.t.settle(1);
+    try testing.expect(zv.visible(&f.a));
+    try testing.expect(near(before, try transcriptTop(&f), 0.01));
+}
+
+test "image zoom breaker focus returns to a thumbnail opened by the pointer" {
+    var f: Fixture = undefined;
+    try f.init(.{});
+    defer f.deinit();
+    const thumb = try thumbOf(&f, shot_name);
+    const id = f.node(controlAround(&f, thumb) orelse return error.ThumbnailIsNoControl).id;
+    // Focus starts somewhere else entirely.
+    f.t.ctx.focus = 0;
+    try openFromThumb(&f, shot_name);
+    f.t.key(.escape);
+    try expectClosed(&f);
+    try testing.expectEqual(id, f.t.ctx.focus);
+}
+
+test "image zoom breaker a click on the bar between its controls doesn't close it" {
+    var f: Fixture = undefined;
+    try f.init(.{});
+    defer f.deinit();
+    try openFromThumb(&f, shot_name);
+    const bar = f.state().drawn.bar.?;
+    f.t.click(bar.x + 4, bar.y + bar.h / 2);
+    f.t.settle(1);
+    try testing.expect(zv.visible(&f.a));
+    try testing.expectEqual(zoom.Phase.open, f.state().motion.phase);
+}
+
+test "image zoom breaker a window resized mid-open lands on the new target" {
+    var f: Fixture = undefined;
+    try f.init(.{});
+    defer f.deinit();
+    press(&f, try thumbOf(&f, shot_name));
+    f.t.frame();
+    try testing.expectEqual(zoom.Phase.opening, f.state().motion.phase);
+    f.t.resize(700, 520);
+    f.t.settle(1);
+    try testing.expect(near(zoom.targetRect(fixture_natural, f.window()), f.state().drawn.image.?, 0.5));
+    try testing.expect(inside(f.window(), f.state().drawn.image.?));
+}
+
+test "image zoom breaker the thumbnail pressed again while it closes opens it again from where it is" {
+    var f: Fixture = undefined;
+    try f.init(.{});
+    defer f.deinit();
+    try openFromThumb(&f, shot_name);
+    f.t.key(.escape);
+    f.t.frame();
+    try testing.expectEqual(zoom.Phase.closing, f.state().motion.phase);
+    // A closing picture takes no input: the press reaches the thumbnail.
+    const pt = center(try thumbOf(&f, shot_name));
+    f.t.ctx.input.mouse = pt;
+    f.t.ctx.updateHot();
+    f.t.ctx.input.click_count = 1;
+    f.t.ctx.pointerDown();
+    f.t.frame();
+    try testing.expectEqual(zoom.Phase.closing, f.state().motion.phase);
+    const at = f.state().drawn.image.?;
+    f.t.ctx.pointerUp();
+    f.t.frame();
+    try testing.expectEqual(zoom.Phase.opening, f.state().motion.phase);
+    // From where it was, not from the thumbnail or the target.
+    const now = f.state().drawn.image.?;
+    try testing.expect(@abs(now.w - at.w) < 60);
+    f.t.settle(1);
+    try testing.expectEqual(zoom.Phase.open, f.state().motion.phase);
+    try testing.expect(near(zoom.targetRect(fixture_natural, f.window()), f.state().drawn.image.?, 0.5));
+}
