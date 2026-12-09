@@ -17,7 +17,7 @@ enum RowKind {
     case markdown(block: MDBlock, streaming: Bool)
     case toolGroup(tools: [ToolItem], autoOpen: Bool)
     case inputChip(header: String, resolved: Bool)
-    case errorChip(message: String, reauth: AgentReauthProvider?)
+    case errorChip(message: String, reauth: AgentReauthProvider?, errorClass: RunErrorClass? = nil)
 }
 
 struct ToolItem: Hashable {
@@ -274,12 +274,12 @@ enum TranscriptRowBuilder {
                                           entryId: entry.id, timestamp: nil, partKey: nil))
                 first = false
 
-            case .error(let partId, let message, let reauth):
+            case .error(let partId, let message, let reauth, let errorClass):
                 flushTools(lastIx: ix - 1)
-                let version = fnv1a(message + "\0" + (reauth?.rawValue ?? ""))
+                let version = fnv1a(message + "\0" + (reauth?.rawValue ?? "") + (errorClass.map { "\0" + $0.rawValue } ?? ""))
                 rows.append(TranscriptRow(id: "\(entry.id)#\(partId)", version: version,
                                           turnStart: first,
-                                          kind: .errorChip(message: message, reauth: reauth),
+                                          kind: .errorChip(message: message, reauth: reauth, errorClass: errorClass),
                                           entryId: entry.id, timestamp: nil, partKey: nil))
                 first = false
             }

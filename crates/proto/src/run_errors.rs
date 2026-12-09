@@ -161,6 +161,64 @@ pub fn key_rejected_message(provider: &str, message: &str) -> String {
     }
 }
 
+/// A run error the agent typed, classified by what happened rather than by
+/// its prose. Carried on the error part (`MessagePart::Error.error_class`),
+/// so neither client reads it out of the message. Its copy is in
+/// `apps/parity/vectors/run-errors.json` (`classes`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RunErrorClass {
+    /// A response stream stalled, the agent retried by itself, and the
+    /// service then rejected the retry. The work the turn finished before
+    /// the stall is kept; retrying the turn is the remedy.
+    StallRetryRejected,
+}
+
+impl RunErrorClass {
+    /// The vector's and the session doc's name for it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::StallRetryRejected => "stallRetryRejected",
+        }
+    }
+
+    /// The class `name` names; anything else (a newer writer's class this
+    /// build doesn't know) is none, so the part keeps the plain Error card.
+    pub fn parse(name: &str) -> Option<Self> {
+        match name {
+            "stallRetryRejected" => Some(Self::StallRetryRejected),
+            _ => None,
+        }
+    }
+
+    /// The class of an agent's failed `session/prompt`, from its JSON-RPC
+    /// error `data`: the ordered `attempts` the agent made, each
+    /// `{"outcome": "<what happened>"}`. Only the outcomes are read, never
+    /// prose, a status or a provider. `stream_stalled` followed later by a
+    /// final `request_rejected` is [`Self::StallRetryRejected`]; a rejection
+    /// with no stall before it, or any other shape, is none.
+    pub fn from_acp(data: &serde_json::Value) -> Option<Self> {
+        let attempts = data.get("attempts")?.as_array()?;
+        let outcomes = attempts
+            .iter()
+            .map(|attempt| attempt.get("outcome")?.as_str())
+            .collect::<Option<Vec<_>>>()?;
+        let (last, earlier) = outcomes.split_last()?;
+        (*last == "request_rejected" && earlier.contains(&"stream_stalled"))
+            .then_some(Self::StallRetryRejected)
+    }
+}
+
+/// `deserialize_with` for an optional [`RunErrorClass`]: an unknown name is
+/// none rather than an error, so a part from a newer writer still loads.
+pub fn lenient_class<'de, D>(deserializer: D) -> Result<Option<RunErrorClass>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let name: Option<String> = serde::Deserialize::deserialize(deserializer)?;
+    Ok(name.as_deref().and_then(RunErrorClass::parse))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -295,5 +353,31 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// The agent's typed attempts, as the shared vector lists them: only a
+    /// stall followed by a rejected retry gets the class.
+    #[test]
+    fn typed_attempts_match_the_shared_parity_vector() {
+        let vector: serde_json::Value =
+            serde_json::from_str(include_str!("../../../apps/parity/vectors/run-errors.json"))
+                .unwrap();
+        let cases = vector["wireCases"].as_array().unwrap();
+        assert!(cases.iter().any(|c| c["expect"].is_string()));
+        assert!(cases.iter().any(|c| c["expect"].is_null()));
+        for case in cases {
+            assert_eq!(
+                RunErrorClass::from_acp(&case["data"]).map(RunErrorClass::as_str),
+                case["expect"].as_str(),
+                "{}",
+                case["data"]
+            );
+        }
+        let classes = vector["classes"].as_object().unwrap();
+        for name in classes.keys() {
+            let class = RunErrorClass::parse(name).expect(name);
+            assert_eq!(class.as_str(), name);
+        }
+        assert_eq!(RunErrorClass::parse("somethingNewer"), None);
     }
 }

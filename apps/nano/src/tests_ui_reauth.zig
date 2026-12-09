@@ -430,3 +430,93 @@ test "a relayed ChatGPT sign-in: the browser's redirect, caught here, fills the 
     login.cancel(&h.a);
     try testing.expect(h.a.view.accounts.login.relay == null);
 }
+
+/// #397: a turn that replied and ran a tool, then stalled, was retried by the
+/// agent, and had the retry refused. The typed class says so in plain words,
+/// keeps the work above it, offers one Retry that sends a new turn with the
+/// chat's own agent and model, and folds the agent's text behind Details.
+/// The same failure without the class keeps the neutral Error chip.
+const stalled_turn =
+    \\[{"id":"u1","role":"user","parts":[{"kind":"text","id":"t","text":"Tidy the release notes."}]},
+    \\ {"id":"a1","role":"assistant","status":"complete","parts":[
+    \\  {"kind":"text","id":"r","text":"Reading the notes first."},
+    \\  {"kind":"tool","id":"s1","resolved":true,"call":{"kind":"readFile","path":"notes/synthetic-plan.md"}},
+;
+const stalled_detail = "The provider returned an unexpected error. Technical details: api error: Bad Request (code -32603)";
+
+test "typed run error: a stalled turn whose automatic retry was refused: its class, its kept work, one Retry, folded detail" {
+    const class = @import("run_errors.zig").RunErrorClass.stall_retry_rejected;
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    try h.show("graff-here", stalled_turn ++
+        \\  {"kind":"error","id":"e","message":"
+    ++ stalled_detail ++
+        \\","errorClass":"stallRetryRejected"}]}]
+    );
+    h.snap("stall-retry-rejected");
+    try h.expectText("Response stalled");
+    try h.expectText(class.summary());
+    try h.expectText("Reading the notes first.");
+    try testing.expect(!h.t.hasText("Error"));
+    try testing.expect(!h.t.hasText("Log in"));
+    try h.expectText("Retry");
+    // The agent's own text waits behind Details.
+    try testing.expect(!h.t.containsText("Bad Request"));
+    try h.t.clickText("Details");
+    h.t.settle(0.1);
+    try h.expectText(stalled_detail);
+    h.snap("stall-retry-rejected-details");
+
+    // With no engine, Retry says why and stays on offer.
+    try h.t.clickText("Retry");
+    h.t.settle(0.1);
+    try h.expectText("Retry");
+    try testing.expectEqual(@as(usize, 0), h.a.run_retry.sent.items.len);
+    // Retry sends one new turn: the class's prompt, the chat's own agent and model.
+    h.a.engine.scene = try std.json.parseFromSlice(std.json.Value, testing.allocator, "{\"QueueCommand\":{}}", .{});
+    h.a.engine.state = .connected;
+    try h.t.clickText("Retry");
+    h.t.settle(0.1);
+    var runs: usize = 0;
+    for (h.a.engine.sent.items) |frame| {
+        const p = try std.json.parseFromSlice(std.json.Value, testing.allocator, frame, .{});
+        defer p.deinit();
+        if (!std.mem.eql(u8, p.value.object.get("method").?.string, "QueueCommand")) continue;
+        const params = p.value.object.get("params").?.object;
+        try testing.expectEqualStrings("graff-here", params.get("chatId").?.string);
+        const req = params.get("command").?.object.get("request").?.object;
+        try testing.expectEqualStrings(class.retryPrompt(), req.get("prompt").?.string);
+        const chat = h.a.findChat("graff-here").?;
+        try testing.expectEqualStrings(chat.harness.?, req.get("harness").?.string);
+        try testing.expectEqualStrings(chat.model.?, req.get("model").?.string);
+        runs += 1;
+    }
+    try testing.expectEqual(@as(usize, 1), runs);
+    // Sent once: the card no longer offers it.
+    try testing.expect(!h.t.hasText("Retry"));
+    try h.expectText("Response stalled");
+    h.a.engine.state = .disconnected;
+
+    // A message after the error: the chat moved on, so no Retry.
+    try h.show("graff-here", stalled_turn ++
+        \\  {"kind":"error","id":"e2","message":"
+    ++ stalled_detail ++
+        \\","errorClass":"stallRetryRejected"}]},
+        \\ {"id":"u2","role":"user","parts":[{"kind":"text","id":"t","text":"Carry on another way."}]}]
+    );
+    try h.expectText("Response stalled");
+    try testing.expect(!h.t.hasText("Retry"));
+
+    // Untyped, the same failure stays the neutral Error chip: nothing is read into its prose.
+    try h.show("graff-here", stalled_turn ++
+        \\  {"kind":"error","id":"e3","message":"
+    ++ stalled_detail ++
+        \\"}]}]
+    );
+    h.snap("stall-retry-legacy");
+    try h.expectText("Error");
+    try h.expectText(stalled_detail);
+    try testing.expect(!h.t.hasText("Response stalled"));
+    try testing.expect(!h.t.hasText("Retry"));
+}

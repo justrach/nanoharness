@@ -1,5 +1,5 @@
 {
-  "about": "Session doc values to transcript entries (SessionStore.entryFrom / partFrom / joinContinuations / queuedFrom on iOS, crates/mobile decode.rs on Android). Entries read id|role|status|deviceId|createdAt; parts read as listed per kind; tool fields are key=kind:value sorted by key; queue rows read id|text|hold|gate|issuedBy|issuedAt|attachments.",
+  "about": "Session doc values to transcript entries (SessionStore.entryFrom / partFrom / joinContinuations / queuedFrom on iOS, crates/mobile decode.rs on Android). Entries read id|role|status|deviceId|createdAt; parts read as listed per kind (an error part adds class=<errorClass> only for a known class); tool fields are key=kind:value sorted by key; queue rows read id|text|hold|gate|issuedBy|issuedAt|attachments.",
   "cases": [
     {
       "name": "continuations join their root, orphans stand alone, malformed entries are skipped",
@@ -194,6 +194,18 @@
               "reauth": "somewhere"
             },
             {
+              "id": "e3",
+              "kind": "error",
+              "message": "api error: Bad Request (code -32603)",
+              "errorClass": "stallRetryRejected"
+            },
+            {
+              "id": "e4",
+              "kind": "error",
+              "message": "newer",
+              "errorClass": "somethingNewer"
+            },
+            {
               "id": "r",
               "kind": "reasoning",
               "reasoning": "weighing the plan"
@@ -238,6 +250,8 @@
             "input q3 request=q3 questions=1 resolved=true",
             "error e signed out reauth=codex",
             "error e2 boom reauth=-",
+            "error e3 api error: Bad Request (code -32603) reauth=- class=stallRetryRejected",
+            "error e4 newer reauth=-",
             "reasoning r weighing the plan",
             "artifact art1 art-0123456789abcdef01234567 html private System Diagram"
           ]

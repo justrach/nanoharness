@@ -175,6 +175,63 @@ fn fold(buf: []u8, message: []const u8) []const u8 {
     return buf[0..n];
 }
 
+/// `RunErrorClass` (crates/proto/src/run_errors.rs): a run error the agent
+/// typed by what happened, read from the error part's `errorClass`, never
+/// from its message. The copy is pinned in run-errors.json (`classes`).
+pub const RunErrorClass = enum {
+    /// A response stalled, the agent retried by itself, and the service
+    /// refused the retry. The turn's finished work is kept.
+    stall_retry_rejected,
+
+    /// The class a part names, or null for one this build doesn't know.
+    pub fn parse(name: []const u8) ?RunErrorClass {
+        if (std.mem.eql(u8, name, "stallRetryRejected")) return .stall_retry_rejected;
+        return null;
+    }
+
+    /// The vector's name for it.
+    pub fn asStr(c: RunErrorClass) []const u8 {
+        return switch (c) {
+            .stall_retry_rejected => "stallRetryRejected",
+        };
+    }
+
+    /// The card's label.
+    pub fn label(c: RunErrorClass) []const u8 {
+        return switch (c) {
+            .stall_retry_rejected => "Response stalled",
+        };
+    }
+
+    /// What happened and what was kept, in plain words.
+    pub fn summary(c: RunErrorClass) []const u8 {
+        return switch (c) {
+            .stall_retry_rejected => "The response stalled, so it was retried automatically, and the service refused that retry without saying why. The reply and tool results above are kept.",
+        };
+    }
+
+    /// The one remedy: a new turn in the same chat.
+    pub fn actionLabel(c: RunErrorClass) []const u8 {
+        return switch (c) {
+            .stall_retry_rejected => "Retry",
+        };
+    }
+
+    /// The fold that holds the agent's own text.
+    pub fn detailsLabel(c: RunErrorClass) []const u8 {
+        return switch (c) {
+            .stall_retry_rejected => "Details",
+        };
+    }
+
+    /// What Retry sends: the failed prompt isn't replayed, nor its tools.
+    pub fn retryPrompt(c: RunErrorClass) []const u8 {
+        return switch (c) {
+            .stall_retry_rejected => "Continue where you left off. The previous turn stopped because the response stalled and the automatic retry was refused.",
+        };
+    }
+};
+
 /// `chatgpt_plan::is_usage_limit_error`: the ChatGPT plan's own limit,
 /// which the GPUI app shows as its plan-usage card, never with "Log in".
 pub fn isPlanUsageLimit(message: []const u8) bool {
@@ -285,4 +342,31 @@ test "run errors: the shared parity vector" {
             };
         }
     }
+}
+
+// The typed classes' copy, from the same vector the engine and the phone read.
+test "typed run error: the classes in the shared parity vector" {
+    const dir = @import("parity_options").vectors_dir;
+    var ar: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer ar.deinit();
+    const path = try std.fs.path.join(ar.allocator(), &.{ dir, "run-errors.json" });
+    const text = try std.Io.Dir.cwd().readFileAlloc(testing.io, path, ar.allocator(), .limited(1 << 20));
+    const v = try std.json.parseFromSliceLeaky(std.json.Value, ar.allocator(), text, .{});
+    const classes = v.object.get("classes").?.object;
+    try testing.expectEqual(@as(usize, @typeInfo(RunErrorClass).@"enum".field_names.len), classes.count());
+    var it = classes.iterator();
+    while (it.next()) |entry| {
+        const class = RunErrorClass.parse(entry.key_ptr.*).?;
+        try testing.expectEqualStrings(entry.key_ptr.*, class.asStr());
+        const copy = entry.value_ptr.object;
+        try testing.expectEqualStrings(copy.get("label").?.string, class.label());
+        try testing.expectEqualStrings(copy.get("summary").?.string, class.summary());
+        try testing.expectEqualStrings(copy.get("actionLabel").?.string, class.actionLabel());
+        try testing.expectEqualStrings(copy.get("detailsLabel").?.string, class.detailsLabel());
+        try testing.expectEqualStrings(copy.get("retryPrompt").?.string, class.retryPrompt());
+        // UI copy never uses em dashes.
+        for ([_][]const u8{ class.label(), class.summary(), class.actionLabel(), class.retryPrompt() }) |s|
+            try testing.expect(std.mem.indexOf(u8, s, "\u{2014}") == null);
+    }
+    try testing.expect(RunErrorClass.parse("somethingNewer") == null);
 }

@@ -41,6 +41,15 @@ pub enum HarnessError {
     /// the "Update key" card rather than "Signed out".
     #[error("{message}")]
     KeyRejected { provider: String, message: String },
+    /// A failure the agent typed by what happened
+    /// ([`harness_proto::run_errors::RunErrorClass`]), such as a stalled
+    /// stream whose automatic retry was rejected. `message` is the agent's
+    /// own text and code, kept as the card's detail.
+    #[error("{message}")]
+    RunFailed {
+        class: harness_proto::run_errors::RunErrorClass,
+        message: String,
+    },
     /// A managed adapter install (npm) failed; carries npm's own output so
     /// the cause is diagnosable from the chat error alone.
     #[error("adapter install failed: {0}")]

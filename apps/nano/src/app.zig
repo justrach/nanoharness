@@ -702,6 +702,8 @@ pub const App = struct {
     updates: @import("view_updates.zig").State = .{},
     /// Failed runs' in-chat ChatGPT reconnects (app_reauth.zig).
     reauth: @import("app_reauth.zig").State,
+    /// Retry under a typed run error's card (app_run_retry.zig).
+    run_retry: @import("app_run_retry.zig").State,
     /// The session footer's Graff worktree action and verdict
     /// (app_graff_worktree.zig).
     graff_worktree: @import("app_graff_worktree.zig").State = .{},
@@ -743,6 +745,7 @@ pub const App = struct {
             .models = .init(gpa),
             .release = .{ .gpa = gpa, .io = io },
             .reauth = .init(gpa),
+            .run_retry = .init(gpa),
             .change_requests = .init(gpa),
             .agent_updates = .init(gpa),
         };
@@ -858,6 +861,7 @@ pub const App = struct {
         a.harnesses.deinit();
         a.models.deinit();
         a.reauth.deinit();
+        a.run_retry.deinit();
         a.graff_worktree.deinit(a.gpa);
         a.change_requests.deinit();
         a.agent_updates.deinit();

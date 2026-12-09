@@ -1625,11 +1625,12 @@ fn errorPart(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, p: *c
     const row_id = c.print("{s}#{s}", .{ e.id, p.id });
     // Harness-generated; the chip is one line.
     const message = singleLine(c, p.text.items);
-    const provider = p.reauth orelse return errorChip(c, a, k, at.chat_id, message);
     // The chat moved on: a person's message after this error.
     const later = for (at.entries[at.index + 1 ..]) |x| {
         if (x.role == .user) break true;
     } else false;
+    if (p.reauth == null) if (p.error_class) |class| return classCard(c, a, k, at.chat_id, row_id, class, message, later);
+    const provider = p.reauth orelse return errorChip(c, a, k, at.chat_id, message);
     @import("view_reauth.zig").card(c, a, k, .{ .chat_id = at.chat_id, .row_id = row_id, .message = message, .provider = provider, .later_activity = later, .col = at.col });
 }
 
@@ -1652,6 +1653,11 @@ pub fn noticeChip(c: *ui.Context, feedback: *kit.CopyFeedback, k: theme.Colors, 
 }
 
 fn messageChip(c: *ui.Context, feedback: *kit.CopyFeedback, k: theme.Colors, label: []const u8, message: []const u8, calm: bool) ui.Div {
+    return messageChipCopying(c, feedback, k, label, message, calm, message);
+}
+
+/// `messageChip` whose Copy copies `copy_text` rather than the words shown.
+fn messageChipCopying(c: *ui.Context, feedback: *kit.CopyFeedback, k: theme.Colors, label: []const u8, message: []const u8, calm: bool, copy_text: []const u8) ui.Div {
     const tone = if (calm) k.muted else k.danger;
     const ink = if (calm) k.muted else k.danger_muted;
     // GPUI's edge insets what's inside it; here it's drawn over the box.
@@ -1666,7 +1672,7 @@ fn messageChip(c: *ui.Context, feedback: *kit.CopyFeedback, k: theme.Colors, lab
         ui.spacer(c);
         var copy_colors = k;
         copy_colors.hover = tone.alpha(0.12);
-        if (kit.copyButton(c, copy_colors, feedback, .{ .size = 20, .icon = 12, .color = ink.alpha(0.8), .label = "Copy message" })) c.clipboard.write(c.clipboard.ctx, message);
+        if (kit.copyButton(c, copy_colors, feedback, .{ .size = 20, .icon = 12, .color = ink.alpha(0.8), .label = "Copy message" })) c.clipboard.write(c.clipboard.ctx, copy_text);
     }
     // GPUI's line height (phi), as the GPUI renderer draws the chip.
     ui.text(c, message, rows_st(c, 12, .{ .wrap = true, .color = k.text.alpha(0.8) }));
@@ -1698,6 +1704,39 @@ fn errorChip(c: *ui.Context, a: *App, k: theme.Colors, chat_id: ?[]const u8, mes
         .key_rejected => @import("app_reauth.zig").updateKeyForChat(a, id),
         else => @import("app_reauth.zig").signInForChat(a, id),
     };
+}
+
+/// A run error the agent typed (`run_errors.RunErrorClass`): the class's
+/// label and plain summary in the calm chip (the turn's finished work is
+/// kept, and retrying can succeed, so it isn't drawn as a failure), then
+/// Retry where it applies and the agent's own text folded behind Details.
+/// Copy copies the summary and that text.
+fn classCard(c: *ui.Context, a: *App, k: theme.Colors, chat_id: ?[]const u8, row_id: []const u8, class: @import("run_errors.zig").RunErrorClass, detail: []const u8, later: bool) void {
+    const retry = @import("app_run_retry.zig");
+    const outer = ui.div(c).column().wFull().py(4);
+    defer outer.end();
+    const copy_text = c.print("{s}\n\n{s}", .{ class.summary(), detail });
+    const chip = messageChipCopying(c, &a.view.copy_feedback, k, class.label(), class.summary(), true, copy_text);
+    defer chip.end();
+    const key = c.print("{s}/{s}/run-error-details", .{ chat_id orelse "", row_id });
+    const open = a.view.groupOpen(key, false);
+    {
+        const r = ui.div(c).row().pt(2).gap(8).itemsCenter().control();
+        defer r.end();
+        if (retry.offered(a, chat_id, row_id, later)) {
+            // `btn_primary` at px(10) py(5) rounded(7), 12 points, as "Log in".
+            const b = ui.div(c).row().px(10).py(5).rounded(7).bg(k.solid);
+            defer b.end();
+            ui.text(c, class.actionLabel(), rows_st(c, 12, .{ .weight = .medium, .color = k.on_solid }));
+            if (b.clicked()) retry.retry(a, chat_id.?, row_id, class);
+        }
+        const d = ui.div(c).row().gap(4).px(6).py(5).rounded(7).itemsCenter().hover(k.ink(0.06));
+        defer d.end();
+        ui.text(c, class.detailsLabel(), rows_st(c, 12, .{ .color = if (d.hovered()) k.text else k.muted }));
+        @import("view_tool_rows.zig").chevron(c, k, open, 12);
+        if (d.clicked()) a.view.toggleGroup(a.gpa, key, false);
+    }
+    if (open) ui.text(c, detail, rows_st(c, 11, .{ .wrap = true, .mono = true, .color = k.muted }));
 }
 
 fn attachment(c: *ui.Context, k: theme.Colors, icon: icons.Name, label: []const u8) void {

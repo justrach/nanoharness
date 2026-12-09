@@ -140,6 +140,9 @@ pub const Part = struct {
     /// An error's typed sign-in route (`MessagePart::Error.reauth`), only
     /// when it's one of the allowlisted ones.
     reauth: ?@import("reauth_recovery.zig").Provider = null,
+    /// What happened, when the agent typed it (`MessagePart::Error.error_class`);
+    /// the text is then the agent's own detail. An unknown class is null.
+    error_class: ?@import("run_errors.zig").RunErrorClass = null,
     /// A visual part's bounded Luau source script.
     script: []u8 = &.{},
     /// A hosted CodeGraff artifact part (`artifact.codegraff.com`).
@@ -467,6 +470,7 @@ fn parsePart(gpa: Allocator, o: json.ObjectMap) !Part {
         .@"error" => {
             try p.text.appendSlice(gpa, string(o.get("message")) orelse "");
             p.reauth = @import("reauth_recovery.zig").Provider.parse(string(o.get("reauth")) orelse "");
+            p.error_class = @import("run_errors.zig").RunErrorClass.parse(string(o.get("errorClass")) orelse "");
         },
         .tool => {
             p.resolved = if (o.get("resolved")) |r| r == .bool and r.bool else false;
@@ -768,6 +772,24 @@ test "an error keeps its typed sign-in route, only an allowlisted one" {
     try testing.expect(ps[1].reauth == null);
     try testing.expect(ps[2].reauth == null);
     try testing.expectEqualStrings("plain", ps[2].text.items);
+}
+
+test "typed run error: an error part keeps its class, only a known one" {
+    const RunErrorClass = @import("run_errors.zig").RunErrorClass;
+    var t: Transcript = .{ .gpa = testing.allocator };
+    defer t.deinit();
+    try applyText(&t,
+        \\{"reset":[{"id":"a","role":"assistant","parts":[
+        \\  {"kind":"error","id":"e1","message":"api error: Bad Request (code -32603)","errorClass":"stallRetryRejected"},
+        \\  {"kind":"error","id":"e2","message":"newer","errorClass":"somethingNewer"},
+        \\  {"kind":"error","id":"e3","message":"the response stalled and the retry was rejected"}]}]}
+    );
+    const ps = t.entries.items[0].parts.items;
+    try testing.expectEqual(@as(?RunErrorClass, .stall_retry_rejected), ps[0].error_class);
+    try testing.expectEqualStrings("api error: Bad Request (code -32603)", ps[0].text.items);
+    try testing.expect(ps[1].error_class == null);
+    // Prose that names a stall is not a class.
+    try testing.expect(ps[2].error_class == null);
 }
 
 test "a tool part with mcpApp metadata decodes cleanly" {

@@ -179,6 +179,21 @@ case "$promptline" in
   exit 0
   ;;
 
+*scenario:stall-retry-*)
+  # A turn that replied and ran a tool, then its next response stalled, the
+  # agent retried by itself and the retry was rejected. `-typed` reports the
+  # ordered attempts; `-legacy` only the text an older agent sends.
+  update '{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Reading the file first."}}'
+  update '{"sessionUpdate":"tool_call","toolCallId":"s1","title":"read notes.txt","kind":"read","status":"completed","rawInput":{"path":"/w/notes.txt"},"content":[{"type":"content","content":{"type":"text","text":"synthetic notes"}}]}'
+  if has "$promptline" 'stall-retry-typed'; then
+    emit "{\"id\":$pid,\"error\":{\"code\":-32603,\"message\":\"The provider returned an unexpected error. Technical details: api error: Bad Request\",\"data\":{\"attempts\":[{\"outcome\":\"stream_stalled\"},{\"outcome\":\"request_rejected\"}]}}}"
+  else
+    emit "{\"id\":$pid,\"error\":{\"code\":-32603,\"message\":\"The provider returned an unexpected error. Technical details: api error: Bad Request\"}}"
+  fi
+  # Race the final error response with EOF as a real agent can.
+  exit 0
+  ;;
+
 *scenario:reauth-*)
   if has "$promptline" 'reauth-legacy-token-expired'; then
     emit "{\"id\":$pid,\"error\":{\"code\":-32603,\"message\":\"chatgpt-new api error [token_expired]: Provided authentication token is expired.\"}}"
