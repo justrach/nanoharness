@@ -4,6 +4,7 @@
 //! reads like "Ran 2 commands · read 1 file · 1 failed".
 const std = @import("std");
 const tr = @import("transcript.zig");
+const outcome = @import("tool_outcome.zig");
 
 /// A reply split into runs: one part alone, or a group of tool and
 /// reasoning parts (`start..end` into the entry's parts).
@@ -67,7 +68,6 @@ pub fn label(buf: []u8, parts: []const tr.Part) []const u8 {
     var fetches: usize = 0;
     var todos = false;
     var calls: usize = 0;
-    var failed: usize = 0;
     var tools: usize = 0;
     var edited: [32][]const u8 = undefined;
     var edits: usize = 0;
@@ -78,7 +78,6 @@ pub fn label(buf: []u8, parts: []const tr.Part) []const u8 {
         }
         if (p.kind != .tool) continue;
         tools += 1;
-        if (p.is_error) failed += 1;
         switch (p.tool) {
             .exec => commands += 1,
             .readFile => reads += 1,
@@ -119,7 +118,8 @@ pub fn label(buf: []u8, parts: []const tr.Part) []const u8 {
     if (todos) S.seg(&w, &first, "updated todos", .{});
     if (calls > 0) S.seg(&w, &first, "called {d} tool{s}", .{ calls, S.s(calls) });
     if (first and tools > 0) S.seg(&w, &first, "{d} tool{s}", .{ tools, S.s(tools) });
-    if (failed > 0) S.seg(&w, &first, "{d} failed", .{failed});
+    // Blocked calls and searches that found nothing aren't failures (#380).
+    outcome.writeSegments(&w, outcome.count(parts), &first);
     const out = w.buffered();
     if (out.len > 0) out[0] = std.ascii.toUpper(out[0]);
     return out;
