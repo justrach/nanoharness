@@ -343,6 +343,9 @@ struct Inner {
     reauth_starts: Mutex<HashMap<String, AgentLoginStart>>,
     /// `"{harness}:{accountKey}"` → cached usage windows.
     usage_cache: Mutex<HashMap<String, CachedUsage>>,
+    /// What the last usage probe of each graff sign-in said about it
+    /// (refused, or couldn't tell), until a success or a new sign-in.
+    sign_in_checks: Mutex<crate::graff_usage::SignInChecks>,
     /// Slots with a token refresh in flight — a second refresh of the same
     /// (commonly single-use) refresh token would revoke the family.
     inflight_refreshes: Mutex<std::collections::HashSet<String>>,
@@ -390,6 +393,7 @@ impl AgentAccounts {
                 flows: Mutex::new(HashMap::new()),
                 reauth_starts: Mutex::new(HashMap::new()),
                 usage_cache: Mutex::new(HashMap::new()),
+                sign_in_checks: Mutex::new(Default::default()),
                 inflight_refreshes: Mutex::new(std::collections::HashSet::new()),
             }),
         }
@@ -1135,10 +1139,12 @@ impl AgentAccounts {
 
     /// graff's sign-in providers on this device, and whether each has a login.
     pub fn list_graff_logins(&self) -> Vec<GraffLoginProvider> {
-        graff_logins::list_with_claude_config(
+        let mut rows = graff_logins::list_with_claude_config(
             &self.inner.config.graff_home,
             Some(&self.inner.config.claude_config_file),
-        )
+        );
+        crate::graff_usage::apply_checks(self, &mut rows);
+        rows
     }
 
     /// graff's sign-in providers with account identity and cached/live usage windows.
@@ -1161,6 +1167,10 @@ impl AgentAccounts {
 
     pub(crate) fn usage_cache(&self) -> &Mutex<HashMap<String, CachedUsage>> {
         &self.inner.usage_cache
+    }
+
+    pub(crate) fn sign_in_checks(&self) -> &Mutex<crate::graff_usage::SignInChecks> {
+        &self.inner.sign_in_checks
     }
 
     /// Read-only lookup of a cached Claude Code usage snapshot for `claude-agent`,
@@ -1203,12 +1213,17 @@ impl AgentAccounts {
         lock(&self.inner.usage_cache).retain(|k, _| !k.starts_with(&format!("graff:{provider}:")));
         if provider == "chatgpt-new" {
             self.graff_logout(provider).await?;
-            return Ok(self.list_graff_logins());
+        } else {
+            graff_logins::sign_out(&self.inner.config.graff_home, provider).map_err(|err| {
+                EngineError::Other(format!("Could not sign out of {provider}: {err}"))
+            })?;
         }
-        graff_logins::sign_out(&self.inner.config.graff_home, provider).map_err(|err| {
-            EngineError::Other(format!("Could not sign out of {provider}: {err}"))
-        })?;
-        Ok(self.list_graff_logins())
+        // Signed out: an earlier refusal or failed check is not this
+        // provider's any more.
+        lock(&self.inner.sign_in_checks).forget(provider);
+        // The other rows keep what they showed (usage from the cache, an
+        // expired sign-in), without probing anything.
+        Ok(crate::graff_usage::list_with_usage(self, false).await)
     }
 
     /// Run `graff logout <provider>` against this service's graff home.

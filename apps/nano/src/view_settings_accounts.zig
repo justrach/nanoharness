@@ -1,9 +1,12 @@
 //! Settings › Accounts, as the GPUI app's (settings/accounts.rs, its
-//! `SettingsSection::Agents`): CodeGraff's usage and PR-agent jobs, graff's
-//! ChatGPT and other provider sign-ins, then the Claude Code, Codex and
-//! Cursor logins with their usage meters, Switch and Forget, and Add
-//! account (view_settings_accounts_login.zig). The device switcher in the
-//! header points every call at another device (`targetDeviceId`).
+//! `SettingsSection::Agents`), with each sign-in under the agent that uses
+//! it (docs/test-plans/accounts-by-agent.md): CodeGraff's usage and PR-agent
+//! jobs; graff's sign-ins (view_settings_accounts_graff.zig); then the
+//! Claude Code, Codex and Cursor logins with their usage meters, Switch and
+//! Forget, and Add account (view_settings_accounts_login.zig). A group
+//! shows when its agent is enabled on the selected device or has a login
+//! there (`ListHarnesses`). The device switcher in the header points every
+//! call at another device (`targetDeviceId`).
 //!
 //! The cloud sandboxes card reads the list the app keeps
 //! (app_sandboxes.zig, the GPUI app's `AppState::cloud_sandboxes`). A
@@ -110,6 +113,8 @@ pub const Page = struct {
     usage: Slot(?accounts.Usage) = .{},
     jobs: Slot(?[]const accounts.Job) = .{},
     graff: Slot([]const accounts.GraffLogin) = .{},
+    /// The selected device's agents (`ListHarnesses`), for which groups show.
+    agents: Slot([]const accounts.AgentOn) = .{},
     jobs_poll_at: ?f64 = null,
     /// An action's error over the page; a click dismisses it.
     notice: std.ArrayList(u8) = .empty,
@@ -118,6 +123,15 @@ pub const Page = struct {
     key_notice: bool = false,
     busy_account: ?[]u8 = null,
     busy_graff: ?[]u8 = null,
+    /// The graff provider whose Sign out asked first (the Anthropic
+    /// Console's), waiting for the second press.
+    confirm_sign_out: ?[]u8 = null,
+    /// The graff provider whose sign out failed, and why, on its row.
+    sign_out_failed: ?[]u8 = null,
+    /// The sign out in flight: only its reply is this page's (not one sent
+    /// to the device shown before).
+    sign_out_call: ?u64 = null,
+    sign_out_error: std.ArrayList(u8) = .empty,
     cancelling_job: ?[]u8 = null,
     signing_out: bool = false,
     /// "You're using your ChatGPT plan", once, until Got it.
@@ -134,9 +148,11 @@ pub const Page = struct {
         p.usage.deinit(gpa);
         p.jobs.deinit(gpa);
         p.graff.deinit(gpa);
+        p.agents.deinit(gpa);
+        p.sign_out_error.deinit(gpa);
         p.notice.deinit(gpa);
         p.login.deinit(gpa);
-        inline for (.{ "target", "busy_account", "busy_graff", "cancelling_job", "confirmation" }) |f| if (@field(p, f)) |x| gpa.free(x);
+        inline for (.{ "target", "busy_account", "busy_graff", "confirm_sign_out", "sign_out_failed", "cancelling_job", "confirmation" }) |f| if (@field(p, f)) |x| gpa.free(x);
     }
 };
 
@@ -183,11 +199,16 @@ pub fn load(a: *App, t: accounts.Trigger) void {
     const p = &a.view.accounts;
     p.started = true;
     if (scene_accounts) |text| return loadScene(a, text);
-    if (!engineUp(a)) return p.snapshot.fail(a.gpa, "Engine not connected");
+    if (!engineUp(a)) {
+        // graff's group says why it couldn't check, and offers nothing.
+        p.graff.fail(a.gpa, "Engine not connected");
+        return p.snapshot.fail(a.gpa, "Engine not connected");
+    }
     p.snapshot.phase = .loading;
     loadUsage(a);
     loadJobs(a);
     loadGraffFor(a, accounts.forceUsage(t));
+    loadAgents(a);
     cloud.refresh(a);
     @import("app_computer.zig").refresh(a);
     p.snapshot.call = a.engine.call("ListAgentAccounts", .{ .forceUsage = accounts.forceUsage(t), .targetDeviceId = target(a) }, .of(App, a, handler("snapshot", accounts.parseSnapshot)));
@@ -217,6 +238,28 @@ fn loadGraffFor(a: *App, force: bool) void {
     if (!engineUp(a)) return p.graff.fail(a.gpa, "Engine not connected");
     if (p.graff.phase != .ready) p.graff.phase = .loading;
     p.graff.call = a.engine.call("ListGraffLogins", .{ .forceUsage = force, .targetDeviceId = target(a) }, .of(App, a, handler("graff", accounts.parseGraffLogins)));
+}
+
+/// The selected device's agents, for which groups show. Until they answer
+/// (or if they fail) every group shows.
+fn loadAgents(a: *App) void {
+    const p = &a.view.accounts;
+    if (!engineUp(a)) return;
+    if (p.agents.phase != .ready) p.agents.phase = .loading;
+    p.agents.call = a.engine.call("ListHarnesses", .{ .targetDeviceId = target(a) }, .of(App, a, handler("agents", accounts.parseAgents)));
+}
+
+/// Whether `group`'s agent is enabled on the selected device; null while
+/// that isn't known.
+pub fn agentEnabled(a: *App, group: accounts.Group) ?bool {
+    return accounts.agentEnabled(a.view.accounts.agents.get(), group);
+}
+
+/// The selected device's name when it isn't this one (null: this one).
+pub fn deviceName(a: *App) ?[]const u8 {
+    const t = a.view.accounts.target orelse return null;
+    for (a.devices.items) |d| if (std.mem.eql(u8, d.id, t)) return d.name;
+    return t;
 }
 
 /// The reply handler for slot `field`, read with `parse`.
@@ -290,6 +333,11 @@ pub fn setJobs(a: *App, v: json.Value) void {
 pub fn setGraffLogins(a: *App, v: json.Value) void {
     feed(a, "graff", accounts.parseGraffLogins, v);
 }
+/// The selected device's agents as `ListHarnesses` answers (each one's
+/// `enabled`), for which groups show (accounts-by-agent).
+pub fn setAgents(a: *App, v: json.Value) void {
+    feed(a, "agents", accounts.parseAgents, v);
+}
 
 // Actions.
 
@@ -304,8 +352,12 @@ fn setTarget(a: *App, to: ?[]const u8) void {
     replace(a.gpa, &p.target, to);
     replace(a.gpa, &p.busy_account, null);
     replace(a.gpa, &p.busy_graff, null);
+    replace(a.gpa, &p.confirm_sign_out, null);
+    replace(a.gpa, &p.sign_out_failed, null);
+    p.sign_out_call = null;
     if (p.graff.arena) |*ar| ar.deinit();
     p.graff = .{ .why = p.graff.why };
+    p.agents.clear();
     // Another device's logins and usage are not this one's, even dimmed.
     p.snapshot.clear();
     p.usage.clear();
@@ -434,32 +486,68 @@ fn onCancelJob(a: *App, _: u64, r: rpc.Reply) void {
     a.redraw();
 }
 
-/// Sign out of one graff provider; the reply is the list again.
+/// Sign out of one graff provider; the reply is the list again. One at a
+/// time: a second press while one is in flight sends nothing.
 pub fn signOutGraff(a: *App, provider: []const u8) void {
     const p = &a.view.accounts;
     if (!engineUp(a)) return;
+    if (p.busy_graff != null) return;
     replace(a.gpa, &p.busy_graff, provider);
+    replace(a.gpa, &p.sign_out_failed, null);
     p.notice.clearRetainingCapacity();
-    a.call("SignOutGraffLogin", .{ .provider = provider, .targetDeviceId = target(a) }, .of(App, a, onSignOutGraff));
+    p.sign_out_call = null;
+    const id = a.engine.call("SignOutGraffLogin", .{ .provider = provider, .targetDeviceId = target(a) }, .of(App, a, onSignOutGraff));
+    // A reply given at once (a failed send) has already cleared busy.
+    if (p.busy_graff != null) p.sign_out_call = id;
 }
 
-fn onSignOutGraff(a: *App, _: u64, r: rpc.Reply) void {
-    replace(a.gpa, &a.view.accounts.busy_graff, null);
+/// A failed sign out, said on its own row: "Couldn't sign out of <name>:
+/// <why>". The row stays as it was.
+fn signOutFailed(a: *App, provider: []const u8, reason: []const u8) void {
+    const p = &a.view.accounts;
+    var name: []const u8 = accounts.graffProviderName(provider);
+    if (p.graff.get()) |listing| for (listing) |g| if (std.mem.eql(u8, g.id, provider)) {
+        name = g.name;
+    };
+    p.sign_out_error.clearRetainingCapacity();
+    var buf: [512]u8 = undefined;
+    p.sign_out_error.appendSlice(a.gpa, accounts.signOutFailure(&buf, name, reason)) catch {};
+    replace(a.gpa, &p.sign_out_failed, provider);
+}
+
+fn onSignOutGraff(a: *App, id: u64, r: rpc.Reply) void {
+    const p = &a.view.accounts;
+    // Another device's (shown before this one), or one already answered.
+    if (p.busy_graff == null) return;
+    if (p.sign_out_call) |want| if (want != id) return;
+    p.sign_out_call = null;
+    const provider = p.busy_graff;
+    p.busy_graff = null;
+    defer if (provider) |x| a.gpa.free(x);
     switch (r) {
         .ok => |v| {
             var ar: std.heap.ArenaAllocator = .init(a.gpa);
-            if (accounts.parseGraffLogins(ar.allocator(), v)) |got| a.view.accounts.graff.take(ar, got) else |_| {
+            if (accounts.parseGraffLogins(ar.allocator(), v)) |got| {
+                // A listing asked for before this sign out would show the
+                // row signed in again when it lands: this reply is newer.
+                p.graff.call = null;
+                p.graff.take(ar, got);
+            } else |_| {
                 ar.deinit();
-                setNotice(a, "Sign out failed: unexpected reply");
+                if (provider) |x| signOutFailed(a, x, "unexpected reply");
             }
         },
-        .err => |e| {
-            var buf: [256]u8 = undefined;
-            setNotice(a, std.fmt.bufPrint(&buf, "Sign out failed: {s}", .{why(e)}) catch "Sign out failed");
-        },
+        .err => |e| if (provider) |x| signOutFailed(a, x, why(e)),
         else => {},
     }
     a.redraw();
+}
+
+/// The page is no longer shown (another Settings page, or Settings
+/// closed): a sign out still asking is put away, so coming back never
+/// finds one press from signing out.
+pub fn leave(a: *App) void {
+    replace(a.gpa, &a.view.accounts.confirm_sign_out, null);
 }
 
 /// Escape closes the sign-in dialog (cancelling it), else the device list.
@@ -486,15 +574,14 @@ pub fn page(c: *ui.Context, a: *App, k: theme.Colors) void {
     const now = a.nowMs();
     header(c, a, k);
     @import("view_account_notice.zig").strip(c, a, k);
-    set.subtitle(c, k, "CodeGraff usage, graff's provider sign-ins, and the Claude Code, Codex, and Cursor logins on this device. CodeGraff keeps local agent logins backed up and can swap between them.", false);
+    set.subtitle(c, k, "Each sign-in is listed under the agent that uses it.", false);
     if (p.notice.items.len > 0) if (rows.errorStrip(c, k, p.notice.items, false)) p.notice.clearRetainingCapacity();
     if (p.key_notice) if (rows.warningStrip(c, k, key_rejected_notice)) {
         p.key_notice = false;
     };
     if (browse.shown(a)) browse.card(c, a, k);
     codegraff(c, a, k, now);
-    graff.chatgpt(c, a, k, now);
-    graff.providers(c, a, k, now);
+    graff.group(c, a, k, now);
     providerSections(c, a, k, now);
     {
         set.space(c, 24);
@@ -667,7 +754,7 @@ fn usageRow(c: *ui.Context, k: theme.Colors, u: accounts.Usage, now: i64) void {
         defer av.end();
         rows.avatar(c, k, u.email);
     }
-    const right_w = rows.badgeActiveW(c, "Active") + 6 + rows.badgeW(c, u.tier);
+    const right_w = rows.badgeActiveW(c, "In use") + 6 + rows.badgeW(c, u.tier);
     const w = rows.rowInner() - 32 - 12 - 12 - right_w;
     {
         const col = ui.div(c).column().grow().w(0);
@@ -686,7 +773,7 @@ fn usageRow(c: *ui.Context, k: theme.Colors, u: accounts.Usage, now: i64) void {
     }
     const b = ui.div(c).row().gap(6).itemsStart();
     defer b.end();
-    rows.badgeActive(c, k, "Active");
+    rows.badgeActive(c, k, "In use");
     rows.badge(c, k, u.tier);
 }
 
@@ -725,20 +812,54 @@ fn jobsCard(c: *ui.Context, a: *App, k: theme.Colors) void {
     }
 }
 
-/// Claude Code, Codex and Cursor: ghosts while loading, the failure with
-/// Click to retry, or each provider's rows.
+/// Whether tool group `pv` shows: its agent enabled on the selected
+/// device, or a login of its there; every group while that isn't known.
+fn toolShown(a: *App, pv: accounts.Provider) bool {
+    const group = accounts.groupOf(.agent_account, pv.harness.wire()) orelse return true;
+    const p = &a.view.accounts;
+    return accounts.groupShown(group, agentEnabled(a, group), accounts.hasLogin(group, p.snapshot.get(), p.graff.get()));
+}
+
+/// Whether graff's Claude Agent is on (it uses Claude Code's sign-in).
+fn claudeAgentOn(a: *App) bool {
+    const listing = a.view.accounts.graff.get() orelse return false;
+    for (listing) |g| if (std.mem.eql(u8, g.id, "claude-agent")) return g.signed_in;
+    return false;
+}
+
+/// A tool group's heading (with Add account once loaded) and its caption.
+fn toolHead(c: *ui.Context, a: *App, k: theme.Colors, pv: accounts.Provider, add: bool) bool {
+    const clicked = rows.providerHead(c, k, pv, add);
+    if (accounts.groupOf(.agent_account, pv.harness.wire())) |group| {
+        if (accounts.caption(group, claudeAgentOn(a))) |text| rows.caption(c, k, text);
+    }
+    return clicked;
+}
+
+/// Claude Code, Codex and Cursor, each under its own heading and caption:
+/// ghosts while loading, the failure with Click to retry, or each group's
+/// rows. A group shows by `toolShown`.
 fn providerSections(c: *ui.Context, a: *App, k: theme.Colors, now: i64) void {
     const p = &a.view.accounts;
     // A reload keeps the rows, a little dimmed, until its reply lands.
     const body = ui.div(c).column().wFull().opacity(if (p.snapshot.refreshing()) set.refreshing_opacity else 1);
     defer body.end();
     switch (p.snapshot.shown()) {
-        .idle, .loading => for (accounts.providers) |pv| rows.providerLoading(c, k, pv),
+        .idle, .loading => for (accounts.providers) |pv| {
+            if (!toolShown(a, pv)) continue;
+            ui.key(c, c.print("accounts-skeleton-{s}", .{pv.harness.wire()}));
+            _ = toolHead(c, a, k, pv, false);
+            const cd = rows.card(c, k, 8);
+            defer cd.end();
+            rows.skeleton(c, k, true, false);
+            rows.skeleton(c, k, false, true);
+        },
         .failed => if (rows.errorStrip(c, k, p.snapshot.why.items, true)) load(a, .retry),
         .ready => for (accounts.providers) |pv| {
+            if (!toolShown(a, pv)) continue;
             const s = p.snapshot.value;
             ui.key(c, c.print("accounts-provider-{s}", .{pv.harness.wire()}));
-            if (rows.providerHead(c, k, pv, true)) login.begin(a, pv.harness, null);
+            if (toolHead(c, a, k, pv, true)) login.begin(a, pv.harness, null);
             for (s.warnings) |w| if (std.mem.eql(u8, w.harness, pv.harness.wire())) {
                 _ = rows.warningStrip(c, k, w.message);
             };
@@ -753,8 +874,14 @@ fn providerSections(c: *ui.Context, a: *App, k: theme.Colors, now: i64) void {
             for (s.accounts) |acc| if (accounts.isOf(acc, pv.harness)) {
                 ui.key(c, c.print("account-{s}", .{acc.id}));
                 switch (rows.accountRow(c, k, acc, first, eqOpt(p.busy_account, acc.id), now)) {
-                    .switch_to => accountAction(a, "ActivateAgentAccount", acc),
-                    .forget => accountAction(a, "ForgetAgentAccount", acc),
+                    .switch_to => {
+                        replace(a.gpa, &p.confirm_sign_out, null);
+                        accountAction(a, "ActivateAgentAccount", acc);
+                    },
+                    .forget => {
+                        replace(a.gpa, &p.confirm_sign_out, null);
+                        accountAction(a, "ForgetAgentAccount", acc);
+                    },
                     .none => {},
                 }
                 first = false;

@@ -482,13 +482,13 @@ fn browserBody(c: *ui.Context, a: *App, k: theme.Colors, f: *Flow) void {
     else if (start.mode == .host_browser)
         "Complete sign-in in the browser on the execution device shown above. ChatGPT's local callback must finish on that desktop. Your failed turn will not be sent again automatically."
     else switch (f.harness) {
-        .cursor => "Finish signing in to Cursor in your browser. This mints a harness-named API key you can revoke any time from Cursor's dashboard — it is separate from `cursor-agent login`.",
+        .cursor => "Finish signing in to Cursor in your browser. This mints a harness-named API key you can revoke any time from Cursor's dashboard. It is separate from `cursor-agent login`.",
         .graff => c.print("Finish signing in to {s} in your browser. graff saves the login itself, so nothing is copied into CodeGraff.", .{accounts.graffProviderName(f.provider)}),
         .codex => if (f.reauthenticate)
             "Finish signing in to ChatGPT in your browser. The renewed login replaces the expired Codex login on this device. Your failed turn will not be sent again automatically."
         else
-            "Finish signing in to OpenAI in your browser. The new login is captured in an isolated profile — your current session is untouched until you switch.",
-        .claude_code => "Finish signing in to OpenAI in your browser. The new login is captured in an isolated profile — your current session is untouched until you switch.",
+            "Finish signing in to OpenAI in your browser. The new login is captured in an isolated profile. Your current session is untouched until you switch.",
+        .claude_code => "Finish signing in to Claude in your browser. The new login is captured in an isolated profile. Your current session is untouched until you switch.",
     });
     if (start.code) |code| {
         // Device-code sign-ins: the page asks for this.
