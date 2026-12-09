@@ -575,46 +575,7 @@ struct SessionView: View {
                     .transition(.opacity)
                 }
                 companionBar(chat: chat, store: store)
-                Group {
-                    if let request = store.openInputRequest {
-                        QuestionPanel(
-                            requestId: request.requestId,
-                            questions: request.questions,
-                            respond: { requestId, answers in
-                                // Never an MCP server proposal: only its host may answer it.
-                                guard McpProposalPhone.phoneCanAnswer(requestId: requestId,
-                                                                      questions: request.questions) else { return }
-                                store.respondInput(requestId: requestId, answers: answers)
-                            },
-                            onDismiss: {
-                                model.dismissInput(
-                                    chatId: chat.id,
-                                    deviceId: store.hostDeviceId ?? chat.deviceId,
-                                    requestId: request.requestId,
-                                    store: store
-                                )
-                            },
-                            hostName: questionHost(chat: chat, store: store),
-                            sent: QuestionOutcomes.latest(for: request.requestId, deviceId: store.deviceId,
-                                                          in: store.questionCommands),
-                            proposal: McpProposalPhone.card(for: request.requestId, in: store.entries,
-                                                            host: questionHost(chat: chat, store: store))
-                        )
-                    } else {
-                        ComposerView(store: store, chat: chat, runLive: running,
-                                     attachmentDraft: attachmentDraft,
-                                     questionClosedAtMs: questionClosedAtMs,
-                                     onOpenPullRequest: { pr in
-                                         githubLaunch = GitHubRepoLaunch(
-                                             initialKind: .pulls,
-                                             initialState: .all,
-                                             initialNumber: UInt64(pr.number)
-                                         )
-                                     })
-                            .id(chat.id)
-                    }
-                }
-                .padding(.bottom, 8)
+                composerDock(chat: chat, store: store, running: running)
             }
             // Parked on the hinge; typing, it follows the keyboard.
             .frame(height: typing ? nil : upper)
@@ -647,6 +608,57 @@ struct SessionView: View {
         .modifier(KeyboardOverlap(overlap: $keyboardOverlap))
         .background(page.ignoresSafeArea())
         .accessibilityIdentifier("laptop-session")
+    }
+
+    private func composerDock(chat: Chat, store: SessionStore, running: Bool) -> some View {
+        Group {
+            if let request = store.openInputRequest {
+                VStack(spacing: 0) {
+                    // The question replaces the composer, so keep its jump action in the dock.
+                    if scroll.showJump {
+                        ComposerJumpButton(scroll: scroll)
+                            .frame(maxWidth: .infinity, alignment: .trailing)
+                            .padding(.horizontal, 16)
+                    }
+                    QuestionPanel(
+                        requestId: request.requestId,
+                        questions: request.questions,
+                        respond: { requestId, answers in
+                            // Never an MCP server proposal: only its host may answer it.
+                            guard McpProposalPhone.phoneCanAnswer(requestId: requestId,
+                                                                  questions: request.questions) else { return }
+                            store.respondInput(requestId: requestId, answers: answers)
+                        },
+                        onDismiss: {
+                            model.dismissInput(
+                                chatId: chat.id,
+                                deviceId: store.hostDeviceId ?? chat.deviceId,
+                                requestId: request.requestId,
+                                store: store
+                            )
+                        },
+                        hostName: questionHost(chat: chat, store: store),
+                        sent: QuestionOutcomes.latest(for: request.requestId, deviceId: store.deviceId,
+                                                      in: store.questionCommands),
+                        proposal: McpProposalPhone.card(for: request.requestId, in: store.entries,
+                                                        host: questionHost(chat: chat, store: store))
+                    )
+                }
+            } else {
+                ComposerView(store: store, chat: chat, runLive: running,
+                             attachmentDraft: attachmentDraft, transcriptScroll: scroll,
+                             questionClosedAtMs: questionClosedAtMs,
+                             onOpenPullRequest: { pr in
+                                 githubLaunch = GitHubRepoLaunch(
+                                     initialKind: .pulls,
+                                     initialState: .all,
+                                     initialNumber: UInt64(pr.number)
+                                 )
+                             })
+                    .id(chat.id)
+            }
+        }
+        .padding(.bottom, 8)
     }
 
     @ViewBuilder
@@ -740,46 +752,7 @@ struct SessionView: View {
                         }
                 }
                 companionBar(chat: chat, store: store)
-                Group {
-                    if let request = store.openInputRequest {
-                        QuestionPanel(
-                            requestId: request.requestId,
-                            questions: request.questions,
-                            respond: { requestId, answers in
-                                // Never an MCP server proposal: only its host may answer it.
-                                guard McpProposalPhone.phoneCanAnswer(requestId: requestId,
-                                                                      questions: request.questions) else { return }
-                                store.respondInput(requestId: requestId, answers: answers)
-                            },
-                            onDismiss: {
-                                model.dismissInput(
-                                    chatId: chat.id,
-                                    deviceId: store.hostDeviceId ?? chat.deviceId,
-                                    requestId: request.requestId,
-                                    store: store
-                                )
-                            },
-                            hostName: questionHost(chat: chat, store: store),
-                            sent: QuestionOutcomes.latest(for: request.requestId, deviceId: store.deviceId,
-                                                          in: store.questionCommands),
-                            proposal: McpProposalPhone.card(for: request.requestId, in: store.entries,
-                                                            host: questionHost(chat: chat, store: store))
-                        )
-                    } else {
-                        ComposerView(store: store, chat: chat, runLive: status == .working,
-                                     attachmentDraft: attachmentDraft,
-                                     questionClosedAtMs: questionClosedAtMs,
-                                     onOpenPullRequest: { pr in
-                                         githubLaunch = GitHubRepoLaunch(
-                                             initialKind: .pulls,
-                                             initialState: .all,
-                                             initialNumber: UInt64(pr.number)
-                                         )
-                                     })
-                            .id(chat.id)
-                    }
-                }
-                .padding(.bottom, 8)
+                composerDock(chat: chat, store: store, running: status == .working)
             }
             .motionAnimation(Motion.fadeQuick, value: pillShows(chat))
             .background {
