@@ -255,9 +255,10 @@ has a test that fails with it and passes without it. None is equivalent.
   first-party client sends `relayDeviceId` to the engine. An own id that is
   `""`: the old rule stamped `""`, which `relay_caller_device` skips as if
   absent, so the host sees the same thing. An own id of `" "` or `"unknown"`
-  would now stamp nothing and let the host read the payload keys; it can't
-  happen in practice: `load_or_create_device_id` (`crates/engine/src/lib.rs`)
-  trims the stored id and replaces an empty one with a fresh id. RC-ID-22 pins
+  would now stamp nothing and let the host read the payload keys; the engine
+  never has one: `load_or_create_device_id` (`crates/engine/src/lib.rs`)
+  trims the stored id, replaces an empty one, and generates ids with
+  `new_id()`. RC-ID-22 pins
   these cases on the wire.
 - **Leaks (c).** `RelayRpc::handle` removes `relayDeviceId` before any handler
   runs, for calls and streams alike (streams go through the same `handle`), and
