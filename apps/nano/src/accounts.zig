@@ -153,6 +153,61 @@ fn str(ar: Allocator, o: json.ObjectMap, key: []const u8) !?[]const u8 {
     return if (v == .string) try ar.dupe(u8, v.string) else null;
 }
 
+/// `key`'s string as text to draw and read aloud: `plainText`, at most
+/// `max` bytes. Names, addresses and reasons come from the engine (and,
+/// through it, from a provider), so none may carry a line break, a control
+/// or bidi character, or run on without end.
+fn shownStr(ar: Allocator, o: json.ObjectMap, key: []const u8, max: usize) !?[]const u8 {
+    const v = o.get(key) orelse return null;
+    return if (v == .string) try plainText(ar, v.string, max) else null;
+}
+
+/// The most an engine-given name, address or plan is drawn with, in bytes.
+pub const shown_max = 256;
+/// The most a "Couldn't check" reason is drawn with, in bytes.
+pub const reason_max = 160;
+
+/// `s` made safe to draw on one line and to read aloud: C0 and C1
+/// controls and line or paragraph separators become a space; bidi
+/// embeddings, overrides, isolates and marks, and invisible format
+/// characters (zero-width space, word joiner, byte order mark) are dropped
+/// (a joiner inside an emoji or a word stays); a byte that isn't UTF-8
+/// becomes U+FFFD; spaces at either end go; and past `max` bytes it ends,
+/// on a character boundary, in "…".
+pub fn plainText(ar: Allocator, s: []const u8, max: usize) ![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    var i: usize = 0;
+    while (i < s.len) {
+        const n: usize = std.unicode.utf8ByteSequenceLength(s[i]) catch 0;
+        const cp: ?u21 = if (n == 0 or i + n > s.len) null else std.unicode.utf8Decode(s[i .. i + n]) catch null;
+        const c = cp orelse {
+            try out.appendSlice(ar, "\u{FFFD}");
+            i += 1;
+            continue;
+        };
+        const piece = s[i .. i + n];
+        i += n;
+        if (c < 0x20 or (c >= 0x7f and c < 0xa0) or c == 0x2028 or c == 0x2029) {
+            try out.append(ar, ' ');
+        } else if (c == 0x061c or c == 0x200b or c == 0x200e or c == 0x200f or (c >= 0x202a and c <= 0x202e) or (c >= 0x2060 and c <= 0x2064) or (c >= 0x2066 and c <= 0x2069) or c == 0xfeff) {
+            continue;
+        } else try out.appendSlice(ar, piece);
+    }
+    // No space at either end where a control or a line break was.
+    const trimmed = std.mem.trim(u8, out.items, " ");
+    if (trimmed.ptr != out.items.ptr or trimmed.len != out.items.len) {
+        std.mem.copyForwards(u8, out.items[0..trimmed.len], trimmed);
+        out.shrinkRetainingCapacity(trimmed.len);
+    }
+    if (out.items.len <= max) return out.items;
+    const ellipsis = "\u{2026}";
+    var end = max -| ellipsis.len;
+    while (end > 0 and (out.items[end] & 0xc0) == 0x80) end -= 1;
+    out.shrinkRetainingCapacity(end);
+    try out.appendSlice(ar, ellipsis);
+    return out.items;
+}
+
 fn flag(o: json.ObjectMap, key: []const u8) bool {
     const v = o.get(key) orelse return false;
     return v == .bool and v.bool;
@@ -205,9 +260,9 @@ pub fn parseSnapshot(ar: Allocator, v: json.Value) !Snapshot {
         try accounts.append(ar, .{
             .id = (try str(ar, o, "id")) orelse continue,
             .harness = (try str(ar, o, "harness")) orelse "",
-            .email = try str(ar, o, "email"),
-            .display_name = try str(ar, o, "displayName"),
-            .plan_label = try str(ar, o, "planLabel"),
+            .email = try shownStr(ar, o, "email", shown_max),
+            .display_name = try shownStr(ar, o, "displayName", shown_max),
+            .plan_label = try shownStr(ar, o, "planLabel", shown_max),
             .active = flag(o, "active"),
             .switchable = flag(o, "switchable"),
             .usage = try parseWindows(ar, o.get("usageWindows")),
@@ -234,18 +289,18 @@ pub fn parseGraffLogins(ar: Allocator, v: json.Value) ![]const GraffLogin {
         const plan = o.get("planUsage");
         try out.append(ar, .{
             .id = (try str(ar, o, "id")) orelse continue,
-            .name = (try str(ar, o, "name")) orelse "",
+            .name = (try shownStr(ar, o, "name", shown_max)) orelse "",
             .signed_in = flag(o, "signedIn"),
-            .account = try str(ar, o, "account"),
+            .account = try shownStr(ar, o, "account", shown_max),
             .plan_usage = if (plan) |p| (if (p == .bool) p.bool else null) else null,
-            .display_name = try str(ar, o, "displayName"),
-            .organization = try str(ar, o, "organization"),
-            .plan_label = try str(ar, o, "planLabel"),
+            .display_name = try shownStr(ar, o, "displayName", shown_max),
+            .organization = try shownStr(ar, o, "organization", shown_max),
+            .plan_label = try shownStr(ar, o, "planLabel", shown_max),
             .usage_windows = try parseWindows(ar, o.get("usageWindows")),
             .prepaid_cents = int(o, "prepaidCents"),
             .reset_credits = number(o, "resetCredits"),
             .needs_sign_in = flag(o, "needsSignIn"),
-            .check_error = try str(ar, o, "checkError"),
+            .check_error = try shownStr(ar, o, "checkError", reason_max),
         });
     }
     return out.items;
@@ -1790,4 +1845,81 @@ test "accounts by agent: the agent list says which groups' agents are on" {
     // An agent the list leaves out is off.
     try testing.expectEqual(@as(?bool, false), agentEnabled(&.{}, .codex));
     try testing.expectError(error.Unexpected, parseAgents(arena.allocator(), .null));
+}
+
+test "accounts by agent: engine text is made plain to draw and read aloud" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    const cases = [_]struct { []const u8, []const u8 }{
+        .{ "ada@example.test", "ada@example.test" },
+        // Line breaks, tabs and other controls: a space each.
+        .{ "ada\n@example.test", "ada @example.test" },
+        .{ "a\x00b\tc\x1b[31m\x7f\u{0085}d", "a b c [31m  d" },
+        .{ "Synthetic\u{2028}Labs", "Synthetic Labs" },
+        // Bidi overrides, isolates and marks, and invisible characters, gone.
+        .{ "x\u{202E}IA", "xIA" },
+        .{ "\u{2066}ada\u{2069}\u{200F}@\u{200B}example.test\u{FEFF}\u{2060}\u{061C}", "ada@example.test" },
+        // A joiner inside an emoji or a word stays.
+        .{ "Kit \u{1F469}\u{200D}\u{1F4BB}", "Kit \u{1F469}\u{200D}\u{1F4BB}" },
+        .{ "\u{0645}\u{200C}\u{0627}", "\u{0645}\u{200C}\u{0627}" },
+        // Not UTF-8: a replacement character, and the rest kept.
+        .{ "ada\xff\xfe@example.test", "ada\u{FFFD}\u{FFFD}@example.test" },
+        .{ "end\xe2\x80", "end\u{FFFD}\u{FFFD}" },
+        .{ "", "" },
+    };
+    for (cases) |cs| try testing.expectEqualStrings(cs[1], try plainText(ar, cs[0], shown_max));
+    // Past the limit: cut on a character boundary, ending in "…".
+    const long = comptime repeated("\u{00e9}", 200);
+    const cut = try plainText(ar, long, 21);
+    try testing.expect(cut.len <= 21);
+    try testing.expect(std.unicode.utf8ValidateSlice(cut));
+    try testing.expect(std.mem.endsWith(u8, cut, "\u{2026}"));
+    try testing.expectEqualStrings("abc", try plainText(ar, "abc", 3));
+    try testing.expectEqualStrings("abcd", try plainText(ar, "abcd", 4));
+    try testing.expectEqualStrings("ab\u{2026}", try plainText(ar, "abcdefgh", 5));
+    // No space left at either end.
+    try testing.expectEqualStrings("ada@example.test", try plainText(ar, "\nada@example.test\x07", shown_max));
+    // What the listing and the accounts give is read through it.
+    const p = try parsed(
+        \\[{"id":"xai","name":"x\u202eAI","signedIn":true,"account":"ada\n@example.test","checkError":"no\u0000answer"}]
+    );
+    defer p.deinit();
+    const rows = try parseGraffLogins(ar, p.value);
+    try testing.expectEqualStrings("xAI", rows[0].name);
+    try testing.expectEqualStrings("ada @example.test", rows[0].account.?);
+    try testing.expectEqualStrings("no answer", rows[0].check_error.?);
+    const q = try parsed(
+        \\{"accounts":[{"id":"c1","harness":"claude-code","email":"bea\u2066@example.test","displayName":"Bea\r\nX"}],"warnings":[]}
+    );
+    defer q.deinit();
+    const snap = try parseSnapshot(ar, q.value);
+    try testing.expectEqualStrings("bea@example.test", snap.accounts[0].email.?);
+    try testing.expectEqualStrings("Bea  X", snap.accounts[0].display_name.?);
+    // The id is never rewritten: it names the account to act on.
+    try testing.expectEqualStrings("c1", snap.accounts[0].id);
+}
+
+/// `s`, `n` times over, at compile time.
+fn repeated(comptime s: []const u8, comptime n: usize) *const [s.len * n]u8 {
+    comptime {
+        @setEvalBranchQuota(100_000);
+        var out: [s.len * n]u8 = undefined;
+        for (0..n) |i| @memcpy(out[i * s.len ..][0..s.len], s);
+        const final = out;
+        return &final;
+    }
+}
+
+test "accounts by agent: Claude Agent's own states come before a check's" {
+    // On, with Claude Code signed out: that is what the row says, even if
+    // a check said nothing (the remedy is signing Claude Code in).
+    const agent: GraffLogin = .{ .id = "claude-agent", .name = "Claude Agent", .signed_in = true, .check_error = "no answer in time" };
+    try testing.expectEqual(SignInState.claude_code_signed_out, signInState(agent, false));
+    try testing.expectEqual(SignInState.couldnt_check, signInState(agent, true));
+    // Refused: Claude Agent's way back is Claude Code's sign-in, and Turn off stays.
+    try expectControls(.{ .primary = "Sign in to Claude Code", .quiet = &.{"Turn off"} }, controls("claude-agent", .expired), "claude-agent expired");
+    // The listing's signedIn is the truth: plan usage off reads off only
+    // while ChatGPT isn't counted signed in.
+    try testing.expectEqual(SignInState.signed_in, signInState(.{ .id = "chatgpt-new", .name = "ChatGPT", .signed_in = true, .plan_usage = false }, true));
 }

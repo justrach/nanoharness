@@ -124,7 +124,9 @@ pub fn primaryW(c: *ui.Context, label: []const u8) f32 {
 /// row's one primary action, else quiet muted words ("Sign out", "Forget",
 /// "Turn off") where the trash icon was. Either sits in a target at least
 /// 32 points square, is on the Tab path, and is named `name` for assistive
-/// technology ("Sign out of xAI"). `dim` while its action is in flight.
+/// technology ("Sign out of xAI"). `dim` while it can't act (its action,
+/// or another that excludes it, in flight): it stays on the Tab path, says
+/// it is unavailable, and takes no press.
 pub fn word(c: *ui.Context, k: theme.Colors, label: []const u8, name: []const u8, solid: bool, dim: bool) bool {
     const t = ui.div(c).row().minW(32).h(32).itemsCenter().justifyCenter().control();
     defer t.end();
@@ -143,6 +145,12 @@ pub fn word(c: *ui.Context, k: theme.Colors, label: []const u8, name: []const u8
             st(c, 11.5, .{ .weight = .medium, .color = k.on_solid })
         else
             st(c, 11.5, .{ .color = if (hot) k.text else k.muted }));
+    }
+    if (dim) {
+        c.addA11y(t.index, .button, name, "", false, false);
+        const it = c.interact(t.index, .{ .focusable = true });
+        @import("control_behavior.zig").indicate(c, t, k, it.focused);
+        return false;
     }
     return @import("control_behavior.zig").activate(c, t, k, name, true, false);
 }
@@ -165,22 +173,29 @@ pub fn wordsW(c: *ui.Context, ctl: accounts.Controls) f32 {
 pub const Pressed = union(enum) { none, primary: []const u8, quiet: []const u8 };
 
 /// Draws `ctl` for `subject` (quiet words first, the primary last) and says
-/// which was pressed. `busy` dims the quiet ones (a sign out in flight)
-/// and swallows their presses, so a second click sends nothing.
-pub fn words(c: *ui.Context, k: theme.Colors, ctl: accounts.Controls, subject: []const u8, busy: bool) Pressed {
+/// which was pressed. `busy` (this row's sign out in flight) dims all of
+/// them and swallows their presses, so a second click sends nothing;
+/// `blocked` (another row's in flight) dims only Sign out and Turn off,
+/// which wait for it.
+pub fn words(c: *ui.Context, k: theme.Colors, ctl: accounts.Controls, subject: []const u8, busy: bool, blocked: bool) Pressed {
     var out: Pressed = .none;
     const acts = ui.div(c).row().gap(4).itemsCenter();
     defer acts.end();
     for (ctl.quiet) |q| {
-        var nb: [192]u8 = undefined;
-        if (word(c, k, q, accounts.controlName(&nb, q, subject), false, busy) and !busy) out = .{ .quiet = q };
+        var nb: [name_max]u8 = undefined;
+        const waits = busy or (blocked and (std.mem.eql(u8, q, "Sign out") or std.mem.eql(u8, q, "Turn off")));
+        if (word(c, k, q, accounts.controlName(&nb, q, subject), false, waits)) out = .{ .quiet = q };
     }
     if (ctl.primary) |p| {
-        var nb: [192]u8 = undefined;
-        if (word(c, k, p, accounts.controlName(&nb, p, subject), true, false)) out = .{ .primary = p };
+        var nb: [name_max]u8 = undefined;
+        if (word(c, k, p, accounts.controlName(&nb, p, subject), true, busy)) out = .{ .primary = p };
     }
     return out;
 }
+
+/// Room for a control's accessible name: its words and a subject of up to
+/// `accounts.shown_max` bytes.
+pub const name_max = accounts.shown_max + 64;
 
 /// A group's caption under its heading: 12 points, muted, wrapped.
 pub fn caption(c: *ui.Context, k: theme.Colors, text: []const u8) void {
@@ -394,11 +409,11 @@ pub fn accountRow(c: *ui.Context, k: theme.Colors, account: accounts.Account, fi
         const acts = ui.div(c).row().gap(4).itemsCenter();
         defer acts.end();
         for (shown.quiet) |q| {
-            var nb: [192]u8 = undefined;
+            var nb: [name_max]u8 = undefined;
             if (word(c, k, q, accounts.controlName(&nb, q, name), false, busy) and !busy) out = .forget;
         }
         if (shown.primary) |p| {
-            var nb: [192]u8 = undefined;
+            var nb: [name_max]u8 = undefined;
             if (word(c, k, p, accounts.controlName(&nb, "Switch", name), true, busy) and !busy) out = .switch_to;
         }
     }

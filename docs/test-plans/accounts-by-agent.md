@@ -332,3 +332,119 @@ rustfmt --edition 2024 --config skip_children=true --check \
   ops@example.test" for the Console. The UI tests check the chip with an
   exact match (`hasText`), which passes. The scenes are left as written;
   the After pictures come from copies without that one step.
+
+## Breaker's rows
+
+Each row is a defect found by the attack pass (a test that failed before
+its fix; the mutant that undoes the fix shows it failing again), or a case
+pinned to keep a rule from regressing.
+
+| Id | The user or caller | Then | Layer | Test |
+|---|---|---|---|---|
+| AB-B1 | A refresh is in flight (probing usage, slow); Sign out of xAI answers first, the refresh after | xAI stays signed out: the older listing is dropped | UI tree | `accounts by agent ui: a listing asked for before a sign out never shows the row signed in again` |
+| AB-B2 | Sign out on this device, then "Build box" is shown before it answers | the first device's answer never replaces Build box's rows; Build box's own Sign out isn't blocked | UI tree | `accounts by agent ui: a sign out's answer for the device shown before never lands on the one shown now` |
+| AB-B3 | Presses the Console's Sign out, leaves the page (another Settings page, or Settings closed by any route), comes back | the question is gone; one press asks again, nothing sent | UI tree | `accounts by agent ui: leaving the page puts the Console's sign out question away` |
+| AB-B4 | Double-clicks the Console's Sign out; Cancel; then Return twice from the keyboard | the double click only asks; Cancel sends nothing; two separate presses sign out once | UI tree | `accounts by agent ui: double-clicking the Console's Sign out asks, and sends nothing` |
+| AB-B5 | Presses the Console's Sign out, then a tool row's Switch; or switches device | the question is put away; Build box's warning names Build box | UI tree | `accounts by agent ui: a press elsewhere, or another device, puts the Console's question away` |
+| AB-B6 | Signs out of xAI; presses Z.AI's Sign out while it's in flight | every Sign out is dimmed and unavailable to assistive technology (still on the Tab path); one request | UI tree | `accounts by agent ui: while one sign out is in flight every other Sign out says it is unavailable` |
+| AB-B7 | A sign out failed; the listing reloads reordered, without the row, then with it signed out | the line stays under its row; still said without the row; gone once the row is signed out | UI tree | `accounts by agent ui: a failed sign out's line stays with its row, and goes once it is signed out` |
+| AB-B8 | The one-time plan note shows under a ready ChatGPT row | Manage usage is drawn once (DESIGN.md rule 3); the note keeps it when the row has none | UI tree | `accounts by agent ui: Manage usage is drawn once while the ChatGPT plan note shows` |
+| AB-B9 | ChatGPT signed in with plan usage off (what `Chatgpt.status` pinned) | "Signed in as … · plan usage is off", Continue with ChatGPT, Use an OpenAI API key, Sign out | UI tree | `accounts by agent ui: ChatGPT with plan usage off says so and offers the plan, a key, or Sign out` |
+| AB-B10 | graff is off (or missing from the agent list) and its listing failed | graff's group still shows "Couldn't check: …"; Claude Agent on stays reachable | UI tree | `accounts by agent ui: graff off with a listing that failed still shows why` |
+| AB-B11 | Names, addresses and reasons from the engine carry controls, line breaks, bidi overrides, zero-width characters, bad UTF-8, or run to thousands of characters | drawn and named plain, capped with "…"; every control still names its subject | rule, UI tree | `accounts by agent: engine text is made plain to draw and read aloud`, `accounts by agent ui: control, bidi and invisible characters and endless text from the engine are made plain` |
+| AB-B12 | Tab and Shift+Tab on every Settings page | no control is a Tab stop twice; Tab always moves, Shift+Tab comes back | UI tree | `accounts by agent ui: Tab and Shift+Tab visit every Settings page's controls once each` |
+| AB-B13 | A probe is redirected to another origin, which answers 401 | "Couldn't check: the provider sent the check elsewhere", never expired | engine | `a_refusal_from_where_a_redirect_lands_is_not_the_providers` |
+| AB-B14 | A probe gets 200 with a page (a portal, a sign-in form), an error object or a non-object | never a good sign-in, never clears an expired one; "the provider's answer couldn't be read" | engine | `a_page_answering_200_is_not_a_good_sign_in` |
+| AB-B15 | Any status but 401 and 2xx, alone or beside others; 401 only from the provider itself | never expired; success still wins | engine | `only_the_providers_own_refusal_means_expired` |
+| AB-B16 | Every reason a row can show, whatever the client's error held (an address with a token in its query) | short, fixed words: no address, query, token or control character | engine | `a_couldnt_check_reason_never_carries_an_address_or_a_token` |
+| AB-B17 | Signs in again within the clock's granularity (same modified time), or with the clock set back; a forced listing inside the cache's minute | the old "expired" never shows | engine | `a_new_sign_in_clears_expired_even_at_the_same_time_or_an_earlier_one` |
+| AB-B18 | Signs out of one provider while two others are expired | the reply keeps the others expired; signing out of one expired leaves the other | engine | `a_sign_out_reply_keeps_every_other_rows_state` |
+| AB-B19 | Sign out (Turn off) of every provider, with each file the listing counts alone and together | the row is signed out, and only that row (AB-E7 for all) | engine | `signing_out_of_any_provider_leaves_its_row_signed_out` |
+| AB-B20 | Turn off Claude Agent | only graff's note goes; Claude Code's account file and login stay | engine | `turning_claude_agent_off_leaves_claude_code_signed_in` |
+| AB-B21 | The Console's sign out can't remove graff's older file | fails, the row stays signed in, the Anthropic CLI's sign-in is untouched | engine | `a_console_sign_out_that_fails_half_way_says_so_and_stays_signed_in` |
+| AB-B22 | Two providers | never count the same file | engine | `no_two_providers_share_a_credential_file` |
+| AB-B23 | A scene rules out a chip ("Signed in") while a line starting with those words is drawn | `expectNotExact` passes; `expectNot` (contains) can't | scene runner | `a scene's expectNotExact rules out a chip, not a line that starts with its words` |
+| AB-B24 | Claude Agent on, Claude Code signed out, a check said nothing; Claude Agent refused; a listing with ChatGPT signed in and plan usage off | Claude Code isn't signed in (its remedy) before couldn't check; Sign in to Claude Code and Turn off; the listing's signedIn wins | rule | `accounts by agent: Claude Agent's own states come before a check's` |
+| AB-B25 | Two sign outs asked for at once, past the view | one request | UI tree | `accounts by agent ui: a second sign out asked for while one is in flight is not sent` |
+| AB-B26 | Two inconclusive answers (ChatGPT's two endpoints) | the first is the reason | engine | `the_first_inconclusive_answer_is_the_reason` |
+| AB-B27 | A provider whose check said "expired" is signed out | nothing remembered for it, even for a credential restored exactly as it was | engine | `a_sign_out_forgets_what_was_recorded_for_that_provider` |
+
+### Mutation result (breaker)
+
+Each mutant sat behind a switch read at run time (`NANO_MUTANT`,
+`ENGINE_MUTANT`), so one build ran each mutant alone; the switches were
+never committed. Nano: the 62 (then 64) tests matching "accounts by
+agent"; engine: `--lib graff_`.
+
+Tried 43 (29 nano, 14 engine): killed 36 at once; 7 survived; 6 of those
+are killed by tests added for them (AB-B24 to AB-B27); 1 is equivalent.
+
+| # | Mutant | Result |
+|---|---|---|
+| Z1 | `signInState`: couldn't check before Claude Code signed out | survived → AB-B24 |
+| Z2 | `signInState`: Claude Agent's Claude Code check before signed in | killed: `signInState over every listing state` |
+| Z3 | `signInState`: expired only while signed in | killed: `signInState over every listing state` |
+| Z4 | `controls`: couldn't check offers Sign in again | killed: `controls for every provider and state`, AB-U9 |
+| Z5 | `controls`: every Sign out asks first | killed: 7, among them `controls …`, AB-X5, AB-X7 |
+| Z6 | `controls`: Claude Agent refused offers Sign in again | survived → AB-B24 |
+| Z7 | Console: a double click's second click answers | killed: AB-B4 |
+| Z8 | Console: a tool row's press leaves the question | killed: AB-B5 |
+| Z9 | A sign out's reply leaves an older listing in flight | killed: AB-B1 |
+| Z10 | Any sign out reply taken, whatever device | killed: AB-B2 |
+| Z11 | The question outlives the page | killed: AB-B3 |
+| Z12 | Other rows' Sign out not dimmed while one is in flight | killed: AB-B6 |
+| Z13 | A failure's line under a row signed out since | killed: AB-B7 |
+| Z14 | The plan note keeps Manage usage beside the row's | killed: AB-B8 |
+| Z15 | A failed listing hides graff's group | killed: AB-B10 |
+| Z16 | `plainText` keeps bidi and invisible characters | killed: AB-B11 (rule and UI) |
+| Z17 | `plainText` without its cap | killed: AB-B11 (rule and UI) |
+| Z18 | `hasLogin`: an expired sign-in isn't a login | killed: `what counts as a login for a group` |
+| Z19 | `groupShown`: an unknown agent list hides | killed: `a group shows when …` |
+| Z20 | `agentEnabled`: an agent left out is unknown | killed: AB-R14, AB-B10 |
+| Z21 | `claudeCodeSignedIn`: no snapshot is signed out | killed: `Claude Agent names …` |
+| Z22 | `signOutFailure` keeps the engine's lead-in | killed: AB-R13, AB-B7 |
+| Z23 | `signOutGraff` without its one-at-a-time guard | survived (every caller sits behind a dimmed control) → AB-B25 |
+| Z24 | A failure for a row no longer listed is silent | killed: AB-B7 |
+| Z25 | The Console's warning ignores the device | killed: AB-R6, AB-X7, AB-B5 |
+| Z26 | A dimmed control still takes presses and reads as available | killed: AB-B6 |
+| Z27 | A signed-in ChatGPT row with plan usage false reads plan off | survived → AB-B24 |
+| Z28 | A device switch keeps the Console's question | killed: AB-B5 |
+| Z29 | Settings nav rows on the Tab path twice (the implementer's fix undone) | killed: AB-A1, AB-B4, AB-B12 |
+| R1 | An answer from another origin counts | killed: AB-B13 |
+| R2 | Any 2xx body is a success | killed: AB-B14 |
+| R3 | The stamp is the modified time alone | killed: AB-B17 |
+| R4 | 403 means expired | killed: AB-E3's tests, AB-B15, AB-B16 |
+| R5 | A 401 beside a success means expired | killed: `a_sign_in_is_judged_by_status_alone`, AB-B15 |
+| R6 | "Couldn't check" replaces expired for the same credential | killed: AB-E2's test, AB-B14 |
+| R7 | The remembered result ignores the stamp | killed: AB-E4's tests, AB-B17 |
+| R8 | A sign out doesn't forget the provider's result | survived → AB-B27 |
+| R9 | The Console's sign out leaves graff's older file | killed: AB-B19, AB-B21 |
+| R10 | The final "still counted?" check in `sign_out` removed | **equivalent**: every file the listing counts is removed first, so no input reaches the check; it guards a provider added to the listing without its file added to `sign_out` |
+| R11 | The Anthropic CLI's file removed before graff's | killed: AB-B21 |
+| R12 | Listings skip the remembered results | killed: 10 engine tests |
+| R13 | The last inconclusive answer is the reason | survived → AB-B26 |
+| R14 | A timeout means expired | killed: `a_sign_in_is_judged_by_status_alone`, AB-B16 |
+
+### Test corrections (breaker)
+
+- **The three scenes' `{"expectNot": "Signed in"}`** (the disputed step):
+  the intent was "no 'Signed in' chip", but `expectNot` matches any drawn
+  text containing the words and the pinned design draws "Signed in as
+  ops@example.test". `snap.zig` gains `expectExact` and `expectNotExact`
+  (a drawn text equal to the words), with a test (AB-B23); the scenes now
+  say `{"expectNotExact": "Signed in"}`, which asserts exactly the chip's
+  absence, and pass as committed.
+- **`Chatgpt.status` and its four assertions** (removed by the
+  implementer): only the old row called it; nothing else did. What its
+  assertions pinned is covered: the ready and plan-off lines by
+  `every row's status line says what is true`; the plan-off row's controls
+  (Continue with ChatGPT, Use an OpenAI API key, Sign out) had no UI test,
+  now AB-B9; the signed-out line by the same rule test and AB-B9; the
+  no-engine "graff login chatgpt-new" line by AB-U10's "Couldn't check:
+  Engine not connected".
+- **`every_probed_provider_is_judged_the_same_way`** reads the Console's
+  credential through the process environment and sends it to the loopback
+  stand-in; it now skips, as AB-E7 does, when that environment could name
+  a real file. It runs unchanged where none is set (CI).
+- **Q15 changed**: Manage usage shows in the plan note only when the
+  ChatGPT row above has none (AB-B8).

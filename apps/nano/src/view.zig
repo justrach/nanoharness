@@ -140,6 +140,9 @@ pub fn view(a: *App, c: *ui.Context) void {
         a.view.settings_open = was.open;
         a.settings.section = was.section;
     };
+    // Settings › Accounts' sign out that asks first doesn't outlive the
+    // page: another page, or Settings closed by any route, puts it away.
+    if (!a.view.settings_open or a.settings.section != .agents) @import("view_settings_accounts.zig").leave(a);
     // Text breaks into lines where the GPUI app breaks it, with a nanoui
     // that has its rule (justrach/nanoui gpui-wrap).
     if (comptime @hasField(@TypeOf(c.text.*), "wrap_rule")) c.text.wrap_rule = .glyph_positions;

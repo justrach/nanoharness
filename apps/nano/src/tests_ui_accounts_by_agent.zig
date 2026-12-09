@@ -578,3 +578,465 @@ test "accounts by agent ui: no em dashes anywhere on the page" {
         };
     }
 }
+
+// ── The breaker's cases (docs/test-plans/accounts-by-agent.md, AB-B*) ──
+
+/// The engine's held answers, taken out for a test to deliver in its own
+/// order.
+fn takeHeld(h: *Harness) ![][]u8 {
+    const held = try h.a.engine.held.toOwnedSlice(h.a.engine.gpa);
+    h.a.engine.hold = false;
+    return held;
+}
+
+fn deliver(h: *Harness, frame: []u8) !void {
+    try h.a.engine.queued.append(h.a.engine.gpa, frame);
+    h.t.advance(0.2);
+}
+
+fn pressAt(h: *Harness, name: []const u8, comptime how: enum { click, double }) !void {
+    const item = control(h, name) orelse {
+        std.debug.print("no control named: {s}\n", .{name});
+        return error.MissingControl;
+    };
+    const r = h.t.ctx.rects.get(item.id) orelse return error.MissingControl;
+    switch (how) {
+        .click => h.t.click(r.x + r.w / 2, r.y + r.h / 2),
+        .double => h.t.doubleClick(r.x + r.w / 2, r.y + r.h / 2),
+    }
+    h.t.settle(1);
+}
+
+const console_and_xai =
+    \\{"ListHarnesses":[{"id":"graff","name":"graff","enabled":true},{"id":"claude-code","name":"Claude Code","enabled":true}],
+    \\ "ListAgentAccounts":{"accounts":[{"id":"c1","harness":"claude-code","email":"ada@example.test","active":false,"switchable":true},
+    \\   {"id":"c2","harness":"claude-code","email":"bea@example.test","active":true,"switchable":true}],"warnings":[]},
+    \\ "ActivateAgentAccount":{"accounts":[],"warnings":[]},
+    \\ "CodegraffUsage":null,"CodegraffJobs":{"jobs":[]},
+    \\ "ListGraffLogins":[{"id":"anthropic","name":"Anthropic Console","signedIn":true,"account":"ops@example.test"},
+    \\   {"id":"xai","name":"xAI","signedIn":true,"account":"ada@example.test"},
+    \\   {"id":"zai","name":"Z.AI","signedIn":true}],
+    \\ "SignOutGraffLogin":[{"id":"anthropic","name":"Anthropic Console","signedIn":false}]}
+;
+
+// AB-B1: a listing asked for before a sign out lands after its reply.
+test "accounts by agent ui: a listing asked for before a sign out never shows the row signed in again" {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    try connect(&h,
+        \\{"ListHarnesses":[{"id":"graff","name":"graff","enabled":true}],
+        \\ "ListAgentAccounts":{"accounts":[],"warnings":[]},"CodegraffUsage":null,"CodegraffJobs":{"jobs":[]},
+        \\ "ListGraffLogins":[{"id":"xai","name":"xAI","signedIn":true,"account":"ada@example.test"}],
+        \\ "SignOutGraffLogin":[{"id":"xai","name":"xAI","signedIn":false}]}
+    );
+    open(&h);
+    h.t.advance(0.3);
+    // A refresh (probing usage, slow), then Sign out, both waiting.
+    h.a.engine.hold = true;
+    page.load(&h.a, .refresh);
+    h.t.settle(1);
+    try press(&h, "Sign out of xAI");
+    const held = try takeHeld(&h);
+    defer h.a.engine.gpa.free(held);
+    // The sign out's answer first, then the refresh's, read before it.
+    try deliver(&h, held[held.len - 1]);
+    try testing.expect(control(&h, "Sign in to xAI") != null);
+    for (held[0 .. held.len - 1]) |frame| try deliver(&h, frame);
+    try expectText(&h, "Not signed in");
+    try testing.expect(control(&h, "Sign out of xAI") == null);
+    try testing.expect(control(&h, "Sign in to xAI") != null);
+}
+
+// AB-B2: a sign out sent to one device answers after another is shown.
+test "accounts by agent ui: a sign out's answer for the device shown before never lands on the one shown now" {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    try connect(&h,
+        \\{"ListHarnesses":[{"id":"graff","name":"graff","enabled":true}],
+        \\ "ListAgentAccounts":{"accounts":[],"warnings":[]},"CodegraffUsage":null,"CodegraffJobs":{"jobs":[]},
+        \\ "ListGraffLogins":{"$seq":[
+        \\   [{"id":"xai","name":"xAI","signedIn":true,"account":"ada@example.test"}],
+        \\   [{"id":"xai","name":"xAI","signedIn":true,"account":"kit@example.test"},{"id":"zai","name":"Z.AI","signedIn":true}]]},
+        \\ "SignOutGraffLogin":[{"id":"xai","name":"xAI","signedIn":false}]}
+    );
+    open(&h);
+    h.t.advance(0.3);
+    h.a.engine.hold = true;
+    try press(&h, "Sign out of xAI");
+    const held = try takeHeld(&h);
+    defer h.a.engine.gpa.free(held);
+    // "Build box" is shown, and its listing lands.
+    page.signIn(&h.a, "remote", null);
+    h.t.advance(0.3);
+    try expectText(&h, "Signed in as kit@example.test");
+    // The first device's sign out answers now.
+    for (held) |frame| try deliver(&h, frame);
+    try expectText(&h, "Signed in as kit@example.test");
+    try expectText(&h, "Signed in on Build box");
+    try testing.expect(control(&h, "Sign out of xAI") != null);
+    // And Build box's own sign out isn't blocked by the first device's.
+    try press(&h, "Sign out of Z.AI");
+    try testing.expect(std.mem.indexOf(u8, lastSent(&h, "SignOutGraffLogin") orelse return error.NothingSent, "\"provider\":\"zai\"") != null);
+}
+
+// AB-B3: the Console's question doesn't outlive the page.
+test "accounts by agent ui: leaving the page puts the Console's sign out question away" {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    try connect(&h, console_and_xai);
+    open(&h);
+    h.t.advance(0.3);
+    try press(&h, "Sign out of Anthropic Console");
+    try expectText(&h, "Also signs the Anthropic CLI out on this device.");
+    // Another Settings page, then back.
+    h.a.settings.section = .usage;
+    h.t.settle(1);
+    h.a.settings.section = .agents;
+    h.t.settle(1);
+    try testing.expect(!h.t.containsText("Also signs the Anthropic CLI out"));
+    try press(&h, "Sign out of Anthropic Console");
+    try testing.expectEqual(@as(usize, 0), try sentCount(&h, "SignOutGraffLogin"));
+    // Settings closed by any route (not only its Back), then opened again.
+    h.a.view.settings_open = false;
+    h.t.settle(1);
+    open(&h);
+    try testing.expect(!h.t.containsText("Also signs the Anthropic CLI out"));
+    try press(&h, "Sign out of Anthropic Console");
+    try testing.expectEqual(@as(usize, 0), try sentCount(&h, "SignOutGraffLogin"));
+    try expectText(&h, "Also signs the Anthropic CLI out on this device.");
+}
+
+// AB-B4: a double click is one press.
+test "accounts by agent ui: double-clicking the Console's Sign out asks, and sends nothing" {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    try connect(&h, console_and_xai);
+    open(&h);
+    h.t.advance(0.3);
+    try pressAt(&h, "Sign out of Anthropic Console", .double);
+    try testing.expectEqual(@as(usize, 0), try sentCount(&h, "SignOutGraffLogin"));
+    try expectText(&h, "Also signs the Anthropic CLI out on this device.");
+    // Cancel puts it away; nothing sent.
+    try press(&h, "Keep Anthropic Console signed in");
+    try testing.expect(!h.t.containsText("Also signs the Anthropic CLI out"));
+    try testing.expectEqual(@as(usize, 0), try sentCount(&h, "SignOutGraffLogin"));
+    // Keyboard: two separate presses (Return) ask, then sign out.
+    const id = (control(&h, "Sign out of Anthropic Console") orelse return error.MissingControl).id;
+    var steps: usize = 0;
+    while (h.t.ctx.focus != id and steps < 200) : (steps += 1) h.t.key(.tab);
+    try testing.expectEqual(id, h.t.ctx.focus);
+    h.t.key(.enter);
+    h.t.settle(1);
+    try testing.expectEqual(@as(usize, 0), try sentCount(&h, "SignOutGraffLogin"));
+    try expectText(&h, "Also signs the Anthropic CLI out on this device.");
+    h.t.key(.enter);
+    h.t.settle(1);
+    try testing.expectEqual(@as(usize, 1), try sentCount(&h, "SignOutGraffLogin"));
+}
+
+// AB-B5: a press on another row, or another device, answers no question.
+test "accounts by agent ui: a press elsewhere, or another device, puts the Console's question away" {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    try connect(&h, console_and_xai);
+    open(&h);
+    h.t.advance(0.3);
+    // A tool row's Switch in between.
+    try press(&h, "Sign out of Anthropic Console");
+    try press(&h, "Switch to ada@example.test");
+    h.t.advance(0.2);
+    try testing.expect(!h.t.containsText("Also signs the Anthropic CLI out"));
+    try press(&h, "Sign out of Anthropic Console");
+    try testing.expectEqual(@as(usize, 0), try sentCount(&h, "SignOutGraffLogin"));
+    // Shown on this device; then Build box: the warning there names it,
+    // and its first press asks again.
+    page.signIn(&h.a, "remote", null);
+    h.t.advance(0.3);
+    try testing.expect(!h.t.containsText("Also signs the Anthropic CLI out"));
+    try press(&h, "Sign out of Anthropic Console");
+    try testing.expectEqual(@as(usize, 0), try sentCount(&h, "SignOutGraffLogin"));
+    try expectText(&h, "Also signs the Anthropic CLI out on Build box.");
+}
+
+// AB-B6: one sign out at a time, and the others say they're waiting.
+test "accounts by agent ui: while one sign out is in flight every other Sign out says it is unavailable" {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    try connect(&h, console_and_xai);
+    open(&h);
+    h.t.advance(0.3);
+    try testing.expect((control(&h, "Sign out of Z.AI") orelse return error.MissingControl).enabled);
+    h.a.engine.hold = true;
+    try press(&h, "Sign out of xAI");
+    for ([_][]const u8{ "Sign out of xAI", "Sign out of Z.AI", "Sign out of Anthropic Console" }) |name| {
+        const item = control(&h, name) orelse return error.MissingControl;
+        if (item.enabled) std.debug.print("still offered: {s}\n", .{name});
+        try testing.expect(!item.enabled);
+        // Still on the Tab path.
+        try testing.expect(std.mem.indexOfScalar(u64, h.t.ctx.last_focusable_ids.items, item.id) != null);
+    }
+    try press(&h, "Sign out of Z.AI");
+    try testing.expectEqual(@as(usize, 1), try sentCount(&h, "SignOutGraffLogin"));
+    const held = try takeHeld(&h);
+    defer h.a.engine.gpa.free(held);
+    for (held) |frame| try deliver(&h, frame);
+    // Answered (the reply lists the Console alone): nothing waits now.
+    try testing.expect(h.a.view.accounts.busy_graff == null);
+    try testing.expect((control(&h, "Sign in to Anthropic Console") orelse return error.MissingControl).enabled);
+}
+
+// AB-B7: a failed sign out's line follows its row, and goes when untrue.
+test "accounts by agent ui: a failed sign out's line stays with its row, and goes once it is signed out" {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    try connect(&h,
+        \\{"ListHarnesses":[{"id":"graff","name":"graff","enabled":true}],
+        \\ "ListAgentAccounts":{"accounts":[],"warnings":[]},"CodegraffUsage":null,"CodegraffJobs":{"jobs":[]},
+        \\ "ListGraffLogins":[{"id":"xai","name":"xAI","signedIn":true,"account":"ada@example.test"},{"id":"kimi","name":"Kimi","signedIn":false}],
+        \\ "SignOutGraffLogin":{"$err":"Could not sign out of xai: Permission denied (os error 13)"}}
+    );
+    open(&h);
+    h.t.advance(0.3);
+    try press(&h, "Sign out of xAI");
+    h.t.advance(0.3);
+    const line = "Couldn't sign out of xAI: Permission denied (os error 13)";
+    try expectText(&h, line);
+    // The listing again, another provider before it: still under xAI.
+    try give(&h, "setGraffLogins",
+        \\[{"id":"synthetic-cloud","name":"Synthetic Cloud","signedIn":true},{"id":"kimi","name":"Kimi","signedIn":false},
+        \\ {"id":"xai","name":"xAI","signedIn":true,"account":"ada@example.test"}]
+    );
+    try expectText(&h, line);
+    // graff's order: xAI, Kimi, then Synthetic Cloud.
+    try testing.expect(try y(&h, line) > try y(&h, "xAI"));
+    try testing.expect(try y(&h, line) < try y(&h, "Kimi"));
+    // A listing without xAI at all: the failure still says so.
+    try give(&h, "setGraffLogins",
+        \\[{"id":"kimi","name":"Kimi","signedIn":false}]
+    );
+    try expectText(&h, line);
+    // Signed out since (by graff, say): the line would be untrue.
+    try give(&h, "setGraffLogins",
+        \\[{"id":"xai","name":"xAI","signedIn":false},{"id":"kimi","name":"Kimi","signedIn":false}]
+    );
+    try expectNoText(&h, line);
+}
+
+fn countText(h: *Harness, s: []const u8) usize {
+    var n: usize = 0;
+    for (h.t.ctx.nodes.items) |node| switch (node.content) {
+        .text => |tx| if (std.mem.eql(u8, tx.str, s)) {
+            n += 1;
+        },
+        else => {},
+    };
+    return n;
+}
+
+fn countControls(h: *Harness, name: []const u8) usize {
+    var n: usize = 0;
+    for (h.t.ctx.a11y_items.items) |item| if (std.mem.eql(u8, item.label, name)) {
+        n += 1;
+    };
+    return n;
+}
+
+// AB-B8: DESIGN.md rule 3 while the one-time plan note shows.
+test "accounts by agent ui: Manage usage is drawn once while the ChatGPT plan note shows" {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    try shown(&h, all_enabled, two_claude_one_codex, listing);
+    page.replace(h.a.gpa, &h.a.view.accounts.confirmation, "You're using your ChatGPT plan");
+    h.t.settle(1);
+    try expectText(&h, "You're using your ChatGPT plan");
+    try testing.expectEqual(@as(usize, 1), countText(&h, "Manage usage"));
+    try testing.expectEqual(@as(usize, 1), countControls(&h, "Manage ChatGPT usage"));
+    try expectText(&h, "Got it");
+    // The row without it (plan usage off): the note keeps its own.
+    try give(&h, "setGraffLogins",
+        \\[{"id":"chatgpt-new","name":"ChatGPT","signedIn":false,"planUsage":false,"account":"ada@example.test"}]
+    );
+    try testing.expectEqual(@as(usize, 1), countControls(&h, "Manage ChatGPT usage"));
+}
+
+// AB-B9: ChatGPT with plan usage off (what `Chatgpt.status` said before).
+test "accounts by agent ui: ChatGPT with plan usage off says so and offers the plan, a key, or Sign out" {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    try shown(&h, all_enabled, two_claude_one_codex,
+        \\[{"id":"chatgpt-new","name":"ChatGPT","signedIn":false,"planUsage":false,"account":"ada@example.test"}]
+    );
+    try expectText(&h, "Signed in as ada@example.test \u{00b7} plan usage is off");
+    try testing.expect(control(&h, "Continue with ChatGPT") != null);
+    try testing.expect(control(&h, "Use an OpenAI API key") != null);
+    try testing.expect(control(&h, "Sign out of ChatGPT") != null);
+    try expectNoText(&h, "Sign in again");
+    try expectNoText(&h, "Not signed in");
+    // Signed out: one primary, and no plan line.
+    try give(&h, "setGraffLogins",
+        \\[{"id":"chatgpt-new","name":"ChatGPT","signedIn":false}]
+    );
+    try expectText(&h, "Not signed in");
+    try testing.expect(control(&h, "Continue with ChatGPT") != null);
+    try testing.expect(control(&h, "Sign out of ChatGPT") == null);
+    try testing.expect(!h.t.containsText("plan usage is off"));
+}
+
+// AB-B10: an agent off (or missing from the list) never hides a sign-in
+// whose state isn't known.
+test "accounts by agent ui: graff off with a listing that failed still shows why" {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    try shown(&h,
+        \\[{"id":"claude-code","name":"Claude Code","enabled":true}]
+    , two_claude_one_codex, "{}");
+    try expectText(&h, "graff");
+    try expectText(&h, "Couldn't check: Unexpected reply");
+    // Known, and nothing signed in: graff (off, left out of the list) goes.
+    try give(&h, "setGraffLogins",
+        \\[{"id":"xai","name":"xAI","signedIn":false}]
+    );
+    try expectNoText(&h, "graff");
+    // Claude Agent on, graff missing from the list: its row stays reachable.
+    try give(&h, "setGraffLogins",
+        \\[{"id":"claude-agent","name":"Claude Agent","signedIn":true}]
+    );
+    try testing.expect(control(&h, "Turn off Claude Agent") != null);
+}
+
+fn hasUnsafe(text: []const u8) ?[]const u8 {
+    for (text) |b| if (b < 0x20 or b == 0x7f) return "a control character";
+    for ([_][]const u8{ "\u{202E}", "\u{202D}", "\u{2066}", "\u{2067}", "\u{2068}", "\u{2069}", "\u{200B}", "\u{200E}", "\u{200F}", "\u{FEFF}" }) |bad| {
+        if (std.mem.indexOf(u8, text, bad) != null) return "a bidi or invisible character";
+    }
+    return null;
+}
+
+// AB-B11: untrusted names, addresses and reasons.
+test "accounts by agent ui: control, bidi and invisible characters and endless text from the engine are made plain" {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    const long_reason = comptime repeated("no answer ", 600);
+    const long_name = comptime repeated("Synthetic ", 120);
+    const graff_listing = "[{\"id\":\"xai\",\"name\":\"x\\u202eIA\",\"signedIn\":true,\"account\":\"ada\\u0000\\n\\u200b@example.test\\u2066\",\"organization\":\"Synthetic\\r\\nLabs\\u202d\"}," ++
+        "{\"id\":\"zai\",\"name\":\"Z.AI\",\"signedIn\":true,\"checkError\":\"" ++ long_reason ++ "\\u001b[31m\"}," ++
+        "{\"id\":\"synthetic-cloud\",\"name\":\"" ++ long_name ++ "\",\"signedIn\":true}]";
+    try shown(&h, all_enabled,
+        \\{"accounts":[{"id":"c1","harness":"claude-code","email":"bea\u202e@example.test\u0007","active":false,"switchable":true}],"warnings":[]}
+    , graff_listing);
+    for (h.t.ctx.nodes.items) |node| switch (node.content) {
+        .text => |tx| {
+            if (hasUnsafe(tx.str)) |what| std.debug.print("drawn with {s}: {s}\n", .{ what, tx.str });
+            try testing.expect(hasUnsafe(tx.str) == null);
+            try testing.expect(tx.str.len <= 1024);
+        },
+        else => {},
+    };
+    for (h.t.ctx.a11y_items.items) |item| {
+        if (hasUnsafe(item.label)) |what| std.debug.print("named with {s}: {s}\n", .{ what, item.label });
+        try testing.expect(hasUnsafe(item.label) == null);
+    }
+    // Each control still names what it acts on, however long the name.
+    try testing.expect(control(&h, "Sign out of xIA") != null);
+    try testing.expect(control(&h, "Forget bea@example.test") != null);
+    var long_out = false;
+    for (h.t.ctx.a11y_items.items) |item| {
+        if (std.mem.startsWith(u8, item.label, "Sign out of Synthetic Synthetic") and std.mem.endsWith(u8, item.label, "\u{2026}")) long_out = true;
+    }
+    try testing.expect(long_out);
+    // The reason is cut, and still says what it is.
+    var reason_cut = false;
+    for (h.t.ctx.nodes.items) |node| switch (node.content) {
+        .text => |tx| if (std.mem.startsWith(u8, tx.str, "Couldn't check: no answer")) {
+            reason_cut = true;
+            try testing.expect(tx.str.len < 16 + @import("accounts.zig").reason_max + 4);
+        },
+        else => {},
+    };
+    try testing.expect(reason_cut);
+}
+
+// AB-B12: the Settings Tab fix, on every page.
+test "accounts by agent ui: Tab and Shift+Tab visit every Settings page's controls once each" {
+    const Section = @import("settings.zig").Section;
+    for (Section.all) |section| {
+        var h: Harness = undefined;
+        try h.init(false);
+        defer h.deinit();
+        h.t.resize(1200, 1600);
+        @import("view_settings.zig").open(&h.a);
+        h.a.settings.section = section;
+        h.t.settle(1);
+        h.t.settle(1);
+        const ids = try testing.allocator.dupe(u64, h.t.ctx.last_focusable_ids.items);
+        defer testing.allocator.free(ids);
+        // No control is on the Tab path twice (Tab would stop on it).
+        for (ids, 0..) |id, i| if (std.mem.indexOfScalar(u64, ids[i + 1 ..], id) != null) {
+            std.debug.print("{s}: a control is on the Tab path twice ({d} stops)\n", .{ @tagName(section), ids.len });
+            return error.TabStopsTwice;
+        };
+        if (ids.len < 2) continue;
+        // From the first stop, Tab moves every time; Shift+Tab comes back.
+        h.t.ctx.focus = ids[0];
+        var seen: std.ArrayList(u64) = .empty;
+        defer seen.deinit(testing.allocator);
+        try seen.append(testing.allocator, ids[0]);
+        const n = @min(ids.len, 40);
+        for (1..n) |_| {
+            const before = h.t.ctx.focus;
+            h.t.key(.tab);
+            if (h.t.ctx.focus == before) {
+                std.debug.print("{s}: Tab stayed on a stop\n", .{@tagName(section)});
+                return error.TabStayed;
+            }
+            try seen.append(testing.allocator, h.t.ctx.focus);
+        }
+        h.t.ctx.input.shift = true;
+        defer h.t.ctx.input.shift = false;
+        var i = seen.items.len - 1;
+        while (i > 0) : (i -= 1) {
+            h.t.key(.tab);
+            if (h.t.ctx.focus != seen.items[i - 1]) {
+                std.debug.print("{s}: Shift+Tab from stop {d} didn't come back\n", .{ @tagName(section), i });
+                return error.ShiftTabWrong;
+            }
+        }
+    }
+}
+
+/// `s`, `n` times over, at compile time.
+fn repeated(comptime s: []const u8, comptime n: usize) *const [s.len * n]u8 {
+    comptime {
+        @setEvalBranchQuota(100_000);
+        var out: [s.len * n]u8 = undefined;
+        for (0..n) |i| @memcpy(out[i * s.len ..][0..s.len], s);
+        const final = out;
+        return &final;
+    }
+}
+
+// AB-B6b: the page's one-at-a-time rule holds without the view's dimming.
+test "accounts by agent ui: a second sign out asked for while one is in flight is not sent" {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    try connect(&h, console_and_xai);
+    open(&h);
+    h.t.advance(0.3);
+    h.a.engine.hold = true;
+    page.signOutGraff(&h.a, "xai");
+    page.signOutGraff(&h.a, "zai");
+    try testing.expectEqual(@as(usize, 1), try sentCount(&h, "SignOutGraffLogin"));
+    try testing.expectEqualStrings("xai", h.a.view.accounts.busy_graff orelse "(none)");
+}

@@ -128,6 +128,9 @@ pub const Page = struct {
     confirm_sign_out: ?[]u8 = null,
     /// The graff provider whose sign out failed, and why, on its row.
     sign_out_failed: ?[]u8 = null,
+    /// The sign out in flight: only its reply is this page's (not one sent
+    /// to the device shown before).
+    sign_out_call: ?u64 = null,
     sign_out_error: std.ArrayList(u8) = .empty,
     cancelling_job: ?[]u8 = null,
     signing_out: bool = false,
@@ -351,6 +354,7 @@ fn setTarget(a: *App, to: ?[]const u8) void {
     replace(a.gpa, &p.busy_graff, null);
     replace(a.gpa, &p.confirm_sign_out, null);
     replace(a.gpa, &p.sign_out_failed, null);
+    p.sign_out_call = null;
     if (p.graff.arena) |*ar| ar.deinit();
     p.graff = .{ .why = p.graff.why };
     p.agents.clear();
@@ -491,7 +495,10 @@ pub fn signOutGraff(a: *App, provider: []const u8) void {
     replace(a.gpa, &p.busy_graff, provider);
     replace(a.gpa, &p.sign_out_failed, null);
     p.notice.clearRetainingCapacity();
-    a.call("SignOutGraffLogin", .{ .provider = provider, .targetDeviceId = target(a) }, .of(App, a, onSignOutGraff));
+    p.sign_out_call = null;
+    const id = a.engine.call("SignOutGraffLogin", .{ .provider = provider, .targetDeviceId = target(a) }, .of(App, a, onSignOutGraff));
+    // A reply given at once (a failed send) has already cleared busy.
+    if (p.busy_graff != null) p.sign_out_call = id;
 }
 
 /// A failed sign out, said on its own row: "Couldn't sign out of <name>:
@@ -508,15 +515,24 @@ fn signOutFailed(a: *App, provider: []const u8, reason: []const u8) void {
     replace(a.gpa, &p.sign_out_failed, provider);
 }
 
-fn onSignOutGraff(a: *App, _: u64, r: rpc.Reply) void {
+fn onSignOutGraff(a: *App, id: u64, r: rpc.Reply) void {
     const p = &a.view.accounts;
+    // Another device's (shown before this one), or one already answered.
+    if (p.busy_graff == null) return;
+    if (p.sign_out_call) |want| if (want != id) return;
+    p.sign_out_call = null;
     const provider = p.busy_graff;
     p.busy_graff = null;
     defer if (provider) |x| a.gpa.free(x);
     switch (r) {
         .ok => |v| {
             var ar: std.heap.ArenaAllocator = .init(a.gpa);
-            if (accounts.parseGraffLogins(ar.allocator(), v)) |got| p.graff.take(ar, got) else |_| {
+            if (accounts.parseGraffLogins(ar.allocator(), v)) |got| {
+                // A listing asked for before this sign out would show the
+                // row signed in again when it lands: this reply is newer.
+                p.graff.call = null;
+                p.graff.take(ar, got);
+            } else |_| {
                 ar.deinit();
                 if (provider) |x| signOutFailed(a, x, "unexpected reply");
             }
@@ -525,6 +541,13 @@ fn onSignOutGraff(a: *App, _: u64, r: rpc.Reply) void {
         else => {},
     }
     a.redraw();
+}
+
+/// The page is no longer shown (another Settings page, or Settings
+/// closed): a sign out still asking is put away, so coming back never
+/// finds one press from signing out.
+pub fn leave(a: *App) void {
+    replace(a.gpa, &a.view.accounts.confirm_sign_out, null);
 }
 
 /// Escape closes the sign-in dialog (cancelling it), else the device list.
@@ -851,8 +874,14 @@ fn providerSections(c: *ui.Context, a: *App, k: theme.Colors, now: i64) void {
             for (s.accounts) |acc| if (accounts.isOf(acc, pv.harness)) {
                 ui.key(c, c.print("account-{s}", .{acc.id}));
                 switch (rows.accountRow(c, k, acc, first, eqOpt(p.busy_account, acc.id), now)) {
-                    .switch_to => accountAction(a, "ActivateAgentAccount", acc),
-                    .forget => accountAction(a, "ForgetAgentAccount", acc),
+                    .switch_to => {
+                        replace(a.gpa, &p.confirm_sign_out, null);
+                        accountAction(a, "ActivateAgentAccount", acc);
+                    },
+                    .forget => {
+                        replace(a.gpa, &p.confirm_sign_out, null);
+                        accountAction(a, "ForgetAgentAccount", acc);
+                    },
                     .none => {},
                 }
                 first = false;

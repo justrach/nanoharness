@@ -114,7 +114,7 @@ pub(crate) async fn list_with_usage(
 struct Probe {
     snap: Option<UsageSnapshot>,
     outcomes: Vec<ProbeOutcome>,
-    stamp: Option<std::time::SystemTime>,
+    stamp: Option<Stamp>,
 }
 
 fn apply_snapshot(row: &mut GraffLoginProvider, snap: UsageSnapshot) {
@@ -480,14 +480,22 @@ pub(crate) fn parse_grok_billing(body: &serde_json::Value) -> Option<UsageSnapsh
 /// What one usage or status probe for a graff sign-in heard back.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ProbeOutcome {
-    /// The provider answered with this HTTP status.
+    /// The provider answered with this HTTP status (on success, with a body
+    /// it could read).
     Status(u16),
     /// No answer before the client's timeout.
     TimedOut,
     /// No answer at all (connection refused, DNS, TLS), with the client's
-    /// reason. The reason is for logs; the row never shows it.
-    #[allow(dead_code)] // kept for logs and tests; the row never reads it
+    /// reason. The reason can hold the request's address: it is never shown
+    /// or logged, and no reason a row shows is made from it.
+    #[allow(dead_code)] // kept for debugging in tests; the row never reads it
     Unreachable(String),
+    /// A success whose body isn't the provider's answer (a page, a portal's
+    /// sign-in form, an error object): says nothing about the sign-in.
+    Unreadable,
+    /// Redirected, and answered from another origin, which never saw the
+    /// credential (the client drops it there): says nothing about it.
+    Elsewhere,
 }
 
 impl ProbeOutcome {
@@ -517,11 +525,13 @@ pub(crate) enum SignInCheck {
 }
 
 /// Judge a provider's probes by HTTP status alone, never by provider or
-/// model names: any success is `Valid`; else any 401 is `NeedsSignIn`; else
-/// the first inconclusive outcome is `CouldntCheck` ("no answer in time",
-/// "couldn't reach the provider", "the provider answered <status>"); no
-/// outcomes is `NotChecked`. A 403, 404, 429 or 5xx is not a refusal of
-/// the sign-in.
+/// model names: any success is `Valid`; else any 401 from the provider
+/// itself is `NeedsSignIn`; else the first inconclusive outcome is
+/// `CouldntCheck` ("no answer in time", "couldn't reach the provider", "the
+/// provider answered <status>", "the provider's answer couldn't be read",
+/// "the provider sent the check elsewhere"); no outcomes is `NotChecked`.
+/// A 403, 404, 429 or 5xx is not a refusal of the sign-in. Every reason is
+/// one of these few words: never an address, a header or a token.
 pub(crate) fn sign_in_check(outcomes: &[ProbeOutcome]) -> SignInCheck {
     const UNAUTHORIZED: u16 = 401;
     if outcomes
@@ -542,15 +552,56 @@ pub(crate) fn sign_in_check(outcomes: &[ProbeOutcome]) -> SignInCheck {
         Some(ProbeOutcome::Status(code)) => {
             SignInCheck::CouldntCheck(format!("the provider answered {code}"))
         }
+        Some(ProbeOutcome::Unreadable) => {
+            SignInCheck::CouldntCheck("the provider's answer couldn't be read".into())
+        }
+        Some(ProbeOutcome::Elsewhere) => {
+            SignInCheck::CouldntCheck("the provider sent the check elsewhere".into())
+        }
+    }
+}
+
+/// A credential as the listing last saw it: its modified time, length and
+/// file identity. graff writes a sign-in to a new file and renames it into
+/// place, so a new sign-in changes the identity even when the clock (or a
+/// coarse file system) gives it the same time as the one before.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Stamp {
+    modified: std::time::SystemTime,
+    len: u64,
+    file: u64,
+}
+
+impl From<std::time::SystemTime> for Stamp {
+    fn from(modified: std::time::SystemTime) -> Self {
+        Stamp {
+            modified,
+            len: 0,
+            file: 0,
+        }
+    }
+}
+
+impl Stamp {
+    fn of(meta: &std::fs::Metadata) -> Option<Self> {
+        #[cfg(unix)]
+        let file = std::os::unix::fs::MetadataExt::ino(meta);
+        #[cfg(not(unix))]
+        let file = 0;
+        Some(Stamp {
+            modified: meta.modified().ok()?,
+            len: meta.len(),
+            file,
+        })
     }
 }
 
 /// What the engine remembers about each provider's sign-in between
-/// listings, keyed by provider id and the credential's stamp (its modified
-/// time, [`credential_stamp`]) when it was checked.
+/// listings, keyed by provider id and the credential's [`Stamp`] when it
+/// was checked.
 #[derive(Debug, Default)]
 pub(crate) struct SignInChecks {
-    seen: std::collections::HashMap<String, (Option<std::time::SystemTime>, SignInCheck)>,
+    seen: std::collections::HashMap<String, (Option<Stamp>, SignInCheck)>,
 }
 
 impl SignInChecks {
@@ -560,9 +611,10 @@ impl SignInChecks {
     pub(crate) fn record(
         &mut self,
         provider: &str,
-        stamp: Option<std::time::SystemTime>,
+        stamp: Option<impl Into<Stamp>>,
         check: SignInCheck,
     ) {
+        let stamp = stamp.map(Into::into);
         match check {
             SignInCheck::NotChecked => {}
             SignInCheck::CouldntCheck(_)
@@ -586,8 +638,9 @@ impl SignInChecks {
     pub(crate) fn shown(
         &self,
         provider: &str,
-        stamp: Option<std::time::SystemTime>,
+        stamp: Option<impl Into<Stamp>>,
     ) -> (bool, Option<String>) {
+        let stamp = stamp.map(Into::into);
         match self.seen.get(provider) {
             Some((at, check)) if *at == stamp => match check {
                 SignInCheck::NeedsSignIn => (true, None),
@@ -600,11 +653,9 @@ impl SignInChecks {
 }
 
 /// The credential the listing counts for `provider` (the Console's older
-/// file included), as its modified time: a new sign-in changes it.
-fn credential_stamp(home: &std::path::Path, provider: &str) -> Option<std::time::SystemTime> {
-    std::fs::metadata(graff_logins::existing_credential_path(home, provider)?)
-        .and_then(|meta| meta.modified())
-        .ok()
+/// file included), as its [`Stamp`]: a new sign-in changes it.
+fn credential_stamp(home: &std::path::Path, provider: &str) -> Option<Stamp> {
+    Stamp::of(&std::fs::metadata(graff_logins::existing_credential_path(home, provider)?).ok()?)
 }
 
 /// Every signed-in row says what the last check of its credential found.
@@ -618,17 +669,34 @@ pub(crate) fn apply_checks(accounts: &AgentAccounts, rows: &mut [GraffLoginProvi
     }
 }
 
-/// A GET's status (and body, on success), or why there was no answer.
+/// A GET's status (and body, on success), or why there was no answer. A
+/// success counts only with a JSON object that isn't an error; an answer
+/// from another origin than the one asked (after a redirect) counts as
+/// nothing, whatever its status.
 async fn get_json(req: reqwest::RequestBuilder) -> (ProbeOutcome, Option<serde_json::Value>) {
-    match req.send().await {
+    let (client, built) = req.build_split();
+    let request = match built {
+        Ok(request) => request,
+        Err(err) => return (ProbeOutcome::of_error(&err), None),
+    };
+    let asked = request.url().origin();
+    match client.execute(request).await {
         Ok(res) => {
+            if res.url().origin() != asked {
+                return (ProbeOutcome::Elsewhere, None);
+            }
             let status = res.status();
-            let body = if status.is_success() {
-                res.json().await.ok()
-            } else {
-                None
-            };
-            (ProbeOutcome::Status(status.as_u16()), body)
+            if !status.is_success() {
+                return (ProbeOutcome::Status(status.as_u16()), None);
+            }
+            match res.json::<serde_json::Value>().await {
+                Ok(body) if body.is_object() && body.get("error").is_none() => {
+                    (ProbeOutcome::Status(status.as_u16()), Some(body))
+                }
+                Ok(_) => (ProbeOutcome::Unreadable, None),
+                Err(err) if err.is_timeout() => (ProbeOutcome::TimedOut, None),
+                Err(_) => (ProbeOutcome::Unreadable, None),
+            }
         }
         Err(err) => (ProbeOutcome::of_error(&err), None),
     }
@@ -1039,6 +1107,12 @@ mod tests {
     async fn every_probed_provider_is_judged_the_same_way() {
         // AB-E6: ChatGPT (two endpoints), the Console (usage and profile)
         // and xAI all read a 401 the same way: by status, not by name.
+        if console_env_is_set() {
+            // The Console's path would come from this environment: never
+            // read (or send to the stand-in) a real credential.
+            eprintln!("skipped: the Console path depends on this environment");
+            return;
+        }
         let status = Arc::new(std::sync::atomic::AtomicU16::new(401));
         let base = status_server(status).await;
         ENDPOINT_OVERRIDE.with(|url| *url.borrow_mut() = Some(base));
@@ -1062,6 +1136,316 @@ mod tests {
         for id in ["kimi", "zai", "claude-agent"] {
             assert!(!row(&rows, id).needs_sign_in, "{id}");
         }
+    }
+
+    // ── accounts-by-agent, the breaker's cases ──────────────────────────
+
+    /// A stand-in that answers every request with `reply` (status line,
+    /// headers and body as written), read afresh for each request.
+    async fn raw_server(reply: Arc<std::sync::Mutex<String>>) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let (mut req, mut buf) = (Vec::new(), [0u8; 4096]);
+                while !req.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match stream.read(&mut buf).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => req.extend_from_slice(&buf[..n]),
+                    }
+                }
+                let text = reply.lock().unwrap().clone();
+                let _ = stream.write_all(text.as_bytes()).await;
+            }
+        });
+        base
+    }
+
+    /// The Console's path comes from the process environment; with any of
+    /// these set it could name a real file, so a test that signs the Console
+    /// in or probes it skips instead.
+    fn console_env_is_set() -> bool {
+        [
+            "ANTHROPIC_CONFIG_DIR",
+            "ANTHROPIC_PROFILE",
+            "XDG_CONFIG_HOME",
+            "APPDATA",
+        ]
+        .iter()
+        .any(|name| std::env::var_os(name).is_some_and(|v| !v.is_empty()))
+    }
+
+    fn http_reply(status: &str, content_type: &str, body: &str) -> String {
+        format!(
+            "HTTP/1.1 {status}\r\ncontent-type: {content_type}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        )
+    }
+
+    #[test]
+    fn only_the_providers_own_refusal_means_expired() {
+        use ProbeOutcome::*;
+        use SignInCheck::*;
+        // A redirect answered somewhere else: that host never saw the
+        // credential, so its 401 (or anything) says nothing.
+        assert_eq!(
+            sign_in_check(&[Elsewhere]),
+            CouldntCheck("the provider sent the check elsewhere".into())
+        );
+        // A success that isn't the provider's answer (a page, a portal).
+        assert_eq!(
+            sign_in_check(&[Unreadable]),
+            CouldntCheck("the provider's answer couldn't be read".into())
+        );
+        // The provider's own 401 still counts beside them; a real success
+        // from another endpoint still wins.
+        assert_eq!(sign_in_check(&[Unreadable, Status(401)]), NeedsSignIn);
+        assert_eq!(sign_in_check(&[Elsewhere, Status(401)]), NeedsSignIn);
+        assert_eq!(sign_in_check(&[Unreadable, Status(200)]), Valid);
+        assert_eq!(sign_in_check(&[Status(401), Status(204)]), Valid);
+        // Every 1xx to 5xx other than 401 and 2xx: never expired.
+        for code in (100u16..600).filter(|c| *c != 401 && !(200..300).contains(c)) {
+            assert!(
+                matches!(sign_in_check(&[Status(code)]), CouldntCheck(_)),
+                "{code}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_first_inconclusive_answer_is_the_reason() {
+        use ProbeOutcome::*;
+        // ChatGPT's two endpoints: the first one's answer is the reason.
+        assert_eq!(
+            sign_in_check(&[Status(404), TimedOut]),
+            SignInCheck::CouldntCheck("the provider answered 404".into())
+        );
+        assert_eq!(
+            sign_in_check(&[TimedOut, Status(503)]),
+            SignInCheck::CouldntCheck("no answer in time".into())
+        );
+    }
+
+    #[tokio::test]
+    async fn a_sign_out_forgets_what_was_recorded_for_that_provider() {
+        let status = Arc::new(std::sync::atomic::AtomicU16::new(401));
+        let base = status_server(status).await;
+        ENDPOINT_OVERRIDE.with(|url| *url.borrow_mut() = Some(base));
+        let dir = tempfile::tempdir().unwrap();
+        sign_in_xai(dir.path());
+        let accounts = AgentAccounts::new(test_config(dir.path()));
+        assert!(row(&list_with_usage(&accounts, true).await, "xai").needs_sign_in);
+        let stamp = credential_stamp(dir.path(), "xai");
+        assert_eq!(
+            lock(accounts.sign_in_checks()).shown("xai", stamp),
+            (true, None)
+        );
+        accounts.sign_out_graff_login("xai").await.unwrap();
+        // Nothing is left that a credential restored as it was (same time,
+        // size and, where the file system has none, identity) could show.
+        assert_eq!(
+            lock(accounts.sign_in_checks()).shown("xai", stamp),
+            (false, None)
+        );
+    }
+
+    #[test]
+    fn a_couldnt_check_reason_never_carries_an_address_or_a_token() {
+        use ProbeOutcome::*;
+        let secret = "https://provider.example.test/v1/usage?token=synthetic-secret&format=credits";
+        let outcomes = [
+            TimedOut,
+            Unreachable(format!(
+                "error sending request for url ({secret}): dns error"
+            )),
+            Unreachable(format!("invalid peer certificate for {secret}")),
+            Unreadable,
+            Elsewhere,
+            Status(0),
+            Status(403),
+            Status(65535),
+        ];
+        for outcome in outcomes {
+            let SignInCheck::CouldntCheck(why) = sign_in_check(&[outcome.clone()]) else {
+                panic!("{outcome:?} is not couldn't check");
+            };
+            assert!(why.len() <= 48, "{why}");
+            for bad in [
+                "http",
+                "://",
+                "?",
+                "=",
+                "token",
+                "synthetic-secret",
+                "example",
+            ] {
+                assert!(!why.contains(bad), "{why} holds {bad}");
+            }
+            assert!(why.chars().all(|c| !c.is_control()), "{why}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_page_answering_200_is_not_a_good_sign_in() {
+        // A captive portal or a sign-in page answering the probe with 200
+        // and HTML (or the provider's own error object) must not say the
+        // sign-in works, and must not clear an expired one.
+        let reply = Arc::new(std::sync::Mutex::new(http_reply(
+            "401 Unauthorized",
+            "application/json",
+            "",
+        )));
+        let base = raw_server(reply.clone()).await;
+        ENDPOINT_OVERRIDE.with(|url| *url.borrow_mut() = Some(base));
+        let dir = tempfile::tempdir().unwrap();
+        sign_in_xai(dir.path());
+        let accounts = AgentAccounts::new(test_config(dir.path()));
+        assert!(row(&list_with_usage(&accounts, true).await, "xai").needs_sign_in);
+
+        for body in [
+            ("text/html", "<html><body>Sign in to continue</body></html>"),
+            (
+                "application/json",
+                r#"{"error":{"message":"session expired"}}"#,
+            ),
+            ("application/json", r#"["not", "an", "answer"]"#),
+        ] {
+            *reply.lock().unwrap() = http_reply("200 OK", body.0, body.1);
+            expire_cache(&accounts);
+            let xai = row(&list_with_usage(&accounts, true).await, "xai");
+            assert!(xai.needs_sign_in, "{} cleared an expired sign-in", body.1);
+        }
+
+        // With no refusal before it, the same page is "couldn't check".
+        let fresh = tempfile::tempdir().unwrap();
+        sign_in_xai(fresh.path());
+        let accounts = AgentAccounts::new(test_config(fresh.path()));
+        *reply.lock().unwrap() = http_reply(
+            "200 OK",
+            "text/html",
+            "<html><body>Sign in to continue</body></html>",
+        );
+        let xai = row(&list_with_usage(&accounts, true).await, "xai");
+        assert!(!xai.needs_sign_in);
+        assert_eq!(
+            xai.check_error.as_deref(),
+            Some("the provider's answer couldn't be read")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_refusal_from_where_a_redirect_lands_is_not_the_providers() {
+        // The provider's address redirects to another origin, which answers
+        // 401: the client never sent it the credential, so it can't judge it.
+        let portal = Arc::new(std::sync::Mutex::new(http_reply(
+            "401 Unauthorized",
+            "application/json",
+            "",
+        )));
+        let elsewhere = raw_server(portal).await;
+        let redirect = Arc::new(std::sync::Mutex::new(format!(
+            "HTTP/1.1 302 Found\r\nlocation: {elsewhere}/login?next=usage\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+        )));
+        let base = raw_server(redirect).await;
+        ENDPOINT_OVERRIDE.with(|url| *url.borrow_mut() = Some(base));
+        let dir = tempfile::tempdir().unwrap();
+        sign_in_xai(dir.path());
+        let accounts = AgentAccounts::new(test_config(dir.path()));
+        let xai = row(&list_with_usage(&accounts, true).await, "xai");
+        assert!(xai.signed_in);
+        assert!(!xai.needs_sign_in, "a 401 from elsewhere is not expired");
+        assert_eq!(
+            xai.check_error.as_deref(),
+            Some("the provider sent the check elsewhere")
+        );
+    }
+
+    /// Replace xAI's credential as graff does (a new file renamed into
+    /// place), with `modified` as its time.
+    fn replace_xai(home: &std::path::Path, contents: &str, modified: std::time::SystemTime) {
+        let path = credential_path(home, "xai").unwrap();
+        let next = path.with_extension("json.next");
+        std::fs::write(&next, contents).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&next)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+        std::fs::rename(&next, &path).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_new_sign_in_clears_expired_even_at_the_same_time_or_an_earlier_one() {
+        let status = Arc::new(std::sync::atomic::AtomicU16::new(401));
+        let base = status_server(status).await;
+        ENDPOINT_OVERRIDE.with(|url| *url.borrow_mut() = Some(base));
+        let dir = tempfile::tempdir().unwrap();
+        sign_in_xai(dir.path());
+        let path = credential_path(dir.path(), "xai").unwrap();
+        let first = std::fs::metadata(&path).unwrap().modified().unwrap();
+        let accounts = AgentAccounts::new(test_config(dir.path()));
+        assert!(row(&list_with_usage(&accounts, true).await, "xai").needs_sign_in);
+
+        // Signed in again within the clock's (or file system's) granularity:
+        // the same modified time, a new file.
+        replace_xai(
+            dir.path(),
+            r#"{"email":"ada@example.test","access_token":"synthetic-xai-2"}"#,
+            first,
+        );
+        let again = row(&list_with_usage(&accounts, false).await, "xai");
+        assert!(again.signed_in && !again.needs_sign_in, "the same time");
+        // A forced listing inside the cache's minute doesn't bring it back.
+        let forced = row(&list_with_usage(&accounts, true).await, "xai");
+        assert!(!forced.needs_sign_in, "the cache's minute");
+
+        // Refused again, then signed in with the clock set back.
+        expire_cache(&accounts);
+        assert!(row(&list_with_usage(&accounts, true).await, "xai").needs_sign_in);
+        replace_xai(
+            dir.path(),
+            r#"{"email":"ada@example.test","access_token":"synthetic-xai-3"}"#,
+            first - std::time::Duration::from_secs(3600),
+        );
+        let back = row(&list_with_usage(&accounts, false).await, "xai");
+        assert!(back.signed_in && !back.needs_sign_in, "the clock set back");
+    }
+
+    #[tokio::test]
+    async fn a_sign_out_reply_keeps_every_other_rows_state() {
+        if console_env_is_set() {
+            eprintln!("skipped: the Console path depends on this environment");
+            return;
+        }
+        let status = Arc::new(std::sync::atomic::AtomicU16::new(401));
+        let base = status_server(status).await;
+        ENDPOINT_OVERRIDE.with(|url| *url.borrow_mut() = Some(base));
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        sign_in_xai(home);
+        write_json(
+            credential_path(home, "kimi").unwrap(),
+            serde_json::json!({"email":"kit@example.test","access_token":"synthetic-kimi"}),
+        );
+        write_json(
+            home.join(".anthropic/credentials/graff-oauth.json"),
+            serde_json::json!({"access_token":"synthetic-ant"}),
+        );
+        let accounts = AgentAccounts::new(test_config(home));
+        let before = list_with_usage(&accounts, true).await;
+        assert!(row(&before, "xai").needs_sign_in && row(&before, "anthropic").needs_sign_in);
+        let after = accounts.sign_out_graff_login("kimi").await.unwrap();
+        assert!(!row(&after, "kimi").signed_in);
+        // The others say what they said: still expired, still signed in.
+        for id in ["xai", "anthropic"] {
+            let r = row(&after, id);
+            assert!(r.signed_in && r.needs_sign_in, "{id}");
+        }
+        // And signing out of an expired one leaves the other expired.
+        let after = accounts.sign_out_graff_login("xai").await.unwrap();
+        assert!(!row(&after, "xai").signed_in && !row(&after, "xai").needs_sign_in);
+        assert!(row(&after, "anthropic").needs_sign_in);
     }
 
     #[test]

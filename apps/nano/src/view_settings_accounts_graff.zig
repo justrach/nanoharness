@@ -46,6 +46,10 @@ fn graffRow(
 ) rows.Pressed {
     const p = &a.view.accounts;
     const busy = page.eqOpt(p.busy_graff, g.id);
+    // One sign out at a time: while any is in flight, every row's Sign out
+    // (Turn off) is dimmed and says so to assistive technology, rather than
+    // taking a press that would do nothing.
+    const blocked = p.busy_graff != null;
     const live = state == .signed_in or state == .couldnt_check;
     const has_meters = live and g.usage_windows.len > 0;
     // The plan is the only chip a graff row carries.
@@ -91,38 +95,41 @@ fn graffRow(
         const right = ui.div(c).column().itemsEnd().justifyBetween().gap(8);
         defer right.end();
         if (plan) |pl| rows.badge(c, k, pl);
-        out = rows.words(c, k, ctl, g.name, busy);
+        out = rows.words(c, k, ctl, g.name, busy, blocked);
     } else {
         const right = ui.div(c).row().gap(8).itemsCenter();
         defer right.end();
         if (plan) |pl| rows.badge(c, k, pl);
-        out = rows.words(c, k, ctl, g.name, busy);
+        out = rows.words(c, k, ctl, g.name, busy, blocked);
     }
     return out;
 }
 
-/// What a press on row `g` does.
-fn act(a: *App, g: accounts.GraffLogin, ctl: accounts.Controls, pressed: rows.Pressed) void {
+/// What a press on row `g` does. `repeat` is the second click of a double
+/// click, which never answers the question the first one asked.
+fn act(a: *App, g: accounts.GraffLogin, ctl: accounts.Controls, pressed: rows.Pressed, repeat: bool) void {
     const p = &a.view.accounts;
+    if (pressed == .none) return;
+    const asked = page.eqOpt(p.confirm_sign_out, g.id);
+    // Any press puts a question still waiting away, this row's included,
+    // unless the press answers it.
+    page.replace(a.gpa, &p.confirm_sign_out, null);
     switch (pressed) {
         .none => {},
         // Sign in, Sign in again, Continue with ChatGPT, Turn on, and Sign
         // in to Claude Code: graff's own sign-in for this provider (Claude
         // Agent's signs Claude Code in first, then turns it on).
-        .primary => {
-            page.replace(a.gpa, &p.confirm_sign_out, null);
-            login.begin(a, .graff, g.id);
-        },
+        .primary => login.begin(a, .graff, g.id),
         .quiet => |label| {
             if (std.mem.eql(u8, label, "Manage usage")) {
                 _ = nanoui.shell.openUrl(manage_usage_url);
             } else if (std.mem.eql(u8, label, "Use an API key")) {
                 _ = nanoui.shell.openUrl(api_keys_url);
-            } else if (ctl.asks_first and !page.eqOpt(p.confirm_sign_out, g.id)) {
-                // Asked first: the line under the row says what else it does.
+            } else if (ctl.asks_first and (!asked or repeat)) {
+                // Asked first: the line under the row says what else it
+                // does, until a separate press answers it.
                 page.replace(a.gpa, &p.confirm_sign_out, g.id);
             } else {
-                page.replace(a.gpa, &p.confirm_sign_out, null);
                 page.signOutGraff(a, g.id);
             }
         },
@@ -135,7 +142,10 @@ pub fn group(c: *ui.Context, a: *App, k: theme.Colors, now_ms: i64) void {
     const p = &a.view.accounts;
     const listing = p.graff.get();
     const snap = p.snapshot.get();
-    if (!accounts.groupShown(.graff, page.agentEnabled(a, .graff), accounts.hasLogin(.graff, snap, listing))) return;
+    // A listing that failed can't say there's no sign-in here: the group
+    // shows its reason rather than hiding one that may be live.
+    const unknown = p.graff.phase == .failed;
+    if (!unknown and !accounts.groupShown(.graff, page.agentEnabled(a, .graff), accounts.hasLogin(.graff, snap, listing))) return;
     ui.key(c, "accounts-group-graff");
     set.space(c, 24);
     {
@@ -154,6 +164,7 @@ pub fn group(c: *ui.Context, a: *App, k: theme.Colors, now_ms: i64) void {
             const cc_in = accounts.claudeCodeSignedIn(snap);
             const device = page.deviceName(a);
             var first = true;
+            var failed_shown = false;
             for (accounts.graffOrder(c.alloc(), p.graff.value)) |g| {
                 ui.key(c, c.print("graff-login-{s}", .{g.id}));
                 const state = accounts.signInState(g, cc_in);
@@ -161,18 +172,28 @@ pub fn group(c: *ui.Context, a: *App, k: theme.Colors, now_ms: i64) void {
                 var buf: [512]u8 = undefined;
                 const status = c.print("{s}", .{accounts.statusLine(&buf, g, state, .{ .claude_code_who = who, .device = device })});
                 const ctl = accounts.controls(g.id, state);
-                act(a, g, ctl, graffRow(c, a, k, first, g, state, status, ctl, now_ms));
+                const pressed = graffRow(c, a, k, first, g, state, status, ctl, now_ms);
+                act(a, g, ctl, pressed, c.input.released and c.input.click_count >= 2);
                 first = false;
-                notes(c, a, k, g);
-                if (std.mem.eql(u8, g.id, "chatgpt-new")) planNote(c, a, k);
+                failed_shown = notes(c, a, k, g, state) or failed_shown;
+                if (std.mem.eql(u8, g.id, "chatgpt-new")) planNote(c, a, k, hasManageUsage(ctl));
             }
+            // A sign out that failed for a row the listing no longer has
+            // still says so, at the end, rather than not at all.
+            if (!failed_shown and p.sign_out_failed != null) rows.rowNote(c, k, p.sign_out_error.items, .danger);
         },
     }
 }
 
+fn hasManageUsage(ctl: accounts.Controls) bool {
+    for (ctl.quiet) |q| if (std.mem.eql(u8, q, "Manage usage")) return true;
+    return false;
+}
+
 /// Under row `g`: the Console's sign out asking first, or why its sign out
-/// failed.
-fn notes(c: *ui.Context, a: *App, k: theme.Colors, g: accounts.GraffLogin) void {
+/// failed (while the row is still signed in: a listing that has it signed
+/// out since makes that line untrue). True when the failure was drawn.
+fn notes(c: *ui.Context, a: *App, k: theme.Colors, g: accounts.GraffLogin, state: accounts.SignInState) bool {
     const p = &a.view.accounts;
     if (page.eqOpt(p.confirm_sign_out, g.id)) {
         var buf: [160]u8 = undefined;
@@ -191,17 +212,22 @@ fn notes(c: *ui.Context, a: *App, k: theme.Colors, g: accounts.GraffLogin) void 
             if (rows.word(c, k, "Cancel", name, false, false)) page.replace(a.gpa, &p.confirm_sign_out, null);
         }
     }
-    if (page.eqOpt(p.sign_out_failed, g.id)) rows.rowNote(c, k, p.sign_out_error.items, .danger);
+    if (!page.eqOpt(p.sign_out_failed, g.id)) return false;
+    if (state == .not_signed_in) return true;
+    rows.rowNote(c, k, p.sign_out_error.items, .danger);
+    return true;
 }
 
-/// "You're using your ChatGPT plan", once, under ChatGPT until Got it.
-fn planNote(c: *ui.Context, a: *App, k: theme.Colors) void {
+/// "You're using your ChatGPT plan", once, under ChatGPT until Got it. Its
+/// Manage usage shows only when the ChatGPT row above it has none: one
+/// action, one control.
+fn planNote(c: *ui.Context, a: *App, k: theme.Colors, row_manages: bool) void {
     const p = &a.view.accounts;
     const text = p.confirmation orelse return;
     rows.line(c, k);
     const r = ui.div(c).row().wFull().px(20).py(12).gap(12).itemsCenter();
     defer r.end();
-    const links_w = rows.wordW(c, "Manage usage", false) + 4 + rows.wordW(c, "Got it", false);
+    const links_w = (if (row_manages) 0 else rows.wordW(c, "Manage usage", false) + 4) + rows.wordW(c, "Got it", false);
     const w = rows.rowInner() - 12 - links_w;
     {
         const col = ui.div(c).column().grow().w(0);
@@ -214,6 +240,6 @@ fn planNote(c: *ui.Context, a: *App, k: theme.Colors) void {
     }
     const acts = ui.div(c).row().gap(4).itemsCenter();
     defer acts.end();
-    if (rows.word(c, k, "Manage usage", "Manage ChatGPT usage", false, false)) _ = nanoui.shell.openUrl(manage_usage_url);
+    if (!row_manages and rows.word(c, k, "Manage usage", "Manage ChatGPT usage", false, false)) _ = nanoui.shell.openUrl(manage_usage_url);
     if (rows.word(c, k, "Got it", "Dismiss the ChatGPT plan note", false, false)) page.replace(a.gpa, &p.confirmation, null);
 }

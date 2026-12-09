@@ -177,7 +177,7 @@
    "expectNot": "Continue with ChatGPT"
   },
   {
-   "expectNot": "Signed in"
+   "expectNotExact": "Signed in"
   },
   {
    "expectNot": "Active"
