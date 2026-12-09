@@ -136,7 +136,8 @@ pub const Browser = struct {
         @import("text_buffer.zig").deinit(&b.title);
         @import("text_buffer.zig").deinit(&b.notice);
         if (comptime builtin.os.tag == .macos) if (b.native) |n| n.destroy();
-        if (b.mcp_app) |s| s.destroy();
+        // The app hears its teardown; its web view may wait for the answer.
+        if (b.mcp_app) |s| s.close();
         const gpa = b.app.gpa;
         if (b.artifact_id) |aid| gpa.free(aid);
         if (b.frame_url) |furl| gpa.free(furl);
@@ -574,9 +575,19 @@ pub fn syncNative(a: *App, c: *nanoui.ui.Context) void {
             // Mounted only once its HTML is in: until then the panel draws
             // the loading text or the error, never an empty web view.
             if (visible and s.readyToShow()) {
-                if (c.rects.get(b.body_node)) |rect| {
-                    if (rect.w > 0 and rect.h > 0 and !overlayCovers(c, rect)) {
-                        s.mount(nanoui.objc.msg(nanoui.objc.Object, window.nswindow, "contentView", .{}), rect);
+                if (c.rects.get(b.body_node)) |body| {
+                    // Inside the border the app asked for (A7).
+                    const rect = if (@import("mcp_app_policy.zig").frameFor(s.prefers_border).border)
+                        nanoui.ui.Rect{ .x = body.x + 1, .y = body.y + 1, .w = body.w - 2, .h = body.h - 2 }
+                    else
+                        body;
+                    if (rect.w > 0 and rect.h > 0) {
+                        // Covered: hidden (no input reaches it), with its
+                        // still image drawn in its place (A4).
+                        const covered = overlayCovers(c, rect);
+                        if (covered != s.covered) c.changed = true;
+                        s.setCovered(covered);
+                        if (!covered) s.mount(nanoui.objc.msg(nanoui.objc.Object, window.nswindow, "contentView", .{}), rect);
                         continue;
                     }
                 } else c.changed = true;

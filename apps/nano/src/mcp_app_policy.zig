@@ -4,9 +4,9 @@
 //! The plan is `docs/test-plans/mcp-apps-real-apps.md`; each rule names its
 //! row there.
 //!
-//! STUBS: every function below returns a wrong answer on purpose until the
-//! implementer replaces it. The tests that pin each one are listed in the
-//! plan. Nothing here is wired into the app yet.
+//! `app_mcp_apps.zig` (the session), `mcp_app_host.zig` (the frame's policy
+//! and shell), `view_browser.zig` (the panel) and the engine
+//! (`crates/engine/src/mcp_apps.rs`) apply them.
 const std = @import("std");
 const json = std.json;
 const nanoui = @import("nanoui");
@@ -30,12 +30,57 @@ pub const max_origin_len: usize = "https://".len + 253 + ":65535".len;
 /// fragment, userinfo, a trailing dot, non-ASCII, an IP literal in any
 /// spelling, `localhost` and `*.localhost`, a host whose last label isn't
 /// alphabetic or punycode, and anything over `max_origin_len`.
+///
+/// Loopback, private-network, link-local and local-only names are refused
+/// outright (Q1): an app's frame never reaches this computer or its network
+/// by a name the person was shown. A public name can still resolve to a
+/// local address; nothing here sees what a name resolves to.
 pub fn canonicalDeclaredOrigin(buf: []u8, raw: []const u8) ?[]const u8 {
-    // STUB: echoes the input unchanged.
-    if (raw.len > buf.len) return null;
-    @memcpy(buf[0..raw.len], raw);
-    return buf[0..raw.len];
+    if (raw.len == 0 or raw.len > 512) return null;
+    for (raw) |b| if (b <= 0x20 or b >= 0x7f) return null;
+    const scheme = "https://";
+    if (raw.len < scheme.len or !std.ascii.eqlIgnoreCase(raw[0..scheme.len], scheme)) return null;
+    var rest = raw[scheme.len..];
+    if (std.mem.endsWith(u8, rest, "/")) rest = rest[0 .. rest.len - 1];
+    for (rest) |b| if (!(std.ascii.isAlphanumeric(b) or b == '.' or b == '-' or b == ':')) return null;
+    var name = rest;
+    var port: ?u32 = null;
+    if (std.mem.indexOfScalar(u8, rest, ':')) |colon| {
+        name = rest[0..colon];
+        const digits = rest[colon + 1 ..];
+        if (digits.len == 0 or digits.len > 5) return null;
+        for (digits) |b| if (!std.ascii.isDigit(b)) return null;
+        const value = std.fmt.parseUnsigned(u32, digits, 10) catch return null;
+        if (value == 0 or value > 65_535) return null;
+        if (value != 443) port = value;
+    }
+    if (name.len == 0 or name.len > 253) return null;
+    var labels: usize = 0;
+    var last: []const u8 = "";
+    var it = std.mem.splitScalar(u8, name, '.');
+    while (it.next()) |label| {
+        if (label.len == 0 or label.len > 63) return null;
+        if (label[0] == '-' or label[label.len - 1] == '-') return null;
+        labels += 1;
+        last = label;
+    }
+    if (labels < 2) return null;
+    const punycode = last.len > 4 and std.ascii.startsWithIgnoreCase(last, "xn--");
+    if (!punycode) for (last) |b| if (!std.ascii.isAlphabetic(b)) return null;
+    for (local_only_tlds) |tld| if (std.ascii.eqlIgnoreCase(last, tld)) return null;
+    var w: std.Io.Writer = .fixed(buf);
+    w.writeAll(scheme) catch return null;
+    for (name) |b| w.writeByte(std.ascii.toLower(b)) catch return null;
+    if (port) |p| w.print(":{d}", .{p}) catch return null;
+    const out = w.buffered();
+    if (out.len > max_origin_len) return null;
+    return out;
 }
+
+/// Last labels that name only this computer or a private network (RFC
+/// 6761, RFC 6762 appendix G, RFC 8375's `home.arpa`, ICANN's `internal`):
+/// the engine's `LOCAL_ONLY_TLDS`.
+pub const local_only_tlds = [_][]const u8{ "localhost", "local", "internal", "localdomain", "lan", "home", "corp", "intranet", "private", "test", "invalid", "arpa" };
 
 /// The three lists a resource may declare that this host honours
 /// (`baseUriDomains` is declined: `base-uri 'none'` always, B1-5).
@@ -60,10 +105,33 @@ pub const Declared = struct {
 /// dropped, order kept, a list past `max_domains_per_list` dropped whole
 /// and `too_many` set. Strings live in `arena`.
 pub fn declaredFromReply(arena: Allocator, csp: ?json.Value) !Declared {
-    // STUB: reads nothing.
-    _ = arena;
-    _ = csp;
-    return .{};
+    const v = csp orelse return .{};
+    if (v != .object) return .{};
+    var out: Declared = .{};
+    inline for (.{ .{ "resourceDomains", "resource" }, .{ "connectDomains", "connect" }, .{ "frameDomains", "frame" } }) |pair| {
+        if (try declaredList(arena, v.object.get(pair[0]))) |list| {
+            @field(out, pair[1]) = list;
+        } else out.too_many = true;
+    }
+    return out;
+}
+
+/// One list: null when it is longer than `max_domains_per_list`.
+fn declaredList(arena: Allocator, v: ?json.Value) !?[]const []const u8 {
+    const val = v orelse return &.{};
+    if (val != .array) return &.{};
+    if (val.array.items.len > max_domains_per_list) return null;
+    var kept: std.ArrayList([]const u8) = .empty;
+    for (val.array.items) |item| {
+        if (item != .string) continue;
+        var buf: [max_origin_len]u8 = undefined;
+        const origin = canonicalDeclaredOrigin(&buf, item.string) orelse continue;
+        const dup = for (kept.items) |k| {
+            if (std.mem.eql(u8, k, origin)) break true;
+        } else false;
+        if (!dup) try kept.append(arena, try arena.dupe(u8, origin));
+    }
+    return try kept.toOwnedSlice(arena);
 }
 
 // ── B2: telling the person before anything external loads ─────────────
@@ -80,39 +148,87 @@ pub const DomainDecision = enum { allow_once, always, deny };
 /// moved between lists) asks again (B2-5) and a same-named server at
 /// another URL never inherits it (B5-15). Null when there is no
 /// `serverKey` (an older engine): such a decision is never remembered.
+///
+/// The key is a SHA-256 of those parts, each length-prefixed, with each
+/// list's origins sorted (the same set in another order is the same set),
+/// as 64 hex digits: one line of `domain_consent_settings_key`.
 pub fn consentKey(buf: []u8, server_name: []const u8, server_key: ?[]const u8, resource_uri: []const u8, d: Declared) ?[]const u8 {
-    // STUB: the server's name alone.
-    _ = server_key;
-    _ = resource_uri;
-    _ = d;
-    if (server_name.len > buf.len) return null;
-    @memcpy(buf[0..server_name.len], server_name);
-    return buf[0..server_name.len];
+    const skey = server_key orelse return null;
+    if (skey.len == 0 or buf.len < consent_key_len) return null;
+    var h = std.crypto.hash.sha2.Sha256.init(.{});
+    const part = struct {
+        fn f(hh: *std.crypto.hash.sha2.Sha256, bytes: []const u8) void {
+            var len: [8]u8 = undefined;
+            std.mem.writeInt(u64, &len, bytes.len, .little);
+            hh.update(&len);
+            hh.update(bytes);
+        }
+    }.f;
+    part(&h, "codegraff mcp-app domain consent v1");
+    part(&h, server_name);
+    part(&h, skey);
+    part(&h, resource_uri);
+    inline for (.{ "resource", "connect", "frame" }) |name| {
+        const list = @field(d, name);
+        part(&h, name);
+        var sorted_buf: [max_domains_per_list][]const u8 = undefined;
+        if (list.len > sorted_buf.len) return null;
+        const sorted = sorted_buf[0..list.len];
+        @memcpy(sorted, list);
+        std.mem.sort([]const u8, sorted, {}, struct {
+            fn lt(_: void, x: []const u8, y: []const u8) bool {
+                return std.mem.lessThan(u8, x, y);
+            }
+        }.lt);
+        var count: [8]u8 = undefined;
+        std.mem.writeInt(u64, &count, sorted.len, .little);
+        h.update(&count);
+        for (sorted) |o| part(&h, o);
+    }
+    var digest: [32]u8 = undefined;
+    h.final(&digest);
+    const hex = std.fmt.bytesToHex(digest, .lower);
+    @memcpy(buf[0..consent_key_len], &hex);
+    return buf[0..consent_key_len];
 }
+
+/// Length of a `consentKey`.
+pub const consent_key_len: usize = 64;
+
+/// Whether `list` (the settings text: keys, one per line) holds `key`.
+pub fn consentListHas(list: []const u8, key: []const u8) bool {
+    var it = std.mem.splitScalar(u8, list, '\n');
+    while (it.next()) |line| if (std.mem.eql(u8, line, key)) return true;
+    return false;
+}
+
+/// At most this many remembered origin decisions; the oldest goes first.
+pub const max_consents: usize = 256;
 
 /// What the app's frame may load: everything declared once the person
 /// allowed it (once or always), nothing while they haven't answered or
 /// when they said no. `too_many` is never approved.
 pub fn approvedFor(decision: ?DomainDecision, d: Declared) Declared {
-    // STUB: everything declared, whatever was answered.
-    _ = decision;
-    return d;
+    const dec = decision orelse return .{};
+    return switch (dec) {
+        .deny => .{},
+        .allow_once, .always => .{ .connect = d.connect, .resource = d.resource, .frame = d.frame },
+    };
 }
 
 /// Whether the app waits for the person before it loads (B2-1): it
 /// declares an origin and no remembered "Always" covers exactly this set.
 pub fn needsDomainPrompt(d: Declared, remembered: bool) bool {
-    // STUB: never asks.
-    _ = d;
-    _ = remembered;
-    return false;
+    return !d.isEmpty() and !remembered;
 }
 
 /// One line of the prompt per list, naming what the origins are for.
 pub fn listPurpose(list: enum { connect, resource, frame }) []const u8 {
-    // STUB: says nothing.
-    _ = list;
-    return "";
+    return switch (list) {
+        .resource => "Scripts, styles, images, fonts and media",
+        .connect => "Network requests",
+        .frame => "Embedded pages",
+    };
 }
 
 // ── B3: `_meta.ui.permissions` ───────────────────────────────────────────
@@ -153,18 +269,23 @@ pub const PermissionSet = packed struct {
 /// The reply's `permissions` (a list of the spec's names); anything else
 /// is ignored.
 pub fn declaredPermissions(v: ?json.Value) PermissionSet {
-    // STUB: every permission, declared or not.
-    _ = v;
-    return .{ .camera = true, .microphone = true, .geolocation = true, .clipboard_write = true };
+    const val = v orelse return .{};
+    if (val != .array) return .{};
+    var out: PermissionSet = .{};
+    for (val.array.items) |item| {
+        if (item != .string) continue;
+        inline for (comptime std.enums.values(Permission)) |p| {
+            if (std.mem.eql(u8, item.string, p.wireName())) @field(out, @tagName(p)) = true;
+        }
+    }
+    return out;
 }
 
 /// What this host can gate per request: camera and microphone (the web
 /// view asks the host each time). Geolocation and clipboard writes have no
 /// per-request hook here, so they are never granted (open question Q6).
 pub fn gateable(p: Permission) bool {
-    // STUB: all of them.
-    _ = p;
-    return true;
+    return p == .camera or p == .microphone;
 }
 
 pub const PermissionDecision = enum { grant, ask, refuse };
@@ -173,31 +294,31 @@ pub const PermissionDecision = enum { grant, ask, refuse };
 /// gateable and the app is on screen; granted when the person allowed it
 /// for this app; otherwise the person is asked.
 pub fn permissionDecision(p: Permission, declared: PermissionSet, allowed: PermissionSet, on_screen: bool) PermissionDecision {
-    // STUB: always granted.
-    _ = p;
-    _ = declared;
-    _ = allowed;
-    _ = on_screen;
-    return .grant;
+    if (!declared.has(p) or !gateable(p) or !on_screen) return .refuse;
+    return if (allowed.has(p)) .grant else .ask;
 }
 
 /// The frame's `allow` attribute: only declared, gateable permissions
 /// (Permissions Policy names), so an undeclared one can't even be asked
 /// for. Empty: no attribute at all.
 pub fn allowAttribute(buf: []u8, declared: PermissionSet) []const u8 {
-    // STUB: everything.
-    _ = declared;
-    const all = "camera; microphone; geolocation; clipboard-write";
-    if (buf.len < all.len) return "";
-    @memcpy(buf[0..all.len], all);
-    return buf[0..all.len];
+    var w: std.Io.Writer = .fixed(buf);
+    for ([_]Permission{ .camera, .microphone }) |p| {
+        if (!declared.has(p) or !gateable(p)) continue;
+        if (w.end > 0) w.writeAll("; ") catch return "";
+        w.writeAll(p.wireName()) catch return "";
+    }
+    return w.buffered();
 }
 
 /// The prompt's two lines for a permission: its name and what it gives.
 pub fn permissionText(p: Permission) struct { name: []const u8, gives: []const u8 } {
-    // STUB: nothing to say.
-    _ = p;
-    return .{ .name = "", .gives = "" };
+    return switch (p) {
+        .camera => .{ .name = "camera", .gives = "The app sees what your camera sees until you close it." },
+        .microphone => .{ .name = "microphone", .gives = "The app hears what your microphone picks up until you close it." },
+        .geolocation => .{ .name = "location", .gives = "The app learns where this computer is." },
+        .clipboard_write => .{ .name = "clipboard", .gives = "The app can replace what you copied with its own text." },
+    };
 }
 
 // ── B4: a tool call's arguments in the prompt ────────────────────────────
@@ -212,20 +333,65 @@ pub const max_argument_preview: usize = 600;
 /// written as a visible `\u{XXXX}`, never interpreted. Null arguments: "no
 /// arguments".
 pub fn argumentsPreview(arena: Allocator, args_json: ?[]const u8) ![]const u8 {
-    // STUB: the raw text, uncut.
-    _ = arena;
-    return args_json orelse "";
+    const raw = args_json orelse return "no arguments";
+    // Compact: the call's arguments as one line of JSON, whatever spacing
+    // they came with; text that isn't JSON is shown as it is, escaped.
+    const compact: []const u8 = blk: {
+        const v = json.parseFromSliceLeaky(json.Value, arena, raw, .{}) catch break :blk raw;
+        if (!host.jsonBounded(v, host.max_json_depth, host.max_json_nodes)) break :blk raw;
+        break :blk json.Stringify.valueAlloc(arena, v, .{}) catch raw;
+    };
+    var out: std.ArrayList(u8) = .empty;
+    var i: usize = 0;
+    while (i < compact.len) {
+        const len = std.unicode.utf8ByteSequenceLength(compact[i]) catch 1;
+        const unit = compact[i..@min(compact.len, i + len)];
+        const cp: ?u21 = if (len == unit.len) std.unicode.utf8Decode(unit) catch null else null;
+        var esc: [12]u8 = undefined;
+        const piece: []const u8 = if (cp) |c|
+            (if (shownAsEscape(c)) std.fmt.bufPrint(&esc, "\\u{{{X:0>4}}}", .{c}) catch unreachable else unit)
+        else
+            "\u{FFFD}";
+        if (out.items.len + piece.len > max_argument_preview) {
+            try out.appendSlice(arena, "…");
+            return out.items;
+        }
+        try out.appendSlice(arena, piece);
+        i += unit.len;
+    }
+    return out.items;
+}
+
+/// A character a prompt shows as `\u{XXXX}` rather than applies: C0, DEL,
+/// C1, and the bidi and zero-width format characters that can reorder or
+/// hide what a person reads.
+fn shownAsEscape(c: u21) bool {
+    return c < 0x20 or (c >= 0x7f and c <= 0x9f) or
+        (c >= 0x200b and c <= 0x200f) or (c >= 0x202a and c <= 0x202e) or
+        (c >= 0x2060 and c <= 0x2069) or c == 0xfeff or c == 0x061c or c == 0x00ad;
 }
 
 // ── A2: an app that styles nothing ───────────────────────────────────────
 
 /// WCAG 2 contrast ratio of two opaque colours, 1 to 21.
 pub fn contrastRatio(a: Color, b: Color) f32 {
-    // STUB: always "enough".
-    _ = a;
-    _ = b;
-    return 21;
+    const la = luminance(a);
+    const lb = luminance(b);
+    return (@max(la, lb) + 0.05) / (@min(la, lb) + 0.05);
 }
+
+fn luminance(c: Color) f32 {
+    const ch = struct {
+        fn f(v: f32) f32 {
+            const x = std.math.clamp(v, 0, 1);
+            return if (x <= 0.03928) x / 12.92 else std.math.pow(f32, (x + 0.055) / 1.055, 2.4);
+        }
+    }.f;
+    return 0.2126 * ch(c.r) + 0.7152 * ch(c.g) + 0.0722 * ch(c.b);
+}
+
+/// The contrast an app's text needs on what shows behind it (WCAG AA).
+pub const min_contrast: f32 = 4.5;
 
 /// What the app's root draws, read once it loaded (the computed `color`
 /// of its body and whether its root or body paints an opaque background).
@@ -243,11 +409,23 @@ pub const unstyled: RootProbe = .{ .text = .{ .r = 0, .g = 0, .b = 0 }, .backgro
 /// its text already reads at 4.5:1 on the panel; otherwise a neutral
 /// surface its text reads on at 4.5:1 or more. No probe yet counts as
 /// `unstyled`.
+///
+/// The surface is the other Codegraff appearance's background (a light
+/// page behind an app drawn for light, in Dark, and the reverse), else
+/// white or black, whichever reads better.
 pub fn backdropFor(probe: ?RootProbe, k: theme.Colors) ?Color {
-    // STUB: never paints one.
-    _ = probe;
-    _ = k;
-    return null;
+    const p = probe orelse unstyled;
+    if (p.background_opaque) return null;
+    const text = solidOf(p.text);
+    const panel = solidOf(k.background);
+    if (contrastRatio(text, panel) >= min_contrast) return null;
+    const other = solidOf(theme.colors(!k.dark).background);
+    if (contrastRatio(text, other) >= min_contrast) return other;
+    return if (contrastRatio(text, Color.white) >= contrastRatio(text, Color.black)) Color.white else Color.black;
+}
+
+fn solidOf(c: Color) Color {
+    return .{ .r = c.r, .g = c.g, .b = c.b, .a = 1 };
 }
 
 // ── A1: the container's size ─────────────────────────────────────────────
@@ -257,9 +435,14 @@ pub const Dims = struct { width: u32, height: u32 };
 /// `hostContext.containerDimensions` for a panel body `w` × `h` points at
 /// page zoom `zoom`: fixed width and height in CSS pixels, rounded down.
 pub fn containerDimensions(w: f32, h: f32, zoom: f64) Dims {
-    // STUB: ignores the zoom.
-    _ = zoom;
-    return .{ .width = @intFromFloat(@max(0, w)), .height = @intFromFloat(@max(0, h)) };
+    const z: f64 = if (std.math.isFinite(zoom) and zoom > 0) zoom else 1;
+    const css = struct {
+        fn f(points: f32, zz: f64) u32 {
+            if (!std.math.isFinite(points) or points <= 0) return 0;
+            return @intFromFloat(@min(@floor(@as(f64, points) / zz), 1_000_000));
+        }
+    }.f;
+    return .{ .width = css(w, z), .height = css(h, z) };
 }
 
 /// A panel resize settles this long before the app hears it.
@@ -279,12 +462,18 @@ pub const ResizeDebounce = struct {
     }
 
     pub fn due(r: *ResizeDebounce, now_ms: i64) ?Dims {
-        // STUB: every noted size goes out at once.
-        _ = now_ms;
         const d = r.pending orelse return null;
+        if (now_ms - r.changed_ms < resize_quiet_ms) return null;
         r.pending = null;
+        if (r.sent) |s| if (std.meta.eql(s, d)) return null;
         r.sent = d;
         return d;
+    }
+
+    /// When the pending size will be due, if one is pending.
+    pub fn dueAt(r: *const ResizeDebounce) ?i64 {
+        if (r.pending == null) return null;
+        return r.changed_ms + resize_quiet_ms;
     }
 };
 
@@ -302,18 +491,33 @@ pub const host_modes: ModeSet = .{ .inline_mode = true, .fullscreen = true };
 /// `appCapabilities.availableDisplayModes` from the app's `ui/initialize`
 /// params, or null when it declared none (or not as a list).
 pub fn appModes(params: ?json.Value) ?ModeSet {
-    // STUB: never reads it.
-    _ = params;
-    return null;
+    const p = params orelse return null;
+    if (p != .object) return null;
+    const caps = p.object.get("appCapabilities") orelse return null;
+    if (caps != .object) return null;
+    const list = caps.object.get("availableDisplayModes") orelse return null;
+    if (list != .array) return null;
+    var out: ModeSet = .{};
+    for (list.array.items) |item| {
+        if (item != .string) continue;
+        if (std.mem.eql(u8, item.string, "inline")) out.inline_mode = true;
+        if (std.mem.eql(u8, item.string, "fullscreen")) out.fullscreen = true;
+        if (std.mem.eql(u8, item.string, "pip")) out.pip = true;
+    }
+    return out;
 }
 
 /// The modes offered to an app (`hostContext.availableDisplayModes`) and
 /// the only ones it may be switched to: the host's, intersected with the
 /// app's; an app that declared none gets inline only (Q3).
 pub fn offeredModes(app: ?ModeSet) ModeSet {
-    // STUB: the host's, whatever the app said.
-    _ = app;
-    return host_modes;
+    const m = app orelse return .{ .inline_mode = true };
+    return .{
+        // Inline is where every app starts: always offered.
+        .inline_mode = true,
+        .fullscreen = m.fullscreen and host_modes.fullscreen,
+        .pip = m.pip and host_modes.pip,
+    };
 }
 
 /// Why the panel's Zoom control is off for an app that doesn't offer
@@ -335,10 +539,9 @@ pub const Presentation = enum {
 };
 
 pub fn presentation(on_screen: bool, ready: bool, covered: bool, has_snapshot: bool) Presentation {
-    // STUB: today's rule: covered hides the app.
-    _ = has_snapshot;
-    if (!on_screen or !ready or covered) return .hidden;
-    return .live;
+    if (!on_screen or !ready) return .hidden;
+    if (!covered) return .live;
+    return if (has_snapshot) .snapshot else .surface;
 }
 
 // ── A6: teardown ─────────────────────────────────────────────────────────
@@ -354,11 +557,8 @@ pub const TeardownWait = struct {
     /// Whether the web view can go: the app answered this request (result
     /// or error), or `teardown_timeout_ms` passed.
     pub fn finished(w: TeardownWait, now_ms: i64, reply_id: ?u64) bool {
-        // STUB: never waits.
-        _ = w;
-        _ = now_ms;
-        _ = reply_id;
-        return true;
+        if (reply_id) |id| if (id == w.id) return true;
+        return now_ms - w.since_ms >= teardown_timeout_ms;
     }
 };
 
@@ -370,9 +570,8 @@ pub const Frame = struct { border: bool, background: bool };
 /// host decides, and this host draws neither (Q7). The readability
 /// backdrop (A2) is separate and applies either way.
 pub fn frameFor(prefers_border: ?bool) Frame {
-    // STUB: never draws one.
-    _ = prefers_border;
-    return .{ .border = false, .background = false };
+    const said = prefers_border orelse false;
+    return .{ .border = said, .background = said };
 }
 
 // ── A5: app tabs after a restart ─────────────────────────────────────────
@@ -399,9 +598,40 @@ pub const SavedTab = struct {
 
 /// The saved form: a JSON array of the tabs' identifiers only.
 pub fn encodeTabs(gpa: Allocator, tabs: []const SavedTab) ![]u8 {
-    // STUB: saves nothing.
-    _ = tabs;
-    return gpa.dupe(u8, "[]");
+    const Wire = struct {
+        chat: []const u8,
+        serverName: []const u8,
+        resourceUri: []const u8,
+        toolName: ?[]const u8 = null,
+        title: ?[]const u8 = null,
+        chatId: ?[]const u8 = null,
+        toolCallId: ?[]const u8 = null,
+        cwd: ?[]const u8 = null,
+    };
+    var aw: std.Io.Writer.Allocating = .init(gpa);
+    errdefer aw.deinit();
+    const w = &aw.writer;
+    try w.writeByte('[');
+    var n: usize = 0;
+    for (tabs) |t| {
+        if (n == max_saved_tabs) break;
+        if (!savedTabValid(t)) continue;
+        if (n > 0) try w.writeByte(',');
+        const row = t.chat_id != null and t.tool_call_id != null;
+        try json.Stringify.value(Wire{
+            .chat = t.chat,
+            .serverName = t.server_name,
+            .resourceUri = t.resource_uri,
+            .toolName = if (t.tool_name.len > 0) t.tool_name else null,
+            .title = t.title,
+            .chatId = if (row) t.chat_id else null,
+            .toolCallId = if (row) t.tool_call_id else null,
+            .cwd = t.cwd,
+        }, .{ .emit_null_optional_fields = false }, w);
+        n += 1;
+    }
+    try w.writeByte(']');
+    return aw.toOwnedSlice();
 }
 
 /// Reads `encodeTabs`' text back. An entry whose server name, resource URI
@@ -409,8 +639,76 @@ pub fn encodeTabs(gpa: Allocator, tabs: []const SavedTab) ![]u8 {
 /// is one with a chat id but no tool call id (or the reverse); at most
 /// `max_saved_tabs`. Strings live in `arena`.
 pub fn decodeTabs(arena: Allocator, text: []const u8) ![]SavedTab {
-    // STUB: restores nothing.
-    _ = arena;
-    _ = text;
-    return &.{};
+    if (text.len > 1 << 20) return &.{};
+    const v = json.parseFromSliceLeaky(json.Value, arena, text, .{}) catch return &.{};
+    if (v != .array) return &.{};
+    var out: std.ArrayList(SavedTab) = .empty;
+    for (v.array.items) |item| {
+        if (out.items.len == max_saved_tabs) break;
+        if (item != .object) continue;
+        const o = item.object;
+        const s = struct {
+            fn f(obj: json.ObjectMap, key: []const u8) ?[]const u8 {
+                const x = obj.get(key) orelse return null;
+                return if (x == .string) x.string else null;
+            }
+        }.f;
+        const t: SavedTab = .{
+            .chat = s(o, "chat") orelse continue,
+            .server_name = s(o, "serverName") orelse continue,
+            .resource_uri = s(o, "resourceUri") orelse continue,
+            .tool_name = s(o, "toolName") orelse "",
+            .title = s(o, "title"),
+            .chat_id = s(o, "chatId"),
+            .tool_call_id = s(o, "toolCallId"),
+            .cwd = s(o, "cwd"),
+        };
+        // A key present but not a string is not the saved form.
+        for ([_][]const u8{ "toolName", "title", "chatId", "toolCallId", "cwd" }) |key| {
+            if (o.get(key)) |x| if (x != .string) break;
+        } else if (savedTabValid(t)) try out.append(arena, t);
+    }
+    return out.items;
+}
+
+/// What `harness-proto`'s `McpAppRef` accepts, and the rest of a tab's
+/// identifiers: a chat, both or neither of the row's ids, bounded text.
+fn savedTabValid(t: SavedTab) bool {
+    if (!idText(t.chat, 256)) return false;
+    if (!serverNameValid(t.server_name) or !resourceUriValid(t.resource_uri)) return false;
+    if (t.tool_name.len > 0 and !toolNameValid(t.tool_name)) return false;
+    if ((t.chat_id == null) != (t.tool_call_id == null)) return false;
+    if (t.chat_id) |x| if (!idText(x, 256)) return false;
+    if (t.tool_call_id) |x| if (!idText(x, 256)) return false;
+    if (t.title) |x| if (x.len > 512 or !std.unicode.utf8ValidateSlice(x)) return false;
+    if (t.cwd) |x| if (x.len > 4096 or !std.unicode.utf8ValidateSlice(x)) return false;
+    return true;
+}
+
+fn idText(x: []const u8, max: usize) bool {
+    if (x.len == 0 or x.len > max) return false;
+    for (x) |b| if (b < 0x21 or b > 0x7e) return false;
+    return true;
+}
+
+/// `McpAppRef.serverName`: 1–128 of `[A-Za-z0-9._-]`.
+pub fn serverNameValid(x: []const u8) bool {
+    if (x.len == 0 or x.len > 128) return false;
+    for (x) |b| if (!(std.ascii.isAlphanumeric(b) or b == '.' or b == '_' or b == '-')) return false;
+    return true;
+}
+
+/// `McpAppRef.toolName`: 1–128 of `[A-Za-z0-9._:-]`.
+pub fn toolNameValid(x: []const u8) bool {
+    if (x.len == 0 or x.len > 128) return false;
+    for (x) |b| if (!(std.ascii.isAlphanumeric(b) or b == '.' or b == '_' or b == ':' or b == '-')) return false;
+    return true;
+}
+
+/// `McpAppRef.resourceUri`: `ui://`, 6–512 printable ASCII, no whitespace,
+/// `..` or `#`.
+pub fn resourceUriValid(x: []const u8) bool {
+    if (x.len < 6 or x.len > 512 or !std.mem.startsWith(u8, x, "ui://")) return false;
+    for (x) |b| if (b < 0x21 or b > 0x7e or b == '#') return false;
+    return std.mem.indexOf(u8, x, "..") == null;
 }

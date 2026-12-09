@@ -5,6 +5,13 @@ const std = @import("std");
 const builtin = @import("builtin");
 const nanoui = @import("nanoui");
 const host = @import("mcp_app_host.zig");
+const policy = @import("mcp_app_policy.zig");
+
+/// Where the answer to a permission request goes: called exactly once.
+pub const PermissionReply = struct {
+    ctx: *anyopaque,
+    func: *const fn (*anyopaque, bool) void,
+};
 
 pub const Events = struct {
     ctx: *anyopaque,
@@ -13,7 +20,73 @@ pub const Events = struct {
     /// A press or key in the app's own web view: the user gesture that
     /// `ui/open-link` and `ui/request-display-mode` need.
     on_gesture: ?*const fn (*anyopaque) void = null,
+    /// The app's frame asks for the camera or the microphone (B3-7); none:
+    /// refused.
+    on_permission: ?*const fn (*anyopaque, policy.Permission, PermissionReply) void = null,
 };
+
+/// What a probe of the app's pixels found (A2), or null when it couldn't
+/// look.
+pub const ProbeFn = *const fn (ctx: *anyopaque, probe: ?policy.RootProbe) void;
+
+/// What an app's pixels say about its root (A2): it paints its own
+/// background when nearly all of the frame is opaque; its text colour is
+/// the most common opaque colour (quantized), or the browser's black when
+/// nothing opaque was drawn. `samples` are sRGB with alpha.
+pub fn classifyPixels(samples: []const nanoui.ui.Color) policy.RootProbe {
+    if (samples.len == 0) return policy.unstyled;
+    var counts: [4096]u16 = @splat(0);
+    var opaque_n: usize = 0;
+    for (samples) |c| {
+        if (c.a < 0.95) continue;
+        opaque_n += 1;
+        counts[bucket(c)] +|= 1;
+    }
+    if (opaque_n == 0) return policy.unstyled;
+    var best: usize = 0;
+    for (counts, 0..) |n, i| if (n > counts[best]) {
+        best = i;
+    };
+    var sum: [3]f32 = .{ 0, 0, 0 };
+    var n: f32 = 0;
+    for (samples) |c| if (c.a >= 0.95 and bucket(c) == best) {
+        sum[0] += c.r;
+        sum[1] += c.g;
+        sum[2] += c.b;
+        n += 1;
+    };
+    const total: f32 = @floatFromInt(samples.len);
+    const opaque_f: f32 = @floatFromInt(opaque_n);
+    return .{
+        .text = .{ .r = sum[0] / n, .g = sum[1] / n, .b = sum[2] / n },
+        .background_opaque = opaque_f / total >= 0.9,
+    };
+}
+
+fn bucket(c: nanoui.ui.Color) usize {
+    const q = struct {
+        fn f(v: f32) usize {
+            return @intFromFloat(@round(std.math.clamp(v, 0, 1) * 15));
+        }
+    }.f;
+    return q(c.r) * 256 + q(c.g) * 16 + q(c.b);
+}
+
+test "an app's pixels: a transparent page with black text is unstyled; a painted page is its own" {
+    const t = std.testing;
+    const C = nanoui.ui.Color;
+    var px: [100]C = undefined;
+    for (&px, 0..) |*p, i| p.* = if (i < 12) C.black else C.transparent;
+    const unstyled = classifyPixels(&px);
+    try t.expect(!unstyled.background_opaque);
+    try t.expectApproxEqAbs(@as(f32, 0), unstyled.text.r, 0.01);
+    for (&px, 0..) |*p, i| p.* = if (i < 8) C.hex(0x111111) else C.hex(0xfafafa);
+    const painted = classifyPixels(&px);
+    try t.expect(painted.background_opaque);
+    for (&px) |*p| p.* = C.transparent;
+    try t.expectEqual(policy.unstyled, classifyPixels(&px));
+    try t.expectEqual(policy.unstyled, classifyPixels(&.{}));
+}
 
 /// Whether the app's web view may load `address` (`decide`). The main frame
 /// is the shell at exactly `host_url`; a subframe is the app's own `srcdoc`
@@ -75,6 +148,7 @@ pub const McpAppNative = if (builtin.os.tag != .macos)
         pub fn setDark(_: *@This(), _: bool) void {}
         pub fn reload(_: *@This()) void {}
         pub fn captureSnapshot(_: *@This(), _: *anyopaque, _: SnapshotFn) void {}
+        pub fn probeColors(_: *@This(), _: *anyopaque, _: ProbeFn) void {}
     }
 else
     MacOsMcpAppNative;
@@ -82,6 +156,27 @@ else
 const objc = nanoui.objc;
 extern "c" var NSAppearanceNameAqua: objc.Object;
 extern "c" var NSAppearanceNameDarkAqua: objc.Object;
+extern "c" fn _Block_copy(block: *const anyopaque) ?*anyopaque;
+extern "c" fn _Block_release(block: *const anyopaque) void;
+
+/// Outlives the web view while a snapshot is in flight, so a late callback
+/// after `destroy` does nothing.
+const SnapshotGuard = struct {
+    active: bool = true,
+    refs: usize = 1,
+
+    fn release(g: *SnapshotGuard, gpa: std.mem.Allocator) void {
+        g.refs -= 1;
+        if (g.refs == 0) gpa.destroy(g);
+    }
+};
+
+const SnapshotJob = struct {
+    gpa: std.mem.Allocator,
+    guard: *SnapshotGuard,
+    ctx: *anyopaque,
+    cb: union(enum) { png: SnapshotFn, probe: ProbeFn },
+};
 
 const MacOsMcpAppNative = struct {
     gpa: std.mem.Allocator,
@@ -101,6 +196,7 @@ const MacOsMcpAppNative = struct {
     error_text: [512]u8 = undefined,
     error_len: usize = 0,
     rect: ?nanoui.ui.Rect = null,
+    snapshot_guard: *SnapshotGuard,
 
     pub const min_zoom: f64 = 0.25;
     pub const max_zoom: f64 = 4.0;
@@ -113,6 +209,9 @@ const MacOsMcpAppNative = struct {
 
         const self = try gpa.create(MacOsMcpAppNative);
         errdefer gpa.destroy(self);
+        const guard = try gpa.create(SnapshotGuard);
+        errdefer gpa.destroy(guard);
+        guard.* = .{};
 
         const cls = objc.defineClass(.{
             .name = "HarnessNanoMcpAppDelegate",
@@ -127,6 +226,9 @@ const MacOsMcpAppNative = struct {
                 .{ .name = "webView:startURLSchemeTask:", .imp = &schemeStart, .types = "v@:@@" },
                 .{ .name = "webView:stopURLSchemeTask:", .imp = &schemeStop, .types = "v@:@@" },
                 .{ .name = "userContentController:didReceiveScriptMessage:", .imp = &didReceiveScriptMessage, .types = "v@:@@" },
+                // Camera and microphone: the host decides each request
+                // (B3-7), never WebKit on its own (macOS 12+).
+                .{ .name = "webView:requestMediaCapturePermissionForOrigin:initiatedByFrame:type:decisionHandler:", .imp = &requestMediaCapture, .types = "v@:@@@q@?" },
             },
         });
         const delegate = objc.msg(objc.Object, cls, "new", .{});
@@ -163,6 +265,7 @@ const MacOsMcpAppNative = struct {
             .view = view,
             .delegate = delegate,
             .events = events,
+            .snapshot_guard = guard,
         };
         objc.setZig(delegate, self);
         objc.setZig(view, self);
@@ -178,6 +281,8 @@ const MacOsMcpAppNative = struct {
         defer pool.pop();
 
         // Break WKUserContentController's strong retain on delegate and ignore late callbacks.
+        s.snapshot_guard.active = false;
+        s.snapshot_guard.release(s.gpa);
         objc.setZig(s.delegate, null);
         objc.setZig(s.view, null);
         const cfg = objc.msg(objc.Object, s.view, "configuration", .{});
@@ -309,11 +414,35 @@ const MacOsMcpAppNative = struct {
     }
 
     /// A still image of the app's web view, PNG, to show while something
-    /// covers the panel (A4). STUB: never calls back.
+    /// covers the panel (A4). Asynchronous; nothing after `destroy`.
     pub fn captureSnapshot(s: *MacOsMcpAppNative, ctx: *anyopaque, cb: SnapshotFn) void {
-        _ = s;
-        _ = ctx;
-        _ = cb;
+        s.snapshot(ctx, .{ .png = cb }, null);
+    }
+
+    /// What the app paints, read from its pixels (A2): no script runs in
+    /// the app's frame, so there is nothing an app could see or call. A
+    /// small snapshot, sampled (`classifyPixels`).
+    pub fn probeColors(s: *MacOsMcpAppNative, ctx: *anyopaque, cb: ProbeFn) void {
+        s.snapshot(ctx, .{ .probe = cb }, probe_width);
+    }
+
+    /// Points wide of the probe's snapshot.
+    const probe_width: f64 = 96;
+
+    fn snapshot(s: *MacOsMcpAppNative, ctx: *anyopaque, cb: @FieldType(SnapshotJob, "cb"), width: ?f64) void {
+        const pool = objc.Pool.push();
+        defer pool.pop();
+        const job = s.gpa.create(SnapshotJob) catch return failJob(ctx, cb);
+        s.snapshot_guard.refs += 1;
+        job.* = .{ .gpa = s.gpa, .guard = s.snapshot_guard, .ctx = ctx, .cb = cb };
+        const config: ?objc.Object = if (width) |w| blk: {
+            const c = objc.new("WKSnapshotConfiguration");
+            objc.msg(void, c, "setSnapshotWidth:", .{objc.msg(objc.Object, objc.class("NSNumber"), "numberWithDouble:", .{w})});
+            break :blk c;
+        } else null;
+        defer if (config) |c| objc.release(c);
+        var block = objc.Block(SnapshotJob, &.{ ?objc.Object, ?objc.Object }).init(job, onSnapshot);
+        objc.msg(void, s.view, "takeSnapshotWithConfiguration:completionHandler:", .{ config, &block });
     }
 
     pub fn reload(s: *MacOsMcpAppNative) void {
@@ -457,4 +586,149 @@ fn didReceiveScriptMessage(delegate: objc.Object, _: objc.SEL, _: objc.Object, m
     const text = objc.fromNSString(body);
     if (text.len == 0 or text.len > host.max_bridge_message_bytes) return;
     s.events.on_message(s.events.ctx, text);
+}
+
+fn failJob(ctx: *anyopaque, cb: @FieldType(SnapshotJob, "cb")) void {
+    switch (cb) {
+        .png => {},
+        .probe => |f| f(ctx, null),
+    }
+}
+
+fn onSnapshot(job: *SnapshotJob, maybe_img: ?objc.Object, _: ?objc.Object) void {
+    const gpa = job.gpa;
+    const guard = job.guard;
+    const ctx = job.ctx;
+    const cb = job.cb;
+    gpa.destroy(job);
+    defer guard.release(gpa);
+    if (!guard.active) return;
+    const pool = objc.Pool.push();
+    defer pool.pop();
+    const rep = blk: {
+        const img = maybe_img orelse break :blk null;
+        const tiff = objc.msg(?objc.Object, img, "TIFFRepresentation", .{}) orelse break :blk null;
+        break :blk objc.msg(?objc.Object, objc.class("NSBitmapImageRep"), "imageRepWithData:", .{tiff});
+    } orelse return failJob(ctx, cb);
+    switch (cb) {
+        .png => |f| {
+            const props = objc.msg(objc.Object, objc.class("NSDictionary"), "dictionary", .{});
+            // NSBitmapImageFileTypePNG = 4
+            const data = objc.msg(?objc.Object, rep, "representationUsingType:properties:", .{ @as(objc.NSUInteger, 4), props }) orelse return;
+            const len = objc.msg(objc.NSUInteger, data, "length", .{});
+            if (len == 0) return;
+            const ptr = objc.msg(?[*]const u8, data, "bytes", .{}) orelse return;
+            f(ctx, ptr[0..len]);
+        },
+        .probe => |f| f(ctx, probeRep(gpa, rep)),
+    }
+}
+
+/// At most this many samples a side.
+const probe_grid: usize = 48;
+
+fn probeRep(gpa: std.mem.Allocator, rep: objc.Object) ?policy.RootProbe {
+    const w: usize = @intCast(@max(0, objc.msg(objc.NSInteger, rep, "pixelsWide", .{})));
+    const h: usize = @intCast(@max(0, objc.msg(objc.NSInteger, rep, "pixelsHigh", .{})));
+    if (w == 0 or h == 0) return null;
+    const step_x = @max(1, w / probe_grid);
+    const step_y = @max(1, h / probe_grid);
+    var samples: std.ArrayList(nanoui.ui.Color) = .empty;
+    defer samples.deinit(gpa);
+    const srgb = objc.msg(objc.Object, objc.class("NSColorSpace"), "sRGBColorSpace", .{});
+    var y: usize = step_y / 2;
+    while (y < h) : (y += step_y) {
+        var x: usize = step_x / 2;
+        while (x < w) : (x += step_x) {
+            const raw = objc.msg(?objc.Object, rep, "colorAtX:y:", .{ @as(objc.NSInteger, @intCast(x)), @as(objc.NSInteger, @intCast(y)) }) orelse continue;
+            const c = objc.msg(?objc.Object, raw, "colorUsingColorSpace:", .{srgb}) orelse continue;
+            samples.append(gpa, .{
+                .r = @floatCast(objc.msg(objc.CGFloat, c, "redComponent", .{})),
+                .g = @floatCast(objc.msg(objc.CGFloat, c, "greenComponent", .{})),
+                .b = @floatCast(objc.msg(objc.CGFloat, c, "blueComponent", .{})),
+                .a = @floatCast(objc.msg(objc.CGFloat, c, "alphaComponent", .{})),
+            }) catch return null;
+        }
+    }
+    return classifyPixels(samples.items);
+}
+
+/// `WKPermissionDecision`'s block.
+const DecisionBlock = extern struct {
+    isa: ?*anyopaque,
+    flags: i32,
+    reserved: i32,
+    invoke: *const fn (*const DecisionBlock, isize) callconv(.c) void,
+};
+
+/// A camera or microphone request waiting for the person, holding WebKit's
+/// copied decision block until it is answered (exactly once).
+const Capture = struct {
+    gpa: std.mem.Allocator,
+    block: *const DecisionBlock,
+    events: Events,
+    steps: [2]?policy.Permission,
+    at: usize = 0,
+
+    fn ask(c: *Capture) void {
+        const p = c.steps[c.at] orelse return c.finish(true);
+        const f = c.events.on_permission orelse return c.finish(false);
+        f(c.events.ctx, p, .{ .ctx = c, .func = answered });
+    }
+
+    fn answered(ctx: *anyopaque, granted: bool) void {
+        const c: *Capture = @ptrCast(@alignCast(ctx));
+        if (!granted) return c.finish(false);
+        c.at += 1;
+        if (c.at < c.steps.len and c.steps[c.at] != null) return c.ask();
+        c.finish(true);
+    }
+
+    fn finish(c: *Capture, granted: bool) void {
+        // WKPermissionDecisionGrant = 1, WKPermissionDecisionDeny = 2.
+        c.block.invoke(c.block, if (granted) 1 else 2);
+        _Block_release(c.block);
+        c.gpa.destroy(c);
+    }
+};
+
+/// Whether this app's bundle says why it uses `key`'s device: without the
+/// usage description, macOS ends the process that captures, so nothing is
+/// granted.
+fn usageDescribed(key: []const u8) bool {
+    const bundle = objc.msg(?objc.Object, objc.class("NSBundle"), "mainBundle", .{}) orelse return false;
+    const value = objc.msg(?objc.Object, bundle, "objectForInfoDictionaryKey:", .{objc.nsString(key)}) orelse return false;
+    return objc.msg(objc.BOOL, value, "isKindOfClass:", .{objc.class("NSString")}) and objc.msg(objc.NSUInteger, value, "length", .{}) > 0;
+}
+
+fn requestMediaCapture(delegate: objc.Object, _: objc.SEL, _: objc.Object, _: objc.Object, frame: objc.Object, kind: objc.NSInteger, handler: *const DecisionBlock) callconv(.c) void {
+    const deny = struct {
+        fn f(h: *const DecisionBlock) void {
+            h.invoke(h, 2);
+        }
+    }.f;
+    const s = objc.getZig(MacOsMcpAppNative, delegate) orelse return deny(handler);
+    const pool = objc.Pool.push();
+    defer pool.pop();
+    // Only the app's own frame may ask; the shell never does.
+    if (objc.msg(objc.BOOL, frame, "isMainFrame", .{})) return deny(handler);
+    // WKMediaCaptureType: camera 0, microphone 1, both 2.
+    const steps: [2]?policy.Permission = switch (kind) {
+        0 => .{ .camera, null },
+        1 => .{ .microphone, null },
+        2 => .{ .camera, .microphone },
+        else => return deny(handler),
+    };
+    for (steps) |step| if (step) |p| {
+        const key = if (p == .camera) "NSCameraUsageDescription" else "NSMicrophoneUsageDescription";
+        if (!usageDescribed(key)) return deny(handler);
+    };
+    if (s.events.on_permission == null) return deny(handler);
+    const copied = _Block_copy(handler) orelse return deny(handler);
+    const c = s.gpa.create(Capture) catch {
+        _Block_release(copied);
+        return deny(handler);
+    };
+    c.* = .{ .gpa = s.gpa, .block = @ptrCast(@alignCast(copied)), .events = s.events, .steps = steps };
+    c.ask();
 }

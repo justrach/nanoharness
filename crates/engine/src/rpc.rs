@@ -5474,12 +5474,13 @@ impl RpcService for EngineRpc {
                 let home = self.agent_accounts.graff_home();
                 let cg_key = crate::codegraff_auth::CodegraffAuth::shared(self.repos.data_dir())
                     .current_key();
-                let mut resource = crate::mcp_apps::fetch_resource(
+                let mut resource = crate::mcp_apps::fetch_resource_for_call(
                     crate::mcp_apps::McpAppSessions::global(),
                     &home,
                     p.cwd.as_deref().map(std::path::Path::new),
                     &p.server_name,
                     &p.resource_uri,
+                    payload.as_ref().map(|pl| pl.tool_name.as_str()),
                     cg_key.as_deref(),
                 )
                 .await

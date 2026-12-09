@@ -82,6 +82,7 @@ Files: `tests_mcp_app_policy.zig` (rule, vector), `tests_mcp_app_real.zig`
 | A7-6 | `hostContext.toolInfo.tool` is the call's own `tools/list` entry (name, title, description, input/output schema, annotations; no `_meta`); none from Settings | HostCtx | vector (Rust), session | `desktop_vectors_pin_the_tool_info_an_app_is_given`; `A7-3 A7-6 …` |
 | A8-1 | Two calls of one app in one chat open two tabs, two sessions, each fetch naming its own `toolCallId` (a bug on `main`: `app_mcp_apps.open` reuses a tab by chat, server and resource only) | Lifecycle (one View per tool call) | UI tree | `A8-1 A8-2 two calls of one app open two tabs, each with its own call, and Open app finds its own` |
 | A8-2 | "Open app" on a row whose tab is open selects that row's tab, not another row's | — | UI tree | same |
+| A2-7 | The probe reads only pixels: a transparent page whose opaque pixels are black is unstyled; a page 90% or more opaque paints its own background; nothing opaque is unstyled (added by the implementer) | Theming | rule | `mcp_app_native.zig`: `an app's pixels: a transparent page with black text is unstyled; a painted page is its own` |
 
 ### B. What an app may load and ask for
 
@@ -244,3 +245,36 @@ scripts/heavy-build.sh cargo test --locked -p harness-engine --lib mcp_apps
 - Scenes: `mcp-apps-domains`, `-permission`, `-arguments` (each Light and
   Dark) and `-restored` fail on their first new `expect`;
   `mcp-apps-unstyled` and `mcp-apps-covered` are pictures and pass.
+
+## Implementer's notes
+
+Run on the implementer's commit: the MCP app tests in the client
+(`zig build test-build -Dtest-filter="mcp_app"`, twenty runs, the same each
+time) **115 passed, 4 failed**; the engine's `mcp_apps` tests **28 passed**.
+The four failures are tests this implementation believes are wrong, left as
+they are for the test author or the breaker (the rule each row states is
+implemented):
+
+| Test | Why it can't pass as written |
+|---|---|
+| `A1-1 the container's size is the panel body in CSS pixels` | Its third case expects `{333, 266}` from `containerDimensions(333.7, 400, 1.5)`: the height is divided by the zoom (266) but the width isn't (333.7 / 1.5 = 222). The first two cases and the row's rule ("points ÷ page zoom, rounded down") give 222. |
+| `A5-1 an app tab is saved as identifiers only and read back` | It forbids the substring `html` anywhere in the saved text, but the tab it saves has the resource `ui://seatmap/board.html`, which must be saved to restore the tab. |
+| `B3-6 B5-14 a permission is never remembered across servers or sessions, …` | Its last loop expects a session that isn't in any tab (`f.another`) to be *asked* for the camera; such a session isn't on screen, and B3-4 (and `B3-2 B3-4 B5-14`) refuse an off-screen request without asking. It is refused (not granted), which is what B5-14 needs. |
+| `A3-4 the panel's Zoom is off, with a reason, for an app that doesn't offer fullscreen` | The Zoom is disabled and its tooltip is "This app doesn't offer a fullscreen view.", but the test waits with `settle(1.5)`, which runs frames only while something animates, so the tooltip's 0.5 s delay never passes. With `advance(1.5)` (as `tests_ui_agent_work.zig` waits for a tooltip) the reason shows. |
+
+Choices the plan left open:
+
+- **A2 reads pixels, not the DOM.** The probe is a small snapshot of the web
+  view, sampled (`mcp_app_native.classifyPixels`); no script runs in the
+  app's frame. Before the first probe an app counts as unstyled, so in Dark a
+  transparent app shows a light surface until its first message reaches the
+  host (the probe runs then, and 0.4 s and 1.5 s after load).
+- **Camera.** The frame is a secure context in `WKWebView` (checked:
+  `isSecureContext` is true in the `srcdoc` frame under `mcp-app:`), but
+  `navigator.mediaDevices` is not exposed there, with or without the
+  `allow` attribute, so an app can't start a capture today. The host's gate
+  is in place regardless, and the camera is refused before any question while
+  the bundle has no `NSCameraUsageDescription` (and no camera entitlement).
+- **Closing vs. destroying.** `Session.close` (a tab closing) waits for the
+  teardown reply; `Session.destroy` (a session that was never in a tab, and
+  every session while the app quits) goes at once, as before.

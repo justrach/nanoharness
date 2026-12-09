@@ -648,8 +648,18 @@ pub struct McpAppResource {
     pub resource_uri: String,
     pub mime_type: String,
     pub html: String,
-    pub prefers_border: bool,
+    /// `_meta.ui.prefersBorder` as the resource said it: `None` (null on the
+    /// wire) when it said nothing or not a boolean, "the host decides".
+    #[serde(default)]
+    pub prefers_border: Option<bool>,
     pub csp: McpAppCsp,
+    /// A declared list was longer than 32 origins and was dropped whole.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub csp_too_many: bool,
+    /// `_meta.ui.permissions`: the spec's names whose value is an object
+    /// (`camera`, `microphone`, `geolocation`, `clipboardWrite`), in order.
+    #[serde(default)]
+    pub permissions: Vec<String>,
     #[serde(default)]
     pub allowed_app_tools: Vec<String>,
     /// The allowed tools whose `tools/list` entry the server marks read-only
@@ -662,6 +672,15 @@ pub struct McpAppResource {
     /// presents it.
     #[serde(default)]
     pub app_session_id: String,
+    /// An opaque key for the server's resolved URL (32 hex), under which the
+    /// desktop remembers "Always" for the app's declared origins. It never
+    /// contains the URL. Absent from older engines: nothing is remembered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_key: Option<String>,
+    /// The call's own `tools/list` entry, trimmed (`hostContext.toolInfo.tool`);
+    /// only for an app opened from a tool call the server lists.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_info: Option<serde_json::Value>,
     /// The originating tool call's input, read from this device's run
     /// journal when the fetch named `chatId` + `toolCallId`; never synced.
     #[serde(default, skip_serializing_if = "Option::is_none")]
