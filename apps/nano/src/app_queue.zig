@@ -103,6 +103,7 @@ fn onQueue(a: *App, id: u64, r: rpc.Reply) void {
             a.queue.replace(@import("queue.zig").items(v)) catch {};
             @import("app_optimistic.zig").reconcileQueue(a);
             if (a.selected) |chat| @import("app_send_feedback.zig").syncRemote(a, chat, v);
+            if (a.selected) |chat| @import("app_question.zig").onQueueFrame(a, chat, v);
         },
         .done, .err => a.w_queue = .{ .retry_at = a.now + 2 },
         .ok => {},

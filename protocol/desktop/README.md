@@ -16,6 +16,7 @@ can drift without a test failing.
 | `mcp-propose.json` | an agent's proposal of an MCP server (`propose_mcp_server`): the request the tool sends, the question's words, how the agent's reason is shown, the engine's replies and the tool result each becomes, and the question's `mcpProposal` card with what it draws | `crates/proto/tests/mcp_propose_vectors.rs`, `crates/engine/tests/mcp_propose.rs` | `apps/nano/src/mcp/propose_tests.zig`, `apps/nano/src/tests_ui_mcp_propose.zig` |
 | `model-download.json` | how a byte count reads ("12.4 GB", "790.3 MB") in the model download's progress line and its failure messages | `crates/engine/src/model_download_tests.rs` | `apps/nano/src/tests_native_download.zig` |
 | `build-wait.json` | the reserved live-only build-slot waiting record and timestamp validation | `crates/proto/src/build_wait.rs` | `apps/nano/src/app_progress.zig` |
+| `question-outcomes.json` | the host's outcome for a question's answer or Cancel question on the `WatchQueue` frame (`commands`: id, kind, request id, status, the host's reason), the statuses, how many ledger entries the engine looks at, and what the desktop does with each status (wait, keep closed, or give the answer back) | `crates/engine/src/doc_host/input_outcomes.rs` | `apps/nano/src/question_outcome.zig` |
 
 Run them:
 
@@ -27,6 +28,7 @@ cargo test -p harness-proto --test mcp_propose_vectors
 cargo test -p harness-doc --test desktop_transcript_vectors
 cargo test -p harness-engine --test desktop_requests
 cargo test -p harness-engine --lib desktop_vectors_pin_which_app_tools_are_read_only
+cargo test -p harness-engine --lib input_outcomes
 cargo test -p harness-engine --lib download_sizes_format_as_the_shared_vector_says
 cd apps/nano && zig build test
 ```

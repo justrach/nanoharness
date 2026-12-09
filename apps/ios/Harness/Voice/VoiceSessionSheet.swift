@@ -6,6 +6,7 @@ struct VoiceSessionSheet: View {
     let runLive: Bool
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(AppModel.self) private var model: AppModel?
     @State private var manager: SessionVoiceManager
 
     init(store: SessionStore, chat: Chat, runLive: Bool) {
@@ -28,6 +29,7 @@ struct VoiceSessionSheet: View {
                         .font(Theme.sans(13, weight: .medium))
                         .foregroundStyle(orbTint)
                         .accessibilityIdentifier("voice-session-status")
+                    providerMenu
                 }
                 .padding(.top, 12)
 
@@ -38,6 +40,18 @@ struct VoiceSessionSheet: View {
                     .accessibilityIdentifier("voice-session-orb")
 
                 transcriptCard
+                    .padding(.horizontal, 24)
+
+                if let notice = manager.notice, !notice.isEmpty {
+                    Text(notice)
+                        .font(Theme.sans(13, weight: .medium))
+                        .foregroundStyle(Theme.textMuted)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 24)
+                        .accessibilityIdentifier("voice-notice")
+                }
+
+                phaseActionControls
                     .padding(.horizontal, 24)
 
                 Spacer(minLength: 8)
@@ -70,6 +84,14 @@ struct VoiceSessionSheet: View {
         .presentationDetents([.fraction(0.68), .large])
         .presentationDragIndicator(.visible)
         .task {
+            if let model {
+                manager.configureHost(
+                    transport: model,
+                    chatHostId: chat.deviceId,
+                    devices: model.devices,
+                    deviceOnline: { model.deviceOnline($0) }
+                )
+            }
             await manager.start(entries: store.entries, runLive: runLive) { prompt in
                 store.sendRun(prompt: prompt, chat: chat)
             }
@@ -85,10 +107,166 @@ struct VoiceSessionSheet: View {
         }
     }
 
+    private var providerChipLabel: String {
+        switch manager.provider {
+        case .desktopParakeet:
+            if let host = manager.activeHostName, !host.isEmpty {
+                return "Parakeet · \(host)"
+            }
+            return "Parakeet (Mac)"
+        case .desktopCohere:
+            if let host = manager.activeHostName, !host.isEmpty {
+                return "Cohere · \(host)"
+            }
+            return "Cohere Transcribe (Mac)"
+        case .appleSpeech:
+            return "Apple Speech"
+        }
+    }
+
+    private var providerMenu: some View {
+        Menu {
+            Button {
+                Task { await manager.switchProvider(.desktopParakeet) }
+            } label: {
+                Label(
+                    manager.activeHostName.map { "Parakeet · \($0)" } ?? "Parakeet (Mac)",
+                    systemImage: manager.provider == .desktopParakeet ? "checkmark" : "waveform"
+                )
+            }
+            .accessibilityIdentifier("voice-provider-parakeet")
+
+            Button {
+                Task { await manager.switchProvider(.desktopCohere) }
+            } label: {
+                Label(
+                    manager.activeHostName.map { "Cohere · \($0)" } ?? "Cohere Transcribe (Mac)",
+                    systemImage: manager.provider == .desktopCohere ? "checkmark" : "globe"
+                )
+            }
+            .accessibilityIdentifier("voice-provider-cohere")
+
+            Button {
+                Task { await manager.switchProvider(.appleSpeech) }
+            } label: {
+                Label(
+                    "Apple Speech",
+                    systemImage: manager.provider == .appleSpeech ? "checkmark" : "mic"
+                )
+            }
+            .accessibilityIdentifier("voice-provider-apple")
+        } label: {
+            HStack(spacing: 4) {
+                Text(providerChipLabel)
+                    .font(Theme.sans(12, weight: .medium))
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.system(size: 10, weight: .semibold))
+            }
+            .foregroundStyle(Theme.textMuted)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(Theme.text.opacity(0.06), in: Capsule())
+        }
+        .accessibilityIdentifier("voice-provider-picker")
+    }
+
+    @ViewBuilder
+    private var phaseActionControls: some View {
+        switch manager.phase {
+        case .needsDownload(_, let hostName, let totalBytes):
+            let mb = max(totalBytes, 1) / 1_000_000
+            VStack(spacing: 10) {
+                Button {
+                    Task { await manager.downloadModelOnHost() }
+                } label: {
+                    Text("Download on \(hostName) (\(mb) MB)")
+                        .font(Theme.sans(14, weight: .semibold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 10)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(Theme.accent)
+                .disabled(manager.isStartingDownload)
+                .accessibilityIdentifier("voice-download-model")
+
+                Button {
+                    Task { await manager.switchProvider(.appleSpeech) }
+                } label: {
+                    Text("Use Apple Speech")
+                        .font(Theme.sans(13, weight: .medium))
+                        .foregroundStyle(Theme.textMuted)
+                }
+                .accessibilityIdentifier("voice-use-apple-speech")
+            }
+
+        case .downloading(_, _, let partBytes, let totalBytes):
+            let total = max(totalBytes, 1)
+            VStack(spacing: 10) {
+                ProgressView(value: Double(partBytes), total: Double(total))
+                    .tint(orbTint)
+                Text("\(partBytes / 1_000_000) of \(total / 1_000_000) MB")
+                    .font(Theme.sans(12, weight: .medium))
+                    .foregroundStyle(Theme.textMuted)
+                    .monospacedDigit()
+                Button("Cancel", role: .destructive) {
+                    Task { await manager.cancelHostDownload() }
+                }
+                .font(Theme.sans(13, weight: .semibold))
+                .accessibilityIdentifier("voice-cancel-download")
+            }
+
+        case .error:
+            HStack(spacing: 12) {
+                Button {
+                    Task {
+                        if let model {
+                            manager.configureHost(
+                                transport: model,
+                                chatHostId: chat.deviceId,
+                                devices: model.devices,
+                                deviceOnline: { model.deviceOnline($0) }
+                            )
+                        }
+                        await manager.start(entries: store.entries, runLive: runLive) { prompt in
+                            store.sendRun(prompt: prompt, chat: chat)
+                        }
+                    }
+                } label: {
+                    Text("Retry")
+                        .font(Theme.sans(14, weight: .semibold))
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 8)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(Theme.accent)
+                .accessibilityIdentifier("voice-retry")
+
+                if manager.provider != .appleSpeech {
+                    Button {
+                        Task { await manager.switchProvider(.appleSpeech) }
+                    } label: {
+                        Text("Use Apple Speech")
+                            .font(Theme.sans(14, weight: .medium))
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                    }
+                    .buttonStyle(.bordered)
+                    .accessibilityIdentifier("voice-use-apple-speech")
+                }
+            }
+
+        default:
+            EmptyView()
+        }
+    }
+
     private var statusTitle: String {
         switch manager.phase {
         case .idle, .requestingPermission: return "Starting Voice Mode…"
+        case .needsDownload(_, let hostName, _): return "Parakeet on \(hostName)"
+        case .downloading(_, let hostName, _, _): return "Downloading on \(hostName)…"
         case .listening: return runLive ? "Agent working · Listening" : "Listening…"
+        case .transcribing: return "Transcribing…"
         case .processing: return "Thinking…"
         case .speaking: return "Speaking…"
         case .muted: return "Microphone muted"
@@ -100,11 +278,11 @@ struct VoiceSessionSheet: View {
         switch manager.phase {
         case .listening:
             return Color(red: 0.16, green: 0.72, blue: 0.52)
-        case .processing:
+        case .transcribing, .processing:
             return Color(red: 0.90, green: 0.38, blue: 0.64)
-        case .speaking:
+        case .speaking, .downloading:
             return Color(red: 0.25, green: 0.56, blue: 0.94)
-        case .muted, .idle, .requestingPermission:
+        case .muted, .idle, .requestingPermission, .needsDownload:
             return Theme.textMuted
         case .error:
             return Theme.danger
@@ -116,7 +294,19 @@ struct VoiceSessionSheet: View {
         let content: String = {
             switch manager.phase {
             case .listening(let text):
-                return text.isEmpty ? "Speak naturally — pauses send your turn automatically." : text
+                if !text.isEmpty { return text }
+                return manager.provider.isDesktopHost
+                    ? "Speak naturally — tap Send now or pause to transcribe on your Mac."
+                    : "Speak naturally — pauses send your turn automatically."
+            case .transcribing:
+                if let host = manager.activeHostName, !host.isEmpty {
+                    return "Transcribing on \(host)…"
+                }
+                return "Transcribing…"
+            case .needsDownload(_, let hostName, _):
+                return "\(manager.provider.shortName) speech model isn't downloaded on \(hostName) yet."
+            case .downloading(_, let hostName, let part, let total):
+                return "Downloading on \(hostName)… \(part / 1_000_000) of \(max(total, 1) / 1_000_000) MB"
             case .processing(let prompt):
                 return prompt
             case .speaking(let reply):
@@ -151,6 +341,7 @@ struct VoiceSessionSheet: View {
         }()
         let canSendNow: Bool = {
             if case .listening(let text) = manager.phase {
+                if manager.provider.isDesktopHost { return true }
                 return !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             }
             return false
@@ -274,8 +465,10 @@ private struct VoiceOrbView: View {
     private var centerSymbol: String {
         switch phase {
         case .listening: return "waveform"
-        case .processing: return "Sparkles".lowercased() == "sparkles" ? "ellipsis" : "waveform"
+        case .transcribing, .processing: return "Sparkles".lowercased() == "sparkles" ? "ellipsis" : "waveform"
         case .speaking: return "speaker.wave.2.fill"
+        case .downloading: return "arrow.down.circle.fill"
+        case .needsDownload: return "arrow.down.circle"
         case .muted: return "mic.slash.fill"
         case .error: return "exclamationmark.triangle.fill"
         case .idle, .requestingPermission: return "waveform"

@@ -2042,3 +2042,262 @@ async fn a_failed_explicit_send_pauses_a_flowing_queue() {
     let _ = harness.finish.send(());
     core.shutdown().await;
 }
+
+// ── Question outcomes on the queue watch (#241) ─────────────────────────
+//
+// `QueueCommand` acknowledges that an answer was queued, not what the host
+// did with it. A desktop learns that from the `commands` the `WatchQueue`
+// frame carries (protocol/desktop/question-outcomes.json).
+
+/// The open question's request id, once the agent has parked on it.
+async fn open_request(core: &EngineCore) -> String {
+    wait_for(
+        || {
+            core.sessions
+                .session_status(CHAT)
+                .is_some_and(|s| s.status == SessionStatus::AwaitingInput)
+        },
+        "the agent to park on its question",
+    )
+    .await;
+    let mut found = None;
+    wait_for(
+        || {
+            found = core
+                .doc_host
+                .open(CHAT)
+                .ok()
+                .and_then(|h| h.doc().read_entries().ok())
+                .and_then(|entries| {
+                    entries.iter().rev().find_map(|e| {
+                        e.parts.iter().find_map(|p| match p {
+                            MessagePart::Input {
+                                request_id,
+                                resolved: false,
+                                ..
+                            } => Some(request_id.clone()),
+                            _ => None,
+                        })
+                    })
+                });
+            found.is_some()
+        },
+        "the question in the transcript",
+    )
+    .await;
+    found.unwrap()
+}
+
+async fn queue_command(client: &harness_rpc::RpcClient, command: serde_json::Value) -> String {
+    let reply = client
+        .call(
+            harness_rpc::methods::QUEUE_COMMAND,
+            serde_json::json!({ "chatId": CHAT, "command": command }),
+        )
+        .await
+        .expect("QueueCommand");
+    reply["commandId"]
+        .as_str()
+        .expect("QueueCommand acknowledges with the command id")
+        .to_string()
+}
+
+/// The first frame listing `id` with a settled (non-pending) status.
+async fn settled(
+    rx: &mut tokio::sync::mpsc::Receiver<serde_json::Value>,
+    id: &str,
+) -> serde_json::Value {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let frame = tokio::time::timeout_at(deadline, rx.recv())
+            .await
+            .unwrap_or_else(|_| panic!("no settled outcome for {id} on the queue watch"))
+            .expect("queue watch open");
+        let found = frame["commands"]
+            .as_array()
+            .and_then(|list| list.iter().find(|c| c["id"] == id).cloned());
+        if let Some(command) = found
+            && command["status"] != "pending"
+        {
+            return command;
+        }
+    }
+}
+
+fn ledger_entry(
+    core: &EngineCore,
+    id: &str,
+    payload: SessionCommandPayload,
+    expires_at: Option<i64>,
+    status: harness_doc::SessionCommandStatus,
+) -> harness_doc::SessionCommandEntry {
+    harness_doc::SessionCommandEntry {
+        id: id.into(),
+        payload,
+        issued_by: core.device_id.clone(),
+        issued_at: 1,
+        based_on: None,
+        expires_at,
+        status,
+        resolution: None,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn watch_queue_reports_applied_rejected_expired_and_superseded_answers() {
+    let (core, harness, _prompts) = setup_asking(SteeringMode::TurnBoundary).await;
+    let client = harness_rpc::memory_client(core.rpc_service());
+    core.doc_host
+        .queue_message(CHAT, "opening", Vec::new())
+        .expect("queue opening");
+    let request = open_request(&core).await;
+    let mut rx = client
+        .subscribe(
+            harness_rpc::methods::WATCH_QUEUE,
+            serde_json::json!({ "chatId": CHAT }),
+        )
+        .await
+        .expect("WatchQueue");
+
+    // An answer to a question that isn't open is rejected, with the reason.
+    let stale = queue_command(
+        &client,
+        serde_json::json!({ "kind": "respondInput", "requestId": "synthetic-missing", "answers": [] }),
+    )
+    .await;
+    let outcome = settled(&mut rx, &stale).await;
+    assert_eq!(outcome["status"], "rejected");
+    assert_eq!(outcome["kind"], "respondInput");
+    assert_eq!(outcome["requestId"], "synthetic-missing");
+    assert!(
+        outcome["resolution"]
+            .as_str()
+            .is_some_and(|reason| !reason.is_empty()),
+        "a rejection carries the host's reason: {outcome}"
+    );
+
+    // The real answer is applied.
+    let answer = queue_command(
+        &client,
+        serde_json::json!({
+            "kind": "respondInput",
+            "requestId": request,
+            "answers": [{ "questionId": "q1", "labels": ["a"] }],
+        }),
+    )
+    .await;
+    let outcome = settled(&mut rx, &answer).await;
+    assert_eq!(outcome["status"], "applied", "{outcome}");
+    assert_eq!(outcome["requestId"], request.as_str());
+
+    // Expired and superseded come from the ledger the same way.
+    let doc = core.doc_host.open(CHAT).unwrap();
+    doc.doc()
+        .queue_command(&ledger_entry(
+            &core,
+            "synthetic-expired-answer",
+            SessionCommandPayload::RespondInput {
+                request_id: "synthetic-old".into(),
+                answers: vec![],
+                from_agent: false,
+            },
+            Some(2),
+            harness_doc::SessionCommandStatus::Pending,
+        ))
+        .unwrap();
+    assert_eq!(
+        settled(&mut rx, "synthetic-expired-answer").await["status"],
+        "expired"
+    );
+    doc.doc()
+        .queue_command(&ledger_entry(
+            &core,
+            "synthetic-superseded-answer",
+            SessionCommandPayload::RespondInput {
+                request_id: "synthetic-old".into(),
+                answers: vec![],
+                from_agent: false,
+            },
+            None,
+            harness_doc::SessionCommandStatus::Superseded,
+        ))
+        .unwrap();
+    assert_eq!(
+        settled(&mut rx, "synthetic-superseded-answer").await["status"],
+        "superseded"
+    );
+
+    let _ = harness.finish.send(());
+    core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn watch_queue_reports_applied_rejected_expired_and_superseded_dismissals() {
+    let (core, harness, _prompts) = setup_asking(SteeringMode::TurnBoundary).await;
+    let client = harness_rpc::memory_client(core.rpc_service());
+    core.doc_host
+        .queue_message(CHAT, "opening", Vec::new())
+        .expect("queue opening");
+    let request = open_request(&core).await;
+    let mut rx = client
+        .subscribe(
+            harness_rpc::methods::WATCH_QUEUE,
+            serde_json::json!({ "chatId": CHAT }),
+        )
+        .await
+        .expect("WatchQueue");
+
+    let dismiss = queue_command(
+        &client,
+        serde_json::json!({ "kind": "dismissInput", "requestId": request }),
+    )
+    .await;
+    let outcome = settled(&mut rx, &dismiss).await;
+    assert_eq!(outcome["status"], "applied", "{outcome}");
+    assert_eq!(outcome["kind"], "dismissInput");
+
+    // Cancelling a question that isn't open is rejected, with why.
+    let again = queue_command(
+        &client,
+        serde_json::json!({ "kind": "dismissInput", "requestId": "synthetic-missing" }),
+    )
+    .await;
+    let outcome = settled(&mut rx, &again).await;
+    assert_eq!(outcome["status"], "rejected", "{outcome}");
+    assert_eq!(outcome["resolution"], "no pending input request");
+
+    let doc = core.doc_host.open(CHAT).unwrap();
+    doc.doc()
+        .queue_command(&ledger_entry(
+            &core,
+            "synthetic-expired-dismissal",
+            SessionCommandPayload::DismissInput {
+                request_id: "synthetic-old".into(),
+            },
+            Some(2),
+            harness_doc::SessionCommandStatus::Pending,
+        ))
+        .unwrap();
+    assert_eq!(
+        settled(&mut rx, "synthetic-expired-dismissal").await["status"],
+        "expired"
+    );
+    doc.doc()
+        .queue_command(&ledger_entry(
+            &core,
+            "synthetic-superseded-dismissal",
+            SessionCommandPayload::DismissInput {
+                request_id: "synthetic-old".into(),
+            },
+            None,
+            harness_doc::SessionCommandStatus::Superseded,
+        ))
+        .unwrap();
+    assert_eq!(
+        settled(&mut rx, "synthetic-superseded-dismissal").await["status"],
+        "superseded"
+    );
+
+    let _ = harness.finish.send(());
+    core.shutdown().await;
+}

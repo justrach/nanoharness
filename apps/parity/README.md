@@ -23,6 +23,7 @@ own test against the same file, read from the repository at test time, so no sid
 | `perf-contract.json` | the operations the performance monitor times, their budgets, and the Performance page copy | `ParityTests.swift` | |
 | `vectors/perf-stats.json` | the `harness.mobile.stats.v1` upload body (see [PERFORMANCE.md](PERFORMANCE.md)) | `ParityTests.swift` | |
 | `vectors/theme-import.json` | what a VS Code theme import produces, byte for byte | | `apps/nano/src/theme_import.zig` |
+| `vectors/transcription.json` | Parakeet transcription picker defaults, desktop route & marker rules, iOS host/action selection, catalog pin, and audio limits | `ParityTests.swift` | `crates/engine/src/dictation.rs`, `apps/nano/src/tests_dictation_local.zig` |
 | `apps/ios/Harness/Theme/themes.json` | the iOS theme catalog | `ThemeStoreTests.swift` | |
 
 `vectors/annotations.json` has no runner.

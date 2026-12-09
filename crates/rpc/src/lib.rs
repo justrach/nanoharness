@@ -70,6 +70,14 @@ pub mod methods {
     pub const GET_NATIVE_FLINT_STATUS: &str = "GetNativeFlintStatus";
     pub const START_NATIVE_FLINT: &str = "StartNativeFlint";
     pub const STOP_NATIVE_FLINT: &str = "StopNativeFlint";
+    /// On-device dictation model lifecycle & audio transcription
+    /// (ControlRpc, relay-forwardable to an Apple Silicon Mac host).
+    pub const GET_DICTATION_STATUS: &str = "GetDictationStatus";
+    pub const DOWNLOAD_DICTATION_MODEL: &str = "DownloadDictationModel";
+    pub const CANCEL_DICTATION_DOWNLOAD: &str = "CancelDictationDownload";
+    pub const REMOVE_DICTATION_MODEL: &str = "RemoveDictationModel";
+    pub const STAGE_AUDIO_CHUNK: &str = "StageAudioChunk";
+    pub const TRANSCRIBE_AUDIO: &str = "TranscribeAudio";
     /// A local model's in-app weights download: start (also resume and
     /// retry), pause, cancel. Each takes `{ modelKind }` and replies with the
     /// native status, whose `downloads` carries the progress.
@@ -302,6 +310,10 @@ pub mod methods {
     pub const WATCH_WORKSPACE_FILES: &str = "WatchWorkspaceFiles";
     pub const CREATE_WORKTREE: &str = "CreateWorktree";
     pub const DELETE_WORKTREE: &str = "DeleteWorktree";
+    /// Remove build output from idle engine-created worktrees (and empty
+    /// unused shared Zig caches). `{ dryRun? }` → `WorktreeCacheSweep`.
+    /// Local only: never served over the relay.
+    pub const SWEEP_WORKTREE_CACHES: &str = "SweepWorktreeCaches";
     /// Land, archive or remove the Graff-owned worktree a chat runs in.
     /// `{ chatId, action: "merge"|"archive"|"remove"|"discard" }` →
     /// `{ outcome: "done"|"kept"|"failed", message }`; on "done" the chat

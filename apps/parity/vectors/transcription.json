@@ -1,0 +1,461 @@
+{
+  "$comment": "Shared transcription picker rules, catalog pin, marker rules, host selection, and audio bounds across Desktop (apps/nano), Engine (crates/engine), and iOS (apps/ios).",
+  "catalog": {
+    "modelId": "parakeet-unified-en-0.6b",
+    "title": "NVIDIA Parakeet Unified English 0.6B",
+    "fileName": "parakeet-unified-en-0.6b-Q8_0.gguf",
+    "sha256": "4b50b6dd862bf6e346929aaf4f5eaacec003bfa3f56462d6c874b41ef2f38795",
+    "bytes": 731357568,
+    "convertedBytes": 765278974,
+    "engineTag": "nanoattention-0.3.5"
+  },
+  "audioLimits": {
+    "sampleRate": 16000,
+    "minTakeSamples": 3200,
+    "maxTakeSamples": 1920000,
+    "maxAudioBytes": 3840000,
+    "maxChunkBytes": 480000,
+    "silenceThresholdMs": 1400
+  },
+  "desktopProviderCases": [
+    {
+      "name": "fresh Apple Silicon defaults to parakeet even when legacy localDictation was false",
+      "appleSilicon": true,
+      "savedProvider": null,
+      "legacyLocalDictation": false,
+      "expect": "parakeet"
+    },
+    {
+      "name": "Apple Silicon with legacy localDictation true and no savedProvider resolves parakeet",
+      "appleSilicon": true,
+      "savedProvider": null,
+      "legacyLocalDictation": true,
+      "expect": "parakeet"
+    },
+    {
+      "name": "Apple Silicon with explicit parakeet resolves parakeet",
+      "appleSilicon": true,
+      "savedProvider": "parakeet",
+      "legacyLocalDictation": false,
+      "expect": "parakeet"
+    },
+    {
+      "name": "Apple Silicon with explicit codex respects codex opt-out",
+      "appleSilicon": true,
+      "savedProvider": "codex",
+      "legacyLocalDictation": true,
+      "expect": "codex"
+    },
+    {
+      "name": "Apple Silicon with explicit codex and legacy false resolves codex",
+      "appleSilicon": true,
+      "savedProvider": "codex",
+      "legacyLocalDictation": false,
+      "expect": "codex"
+    },
+    {
+      "name": "non-Apple-Silicon with no savedProvider forces codex",
+      "appleSilicon": false,
+      "savedProvider": null,
+      "legacyLocalDictation": true,
+      "expect": "codex"
+    },
+    {
+      "name": "non-Apple-Silicon with saved parakeet still forces codex",
+      "appleSilicon": false,
+      "savedProvider": "parakeet",
+      "legacyLocalDictation": true,
+      "expect": "codex"
+    },
+    {
+      "name": "non-Apple-Silicon with saved codex resolves codex",
+      "appleSilicon": false,
+      "savedProvider": "codex",
+      "legacyLocalDictation": false,
+      "expect": "codex"
+    }
+  ],
+  "desktopRouteCases": [
+    {
+      "name": "Apple Silicon parakeet installed routes local (with cliProbed)",
+      "appleSilicon": true,
+      "provider": "parakeet",
+      "installed": true,
+      "downloading": false,
+      "cliProbed": true,
+      "expect": "local"
+    },
+    {
+      "name": "Apple Silicon parakeet installed routes local (without cliProbed)",
+      "appleSilicon": true,
+      "provider": "parakeet",
+      "installed": true,
+      "downloading": false,
+      "cliProbed": false,
+      "expect": "local"
+    },
+    {
+      "name": "Apple Silicon parakeet installed while re-downloading routes local",
+      "appleSilicon": true,
+      "provider": "parakeet",
+      "installed": true,
+      "downloading": true,
+      "cliProbed": true,
+      "expect": "local"
+    },
+    {
+      "name": "Apple Silicon parakeet downloading routes downloading (never hosted)",
+      "appleSilicon": true,
+      "provider": "parakeet",
+      "installed": false,
+      "downloading": true,
+      "cliProbed": true,
+      "expect": "downloading"
+    },
+    {
+      "name": "Apple Silicon parakeet downloading without cliProbed routes downloading",
+      "appleSilicon": true,
+      "provider": "parakeet",
+      "installed": false,
+      "downloading": true,
+      "cliProbed": false,
+      "expect": "downloading"
+    },
+    {
+      "name": "Apple Silicon parakeet not installed and not downloading routes setup (never hosted)",
+      "appleSilicon": true,
+      "provider": "parakeet",
+      "installed": false,
+      "downloading": false,
+      "cliProbed": true,
+      "expect": "setup"
+    },
+    {
+      "name": "Apple Silicon parakeet not installed without cliProbed routes setup",
+      "appleSilicon": true,
+      "provider": "parakeet",
+      "installed": false,
+      "downloading": false,
+      "cliProbed": false,
+      "expect": "setup"
+    },
+    {
+      "name": "Apple Silicon codex with cliProbed routes hosted even if model installed",
+      "appleSilicon": true,
+      "provider": "codex",
+      "installed": true,
+      "downloading": false,
+      "cliProbed": true,
+      "expect": "hosted"
+    },
+    {
+      "name": "Apple Silicon codex without cliProbed routes none",
+      "appleSilicon": true,
+      "provider": "codex",
+      "installed": true,
+      "downloading": true,
+      "cliProbed": false,
+      "expect": "none"
+    },
+    {
+      "name": "non-Apple-Silicon parakeet with cliProbed falls back to hosted",
+      "appleSilicon": false,
+      "provider": "parakeet",
+      "installed": true,
+      "downloading": false,
+      "cliProbed": true,
+      "expect": "hosted"
+    },
+    {
+      "name": "non-Apple-Silicon parakeet without cliProbed routes none",
+      "appleSilicon": false,
+      "provider": "parakeet",
+      "installed": false,
+      "downloading": true,
+      "cliProbed": false,
+      "expect": "none"
+    },
+    {
+      "name": "non-Apple-Silicon codex with cliProbed routes hosted",
+      "appleSilicon": false,
+      "provider": "codex",
+      "installed": false,
+      "downloading": false,
+      "cliProbed": true,
+      "expect": "hosted"
+    },
+    {
+      "name": "non-Apple-Silicon codex without cliProbed routes none",
+      "appleSilicon": false,
+      "provider": "codex",
+      "installed": false,
+      "downloading": false,
+      "cliProbed": false,
+      "expect": "none"
+    }
+  ],
+  "markerCases": [
+    {
+      "name": "canonical marker matching catalog sha, engine, and sizes",
+      "text": "sha256 4b50b6dd862bf6e346929aaf4f5eaacec003bfa3f56462d6c874b41ef2f38795\nweights 765267748\nconfig 11226\nengine nanoattention-0.3.5\n",
+      "weightsBytes": 765267748,
+      "configBytes": 11226,
+      "expectValid": true
+    },
+    {
+      "name": "loose whitespace, tabs, CRLF, and blank lines accepted",
+      "text": "\r\n  sha256   4b50b6dd862bf6e346929aaf4f5eaacec003bfa3f56462d6c874b41ef2f38795  \r\n\tweights 765267748\r\n\nconfig 11226\r\nengine nanoattention-0.3.5\t\r\n",
+      "weightsBytes": 765267748,
+      "configBytes": 11226,
+      "expectValid": true
+    },
+    {
+      "name": "unknown extra key rejected",
+      "text": "sha256 4b50b6dd862bf6e346929aaf4f5eaacec003bfa3f56462d6c874b41ef2f38795\nweights 765267748\nconfig 11226\nengine nanoattention-0.3.5\nsigned yes\n",
+      "weightsBytes": 765267748,
+      "configBytes": 11226,
+      "expectValid": false
+    },
+    {
+      "name": "wrong engine tag rejected",
+      "text": "sha256 4b50b6dd862bf6e346929aaf4f5eaacec003bfa3f56462d6c874b41ef2f38795\nweights 765267748\nconfig 11226\nengine nanoattention-0.3.4\n",
+      "weightsBytes": 765267748,
+      "configBytes": 11226,
+      "expectValid": false
+    },
+    {
+      "name": "wrong sha256 rejected",
+      "text": "sha256 0000000000000000000000000000000000000000000000000000000000000000\nweights 765267748\nconfig 11226\nengine nanoattention-0.3.5\n",
+      "weightsBytes": 765267748,
+      "configBytes": 11226,
+      "expectValid": false
+    },
+    {
+      "name": "weights size mismatch rejected",
+      "text": "sha256 4b50b6dd862bf6e346929aaf4f5eaacec003bfa3f56462d6c874b41ef2f38795\nweights 765267748\nconfig 11226\nengine nanoattention-0.3.5\n",
+      "weightsBytes": 765267749,
+      "configBytes": 11226,
+      "expectValid": false
+    },
+    {
+      "name": "config size mismatch rejected",
+      "text": "sha256 4b50b6dd862bf6e346929aaf4f5eaacec003bfa3f56462d6c874b41ef2f38795\nweights 765267748\nconfig 11226\nengine nanoattention-0.3.5\n",
+      "weightsBytes": 765267748,
+      "configBytes": 11225,
+      "expectValid": false
+    },
+    {
+      "name": "missing weights file rejected",
+      "text": "sha256 4b50b6dd862bf6e346929aaf4f5eaacec003bfa3f56462d6c874b41ef2f38795\nweights 765267748\nconfig 11226\nengine nanoattention-0.3.5\n",
+      "weightsBytes": null,
+      "configBytes": 11226,
+      "expectValid": false
+    },
+    {
+      "name": "missing config file rejected",
+      "text": "sha256 4b50b6dd862bf6e346929aaf4f5eaacec003bfa3f56462d6c874b41ef2f38795\nweights 765267748\nconfig 11226\nengine nanoattention-0.3.5\n",
+      "weightsBytes": 765267748,
+      "configBytes": null,
+      "expectValid": false
+    },
+    {
+      "name": "missing required field rejected",
+      "text": "sha256 4b50b6dd862bf6e346929aaf4f5eaacec003bfa3f56462d6c874b41ef2f38795\nweights 765267748\nconfig 11226\n",
+      "weightsBytes": 765267748,
+      "configBytes": 11226,
+      "expectValid": false
+    },
+    {
+      "name": "non-numeric size rejected",
+      "text": "sha256 4b50b6dd862bf6e346929aaf4f5eaacec003bfa3f56462d6c874b41ef2f38795\nweights forty\nconfig 11226\nengine nanoattention-0.3.5\n",
+      "weightsBytes": 765267748,
+      "configBytes": 11226,
+      "expectValid": false
+    },
+    {
+      "name": "empty marker rejected",
+      "text": "",
+      "weightsBytes": 765267748,
+      "configBytes": 11226,
+      "expectValid": false
+    }
+  ],
+  "iosProviderCases": [
+    { "storedRaw": null, "expect": "parakeet" },
+    { "storedRaw": "", "expect": "parakeet" },
+    { "storedRaw": "parakeet", "expect": "parakeet" },
+    { "storedRaw": "apple", "expect": "apple" },
+    { "storedRaw": "unknown", "expect": "parakeet" }
+  ],
+  "iosHostCases": [
+    {
+      "name": "prefers online Mac matching chatHostId over earlier online Mac",
+      "chatHostId": "mac-2",
+      "devices": [
+        { "id": "mac-1", "platform": "macos", "online": true, "canHostSessions": true },
+        { "id": "mac-2", "platform": "macos", "online": true, "canHostSessions": true }
+      ],
+      "expect": { "status": "readyHost", "deviceId": "mac-2" }
+    },
+    {
+      "name": "prefers other online Mac over offline Mac chatHostId",
+      "chatHostId": "mac-2",
+      "devices": [
+        { "id": "mac-1", "platform": "macos", "online": true, "canHostSessions": true },
+        { "id": "mac-2", "platform": "macos", "online": false, "canHostSessions": true }
+      ],
+      "expect": { "status": "readyHost", "deviceId": "mac-1" }
+    },
+    {
+      "name": "ignores online non-Mac chatHostId and picks first online Mac",
+      "chatHostId": "linux-1",
+      "devices": [
+        { "id": "linux-1", "platform": "linux", "online": true, "canHostSessions": true },
+        { "id": "mac-1", "platform": "macos", "online": true, "canHostSessions": true }
+      ],
+      "expect": { "status": "readyHost", "deviceId": "mac-1" }
+    },
+    {
+      "name": "prefers offline Mac chatHostId over earlier offline Mac when no Mac is online",
+      "chatHostId": "mac-2",
+      "devices": [
+        { "id": "mac-1", "platform": "macos", "online": false, "canHostSessions": true },
+        { "id": "mac-2", "platform": "macos", "online": false, "canHostSessions": true }
+      ],
+      "expect": { "status": "offlineHost", "deviceId": "mac-2" }
+    },
+    {
+      "name": "picks first offline Mac when chatHostId is null or non-Mac and no Mac is online",
+      "chatHostId": null,
+      "devices": [
+        { "id": "linux-1", "platform": "linux", "online": true, "canHostSessions": true },
+        { "id": "mac-1", "platform": "macos", "online": false, "canHostSessions": true },
+        { "id": "mac-2", "platform": "macos", "online": false, "canHostSessions": true }
+      ],
+      "expect": { "status": "offlineHost", "deviceId": "mac-1" }
+    },
+    {
+      "name": "skips Mac with canHostSessions false",
+      "chatHostId": "mac-disabled",
+      "devices": [
+        { "id": "mac-disabled", "platform": "macos", "online": true, "canHostSessions": false },
+        { "id": "mac-ok", "platform": "macos", "online": false, "canHostSessions": true }
+      ],
+      "expect": { "status": "offlineHost", "deviceId": "mac-ok" }
+    },
+    {
+      "name": "returns noMacHost when only Linux, Windows, and iOS devices exist",
+      "chatHostId": "linux-1",
+      "devices": [
+        { "id": "ios-1", "platform": "ios", "online": true, "canHostSessions": false },
+        { "id": "linux-1", "platform": "linux", "online": true, "canHostSessions": true },
+        { "id": "win-1", "platform": "windows", "online": true, "canHostSessions": true }
+      ],
+      "expect": { "status": "noMacHost", "deviceId": null }
+    },
+    {
+      "name": "returns noMacHost when device list is empty",
+      "chatHostId": null,
+      "devices": [],
+      "expect": { "status": "noMacHost", "deviceId": null }
+    }
+  ],
+  "iosActionCases": [
+    {
+      "name": "unsupported platform returns unsupported even if installed",
+      "platformSupported": false,
+      "workerAvailable": true,
+      "installed": true,
+      "phase": "installed",
+      "expect": "unsupported"
+    },
+    {
+      "name": "missing worker binary returns unsupported",
+      "platformSupported": true,
+      "workerAvailable": false,
+      "installed": false,
+      "phase": "idle",
+      "expect": "unsupported"
+    },
+    {
+      "name": "missing worker binary with installed model returns unsupported",
+      "platformSupported": true,
+      "workerAvailable": false,
+      "installed": true,
+      "phase": "installed",
+      "expect": "unsupported"
+    },
+    {
+      "name": "downloading phase waits on download",
+      "platformSupported": true,
+      "workerAvailable": true,
+      "installed": false,
+      "phase": "downloading",
+      "expect": "waitDownload"
+    },
+    {
+      "name": "checking phase waits on download",
+      "platformSupported": true,
+      "workerAvailable": true,
+      "installed": false,
+      "phase": "checking",
+      "expect": "waitDownload"
+    },
+    {
+      "name": "installing phase waits on download",
+      "platformSupported": true,
+      "workerAvailable": true,
+      "installed": false,
+      "phase": "installing",
+      "expect": "waitDownload"
+    },
+    {
+      "name": "installing over installed copy waits on download",
+      "platformSupported": true,
+      "workerAvailable": true,
+      "installed": true,
+      "phase": "installing",
+      "expect": "waitDownload"
+    },
+    {
+      "name": "installed idle model starts listening",
+      "platformSupported": true,
+      "workerAvailable": true,
+      "installed": true,
+      "phase": "installed",
+      "expect": "listen"
+    },
+    {
+      "name": "not installed idle prompts download",
+      "platformSupported": true,
+      "workerAvailable": true,
+      "installed": false,
+      "phase": "idle",
+      "expect": "needsDownload"
+    },
+    {
+      "name": "not installed paused prompts download",
+      "platformSupported": true,
+      "workerAvailable": true,
+      "installed": false,
+      "phase": "paused",
+      "expect": "needsDownload"
+    },
+    {
+      "name": "not installed failed_check prompts download",
+      "platformSupported": true,
+      "workerAvailable": true,
+      "installed": false,
+      "phase": "failed_check",
+      "expect": "needsDownload"
+    },
+    {
+      "name": "not installed even with stale installed phase prompts download",
+      "platformSupported": true,
+      "workerAvailable": true,
+      "installed": false,
+      "phase": "installed",
+      "expect": "needsDownload"
+    }
+  ]
+}

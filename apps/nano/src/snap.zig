@@ -435,6 +435,7 @@ fn copyFixed(dst: []u8, len_slot: *usize, src: []const u8) void {
 }
 
 fn applySceneExtras(a: *App, arena: std.mem.Allocator, scene: json.ObjectMap) !void {
+    if (scene.get("localDictation")) |v| if (v == .object) localDictation(a, v.object);
     if (str(scene, "uiMode")) |m| {
         if (std.mem.eql(u8, m, "zen")) a.settings.applyUiMode(.zen) else if (std.mem.eql(u8, m, "developer")) a.settings.applyUiMode(.developer) else if (std.mem.eql(u8, m, "design")) a.settings.applyUiMode(.design);
     }
@@ -517,6 +518,44 @@ fn applySceneExtras(a: *App, arena: std.mem.Allocator, scene: json.ObjectMap) !v
         s.copied = @intCast(v.integer);
         s.copied_until = 9999.0;
     };
+}
+
+/// `"localDictation": {"enabled": true, "installed": false, "phase":
+/// "downloading", "partBytes": 365678784, "session": "listening",
+/// "modelState": "ready", "refusal": "…", "detail": "…"}`: on-device
+/// dictation's state as the card and the composer read it, with no model,
+/// download or microphone behind it. A field left out keeps its default.
+fn localDictation(a: *App, o: json.ObjectMap) void {
+    const dictate = @import("app_dictation.zig");
+    const local = @import("dictation_local.zig");
+    const l = &a.dictation.local;
+    if (str(o, "provider")) |raw| {
+        if (local.Provider.fromKey(raw)) |p| {
+            a.settings.setDictationProvider(p.key());
+            dictate.setProvider(a, p);
+        }
+    } else if (o.get("enabled")) |v| if (v == .bool) {
+        a.settings.set(.local_dictation, v.bool);
+        dictate.setProvider(a, if (v.bool) .parakeet else .codex);
+    };
+    if (o.get("installed")) |v| if (v == .bool) {
+        l.installed = v.bool;
+    };
+    if (str(o, "phase")) |p| if (std.meta.stringToEnum(@import("dictation_download.zig").Phase, p)) |phase| {
+        l.phase = phase;
+    };
+    if (o.get("partBytes")) |v| if (v == .integer and v.integer >= 0) {
+        l.part_bytes = @intCast(v.integer);
+    };
+    if (str(o, "session")) |s| if (std.meta.stringToEnum(dictate.Session, s)) |session| {
+        l.session = session;
+    };
+    if (str(o, "modelState")) |s| if (std.meta.stringToEnum(dictate.ModelState, s)) |state| {
+        l.model_state = state;
+    };
+    if (flag(o, "heardNothing")) l.nothing_until = std.math.floatMax(f64);
+    if (str(o, "refusal")) |t| dictate.setCardFailure(a, t);
+    if (str(o, "detail")) |t| dictate.setFailureDetail(a, t);
 }
 
 fn applyPostOpenExtras(a: *App, scene: json.ObjectMap) void {
@@ -617,6 +656,10 @@ fn workspaceStep(t: *ui.Tester, a: *App, o: json.ObjectMap) !bool {
     } else if (str(o, "paneTab")) |id| {
         a.addChatTab(false);
         a.openChat(id, null);
+    } else if (flag(o, "clickMic")) {
+        const mic_svg = @import("icons_svg").get("microphone");
+        const r = micButtonRect(t, mic_svg) orelse return error.NoMicButton;
+        t.click(r.x + r.w / 2, r.y + r.h / 2);
     } else if (str(o, "mcpAppMessage")) |raw| {
         var newest: ?*@import("app_mcp_apps.zig").Session = null;
         var it = a.mcp_apps.sessions.valueIterator();
@@ -663,6 +706,23 @@ test "walkthrough steps open tabs, pane tabs and change a session's state" {
     try std.testing.expect(try step(&h, "{\"sessionsNow\": [{\"chatId\": \"b\", \"status\": \"awaitingInput\"}]}"));
     try std.testing.expectEqual(@import("session_state.zig").State.needs_you, @import("view_status.zig").ofId(&h.a, "b"));
     try std.testing.expectError(error.NoSuchText, step(&h, "{\"clickPrefix\": \"No such text here\"}"));
+}
+
+fn micButtonRect(t: *ui.Tester, mic_svg: []const u8) ?ui.Rect {
+    const none = std.math.maxInt(u32);
+    for (t.ctx.nodes.items, 0..) |node, i| {
+        const matched = switch (node.content) {
+            .image => |im| im.source == .encoded and std.mem.eql(u8, im.source.encoded, mic_svg),
+            else => false,
+        };
+        if (!matched) continue;
+        var at: u32 = @intCast(i);
+        while (at != none) : (at = t.ctx.nodes.items[at].parent) {
+            const r = t.ctx.nodes.items[at].rect;
+            if (r.w == 28 and r.h == 28) return r;
+        }
+    }
+    return null;
 }
 
 /// The first text node drawn whose text starts with `prefix`.

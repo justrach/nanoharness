@@ -503,7 +503,7 @@ fn downloadActions(c: *ui.Context, a: *App, k: theme.Colors, d: @import("native_
 
 /// A card's text button: 32 points tall, Enter or Space activates it as a
 /// click does, and `tip` says where it leads before it is pressed.
-fn cardAction(c: *ui.Context, k: theme.Colors, label: []const u8, tip: []const u8) bool {
+pub fn cardAction(c: *ui.Context, k: theme.Colors, label: []const u8, tip: []const u8) bool {
     const b = @import("view_tooltip.zig").on(ui.div(c).row().h(32).px(10).gap(6).rounded(8).itemsCenter().hover(k.ink(0.06)).control(), k, .{ .text = tip });
     defer b.end();
     ui.text(c, label, set.st(c, 12, .{ .color = if (b.hovered()) k.text else k.muted }));
