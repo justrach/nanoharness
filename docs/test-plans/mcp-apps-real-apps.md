@@ -309,7 +309,10 @@ only the new pure helpers added: X-1 "expected 2, found 1", X-2 and X-3
 | X-4 | An app that loaded, then is hidden (another tab) or covered (a menu) | No colour probe is scheduled while one can't start, so `tick` asks for no frame. Before: the probe's due time stayed in the past and `tick` asked for a frame every millisecond, forever, while the app was hidden | WebKit | `X-4 a loaded app that is hidden or covered never keeps the loop busy` |
 | X-5 | A byte that isn't UTF-8 (`0xFF`, a lone continuation byte) in a tool call's arguments | Shown as U+FFFD; before, `0xFF` reached the panel's text as it was, and `0x85` was shown as `\u{0085}` | rule | `X-5 a byte that isn't UTF-8 in a tool call's arguments is shown as the replacement character` |
 | X-6 | 256 remembered "Always" decisions plus lines that aren't keys, then one more | The lines that aren't keys are dropped, the oldest key goes, the new one is last, exactly 256 remain, and the new one is honoured (no tests covered the cap before) | session | `X-6 at most 256 Always decisions are kept, the oldest going first; stored lines that aren't keys are dropped` |
-| X-7 | The origin rule, both implementations, on 53 more spellings: IPv4 in short, hex, octal and one-part forms, mapped and zoned IPv6, `localhost.`, `LOCALHOST`, `localhost.localdomain`, `.local` in uppercase, single labels, `.internal`, `.test`, `.invalid`, `in-addr.arpa`, leading-zero, signed, empty, doubled and out-of-range ports, `//`, `/./`, a backslash, percent-encoding, empty and host-naming userinfo, `_`, a digit in the last label, punycode last labels, 63- and 64-byte labels, `https:/`, `https:`, `//`, `ftp`, `ws`, a tab, U+200B and U+202E | Engine and desktop agree on every one (a third model agreed too) | vector | `cspDomains` (B1-2's runners) |
+| X-9 | A camera question answered after the panel closed (or the app left the screen) | Refused, and nothing kept for the session (the mutation pass found no test held this) | session | `X-9 a permission answered after the app left the screen is refused, and nothing is kept` |
+| X-10 | A resource that declares only `connectDomains`, or only `frameDomains` | Waits for the person like any other declaration; Deny loads none of it (the mutation pass found no test held this) | session | `X-10 an app that declares only network or only embedded origins also waits for the person` |
+| X-8 | Frames go by with no app tab opening or closing | Nothing is written to settings; opening a tab writes it | UI tree | `X-8 open app tabs are written when they change, not every frame` |
+| X-7 | The origin rule, both implementations, on 56 more spellings: IPv4 in short, hex, octal and one-part forms, mapped and zoned IPv6, `localhost.`, `LOCALHOST`, `localhost.localdomain`, `.local` in uppercase, single labels, `.internal`, `.test`, `.invalid`, `in-addr.arpa`, leading-zero, signed, empty, doubled and out-of-range ports, single labels no list names (`nas`, `example`), `//`, `/./`, a backslash, percent-encoding, empty and host-naming userinfo, `_`, a digit in the last label, punycode last labels, 63- and 64-byte labels, `https:/`, `https:`, `//`, `ftp`, `ws`, a tab, U+200B and U+202E | Engine and desktop agree on every one (a third model agreed too) | vector | `cspDomains` (B1-2's runners) |
 
 Checked and found holding (no defect): the shell bridges a response only
 for a numeric id it saw the host send, once (`delete asked[key]`); a string
@@ -326,3 +329,68 @@ laid out above the web view's rectangle, never under it, so the app can't
 draw over it. The policy never contains `'self'`, has `object-src 'none'`,
 and Deny loads with no declared origin (B1-4, B2-3). `saveTabs` hashes the
 open app tabs' ids each frame and writes only when they change.
+
+### Pictures
+
+`scenes/mcp-apps-prompt-wait.json` and `-dark` (X-2): a tool prompt just
+shown (its Allow answers faded and off, Deny on) and 0.7 s later, in a
+window and in fullscreen.
+
+## Mutation pass (the breaker)
+
+One change at a time on the committed code, the client's MCP app tests
+built and run (`zig build test-build -Dtest-filter="mcp app"`), the file
+restored after each. 27 tried (25 desktop, 2 engine), 27 killed, 0
+surviving. Four survived the implementer's tests and were killed by tests
+added here (marked *).
+
+| # | Mutant | Killed by |
+|---|---|---|
+| M1 | Origin: the local-only name check removed | `vectors: B1-2 B5 …` |
+| M2* | Origin: single-label names kept (`labels < 1`) | `vectors: B1-2 B5 …` (survived until `https://nas`, `https://NAS:8443`, `https://example` were added; every single label in the table had been a listed local name) |
+| M3 | Origin: the last label may be numeric (IP literals kept) | `vectors: B1-2 B5 …` |
+| M4 | Origin: port 0 kept | `vectors: B1-2 B5 …` |
+| M5 | Origin: `:443` kept | `vectors: B1-2 B5 …` |
+| M6 | Consent key: `serverKey` left out | `B2-5 B5-15` (rule and session) |
+| M7 | Consent key: origins not sorted | `B2-5 B5-15 an Always is remembered per server, …` |
+| M8* | Consent cap off by one (257 kept) | `X-6` |
+| M9 | Allow once remembered like Always | `B2-4 B1-6 …`; `A5-3 an Allow once doesn't survive a restart` |
+| M10 | Permission: off screen not refused | `B3-1 B3-2 …`; `B3-2 B3-4 B5-14 …` |
+| M11 | Permission: geolocation gateable | `B3-1 B3-2 …`; `B3-2 B3-4 B5-14 …` |
+| M12 | Permission: an allowed one granted before the declared, gateable and on-screen checks | `B3-1 B3-2 …`; `B3-2 B3-4 B5-14 …` |
+| M13* | Permission: an answer given after the app left the screen still grants | `X-9` |
+| M14 | Permission: Allow once kept for the session | `B3-2 B3-4 B5-14 …` |
+| M15 | Teardown: any reply id ends the wait | `A6-1 A6-2 A6-4 …` |
+| M16 | Teardown: the 1000 ms bound shifted by one | `A6-2 A6-3 …` (rule) |
+| M17 | Shell: responses bridged for any id, not only those the host sent | `A6-6 B5-16 …` (WebKit) |
+| M18 | Saved tab: the row's call id not saved | `A5-2 A5-3 …`; `A5-3 …`; `X-1` |
+| M19 | Saved tab: read back without `savedTabValid` | `A5-4 …` |
+| M20 | Saved tab: null fields written | `A5-1 …`; `A5-4 …`; `X-1` |
+| M21 | Saved tab: the last run's tabs dropped when an app opens early | `X-1` |
+| M22 | Prompt: no wait before Allow | `X-2` (rule and UI) |
+| M23 | Probe: scheduled while it can't start | `X-4` |
+| M24 | Deny loads the declared origins | `B2-1 B2-3 B2-4 …`; `B2-3 …` |
+| M25* | A declaration of only network or embedded origins loads without asking | `X-10` |
+| R1 | Engine origin: the local-only name check removed | `desktop_vectors_pin_which_declared_origins_are_kept` |
+| R2 | Engine origin: single-label names kept | `desktop_vectors_pin_which_declared_origins_are_kept` |
+
+## What only a person can judge
+
+- **The light flash in Dark (A2).** Before the first probe an app counts as
+  unstyled (the row says so), so in Dark a light surface is painted behind
+  the transparent web view until the probe answers (on the app's first
+  message, and 0.4 s and 1.5 s after load). An app that paints its own
+  background covers it once it paints; an app styled for Dark with a
+  transparent root (light text, no background) is unreadable on that
+  surface until the probe. Painting nothing before the probe trades that
+  for black text on Dark in an unstyled app. The plan pins the first.
+- **0.5 s before Allow.** Long enough to stop a double click, short enough
+  not to be noticed; browsers use 0.5 to 1 s for the same reason.
+- **Esc doesn't answer a prompt**, and nothing is focused by default. The
+  question stays until it is answered or the app closes; Esc can't allow
+  anything.
+- **A reload keeps a session's camera, microphone and tool "Always"**
+  (as tool grants did on `main`): "until the app closes" is the tab, not
+  the document.
+- **DNS** (unchanged): a declared public name can still resolve to a local
+  address.
