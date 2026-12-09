@@ -14,6 +14,12 @@ private final class MockDesktopDictationTransport: DesktopDictationTransport {
     var statusCalls: [String] = []
     var downloadCalls: [String] = []
     var cancelCalls: [String] = []
+    var removeCalls: [String] = []
+    var statusModelIds: [String?] = []
+    var downloadModelIds: [String?] = []
+    var cancelModelIds: [String?] = []
+    var removeModelIds: [String?] = []
+    var transcribeModelIds: [String?] = []
     var stagedChunks: [(deviceId: String, takeId: String, seq: Int, audioBase64: String)] = []
     var transcribeCalls: [(deviceId: String, takeId: String?, audioBase64: String?, format: String, sampleRate: Int)] = []
 
@@ -21,8 +27,9 @@ private final class MockDesktopDictationTransport: DesktopDictationTransport {
     var onDownloadModel: ((String) async throws -> HostDictationStatus)?
     var onTranscribeAudio: ((String, String?, String?, String, Int) async throws -> TranscribeAudioReply)?
 
-    func dictationStatus(deviceId: String) async throws -> HostDictationStatus {
+    func dictationStatus(deviceId: String, modelId: String?) async throws -> HostDictationStatus {
         statusCalls.append(deviceId)
+        statusModelIds.append(modelId)
         if let onDictationStatus {
             return try await onDictationStatus(deviceId)
         }
@@ -32,19 +39,22 @@ private final class MockDesktopDictationTransport: DesktopDictationTransport {
         return HostDictationStatus(
             platformSupported: true,
             workerAvailable: true,
-            modelId: "parakeet-unified-en-0.6b",
-            title: "NVIDIA Parakeet Unified English 0.6B",
+            modelId: modelId ?? "parakeet-unified-en-0.6b",
+            title: modelId == VoiceTranscriptionRules.cohereModelId
+                ? VoiceTranscriptionRules.cohereModelTitle
+                : VoiceTranscriptionRules.modelTitle,
             installed: false,
             phase: "idle",
             partBytes: 0,
-            totalBytes: 731_357_568,
-            convertedBytes: 765_278_974,
+            totalBytes: modelId == VoiceTranscriptionRules.cohereModelId ? 472_493_568 : 731_357_568,
+            convertedBytes: modelId == VoiceTranscriptionRules.cohereModelId ? 472_661_154 : 765_278_974,
             failure: nil
         )
     }
 
-    func downloadDictationModel(deviceId: String) async throws -> HostDictationStatus {
+    func downloadDictationModel(deviceId: String, modelId: String?) async throws -> HostDictationStatus {
         downloadCalls.append(deviceId)
+        downloadModelIds.append(modelId)
         if let onDownloadModel {
             return try await onDownloadModel(deviceId)
         }
@@ -52,46 +62,55 @@ private final class MockDesktopDictationTransport: DesktopDictationTransport {
         return HostDictationStatus(
             platformSupported: true,
             workerAvailable: true,
-            modelId: "parakeet-unified-en-0.6b",
-            title: "NVIDIA Parakeet Unified English 0.6B",
+            modelId: modelId ?? "parakeet-unified-en-0.6b",
+            title: modelId == VoiceTranscriptionRules.cohereModelId
+                ? VoiceTranscriptionRules.cohereModelTitle
+                : VoiceTranscriptionRules.modelTitle,
             installed: false,
             phase: "downloading",
             partBytes: 100_000_000,
-            totalBytes: 731_357_568,
-            convertedBytes: 765_278_974,
+            totalBytes: modelId == VoiceTranscriptionRules.cohereModelId ? 472_493_568 : 731_357_568,
+            convertedBytes: modelId == VoiceTranscriptionRules.cohereModelId ? 472_661_154 : 765_278_974,
             failure: nil
         )
     }
 
-    func cancelDictationDownload(deviceId: String) async throws -> HostDictationStatus {
+    func cancelDictationDownload(deviceId: String, modelId: String?) async throws -> HostDictationStatus {
         cancelCalls.append(deviceId)
+        cancelModelIds.append(modelId)
         if let cancelReply { return try cancelReply.get() }
         return HostDictationStatus(
             platformSupported: true,
             workerAvailable: true,
-            modelId: "parakeet-unified-en-0.6b",
-            title: "NVIDIA Parakeet Unified English 0.6B",
+            modelId: modelId ?? "parakeet-unified-en-0.6b",
+            title: modelId == VoiceTranscriptionRules.cohereModelId
+                ? VoiceTranscriptionRules.cohereModelTitle
+                : VoiceTranscriptionRules.modelTitle,
             installed: false,
             phase: "paused",
             partBytes: 100_000_000,
-            totalBytes: 731_357_568,
-            convertedBytes: 765_278_974,
+            totalBytes: modelId == VoiceTranscriptionRules.cohereModelId ? 472_493_568 : 731_357_568,
+            convertedBytes: modelId == VoiceTranscriptionRules.cohereModelId ? 472_661_154 : 765_278_974,
             failure: nil
         )
     }
 
-    func removeDictationModel(deviceId: String) async throws -> HostDictationStatus {
+    func removeDictationModel(deviceId: String, modelId: String?) async throws -> HostDictationStatus {
+        removeCalls.append(deviceId)
+        removeModelIds.append(modelId)
         if let removeReply { return try removeReply.get() }
         return HostDictationStatus(
             platformSupported: true,
             workerAvailable: true,
-            modelId: "parakeet-unified-en-0.6b",
-            title: "NVIDIA Parakeet Unified English 0.6B",
+            modelId: modelId ?? "parakeet-unified-en-0.6b",
+            title: modelId == VoiceTranscriptionRules.cohereModelId
+                ? VoiceTranscriptionRules.cohereModelTitle
+                : VoiceTranscriptionRules.modelTitle,
             installed: false,
             phase: "idle",
             partBytes: 0,
-            totalBytes: 731_357_568,
-            convertedBytes: 765_278_974,
+            totalBytes: modelId == VoiceTranscriptionRules.cohereModelId ? 472_493_568 : 731_357_568,
+            convertedBytes: modelId == VoiceTranscriptionRules.cohereModelId ? 472_661_154 : 765_278_974,
             failure: nil
         )
     }
@@ -105,9 +124,11 @@ private final class MockDesktopDictationTransport: DesktopDictationTransport {
         takeId: String?,
         audioBase64: String?,
         format: String,
-        sampleRate: Int
+        sampleRate: Int,
+        modelId: String?
     ) async throws -> TranscribeAudioReply {
         transcribeCalls.append((deviceId, takeId, audioBase64, format, sampleRate))
+        transcribeModelIds.append(modelId)
         if let onTranscribeAudio {
             return try await onTranscribeAudio(deviceId, takeId, audioBase64, format, sampleRate)
         }
@@ -146,6 +167,7 @@ final class VoiceTranscriptionTests: XCTestCase {
         XCTAssertEqual(VoiceTranscriptionRules.resolveProvider(storedRaw: nil), .desktopParakeet)
         XCTAssertEqual(VoiceTranscriptionRules.resolveProvider(storedRaw: ""), .desktopParakeet)
         XCTAssertEqual(VoiceTranscriptionRules.resolveProvider(storedRaw: "parakeet"), .desktopParakeet)
+        XCTAssertEqual(VoiceTranscriptionRules.resolveProvider(storedRaw: "cohere"), .desktopCohere)
         XCTAssertEqual(VoiceTranscriptionRules.resolveProvider(storedRaw: "apple"), .appleSpeech)
     }
 
@@ -876,5 +898,79 @@ final class VoiceTranscriptionTests: XCTestCase {
         XCTAssertFalse(VoiceCaptureRules.shouldAutoSendRemote(heardSpeech: true, silenceElapsedMs: 1_399))
         XCTAssertTrue(VoiceCaptureRules.shouldAutoSendRemote(heardSpeech: true, silenceElapsedMs: 1_400))
         XCTAssertTrue(VoiceCaptureRules.shouldAutoSendRemote(heardSpeech: true, silenceElapsedMs: 2_500))
+    }
+
+    func testCohereProviderForwardsCohereModelIdOnStatusDownloadCancelAndTranscribe() async {
+        let transport = MockDesktopDictationTransport()
+        let cohereIdle = HostDictationStatus(
+            platformSupported: true,
+            workerAvailable: true,
+            modelId: VoiceTranscriptionRules.cohereModelId,
+            title: VoiceTranscriptionRules.cohereModelTitle,
+            installed: false,
+            phase: "idle",
+            partBytes: 0,
+            totalBytes: 472_493_568,
+            convertedBytes: 472_661_154,
+            failure: nil
+        )
+        let cohereDownloading = HostDictationStatus(
+            platformSupported: true,
+            workerAvailable: true,
+            modelId: VoiceTranscriptionRules.cohereModelId,
+            title: VoiceTranscriptionRules.cohereModelTitle,
+            installed: false,
+            phase: "downloading",
+            partBytes: 200_000_000,
+            totalBytes: 472_493_568,
+            convertedBytes: 472_661_154,
+            failure: nil
+        )
+        let cohereInstalled = HostDictationStatus(
+            platformSupported: true,
+            workerAvailable: true,
+            modelId: VoiceTranscriptionRules.cohereModelId,
+            title: VoiceTranscriptionRules.cohereModelTitle,
+            installed: true,
+            phase: "installed",
+            partBytes: 0,
+            totalBytes: 472_493_568,
+            convertedBytes: 472_661_154,
+            failure: nil
+        )
+        transport.statusQueue = [
+            .success(cohereIdle),
+            .success(cohereInstalled),
+        ]
+        transport.downloadReply = .success(cohereDownloading)
+        transport.transcribeReply = .success(TranscribeAudioReply(text: "Bonjour tout le monde", verdict: "speech"))
+
+        let pcm = Data(repeating: 0x2A, count: 32_000)
+        var sentPrompts: [String] = []
+        let manager = SessionVoiceManager(
+            chatId: "chat-cohere",
+            transport: transport,
+            chatHostId: mac2.id,
+            devices: [mac2],
+            deviceOnline: { $0 == "mac-2" },
+            loadProviderRaw: { "cohere" },
+            requestMicPermission: { true },
+            startRemoteCapture: {},
+            stopRemoteCapture: { pcm },
+            sleep: { _ in }
+        )
+
+        await manager.start(entries: [], runLive: false) { sentPrompts.append($0) }
+        XCTAssertEqual(manager.provider, .desktopCohere)
+        XCTAssertEqual(manager.phase, .needsDownload(hostId: "mac-2", hostName: "Studio Mac", totalBytes: 472_493_568))
+        XCTAssertEqual(transport.statusModelIds, [VoiceTranscriptionRules.cohereModelId])
+
+        await manager.downloadModelOnHost()
+        XCTAssertEqual(transport.downloadModelIds, [VoiceTranscriptionRules.cohereModelId])
+        XCTAssertEqual(manager.phase, .listening(transcript: ""))
+
+        await manager.finishRemoteTake()
+        XCTAssertEqual(transport.transcribeModelIds, [VoiceTranscriptionRules.cohereModelId])
+        XCTAssertEqual(sentPrompts, ["Bonjour tout le monde"])
     }
 }

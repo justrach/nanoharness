@@ -1388,12 +1388,20 @@ test "parakeet transcription picker: Settings Transcription card renders picker,
     try testing.expect(p.t.hasText("Download (731 MB)"));
     try testing.expect(p.t.hasText("Choose folder…"));
 
+    // Clicking "Cohere Transcribe" switches provider via UI and shows 472 MB + Apache-2.0 licence.
+    try p.t.clickText("Cohere Transcribe");
+    p.t.settle(1);
+    try testing.expectEqual(local.Provider.cohere, dictate.currentProvider(&p.a));
+    try testing.expect(p.t.hasText("Download (472 MB)"));
+    try testing.expect(p.t.hasText(card.cohere_licence));
+
     // Clicking "Codex voice" switches provider via UI.
     try p.t.clickText("Codex voice");
     p.t.settle(1);
     try testing.expectEqual(local.Provider.codex, dictate.currentProvider(&p.a));
     try testing.expect(!p.t.hasText("Not downloaded"));
     try testing.expect(!p.t.hasText("Download (731 MB)"));
+    try testing.expect(!p.t.hasText("Download (472 MB)"));
 
     // Clicking back to "Parakeet (On-device)" restores Parakeet actions.
     try p.t.clickText("Parakeet (On-device)");
@@ -1849,11 +1857,12 @@ test "parakeet transcription picker: narrow 607px and fullscreen layout keep com
         const title_r = t.findText("Transcription") orelse return error.MissingTitle;
         const pill_r = t.findText("Not downloaded") orelse return error.MissingPill;
         const seg_p = t.findText("Parakeet (On-device)") orelse return error.MissingParakeetSeg;
+        const seg_co = t.findText("Cohere Transcribe") orelse return error.MissingCohereSeg;
         const seg_c = t.findText("Codex voice") orelse return error.MissingCodexSeg;
         const card_dl = t.findText("Download (731 MB)") orelse return error.MissingCardDownload;
         const card_cf = t.findText("Choose folder…") orelse return error.MissingChooseFolder;
 
-        for ([_]ui.Rect{ title_r, pill_r, seg_p, seg_c, card_dl, card_cf }) |r| {
+        for ([_]ui.Rect{ title_r, pill_r, seg_p, seg_co, seg_c, card_dl, card_cf }) |r| {
             try testing.expect(r.w > 0 and r.h > 0);
             try testing.expect(r.x >= 0 and r.x + r.w <= lc.w);
         }
@@ -1861,4 +1870,33 @@ test "parakeet transcription picker: narrow 607px and fullscreen layout keep com
         try testing.expect(title_r.x + title_r.w <= pill_r.x + 1);
         try testing.expect(card_dl.x + card_dl.w <= card_cf.x + 1);
     }
+}
+
+test "cohere transcription: composer setup prompt shows Download (472 MB) and keeps provider cohere" {
+    if (!local.supported) return error.SkipZigTest;
+    theme.registerFonts();
+    var a: App = .init(testing.allocator, testing.io, 1);
+    defer a.deinit();
+    a.offscreen = true;
+    a.account.scope = .local;
+    a.dictation.probed.store(1, .release);
+    dictate.setProvider(&a, .cohere);
+    a.dictation.local.installed = false;
+
+    const spaces = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\[{"id":"synthetic-project","deviceId":"synthetic-device","path":"/work/synthetic-notes","gitDetected":false}]
+    , .{});
+    defer spaces.deinit();
+    try a.spaces.replace(spaces.value);
+
+    var t: ui.Tester = undefined;
+    try t.init(testing.allocator, .init(&a, @import("view.zig").view), .{ .width = 1200, .height = 780, .theme = theme.ui(false) });
+    defer t.deinit();
+    t.settle(1);
+
+    dictate.toggle(&a);
+    t.settle(1);
+    try testing.expectEqual(local.Provider.cohere, dictate.currentProvider(&a));
+    try testing.expectEqual(@as(?App.NoticeAction, .download_dictation), a.noticeAction());
+    try testing.expect(t.hasText("Download (472 MB)"));
 }

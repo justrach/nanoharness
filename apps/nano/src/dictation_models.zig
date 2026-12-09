@@ -8,13 +8,18 @@
 //! (MIT, Copyright (c) 2026 justrach).
 const std = @import("std");
 
+pub const Format = enum {
+    gguf,
+    prebuilt,
+};
+
 pub const Model = struct {
     /// The checkpoint folder's name.
     id: []const u8,
     title: []const u8,
     /// The published file's name: what "Choose folder…" looks for.
     file_name: []const u8,
-    /// The published GGUF, pinned to a revision.
+    /// The published GGUF (or weights), pinned to a revision.
     url: []const u8,
     /// Its SHA-256 (lowercase hex) and exact size.
     sha256: []const u8,
@@ -25,11 +30,30 @@ pub const Model = struct {
     converted_bytes: u64,
     weights_sha256: []const u8,
     config_sha256: []const u8,
+    /// How the download is fetched and installed: `.gguf` converts locally,
+    /// `.prebuilt` downloads quantized `model.safetensors`, `config.json`,
+    /// and Apache-2.0 `LICENSE` / `NOTICE` directly.
+    format: Format = .gguf,
+    config_url: []const u8 = "",
+    config_bytes: u64 = 0,
+    license_url: []const u8 = "",
+    license_sha256: []const u8 = "",
+    license_bytes: u64 = 0,
+    notice_url: []const u8 = "",
+    notice_sha256: []const u8 = "",
+    notice_bytes: u64 = 0,
+    engine_tag_override: ?[]const u8 = null,
+
+    pub fn engineTag(m: Model) []const u8 {
+        return m.engine_tag_override orelse engine_tag;
+    }
 };
 
-/// The engine that converts and runs it. A marker written by another
+/// The engine that converts and runs Parakeet. A marker written by another
 /// engine version isn't trusted: its conversion may differ.
 pub const engine_tag = "nanoattention-0.3.5";
+/// Marker engine tag for self-hosted quantized Cohere Transcribe 2.0 Nano.
+pub const cohere_engine_tag = "nanoattention-cohere-1";
 
 pub const parakeet: Model = .{
     .id = "parakeet-unified-en-0.6b",
@@ -45,8 +69,38 @@ pub const parakeet: Model = .{
     .config_sha256 = "7b9382903ec937f814ca056c65f7829b6d82ed27f6c27bea47792788a69180c0",
 };
 
+pub const cohere: Model = .{
+    .id = "cohere-transcribe-2.0-nano",
+    .title = "Cohere Transcribe 2.0 Nano (14 languages)",
+    .file_name = "model.safetensors",
+    .url = "https://codegraff.com/cohere-transcribe/files/weights/model.safetensors",
+    .sha256 = "32f9d8a6f586f5972cc31357ef2125c3f9e48d97b935bd5c834154883da48c62",
+    .bytes = 472_493_568,
+    .converted_bytes = 472_661_154,
+    .weights_sha256 = "32f9d8a6f586f5972cc31357ef2125c3f9e48d97b935bd5c834154883da48c62",
+    .config_sha256 = "f81b6980ce488b6c4be9ffa61f0bb815e4a4bf57cc218a83d9a5b4a822bcda45",
+    .format = .prebuilt,
+    .config_url = "https://codegraff.com/cohere-transcribe/files/weights/config.json",
+    .config_bytes = 154_797,
+    .license_url = "https://codegraff.com/cohere-transcribe/files/weights/LICENSE",
+    .license_sha256 = "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+    .license_bytes = 11_358,
+    .notice_url = "https://codegraff.com/cohere-transcribe/files/weights/NOTICE",
+    .notice_sha256 = "cea9330f0bb9d8b550c26f4824740c8a18f7064d3cd7ffb558781ad4cdeff269",
+    .notice_bytes = 698,
+    .engine_tag_override = cohere_engine_tag,
+};
+
+pub fn forId(id: []const u8) ?Model {
+    if (std.mem.eql(u8, id, parakeet.id)) return parakeet;
+    if (std.mem.eql(u8, id, cohere.id)) return cohere;
+    return null;
+}
+
 pub const weights_name = "model.safetensors";
 pub const config_name = "config.json";
+pub const license_name = "LICENSE";
+pub const notice_name = "NOTICE";
 pub const marker_name = "verified";
 
 /// What the `verified` marker records.
@@ -100,7 +154,7 @@ pub fn markerMatches(m: ?Marker, model: Model, weights_bytes: ?u64, config_bytes
     const w = weights_bytes orelse return false;
     const c = config_bytes orelse return false;
     return std.mem.eql(u8, marker.sha256, model.sha256) and
-        std.mem.eql(u8, marker.engine, engine_tag) and
+        std.mem.eql(u8, marker.engine, model.engineTag()) and
         marker.weights_bytes == w and marker.config_bytes == c;
 }
 
@@ -149,7 +203,11 @@ pub const Paths = struct {
     pub fn init(gpa: std.mem.Allocator, model_root: []const u8, model: Model) !Paths {
         const folder = try std.fmt.allocPrint(gpa, "{s}/{s}", .{ model_root, model.id });
         errdefer gpa.free(folder);
-        const part = try std.fmt.allocPrint(gpa, "{s}.gguf.part", .{folder});
+        const suffix = switch (model.format) {
+            .gguf => ".gguf.part",
+            .prebuilt => ".safetensors.part",
+        };
+        const part = try std.fmt.allocPrint(gpa, "{s}{s}", .{ folder, suffix });
         errdefer gpa.free(part);
         return .{ .folder = folder, .part = part, .staging = try std.fmt.allocPrint(gpa, "{s}.new", .{folder}) };
     }
@@ -330,4 +388,38 @@ test "on-device dictation: a staging folder is never the installed model" {
     // Whole and verified, but still at its staging name.
     try writeCheckpoint(io, p.staging, "synthetic weights", "{}", .{ .sha256 = synthetic.sha256, .weights_bytes = 17, .config_bytes = 2, .engine = engine_tag });
     try testing.expect(!installed(io, p.folder, synthetic));
+}
+
+test "on-device dictation: Cohere catalog pins prebuilt Q8_0 weights, config and Apache-2.0 files" {
+    const gpa = testing.allocator;
+    const io = testing.io;
+    const m = cohere;
+    try testing.expectEqualStrings("cohere-transcribe-2.0-nano", m.id);
+    try testing.expectEqual(Format.prebuilt, m.format);
+    try testing.expectEqualStrings(cohere_engine_tag, m.engineTag());
+    try testing.expectEqual(@as(u64, 472_493_568), m.bytes);
+    try testing.expectEqual(@as(u64, 472), mb(m.bytes));
+    try testing.expectEqual(@as(u64, 472_661_154), m.converted_bytes);
+    try testing.expectEqual(@as(u64, 473), mb(m.converted_bytes));
+    for ([_][]const u8{ m.sha256, m.weights_sha256, m.config_sha256, m.license_sha256, m.notice_sha256 }) |sha| {
+        try testing.expectEqual(@as(usize, 64), sha.len);
+        for (sha) |ch| try testing.expect(std.ascii.isDigit(ch) or (ch >= 'a' and ch <= 'f'));
+    }
+    try testing.expect(forId(m.id) != null);
+    try testing.expect(forId(parakeet.id) != null);
+    try testing.expect(forId("unknown-model") == null);
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", gpa);
+    defer gpa.free(dir);
+    const p = try Paths.init(gpa, dir, m);
+    defer p.deinit(gpa);
+    try testing.expect(std.mem.endsWith(u8, p.part, "/cohere-transcribe-2.0-nano.safetensors.part"));
+
+    // Parakeet's engine_tag must not validate Cohere's prebuilt checkpoint.
+    try writeCheckpoint(io, p.folder, "cohere weights", "{}", .{ .sha256 = m.sha256, .weights_bytes = 14, .config_bytes = 2, .engine = engine_tag });
+    try testing.expect(!installed(io, p.folder, m));
+    try writeCheckpoint(io, p.folder, "cohere weights", "{}", .{ .sha256 = m.sha256, .weights_bytes = 14, .config_bytes = 2, .engine = cohere_engine_tag });
+    try testing.expect(installed(io, p.folder, m));
 }

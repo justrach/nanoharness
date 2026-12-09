@@ -38,6 +38,14 @@ struct VoiceTranscriptionView: View {
         VoiceTranscriptionRules.resolveProvider(storedRaw: providerRaw)
     }
 
+    private var managedProvider: TranscriptionProvider {
+        selectedProvider.isDesktopHost ? selectedProvider : .desktopParakeet
+    }
+
+    private var managedModelId: String {
+        managedProvider.modelId ?? VoiceTranscriptionRules.modelId
+    }
+
     var body: some View {
         List {
             Section {
@@ -46,6 +54,7 @@ struct VoiceTranscriptionView: View {
                     set: { providerRaw = $0.rawValue }
                 )) {
                     Text("Parakeet (Mac)").tag(TranscriptionProvider.desktopParakeet)
+                    Text("Cohere Transcribe (Mac)").tag(TranscriptionProvider.desktopCohere)
                     Text("Apple Speech").tag(TranscriptionProvider.appleSpeech)
                 }
                 .pickerStyle(.inline)
@@ -54,7 +63,7 @@ struct VoiceTranscriptionView: View {
             } header: {
                 Text("Transcription")
             } footer: {
-                Text("Parakeet runs privately on your Apple Silicon Mac over the encrypted relay when Voice Mode is active. Apple Speech transcribes directly on this device.")
+                Text("Parakeet (English) and Cohere Transcribe (14 languages) run privately on your Apple Silicon Mac over the encrypted relay when Voice Mode is active. Apple Speech transcribes directly on this device.")
             }
             .harnessListRow()
 
@@ -63,7 +72,7 @@ struct VoiceTranscriptionView: View {
                     ContentUnavailableView(
                         "No Mac computers yet",
                         systemImage: "desktopcomputer",
-                        description: Text("Open Harness on an Apple Silicon Mac and sign in to download Parakeet.")
+                        description: Text("Open Harness on an Apple Silicon Mac and sign in to download an on-device speech model.")
                     )
                 }
                 .harnessListRow()
@@ -88,7 +97,7 @@ struct VoiceTranscriptionView: View {
         }
         .harnessGroupedList()
         .refreshable { await reload() }
-        .task(id: deviceId) { await reloadAndPollIfDownloading() }
+        .task(id: "\(deviceId ?? ""):\(managedModelId)") { await reloadAndPollIfDownloading() }
         .navigationTitle("Transcription")
         .navigationBarTitleDisplayMode(.inline)
     }
@@ -119,15 +128,21 @@ struct VoiceTranscriptionView: View {
             .harnessListRow()
 
         case .loaded(let status):
+            let activeProvider = managedProvider
+            let activeModelId = managedModelId
             let action = VoiceTranscriptionRules.hostAction(status: status)
-            let totalBytes = status.totalBytes > 0 ? status.totalBytes : VoiceTranscriptionRules.modelBytes
+            let fallbackBytes = activeProvider.defaultBytes > 0 ? activeProvider.defaultBytes : VoiceTranscriptionRules.modelBytes
+            let totalBytes = status.totalBytes > 0 ? status.totalBytes : fallbackBytes
             let mb = max(totalBytes, 1) / 1_000_000
+            let fallbackTitle = activeProvider == .desktopCohere
+                ? VoiceTranscriptionRules.cohereModelTitle
+                : VoiceTranscriptionRules.modelTitle
             Section {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(status.title ?? VoiceTranscriptionRules.modelTitle)
+                    Text(status.title ?? fallbackTitle)
                         .font(Theme.sans(15, weight: .semibold))
                         .foregroundStyle(Theme.text)
-                    Text(statusSummary(status: status, action: action, hostName: hostName))
+                    Text(statusSummary(status: status, action: action, hostName: hostName, provider: activeProvider))
                         .font(Theme.sans(13))
                         .foregroundStyle(Theme.textMuted)
                     if action == .waitDownload {
@@ -146,14 +161,14 @@ struct VoiceTranscriptionView: View {
                 switch action {
                 case .listen:
                     Button("Remove model", role: .destructive) {
-                        Task { await runAction { try await model.removeDictationModel(deviceId: $0) } }
+                        Task { await runAction { try await model.removeDictationModel(deviceId: $0, modelId: activeModelId) } }
                     }
                     .disabled(busy)
                     .accessibilityIdentifier("transcription-remove-model")
 
                 case .waitDownload:
                     Button("Cancel download", role: .destructive) {
-                        Task { await runAction { try await model.cancelDictationDownload(deviceId: $0) } }
+                        Task { await runAction { try await model.cancelDictationDownload(deviceId: $0, modelId: activeModelId) } }
                     }
                     .disabled(busy)
                     .accessibilityIdentifier("transcription-cancel-download")
@@ -163,7 +178,7 @@ struct VoiceTranscriptionView: View {
                         ? "Resume download"
                         : "Download on \(hostName) (\(mb) MB)") {
                         Task {
-                            await runAction { try await model.downloadDictationModel(deviceId: $0) }
+                            await runAction { try await model.downloadDictationModel(deviceId: $0, modelId: activeModelId) }
                             await reloadAndPollIfDownloading()
                         }
                     }
@@ -172,7 +187,7 @@ struct VoiceTranscriptionView: View {
 
                     if status.partBytes > 0 {
                         Button("Remove partial download", role: .destructive) {
-                            Task { await runAction { try await model.removeDictationModel(deviceId: $0) } }
+                            Task { await runAction { try await model.removeDictationModel(deviceId: $0, modelId: activeModelId) } }
                         }
                         .disabled(busy)
                         .accessibilityIdentifier("transcription-remove-partial")
@@ -184,20 +199,23 @@ struct VoiceTranscriptionView: View {
             } header: {
                 Text("On-device model on \(hostName)")
             } footer: {
-                Text("Parakeet Unified English 0.6B (CC-BY-4.0) runs locally in Harness on Apple Silicon Macs.")
+                Text(activeProvider == .desktopCohere
+                    ? "Cohere Transcribe 2.0 Nano (14 languages, Q8_0, Apache-2.0) runs locally in Harness on Apple Silicon Macs."
+                    : "Parakeet Unified English 0.6B (NVIDIA Open Model License) runs locally in Harness on Apple Silicon Macs.")
             }
             .harnessListRow()
         }
     }
 
-    private func statusSummary(status: HostDictationStatus, action: HostDictationAction, hostName: String) -> String {
-        let total = max(status.totalBytes, 1)
+    private func statusSummary(status: HostDictationStatus, action: HostDictationAction, hostName: String, provider: TranscriptionProvider) -> String {
+        let fallbackBytes = provider.defaultBytes > 0 ? provider.defaultBytes : VoiceTranscriptionRules.modelBytes
+        let total = status.totalBytes > 0 ? status.totalBytes : fallbackBytes
         switch action {
         case .unsupported:
             if !status.platformSupported {
                 return "\(hostName) is not an Apple Silicon Mac."
             }
-            return "Update Harness on \(hostName) to enable the Parakeet worker."
+            return "Update Harness on \(hostName) to enable the speech worker."
         case .listen:
             return "Ready on \(hostName)"
         case .waitDownload:
@@ -215,16 +233,17 @@ struct VoiceTranscriptionView: View {
 
     private func reload() async {
         guard let deviceId else { return }
+        let requestedModelId = managedModelId
         if case .loaded = state, loadedDeviceId == deviceId {} else { state = .loading }
         let name = model.deviceName(deviceId)
         do {
-            let status = try await model.dictationStatus(deviceId: deviceId)
-            guard self.deviceId == deviceId else { return }
+            let status = try await model.dictationStatus(deviceId: deviceId, modelId: requestedModelId)
+            guard self.deviceId == deviceId, self.managedModelId == requestedModelId else { return }
             loadedDeviceId = deviceId
             state = .loaded(status)
         } catch {
-            guard self.deviceId == deviceId else { return }
-            state = .failed(VoiceTranscriptionRules.failureMessage(error, deviceName: name))
+            guard self.deviceId == deviceId, self.managedModelId == requestedModelId else { return }
+            state = .failed(VoiceTranscriptionRules.failureMessage(error, deviceName: name, provider: managedProvider))
         }
     }
 
@@ -234,17 +253,18 @@ struct VoiceTranscriptionView: View {
               let currentId = deviceId,
               case .loaded(let status) = state,
               VoiceTranscriptionRules.hostAction(status: status) == .waitDownload {
+            let requestedModelId = managedModelId
             try? await Task.sleep(nanoseconds: 1_000_000_000)
-            guard !Task.isCancelled, self.deviceId == currentId else { return }
+            guard !Task.isCancelled, self.deviceId == currentId, self.managedModelId == requestedModelId else { return }
             let name = model.deviceName(currentId)
             do {
-                let refreshed = try await model.dictationStatus(deviceId: currentId)
-                guard self.deviceId == currentId else { return }
+                let refreshed = try await model.dictationStatus(deviceId: currentId, modelId: requestedModelId)
+                guard self.deviceId == currentId, self.managedModelId == requestedModelId else { return }
                 loadedDeviceId = currentId
                 state = .loaded(refreshed)
             } catch {
-                guard self.deviceId == currentId else { return }
-                state = .failed(VoiceTranscriptionRules.failureMessage(error, deviceName: name))
+                guard self.deviceId == currentId, self.managedModelId == requestedModelId else { return }
+                state = .failed(VoiceTranscriptionRules.failureMessage(error, deviceName: name, provider: managedProvider))
                 return
             }
         }
@@ -255,14 +275,16 @@ struct VoiceTranscriptionView: View {
         busy = true
         defer { busy = false }
         let name = model.deviceName(deviceId)
+        let activeProvider = managedProvider
+        let activeModel = managedModelId
         do {
             let updated = try await op(deviceId)
-            guard self.deviceId == deviceId else { return }
+            guard self.deviceId == deviceId, self.managedModelId == activeModel else { return }
             loadedDeviceId = deviceId
             state = .loaded(updated)
         } catch {
-            guard self.deviceId == deviceId else { return }
-            state = .failed(VoiceTranscriptionRules.failureMessage(error, deviceName: name))
+            guard self.deviceId == deviceId, self.managedModelId == activeModel else { return }
+            state = .failed(VoiceTranscriptionRules.failureMessage(error, deviceName: name, provider: activeProvider))
         }
     }
 }

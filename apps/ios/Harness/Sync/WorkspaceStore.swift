@@ -710,31 +710,35 @@ final class WorkspaceStore {
         try await relay(for: deviceId).call(method: "SetKeepAwake", params: ["enabled": enabled])
     }
 
-    // MARK: On-device Parakeet dictation
+    // MARK: On-device dictation
 
-    func dictationStatus(deviceId: String) async throws -> HostDictationStatus {
-        try await relay(for: deviceId).call(method: "GetDictationStatus", params: [:])
+    func dictationStatus(deviceId: String, modelId: String? = nil) async throws -> HostDictationStatus {
+        let params: [String: Any] = modelId.map { ["modelId": $0] } ?? [:]
+        return try await relay(for: deviceId).call(method: "GetDictationStatus", params: params)
     }
 
-    func downloadDictationModel(deviceId: String) async throws -> HostDictationStatus {
-        try await relay(for: deviceId).call(method: "DownloadDictationModel",
-                                            params: [:],
-                                            timeoutSeconds: 15,
-                                            retry: false)
+    func downloadDictationModel(deviceId: String, modelId: String? = nil) async throws -> HostDictationStatus {
+        let params: [String: Any] = modelId.map { ["modelId": $0] } ?? [:]
+        return try await relay(for: deviceId).call(method: "DownloadDictationModel",
+                                                   params: params,
+                                                   timeoutSeconds: 15,
+                                                   retry: false)
     }
 
-    func cancelDictationDownload(deviceId: String) async throws -> HostDictationStatus {
-        try await relay(for: deviceId).call(method: "CancelDictationDownload",
-                                            params: [:],
-                                            timeoutSeconds: 15,
-                                            retry: false)
+    func cancelDictationDownload(deviceId: String, modelId: String? = nil) async throws -> HostDictationStatus {
+        let params: [String: Any] = modelId.map { ["modelId": $0] } ?? [:]
+        return try await relay(for: deviceId).call(method: "CancelDictationDownload",
+                                                   params: params,
+                                                   timeoutSeconds: 15,
+                                                   retry: false)
     }
 
-    func removeDictationModel(deviceId: String) async throws -> HostDictationStatus {
-        try await relay(for: deviceId).call(method: "RemoveDictationModel",
-                                            params: [:],
-                                            timeoutSeconds: 15,
-                                            retry: false)
+    func removeDictationModel(deviceId: String, modelId: String? = nil) async throws -> HostDictationStatus {
+        let params: [String: Any] = modelId.map { ["modelId": $0] } ?? [:]
+        return try await relay(for: deviceId).call(method: "RemoveDictationModel",
+                                                   params: params,
+                                                   timeoutSeconds: 15,
+                                                   retry: false)
     }
 
     func stageAudioChunk(deviceId: String, takeId: String, seq: Int, audioBase64: String) async throws {
@@ -751,11 +755,13 @@ final class WorkspaceStore {
         takeId: String?,
         audioBase64: String?,
         format: String,
-        sampleRate: Int
+        sampleRate: Int,
+        modelId: String? = nil
     ) async throws -> TranscribeAudioReply {
         var params: [String: Any] = ["format": format, "sampleRate": sampleRate]
         if let takeId { params["takeId"] = takeId }
         if let audioBase64 { params["audioBase64"] = audioBase64 }
+        if let modelId { params["modelId"] = modelId }
         return try await relay(for: deviceId).call(
             method: "TranscribeAudio",
             params: params,

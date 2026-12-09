@@ -9,6 +9,8 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const asr = @import("parakeet");
+const cohere_asr = @import("cohere");
+const models = @import("dictation_models.zig");
 
 /// Whether this build carries the speech engine.
 pub const supported = builtin.os.tag == .macos and builtin.cpu.arch == .aarch64;
@@ -16,11 +18,13 @@ pub const supported = builtin.os.tag == .macos and builtin.cpu.arch == .aarch64;
 /// Which speech engine handles composer dictation.
 pub const Provider = enum {
     parakeet,
+    cohere,
     codex,
 
     pub fn key(p: Provider) []const u8 {
         return switch (p) {
             .parakeet => "parakeet",
+            .cohere => "cohere",
             .codex => "codex",
         };
     }
@@ -28,13 +32,33 @@ pub const Provider = enum {
     pub fn fromKey(raw: ?[]const u8) ?Provider {
         const s = raw orelse return null;
         if (std.mem.eql(u8, s, "parakeet")) return .parakeet;
+        if (std.mem.eql(u8, s, "cohere")) return .cohere;
         if (std.mem.eql(u8, s, "codex")) return .codex;
         return null;
+    }
+
+    pub fn fromModelId(id: []const u8) ?Provider {
+        if (std.mem.eql(u8, id, models.parakeet.id)) return .parakeet;
+        if (std.mem.eql(u8, id, models.cohere.id)) return .cohere;
+        return null;
+    }
+
+    pub fn isLocal(p: Provider) bool {
+        return p == .parakeet or p == .cohere;
+    }
+
+    pub fn model(p: Provider) ?models.Model {
+        return switch (p) {
+            .parakeet => models.parakeet,
+            .cohere => models.cohere,
+            .codex => null,
+        };
     }
 
     pub fn label(p: Provider) []const u8 {
         return switch (p) {
             .parakeet => "Parakeet (On-device)",
+            .cohere => "Cohere Transcribe",
             .codex => "Codex voice",
         };
     }
@@ -67,7 +91,7 @@ pub const Route = enum {
 /// Resolves where a mic press goes from platform, selected provider,
 /// model install/download state, and Codex CLI availability.
 pub fn route(apple_silicon: bool, provider: Provider, installed: bool, downloading: bool, cli_probed: bool) Route {
-    if (apple_silicon and provider == .parakeet) {
+    if (apple_silicon and provider.isLocal()) {
         if (installed) return .local;
         if (downloading) return .downloading;
         return .setup;
@@ -289,11 +313,25 @@ pub const Engine = struct {
     }
 };
 
-/// The engine's real backend: Parakeet in nanoattention's Metal kernels.
+pub const LoadedModel = union(enum) {
+    parakeet: *asr.Model,
+    cohere: *cohere_asr.Model,
+};
+
+fn isCohereCheckpoint(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) !bool {
+    const config_path = try std.fs.path.join(gpa, &.{ dir, models.config_name });
+    defer gpa.free(config_path);
+    const bytes = std.Io.Dir.cwd().readFileAlloc(io, config_path, gpa, .limited(2 * 1024 * 1024)) catch
+        return error.MissingConfig;
+    defer gpa.free(bytes);
+    return std.mem.indexOf(u8, bytes, "cohere_asr_v2") != null;
+}
+
+/// The engine's real backend: Parakeet and Cohere Transcribe 2.0 Nano in nanoattention's Metal kernels.
 pub const Parakeet = struct {
     gpa: std.mem.Allocator,
     io: std.Io,
-    model: ?*asr.Model = null,
+    model: ?LoadedModel = null,
 
     pub fn backend(x: *Parakeet) Backend {
         return .{ .ctx = x, .load = load, .transcribe = transcribe, .unload = unload };
@@ -302,27 +340,42 @@ pub const Parakeet = struct {
     fn load(ctx: *anyopaque, dir: []const u8) anyerror!void {
         const x: *Parakeet = @ptrCast(@alignCast(ctx));
         unload(ctx);
-        const model = try asr.Model.load(x.gpa, x.io, dir);
-        x.model = model;
+        if (try isCohereCheckpoint(x.gpa, x.io, dir)) {
+            x.model = .{ .cohere = try cohere_asr.Model.load(x.gpa, dir) };
+        } else {
+            x.model = .{ .parakeet = try asr.Model.load(x.gpa, x.io, dir) };
+        }
         // A second and a half of silence through it: Metal builds each
         // kernel on its first use, and the first take should not wait.
         const quiet = try x.gpa.alloc(f32, warm_up_samples);
         defer x.gpa.free(quiet);
         @memset(quiet, 0);
-        if (model.transcribe(x.gpa, quiet, .{})) |warm| warm.deinit(x.gpa) else |_| {}
+        if (transcribe(ctx, x.gpa, quiet)) |warm| x.gpa.free(warm) else |_| {}
     }
 
     fn transcribe(ctx: *anyopaque, gpa: std.mem.Allocator, samples: []const f32) anyerror![]u8 {
         const x: *Parakeet = @ptrCast(@alignCast(ctx));
-        const model = x.model orelse return error.NoModel;
-        const result = try model.transcribe(gpa, samples, .{});
-        gpa.free(result.tokens);
-        return result.text;
+        const loaded = x.model orelse return error.NoModel;
+        return switch (loaded) {
+            .parakeet => |m| blk: {
+                const result = try m.transcribe(gpa, samples, .{});
+                gpa.free(result.tokens);
+                break :blk result.text;
+            },
+            .cohere => |m| blk: {
+                const result = try m.transcribe(gpa, samples, .{});
+                gpa.free(result.tokens);
+                break :blk result.text;
+            },
+        };
     }
 
     fn unload(ctx: *anyopaque) void {
         const x: *Parakeet = @ptrCast(@alignCast(ctx));
-        if (x.model) |m| m.deinit();
+        if (x.model) |loaded| switch (loaded) {
+            .parakeet => |m| m.deinit(),
+            .cohere => |m| m.deinit(),
+        };
         x.model = null;
     }
 };

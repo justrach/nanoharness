@@ -137,9 +137,9 @@ pub fn toggle(a: *App) void {
             a.setNotice("Downloading speech model…");
             return a.redraw();
         },
-        // Parakeet selected without its model: prompt in composer, never Codex.
+        // On-device model selected without its weights: prompt in composer, never Codex.
         .setup => {
-            a.setNoticeAction(setup_text, .download_dictation);
+            a.setNoticeAction(setupText(a), .download_dictation);
             return a.redraw();
         },
         .hosted, .none => {},
@@ -244,6 +244,7 @@ pub const ModelState = enum { unloaded, loading, ready, failed };
 pub const Local = struct {
     /// `{data_dir}/models/dictation`, once known (owned).
     root: ?[]u8 = null,
+    provider: local.Provider = .parakeet,
     model: models.Model = models.parakeet,
     /// The model's folder is whole and verified (as of the last look).
     installed: bool = false,
@@ -337,10 +338,25 @@ const builtin = @import("builtin");
 const mac = if (local.supported) @import("dictation_mac.zig") else struct {};
 
 pub const setup_text = "Parakeet speech model isn't downloaded yet (731 MB). Download it to dictate on this Mac.";
+pub const cohere_setup_text = "Cohere Transcribe speech model isn't downloaded yet (472 MB). Download it to dictate on this Mac.";
 const microphone_text = "The microphone could not be opened. Check that Harness may use it in System Settings.";
 const microphone_settings = "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone";
 /// How long "Didn't catch anything." stays.
 const nothing_s: f64 = 3;
+
+pub fn setupText(a: *const App) []const u8 {
+    return switch (currentProvider(a)) {
+        .cohere => cohere_setup_text,
+        else => setup_text,
+    };
+}
+
+pub fn downloadButtonLabel(a: *const App) []const u8 {
+    return switch (currentProvider(a)) {
+        .cohere => "Download (472 MB)",
+        else => "Download (731 MB)",
+    };
+}
 
 /// The effective dictation provider for this Mac.
 pub fn currentProvider(a: *const App) local.Provider {
@@ -354,7 +370,7 @@ pub fn setProvider(a: *App, provider: local.Provider) void {
     const l = &a.dictation.local;
     l.refusal_len = 0;
     a.settings.setDictationProvider(provider.key());
-    a.settings.set(.local_dictation, provider == .parakeet);
+    a.settings.set(.local_dictation, provider.isLocal());
     switch (provider) {
         .codex => {
             l.enable_on_install = false;
@@ -365,7 +381,35 @@ pub fn setProvider(a: *App, provider: local.Provider) void {
             }
             if (a.noticeAction() == .download_dictation) a.clearNotice();
         },
-        .parakeet => {
+        .parakeet, .cohere => {
+            const switching_model = l.provider != provider;
+            if (switching_model) {
+                const target_model = provider.model().?;
+                if (l.session != .off) {
+                    if (l.session == .listening) if (l.captureOf()) |cap| a.gpa.free(cap.stop(cap.ctx, a.gpa));
+                    l.session = .off;
+                    l.take_id += 1;
+                }
+                if (l.engine) |e| {
+                    e.unload();
+                    l.model_state = .unloaded;
+                    l.unloading = false;
+                    l.last_used = null;
+                }
+                if (l.download) |d| {
+                    d.deinit();
+                    a.gpa.destroy(d);
+                    l.download = null;
+                }
+                l.provider = provider;
+                l.model = target_model;
+                l.installed = false;
+                l.phase = .idle;
+                l.part_bytes = 0;
+                l.detail_len = 0;
+                l.enable_on_install = false;
+                refreshLocal(a);
+            }
             if (a.dictation.running) |r| {
                 r.cancel();
             }
@@ -377,11 +421,16 @@ pub fn setProvider(a: *App, provider: local.Provider) void {
     a.redraw();
 }
 
-/// Starts downloading Parakeet directly from the composer notice action.
+/// Starts downloading the active on-device model directly from the composer notice action.
 pub fn startDownloadFromComposer(a: *App) void {
     const l = &a.dictation.local;
-    a.settings.setDictationProvider(local.Provider.parakeet.key());
+    const target: local.Provider = if (currentProvider(a).isLocal()) currentProvider(a) else .parakeet;
+    a.settings.setDictationProvider(target.key());
     a.settings.set(.local_dictation, true);
+    if (l.provider != target) {
+        if (target.model()) |m| l.model = m;
+        l.provider = target;
+    }
     if (l.download) |d| if (d.running()) {
         a.clearNotice();
         return a.redraw();
@@ -408,7 +457,7 @@ pub fn caption(a: *const App) ?[]const u8 {
         .transcribing => "Transcribing…",
         .off => if (l.nothing_until != null)
             "Didn't catch anything."
-        else if (local.supported and currentProvider(a) == .parakeet) switch (l.phase) {
+        else if (local.supported and currentProvider(a).isLocal()) switch (l.phase) {
             .downloading => "Downloading speech model…",
             .checking => "Checking the speech model…",
             .installing => "Preparing the speech model…",
@@ -503,7 +552,7 @@ fn beginTake(a: *App) void {
     if (l.session != .off) return;
     var buf: [std.fs.max_path_bytes]u8 = undefined;
     const folder = modelFolder(a, &buf) orelse {
-        a.setNoticeAction(setup_text, .download_dictation);
+        a.setNoticeAction(setupText(a), .download_dictation);
         return;
     };
     const e = ensureEngine(a) orelse return a.setNotice("The speech engine couldn't start.");
@@ -651,7 +700,8 @@ fn pump(a: *App) void {
         if (l.phase == .installed and was != .installed) {
             l.installed = d.installed();
             if (l.installed and l.enable_on_install) {
-                a.settings.setDictationProvider(local.Provider.parakeet.key());
+                const target_p = l.provider;
+                a.settings.setDictationProvider(target_p.key());
                 a.settings.set(.local_dictation, true);
             }
             l.enable_on_install = false;
@@ -738,7 +788,8 @@ fn startDownload(a: *App) void {
     d.env = env;
     if (d.start()) |refusal| return refused(a, refusal);
     if (a.noticeAction() == .download_dictation) a.clearNotice();
-    a.settings.setDictationProvider(local.Provider.parakeet.key());
+    const target_p = l.provider;
+    a.settings.setDictationProvider(target_p.key());
     a.settings.set(.local_dictation, true);
     l.enable_on_install = true;
     l.phase = .downloading;
@@ -789,7 +840,7 @@ pub fn removeModel(a: *App) void {
     l.detail_len = 0;
     l.enable_on_install = false;
     const cur = currentProvider(a);
-    a.settings.set(.local_dictation, cur == .parakeet);
+    a.settings.set(.local_dictation, cur.isLocal());
     a.redraw();
 }
 
@@ -823,6 +874,11 @@ pub fn chooseFolder(a: *App) void {
 pub fn refreshLocal(a: *App) void {
     if (comptime !local.supported) return;
     const l = &a.dictation.local;
+    const cur = currentProvider(a);
+    if (cur.isLocal() and l.provider != cur) {
+        if (cur.model()) |m| l.model = m;
+        l.provider = cur;
+    }
     if (l.root == null) {
         const data = a.settings.dataDir() orelse blk: {
             if (a.env) |env| if (env.get("HARNESS_DATA_DIR")) |dir| if (dir.len > 0) break :blk dir;

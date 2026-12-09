@@ -17,8 +17,16 @@ const dictate = @import("app_dictation.zig");
 const App = @import("app.zig").App;
 
 pub const title = "Transcription";
-pub const body = "Recognize speech in the composer. Parakeet runs on this Mac and the audio never leaves it (English only); Codex voice uses your Codex account.";
+pub const body = "Recognize speech in the composer. Parakeet (English) and Cohere Transcribe (14 languages) run on this Mac with audio kept on device; Codex voice uses your Codex account.";
 pub const licence = "Speech model: NVIDIA Parakeet Unified English 0.6B, licensed by NVIDIA Corporation under the NVIDIA Open Model License.";
+pub const cohere_licence = "Speech model: CohereLabs Cohere Transcribe 2.0 Nano (14 languages, Q8_0), licensed under the Apache-2.0 License.";
+
+pub fn licenceText(p: local.Provider) []const u8 {
+    return switch (p) {
+        .cohere => cohere_licence,
+        else => licence,
+    };
+}
 
 pub const Action = enum {
     cancel,
@@ -30,12 +38,19 @@ pub const Action = enum {
     choose_folder,
 
     pub fn label(x: Action) []const u8 {
+        return x.labelFor(.parakeet);
+    }
+
+    pub fn labelFor(x: Action, p: local.Provider) []const u8 {
         return switch (x) {
             .cancel => "Cancel",
             .resume_download => "Resume",
             .remove => "Remove",
             .remove_model => "Remove model",
-            .download => "Download (731 MB)",
+            .download => switch (p) {
+                .cohere => "Download (472 MB)",
+                else => "Download (731 MB)",
+            },
             .download_again => "Download again",
             .choose_folder => "Choose folder…",
         };
@@ -43,13 +58,20 @@ pub const Action = enum {
 
     /// Where it leads, before it is pressed.
     pub fn tip(x: Action) []const u8 {
+        return x.tipFor(.parakeet);
+    }
+
+    pub fn tipFor(x: Action, p: local.Provider) []const u8 {
         return switch (x) {
             .cancel => "Stop the download. What has come is kept for Resume.",
             .resume_download => "Download the rest of the speech model",
             .remove => "Delete the partial download",
             .remove_model => "Delete the speech model from this Mac",
             .download, .download_again => "Download the speech model",
-            .choose_folder => "Use a copy you already have: a folder with parakeet-unified-en-0.6b-Q8_0.gguf, or a converted copy of it",
+            .choose_folder => switch (p) {
+                .cohere => "Use a copy you already have: a folder with model.safetensors and config.json",
+                else => "Use a copy you already have: a folder with parakeet-unified-en-0.6b-Q8_0.gguf, or a converted copy of it",
+            },
         };
     }
 };
@@ -98,14 +120,14 @@ fn forState(buf: []u8, in: Input) Card {
         .downloading, .checking, .installing => true,
         else => false,
     };
-    const is_parakeet = in.provider == .parakeet;
+    const is_local = in.provider.isLocal();
 
     if (in.installed and !busy) {
-        if (is_parakeet) {
+        if (is_local) {
             card.pill = "Ready";
             card.note = "Loads when you first dictate and unloads after 5 minutes idle.";
         } else {
-            card.note = "Codex voice uses your Codex account. The Parakeet model stays on this Mac.";
+            card.note = "Codex voice uses your Codex account. Your on-device speech model stays on this Mac.";
         }
         card.offer(.remove_model);
         return card;
@@ -113,34 +135,34 @@ fn forState(buf: []u8, in: Input) Card {
 
     switch (in.phase) {
         .downloading => {
-            if (is_parakeet) card.pill = "Downloading";
+            if (is_local) card.pill = "Downloading";
             card.note = dl.downloadingText(buf, in.part_bytes, in.total_bytes);
             card.offer(.cancel);
         },
         .checking => {
-            if (is_parakeet) card.pill = "Downloading";
+            if (is_local) card.pill = "Downloading";
             card.note = "Checking the speech model…";
         },
         .installing => {
-            if (is_parakeet) card.pill = "Downloading";
+            if (is_local) card.pill = "Downloading";
             card.note = "Preparing the speech model…";
         },
         .paused => {
-            if (is_parakeet) card.pill = "Paused";
+            if (is_local) card.pill = "Paused";
             card.note = dl.pausedText(buf, in.part_bytes, in.total_bytes);
             card.offer(.resume_download);
             card.offer(.remove);
         },
         .failed_check => {
             card.failure = dl.failed_check_text;
-            if (is_parakeet) {
+            if (is_local) {
                 card.offer(.download_again);
                 card.offer(.choose_folder);
             }
         },
         .not_found => {
             card.failure = dl.not_found_text;
-            if (is_parakeet) card.offer(.choose_folder);
+            if (is_local) card.offer(.choose_folder);
             if (in.part_bytes > 0) card.offer(.remove);
         },
         .failed_install => {
@@ -149,10 +171,10 @@ fn forState(buf: []u8, in: Input) Card {
         },
         .wrong_copy => {
             card.failure = dl.wrong_copy_text;
-            if (is_parakeet) card.offer(.choose_folder);
+            if (is_local) card.offer(.choose_folder);
         },
         .idle, .installed => {
-            if (is_parakeet) {
+            if (is_local) {
                 if (in.refusal.len == 0) {
                     card.pill = "Not downloaded";
                     card.note = "The speech model isn't on this Mac yet.";
@@ -207,17 +229,19 @@ pub fn dictationCard(c: *ui.Context, a: *App, k: theme.Colors) void {
     }
     page.subtitleIn(c, k, body, w);
 
-    // Provider segmented picker (`Parakeet (On-device)` | `Codex voice`),
+    // Provider segmented picker (`Parakeet (On-device)` | `Cohere Transcribe` | `Codex voice`),
     // using the shared `.settings` segmented control matching DESIGN.md.
     {
         set.space(c, 12);
         const opts = [_]groups.Option{
             .{ .label = local.Provider.parakeet.label() },
+            .{ .label = local.Provider.cohere.label() },
             .{ .label = local.Provider.codex.label() },
         };
         const selected_ix: usize = switch (d.provider) {
             .parakeet => 0,
-            .codex => 1,
+            .cohere => 1,
+            .codex => 2,
         };
         const picker_w = groups.width(c, &opts);
         const fits_inline = w >= picker_w + 88;
@@ -226,8 +250,12 @@ pub fn dictationCard(c: *ui.Context, a: *App, k: theme.Colors) void {
         defer row.end();
         ui.text(c, "Provider", set.st(c, 12, .{ .weight = .medium, .color = k.text }));
         if (fits_inline) ui.spacer(c);
-        if (groups.pick(c, k, "Transcription provider", &opts, selected_ix, true, .radio_button, .settings)) |ix| {
-            dictate.setProvider(a, if (ix == 0) .parakeet else .codex);
+        if (groups.pickFit(c, k, "Transcription provider", &opts, selected_ix, true, .radio_button, .settings, w)) |ix| {
+            dictate.setProvider(a, switch (ix) {
+                0 => .parakeet,
+                1 => .cohere,
+                else => .codex,
+            });
         }
     }
 
@@ -249,13 +277,13 @@ pub fn dictationCard(c: *ui.Context, a: *App, k: theme.Colors) void {
         defer row.end();
         for (d.actions[0..d.action_count]) |x| {
             ui.key(c, c.print("local-dictation-{t}", .{x}));
-            if (cards.cardAction(c, k, x.label(), x.tip())) act(a, x);
+            if (cards.cardAction(c, k, x.labelFor(d.provider), x.tipFor(d.provider))) act(a, x);
         }
     }
     set.space(c, 10);
     const foot = ui.div(c).column().w(w);
     defer foot.end();
-    ui.text(c, licence, set.st(c, 11, .{ .wrap = true, .color = k.muted }));
+    ui.text(c, licenceText(d.provider), set.st(c, 11, .{ .wrap = true, .color = k.muted }));
 }
 
 /// The status pill beside the title: success's tint when ready, a quiet

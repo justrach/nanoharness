@@ -114,6 +114,11 @@ struct VoiceSessionSheet: View {
                 return "Parakeet · \(host)"
             }
             return "Parakeet (Mac)"
+        case .desktopCohere:
+            if let host = manager.activeHostName, !host.isEmpty {
+                return "Cohere · \(host)"
+            }
+            return "Cohere Transcribe (Mac)"
         case .appleSpeech:
             return "Apple Speech"
         }
@@ -130,6 +135,16 @@ struct VoiceSessionSheet: View {
                 )
             }
             .accessibilityIdentifier("voice-provider-parakeet")
+
+            Button {
+                Task { await manager.switchProvider(.desktopCohere) }
+            } label: {
+                Label(
+                    manager.activeHostName.map { "Cohere · \($0)" } ?? "Cohere Transcribe (Mac)",
+                    systemImage: manager.provider == .desktopCohere ? "checkmark" : "globe"
+                )
+            }
+            .accessibilityIdentifier("voice-provider-cohere")
 
             Button {
                 Task { await manager.switchProvider(.appleSpeech) }
@@ -280,7 +295,7 @@ struct VoiceSessionSheet: View {
             switch manager.phase {
             case .listening(let text):
                 if !text.isEmpty { return text }
-                return manager.provider == .desktopParakeet
+                return manager.provider.isDesktopHost
                     ? "Speak naturally — tap Send now or pause to transcribe on your Mac."
                     : "Speak naturally — pauses send your turn automatically."
             case .transcribing:
@@ -289,7 +304,7 @@ struct VoiceSessionSheet: View {
                 }
                 return "Transcribing…"
             case .needsDownload(_, let hostName, _):
-                return "Parakeet speech model isn't downloaded on \(hostName) yet."
+                return "\(manager.provider.shortName) speech model isn't downloaded on \(hostName) yet."
             case .downloading(_, let hostName, let part, let total):
                 return "Downloading on \(hostName)… \(part / 1_000_000) of \(max(total, 1) / 1_000_000) MB"
             case .processing(let prompt):
@@ -326,7 +341,7 @@ struct VoiceSessionSheet: View {
         }()
         let canSendNow: Bool = {
             if case .listening(let text) = manager.phase {
-                if manager.provider == .desktopParakeet { return true }
+                if manager.provider.isDesktopHost { return true }
                 return !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             }
             return false

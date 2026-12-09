@@ -16,14 +16,14 @@
             .url = "https://github.com/luau-lang/luau/archive/refs/tags/0.740.tar.gz",
             .hash = "N-V-__8AAJStHwHBMyJpk0Co2z_LW7obT2wCMdyGdJZ6LYHH",
         },
-        // On-device dictation: nanoattention's Parakeet speech engine
-        // (Metal), linked in on Apple Silicon Macs only. Lazy, so other
-        // targets never fetch it: its build accepts no other target. The
+        // On-device dictation: nanoattention's Parakeet and Cohere Transcribe 2.0
+        // Nano speech engines (Metal), linked in on Apple Silicon Macs only. Lazy,
+        // so other targets never fetch it: its build accepts no other target. The
         // bundled flint/nano binaries (scripts/package-macos.sh) stay pinned
         // separately.
         .nanoattention = .{
-            .url = "git+https://github.com/justrach/nanoattention?ref=v0.3.5#a6dc14a6dc511ed96e968005a7739fec6a7b6832",
-            .hash = "nanoattention-0.3.5-H38coEDpRgB0Mktz-DDqCblZS9rMMBlGXo6unG98tTdk",
+            .url = "git+https://github.com/justrach/nanoattention?ref=feat/cohere-transcribe-2-nano#b640e0b6941a6b184850c35427958b49a39b3685",
+            .hash = "nanoattention-0.3.75-H38coM9ccwDL5yZqLCCflcrce4e0XEg_y2u3VHV29J_q",
             .lazy = true,
         },
     },

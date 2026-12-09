@@ -3000,37 +3000,43 @@ impl RpcService for EngineRpc {
                 let dictation = self.dictation.as_ref().ok_or_else(|| {
                     RpcError::Failed("Dictation is unavailable on this engine".into())
                 })?;
-                let _: crate::dictation::TargetDeviceParams = if params.is_null() {
+                let p: crate::dictation::TargetDeviceParams = if params.is_null() {
                     Default::default()
                 } else {
                     parse_params(params)?
                 };
-                let status = dictation.status().await.map_err(RpcError::Failed)?;
+                let status = dictation
+                    .status_for(p.model_id.as_deref())
+                    .await
+                    .map_err(RpcError::Failed)?;
                 RpcReply::value(&status)
             }
             methods::DOWNLOAD_DICTATION_MODEL => {
                 let dictation = self.dictation.as_ref().ok_or_else(|| {
                     RpcError::Failed("Dictation is unavailable on this engine".into())
                 })?;
-                let _: crate::dictation::TargetDeviceParams = if params.is_null() {
+                let p: crate::dictation::TargetDeviceParams = if params.is_null() {
                     Default::default()
                 } else {
                     parse_params(params)?
                 };
-                let status = dictation.start_download().await.map_err(RpcError::Failed)?;
+                let status = dictation
+                    .start_download_for(p.model_id.as_deref())
+                    .await
+                    .map_err(RpcError::Failed)?;
                 RpcReply::value(&status)
             }
             methods::CANCEL_DICTATION_DOWNLOAD => {
                 let dictation = self.dictation.as_ref().ok_or_else(|| {
                     RpcError::Failed("Dictation is unavailable on this engine".into())
                 })?;
-                let _: crate::dictation::TargetDeviceParams = if params.is_null() {
+                let p: crate::dictation::TargetDeviceParams = if params.is_null() {
                     Default::default()
                 } else {
                     parse_params(params)?
                 };
                 let status = dictation
-                    .cancel_download()
+                    .cancel_download_for(p.model_id.as_deref())
                     .await
                     .map_err(RpcError::Failed)?;
                 RpcReply::value(&status)
@@ -3039,12 +3045,15 @@ impl RpcService for EngineRpc {
                 let dictation = self.dictation.as_ref().ok_or_else(|| {
                     RpcError::Failed("Dictation is unavailable on this engine".into())
                 })?;
-                let _: crate::dictation::TargetDeviceParams = if params.is_null() {
+                let p: crate::dictation::TargetDeviceParams = if params.is_null() {
                     Default::default()
                 } else {
                     parse_params(params)?
                 };
-                let status = dictation.remove_model().await.map_err(RpcError::Failed)?;
+                let status = dictation
+                    .remove_model_for(p.model_id.as_deref())
+                    .await
+                    .map_err(RpcError::Failed)?;
                 RpcReply::value(&status)
             }
             methods::STAGE_AUDIO_CHUNK => {

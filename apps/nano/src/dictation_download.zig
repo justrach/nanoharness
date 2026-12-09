@@ -104,6 +104,8 @@ pub fn curlArgv(out: [][]const u8, offset_buf: []u8, url: []const u8, part: []co
         "--fail",
         "--silent",
         "--location",
+        "--user-agent",
+        "Harness/1.0",
         "--proto",
         "=https",
         "--proto-redir",
@@ -167,8 +169,11 @@ pub const Download = struct {
     model: models.Model,
     root: []u8,
     paths: models.Paths,
-    /// The model's address; tests point it at a loopback server.
+    /// The model's addresses; tests point them at a loopback server.
     url: []const u8,
+    config_url: []const u8,
+    license_url: []const u8,
+    notice_url: []const u8,
     env: privacy.Env = .{},
     convert: Converter = realConvert,
     free_space: FreeSpace = diskFree,
@@ -185,7 +190,17 @@ pub const Download = struct {
     pub fn init(gpa: Allocator, io: std.Io, model_root: []const u8, model: models.Model) !Download {
         const r = try gpa.dupe(u8, model_root);
         errdefer gpa.free(r);
-        return .{ .gpa = gpa, .io = io, .model = model, .root = r, .paths = try models.Paths.init(gpa, r, model), .url = model.url };
+        return .{
+            .gpa = gpa,
+            .io = io,
+            .model = model,
+            .root = r,
+            .paths = try models.Paths.init(gpa, r, model),
+            .url = model.url,
+            .config_url = model.config_url,
+            .license_url = model.license_url,
+            .notice_url = model.notice_url,
+        };
     }
 
     pub fn deinit(d: *Download) void {
@@ -213,7 +228,7 @@ pub const Download = struct {
         if (d.running()) return .busy;
         var buf: [std.fs.max_path_bytes]u8 = undefined;
         const gguf = std.fmt.bufPrint(&buf, "{s}/{s}", .{ folder, d.model.file_name }) catch return .missing;
-        const has_gguf = isFile(d.io, gguf);
+        const has_gguf = d.model.format == .gguf and isFile(d.io, gguf);
         const has_converted = models.fileSize(d.io, folder, models.weights_name) != null and models.fileSize(d.io, folder, models.config_name) != null;
         if (!has_gguf and !has_converted) return .missing;
         if (d.free_space(d.io, d.root)) |free| if (free < d.model.converted_bytes) return .{ .no_space = .{ .need = d.model.converted_bytes, .free = free } };
@@ -356,12 +371,22 @@ pub const Download = struct {
             return .failed_check;
         }
         d.enter(.installing);
-        d.install(d.paths.part) catch |err| {
-            d.setFailure(@errorName(err));
-            return .failed_install;
-        };
-        cwd.deleteFile(d.io, d.paths.part) catch {};
-        return .installed;
+        switch (d.model.format) {
+            .gguf => {
+                d.install(d.paths.part) catch |err| {
+                    d.setFailure(@errorName(err));
+                    return .failed_install;
+                };
+                cwd.deleteFile(d.io, d.paths.part) catch {};
+                return .installed;
+            },
+            .prebuilt => {
+                const outcome = d.installPrebuilt();
+                if (outcome != .installed) return outcome;
+                cwd.deleteFile(d.io, d.paths.part) catch {};
+                return .installed;
+            },
+        }
     }
 
     /// The published file from the person's folder: checked, converted.
@@ -397,9 +422,95 @@ pub const Download = struct {
         var out: [std.fs.max_path_bytes]u8 = undefined;
         try std.Io.Dir.copyFile(cwd, weights, cwd, try std.fmt.bufPrint(&out, "{s}/" ++ models.weights_name, .{d.paths.staging}), d.io, .{});
         try std.Io.Dir.copyFile(cwd, config, cwd, try std.fmt.bufPrint(&out, "{s}/" ++ models.config_name, .{d.paths.staging}), d.io, .{});
+        d.copyOptionalFile(cwd, folder, models.license_name);
+        d.copyOptionalFile(cwd, folder, models.notice_name);
         try d.seal();
         std.Io.Dir.cwd().deleteFile(d.io, d.paths.part) catch {};
         return .installed;
+    }
+
+    fn copyOptionalFile(d: *Download, cwd: std.Io.Dir, folder: []const u8, name: []const u8) void {
+        var src_buf: [std.fs.max_path_bytes]u8 = undefined;
+        var dst_buf: [std.fs.max_path_bytes]u8 = undefined;
+        const src = std.fmt.bufPrint(&src_buf, "{s}/{s}", .{ folder, name }) catch return;
+        if (!isFile(d.io, src)) return;
+        const dst = std.fmt.bufPrint(&dst_buf, "{s}/{s}", .{ d.paths.staging, name }) catch return;
+        std.Io.Dir.copyFile(cwd, src, cwd, dst, d.io, .{}) catch {};
+    }
+
+    fn installPrebuilt(d: *Download) Phase {
+        const cwd = std.Io.Dir.cwd();
+        cwd.deleteTree(d.io, d.paths.staging) catch {};
+        cwd.createDirPath(d.io, d.paths.staging) catch |err| {
+            d.setFailure(@errorName(err));
+            return .failed_install;
+        };
+        var keep_staging = false;
+        defer if (!keep_staging) cwd.deleteTree(d.io, d.paths.staging) catch {};
+
+        if (d.config_url.len == 0) {
+            d.setFailure("MissingConfigUrl");
+            return .failed_install;
+        }
+        if (d.fetchAuxFile(d.config_url, models.config_name, d.model.config_bytes, d.model.config_sha256)) |phase| return phase;
+        if (d.license_url.len > 0) {
+            if (d.fetchAuxFile(d.license_url, models.license_name, d.model.license_bytes, d.model.license_sha256)) |phase| return phase;
+        }
+        if (d.notice_url.len > 0) {
+            if (d.fetchAuxFile(d.notice_url, models.notice_name, d.model.notice_bytes, d.model.notice_sha256)) |phase| return phase;
+        }
+
+        var wbuf: [std.fs.max_path_bytes]u8 = undefined;
+        const dest_weights = std.fmt.bufPrint(&wbuf, "{s}/" ++ models.weights_name, .{d.paths.staging}) catch |err| {
+            d.setFailure(@errorName(err));
+            return .failed_install;
+        };
+        std.Io.Dir.renameAbsolute(d.paths.part, dest_weights, d.io) catch {
+            std.Io.Dir.copyFile(cwd, d.paths.part, cwd, dest_weights, d.io, .{}) catch |err| {
+                d.setFailure(@errorName(err));
+                return .failed_install;
+            };
+        };
+
+        d.seal() catch |err| {
+            d.setFailure(@errorName(err));
+            return .failed_install;
+        };
+        keep_staging = true;
+        return .installed;
+    }
+
+    fn fetchAuxFile(d: *Download, url: []const u8, dest_name: []const u8, expected_bytes: u64, expected_sha: []const u8) ?Phase {
+        if (d.canceled.load(.acquire)) return .paused;
+        var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+        const dest = std.fmt.bufPrint(&path_buf, "{s}/{s}", .{ d.paths.staging, dest_name }) catch |err| {
+            d.setFailure(@errorName(err));
+            return .failed_install;
+        };
+        const ran = d.curlUrl(url, dest, 0) catch |err| {
+            d.setFailure(@errorName(err));
+            return .paused;
+        };
+        switch (after(ran.exit, ran.http, 0, false, d.canceled.load(.acquire))) {
+            .verify => {},
+            .paused, .restart => return .paused,
+            .not_found => return .not_found,
+        }
+        if (expected_bytes > 0) {
+            const actual = models.fileSize(d.io, d.paths.staging, dest_name) orelse {
+                d.setFailure("DownloadedFileMissing");
+                return .failed_check;
+            };
+            if (actual != expected_bytes) {
+                d.setFailure("UnexpectedFileSize");
+                return .failed_check;
+            }
+        }
+        if (expected_sha.len > 0 and !sameSha(d.io, dest, expected_sha)) {
+            d.setFailure("ChecksumMismatch");
+            return .failed_check;
+        }
+        return null;
     }
 
     /// Converts `gguf` into the staging folder and puts it in place.
@@ -421,7 +532,7 @@ pub const Download = struct {
         const cwd = std.Io.Dir.cwd();
         try cwd.writeFile(d.io, .{
             .sub_path = try std.fmt.bufPrint(&path, "{s}/" ++ models.marker_name, .{d.paths.staging}),
-            .data = try models.formatMarker(&text, .{ .sha256 = d.model.sha256, .weights_bytes = weights, .config_bytes = config, .engine = models.engine_tag }),
+            .data = try models.formatMarker(&text, .{ .sha256 = d.model.sha256, .weights_bytes = weights, .config_bytes = config, .engine = d.model.engineTag() }),
         });
         cwd.deleteTree(d.io, d.paths.folder) catch {};
         try std.Io.Dir.renameAbsolute(d.paths.staging, d.paths.folder, d.io);
@@ -430,12 +541,16 @@ pub const Download = struct {
     const Ran = struct { exit: ?u8, http: u16 };
 
     fn curl(d: *Download, offset: u64) !Ran {
+        return d.curlUrl(d.url, d.paths.part, offset);
+    }
+
+    fn curlUrl(d: *Download, url: []const u8, dest_path: []const u8, offset: u64) !Ran {
         var argv_buf: [32][]const u8 = undefined;
         var offset_buf: [24]u8 = undefined;
-        const argv = curlArgv(&argv_buf, &offset_buf, d.url, d.paths.part, offset);
+        const argv = curlArgv(&argv_buf, &offset_buf, url, dest_path, offset);
         // Tests serve the model from loopback over plain HTTP; nothing
         // else may.
-        if (builtin.is_test and std.mem.startsWith(u8, d.url, "http://127.0.0.1:")) {
+        if (builtin.is_test and std.mem.startsWith(u8, url, "http://127.0.0.1:")) {
             for (argv) |*arg| if (std.mem.eql(u8, arg.*, "=https")) {
                 arg.* = "=http";
             };
@@ -586,6 +701,7 @@ test "on-device dictation: curl fetches over HTTPS only, with timeouts, resuming
     try testing.expectEqualStrings("https://example.invalid/m.gguf", fresh[fresh.len - 1]);
     try expectPair(fresh, "--proto", "=https");
     try expectPair(fresh, "--proto-redir", "=https");
+    try expectPair(fresh, "--user-agent", "Harness/1.0");
     try expectPair(fresh, "--connect-timeout", "20");
     try expectPair(fresh, "--speed-limit", "1024");
     try expectPair(fresh, "--speed-time", "30");
@@ -1385,4 +1501,198 @@ test "on-device dictation: Remove deletes a part that is a folder" {
     try std.Io.Dir.cwd().createDirPath(testing.io, h.d.paths.part);
     h.d.remove();
     try testing.expect(!h.exists(h.d.paths.part));
+}
+
+const PrebuiltServer = struct {
+    server: Io.net.Server,
+    port: u16 = 0,
+    weights: []const u8,
+    config: []const u8,
+    license: []const u8,
+    notice: []const u8,
+    thread: ?std.Thread = null,
+    stop: std.atomic.Value(bool) = .init(false),
+    exited: Io.Event = .unset,
+
+    fn start(weights: []const u8, config: []const u8, license: []const u8, notice: []const u8) !*PrebuiltServer {
+        if (comptime !@import("dictation_local.zig").supported) return error.SkipZigTest;
+        const s = try testing.allocator.create(PrebuiltServer);
+        errdefer testing.allocator.destroy(s);
+        const addr = try Io.net.IpAddress.parseIp4("127.0.0.1", 0);
+        s.* = .{
+            .server = try addr.listen(testing.io, .{ .reuse_address = true }),
+            .weights = weights,
+            .config = config,
+            .license = license,
+            .notice = notice,
+        };
+        s.port = s.server.socket.address.getPort();
+        s.thread = try std.Thread.spawn(.{}, run, .{s});
+        return s;
+    }
+
+    fn run(s: *PrebuiltServer) void {
+        defer s.exited.set(testing.io);
+        while (!s.stop.load(.acquire)) {
+            var stream = s.server.accept(testing.io) catch return;
+            defer stream.close(testing.io);
+            if (s.stop.load(.acquire)) return;
+            s.serveOne(&stream) catch {};
+        }
+    }
+
+    fn serveOne(s: *PrebuiltServer, stream: *Io.net.Stream) !void {
+        var rbuf: [4096]u8 = undefined;
+        var wbuf: [4096]u8 = undefined;
+        var rd = Io.net.Stream.Reader.init(stream.*, testing.io, &rbuf);
+        var wr = Io.net.Stream.Writer.init(stream.*, testing.io, &wbuf);
+        const r = &rd.interface;
+        const req_line = try r.takeDelimiterInclusive('\n');
+        while (true) {
+            const line = std.mem.trim(u8, try r.takeDelimiterInclusive('\n'), "\r\n");
+            if (line.len == 0) break;
+        }
+        var it = std.mem.splitScalar(u8, std.mem.trim(u8, req_line, "\r\n"), ' ');
+        _ = it.next();
+        const path = it.next() orelse "/";
+        const w = &wr.interface;
+        const body: ?[]const u8 = if (std.mem.eql(u8, path, "/model.safetensors"))
+            s.weights
+        else if (std.mem.eql(u8, path, "/config.json"))
+            s.config
+        else if (std.mem.eql(u8, path, "/LICENSE"))
+            s.license
+        else if (std.mem.eql(u8, path, "/NOTICE"))
+            s.notice
+        else
+            null;
+        if (body) |b| {
+            try w.print("HTTP/1.1 200 OK\r\nContent-Length: {d}\r\nConnection: close\r\n\r\n", .{b.len});
+            try w.writeAll(b);
+        } else {
+            try w.print("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", .{});
+        }
+        try w.flush();
+    }
+
+    fn shutdown(s: *PrebuiltServer) void {
+        s.stop.store(true, .release);
+        if (s.thread) |t| @import("test_server_stop.zig").stopAcceptLoop(testing.io, s.port, &s.exited, t);
+        s.server.deinit(testing.io);
+        testing.allocator.destroy(s);
+    }
+};
+
+test "on-device dictation: prebuilt Cohere download fetches weights, config, LICENSE and NOTICE without conversion" {
+    if (comptime !@import("dictation_local.zig").supported) return error.SkipZigTest;
+    const weights = "synthetic cohere q8 weights payload";
+    const config = "{\"model_type\":\"cohere_asr_v2\"}";
+    const license = "Apache License 2.0";
+    const notice = "Cohere NOTICE";
+
+    var w_sha: [64]u8 = undefined;
+    var c_sha: [64]u8 = undefined;
+    var l_sha: [64]u8 = undefined;
+    var n_sha: [64]u8 = undefined;
+    inline for (.{ weights, config, license, notice }, .{ &w_sha, &c_sha, &l_sha, &n_sha }) |bytes, out| {
+        var digest: [32]u8 = undefined;
+        std.crypto.hash.sha2.Sha256.hash(bytes, &digest, .{});
+        out.* = std.fmt.bytesToHex(digest, .lower);
+    }
+
+    const server = try PrebuiltServer.start(weights, config, license, notice);
+    defer server.shutdown();
+
+    var w_url_buf: [64]u8 = undefined;
+    var c_url_buf: [64]u8 = undefined;
+    var l_url_buf: [64]u8 = undefined;
+    var n_url_buf: [64]u8 = undefined;
+
+    const pin: models.Model = .{
+        .id = "cohere-transcribe-2.0-nano",
+        .title = "Cohere Transcribe 2.0 Nano (14 languages)",
+        .file_name = "model.safetensors",
+        .url = try std.fmt.bufPrint(&w_url_buf, "http://127.0.0.1:{d}/model.safetensors", .{server.port}),
+        .sha256 = &w_sha,
+        .bytes = weights.len,
+        .converted_bytes = weights.len + config.len + license.len + notice.len,
+        .weights_sha256 = &w_sha,
+        .config_sha256 = &c_sha,
+        .format = .prebuilt,
+        .config_url = try std.fmt.bufPrint(&c_url_buf, "http://127.0.0.1:{d}/config.json", .{server.port}),
+        .config_bytes = config.len,
+        .license_url = try std.fmt.bufPrint(&l_url_buf, "http://127.0.0.1:{d}/LICENSE", .{server.port}),
+        .license_sha256 = &l_sha,
+        .license_bytes = license.len,
+        .notice_url = try std.fmt.bufPrint(&n_url_buf, "http://127.0.0.1:{d}/NOTICE", .{server.port}),
+        .notice_sha256 = &n_sha,
+        .notice_bytes = notice.len,
+        .engine_tag_override = models.cohere_engine_tag,
+    };
+
+    var h: Harness = undefined;
+    try h.init(pin, null);
+    defer h.deinit();
+    h.d.convert = failingConvert;
+
+    try testing.expectEqual(@as(?Refusal, null), h.d.start());
+    h.d.join();
+    try testing.expectEqual(Phase.installed, h.d.phase.load(.acquire));
+    try testing.expect(h.d.installed());
+    try testing.expectEqual(@as(u64, weights.len), h.size(try std.fmt.bufPrint(&h.path_buf, "{s}/" ++ models.weights_name, .{h.d.paths.folder})));
+    try testing.expectEqual(@as(u64, config.len), h.size(try std.fmt.bufPrint(&h.path_buf, "{s}/" ++ models.config_name, .{h.d.paths.folder})));
+    try testing.expectEqual(@as(u64, license.len), h.size(try std.fmt.bufPrint(&h.path_buf, "{s}/" ++ models.license_name, .{h.d.paths.folder})));
+    try testing.expectEqual(@as(u64, notice.len), h.size(try std.fmt.bufPrint(&h.path_buf, "{s}/" ++ models.notice_name, .{h.d.paths.folder})));
+}
+
+test "on-device dictation: Choose folder imports prebuilt Cohere checkpoint and copies LICENSE and NOTICE" {
+    if (comptime !@import("dictation_local.zig").supported) return error.SkipZigTest;
+    const weights = "synthetic cohere imported weights";
+    const config = "{\"model_type\":\"cohere_asr_v2\"}";
+    const license = "Apache License 2.0";
+    const notice = "Cohere NOTICE";
+
+    var w_sha: [64]u8 = undefined;
+    var c_sha: [64]u8 = undefined;
+    inline for (.{ weights, config }, .{ &w_sha, &c_sha }) |bytes, out| {
+        var digest: [32]u8 = undefined;
+        std.crypto.hash.sha2.Sha256.hash(bytes, &digest, .{});
+        out.* = std.fmt.bytesToHex(digest, .lower);
+    }
+
+    const pin: models.Model = .{
+        .id = "cohere-transcribe-2.0-nano",
+        .title = "Cohere Transcribe 2.0 Nano (14 languages)",
+        .file_name = "model.safetensors",
+        .url = "https://example.invalid/model.safetensors",
+        .sha256 = &w_sha,
+        .bytes = weights.len,
+        .converted_bytes = weights.len + config.len,
+        .weights_sha256 = &w_sha,
+        .config_sha256 = &c_sha,
+        .format = .prebuilt,
+        .engine_tag_override = models.cohere_engine_tag,
+    };
+
+    var src = testing.tmpDir(.{});
+    defer src.cleanup();
+    const src_dir = try src.dir.realPathFileAlloc(testing.io, ".", testing.allocator);
+    defer testing.allocator.free(src_dir);
+    var pbuf: [std.fs.max_path_bytes]u8 = undefined;
+    try std.Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = try std.fmt.bufPrint(&pbuf, "{s}/" ++ models.weights_name, .{src_dir}), .data = weights });
+    try std.Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = try std.fmt.bufPrint(&pbuf, "{s}/" ++ models.config_name, .{src_dir}), .data = config });
+    try std.Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = try std.fmt.bufPrint(&pbuf, "{s}/" ++ models.license_name, .{src_dir}), .data = license });
+    try std.Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = try std.fmt.bufPrint(&pbuf, "{s}/" ++ models.notice_name, .{src_dir}), .data = notice });
+
+    var h: Harness = undefined;
+    try h.init(pin, null);
+    defer h.deinit();
+    h.d.convert = failingConvert;
+
+    try testing.expectEqual(@as(?Refusal, null), h.d.importFrom(src_dir));
+    h.d.join();
+    try testing.expectEqual(Phase.installed, h.d.phase.load(.acquire));
+    try testing.expect(h.d.installed());
+    try testing.expectEqual(@as(u64, license.len), h.size(try std.fmt.bufPrint(&h.path_buf, "{s}/" ++ models.license_name, .{h.d.paths.folder})));
+    try testing.expectEqual(@as(u64, notice.len), h.size(try std.fmt.bufPrint(&h.path_buf, "{s}/" ++ models.notice_name, .{h.d.paths.folder})));
 }

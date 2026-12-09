@@ -1250,24 +1250,24 @@ final class AppModel {
         return try await workspace.setKeepAwake(deviceId: deviceId, enabled: enabled)
     }
 
-    func dictationStatus(deviceId: String) async throws -> HostDictationStatus {
+    func dictationStatus(deviceId: String, modelId: String? = nil) async throws -> HostDictationStatus {
         guard let workspace else { throw RelayError.notConnected }
-        return try await workspace.dictationStatus(deviceId: deviceId)
+        return try await workspace.dictationStatus(deviceId: deviceId, modelId: modelId)
     }
 
-    func downloadDictationModel(deviceId: String) async throws -> HostDictationStatus {
+    func downloadDictationModel(deviceId: String, modelId: String? = nil) async throws -> HostDictationStatus {
         guard let workspace else { throw RelayError.notConnected }
-        return try await workspace.downloadDictationModel(deviceId: deviceId)
+        return try await workspace.downloadDictationModel(deviceId: deviceId, modelId: modelId)
     }
 
-    func cancelDictationDownload(deviceId: String) async throws -> HostDictationStatus {
+    func cancelDictationDownload(deviceId: String, modelId: String? = nil) async throws -> HostDictationStatus {
         guard let workspace else { throw RelayError.notConnected }
-        return try await workspace.cancelDictationDownload(deviceId: deviceId)
+        return try await workspace.cancelDictationDownload(deviceId: deviceId, modelId: modelId)
     }
 
-    func removeDictationModel(deviceId: String) async throws -> HostDictationStatus {
+    func removeDictationModel(deviceId: String, modelId: String? = nil) async throws -> HostDictationStatus {
         guard let workspace else { throw RelayError.notConnected }
-        return try await workspace.removeDictationModel(deviceId: deviceId)
+        return try await workspace.removeDictationModel(deviceId: deviceId, modelId: modelId)
     }
 
     func stageAudioChunk(deviceId: String, takeId: String, seq: Int, audioBase64: String) async throws {
@@ -1280,7 +1280,8 @@ final class AppModel {
         takeId: String?,
         audioBase64: String?,
         format: String,
-        sampleRate: Int
+        sampleRate: Int,
+        modelId: String? = nil
     ) async throws -> TranscribeAudioReply {
         guard let workspace else { throw RelayError.notConnected }
         return try await workspace.transcribeAudio(
@@ -1288,7 +1289,8 @@ final class AppModel {
             takeId: takeId,
             audioBase64: audioBase64,
             format: format,
-            sampleRate: sampleRate
+            sampleRate: sampleRate,
+            modelId: modelId
         )
     }
 

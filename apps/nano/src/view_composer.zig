@@ -388,7 +388,9 @@ fn noticeBanner(c: *ui.Context, a: *App, k: theme.Colors, w: f32, has_gap: bool)
             ui.key(c, "composer-notice-action");
             const row = ui.div(c).row().pt(6).maxW(text_w);
             defer row.end();
-            const label = act.label();
+            const label = switch (act) {
+                .download_dictation => dictate.downloadButtonLabel(a),
+            };
             const b = ui.div(c).row().h(32).px(10).itemsCenter().rounded(6)
                 .bg(k.accent.alpha(if (k.dark) 0.22 else 0.16))
                 .border(k.accent.alpha(if (k.dark) 0.42 else 0.34)).borderW(1)

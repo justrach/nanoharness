@@ -27,6 +27,32 @@ pub const MODEL_BYTES: u64 = 731_357_568;
 pub const CONVERTED_BYTES: u64 = 765_278_974;
 pub const ENGINE_TAG: &str = "nanoattention-0.3.5";
 
+pub const COHERE_MODEL_ID: &str = "cohere-transcribe-2.0-nano";
+pub const COHERE_MODEL_TITLE: &str = "Cohere Transcribe 2.0 Nano (14 languages)";
+pub const COHERE_FILE_NAME: &str = "model.safetensors";
+pub const COHERE_WEIGHTS_URL: &str =
+    "https://codegraff.com/cohere-transcribe/files/weights/model.safetensors";
+pub const COHERE_WEIGHTS_SHA256: &str =
+    "32f9d8a6f586f5972cc31357ef2125c3f9e48d97b935bd5c834154883da48c62";
+pub const COHERE_WEIGHTS_BYTES: u64 = 472_493_568;
+pub const COHERE_CONFIG_URL: &str =
+    "https://codegraff.com/cohere-transcribe/files/weights/config.json";
+pub const COHERE_CONFIG_SHA256: &str =
+    "f81b6980ce488b6c4be9ffa61f0bb815e4a4bf57cc218a83d9a5b4a822bcda45";
+pub const COHERE_CONFIG_BYTES: u64 = 154_797;
+pub const COHERE_LICENSE_URL: &str =
+    "https://codegraff.com/cohere-transcribe/files/weights/LICENSE";
+pub const COHERE_LICENSE_SHA256: &str =
+    "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30";
+pub const COHERE_LICENSE_BYTES: u64 = 11_358;
+pub const COHERE_NOTICE_URL: &str =
+    "https://codegraff.com/cohere-transcribe/files/weights/NOTICE";
+pub const COHERE_NOTICE_SHA256: &str =
+    "cea9330f0bb9d8b550c26f4824740c8a18f7064d3cd7ffb558781ad4cdeff269";
+pub const COHERE_NOTICE_BYTES: u64 = 698;
+pub const COHERE_CONVERTED_BYTES: u64 = 472_661_154;
+pub const COHERE_ENGINE_TAG: &str = "nanoattention-cohere-1";
+
 pub const SAMPLE_RATE: u32 = 16_000;
 pub const MIN_TAKE_SAMPLES: usize = 3_200;
 pub const MAX_TAKE_SAMPLES: usize = 1_920_000;
@@ -39,7 +65,18 @@ const WORKER_IDLE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 const STAGED_TAKE_TTL: Duration = Duration::from_secs(5 * 60);
 const WEIGHTS_NAME: &str = "model.safetensors";
 const CONFIG_NAME: &str = "config.json";
+const LICENSE_NAME: &str = "LICENSE";
+const NOTICE_NAME: &str = "NOTICE";
 const MARKER_NAME: &str = "verified";
+const DOWNLOAD_USER_AGENT: &str = "Harness/1.0";
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum CatalogFormat {
+    #[default]
+    Gguf,
+    Prebuilt,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -52,6 +89,26 @@ pub struct DictationCatalog {
     pub bytes: u64,
     pub converted_bytes: u64,
     pub engine_tag: String,
+    #[serde(default)]
+    pub format: CatalogFormat,
+    #[serde(default)]
+    pub config_url: String,
+    #[serde(default)]
+    pub config_sha256: String,
+    #[serde(default)]
+    pub config_bytes: u64,
+    #[serde(default)]
+    pub license_url: String,
+    #[serde(default)]
+    pub license_sha256: String,
+    #[serde(default)]
+    pub license_bytes: u64,
+    #[serde(default)]
+    pub notice_url: String,
+    #[serde(default)]
+    pub notice_sha256: String,
+    #[serde(default)]
+    pub notice_bytes: u64,
 }
 
 impl Default for DictationCatalog {
@@ -65,6 +122,41 @@ impl Default for DictationCatalog {
             bytes: MODEL_BYTES,
             converted_bytes: CONVERTED_BYTES,
             engine_tag: ENGINE_TAG.into(),
+            format: CatalogFormat::Gguf,
+            config_url: String::new(),
+            config_sha256: String::new(),
+            config_bytes: 0,
+            license_url: String::new(),
+            license_sha256: String::new(),
+            license_bytes: 0,
+            notice_url: String::new(),
+            notice_sha256: String::new(),
+            notice_bytes: 0,
+        }
+    }
+}
+
+impl DictationCatalog {
+    pub fn cohere() -> Self {
+        Self {
+            model_id: COHERE_MODEL_ID.into(),
+            title: COHERE_MODEL_TITLE.into(),
+            file_name: COHERE_FILE_NAME.into(),
+            url: COHERE_WEIGHTS_URL.into(),
+            sha256: COHERE_WEIGHTS_SHA256.into(),
+            bytes: COHERE_WEIGHTS_BYTES,
+            converted_bytes: COHERE_CONVERTED_BYTES,
+            engine_tag: COHERE_ENGINE_TAG.into(),
+            format: CatalogFormat::Prebuilt,
+            config_url: COHERE_CONFIG_URL.into(),
+            config_sha256: COHERE_CONFIG_SHA256.into(),
+            config_bytes: COHERE_CONFIG_BYTES,
+            license_url: COHERE_LICENSE_URL.into(),
+            license_sha256: COHERE_LICENSE_SHA256.into(),
+            license_bytes: COHERE_LICENSE_BYTES,
+            notice_url: COHERE_NOTICE_URL.into(),
+            notice_sha256: COHERE_NOTICE_SHA256.into(),
+            notice_bytes: COHERE_NOTICE_BYTES,
         }
     }
 }
@@ -74,6 +166,8 @@ impl Default for DictationCatalog {
 pub struct TargetDeviceParams {
     #[serde(default)]
     pub target_device_id: Option<String>,
+    #[serde(default)]
+    pub model_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -110,7 +204,7 @@ pub struct StageChunkReply {
     pub staged_bytes: usize,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct TranscribeAudioParams {
     #[serde(default)]
@@ -123,6 +217,8 @@ pub struct TranscribeAudioParams {
     pub sample_rate: Option<u32>,
     #[serde(default)]
     pub target_device_id: Option<String>,
+    #[serde(default)]
+    pub model_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -315,7 +411,11 @@ fn model_paths(
 ) -> (PathBuf, PathBuf, PathBuf, PathBuf) {
     let root = data_dir.join("models").join("dictation");
     let folder = root.join(&catalog.model_id);
-    let part = root.join(format!("{}.gguf.part", catalog.model_id));
+    let suffix = match catalog.format {
+        CatalogFormat::Gguf => ".gguf.part",
+        CatalogFormat::Prebuilt => ".safetensors.part",
+    };
+    let part = root.join(format!("{}{}", catalog.model_id, suffix));
     let staging = root.join(format!("{}.new", catalog.model_id));
     (root, folder, part, staging)
 }
@@ -334,13 +434,25 @@ fn is_installed(folder: &Path, catalog: &DictationCatalog) -> bool {
     let parsed = parse_marker(&marker_text);
     let weights_len = regular_file_len(&folder.join(WEIGHTS_NAME));
     let config_len = regular_file_len(&folder.join(CONFIG_NAME));
-    marker_matches(
+    if !marker_matches(
         parsed.as_ref(),
         &catalog.sha256,
         &catalog.engine_tag,
         weights_len,
         config_len,
-    )
+    ) {
+        return false;
+    }
+    if catalog.format == CatalogFormat::Prebuilt {
+        if !catalog.license_url.is_empty() && regular_file_len(&folder.join(LICENSE_NAME)).is_none()
+        {
+            return false;
+        }
+        if !catalog.notice_url.is_empty() && regular_file_len(&folder.join(NOTICE_NAME)).is_none() {
+            return false;
+        }
+    }
+    true
 }
 
 fn available_disk_space(path: &Path) -> Option<u64> {
@@ -719,26 +831,20 @@ impl ParakeetRunner {
 struct InnerConfig {
     platform_supported: bool,
     catalog: DictationCatalog,
+    cohere_catalog: DictationCatalog,
     worker_override: Option<PathBuf>,
     free_space_override: Option<u64>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 struct DownloadSnapshot {
+    model_id: Option<String>,
     phase: String,
     failure: Option<String>,
 }
 
-impl Default for DownloadSnapshot {
-    fn default() -> Self {
-        Self {
-            phase: "idle".into(),
-            failure: None,
-        }
-    }
-}
-
 struct ActiveDownload {
+    model_id: String,
     cancel: CancellationToken,
     handle: JoinHandle<()>,
 }
@@ -771,10 +877,15 @@ impl DictationManager {
             config: Mutex::new(InnerConfig {
                 platform_supported: cfg!(all(target_os = "macos", target_arch = "aarch64")),
                 catalog: DictationCatalog::default(),
+                cohere_catalog: DictationCatalog::cohere(),
                 worker_override: None,
                 free_space_override: None,
             }),
-            download_snapshot: Arc::new(Mutex::new(DownloadSnapshot::default())),
+            download_snapshot: Arc::new(Mutex::new(DownloadSnapshot {
+                model_id: None,
+                phase: "idle".into(),
+                failure: None,
+            })),
             active_download: tokio::sync::Mutex::new(None),
             staged_takes: Mutex::new(BTreeMap::new()),
             runner: Arc::new(ParakeetRunner::new()),
@@ -796,30 +907,63 @@ impl DictationManager {
         cfg.free_space_override = free_space_override;
     }
 
-    fn snapshot_config(&self) -> (bool, DictationCatalog, Option<PathBuf>, Option<u64>) {
+    /// Test helper: override the Cohere Transcribe 2.0 Nano catalog (e.g. loopback mock URLs).
+    pub fn set_cohere_catalog_for_test(&self, catalog: DictationCatalog) {
+        let mut cfg = self.config.lock().unwrap_or_else(|e| e.into_inner());
+        cfg.cohere_catalog = catalog;
+    }
+
+    fn snapshot_config(
+        &self,
+        model_id: Option<&str>,
+    ) -> Result<(bool, DictationCatalog, Option<PathBuf>, Option<u64>), String> {
         let cfg = self.config.lock().unwrap_or_else(|e| e.into_inner());
+        let catalog = match model_id.map(str::trim).filter(|s| !s.is_empty()) {
+            None => cfg.catalog.clone(),
+            Some(id) if id == cfg.catalog.model_id || id == MODEL_ID => cfg.catalog.clone(),
+            Some(id) if id == cfg.cohere_catalog.model_id || id == COHERE_MODEL_ID => {
+                cfg.cohere_catalog.clone()
+            }
+            Some(other) => return Err(format!("Unsupported dictation model: {other}")),
+        };
         let worker = match &cfg.worker_override {
             Some(path) => is_executable_file(path).then(|| path.clone()),
             None => resolve_worker_binary(&self.data_dir),
         };
-        (
+        Ok((
             cfg.platform_supported,
-            cfg.catalog.clone(),
+            catalog,
             worker,
             cfg.free_space_override,
-        )
+        ))
     }
 
-    fn current_status_sync(&self, task_active: bool) -> DictationStatus {
-        let (platform_supported, catalog, worker, _) = self.snapshot_config();
-        let (_, folder, part, _) = model_paths(&self.data_dir, &catalog);
+    fn current_status_sync(
+        &self,
+        catalog: &DictationCatalog,
+        platform_supported: bool,
+        worker: Option<&PathBuf>,
+        active_model_id: Option<&str>,
+    ) -> DictationStatus {
+        let (_, folder, part, _) = model_paths(&self.data_dir, catalog);
+        let task_active = active_model_id == Some(catalog.model_id.as_str());
         // Lock snapshot before inspecting folder/.part so rename + installed phase update atomically.
-        let snap = self
-            .download_snapshot
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
-        let installed = is_installed(&folder, &catalog);
+        let snap = {
+            let guard = self
+                .download_snapshot
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if guard.model_id.as_deref() == Some(catalog.model_id.as_str()) {
+                guard.clone()
+            } else {
+                DownloadSnapshot {
+                    model_id: None,
+                    phase: "idle".into(),
+                    failure: None,
+                }
+            }
+        };
+        let installed = is_installed(&folder, catalog);
         let part_bytes = regular_file_len(&part).unwrap_or(0);
 
         let (phase, failure) = if task_active {
@@ -842,8 +986,8 @@ impl DictationManager {
         DictationStatus {
             platform_supported,
             worker_available: worker.is_some(),
-            model_id: catalog.model_id,
-            title: catalog.title,
+            model_id: catalog.model_id.clone(),
+            title: catalog.title.clone(),
             installed,
             phase,
             part_bytes,
@@ -854,16 +998,34 @@ impl DictationManager {
     }
 
     pub async fn status(&self) -> Result<DictationStatus, String> {
+        self.status_for(None).await
+    }
+
+    pub async fn status_for(&self, model_id: Option<&str>) -> Result<DictationStatus, String> {
+        let (platform_supported, catalog, worker, _) = self.snapshot_config(model_id)?;
         let active_guard = self.active_download.lock().await;
-        let task_active = active_guard
+        let active_model_id = active_guard
             .as_ref()
-            .is_some_and(|a| !a.handle.is_finished());
+            .filter(|a| !a.handle.is_finished())
+            .map(|a| a.model_id.clone());
         drop(active_guard);
-        Ok(self.current_status_sync(task_active))
+        Ok(self.current_status_sync(
+            &catalog,
+            platform_supported,
+            worker.as_ref(),
+            active_model_id.as_deref(),
+        ))
     }
 
     pub async fn start_download(&self) -> Result<DictationStatus, String> {
-        self.start_download_with_env(|key| std::env::var(key).ok())
+        self.start_download_for(None).await
+    }
+
+    pub async fn start_download_for(
+        &self,
+        model_id: Option<&str>,
+    ) -> Result<DictationStatus, String> {
+        self.start_download_with_env_for(model_id, |key| std::env::var(key).ok())
             .await
     }
 
@@ -871,11 +1033,20 @@ impl DictationManager {
         &self,
         get_env: impl Fn(&str) -> Option<String>,
     ) -> Result<DictationStatus, String> {
+        self.start_download_with_env_for(None, get_env).await
+    }
+
+    pub async fn start_download_with_env_for(
+        &self,
+        model_id: Option<&str>,
+        get_env: impl Fn(&str) -> Option<String>,
+    ) -> Result<DictationStatus, String> {
         if let Some(msg) = crate::privacy::blocked_message("Speech model downloads", get_env) {
             return Err(msg);
         }
 
-        let (platform_supported, catalog, worker, free_space_override) = self.snapshot_config();
+        let (platform_supported, catalog, worker, free_space_override) =
+            self.snapshot_config(model_id)?;
         if !platform_supported {
             return Err("On-device Parakeet dictation requires an Apple Silicon Mac.".into());
         }
@@ -884,16 +1055,29 @@ impl DictationManager {
         };
 
         let mut active_guard = self.active_download.lock().await;
-        if active_guard
-            .as_ref()
-            .is_some_and(|a| !a.handle.is_finished())
-        {
-            return Ok(self.current_status_sync(true));
+        if let Some(existing) = active_guard.as_ref().filter(|a| !a.handle.is_finished()) {
+            if existing.model_id == catalog.model_id {
+                return Ok(self.current_status_sync(
+                    &catalog,
+                    platform_supported,
+                    Some(&worker_bin),
+                    Some(&existing.model_id),
+                ));
+            }
+            return Err(format!(
+                "Another speech model download ({}) is already in progress.",
+                existing.model_id
+            ));
         }
 
         let (root, folder, part, staging) = model_paths(&self.data_dir, &catalog);
         if is_installed(&folder, &catalog) {
-            return Ok(self.current_status_sync(false));
+            return Ok(self.current_status_sync(
+                &catalog,
+                platform_supported,
+                Some(&worker_bin),
+                None,
+            ));
         }
 
         let mut have_part = regular_file_len(&part).unwrap_or(0);
@@ -921,6 +1105,7 @@ impl DictationManager {
                 .download_snapshot
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
+            snap.model_id = Some(catalog.model_id.clone());
             snap.phase = "downloading".into();
             snap.failure = None;
         }
@@ -930,12 +1115,13 @@ impl DictationManager {
         let snap_ref = self.download_snapshot.clone();
         let runner = self.runner.clone();
         let data_dir = self.data_dir.clone();
+        let active_id = catalog.model_id.clone();
 
         let handle = tokio::spawn(async move {
             run_download_task(
                 data_dir,
-                catalog,
-                worker_bin,
+                catalog.clone(),
+                worker_bin.clone(),
                 part,
                 staging,
                 folder,
@@ -946,42 +1132,93 @@ impl DictationManager {
             .await;
         });
 
-        *active_guard = Some(ActiveDownload { cancel, handle });
+        *active_guard = Some(ActiveDownload {
+            model_id: active_id.clone(),
+            cancel,
+            handle,
+        });
         drop(active_guard);
 
-        Ok(self.current_status_sync(true))
+        let (_, catalog_ref, worker_ref, _) = self.snapshot_config(model_id)?;
+        Ok(self.current_status_sync(
+            &catalog_ref,
+            platform_supported,
+            worker_ref.as_ref(),
+            Some(&active_id),
+        ))
     }
 
     pub async fn cancel_download(&self) -> Result<DictationStatus, String> {
-        let active = self.active_download.lock().await.take();
+        self.cancel_download_for(None).await
+    }
+
+    pub async fn cancel_download_for(
+        &self,
+        model_id: Option<&str>,
+    ) -> Result<DictationStatus, String> {
+        let (platform_supported, catalog, worker, _) = self.snapshot_config(model_id)?;
+        let mut active_guard = self.active_download.lock().await;
+        let matches_active = active_guard
+            .as_ref()
+            .is_some_and(|a| a.model_id == catalog.model_id);
+        let active = if matches_active {
+            active_guard.take()
+        } else {
+            None
+        };
+        let other_active = active_guard
+            .as_ref()
+            .filter(|a| !a.handle.is_finished())
+            .map(|a| a.model_id.clone());
+        drop(active_guard);
+
         if let Some(a) = active {
             a.cancel.cancel();
             let _ = tokio::time::timeout(Duration::from_secs(5), a.handle).await;
-        }
-        {
             let mut snap = self
                 .download_snapshot
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
-            if matches!(
-                snap.phase.as_str(),
-                "downloading" | "checking" | "installing"
-            ) {
+            if snap.model_id.as_deref() == Some(catalog.model_id.as_str())
+                && matches!(
+                    snap.phase.as_str(),
+                    "downloading" | "checking" | "installing"
+                )
+            {
                 snap.phase = "paused".into();
             }
         }
-        Ok(self.current_status_sync(false))
+        Ok(self.current_status_sync(
+            &catalog,
+            platform_supported,
+            worker.as_ref(),
+            other_active.as_deref(),
+        ))
     }
 
     pub async fn remove_model(&self) -> Result<DictationStatus, String> {
-        let active = self.active_download.lock().await.take();
+        self.remove_model_for(None).await
+    }
+
+    pub async fn remove_model_for(&self, model_id: Option<&str>) -> Result<DictationStatus, String> {
+        let (platform_supported, catalog, worker, _) = self.snapshot_config(model_id)?;
+        let active = {
+            let mut active_guard = self.active_download.lock().await;
+            if active_guard
+                .as_ref()
+                .is_some_and(|a| a.model_id == catalog.model_id)
+            {
+                active_guard.take()
+            } else {
+                None
+            }
+        };
         if let Some(a) = active {
             a.cancel.cancel();
             let _ = tokio::time::timeout(Duration::from_secs(5), a.handle).await;
         }
         self.runner.unload_if_running().await;
 
-        let (_, catalog, _, _) = self.snapshot_config();
         let (_, folder, part, staging) = model_paths(&self.data_dir, &catalog);
         let _ = std::fs::remove_file(&part);
         let _ = std::fs::remove_dir_all(&staging);
@@ -992,11 +1229,25 @@ impl DictationManager {
                 .download_snapshot
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
-            snap.phase = "idle".into();
-            snap.failure = None;
+            if snap.model_id.as_deref() == Some(catalog.model_id.as_str()) {
+                snap.phase = "idle".into();
+                snap.failure = None;
+            }
         }
 
-        Ok(self.current_status_sync(false))
+        let active_guard = self.active_download.lock().await;
+        let other_active = active_guard
+            .as_ref()
+            .filter(|a| !a.handle.is_finished())
+            .map(|a| a.model_id.clone());
+        drop(active_guard);
+
+        Ok(self.current_status_sync(
+            &catalog,
+            platform_supported,
+            worker.as_ref(),
+            other_active.as_deref(),
+        ))
     }
 
     pub async fn stage_chunk(
@@ -1111,7 +1362,8 @@ impl DictationManager {
             }
         };
 
-        let (platform_supported, catalog, worker, _) = self.snapshot_config();
+        let (platform_supported, catalog, worker, _) =
+            self.snapshot_config(params.model_id.as_deref())?;
         if !platform_supported {
             return Err("On-device Parakeet dictation requires an Apple Silicon Mac.".into());
         }
@@ -1152,8 +1404,10 @@ async fn run_download_task(
     snap: Arc<Mutex<DownloadSnapshot>>,
     runner: Arc<ParakeetRunner>,
 ) {
+    let model_id_str = catalog.model_id.clone();
     let set_phase = |phase: &str, failure: Option<String>| {
         let mut s = snap.lock().unwrap_or_else(|e| e.into_inner());
+        s.model_id = Some(model_id_str.clone());
         s.phase = phase.to_string();
         s.failure = failure;
     };
@@ -1161,6 +1415,18 @@ async fn run_download_task(
     if part.exists() && !part.is_file() {
         let _ = std::fs::remove_dir_all(&part);
     }
+    let client = match reqwest::Client::builder()
+        .user_agent(DOWNLOAD_USER_AGENT)
+        .connect_timeout(Duration::from_secs(20))
+        .build()
+    {
+        Ok(c) => c,
+        Err(e) => {
+            set_phase("paused", Some(format!("HTTP client error: {e}")));
+            return;
+        }
+    };
+
     let mut offset = regular_file_len(&part).unwrap_or(0);
     if offset > catalog.bytes {
         let _ = std::fs::remove_file(&part);
@@ -1168,17 +1434,6 @@ async fn run_download_task(
     }
 
     if offset < catalog.bytes {
-        let client = match reqwest::Client::builder()
-            .connect_timeout(Duration::from_secs(20))
-            .build()
-        {
-            Ok(c) => c,
-            Err(e) => {
-                set_phase("paused", Some(format!("HTTP client error: {e}")));
-                return;
-            }
-        };
-
         let mut req = client.get(&catalog.url);
         if offset > 0 {
             req = req.header(reqwest::header::RANGE, format!("bytes={offset}-"));
@@ -1303,24 +1558,88 @@ async fn run_download_task(
         return;
     }
 
-    let convert_res = tokio::select! {
-        biased;
-        _ = cancel.cancelled() => {
-            runner.kill_worker_if_running().await;
-            let _ = std::fs::remove_dir_all(&staging);
-            set_phase("paused", None);
-            return;
+    match catalog.format {
+        CatalogFormat::Gguf => {
+            let convert_res = tokio::select! {
+                biased;
+                _ = cancel.cancelled() => {
+                    runner.kill_worker_if_running().await;
+                    let _ = std::fs::remove_dir_all(&staging);
+                    set_phase("paused", None);
+                    return;
+                }
+                res = runner.convert(&worker_bin, &part, &staging) => res,
+            };
+            if let Err(e) = convert_res {
+                let _ = std::fs::remove_dir_all(&staging);
+                if cancel.is_cancelled() {
+                    set_phase("paused", None);
+                } else {
+                    set_phase("failed_install", Some(e));
+                }
+                return;
+            }
         }
-        res = runner.convert(&worker_bin, &part, &staging) => res,
-    };
-    if let Err(e) = convert_res {
-        let _ = std::fs::remove_dir_all(&staging);
-        if cancel.is_cancelled() {
-            set_phase("paused", None);
-        } else {
-            set_phase("failed_install", Some(e));
+        CatalogFormat::Prebuilt => {
+            let aux_specs = [
+                (
+                    CONFIG_NAME,
+                    catalog.config_url.as_str(),
+                    catalog.config_sha256.as_str(),
+                    catalog.config_bytes,
+                    true,
+                ),
+                (
+                    LICENSE_NAME,
+                    catalog.license_url.as_str(),
+                    catalog.license_sha256.as_str(),
+                    catalog.license_bytes,
+                    false,
+                ),
+                (
+                    NOTICE_NAME,
+                    catalog.notice_url.as_str(),
+                    catalog.notice_sha256.as_str(),
+                    catalog.notice_bytes,
+                    false,
+                ),
+            ];
+            for (name, url, expected_sha, expected_bytes, required) in aux_specs {
+                if url.is_empty() {
+                    if required {
+                        let _ = std::fs::remove_dir_all(&staging);
+                        set_phase("failed_install", Some(format!("Missing URL for {name}")));
+                        return;
+                    }
+                    continue;
+                }
+                if let Err((phase, failure)) = download_aux_file(
+                    &client,
+                    url,
+                    &staging.join(name),
+                    expected_bytes,
+                    expected_sha,
+                    &cancel,
+                )
+                .await
+                {
+                    let _ = std::fs::remove_dir_all(&staging);
+                    set_phase(phase, failure);
+                    return;
+                }
+            }
+            let dest_weights = staging.join(WEIGHTS_NAME);
+            if let Err(rename_err) = std::fs::rename(&part, &dest_weights) {
+                if let Err(copy_err) = std::fs::copy(&part, &dest_weights) {
+                    let _ = std::fs::remove_dir_all(&staging);
+                    set_phase(
+                        "failed_install",
+                        Some(format!("stage weights ({rename_err}): {copy_err}")),
+                    );
+                    return;
+                }
+            }
         }
-        return;
     }
     if cancel.is_cancelled() {
         let _ = std::fs::remove_dir_all(&staging);
@@ -1367,9 +1686,67 @@ async fn run_download_task(
             return;
         }
         let _ = std::fs::remove_file(&part);
+        s.model_id = Some(model_id_str);
         s.phase = "installed".into();
         s.failure = None;
     }
+}
+
+async fn download_aux_file(
+    client: &reqwest::Client,
+    url: &str,
+    dest: &Path,
+    expected_bytes: u64,
+    expected_sha: &str,
+    cancel: &CancellationToken,
+) -> Result<(), (&'static str, Option<String>)> {
+    let resp = tokio::select! {
+        _ = cancel.cancelled() => return Err(("paused", None)),
+        res = client.get(url).send() => res.map_err(|e| ("paused", Some(format!("Download request failed: {e}"))))?,
+    };
+    let status = resp.status();
+    if status == reqwest::StatusCode::NOT_FOUND || status == reqwest::StatusCode::GONE {
+        return Err((
+            "not_found",
+            Some(format!(
+                "The speech model isn't at its download address any more (HTTP {}).",
+                status.as_u16()
+            )),
+        ));
+    }
+    if !status.is_success() {
+        return Err((
+            "paused",
+            Some(format!("Download failed with HTTP {}", status.as_u16())),
+        ));
+    }
+    let bytes = tokio::select! {
+        _ = cancel.cancelled() => return Err(("paused", None)),
+        res = resp.bytes() => res.map_err(|e| ("paused", Some(format!("Download stream error: {e}"))))?,
+    };
+    if expected_bytes > 0 && bytes.len() as u64 != expected_bytes {
+        return Err((
+            "failed_check",
+            Some("The download failed its check and was deleted.".into()),
+        ));
+    }
+    if !expected_sha.is_empty() {
+        let digest = sha2::Sha256::digest(&bytes);
+        let mut hex = String::with_capacity(64);
+        for b in digest {
+            use std::fmt::Write;
+            let _ = write!(hex, "{b:02x}");
+        }
+        if hex != expected_sha {
+            return Err((
+                "failed_check",
+                Some("The download failed its check and was deleted.".into()),
+            ));
+        }
+    }
+    std::fs::write(dest, &bytes)
+        .map_err(|e| ("failed_install", Some(format!("Failed writing file: {e}"))))?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1740,6 +2117,7 @@ for line in sys.stdin:
             bytes: synthetic_bytes.len() as u64,
             converted_bytes: synthetic_bytes.len() as u64 + 64,
             engine_tag: ENGINE_TAG.into(),
+            ..Default::default()
         };
 
         // Pre-seed half of the .part file to verify HTTP Range resume.
@@ -1837,6 +2215,7 @@ for line in sys.stdin:
             bytes: 32,
             converted_bytes: 64,
             engine_tag: ENGINE_TAG.into(),
+            ..Default::default()
         };
 
         let mgr = DictationManager::new(dir.path().to_path_buf());
@@ -1850,7 +2229,7 @@ for line in sys.stdin:
                 audio_base64: Some(pcm_small.clone()),
                 format: Some("pcm_s16le".into()),
                 sample_rate: Some(16_000),
-                target_device_id: None,
+                ..Default::default()
             })
             .await
             .unwrap_err();
@@ -1880,7 +2259,7 @@ for line in sys.stdin:
                 audio_base64: Some(pcm_small),
                 format: Some("pcm_s16le".into()),
                 sample_rate: Some(16_000),
-                target_device_id: None,
+                ..Default::default()
             })
             .await
             .unwrap();
@@ -1911,7 +2290,7 @@ for line in sys.stdin:
                 audio_base64: None,
                 format: Some("pcm_s16le".into()),
                 sample_rate: Some(16_000),
-                target_device_id: None,
+                ..Default::default()
             })
             .await
             .unwrap();
@@ -1925,7 +2304,7 @@ for line in sys.stdin:
                 audio_base64: Some(pcm_fail),
                 format: Some("pcm_s16le".into()),
                 sample_rate: Some(16_000),
-                target_device_id: None,
+                ..Default::default()
             })
             .await
             .is_err()
@@ -2072,7 +2451,7 @@ for line in sys.stdin:
                     audio_base64: None,
                     format: Some("pcm_s16le".into()),
                     sample_rate: Some(16_000),
-                    target_device_id: None,
+                    ..Default::default()
                 })
                 .await
                 .unwrap_err();
@@ -2134,6 +2513,7 @@ for line in sys.stdin:
             bytes: 32,
             converted_bytes: 64,
             engine_tag: ENGINE_TAG.into(),
+            ..Default::default()
         };
         let model_dir = dir.path().join("models/dictation/synthetic-parakeet");
         std::fs::create_dir_all(&model_dir).unwrap();
@@ -2160,7 +2540,7 @@ for line in sys.stdin:
                 audio_base64: Some(pcm.clone()),
                 format: Some("pcm_s16le".into()),
                 sample_rate: Some(16_000),
-                target_device_id: None,
+                ..Default::default()
             })
             .await
             .unwrap_err();
@@ -2173,7 +2553,7 @@ for line in sys.stdin:
                 audio_base64: Some(pcm),
                 format: Some("pcm_s16le".into()),
                 sample_rate: Some(16_000),
-                target_device_id: None,
+                ..Default::default()
             })
             .await
             .unwrap();
@@ -2216,6 +2596,7 @@ for line in sys.stdin:
             bytes: 32,
             converted_bytes: 64,
             engine_tag: ENGINE_TAG.into(),
+            ..Default::default()
         };
         let model_dir = dir.path().join("models/dictation/synthetic-parakeet");
         std::fs::create_dir_all(&model_dir).unwrap();
@@ -2240,7 +2621,7 @@ for line in sys.stdin:
                 audio_base64: Some(empty_b64),
                 format: Some("pcm_s16le".into()),
                 sample_rate: Some(16_000),
-                target_device_id: None,
+                ..Default::default()
             })
             .await
             .unwrap();
@@ -2290,6 +2671,7 @@ for line in sys.stdin:
             bytes: synthetic_bytes.len() as u64,
             converted_bytes: synthetic_bytes.len() as u64 + 64,
             engine_tag: ENGINE_TAG.into(),
+            ..Default::default()
         };
 
         let mgr = DictationManager::new(dir.path().to_path_buf());
@@ -2308,6 +2690,232 @@ for line in sys.stdin:
         let cancelled = mgr.cancel_download().await.unwrap();
         assert!(!cancelled.installed, "cancelled install must not complete");
         assert_eq!(cancelled.phase, "paused");
+
+        server.abort();
+        mgr.shutdown();
+    }
+
+    async fn spawn_path_server(
+        routes: BTreeMap<String, Vec<u8>>,
+    ) -> (u16, tokio::task::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handle = tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let routes = routes.clone();
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    let n = stream.read(&mut buf).await.unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let path = req
+                        .lines()
+                        .next()
+                        .and_then(|l| l.split_whitespace().nth(1))
+                        .unwrap_or("/");
+                    if let Some(body) = routes.get(path) {
+                        let header = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        );
+                        let _ = stream.write_all(header.as_bytes()).await;
+                        let _ = stream.write_all(body).await;
+                    } else {
+                        let _ = stream
+                            .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                            .await;
+                    }
+                });
+            }
+        });
+        (port, handle)
+    }
+
+    #[test]
+    fn cohere_catalog_pins_match() {
+        let c = DictationCatalog::cohere();
+        assert_eq!(c.model_id, COHERE_MODEL_ID);
+        assert_eq!(c.title, COHERE_MODEL_TITLE);
+        assert_eq!(c.format, CatalogFormat::Prebuilt);
+        assert_eq!(c.url, COHERE_WEIGHTS_URL);
+        assert_eq!(c.sha256, COHERE_WEIGHTS_SHA256);
+        assert_eq!(c.bytes, COHERE_WEIGHTS_BYTES);
+        assert_eq!(c.config_url, COHERE_CONFIG_URL);
+        assert_eq!(c.config_sha256, COHERE_CONFIG_SHA256);
+        assert_eq!(c.config_bytes, COHERE_CONFIG_BYTES);
+        assert_eq!(c.license_url, COHERE_LICENSE_URL);
+        assert_eq!(c.license_sha256, COHERE_LICENSE_SHA256);
+        assert_eq!(c.license_bytes, COHERE_LICENSE_BYTES);
+        assert_eq!(c.notice_url, COHERE_NOTICE_URL);
+        assert_eq!(c.notice_sha256, COHERE_NOTICE_SHA256);
+        assert_eq!(c.notice_bytes, COHERE_NOTICE_BYTES);
+        assert_eq!(c.converted_bytes, COHERE_CONVERTED_BYTES);
+        assert_eq!(c.engine_tag, COHERE_ENGINE_TAG);
+    }
+
+    #[tokio::test]
+    async fn cohere_prebuilt_download_installs_license_verifies_transcribes_and_isolates_parakeet() {
+        let dir = tempfile::tempdir().unwrap();
+        let weights: Vec<u8> = (0..4096).map(|i| ((i * 37 + 11) % 251) as u8).collect();
+        let config = br#"{"model_type":"cohere_asr_v2"}"#.to_vec();
+        let license = b"Apache License 2.0".to_vec();
+        let notice = b"Cohere Transcribe NOTICE".to_vec();
+
+        let mut routes = BTreeMap::new();
+        routes.insert("/model.safetensors".to_string(), weights.clone());
+        routes.insert("/config.json".to_string(), config.clone());
+        routes.insert("/LICENSE".to_string(), license.clone());
+        routes.insert("/NOTICE".to_string(), notice.clone());
+        let (port, server) = spawn_path_server(routes).await;
+
+        let worker_bin = dir.path().join("cohere-worker.py");
+        make_executable(
+            &worker_bin,
+            r#"#!/usr/bin/env python3
+import json, sys
+for line in sys.stdin:
+    req = json.loads(line)
+    op = req.get("op")
+    if op == "ping":
+        print(json.dumps({"id": req["id"], "ok": True}), flush=True)
+    elif op == "unload":
+        print(json.dumps({"id": req["id"], "ok": True}), flush=True)
+    elif op == "transcribe":
+        if "cohere-transcribe-2.0-nano" in req["modelDir"]:
+            print(json.dumps({"id": req["id"], "ok": True, "text": "cohere transcript", "verdict": "speech"}), flush=True)
+        else:
+            print(json.dumps({"id": req["id"], "ok": False, "error": "wrong modelDir"}), flush=True)
+    else:
+        print(json.dumps({"id": req["id"], "ok": False, "error": "unexpected op"}), flush=True)
+"#,
+        );
+
+        let catalog = DictationCatalog {
+            model_id: COHERE_MODEL_ID.into(),
+            title: COHERE_MODEL_TITLE.into(),
+            file_name: COHERE_FILE_NAME.into(),
+            url: format!("http://127.0.0.1:{port}/model.safetensors"),
+            sha256: sha256_hex(&weights),
+            bytes: weights.len() as u64,
+            converted_bytes: (weights.len() + config.len() + license.len() + notice.len()) as u64,
+            engine_tag: COHERE_ENGINE_TAG.into(),
+            format: CatalogFormat::Prebuilt,
+            config_url: format!("http://127.0.0.1:{port}/config.json"),
+            config_sha256: sha256_hex(&config),
+            config_bytes: config.len() as u64,
+            license_url: format!("http://127.0.0.1:{port}/LICENSE"),
+            license_sha256: sha256_hex(&license),
+            license_bytes: license.len() as u64,
+            notice_url: format!("http://127.0.0.1:{port}/NOTICE"),
+            notice_sha256: sha256_hex(&notice),
+            notice_bytes: notice.len() as u64,
+        };
+
+        let mgr = DictationManager::new(dir.path().to_path_buf());
+        mgr.configure_test_overrides(true, DictationCatalog::default(), Some(worker_bin), Some(1 << 40));
+        mgr.set_cohere_catalog_for_test(catalog.clone());
+
+        assert!(mgr.status_for(Some("unknown-model")).await.is_err());
+
+        mgr.start_download_with_env_for(Some(COHERE_MODEL_ID), |_| None)
+            .await
+            .unwrap();
+        let ready = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let s = mgr.status_for(Some(COHERE_MODEL_ID)).await.unwrap();
+                if s.installed {
+                    return s;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("cohere prebuilt download installs");
+        assert_eq!(ready.phase, "installed");
+        assert_eq!(ready.model_id, COHERE_MODEL_ID);
+
+        let parakeet_status = mgr.status_for(None).await.unwrap();
+        assert!(!parakeet_status.installed);
+        assert_eq!(parakeet_status.phase, "idle");
+
+        let model_dir = dir.path().join("models/dictation").join(COHERE_MODEL_ID);
+        assert_eq!(std::fs::read(model_dir.join(WEIGHTS_NAME)).unwrap(), weights);
+        assert_eq!(std::fs::read(model_dir.join(CONFIG_NAME)).unwrap(), config);
+        assert_eq!(std::fs::read(model_dir.join(LICENSE_NAME)).unwrap(), license);
+        assert_eq!(std::fs::read(model_dir.join(NOTICE_NAME)).unwrap(), notice);
+
+        let pcm = base64::engine::general_purpose::STANDARD.encode(vec![1u8; 6400]);
+        let rep = mgr
+            .transcribe(TranscribeAudioParams {
+                take_id: None,
+                audio_base64: Some(pcm),
+                format: Some("pcm_s16le".into()),
+                sample_rate: Some(16_000),
+                model_id: Some(COHERE_MODEL_ID.into()),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(rep.text, "cohere transcript");
+
+        let removed = mgr.remove_model_for(Some(COHERE_MODEL_ID)).await.unwrap();
+        assert!(!removed.installed);
+        assert!(!model_dir.exists());
+
+        server.abort();
+        mgr.shutdown();
+    }
+
+    #[tokio::test]
+    async fn cohere_prebuilt_rejects_corrupt_config_hash() {
+        let dir = tempfile::tempdir().unwrap();
+        let weights = b"weights-ok".to_vec();
+        let bad_config = b"{\"corrupt\":true}".to_vec();
+        let mut routes = BTreeMap::new();
+        routes.insert("/model.safetensors".to_string(), weights.clone());
+        routes.insert("/config.json".to_string(), bad_config.clone());
+        let (port, server) = spawn_path_server(routes).await;
+
+        let worker_bin = dir.path().join("noop-worker.py");
+        make_executable(&worker_bin, "#!/usr/bin/env python3\nimport sys\n");
+
+        let catalog = DictationCatalog {
+            model_id: COHERE_MODEL_ID.into(),
+            title: COHERE_MODEL_TITLE.into(),
+            file_name: COHERE_FILE_NAME.into(),
+            url: format!("http://127.0.0.1:{port}/model.safetensors"),
+            sha256: sha256_hex(&weights),
+            bytes: weights.len() as u64,
+            converted_bytes: 128,
+            engine_tag: COHERE_ENGINE_TAG.into(),
+            format: CatalogFormat::Prebuilt,
+            config_url: format!("http://127.0.0.1:{port}/config.json"),
+            config_sha256: "0000000000000000000000000000000000000000000000000000000000000000".into(),
+            config_bytes: bad_config.len() as u64,
+            ..Default::default()
+        };
+
+        let mgr = DictationManager::new(dir.path().to_path_buf());
+        mgr.configure_test_overrides(true, DictationCatalog::default(), Some(worker_bin), Some(1 << 40));
+        mgr.set_cohere_catalog_for_test(catalog);
+
+        mgr.start_download_with_env_for(Some(COHERE_MODEL_ID), |_| None)
+            .await
+            .unwrap();
+        let failed = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let s = mgr.status_for(Some(COHERE_MODEL_ID)).await.unwrap();
+                if s.phase == "failed_check" {
+                    return s;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("corrupt config hash rejected");
+        assert!(!failed.installed);
 
         server.abort();
         mgr.shutdown();

@@ -6,7 +6,10 @@ use std::path::Path;
 use std::sync::{Arc, Mutex as StdMutex};
 
 use base64::Engine as _;
-use harness_engine::dictation::{DictationCatalog, ENGINE_TAG, MAX_AUDIO_BYTES, MAX_CHUNK_BYTES};
+use harness_engine::dictation::{
+    COHERE_ENGINE_TAG, COHERE_FILE_NAME, COHERE_MODEL_ID, COHERE_MODEL_TITLE, CatalogFormat,
+    DictationCatalog, ENGINE_TAG, MAX_AUDIO_BYTES, MAX_CHUNK_BYTES,
+};
 use harness_engine::{EngineCore, HarnessRegistry, is_forwardable};
 use harness_proto::HarnessId;
 use harness_rpc::methods;
@@ -174,6 +177,7 @@ for line in sys.stdin:
             bytes: synthetic_bytes.len() as u64,
             converted_bytes: synthetic_bytes.len() as u64 + 64,
             engine_tag: ENGINE_TAG.into(),
+            ..Default::default()
         },
         None,
         Some(1 << 40),
@@ -440,4 +444,175 @@ async fn dictation_rpc_refuses_killswitch_and_invalid_audio_inputs() {
     );
 
     core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn dictation_rpc_supports_cohere_model_id_lifecycle() {
+    let _guard = ENV_LOCK.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    std::fs::create_dir_all(&data).unwrap();
+
+    let weights = b"cohere-q8-weights".to_vec();
+    let config = br#"{"model_type":"cohere_asr_v2"}"#.to_vec();
+    let license = b"Apache License 2.0".to_vec();
+    let notice = b"Cohere NOTICE".to_vec();
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let w_srv = weights.clone();
+    let c_srv = config.clone();
+    let l_srv = license.clone();
+    let n_srv = notice.clone();
+    let server = tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                break;
+            };
+            let w_srv = w_srv.clone();
+            let c_srv = c_srv.clone();
+            let l_srv = l_srv.clone();
+            let n_srv = n_srv.clone();
+            tokio::spawn(async move {
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let path = req
+                    .lines()
+                    .next()
+                    .and_then(|l| l.split_whitespace().nth(1))
+                    .unwrap_or("/");
+                let body = match path {
+                    "/model.safetensors" => Some(w_srv),
+                    "/config.json" => Some(c_srv),
+                    "/LICENSE" => Some(l_srv),
+                    "/NOTICE" => Some(n_srv),
+                    _ => None,
+                };
+                if let Some(body) = body {
+                    let header = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = stream.write_all(header.as_bytes()).await;
+                    let _ = stream.write_all(&body).await;
+                } else {
+                    let _ = stream
+                        .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                        .await;
+                }
+            });
+        }
+    });
+
+    let worker_bin = dir.path().join("cohere-rpc-worker.py");
+    make_executable(
+        &worker_bin,
+        r#"#!/usr/bin/env python3
+import json, sys
+for line in sys.stdin:
+    req = json.loads(line)
+    op = req.get("op")
+    if op == "ping" or op == "unload":
+        print(json.dumps({"id": req["id"], "ok": True}), flush=True)
+    elif op == "transcribe":
+        print(json.dumps({"id": req["id"], "ok": True, "text": "rpc cohere transcript", "verdict": "speech"}), flush=True)
+"#,
+    );
+
+    let _env = EnvGuard::set(&[
+        ("HARNESS_PARAKEET_BINARY", Some(worker_bin.to_str().unwrap())),
+        ("DO_NOT_TRACK", None),
+        ("HARNESS_OFFLINE", None),
+    ]);
+
+    let registry = Arc::new(HarnessRegistry::new());
+    let core = EngineCore::assemble(&data, registry, HarnessId::Mock, None).unwrap();
+    core.dictation
+        .configure_test_overrides(true, DictationCatalog::default(), None, Some(1 << 40));
+    core.dictation.set_cohere_catalog_for_test(DictationCatalog {
+        model_id: COHERE_MODEL_ID.into(),
+        title: COHERE_MODEL_TITLE.into(),
+        file_name: COHERE_FILE_NAME.into(),
+        url: format!("http://127.0.0.1:{port}/model.safetensors"),
+        sha256: sha256_hex(&weights),
+        bytes: weights.len() as u64,
+        converted_bytes: (weights.len() + config.len() + license.len() + notice.len()) as u64,
+        engine_tag: COHERE_ENGINE_TAG.into(),
+        format: CatalogFormat::Prebuilt,
+        config_url: format!("http://127.0.0.1:{port}/config.json"),
+        config_sha256: sha256_hex(&config),
+        config_bytes: config.len() as u64,
+        license_url: format!("http://127.0.0.1:{port}/LICENSE"),
+        license_sha256: sha256_hex(&license),
+        license_bytes: license.len() as u64,
+        notice_url: format!("http://127.0.0.1:{port}/NOTICE"),
+        notice_sha256: sha256_hex(&notice),
+        notice_bytes: notice.len() as u64,
+    });
+    let client = harness_rpc::memory_client(core.rpc_service());
+
+    let st = client
+        .call(
+            methods::GET_DICTATION_STATUS,
+            json!({ "modelId": COHERE_MODEL_ID }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(st["modelId"], COHERE_MODEL_ID);
+    assert_eq!(st["installed"], false);
+
+    let _ = client
+        .call(
+            methods::DOWNLOAD_DICTATION_MODEL,
+            json!({ "modelId": COHERE_MODEL_ID }),
+        )
+        .await
+        .unwrap();
+    let installed = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            let s = client
+                .call(
+                    methods::GET_DICTATION_STATUS,
+                    json!({ "modelId": COHERE_MODEL_ID }),
+                )
+                .await
+                .unwrap();
+            if s["installed"] == true {
+                return s;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("Cohere model installs over RPC");
+    assert_eq!(installed["phase"], "installed");
+
+    let pcm = base64::engine::general_purpose::STANDARD.encode(vec![1u8; 6400]);
+    let reply = client
+        .call(
+            methods::TRANSCRIBE_AUDIO,
+            json!({
+                "audioBase64": pcm,
+                "format": "pcm_s16le",
+                "sampleRate": 16000,
+                "modelId": COHERE_MODEL_ID
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(reply["text"], "rpc cohere transcript");
+
+    let removed = client
+        .call(
+            methods::REMOVE_DICTATION_MODEL,
+            json!({ "modelId": COHERE_MODEL_ID }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(removed["installed"], false);
+    assert_eq!(removed["phase"], "idle");
+
+    core.shutdown().await;
+    server.abort();
 }

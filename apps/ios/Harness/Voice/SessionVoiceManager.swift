@@ -272,12 +272,13 @@ final class SessionVoiceManager: NSObject, AVSpeechSynthesizerDelegate {
         await startCurrentProvider()
     }
 
-    /// Starts downloading Parakeet on the resolved Mac host from `.needsDownload`.
+    /// Starts downloading the active desktop speech model on the resolved Mac host from `.needsDownload`.
     func downloadModelOnHost() async {
-        guard !demoMode, !isStartingDownload else { return }
+        let activeProvider = provider
+        guard !demoMode, !isStartingDownload, activeProvider.isDesktopHost else { return }
         if case .downloading = phase { return }
         guard let (hostId, hostName) = resolveTargetHostIdAndName() else {
-            phase = .error("No Mac is signed in to run Parakeet. Use Apple Speech instead.")
+            phase = .error("No Mac is signed in to run \(activeProvider.shortName). Use Apple Speech instead.")
             syncRegistry(detail: nil)
             return
         }
@@ -298,12 +299,13 @@ final class SessionVoiceManager: NSObject, AVSpeechSynthesizerDelegate {
         }
 
         do {
-            let status = try await transport.downloadDictationModel(deviceId: hostId)
+            let status = try await transport.downloadDictationModel(deviceId: hostId, modelId: activeProvider.modelId)
             guard sessionGeneration == sessionGen,
                   downloadPollGeneration == pollGen,
-                  provider == .desktopParakeet else { return }
+                  provider == activeProvider else { return }
             await handleDownloadStatus(
                 status,
+                for: activeProvider,
                 hostId: hostId,
                 hostName: hostName,
                 sessionGen: sessionGen,
@@ -312,32 +314,33 @@ final class SessionVoiceManager: NSObject, AVSpeechSynthesizerDelegate {
         } catch {
             guard sessionGeneration == sessionGen,
                   downloadPollGeneration == pollGen,
-                  provider == .desktopParakeet else { return }
-            phase = .error(VoiceTranscriptionRules.failureMessage(error, deviceName: hostName))
+                  provider == activeProvider else { return }
+            phase = .error(VoiceTranscriptionRules.failureMessage(error, deviceName: hostName, provider: activeProvider))
             syncRegistry(detail: nil)
         }
     }
 
-    /// Cancels an active Parakeet download on the Mac host.
+    /// Cancels an active desktop speech model download on the Mac host.
     func cancelHostDownload() async {
         downloadPollGeneration &+= 1
         isStartingDownload = false
         let sessionGen = sessionGeneration
-        guard !demoMode else { return }
+        let activeProvider = provider
+        guard !demoMode, activeProvider.isDesktopHost else { return }
         guard let (hostId, hostName) = resolveTargetHostIdAndName(),
               let transport else {
             return
         }
         notice = nil
         do {
-            let status = try await transport.cancelDictationDownload(deviceId: hostId)
-            guard sessionGeneration == sessionGen, provider == .desktopParakeet else { return }
-            let total = status.totalBytes > 0 ? status.totalBytes : VoiceTranscriptionRules.modelBytes
+            let status = try await transport.cancelDictationDownload(deviceId: hostId, modelId: activeProvider.modelId)
+            guard sessionGeneration == sessionGen, provider == activeProvider else { return }
+            let total = status.totalBytes > 0 ? status.totalBytes : activeProvider.defaultBytes
             phase = .needsDownload(hostId: hostId, hostName: hostName, totalBytes: total)
             syncRegistry(detail: nil)
         } catch {
-            guard sessionGeneration == sessionGen, provider == .desktopParakeet else { return }
-            phase = .error(VoiceTranscriptionRules.failureMessage(error, deviceName: hostName))
+            guard sessionGeneration == sessionGen, provider == activeProvider else { return }
+            phase = .error(VoiceTranscriptionRules.failureMessage(error, deviceName: hostName, provider: activeProvider))
             syncRegistry(detail: nil)
         }
     }
@@ -365,7 +368,8 @@ final class SessionVoiceManager: NSObject, AVSpeechSynthesizerDelegate {
 
     /// Ends the current remote capture take and transcribes it through the Mac host.
     func finishRemoteTake() async {
-        guard provider == .desktopParakeet, !isFinishingRemoteTake else { return }
+        let activeProvider = provider
+        guard activeProvider.isDesktopHost, !isFinishingRemoteTake else { return }
         isFinishingRemoteTake = true
         let sessionGen = sessionGeneration
         let takeGen = remoteTakeGeneration
@@ -378,9 +382,9 @@ final class SessionVoiceManager: NSObject, AVSpeechSynthesizerDelegate {
         let pcm = stopRemoteCaptureBuffer()
         guard sessionGeneration == sessionGen,
               remoteTakeGeneration == takeGen,
-              provider == .desktopParakeet else { return }
+              provider == activeProvider else { return }
         guard let (hostId, hostName) = resolveTargetHostIdAndName() else {
-            phase = .error("No Mac is signed in to run Parakeet. Use Apple Speech instead.")
+            phase = .error("No Mac is signed in to run \(activeProvider.shortName). Use Apple Speech instead.")
             syncRegistry(detail: nil)
             return
         }
@@ -412,7 +416,8 @@ final class SessionVoiceManager: NSObject, AVSpeechSynthesizerDelegate {
                     takeId: nil,
                     audioBase64: trimmedPcm.base64EncodedString(),
                     format: "pcm_s16le",
-                    sampleRate: VoiceCaptureRules.sampleRate
+                    sampleRate: VoiceCaptureRules.sampleRate,
+                    modelId: activeProvider.modelId
                 )
             } else {
                 let takeId = "ios-\(UUID().uuidString.lowercased())"
@@ -420,7 +425,7 @@ final class SessionVoiceManager: NSObject, AVSpeechSynthesizerDelegate {
                 for (seq, slice) in slices.enumerated() {
                     guard sessionGeneration == sessionGen,
                           remoteTakeGeneration == takeGen,
-                          provider == .desktopParakeet else { return }
+                          provider == activeProvider else { return }
                     try await transport.stageAudioChunk(
                         deviceId: hostId,
                         takeId: takeId,
@@ -430,19 +435,20 @@ final class SessionVoiceManager: NSObject, AVSpeechSynthesizerDelegate {
                 }
                 guard sessionGeneration == sessionGen,
                       remoteTakeGeneration == takeGen,
-                      provider == .desktopParakeet else { return }
+                      provider == activeProvider else { return }
                 reply = try await transport.transcribeAudio(
                     deviceId: hostId,
                     takeId: takeId,
                     audioBase64: nil,
                     format: "pcm_s16le",
-                    sampleRate: VoiceCaptureRules.sampleRate
+                    sampleRate: VoiceCaptureRules.sampleRate,
+                    modelId: activeProvider.modelId
                 )
             }
 
             guard sessionGeneration == sessionGen,
                   remoteTakeGeneration == takeGen,
-                  provider == .desktopParakeet else { return }
+                  provider == activeProvider else { return }
 
             let text = reply.text.trimmingCharacters(in: .whitespacesAndNewlines)
             if reply.verdict == "silent" || text.isEmpty {
@@ -458,8 +464,8 @@ final class SessionVoiceManager: NSObject, AVSpeechSynthesizerDelegate {
         } catch {
             guard sessionGeneration == sessionGen,
                   remoteTakeGeneration == takeGen,
-                  provider == .desktopParakeet else { return }
-            phase = .error(VoiceTranscriptionRules.failureMessage(error, deviceName: hostName))
+                  provider == activeProvider else { return }
+            phase = .error(VoiceTranscriptionRules.failureMessage(error, deviceName: hostName, provider: activeProvider))
             syncRegistry(detail: nil)
         }
     }
@@ -520,7 +526,7 @@ final class SessionVoiceManager: NSObject, AVSpeechSynthesizerDelegate {
 
     func sendCurrentTranscriptNow() {
         guard case .listening(let text) = phase else { return }
-        if provider == .desktopParakeet {
+        if provider.isDesktopHost {
             Task { @MainActor [weak self] in
                 await self?.finishRemoteTake()
             }
@@ -605,8 +611,8 @@ final class SessionVoiceManager: NSObject, AVSpeechSynthesizerDelegate {
 
     private func startCurrentProvider() async {
         switch provider {
-        case .desktopParakeet:
-            await startDesktopParakeet()
+        case .desktopParakeet, .desktopCohere:
+            await startDesktopDictation(for: provider)
         case .appleSpeech:
             await startAppleSpeech()
         }
@@ -614,7 +620,7 @@ final class SessionVoiceManager: NSObject, AVSpeechSynthesizerDelegate {
 
     private func resumeListening() {
         switch provider {
-        case .desktopParakeet:
+        case .desktopParakeet, .desktopCohere:
             beginRemoteListening()
         case .appleSpeech:
             beginListening()
@@ -637,7 +643,7 @@ final class SessionVoiceManager: NSObject, AVSpeechSynthesizerDelegate {
         beginListening()
     }
 
-    private func startDesktopParakeet() async {
+    private func startDesktopDictation(for activeProvider: TranscriptionProvider) async {
         let sessionGen = sessionGeneration
         let pollGen = downloadPollGeneration
         let selection = VoiceTranscriptionRules.selectHost(
@@ -649,7 +655,7 @@ final class SessionVoiceManager: NSObject, AVSpeechSynthesizerDelegate {
         case .noMacHost:
             activeHostId = nil
             activeHostName = nil
-            phase = .error("No Mac is signed in to run Parakeet. Use Apple Speech instead.")
+            phase = .error("No Mac is signed in to run \(activeProvider.shortName). Use Apple Speech instead.")
             syncRegistry(detail: nil)
             return
         case .offlineHost:
@@ -657,7 +663,7 @@ final class SessionVoiceManager: NSObject, AVSpeechSynthesizerDelegate {
             let name = deviceName(for: hostId)
             activeHostId = hostId
             activeHostName = name
-            phase = .error("\(name) is offline. Wake it to transcribe with Parakeet, or switch to Apple Speech.")
+            phase = .error("\(name) is offline. Wake it to transcribe with \(activeProvider.shortName), or switch to Apple Speech.")
             syncRegistry(detail: nil)
             return
         case .readyHost:
@@ -677,7 +683,7 @@ final class SessionVoiceManager: NSObject, AVSpeechSynthesizerDelegate {
 
         phase = .requestingPermission
         let micGranted = await requestMicPermissionOnly()
-        guard sessionGeneration == sessionGen, provider == .desktopParakeet else { return }
+        guard sessionGeneration == sessionGen, provider == activeProvider else { return }
         guard micGranted else {
             phase = .error("Enable Microphone access in Settings to use voice mode.")
             syncRegistry(detail: nil)
@@ -685,12 +691,13 @@ final class SessionVoiceManager: NSObject, AVSpeechSynthesizerDelegate {
         }
 
         do {
-            let status = try await transport.dictationStatus(deviceId: hostId)
+            let status = try await transport.dictationStatus(deviceId: hostId, modelId: activeProvider.modelId)
             guard sessionGeneration == sessionGen,
                   downloadPollGeneration == pollGen,
-                  provider == .desktopParakeet else { return }
+                  provider == activeProvider else { return }
             await handleDownloadStatus(
                 status,
+                for: activeProvider,
                 hostId: hostId,
                 hostName: hostName,
                 sessionGen: sessionGen,
@@ -699,14 +706,15 @@ final class SessionVoiceManager: NSObject, AVSpeechSynthesizerDelegate {
         } catch {
             guard sessionGeneration == sessionGen,
                   downloadPollGeneration == pollGen,
-                  provider == .desktopParakeet else { return }
-            phase = .error(VoiceTranscriptionRules.failureMessage(error, deviceName: hostName))
+                  provider == activeProvider else { return }
+            phase = .error(VoiceTranscriptionRules.failureMessage(error, deviceName: hostName, provider: activeProvider))
             syncRegistry(detail: nil)
         }
     }
 
     private func handleDownloadStatus(
         _ status: HostDictationStatus,
+        for activeProvider: TranscriptionProvider,
         hostId: String,
         hostName: String,
         sessionGen: Int,
@@ -714,14 +722,14 @@ final class SessionVoiceManager: NSObject, AVSpeechSynthesizerDelegate {
     ) async {
         guard sessionGeneration == sessionGen,
               downloadPollGeneration == pollGen,
-              provider == .desktopParakeet else { return }
-        let total = status.totalBytes > 0 ? status.totalBytes : VoiceTranscriptionRules.modelBytes
+              provider == activeProvider else { return }
+        let total = status.totalBytes > 0 ? status.totalBytes : activeProvider.defaultBytes
         switch VoiceTranscriptionRules.hostAction(status: status) {
         case .unsupported:
             if !status.platformSupported {
-                phase = .error("Parakeet requires an Apple Silicon Mac (\(hostName) doesn't support it). Switch to Apple Speech.")
+                phase = .error("\(activeProvider.shortName) requires an Apple Silicon Mac (\(hostName) doesn't support it). Switch to Apple Speech.")
             } else {
-                phase = .error("Parakeet worker isn't available on \(hostName). Update Harness on \(hostName) or switch to Apple Speech.")
+                phase = .error("\(activeProvider.shortName) worker isn't available on \(hostName). Update Harness on \(hostName) or switch to Apple Speech.")
             }
             syncRegistry(detail: nil)
         case .needsDownload:
@@ -740,6 +748,7 @@ final class SessionVoiceManager: NSObject, AVSpeechSynthesizerDelegate {
             )
             syncRegistry(detail: nil)
             await pollDownloadUntilReady(
+                for: activeProvider,
                 hostId: hostId,
                 hostName: hostName,
                 sessionGen: sessionGen,
@@ -751,13 +760,14 @@ final class SessionVoiceManager: NSObject, AVSpeechSynthesizerDelegate {
     }
 
     private func pollDownloadUntilReady(
+        for activeProvider: TranscriptionProvider,
         hostId: String,
         hostName: String,
         sessionGen: Int,
         pollGen: Int
     ) async {
         guard let transport else { return }
-        while !Task.isCancelled && sessionGeneration == sessionGen && downloadPollGeneration == pollGen && provider == .desktopParakeet {
+        while !Task.isCancelled && sessionGeneration == sessionGen && downloadPollGeneration == pollGen && provider == activeProvider {
             if let sleepOverride {
                 await sleepOverride(500_000_000)
             } else {
@@ -766,14 +776,14 @@ final class SessionVoiceManager: NSObject, AVSpeechSynthesizerDelegate {
             guard !Task.isCancelled,
                   sessionGeneration == sessionGen,
                   downloadPollGeneration == pollGen,
-                  provider == .desktopParakeet else { return }
+                  provider == activeProvider else { return }
             do {
-                let status = try await transport.dictationStatus(deviceId: hostId)
+                let status = try await transport.dictationStatus(deviceId: hostId, modelId: activeProvider.modelId)
                 guard !Task.isCancelled,
                       sessionGeneration == sessionGen,
                       downloadPollGeneration == pollGen,
-                      provider == .desktopParakeet else { return }
-                let total = status.totalBytes > 0 ? status.totalBytes : VoiceTranscriptionRules.modelBytes
+                      provider == activeProvider else { return }
+                let total = status.totalBytes > 0 ? status.totalBytes : activeProvider.defaultBytes
                 switch VoiceTranscriptionRules.hostAction(status: status) {
                 case .waitDownload:
                     phase = .downloading(
@@ -795,7 +805,7 @@ final class SessionVoiceManager: NSObject, AVSpeechSynthesizerDelegate {
                     syncRegistry(detail: nil)
                     return
                 case .unsupported:
-                    phase = .error("Parakeet requires an Apple Silicon Mac (\(hostName) doesn't support it). Switch to Apple Speech.")
+                    phase = .error("\(activeProvider.shortName) requires an Apple Silicon Mac (\(hostName) doesn't support it). Switch to Apple Speech.")
                     syncRegistry(detail: nil)
                     return
                 }
@@ -803,8 +813,8 @@ final class SessionVoiceManager: NSObject, AVSpeechSynthesizerDelegate {
                 guard !Task.isCancelled,
                       sessionGeneration == sessionGen,
                       downloadPollGeneration == pollGen,
-                      provider == .desktopParakeet else { return }
-                phase = .error(VoiceTranscriptionRules.failureMessage(error, deviceName: hostName))
+                      provider == activeProvider else { return }
+                phase = .error(VoiceTranscriptionRules.failureMessage(error, deviceName: hostName, provider: activeProvider))
                 syncRegistry(detail: nil)
                 return
             }

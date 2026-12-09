@@ -7,6 +7,7 @@ import Foundation
 
 enum TranscriptionProvider: String, CaseIterable, Codable, Sendable, Equatable {
     case desktopParakeet = "parakeet"
+    case desktopCohere = "cohere"
     case appleSpeech = "apple"
 
     static let storageKey = "voiceTranscriptionProvider.v1"
@@ -14,7 +15,39 @@ enum TranscriptionProvider: String, CaseIterable, Codable, Sendable, Equatable {
     var label: String {
         switch self {
         case .desktopParakeet: return "Parakeet (Mac)"
+        case .desktopCohere: return "Cohere Transcribe (Mac)"
         case .appleSpeech: return "Apple Speech"
+        }
+    }
+
+    var shortName: String {
+        switch self {
+        case .desktopParakeet: return "Parakeet"
+        case .desktopCohere: return "Cohere Transcribe"
+        case .appleSpeech: return "Apple Speech"
+        }
+    }
+
+    var modelId: String? {
+        switch self {
+        case .desktopParakeet: return VoiceTranscriptionRules.modelId
+        case .desktopCohere: return VoiceTranscriptionRules.cohereModelId
+        case .appleSpeech: return nil
+        }
+    }
+
+    var defaultBytes: UInt64 {
+        switch self {
+        case .desktopParakeet: return VoiceTranscriptionRules.modelBytes
+        case .desktopCohere: return VoiceTranscriptionRules.cohereModelBytes
+        case .appleSpeech: return 0
+        }
+    }
+
+    var isDesktopHost: Bool {
+        switch self {
+        case .desktopParakeet, .desktopCohere: return true
+        case .appleSpeech: return false
         }
     }
 
@@ -68,8 +101,19 @@ enum VoiceTranscriptionRules {
     static let convertedBytes: UInt64 = 765_278_974
     static let engineTag = "nanoattention-0.3.5"
 
+    static let cohereModelId = "cohere-transcribe-2.0-nano"
+    static let cohereModelTitle = "Cohere Transcribe 2.0 Nano (14 languages)"
+    static let cohereModelBytes: UInt64 = 472_493_568
+
     static func resolveProvider(storedRaw: String?) -> TranscriptionProvider {
-        storedRaw == TranscriptionProvider.appleSpeech.rawValue ? .appleSpeech : .desktopParakeet
+        switch storedRaw {
+        case TranscriptionProvider.appleSpeech.rawValue:
+            return .appleSpeech
+        case TranscriptionProvider.desktopCohere.rawValue:
+            return .desktopCohere
+        default:
+            return .desktopParakeet
+        }
     }
 
     private static func isMacHost(_ device: DeviceRow) -> Bool {
@@ -112,16 +156,21 @@ enum VoiceTranscriptionRules {
         return status.installed ? .listen : .needsDownload
     }
 
-    static func failureMessage(_ error: Error, deviceName: String) -> String {
+    static func failureMessage(
+        _ error: Error,
+        deviceName: String,
+        provider: TranscriptionProvider = .desktopParakeet
+    ) -> String {
+        let name = provider.shortName
         if let relayError = error as? RelayError {
             switch relayError {
             case .hostOffline, .notConnected:
-                return "\(deviceName) is offline. Wake it to transcribe with Parakeet, or switch to Apple Speech."
+                return "\(deviceName) is offline. Wake it to transcribe with \(name), or switch to Apple Speech."
             case .timeout:
                 return "\(deviceName) didn't respond in time. Try again or switch to Apple Speech."
             case .rpc(let message):
                 if message.localizedCaseInsensitiveContains("unknown method") {
-                    return "Update Harness on \(deviceName) to use Parakeet transcription, or switch to Apple Speech."
+                    return "Update Harness on \(deviceName) to use \(name) transcription, or switch to Apple Speech."
                 }
                 return message
             }
@@ -181,16 +230,17 @@ enum VoiceCaptureRules {
 
 @MainActor
 protocol DesktopDictationTransport: AnyObject {
-    func dictationStatus(deviceId: String) async throws -> HostDictationStatus
-    func downloadDictationModel(deviceId: String) async throws -> HostDictationStatus
-    func cancelDictationDownload(deviceId: String) async throws -> HostDictationStatus
-    func removeDictationModel(deviceId: String) async throws -> HostDictationStatus
+    func dictationStatus(deviceId: String, modelId: String?) async throws -> HostDictationStatus
+    func downloadDictationModel(deviceId: String, modelId: String?) async throws -> HostDictationStatus
+    func cancelDictationDownload(deviceId: String, modelId: String?) async throws -> HostDictationStatus
+    func removeDictationModel(deviceId: String, modelId: String?) async throws -> HostDictationStatus
     func stageAudioChunk(deviceId: String, takeId: String, seq: Int, audioBase64: String) async throws
     func transcribeAudio(
         deviceId: String,
         takeId: String?,
         audioBase64: String?,
         format: String,
-        sampleRate: Int
+        sampleRate: Int,
+        modelId: String?
     ) async throws -> TranscribeAudioReply
 }
