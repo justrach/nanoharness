@@ -338,6 +338,11 @@ pub struct RelayState {
     shapes: HashMap<String, LinkShape>,
     meters: HashMap<String, Arc<LinkMeter>>,
     conns: HashMap<String, Arc<Conn>>,
+    /// Host sockets accepted so far (one per host session).
+    host_joins: usize,
+    /// When each text `"ping"` from a host arrived (the DO stamps its
+    /// host-liveness clock from these).
+    pub host_pings: Vec<Instant>,
 }
 
 pub struct FakeRelay {
@@ -393,6 +398,16 @@ impl FakeRelay {
     /// Client WebSocket joins accepted so far (one per dial).
     pub fn client_joins(&self) -> usize {
         self.client_joins.load(Ordering::SeqCst)
+    }
+
+    /// Host sessions accepted so far.
+    pub fn host_joins(&self) -> usize {
+        self.state.lock().expect("lock").host_joins
+    }
+
+    /// Arrival times of the host's text pings.
+    pub fn host_pings(&self) -> Vec<Instant> {
+        self.state.lock().expect("lock").host_pings.clone()
     }
 
     /// Swallow client→host frames while keeping the host registered — the
@@ -576,6 +591,7 @@ async fn handle_socket(
                 let _ = old.send(Out::Close);
             }
             st.host = Some(tx.clone());
+            st.host_joins += 1;
         } else {
             client_joins.fetch_add(1, Ordering::SeqCst);
             st.clients.insert(conn_id.clone(), tx.clone());
@@ -610,6 +626,9 @@ async fn handle_socket(
                 meter.add_frame(Dir::Up);
                 // The DO's hibernation-safe auto-response pair.
                 if text == "ping" {
+                    if is_host {
+                        state.lock().expect("lock").host_pings.push(Instant::now());
+                    }
                     let _ = tx.send(Out::Text("pong".into()));
                 }
                 continue;

@@ -291,6 +291,42 @@ and catch-up is driven by seq.
 | Wait for a lone push | 0 ms | 0 ms |
 | Longest wait for a push 50 ms after another | 0 ms | 200 ms |
 
+## Relay keepalives
+
+An idle client link carried a text `ping` and an `echo` every 10 s (12 frames
+each way a minute), and the host link a ping every 10 s on top of every
+client's echoes (24 each way with three clients). Both are now adaptive
+(`harness_sync::socket::Keepalive`), and no deadline moved:
+
+- **Client pings stop once the host echoes.** The echo crosses the
+  client↔edge leg too and its answer feeds the silence lease, so the
+  transport ping adds nothing. A host that never echoes keeps them.
+- **Echoes go only into silence.** An echo goes once nothing from the host
+  (an echo answer or any RPC frame) has proven the path for 10 s, checked
+  ten times an interval. An idle link still echoes about every 10 s; a
+  busy one sends none. The echo deadline stays 20 s after the last proof.
+- **Host pings go only into silence, and at least every 30 s.** Client
+  echoes arriving at the host already prove its socket. But the relay reads
+  a host's liveness only from the timestamp its pings' auto-responses stamp
+  (`HOST_LIVENESS_MS`, 75 s, sized for older builds' 30 s pings), and sends
+  no pings of its own, so a host never goes 30 s without one. A host with no
+  clients pings about every 10 s, as before.
+- **Unchanged:** the 25 s silence lease on both sockets, the 20 s echo
+  deadline, the relay's 75 s window, and the document sync and registry
+  sockets, which keep their fixed 15 s pings.
+
+`crates/rpc/tests/relay_keepalive.rs` counts the frames and checks each kind
+of dead link under paused time with production clocks: a dead client leg
+closes within the echo deadline, a dead host leg behind a healthy client leg
+within the echo deadline, a dead host socket is replaced within the silence
+lease plus the rejoin delay, and the host's pings never stop for more than
+30 s. The detection tests pass on main and here.
+
+| WebSocket frames per idle minute, each way (bench) | main | adaptive |
+|---|---:|---:|
+| host link (three clients) | 24 | 18 |
+| each client link | 12 | 5 to 6 |
+
 ## Scope and remaining limits
 
 These measurements demonstrate lighter, successful document synchronization on

@@ -27,6 +27,7 @@ use tokio_tungstenite::tungstenite::Message as WsMessage;
 
 use crate::relay_outbox::{HostOutbox, OutboxReader, StreamKey};
 use crate::{RpcClient, RpcError, RpcService, serve_connection};
+use harness_sync::socket::KEEPALIVE_CHECKS;
 
 /// Relay-emitted control frames. MUST byte-match the DO's `RELAY_KIND` (yes, it has a
 /// leading space — clients compare with equality; a mismatch makes host_offline invisible).
@@ -55,8 +56,18 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// the only cost of shortening the interval is that the host stays reachable —
 /// and a tight interval is what lets the silence lease below stay short.
 const PING_INTERVAL: Duration = Duration::from_secs(10);
-/// Silence lease: every ping elicits an auto-pong, so a healthy socket sees
-/// inbound traffic at least once per `PING_INTERVAL`. No inbound frame for a
+/// Pings are adaptive ([`harness_sync::socket::Keepalive`]): inbound traffic
+/// within an interval already proves the socket, so a ping goes only when
+/// nothing has arrived for one, and an idle socket still pings about every
+/// 10 s. But
+/// the relay reads a HOST's liveness only from the timestamp its pings'
+/// auto-responses stamp (`HOST_LIVENESS_MS`, 75 s, sized for older builds'
+/// 30 s pings), so a host pings at least this often however busy it is.
+const PING_MAX_GAP: Duration = Duration::from_secs(30);
+/// Silence lease: every ping elicits an auto-pong (and on a client link to
+/// an echoing host, every echo its answer), and neither is skipped unless
+/// something else arrived, so a healthy socket sees inbound traffic at least
+/// once per `PING_INTERVAL`. No inbound frame for a
 /// couple of intervals plus grace = dead socket (half-open TCP after NAT
 /// timeout or sleep/wake) — drop it and reconnect instead of waiting on a TCP
 /// write error. 25s tolerates one lost pong (pings at +10/+20) before ruling
@@ -491,7 +502,11 @@ async fn host_session(
         in_tx,
         WsMessage::Binary,
         binary_frame,
-        PING_INTERVAL,
+        harness_sync::socket::Keepalive {
+            interval: PING_INTERVAL,
+            max_gap: Some(PING_MAX_GAP),
+            off: None,
+        },
         SILENCE_LEASE,
         Some(delivery),
     );
@@ -641,23 +656,39 @@ impl DeviceLink {
         let (closed_tx, closed_rx) = watch::channel::<Option<String>>(None);
         let (liveness_tx, mut liveness_rx) = mpsc::channel::<oneshot::Sender<()>>(8);
 
+        // Once the host echoes, the echo is the keepalive: it crosses the
+        // client↔edge leg too, and its answer feeds the silence lease. The
+        // transport's own pings then add nothing (old hosts keep them).
+        let pings_off = Arc::new(AtomicBool::new(false));
         let pump = tokio::spawn(async move {
-            let transport = harness_sync::socket::pump_with_timing(
+            let transport = harness_sync::socket::pump_outbox(
                 ws,
                 wire_rx,
                 wire_in,
                 WsMessage::Binary,
                 binary_frame,
-                client_ping_interval(),
+                harness_sync::socket::Keepalive {
+                    interval: client_ping_interval(),
+                    max_gap: Some(PING_MAX_GAP),
+                    off: Some(pings_off.clone()),
+                },
                 SILENCE_LEASE,
+                None,
             );
             let protocol = async {
-                let mut ping = tokio::time::interval(client_ping_interval());
+                // Checked ten times an interval: an echo goes once nothing
+                // from the host has proven the path for an interval and
+                // none went in the last interval. An idle link echoes about
+                // every interval, as before; RPC traffic makes the echo
+                // unnecessary. The deadline below is unchanged.
+                let every = client_ping_interval();
+                let mut ping = tokio::time::interval(every / KEEPALIVE_CHECKS);
                 ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
                 ping.tick().await; // consume the immediate first tick
                 // End-to-end liveness (see ECHO_DEADLINE): armed only once the
                 // host has echoed at least once, so old hosts keep working.
                 let mut last_echo = tokio::time::Instant::now();
+                let mut last_echo_sent = last_echo;
                 let mut echo_seen = false;
                 // Liveness checks waiting for the next frame from the host.
                 let mut waiting: Vec<oneshot::Sender<()>> = Vec::new();
@@ -715,6 +746,7 @@ impl DeviceLink {
                                     Ok((header, _)) if header.k == ECHO_KIND => {
                                         last_echo = tokio::time::Instant::now();
                                         echo_seen = true;
+                                        pings_off.store(true, Ordering::Relaxed);
                                         for check in waiting.drain(..) {
                                             let _ = check.send(());
                                         }
@@ -730,6 +762,13 @@ impl DeviceLink {
                             }
                         },
                         _ = ping.tick() => {
+                            let now = tokio::time::Instant::now();
+                            if now.duration_since(last_echo) < every
+                                || now.duration_since(last_echo_sent) < every
+                            {
+                                continue;
+                            }
+                            last_echo_sent = now;
                             if !echo_frame.is_empty()
                                 && wire_tx.send(echo_frame.clone()).await.is_err()
                             {
@@ -738,6 +777,7 @@ impl DeviceLink {
                         }
                         Some(check) = liveness_rx.recv() => {
                             waiting.push(check);
+                            last_echo_sent = tokio::time::Instant::now();
                             if !echo_frame.is_empty()
                                 && wire_tx.send(echo_frame.clone()).await.is_err()
                             {

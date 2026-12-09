@@ -141,6 +141,70 @@ impl Delivery {
     }
 }
 
+/// When a pump sends its text `"ping"` keepalive.
+#[derive(Clone, Debug)]
+pub struct Keepalive {
+    pub interval: Duration,
+    /// `None`: a ping every `interval` whatever else moves (as before).
+    /// `Some(gap)`: inbound traffic already proves the link and feeds the
+    /// silence lease, so a ping goes only once nothing has arrived for an
+    /// interval (and none went in the last interval), and at least once per
+    /// `gap` regardless, for a peer that judges this side's liveness by its
+    /// pings. An idle link still pings about every `interval`; the lease, and
+    /// so how soon a dead link is noticed, is unchanged.
+    pub max_gap: Option<Duration>,
+    /// While set, no pings at all: the caller's own frames keep the link
+    /// alive and draw replies (the relay client's host echo).
+    pub off: Option<Arc<std::sync::atomic::AtomicBool>>,
+}
+
+impl Keepalive {
+    /// A ping every `interval`.
+    pub fn fixed(interval: Duration) -> Self {
+        Self {
+            interval,
+            max_gap: None,
+            off: None,
+        }
+    }
+
+    fn tick_every(&self) -> Duration {
+        match self.max_gap {
+            None => self.interval,
+            Some(_) => self.interval / KEEPALIVE_CHECKS,
+        }
+    }
+}
+
+/// Adaptive keepalives look this many times per interval, so a ping is late
+/// by at most a tenth of one.
+pub const KEEPALIVE_CHECKS: u32 = 10;
+
+/// Whether a ping is due at `now` under `keepalive` (checked
+/// [`KEEPALIVE_CHECKS`] times an interval when adaptive, once when fixed).
+/// Pure, for tests.
+pub fn keepalive_due(
+    keepalive: &Keepalive,
+    now: tokio::time::Instant,
+    last_inbound: tokio::time::Instant,
+    last_ping: tokio::time::Instant,
+) -> bool {
+    if keepalive
+        .off
+        .as_ref()
+        .is_some_and(|off| off.load(std::sync::atomic::Ordering::Relaxed))
+    {
+        return false;
+    }
+    let Some(max_gap) = keepalive.max_gap else {
+        return true;
+    };
+    let since_ping = now.saturating_duration_since(last_ping);
+    since_ping >= max_gap
+        || (now.saturating_duration_since(last_inbound) >= keepalive.interval
+            && since_ping >= keepalive.interval)
+}
+
 /// Where a pump's writer takes its next outgoing value. It asks only when it
 /// can write at once, so a scheduler behind it decides at the last moment
 /// what goes next. `next` must be cancel-safe: the writer also waits on its
@@ -229,7 +293,7 @@ pub async fn pump_with_timing<S, T>(
         in_tx,
         encode,
         decode,
-        ping_interval,
+        Keepalive::fixed(ping_interval),
         lease,
         None,
     )
@@ -237,7 +301,8 @@ pub async fn pump_with_timing<S, T>(
 }
 
 /// [`pump_with_timing`] that takes outgoing values from `out` when it is
-/// ready to write one, and numbers its fragment pings into `delivery`.
+/// ready to write one, pings as `keepalive` says, and numbers its fragment
+/// pings into `delivery`.
 #[allow(clippy::too_many_arguments)]
 pub async fn pump_outbox<S, T, O>(
     ws: Connection<S>,
@@ -245,7 +310,7 @@ pub async fn pump_outbox<S, T, O>(
     in_tx: mpsc::Sender<T>,
     encode: fn(T) -> WsMessage,
     decode: fn(WsMessage) -> Option<T>,
-    ping_interval: Duration,
+    keepalive: Keepalive,
     lease: Duration,
     delivery: Option<Arc<Delivery>>,
 ) where
@@ -254,13 +319,16 @@ pub async fn pump_outbox<S, T, O>(
 {
     let progress = ws.progress;
     let (mut sink, mut stream) = ws.socket.split();
+    let started = tokio::time::Instant::now();
+    let last_inbound = Mutex::new(started);
     // Each direction owns its await points. A full TCP send buffer must not
     // stop reads or silence detection; a full actor inbox must not stop the
     // writer's deadline. Neither future is detached from this session.
     let writer = async {
-        let mut ping = tokio::time::interval(ping_interval);
+        let mut ping = tokio::time::interval(keepalive.tick_every());
         ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         ping.tick().await;
+        let mut last_ping = started;
         loop {
             let frame = tokio::select! {
                 frame = out.next() => match frame {
@@ -269,7 +337,15 @@ pub async fn pump_outbox<S, T, O>(
                     // block on the failed uplink we are trying to release.
                     None => return,
                 },
-                _ = ping.tick() => WsMessage::Text("ping".into()),
+                _ = ping.tick() => {
+                    let now = tokio::time::Instant::now();
+                    let inbound = *last_inbound.lock().unwrap_or_else(PoisonError::into_inner);
+                    if !keepalive_due(&keepalive, now, inbound, last_ping) {
+                        continue;
+                    }
+                    last_ping = now;
+                    WsMessage::Text("ping".into())
+                }
             };
             // Byte progress during a blocked send extends the read grace:
             // the peer cannot answer a frame it has not finished receiving.
@@ -305,6 +381,8 @@ pub async fn pump_outbox<S, T, O>(
                     return;
                 }
             };
+            *last_inbound.lock().unwrap_or_else(PoisonError::into_inner) =
+                tokio::time::Instant::now();
             if let (Some(delivery), WsMessage::Pong(payload)) = (&delivery, &frame) {
                 delivery.answered(payload);
             }
@@ -463,6 +541,33 @@ mod tests {
     }
 
     #[test]
+    fn adaptive_keepalive_pings_only_into_silence_and_within_the_gap() {
+        let t0 = tokio::time::Instant::now();
+        let s = Duration::from_secs;
+        let fixed = Keepalive::fixed(s(10));
+        assert!(keepalive_due(&fixed, t0 + s(10), t0 + s(9), t0));
+        let adaptive = Keepalive {
+            interval: s(10),
+            max_gap: Some(s(30)),
+            off: None,
+        };
+        // Traffic arrived within the interval: no ping.
+        assert!(!keepalive_due(&adaptive, t0 + s(12), t0 + s(5), t0));
+        // An interval of silence, and no ping in it: ping.
+        assert!(keepalive_due(&adaptive, t0 + s(15), t0 + s(5), t0));
+        // A ping is already out within the interval: wait for its answer.
+        assert!(!keepalive_due(&adaptive, t0 + s(15), t0 + s(5), t0 + s(8)));
+        // However busy the link, ping once per gap.
+        assert!(keepalive_due(&adaptive, t0 + s(30), t0 + s(29), t0));
+        let off = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let silenced = Keepalive {
+            off: Some(off),
+            ..adaptive
+        };
+        assert!(!keepalive_due(&silenced, t0 + s(60), t0, t0));
+    }
+
+    #[test]
     fn delivery_counts_bytes_until_their_ping_is_answered() {
         let delivery = Delivery::default();
         let now = tokio::time::Instant::now();
@@ -510,7 +615,7 @@ mod tests {
             incoming,
             |v| v,
             |_| None::<WsMessage>,
-            PING_INTERVAL,
+            Keepalive::fixed(PING_INTERVAL),
             SILENCE_LEASE,
             Some(delivery.clone()),
         ));
