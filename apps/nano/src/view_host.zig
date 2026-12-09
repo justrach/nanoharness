@@ -26,7 +26,6 @@ pub fn host(c: *ui.Context, a: *App, k: theme.Colors) void {
     const t = a.panels.activeTab() orelse return picker(c, a, k);
     if (t.kind == .github) {
         // The tab above already names it "GitHub ↳ <chat>"; no band repeats it.
-        defer @import("github_images.zig").preview(c, a, k, c.rects.get(c.node(col.index).id));
         @import("view_git.zig").github(c, a, k);
         return;
     }

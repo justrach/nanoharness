@@ -53,6 +53,73 @@ pub fn launch_root(cwd: &str) -> &str {
     }
 }
 
+/// What one checkout holds for the Graff trees a run could ask for, by tree
+/// name. Graff's `-w <name>` reuses `<root>/.graff/worktrees/<name>` when that
+/// folder exists; otherwise it creates the tree on a new branch
+/// `worktree-<name>` and refuses ("already a worktree or branch") when that
+/// branch exists.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TreeFacts {
+    /// Names with a folder at `<root>/.graff/worktrees/<name>`.
+    pub folders: std::collections::HashSet<String>,
+    /// Names whose branch `worktree-<name>` exists, with the folder that has
+    /// it checked out when that folder still exists.
+    pub branches: std::collections::HashMap<String, Option<String>>,
+    /// Names whose tree another chat runs in.
+    pub others: std::collections::HashSet<String>,
+}
+
+/// Which tree a run launches `graff -w` with (#234).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TreePlan {
+    /// `-w <name>`: Graff reuses its folder, or creates the tree when neither
+    /// the folder nor the branch exists.
+    Use(String),
+    /// The chat's tree folder is gone and its branch has no checkout: check
+    /// the branch out there again (no new branch, no reset), then `-w <name>`
+    /// reuses it.
+    Reattach(String),
+    /// The chat's branch is checked out in another folder, `at`.
+    Moved { name: String, at: String },
+}
+
+/// The tree for a run that wants `wanted`. `ours`: the chat already runs in
+/// that tree (its row points there), so its folder and branch are the chat's
+/// own and are reused, never created again. Any other name is the chat's
+/// only while no other chat runs in it and Graff can use it: a folder Graff
+/// can reuse, or neither folder nor branch. A branch with no folder, or a
+/// tree another chat runs in, belongs to someone else, so the run gets the
+/// first free `<wanted>-<n>` instead and leaves that branch alone.
+pub fn plan_tree(wanted: &str, ours: bool, facts: &TreeFacts) -> TreePlan {
+    let folder = |name: &str| facts.folders.contains(name);
+    if ours && !folder(wanted) {
+        return match facts.branches.get(wanted) {
+            Some(Some(at)) => TreePlan::Moved {
+                name: wanted.to_owned(),
+                at: at.clone(),
+            },
+            Some(None) => TreePlan::Reattach(wanted.to_owned()),
+            None => TreePlan::Use(wanted.to_owned()),
+        };
+    }
+    let taken = |name: &str| {
+        facts.others.contains(name) || (!folder(name) && facts.branches.contains_key(name))
+    };
+    if ours || !taken(wanted) {
+        return TreePlan::Use(wanted.to_owned());
+    }
+    TreePlan::Use(
+        (2..=999)
+            .map(|n| {
+                let suffix = format!("-{n}");
+                let keep = wanted.len().min(64 - suffix.len());
+                format!("{}{suffix}", &wanted[..keep])
+            })
+            .find(|name| valid_name(name) && !taken(name))
+            .unwrap_or_else(|| wanted.to_owned()),
+    )
+}
+
 /// Graff's `-w` name rule: 1–64 of `[A-Za-z0-9._-]`.
 pub fn valid_name(name: &str) -> bool {
     (1..=64).contains(&name.len())
@@ -128,6 +195,72 @@ mod tests {
             launch_root("/repo/.graff/worktrees/bad name"),
             "/repo/.graff/worktrees/bad name"
         );
+    }
+
+    fn facts(folders: &[&str], branches: &[(&str, Option<&str>)], others: &[&str]) -> TreeFacts {
+        TreeFacts {
+            folders: folders.iter().map(|s| s.to_string()).collect(),
+            branches: branches
+                .iter()
+                .map(|(name, at)| (name.to_string(), at.map(str::to_owned)))
+                .collect(),
+            others: others.iter().map(|s| s.to_string()).collect(),
+        }
+    }
+
+    #[test]
+    fn a_chat_reuses_its_own_tree_and_never_creates_it_again() {
+        let use_ = |name: &str| TreePlan::Use(name.into());
+        // Folder and branch there: reuse.
+        let both = facts(&["t"], &[("t", Some("/r/.graff/worktrees/t"))], &[]);
+        assert_eq!(plan_tree("t", true, &both), use_("t"));
+        // Another chat pointing at it too does not take it away.
+        let shared = facts(&["t"], &[("t", Some("/r/.graff/worktrees/t"))], &["t"]);
+        assert_eq!(plan_tree("t", true, &shared), use_("t"));
+        // Folder deleted by hand, branch kept: check it out again.
+        let deleted = facts(&[], &[("t", None)], &[]);
+        assert_eq!(
+            plan_tree("t", true, &deleted),
+            TreePlan::Reattach("t".into())
+        );
+        // Branch checked out somewhere else: say where.
+        let moved = facts(&[], &[("t", Some("/elsewhere"))], &[]);
+        assert_eq!(
+            plan_tree("t", true, &moved),
+            TreePlan::Moved {
+                name: "t".into(),
+                at: "/elsewhere".into()
+            }
+        );
+        // Both gone (landed and removed outside the app): Graff creates it.
+        assert_eq!(plan_tree("t", true, &TreeFacts::default()), use_("t"));
+    }
+
+    #[test]
+    fn a_name_someone_else_holds_gets_the_first_free_suffix() {
+        let use_ = |name: &str| TreePlan::Use(name.into());
+        // Nothing there, or a folder no chat runs in: the name is usable.
+        assert_eq!(plan_tree("t", false, &TreeFacts::default()), use_("t"));
+        let unowned_folder = facts(&["t"], &[("t", Some("/r/.graff/worktrees/t"))], &[]);
+        assert_eq!(plan_tree("t", false, &unowned_folder), use_("t"));
+        // A branch with no folder that no chat records: not this chat's.
+        let stray = facts(&[], &[("t", None)], &[]);
+        assert_eq!(plan_tree("t", false, &stray), use_("t-2"));
+        // Another chat's tree.
+        let other = facts(&["t"], &[("t", Some("/r/.graff/worktrees/t"))], &["t"]);
+        assert_eq!(plan_tree("t", false, &other), use_("t-2"));
+        // Skips suffixes that are taken too, but reuses a free folder.
+        let crowded = facts(&["t", "t-3"], &[("t-2", None)], &["t"]);
+        assert_eq!(plan_tree("t", false, &crowded), use_("t-3"));
+        let full = facts(&["t", "t-3"], &[("t-2", None)], &["t", "t-3"]);
+        assert_eq!(plan_tree("t", false, &full), use_("t-4"));
+        // A 64-character name stays within Graff's limit.
+        let long = "x".repeat(64);
+        let TreePlan::Use(renamed) = plan_tree(&long, false, &facts(&[], &[], &[&long])) else {
+            panic!("expected a fresh name");
+        };
+        assert_eq!(renamed, format!("{}-2", "x".repeat(62)));
+        assert!(valid_name(&renamed));
     }
 
     #[test]

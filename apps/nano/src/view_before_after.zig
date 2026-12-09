@@ -243,8 +243,9 @@ fn drawPane(
                 .scale = 1,
                 .radius = 6,
             })) {
-                const pic = c.interact(@intCast(c.nodes.items.len - 1), .{ .focusable = true });
-                if (pic.clicked or frame.clicked()) @import("view_image_preview.zig").open(a, chat_id, image);
+                const leaf: u32 = @intCast(c.nodes.items.len - 1);
+                const pic = c.interact(leaf, .{ .focusable = true });
+                if (pic.clicked or frame.clicked()) @import("view_image_zoom.zig").open(c, a, chat_id, image, .{ .node = leaf, .radius = 6 });
                 return;
             }
         } else if (image.status == .loading) {

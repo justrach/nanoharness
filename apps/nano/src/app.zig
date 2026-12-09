@@ -180,6 +180,8 @@ pub const View = struct {
     chrome: @import("panel_chrome.zig").Frame = .{},
     strip: @import("view_tab_strip.zig").State = .{},
     tool_ui: @import("tool_ui_state.zig").State = .{},
+    /// An inline picture enlarged over the window (view_image_zoom.zig).
+    image_zoom: @import("view_image_zoom.zig").State = .{},
     /// The last copy's transient checkmark, keyed by its mounted control.
     copy_feedback: @import("view_kit.zig").CopyFeedback = .{},
     /// Focus before a pointer press blurs a control in the sliding sidebar.
@@ -410,6 +412,7 @@ pub const View = struct {
         @import("text_buffer.zig").deinit(&v.search.query);
         @import("text_buffer.zig").deinit(&v.strip.query);
         v.tool_ui.deinit(gpa);
+        v.image_zoom.deinit(gpa);
         v.reply_anchors.deinit(gpa);
         v.wrap_cols.deinit(gpa);
         var viewport_it = v.transcript_positions.valueIterator();

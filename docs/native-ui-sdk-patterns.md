@@ -22,10 +22,12 @@ particularly `apps/docs/content/docs/core/behaviors/`.
 
 ## First native adaptation: image inspectors
 
-Both chat and GitHub previews now share `apps/nano/src/preview_focus.zig`:
+The app's one image viewer (`apps/nano/src/view_image_zoom.zig`), for chat and
+GitHub pictures alike, keeps its focus with `apps/nano/src/preview_focus.zig`:
 
-- Opening a preview focuses Close, a safe first action.
-- Tab and Shift+Tab cycle through Close, Zoom out, Zoom in, Fit and Copy image, without
+- Opening the viewer focuses Close, a safe first action.
+- Tab and Shift+Tab cycle through Close and the bar's controls (Zoom out, the
+  percentage, Zoom in, Copy image, Annotate, Open in side panel), without
   transferring keyboard focus into background controls.
 - Enter and Space activate controls through NanoUI's existing interaction path,
   also used for pointer and assistive activation.
@@ -33,12 +35,10 @@ Both chat and GitHub previews now share `apps/nano/src/preview_focus.zig`:
 - Native accessibility button labels describe preview controls and image triggers.
 - Escape and Close return focus to the opening image if it is still mounted;
   recovery does not overwrite focus already owned by another control.
-- Existing pane ownership decides whether a preview may handle keys. Hidden
-  previews do not capture another pane's Escape.
+- While it is up the viewer covers the window and owns the keyboard; from the
+  moment it starts to close, keys are the app's again.
 
-The preview remains pane-local; other panes can still be selected with the
-pointer. This does not establish application-wide modal isolation or full
-screen-reader dialog parity. No browser ARIA attributes are added to native UI.
+This does not establish full screen-reader dialog parity. No browser ARIA attributes are added to native UI.
 
 ## Shared controls and GitHub navigation
 
@@ -72,7 +72,7 @@ retained rather than replaced by an animation dependency.
 
 Synthetic offscreen tests exercise Tab/Shift+Tab boundaries, Enter/Space,
 keyboard focus indication, return-to-trigger/reopening, GitHub description and
-activity previews, and hidden-preview ownership. From `apps/nano`:
+activity pictures in the viewer. From `apps/nano`:
 
 ```sh
 zig build test -Dtest-filter="reply images"

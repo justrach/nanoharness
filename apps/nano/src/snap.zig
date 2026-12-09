@@ -18,6 +18,7 @@
 //!      "openGitHub": true, "openGitHubRepository": true, // with "replies"
 //!      "steps": [{"press": "cmd+d"}, {"key": "tab"}, {"composer": "hey"}, {"type": "x"},
 //!                {"click": "visible text"}, {"clickAt": [x, y]},
+//!                {"clickPicture": [min_w, min_h]}, // the last raster picture at least that big
 //!                {"openURL": "harness://open/folder?path=%2F…"},
 //!                {"hover": [x, y]}, {"drag": [x1, y1, x2, y2]},
 //!                {"resize": [w, h]}, {"wait": 0.5},
@@ -193,6 +194,18 @@ pub fn main(init: std.process.Init) !void {
             t.clickText(s) catch return fail(n, "no text to click: {s}", .{s});
         } else if (workspaceStep(&t, &a, o) catch return fail(n, "step failed: {s}", .{"workspace step"})) {} else if (point(o, "clickAt")) |p| {
             t.click(p[0], p[1]);
+        } else if (point(o, "clickPicture")) |p| {
+            // The last raster picture drawn at least p[0] × p[1] (not an
+            // SVG icon): a picture in the transcript, wherever layout put it.
+            var at: ?ui.Rect = null;
+            for (t.ctx.nodes.items) |node| switch (node.content) {
+                .image => |img| if (!img.snap and img.source == .encoded and !std.mem.startsWith(u8, img.source.encoded, "<svg") and node.rect.w >= p[0] and node.rect.h >= p[1]) {
+                    at = node.rect;
+                },
+                else => {},
+            };
+            const r = at orelse return fail(n, "no picture at least {d} x {d}", .{ p[0], p[1] });
+            t.click(r.x + r.w / 2, r.y + r.h / 2);
         } else if (point(o, "hover")) |p| {
             t.moveTo(p[0], p[1]);
         } else if (o.get("scroll")) |v| {

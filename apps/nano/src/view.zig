@@ -186,7 +186,7 @@ pub fn view(a: *App, c: *ui.Context) void {
     }
     strip.settle(a);
     @import("view_attachment_drop.zig").prepare(a);
-    if (!pasted_text.keys(c, a) and !@import("view_image_preview.zig").keys(c, a) and !@import("github_images.zig").keys(c, a)) keys(c, a);
+    if (!pasted_text.keys(c, a) and !@import("view_image_zoom.zig").keys(c, a)) keys(c, a);
     @import("view_fullscreen_chrome.zig").updatePeek(c, a);
     if (shown == null) strip.rendering.updateWindowedPeek(c, a);
     c.setZoom(a.settings.uiFontSize() / 16.0);
@@ -357,7 +357,7 @@ pub fn view(a: *App, c: *ui.Context) void {
     @import("view_updates.zig").forceRestartDialog(c, a, k);
     @import("view_project_setup.zig").overlay(c, a, popup);
     @import("view_open_chooser.zig").overlay(c, a, popup);
-    @import("view_image_preview.zig").draw(c, a, k);
+    @import("view_image_zoom.zig").draw(c, a, k);
     pasted_text.draw(c, a, popup);
     @import("app_browser.zig").syncNative(a, c);
     settleSelectionPostTree(a, c);
@@ -381,7 +381,7 @@ pub fn view(a: *App, c: *ui.Context) void {
 /// no focus of its own, so it isn't one.
 pub fn menuKeepsKeys(a: *const App) bool {
     const v = &a.view;
-    return pasted_text.visible(a) or v.setup != null or v.project_setup.open or v.open_chooser.open or v.strip.menu != null or v.more_menu or v.filter_menu or v.space_menu or v.checkout_menu or v.ref_menu or v.chat_menu.open or v.link_menu.open or
+    return pasted_text.visible(a) or @import("view_image_zoom.zig").visible(a) or v.setup != null or v.project_setup.open or v.open_chooser.open or v.strip.menu != null or v.more_menu or v.filter_menu or v.space_menu or v.checkout_menu or v.ref_menu or v.chat_menu.open or v.link_menu.open or
         v.updates_popover or v.star_menu or v.account_menu or v.theme_menu != null or v.account_usage.open or a.panels.scope_menu or v.agent_work.pinned or v.context.pinned or v.menus.ctx_at != null or v.palette.open or v.tab_overview.open or v.custom_theme_open or v.theme_import != null or v.dialogs.rename != null or v.dialogs.delete != null or v.search.focus or a.picker != .none or a.actions.menu or a.actions.editor != null or a.actions.command_review != null;
 }
 
