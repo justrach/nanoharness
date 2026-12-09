@@ -1214,7 +1214,7 @@ struct ComposerView: View {
         }
         do {
             for staged in draft.pendingUploads {
-                let path = try await store.uploadAttachment(name: staged.name, data: staged.data)
+                let path = try await store.uploadAttachment(name: staged.name, data: staged.data, uploadId: staged.id)
                 AttachmentImageCache.shared.seed(deviceId: deviceId, path: path,
                                                  name: staged.name, data: staged.data)
                 uploaded[staged.id] = path
@@ -1278,7 +1278,7 @@ struct ComposerView: View {
                 path = "/demo/queued/\(staged.name)"
             } else {
                 do {
-                    path = try await store.uploadAttachment(name: staged.name, data: staged.data)
+                    path = try await store.uploadAttachment(name: staged.name, data: staged.data, uploadId: staged.id)
                 } catch {
                     uploadError = "Attachment upload failed — \(error.localizedDescription)"
                     return
@@ -1400,7 +1400,7 @@ struct ComposerView: View {
                         path = "/demo/files/\(file.name)"
                     } else {
                         let baseIndex = completed
-                        path = try await store.uploadAttachment(name: file.name, data: file.data) { fraction in
+                        path = try await store.uploadAttachment(name: file.name, data: file.data, uploadId: file.id) { fraction in
                             progressBinding.wrappedValue = (Double(baseIndex) + fraction) / Double(max(total, 1))
                         }
                     }
@@ -1416,7 +1416,7 @@ struct ComposerView: View {
                         path = "/demo/images/\(att.name)"
                     } else {
                         let baseIndex = completed
-                        path = try await store.uploadAttachment(name: att.name, data: att.data) { fraction in
+                        path = try await store.uploadAttachment(name: att.name, data: att.data, uploadId: att.id) { fraction in
                             progressBinding.wrappedValue = (Double(baseIndex) + fraction) / Double(max(total, 1))
                         }
                     }
@@ -1442,7 +1442,7 @@ struct ComposerView: View {
                 mentionIndex.clear()
                 clearDraft(matching: submittedText)
             } catch {
-                uploadError = "Attachment upload failed — \(error.localizedDescription)"
+                uploadError = "Couldn't send the attachments — \(error.localizedDescription) Your draft is still here."
             }
         }
     }

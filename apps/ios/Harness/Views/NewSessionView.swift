@@ -792,16 +792,17 @@ struct NewSessionView: View {
                 }
                 do {
                     for att in staged {
-                        let uploadId = UUID().uuidString.lowercased()
+                        // Allow once covers the exact commit the host saw.
+                        // Keep the draft's upload ID; each call gets a new proof.
                         let uploaded = try await workspace.uploadAttachment(
                             deviceId: deviceId, name: att.name, data: att.data,
-                            uploadId: uploadId)
+                            uploadId: att.id)
                         AttachmentImageCache.shared.seed(deviceId: deviceId, path: uploaded,
                                                          name: att.name, data: att.data)
                         legacyPaths.append(uploaded)
                     }
                 } catch {
-                    attachError = "Attachment upload failed — \(error.localizedDescription)"
+                    attachError = "Couldn't send the attachments — \(error.localizedDescription) Your draft is still here."
                     busy = false
                     return
                 }

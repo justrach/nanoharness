@@ -21,7 +21,11 @@ enum RelayError: LocalizedError {
         switch self {
         case .notConnected: return "Not connected to the device"
         case .hostOffline: return "The device is offline"
-        case .rpc(let message): return message
+        case .rpc(let message):
+            if message == "Direct control pairing required." {
+                return message + " On the host, open Settings → Devices → Pair a device. Then send an offer from Settings → Devices here."
+            }
+            return message
         case .timeout: return "The device didn't respond"
         }
     }
@@ -30,6 +34,7 @@ enum RelayError: LocalizedError {
 /// Routes multiplexed RPC replies without coupling the wire protocol to the
 /// WebSocket lifecycle. Access is serialized by `DeviceRelayClient`'s actor.
 final class DeviceRpcPending {
+    static let unexpectedReply = "unexpected reply"
     typealias UnaryCompletion = (Result<Data, RelayError>) -> Void
 
     private struct PendingStream {
@@ -154,7 +159,7 @@ final class DeviceRpcPending {
                                                          options: .fragmentsAllowed) {
             completion(.success(data))
         } else {
-            completion(.failure(.rpc("unexpected reply")))
+            completion(.failure(.rpc(Self.unexpectedReply)))
         }
         return true
     }
@@ -168,6 +173,18 @@ enum PeerLiveness: Sendable {
     case live
     case dark
     case unknown
+}
+
+/// A relay link. Tests can script the same frames without opening a network connection.
+protocol DeviceRelaySocket: AnyObject, Sendable {
+    func resume()
+    func send(_ message: URLSessionWebSocketTask.Message) async throws
+    func receive() async throws -> URLSessionWebSocketTask.Message
+    func closeRelaySocket()
+}
+
+extension URLSessionWebSocketTask: DeviceRelaySocket {
+    func closeRelaySocket() { cancel(with: .goingAway, reason: nil) }
 }
 
 actor DeviceRelayClient {
@@ -189,13 +206,14 @@ actor DeviceRelayClient {
     /// Presence-based dial gate, wired by the owning store (MainActor reads
     /// the registry mirror). nil = never park (unknown).
     private let liveness: (@MainActor @Sendable () -> PeerLiveness)?
+    private let directControlKeys: DirectControlKeys
+    private let makeSocket: @Sendable (URLRequest) -> any DeviceRelaySocket
 
-    private var socket: URLSessionWebSocketTask?
+    private var socket: (any DeviceRelaySocket)?
     private var receiveTask: Task<Void, Never>?
     private var pingTask: Task<Void, Never>?
     private var nextId: UInt64 = 1
     private let pending = DeviceRpcPending()
-    private var connected = false
     /// Transport clock — any inbound (the DO's auto-pong included) counts.
     private var lastInbound = DispatchTime.now()
     /// Host-proof clock — echo replies and inbound RPC frames only.
@@ -205,27 +223,35 @@ actor DeviceRelayClient {
     private var echoSeen = false
 
     init(deviceId: String, config: AppConfig,
-         liveness: (@MainActor @Sendable () -> PeerLiveness)? = nil) {
+         liveness: (@MainActor @Sendable () -> PeerLiveness)? = nil,
+         directControlKeys: DirectControlKeys = .keychain,
+         makeSocket: @escaping @Sendable (URLRequest) -> any DeviceRelaySocket = {
+             URLSession.shared.webSocketTask(with: $0)
+         }) {
         self.deviceId = deviceId
         self.config = config
         self.liveness = liveness
+        self.directControlKeys = directControlKeys
+        self.makeSocket = makeSocket
     }
 
     // MARK: Lifecycle
 
-    private func connect() async throws {
-        if connected, socket != nil { return }
+    private func connect() async throws -> any DeviceRelaySocket {
+        if let socket { return socket }
         // Registry-dark dial parking: a device with positive stale-presence
         // evidence fails fast with zero dials (it was 3-dial bursts every
         // ~60s to a device offline for days). A live cached link above wins;
         // unknown/ambiguous verdicts never park.
         if let liveness {
             let verdict = await liveness()
-            if case .dark = verdict {
-                throw RelayError.hostOffline
-            }
+            if let socket { return socket }
+            if case .dark = verdict { throw RelayError.hostOffline }
         }
         guard let token = await config.currentToken() else { throw RelayError.notConnected }
+        // Another call may have installed a socket while token lookup suspended.
+        if let socket { return socket }
+        try Task.checkCancellation()
         var components = URLComponents(url: config.edgeURL.appending(path: "device/\(deviceId)/ws"),
                                        resolvingAgainstBaseURL: false)!
         components.scheme = components.scheme == "http" ? "ws" : "wss"
@@ -237,57 +263,55 @@ actor DeviceRelayClient {
             URLQueryItem(name: "connId", value: UUID().uuidString.lowercased()),
             URLQueryItem(name: "token", value: token),
         ]
-        let task = URLSession.shared.webSocketTask(with: URLRequest.bearerWebSocket(components.url!))
-        socket = task
-        task.resume()
-        connected = true
+        let link = makeSocket(URLRequest.bearerWebSocket(components.url!))
+        socket = link
+        link.resume()
         lastInbound = .now()
         lastHostProof = .now()
         echoSeen = false
 
         receiveTask = Task { [weak self] in
             while !Task.isCancelled {
-                guard let self else { return }
-                guard let sock = await self.socket else { return }
                 do {
-                    let message = try await sock.receive()
-                    await self.handleInbound(message)
+                    let message = try await link.receive()
+                    guard let self else { return }
+                    await self.handleInbound(message, on: link)
                 } catch {
-                    await self.teardown(error: .hostOffline)
+                    await self?.teardown(error: .hostOffline, on: link)
                     return
                 }
             }
         }
         pingTask = Task { [weak self] in
+            // One echo immediately on connect, then keep the link alive.
+            await self?.sendEcho(on: link)
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: DeviceRelayClient.pingIntervalNs)
-                guard let self else { return }
-                await self.keepaliveTick()
+                guard let self, !Task.isCancelled else { return }
+                await self.keepaliveTick(on: link)
             }
         }
-        // One echo immediately on connect: feature detection + instant proof
-        // the edge↔host leg is real, not just our own client↔edge leg.
-        await sendEcho()
+        return link
     }
 
     func close() {
         teardown(error: .notConnected)
     }
 
-    private func teardown(error: RelayError) {
+    private func teardown(error: RelayError, on link: (any DeviceRelaySocket)? = nil) {
+        if let link, socket !== link { return }
         receiveTask?.cancel()
         pingTask?.cancel()
-        socket?.cancel(with: .goingAway, reason: nil)
+        socket?.closeRelaySocket()
         socket = nil
-        connected = false
         pending.failAll(error: error)
     }
 
     /// Keepalive + liveness in one 10s tick: judge the transport lease and
     /// the host-echo deadline, then ride a text ping (DO transport lease) and
     /// an echo frame (host proof) out together.
-    private func keepaliveTick() async {
-        guard socket != nil else { return }
+    private func keepaliveTick(on link: any DeviceRelaySocket) async {
+        guard socket === link else { return }
         let now = DispatchTime.now().uptimeNanoseconds
         if now - lastInbound.uptimeNanoseconds > Self.silenceLeaseNs {
             roomLog.warning("relay \(self.deviceId, privacy: .public): socket silent past lease; dropping link")
@@ -303,14 +327,14 @@ actor DeviceRelayClient {
             teardown(error: .hostOffline)
             return
         }
-        try? await socket?.send(.string("ping"))
-        await sendEcho()
+        try? await link.send(.string("ping"))
+        await sendEcho(on: link)
     }
 
-    private func sendEcho() async {
-        guard let socket else { return }
+    private func sendEcho(on link: any DeviceRelaySocket) async {
+        guard socket === link, !Task.isCancelled else { return }
         let frame = Self.encodeFrame(header: #"{"s":"echo","k":"echo"}"#, payload: Data())
-        try? await socket.send(.data(frame))
+        try? await link.send(.data(frame))
     }
 
     // MARK: RPC
@@ -319,22 +343,25 @@ actor DeviceRelayClient {
     /// suits interactive calls (the engine itself caps folder listing at 6s);
     /// attachment uploads pass longer ones (first chunk 90s for a cold dial,
     /// commit 150s to outlast the cross-device assemble — desktop state.ts).
-    /// `retry: false` for a call that must not run twice (a create): a link that drops after
-    /// the request went out would otherwise send it again.
+    /// Protected calls are attempted once even when `retry` is true. A lost
+    /// acknowledgement doesn't establish that a mutation failed to run.
     func call<Response: Decodable>(method: String, params: [String: Any],
                                    timeoutSeconds: UInt64 = 10,
                                    retry: Bool = true) async throws -> Response {
-        let attempts = retry ? 3 : 1
+        let protected = DirectControlV1.protectedMethods.contains(method)
+        let attempts = retry && !protected ? 3 : 1
         for attempt in 0..<attempts {
             do {
-                return try await callOnce(method: method, params: params,
-                                          timeoutSeconds: timeoutSeconds)
+                let link = try await connect()
+                let request = try await prepareRPC(method: method, params: params, on: link)
+                return try await callOnce(method: request.method, params: request.params, on: link,
+                                          timeoutSeconds: timeoutSeconds,
+                                          unconfirmed: protected ? .actionUnconfirmed : nil)
             } catch let error as RelayError {
                 guard attempt < attempts - 1 else { throw error }
                 switch error {
                 case .hostOffline, .notConnected:
-                    teardown(error: error)
-                    try? await Task.sleep(nanoseconds: UInt64(attempt + 1) * 250_000_000)
+                    try await Task.sleep(nanoseconds: UInt64(attempt + 1) * 250_000_000)
                 case .rpc, .timeout:
                     throw error
                 }
@@ -343,20 +370,65 @@ actor DeviceRelayClient {
         throw RelayError.notConnected
     }
 
+    /// A code to compare in the host's local Settings, not a declaration of enrollment.
+    func offerDirectControlPairing() async throws -> String {
+        let link = try await connect()
+        let envelope = try await directEnvelope(purpose: .pair, method: DirectControlV1.offerMethod,
+                                                body: Data("{}".utf8), on: link)
+        let code = try envelope.pairingCode()
+        struct Reply: Decodable { let code: String }
+        let reply: Reply = try await callOnce(method: DirectControlV1.offerMethod, params: envelope.params,
+                                              on: link, unconfirmed: .offerUnconfirmed)
+        guard reply.code == code else { throw DirectControlError.codeMismatch }
+        return code
+    }
+
+    private func prepareRPC(method: String, params: [String: Any], on link: any DeviceRelaySocket)
+        async throws -> (method: String, params: [String: Any]) {
+        guard DirectControlV1.protectedMethods.contains(method) else {
+            // Preserve existing caller labels for legacy APIs (including status probes).
+            return (method, RelayCaller.stamp(params, deviceId: config.deviceId))
+        }
+        let body = try DirectControlV1.actionBody(params)
+        let envelope = try await directEnvelope(purpose: .action, method: method, body: body, on: link)
+        return (DirectControlV1.callMethod, envelope.params)
+    }
+
+    private func directEnvelope(purpose: DirectControlV1.Purpose, method: String, body: Data,
+                                on link: any DeviceRelaySocket) async throws -> DirectControlV1.Envelope {
+        let expected = DirectControlV1.Route(accountId: config.userId, hostId: deviceId, deviceId: config.deviceId)
+        let challenge: DirectControlV1.Challenge
+        do {
+            challenge = try await callOnce(method: DirectControlV1.challengeMethod,
+                                           params: ["purpose": purpose.rawValue], on: link)
+        } catch RelayError.rpc("unknown method: \(DirectControlV1.challengeMethod)") {
+            throw DirectControlError.unsupportedHost
+        } catch is DecodingError {
+            throw DirectControlError.invalidChallenge
+        }
+        try Task.checkCancellation()
+        guard socket === link else { throw RelayError.notConnected }
+        // Confirm local expectations before accessing the key; never give the
+        // route or account supplied by the reply authority to choose a key.
+        try challenge.validate(expected: expected, purpose: purpose)
+        let key = try directControlKeys.signingKey(accountId: expected.accountId, deviceId: expected.deviceId)
+        return try .init(expected: expected, challenge: challenge, purpose: purpose,
+                         operationId: UUID().uuidString.lowercased(), method: method, body: body, key: key)
+    }
+
     private func callOnce<Response: Decodable>(
         method: String,
         params: [String: Any],
-        timeoutSeconds: UInt64 = 10
+        on link: any DeviceRelaySocket,
+        timeoutSeconds: UInt64 = 10,
+        unconfirmed: DirectControlError? = nil
     ) async throws -> Response {
-        try await connect()
+        try Task.checkCancellation()
+        guard socket === link else { throw RelayError.notConnected }
         let id = nextId
         nextId += 1
-        // Always send a params object — the engine's serde rejects a missing
-        // field even when every param is optional (ListFolders home listing).
-        // It names this phone (`config.deviceId`; `deviceId` here is the host
-        // dialled): a host refuses a gated call that names no device (#418).
-        let frame: [String: Any] = ["id": id, "method": method,
-                                    "params": RelayCaller.stamp(params, deviceId: config.deviceId)]
+        // Always send a params object, even when all fields are optional.
+        let frame: [String: Any] = ["id": id, "method": method, "params": params]
         let payload = try JSONSerialization.data(withJSONObject: frame)
         let data = Self.encodeFrame(header: #"{"s":"rpc","k":"rpc"}"#, payload: payload)
 
@@ -368,7 +440,7 @@ actor DeviceRelayClient {
                 continuation.resume(returning: result)
             }
             Task {
-                await self.send(data, for: id)
+                await self.send(data, for: id, on: link)
             }
             Task {
                 try? await Task.sleep(nanoseconds: timeoutSeconds * 1_000_000_000)
@@ -376,22 +448,28 @@ actor DeviceRelayClient {
             }
         }
         switch result {
-        case .failure(let error): throw error
+        case .failure(let error):
+            if case .rpc(let reason) = error, reason != DeviceRpcPending.unexpectedReply { throw error }
+            if let unconfirmed { throw unconfirmed }
+            throw error
         case .success(let ok):
-            return try JSONDecoder().decode(Response.self, from: ok)
+            do {
+                return try JSONDecoder().decode(Response.self, from: ok)
+            } catch {
+                if let unconfirmed { throw unconfirmed }
+                throw error
+            }
         }
     }
 
-    private func send(_ data: Data, for id: UInt64) async {
-        guard let socket else {
-            failRequest(id: id, error: .notConnected)
-            return
-        }
+    private func send(_ data: Data, for id: UInt64, on link: any DeviceRelaySocket) async {
+        // A challenge and its protected request must use the same link. A
+        // concurrent drop can neither move a proof to a new link nor close it.
+        guard socket === link, pending.owns(id: id) else { return }
         do {
-            try await socket.send(.data(data))
+            try await link.send(.data(data))
         } catch {
-            failRequest(id: id, error: .notConnected)
-            teardown(error: .notConnected)
+            teardown(error: .notConnected, on: link)
         }
     }
 
@@ -415,39 +493,41 @@ actor DeviceRelayClient {
         method: String,
         params: [String: Any]
     ) async throws -> AsyncThrowingStream<Response, Error> {
-        try await connect()
+        let link = try await connect()
+        let request = try await prepareRPC(method: method, params: params, on: link)
+        try Task.checkCancellation()
+        guard socket === link else { throw RelayError.notConnected }
         let id = nextId
         nextId += 1
-        // Names this phone, as `callOnce` does (a terminal stream, #421).
-        let frame: [String: Any] = ["id": id, "method": method,
-                                    "params": RelayCaller.stamp(params, deviceId: config.deviceId)]
+        let frame: [String: Any] = ["id": id, "method": request.method, "params": request.params]
         let payload = try JSONSerialization.data(withJSONObject: frame)
         let data = Self.encodeFrame(header: #"{"s":"rpc","k":"rpc"}"#, payload: payload)
         let result = pending.registerStream(id: id, as: Response.self) { [weak self] in
-            Task { await self?.cancelStream(id: id) }
+            Task { await self?.cancelStream(id: id, on: link) }
         }
 
         // Registration precedes send so an immediate host item cannot race
         // ahead of its continuation. AsyncThrowingStream buffers until read.
-        await send(data, for: id)
+        await send(data, for: id, on: link)
         return result
     }
 
-    private func cancelStream(id: UInt64) async {
-        guard pending.removeStreamForCancellation(id: id), let socket else { return }
+    private func cancelStream(id: UInt64, on link: any DeviceRelaySocket) async {
+        guard pending.removeStreamForCancellation(id: id), socket === link else { return }
         let frame: [String: Any] = ["id": id, "cancel": true]
         guard let payload = try? JSONSerialization.data(withJSONObject: frame) else { return }
         let data = Self.encodeFrame(header: #"{"s":"rpc","k":"rpc"}"#, payload: payload)
         do {
-            try await socket.send(.data(data))
+            try await link.send(.data(data))
         } catch {
-            teardown(error: .notConnected)
+            teardown(error: .notConnected, on: link)
         }
     }
 
     // MARK: Inbound
 
-    private func handleInbound(_ message: URLSessionWebSocketTask.Message) {
+    private func handleInbound(_ message: URLSessionWebSocketTask.Message, on link: any DeviceRelaySocket) {
+        guard socket === link else { return }
         lastInbound = .now()
         switch message {
         case .string:

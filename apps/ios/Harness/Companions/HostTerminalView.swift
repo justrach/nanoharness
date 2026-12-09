@@ -1022,6 +1022,7 @@ final class ManagedHostTerminal: Identifiable {
     let isDemo: Bool
 
     @ObservationIgnored var streamTask: Task<Void, Never>?
+    @ObservationIgnored var inputTask: Task<Void, Never>?
     @ObservationIgnored var demoLineBuffer: String = ""
     @ObservationIgnored var demoHistory: [String] = []
     @ObservationIgnored var demoHistoryIndex: Int?
@@ -1190,11 +1191,11 @@ final class HostTerminalStore {
                 } catch {
                     if Task.isCancelled || managed.closed { return }
                     managed.connecting = false
-                    if case RelayError.rpc(let message) = error {
-                        managed.error = message
-                        return
-                    }
                     managed.error = describeUserFacingError(error)
+                    // A refusal (including pairing/update/unlock) needs a person,
+                    // not an automatic resubscription loop.
+                    if case RelayError.rpc = error { return }
+                    if error is DirectControlError { return }
                 }
                 try? await Task.sleep(nanoseconds: backoffNs)
                 backoffNs = min(backoffNs * 2, 5_000_000_000)
@@ -1234,7 +1235,13 @@ final class HostTerminalStore {
         guard let workspace = model.workspace else { return }
         let params = WriteTerminalParams(terminalId: terminalId, rawBytes: data)
         let deviceId = managed.info.deviceId
-        Task {
+        // Each write takes its own challenge round trip. Do not let a later
+        // keystroke or paste overtake an earlier one as those replies arrive.
+        let previous = managed.inputTask
+        managed.inputTask = Task { @MainActor [weak managed] in
+            await previous?.value
+            guard let managed, !managed.closed, !managed.closing,
+                  !managed.info.exited, !Task.isCancelled else { return }
             do {
                 let _: TerminalOkReply = try await workspace.relay(for: deviceId)
                     .call(method: TerminalRpcMethod.write,
@@ -1242,9 +1249,7 @@ final class HostTerminalStore {
                           timeoutSeconds: 10,
                           retry: false)
             } catch {
-                await MainActor.run { [weak managed] in
-                    managed?.error = describeUserFacingError(error)
-                }
+                managed.error = describeUserFacingError(error)
             }
         }
     }
@@ -1353,6 +1358,8 @@ final class HostTerminalStore {
         managed.closed = true
         managed.streamTask?.cancel()
         managed.streamTask = nil
+        managed.inputTask?.cancel()
+        managed.inputTask = nil
 
         if var list = terminalsByChat[chatId] {
             list.removeAll { $0.id == terminalId }
