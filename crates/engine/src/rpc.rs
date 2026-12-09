@@ -1835,24 +1835,16 @@ impl EngineRpc {
         &self,
         target: &str,
         method: &str,
-        mut params: serde_json::Value,
+        params: serde_json::Value,
     ) -> Result<RpcReply, RpcError> {
         let Some(links) = &self.links else {
             return Err(RpcError::Failed(format!(
                 "cannot reach device {target}: remote routing unavailable (offline)"
             )));
         };
-        if let Some(obj) = params.as_object_mut()
-            && !obj
-                .get("relayDeviceId")
-                .and_then(|v| v.as_str())
-                .is_some_and(|s| !s.is_empty())
-        {
-            obj.insert(
-                "relayDeviceId".to_string(),
-                serde_json::Value::String(self.doc_host.device_id().to_string()),
-            );
-        }
+        // Name this computer as the caller, by the rule every relay client
+        // shares (apps/parity/vectors/relay-caller.json).
+        let params = harness_rpc::stamp_relay_caller(params, self.doc_host.device_id());
         if is_stream_method(method) {
             let client = links.client(target).await?;
             // Streams are unbounded by design (a quiet WATCH_* is healthy);

@@ -49,7 +49,18 @@ struct RelayState {
     clients: HashMap<String, mpsc::UnboundedSender<Vec<u8>>>,
 }
 
+/// Every ControlRpc request a client sent the host, as the room saw it.
+type RoomRequests = Arc<Mutex<Vec<serde_json::Value>>>;
+
 async fn fake_device_room() -> (String, tokio::task::JoinHandle<()>) {
+    fake_device_room_recording(RoomRequests::default()).await
+}
+
+/// [`fake_device_room`] that also records each client-to-host request
+/// (`{id, method, params}`) in `requests`.
+async fn fake_device_room_recording(
+    requests: RoomRequests,
+) -> (String, tokio::task::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind relay");
     let url = format!(
         "http://127.0.0.1:{}",
@@ -62,6 +73,7 @@ async fn fake_device_room() -> (String, tokio::task::JoinHandle<()>) {
                 break;
             };
             let state = state.clone();
+            let requests = requests.clone();
             tokio::spawn(async move {
                 let mut uri = String::new();
                 let Ok(ws) = tokio_tungstenite::accept_hdr_async(
@@ -115,6 +127,13 @@ async fn fake_device_room() -> (String, tokio::task::JoinHandle<()>) {
                                 .send(encode_device_frame(&stripped, &payload).expect("encode"));
                         }
                     } else if let Some(host) = &st.host {
+                        for line in String::from_utf8_lossy(&payload).lines() {
+                            if let Ok(request) = serde_json::from_str::<serde_json::Value>(line)
+                                && request.get("method").is_some()
+                            {
+                                requests.lock().expect("lock").push(request);
+                            }
+                        }
                         let mut routed = DeviceFrameHeader::new(header.s, header.k);
                         routed.from = Some(conn_id.clone());
                         let _ = host.send(encode_device_frame(&routed, &payload).expect("encode"));
@@ -1939,4 +1958,101 @@ async fn remote_relay_rejects_non_forwardable() {
 
     core_b.shutdown().await;
     relay.abort();
+}
+
+/// #418, #421, #422 (RC-ID-22, found by the breaker): `EngineRpc::forward`
+/// names this computer on every forwarded call and stream, by the shared rule
+/// (`harness_rpc::stamp_relay_caller`, apps/parity/vectors/relay-caller.json):
+/// no caller, an empty, blank or `"unknown"` one become this computer's id; a
+/// caller that already names a device is kept. Read off the frames the device
+/// room carries to the host. A forward that stamped calls but not streams
+/// passed every other test.
+#[tokio::test]
+async fn forward_names_this_computer_on_every_call_and_stream() {
+    let requests = RoomRequests::default();
+    let (relay_url, _relay) = fake_device_room_recording(requests.clone()).await;
+    let dirs = tempfile::tempdir().expect("tempdir");
+
+    let core_b = assemble(&dirs.path().join("b"), "device-b");
+    let _host = core_b.start_host_relay(&relay_url);
+    core_b.doc_host.open("chat-remote").expect("open chat on B");
+
+    let core_a = assemble(&dirs.path().join("a"), "device-a");
+    let mut link_config =
+        LinkCacheConfig::new(relay_url.clone(), Arc::new(StaticToken("test-user".into())));
+    link_config.probe_timeout = Duration::from_secs(5);
+    core_a.set_links(LinkCache::new(link_config));
+    let client = harness_rpc::memory_client(core_a.rpc_service());
+
+    // Each unary call is tagged so its frame can be told from the link's
+    // readiness probe. (The host relay dials with backoff; retry until up.)
+    let callers: [(&str, Option<serde_json::Value>, &str); 6] = [
+        ("none", None, "device-a"),
+        ("empty", Some("".into()), "device-a"),
+        ("blank", Some(" \t\n".into()), "device-a"),
+        ("unknown", Some("unknown".into()), "device-a"),
+        ("null", Some(serde_json::Value::Null), "device-a"),
+        (
+            "tablet",
+            Some("tablet-synthetic".into()),
+            "tablet-synthetic",
+        ),
+    ];
+    for (tag, caller, _) in &callers {
+        let mut params = serde_json::json!({ "targetDeviceId": "device-b", "breakerTag": tag });
+        if let Some(caller) = caller {
+            params["relayDeviceId"] = caller.clone();
+        }
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+        loop {
+            match client.call(methods::LIST_HARNESSES, params.clone()).await {
+                Ok(_) => break,
+                Err(err) => {
+                    assert!(
+                        tokio::time::Instant::now() < deadline,
+                        "relay never came up: {err}"
+                    );
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                }
+            }
+        }
+    }
+
+    // A forwarded stream.
+    let mut stream = client
+        .subscribe_scoped(
+            methods::WATCH_DOC_MESSAGES,
+            serde_json::json!({ "chatId": "chat-remote", "targetDeviceId": "device-b" }),
+        )
+        .await
+        .expect("remote subscribe");
+    tokio::time::timeout(Duration::from_secs(5), stream.recv())
+        .await
+        .expect("remote transcript before timeout")
+        .expect("stream alive");
+    drop(stream);
+
+    let seen = requests.lock().expect("lock").clone();
+    for (tag, _, want) in &callers {
+        let frames: Vec<&serde_json::Value> = seen
+            .iter()
+            .filter(|r| r["params"]["breakerTag"] == *tag)
+            .collect();
+        assert!(!frames.is_empty(), "{tag}: no forwarded frame in {seen:?}");
+        for frame in frames {
+            assert_eq!(frame["params"]["relayDeviceId"], *want, "{tag}: {frame}");
+        }
+    }
+    let streams: Vec<&serde_json::Value> = seen
+        .iter()
+        .filter(|r| r["method"] == methods::WATCH_DOC_MESSAGES)
+        .collect();
+    assert!(!streams.is_empty(), "no forwarded stream frame in {seen:?}");
+    for frame in streams {
+        assert_eq!(
+            frame["params"]["relayDeviceId"], "device-a",
+            "a forwarded stream names this computer: {frame}"
+        );
+        assert_eq!(frame["params"]["chatId"], "chat-remote", "{frame}");
+    }
 }

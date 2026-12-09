@@ -313,9 +313,43 @@ pub fn admit_relay_action(remote_control: bool, method: &str, caller_approved: b
     }
 }
 
-/// Whether a relay caller id names a device this computer could approve.
+/// Whether a relay caller id names a device this computer could approve:
+/// non-empty after trimming whitespace, and not [`UNKNOWN_CALLER`]. An id of
+/// only whitespace names nothing anyone could recognise on an approval row.
 pub fn relay_caller_identified(device_id: &str) -> bool {
-    !device_id.is_empty() && device_id != UNKNOWN_CALLER
+    !device_id.trim().is_empty() && device_id != UNKNOWN_CALLER
+}
+
+/// The params key a relayed request names its sending device under. The host
+/// reads it before the older keys (`crates/engine/src/rpc.rs`
+/// `relay_caller_device`) and strips it before the method's handler runs.
+pub const RELAY_CALLER_PARAM: &str = "relayDeviceId";
+
+/// Name the sending device on a relayed request's params: the rule every
+/// relay client follows (the engine's `EngineRpc::forward` on a computer,
+/// `DeviceRelayClient` on iOS), pinned by
+/// `apps/parity/vectors/relay-caller.json` (#418, #421, #422).
+/// See `docs/test-plans/ios-relay-caller-id.md` for the rule.
+///
+/// Params that are not an object go as they are. An object that already
+/// names a usable caller keeps it. Otherwise `device_id` is set, unless it is
+/// not usable itself (then nothing is stamped, so no client sends a blank
+/// caller). "Usable" is [`relay_caller_identified`]; a usable id is sent as
+/// given, never trimmed. Every other key is payload and never changes.
+pub fn stamp_relay_caller(mut params: serde_json::Value, device_id: &str) -> serde_json::Value {
+    if let Some(obj) = params.as_object_mut()
+        && relay_caller_identified(device_id)
+        && !obj
+            .get(RELAY_CALLER_PARAM)
+            .and_then(|v| v.as_str())
+            .is_some_and(relay_caller_identified)
+    {
+        obj.insert(
+            RELAY_CALLER_PARAM.to_string(),
+            serde_json::Value::String(device_id.to_string()),
+        );
+    }
+    params
 }
 
 /// [`admit_relay_action`] for a caller id: a request that would need
@@ -615,6 +649,41 @@ mod tests {
         assert_eq!(admit_relay_caller(true, git, "", true), RelayAdmit::Allow);
     }
 
+    /// A caller id of only whitespace names no device anyone could recognise
+    /// on an approval row: the host treats it as unidentified, the same rule
+    /// `stamp_relay_caller` uses for "usable". An id with whitespace around a
+    /// name is still that device's id, as sent.
+    #[test]
+    fn a_blank_caller_is_unidentified() {
+        let git = methods::APPLY_CHECKOUT_GIT_ACTION;
+        for caller in [" ", "   ", "\t", "\n", " \t\r\n ", "\u{a0}", "\u{3000}"] {
+            assert!(!relay_caller_identified(caller), "{caller:?}");
+            assert_eq!(
+                admit_relay_caller(true, git, caller, false),
+                RelayAdmit::UnidentifiedCaller,
+                "{caller:?}"
+            );
+            assert_eq!(
+                serde_json::to_value(relay_remote_control_status(false, caller, true)).unwrap(),
+                serde_json::json!({ "enabled": false }),
+                "{caller:?} learns only the setting"
+            );
+            let t0 = Instant::now();
+            assert!(
+                !grant(caller, git, "d", t0).admits(caller, git, "d", t0),
+                "{caller:?}"
+            );
+        }
+        for caller in [" phone-1", "phone-1 ", "\tphone-1\n"] {
+            assert!(relay_caller_identified(caller), "{caller:?}");
+            assert_eq!(
+                admit_relay_caller(true, git, caller, false),
+                RelayAdmit::NeedsApproval,
+                "{caller:?}"
+            );
+        }
+    }
+
     #[test]
     fn each_refusal_names_its_case_the_host_and_the_device() {
         let text =
@@ -787,6 +856,53 @@ mod tests {
             let back: RelayRemoteControlStatus =
                 serde_json::from_value(case["reply"].clone()).expect("reply reads back");
             assert_eq!(back, status, "{name}");
+        }
+    }
+
+    /// #418, #421, #422 (RC-ID-1..9): the engine side of
+    /// `apps/parity/vectors/relay-caller.json`. Fails on the base: the stub
+    /// stamps nothing.
+    #[test]
+    fn the_relay_caller_vector_matches_the_engine() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../apps/parity/vectors/relay-caller.json");
+        let text = std::fs::read_to_string(&path).expect("relay-caller.json");
+        let vector: serde_json::Value = serde_json::from_str(&text).expect("vector json");
+        assert_eq!(vector["param"], RELAY_CALLER_PARAM);
+        assert_eq!(vector["unknownCaller"], UNKNOWN_CALLER);
+        let cases = vector["cases"].as_array().expect("cases");
+        assert!(cases.len() >= 20, "{}", cases.len());
+        let mut failed = Vec::new();
+        for case in cases {
+            let name = case["name"].as_str().expect("name");
+            let device = case["deviceId"].as_str().expect("deviceId");
+            let got = stamp_relay_caller(case["params"].clone(), device);
+            if got != case["stamped"] {
+                failed.push(format!("{name}: got {got}, want {}", case["stamped"]));
+            }
+        }
+        assert!(failed.is_empty(), "{}", failed.join("\n"));
+    }
+
+    /// RC-ID-4: a stamped request is one the host identifies as this device,
+    /// whatever else its payload names. Fails on the base: unstamped.
+    #[test]
+    fn a_stamped_request_is_identified_as_the_device_that_stamped_it() {
+        let stamped = stamp_relay_caller(
+            serde_json::json!({ "deviceId": "mac-synthetic", "refName": "main" }),
+            "phone-synthetic",
+        );
+        assert_eq!(stamped[RELAY_CALLER_PARAM], "phone-synthetic", "{stamped}");
+        let caller = stamped[RELAY_CALLER_PARAM].as_str().unwrap_or("");
+        assert!(relay_caller_identified(caller));
+        assert_eq!(
+            admit_relay_caller(true, methods::SWITCH_REF, caller, false),
+            RelayAdmit::NeedsApproval
+        );
+        // And with no usable id of its own, nothing the host would identify.
+        for device in ["", " ", UNKNOWN_CALLER] {
+            let unstamped = stamp_relay_caller(serde_json::json!({}), device);
+            assert_eq!(unstamped, serde_json::json!({}), "{device:?}");
         }
     }
 

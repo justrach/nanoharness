@@ -41,11 +41,12 @@ pub use harness_sync::device_crypto::{
     wrap_workspace_key,
 };
 pub use remote_control::{
-    RELAY_ALLOW_ONCE_TTL, RELAY_DEVICE_FALLBACK, RELAY_HOST_FALLBACK, RELAY_LOCAL_ONLY, RelayAdmit,
-    RelayOnceGrant, RelayRemoteControlStatus, RemoteApproval, RemoteCommandAdmit, UNKNOWN_CALLER,
-    admit_relay_action, admit_relay_caller, admit_relay_rpc, admit_remote_command,
-    relay_allow_once_method, relay_caller_identified, relay_first_action_method,
-    relay_refusal_reason, relay_refusal_text, relay_remote_control_status,
+    RELAY_ALLOW_ONCE_TTL, RELAY_CALLER_PARAM, RELAY_DEVICE_FALLBACK, RELAY_HOST_FALLBACK,
+    RELAY_LOCAL_ONLY, RelayAdmit, RelayOnceGrant, RelayRemoteControlStatus, RemoteApproval,
+    RemoteCommandAdmit, UNKNOWN_CALLER, admit_relay_action, admit_relay_caller, admit_relay_rpc,
+    admit_remote_command, relay_allow_once_method, relay_caller_identified,
+    relay_first_action_method, relay_refusal_reason, relay_refusal_text,
+    relay_remote_control_status, stamp_relay_caller,
 };
 pub use server::{
     IpcAuth, RunTokens, constant_time_eq, serve_connection, serve_ws_listener,

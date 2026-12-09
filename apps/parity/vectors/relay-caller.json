@@ -1,0 +1,175 @@
+{
+  "comment": "How a relay client names the device that sends a request (#418, #421, #422). A host reads the caller of a relayed ControlRpc request from its params only (`relayDeviceId`, then `fromDevice`, `deviceId`, `entry.issuedBy`); the relay's `from` header is a connection id, not a device. A first-action method (UploadCommit, the terminal calls, SwitchRef, CreateWorktree, QueueCommand, ...) with no caller is refused outright as unidentified, so every relay client stamps its own device id on every request and stream. The rule: params that are not a JSON object go as they are. An object that already names a usable caller under `param` keeps it (the desktop's forward never overwrote one). Otherwise `param` is set to this device's id, or, when this device's id is not usable, the params go as they are, so no client sends a blank caller the host would read as identified. An id is usable when it is non-empty after trimming whitespace and is not the placeholder `unknownCaller`. A usable id is sent exactly as given, never trimmed. Other keys, `deviceId` and `fromDevice` included, are payload and are never changed. Objects compare by keys, not order. iOS runs it in ParityTests.swift (`RelayCaller.stamp`); the engine runs it in crates/rpc/src/remote_control.rs (`stamp_relay_caller`), which the computer's `EngineRpc::forward` uses.",
+  "param": "relayDeviceId",
+  "unknownCaller": "unknown",
+  "cases": [
+    {
+      "name": "empty params gain this device",
+      "deviceId": "phone-synthetic",
+      "params": {},
+      "stamped": { "relayDeviceId": "phone-synthetic" }
+    },
+    {
+      "name": "SwitchRef as the phone sends it",
+      "deviceId": "phone-synthetic",
+      "params": { "repoPath": "/synthetic/repo", "refName": "feature/synthetic" },
+      "stamped": { "repoPath": "/synthetic/repo", "refName": "feature/synthetic", "relayDeviceId": "phone-synthetic" }
+    },
+    {
+      "name": "UploadCommit as the phone sends it",
+      "deviceId": "phone-synthetic",
+      "params": { "uploadId": "upload-synthetic", "fileName": "synthetic.png" },
+      "stamped": { "uploadId": "upload-synthetic", "fileName": "synthetic.png", "relayDeviceId": "phone-synthetic" }
+    },
+    {
+      "name": "QueueCommand with a nested command",
+      "deviceId": "phone-synthetic",
+      "params": { "chatId": "chat-synthetic", "command": { "kind": "dismissInput", "requestId": "req-synthetic" } },
+      "stamped": { "chatId": "chat-synthetic", "command": { "kind": "dismissInput", "requestId": "req-synthetic" }, "relayDeviceId": "phone-synthetic" }
+    },
+    {
+      "name": "a payload deviceId naming the host is kept and does not stand in for the caller",
+      "deviceId": "phone-synthetic",
+      "params": { "op": "createChat", "chatId": "chat-synthetic", "deviceId": "mac-synthetic" },
+      "stamped": { "op": "createChat", "chatId": "chat-synthetic", "deviceId": "mac-synthetic", "relayDeviceId": "phone-synthetic" }
+    },
+    {
+      "name": "a payload fromDevice is kept",
+      "deviceId": "phone-synthetic",
+      "params": { "fromDevice": "tablet-synthetic" },
+      "stamped": { "fromDevice": "tablet-synthetic", "relayDeviceId": "phone-synthetic" }
+    },
+    {
+      "name": "an entry's issuedBy is kept",
+      "deviceId": "phone-synthetic",
+      "params": { "chatId": "chat-synthetic", "entry": { "id": "cmd-synthetic", "issuedBy": "tablet-synthetic" } },
+      "stamped": { "chatId": "chat-synthetic", "entry": { "id": "cmd-synthetic", "issuedBy": "tablet-synthetic" }, "relayDeviceId": "phone-synthetic" }
+    },
+    {
+      "name": "a call that already names this device goes as it is",
+      "deviceId": "phone-synthetic",
+      "params": { "relayDeviceId": "phone-synthetic" },
+      "stamped": { "relayDeviceId": "phone-synthetic" }
+    },
+    {
+      "name": "a call that already names another device keeps it",
+      "deviceId": "phone-synthetic",
+      "params": { "relayDeviceId": "tablet-synthetic", "chatId": "chat-synthetic" },
+      "stamped": { "relayDeviceId": "tablet-synthetic", "chatId": "chat-synthetic" }
+    },
+    {
+      "name": "an empty caller is replaced",
+      "deviceId": "phone-synthetic",
+      "params": { "relayDeviceId": "" },
+      "stamped": { "relayDeviceId": "phone-synthetic" }
+    },
+    {
+      "name": "a blank caller is replaced",
+      "deviceId": "phone-synthetic",
+      "params": { "relayDeviceId": " \t\n" },
+      "stamped": { "relayDeviceId": "phone-synthetic" }
+    },
+    {
+      "name": "the placeholder caller is replaced",
+      "deviceId": "phone-synthetic",
+      "params": { "relayDeviceId": "unknown" },
+      "stamped": { "relayDeviceId": "phone-synthetic" }
+    },
+    {
+      "name": "a null caller is replaced",
+      "deviceId": "phone-synthetic",
+      "params": { "relayDeviceId": null },
+      "stamped": { "relayDeviceId": "phone-synthetic" }
+    },
+    {
+      "name": "a number caller is replaced",
+      "deviceId": "phone-synthetic",
+      "params": { "relayDeviceId": 7 },
+      "stamped": { "relayDeviceId": "phone-synthetic" }
+    },
+    {
+      "name": "null params go as they are",
+      "deviceId": "phone-synthetic",
+      "params": null,
+      "stamped": null
+    },
+    {
+      "name": "array params go as they are",
+      "deviceId": "phone-synthetic",
+      "params": ["synthetic", 1],
+      "stamped": ["synthetic", 1]
+    },
+    {
+      "name": "string params go as they are",
+      "deviceId": "phone-synthetic",
+      "params": "synthetic",
+      "stamped": "synthetic"
+    },
+    {
+      "name": "number params go as they are",
+      "deviceId": "phone-synthetic",
+      "params": 3,
+      "stamped": 3
+    },
+    {
+      "name": "an empty device id stamps nothing",
+      "deviceId": "",
+      "params": { "repoPath": "/synthetic/repo", "refName": "main" },
+      "stamped": { "repoPath": "/synthetic/repo", "refName": "main" }
+    },
+    {
+      "name": "a blank device id stamps nothing",
+      "deviceId": "   ",
+      "params": { "uploadId": "upload-synthetic", "fileName": "synthetic.png" },
+      "stamped": { "uploadId": "upload-synthetic", "fileName": "synthetic.png" }
+    },
+    {
+      "name": "the placeholder device id stamps nothing",
+      "deviceId": "unknown",
+      "params": { "terminalId": "term-synthetic" },
+      "stamped": { "terminalId": "term-synthetic" }
+    },
+    {
+      "name": "an empty device id leaves an empty caller as it is",
+      "deviceId": "",
+      "params": { "relayDeviceId": "" },
+      "stamped": { "relayDeviceId": "" }
+    },
+    {
+      "name": "an empty device id never borrows a payload deviceId",
+      "deviceId": "",
+      "params": { "deviceId": "mac-synthetic" },
+      "stamped": { "deviceId": "mac-synthetic" }
+    },
+    {
+      "name": "a non-ASCII device id is sent as it is",
+      "deviceId": "téléphone-合成-📱",
+      "params": { "terminalId": "term-synthetic" },
+      "stamped": { "terminalId": "term-synthetic", "relayDeviceId": "téléphone-合成-📱" }
+    },
+    {
+      "name": "a usable device id is sent untrimmed",
+      "deviceId": " phone-synthetic ",
+      "params": {},
+      "stamped": { "relayDeviceId": " phone-synthetic " }
+    },
+    {
+      "name": "a caller of non-ASCII whitespace (no-break, ideographic) is replaced",
+      "deviceId": "phone-synthetic",
+      "params": { "relayDeviceId": " 　" },
+      "stamped": { "relayDeviceId": "phone-synthetic" }
+    },
+    {
+      "name": "a caller of next-line and line-separator whitespace is replaced",
+      "deviceId": "phone-synthetic",
+      "params": { "relayDeviceId": "\u0085 " },
+      "stamped": { "relayDeviceId": "phone-synthetic" }
+    },
+    {
+      "name": "a device id of non-ASCII whitespace stamps nothing",
+      "deviceId": "  ",
+      "params": { "refName": "main" },
+      "stamped": { "refName": "main" }
+    }
+  ]
+}
