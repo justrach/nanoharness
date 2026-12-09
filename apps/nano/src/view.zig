@@ -861,8 +861,8 @@ fn divider(c: *ui.Context, a: *App, k: theme.Colors, ix: usize, across: bool, to
                 };
                 dragging_now = true;
             } else if (dragging) {
-                // Let go on a stop it was sitting on: there, as shown.
-                if (a.haptic.divider_stop.at) |i| a.tabs.setDividerFraction(ix, haptic.divider_stops[i]) else a.tabs.snapDivider(ix);
+                // A stop it sat on while dragged is where its shares are now.
+                a.tabs.snapDivider(ix);
                 a.pane_drag = null;
                 a.rememberTabs();
             }

@@ -167,7 +167,7 @@ fn dropInSidebar(a: *App, gpa: std.mem.Allocator, id: []const u8, target: pins.T
     }
 }
 
-const Zone = struct { rect: ui.Rect, axis: tabs.Axis, label: []const u8 };
+pub const Zone = struct { rect: ui.Rect, axis: tabs.Axis, label: []const u8 };
 
 /// The targets over the chat column (`chat-drop-right`, `chat-drop-below`):
 /// the right one 30% of its width below the title bar, the one below 28% of

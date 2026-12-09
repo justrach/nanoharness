@@ -33,6 +33,14 @@ both clients share are in `apps/parity/vectors/haptic-landings.json`.
 | HP-18 | Opens the same page where nothing could play it (Windows, Linux) | No row promises it | UI tree | `haptic setting: no Haptic feedback row where nothing could play it` |
 | HP-19 | Drags the real width slider through its steps to its end and past, then clicks the other end | One generic click; a click is no landing | UI tree | `haptic width: dragging the conversation width to its end clicks once; the steps on the way don't` |
 | HP-20 | Opens Settings › Appearance in Light and Dark, windowed and fullscreen | The Motion card shows the switch | snap | `scenes/haptics-setting.json` |
+| HP-21 | Drags a divider to just short of either end (breaker) | Nothing plays; only the clamp itself clicks | rule | `haptic divider: near its end is not at its end; only the clamp clicks` |
+| HP-22 | Ends a divider or session drag on a target, then presses again on another (breaker) | The new press's first frame doesn't click for the old drag's target | rule | `haptic: a new press starting where another target is doesn't click for the last drag's` |
+| HP-23 | Ends a width drag at one end, then starts a new one at the other (breaker) | No click | rule | `haptic width: a new drag starting at the other end doesn't click for the last one` |
+| HP-24 | Plays from an offscreen scene (`zig build snap`) with the setting on, then off (breaker) | Logged while on, nothing while off; never sent to the hardware | rule | `haptic fire: an offscreen scene logs only what the setting allows` |
+| HP-25 | Drags a divider onto the half, then 3.6% away (past release-snapping's 3%, within the 4% hold), and lets go (breaker) | The pill reads 50% · 50% and the divider stays at exactly 50% | UI tree | `haptic: let go within the band but past the radius, the divider stays on the stop it showed` |
+| HP-26 | Drags a divider onto a third, lets go, presses ⌃⌘=, presses the divider again (breaker) | No click for the old drag's stop | UI tree | `haptic: a new divider press doesn't click for where the last drag ended` |
+| HP-27 | Drags a session into the pins and lets go just past the first pin's middle, within the band (breaker) | It lands before that pin, where the held slot showed | UI tree | `haptic: a session let go just past a pin's middle drops where the held slot showed` |
+| HP-28 | Drags a session onto "Open to the right", then 3 pt outside its edge, and lets go (breaker) | The split opens: the target held | UI tree | `haptic: a session let go a few points outside a split target it was on opens there` |
 
 The iOS app's rows (HP-I1 to HP-I21) are in the pull request. Its runner for
 the shared vector is `ParityTests.testHapticLandingsMatchTheSharedVector`.

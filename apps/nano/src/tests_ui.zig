@@ -1220,6 +1220,98 @@ test "haptic: a session dragged into the pins ticks once per slot it takes" {
     h.t.settle(1);
 }
 
+test "haptic: let go within the band but past the radius, the divider stays on the stop it showed" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    try splitTwo(&h);
+    const g = try dividerGrip(&h, 400);
+    const w = h.a.view.chrome.chat_width;
+    h.t.down(g.x, g.y);
+    h.t.move(g.x + 0.1 * w, g.y);
+    h.t.move(g.x + 0.01 * w, g.y);
+    // 3.6% from the half: past release-snapping's 3%, within the 4% it holds.
+    h.t.move(g.x + 0.036 * w, g.y);
+    try testing.expect(h.t.hasText("50% \u{00b7} 50%"));
+    h.t.up();
+    h.t.settle(0.5);
+    try testing.expectApproxEqAbs(@as(f32, 0.5), h.a.tabs.layout().?.shares.items[0], 1e-6);
+}
+
+test "haptic: a new divider press doesn't click for where the last drag ended" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    try splitTwo(&h);
+    const g = try dividerGrip(&h, 400);
+    const w = h.a.view.chrome.chat_width;
+    // Onto the left third, let go; made even again by ⌃⌘= (not a drag).
+    h.t.down(g.x, g.y);
+    h.t.move(g.x - 0.08 * w, g.y);
+    h.t.move(g.x - 0.165 * w, g.y);
+    h.t.up();
+    h.t.settle(0.5);
+    try testing.expectApproxEqAbs(@as(f32, 1.0 / 3.0), h.a.tabs.layout().?.shares.items[0], 1e-5);
+    h.a.tabs.equalize();
+    h.t.settle(0.5);
+    h.a.haptic.log.clear();
+    const g2 = try dividerGrip(&h, 400);
+    h.t.down(g2.x, g2.y);
+    h.t.move(g2.x + 1, g2.y);
+    try testing.expectEqual(@as(usize, 0), h.a.haptic.log.slice().len);
+    h.t.up();
+}
+
+test "haptic: a session let go just past a pin's middle drops where the held slot showed" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    try dragRow(&h, "Beta", pinnedHeader);
+    const r = sessionText(&h, "Alpha") orelse return error.NoRow;
+    h.t.moveTo(r.x + 4, r.y + 4);
+    h.t.ctx.pointerDown();
+    h.t.frame();
+    h.t.ctx.input.mouse = .{ .x = r.x + 4, .y = r.y + 14 };
+    h.t.frame();
+    h.t.frame();
+    // Onto the pins' top, then within the band past Beta's middle: still
+    // before Beta, and that's where it lands.
+    h.t.ctx.input.mouse = pinnedHeader(&h);
+    h.t.frame();
+    h.t.frame();
+    h.t.ctx.input.mouse = belowFirstPin(&h);
+    h.t.frame();
+    h.t.frame();
+    h.t.ctx.pointerUp();
+    h.t.frame();
+    h.t.settle(1);
+    try testing.expectEqual(@as(usize, 2), h.a.settings.pins.items.len);
+    try testing.expectEqualStrings("a", h.a.settings.pins.items[0]);
+}
+
+test "haptic: a session let go a few points outside a split target it was on opens there" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    var buf: [2]@import("view_drag.zig").Zone = undefined;
+    const x0 = h.a.view.sidebar_width + h.a.view.seam_inset;
+    const zs = @import("view_drag.zig").zones(&h.a, x0, @import("view_transcript.zig").contentWidth(&h.t.ctx, &h.a), h.t.ctx.size.h, &buf);
+    const right = zs[0].rect;
+    const beta = h.t.findText("Beta") orelse return error.NoRow;
+    h.t.moveTo(beta.x + 4, beta.y + 4);
+    h.t.ctx.pointerDown();
+    h.t.frame();
+    for ([_]ui.Point{ .{ .x = 700, .y = 300 }, .{ .x = right.x + 40, .y = 400 }, .{ .x = right.x - 3, .y = 400 } }) |p| {
+        h.t.ctx.input.mouse = p;
+        h.t.frame();
+    }
+    h.t.ctx.pointerUp();
+    h.t.frame();
+    h.t.settle(1);
+    const s = h.a.tabs.layout() orelse return error.NoSplit;
+    try testing.expectEqual(tabs_axis.horizontal, s.axis);
+}
+
 test "haptic: a click, a hover and a drag that lands nowhere play nothing" {
     var h: Harness = undefined;
     try h.init();

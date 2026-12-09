@@ -259,3 +259,69 @@ test "haptic-landings.json: every case, frame by frame, against nanoui's rule" {
     // Every frame ran (a reset is not a frame): none skipped, none extra.
     try testing.expectEqual(@as(usize, 78), frames);
 }
+
+test "haptic divider: near its end is not at its end; only the clamp clicks" {
+    var f = feel();
+    hd.beginDivider(&f);
+    _ = hd.divider(&f, 0.3, 0.2, 0.8, .drag);
+    try testing.expectEqual(@as(?hd.Pattern, null), hd.divider(&f, 0.21, 0.2, 0.8, .drag).play);
+    try testing.expectEqual(@as(?hd.Pattern, null), hd.divider(&f, 0.79, 0.2, 0.8, .drag).play);
+    try testing.expectEqual(@as(?hd.Pattern, .generic), hd.divider(&f, 0.8, 0.2, 0.8, .drag).play);
+}
+
+test "haptic: a new press starting where another target is doesn't click for the last drag's" {
+    var f = feel();
+    // A divider drag that ended on the half; the next press is on a third.
+    hd.beginDivider(&f);
+    _ = hd.divider(&f, 0.4, 0.2, 0.8, .drag);
+    _ = hd.divider(&f, 0.5, 0.2, 0.8, .drag);
+    hd.beginDivider(&f);
+    try testing.expectEqual(@as(?hd.Pattern, null), hd.divider(&f, 1.0 / 3.0, 0.2, 0.8, .drag).play);
+    // One that ended at its minimum; the next starts at its maximum.
+    hd.beginDivider(&f);
+    _ = hd.divider(&f, 0.4, 0.2, 0.8, .drag);
+    _ = hd.divider(&f, 0.2, 0.2, 0.8, .drag);
+    hd.beginDivider(&f);
+    try testing.expectEqual(@as(?hd.Pattern, null), hd.divider(&f, 0.8, 0.2, 0.8, .drag).play);
+    // A session drag that ended over one split target; the next starts
+    // over the other.
+    const rects = [_]ui.Rect{ .{ .x = 900, .y = 46, .w = 280, .h = 700 }, .{ .x = 264, .y = 560, .w = 620, .h = 210 } };
+    hd.beginSessionDrag(&f);
+    _ = hd.splitZone(&f, .{ .x = 500, .y = 300 }, &rects, .drag);
+    _ = hd.splitZone(&f, .{ .x = 1000, .y = 300 }, &rects, .drag);
+    hd.beginSessionDrag(&f);
+    try testing.expectEqual(@as(?hd.Pattern, null), hd.splitZone(&f, .{ .x = 500, .y = 700 }, &rects, .drag).play);
+}
+
+/// Just enough of an app for `fire`: its setting, offscreen or not.
+const FakeApp = struct {
+    offscreen: bool,
+    on: bool,
+    haptic: hd.Feel = .{},
+    settings: struct {
+        on: *const bool,
+        pub fn get(s: @This(), comptime _: anytype) bool {
+            return s.on.*;
+        }
+    } = undefined,
+};
+
+test "haptic fire: an offscreen scene logs only what the setting allows" {
+    for ([_]bool{ true, false }) |offscreen| {
+        var a: FakeApp = .{ .offscreen = offscreen, .on = true };
+        a.settings = .{ .on = &a.on };
+        hd.fire(&a, .alignment);
+        a.on = false;
+        hd.fire(&a, .generic);
+        try testing.expectEqualSlices(hd.Pattern, &.{.alignment}, a.haptic.log.slice());
+    }
+}
+
+test "haptic width: a new drag starting at the other end doesn't click for the last one" {
+    var f = feel();
+    hd.beginWidth(&f);
+    _ = hd.width(&f, 736, .drag);
+    try testing.expectEqual(@as(?hd.Pattern, .generic), hd.width(&f, 560, .drag));
+    hd.beginWidth(&f);
+    try testing.expectEqual(@as(?hd.Pattern, null), hd.width(&f, 1200, .drag));
+}
