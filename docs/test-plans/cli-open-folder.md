@@ -53,6 +53,7 @@ The fix:
 | OF-6 | Opens two links before the engine has named this computer or listed the sidebar | Nothing until both are known; then the latest opens once; dismissed, it stays dismissed | state | `open folder link waits for the engine then opens once, the latest link winning` |
 | OF-7 | macOS delivers the link through the real `application:openURLs:` delegate | A window is shown with the folder's project form | end to end (native) | `external navigation real native URL delegate opens a folder link as a new project form` |
 | OF-8 | The command starts the app itself with `HARNESS_OPEN_ROUTE` (Linux, Windows, a developer binary) | The startup route takes the same way in and opens the folder's form | state | `external navigation startup route opens a folder link like a delivered URL` (added by the breaker: mutant M16 survived without it) |
+| OF-9 | A scene opens a link to a folder that doesn't exist, through `zig build snap` | The notice "No folder at /synthetic/Synthetic notebook" is drawn and no form | end to end (scene) | `apps/nano/scenes/open-folder-link-missing.json` (`openURL` step) |
 
 Not tested here: Linux and Windows have no running-instance handoff (each
 `codegraff FOLDER` starts another app process, which now opens the folder

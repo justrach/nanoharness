@@ -17,6 +17,7 @@
 //!      "openGitHub": true, "openGitHubRepository": true, // with "replies"
 //!      "steps": [{"press": "cmd+d"}, {"key": "tab"}, {"composer": "hey"}, {"type": "x"},
 //!                {"click": "visible text"}, {"clickAt": [x, y]},
+//!                {"openURL": "harness://open/folder?path=%2F…"},
 //!                {"hover": [x, y]}, {"drag": [x1, y1, x2, y2]},
 //!                {"resize": [w, h]}, {"wait": 0.5},
 //!                {"expect": "text"}, {"expectNot": "text"},
@@ -171,6 +172,12 @@ pub fn main(init: std.process.Init) !void {
             const Key = std.meta.Child(@TypeOf(t.ctx.input.key));
             const k = std.meta.stringToEnum(Key, name) orelse return fail(n, "no such key: {s}", .{name});
             t.key(k);
+        } else if (str(o, "openURL")) |url| {
+            // A link as the OS delivers it to a running app (`codegraff
+            // FOLDER`, a conversation link). The scene's chats are its whole
+            // list, so links waiting for the sidebar settle at once.
+            a.chats_synced = true;
+            a.external_navigation.openURL(&a, url);
         } else if (str(o, "composer")) |s| {
             a.composer.set(s);
         } else if (str(o, "type")) |s| {
