@@ -987,11 +987,8 @@ fn sentAttachment(c: *ui.Context, a: *App, k: theme.Colors, chat_id: ?[]const u8
         if (image) |loaded| if (loaded.status == .ready) {
             const leaf = c.nodes.items.len - 1;
             if (c.nodes.items[leaf].content == .image) {
-                const picture = @import("preview_focus.zig").action(c, @intCast(leaf), k, c.print("Open image preview: {s}", .{name}));
-                if (picture or thumb.clicked()) {
-                    c.focus = c.node(@intCast(leaf)).id;
-                    @import("view_image_preview.zig").open(a, chat_id, loaded);
-                }
+                const picture = @import("preview_focus.zig").action(c, @intCast(leaf), k, c.print("Enlarge {s}", .{name}));
+                if (picture or thumb.clicked()) @import("view_image_zoom.zig").open(c, a, chat_id, loaded, .{ .node = @intCast(leaf), .radius = 8 });
             }
         };
     }

@@ -13,14 +13,10 @@ pub const Cache = struct {
     items: std.ArrayList(*Image) = .empty,
     generation: u64 = 0,
     shrinking: usize = 0,
-    /// The open inspector pins already loaded bytes; no second host read.
+    /// The picture the image viewer shows (`view_image_zoom.zig`): pinned
+    /// with its loaded bytes, so it is never read from the host again.
     preview: ?*Image = null,
     preview_chat: ?[]u8 = null,
-    zoom: f32 = 1,
-    center: @import("nanoui").ui.Point = .{ .x = 0.5, .y = 0.5 },
-    drag: ?@import("nanoui").ui.Point = null,
-    inspection: @import("image_inspection.zig").State = .{},
-    focus_scope: @import("preview_focus.zig").State = .{},
     annotate: @import("image_annotate.zig").State = .{},
     copy_status: enum { none, copied, failed } = .none,
     copy_until: f64 = 0,

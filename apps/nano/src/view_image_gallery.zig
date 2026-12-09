@@ -134,11 +134,8 @@ pub fn draw(
                     .radius = 6,
                 })) {
                     const idx: u32 = @intCast(c.nodes.items.len - 1);
-                    const activated = @import("preview_focus.zig").action(c, idx, k, c.print("Open image preview: {s}", .{labelOf(active)}));
-                    if (activated or frame.clicked()) {
-                        c.focus = c.node(idx).id;
-                        @import("view_image_preview.zig").open(a, chat_id, image);
-                    }
+                    const activated = @import("preview_focus.zig").action(c, idx, k, c.print("Enlarge {s}", .{labelOf(active)}));
+                    if (activated or frame.clicked()) @import("view_image_zoom.zig").open(c, a, chat_id, image, .{ .node = idx, .radius = 6 });
                 } else {
                     stageFallback(c, k, active);
                 }
