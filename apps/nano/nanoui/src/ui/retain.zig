@@ -13,6 +13,10 @@ const ctx_mod = @import("context.zig");
 const Context = ctx_mod.Context;
 const none = ctx_mod.none;
 
+const Theme = @import("theme.zig").Theme;
+
+pub const skirt: f32 = 384;
+
 pub const ScrollOffset = struct {
     id: u64,
     y: f32,
@@ -34,6 +38,7 @@ pub const State = struct {
     scroll_scene: std.ArrayList(gpu.Instance) = .empty,
     scroll_offsets: std.ArrayList(ScrollOffset) = .empty,
     scroll_scene_ok: bool = false,
+    host_theme: Theme = .light,
 
     pub fn deinit(s: *State, gpa: std.mem.Allocator) void {
         s.scroll_scene.deinit(gpa);
@@ -41,13 +46,14 @@ pub const State = struct {
     }
 };
 
-pub fn store(c: *Context, instances: *std.ArrayList(gpu.Instance)) void {
+pub fn store(c: *Context, instances: *std.ArrayList(gpu.Instance), theme: Theme) void {
     const rs = &c.retain;
     rs.scroll_scene_ok = false;
     rs.scroll_offsets.clearRetainingCapacity();
     // A loader's later tick (`frame_in`) is not a scene change. Treating it
     // as one rebuilds the window on every wheel event.
-    if (rs.virtual_list or c.animating or c.changed) return;
+    // A picture left out (no room in the atlas) would show missing when shifted in.
+    if (rs.virtual_list or c.animating or c.changed or c.text.images.skipped) return;
     if (cannotRetain(c, 0)) return;
     rs.scroll_scene.clearRetainingCapacity();
     rs.scroll_scene.appendSlice(c.gpa, instances.items) catch return;
@@ -63,21 +69,23 @@ pub fn store(c: *Context, instances: *std.ArrayList(gpu.Instance)) void {
             .view = n.rect,
         }) catch return;
     }
+    rs.host_theme = theme;
     rs.scroll_scene_ok = true;
 }
 
 /// Shifts the stored scene when this event only scrolled. False means the
 /// caller builds the frame as usual.
-pub fn shift(c: *Context, instances: *std.ArrayList(gpu.Instance), size: types.Size, scale: f32) bool {
+pub fn shift(c: *Context, instances: *std.ArrayList(gpu.Instance), size: types.Size, scale: f32, theme: Theme) bool {
     const rs = &c.retain;
     defer rs.scroll_delta = false;
     if (!rs.scroll_delta or !rs.scroll_scene_ok or rs.scroll_scene.items.len == 0) return false;
+    if (!std.meta.eql(rs.host_theme, theme)) return false;
     if (c.size.w != size.w or c.size.h != size.h or c.scale != scale) return false;
-    const quiet = c.input.pressed or c.input.released or c.input.secondary or c.input.key != null or c.input.chars.len != 0 or c.input.ops.len != 0 or c.input.shortcut != null or c.input.zoom != 1 or c.input.pan.x != 0 or c.input.pan.y != 0;
-    if (quiet) return false;
+    const quiet = c.input.pressed or c.input.released or c.input.pointer_cancelled or c.input.secondary or c.input.key != null or c.input.chars.len != 0 or c.input.ops.len != 0 or c.input.shortcut != null or c.input.zoom != 1 or c.input.pan.x != 0 or c.input.pan.y != 0;
+    if (quiet or c.input.a11y_press != 0 or c.input.a11y_step != null or c.input.key_up != null or c.input.keys_released or c.input.pendingKeys() or c.input.mods_changed) return false;
     const moved = changedOffset(c) orelse return false;
-    // Past the end, or past the 128pt pre-shaped skirt, build a fresh frame.
-    if (@abs(moved.next - moved.base) > 128) return false;
+    // Past the end, or past the pre-shaped skirt, build a fresh frame.
+    if (@abs(moved.next - moved.base) > skirt) return false;
     if (moved.next > maxOffset(c, moved.id, moved.view) + 0.5 or moved.next < -0.5) return false;
     const dy = moved.next - moved.prev;
     if (dy == 0) return false;
@@ -91,14 +99,21 @@ pub fn shift(c: *Context, instances: *std.ArrayList(gpu.Instance), size: types.S
     instances.appendSlice(c.gpa, rs.scroll_scene.items) catch return false;
     const view = moved.view;
     for (instances.items) |*it| {
-        if (!clipMatches(it.clip, view)) continue;
+        if (!clipInView(it.clip, view)) continue;
         it.rect[1] -= dy;
+        if (it.kind == gpu.Kind.segment or it.kind == gpu.Kind.triangle) {
+            it.uv[1] -= dy;
+            it.uv[3] -= dy;
+        }
+        if (it.kind == gpu.Kind.triangle) {
+            it.border_color[1] -= dy;
+        }
     }
     shiftTree(c, index, dy);
     for (c.hits.items) |*h| {
         if (h.id == moved.id and h.scroll) continue;
         if (!inSubtree(c, index, h.index)) continue;
-        h.rect.y -= dy;
+        h.rect = c.node(h.index).rect.intersect(view);
     }
     if (c.rects.getPtr(moved.id)) |r| r.* = view;
     // The thumb tracks the offset; placeThumb restores its exact y and height.
@@ -161,13 +176,13 @@ fn placeThumb(c: *Context, instances: *std.ArrayList(gpu.Instance), index: u32, 
     const t = std.math.clamp(offset / (content_h - view.h), 0, 1);
     const bar_h = @max(@as(f32, 24), view.h * view.h / content_h);
     const y = view.y + (view.h - bar_h) * t;
-    const x = view.x + view.w - 7;
+    const right = view.x + view.w - 3;
     var k = instances.items.len;
     while (k > 0) {
         k -= 1;
         const it = &instances.items[k];
         if (!clipMatches(it.clip, view)) continue;
-        if (@abs(it.rect[0] - x) > 0.5 or @abs(it.rect[2] - 4) > 0.5) continue;
+        if (@abs((it.rect[0] + it.rect[2]) - right) > 0.6 or it.rect[2] < 3.5 or it.rect[2] > 7.5) continue;
         it.rect[1] = y + 2;
         it.rect[3] = bar_h - 4;
         if (c.scrollbars.getPtr(n.id)) |g| {
@@ -182,9 +197,13 @@ fn clipMatches(clip: [4]f32, view: types.Rect) bool {
     return @abs(clip[0] - view.x) < 0.6 and @abs(clip[1] - view.y) < 0.6 and @abs(clip[2] - (view.x + view.w)) < 0.6 and @abs(clip[3] - (view.y + view.h)) < 0.6;
 }
 
+fn clipInView(clip: [4]f32, view: types.Rect) bool {
+    return @abs(clip[0] - view.x) < 0.6 and @abs(clip[1] - view.y) < 0.6 and clip[2] > view.x and clip[2] <= view.x + view.w + 0.6 and @abs(clip[3] - (view.y + view.h)) < 0.6;
+}
+
 fn cannotRetain(c: *Context, index: u32) bool {
     const n = c.node(index);
-    if (n.style.scroll and n.rect.h > 0 and (spacer(c, index, n.rect.h) or nestedClip(c, index))) return true;
+    if (n.style.scroll and n.rect.h > 0 and (n.style.scroll_edge_fade > 0 or n.style.scroll_bar_idle > 0 or spacer(c, index, n.rect.h) or nestedClip(c, index))) return true;
     var child = n.first_child;
     while (child != none) : (child = c.node(child).next) {
         if (cannotRetain(c, child)) return true;
@@ -224,9 +243,7 @@ fn maxOffset(c: *Context, id: u64, view: types.Rect) f32 {
     const index = scrollIndex(c, id) orelse return 0;
     const n = c.node(index);
     if (n.first_child == none) return 0;
-    const first = c.node(n.first_child).rect;
-    const last = c.node(n.last_child).rect;
-    const content_h = last.y + last.h - first.y + n.style.padding.vertical();
+    const content_h = @import("scroll.zig").verticalContentHeight(c, n.*);
     return @max(0, content_h - view.h);
 }
 
@@ -255,8 +272,41 @@ test "retained scroll shifts instances and right-aligned hits without rebuilding
     t.scroll(100, 80, -28);
     try testing.expect(t.ctx.stats.retained);
     try testing.expectEqual(y0 - 28, t.findText("Item 3").?.y);
-    // Right-edge button on Item 3 moved with the row and still takes clicks.
-    const row3_y = t.findText("Item 3").?.y;
-    t.click(235, row3_y + 4);
-    try testing.expectEqual(@as(?usize, 3), p.clicked);
+    // Item 6 started below the 160pt viewport (at y = 168, in the 128pt skirt);
+    // scrolling another 28pt brings it to y = 112 without rebuilding, with both
+    // its instances and its hit box intact.
+    t.scroll(100, 80, -28);
+    try testing.expect(t.ctx.stats.retained);
+    const row6_y = t.findText("Item 6").?.y;
+    t.click(235, row6_y + 4);
+    try testing.expectEqual(@as(?usize, 6), p.clicked);
+}
+
+test "accessibility action during scroll rebuilds instead of retaining" {
+    const testing = std.testing;
+    const ui = @import("ui.zig");
+    const Page = struct {
+        target_id: u64 = 0,
+        clicked: bool = false,
+        fn view(p: *@This(), c: *ui.Context) void {
+            ui.scroll(c, .{ .width = .fill, .height = .fill, .gap = 4 });
+            defer ui.end(c);
+            for (0..30) |i| {
+                ui.keyInt(c, i);
+                const btn = ui.button(c, "Go", .{});
+                if (i == 0) p.target_id = btn.id;
+                if (btn.clicked and i == 0) p.clicked = true;
+            }
+        }
+    };
+    var p: Page = .{};
+    var t: ui.Tester = undefined;
+    try t.init(testing.allocator, .init(&p, Page.view), .{ .width = 240, .height = 160 });
+    defer t.deinit();
+    t.ctx.input.mouse = .{ .x = 100, .y = 80 };
+    try testing.expect(t.ctx.applyScroll(-28));
+    t.ctx.a11yPress(p.target_id);
+    t.frame();
+    try testing.expect(!t.ctx.stats.retained);
+    try testing.expect(p.clicked);
 }

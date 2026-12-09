@@ -506,15 +506,18 @@ extension AppModel {
 
     /// Send the batched review prompt into the chat the way the composer
     /// would: a run when the agent is idle, a queued row when a turn is live.
-    func sendReviewPrompt(_ prompt: String, for chat: Chat) {
-        guard let store = sessionStore(for: chat) else { return }
+    /// False when nothing was sent: no store, or the chat's host has remote
+    /// control off (#379), so the caller keeps the comments.
+    @discardableResult
+    func sendReviewPrompt(_ prompt: String, for chat: Chat) -> Bool {
+        guard openStoreRemoteControlGate(chat.id).maySubmit,
+              let store = sessionStore(for: chat), store.remoteControlGate.maySubmit else { return false }
         let live = effectiveStatus(
             (demo?.sessions[chat.id] ?? workspace?.sessions[chat.id]), now: nowMs()) == .working
         if live {
-            store.enqueueMessage(text: prompt, holdForTurnEnd: true)
-        } else {
-            store.sendRun(prompt: prompt, chat: chat)
+            return store.enqueueMessage(text: prompt, holdForTurnEnd: true) != nil
         }
+        return store.sendRun(prompt: prompt, chat: chat)
     }
 }
 
@@ -973,6 +976,14 @@ struct CheckoutChangesSheet: View {
                 .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Theme.border, lineWidth: 0.5))
                 .padding(.horizontal, 14)
                 .padding(.top, 8)
+                if case .remoteControlOff(let host) = model.openStoreRemoteControlGate(chat.id) {
+                    Text(RemoteControlGate.sendHint(host: host))
+                        .font(Theme.sans(12))
+                        .foregroundStyle(Theme.textMuted)
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                        .padding(.horizontal, 14)
+                        .padding(.top, 8)
+                }
                 HStack(spacing: 8) {
                     Button(role: .destructive) {
                         reviewStore.clear(chatId: chat.id)
@@ -993,6 +1004,8 @@ struct CheckoutChangesSheet: View {
                             .background(Theme.text, in: Capsule())
                     }
                     .buttonStyle(.plain)
+                    .disabled(!model.openStoreRemoteControlGate(chat.id).maySubmit)
+                    .opacity(model.openStoreRemoteControlGate(chat.id).maySubmit ? 1 : 0.4)
                     .accessibilityIdentifier("checkout-send-comments")
                 }
                 .padding(.horizontal, 14)
@@ -1111,7 +1124,7 @@ struct CheckoutChangesSheet: View {
 
     private func sendComments() {
         let prompt = DiffReviewPrompt.prompt(comments: comments, mode: mode)
-        model.sendReviewPrompt(prompt, for: chat)
+        guard model.sendReviewPrompt(prompt, for: chat) else { return }
         reviewStore.clear(chatId: chat.id)
         selection = nil
         dismiss()

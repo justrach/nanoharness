@@ -34,6 +34,13 @@ const Loaded = struct {
 };
 
 const android = builtin.abi.isAndroid();
+/// The persistent index's name. Bump it whenever face discovery changes, so
+/// an index written by an older reader, missing faces it skipped, is rebuilt
+/// even though no font file changed.
+pub const index_file = "font-index-v4.bin";
+/// Names earlier readers wrote. Nothing reads them again, so writing the
+/// current index removes them from the same cache directory.
+pub const retired_index_files = [_][]const u8{ "font-index-v1.bin", "font-index-v2.bin", "font-index-v3.bin" };
 /// Families tried when the theme names none (or one not installed):
 /// Android's own first there.
 const sans = (if (android) [_][]const u8{"Roboto"} else [_][]const u8{}) ++ [_][]const u8{ "Inter", "Geist", "Segoe UI", "Noto Sans", "Cantarell", "Ubuntu", "DejaVu Sans", "Liberation Sans", "Arial", "Helvetica" };
@@ -41,7 +48,9 @@ const monos = (if (android) [_][]const u8{ "Droid Sans Mono", "Cutive Mono" } el
 /// Families a CJK string needs when the UI family has no glyph for it:
 /// Windows, macOS and Linux each name theirs. Kept ahead of the symbol
 /// fallbacks so a hanzi never lands in a partial-coverage font.
-const cjk = [_][]const u8{ "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Noto Sans SC", "Source Han Sans SC", "SimSun", "MS Gothic" };
+/// Android ships Noto Sans CJK only with CFF2 outlines, which are not read,
+/// so its Noto Serif CJK is the last resort there.
+const cjk = [_][]const u8{ "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Noto Sans SC", "Source Han Sans SC", "SimSun", "MS Gothic", "Noto Serif CJK SC", "Noto Serif CJK JP" };
 /// Where characters a font lacks are looked for first.
 const fallbacks = cjk ++ [_][]const u8{ "Noto Sans", "DejaVu Sans", "Segoe UI Symbol", "Noto Sans Symbols", "Noto Sans Symbols2", "Arial Unicode MS", "Symbola" };
 
@@ -69,14 +78,16 @@ pub fn userFontDir(buf: []u8) ?[]const u8 {
     return if (std.fs.path.isAbsolute(dir)) dir else null;
 }
 
+const FallbackKey = struct { cp: u21, weight: u16 };
+
 pub const Db = struct {
     gpa: std.mem.Allocator,
     io: std.Io,
     faces: std.ArrayList(Face) = .empty,
     loaded: std.AutoHashMapUnmanaged(u32, *Loaded) = .empty,
     scanned: bool = false,
-    /// Characters' fallback faces, found once (null: none has it).
-    found: std.AutoHashMapUnmanaged(u21, ?u32) = .empty,
+    /// Characters' fallback faces, found once per weight (null: none has it).
+    found: std.AutoHashMapUnmanaged(FallbackKey, ?u32) = .empty,
     /// How many of the app's fonts (`font_registry`) are added.
     bundled: usize = 0,
     /// Faces of `ui.registerFontFace`, added as first used.
@@ -102,7 +113,7 @@ pub const Db = struct {
     /// Enables the cross-process index below the app's own cache directory.
     pub fn enableCache(db: *Db, cache_dir: []const u8) void {
         if (db.owned_cache_path != null) return;
-        const path = std.fs.path.join(db.gpa, &.{ cache_dir, "font-index-v2.bin" }) catch return;
+        const path = std.fs.path.join(db.gpa, &.{ cache_dir, index_file }) catch return;
         db.owned_cache_path = path;
         db.cache_path = path;
     }
@@ -230,6 +241,18 @@ pub const Db = struct {
         db.cache.faces = faces.len;
         db.cache.directories = db.cache_dirs.items.len;
         db.cache.bytes = written;
+        db.retireIndexes(path);
+    }
+
+    /// Only below the cache directory `enableCache` names, which nanoui owns.
+    fn retireIndexes(db: *Db, path: []const u8) void {
+        if (db.owned_cache_path == null) return;
+        const dir = std.fs.path.dirname(path) orelse return;
+        for (retired_index_files) |name| {
+            const old = std.fs.path.join(db.gpa, &.{ dir, name }) catch return;
+            defer db.gpa.free(old);
+            std.Io.Dir.cwd().deleteFile(db.io, old) catch {};
+        }
     }
 
     fn scanFonts(db: *Db) void {
@@ -346,17 +369,41 @@ pub const Db = struct {
         };
         const len = stat.size;
         if (len < 12 or len > 256 << 20) return;
-        // Untouched pages of an anonymous mapping cost nothing: the
-        // tables read land at their offsets, the rest stays unread.
-        const data = std.heap.page_allocator.alloc(u8, len) catch return;
+        // Untouched pages of an anonymous mapping cost nothing: read a 4 KB
+        // initial window (sufficient for single-face SFNT directories and most
+        // early metadata tables) and expand to 64 KB only for TTC collections
+        // or unusually large table directories.
+        const data = std.heap.page_allocator.alloc(u8, @intCast(len)) catch return;
         defer std.heap.page_allocator.free(data);
-        _ = file.readPositionalAll(db.io, data[0..@min(len, 64 * 1024)], 0) catch return;
+        var header_len: usize = @min(len, 4096);
+        _ = file.readPositionalAll(db.io, data[0..header_len], 0) catch return;
+        const is_ttc = header_len >= 4 and std.mem.eql(u8, data[0..4], "ttcf");
+        const sfnt_tables = if (!is_ttc and header_len >= 6) std.mem.readInt(u16, data[4..6], .big) else 0;
+        if ((is_ttc or 12 + @as(usize, sfnt_tables) * 16 > header_len) and len > header_len) {
+            const wide = @min(len, 64 * 1024);
+            _ = file.readPositionalAll(db.io, data[header_len..wide], header_len) catch return;
+            header_len = wide;
+        }
         for (0..font.faces(data)) |i| {
+            // A collection can keep a face's table directory far past the
+            // first window (Noto CJK puts faces 1-4 about 24 MB in).
+            if (is_ttc and 16 + 4 * i <= header_len) {
+                const dir: usize = std.mem.readInt(u32, data[12 + 4 * i ..][0..4], .big);
+                if (dir + 12 > header_len and dir + 12 <= len) {
+                    _ = file.readPositionalAll(db.io, data[dir..][0..12], dir) catch continue;
+                    const tables: usize = std.mem.readInt(u16, data[dir + 4 ..][0..2], .big);
+                    const end = @min(len, dir + 12 + 16 * tables);
+                    _ = file.readPositionalAll(db.io, data[dir + 12 .. end], dir + 12) catch continue;
+                }
+            }
             const t = font.Tables.read(data, i) catch continue;
             inline for (.{ "head", "os2", "name" }) |name| {
                 const off = @field(t, name);
                 const want: usize = if (std.mem.eql(u8, name, "name")) t.name_len else 100;
-                if (off != 0 and off < len) _ = file.readPositionalAll(db.io, data[off..@min(len, off + want)], off) catch {};
+                const end = @min(len, off + want);
+                if (off != 0 and off < len and end > header_len) {
+                    _ = file.readPositionalAll(db.io, data[off..end], off) catch {};
+                }
             }
             const style = font.Style.read(data, t);
             if (style.family_len == 0) continue;
@@ -373,12 +420,25 @@ pub const Db = struct {
 
     /// The face of `family` nearest `weight` and `italic`, null when the
     /// family has none; of two as near, one that isn't variable.
+    ///
+    /// A family the app brought (`ui.registerFont`) is answered from its own
+    /// faces, without reading the system's font folders: an app that ships
+    /// its fonts draws with them, and never pays for a scan it doesn't need.
     pub fn family(db: *Db, name: []const u8, weight: u16, italic: bool) ?u32 {
+        db.addBundled();
+        // The app's faces (bytes, not files), wherever they were added.
+        if (db.nearest(name, weight, italic, true)) |f| return f;
         db.scan();
+        return db.nearest(name, weight, italic, false);
+    }
+
+    /// The face of `family` nearest `weight` and `italic`, of the app's
+    /// own faces only when `brought`; of two as near, one that isn't variable.
+    fn nearest(db: *const Db, name: []const u8, weight: u16, italic: bool, brought: bool) ?u32 {
         var best: ?u32 = null;
         var best_score: u32 = std.math.maxInt(u32);
         for (db.faces.items, 0..) |f, i| {
-            if (f.private or !std.ascii.eqlIgnoreCase(f.style.name(), name)) continue;
+            if (f.private or (brought and f.memory == null) or !std.ascii.eqlIgnoreCase(f.style.name(), name)) continue;
             const dw: u32 = @abs(@as(i32, f.style.weight) - @as(i32, weight));
             const score = 2 * (dw + @as(u32, if (f.style.italic != italic) 1000 else 0)) + @intFromBool(f.style.variable);
             if (score < best_score) {
@@ -484,9 +544,10 @@ pub const Db = struct {
 
     /// A face that has `cp`, for text its font lacks.
     pub fn fallback(db: *Db, cp: u21, weight: u16) ?u32 {
-        if (db.found.get(cp)) |f| return f;
+        const key = FallbackKey{ .cp = cp, .weight = weight };
+        if (db.found.get(key)) |f| return f;
         const f = db.findFallback(cp, weight);
-        db.found.put(db.gpa, cp, f) catch {};
+        db.found.put(db.gpa, key, f) catch {};
         return f;
     }
 

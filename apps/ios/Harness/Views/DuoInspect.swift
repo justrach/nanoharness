@@ -646,7 +646,14 @@ struct InspectDiffView: View {
                     }
                     .buttonStyle(.bordered)
                     Spacer()
-                    if chat != nil {
+                    if let chat {
+                        let reviewGate = appModel?.openStoreRemoteControlGate(chat.id) ?? .open
+                        if case .remoteControlOff(let host) = reviewGate {
+                            Text(RemoteControlGate.sendHint(host: host))
+                                .font(DuoType.sans(small: true))
+                                .foregroundStyle(Theme.textMuted)
+                                .lineLimit(2)
+                        }
                         Button {
                             sendComments()
                         } label: {
@@ -658,6 +665,8 @@ struct InspectDiffView: View {
                                 .background(Theme.text, in: Capsule())
                         }
                         .buttonStyle(.plain)
+                        .disabled(!reviewGate.maySubmit)
+                        .opacity(reviewGate.maySubmit ? 1 : 0.4)
                         .accessibilityIdentifier("inspect-send-comments")
                     }
                 }
@@ -738,7 +747,7 @@ struct InspectDiffView: View {
     private func sendComments() {
         guard let appModel, let chat else { return }
         let prompt = DiffReviewPrompt.prompt(comments: comments, mode: state.diffMode)
-        appModel.sendReviewPrompt(prompt, for: chat)
+        guard appModel.sendReviewPrompt(prompt, for: chat) else { return }
         reviewStore.clear(chatId: reviewChatId)
         selection = nil
         rangeMode = false

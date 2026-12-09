@@ -4,9 +4,10 @@
 //! asks about it, where copied text goes, a field's editing state, and the
 //! pointer and keys of this event.
 const std = @import("std");
+pub const Pen = @import("pen.zig").Pen;
 const types = @import("types.zig");
 
-pub const Key = enum { backspace, delete, left, right, up, down, home, end, enter, tab, escape, page_up, page_down, f1, f2, f3, f4, f5, f6, f7, f8, f9, f10, f11, f12 };
+pub const Key = enum { backspace, delete, insert, left, right, up, down, home, end, enter, tab, escape, page_up, page_down, f1, f2, f3, f4, f5, f6, f7, f8, f9, f10, f11, f12 };
 
 /// A key with modifiers, offered to the view before text editing sees it:
 /// characters lowercase, other keys as `Shortcut.up` and the like.
@@ -26,6 +27,7 @@ pub const Shortcut = struct {
     pub const enter: u21 = '\r';
     /// The Delete key above Return (backspace), and the forward delete.
     pub const backspace: u21 = 0x7f;
+    pub const insert: u21 = 0xF727;
     pub const forward_delete: u21 = 0xF728;
     pub const home: u21 = 0xF729;
     pub const end: u21 = 0xF72B;
@@ -53,11 +55,11 @@ pub const Shortcut = struct {
             const eq = std.ascii.eqlIgnoreCase;
             if (eq(p, "cmd")) s.cmd = true else if (eq(p, "ctrl")) s.ctrl = true else if (eq(p, "alt") or eq(p, "opt")) s.alt = true else if (eq(p, "shift")) s.shift = true else {
                 const named = [_]struct { []const u8, u21 }{
-                    .{ "enter", enter },        .{ "return", enter },                 .{ "escape", escape },  .{ "esc", escape },
-                    .{ "tab", tab },            .{ "up", up },                        .{ "down", down },      .{ "left", left },
-                    .{ "right", right },        .{ "space", ' ' },                    .{ "backspace", 0x7f }, .{ "delete", 0x7f },
-                    .{ "plus", '+' },           .{ "home", home },                    .{ "end", end },        .{ "pageup", page_up },
-                    .{ "pagedown", page_down }, .{ "forwarddelete", forward_delete },
+                    .{ "enter", enter },        .{ "return", enter },  .{ "escape", escape },                .{ "esc", escape },
+                    .{ "tab", tab },            .{ "up", up },         .{ "down", down },                    .{ "left", left },
+                    .{ "right", right },        .{ "space", ' ' },     .{ "backspace", 0x7f },               .{ "delete", 0x7f },
+                    .{ "plus", '+' },           .{ "home", home },     .{ "end", end },                      .{ "pageup", page_up },
+                    .{ "pagedown", page_down }, .{ "insert", insert }, .{ "forwarddelete", forward_delete },
                 };
                 s.key = for (named) |n| {
                     if (eq(p, n[0])) break n[1];
@@ -91,7 +93,8 @@ pub const Shortcut = struct {
 /// pasted text, an input method's composition, and editing commands.
 pub const TextOp = union(enum) {
     insert: []const u8,
-    /// Text being composed (underlined), with the selection inside it.
+    /// Text being composed (underlined). The selection is in UTF-8 bytes
+    /// relative to the start of this text.
     set_marked: struct { text: []const u8, sel_start: usize, sel_len: usize },
     unmark,
     /// A selection set from outside (iOS's text input): byte offsets.
@@ -131,6 +134,15 @@ pub const Command = enum {
     cancel,
     copy,
     cut,
+    move_paragraph_start,
+    move_paragraph_end,
+    select_paragraph_start,
+    select_paragraph_end,
+    delete_to_paragraph_end,
+    move_doc_start,
+    move_doc_end,
+    select_doc_start,
+    select_doc_end,
 };
 
 /// The focused text field as the last frame left it, for the input
@@ -141,6 +153,8 @@ pub const FocusedText = struct {
     caret: usize,
     anchor: usize,
     marked: ?[2]usize,
+    /// The wrapping geometry used by the text area for visual commands.
+    area: ?struct { style: types.TextStyle, width: f32 } = null,
     /// Where the caret is drawn, in view points.
     caret_rect: types.Rect,
     /// While composing: where the input method's selected clause (or the
@@ -148,6 +162,11 @@ pub const FocusedText = struct {
     clause_rect: ?types.Rect = null,
     /// The selection's two ends in order, line-tall, when it has one.
     ends: ?[2]types.Rect = null,
+    /// A viewport that can hide selection handles without losing their geometry.
+    selection_viewport: ?types.Rect = null,
+    /// Optional hit target for a document editor that exposes a separate
+    /// focused text ID to the input method.
+    selection_hit: ?u64 = null,
 };
 
 /// Where copied text and images go: the system's clipboard, or the Tester's own.
@@ -178,6 +197,10 @@ pub const EditState = struct {
     blink: @import("caret.zig").Blink = .{},
     /// Pressed in the field: dragging extends the selection.
     selecting: bool = false,
+    /// The horizontal goal for consecutive vertical moves in a text area.
+    vertical_goal: ?f32 = null,
+    /// The cursor is at the previous row's end when two rows share this byte.
+    wrap_end: ?usize = null,
     /// Emacs's and Vim's keys (keymap.zig) and the undo history.
     keys: KeyState = .{},
     undo: @import("undo.zig").History = .{},
@@ -238,8 +261,20 @@ pub const Input = struct {
     /// The button went down / up in this event.
     pressed: bool = false,
     released: bool = false,
+    /// The pointer stream ended without a release (for example, a drag
+    /// replaced by a pinch). A pending edit can roll back instead of landing.
+    pointer_cancelled: bool = false,
     /// Which button the last press was.
     button: Button = .left,
+    /// The pointer is a pen (a tablet's, a pen display's, a browser's
+    /// pen pointer): its pressure, tilt and buttons at `mouse`. Null for a
+    /// mouse, a trackpad or a finger. State, not an edge: it holds until
+    /// the next pointer event says otherwise. Filled on macOS, Windows and
+    /// the web.
+    pen: ?Pen = null,
+    /// Host state: the pen in proximity is its eraser end (macOS reports
+    /// it once, as the pen comes near).
+    pen_eraser_near: bool = false,
     /// The secondary button went down in this event: the right one, or a
     /// Control-click on the Mac. It isn't a press (`pressed` stays false):
     /// it asks for a box's context menu (`Div.secondaryClicked`).
@@ -270,8 +305,32 @@ pub const Input = struct {
     chars: []const u8 = "",
     /// Text input operations of this event, for the focused text field.
     ops: []const TextOp = &.{},
+    /// A deferred edit belongs to this field. Zero uses the ordinary focus routing.
+    ops_field: u64 = 0,
     /// A key combination offered in this event (`Context.shortcut`).
     shortcut: ?Shortcut = null,
+    /// A key let go in this event, named as `shortcut` names keys
+    /// (characters lowered, `Shortcut.left`, `Shortcut.f(n)`), with the
+    /// modifiers held then. Only where `Context.key_up_supported` says
+    /// the host reports them (macOS, Windows); the modifier keys alone
+    /// come as `mods_changed`. A key let go while the window doesn't have
+    /// the keyboard is not seen: `keys_released` says so instead.
+    key_up: ?Shortcut = null,
+    /// Native releases wait here until a real view build consumes them.
+    /// A nested message loop must not overwrite the current frame's edge.
+    pending_key_ups: std.ArrayList(Shortcut) = .empty,
+    /// Every key held has gone somewhere else: the window lost the
+    /// keyboard (another window or app became key, a menu or a modal
+    /// loop took the keys), so their key-ups will not come here. A view
+    /// that tracks held keys from `key_up` lets them all go; the
+    /// modifiers read up. Hosts ask for it with `releaseKeys`.
+    keys_released: bool = false,
+    /// Set by `releaseKeys`: the next frame begins with `keys_released`
+    /// (one being built is built again), whenever the host asked.
+    keys_release_pending: bool = false,
+    /// This event's key press (`key`, `shortcut`, `chars`) is the system's
+    /// auto-repeat of a held key.
+    repeat: bool = false,
     shift: bool = false,
     cmd: bool = false,
     ctrl: bool = false,
@@ -284,14 +343,45 @@ pub const Input = struct {
         return if (comptime @import("keys.zig").mac) i.cmd else i.ctrl;
     }
 
+    /// The host lost the keyboard: the next frame's `keys_released`.
+    pub fn releaseKeys(i: *Input) void {
+        i.pending_key_ups.clearRetainingCapacity();
+        i.shift = false;
+        i.cmd = false;
+        i.ctrl = false;
+        i.alt = false;
+        i.keys_release_pending = true;
+    }
+
+    pub fn queueKeyUp(i: *Input, gpa: std.mem.Allocator, key_up: Shortcut) void {
+        // If an edge cannot be kept, reset held keys rather than latch one.
+        i.pending_key_ups.append(gpa, key_up) catch i.releaseKeys();
+    }
+
+    pub fn pendingKeys(i: *const Input) bool {
+        return i.pending_key_ups.items.len > 0 or i.keys_release_pending;
+    }
+
+    /// Only a build, not the native callback, spends a queued release.
+    pub fn beginKeys(i: *Input) void {
+        i.keys_released = i.keys_released or i.keys_release_pending;
+        i.keys_release_pending = false;
+        if (i.pending_key_ups.items.len > 0) i.key_up = i.pending_key_ups.orderedRemove(0);
+    }
+
     /// Keyboard activity, including IME text operations and offered shortcuts.
     pub fn hasKeyboardInput(i: Input) bool {
         return i.key != null or i.chars.len > 0 or i.ops.len > 0 or i.shortcut != null;
     }
 
+    pub fn opsFor(i: *const Input, field: u64) []const TextOp {
+        return if (i.ops_field == 0 or i.ops_field == field) i.ops else &.{};
+    }
+
     pub fn clearEdges(i: *Input) void {
         i.pressed = false;
         i.released = false;
+        i.pointer_cancelled = false;
         i.secondary = false;
         i.scroll = .{};
         i.scroll_phase = .none;
@@ -304,6 +394,16 @@ pub const Input = struct {
         i.key = null;
         i.chars = "";
         i.ops = &.{};
+        i.ops_field = 0;
         i.shortcut = null;
+        i.key_up = null;
+        i.keys_released = false;
+        i.repeat = false;
     }
 };
+
+test "Shortcut.parse handles insert key" {
+    const s = Shortcut.parse("insert").?;
+    try std.testing.expectEqual(Shortcut.insert, s.key);
+    try std.testing.expect(!s.ctrl and !s.shift);
+}

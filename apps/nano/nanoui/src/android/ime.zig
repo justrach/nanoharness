@@ -1,10 +1,11 @@
 //! The software keyboard. Android shows one only for a view that edits
 //! text, which NativeActivity's isn't: a hidden EditText added to the
 //! activity takes the focus while a nanoui field has it, and asks for the
-//! keyboard. Its input type is none, so the keyboard types as key events,
-//! which come to nanoui's input queue as a hardware keyboard's do (the
-//! EditText never sees them: nanoui takes them first). Run on Java's
-//! thread (`activity.onUiThread`).
+//! keyboard. It is a real editor (`TYPE_CLASS_TEXT`), so input methods
+//! compose into it — Chinese, Japanese, Korean, emoji, voice. Its text is
+//! mirrored into the focused nanoui field, and the field's into it, from
+//! `keys.syncText` each frame; the View calls it makes run on Java's
+//! thread (`activity.onUiThread`), the compare and the ops on the app's.
 const std = @import("std");
 const jni = @import("jni.zig");
 const activity = @import("activity.zig");
@@ -13,26 +14,53 @@ const activity = @import("activity.zig");
 /// go with it, `release`).
 var edit: jni.Object = null;
 
+const c_alloc = std.heap.c_allocator;
+
+/// Android's `InputType.TYPE_CLASS_TEXT`: a real text editor, so the
+/// keyboard composes (pinyin, kana, hangul) instead of typing keys.
+const TYPE_CLASS_TEXT: i32 = 0x0000_0001;
+
+/// The read request identifies the caller even across focus changes.
+pub const ReadId = usize;
+const Read = struct { id: ReadId, text: ?[]u8 };
+var next_read: ReadId = 0; // app thread only
+var result_mutex: std.c.pthread_mutex_t = .{};
+var read_slot: ?Read = null;
+
+/// A write of the app's field into the EditText, posted to Java's thread.
+pub const SyncKind = enum { same_field, change_field, open_keyboard };
+pub const WriteId = usize;
+const Write = struct { id: WriteId, text: []u8, caret: usize, kind: SyncKind };
+const WriteResult = struct { id: WriteId, applied: bool };
+var next_write: WriteId = 0; // app thread only
+var write_result: ?WriteResult = null; // protected by result_mutex
+
 fn inputMethods(env: jni.Env, act: jni.Object) jni.Object {
     const name = jni.string(env, "input_method");
     return jni.call(env, act, "getSystemService", "(Ljava/lang/String;)Ljava/lang/Object;", &.{jni.ref(name)}) orelse null;
 }
 
-/// The keyboard up, for typing into the app's field.
+/// Create the editor once for this activity, with the caller's JNI frame.
+fn ensureEdit(env: jni.Env, owner: jni.Object) bool {
+    if (edit == null) {
+        const e = jni.new(env, "android/widget/EditText", "(Landroid/content/Context;)V", &.{jni.ref(owner)});
+        if (e == null) return false;
+        // A real text input type: the keyboard composes into the EditText,
+        // and `syncText` mirrors that text into the nanoui field.
+        _ = jni.call(env, e, "setInputType", "(I)V", &.{jni.int(TYPE_CLASS_TEXT)});
+        _ = jni.call(env, e, "setFocusableInTouchMode", "(Z)V", &.{jni.boolean(true)});
+        const params = jni.new(env, "android/view/ViewGroup$LayoutParams", "(II)V", &.{ jni.int(1), jni.int(1) });
+        if (jni.call(env, owner, "addContentView", "(Landroid/view/View;Landroid/view/ViewGroup$LayoutParams;)V", &.{ jni.ref(e), jni.ref(params) }) == null) return false;
+        edit = jni.newGlobal(env, e);
+    }
+    return edit != null;
+}
+
 pub fn show(_: ?*anyopaque, env: jni.Env) void {
     const a = activity.activity orelse return;
     const frame = jni.Frame.push(env, 16);
     defer frame.pop();
-    if (edit == null) {
-        const e = jni.new(env, "android/widget/EditText", "(Landroid/content/Context;)V", &.{jni.ref(a.clazz)});
-        if (e == null) return;
-        // TYPE_NULL: keys, not text the keyboard composes.
-        _ = jni.call(env, e, "setInputType", "(I)V", &.{jni.int(0)});
-        _ = jni.call(env, e, "setFocusableInTouchMode", "(Z)V", &.{jni.boolean(true)});
-        const params = jni.new(env, "android/view/ViewGroup$LayoutParams", "(II)V", &.{ jni.int(1), jni.int(1) });
-        if (jni.call(env, a.clazz, "addContentView", "(Landroid/view/View;Landroid/view/ViewGroup$LayoutParams;)V", &.{ jni.ref(e), jni.ref(params) }) == null) return;
-        edit = jni.newGlobal(env, e);
-    }
+    if (!ensureEdit(env, a.clazz)) return;
     _ = jni.call(env, edit, "requestFocus", "()Z", &.{});
     _ = jni.call(env, inputMethods(env, a.clazz), "showSoftInput", "(Landroid/view/View;I)Z", &.{ jni.ref(edit), jni.int(0) });
 }
@@ -52,4 +80,188 @@ pub fn hide(_: ?*anyopaque, env: jni.Env) void {
 pub fn release(env: jni.Env) void {
     if (edit != null) jni.deleteGlobal(env, edit);
     edit = null;
+    discardRead(exchangeRead(null));
+    _ = exchangeWriteResult(null);
+}
+
+/// One request from the app thread. A queued read always publishes an
+/// answer, including a failed read, so its caller can try again.
+pub fn requestRead() ?ReadId {
+    next_read +%= 1;
+    if (!activity.onUiThread(@ptrFromInt(next_read), readJob)) return null;
+    return next_read;
+}
+
+fn readJob(ctx: ?*anyopaque, env: jni.Env) void {
+    discardRead(exchangeRead(.{ .id = @intFromPtr(ctx), .text = readText(env) }));
+}
+
+fn readText(env: jni.Env) ?[]u8 {
+    if (edit == null) return null;
+    const frame = jni.Frame.push(env, 16);
+    defer frame.pop();
+    const editable = jni.call(env, edit, "getText", "()Landroid/text/Editable;", &.{}) orelse return null;
+    return committed(env, editable);
+}
+
+fn exchangeRead(replacement: ?Read) ?Read {
+    _ = std.c.pthread_mutex_lock(&result_mutex);
+    defer _ = std.c.pthread_mutex_unlock(&result_mutex);
+    const previous = read_slot;
+    read_slot = replacement;
+    return previous;
+}
+
+fn discardRead(answer: ?Read) void {
+    if (answer) |read| if (read.text) |text| c_alloc.free(text);
+}
+
+/// The EditText's text without the run the IME is still composing (the
+/// pinyin letters): only committed text reaches the field, so tapping a
+/// candidate shows the Chinese at once, not the pinyin it was typed as.
+fn committed(env: jni.Env, editable: jni.Object) ?[]u8 {
+    const len = jni.call(env, editable, "length", "()I", &.{}) orelse 0;
+    const cs = composingEdge(env, editable, "getComposingSpanStart");
+    const ce = composingEdge(env, editable, "getComposingSpanEnd");
+    if (cs < 0 or ce <= cs or ce > len) return jni.toString(env, c_alloc, editable) catch null;
+    const a = textOf(env, editable, 0, cs) orelse return null;
+    defer c_alloc.free(a);
+    const b = textOf(env, editable, ce, len) orelse return null;
+    defer c_alloc.free(b);
+    const out = c_alloc.alloc(u8, a.len + b.len) catch return null;
+    @memcpy(out[0..a.len], a);
+    @memcpy(out[a.len..], b);
+    return out;
+}
+
+/// The IME's composing span on `editable`: a start or end offset (in the
+/// Editable's own units), -1 when nothing is composing.
+fn composingEdge(env: jni.Env, editable: jni.Object, name: [*:0]const u8) i32 {
+    return jni.callStatic(env, "android/view/inputmethod/BaseInputConnection", name, "(Landroid/text/Spannable;)I", &.{jni.ref(editable)}) orelse -1;
+}
+
+/// `editable[a..b]`, as UTF-8 in `c_alloc`'s memory.
+fn textOf(env: jni.Env, editable: jni.Object, a: i32, b: i32) ?[]u8 {
+    const cs = jni.call(env, editable, "subSequence", "(II)Ljava/lang/CharSequence;", &.{ jni.int(a), jni.int(b) }) orelse return null;
+    defer jni.deleteLocal(env, cs);
+    return jni.toString(env, c_alloc, cs) catch null;
+}
+
+/// Only the caller with the matching request takes ownership of the text.
+pub fn takeRead(id: ReadId) ?Read {
+    const read = exchangeRead(null) orelse return null;
+    if (read.id == id) return read;
+    discardRead(read);
+    return null;
+}
+
+/// Has Java's thread put `text` into the EditText, with the caret at
+/// `caret`. Runs on Java's thread, so a View is only touched there.
+pub fn postWrite(text: []const u8, caret: usize, kind: SyncKind) ?WriteId {
+    const w = c_alloc.create(Write) catch return null;
+    next_write +%= 1;
+    w.* = .{ .id = next_write, .text = c_alloc.dupe(u8, text) catch {
+        c_alloc.destroy(w);
+        return null;
+    }, .caret = caret, .kind = kind };
+    if (!activity.onUiThreadOwned(w, writeJob, freeWrite)) {
+        freeWrite(w);
+        return null;
+    }
+    return next_write;
+}
+
+fn freeWrite(ctx: ?*anyopaque) void {
+    const w: *Write = @ptrCast(@alignCast(ctx.?));
+    c_alloc.free(w.text);
+    c_alloc.destroy(w);
+}
+
+fn writeJob(ctx: ?*anyopaque, env: jni.Env) void {
+    const w: *Write = @ptrCast(@alignCast(ctx.?));
+    defer freeWrite(ctx);
+    _ = exchangeWriteResult(.{ .id = w.id, .applied = applyWrite(w, env) });
+}
+
+pub fn takeWriteResult(id: WriteId) ?bool {
+    const result = exchangeWriteResult(null) orelse return null;
+    return if (result.id == id) result.applied else null;
+}
+
+fn exchangeWriteResult(replacement: ?WriteResult) ?WriteResult {
+    _ = std.c.pthread_mutex_lock(&result_mutex);
+    defer _ = std.c.pthread_mutex_unlock(&result_mutex);
+    const previous = write_result;
+    write_result = replacement;
+    return previous;
+}
+
+fn applyWrite(w: *const Write, env: jni.Env) bool {
+    const frame = jni.Frame.push(env, 16);
+    defer frame.pop();
+    if (w.kind == .open_keyboard) {
+        const owner = activity.activity orelse return false;
+        if (!ensureEdit(env, owner.clazz)) return false;
+    } else if (edit == null) return false;
+    const at = selectionOffset(w.text, w.caret) orelse return false;
+    const s = jni.string(env, w.text) orelse return false;
+    defer jni.deleteLocal(env, s);
+    const current = jni.call(env, edit, "getText", "()Landroid/text/Editable;", &.{}) orelse return false;
+    defer jni.deleteLocal(env, current);
+    const same = jni.callStatic(env, "android/text/TextUtils", "equals", "(Ljava/lang/CharSequence;Ljava/lang/CharSequence;)Z", &.{ jni.ref(current), jni.ref(s) }) orelse return false;
+    // Composition belongs to the old field even when both hold the same text.
+    if (w.kind != .same_field or !same)
+        _ = jni.callStatic(env, "android/view/inputmethod/BaseInputConnection", "removeComposingSpans", "(Landroid/text/Spannable;)V", &.{jni.ref(current)}) orelse return false;
+    if (!same) {
+        // Keep the Editable and its input connection alive. Replacing the
+        // TextView buffer can drop keys Gboard is still committing to it.
+        const len = jni.call(env, current, "length", "()I", &.{}) orelse return false;
+        _ = jni.call(env, current, "replace", "(IILjava/lang/CharSequence;)Landroid/text/Editable;", &.{ jni.int(0), jni.int(len), jni.ref(s) }) orelse return false;
+    }
+    _ = jni.call(env, edit, "setSelection", "(II)V", &.{ jni.int(at), jni.int(at) }) orelse return false;
+    // Install the base and caret before starting the keyboard's connection.
+    if (w.kind == .open_keyboard) show(null, env);
+    return true;
+}
+
+/// Convert the app's UTF-8 byte position to the UTF-16 units expected
+/// by EditText. The app supplies a scalar boundary.
+fn selectionOffset(text: []const u8, caret: usize) ?i32 {
+    const prefix = text[0..@min(caret, text.len)];
+    if (!std.unicode.utf8ValidateSlice(prefix)) return null;
+    const units = std.unicode.calcUtf16LeLen(prefix) catch unreachable;
+    return std.math.cast(i32, units);
+}
+
+test "Android selection uses UTF-16 offsets for CJK and emoji" {
+    const text = "a日本😀b";
+    try std.testing.expectEqual(@as(?i32, 0), selectionOffset(text, 0));
+    try std.testing.expectEqual(@as(?i32, 1), selectionOffset(text, 1));
+    try std.testing.expectEqual(@as(?i32, 3), selectionOffset(text, 7));
+    try std.testing.expectEqual(@as(?i32, 5), selectionOffset(text, 11));
+    try std.testing.expectEqual(@as(?i32, 6), selectionOffset(text, 99));
+    try std.testing.expectEqual(@as(?i32, null), selectionOffset(text, 8));
+}
+
+test "Android IME discards retired focus reads and reports failed reads" {
+    const testing = std.testing;
+    discardRead(exchangeRead(.{ .id = 1, .text = try c_alloc.dupe(u8, "old field") }));
+    try testing.expect(takeRead(2) == null);
+    discardRead(exchangeRead(.{ .id = 2, .text = null }));
+    const failed = takeRead(2) orelse return error.TestUnexpectedResult;
+    try testing.expect(failed.text == null);
+    discardRead(exchangeRead(.{ .id = 3, .text = try c_alloc.dupe(u8, "current field") }));
+    const current = takeRead(3) orelse return error.TestUnexpectedResult;
+    defer discardRead(current);
+    try testing.expectEqualStrings("current field", current.text.?);
+}
+
+test "Android IME distinguishes failed writes from retired focus results" {
+    const testing = std.testing;
+    _ = exchangeWriteResult(.{ .id = 1, .applied = true });
+    try testing.expectEqual(@as(?bool, null), takeWriteResult(2));
+    _ = exchangeWriteResult(.{ .id = 2, .applied = false });
+    try testing.expectEqual(@as(?bool, false), takeWriteResult(2));
+    _ = exchangeWriteResult(.{ .id = 3, .applied = true });
+    try testing.expectEqual(@as(?bool, true), takeWriteResult(3));
 }

@@ -541,6 +541,18 @@ final class SessionVoiceManager: NSObject, AVSpeechSynthesizerDelegate {
         onSendPrompt?(trimmed)
     }
 
+    /// The chat refused the prompt just sent (#379): stop listening and say why,
+    /// instead of waiting in `.processing` for a reply that will never come.
+    func promptRefused(_ reason: String) {
+        remoteTakeGeneration &+= 1
+        isFinishingRemoteTake = false
+        teardownCapture()
+        if synthesizer.isSpeaking { synthesizer.stopSpeaking(at: .immediate) }
+        audioLevel = 0
+        phase = .error(reason)
+        syncRegistry(detail: nil)
+    }
+
     func interruptSpeech() {
         guard synthesizer.isSpeaking || ({ if case .speaking = phase { return true }; return false }()) else {
             return

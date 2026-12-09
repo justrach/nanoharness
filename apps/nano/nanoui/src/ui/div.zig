@@ -31,6 +31,11 @@ pub const Div = struct {
     pub fn row(d: Div) Div {
         return d.set("direction", .row);
     }
+    /// Wrap a row onto more lines, with this much space between the lines.
+    pub fn wrapRows(d: Div, row_gap: f32) Div {
+        return d.set("wrap_rows", @as(?f32, row_gap));
+    }
+
     pub fn column(d: Div) Div {
         return d.set("direction", .column);
     }
@@ -154,6 +159,7 @@ pub const Div = struct {
     pub fn borderW(d: Div, v: f32) Div {
         return d.set("border_width", v);
     }
+    /// Set the radius. Corners are continuous unless made circular.
     pub fn rounded(d: Div, v: f32) Div {
         return d.set("radius", v);
     }
@@ -161,11 +167,12 @@ pub const Div = struct {
     pub fn roundedCorners(d: Div, radius: f32, corners: u4) Div {
         return d.rounded(radius).set("clip_corners", corners);
     }
+
+    /// Round to half the shorter side with circular corners: a circle or capsule.
     pub fn roundedFull(d: Div) Div {
-        return d.set("radius", 1e4);
+        return d.rounded(1e4).circular();
     }
-    /// Circular corners rather than Apple's continuous ones: with
-    /// `roundedFull`, a true circle or capsule, not a squircle.
+    /// Use circular corners with an explicit `rounded` radius.
     pub fn circular(d: Div) Div {
         return d.set("corner_circular", true);
     }
@@ -214,6 +221,24 @@ pub const Div = struct {
     /// to show it only while the box scrolls, as touch platforms do.
     pub fn scrollbar(d: Div, v: types.Scrollbar) Div {
         return d.set("scrollbar", v);
+    }
+    /// Composited alpha fade in points at hidden top/bottom edges of a scrolling
+    /// box (`scrollY`).
+    pub fn scrollEdgeFade(d: Div, v: f32) Div {
+        return d.set("scroll_edge_fade", v);
+    }
+    /// Show the scroll indicator only while scrolling and briefly after.
+    pub fn scrollBarFades(d: Div) Div {
+        return d.set("scroll_bar_fades", true);
+    }
+    /// Hide the vertical scrollbar after `seconds` of idle time after scrolling
+    /// or thumb dragging (does not stay open on stationary pointer hover).
+    pub fn scrollBarIdle(d: Div, seconds: f32) Div {
+        return d.set("scroll_bar_idle", seconds);
+    }
+    /// Hide the scrollbar on a scrolling box.
+    pub fn hideScrollBar(d: Div) Div {
+        return d.set("scroll_bar", false);
     }
     pub fn absolute(d: Div) Div {
         return d.set("absolute", true);
@@ -265,6 +290,24 @@ pub const Div = struct {
     /// A control: its texts do not select (see `Style.control`).
     pub fn control(d: Div) Div {
         return d.set("control", true);
+    }
+
+    /// A single press moves the window (`Style.window_drag`).
+    pub fn windowDrag(d: Div) Div {
+        return d.set("window_drag", true);
+    }
+
+    /// The maximize button; Windows hit-tests it as its own (`Style.window_maximize`).
+    pub fn windowMaximize(d: Div) Div {
+        return d.set("window_maximize", true);
+    }
+
+    /// Blocks clicks, hover, scrollbar grabs and scroll/wheel events from
+    /// passing through to boxes behind this one (for overlays, panels and
+    /// backdrops), without turning the box itself into a clickable control or
+    /// showing a hand cursor.
+    pub fn occlude(d: Div) Div {
+        return d.set("occlude", true);
     }
 
     /// The background eases toward `color` while the pointer is over it.

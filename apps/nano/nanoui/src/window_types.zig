@@ -9,16 +9,44 @@ pub const Asset = struct {
     mime: ?[]const u8 = null,
 };
 
+/// One HTTP header attached to an explicit `PageRequest` (`Window.loadPageRequest`).
+pub const PageHeader = struct {
+    name: []const u8,
+    value: []const u8,
+};
+
+/// An HTTP(S) GET navigation (or asset path load) with per-navigation request
+/// headers supplied by the application. Headers are scoped to this request and
+/// stripped on cross-origin redirects; they never apply to subresources or later
+/// unrelated navigations. On Windows WebView2, `Cookie` headers are restricted
+/// by `NavigateWithWebResourceRequest`.
+pub const PageRequest = struct {
+    url: []const u8,
+    headers: []const PageHeader = &.{},
+};
+
 pub const PageOptions = struct {
     /// Relative URLs resolve against `nanoui://localhost/`, served from
     /// `assets`; absolute URLs (`http://localhost:5173`) load as is.
     url: []const u8 = "/",
     assets: []const Asset = &.{},
+    /// Leave the newly created page idle without automatically navigating to
+    /// `url`; the application starts navigation later with `loadPageRequest` or
+    /// `setPageUrl` / `Page.load`.
+    defer_initial_load: bool = false,
     /// A name the app gives the page ("motion-code"), carried by every call
     /// it makes (`Call.label`) so a service can tell its pages apart.
     label: []const u8 = "",
     /// Web Inspector (right click > Inspect Element).
     inspectable: bool = true,
+    /// Nothing the page stores outlives it: no cookies, storage or cache
+    /// kept, or shared with the app's other pages. macOS: a non-persistent
+    /// `WKWebsiteDataStore` (set before `configure`, which may change it);
+    /// Linux: a per-page ephemeral `WebKitNetworkSession` (6.0) or ephemeral
+    /// `WebKitWebsiteDataManager` + `WebKitWebContext` (4.x); Windows: an
+    /// InPrivate controller (a runtime without `ICoreWebView2Environment10`
+    /// makes none, and the page stays blank).
+    private: bool = false,
     /// Pages the window can switch between, shown as a bar on every one of
     /// them (the app's own and every remote page): `{ "Local", "/" }`,
     /// `{ "Docs", "https://example.com/" }`. Empty: no bar.
@@ -27,11 +55,148 @@ pub const PageOptions = struct {
     /// instead of filling the window's content; the app places it with
     /// `Page.setFrame`. For `Window.dockPage` in a native-UI window.
     parent: ?*anyopaque = null,
+    /// No background of its own: what is under the page (a docked page's
+    /// native UI) shows where the page draws nothing. WebView2's default
+    /// background alpha 0 (Windows); on macOS the app turns WKWebView's
+    /// `drawsBackground` off itself.
+    transparent: bool = false,
     /// Called with the platform's webview configuration (macOS: the
     /// WKWebViewConfiguration) before the webview is made: preferences,
     /// process pool, data store, extra script handlers.
     configure: ?*const fn (ctx: ?*anyopaque, config: *anyopaque) void = null,
     configure_ctx: ?*anyopaque = null,
+    /// Asked before every request that is not for the app's own assets,
+    /// from any frame (a sandboxed iframe's too): false answers it with a
+    /// 403, so it never leaves the machine. Windows, through WebView2's
+    /// `WebResourceRequested`, which is raised for no WebSocket; a runtime
+    /// without `ICoreWebView2_22` (filters for every frame) does not load
+    /// the page. Linux (WebKitGTK): filters every frame's navigations,
+    /// redirects, and new-window actions via `decide-policy` (failing
+    /// closed if the runtime lacks the policy API; subresource fetches
+    /// such as `fetch`/`<img>`/`<script>` are not exposed to the UI
+    /// process). macOS has no per-request hook: give the configuration a
+    /// `WKContentRuleList` from `configure` instead.
+    allow_request: ?*const fn (ctx: ?*anyopaque, url: []const u8) bool = null,
+    allow_request_ctx: ?*anyopaque = null,
+    /// Called on the UI thread if a page navigation fails (e.g. network error
+    /// or unsupported custom-header runtime path). Not invoked for intentional
+    /// cancellation caused by replacing a load or closing the window.
+    on_load_error: ?*const fn (ctx: ?*anyopaque, url: []const u8, message: []const u8) void = null,
+    on_load_error_ctx: ?*anyopaque = null,
+    /// Opt-in host file-drop callbacks over webview content (`null` preserves
+    /// default browser drag/drop behavior).
+    file_drop: ?PageFileDrop = null,
+    /// Track native gestures for app-initiated outbound file drags (macOS).
+    file_drag: bool = false,
+    /// Opt-in download policy and destination callbacks for eligible page
+    /// downloads on WKWebView and WebKitGTK (`null` preserves the engine's
+    /// default behavior). On WebKitGTK `should_download` is asked once the
+    /// response is in (`is_main_frame` is false only for a subframe's
+    /// attachment there: see docs/linux-pages.md), and a runtime
+    /// without the download APIs does not load the page.
+    download: ?PageDownload = null,
+};
+
+/// Metadata describing an eligible download from a web page.
+pub const PageDownloadRequest = struct {
+    url: []const u8,
+    suggested_filename: []const u8 = "",
+    mime_type: []const u8 = "",
+    expected_bytes: i64 = -1,
+    is_main_frame: bool = true,
+};
+
+/// Terminal outcome of an intercepted page download.
+pub const PageDownloadStatus = enum { finished, cancelled, failed };
+
+/// Result delivered to `PageDownload.on_complete`. Strings are valid only
+/// until the callback returns; copy any values retained beyond return.
+pub const PageDownloadResult = struct {
+    status: PageDownloadStatus,
+    url: []const u8,
+    suggested_filename: []const u8,
+    path: []const u8,
+    error_message: []const u8 = "",
+};
+
+/// Asynchronous destination handle passed to `PageDownload.decide_destination`.
+/// Call `choose(path)` to save to `path`. An existing file is replaced only
+/// when the download finishes successfully. Call `cancel()` to decline. Calling either after the
+/// download has already settled (including on window close) is a safe no-op.
+pub const PageDownloadDestination = struct {
+    id: u64 = 0,
+    resolve_fn: *const fn (id: u64, path: ?[]const u8) void,
+
+    pub fn choose(self: PageDownloadDestination, path: []const u8) void {
+        self.resolve_fn(self.id, path);
+    }
+
+    pub fn cancel(self: PageDownloadDestination) void {
+        self.resolve_fn(self.id, null);
+    }
+};
+
+/// Host download interception configuration for `PageOptions.download`.
+pub const PageDownload = struct {
+    ctx: ?*anyopaque = null,
+    /// Optional policy filter called when the webview detects an eligible
+    /// download. Returning `false` cancels it (`null` allows all eligible).
+    should_download: ?*const fn (ctx: ?*anyopaque, request: PageDownloadRequest) bool = null,
+    /// Required destination chooser. Invoke `dest.choose(path)` or
+    /// `dest.cancel()` synchronously or asynchronously on the main thread.
+    decide_destination: *const fn (ctx: ?*anyopaque, request: PageDownloadRequest, dest: *PageDownloadDestination) void,
+    /// Optional completion callback invoked once on the main thread for every
+    /// accepted or cancelled download, including cancellation when the window closes.
+    on_complete: ?*const fn (ctx: ?*anyopaque, result: PageDownloadResult) void = null,
+};
+
+/// Host routing decision returned from `PageFileDrop.on_offer`.
+pub const PageDropDecision = enum { webview, host, reject };
+
+/// Hover phase reported to `PageFileDrop.on_offer`.
+pub const PageDropPhase = enum { enter, update };
+
+/// Hover offer passed to `PageFileDrop.on_offer`. `urls` is valid only until
+/// the callback returns and contains normalized `file://` URLs.
+pub const PageDropOffer = struct {
+    phase: PageDropPhase,
+    x: f64,
+    y: f64,
+    urls: []const []const u8,
+};
+
+/// Committed file drop delivered to `PageFileDrop.on_drop`. `urls` is valid only
+/// until the callback returns; copy any strings retained beyond return.
+pub const PageDropEvent = struct {
+    x: f64,
+    y: f64,
+    urls: []const []const u8,
+};
+
+/// Host file-drop interception configuration for `PageOptions.file_drop`.
+pub const PageFileDrop = struct {
+    ctx: ?*anyopaque = null,
+    on_offer: ?*const fn (ctx: ?*anyopaque, offer: PageDropOffer) PageDropDecision = null,
+    on_drop: *const fn (ctx: ?*anyopaque, event: PageDropEvent) bool,
+    on_cancel: ?*const fn (ctx: ?*anyopaque) void = null,
+};
+
+/// A copy-only offer of prepared files. One pending offer per page.
+pub const PageFileDrag = struct {
+    /// 1 to 64 absolute UTF-8 paths. The array and strings are borrowed for
+    /// the start call. Keep the file bytes around after the drag ends.
+    paths: []const []const u8,
+    /// Capture from the initiating page press before any deferred work.
+    gesture: Gesture,
+    token: u64,
+    ctx: ?*anyopaque = null,
+    on_end: End,
+
+    pub const Gesture = enum(u64) { _ };
+    pub const Result = enum { copied, cancelled };
+    /// Called once on the UI thread for a started drag while its page lives.
+    /// "copied" means accepted by the receiver, which may read the files later.
+    pub const End = *const fn (ctx: ?*anyopaque, token: u64, result: Result) void;
 };
 
 /// One entry of `PageOptions.pages`.
@@ -54,6 +219,62 @@ pub const TitleBar = enum {
     /// other windows, that takes keys without bringing its app forward and
     /// hides when it loses them (a menu bar extra's popover). macOS.
     popover,
+};
+
+/// A material the system draws behind the window's client area, as Windows
+/// 11's Settings does. Only Windows draws these; the field is accepted
+/// everywhere and does nothing elsewhere, so a shared window description
+/// compiles on every platform.
+///
+/// What each is, as Windows names them:
+///
+/// - `mica`: the desktop wallpaper, blurred and tinted by the theme. The
+///   default look of a Windows 11 window, and the cheapest — the system
+///   redraws it only when the wallpaper or the theme changes.
+/// - `acrylic`: what is *behind* the window, blurred and tinted, updated as
+///   that content moves. Translucent and the most expensive: it samples the
+///   desktop under the window on every frame.
+/// - `mica_alt`: Mica with the wallpaper's hue over the whole surface
+///   instead of only the title bar — Windows 11's "Tabbed" backdrop, for a
+///   window whose top band is its own tab strip.
+/// - `tabbed`: Windows 11's name for the same thing as `mica_alt`; both are
+///   `DWMWA_SYSTEMBACKDROP_TYPE = 4`, and either name may be used.
+pub const Backdrop = enum {
+    none,
+    mica,
+    acrylic,
+    mica_alt,
+    tabbed,
+
+    /// This backdrop's value for Windows' own `DWMWA_SYSTEMBACKDROP_TYPE`,
+    /// or null for `none`.
+    pub fn dwmSystemBackdropType(b: Backdrop) ?u32 {
+        return switch (b) {
+            .none => null,
+            .mica => 2, // DWMSBT_MAINWINDOW
+            .acrylic => 3, // DWMSBT_TRANSIENTWINDOW
+            .mica_alt, .tabbed => 4, // DWMSBT_TABBEDWINDOW
+        };
+    }
+
+    /// Whether the system draws a material at all.
+    pub fn isMaterial(b: Backdrop) bool {
+        return b != .none;
+    }
+};
+
+/// What a backdrop lets through of the window's own background. Windows 11's
+/// `DWMWA_SYSTEMBACKDROP_TYPE` has no tint of its own — the material takes its
+/// colour from the theme and the wallpaper, and there is no API to change that
+/// from a Win32 app (the WinUI `MicaController`'s `TintColor` needs the Windows
+/// App SDK). So the adjustable part is the view's own layer: how much of its
+/// background covers the material.
+pub const BackdropTint = struct {
+    /// How much of the window's own background shows over the material: 0
+    /// lets the material through everywhere, 1 draws the view's background
+    /// as it would without one. Between the two the view's background is
+    /// drawn at this alpha, so a card can sit on Mica without hiding it.
+    opacity: f32 = 0,
 };
 
 pub fn Callback(comptime Window: type) type {
@@ -120,14 +341,16 @@ pub const LayerShell = struct {
 };
 
 /// How high a window stacks (NSWindowLevel on macOS): above the menu bar
-/// at `status`, over everything at `screen_saver`. Any other level is a
-/// value of its own (`@enumFromInt`).
+/// at `status`, over the notch / menu bar as a Dynamic Island at `island`,
+/// over everything at `screen_saver`. Any other level is a value of its own
+/// (`@enumFromInt`).
 pub const Level = enum(i32) {
     normal = 0,
     floating = 3,
     modal_panel = 8,
     main_menu = 24,
     status = 25,
+    island = 26,
     pop_up_menu = 101,
     screen_saver = 1000,
     _,
@@ -151,10 +374,11 @@ pub fn Options(comptime Window: type) type {
         title_bar: TitleBar = .default,
         /// With `title_bar = .hidden`, macOS: where the close button's center
         /// goes, from the window's top left, the title bar grown to twice
-        /// `y` to hold it; the other two follow at AppKit's spacing. Lets a
-        /// view's own taller top bar (`ui.Context.title_bar_height`) line up
-        /// with them. Null leaves them where AppKit puts them; other systems
-        /// have none to move.
+        /// `y` to hold it; the other two follow at AppKit's spacing. Native
+        /// views also center the lights automatically in `ui.Context.title_bar_height`
+        /// (or place them explicitly with `ui.Context.traffic_lights`). When
+        /// both are left default, AppKit keeps its standard placement; other
+        /// systems have none to move.
         traffic_lights: ?ui.Point = null,
         /// Whether the window has a title bar and a resizable frame at all.
         /// `false` is a borderless window: no title bar, no border and no
@@ -178,6 +402,37 @@ pub fn Options(comptime Window: type) type {
         /// At 0 the window is invisible, which is a way to fade one out
         /// (`setOpacity`) but not a way to hide it — use `show`/`hide`.
         opacity: f64 = 1,
+        /// A material the system draws behind the client area (Windows 11's
+        /// Mica, Acrylic and Tabbed backdrops). `.none` is an ordinary opaque
+        /// window. Only Windows draws one; elsewhere this changes nothing,
+        /// and the window stays opaque.
+        ///
+        /// A material needs the client area to be transparent, so the system
+        /// can draw through it: the window then presents with premultiplied
+        /// alpha rather than as an opaque frame. That is the same thing
+        /// `transparent` asks for, but reached differently — a backdrop window
+        /// keeps its decorations, where `transparent` needs them off.
+        /// `backdrop_tint` then says how much of the view's own background
+        /// shows over it.
+        backdrop: Backdrop = .none,
+        /// How the backdrop is tinted; ignored without one.
+        backdrop_tint: BackdropTint = .{},
+        /// Present through DirectComposition from the start, whether or not a
+        /// material is set yet.
+        ///
+        /// A window's presentation cannot change after creation, so a window
+        /// made `.none` can never show a material it is given later — the DWM
+        /// has already allocated its redirection surface. Setting this makes
+        /// the window composition-ready up front, which is what a control panel
+        /// that switches materials at runtime needs.
+        ///
+        /// Costs a window its redirection surface: GDI cannot draw into it, so
+        /// the window depends on DirectComposition for its whole life. On a
+        /// session where that cannot be made — some RDP sessions, some VMs —
+        /// the window is empty and the log says so once. Ignored when
+        /// `transparent` is set: a transparent window presents through
+        /// `UpdateLayeredWindow` and cannot be a composition one as well.
+        composition_ready: bool = false,
         /// No background: only what the view draws shows, antialiased
         /// against what is behind the window (a launcher's rounded panel,
         /// with nothing square behind its corners). For a borderless window
@@ -194,6 +449,14 @@ pub fn Options(comptime Window: type) type {
         /// menu. For a sidebar or a utility window that belongs to another
         /// application.
         skip_taskbar: bool = false,
+        /// Native UI, macOS: the drawable's share of the display's pixels,
+        /// each way, from 0.25 to 1. Below 1 the view is drawn with fewer
+        /// pixels and the system scales it up as it shows it: less for the
+        /// GPU to fill on a large or high-density display, at the cost of
+        /// sharpness. A window that is full screen and opaque is scaled by
+        /// the display itself. `Window.setRenderScale` changes it later;
+        /// other systems draw every pixel.
+        render_scale: f32 = 1,
         /// Native UI's colors, fixed; the system's light or dark when null.
         theme: ?ui.Theme = null,
         /// Where the window opens, in screen points from the primary screen's
@@ -241,6 +504,9 @@ pub fn Options(comptime Window: type) type {
         floating: bool = false,
         /// On every Space, and beside full-screen windows.
         all_spaces: bool = false,
+        /// Unaffected by Exposé / Mission Control (`NSWindowCollectionBehaviorStationary`),
+        /// for a notch island or desktop overlay. macOS.
+        stationary: bool = false,
         /// A panel that takes clicks without making its app active.
         non_activating: bool = false,
         /// A panel with the small utility title bar (an inspector, a palette). macOS.

@@ -1,9 +1,10 @@
 //! A title bar the app draws (`chrome.zig`), the frame kept between
-//! launches (`window_place.zig`) and the surface's `after_frame`, on real
-//! hidden windows: `WM_NCCALCSIZE`'s client area, the codes
+//! launches (`window_place.zig`), the surface's `after_frame` and docked
+//! pages, on real hidden windows: `WM_NCCALCSIZE`'s client area, the codes
 //! `WM_NCHITTEST` answers at the edges, the caption and the maximize
-//! button, the pointer over that button reaching the view, and a
-//! placement written and given back. The idioms are `tests_window.zig`'s.
+//! button, the pointer over that button and a middle press over the
+//! caption reaching the view, and a placement written and given back. The
+//! idioms are `tests_window.zig`'s.
 const std = @import("std");
 const testing = std.testing;
 const ui = @import("../ui/ui.zig");
@@ -181,6 +182,41 @@ test "the pointer over the maximize button reaches the view: hover and click" {
     try testing.expectEqual(@as(u32, 1), bar.max_clicks);
 }
 
+test "a middle press over the caption or a drag handle reaches the view, as on the Mac" {
+    const gpa = testing.allocator;
+    const app = try makeApp(gpa);
+    defer app.destroy();
+    var bar: Bar = .{};
+    const win = try chromeless(app, &bar, .hidden);
+    defer win.destroyNow();
+    const h = win.hwnd orelse return error.SkipZigTest;
+    const in = &win.surface.?.ctx.input;
+    loop.runFor(0.05);
+    // A `window_drag` box, the empty band and the maximize button: the
+    // system calls each part of its frame, and gives a middle press there
+    // to the non-client messages.
+    for ([_][2]f32{ .{ 100, 20 }, .{ 340, 20 }, .{ 220, 20 } }) |at| {
+        const p = screenAt(h, at[0], at[1]);
+        const code = hit(h, p);
+        try testing.expect(code == chrome.HTCAPTION or code == chrome.HTMAXBUTTON);
+        try testing.expectEqual(@as(w.LRESULT, 0), w.SendMessageW(h, chrome.WM_NCMBUTTONDOWN, code, lparam(p.x, p.y)));
+        try testing.expect(in.down and in.button == .middle and in.click_count == 1);
+        // Held, it took the capture: its release comes as a client message.
+        _ = w.SendMessageW(h, w.WM_MBUTTONUP, 0, lparam(10, 10));
+        try testing.expect(!in.down);
+    }
+    // A double click there, and a release still arriving as a non-client one.
+    const p = screenAt(h, 100, 20);
+    _ = w.SendMessageW(h, chrome.WM_NCMBUTTONDBLCLK, chrome.HTCAPTION, lparam(p.x, p.y));
+    try testing.expect(in.down and in.button == .middle and in.click_count == 2);
+    _ = w.SendMessageW(h, chrome.WM_NCMBUTTONUP, chrome.HTCAPTION, lparam(p.x, p.y));
+    try testing.expect(!in.down);
+    // A left press on the caption stays the system's (its move loop).
+    try testing.expect(chrome.handle(win, h, chrome.WM_NCLBUTTONDOWN, chrome.HTCAPTION, lparam(p.x, p.y)) == null);
+    // Over a resize grip a middle press is not the view's either.
+    try testing.expect(chrome.handle(win, h, chrome.WM_NCMBUTTONDOWN, chrome.HTTOP, lparam(p.x, p.y)) == null);
+}
+
 test "frame_autosave: a hidden window's placement is kept and given back" {
     const gpa = testing.allocator;
     const app = try makeApp(gpa);
@@ -236,10 +272,14 @@ const Hook = struct {
     }
 };
 
-test "after_frame runs after each frame with its layout" {
+test "after_frame runs after each frame with its layout; a dock without WebView2 says so" {
     const gpa = testing.allocator;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
     const app = try makeApp(gpa);
     defer app.destroy();
+    var profile_buf: [256]u8 = undefined;
+    app.webview_profile = try std.fmt.bufPrint(&profile_buf, ".zig-cache\\tmp\\{s}\\WebView2", .{tmp.sub_path});
     var bar: Bar = .{};
     const win = try chromeless(app, &bar, .hidden);
     defer win.destroyNow();
@@ -253,4 +293,151 @@ test "after_frame runs after each frame with its layout" {
     try testing.expectEqual(@as(?*anyopaque, @ptrCast(h)), s.nativeHandle());
     const r = hook.content orelse return error.NoContentRect;
     try testing.expectEqual(@as(f32, 40), r.y);
+    // Docking makes the window clip its children, whether or not WebView2
+    // is here to make the page; without it, the error says why.
+    if (win.dockPage(.{ .url = "/", .transparent = true })) |p| {
+        p.setFrame(r.x, r.y, r.w, r.h);
+        p.hide();
+        p.show();
+        p.destroy();
+        try testing.expectEqual(@as(usize, 0), win.docked.items.len);
+    } else |err| try testing.expectEqual(error.WebView2Missing, err);
+    const style: u32 = @bitCast(@as(i32, @truncate(w.GetWindowLongPtrW(h, w.GWL_STYLE))));
+    try testing.expect(style & 0x02000000 != 0);
+}
+
+test "hit codes: a window with no system frame answers all four edges itself" {
+    // `all_edges` is what `hitAt` sets for a window whose client is the whole
+    // window: nothing else would answer the side and bottom grips.
+    var p: chrome.Probe = .{ .x = 500, .y = 300, .client_width = 1000, .client_height = 600, .resizable = true, .zoomed = false, .maximizable = true, .frame_top = 8, .corner = 8, .part = .client, .all_edges = true };
+    try testing.expectEqual(chrome.HTCLIENT, chrome.hitCode(p));
+    p.y = 596;
+    try testing.expectEqual(chrome.HTBOTTOM, chrome.hitCode(p));
+    p.x = 2;
+    try testing.expectEqual(chrome.HTBOTTOMLEFT, chrome.hitCode(p));
+    p.x = 998;
+    try testing.expectEqual(chrome.HTBOTTOMRIGHT, chrome.hitCode(p));
+    p.y = 300;
+    try testing.expectEqual(chrome.HTRIGHT, chrome.hitCode(p));
+    p.x = 2;
+    try testing.expectEqual(chrome.HTLEFT, chrome.hitCode(p));
+    // The top band wins over the view, as it does on an ordinary chromeless
+    // window: its extreme corners are the top grips.
+    p.y = 2;
+    p.x = 500;
+    try testing.expectEqual(chrome.HTTOP, chrome.hitCode(p));
+    p.x = 2;
+    try testing.expectEqual(chrome.HTTOPLEFT, chrome.hitCode(p));
+    p.x = 998;
+    try testing.expectEqual(chrome.HTTOPRIGHT, chrome.hitCode(p));
+    // Maximised there is nothing to resize, so the view answers again.
+    p.zoomed = true;
+    p.part = .caption;
+    p.y = 596;
+    try testing.expectEqual(chrome.HTCAPTION, chrome.hitCode(p));
+    // Without `all_edges` the same point is the view's: an ordinary chromeless
+    // window's side and bottom grips are the system's.
+    p.zoomed = false;
+    p.all_edges = false;
+    p.part = .client;
+    try testing.expectEqual(chrome.HTCLIENT, chrome.hitCode(p));
+}
+
+test "a backdrop window's client is the whole window" {
+    const gpa = testing.allocator;
+    const app = try makeApp(gpa);
+    defer app.destroy();
+    var bar: Bar = .{};
+    // Created with the material, because `baseStyle` decides the style once:
+    // setting `backdrop` afterwards leaves the window a `WS_OVERLAPPEDWINDOW`
+    // with a frame. `.title_bar = .hidden` is what asks for the app-drawn bar.
+    const win = app.newWindow(.{
+        .title = "backdrop",
+        .width = 400,
+        .height = 260,
+        .visible = false,
+        .title_bar = .hidden,
+        .backdrop = .mica,
+        .content = .{ .view = .init(&bar, Bar.view) },
+    }) catch return error.SkipZigTest;
+    defer win.destroyNow();
+    // A build without materials turns this into the ordinary model; the test
+    // only means something where the window really has none.
+    if (!win.backdrop.isMaterial()) return error.SkipZigTest;
+    const h = win.hwnd orelse return error.SkipZigTest;
+    loop.runFor(0.05);
+    var client: w.RECT = .{};
+    _ = w.GetClientRect(h, &client);
+    var outer: w.RECT = .{};
+    _ = w.GetWindowRect(h, &outer);
+    var origin: w.POINT = .{};
+    _ = w.ClientToScreen(h, &origin);
+    // No system frame is left: the client starts at the window's own corner
+    // and is as tall and as wide as the window, not inset on any side.
+    try testing.expectEqual(outer.left, origin.x);
+    try testing.expectEqual(outer.top, origin.y);
+    try testing.expectEqual(outer.bottom - outer.top, client.bottom);
+    try testing.expectEqual(outer.right - outer.left, client.right);
+}
+
+test "baseStyle: a material takes the caption away only when the app draws the bar" {
+    const hidden = chrome.baseStyle(true, .hidden, .mica);
+    try testing.expectEqual(@as(u32, 0x80000000 | 0x00040000 | 0x00020000 | 0x00010000 | 0x00080000), hidden);
+    // The system's caption, its menu and its buttons stay: what Microsoft's
+    // own Win32 Mica sample does, and the only combination that keeps them.
+    const native = chrome.baseStyle(true, .default, .mica);
+    try testing.expectEqual(w.WS_OVERLAPPEDWINDOW, native);
+    // And with no material at all the two title bars differ only in whether
+    // the caption is there.
+    try testing.expectEqual(w.WS_OVERLAPPEDWINDOW, chrome.baseStyle(true, .hidden, .none));
+    try testing.expectEqual(w.WS_OVERLAPPEDWINDOW, chrome.baseStyle(true, .default, .none));
+    // Borderless is borderless however the title bar is asked for.
+    try testing.expectEqual(w.WS_POPUP, chrome.baseStyle(false, .hidden, .mica));
+}
+
+test "a size outside the modal loop is never deferred" {
+    // The bug this pins: a `WM_SIZE` from a maximise set the presenter's
+    // `resizing` flag, but only `WM_EXITSIZEMOVE` ever cleared it, and a
+    // maximise never enters that loop. The flag stayed raised for the rest of
+    // the window's life, so `ResizeBuffers` was deferred forever and every
+    // frame was stretched into the old chain -- the trail that followed the
+    // window, and the ring of stale pixels around it.
+    const d3d = @import("d3d.zig");
+
+    // A drag: the loop is open and will close it again.
+    try std.testing.expect(d3d.deferResize(true));
+
+    // A maximise, a `SetWindowPos`, a restore: no loop is open, so nothing
+    // would ever end the resize and it must not begin.
+    try std.testing.expect(!d3d.deferResize(false));
+}
+
+test "a material and layered presentation are exclusive, at creation and after" {
+    // The bug this pins: a window made with a material and switched to `.none`
+    // kept `WS_EX_NOREDIRECTIONBITMAP`, so GDI had no surface to draw into and
+    // the window came apart on the switch. The reverse double-presented.
+    const neither: u32 = 0;
+
+    // A material: no redirection surface, and never layered.
+    const material = @import("chrome.zig").backdropExStyle(neither, true, true);
+    try std.testing.expect(material & w.WS_EX_NOREDIRECTIONBITMAP != 0);
+    try std.testing.expect(material & w.WS_EX_LAYERED == 0);
+
+    // Translucent, no material: layered, and no redirection surface claim.
+    const translucent = @import("chrome.zig").backdropExStyle(neither, false, true);
+    try std.testing.expect(translucent & w.WS_EX_LAYERED != 0);
+    try std.testing.expect(translucent & w.WS_EX_NOREDIRECTIONBITMAP == 0);
+
+    // Neither: plain, and the bits are actively cleared rather than left over.
+    const plain = @import("chrome.zig").backdropExStyle(material, false, false);
+    try std.testing.expect(plain & w.WS_EX_NOREDIRECTIONBITMAP == 0);
+    try std.testing.expect(plain & w.WS_EX_LAYERED == 0);
+
+    // Losing a material keeps whatever the window also asked for, and anything
+    // that has nothing to do with presenting.
+    const tool = w.WS_EX_TOOLWINDOW;
+    const from_material = @import("chrome.zig").backdropExStyle(material | tool, false, true);
+    try std.testing.expect(from_material & w.WS_EX_NOREDIRECTIONBITMAP == 0);
+    try std.testing.expect(from_material & w.WS_EX_LAYERED != 0);
+    try std.testing.expect(from_material & tool != 0);
 }

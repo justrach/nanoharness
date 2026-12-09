@@ -36,6 +36,9 @@ pub const Options = struct {
     on_terminate: ?*const fn (ctx: ?*anyopaque) void = null,
     on_continue_activity: ?*const fn (ctx: ?*anyopaque, url: []const u8) void = null,
     on_active: ?*const fn (ctx: ?*anyopaque, active: bool) void = null,
+    /// A `.settings` item of the menu (`setMenu`) calls it when its
+    /// accelerator is pressed; on the Mac it is the app menu's Settings….
+    on_settings: ?*const fn (ctx: ?*anyopaque) void = null,
     /// The Mac's (a menu bar app with no Dock icon); every Windows app is
     /// `.regular`, and one with `skip_taskbar` windows and a tray is the
     /// accessory kind.
@@ -223,7 +226,7 @@ pub const App = struct {
         try self.windows.append(self.gpa, win);
         // A window made while the loop runs starts its page's WebView2 here:
         // `run` only started the windows that existed before it.
-        if (self.running) if (win.page) |p| p.start();
+        if (self.running) win.startPages();
         return win;
     }
 
@@ -316,7 +319,7 @@ pub const App = struct {
         self.deliverLaunchUrls();
         var msg: w.MSG = undefined;
         // A page's WebView2 is asked for now, with a loop to hear its answer.
-        for (self.windows.items) |win| if (win.page) |p| p.start();
+        for (self.windows.items) |win| win.startPages();
         // A modal dialog (a message box, a file dialog) pumps its own loop
         // while it is up: a quit asked for inside one is consumed there, and
         // this loop hears of it when the dialog is gone — the usual Windows
@@ -335,7 +338,7 @@ pub const App = struct {
     pub fn runSeconds(self: *App, seconds: f64) !void {
         self.running = true;
         self.deliverLaunchUrls();
-        for (self.windows.items) |win| if (win.page) |p| p.start();
+        for (self.windows.items) |win| win.startPages();
         const clock = @import("../ui/clock.zig");
         const start = clock.now();
         var msg: w.MSG = undefined;
@@ -457,6 +460,12 @@ pub const App = struct {
                     return true;
                 };
                 if (self.windows.items.len > 0) self.windows.items[0].close();
+                return true;
+            },
+            // The app's settings, unless the item has a click of its own.
+            .settings => if (it.click == null) {
+                const f = self.options.on_settings orelse return false;
+                f(self.options.ctx);
                 return true;
             },
             .copy, .cut, .paste, .select_all, .undo, .redo, .delete => return false,

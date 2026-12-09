@@ -11,6 +11,8 @@ const text = @import("text.zig");
 const frame_mod = @import("frame.zig");
 const textinput = @import("textinput.zig");
 const Theme = @import("theme.zig").Theme;
+const sameChoice = @import("theme.zig").sameChoice;
+const theme_side = @import("surface_theme.zig");
 const ctx_mod = @import("context.zig");
 const Context = ctx_mod.Context;
 const ui = @import("ui.zig");
@@ -23,9 +25,17 @@ const pointer = @import("surface_pointer.zig");
 const frame_log_mod = @import("frame_log.zig");
 pub const FrameLog = frame_log_mod.FrameLog;
 pub const KeysReleased = struct { ctx: ?*anyopaque, func: *const fn (ctx: ?*anyopaque, s: *Surface) void };
+/// Called on the main thread when the display under a surface changes
+/// (`Surface.on_display_change`): it moved to another screen, or a
+/// screen's parameters changed (resolution, arrangement, HDR). The
+/// surface's `displayInfo` is already the new one.
+pub const DisplayChange = struct { ctx: ?*anyopaque, func: *const fn (ctx: ?*anyopaque, s: *Surface) void };
+const gpu = @import("gpu.zig");
+const display = @import("surface_display.zig");
 extern "c" fn getenv(name: [*:0]const u8) ?[*:0]const u8;
 const pacing = @import("pacing.zig");
 const link_pace = @import("surface_pacing.zig");
+const geometry = @import("surface_geometry.zig");
 pub const Surface = struct {
     gpa: std.mem.Allocator,
     window: *Window,
@@ -43,6 +53,8 @@ pub const Surface = struct {
     text_queue: textinput.Queue,
     size: types.Size = .{},
     scale: f32 = 2,
+    /// Of the backing pixels, how many the drawable has each way (`surface_geometry.zig`).
+    render_scale: f32 = 1,
     last_frame_time: f64 = 0,
     start_time: f64 = 0,
     tick_scheduled: bool = false,
@@ -82,6 +94,10 @@ pub const Surface = struct {
     before_encode: ?@import("gpu.zig").BeforeEncode = null,
     cursor_dirty: bool = false,
     theme_override: ?Theme = null,
+    /// The theme the view last picked (`c.theme_chosen`); null: the system's.
+    theme_chosen: ?Theme = null,
+    /// What the window's appearance was last set to.
+    applied_appearance: theme_side.Appearance = .unset,
     cached_theme: Theme = Theme.light,
     reduce_motion: bool = false,
     is_visible: bool = false,
@@ -106,6 +122,10 @@ pub const Surface = struct {
     /// Scrolling gathered for the link's next frame, and main's frame log.
     scroll: pacing.Scroll = .{},
     pacing_log: pacing.FrameLog = .{},
+    /// The display under the window as last read: each frame's `Context.display_info`.
+    display_info: gpu.DisplayInfo = .{},
+    /// The display under the window changed (`DisplayChange`).
+    on_display_change: ?DisplayChange = null,
     pub fn create(window: *Window, view: ui.View, theme_override: ?Theme) !*Surface {
         const gpa = window.app.gpa;
         const self = try gpa.create(Surface);
@@ -142,12 +162,15 @@ pub const Surface = struct {
         if (text.portable and !window.app.flags.hidden) self.text.enablePersistence(window.app.options.name);
         self.ctx = .init(gpa, &self.text);
         self.ctx.waker = .{ .ctx = self, .wake = thread_wake.fromContext };
+        // `keyUp:` reaches the view (surface_keys.zig).
+        self.ctx.key_up_supported = true;
         // Pictures go straight to the GPU before any view callback can run a frame.
-        self.text.images.sink = .{ .ctx = &self.renderer, .upload = @import("metal.zig").Renderer.uploadImage };
+        self.text.images.sink = .{ .ctx = &self.renderer, .upload = @import("metal.zig").Renderer.uploadImage, .reuse = @import("metal.zig").Renderer.reuseImages };
         self.refreshAppearance();
         if (getenv("NANOUI_FRAMES")) |raw| {
             const p = std.mem.span(raw);
             if (p.len > 0) self.frame_log = FrameLog.init(gpa, p) catch null;
+            if (self.frame_log) |*log| log.include_held = if (getenv("NANOUI_FRAMES_HELD")) |v| std.mem.eql(u8, std.mem.span(v), "1") else false;
         }
         self.pacing_log = .open();
         objc.setZig(nsview, self);
@@ -158,6 +181,7 @@ pub const Surface = struct {
         objc.msg(void, window.nswindow, "setContentView:", .{nsview});
         objc.msg(void, window.nswindow, "setAcceptsMouseMovedEvents:", .{objc.YES});
         _ = objc.msg(objc.BOOL, window.nswindow, "makeFirstResponder:", .{nsview});
+        @import("surface_keys.zig").watch(nsview);
         {
             const pool = objc.Pool.push();
             defer pool.pop();
@@ -171,7 +195,12 @@ pub const Surface = struct {
             self.reduce_motion = objc.msg(objc.BOOL, ws, "accessibilityDisplayShouldReduceMotion", .{});
             const center = objc.msg(objc.Object, ws, "notificationCenter", .{});
             objc.msg(void, center, "addObserver:selector:name:object:", .{ nsview, objc.sel("accessibilityChanged:"), objc.nsString("NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification"), @as(?objc.Object, null) });
+            // The display under the window: another screen, or its parameters.
+            const dc = objc.msg(objc.Object, objc.class("NSNotificationCenter"), "defaultCenter", .{});
+            objc.msg(void, dc, "addObserver:selector:name:object:", .{ nsview, objc.sel("nanouiDisplayChanged:"), objc.nsString("NSApplicationDidChangeScreenParametersNotification"), @as(?objc.Object, null) });
+            objc.msg(void, dc, "addObserver:selector:name:object:", .{ nsview, objc.sel("nanouiDisplayChanged:"), objc.nsString("NSWindowDidChangeScreenNotification"), window.nswindow });
         }
+        self.readDisplay();
         self.refreshAppearance();
         self.is_visible = objc.msg(objc.BOOL, window.nswindow, "isVisible", .{}) and (objc.msg(objc.NSUInteger, window.nswindow, "occlusionState", .{}) & 2 != 0);
         self.updateGeometry();
@@ -200,6 +229,8 @@ pub const Surface = struct {
             objc.setZig(self.nsview, null);
             const ws = objc.msg(objc.Object, objc.class("NSWorkspace"), "sharedWorkspace", .{});
             objc.msg(void, objc.msg(objc.Object, ws, "notificationCenter", .{}), "removeObserver:", .{self.nsview});
+            objc.msg(void, objc.msg(objc.Object, objc.class("NSNotificationCenter"), "defaultCenter", .{}), "removeObserver:", .{self.nsview});
+            @import("surface_keys.zig").unwatch(self.nsview);
             if (self.display_link) |link| {
                 if (objc.msg(objc.BOOL, link, "respondsToSelector:", .{objc.sel("setDelegate:")}))
                     objc.msg(void, link, "setDelegate:", .{@as(?objc.Object, null)});
@@ -238,33 +269,17 @@ pub const Surface = struct {
         return &self.frame_log.?;
     }
 
-    pub fn updateGeometry(self: *Surface) void {
-        const b = objc.msg(objc.CGRect, self.nsview, "bounds", .{});
-        self.size = .{ .w = @floatCast(b.size.width), .h = @floatCast(b.size.height) };
-        self.scale = @floatCast(objc.msg(f64, self.window.nswindow, "backingScaleFactor", .{}));
-        self.text.setScale(self.scale);
-        self.renderer.resize(self.size, self.scale);
-        self.geometry_changed = true;
-        self.updateMaxFps();
-    }
-
-    pub fn screenChanged(self: *Surface) void {
-        self.updateMaxFps();
-    }
-
+    pub const updateGeometry = geometry.update;
+    pub const screenChanged = geometry.screenChanged;
+    /// The drawable's share of the display's pixels (`Options.render_scale`).
+    pub const setRenderScale = geometry.setRenderScale;
     const updateMaxFps = link_pace.updateMaxFps;
     /// Caps the display link's pace at `fps` (0 lifts the cap).
     pub const setFpsCap = link_pace.setFpsCap;
 
-    pub fn refreshAppearance(self: *Surface) void {
-        const appearance = objc.msg(objc.Object, self.nsview, "effectiveAppearance", .{});
-        const name = objc.fromNSString(objc.msg(?objc.Object, appearance, "name", .{}));
-        self.cached_theme = if (std.mem.indexOf(u8, name, "Dark") != null) Theme.dark_theme else Theme.light;
-    }
-
-    fn theme(self: *Surface) Theme {
-        return self.theme_override orelse self.cached_theme;
-    }
+    pub const refreshAppearance = theme_side.refresh;
+    const theme = theme_side.theme;
+    const applyAppearance = theme_side.apply;
 
     /// The atlas texture the renderer samples: CoreText's, or the one
     /// nanoui's own text rasterized into memory, uploaded when it changed.
@@ -295,6 +310,12 @@ pub const Surface = struct {
         return t;
     }
 
+    /// The display under the window, and what it shows (`surface_display.zig`).
+    pub const setColour = display.setColour;
+    pub const displayInfo = display.displayInfo;
+    pub const readDisplay = display.readDisplay;
+    pub const displayChanged = display.displayChanged;
+
     pub fn frame(self: *Surface) void {
         if (self.in_frame or self.dead) return;
         self.renderer.given_drawable = null;
@@ -318,20 +339,35 @@ pub const Surface = struct {
         const fallback_dur = 1.0 / @as(f64, @max(60.0, self.max_fps));
         const dur: f64 = if (duration_in > 0) duration_in else fallback_dur;
         if (duration_in > 0) self.link_duration = duration_in;
-        const now = if (target_in > 0) @max(target_in, self.last_frame_time) else @max(cf.CACurrentMediaTime(), self.last_frame_time);
+        const wall_t = if (target_in <= 0 or self.frame_log != null) cf.CACurrentMediaTime() else 0;
+        const now = @max(if (target_in > 0) target_in else wall_t, self.last_frame_time);
         const dt: f32 = if (self.last_frame_time > 0) @floatCast(std.math.clamp(now - self.last_frame_time, 0, 0.5)) else @floatCast(dur);
         self.last_frame_time = now;
         self.frame_kind = kind;
         self.ctx.transparent_root = self.transparent;
         a11y.beforeFrame(self);
+        c.display_info = self.display_info;
+        c.surface_colour = self.renderer.colour;
         c.input.window_active = self.window.isFocused();
         c.window_focused = c.input.window_active;
         self.pacing_log.note(now);
         // What scrolling gathered since the last frame, applied at once.
         const dy = self.scroll.take();
         if (dy != 0 and !c.applyScroll(dy) and (c.wants_wheel or c.wheelAt())) c.input.scroll.y += dy;
-        const r = frame_mod.run(c, self.view, &self.text, &self.instances, self.size, self.scale, a11y.themed(self, self.theme()), dt, now - self.start_time);
+        self.applyAppearance();
+        // The theme the view picked last frame, and the one it picks now: a
+        // view that picks a theme has the frame built again with it in this
+        // same frame, so a change shows at once and the first frame is right.
+        var r = frame_mod.run(c, self.view, &self.text, &self.instances, self.size, self.scale, a11y.themed(self, self.theme()), dt, now - self.start_time);
+        // The view may close its window; teardown frees Window immediately.
         if (self.dead) return;
+        if (!sameChoice(self.theme_chosen, c.theme_chosen)) {
+            self.theme_chosen = c.theme_chosen;
+            self.applyAppearance();
+            r = frame_mod.run(c, self.view, &self.text, &self.instances, self.size, self.scale, a11y.themed(self, self.theme()), dt, now - self.start_time);
+        }
+        if (self.dead) return;
+        @import("../window_lights.zig").Lights.sync(self.window, c.traffic_lights, c.title_bar_height);
         a11y.afterFrame(self);
         @import("../play.zig").paint(self.gpa, &self.instances);
         self.frame_in_due = if (c.frame_in) |fi| now + @as(f64, fi) else 0;
@@ -346,22 +382,11 @@ pub const Surface = struct {
         self.geometry_changed = false;
         self.pending_sync = false;
         self.afterFocus();
-        if (!vis or self.renderer.given_drawable == null) {
-            self.retained_ready = vis and !c.animating and !c.changed and !r.hot_changed;
-            self.pending_sync = sync;
-            self.updateCursor();
-            if (vis) {
-                if (self.retained_ready) {
-                    if (self.display_link != null) {
-                        self.setRate(null);
-                        self.setPaced(true);
-                    } else self.scheduleTick();
-                } else self.requestFrame();
-            } else self.setPaced(false);
-            return;
-        }
-        const presented = self.presentFrame(now, target_in, dur, sync, .{
+        const record: frame_log_mod.Record = .{
             .t = now,
+            .wall_t = wall_t,
+            .target_t = if (kind == .input) 0 else target_in,
+            .passes = c.stats.passes,
             .kind = kind,
             .interval_ms = 0,
             .duration = dur,
@@ -377,7 +402,23 @@ pub const Surface = struct {
             .instances = c.stats.instances,
             .atlas_reset = false,
             .animating = c.animating,
-        });
+        };
+        if (!vis or self.renderer.given_drawable == null) {
+            if (vis) if (self.frame_log) |*log| log.appendHeld(record, c.frame);
+            self.retained_ready = vis and !c.animating and !c.changed and !r.hot_changed;
+            self.pending_sync = sync;
+            self.updateCursor();
+            if (vis) {
+                if (self.retained_ready) {
+                    if (self.display_link != null) {
+                        self.setRate(null);
+                        self.setPaced(true);
+                    } else self.scheduleTick();
+                } else self.requestFrame();
+            } else self.setPaced(false);
+            return;
+        }
+        const presented = self.presentFrame(now, target_in, dur, sync, record);
         self.updateCursor();
         if (!presented) return self.requestFrame();
         if (dy != 0) c.updateHot();
@@ -459,7 +500,6 @@ pub const Surface = struct {
         const atlas_reset = self.text.atlas.reset_during_frame or self.text.images.reset_during_frame;
         if (atlas_reset) self.renderer.waitIdle();
         self.renderer.syncImages(&self.text.images);
-        self.renderer.color_atlas_texture = if (text.portable) null else self.text.colorTexture();
         self.renderer.textures = c.textures.items;
         self.renderer.gradients = c.gradients.items;
         self.renderer.before_encode = self.before_encode;
@@ -471,10 +511,11 @@ pub const Surface = struct {
         var presented = true;
         if (self.frame_log) |*fl| {
             var rec = mut_rec;
+            rec.target_t = present_at;
             rec.interval_ms = if (fl.last_t > 0) @max(0, (now - fl.last_t) * 1000) else 0;
-            rec.sync = sync;
+            rec.build_id = c.frame;
             rec.atlas_reset = atlas_reset;
-            const idx = fl.append(rec);
+            const idx = fl.appendPending(rec);
             const ds = self.renderer.drawLogged(self.instances.items, self.atlasTexture(), self.size, clear, fl, idx);
             presented = ds.presented;
             if (presented) fl.setDraw(idx, ds.drawable_wait_ms, ds.encode_ms, ds.sync, ds.queued) else fl.dropLast();
@@ -510,22 +551,8 @@ pub const Surface = struct {
         } else self.scheduleTick();
     }
 
-    /// The display link's pace: the display's (null), or one frame every
-    /// `seconds`.
-    pub fn setRate(self: *Surface, seconds: ?f32) void {
-        const link = self.display_link orelse return;
-        const max_rate = @max(@as(f32, 60.0), self.max_fps);
-        const fps: f32 = if (seconds) |s| (if (s <= 1.0 / max_rate * 1.1) 0 else std.math.clamp(1 / @max(s, 0.001), 1, max_rate)) else 0;
-        if (fps == self.link_fps) return;
-        const faster = (fps == 0 and self.link_fps > 0) or (fps > self.link_fps and self.link_fps > 0);
-        if (fps == 0 and self.link_fps > 0) {
-            if (self.frame_log) |*fl| fl.last_t = 0;
-        }
-        self.link_fps = fps;
-        if (self.paced and faster) objc.msg(void, link, "setPaused:", .{objc.YES});
-        objc.msg(void, link, "setPreferredFrameRateRange:", .{pacing.range(fps, self.max_fps)});
-        if (self.paced and faster) objc.msg(void, link, "setPaused:", .{objc.NO});
-    }
+    pub const setRate = link_pace.setRate;
+    pub const setPaced = link_pace.setPaced;
 
     pub fn visible(self: *Surface) bool {
         if (!self.is_visible) {
@@ -536,14 +563,6 @@ pub const Surface = struct {
             }
         }
         return self.is_visible;
-    }
-
-    pub fn setPaced(self: *Surface, on: bool) void {
-        if (on) wake.watch(self);
-        if (self.paced == on) return;
-        self.paced = on;
-        if (!on and self.frame_log != null) self.frame_log.?.last_t = 0;
-        if (self.display_link) |link| objc.msg(void, link, "setPaused:", .{!on});
     }
 
     pub fn occlusionChanged(self: *Surface) void {

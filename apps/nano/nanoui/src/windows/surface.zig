@@ -17,6 +17,7 @@ const frame_mod = @import("../ui/frame.zig");
 const ctx_mod = @import("../ui/context.zig");
 const clock = @import("../ui/clock.zig");
 const Theme = @import("../ui/theme.zig").Theme;
+const sameChoice = @import("../ui/theme.zig").sameChoice;
 const Context = ctx_mod.Context;
 const Window = @import("window.zig").Window;
 const d3d = @import("d3d.zig");
@@ -24,7 +25,10 @@ const d3d11 = @import("../ui/d3d11.zig");
 const gpu_side = @import("surface_gpu.zig");
 const ime = @import("ime.zig");
 const keys = @import("surface_win_keys.zig");
+const mouse = @import("surface_win_mouse.zig");
+const pen_side = @import("surface_win_pen.zig");
 const pace_side = @import("surface_pace.zig");
+const display = @import("surface_display.zig");
 const vblank = @import("vblank.zig");
 const frame_log = @import("../ui/frame_log.zig");
 
@@ -33,6 +37,9 @@ pub const WM_FRAME = w.WM_APP + 1;
 const tick_timer = pace_side.tick_timer;
 /// A frame asked for later (`frameIn`).
 const later_timer: usize = 2;
+
+/// Called when the display under a window changes (`Surface.on_display_change`).
+pub const DisplayChange = struct { ctx: ?*anyopaque, func: *const fn (ctx: ?*anyopaque, s: *Surface) void };
 
 pub const Surface = struct {
     gpa: std.mem.Allocator,
@@ -70,6 +77,12 @@ pub const Surface = struct {
     shown_custom: ?*anyopaque = null,
     /// A UTF-16 high surrogate waiting for its other half.
     high: u16 = 0,
+    /// Alt was part of a gesture (a click, a combination the view took)
+    /// since it went down: its release must not open the window menu.
+    alt_used: bool = false,
+    /// The view took the last WM_SYSKEYDOWN: its WM_SYSCHAR is not a menu
+    /// mnemonic for DefWindowProc to beep at (surface_win_keys.zig).
+    sys_taken: bool = false,
     /// The IME's state for this window: a composition running, the guard that
     /// keeps a placement from echoing into a freeze, and the caret last told
     /// about. `ime.zig` says why each one exists.
@@ -86,6 +99,13 @@ pub const Surface = struct {
     /// Set when there is no Direct3D 11 renderer to draw with, so that the
     /// canvas is not kept trying.
     no_gpu: bool = false,
+    /// How many times a swap chain has been asked for and refused. A creation
+    /// that fails is retried by the next frame — that is what makes a material
+    /// switched off and on again come back — but a window that can never have
+    /// one must stop asking, or it retries at frame rate and fills the log with
+    /// the same line. Past the limit the window is left to the canvas and the
+    /// failure was already reported once.
+    chain_tries: u8 = 0,
     /// A size arrived that no frame has been built for yet.
     size_dirty: bool = false,
     /// The client area is being worked out again: the call that does it can
@@ -119,16 +139,34 @@ pub const Surface = struct {
     /// native views moved; here they move with the window's next paint.
     after_frame_ctx: ?*anyopaque = null,
     after_frame: ?*const fn (ctx: ?*anyopaque, s: *Surface) bool = null,
+    /// What the app asked the window to show (`setColour`), the display
+    /// under it as last read, the monitor it was on, and who is told when
+    /// that changes (`surface_display.zig`).
+    colour: gpu.SurfaceColour = .sdr_srgb,
+    /// Reconcile the swap chain with `colour` on the next GPU paint (cleared
+    /// once tried, so an SDR monitor does not retry `setExtended` every frame).
+    colour_dirty: bool = false,
+    display_info: gpu.DisplayInfo = .{},
+    monitor: ?*anyopaque = null,
+    on_display_change: ?DisplayChange = null,
+
+    pub const setColour = display.setColour;
+    pub const displayInfo = display.displayInfo;
 
     pub fn create(window: *Window, view: ui.View, theme_override: ?Theme) !*Surface {
         const gpa = window.app.gpa;
         const self = try gpa.create(Surface);
         self.* = .{ .gpa = gpa, .window = window, .text = .init(gpa), .ctx = undefined, .view = view, .theme_override = theme_override, .start_time = clock.now() };
         if (window.app.gui and !window.app.flags.hidden) self.text.enablePersistence(window.app.options.name);
+        // Text defaults to 2x, but the DPI update skips setScale at 96 DPI
+        // because the surface is already at 1x.
+        self.text.setScale(self.scale);
         self.ctx = .init(gpa, &self.text);
         self.ctx.input.window_active = window.isFocused();
+        // WM_KEYUP and WM_SYSKEYUP reach the view (surface_win_keys.zig).
+        self.ctx.key_up_supported = true;
         // No theme background under a transparent window's view.
-        self.ctx.transparent_root = window.transparent;
+        self.ctx.transparent_root = window.transparent or window.composition;
         // Diagnostics, off unless asked for: which presenter draws the frame,
         // how many threads draw it, and F12 dumping the canvas.
         self.no_d3d = envFlag("NANOUI_NO_D3D");
@@ -218,6 +256,21 @@ pub const Surface = struct {
     pub fn buildFrame(self: *Surface) void {
         if (self.size.w <= 0 or self.size.h <= 0) return;
         const c = &self.ctx;
+        // A backdrop's cover can change between frames (a slider), and it is
+        // the view's own background alpha, not the DWM's: read it per frame.
+        //
+        // Only a composition window can have its root vanish into the DWM's
+        // layer at all. Any other window paints the theme's background, so
+        // `transparent_root` false is what makes `root_alpha` moot — and both
+        // are set here, together, so they cannot drift.
+        c.transparent_root = self.window.transparent or self.window.composition;
+        // How much of the theme's own background sits over the DWM's material,
+        // 0 to 1: at 0 the material is the whole background, at 1 the window is
+        // an ordinary opaque surface. One number, one meaning — the window's
+        // own `opacity` does not enter it. A material window has no alpha of
+        // its own to give: the system draws the material, and the only thing
+        // this window can do is cover it with its own background.
+        c.root_alpha = if (self.window.backdrop.isMaterial()) self.window.backdrop_tint.opacity else 0;
         const now = clock.now();
         const raw_dt: f32 = if (self.last_frame_time > 0) @floatCast(@min(now - self.last_frame_time, 1.0)) else 1.0 / 60.0;
         const dt: f32 = if (self.last_frame_time > 0) @floatCast(@min(now - self.last_frame_time, 0.1)) else 1.0 / 60.0;
@@ -226,6 +279,8 @@ pub const Surface = struct {
         // view that picks a theme has the frame rebuilt with it in this same
         // frame, so a change shows at once and the first frame is right too.
         var drawn_theme = self.theme();
+        c.display_info = self.display_info;
+        c.surface_colour = display.shownColour(self);
         var r = frame_mod.run(c, self.view, &self.text, &self.instances, self.size, self.scale, drawn_theme, dt, now - self.start_time);
         if (!sameChoice(self.theme_chosen, c.theme_chosen)) {
             self.theme_chosen = c.theme_chosen;
@@ -259,13 +314,6 @@ pub const Surface = struct {
             self.trace("later timer {d} ms", .{@as(u32, @intFromFloat(@max(1, s * 1000)))});
         };
         self.trace("built: {d:.0}x{d:.0} scale {d:.2}, {d} draws, anim={} hot={} in={?d:.2} ticking={}", .{ self.size.w, self.size.h, self.scale, self.instances.items.len, c.animating, r.hot_changed, c.frame_in, self.ticking });
-    }
-
-    /// Whether two theme choices pick the same theme (both null: the system's).
-    fn sameChoice(a: ?Theme, b: ?Theme) bool {
-        const an = a orelse return b == null;
-        const bn = b orelse return false;
-        return std.meta.eql(an, bn);
     }
 
     /// The frame log, recording from now on (`NANOUI_FRAMES` opens one
@@ -315,13 +363,11 @@ pub const Surface = struct {
     /// The window's client size and DPI, read into the surface (`client_size.zig`).
     pub const updateSize = @import("client_size.zig").updateSize;
 
-    fn setMouse(self: *Surface, lp: w.LPARAM) void {
+    pub fn setMouse(self: *Surface, lp: w.LPARAM) void {
         const x: i16 = @truncate(lp);
         const y: i16 = @truncate(lp >> 16);
         self.ctx.input.mouse = .{ .x = @as(f32, @floatFromInt(x)) / self.scale, .y = @as(f32, @floatFromInt(y)) / self.scale };
-        self.ctx.input.shift = w.GetKeyState(0x10) < 0;
-        self.ctx.input.cmd = false;
-        self.ctx.input.ctrl = w.GetKeyState(0x11) < 0;
+        keys.readMods(self);
     }
 
     /// The window procedure's part for native UI; null for messages it
@@ -332,12 +378,18 @@ pub const Surface = struct {
             w.WM_ERASEBKGND => return 1,
             w.WM_SETFOCUS, w.WM_KILLFOCUS, w.WM_ACTIVATEAPP => {
                 self.ctx.input.window_active = if (msg == w.WM_ACTIVATEAPP) wp != 0 and self.window.isFocused() else msg == w.WM_SETFOCUS;
+                if (self.ctx.input.window_active) keys.readMods(self) else keys.releaseKeys(self);
                 self.frame();
+            },
+            w.WM_ENTERMENULOOP, w.WM_CANCELMODE => {
+                keys.releaseKeys(self);
+                self.frame();
+                return null;
             },
             w.WM_SHOWWINDOW => if (wp != 0) self.requestFrame(),
             w.WM_DISPLAYCHANGE => {
                 pace_side.updateOutput(self);
-                self.requestFrame();
+                display.displayChanged(self, h, false);
             },
             w.WM_SETTINGCHANGE => {
                 // The system's appearance may have changed under
@@ -363,6 +415,7 @@ pub const Surface = struct {
                 // One left at the old monitor's would never be painted again,
                 // and a move is not always a resize: read it here too.
                 pace_side.updateOutput(self);
+                display.displayChanged(self, h, true);
                 if (w.IsIconic(h) == 0 and self.updateSize(h)) {
                     self.size_dirty = true;
                     _ = w.InvalidateRect(h, null, 0);
@@ -380,6 +433,18 @@ pub const Surface = struct {
                 // for it, leaving the window showing that until a resize sized
                 // it back. The size it had stands, and the restore's WM_SIZE
                 // (or the paint's own read) picks up the real one again.
+                // A size arriving during the modal loop is a resize, not the
+                // move that opened it: the presenter defers its swap chain to
+                // the loop's end and drops vsync for the duration.
+                //
+                // `dragging` is the whole condition, and it has to be: the
+                // modal loop is the only thing that ends a resize, and a
+                // `WM_SIZE` from anywhere else — a maximise, a `SetWindowPos`,
+                // a restore — never enters one. Setting the flag outside the
+                // loop left it raised for good, which deferred `ResizeBuffers`
+                // forever and kept vsync off: the stretched last frame is the
+                // trail that followed the window.
+                if (self.presenter) |*p| p.resizing = d3d.deferResize(self.dragging);
                 if (w.IsIconic(h) == 0) _ = self.updateSize(h);
                 self.trace("WM_SIZE wp={d}: {d:.0}x{d:.0} at {d:.2}", .{ wp, self.size.w, self.size.h, self.scale });
                 if (self.last_frame_time == 0) {
@@ -388,7 +453,13 @@ pub const Surface = struct {
                 } else {
                     self.size_dirty = true;
                     // A transparent window gets no WM_PAINT to build it in.
-                    if (self.window.transparent) self.requestFrame() else if (self.hwnd()) |hh| _ = w.InvalidateRect(hh, null, 0);
+                    // A window with no redirection surface gets no `WM_PAINT`
+                    // worth having: `InvalidateRect` marks a surface that is not
+                    // there, so the frame would never be drawn. It is the
+                    // window's way of presenting that decides this, not the
+                    // material — a composition window without one still has
+                    // nowhere for GDI to put a frame.
+                    if (self.window.transparent or self.window.composition) self.requestFrame() else if (self.hwnd()) |hh| _ = w.InvalidateRect(hh, null, 0);
                 }
             },
             // A drag resize begins and ends: between them frames present at
@@ -399,11 +470,11 @@ pub const Surface = struct {
                 // begin before the first frame made one.
                 const begin = msg == w.WM_ENTERSIZEMOVE;
                 self.dragging = begin;
-                if (self.presenter) |*p| {
-                    p.resizing = begin;
-                    // The size the drag ended on, in one ResizeBuffers.
-                    if (!begin) p.endResize();
-                }
+                // `WM_ENTERSIZEMOVE` covers a move as well as a resize, and
+                // only a resize should turn vsync off and defer the swap
+                // chain: a move reshapes nothing. `WM_SIZE` is what tells the
+                // two apart, so it is there that the presenter is told.
+                if (self.presenter) |*p| if (!begin) p.endResize();
                 if (!begin) self.requestFrame();
             },
             w.WM_TIMER => if (wp == later_timer) {
@@ -422,7 +493,10 @@ pub const Surface = struct {
                 self.setCursor();
                 return 1;
             },
+            // A pen's pressure and tilt, before the mouse message it becomes.
+            pen_side.WM_POINTERUPDATE, pen_side.WM_POINTERDOWN, pen_side.WM_POINTERUP, pen_side.WM_POINTERENTER, pen_side.WM_POINTERLEAVE => return pen_side.pointerMessage(self, msg, wp),
             w.WM_MOUSEMOVE => {
+                pen_side.mouseMessage(self);
                 if (!self.tracking) {
                     var t: w.TRACKMOUSEEVENT = .{ .dwFlags = 2, .hwndTrack = h };
                     _ = w.TrackMouseEvent(&t);
@@ -448,37 +522,17 @@ pub const Surface = struct {
                     self.frame();
                 }
             },
-            w.WM_LBUTTONDOWN, w.WM_LBUTTONDBLCLK => {
-                self.setMouse(lp);
-                self.ctx.input.click_count = if (msg == w.WM_LBUTTONDBLCLK) 2 else 1;
-                self.ctx.updateHot();
-                // A borderless window's drag handle (`window_drag`): the press
-                // belongs to the system's move loop, the way macOS hands the
-                // event to `performWindowDragWithEvent`. A double click zooms.
-                if (self.ctx.startsWindowDrag()) {
-                    if (msg == w.WM_LBUTTONDBLCLK) {
-                        self.window.zoom();
-                    } else {
-                        _ = w.ReleaseCapture();
-                        _ = w.SendMessageW(h, w.WM_NCLBUTTONDOWN, w.HTCAPTION, 0);
-                    }
-                    return 0;
-                }
-                _ = w.SetCapture(h);
-                self.ctx.pointerDown();
-                self.frame();
+            // The buttons, and the capture lost mid-press: `surface_win_mouse.zig`.
+            w.WM_LBUTTONDOWN, w.WM_LBUTTONDBLCLK, w.WM_LBUTTONUP, w.WM_RBUTTONDOWN, w.WM_RBUTTONDBLCLK, w.WM_RBUTTONUP, w.WM_MBUTTONDOWN, w.WM_MBUTTONDBLCLK, w.WM_MBUTTONUP => {
+                pen_side.mouseMessage(self);
+                return mouse.message(self, h, msg, wp, lp);
             },
-            w.WM_LBUTTONUP => {
-                _ = w.ReleaseCapture();
-                self.setMouse(lp);
-                self.ctx.updateHot();
-                self.ctx.pointerUp();
-                self.frame();
-            },
+            w.WM_CAPTURECHANGED => return mouse.message(self, h, msg, wp, lp),
             w.WM_MOUSEWHEEL => {
                 var p: w.POINT = .{ .x = @as(i16, @truncate(lp)), .y = @as(i16, @truncate(lp >> 16)) };
                 _ = w.ScreenToClient(h, &p);
                 self.ctx.input.mouse = .{ .x = @as(f32, @floatFromInt(p.x)) / self.scale, .y = @as(f32, @floatFromInt(p.y)) / self.scale };
+                keys.readMods(self);
                 const notches: f32 = @as(f32, @floatFromInt(@as(i16, @truncate(@as(isize, @bitCast(wp)) >> 16)))) / 120;
                 const delta = notches * 48;
                 // Turns between two refreshes are one frame: a scroll box's
@@ -497,32 +551,26 @@ pub const Surface = struct {
                 var p: w.POINT = .{ .x = @as(i16, @truncate(lp)), .y = @as(i16, @truncate(lp >> 16)) };
                 _ = w.ScreenToClient(h, &p);
                 self.ctx.input.mouse = .{ .x = @as(f32, @floatFromInt(p.x)) / self.scale, .y = @as(f32, @floatFromInt(p.y)) / self.scale };
+                keys.readMods(self);
                 const notches: f32 = @as(f32, @floatFromInt(@as(i16, @truncate(@as(isize, @bitCast(wp)) >> 16)))) / 120;
                 self.ctx.input.scroll.x += notches * 48;
                 pace_side.onInput(self);
             },
-            w.WM_KEYDOWN, w.WM_SYSKEYDOWN => {
+            w.WM_KEYDOWN, w.WM_SYSKEYDOWN, w.WM_KEYUP, w.WM_SYSKEYUP, w.WM_SYSCHAR => {
                 // F12, with NANOUI_DUMP set: what the canvas holds, and what
                 // drawing the same frame whole makes of it.
-                if (wp == 0x7B and self.dump_enabled) {
+                if (msg == w.WM_KEYDOWN and wp == 0x7B and self.dump_enabled) {
                     gpu_side.verify(self);
                     return 0;
                 }
-                // Composing: the keys belong to the input method — its caret,
-                // its candidates, Return to commit. Handling them here as well
-                // makes Return commit and insert a newline at the same time.
-                // A *system* key is another matter: Alt+F4 and its friends must
-                // keep working, so they go to the default handling.
-                if (self.ime.composing) return if (msg == w.WM_SYSKEYDOWN) null else 0;
-                if (keys.keyDown(self, @intCast(wp))) {
-                    // An arrow key or a delete moved the caret: the IME's windows
-                    // follow it, outside `frame` where its callbacks re-enter.
-                    if (self.ctx.focused_text != null) ime.follow(h, &self.ctx, self.scale, &self.ime);
-                    return 0;
-                }
-                return null;
+                return keys.message(self, h, msg, wp, lp);
             },
-            w.WM_CHAR, w.WM_IME_CHAR => ime.char(self, @truncate(wp)),
+            w.WM_CHAR, w.WM_IME_CHAR => {
+                // A held key's characters repeat too (bit 30, as WM_KEYDOWN's).
+                self.ctx.input.repeat = msg == w.WM_CHAR and keys.names.isRepeat(lp);
+                ime.char(self, @truncate(wp));
+                self.ctx.input.repeat = false;
+            },
             // The input method and its windows: `ime.zig` has the lot.
             else => if (ime.handle(self, h, msg, wp, lp)) |r| return r else return null,
         }

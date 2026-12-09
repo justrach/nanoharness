@@ -48,25 +48,73 @@ pub const Api = struct {
     jsc_value_to_string: *const fn (value: Obj) callconv(.c) ?[*:0]u8,
 };
 
+/// Optional request-building & policy APIs (`PageRequest` headers + cross-origin redirect stripping).
+pub const RequestApi = struct {
+    webkit_uri_request_new: *const fn (uri: Str) callconv(.c) Obj,
+    webkit_uri_request_get_uri: *const fn (request: Obj) callconv(.c) OptStr,
+    webkit_uri_request_get_http_headers: *const fn (request: Obj) callconv(.c) ?Obj,
+    webkit_web_view_load_request: *const fn (view: Obj, request: Obj) callconv(.c) void,
+    webkit_navigation_policy_decision_get_navigation_action: *const fn (decision: Obj) callconv(.c) ?Obj,
+    webkit_navigation_action_get_request: *const fn (action: Obj) callconv(.c) ?Obj,
+    webkit_policy_decision_ignore: *const fn (decision: Obj) callconv(.c) void,
+    soup_message_headers_replace: *const fn (hdrs: Obj, name: Str, value: Str) callconv(.c) void,
+};
+
 /// WebKitGTK 6.0's own: the profile is a network session.
 pub const Api6 = struct {
     webkit_web_context_new: *const fn () callconv(.c) Obj,
     webkit_network_session_new: *const fn (data: Str, cache: Str) callconv(.c) Obj,
-    webkit_network_session_new_ephemeral: *const fn () callconv(.c) Obj,
+    webkit_network_session_new_ephemeral: *const fn () callconv(.c) ?Obj,
 };
 
 /// WebKitGTK 4.x's own: the profile is a data manager, and script messages
 /// arrive wrapped.
 pub const Api4x = struct {
-    webkit_web_context_new_with_website_data_manager: *const fn (manager: Obj) callconv(.c) Obj,
+    webkit_web_context_new_with_website_data_manager: *const fn (manager: Obj) callconv(.c) ?Obj,
     webkit_website_data_manager_get_type: *const fn () callconv(.c) usize,
-    webkit_website_data_manager_new_ephemeral: *const fn () callconv(.c) Obj,
+    webkit_website_data_manager_new_ephemeral: *const fn () callconv(.c) ?Obj,
     webkit_javascript_result_get_js_value: *const fn (result: Obj) callconv(.c) Obj,
+};
+
+/// Host-controlled downloads (`PageOptions.download`, `page_download.zig`):
+/// the same in 4.x and 6.0, where 2.40 made `decide-destination` answerable
+/// later and `webkit_download_set_destination` take an absolute path in both.
+/// Only `download-started`'s source differs: the view's web context in 4.x,
+/// its network session in 6.0 (`DownloadSource6`).
+pub const DownloadApi = struct {
+    webkit_web_view_get_context: *const fn (view: Obj) callconv(.c) ?Obj,
+    webkit_download_get_web_view: *const fn (download: Obj) callconv(.c) ?Obj,
+    webkit_download_get_request: *const fn (download: Obj) callconv(.c) ?Obj,
+    webkit_download_get_response: *const fn (download: Obj) callconv(.c) ?Obj,
+    webkit_download_set_destination: *const fn (download: Obj, destination: Str) callconv(.c) void,
+    webkit_download_set_allow_overwrite: *const fn (download: Obj, allowed: c_int) callconv(.c) void,
+    webkit_download_cancel: *const fn (download: Obj) callconv(.c) void,
+    webkit_uri_request_get_uri: *const fn (request: Obj) callconv(.c) OptStr,
+    webkit_uri_response_get_uri: *const fn (response: Obj) callconv(.c) OptStr,
+    webkit_uri_response_get_suggested_filename: *const fn (response: Obj) callconv(.c) OptStr,
+    webkit_uri_response_get_mime_type: *const fn (response: Obj) callconv(.c) OptStr,
+    webkit_uri_response_get_content_length: *const fn (response: Obj) callconv(.c) u64,
+    webkit_uri_response_get_http_headers: *const fn (response: Obj) callconv(.c) ?Obj,
+    soup_message_headers_get_one: *const fn (headers: Obj, name: Str) callconv(.c) OptStr,
+    g_quark_try_string: *const fn (name: Str) callconv(.c) u32,
+    webkit_response_policy_decision_get_response: *const fn (decision: Obj) callconv(.c) ?Obj,
+    webkit_response_policy_decision_is_mime_type_supported: *const fn (decision: Obj) callconv(.c) c_int,
+    webkit_response_policy_decision_is_main_frame_main_resource: *const fn (decision: Obj) callconv(.c) c_int,
+    webkit_policy_decision_download: *const fn (decision: Obj) callconv(.c) void,
+};
+
+pub const DownloadSource6 = struct {
+    webkit_web_view_get_network_session: *const fn (view: Obj) callconv(.c) ?Obj,
 };
 
 pub var api: Api = undefined;
 pub var v6: Api6 = undefined;
 pub var v4x: Api4x = undefined;
+pub var req_api: RequestApi = undefined;
+pub var has_request_api = false;
+pub var dl_api: DownloadApi = undefined;
+pub var dl6: DownloadSource6 = undefined;
+pub var has_download_api = false;
 /// WebKitGTK 6.0 is loaded (else 4.1 or 4.0).
 pub var six = false;
 /// 6.0 is here, and bubblewrap can't run for it (`sandboxFails`).
@@ -132,7 +180,7 @@ pub fn refuses(file: [*:0]const u8) bool {
 }
 
 fn open(name: [*:0]const u8) ?*anyopaque {
-    return std.c.dlopen(name, .{ .NOW = true });
+    return std.c.dlopen(name, .{ .LAZY = true });
 }
 
 /// Loads the WebKitGTK of the GTK that is loaded; false when there is none,
@@ -153,13 +201,25 @@ pub fn load() bool {
         }
         if (!table(Api, lib, &api) or !table(Api6, lib, &v6)) return false;
         six = true;
+        has_request_api = optionalTable(RequestApi, lib, &req_api);
+        has_download_api = optionalTable(DownloadApi, lib, &dl_api) and optionalTable(DownloadSource6, lib, &dl6);
     } else {
         const lib = for (names4x) |n| {
             if (open(n)) |l| break l;
         } else return false;
         if (!table(Api, lib, &api) or !table(Api4x, lib, &v4x)) return false;
+        has_request_api = optionalTable(RequestApi, lib, &req_api);
+        has_download_api = optionalTable(DownloadApi, lib, &dl_api);
     }
     state = .loaded;
+    return true;
+}
+
+fn optionalTable(comptime T: type, lib: *anyopaque, out: *T) bool {
+    inline for (@typeInfo(T).@"struct".field_names) |name| {
+        const sym = std.c.dlsym(lib, name) orelse std.c.dlsym(null, name) orelse return false;
+        @field(out.*, name) = @ptrCast(@alignCast(sym));
+    }
     return true;
 }
 

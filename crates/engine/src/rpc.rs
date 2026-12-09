@@ -308,7 +308,28 @@ impl RpcService for RelayRpc {
             }
         }
         if verdict == harness_rpc::RelayAdmit::Allow {
-            return self.inner.handle(method, params).await;
+            let reply = self.inner.handle(method, params).await?;
+            if method != methods::GET_REMOTE_CONTROL {
+                return Ok(reply);
+            }
+            // #379: a phone asks before it lets a prompt go. The inner handler
+            // never sees `relayDeviceId` (stripped above), so the caller's part
+            // of the answer is added here, from the same `approved` admission
+            // uses. A request naming no device, and local IPC, keep the inner
+            // reply as it is.
+            let status = harness_rpc::relay_remote_control_status(
+                self.registry.remote_control(),
+                &caller,
+                approved,
+            );
+            let Some(device_allowed) = status.device_allowed else {
+                return Ok(reply);
+            };
+            let mut value = reply.into_value()?;
+            if let Some(obj) = value.as_object_mut() {
+                obj.insert("deviceAllowed".into(), device_allowed.into());
+            }
+            return RpcReply::value(&value);
         }
         let caller_class = if !identified {
             "unidentified"
