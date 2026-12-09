@@ -110,8 +110,12 @@ struct ArchivedSection: View {
         .listRowSeparator(.hidden)
         .listRowInsets(Self.rowInsets)
         .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-            Button {
-                withAnimation(Motion.resort) {
+            // The unarchived row moves up into the active list. A resort
+            // animation left a second copy of the title beside it; the
+            // destructive role left the shelf drawn under it, so neither
+            // (#453, SwipeRemoval).
+            Button(role: SwipeRemoval.role(for: .movesUp)) {
+                SwipeRemoval.perform {
                     model.unarchive(chatId: chat.id)
                 }
             } label: {
@@ -120,7 +124,7 @@ struct ArchivedSection: View {
             .tint(Theme.surfaceRaised)
         }
         .swipeActions(edge: .leading, allowsFullSwipe: true) {
-            hideButton(chat)
+            hideButton(chat, swipe: true)
         }
         .contextMenu {
             Button("Unarchive", systemImage: "arrow.up.bin") {
@@ -133,15 +137,36 @@ struct ArchivedSection: View {
     }
 
     /// Hide from this shelf (desktop Chat history's Hide): the session stays
-    /// archived on every device, and search still finds it.
-    private func hideButton(_ chat: Chat) -> some View {
-        Button {
-            withAnimation(Motion.resort) { model.hideArchived(chatId: chat.id) }
+    /// archived on every device, and search still finds it. From a swipe the
+    /// change leaves the row's exit to the swipe (#453, SwipeRemoval); during
+    /// a search the hidden row stays listed, so it takes no destructive role.
+    private func hideButton(_ chat: Chat, swipe: Bool = false) -> some View {
+        Button(role: swipe ? SwipeRemoval.role(for: hideRemovesRow(chat) ? .leaves : .mayStay) : nil) {
+            if swipe {
+                SwipeRemoval.perform { model.hideArchived(chatId: chat.id) }
+            } else {
+                withAnimation(Motion.resort) { model.hideArchived(chatId: chat.id) }
+            }
         } label: {
             Label("Hide", systemImage: "eye.slash")
         }
         .tint(Theme.textMuted)
         .accessibilityIdentifier("archived-hide")
+    }
+
+    /// Whether hiding `chat` takes it off the shelf as it is filtered now.
+    private func hideRemovesRow(_ chat: Chat) -> Bool {
+        Self.hideRemovesRow(chat, hidden: model.hiddenArchivedIds, query: query,
+                            names: model.homeFilterNames)
+    }
+
+    /// The shelf's own filter decides: hiding removes the row unless a
+    /// search, which still surfaces hidden sessions, keeps it listed.
+    static func hideRemovesRow(_ chat: Chat, hidden: Set<String>, query: String,
+                               names: (Chat) -> HomeFilter.Names) -> Bool {
+        let before = HomeFilter.archivedShelf([chat], hidden: hidden, query: query, names: names)
+        let after = HomeFilter.archivedShelf([chat], hidden: hidden.union([chat.id]), query: query, names: names)
+        return !before.isEmpty && after.isEmpty
     }
 
     private func showMore(remaining: Int) -> some View {

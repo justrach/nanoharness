@@ -4,8 +4,8 @@ import XCTest
 
 @MainActor
 final class ComposerEditorTests: XCTestCase {
-    func testSendingMarkedTextClearsNativeStorageWithoutLosingFocusOrNextDraft() async {
-        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first!
+    func testSendingMarkedTextClearsNativeStorageWithoutLosingFocusOrNextDraft() async throws {
+        let scene = try await TestWindowScene.connected()
         let window = UIWindow(windowScene: scene)
         let host = UIViewController()
         window.rootViewController = host

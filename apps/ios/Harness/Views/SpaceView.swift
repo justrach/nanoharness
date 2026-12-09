@@ -31,8 +31,12 @@ struct SpaceView: View {
                 .listRowInsets(EdgeInsets(top: 1, leading: 12, bottom: 1, trailing: 12))
                 .sessionPinAction(chat: chat, model: model)
                 .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                    Button {
-                        withAnimation(Motion.resort) {
+                    // Archive always takes the row out of this list (into the
+                    // shelf below), so List animates its exit; a resort
+                    // animation on top drew the outgoing title over the next
+                    // one (#451, SwipeRemoval).
+                    Button(role: SwipeRemoval.role(for: .leaves)) {
+                        SwipeRemoval.perform {
                             model.archive(chatId: chat.id)
                         }
                     } label: {

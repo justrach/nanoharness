@@ -38,7 +38,8 @@ use harness_doc::{
     COMMAND_DEFAULT_TTL_MS, CommandBasedOn, CommandDisposition, DocError, EvaluationContext,
     MessagePart, MessageRole, MessageStatus, QueueDeliveryGate, QueuedMessage, SessionCommandEntry,
     SessionCommandKind, SessionCommandPayload, SessionCommandStatus, SessionDoc,
-    SessionMessageEntry, evaluate_command, join_continuation_entries_shared,
+    SessionMessageEntry, evaluate_command, interrupt_target_is_past,
+    join_continuation_entries_shared,
 };
 use harness_proto::{
     ConversationSourceContext, HarnessId, TurnOrigin, UserInputAnswer, UserInputQuestion,
@@ -5306,7 +5307,13 @@ impl DocHost {
         let current_turn_id = (entry.kind() == SessionCommandKind::Interrupt)
             .then(|| handle.doc.last_entry_id())
             .flatten();
-        let turn_is_past = |turn_id: &str| handle.doc.has_entry_id(turn_id);
+        let running_turn = current_turn_id
+            .is_some()
+            .then(|| sessions.in_flight_turn_first_entry(&handle.chat_id))
+            .flatten();
+        let turn_is_past = |turn_id: &str| {
+            interrupt_target_is_past(handle.doc.entry_ids_rev(), turn_id, running_turn.as_deref())
+        };
         let is_processed = |id: &str| self.inner.store.is_processed(id).unwrap_or(false);
         let disposition = evaluate_command(
             &entry,
@@ -5715,7 +5722,20 @@ impl DocHost {
             let current_turn_id = (entry.kind() == SessionCommandKind::Interrupt)
                 .then(|| handle.doc.last_entry_id())
                 .flatten();
-            let turn_is_past = |turn_id: &str| handle.doc.has_entry_id(turn_id);
+            // A row is past only if it is older than the turn still running
+            // (or nothing runs): the turn a Stop targets keeps adding rows
+            // after the one the composer stamped (#433).
+            let running_turn = current_turn_id
+                .is_some()
+                .then(|| sessions.in_flight_turn_first_entry(&handle.chat_id))
+                .flatten();
+            let turn_is_past = |turn_id: &str| {
+                interrupt_target_is_past(
+                    handle.doc.entry_ids_rev(),
+                    turn_id,
+                    running_turn.as_deref(),
+                )
+            };
             let disposition = evaluate_command(
                 &entry,
                 &EvaluationContext {
