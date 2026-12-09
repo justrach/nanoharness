@@ -142,16 +142,18 @@ struct TranscriptView: View {
 
     /// The chat's own agent and model are stored, and no turn is running: resuming never falls
     /// back to a default model.
-    private var canResume: Bool { chat?.config?.model != nil && !runLive }
+    /// While the chat's host has remote control off (#379) Resume isn't offered: the composer's
+    /// notice says why.
+    private var canResume: Bool { chat?.config?.model != nil && !runLive && store.remoteControlGate.maySubmit }
 
     /// Resume conversation: a new turn in this chat with its own agent and model, from its
     /// existing session. The failed prompt and finished tools are not replayed, and the composer's
     /// draft and attachments are untouched.
     private func resume(_ key: String, provider: AgentReauthProvider = .chatGPTNew) -> Bool {
-        guard let chat, chat.config?.model != nil, !runLive,
-              ReauthOutcomes.shared.claimResume(key) else { return false }
-        store.sendRun(prompt: ReauthCopy.resumePrompt(for: provider), chat: chat)
-        return true
+        guard let chat, chat.config?.model != nil, !runLive else { return false }
+        return ReauthOutcomes.shared.resume(key) {
+            store.sendRun(prompt: ReauthCopy.resumePrompt(for: provider), chat: chat)
+        }
     }
 
     /// Retry under a typed run error: a new turn in this chat with its own agent and model, sending
@@ -159,8 +161,9 @@ struct TranscriptView: View {
     /// untouched. The desktop does the same (app_run_retry.zig).
     private func retry(_ rowID: String, _ errorClass: RunErrorClass) {
         guard let chat, canResume, !retriedRows.contains(rowID) else { return }
+        // A send the chat refused (its host's remote control is off, #379) leaves Retry offered.
+        guard store.sendRun(prompt: errorClass.retryPrompt, chat: chat) else { return }
         retriedRows.insert(rowID)
-        store.sendRun(prompt: errorClass.retryPrompt, chat: chat)
     }
 
     @ViewBuilder

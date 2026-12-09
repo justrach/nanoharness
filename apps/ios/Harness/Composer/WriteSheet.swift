@@ -323,6 +323,9 @@ struct WriteSheet<Chips: View>: View {
     @Bindable var attachmentDraft: AttachmentDraft
     var sendLabel = "Send message"
     var busy = false
+    /// The chat's host would park the prompt (#379): Send stays off, the text stays.
+    var sendBlocked = false
+    var sendHint: String? = nil
     var onSend: () -> Void
     var onPasteImages: (([Data]) -> Void)?
     @Binding var pickerItems: [PickedPhoto]
@@ -423,7 +426,7 @@ struct WriteSheet<Chips: View>: View {
     }
 
     private var sendButton: some View {
-        let enabled = hasContent && !busy
+        let enabled = hasContent && !busy && !sendBlocked
         return Button {
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
             onSend()
@@ -443,6 +446,7 @@ struct WriteSheet<Chips: View>: View {
         .buttonStyle(.plain)
         .disabled(!enabled)
         .accessibilityLabel(sendLabel)
+        .accessibilityHint(sendBlocked ? (sendHint ?? "") : "")
         .accessibilityIdentifier("write-send")
     }
 }

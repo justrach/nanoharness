@@ -93,7 +93,7 @@ struct VoiceSessionSheet: View {
                 )
             }
             await manager.start(entries: store.entries, runLive: runLive) { prompt in
-                store.sendRun(prompt: prompt, chat: chat)
+                VoicePrompt.send(prompt, store: store, chat: chat, manager: manager)
             }
         }
         .onChange(of: store.revision) { _, _ in
@@ -228,7 +228,7 @@ struct VoiceSessionSheet: View {
                             )
                         }
                         await manager.start(entries: store.entries, runLive: runLive) { prompt in
-                            store.sendRun(prompt: prompt, chat: chat)
+                            VoicePrompt.send(prompt, store: store, chat: chat, manager: manager)
                         }
                     }
                 } label: {
@@ -473,5 +473,17 @@ private struct VoiceOrbView: View {
         case .error: return "exclamationmark.triangle.fill"
         case .idle, .requestingPermission: return "waveform"
         }
+    }
+}
+
+/// Voice Mode's send. A prompt the store refuses (the host's remote control is
+/// off, #379) ends the take with the reason instead of waiting for a reply
+/// that will never come.
+enum VoicePrompt {
+    @MainActor
+    static func send(_ prompt: String, store: SessionStore, chat: Chat, manager: SessionVoiceManager) {
+        guard !store.sendRun(prompt: prompt, chat: chat) else { return }
+        manager.promptRefused(store.remoteControlGate.refusal
+            ?? "This prompt wasn't sent. Close Voice Mode and try again from the composer.")
     }
 }
