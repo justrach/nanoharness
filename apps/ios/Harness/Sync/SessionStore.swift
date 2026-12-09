@@ -33,6 +33,9 @@ struct PendingSend {
     let text: String
     let at: Int64
     var started: Int64
+    /// Names of this send's images whose bytes are no longer on the phone
+    /// (#430, #435): the row says so and offers no Retry.
+    var missingImages: [String] = []
 }
 
 @MainActor
@@ -1106,12 +1109,16 @@ final class SessionStore {
     /// the online bus). The host defers the command until every ref's bytes
     /// land, then rewrites the refs to absolute paths at dispatch. An image
     /// send no longer dies with a dead link.
+    ///
+    /// Returns what the composer does next (#430): a failed stash save
+    /// queues nothing and keeps the draft (`PendingImageSends.decision`).
+    @discardableResult
     func sendWithTransfers(prompt: String, chat: Chat, live: Bool,
                            transfers: [AttachmentTransfer],
-                           worktree: WorktreeSpec? = nil) {
+                           worktree: WorktreeSpec? = nil) -> ImageSendDecision {
         // A closed gate refuses before any bytes are stashed or escorted:
         // nothing would ever claim them.
-        guard remoteControlGate.maySubmit else { return }
+        guard remoteControlGate.maySubmit else { return .refused }
         // Stash bytes FIRST — before anything references them — so escorts
         // survive a relaunch and retries can re-derive their transfers.
         for transfer in transfers {
@@ -1125,6 +1132,7 @@ final class SessionStore {
             sendRun(prompt: content, chat: chat, attachments: refs, worktree: worktree)
         }
         spawnEscort(transfers: transfers)
+        return .sent // STUB: always reports sent (#430)
     }
 
     func sendInterrupt() {

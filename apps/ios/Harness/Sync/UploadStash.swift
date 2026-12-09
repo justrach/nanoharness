@@ -41,8 +41,44 @@ enum UploadStash {
         return directory.appendingPathComponent("\(safe).bin")
     }
 
+    /// Where an upload's bytes live (`<uploadId>.bin`, unchanged since
+    /// before manifests, so an older build still finds them).
+    static func bytesURL(uploadId: String) -> URL { url(uploadId: uploadId) }
+
+    /// Where an upload's manifest lives (`<uploadId>.json`, see
+    /// `StashManifest`).
+    static func manifestURL(uploadId: String) -> URL {
+        url(uploadId: uploadId).deletingPathExtension().appendingPathExtension("json")
+    }
+
+    /// Test seam: replaces the file write (disk full, a failure on the n-th
+    /// write). Nil writes through `PerfFileWriter`.
+    static var writeOverride: ((Data, URL) throws -> Void)?
+
+    private static func write(_ data: Data, to url: URL) throws {
+        if let writeOverride {
+            try writeOverride(data, url)
+        } else {
+            try PerfFileWriter.write(data, to: url, kind: .attachments)
+        }
+    }
+
     static func save(uploadId: String, data: Data) {
-        try? PerfFileWriter.write(data, to: url(uploadId: uploadId), kind: .attachments)
+        try? write(data, to: url(uploadId: uploadId))
+    }
+
+    /// Save every transfer's bytes and manifest for one send before anything
+    /// references them (#430). Stops at the first failure and removes what it
+    /// wrote for this send.
+    static func stage(_ transfers: [AttachmentTransfer], chatId: String,
+                      messageId: String) -> StashOutcome {
+        .saved // STUB
+    }
+
+    /// Every upload in the stash directory, whatever wrote it (#435). Files
+    /// that are neither `<id>.bin` nor `<id>.json` are ignored.
+    static func list() -> [StashEntry] {
+        [] // STUB
     }
 
     static func load(uploadId: String) -> Data? {
