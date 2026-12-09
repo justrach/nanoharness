@@ -1092,6 +1092,16 @@ pub struct GraffLoginProvider {
     /// Monthly reset credit allocation, when reported separately from percentage.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reset_credits: Option<f64>,
+    /// The provider refused this sign-in as unauthorised the last time a
+    /// usage or status probe asked: it needs signing in again. Cleared by a
+    /// probe that succeeds or by a new sign-in. Never set by a network
+    /// failure or a timeout (that is `check_error`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub needs_sign_in: bool,
+    /// Why the last probe said nothing about this sign-in (no answer in
+    /// time, the provider unreachable or failing), in a person's words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check_error: Option<String>,
 }
 
 /// CLI plan rate-limit window (accounts settings meters) — NOT app token accounting.

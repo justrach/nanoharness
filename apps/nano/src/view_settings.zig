@@ -187,7 +187,10 @@ fn navRow(c: *ui.Context, k: theme.Colors, s: Section, selected: bool, searching
     c.node(r.index).style.min_height = 32;
     defer r.end();
     const activated = @import("control_behavior.zig").activate(c, r, k, s.label(), true, selected);
-    _ = kit.focusRing(c, r, k.accent, 2);
+    // The keyboard's ring, 2 points: `activate` already put the row on the
+    // Tab path once. A second focusable registration (`kit.focusRing`) listed
+    // it twice, and Tab stopped on it for good.
+    if (c.focus == r.id() and c.keyboard_modality) _ = r.border(k.accent).borderW(2);
     const bar_h = ui.motion.springNumber(c, "nav-bar-h", if (selected) @as(f32, 14) else 0, .spatial, .fast);
     if (bar_h > 0.5) {
         _ = c.leaf(.{ .width = .{ .px = 2.5 }, .height = .{ .px = bar_h }, .radius = 1.25, .background = k.accent.alpha(@min(bar_h / 14.0, 1.0)) }, .none, null);
