@@ -165,7 +165,12 @@ enum ToolChips {
         let searches = count(["search", "glob", "webSearch", "webFetch"])
         let thoughts = count([RenderToolCall.thoughtTag])
         let other = tools.count - runs - edits - reads - searches - thoughts
-        let failed = tools.filter(\.isError).count
+        // Outcomes as the desktop's summary counts them (protocol/desktop/rules.json toolOutcome):
+        // a blocked call and an empty search are not failures, and only a failure is drawn in danger.
+        let outcomes = tools.map(\.outcome)
+        let blocked = outcomes.filter { $0 == .blocked }.count
+        let noMatch = outcomes.filter { $0 == .noMatch }.count
+        let failed = outcomes.filter { $0 == .failed }.count
         var chips: [Chip] = []
         if thoughts > 0 {
             chips.append(Chip(symbol: "text.bubble", count: thoughts,
@@ -179,6 +184,10 @@ enum ToolChips {
                               label: searches == 1 ? "1 search" : "\(searches) searches"))
         }
         if other > 0 { chips.append(Chip(symbol: "square.grid.2x2", count: other, label: other == 1 ? "1 tool" : "\(other) tools")) }
+        if blocked > 0 { chips.append(Chip(symbol: "hand.raised", count: blocked, label: "\(blocked) blocked")) }
+        if noMatch > 0 {
+            chips.append(Chip(symbol: "minus.magnifyingglass", count: noMatch, label: "\(noMatch) no match"))
+        }
         if failed > 0 {
             chips.append(Chip(symbol: "exclamationmark.triangle", count: failed, label: "\(failed) failed", failed: true))
         }

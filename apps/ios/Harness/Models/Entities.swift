@@ -133,6 +133,7 @@ struct SessionRow: Hashable {
     var status: SessionStatus
     var startedAt: Int64?
     var updatedAt: Int64
+    var lastCompletedTurn: String? = nil
 }
 
 // MARK: - Checkout change requests
@@ -265,6 +266,38 @@ struct UserInputQuestion: Hashable, Codable {
     /// options to show and an unresolved request crashed the app.
     var options: [String]
     var multiSelect: Bool?
+    /// An agent's MCP server proposal (proto `mcpProposal`): read-only on the
+    /// phone (McpProposalPhone). Kept as written; only an object is a card.
+    var mcpProposal: JSONValue? = nil
+    /// The host takes an answer only from a person (proto `requiresHumanUi`).
+    var requiresHumanUi: Bool? = nil
+
+    private enum CodingKeys: String, CodingKey {
+        case id, header, question, options, multiSelect, mcpProposal, requiresHumanUi
+    }
+
+    init(id: String, header: String, question: String, options: [String], multiSelect: Bool? = nil,
+         mcpProposal: JSONValue? = nil, requiresHumanUi: Bool? = nil) {
+        self.id = id
+        self.header = header
+        self.question = question
+        self.options = options
+        self.multiSelect = multiSelect
+        self.mcpProposal = mcpProposal
+        self.requiresHumanUi = requiresHumanUi
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        header = try c.decode(String.self, forKey: .header)
+        question = try c.decode(String.self, forKey: .question)
+        options = try c.decode([String].self, forKey: .options)
+        multiSelect = try c.decodeIfPresent(Bool.self, forKey: .multiSelect)
+        // A newer host's shape for these never drops the question.
+        mcpProposal = try? c.decodeIfPresent(JSONValue.self, forKey: .mcpProposal)
+        requiresHumanUi = try? c.decodeIfPresent(Bool.self, forKey: .requiresHumanUi)
+    }
 }
 
 struct UserInputAnswer: Hashable, Codable {

@@ -19,6 +19,8 @@ struct TranscriptView: View {
     /// The name of the computer the chat runs on, for the reconnect row and sheet. Passed in, so
     /// the transcript needs no app model in its environment.
     var hostName = "the execution device"
+    /// A device's name, or nil when the phone doesn't know it: who answered a question.
+    var deviceName: (String) -> String? = { _ in nil }
     /// iPhone Duo: tool groups as chips with a diff card (DuoChat).
     var duoChat = false
     /// Open a group's changes in the Inspect pane, where there is one.
@@ -239,8 +241,11 @@ struct TranscriptView: View {
             case .toolGroup(let tools, let autoOpen):
                 HostedToolGroup(id: row.id, tools: tools, autoOpen: autoOpen,
                                 folds: folds, onResize: { scroll.refreshLayout?() })
-            case .inputChip(let header, let resolved):
-                InputChipView(header: header, resolved: resolved)
+            case .inputChip(let header, let resolved, let requestId, let proposal):
+                QuestionChipRow(store: store, requestId: requestId, header: header, resolved: resolved,
+                                proposal: proposal,
+                                host: (store.hostDeviceId ?? chat?.deviceId).flatMap(deviceName) ?? "",
+                                deviceName: deviceName)
             case .errorChip(let message, let reauth, let errorClass)
                 where Self.classCard(reauth: reauth, errorClass: errorClass) != nil:
                 let shown = Self.classCard(reauth: reauth, errorClass: errorClass)!
@@ -826,7 +831,7 @@ struct ToolChipRow: View {
                     Rectangle().fill(Theme.borderStrong).frame(width: 1, height: 5)
                     Image(systemName: tool.call.chipSymbol)
                         .font(.system(size: 14))
-                        .foregroundStyle(tool.isError ? Theme.danger : Theme.textMuted)
+                        .foregroundStyle(Theme.textMuted)
                         .frame(width: 26, height: 18)
                     Rectangle().fill(continues ? Theme.borderStrong : .clear)
                         .frame(width: 1)
@@ -836,9 +841,12 @@ struct ToolChipRow: View {
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
                         Text(tool.call.chipLabel)
                             .font(Theme.sans(14, weight: .medium))
-                            .foregroundStyle(tool.isError ? Theme.danger : Theme.textMuted)
-                        if tool.isError {
-                            Text("Failed").font(Theme.sans(12)).foregroundStyle(Theme.danger)
+                            .foregroundStyle(Theme.textMuted)
+                        // One status word, coloured only for a failure (DESIGN.md quiet list, rule 4):
+                        // a blocked call and a search that found nothing are not failures.
+                        if tool.outcome != .ok {
+                            Text(tool.outcome.statusWord).font(Theme.sans(12))
+                                .foregroundStyle(tool.outcome.isDanger ? Theme.danger : Theme.textFaint)
                         } else if !tool.resolved {
                             Text(tool.call.isThought ? "Thinking" : "Running")
                                 .font(Theme.sans(12)).foregroundStyle(Theme.textFaint)
@@ -1027,9 +1035,44 @@ struct RunErrorClassCard: View {
     }
 }
 
+/// A question's chip, with what the ledger says about who answered it; an MCP server proposal the
+/// host decided is its read-only card instead (McpProposalPhone).
+struct QuestionChipRow: View {
+    let store: SessionStore
+    let requestId: String
+    let header: String
+    let resolved: Bool
+    let proposal: Bool
+    /// The computer the chat runs on; empty when the phone doesn't know it.
+    let host: String
+    let deviceName: (String) -> String?
+
+    var body: some View {
+        if proposal, let state = McpProposalPhone.card(for: requestId, in: store.entries, host: host) {
+            if resolved {
+                McpProposalCard(state: state, title: header.isEmpty ? McpProposalPhone.header : header,
+                                inTranscript: true)
+            } else {
+                // Open: the card stands in the panel's place; the chip says who decides.
+                InputChipView(header: header, resolved: false, status: state.status)
+            }
+        } else {
+            InputChipView(header: header, resolved: resolved, status: QuestionOutcomes.chipStatus(
+                requestId: requestId, resolved: resolved, commands: store.questionCommands,
+                deviceId: store.deviceId,
+                deviceName: { id in
+                    deviceName(id) ?? (id == store.hostDeviceId && !host.isEmpty ? host : nil)
+                }))
+        }
+    }
+}
+
 struct InputChipView: View {
     let header: String
     let resolved: Bool
+    /// What the chip says about the question: who answered, or that it closed
+    /// (QuestionOutcomes.chipStatus). Open, it replaces "Awaiting your answer…".
+    var status: String? = nil
 
     var body: some View {
         // Neutral throughout — resolution never recolors.
@@ -1042,14 +1085,21 @@ struct InputChipView: View {
             Text("Question")
                 .font(Theme.sans(12, weight: .medium))
                 .foregroundStyle(Theme.text)
-            Text(resolved ? header : "Awaiting your answer…")
+            Text(resolved ? header : (status ?? "Awaiting your answer…"))
                 .font(Theme.sans(12))
                 .foregroundStyle(Theme.textMuted)
                 .lineLimit(1)
             Spacer(minLength: 0)
+            if resolved, let status, !status.isEmpty {
+                Text(status)
+                    .font(Theme.sans(12))
+                    .foregroundStyle(Theme.textFaint)
+                    .lineLimit(1)
+                    .layoutPriority(1)
+            }
         }
         .padding(.horizontal, 12)
-        .frame(height: 38)
+        .frame(minHeight: 38)
         .background(ink(0.045), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
 }

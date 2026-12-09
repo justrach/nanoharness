@@ -6,7 +6,9 @@
 //!    `cancelled` on its own still-pending entries.
 //! 3. Evaluation (`evaluate_command`, pure): processed-id dedupe → Skip; expired TTL → Expired;
 //!    a newer interrupt supersedes an older interrupt; user prompts never supersede each other; an interrupt whose
-//!    `based_on.turn_id` is already past → Superseded; otherwise Execute.
+//!    `based_on.turn_id` is already past → Superseded; otherwise Execute. A transcript row is past
+//!    only when it is older than the turn still in flight, or no turn is in flight
+//!    ([`interrupt_target_is_past`]).
 
 use serde::{Deserialize, Serialize};
 
@@ -143,6 +145,54 @@ pub struct EvaluationContext<'a> {
     pub current_turn_id: Option<&'a str>,
     /// True when the given turn id has already completed.
     pub turn_is_past: &'a dyn Fn(&str) -> bool,
+}
+
+/// Whether an interrupt stamped with transcript row `target` aims at a turn
+/// that is over.
+///
+/// A composer stamps its Stop with the newest transcript row it has seen
+/// (`based_on.turn_id`). The turn it meant to stop keeps writing rows after
+/// that one (its first assistant row, steers, continuations), so "not the
+/// tail" does not make the row past. The row is past only when no turn is in
+/// flight, or when it is older than the row that opened the turn in flight —
+/// that is, a later turn has started since the composer looked (#433).
+///
+/// `entry_ids_newest_first` lists the transcript's row ids, newest first;
+/// `in_flight_turn_start` is the row that opened the turn still running, if
+/// any. A row the transcript does not hold is not past (the composer saw
+/// something this host cannot place; stopping is the safe reading), and a
+/// turn start the transcript does not hold places no row in the turn.
+pub fn interrupt_target_is_past<I, S>(
+    entry_ids_newest_first: I,
+    target: &str,
+    in_flight_turn_start: Option<&str>,
+) -> bool
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let mut target_seen = false;
+    let mut start_seen = false;
+    for id in entry_ids_newest_first {
+        let id = id.as_ref();
+        if id == target {
+            // Older than the running turn's first row, or nothing is running.
+            if start_seen || in_flight_turn_start.is_none() {
+                return true;
+            }
+            target_seen = true;
+        }
+        if in_flight_turn_start == Some(id) {
+            if target_seen {
+                // The target is this row or newer: it belongs to the running turn.
+                return false;
+            }
+            start_seen = true;
+        }
+    }
+    // Seen with no turn start in the transcript: nothing places it in a
+    // running turn. Never seen: unknown, not past.
+    target_seen
 }
 
 /// Rule 3 — pure evaluation of a single pending command.
@@ -323,6 +373,110 @@ mod tests {
         // …but if that turn is still the current one, execute.
         let cx2 = cx(&entries, &NEVER, &past, 2_000, Some("turn-1"));
         assert_eq!(evaluate_command(&e, &cx2), CommandDisposition::Execute);
+    }
+
+    /// Transcript ids newest first, as `SessionDoc::entry_ids_rev` yields them.
+    fn newest_first<'a>(oldest_first: &'a [&'a str]) -> impl Iterator<Item = &'a str> {
+        oldest_first.iter().rev().copied()
+    }
+
+    #[test]
+    fn stop_based_on_the_running_turns_user_row_is_not_past_once_it_answers() {
+        // The composer stamped `u1` (the tail when Stop was tapped); the same
+        // turn then added its first assistant row `a1`.
+        let ids = ["u0", "a0", "u1", "a1"];
+        assert!(!interrupt_target_is_past(
+            newest_first(&ids),
+            "u1",
+            Some("u1")
+        ));
+        // Steers and continuations of the same turn stay in it too.
+        let ids = ["u0", "a0", "u1", "a1", "s1", "a1b"];
+        for target in ["u1", "a1", "s1"] {
+            assert!(
+                !interrupt_target_is_past(newest_first(&ids), target, Some("u1")),
+                "{target} belongs to the running turn"
+            );
+        }
+    }
+
+    #[test]
+    fn stop_based_on_an_earlier_turn_is_past_once_a_later_turn_runs() {
+        let ids = ["u0", "a0", "u1", "a1"];
+        for target in ["u0", "a0"] {
+            assert!(
+                interrupt_target_is_past(newest_first(&ids), target, Some("u1")),
+                "{target} is older than the running turn"
+            );
+        }
+    }
+
+    #[test]
+    fn stop_based_on_a_finished_turn_is_past_when_nothing_runs() {
+        let ids = ["u0", "a0", "u1", "a1"];
+        for target in ["u0", "a0", "u1", "a1"] {
+            assert!(interrupt_target_is_past(newest_first(&ids), target, None));
+        }
+    }
+
+    #[test]
+    fn unknown_rows_and_unknown_turn_starts() {
+        let ids = ["u0", "a0"];
+        // A row this host does not hold is never past.
+        assert!(!interrupt_target_is_past(newest_first(&ids), "zz", None));
+        assert!(!interrupt_target_is_past(
+            newest_first(&ids),
+            "zz",
+            Some("a0")
+        ));
+        // A turn start the transcript does not hold places nothing in the turn.
+        assert!(interrupt_target_is_past(
+            newest_first(&ids),
+            "a0",
+            Some("zz")
+        ));
+        assert!(!interrupt_target_is_past(
+            std::iter::empty::<&str>(),
+            "u0",
+            Some("u0")
+        ));
+    }
+
+    #[test]
+    fn evaluated_stop_follows_the_running_turn() {
+        // evaluate_command with the host's closure: the composer stamped u1,
+        // the running turn opened at u1 and has since added a1.
+        let mut stop = entry("i1", SessionCommandPayload::Interrupt {}, 1_000);
+        stop.based_on = Some(CommandBasedOn {
+            turn_id: Some("u1".into()),
+            frontier: None,
+        });
+        let entries = vec![stop.clone()];
+        let ids = ["u0", "a0", "u1", "a1"];
+        let running =
+            |turn_id: &str| interrupt_target_is_past(newest_first(&ids), turn_id, Some("u1"));
+        let context = cx(&entries, &NEVER, &running, 2_000, Some("a1"));
+        assert_eq!(
+            evaluate_command(&stop, &context),
+            CommandDisposition::Execute
+        );
+        // The same Stop after a later turn (u2) started is superseded.
+        let ids = ["u0", "a0", "u1", "a1", "u2", "a2"];
+        let later =
+            |turn_id: &str| interrupt_target_is_past(newest_first(&ids), turn_id, Some("u2"));
+        let context = cx(&entries, &NEVER, &later, 2_000, Some("a2"));
+        assert_eq!(
+            evaluate_command(&stop, &context),
+            CommandDisposition::Superseded
+        );
+        // …and after its own turn finished with nothing running.
+        let ids = ["u0", "a0", "u1", "a1"];
+        let idle = |turn_id: &str| interrupt_target_is_past(newest_first(&ids), turn_id, None);
+        let context = cx(&entries, &NEVER, &idle, 2_000, Some("a1"));
+        assert_eq!(
+            evaluate_command(&stop, &context),
+            CommandDisposition::Superseded
+        );
     }
 
     #[test]
