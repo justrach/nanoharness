@@ -3584,3 +3584,216 @@ fn merged_loro_updates_import_like_their_parts() {
     assert!(merge_local_updates(&doc, &[parts[0]]).is_none());
     assert!(merge_local_updates(&doc, &[parts[0], b"not loro"]).is_none());
 }
+
+// ── review fixes: merging state, chains, quota probe, byte burst ────────────
+
+type MergeFn = dyn Fn(&str, &[(&str, &[u8])]) -> Option<Vec<u8>> + Send + Sync;
+
+/// Sink whose merge is a script; everything else is a no-op.
+struct ScriptSink(Box<MergeFn>);
+
+impl ChatDocSink for ScriptSink {
+    fn merge_updates(&self, merged_id: &str, parts: &[(&str, &[u8])]) -> Option<Vec<u8>> {
+        (self.0)(merged_id, parts)
+    }
+    fn apply_row(&self, _: &[u8], _: u64) -> RowImportOutcome {
+        RowImportOutcome::Applied
+    }
+    fn apply_checkpoint(&self, _: &[u8], _: u64) -> Result<(), String> {
+        Ok(())
+    }
+    fn contains_frontier(&self, _: &[u8]) -> bool {
+        true
+    }
+    fn advance_cursor(&self, _: u64) {}
+}
+
+fn fresh_queue(ids: &[&str]) -> Arc<Mutex<Shared>> {
+    let shared = Shared {
+        pending: ids
+            .iter()
+            .map(|id| PendingPush::new(id.to_string(), id.as_bytes().to_vec(), true))
+            .collect(),
+        ..Shared::default()
+    };
+    Arc::new(Mutex::new(shared))
+}
+
+fn queue_ids(shared: &Mutex<Shared>) -> Vec<String> {
+    lock(shared)
+        .pending
+        .iter()
+        .map(|p| p.batch_id.clone())
+        .collect()
+}
+
+fn none_merging(shared: &Mutex<Shared>) -> bool {
+    lock(shared).pending.iter().all(|p| !p.merging)
+}
+
+/// A sink that panics merged nothing: the batches go out one by one, and
+/// none stays marked as merging (which would hold the queue forever).
+#[test]
+fn a_panicking_merge_leaves_the_batches_pushable() {
+    let shared = fresh_queue(&["a", "b", "c"]);
+    let sink = ScriptSink(Box::new(|_, _| panic!("merge failed")));
+    coalesce_fresh(&shared, &sink);
+    assert_eq!(queue_ids(&shared), ["a", "b", "c"]);
+    assert!(none_merging(&shared));
+    let taken = take_pushable(&mut lock(&shared), 32, true);
+    assert_eq!(taken.len(), 3, "unmerged, every batch can go");
+}
+
+/// The run's first batch leaves the queue while the sink works: the merge
+/// must neither strand the rest as merging nor lose the merged batch the
+/// outbox now holds.
+#[test]
+fn a_run_that_moves_during_the_merge_cannot_stay_merging() {
+    // The sink declines, after the first part was taken away.
+    let shared = fresh_queue(&["a", "b", "c"]);
+    let declines = ScriptSink(Box::new({
+        let shared = shared.clone();
+        move |_, _| {
+            lock(&shared).pending.pop_front();
+            None
+        }
+    }));
+    coalesce_fresh(&shared, &declines);
+    assert_eq!(queue_ids(&shared), ["b", "c"]);
+    assert!(none_merging(&shared), "b and c are ordinary batches again");
+
+    // The sink merges, after the first part was taken away.
+    let shared = fresh_queue(&["a", "b", "c"]);
+    let merges = ScriptSink(Box::new({
+        let shared = shared.clone();
+        move |_, parts| {
+            lock(&shared).pending.pop_front();
+            Some(parts.iter().flat_map(|(_, b)| b.to_vec()).collect())
+        }
+    }));
+    coalesce_fresh(&shared, &merges);
+    let ids = queue_ids(&shared);
+    assert_eq!(
+        ids.len(),
+        1,
+        "the merged batch replaced what was left: {ids:?}"
+    );
+    assert!(ids[0].starts_with('m'));
+    assert!(none_merging(&shared));
+}
+
+/// Merging an unsent merged batch again keeps the whole chain of outbox ids
+/// it replaced, so a late re-enqueue of any of them is still a duplicate.
+#[test]
+fn a_merge_of_a_merge_keeps_the_whole_chain() {
+    let shared = fresh_queue(&["a", "b"]);
+    let concat = ScriptSink(Box::new(|_, parts| {
+        Some(parts.iter().flat_map(|(_, b)| b.to_vec()).collect())
+    }));
+    coalesce_fresh(&shared, &concat);
+    let first = queue_ids(&shared)[0].clone();
+    lock(&shared)
+        .pending
+        .push_back(PendingPush::new("c".into(), b"c".to_vec(), true));
+    coalesce_fresh(&shared, &concat);
+    let shared = lock(&shared);
+    assert_eq!(shared.pending.len(), 1);
+    let mut chain = shared.pending[0].merged_from.clone();
+    chain.sort();
+    assert_eq!(chain, ["a", "b", "c", first.as_str()]);
+    assert_eq!(shared.pending[0].bytes, b"abc");
+}
+
+/// The quota probe must not send a batch that is being merged: it would
+/// reach the room under its own id and again inside the merged batch.
+#[test]
+fn the_quota_probe_waits_for_a_merge_in_progress() {
+    let shared = fresh_queue(&["a", "b"]);
+    let now = tokio::time::Instant::now();
+    lock(&shared).pending[0].merging = true;
+    assert!(take_head(&mut lock(&shared), now).is_none());
+    let retry = lock(&shared).retry_at.expect("probe retries shortly");
+    assert!(retry <= now + Duration::from_millis(100));
+    assert!(!lock(&shared).pending[0].sent);
+    lock(&shared).pending[0].merging = false;
+    let head = take_head(&mut lock(&shared), now).expect("head");
+    assert_eq!(head.batch_id, "a");
+    assert!(lock(&shared).in_flight.contains("a"));
+}
+
+/// After a large paste or attachment, a person's next small edit still goes
+/// at once: the byte burst covers both.
+#[test]
+fn a_small_push_after_a_large_one_goes_at_once() {
+    let mut budget = PushBudget::default();
+    let now = tokio::time::Instant::now();
+    budget.try_spend(now, 1024 * 1024 - 4096).unwrap();
+    budget.try_spend(now, 512 * 1024).unwrap();
+    assert!(
+        budget.try_spend(now, 64 * 1024).is_ok(),
+        "a 64 KiB edit after 1.5 MiB waits"
+    );
+}
+
+/// Whatever the sizes, no 60 s window holds more than the room's quota:
+/// greedy pushes of several sizes for five minutes.
+#[test]
+fn the_push_budget_never_exceeds_the_room_quota_in_any_window() {
+    const WINDOW: Duration = Duration::from_secs(60);
+    for size in [100usize, 16 * 1024, 256 * 1024, 1024 * 1024 - 4096] {
+        let mut budget = PushBudget::default();
+        let start = tokio::time::Instant::now();
+        let mut now = start;
+        let mut pushes: Vec<(tokio::time::Instant, usize)> = Vec::new();
+        while now < start + Duration::from_secs(300) {
+            match budget.try_spend(now, size) {
+                Ok(()) => pushes.push((now, size)),
+                Err(at) => now = at,
+            }
+        }
+        for (i, (at, _)) in pushes.iter().enumerate() {
+            let window: Vec<_> = pushes[i..]
+                .iter()
+                .take_while(|(t, _)| *t < *at + WINDOW)
+                .collect();
+            let bytes: usize = window.iter().map(|(_, n)| n).sum();
+            assert!(
+                window.len() <= 300,
+                "{} pushes of {size} B in 60 s",
+                window.len()
+            );
+            assert!(
+                bytes <= 8 * 1024 * 1024,
+                "{bytes} B in 60 s with {size} B pushes"
+            );
+            assert!(bytes as f64 <= 7.5 * 1024.0 * 1024.0 + 1.0);
+        }
+    }
+}
+
+/// End to end: a sink that panics on every merge still gets every batch to
+/// the room, one push each, in order.
+#[tokio::test(start_paused = true)]
+async fn pushes_still_flow_when_every_merge_panics() {
+    let (pipe, end) = pipe_pair();
+    let sink = Arc::new(ScriptSink(Box::new(|_, _| panic!("merge failed"))));
+    let (fetch, _) = fetcher(b"");
+    let (seen, _room) = acking_room(end);
+    let client = ChatClient::connect_with_tuned(
+        connector(vec![pipe]),
+        sink,
+        fetch,
+        "dev-a",
+        0,
+        ChatTuning::default(),
+    )
+    .await
+    .expect("join");
+    for byte in [1u8, 2, 3, 4] {
+        client.enqueue_update(vec![byte]);
+    }
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let payloads: Vec<Vec<u8>> = lock(&seen).iter().map(|p| p.payload.clone()).collect();
+    assert_eq!(payloads, vec![vec![1u8], vec![2], vec![3], vec![4]]);
+    client.shutdown().await;
+}

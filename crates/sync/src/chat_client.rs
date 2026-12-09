@@ -111,10 +111,12 @@ const PUSH_BURST: f64 = 32.0;
 /// Sustained pushes per second: any 60 s holds at most
 /// `PUSH_BURST + 60 * PUSH_RATE` = 272 pushes, under the room's 300.
 const PUSH_RATE: f64 = 4.0;
-/// Byte burst (one push of up to [`MAX_PUSH_BYTES`] always fits) and
-/// sustained bytes per second: any 60 s holds at most 7.5 MiB, under 8 MiB.
-const PUSH_BYTE_BURST: f64 = 1.5 * 1024.0 * 1024.0;
-const PUSH_BYTE_RATE: f64 = 6.0 * 1024.0 * 1024.0 / 60.0;
+/// Byte burst and sustained bytes per second: any 60 s holds at most
+/// 4 + 3.5 = 7.5 MiB, under 8 MiB. The burst is large so that a person's
+/// edit after a large paste or attachment still goes at once; a streaming
+/// reply is KB-scale per commit and far under the sustained rate.
+const PUSH_BYTE_BURST: f64 = 4.0 * 1024.0 * 1024.0;
+const PUSH_BYTE_RATE: f64 = 3.5 * 1024.0 * 1024.0 / 60.0;
 /// A batch never sent waits at most this long after the previous fresh push;
 /// batches arriving meanwhile merge into one push (when the sink can merge).
 /// A push with no other fresh push in the window before it goes at once.
@@ -549,13 +551,18 @@ struct Shared {
 /// marked `merging` meanwhile, so neither push path takes them or anything
 /// behind them, and a concurrent coalesce leaves them alone.
 fn coalesce_fresh(shared: &Mutex<Shared>, sink: &dyn ChatDocSink) {
-    let runs: Vec<Vec<(String, Vec<u8>)>> = {
+    struct Part {
+        id: String,
+        bytes: Vec<u8>,
+        merged_from: Vec<String>,
+    }
+    let runs: Vec<Vec<Part>> = {
         let mut shared = lock(shared);
         let shared = &mut *shared;
         let mut runs = Vec::new();
-        let mut run: Vec<(String, Vec<u8>)> = Vec::new();
+        let mut run: Vec<Part> = Vec::new();
         let mut run_bytes = 0usize;
-        let mut close = |run: &mut Vec<(String, Vec<u8>)>, run_bytes: &mut usize| {
+        let mut close = |run: &mut Vec<Part>, run_bytes: &mut usize| {
             if run.len() > 1 {
                 runs.push(std::mem::take(run));
             }
@@ -571,45 +578,90 @@ fn coalesce_fresh(shared: &Mutex<Shared>, sink: &dyn ChatDocSink) {
                 close(&mut run, &mut run_bytes);
             }
             run_bytes += push.bytes.len();
-            run.push((push.batch_id.clone(), push.bytes.clone()));
+            run.push(Part {
+                id: push.batch_id.clone(),
+                bytes: push.bytes.clone(),
+                merged_from: push.merged_from.clone(),
+            });
         }
         close(&mut run, &mut run_bytes);
         for push in shared.pending.iter_mut() {
-            if runs.iter().flatten().any(|(id, _)| *id == push.batch_id) {
+            if runs.iter().flatten().any(|part| part.id == push.batch_id) {
                 push.merging = true;
             }
         }
         runs
     };
     for run in runs {
-        let ids: Vec<String> = run.iter().map(|(id, _)| id.clone()).collect();
+        let ids: Vec<String> = run.iter().map(|part| part.id.clone()).collect();
         let merged_id = merged_batch_id(&ids);
         let parts: Vec<(&str, &[u8])> = run
             .iter()
-            .map(|(id, bytes)| (id.as_str(), bytes.as_slice()))
+            .map(|part| (part.id.as_str(), part.bytes.as_slice()))
             .collect();
-        // The sink has replaced the parts in the outbox when it returns Some.
-        let merged = sink.merge_updates(&merged_id, &parts);
+        // The sink has replaced the parts in the outbox when it returns
+        // Some. A sink that panics merged nothing: push the parts.
+        let merged = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            sink.merge_updates(&merged_id, &parts)
+        }))
+        .unwrap_or_else(|_| {
+            tracing::error!("chat2: outbox merge panicked; pushing batches one by one");
+            None
+        });
         let mut shared = lock(shared);
-        let Some(start) = shared.pending.iter().position(|p| p.batch_id == ids[0]) else {
+        let positions: Vec<usize> = ids
+            .iter()
+            .filter_map(|id| shared.pending.iter().position(|p| &p.batch_id == id))
+            .collect();
+        let Some(bytes) = merged else {
+            // Not merged: every part is an ordinary fresh batch again.
+            for &at in &positions {
+                shared.pending[at].merging = false;
+            }
             continue;
         };
-        match merged {
-            Some(bytes) => {
-                // Nothing takes, retires or reorders a merging batch, so the
-                // run is still contiguous at `start`.
-                shared.pending.drain(start..start + ids.len());
-                let mut push = PendingPush::new(merged_id, bytes, true);
-                push.merged_from = ids;
-                shared.pending.insert(start, push);
-            }
-            None => {
-                for push in shared.pending.range_mut(start..start + ids.len()) {
-                    push.merging = false;
-                }
-            }
+        // Whatever the queue did meanwhile, it must now match the outbox,
+        // which holds the merged batch in the parts' place.
+        let at = positions
+            .iter()
+            .copied()
+            .min()
+            .unwrap_or_else(|| shared.pending.iter().take_while(|p| p.sent).count());
+        if positions.len() != ids.len() || positions.windows(2).any(|w| w[1] != w[0] + 1) {
+            tracing::warn!("chat2: queue changed during an outbox merge; keeping the merged batch");
         }
+        shared.pending.retain(|p| !ids.contains(&p.batch_id));
+        let at = at.min(shared.pending.len());
+        let mut push = PendingPush::new(merged_id, bytes, true);
+        // The whole chain: a re-enqueue of any outbox id it replaced, even
+        // through an earlier merge, is recognised as already pending.
+        push.merged_from = run
+            .into_iter()
+            .flat_map(|part| part.merged_from.into_iter().chain(std::iter::once(part.id)))
+            .collect();
+        shared.pending.insert(at, push);
     }
+}
+
+/// The quota probe's batch: the queue head, unless it is being merged (it
+/// would go out under its own id and then again inside the merged batch).
+fn take_head(shared: &mut Shared, now: tokio::time::Instant) -> Option<PendingPush> {
+    let Shared {
+        pending,
+        in_flight,
+        budget,
+        retry_at,
+        ..
+    } = shared;
+    let head = pending.front_mut()?;
+    if head.merging {
+        *retry_at = Some(now + Duration::from_millis(10));
+        return None;
+    }
+    head.sent = true;
+    in_flight.insert(head.batch_id.clone());
+    budget.force_spend(now, head.bytes.len());
+    Some(head.clone())
 }
 
 /// Take the pending batches that may go out now, oldest first, at most
@@ -1927,21 +1979,7 @@ impl Actor {
 
     /// Send only the queue's head batch — the quota-probe path.
     async fn push_head(&self, pipe: &mut BinPipe) -> bool {
-        let push = {
-            let mut shared = lock(&self.shared);
-            let shared = &mut *shared;
-            let push = shared.pending.front_mut().map(|push| {
-                push.sent = true;
-                push.clone()
-            });
-            if let Some(push) = &push {
-                shared.in_flight.insert(push.batch_id.clone());
-                shared
-                    .budget
-                    .force_spend(tokio::time::Instant::now(), push.bytes.len());
-            }
-            push
-        };
+        let push = take_head(&mut lock(&self.shared), tokio::time::Instant::now());
         let Some(push) = push else { return true };
         if !ensure_durable(&self.shared, self.sink.as_ref(), &push) {
             return false;

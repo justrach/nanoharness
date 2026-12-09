@@ -233,6 +233,24 @@ impl DocsStore {
             return Ok(false);
         };
         let mut conn = self.conn();
+        // The store runs synchronous=NORMAL: a power loss can roll back a
+        // committed transaction. Rolled back after the merged batch went
+        // out, this merge would leave its parts to replay as a duplicate
+        // row. One fsync per merge (at most a few a second) rules that out.
+        conn.pragma_update(None, "synchronous", "FULL")?;
+        let merged = Self::merge_chat_updates_tx(&mut conn, doc_id, first, parts, merged_id, bytes);
+        conn.pragma_update(None, "synchronous", "NORMAL")?;
+        merged
+    }
+
+    fn merge_chat_updates_tx(
+        conn: &mut Connection,
+        doc_id: &str,
+        first: &str,
+        parts: &[&str],
+        merged_id: &str,
+        bytes: &[u8],
+    ) -> Result<bool, StoreError> {
         let tx = conn.transaction()?;
         let ordinal: Option<i64> = tx
             .query_row(
@@ -887,6 +905,11 @@ mod publication_tests {
                 .collect()
         };
         assert_eq!(ids(&store), ["a", "m", "d"], "the merge keeps its place");
+        let sync: i64 = store
+            .conn()
+            .query_row("PRAGMA synchronous", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(sync, 1, "NORMAL again after the merge's FULL commit");
         // A part already retired, or awaiting a checkpoint: nothing changes.
         assert!(
             !store

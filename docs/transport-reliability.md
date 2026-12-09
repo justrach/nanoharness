@@ -188,6 +188,11 @@ stream is one RPC id to one client connection; its frames never pass each
 other. After 256 KiB of interactive frames sent while a bulk frame was ready,
 the bulk frame goes next, so bulk is never starved. Lanes are bounded in bytes
 (4 MiB bulk, 1 MiB interactive); producers wait, control frames never do.
+The one control frame that closes a connection (`peer_unavailable`, sent
+when a client's requests outrun its dispatcher) waits for every reply the
+host already produced for that connection: the client closes its link on it,
+so a reply it overtook would be lost and a caller could retry a call that
+already ran.
 
 The socket's fragment pings now carry an 8-byte sequence number, and the
 peer's pong (RFC 6455 requires it to echo the payload; the edge runtime and
@@ -195,9 +200,11 @@ tungstenite do) tells the host how many fragment bytes have crossed the
 uplink (`harness_sync::socket::Delivery`). A bulk frame starts only when at
 most 64 KiB of earlier bulk bytes are unanswered, so queued bulk stays on the
 host, where a small reply can pass it, instead of filling the uplink's buffer,
-where it cannot. A peer that answers no numbered ping within 10 s gets no
-gate, and no frame waits on the gate for more than 2 s. Nothing in a device
-frame changed.
+where it cannot. The gate only waits on feedback that is coming: once the
+oldest unanswered numbered ping is 10 s old (a peer that never answers, or
+one that stopped answering while the socket still works), there is no gate;
+and no frame waits on it for more than 2 s. Nothing in a device frame
+changed.
 
 | Small-call round trip, max of 20 (bench) | main | lanes |
 |---|---:|---:|
@@ -262,12 +269,21 @@ longer than about 36 s ran into the quota and its rows waited out the window.
 `ChatClient` now paces itself (`crates/sync/src/chat_client.rs`):
 
 - **Budget.** A token bucket over pushes (32 burst, 4 a second) and bytes
-  (1.5 MiB burst, 6 MiB a minute) that every push spends, socket and HTTPS,
-  fresh and replayed. No 60 s window can hold more than 272 pushes or 7.5 MiB.
+  (4 MiB burst, 3.5 MiB a minute) that every push spends, socket and HTTPS,
+  fresh and replayed. No 60 s window can hold more than 272 pushes or 7.5 MiB
+  (`the_push_budget_never_exceeds_the_room_quota_in_any_window`). The large
+  byte burst lets a person's next edit go at once after a large paste or
+  attachment.
 - **Coalescing.** A batch never sent goes at once if no fresh push went in the
   last 250 ms; otherwise it waits for the end of that window, and every batch
-  that arrives meanwhile goes with it. So an interactive edit is never
-  delayed, and one that follows another within 250 ms waits at most 250 ms.
+  that arrives meanwhile goes with it.
+- **What the 250 ms bound covers.** It holds while the budget has room and a
+  socket is up. Past 32 pushes in quick succession, or 4 MiB, a push waits
+  for the budget (a push every 250 ms, 3.5 MiB a minute). Batches left in the
+  outbox from before a restart go first, at the budget's pace (about 17 s for
+  100 of them): a fresh edit cannot pass them, because its operations depend
+  on theirs, and a reader given it first would park it on missing history and
+  fetch the checkpoint. With no socket, pushes go once per HTTPS sync cycle.
 - **Merging.** When a fresh run is due, the sink replaces the run's adjacent
   outbox batches with one batch, in one transaction and at the first batch's
   place (`DocsStore::merge_chat_updates`). The engine's merged update is the
@@ -278,7 +294,16 @@ longer than about 36 s ran into the quota and its rows waited out the window.
 - **What never merges.** A batch already sent, or found in the outbox when
   the client started (an earlier client may have sent it), replays under its
   own id, so a lost ACK across a restart still adds no duplicate row. Merges
-  only join adjacent batches, so nothing is reordered.
+  only join adjacent batches, so nothing is reordered. The quota probe does
+  not send a batch while it is being merged, and a merge that fails, panics
+  or finds its batches moved leaves them ordinary batches again (or the
+  merged batch in their place, matching the outbox), never stuck. A merged
+  batch merged again keeps the whole chain of outbox ids it replaced.
+- **Durability.** The store runs SQLite at `synchronous=NORMAL`, where a
+  power loss can roll back a committed transaction. A rolled-back merge after
+  its merged batch was sent would leave its parts to replay as a duplicate
+  row (no change lost, only a row the room did not need). The merge commits
+  with `synchronous=FULL`, one fsync per merge, at most a few a second.
 
 Nothing on the wire changes meaning. A merged batch is an ordinary `push`
 with a fresh `batchId`; the room acks or rejects it like any other, and the
@@ -308,26 +333,38 @@ client's echoes (24 each way with three clients). Both are now adaptive
   (an echo answer or any RPC frame) has proven the path for 10 s, checked
   ten times an interval. An idle link still echoes about every 10 s; a
   busy one sends none. The echo deadline stays 20 s after the last proof.
-- **Host pings go only into silence, and at least every 30 s.** Client
+- **Host pings go only into silence, and at least every 15 s.** Client
   echoes arriving at the host already prove its socket. But the relay reads
   a host's liveness only from the timestamp its pings' auto-responses stamp
-  (`HOST_LIVENESS_MS`, 75 s, sized for older builds' 30 s pings), and sends
-  no pings of its own, so a host never goes 30 s without one. A host with no
-  clients pings about every 10 s, as before.
+  (`HOST_LIVENESS_MS`, 75 s) and sends no pings of its own, so a host never
+  goes 15 s without one. A host with no clients pings about every 10 s, as
+  before.
+- **A ping before every long send.** No text ping can go out while one
+  fragmented message is on the wire (the pings between fragments are
+  protocol pings, which the relay's liveness does not count). So the host
+  pings right before a fragmented message unless one went in the last 5 s,
+  and the relay's silence is the send itself: a single message of up to
+  about 70 s keeps the host routable (5 MiB at 1 Mbit/s is about 42 s).
+  Longer messages need the reply pieces above.
 - **Unchanged:** the 25 s silence lease on both sockets, the 20 s echo
   deadline, the relay's 75 s window, and the document sync and registry
   sockets, which keep their fixed 15 s pings.
 
 `crates/rpc/tests/relay_keepalive.rs` counts the frames and checks each kind
-of dead link under paused time with production clocks: a dead client leg
-closes within the echo deadline, a dead host leg behind a healthy client leg
-within the echo deadline, a dead host socket is replaced within the silence
-lease plus the rejoin delay, and the host's pings never stop for more than
-30 s. The detection tests pass on main and here.
+of dead link over real sockets on the real clock, with every relay clock
+ten times faster (paused time could jump past a deadline while a frame sat
+in the kernel): a dead client leg closes within the echo deadline, a dead
+host leg behind a healthy client leg within the echo deadline, a dead host
+socket is replaced within the silence lease plus the rejoin delay, and the
+host's pings never stop for more than its maximum gap. The detection tests
+pass on main and here. `a_long_send_keeps_host_pings_inside_the_relay_window`
+(`device_room.rs`, in-memory sockets under paused time) sends a 55 s reply
+25 s after a ping over a 64 KiB/s uplink: without the ping before the send
+and with a 30 s gap the relay went 80.8 s without a host ping.
 
 | WebSocket frames per idle minute, each way (bench) | main | adaptive |
 |---|---:|---:|
-| host link (three clients) | 24 | 18 |
+| host link (three clients) | 24 | 20 |
 | each client link | 12 | 5 to 6 |
 
 ## Compression: measured, not built
