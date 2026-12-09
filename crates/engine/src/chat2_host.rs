@@ -157,6 +157,27 @@ impl ChatDocSink for EngineChatSink {
             .acknowledge_chat_update(&self.chat_id, batch_id)
             .map_err(|e| e.to_string())
     }
+    fn merge_updates(&self, merged_id: &str, parts: &[(&str, &[u8])]) -> Option<Vec<u8>> {
+        // Outbox batches are this doc's own local commits; the merged blob
+        // is exported from the live doc (None once evicted: push the parts)
+        // and replaces them in the outbox in one transaction, so a restart
+        // replays the merged batch under its id, never its parts again.
+        let doc = self.doc.upgrade()?;
+        let blobs: Vec<&[u8]> = parts.iter().map(|(_, bytes)| *bytes).collect();
+        let merged = harness_sync::chat_client::merge_local_updates(doc.doc(), &blobs)?;
+        let ids: Vec<&str> = parts.iter().map(|(id, _)| *id).collect();
+        match self
+            .store
+            .merge_chat_updates(&self.chat_id, &ids, merged_id, &merged)
+        {
+            Ok(true) => Some(merged),
+            Ok(false) => None,
+            Err(err) => {
+                tracing::warn!(chat = %self.chat_id, %err, "chat2: outbox merge failed; pushing batches one by one");
+                None
+            }
+        }
+    }
 
     fn apply_row(&self, bytes: &[u8], cursor: u64) -> RowImportOutcome {
         match self.handle.upgrade() {
@@ -591,6 +612,63 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    /// Coalesced pushes: the sink merges a run of journaled local commits
+    /// into one update, in place in the outbox, and a peer importing it ends
+    /// with the same transcript as one importing the commits.
+    #[test]
+    fn merged_outbox_commits_replace_their_parts_and_import_alike() {
+        let doc = Arc::new(SessionDoc::init("chat").unwrap());
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(DocsStore::open(dir.path()).unwrap());
+        let base = doc.export_snapshot().unwrap();
+        let commits = Arc::new(std::sync::Mutex::new(Vec::<Vec<u8>>::new()));
+        let _sub = doc.doc().subscribe_local_update(Box::new({
+            let commits = commits.clone();
+            move |bytes| {
+                commits.lock().unwrap().push(bytes.clone());
+                true
+            }
+        }));
+        let text = doc.doc().get_text("body");
+        for (i, chunk) in ["A synthetic", " reply", " streams in", " pieces."]
+            .iter()
+            .enumerate()
+        {
+            text.insert(text.len_unicode(), chunk).unwrap();
+            doc.doc().commit();
+            let bytes = commits.lock().unwrap()[i].clone();
+            store
+                .enqueue_chat_update("chat", &format!("c{i}"), &bytes)
+                .unwrap();
+        }
+        let sink = EngineChatSink::new(&doc, store.clone(), "chat");
+        let commits = commits.lock().unwrap().clone();
+        let parts: Vec<(&str, &[u8])> = vec![
+            ("c1", commits[1].as_slice()),
+            ("c2", commits[2].as_slice()),
+            ("c3", commits[3].as_slice()),
+        ];
+        let merged = sink.merge_updates("m-test", &parts).expect("merge");
+        let ids: Vec<String> = store
+            .pending_chat_updates("chat")
+            .unwrap()
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+        assert_eq!(ids, ["c0", "m-test"]);
+
+        let peer = loro::LoroDoc::new();
+        peer.import(&base).unwrap();
+        peer.import(&commits[0]).unwrap();
+        assert!(peer.import(&merged).unwrap().pending.is_none());
+        assert_eq!(
+            peer.get_text("body").to_string(),
+            "A synthetic reply streams in pieces."
+        );
+        // Parts no longer in the outbox: nothing merges, nothing changes.
+        assert!(sink.merge_updates("m-again", &parts).is_none());
     }
 
     /// A streaming reply is acked once per pushed batch. Each ack used to

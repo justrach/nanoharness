@@ -249,6 +249,48 @@ peer working:
   runs decode and reassembly. Hosts ship the splitter only after the iOS
   client ships reassembly, and the capability makes the order safe either way.
 
+## Chat push pacing under the room quota
+
+A chat room admits at most 300 pushes and 8 MiB per device in a fixed 60 s
+window (`edge/src/chat-room.ts`). A streaming reply commits every 120 ms
+(`STREAM_COMMIT_MS`), and each commit was one push: 500 a minute, so any reply
+longer than about 36 s ran into the quota and its rows waited out the window.
+
+`ChatClient` now paces itself (`crates/sync/src/chat_client.rs`):
+
+- **Budget.** A token bucket over pushes (32 burst, 4 a second) and bytes
+  (1.5 MiB burst, 6 MiB a minute) that every push spends, socket and HTTPS,
+  fresh and replayed. No 60 s window can hold more than 272 pushes or 7.5 MiB.
+- **Coalescing.** A batch never sent goes at once if no fresh push went in the
+  last 250 ms; otherwise it waits for the end of that window, and every batch
+  that arrives meanwhile goes with it. So an interactive edit is never
+  delayed, and one that follows another within 250 ms waits at most 250 ms.
+- **Merging.** When a fresh run is due, the sink replaces the run's adjacent
+  outbox batches with one batch, in one transaction and at the first batch's
+  place (`DocsStore::merge_chat_updates`). The engine's merged update is the
+  doc's own export of exactly those operations
+  (`merge_local_updates`, Loro `UpdatesInRange`); a reader importing it ends
+  where importing the parts in order would. Four streaming commits of 387
+  bytes merge to 135.
+- **What never merges.** A batch already sent, or found in the outbox when
+  the client started (an earlier client may have sent it), replays under its
+  own id, so a lost ACK across a restart still adds no duplicate row. Merges
+  only join adjacent batches, so nothing is reordered.
+
+Nothing on the wire changes meaning. A merged batch is an ordinary `push`
+with a fresh `batchId`; the room acks or rejects it like any other, and the
+own-push ACK walks the cursor by the same rule (`rowCursor` in
+`protocol/chat2-vectors.json`, whose Rust runner passes unchanged). No frame
+needs ordering against a push: rows are CRDT updates, ACKs name their batch,
+and catch-up is driven by seq.
+
+| Streaming reply, one commit per 120 ms for 120 s | main | paced |
+|---|---:|---:|
+| Pushes for 1000 commits | 1000 | 481 |
+| Most pushes in any 60 s | 500 | 240 |
+| Wait for a lone push | 0 ms | 0 ms |
+| Longest wait for a push 50 ms after another | 0 ms | 200 ms |
+
 ## Scope and remaining limits
 
 These measurements demonstrate lighter, successful document synchronization on

@@ -3223,3 +3223,364 @@ async fn a_checkpoint_does_not_re_trip_on_rows_above_a_held_cursor() {
     drop(end);
     client.shutdown().await;
 }
+
+// ── push pacing and coalescing (room quota) ─────────────────────────────────
+
+/// Outbox double: journals batches in order, merges by concatenation (in
+/// place, as the engine's store does) and records what it retires.
+#[derive(Default)]
+struct MergingSink {
+    outbox: Mutex<Vec<(String, Vec<u8>)>>,
+    acked: Mutex<Vec<String>>,
+    rejected: Mutex<Vec<String>>,
+}
+
+impl MergingSink {
+    fn merging() -> Arc<Self> {
+        Arc::new(Self::default())
+    }
+
+    fn outbox_ids(&self) -> Vec<String> {
+        lock(&self.outbox)
+            .iter()
+            .map(|(id, _)| id.clone())
+            .collect()
+    }
+}
+
+impl ChatDocSink for MergingSink {
+    fn pending_updates(&self) -> Result<Vec<(String, Vec<u8>)>, String> {
+        Ok(lock(&self.outbox).clone())
+    }
+    fn persist_update(&self, id: &str, bytes: &[u8]) -> Result<(), String> {
+        lock(&self.outbox).push((id.to_string(), bytes.to_vec()));
+        Ok(())
+    }
+    fn acknowledge_update(&self, id: &str) -> Result<(), String> {
+        lock(&self.outbox).retain(|(queued, _)| queued != id);
+        lock(&self.acked).push(id.to_string());
+        Ok(())
+    }
+    fn reject_update(&self, id: &str) -> Result<(), String> {
+        lock(&self.rejected).push(id.to_string());
+        Ok(())
+    }
+    fn merge_updates(&self, merged_id: &str, parts: &[(&str, &[u8])]) -> Option<Vec<u8>> {
+        let mut outbox = lock(&self.outbox);
+        let start = outbox.iter().position(|(id, _)| id == parts[0].0)?;
+        let bytes: Vec<u8> = parts.iter().flat_map(|(_, b)| b.to_vec()).collect();
+        outbox.splice(
+            start..start + parts.len(),
+            [(merged_id.to_string(), bytes.clone())],
+        );
+        Some(bytes)
+    }
+    fn apply_row(&self, _: &[u8], _: u64) -> RowImportOutcome {
+        RowImportOutcome::Applied
+    }
+    fn apply_checkpoint(&self, _: &[u8], _: u64) -> Result<(), String> {
+        Ok(())
+    }
+    fn contains_frontier(&self, _: &[u8]) -> bool {
+        true
+    }
+    fn advance_cursor(&self, _: u64) {}
+}
+
+#[derive(Clone)]
+struct PushSeen {
+    at: tokio::time::Instant,
+    batch_id: String,
+    payload: Vec<u8>,
+}
+
+/// A room that answers the join, then acks every push in order.
+fn acking_room(mut end: ServerEnd) -> (Arc<Mutex<Vec<PushSeen>>>, tokio::task::JoinHandle<()>) {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let task = tokio::spawn({
+        let seen = seen.clone();
+        async move {
+            serve_join(&mut end, empty_state_json(), &[], vec![], false).await;
+            let mut seq = 0u64;
+            while let Some(bytes) = end.rx.recv().await {
+                let frame = decode(&bytes).unwrap();
+                if frame.kind != frame_type::PUSH {
+                    continue;
+                }
+                let batch_id = frame.header["batchId"].as_str().unwrap().to_string();
+                lock(&seen).push(PushSeen {
+                    at: tokio::time::Instant::now(),
+                    batch_id: batch_id.clone(),
+                    payload: frame.payload,
+                });
+                seq += 1;
+                send(
+                    &end,
+                    frame_type::ACK,
+                    serde_json::json!({"batchId": batch_id, "seq": seq, "dup": false}),
+                    &[],
+                )
+                .await;
+            }
+        }
+    });
+    (seen, task)
+}
+
+fn most_in_any_window(times: &[tokio::time::Instant], window: Duration) -> usize {
+    times
+        .iter()
+        .map(|start| {
+            times
+                .iter()
+                .filter(|t| **t >= *start && **t < *start + window)
+                .count()
+        })
+        .max()
+        .unwrap_or(0)
+}
+
+/// A reply streaming for two minutes commits every 120 ms (1000 batches,
+/// 500 a minute). The room refuses a device more than 300 pushes in a
+/// 60 s window; the client must stay under it on its own, without losing,
+/// duplicating or reordering a byte.
+#[tokio::test(start_paused = true)]
+async fn a_streaming_reply_stays_under_the_room_push_quota() {
+    let (pipe, end) = pipe_pair();
+    let sink = MergingSink::merging();
+    let (fetch, _) = fetcher(b"");
+    let (seen, _room) = acking_room(end);
+    let client = ChatClient::connect_with_tuned(
+        connector(vec![pipe]),
+        sink.clone(),
+        fetch,
+        "dev-a",
+        0,
+        ChatTuning::default(),
+    )
+    .await
+    .expect("join");
+    let mut sent = Vec::new();
+    for i in 0..1000u32 {
+        let bytes = i.to_le_bytes().to_vec();
+        sent.extend_from_slice(&bytes);
+        client.enqueue_update(bytes);
+        tokio::time::sleep(Duration::from_millis(120)).await;
+    }
+    tokio::time::sleep(Duration::from_secs(5)).await;
+
+    let seen = lock(&seen).clone();
+    let times: Vec<_> = seen.iter().map(|p| p.at).collect();
+    let worst = most_in_any_window(&times, Duration::from_secs(60));
+    println!(
+        "pushes: {} for 1000 batches; most in any 60 s: {worst}",
+        seen.len()
+    );
+    assert!(worst <= 300, "{worst} pushes in one 60 s window");
+    let received: Vec<u8> = seen.iter().flat_map(|p| p.payload.clone()).collect();
+    assert_eq!(received, sent, "every byte once, in order");
+    assert_eq!(client.stats().pending_pushes, 0);
+    assert!(sink.outbox_ids().is_empty(), "the outbox drained");
+    let pushed: Vec<String> = seen.iter().map(|p| p.batch_id.clone()).collect();
+    assert_eq!(*lock(&sink.acked), pushed, "each push acknowledged once");
+    client.shutdown().await;
+}
+
+/// Coalescing must not slow an interactive edit: a push with no fresh push
+/// in the window before it goes at once, and one that follows another waits
+/// at most the window.
+#[tokio::test(start_paused = true)]
+async fn a_lone_push_goes_at_once_and_a_follower_waits_at_most_the_window() {
+    let (pipe, end) = pipe_pair();
+    let sink = MergingSink::merging();
+    let (fetch, _) = fetcher(b"");
+    let (seen, _room) = acking_room(end);
+    let client = ChatClient::connect_with_tuned(
+        connector(vec![pipe]),
+        sink,
+        fetch,
+        "dev-a",
+        0,
+        ChatTuning::default(),
+    )
+    .await
+    .expect("join");
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let arrival = |n: usize| {
+        let seen = seen.clone();
+        async move {
+            loop {
+                if let Some(push) = lock(&seen).get(n).cloned() {
+                    return push.at;
+                }
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        }
+    };
+    let asked = tokio::time::Instant::now();
+    client.enqueue_update(vec![1]);
+    assert!(arrival(0).await - asked <= Duration::from_millis(2));
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let asked = tokio::time::Instant::now();
+    client.enqueue_update(vec![2]);
+    let waited = arrival(1).await - asked;
+    assert!(waited <= COALESCE_WINDOW, "a follower waited {waited:?}");
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let asked = tokio::time::Instant::now();
+    client.enqueue_update(vec![3]);
+    assert!(arrival(2).await - asked <= Duration::from_millis(2));
+    client.shutdown().await;
+}
+
+/// A merged push stands for its outbox batches: its ack retires each of
+/// them, a permanent rejection rejects each of them, and a batch already
+/// sent is replayed under its own id, never merged again.
+#[tokio::test(start_paused = true)]
+async fn merged_pushes_retire_every_part_and_sent_batches_never_merge() {
+    let (pipe1, mut end1) = pipe_pair();
+    let (pipe2, mut end2) = pipe_pair();
+    let sink = MergingSink::merging();
+    let (fetch, _) = fetcher(b"");
+    let join = tokio::spawn(async move {
+        serve_join(&mut end1, empty_state_json(), &[], vec![], false).await;
+        end1
+    });
+    let client = ChatClient::connect_with_tuned(
+        connector(vec![pipe1, pipe2]),
+        sink.clone(),
+        fetch,
+        "dev-a",
+        0,
+        ChatTuning::default(),
+    )
+    .await
+    .expect("join");
+    let mut end1 = join.await.unwrap();
+    client.enqueue_update(vec![0xa]);
+    let first = expect_kind(&mut end1, frame_type::PUSH).await;
+    let first_id = first.header["batchId"].as_str().unwrap().to_string();
+    // Inside the window: these two wait and go as one push.
+    client.enqueue_update(vec![0xb]);
+    client.enqueue_update(vec![0xc]);
+    let merged = expect_kind(&mut end1, frame_type::PUSH).await;
+    assert_eq!(merged.payload, vec![0xb, 0xc]);
+    let merged_id = merged.header["batchId"].as_str().unwrap().to_string();
+    assert!(merged_id.starts_with('m') && merged_id.len() <= 128);
+    assert_eq!(
+        sink.outbox_ids(),
+        vec![first_id.clone(), merged_id.clone()],
+        "the merged batch replaced its parts in the outbox, in place"
+    );
+    drop(end1); // no ack: both are replayed
+
+    serve_join(&mut end2, empty_state_json(), &[], vec![], true).await;
+    let replay_a = expect_kind(&mut end2, frame_type::PUSH).await;
+    let replay_m = expect_kind(&mut end2, frame_type::PUSH).await;
+    assert_eq!(replay_a.header["batchId"], first_id.as_str());
+    assert_eq!(replay_a.payload, vec![0xa]);
+    assert_eq!(replay_m.header["batchId"], merged_id.as_str());
+    assert_eq!(replay_m.payload, vec![0xb, 0xc]);
+    send(
+        &end2,
+        frame_type::ACK,
+        serde_json::json!({"batchId": first_id, "seq": 1, "dup": false}),
+        &[],
+    )
+    .await;
+    send(
+        &end2,
+        frame_type::ERROR,
+        serde_json::json!({"code": "too_large", "message": "x", "batchId": merged_id}),
+        &[],
+    )
+    .await;
+    let mut events = client.events();
+    while client.stats().pending_pushes > 0 {
+        let _ = events.recv().await;
+    }
+    assert_eq!(*lock(&sink.acked), vec![first_id]);
+    assert_eq!(*lock(&sink.rejected), vec![merged_id]);
+    client.shutdown().await;
+}
+
+/// Batches already in the outbox when a client starts may have been sent
+/// by the one before it (an ack lost to a restart): they replay under their
+/// own ids and are never merged, so the room dedupes them.
+#[tokio::test(start_paused = true)]
+async fn outbox_batches_from_before_a_restart_replay_unmerged() {
+    let (pipe, mut end) = pipe_pair();
+    let sink = MergingSink::merging();
+    for id in ["old-1", "old-2", "old-3"] {
+        sink.persist_update(id, id.as_bytes()).unwrap();
+    }
+    let (fetch, _) = fetcher(b"");
+    let join = tokio::spawn(async move {
+        serve_join(&mut end, empty_state_json(), &[], vec![], false).await;
+        let mut ids = Vec::new();
+        for _ in 0..3 {
+            let push = expect_kind(&mut end, frame_type::PUSH).await;
+            ids.push(push.header["batchId"].as_str().unwrap().to_string());
+        }
+        (ids, end)
+    });
+    let client = ChatClient::connect_with_tuned(
+        connector(vec![pipe]),
+        sink.clone(),
+        fetch,
+        "dev-a",
+        0,
+        ChatTuning::default(),
+    )
+    .await
+    .expect("join");
+    let (ids, _end) = join.await.unwrap();
+    assert_eq!(ids, ["old-1", "old-2", "old-3"]);
+    assert_eq!(sink.outbox_ids(), ["old-1", "old-2", "old-3"]);
+    client.shutdown().await;
+}
+
+/// The Loro merge behind the engine's sink: one blob, the same doc.
+#[test]
+fn merged_loro_updates_import_like_their_parts() {
+    let doc = loro::LoroDoc::new();
+    doc.set_peer_id(7).unwrap();
+    let blobs = Arc::new(Mutex::new(Vec::<Vec<u8>>::new()));
+    let _sub = doc.subscribe_local_update(Box::new({
+        let blobs = blobs.clone();
+        move |bytes| {
+            lock(&blobs).push(bytes.clone());
+            true
+        }
+    }));
+    let text = doc.get_text("reply");
+    text.insert(0, "The reply begins").unwrap();
+    doc.commit();
+    for chunk in [
+        " and streams",
+        " a few words",
+        " per commit",
+        " until done.",
+    ] {
+        text.insert(text.len_unicode(), chunk).unwrap();
+        doc.commit();
+    }
+    let blobs = lock(&blobs).clone();
+    assert_eq!(blobs.len(), 5);
+    let parts: Vec<&[u8]> = blobs[1..].iter().map(Vec::as_slice).collect();
+    let merged = merge_local_updates(&doc, &parts).expect("contiguous local commits merge");
+    let sum: usize = parts.iter().map(|p| p.len()).sum();
+    println!("4 commits: {sum} bytes as parts, {} merged", merged.len());
+
+    let reader = loro::LoroDoc::new();
+    reader.import(&blobs[0]).unwrap();
+    let status = reader.import(&merged).unwrap();
+    assert!(status.pending.is_none());
+    assert_eq!(
+        reader.get_text("reply").to_string(),
+        doc.get_text("reply").to_string()
+    );
+    // A hole, a single batch, or bytes that are not an update: no merge.
+    assert!(merge_local_updates(&doc, &[parts[0], parts[2]]).is_none());
+    assert!(merge_local_updates(&doc, &[parts[0]]).is_none());
+    assert!(merge_local_updates(&doc, &[parts[0], b"not loro"]).is_none());
+}
