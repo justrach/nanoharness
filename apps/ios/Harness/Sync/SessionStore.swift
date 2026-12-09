@@ -73,6 +73,10 @@ final class SessionStore {
     var remoteControlGate: ComposerGate = .open
     /// Presentation state survives navigation with the warm session store.
     var expandedUserMessages: Set<String> = []
+    /// Every device's answers and dismissals in the doc's command ledger, with
+    /// the host's status for each (QuestionOutcomes): what the question card
+    /// and chip say about who answered and what the host did with it.
+    private(set) var questionCommands: [LedgerQuestionCommand] = []
 
     let doc = LoroDoc()
     /// The chat2 room cursor — the last server row seq folded into `doc`.
@@ -685,8 +689,9 @@ final class SessionStore {
         let epoch = queueEpoch
         docJobs += 1
         Task { @MainActor [weak self] in
-            let (decoded, usage) = await Task.detached(priority: .userInitiated) {
-                (Self.decodeEntries(from: doc, cache: cache), Self.contextUsage(from: doc))
+            let (decoded, usage, asked) = await Task.detached(priority: .userInitiated) {
+                (Self.decodeEntries(from: doc, cache: cache), Self.contextUsage(from: doc),
+                 Self.questionCommands(from: doc))
             }.value
             self?.docJobs -= 1
             guard let self, !self.stopped,
@@ -700,6 +705,7 @@ final class SessionStore {
                 self.apply(decoded.entries, queue: current ? decoded.queue : self.queue)
             }
             if usage != self.contextUsage { self.contextUsage = usage }
+            if asked != self.questionCommands { self.questionCommands = asked }
             if self.projectPending {
                 if self.viewAttached {
                     self.projectPending = false
@@ -844,6 +850,25 @@ final class SessionStore {
         return (joinContinuations(raw), queue)
     }
 
+    nonisolated static func questionCommands(from doc: LoroDoc) -> [LedgerQuestionCommand] {
+        QuestionOutcomes.commands(in: doc.getList(id: "commands").getDeepValue().listValue ?? [])
+    }
+
+    /// Re-read the ledger's answers after a write made here, which no
+    /// projection follows.
+    func refreshQuestionCommands() {
+        guard docIsBusy else {
+            let asked = Self.questionCommands(from: doc)
+            if asked != questionCommands { questionCommands = asked }
+            return
+        }
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let asked = QuestionOutcomes.commands(in: await self.readCommands())
+            if asked != self.questionCommands { self.questionCommands = asked }
+        }
+    }
+
     /// The agent's context meter: one JSON string at `meta.contextUsage`, written whole so tokens and window
     /// never tear on sync (schema.rs `write_context_usage`).
     nonisolated static func contextUsage(from doc: LoroDoc) -> ContextUsage? {
@@ -941,6 +966,10 @@ final class SessionStore {
             // The output's full length, for the context card's estimate (ContextWindow).
             if let bytes = m["outputBytes"]?.i64Value ?? m["output"]?.stringValue.map({ Int64($0.utf8.count) }) {
                 fields[RenderToolCall.outputBytesKey] = bytes
+            }
+            // The output's start, for its outcome (Blocked, No match) and a proposal's result (HostOutcomes).
+            if let output = m["output"]?.stringValue {
+                fields.merge(RenderToolCall.keptOutput(output)) { _, kept in kept }
             }
             // A compaction chip's record rides its call's input (proto CompactionMeta).
             if tag == "unknown", fields["name"] as? String == "Compact context",
@@ -1103,11 +1132,26 @@ final class SessionStore {
     }
 
     func respondInput(requestId: String, answers: [UserInputAnswer]) {
+        // The host refuses an answer to an MCP server proposal from anywhere but itself; never send one.
+        guard McpProposalPhone.phoneCanAnswer(requestId: requestId,
+                                              questions: QuestionOutcomes.inputPart(requestId, in: entries)?.questions ?? [])
+        else { return }
         queueCommand(kind: "respondInput", payload: [
             "kind": "respondInput",
             "requestId": requestId,
             "answers": answers.map(encodableJSON),
         ])
+    }
+
+    /// Cancel question: one `dismissInput` command in the ledger, as this
+    /// phone, through the same write as an answer (#423). The host writes its
+    /// status beside it, which the question card reads. Never for an MCP
+    /// server proposal, which only its host may close.
+    func dismissInput(requestId: String) {
+        guard McpProposalPhone.phoneCanAnswer(requestId: requestId,
+                                              questions: QuestionOutcomes.inputPart(requestId, in: entries)?.questions ?? [])
+        else { return }
+        queueCommand(kind: "dismissInput", payload: ["kind": "dismissInput", "requestId": requestId])
     }
 
     /// schema.rs queue_command, field for field.
@@ -1151,6 +1195,7 @@ final class SessionStore {
             // (#412). The commit's batch joins the outbox on the next main-actor
             // turn, so arm after it and nudge again once the room has it.
             Task { @MainActor [weak self] in self?.nudgeWhenOutboxDrains = true }
+            self?.refreshQuestionCommands()
         })
         nudgeHost()
     }

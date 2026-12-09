@@ -58,9 +58,12 @@ enum QuickActions {
     }
 
     /// Approve answers every open question with its first option (the agent puts the yes first), and only
-    /// when each question is a single choice with options. Anything else needs the full panel.
+    /// when each question is a single choice with options. Anything else needs the full panel. Never an MCP
+    /// server proposal: its first option is Add, which only the host computer may answer.
     static func approval(_ questions: [UserInputQuestion]) -> [UserInputAnswer]? {
-        guard !questions.isEmpty else { return nil }
+        guard !questions.isEmpty, !questions.contains(where: { McpProposalPhone.proposal(in: $0) != nil }) else {
+            return nil
+        }
         var answers: [UserInputAnswer] = []
         for question in questions {
             guard question.multiSelect != true, let first = question.options.first else { return nil }
