@@ -517,8 +517,9 @@ test "image zoom ui the close control is a labelled 32 px disc in the top right 
     const r = f.state().drawn.close orelse return error.NoClose;
     try testing.expectApproxEqAbs(zoom.close_size, r.w, 0.5);
     try testing.expectApproxEqAbs(zoom.close_size, r.h, 0.5);
+    // The top right corner, below the platform's own caption buttons.
+    try testing.expect(near(zv.closeRect(&f.a, f.window()), r, 0.5));
     try testing.expectApproxEqAbs(f.t.size.w - zoom.close_inset, r.x + r.w, 0.5);
-    try testing.expectApproxEqAbs(zoom.close_inset, r.y, 0.5);
     // Clear of the picture.
     const img = f.state().drawn.image.?;
     try testing.expect(r.y + r.h <= img.y or r.x >= img.x + img.w);
@@ -701,6 +702,7 @@ test "image zoom state fullscreen is the same design: the whole screen, the same
         try testing.expect(near(f.window(), f.state().drawn.scrim.?, 0.5));
         const r = f.state().drawn.close.?;
         try testing.expectApproxEqAbs(f.t.size.w - zoom.close_inset, r.x + r.w, 0.5);
+        // No caption buttons in fullscreen, on any platform.
         try testing.expectApproxEqAbs(zoom.close_inset, r.y, 0.5);
         if (std.c.getenv("NANO_SNAP_DIR")) |dir| {
             var buf: [1024]u8 = undefined;
@@ -971,4 +973,20 @@ test "image zoom breaker the thumbnail pressed again while it closes opens it ag
     f.t.settle(1);
     try testing.expectEqual(zoom.Phase.open, f.state().motion.phase);
     try testing.expect(near(zoom.targetRect(fixture_natural, f.window()), f.state().drawn.image.?, 0.5));
+}
+
+test "image zoom state with Windows' caption buttons, Close sits below them and still closes" {
+    const chrome = @import("window_chrome.zig");
+    chrome.useMetricsOf(.windows);
+    defer chrome.useMetricsOf(@import("builtin").os.tag);
+    var f: Fixture = undefined;
+    try f.init(.{});
+    defer f.deinit();
+    try openFromThumb(&f, shot_name);
+    const r = f.state().drawn.close.?;
+    // Windows' minimize, maximize and close: 138 × 38 pt in the top right.
+    try testing.expect(r.y >= 38);
+    try testing.expectApproxEqAbs(f.t.size.w - zoom.close_inset, r.x + r.w, 0.5);
+    try closeBy(&f, .close_button);
+    try expectClosed(&f);
 }

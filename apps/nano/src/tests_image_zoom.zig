@@ -456,3 +456,16 @@ test "image zoom rule a click on the picture closes it, a drag pans, in annotate
     try testing.expectEqual(zoom.Release.pin, zoom.imageRelease(true, 0));
     try testing.expectEqual(zoom.Release.nothing, zoom.imageRelease(true, 40));
 }
+
+test "image zoom rule Close sits in the top right corner, below a platform's caption buttons" {
+    const r = zoom.closeRect(window, 0);
+    try expectRect(.{ .x = window.w - zoom.close_inset - zoom.close_size, .y = zoom.close_inset, .w = zoom.close_size, .h = zoom.close_size }, r, 0.001);
+    // Windows draws 138 × 38 pt of its own buttons in the top right.
+    const caption: zoom.Rect = .{ .x = window.w - 138, .y = 0, .w = 138, .h = 38 };
+    const below = zoom.closeRect(window, 38);
+    try testing.expect(below.y >= caption.y + caption.h);
+    try testing.expectApproxEqAbs(r.x, below.x, 0.001);
+    // Still clear of the picture: it sits in the margin's right column.
+    const img = zoom.targetRect(.{ .w = 4000, .h = 2500 }, window);
+    try testing.expect(below.x >= img.x + img.w);
+}

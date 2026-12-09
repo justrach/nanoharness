@@ -20,6 +20,19 @@ pub const radius_open: f32 = 8;
 /// The close control: a 32 px disc, 16 px in from the window's top right.
 pub const close_size: f32 = 32;
 pub const close_inset: f32 = 16;
+/// The close control's rect: in the window's top right corner, below the
+/// caption band a platform draws its own window buttons in (Windows' 38 pt,
+/// none on macOS or in fullscreen), so the viewer's Close never sits under,
+/// or beside, the window's.
+pub fn closeRect(window: Rect, caption_h: f32) Rect {
+    return .{
+        .x = window.x + window.w - close_inset - close_size,
+        .y = window.y + @max(0, caption_h) + close_inset,
+        .w = close_size,
+        .h = close_size,
+    };
+}
+
 /// A source with less than this share of itself on screen is gone: the
 /// picture fades out where it is instead of shrinking toward a sliver.
 pub const min_visible_share: f32 = 0.5;

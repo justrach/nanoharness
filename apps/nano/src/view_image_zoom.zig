@@ -601,7 +601,7 @@ pub fn draw(c: *ui.Context, a: *App, k: theme.Colors) void {
 /// its own opaque fill, named "Close", its tooltip naming Esc.
 fn closeControl(c: *ui.Context, a: *App, k: theme.Colors, pal: Palette, window: ui.Rect, alpha: f32) void {
     const s = &a.view.image_zoom;
-    const rect: ui.Rect = .{ .x = window.w - zoom.close_inset - zoom.close_size, .y = zoom.close_inset, .w = zoom.close_size, .h = zoom.close_size };
+    const rect = closeRect(a, window);
     ui.key(c, "image-zoom-close");
     var b = ui.div(c).fixed().offset(rect.x, rect.y).size(rect.w, rect.h).center().roundedFull().bg(pal.close_fill).border(pal.close_edge).borderW(1).layer(8);
     if (alpha < 0.999) b = b.opacity(alpha);
@@ -615,6 +615,17 @@ fn closeControl(c: *ui.Context, a: *App, k: theme.Colors, pal: Palette, window: 
     s.drawn.close = rect;
     if (clicked) startClose(c, a);
 }
+
+/// Where Close goes in this window: below the platform's own caption
+/// buttons when it draws them (Windows, out of fullscreen).
+pub fn closeRect(a: *const App, window: ui.Rect) ui.Rect {
+    const chrome = @import("window_chrome.zig");
+    const caption: f32 = if (chrome.trailing > 0 and !a.view.full_screen) caption_band else 0;
+    return zoom.closeRect(window, caption);
+}
+
+/// The height of Windows' caption buttons (`window_chrome.buttons`).
+const caption_band: f32 = 38;
 
 /// One icon control in the bar: 32 px, its name and tooltip the same.
 fn barButton(c: *ui.Context, a: *App, k: theme.Colors, pal: Palette, name: icons.Name, label: []const u8, enabled: bool, on: bool) bool {
