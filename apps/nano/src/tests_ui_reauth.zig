@@ -658,3 +658,37 @@ test "typed run error: no Retry while the chat's turn runs, nor without its save
     try h.expectText("Response stalled");
     try testing.expect(!h.t.hasText("Retry"));
 }
+
+test "typed run error: Retry sends one turn however often it is activated, and none while a turn runs" {
+    const class = @import("run_errors.zig").RunErrorClass.stall_retry_rejected;
+    const retry = @import("app_run_retry.zig");
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    try h.show("graff-here", stalled_turn ++ typed_stall ++ "]}]");
+    h.a.engine.scene = try std.json.parseFromSlice(std.json.Value, testing.allocator, "{\"QueueCommand\":{}}", .{});
+    h.a.engine.state = .connected;
+    // A pointer, keyboard and assistive press landing before the next frame.
+    retry.retry(&h.a, "graff-here", "a1#e", class);
+    retry.retry(&h.a, "graff-here", "a1#e", class);
+    h.t.settle(0.1);
+    retry.retry(&h.a, "graff-here", "a1#e", class);
+    var reqs: std.ArrayList([]u8) = .empty;
+    defer {
+        for (reqs.items) |r| testing.allocator.free(r);
+        reqs.deinit(testing.allocator);
+    }
+    try runRequests(&h, &reqs);
+    try testing.expectEqual(@as(usize, 1), reqs.items.len);
+    // Another card, in a chat whose turn is running: nothing is sent.
+    const working = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\[{"chatId":"claude-here","status":"working","updatedAt":"2099-01-01T00:00:00Z"}]
+    , .{});
+    defer working.deinit();
+    try h.a.sessions.replace(working.value);
+    retry.retry(&h.a, "claude-here", "a1#e", class);
+    for (reqs.items) |r| testing.allocator.free(r);
+    reqs.clearRetainingCapacity();
+    try runRequests(&h, &reqs);
+    try testing.expectEqual(@as(usize, 1), reqs.items.len);
+}
