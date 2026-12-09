@@ -42,8 +42,7 @@ mod tests {
     const GATED: &[(&str, &str, &str)] = &[
         (
             "engine/src/dictation.rs",
-            // `start_download` and `start_download_with_env` both call
-            // this one, which holds the gate.
+            // Every `start_download*` delegates here, the only place that spawns `run_download_task`.
             "pub async fn start_download_with_env_for(",
             "privacy::blocked_message",
         ),
