@@ -3159,3 +3159,67 @@ async fn checkpoint_thresholds_trip_again_on_one_long_session() {
     assert!(!client.stats().checkpoint_due());
     client.shutdown().await;
 }
+
+/// Rows above the host's cursor are rows a checkpoint at that cursor cannot
+/// cover. While the cursor is held (here a gap the room never fills), a
+/// checkpoint must reset the threshold instead of leaving those rows on the
+/// count, or every maintenance pass would post another full snapshot.
+#[tokio::test(start_paused = true)]
+async fn a_checkpoint_does_not_re_trip_on_rows_above_a_held_cursor() {
+    let (pipe, mut end) = pipe_pair();
+    let sink = Arc::new(RecordingSink::default());
+    let (fetch, _) = fetcher(b"");
+    let server = tokio::spawn(async move {
+        serve_join(
+            &mut end,
+            serde_json::json!({"headSeq": 0, "seqFloor": 0, "checkpointSeq": 0,
+                "checkpointSize": 0, "rowCount": 0, "rowBytes": 0}),
+            &[],
+            vec![],
+            false,
+        )
+        .await;
+        end
+    });
+    let client = ChatClient::connect_with_tuned(
+        connector(vec![pipe]),
+        sink.clone(),
+        fetch,
+        "dev-a",
+        0,
+        ChatTuning::default(),
+    )
+    .await
+    .expect("join succeeds");
+    let end = server.await.unwrap();
+    let mut events = client.events();
+
+    // Row 1 never arrives: the cursor holds at 0 while rows 2.. land. The
+    // backfill request goes unanswered.
+    let rows = CHECKPOINT_ROWS + 50;
+    for seq in 2..rows + 2 {
+        send(
+            &end,
+            frame_type::ROW,
+            serde_json::json!({"seq": seq, "device": "dev-b", "batchId": format!("r{seq}")}),
+            &[5u8; 64],
+        )
+        .await;
+    }
+    while (lock(&sink.rows).len() as u64) < rows {
+        let _ = events.recv().await;
+    }
+    let stats = client.stats();
+    assert_eq!(stats.cursor, 0, "the gap holds the cursor");
+    assert!(stats.checkpoint_due(), "{stats:?}");
+
+    // The host checkpoints what it has: nothing past its cursor.
+    client.note_checkpoint(stats.cursor, 4096);
+    let stats = client.stats();
+    assert!(
+        !stats.checkpoint_due(),
+        "rows a checkpoint at the cursor cannot cover must not re-trip it: {stats:?}"
+    );
+    drop(end);
+    client.shutdown().await;
+}

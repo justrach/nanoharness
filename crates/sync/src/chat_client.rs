@@ -904,9 +904,12 @@ impl ChatClient {
             server.checkpoint_seq = seq_covered;
             server.checkpoint_size = size;
             server.seq_floor = seq_covered;
-            // Rows above the checkpoint stay in the log. Their bytes are
-            // not known here; rows still to arrive count as they land.
-            server.row_count = server.head_seq.saturating_sub(seq_covered);
+            // Rows between the checkpoint and the head stay in the log, but
+            // a checkpoint at this cursor cannot cover them: counting them
+            // would re-trip the threshold on every pass while the cursor is
+            // held (a gap that never fills, missing dependencies). Start
+            // over from the head; rows above it count as they land.
+            server.row_count = 0;
             server.row_bytes = 0;
             shared.counted_seq = shared.counted_seq.max(server.head_seq);
         }
