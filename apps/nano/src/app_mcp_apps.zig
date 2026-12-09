@@ -303,6 +303,9 @@ pub const ErrorKind = enum {
     auth_refused,
     disabled,
     not_configured,
+    /// The server runs as a local command (stdio): it is set up, but apps
+    /// open only from servers the engine reaches over HTTP.
+    local_command,
     shadowed,
     server_changed,
     unknown_session,
@@ -333,6 +336,7 @@ const codes = [_]struct { []const u8, ErrorKind }{
     .{ "mcp_app_tool_not_allowed", .tool_not_allowed },
     .{ "mcp_app_invalid_request", .other },
     .{ "mcp_app_not_configured", .not_configured },
+    .{ "mcp_app_local_command", .local_command },
     .{ "mcp_app_invalid_config", .not_configured },
     .{ "mcp_app_disabled", .disabled },
     .{ "mcp_app_url_refused", .auth_refused },
@@ -376,6 +380,7 @@ pub fn headline(kind: ErrorKind) []const u8 {
         .auth_refused => "CodeGraff won't connect this server as it's set up.",
         .disabled => "This server is switched off.",
         .not_configured => "This server isn't set up for this project.",
+        .local_command => "This server runs as a command on this computer. CodeGraff opens apps only from servers it reaches over HTTP, so here is the tool's result instead.",
         .shadowed => "This project's .mcp.json points the server somewhere else, so the app wasn't loaded.",
         .server_changed => "The server's configuration changed since the app opened. Reopen the app.",
         .unknown_session => "The engine no longer knows this app (it may have restarted).",
@@ -395,7 +400,7 @@ pub fn headline(kind: ErrorKind) []const u8 {
 
 pub fn remedy(kind: ErrorKind) Remedy {
     return switch (kind) {
-        .none, .engine_down, .rejected, .too_large, .payload_mismatch, .busy, .rate_limited, .arguments_rejected, .tool_not_allowed => .none,
+        .none, .engine_down, .rejected, .too_large, .payload_mismatch, .busy, .rate_limited, .arguments_rejected, .tool_not_allowed, .local_command => .none,
         .disabled, .not_configured, .shadowed, .auth_refused => .settings,
         .signed_out => .sign_in,
         .server_changed => .reopen,
@@ -417,6 +422,26 @@ pub fn appError(msg: []const u8) struct { code: i32, text: []const u8 } {
     const kind = classify(msg);
     const code: i32 = if (kind == .arguments_rejected or kind == .tool_not_allowed) host.rpc_err_invalid_params else host.rpc_err_failed;
     return .{ .code = code, .text = errorCode(msg) orelse "mcp_app_host_error" };
+}
+
+/// Whether this platform has the app's web view (`mcp_app_native.zig`):
+/// macOS only. Elsewhere the panel says so and shows the tool's result.
+pub fn webViewAvailable(os: std.Target.Os.Tag) bool {
+    return os == .macos;
+}
+
+/// Whether the panel shows the tool's own result text: while the app
+/// loads, when it failed, and always where no web view can show the app.
+pub fn showsToolResult(web_view: bool, loading: bool, failed: bool) bool {
+    return !web_view or loading or failed;
+}
+
+/// The panel's words where no web view can show the app.
+pub fn unsupportedText(has_result: bool) []const u8 {
+    return if (has_result)
+        "MCP apps open in CodeGraff on macOS. Here is the tool's result instead."
+    else
+        "MCP apps open in CodeGraff on macOS.";
 }
 
 /// What the app asked for that waits on the person.
@@ -697,6 +722,7 @@ pub const Session = struct {
             s.setError(.other, "Couldn't start the app's web view.");
             return;
         };
+        s.native.?.setDark(s.theme_colors.dark);
         s.loadShellIfReady();
     }
 
@@ -746,6 +772,9 @@ pub const Session = struct {
     }
 
     pub fn syncTheme(s: *Session, k: theme.Colors) void {
+        // The web view's own appearance, before the app's first paint and on
+        // every switch: what `prefers-color-scheme` answers inside it.
+        if (s.native) |n| n.setDark(k.dark);
         const fp = host.colorFingerprint(k);
         const acct_fp = host.accountFingerprint(s.account() orelse .{});
         s.theme_colors = k;
@@ -939,17 +968,28 @@ pub const Session = struct {
                 .object => |po| if (po.get("mode")) |mv| (if (mv == .string) mv.string else null) else null,
                 else => null,
             } else null;
-            const mode = if (mode_str) |ms| host.DisplayMode.parse(ms) else null;
-            if (mode == null) {
+            if (mode_str == null) {
                 if (msg.id) |id| s.replyError(id, host.rpc_err_invalid_params, "Unsupported displayMode");
                 return;
             }
+            const mode = host.DisplayMode.parse(mode_str.?) orelse {
+                // A mode this host doesn't offer ("pip"): nothing changes,
+                // and the app hears the mode it is in (SEP-1865: the host
+                // returns the resulting mode, the current one when the
+                // requested mode isn't available).
+                if (msg.id) |id| {
+                    const reply = host.buildRpcResultValue(gpa, id, .{ .mode = s.display_mode.asWireString() }) catch return;
+                    defer gpa.free(reply);
+                    s.deliver(reply);
+                }
+                return;
+            };
             if (!s.visible() or !s.recentGesture()) {
                 if (msg.id) |id| s.replyError(id, host.rpc_err_not_allowed, "The display mode changes only after a click in the app while it's on screen.");
                 return;
             }
-            if (mode.? != s.display_mode) zoomHost(s.app, mode.? == .fullscreen);
-            s.display_mode = mode.?;
+            if (mode != s.display_mode) zoomHost(s.app, mode == .fullscreen);
+            s.display_mode = mode;
             s.app.redraw();
             if (msg.id) |id| {
                 const reply = host.buildRpcResultValue(gpa, id, .{ .mode = s.display_mode.asWireString() }) catch return;
@@ -2557,4 +2597,56 @@ test "Settings' app list and the app it opens read the same folder's config" {
     for (a.engine.sent.items) |frame| if (std.mem.indexOf(u8, frame, "McpApp") != null) {
         try testing.expect(std.mem.indexOf(u8, frame, "\"cwd\":\"/synthetic/project\"") != null);
     };
+}
+
+test "mcp app display: an app asking for a display mode this host doesn't offer hears the mode it is in" {
+    var f: OnScreen = undefined;
+    try f.init();
+    defer f.deinit();
+    const s = f.s;
+    s.noteGesture();
+    s.handleBridgeMessage(
+        \\{"jsonrpc":"2.0","id":9,"method":"ui/request-display-mode","params":{"mode":"pip"}}
+    );
+    // Nothing changes, and the reply is a result naming the current mode,
+    // not an error (SEP-1865: the host returns the resulting mode).
+    try testing.expect(f.a.view.strip.pending == null);
+    try testing.expectEqual(host.DisplayMode.inline_mode, s.display_mode);
+    var reply = try json.parseFromSlice(json.Value, testing.allocator, f.cap.last(), .{});
+    defer reply.deinit();
+    try testing.expect(reply.value.object.get("error") == null);
+    try testing.expectEqualStrings("inline", reply.value.object.get("result").?.object.get("mode").?.string);
+    // A request with no mode at all is still malformed.
+    s.handleBridgeMessage(
+        \\{"jsonrpc":"2.0","id":10,"method":"ui/request-display-mode","params":{}}
+    );
+    try testing.expect(std.mem.indexOf(u8, f.cap.last(), "-32602") != null);
+}
+
+test "mcp app display: a server that runs as a local command is named as such, with no remedy that can't help" {
+    const msg = "mcp_app_local_command: this server runs as a local command; apps open only from servers reached over HTTP";
+    try testing.expectEqual(ErrorKind.local_command, classify(msg));
+    try testing.expectEqual(Remedy.none, remedy(.local_command));
+    try testing.expect(std.mem.indexOf(u8, headline(.local_command), "command on this computer") != null);
+    try testing.expect(std.mem.indexOf(u8, headline(.local_command), "isn't set up") == null);
+    // The panel shows the tool's result under it.
+    var f: OnScreen = undefined;
+    try f.init();
+    defer f.deinit();
+    f.s.setError(classify(msg), msg);
+    try testing.expectEqual(ErrorKind.local_command, f.s.err_kind);
+    try testing.expect(showsToolResult(true, false, f.s.err != null));
+}
+
+test "mcp app display: where there is no web view the panel says so and shows the tool's result" {
+    try testing.expect(webViewAvailable(.macos));
+    for ([_]std.Target.Os.Tag{ .windows, .linux }) |os| try testing.expect(!webViewAvailable(os));
+    // Without a web view the result shows even once the fetch is done.
+    try testing.expect(showsToolResult(false, false, false));
+    // With one, only while the app loads or when it failed.
+    try testing.expect(!showsToolResult(true, false, false));
+    try testing.expect(showsToolResult(true, true, false));
+    try testing.expect(showsToolResult(true, false, true));
+    try testing.expect(std.mem.indexOf(u8, unsupportedText(true), "tool's result") != null);
+    try testing.expect(std.mem.indexOf(u8, unsupportedText(false), "tool's result") == null);
 }

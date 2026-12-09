@@ -310,6 +310,26 @@
         "label": "Tool",
         "detail": "lsp_hover"
       }
+    },
+    {
+      "call": {
+        "kind": "unknown",
+        "name": "mcp__seatmap__list_seats"
+      },
+      "expect": {
+        "label": "MCP",
+        "detail": "seatmap · list_seats"
+      }
+    },
+    {
+      "call": {
+        "kind": "unknown",
+        "name": "mcp__seatmap"
+      },
+      "expect": {
+        "label": "Tool",
+        "detail": "mcp__seatmap"
+      }
     }
   ],
   "toolGroupSummary": [

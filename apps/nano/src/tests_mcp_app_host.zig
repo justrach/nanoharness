@@ -361,3 +361,38 @@ test "a script ahead of <head> can't reach an undeclared origin, by the app's me
         try testing.expectEqual(@as(?f32, 1), r.s.preferred_height);
     }
 }
+
+/// Reports whether the app's frame matches `prefers-color-scheme: dark`
+/// (height 2) or not (height 1).
+const scheme_fixture_html =
+    \\<!doctype html><html><head></head><body><script>
+    \\(function(){
+    \\  var dark = window.matchMedia("(prefers-color-scheme: dark)").matches;
+    \\  window.parent.postMessage({ jsonrpc: "2.0", method: "ui/notifications/size-changed", params: { height: dark ? 2 : 1 } }, "*");
+    \\})();
+    \\</script></body></html>
+;
+
+test "mcp app display: the app's prefers-color-scheme follows CodeGraff's theme, not the system's" {
+    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    const objc = nanoui.objc;
+    const pool = objc.Pool.push();
+    defer pool.pop();
+    const aqua = objc.msg(objc.Object, objc.class("NSAppearance"), "appearanceNamed:", .{objc.nsString("NSAppearanceNameAqua")});
+    const dark_aqua = objc.msg(objc.Object, objc.class("NSAppearance"), "appearanceNamed:", .{objc.nsString("NSAppearanceNameDarkAqua")});
+    // The window stands for macOS's appearance; the theme is the other one.
+    for ([_]struct { system: objc.Object, dark: bool }{
+        .{ .system = dark_aqua, .dark = false },
+        .{ .system = aqua, .dark = true },
+    }) |case| {
+        var r: Rig = undefined;
+        try r.init(.{ .server_name = "studio", .resource_uri = "ui://studio/scheme.html", .tool_name = "open_studio" });
+        defer r.deinit();
+        objc.msg(void, r.window, "setAppearance:", .{case.system});
+        r.s.syncTheme(theme.colors(case.dark));
+        try r.load(scheme_fixture_html, true);
+        var step: usize = 0;
+        while (step < 50 and r.s.preferred_height == null) : (step += 1) nanoui.runFor(0.1);
+        try testing.expectEqual(@as(?f32, if (case.dark) 2 else 1), r.s.preferred_height);
+    }
+}

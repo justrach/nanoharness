@@ -221,16 +221,24 @@ fn drawMcpApp(c: *ui.Context, a: *App, k: theme.Colors, b: *Browser, s: *mcp_app
     defer body.end();
     b.body_node = c.node(body.index).id;
     if (s.readyToShow()) return;
-    if (builtin.os.tag != .macos) {
-        ui.text(c, "Apps open on macOS.", .{ .size = 12, .color = k.muted });
-        return;
-    }
-    if (s.loading) {
+    const web_view = comptime mcp_apps.webViewAvailable(builtin.os.tag);
+    const result_text = s.preview_text orelse mcp_apps.resultText(c.alloc(), s.tool_result_json);
+    if (!web_view) {
+        // Said plainly, with the tool's result under it and the saved
+        // result where there is one: never an empty panel.
+        ui.key(c, "mcp-app-unsupported");
+        const room = @max(120, if (c.rects.get(b.body_node)) |r| r.w - 32 else 320);
+        const col = ui.div(c).column().w(@min(room, 520)).gap(8);
+        defer col.end();
+        ui.text(c, mcp_apps.unsupportedText(result_text != null), .{ .size = 12, .line_height = 18, .wrap = true, .color = k.muted });
+        if (s.err == null) if (s.saved_view) |view| if (panelButton(c, k, "Show saved result", false)) @import("app_browser.zig").openSaved(a, s.parent, view);
+    } else if (s.loading) {
         ui.key(c, "mcp-app-loading");
         ui.text(c, c.print("Loading {s}…", .{s.title}), .{ .size = 12, .color = k.muted });
     }
-    // The tool's own output while the app loads, or when it can't.
-    if (s.loading or s.err != null) if (s.preview_text orelse mcp_apps.resultText(c.alloc(), s.tool_result_json)) |text| {
+    // The tool's own output while the app loads, when it can't, or where
+    // no web view can show it.
+    if (mcp_apps.showsToolResult(web_view, s.loading, s.err != null)) if (result_text) |text| {
         const room = @max(120, if (c.rects.get(b.body_node)) |r| r.w - 32 else 320);
         const col = ui.div(c).column().w(@min(room, 520)).gap(4);
         defer col.end();
@@ -366,7 +374,8 @@ fn mcpError(c: *ui.Context, a: *App, k: theme.Colors, b: *Browser, s: *mcp_apps.
         const words = ui.div(c).column().w(@max(120, room)).gap(2);
         defer words.end();
         ui.text(c, mcp_apps.headline(s.err_kind), .{ .size = 12, .line_height = 18, .weight = .medium, .wrap = true, .color = k.danger_muted });
-        if (detail.len > 0 and s.err_kind != .navigated) ui.text(c, detail, .{ .size = 11.5, .line_height = 17, .wrap = true, .color = k.muted });
+        // The headline already says it all for these two: said once.
+        if (detail.len > 0 and s.err_kind != .navigated and s.err_kind != .local_command) ui.text(c, detail, .{ .size = 11.5, .line_height = 17, .wrap = true, .color = k.muted });
     }
     const row = ui.div(c).row().gap(8).itemsCenter();
     defer row.end();

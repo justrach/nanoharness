@@ -96,6 +96,16 @@ test "a finished turn keeps its app call's row and Open app below the group" {
     try testing.expectEqual(@as(usize, 1), h.countText("Open app"));
 }
 
+test "mcp app display: an app call graff names mcp__<server>__<tool> reads as its server and tool" {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    try h.transcript(finished_turn);
+    try testing.expect(h.t.hasText("seatmap · list_seats"));
+    try testing.expect(!h.t.containsText("mcp__seatmap__list_seats"));
+    try testing.expect(h.t.hasText("Called"));
+}
+
 test "a turn whose only call is an app call shows just that row" {
     var h: Harness = undefined;
     try h.init(false);
