@@ -12,6 +12,9 @@ private final class LoginTransportStub: AgentLoginTransport {
     var deferStart = false
     var deferPoll = false
     var pollError: Error?
+    /// Errors for the next polls, in order, before `pollError` and the usual reply.
+    var pollErrors: [Error] = []
+    var pollCount = 0
     var startContinuation: CheckedContinuation<AgentLoginStart, Error>?
     var polls: [String: CheckedContinuation<AgentLoginPoll, Error>] = [:]
     var onStart: (() -> Void)?
@@ -30,6 +33,8 @@ private final class LoginTransportStub: AgentLoginTransport {
     }
 
     func poll(loginId: String) async throws -> AgentLoginPoll {
+        pollCount += 1
+        if !pollErrors.isEmpty { throw pollErrors.removeFirst() }
         if let pollError { throw pollError }
         if deferPoll {
             return try await withCheckedThrowingContinuation { continuation in
@@ -200,7 +205,11 @@ final class AgentReauthenticationTests: XCTestCase {
         XCTAssertFalse(transport.cancelled.contains("login-2"))
     }
 
-    func testOfflineHostShowsRecoveryFailureInsteadOfSignInSuccess() async {
+    /// #441: a host that stays unreachable fails the phone's wait after a bounded number of polls,
+    /// but leaves the sign-in waiting on the host: trying again attaches to it. (This test used to
+    /// expect CancelAgentLogin here; a lost reply says nothing about the sign-in, so it no longer
+    /// ends it.) Fails on main, which cancels after the first lost poll.
+    func testOfflineHostShowsRecoveryFailureWithoutCancellingTheHostSignIn() async {
         let transport = LoginTransportStub()
         transport.pollError = RelayError.hostOffline
         transport.mode = .deviceCode
@@ -211,8 +220,52 @@ final class AgentReauthenticationTests: XCTestCase {
         guard case .failed(let message) = recovery.phase else { return XCTFail("host offline must fail") }
         XCTAssertTrue(message.contains("execution device is offline"))
         XCTAssertNil(recovery.approval)
+        XCTAssertEqual(transport.pollCount, AgentLoginPolling.transientLimit)
+        await Task.yield()
+        XCTAssertEqual(transport.cancelled, [], "a lost reply must not end the host's sign-in")
+    }
+
+    /// #441: one poll that times out doesn't end the sign-in; the next poll sees it finish.
+    /// Fails on main, which cancels on the timeout.
+    func testOneTimedOutPollKeepsWaitingAndFinishes() async {
+        let transport = LoginTransportStub()
+        transport.pollErrors = [RelayError.timeout, URLError(.networkConnectionLost)]
+        let recovery = AgentReauthentication(transport: transport, pollDelay: {})
+        await recovery.run(provider: .chatGPTNew)
+        XCTAssertEqual(recovery.phase, .done)
+        XCTAssertEqual(transport.pollCount, 3)
+        await Task.yield()
+        XCTAssertEqual(transport.cancelled, [])
+    }
+
+    /// #441: the host's own refusal of a poll is definite and still ends the sign-in at once.
+    func testHostRefusedPollStillCancelsAtOnce() async {
+        let transport = LoginTransportStub()
+        transport.pollError = RelayError.rpc("no such sign-in")
+        let recovery = AgentReauthentication(transport: transport, pollDelay: {})
+        await recovery.run(provider: .chatGPTNew)
+        XCTAssertEqual(recovery.phase, .failed("Sign-in failed. Try again on the execution device."))
+        XCTAssertEqual(transport.pollCount, 1)
         await Task.yield()
         XCTAssertEqual(transport.cancelled, ["login-1"])
+    }
+
+    func testPollErrorClassificationIsBoundedAndResetsOnAnAnswer() {
+        var polls = AgentLoginPolling()
+        for _ in 1..<AgentLoginPolling.transientLimit {
+            XCTAssertEqual(polls.failed(RelayError.timeout), .retry)
+        }
+        XCTAssertEqual(polls.failed(RelayError.hostOffline), .giveUp, "bounded")
+        polls = AgentLoginPolling()
+        XCTAssertEqual(polls.failed(RelayError.timeout), .retry)
+        polls.answered()
+        XCTAssertEqual(polls.transientFailures, 0)
+        XCTAssertEqual(polls.failed(RelayError.rpc("Sign-in failed")), .giveUp, "the host's answer is definite")
+        XCTAssertTrue(AgentLoginPolling.isDefinite(RelayError.rpc("x")))
+        for transient: Error in [RelayError.timeout, RelayError.hostOffline, RelayError.notConnected,
+                                 URLError(.timedOut)] {
+            XCTAssertFalse(AgentLoginPolling.isDefinite(transient), "\(transient)")
+        }
     }
 
     func testDeviceCodeApprovalRemainsPendingUntilHostReportsDoneAndIgnoresPollURLs() async throws {

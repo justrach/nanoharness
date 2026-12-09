@@ -23,7 +23,7 @@ struct LocalhostPageView: View {
     @FocusState private var addressFocused: Bool
     @State private var typing = false
     @State private var draft = ""
-    @State private var sentDraft = ""
+    @State private var typed = LocalhostTyping()
     @FocusState private var draftFocused: Bool
     @State private var hiddenNotice: String?
     @State private var refusal: String?
@@ -64,8 +64,15 @@ struct LocalhostPageView: View {
                                   scale: LocalhostPages.renderScale(screenScale: displayScale)))
         }
         .onChange(of: draft) { _, text in
-            for edit in LocalhostPages.typingEdits(from: sentDraft, to: text) { input.enqueue(edit) }
-            sentDraft = text
+            for edit in typed.edits(to: text) { input.enqueue(typed: edit) }
+        }
+        .onAppear {
+            input.onTyped = { edit in typed.accepted(edit) }
+            input.onTypingRefused = { edit, dropped, error in
+                if let restore = typed.refused(edit, dropped: dropped) { draft = restore }
+                refusal = LocalhostPages.typingFailure(error, deviceName: target.deviceName)
+                hiddenNotice = nil
+            }
         }
         .harnessAppearance()
     }
@@ -143,8 +150,7 @@ struct LocalhostPageView: View {
                 .focused($draftFocused)
                 .submitLabel(.return)
                 .onSubmit {
-                    input.enqueue(.key("enter"))
-                    sentDraft = ""
+                    input.enqueue(typed: typed.submit(draft: draft))
                     draft = ""
                     draftFocused = true
                 }
@@ -354,34 +360,62 @@ struct LocalhostPageView: View {
 
 /// Sends a page's input in order, one call at a time, without holding up the
 /// gesture. Waiting scrolls add up into one; a waiting resize is replaced by
-/// the newer one.
+/// the newer one. Typing reports what the page took; a refused typing edit
+/// drops the typing queued after it, which assumed it had arrived (#439).
 @MainActor
 final class LocalhostInputQueue {
     var send: ((String, LocalhostPageInput) async throws -> Void)?
     /// The page the input goes to (from the latest frame).
     var viewId: String?
-    private(set) var pending: [LocalhostPageInput] = []
+    /// The page took a typing edit.
+    var onTyped: ((LocalhostTypedEdit) -> Void)?
+    /// The page refused a typing edit, or never got it; the typing edits
+    /// queued after it were dropped.
+    var onTypingRefused: ((LocalhostTypedEdit, [LocalhostTypedEdit], Error) -> Void)?
+    private var items: [(input: LocalhostPageInput, typed: LocalhostTypedEdit?)] = []
     private var draining = false
 
+    var pending: [LocalhostPageInput] { items.map(\.input) }
+
     func enqueue(_ event: LocalhostPageInput) {
-        switch (event, pending.last) {
-        case (.scroll(let x, let y, let dx, let dy), .scroll(_, _, let waitingDx, let waitingDy)?):
-            pending[pending.count - 1] = .scroll(x: x, y: y, dx: dx + waitingDx, dy: dy + waitingDy)
-        case (.resize, .resize?):
-            pending[pending.count - 1] = event
+        switch (event, items.last) {
+        case (.scroll(let x, let y, let dx, let dy), (.scroll(_, _, let waitingDx, let waitingDy), nil)?):
+            items[items.count - 1].input = .scroll(x: x, y: y, dx: dx + waitingDx, dy: dy + waitingDy)
+        case (.resize, (.resize, nil)?):
+            items[items.count - 1].input = event
         default:
-            pending.append(event)
+            items.append((event, nil))
         }
+        startDraining()
+    }
+
+    func enqueue(typed edit: LocalhostTypedEdit) {
+        items.append((edit.input, edit))
+        startDraining()
+    }
+
+    private func startDraining() {
         guard !draining else { return }
         draining = true
         Task { await drain() }
     }
 
     private func drain() async {
-        while !pending.isEmpty {
-            let event = pending.removeFirst()
-            guard let viewId else { continue }
-            try? await send?(viewId, event)
+        while !items.isEmpty {
+            let (event, typed) = items.removeFirst()
+            do {
+                guard let viewId else {
+                    if typed != nil { throw RelayError.rpc("The page isn't open yet") }
+                    continue
+                }
+                try await send?(viewId, event)
+                if let typed { onTyped?(typed) }
+            } catch {
+                guard let typed else { continue }
+                let dropped = items.compactMap(\.typed)
+                items.removeAll { $0.typed != nil }
+                onTypingRefused?(typed, dropped, error)
+            }
         }
         draining = false
     }
