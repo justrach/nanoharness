@@ -207,6 +207,12 @@ struct RunHandle {
     /// servers in its frame; mcp-agents A7): good while this handle is
     /// the chat's run, a parked one included, and never after.
     agent_token: Option<String>,
+    /// The transcript row that opened the turn this run is on: the fresh
+    /// run's user row, then each prompt routed into it while it sat parked
+    /// between turns. A steer into a turn still in flight joins that turn and
+    /// leaves this alone. A Stop stamped with this row or any later one aims
+    /// at the running turn (#433).
+    turn_first_entry: String,
 }
 
 /// One accepted-but-unconfirmed steer: enough to re-dispatch it verbatim.
@@ -626,6 +632,19 @@ impl SessionsEngine {
             .is_some_and(is_active)
     }
 
+    /// The transcript row that opened the turn in flight on `chat_id`, or
+    /// None when no turn is in flight (a run parked between turns included).
+    /// Stop correlation reads it: a Stop stamped with this row or a later one
+    /// targets the running turn, an older row a turn that is over (#433).
+    pub fn in_flight_turn_first_entry(&self, chat_id: &str) -> Option<String> {
+        if !self.turn_in_flight(chat_id) {
+            return None;
+        }
+        lock(&self.inner.runs)
+            .get(chat_id)
+            .map(|run| run.turn_first_entry.clone())
+    }
+
     /// Whether dispatching `request` now would stop a turn that is still
     /// running: the live run cannot take it through its mailbox (attachments,
     /// a changed model/effort/sandbox, or a turn-boundary harness), so
@@ -897,6 +916,14 @@ impl SessionsEngine {
             };
             if accepted {
                 if self.is_live(chat_id, &run_id) {
+                    // A prompt into a run parked between turns opens its next
+                    // turn; one into a turn still running joins that turn.
+                    if !self.turn_in_flight(chat_id)
+                        && let Some(run) = lock(&self.inner.runs).get_mut(chat_id)
+                        && run.run_id == run_id
+                    {
+                        run.turn_first_entry = user_id.clone();
+                    }
                     // Working BEFORE the lastMessageAt bump: both ride the
                     // workspace doc from this one peer, so causal order makes it
                     // impossible for an observer to hold [new message, old status]
@@ -1098,6 +1125,7 @@ impl SessionsEngine {
                 turn_interrupted: Arc::new(std::sync::atomic::AtomicBool::new(false)),
                 stop_reason: Arc::new(Mutex::new(None)),
                 agent_token,
+                turn_first_entry: user_id.clone(),
             },
         );
         drop(turn);
