@@ -48,6 +48,7 @@ The fix:
 | OF-5 | Opens a missing folder, a file, a symlink, `..`, a trailing `/`, a relative path, `%00`, an extra `&run=1`, bad escapes, an empty path | No form, no tab, selection unchanged, no frame sent; the sidebar notice says what failed about the folder | refusal | `open folder link refuses a missing folder, a file, a symlink and hostile links and changes nothing` |
 | OF-6 | Opens two links before the engine has named this computer or listed the sidebar | Nothing until both are known; then the latest opens once; dismissed, it stays dismissed | state | `open folder link waits for the engine then opens once, the latest link winning` |
 | OF-7 | macOS delivers the link through the real `application:openURLs:` delegate | A window is shown with the folder's project form | end to end (native) | `external navigation real native URL delegate opens a folder link as a new project form` |
+| OF-8 | The command starts the app itself with `HARNESS_OPEN_ROUTE` (Linux, Windows, a developer binary) | The startup route takes the same way in and opens the folder's form | state | `external navigation startup route opens a folder link like a delivered URL` (added by the breaker: mutant M16 survived without it) |
 
 Not tested here: Linux and Windows have no running-instance handoff (each
 `codegraff FOLDER` starts another app process, which now opens the folder
