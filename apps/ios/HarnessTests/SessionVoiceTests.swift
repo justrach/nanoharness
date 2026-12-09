@@ -16,6 +16,7 @@ final class SessionVoiceTests: XCTestCase {
     func testSilenceEndpointingRequiresNonEmptyTextAndThreshold() {
         XCTAssertFalse(SessionVoiceRules.shouldAutoSend(transcript: "   ", silenceElapsedMs: 5_000))
         XCTAssertFalse(SessionVoiceRules.shouldAutoSend(transcript: "Run cargo test", silenceElapsedMs: 900))
+        XCTAssertFalse(SessionVoiceRules.shouldAutoSend(transcript: "Run cargo test", silenceElapsedMs: 1_399))
         XCTAssertTrue(SessionVoiceRules.shouldAutoSend(transcript: "Run cargo test", silenceElapsedMs: 1_400))
     }
 

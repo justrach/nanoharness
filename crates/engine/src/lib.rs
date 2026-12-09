@@ -27,6 +27,7 @@ mod chat_persistence;
 pub mod codegraff_auth;
 pub mod custom_theme_gen;
 mod device_login;
+pub mod dictation;
 pub mod diff_sync;
 pub mod doc_host;
 pub mod external_history;
@@ -70,6 +71,7 @@ pub mod update_bridge;
 pub mod uploads;
 pub mod workspace_files;
 pub mod workspace_host;
+pub mod worktree_caches;
 pub mod zig_helper;
 
 pub use agent_accounts::{AgentAccounts, AgentAccountsConfig};
@@ -90,7 +92,7 @@ pub use registry::{
     parse_opted_in_list,
 };
 pub use repos::{CheckoutIdentity, Repos, is_own_branch, worktree_branch_from_title};
-pub use rpc::{DeviceNames, EngineRpc, RelayRpc, relay_request_digest};
+pub use rpc::{DeviceNames, EngineRpc, RelayRpc, is_forwardable, relay_request_digest};
 pub use run_journal::{JournalError, RunJournal};
 pub use sessions::{JournaledEvent, SessionsEngine, SteerOutcome};
 pub use source_control::{
@@ -191,6 +193,7 @@ pub struct EngineCore {
     pub external_history: external_history::ExternalHistory,
     pub harness_updates: harness_updates::HarnessUpdateCoordinator,
     pub flint: Arc<flint::FlintManager>,
+    pub dictation: Arc<dictation::DictationManager>,
     workspace_scope: WorkspaceScope,
     /// Auth service (attached by [`Engine::run`]; a lazy dev-mode instance otherwise).
     auth: std::sync::Mutex<Option<Auth>>,
@@ -204,6 +207,9 @@ pub struct EngineCore {
     /// Holds the Mac awake while agents work (see [`keep_awake`]); owned so
     /// shutdown releases the assertion.
     keep_awake: std::sync::Mutex<Option<tokio_util::task::AbortOnDropHandle<()>>>,
+    /// The daily sweep of build output from idle worktrees (see
+    /// [`worktree_caches`]); owned so the engine's end stops it.
+    cache_sweep: std::sync::Mutex<Option<tokio_util::task::AbortOnDropHandle<()>>>,
     /// Exclusive data-dir lock — held for the engine's lifetime (single-instance).
     _instance_lock: InstanceLock,
 }
@@ -399,6 +405,7 @@ impl EngineCore {
             data_dir.to_path_buf(),
             registry.clone(),
         ));
+        let dictation = Arc::new(dictation::DictationManager::new(data_dir.to_path_buf()));
         sessions.set_titles(TitleGenerator::new(workspace.clone(), registry.clone()));
         let diff_sync = CheckoutDiffSync::start(repos.clone(), workspace.clone(), &device_id, edge);
         // Turn starts snapshot the checkout tree — the "Latest turn" diff base.
@@ -434,12 +441,14 @@ impl EngineCore {
             external_history,
             harness_updates,
             flint,
+            dictation,
             workspace_scope: profile.scope(),
             auth: std::sync::Mutex::new(None),
             links: std::sync::Mutex::new(None),
             updater: std::sync::Mutex::new(None),
             updater_wake: std::sync::Mutex::new(None),
             keep_awake: std::sync::Mutex::new(None),
+            cache_sweep: std::sync::Mutex::new(None),
             _instance_lock: lock,
         })
     }
@@ -509,6 +518,30 @@ impl EngineCore {
         );
         *self
             .keep_awake
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(task);
+    }
+
+    /// The worktree cache sweep for this engine's worktrees and live work.
+    pub fn cache_sweeper(&self) -> worktree_caches::Sweeper {
+        worktree_caches::Sweeper::for_engine(
+            &self.repos,
+            self.sessions.clone(),
+            self.terminals.clone(),
+            Some(self.previews.clone()),
+            self.workspace.clone(),
+        )
+    }
+
+    /// Sweep idle worktrees' build output after start-up and then daily,
+    /// unless `HARNESS_WORKTREE_CACHE_SWEEP=0`.
+    fn start_cache_sweep(&self) {
+        if !worktree_caches::enabled_from_env() {
+            return;
+        }
+        let task = self.cache_sweeper().spawn_daily();
+        *self
+            .cache_sweep
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(task);
     }
@@ -607,7 +640,8 @@ impl EngineCore {
         .with_simulators(self.simulators.clone())
         .with_localhost_view(self.localhost_view.clone())
         .with_previews(self.previews.clone())
-        .with_flint(self.flint.clone());
+        .with_flint(self.flint.clone())
+        .with_dictation(self.dictation.clone());
         if let Some(links) = self.links() {
             rpc = rpc.with_links(links);
         }
@@ -710,6 +744,7 @@ impl EngineCore {
         // a deadline (the app quitting, a service stop) can be cut off later.
         self.sessions.shutdown().await;
         self.flint.stop();
+        self.dictation.shutdown();
         self.previews.shutdown().await;
         self.terminals.shutdown();
         self.simulators.shutdown().await;
@@ -737,6 +772,14 @@ impl EngineCore {
             keep_awake.abort();
             let _ = keep_awake.await;
         }
+        // Stops the schedule; a sweep thread already working finishes its
+        // current pass on its own (it only removes regenerable output).
+        drop(
+            self.cache_sweep
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take(),
+        );
         let updater = self
             .updater
             .lock()
@@ -962,6 +1005,7 @@ impl EngineRuntime {
             previews.start(projects).await;
         });
         self.core.start_keep_awake();
+        self.core.start_cache_sweep();
         self.core.harness_updates.start();
         // Installed desktop bundles and managed servers use a public stable
         // release feed, so update checks also run for local-only, signed-out

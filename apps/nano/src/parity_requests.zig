@@ -135,6 +135,8 @@ pub fn cases(gpa: std.mem.Allocator) ![]Case {
         try case(gpa, "start Native Inkling with nonexistent synthetic checkpoint", r.startNativeModel("$DIR/no-inkling-weights", 8192, "inkling", null), false),
         try case(gpa, "start Native Qwen4 with nonexistent synthetic checkpoint", r.startNativeModel("$DIR/no-qwen4-weights", 8192, "qwen4", null), false),
         try case(gpa, "stop Native Flint server", r.stopNativeFlint(null), false),
+        // On-device Parakeet dictation status.
+        try case(gpa, "dictation status", r.dictationStatus(null), false),
         // In-app weights download. Flint has none, so nothing is fetched:
         // the engine refuses it by name, understood.
         try case(gpa, "start a native model download that has no manifest", r.startNativeModelDownload("flint", null), false),

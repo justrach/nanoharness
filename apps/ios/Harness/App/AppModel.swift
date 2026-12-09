@@ -1250,6 +1250,50 @@ final class AppModel {
         return try await workspace.setKeepAwake(deviceId: deviceId, enabled: enabled)
     }
 
+    func dictationStatus(deviceId: String, modelId: String? = nil) async throws -> HostDictationStatus {
+        guard let workspace else { throw RelayError.notConnected }
+        return try await workspace.dictationStatus(deviceId: deviceId, modelId: modelId)
+    }
+
+    func downloadDictationModel(deviceId: String, modelId: String? = nil) async throws -> HostDictationStatus {
+        guard let workspace else { throw RelayError.notConnected }
+        return try await workspace.downloadDictationModel(deviceId: deviceId, modelId: modelId)
+    }
+
+    func cancelDictationDownload(deviceId: String, modelId: String? = nil) async throws -> HostDictationStatus {
+        guard let workspace else { throw RelayError.notConnected }
+        return try await workspace.cancelDictationDownload(deviceId: deviceId, modelId: modelId)
+    }
+
+    func removeDictationModel(deviceId: String, modelId: String? = nil) async throws -> HostDictationStatus {
+        guard let workspace else { throw RelayError.notConnected }
+        return try await workspace.removeDictationModel(deviceId: deviceId, modelId: modelId)
+    }
+
+    func stageAudioChunk(deviceId: String, takeId: String, seq: Int, audioBase64: String) async throws {
+        guard let workspace else { throw RelayError.notConnected }
+        try await workspace.stageAudioChunk(deviceId: deviceId, takeId: takeId, seq: seq, audioBase64: audioBase64)
+    }
+
+    func transcribeAudio(
+        deviceId: String,
+        takeId: String?,
+        audioBase64: String?,
+        format: String,
+        sampleRate: Int,
+        modelId: String? = nil
+    ) async throws -> TranscribeAudioReply {
+        guard let workspace else { throw RelayError.notConnected }
+        return try await workspace.transcribeAudio(
+            deviceId: deviceId,
+            takeId: takeId,
+            audioBase64: audioBase64,
+            format: format,
+            sampleRate: sampleRate,
+            modelId: modelId
+        )
+    }
+
     /// Switch an agent on for one computer (the setup's optional extras).
     func setHarnessEnabled(deviceId: String, harness: String, enabled: Bool) async throws {
         if demo != nil { return }
@@ -1896,3 +1940,5 @@ final class AppModel {
         }
     }
 }
+
+extension AppModel: DesktopDictationTransport {}

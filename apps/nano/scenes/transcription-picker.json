@@ -1,0 +1,28 @@
+{
+  "width": 1100,
+  "height": 1500,
+  "dark": false,
+  "scale": 2,
+  "surface": "opaque",
+  "workspaceScope": "local",
+  "openSettings": "harnesses",
+  "devices": [{"id": "dev-syn", "name": "Studio"}],
+  "spaces": [{"id": "s", "deviceId": "dev-syn", "path": "/work/fieldnotes", "gitDetected": true}],
+  "chats": [{"id": "a", "deviceId": "dev-syn", "title": "Tidy the release notes", "archived": false, "spaceId": "s"}],
+  "localDictation": {"provider": "parakeet", "installed": false, "phase": "idle"},
+  "steps": [
+    {"expect": "Transcription"},
+    {"expect": "Parakeet (On-device)"},
+    {"expect": "Codex voice"},
+    {"expect": "Not downloaded"},
+    {"expect": "Download (731 MB)"},
+    {"expect": "Choose folder…"},
+    {"snap": "picker-not-downloaded"},
+    {"click": "Codex voice"},
+    {"expectNot": "Not downloaded"},
+    {"snap": "picker-codex"},
+    {"click": "Parakeet (On-device)"},
+    {"expect": "Download (731 MB)"},
+    {"snap": "picker-parakeet"}
+  ]
+}

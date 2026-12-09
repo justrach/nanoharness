@@ -2,7 +2,7 @@
 //! Replaces `apps/harness` (Rust) while forwarding `headless` and `exo-acp` to
 //! the sibling `harness-engine` binary, and serving `mcp`, `visual-check`,
 //! `preview-servers`, `preview-daemon`, `update-daemon`, `status`, `sync`,
-//! `login`, `logout`, `daemon`, and `update` natively in Zig.
+//! `sweep-caches`, `login`, `logout`, `daemon`, and `update` natively in Zig.
 const std = @import("std");
 const builtin = @import("builtin");
 const Io = std.Io;
@@ -33,6 +33,9 @@ pub const usage =
     \\  logout           Remove the saved session and return to local-only
     \\  status           Show workspace mode, optional auth, and engine status
     \\  sync             Show live sync state from the running engine
+    \\  sweep-caches [--dry-run]
+    \\                   Remove build output (target, node_modules, ...) from
+    \\                   idle worktrees the engine created
     \\  mcp              Serve the CodeGraff MCP server on stdin/stdout
     \\  daemon           install | uninstall | start | stop | restart | status
     \\  update [--check] Check for or apply a release update
@@ -56,6 +59,7 @@ pub const Action = union(enum) {
     mcp,
     status,
     sync,
+    sweep_caches: struct { dry_run: bool = false },
     login,
     logout,
     appshot,
@@ -106,6 +110,19 @@ pub fn parseArgs(args: []const []const u8) ParseOutcome {
     if (std.mem.eql(u8, first, "sync")) {
         if (rest.len > 0) return .{ .bad_arg = rest[0] };
         return .{ .ok = .sync };
+    }
+    if (std.mem.eql(u8, first, "sweep-caches")) {
+        var dry_run = false;
+        for (rest) |arg| {
+            if (std.mem.eql(u8, arg, "--dry-run")) {
+                dry_run = true;
+            } else if (std.mem.eql(u8, arg, "-h") or std.mem.eql(u8, arg, "--help")) {
+                return .{ .ok = .help };
+            } else {
+                return .{ .bad_arg = arg };
+            }
+        }
+        return .{ .ok = .{ .sweep_caches = .{ .dry_run = dry_run } } };
     }
     if (std.mem.eql(u8, first, "login")) {
         if (rest.len > 0) return .{ .bad_arg = rest[0] };
@@ -338,7 +355,7 @@ fn run(init: std.process.Init) !u8 {
             };
             return 0;
         },
-        .status, .sync, .login, .logout => {
+        .status, .sync, .sweep_caches, .login, .logout => {
             var in_buf: [8192]u8 = undefined;
             var stdin_r = Io.File.stdin().readerStreaming(io, &in_buf);
             const ctx: engine_cli.Context = .{
@@ -354,6 +371,7 @@ fn run(init: std.process.Init) !u8 {
             return switch (action) {
                 .status => try engine_cli.status(ctx),
                 .sync => try engine_cli.sync(ctx),
+                .sweep_caches => |sc| try engine_cli.sweepCaches(ctx, sc.dry_run),
                 .login => try engine_cli.login(ctx),
                 .logout => try engine_cli.logout(ctx),
                 else => unreachable,
@@ -768,6 +786,10 @@ test "cli_main parses subcommands, flags, and unexpected arguments" {
 
     const upd_check = parseArgs(&.{ "update", "--check" }).ok;
     try testing.expect(upd_check.update.check);
+
+    try testing.expect(!parseArgs(&.{"sweep-caches"}).ok.sweep_caches.dry_run);
+    try testing.expect(parseArgs(&.{ "sweep-caches", "--dry-run" }).ok.sweep_caches.dry_run);
+    try testing.expectEqualStrings("--all", parseArgs(&.{ "sweep-caches", "--all" }).bad_arg);
 
     const pd = parseArgs(&.{ "preview-daemon", "--port", "7331", "--device-id", "d1", "--device-name", "Mac", "--catalog", "/tmp/c.json" }).ok;
     try testing.expectEqual(@as(u16, 7331), pd.preview_daemon.port);

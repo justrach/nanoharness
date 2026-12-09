@@ -657,6 +657,39 @@ impl SessionsEngine {
         lock(&self.inner.statuses).values().any(is_active)
     }
 
+    /// Chats with anything alive on this device: a run (a warm child parked
+    /// between turns included), a turn working or waiting on the user, or
+    /// background work its agent left open. Each comes with the cwd of its
+    /// last request when this engine dispatched one. The worktree cache sweep
+    /// keeps every checkout these are in.
+    pub fn live_chat_cwds(&self) -> Vec<(String, Option<String>)> {
+        let mut chats: std::collections::BTreeSet<String> =
+            lock(&self.inner.runs).keys().cloned().collect();
+        chats.extend(
+            lock(&self.inner.statuses)
+                .iter()
+                .filter(|(_, session)| is_active(session))
+                .map(|(chat_id, _)| chat_id.clone()),
+        );
+        chats.extend(
+            lock(&self.inner.background_open)
+                .iter()
+                .filter(|(_, open)| **open > 0)
+                .map(|(chat_id, _)| chat_id.clone()),
+        );
+        let requests = lock(&self.inner.last_requests);
+        chats
+            .into_iter()
+            .map(|chat_id| {
+                let cwd = requests
+                    .get(&chat_id)
+                    .map(|request| request.cwd.clone())
+                    .filter(|cwd| !cwd.is_empty());
+                (chat_id, cwd)
+            })
+            .collect()
+    }
+
     /// The last request dispatched for a chat (steer→new-turn fallback).
     pub fn last_request(&self, chat_id: &str) -> Option<RunRequest> {
         lock(&self.inner.last_requests).get(chat_id).cloned()

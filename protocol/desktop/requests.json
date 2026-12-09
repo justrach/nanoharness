@@ -96,6 +96,7 @@
     {"name": "start Native Inkling with nonexistent synthetic checkpoint", "method": "StartNativeFlint", "stream": false, "params": {"checkpointDir":"$DIR/no-inkling-weights","context":8192,"modelKind":"inkling"}},
     {"name": "start Native Qwen4 with nonexistent synthetic checkpoint", "method": "StartNativeFlint", "stream": false, "params": {"checkpointDir":"$DIR/no-qwen4-weights","context":8192,"modelKind":"qwen4"}},
     {"name": "stop Native Flint server", "method": "StopNativeFlint", "stream": false, "params": {}},
+    {"name": "dictation status", "method": "GetDictationStatus", "stream": false, "params": {}},
     {"name": "start a native model download that has no manifest", "method": "StartNativeModelDownload", "stream": false, "params": {"modelKind":"flint"}},
     {"name": "pause a native model download that has no manifest", "method": "PauseNativeModelDownload", "stream": false, "params": {"modelKind":"flint"}},
     {"name": "cancel a native model download that has no manifest", "method": "CancelNativeModelDownload", "stream": false, "params": {"modelKind":"flint"}},

@@ -15,12 +15,16 @@ const Lifecycle = @import("window_lifecycle.zig").Lifecycle;
 pub const std_options: std.Options = .{ .log_level = .warn, .enable_segfault_handler = true };
 
 pub fn main(init: std.process.Init) !void {
+    const args = try init.minimal.args.toSlice(init.arena.allocator());
+    for (args[1..]) |arg| {
+        if (std.mem.eql(u8, arg, "--parakeet-worker")) {
+            return @import("parakeet_worker.zig").run(init);
+        }
+    }
     if (comptime @import("builtin").os.tag == .macos) {
         // An installed Harness.app renames itself to CodeGraff.app once and
         // relaunches from there; this returns when there is nothing to do.
-        var args = init.minimal.args.iterate();
-        _ = args.skip();
-        @import("bundle_rename.zig").run(init.gpa, init.io, init.environ_map, args.next() != null);
+        @import("bundle_rename.zig").run(init.gpa, init.io, init.environ_map, args.len > 1);
         @import("mac_bundle.zig").seed(init.gpa, init.io, init.environ_map);
     }
     theme.registerFonts();

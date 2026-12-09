@@ -737,4 +737,85 @@ final class ParityTests: XCTestCase {
             XCTAssertEqual(got.createTelemetryId, try flag("createTelemetryId"), name)
         }
     }
+
+    // MARK: Parakeet transcription picker (vectors/transcription.json)
+
+    func testTranscriptionPickerRulesMatch() throws {
+        let vector = try load("vectors/transcription.json")
+
+        // Catalog pin
+        let catalog = try XCTUnwrap(vector["catalog"] as? [String: Any])
+        XCTAssertEqual(VoiceTranscriptionRules.modelId, catalog["modelId"] as? String)
+        XCTAssertEqual(VoiceTranscriptionRules.modelTitle, catalog["title"] as? String)
+        XCTAssertEqual(VoiceTranscriptionRules.fileName, catalog["fileName"] as? String)
+        XCTAssertEqual(VoiceTranscriptionRules.sha256, catalog["sha256"] as? String)
+        XCTAssertEqual(VoiceTranscriptionRules.modelBytes, (catalog["bytes"] as? NSNumber)?.uint64Value)
+        XCTAssertEqual(VoiceTranscriptionRules.convertedBytes, (catalog["convertedBytes"] as? NSNumber)?.uint64Value)
+        XCTAssertEqual(VoiceTranscriptionRules.engineTag, catalog["engineTag"] as? String)
+
+        // Audio limits
+        let limits = try XCTUnwrap(vector["audioLimits"] as? [String: Any])
+        XCTAssertEqual(VoiceCaptureRules.sampleRate, (limits["sampleRate"] as? NSNumber)?.intValue)
+        XCTAssertEqual(VoiceCaptureRules.minTakeSamples, (limits["minTakeSamples"] as? NSNumber)?.intValue)
+        XCTAssertEqual(VoiceCaptureRules.maxTakeSamples, (limits["maxTakeSamples"] as? NSNumber)?.intValue)
+        XCTAssertEqual(VoiceCaptureRules.maxAudioBytes, (limits["maxAudioBytes"] as? NSNumber)?.intValue)
+        XCTAssertEqual(VoiceCaptureRules.maxChunkBytes, (limits["maxChunkBytes"] as? NSNumber)?.intValue)
+        XCTAssertEqual(VoiceCaptureRules.silenceThresholdMs, (limits["silenceThresholdMs"] as? NSNumber)?.int64Value)
+
+        // iOS provider resolution
+        for c in try rows(vector, "iosProviderCases") {
+            let stored = c["storedRaw"] as? String
+            let got = VoiceTranscriptionRules.resolveProvider(storedRaw: stored)
+            XCTAssertEqual(got.rawValue, c["expect"] as? String, "\(c)")
+        }
+
+        // iOS host selection priority
+        for c in try rows(vector, "iosHostCases") {
+            let name = c["name"] as? String ?? "?"
+            let chatHostId = c["chatHostId"] as? String
+            let rawDevices = try rows(c, "devices")
+            var devices: [DeviceRow] = []
+            var onlineSet: Set<String> = []
+            for d in rawDevices {
+                let id = d["id"] as? String ?? ""
+                let platform = d["platform"] as? String ?? "macos"
+                let online = d["online"] as? Bool ?? false
+                let canHost = d["canHostSessions"] as? Bool ?? true
+                // Only include rows where DeviceRow.canHostSessions reflects canHost
+                if canHost {
+                    devices.append(DeviceRow(id: id, name: id, platform: platform))
+                } else {
+                    devices.append(DeviceRow(id: id, name: id, platform: "ios"))
+                }
+                if online { onlineSet.insert(id) }
+            }
+            let got = VoiceTranscriptionRules.selectHost(
+                chatHostId: chatHostId,
+                devices: devices,
+                online: { onlineSet.contains($0) }
+            )
+            let expect = try XCTUnwrap(c["expect"] as? [String: Any], name)
+            XCTAssertEqual(got.status.rawValue, expect["status"] as? String, name)
+            XCTAssertEqual(got.deviceId, expect["deviceId"] as? String, name)
+        }
+
+        // iOS host action
+        for c in try rows(vector, "iosActionCases") {
+            let name = c["name"] as? String ?? "?"
+            let status = HostDictationStatus(
+                platformSupported: c["platformSupported"] as? Bool ?? false,
+                workerAvailable: c["workerAvailable"] as? Bool ?? false,
+                modelId: VoiceTranscriptionRules.modelId,
+                title: VoiceTranscriptionRules.modelTitle,
+                installed: c["installed"] as? Bool ?? false,
+                phase: c["phase"] as? String ?? "idle",
+                partBytes: 0,
+                totalBytes: VoiceTranscriptionRules.modelBytes,
+                convertedBytes: VoiceTranscriptionRules.convertedBytes,
+                failure: nil
+            )
+            let got = VoiceTranscriptionRules.hostAction(status: status)
+            XCTAssertEqual(got.rawValue, c["expect"] as? String, name)
+        }
+    }
 }

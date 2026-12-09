@@ -7,9 +7,10 @@ const rpc = @import("rpc.zig");
 const Wizard = @import("wizard.zig").Wizard;
 const Entry = @import("question_drafts.zig").Entry;
 const App = @import("app.zig").App;
+const outcome = @import("question_outcome.zig");
 
 /// Later assistant status messages do not resolve an earlier input. Only a
-/// successful acknowledgement or a resolved transcript part does that.
+/// resolved transcript part does that; a submitted answer waits on the host.
 pub fn latestInput(a: *const App) ?*const tr.Part {
     return latestIn(&a.transcript);
 }
@@ -170,23 +171,40 @@ pub fn back(a: *App) void {
 }
 
 pub fn tick(a: *App, now: f64) ?f64 {
+    // A resolved or superseding input wins over any deadline in the same
+    // UI turn: retire those drafts before deciding anything (#241).
+    a.question_drafts.reconcile(a);
     var next: ?f64 = null;
     for (a.question_drafts.entries.items) |saved| {
-        const deadline = saved.deadline orelse continue;
-        if (now < deadline) {
-            next = if (next) |old| @min(old, deadline) else deadline;
-            continue;
-        }
-        // A lost command reply and an accepted-but-unresolved command are
-        // both retryable. Cancel the old handler before reusing its entry.
-        if (saved.call) |id| a.engine.cancel(id);
-        saved.call = null;
-        saved.deadline = null;
-        saved.phase = .draft;
-        if (a.selected) |chat| if (std.mem.eql(u8, chat, saved.chat)) {
-            a.setNotice("The question has not resolved; your answer is still available to retry");
+        if (saved.phase == .draft) continue;
+        const step = outcome.decide(.{
+            .phase = if (saved.phase == .in_flight) .in_flight else .answered,
+            .since = saved.since,
+            .now = now,
+            .has_command = saved.command != null,
+            .reports = saved.reports,
+            .outcome = saved.outcome,
+            .said = saved.said,
+        });
+        if (step.next) |at| next = if (next) |old| @min(old, at) else at;
+        const here = if (a.selected) |chat| std.mem.eql(u8, chat, saved.chat) else false;
+        // Words belong to the chat on screen. Another chat's waiting notice
+        // is said once it is selected again; never in this composer.
+        if (step.say) |notice| if (here) {
+            saved.said = notice;
+            var buf: [200]u8 = undefined;
+            const words = outcome.text(&buf, notice, saved.kind, saved.resolution);
+            if (outcome.calm(notice)) a.setCalmNotice(words) else a.setNotice(words);
+            a.redraw();
         };
-        a.redraw();
+        if (step.reopen) {
+            // Cancel the old handler before reusing its entry.
+            if (saved.call) |id| a.engine.cancel(id);
+            saved.call = null;
+            saved.phase = .draft;
+            saved.clearCommand();
+            a.redraw();
+        }
     }
     syncWizard(a);
     const w = if (a.wizard) |*w| w else return next;
@@ -196,6 +214,13 @@ pub fn tick(a: *App, now: f64) ?f64 {
     w.advance_at = null;
     advance(a);
     return next;
+}
+
+/// The selected chat's `WatchQueue` frame: the host's outcomes for its
+/// answers and dismissals (protocol/desktop/question-outcomes.json).
+pub fn onQueueFrame(a: *App, chat: []const u8, frame: std.json.Value) void {
+    a.question_drafts.observe(a, chat, frame);
+    a.redraw();
 }
 
 fn submit(a: *App) void {
@@ -223,12 +248,18 @@ fn submit(a: *App) void {
     // Only committed references ride the command. Failed or unacknowledged
     // delivery keeps those refs in the request-owned recovery entry.
     attachments.clear(a);
-    saved.phase = .in_flight;
-    saved.deadline = a.now + 30;
-    saved.settle_s = 2;
+    send(a, saved, .answer);
     const req = requests.respondInput(saved.chat, saved.request, answers);
     saved.call = a.engine.call(req.method, req.params, .of(Entry, saved, onAnswered));
     a.redraw();
+}
+
+/// A fresh command for this (chat, request): forget the last one's outcome.
+fn send(a: *App, saved: *Entry, kind: outcome.Kind) void {
+    saved.clearCommand();
+    saved.kind = kind;
+    saved.phase = .in_flight;
+    saved.since = a.now;
 }
 
 fn captureAttachments(a: *App, saved: *Entry) !void {
@@ -248,16 +279,14 @@ fn captureAttachments(a: *App, saved: *Entry) !void {
     saved.attachment_paths = paths;
 }
 
-/// Dismiss follows the same acknowledgement rule as answering. A transport
-/// failure must leave the original question available, not suppress it.
+/// Dismiss follows the same outcome rules as answering. A transport failure
+/// or a host refusal leaves the original question available.
 pub fn dismiss(a: *App) void {
     const chat = a.selected orelse return;
     const w = a.wizard orelse return;
     const saved = a.question_drafts.ensure(a, chat, w.request_id) catch return;
     suspendQuestion(a);
-    saved.phase = .in_flight;
-    saved.deadline = a.now + 30;
-    saved.settle_s = 5;
+    send(a, saved, .dismiss);
     const req = requests.dismissInput(saved.chat, saved.request);
     saved.call = a.engine.call(req.method, req.params, .of(Entry, saved, onAnswered));
     a.redraw();
@@ -266,17 +295,23 @@ pub fn dismiss(a: *App) void {
 fn onAnswered(saved: *Entry, _: u64, reply: rpc.Reply) void {
     const a = saved.app;
     switch (reply) {
-        .ok => {
+        .ok => |value| {
             saved.phase = .answered;
             saved.call = null;
-            // QueueCommand acceptance is not proof the host resolved input.
-            // Keep the exact wizard until transcript resolution or recovery.
-            saved.deadline = a.now + saved.settle_s;
+            // The engine queued the command; that is not the host applying
+            // it. Wait for the host's outcome for this command id (#241).
+            saved.since = a.now;
+            const id = if (value == .object) value.object.get("commandId") else null;
+            if (id) |v| if (v == .string and v.string.len > 0) {
+                saved.command = a.gpa.dupe(u8, v.string) catch null;
+            };
+            // Its outcome can be in a frame that came before this reply.
+            if (a.question_drafts.frameFor(saved.chat)) |frame| saved.observe(frame);
         },
         .err => |err| {
             saved.phase = .draft;
             saved.call = null;
-            saved.deadline = null;
+            saved.clearCommand();
             // A late failure is owned by the old chat. Never replace the
             // answer or composer of the newly selected conversation.
             if (a.selected) |chat| if (std.mem.eql(u8, chat, saved.chat)) {

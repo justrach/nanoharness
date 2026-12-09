@@ -801,6 +801,92 @@ pub fn sync(c: Context) !u8 {
     }
 }
 
+/// `harness sweep-caches [--dry-run]`: ask the running engine to remove build
+/// output from idle worktrees it created, and list what it reclaimed.
+pub fn sweepCaches(c: Context, dry_run: bool) !u8 {
+    const data_dir = resolveDataDir(c.gpa, c.io, c.env) catch null;
+    defer if (data_dir) |d| c.gpa.free(d);
+    const ipc_token = ws.resolveIpcToken(c.gpa, c.io, c.env.get("HARNESS_IPC_TOKEN"), data_dir, c.port, false);
+    defer if (ipc_token) |t| c.gpa.free(t);
+    const params = if (dry_run) "{\"dryRun\":true}" else "{\"dryRun\":false}";
+    // Walking and removing large trees can take minutes.
+    const reply = rpcCallWithBearer(c.gpa, c.io, c.port, ipc_token, "SweepWorktreeCaches", params, 30 * 60 * 1000) catch |err| {
+        try c.out.print("harness: no engine listening on 127.0.0.1:{d} ({t}) — is CodeGraff running?\n", .{ c.port, err });
+        try c.out.flush();
+        return 1;
+    };
+    defer reply.deinit(c.gpa);
+    switch (reply) {
+        .err => |e| {
+            try c.out.print("harness: SweepWorktreeCaches failed: {s}\n", .{e});
+            try c.out.flush();
+            return 1;
+        },
+        .ok => |body| {
+            var parsed = try json.parseFromSlice(json.Value, c.gpa, body, .{});
+            defer parsed.deinit();
+            try formatCacheSweep(c.out, parsed.value);
+            try c.out.flush();
+            return 0;
+        },
+    }
+}
+
+/// Bytes as the largest whole unit with one decimal (`1.5 GB`).
+const Size = struct {
+    bytes: i64,
+    pub fn format(s: Size, w: *Io.Writer) Io.Writer.Error!void {
+        const units = [_][]const u8{ "B", "KB", "MB", "GB", "TB" };
+        var value: f64 = @floatFromInt(@max(s.bytes, 0));
+        var unit: usize = 0;
+        while (value >= 1024 and unit + 1 < units.len) : (unit += 1) value /= 1024;
+        if (unit == 0) return w.print("{d} B", .{s.bytes});
+        return w.print("{d:.1} {s}", .{ value, units[unit] });
+    }
+};
+
+/// The `SweepWorktreeCaches` reply: one line per worktree that lost (or in a
+/// dry run would lose) build output, then the total and how many were kept.
+pub fn formatCacheSweep(w: *Io.Writer, value: json.Value) !void {
+    if (value != .object) return error.BadReply;
+    const sweep = value.object;
+    const dry_run = if (sweep.get("dryRun")) |d| d == .bool and d.bool else false;
+    const verb = if (dry_run) "would free" else "freed";
+    var kept: i64 = 0;
+    const lists = [_][]const u8{ "worktrees", "sharedCaches" };
+    for (lists) |list| {
+        const items: []const json.Value = if (sweep.get(list)) |v| (if (v == .array) v.array.items else &.{}) else &.{};
+        for (items) |item_v| {
+            if (item_v != .object) continue;
+            const item = item_v.object;
+            const bytes = int(item.get("reclaimedBytes"));
+            if (bytes <= 0) {
+                kept += 1;
+                continue;
+            }
+            const path = if (item.get("path")) |p| (if (p == .string) p.string else "?") else "?";
+            try w.print("{s} {f}  {s}", .{ verb, Size{ .bytes = bytes }, path });
+            if (item.get("removed")) |removed| if (removed == .array) {
+                try w.writeAll(" (");
+                for (removed.array.items, 0..) |name, i| {
+                    if (i > 0) try w.writeAll(", ");
+                    try w.writeAll(if (name == .string) name.string else "?");
+                }
+                try w.writeAll(")");
+            };
+            if (std.mem.eql(u8, list, "sharedCaches")) try w.writeAll(" (shared Zig cache)");
+            try w.writeAll("\n");
+        }
+    }
+    const days = int(sweep.get("idleDays"));
+    try w.print("{s} {f} in total; {d} left as they are (in use, changed in the last {d} days, or nothing to remove)\n", .{
+        if (dry_run) "Would free" else "Freed",
+        Size{ .bytes = int(sweep.get("reclaimedBytes")) },
+        kept,
+        days,
+    });
+}
+
 fn int(v: ?json.Value) i64 {
     const x = v orelse return 0;
     return switch (x) {
@@ -1510,6 +1596,40 @@ test "sync readout matches the Rust CLI's lines" {
             "Chat abcdef01: DISCONNECTED · cursor 5/7 · pending 1 · rows 9 (4KB) · rejoins 0 drops 1 RESETS 2\n" ++
             "Chat short: no room (dialing or edge-less)\n",
         out.written(),
+    );
+}
+
+test "cache sweep readout lists what each worktree lost" {
+    const body =
+        \\{"dryRun":false,"idleDays":3,"reclaimedBytes":1610612736,
+        \\ "worktrees":[{"path":"/w/app/one","removed":["node_modules","target"],"reclaimedBytes":1073741824},
+        \\              {"path":"/w/app/two","removed":[],"reclaimedBytes":0,"kept":"live"}],
+        \\ "sharedCaches":[{"path":"/d/zig/abc","reclaimedBytes":536870912}]}
+    ;
+    var parsed = try json.parseFromSlice(json.Value, testing.allocator, body, .{});
+    defer parsed.deinit();
+    var out: Io.Writer.Allocating = .init(testing.allocator);
+    defer out.deinit();
+    try formatCacheSweep(&out.writer, parsed.value);
+    try testing.expectEqualStrings(
+        "freed 1.0 GB  /w/app/one (node_modules, target)\n" ++
+            "freed 512.0 MB  /d/zig/abc (shared Zig cache)\n" ++
+            "Freed 1.5 GB in total; 1 left as they are (in use, changed in the last 3 days, or nothing to remove)\n",
+        out.written(),
+    );
+
+    const dry =
+        \\{"dryRun":true,"idleDays":5,"reclaimedBytes":900,"worktrees":[{"path":"/w/x","removed":["zig-out"],"reclaimedBytes":900}],"sharedCaches":[]}
+    ;
+    var parsed_dry = try json.parseFromSlice(json.Value, testing.allocator, dry, .{});
+    defer parsed_dry.deinit();
+    var dry_out: Io.Writer.Allocating = .init(testing.allocator);
+    defer dry_out.deinit();
+    try formatCacheSweep(&dry_out.writer, parsed_dry.value);
+    try testing.expectEqualStrings(
+        "would free 900 B  /w/x (zig-out)\n" ++
+            "Would free 900 B in total; 0 left as they are (in use, changed in the last 5 days, or nothing to remove)\n",
+        dry_out.written(),
     );
 }
 

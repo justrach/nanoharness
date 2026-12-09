@@ -90,9 +90,21 @@ pub fn width(c: *ui.Context, options: []const Option) f32 {
 }
 
 pub fn pick(c: *ui.Context, k: theme.Colors, key: []const u8, options: []const Option, selected: usize, enabled: bool, role: ui.A11yRole, look: Look) ?usize {
+    return pickImpl(c, k, key, options, selected, enabled, role, look, null);
+}
+
+pub fn pickFit(c: *ui.Context, k: theme.Colors, key: []const u8, options: []const Option, selected: usize, enabled: bool, role: ui.A11yRole, look: Look, max_w: f32) ?usize {
+    return pickImpl(c, k, key, options, selected, enabled, role, look, max_w);
+}
+
+fn pickImpl(c: *ui.Context, k: theme.Colors, key: []const u8, options: []const Option, selected: usize, enabled: bool, role: ui.A11yRole, look: Look, max_w: ?f32) ?usize {
     std.debug.assert(options.len > 0 and options.len <= 3 and selected < options.len);
+    const stacked = if (max_w) |mw| look == .settings and width(c, options) > mw else false;
     ui.key(c, key);
-    const well = ui.div(c).row().p(look.inset()).gap(look.inset()).itemsCenter().rounded(8);
+    const well = if (stacked)
+        ui.div(c).column().w(max_w.?).p(look.inset()).gap(look.inset()).rounded(8)
+    else
+        ui.div(c).row().p(look.inset()).gap(look.inset()).itemsCenter().rounded(8);
     const group = switch (look) {
         .compact => well.bg(k.ink(if (k.dark) 0.045 else 0.04)).border(k.border).borderW(1),
         .settings => well.bg(k.ink(if (k.dark) 0.08 else 0.055)),
@@ -113,8 +125,12 @@ pub fn pick(c: *ui.Context, k: theme.Colors, key: []const u8, options: []const O
         if (focused) |at| {
             s.active = at;
             var next = at;
-            if (keyPress(c, .left, ui.Shortcut.left)) next = (at + options.len - 1) % options.len;
-            if (keyPress(c, .right, ui.Shortcut.right)) next = (at + 1) % options.len;
+            if (keyPress(c, .left, ui.Shortcut.left) or (stacked and keyPress(c, .up, ui.Shortcut.up))) {
+                next = (at + options.len - 1) % options.len;
+            }
+            if (keyPress(c, .right, ui.Shortcut.right) or (stacked and keyPress(c, .down, ui.Shortcut.down))) {
+                next = (at + 1) % options.len;
+            }
             if (keyPress(c, .home, ui.Shortcut.home)) next = 0;
             if (keyPress(c, .end, ui.Shortcut.end)) next = options.len - 1;
             s.active = next;
@@ -130,7 +146,12 @@ pub fn pick(c: *ui.Context, k: theme.Colors, key: []const u8, options: []const O
         const is_selected = i == selected;
         // Concentric with the well: 8 outside, 2 in.
         var b = ui.div(c).row().h(look.height()).px(if (look == .tabs) tab_pad_x else pad_x).itemsCenter().rounded(6).control();
-        if (look == .settings) b = b.w(segmentWidth(c, o)).gap(icon_gap).justifyCenter();
+        if (look == .settings) {
+            b = if (stacked)
+                b.wFull().gap(icon_gap)
+            else
+                b.w(segmentWidth(c, o)).gap(icon_gap).justifyCenter();
+        }
         if (look == .tabs) {
             b = b.bg(.transparent);
         } else if (is_selected) {

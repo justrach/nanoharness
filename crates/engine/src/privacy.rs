@@ -41,6 +41,13 @@ mod tests {
     /// removing a gate fails `every_background_entry_point_consults_the_killswitch`.
     const GATED: &[(&str, &str, &str)] = &[
         (
+            "engine/src/dictation.rs",
+            // `start_download` and `start_download_with_env` both call
+            // this one, which holds the gate.
+            "pub async fn start_download_with_env_for(",
+            "privacy::blocked_message",
+        ),
+        (
             "engine/src/lib.rs",
             "pub fn start_background_services(",
             "privacy::background_network_from_os()",

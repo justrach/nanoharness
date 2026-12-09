@@ -16,9 +16,11 @@
 //! another device POSTs a durable nudge to that device's room (§7 cold-chat delivery);
 //! the host's relay receives it and warm-opens the doc, which drains the queue.
 
+mod input_outcomes;
 #[cfg(test)]
 mod peer_dispatch_tests;
 mod prompt_restore;
+pub use input_outcomes::InputOutcome;
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -644,6 +646,9 @@ pub struct ChatDocHandle {
     queue_tx: watch::Sender<Vec<QueuedMessage>>,
     /// Published with the queue: Run commands not yet in the transcript.
     pending_prompts_tx: watch::Sender<Vec<PendingPrompt>>,
+    /// Published with the queue: the host's outcome for recent answers and
+    /// dismissals, so a client learns what became of its command (#241).
+    input_outcomes_tx: watch::Sender<Vec<InputOutcome>>,
     /// Serializes everything that TAKES from the queue. Both the doc-change
     /// task and the turn-end status watcher call `drain_queue`, and nothing
     /// keeps those two apart: without this they interleave across the
@@ -846,6 +851,12 @@ impl ChatDocHandle {
         rx
     }
 
+    pub fn watch_input_outcomes(&self) -> watch::Receiver<Vec<InputOutcome>> {
+        let rx = self.input_outcomes_tx.subscribe();
+        self.publish_queue();
+        rx
+    }
+
     /// An errored turn is not a turn boundary: hold every queued row until the
     /// user explicitly sends or retries one (#466).
     fn pause_queue_after_failure(&self) {
@@ -867,6 +878,19 @@ impl ChatDocHandle {
     }
 
     fn publish_queue(&self) {
+        if self.input_outcomes_tx.receiver_count() > 0 {
+            // Bounded to the newest ledger entries: this runs on every doc
+            // change, and the host's outcome lands in the ledger (synced from
+            // the host when another device runs the chat).
+            let outcomes = input_outcomes::input_outcomes(&input_outcomes::read_recent(&self.doc));
+            self.input_outcomes_tx.send_if_modified(|slot| {
+                let changed = *slot != outcomes;
+                if changed {
+                    *slot = outcomes;
+                }
+                changed
+            });
+        }
         if self.pending_prompts_tx.receiver_count() > 0 {
             match self.doc.read_pending_commands() {
                 Ok(commands) => {
@@ -1811,6 +1835,7 @@ impl DocHost {
         let recovered_queue_pending = !initial_queue.is_empty();
         let (queue_tx, _) = watch::channel(initial_queue);
         let (pending_prompts_tx, _) = watch::channel(Vec::new());
+        let (input_outcomes_tx, _) = watch::channel(Vec::new());
 
         let handle = Arc::new(ChatDocHandle {
             chat_id: chat_id.to_string(),
@@ -1821,6 +1846,7 @@ impl DocHost {
             transcript_history,
             queue_tx,
             pending_prompts_tx,
+            input_outcomes_tx,
             drain_lock: tokio::sync::Mutex::new(()),
             queue_paused: AtomicBool::new(recovered_queue_pending),
             queue_failures: Mutex::new(0),

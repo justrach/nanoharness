@@ -570,6 +570,10 @@ pub fn stopNativeFlint(target_device_id: ?[]const u8) Request(NativeFlintTarget)
     return .{ .method = "StopNativeFlint", .params = .{ .targetDeviceId = target_device_id } };
 }
 
+pub fn dictationStatus(target_device_id: ?[]const u8) Request(struct { targetDeviceId: ?[]const u8 = null }) {
+    return .{ .method = "GetDictationStatus", .params = .{ .targetDeviceId = target_device_id } };
+}
+
 /// A model's in-app weights download: start (also resume and retry), pause,
 /// cancel. Each answers with the native status, as `GetNativeFlintStatus`.
 pub const NativeModelDownload = struct {
