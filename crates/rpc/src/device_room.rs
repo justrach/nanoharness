@@ -957,7 +957,9 @@ impl LinkCache {
 
     /// One unary call to `device_id`, bounded by `deadline` as a whole: the
     /// dial and its readiness probe count against it, so a call never waits
-    /// longer than its stated timeout.
+    /// longer than its stated timeout. A call that runs out of time while
+    /// dialing says the device could not be reached (nothing was sent); the
+    /// dial itself carries on and records its outcome for later calls.
     ///
     /// A call that runs out of time does not condemn the link. Other calls
     /// and streams to the device share it, and a slow or lost reply on a
@@ -979,9 +981,35 @@ impl LinkCache {
                 deadline.as_secs()
             ))
         };
-        let link = tokio::time::timeout_at(until, self.link(device_id))
-            .await
-            .map_err(|_| timed_out())??;
+        let link = match self.cached(device_id) {
+            Some(link) if !self.revoked.load(Ordering::Acquire) => link,
+            _ => {
+                // The dial sequence runs in its own task and finishes even
+                // if this caller gives up: a link it brings up is cached
+                // for the next call, and a failed sequence still feeds the
+                // backoff, so later calls fail fast instead of each
+                // spending its whole deadline dialing again.
+                let dial = tokio::spawn({
+                    let cache = self.clone();
+                    let device_id = device_id.to_string();
+                    async move { cache.link(&device_id).await }
+                });
+                match tokio::time::timeout_at(until, dial).await {
+                    Ok(Ok(dialed)) => dialed?,
+                    Ok(Err(failed)) => {
+                        return Err(RpcError::Transport(format!(
+                            "peer {device_id}: dial failed: {failed}"
+                        )));
+                    }
+                    Err(_) => {
+                        return Err(RpcError::Transport(format!(
+                            "could not reach device {device_id} within {deadline:?} \
+                             ({method} was not sent)"
+                        )));
+                    }
+                }
+            }
+        };
         let client = link.client();
         match tokio::time::timeout_at(until, client.call(method, params)).await {
             Ok(Ok(value)) => Ok(value),
