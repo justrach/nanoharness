@@ -69,9 +69,15 @@ jobs:
           with open(os.environ['GITHUB_ENV'], 'a') as env:
               env.write('IOS_SIMULATOR_ID=' + iphones[0]['udid'] + '\n')
           PY
+      # Boot the simulator before each xcodebuild run and wait for SpringBoard to
+      # stay up. Left to xcodebuild, every run cold-boots it (xcodebuild shuts
+      # down a simulator it booted) and launches the test host seconds after
+      # SpringBoard starts; a SpringBoard crash in that window leaves the host
+      # with no window scene for the rest of the run. See scripts/ios-sim-ready.sh.
       - name: Build app and run recovery regressions
         working-directory: apps/ios
         run: |
+          ../../scripts/ios-sim-ready.sh "$IOS_SIMULATOR_ID"
           ../../scripts/heavy-build.sh xcodebuild -project Harness.xcodeproj -scheme Harness \
             -configuration Release \
             -destination "platform=iOS Simulator,id=$IOS_SIMULATOR_ID" \
@@ -95,6 +101,7 @@ jobs:
       - name: Run transcript scroll matrix
         working-directory: apps/ios
         run: |
+          ../../scripts/ios-sim-ready.sh "$IOS_SIMULATOR_ID"
           ../../scripts/heavy-build.sh xcodebuild -project Harness.xcodeproj -scheme Harness \
             -configuration Debug \
             -destination "platform=iOS Simulator,id=$IOS_SIMULATOR_ID" \

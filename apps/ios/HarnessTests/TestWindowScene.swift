@@ -3,11 +3,12 @@ import XCTest
 
 /// The test host's window scene, for tests that mount real windows.
 ///
-/// XCTest can start the first test before the host app has connected its scene:
-/// on a loaded runner the app's first frame can take several seconds. Reading
-/// `connectedScenes` at that moment finds nothing, and force-unwrapping it kills
-/// the test host. Wait for the scene instead, and fail the one test with a clear
-/// message if it never arrives.
+/// The host's scene can be missing. A scene still connecting is waited for. A
+/// host launched just before SpringBoard crashed on a cold-booted simulator stays
+/// running with no scene at all, and asking for one fails on iPhone ("does not
+/// support multiple scenes"); `scripts/ios-sim-ready.sh` keeps CI out of that
+/// state. Either way, fail the one test with a clear message instead of
+/// force-unwrapping and killing the host.
 @MainActor
 enum TestWindowScene {
     /// The scene a test should mount into: an active one, else one still coming
@@ -39,6 +40,7 @@ enum TestWindowScene {
                                scenes: { UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene } },
                                state: \.activationState)
         return try XCTUnwrap(scene, "No window scene connected to the test host within \(timeout); "
-                                 + "the app had not finished launching", file: file, line: line)
+                                 + "if SpringBoard restarted after the host launched, "
+                                 + "boot the simulator first (scripts/ios-sim-ready.sh)", file: file, line: line)
     }
 }
