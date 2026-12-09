@@ -59,7 +59,7 @@ pub fn folderRoute(arena: Allocator, abs: []const u8) ![]u8 {
 
 /// LaunchServices delivers the link to a running app as an open-URL event
 /// and launches the app first when it is not running. `--env` is never
-/// passed: `open` refuses it for a running app and then hands over nothing.
+/// passed: it can't reach an app that is already running, and `open` warns.
 pub fn macOpenArgv(arena: Allocator, bundle: []const u8, route: ?[]const u8) ![]const []const u8 {
     var argv: std.ArrayList([]const u8) = .empty;
     try argv.appendSlice(arena, &.{ "/usr/bin/open", "-a", bundle });

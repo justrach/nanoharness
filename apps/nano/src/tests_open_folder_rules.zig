@@ -101,6 +101,10 @@ test "cli open refuses a missing path or a file with a message that names it and
     try testing.expect(missing == .missing);
     const file = cli.resolve(io, arena, f.tmp.dir, "Synthetic notebook/readme.txt");
     try testing.expect(file == .not_directory);
+    // An empty argument does not quietly mean the shell's folder; a path
+    // through a file is missing, not a folder.
+    try testing.expect(cli.resolve(io, arena, f.tmp.dir, "") == .missing);
+    try testing.expect(cli.resolve(io, arena, f.tmp.dir, "Synthetic notebook/readme.txt/src") == .missing);
     for ([_]struct { arg: []const u8, r: cli.Resolved, says: []const u8 }{
         .{ .arg = "No such folder", .r = missing, .says = "no such folder" },
         .{ .arg = "Synthetic notebook/readme.txt", .r = file, .says = "not a folder" },
@@ -132,9 +136,9 @@ test "cli open with no argument only brings the app forward and passes links thr
     try testing.expectEqualStrings("/Applications/CodeGraff.app", argv[2]);
 }
 
-// `open --env` refuses an app that is already running ("…was already running
-// and so the additional environment variables could not be set") and hands
-// it nothing. The link alone reaches a running app and a cold start alike.
+// `open --env` can't set the environment of an app that is already running
+// ("…was already running and so the additional environment variables could
+// not be set"). The link alone reaches a running app and a cold start alike.
 test "cli open hands the folder link to LaunchServices without --env" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();

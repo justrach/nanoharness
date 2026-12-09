@@ -7,11 +7,15 @@ Application /Applications/CodeGraff.app was already running and so the additiona
 ```
 
 and nothing opens. `cli_main.runHeaded` started the bundle with
-`open -a <bundle> --env HARNESS_OPEN_ROUTE=<link> <link>`; `open` refuses
-`--env` for a running app and hands it nothing. The app also never read
-`HARNESS_OPEN_ROUTE`, and its URL handler (`app_external_navigation`) only
-knew conversation links, so `harness://open/folder?path=…` was rejected as
-"Not a valid CodeGraff conversation link" even on a cold start.
+`open -a <bundle> --env HARNESS_OPEN_ROUTE=<link> <link>`. An environment
+can't reach a process that is already running, so `open` prints that
+warning; it still delivers the link (checked against a synthetic running
+app). The link is where it fails: the app's URL handler
+(`app_external_navigation.State.openURL`) only knew conversation links, so
+`harness://open/folder?path=…` was dropped as "Not a valid CodeGraff
+conversation link", and the app never read `HARNESS_OPEN_ROUTE` either. The
+folder didn't open on a cold start either; the warning only appears when the
+app is already running.
 
 The fix:
 
