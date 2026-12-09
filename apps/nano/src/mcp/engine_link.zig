@@ -100,6 +100,18 @@ fn wireErr(arena: Allocator, method: []const u8, msg: []const u8) ![]const u8 {
 /// How long a unary call waits for its reply before failing.
 pub const call_timeout_ms: i64 = 90_000;
 
+/// How long a unary call to `method` waits. `ProposeMcpServer` waits for a
+/// person (`protocol/desktop/mcp-propose.json` `waitMs`), so it outlasts
+/// the engine's own wait.
+pub fn callTimeoutMs(method: []const u8) i64 {
+    if (std.mem.eql(u8, method, "ProposeMcpServer")) return propose_timeout_ms;
+    return call_timeout_ms;
+}
+
+/// The engine waits up to 10 minutes for the person (`waitMs` 600000) and
+/// then answers `timedOut`; the call waits 30 seconds past that for it.
+pub const propose_timeout_ms: i64 = 630_000;
+
 pub const WsEngine = struct {
     gpa: Allocator,
     io: Io,
@@ -398,6 +410,13 @@ pub const WsEngine = struct {
 
     const Once = union(enum) { result: Result, closed };
 
+    /// A unary call's deadline: a method with its own (`callTimeoutMs`)
+    /// keeps it; every other uses this link's `call_timeout_ms`.
+    fn timeoutFor(self: *const WsEngine, method: []const u8) i64 {
+        const own = callTimeoutMs(method);
+        return if (own != call_timeout_ms) own else self.call_timeout_ms;
+    }
+
     fn callOnce(self: *WsEngine, arena: Allocator, method: []const u8, params_json: []const u8) !Once {
         const opened = try self.open(arena, method, params_json);
         const o = switch (opened) {
@@ -406,12 +425,13 @@ pub const WsEngine = struct {
             .closed => return .closed,
         };
         defer self.drop(o.id, false);
-        const deadline = Io.Clock.Timestamp.fromNow(self.io, .{ .raw = .fromMilliseconds(@max(0, self.call_timeout_ms)), .clock = .awake });
+        const limit = self.timeoutFor(method);
+        const deadline = Io.Clock.Timestamp.fromNow(self.io, .{ .raw = .fromMilliseconds(@max(0, limit)), .clock = .awake });
         while (true) {
             const raw = switch (self.take(o.slot, deadline)) {
                 .frame => |f| f,
                 .closed => return .closed,
-                .timeout => return .{ .result = .{ .err = try std.fmt.allocPrint(arena, "{s}: no reply from the engine within {d}s", .{ method, @divTrunc(self.call_timeout_ms + 999, 1000) }) } },
+                .timeout => return .{ .result = .{ .err = try std.fmt.allocPrint(arena, "{s}: no reply from the engine within {d}s", .{ method, @divTrunc(limit + 999, 1000) }) } },
             };
             defer self.gpa.free(raw);
             const frame = try json.parseFromSliceLeaky(json.Value, arena, raw, .{ .allocate = .alloc_always });

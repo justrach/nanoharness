@@ -54,6 +54,10 @@ pub enum McpPasteErrorCode {
     AgentCommand,
     /// Only the engine knows what is configured: a name in use.
     NameTaken,
+    /// Invisible or direction-changing characters (bidi overrides and
+    /// isolates, zero-width marks, the BOM) in what the preview shows: a
+    /// command, an argument, a URL, a setting's or a header's name.
+    InvisibleCharacters,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -219,13 +223,71 @@ fn problem(code: McpPasteErrorCode, message: impl Into<String>) -> McpPasteError
     McpPasteError::new(code, message)
 }
 
-/// How a name a person can't use is quoted back: control characters as
-/// `?`, and at most 64 characters.
+/// Unicode format characters (category Cf) that can hide text or turn it
+/// around: bidi embeddings, overrides, isolates and marks, zero-width
+/// characters, the BOM, invisible operators and the like.
+pub fn is_hidden_char(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00AD}'
+            | '\u{0600}'..='\u{0605}'
+            | '\u{061C}'
+            | '\u{06DD}'
+            | '\u{070F}'
+            | '\u{08E2}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{206F}'
+            | '\u{FEFF}'
+            | '\u{FFF9}'..='\u{FFFB}'
+            | '\u{110BD}'
+            | '\u{110CD}'
+            | '\u{13430}'..='\u{1343F}'
+            | '\u{1BCA0}'..='\u{1BCA3}'
+            | '\u{1D173}'..='\u{1D17A}'
+            | '\u{E0001}'
+            | '\u{E0020}'..='\u{E007F}'
+    )
+}
+
+fn hidden(text: &str) -> bool {
+    text.chars().any(is_hidden_char)
+}
+
+/// What a person reads must be what runs: a command, an argument, a URL or
+/// a name with a hidden character is refused, never quoted back. Secret
+/// values are the secret's own and stay as given (they are never shown).
+fn invisible_characters() -> McpPasteError {
+    problem(
+        McpPasteErrorCode::InvisibleCharacters,
+        "The paste has invisible or direction-changing characters, which can make it read as something other than what it is. Remove them and paste again.",
+    )
+}
+
+/// A command and its arguments as the preview shows them (secret values
+/// masked) hold no hidden character.
+fn check_shown(command: &str, args: &[String]) -> Result<(), McpPasteError> {
+    if hidden(command) || mask_args(args).0.iter().any(|a| hidden(a)) {
+        return Err(invisible_characters());
+    }
+    Ok(())
+}
+
+/// How a name a person can't use is quoted back: control and hidden
+/// characters as `?`, and at most 64 characters.
 fn shown_name(name: &str) -> String {
     let mut out: String = name
         .chars()
         .take(MAX_NAME_CHARS)
-        .map(|c| if c.is_control() { '?' } else { c })
+        .map(|c| {
+            if c.is_control() || is_hidden_char(c) {
+                '?'
+            } else {
+                c
+            }
+        })
         .collect();
     if name.chars().count() > MAX_NAME_CHARS {
         out.push('…');
@@ -494,6 +556,15 @@ fn parse_url(url: &str) -> Result<UrlParts<'_>, McpPasteError> {
         Some((p, q)) => (p, Some(q)),
         None => (before_fragment, None),
     };
+    // The host and the path are shown as they are; the sign-in, the query's
+    // values and the fragment are masked, so theirs stay as given.
+    let query_keys = query
+        .into_iter()
+        .flat_map(|q| q.split('&'))
+        .filter_map(|pair| pair.split_once('=').map(|(key, _)| key));
+    if hidden(hostport) || hidden(path) || query_keys.into_iter().any(hidden) {
+        return Err(invisible_characters());
+    }
     let parts = UrlParts {
         scheme,
         userinfo,
@@ -730,6 +801,7 @@ fn parse_command_line(line: &str, hint: Option<&str>) -> Result<McpServerDraft, 
         ));
     };
     let args: Vec<String> = rest.collect();
+    check_shown(&command, &args)?;
     if let Some(agent) = agent_adding_a_server(&command, &args) {
         return Err(problem(
             McpPasteErrorCode::AgentCommand,
@@ -973,6 +1045,9 @@ fn string_map(
     keys.sort();
     let mut out = Vec::with_capacity(map.len());
     for key in keys {
+        if hidden(key) {
+            return Err(invisible_characters());
+        }
         if !valid_key(key) {
             return Err(bad_key(key));
         }
@@ -1046,6 +1121,7 @@ fn entry(
                     .ok_or_else(|| bad_entry(name, "has args that aren't all text."))?,
                 Some(_) => return Err(bad_entry(name, "has args that aren't a list.")),
             };
+            check_shown(&command, &args)?;
             let env = string_map(
                 name,
                 settings.get("env"),
@@ -1095,6 +1171,9 @@ fn entry(
         .cloned()
         .collect();
     ignored.sort();
+    if ignored.iter().any(|k| hidden(k)) {
+        return Err(invisible_characters());
+    }
     Ok(McpServerDraft {
         name: name.to_string(),
         transport,

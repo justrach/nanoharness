@@ -100,6 +100,7 @@ test {
     _ = @import("mcp_logos.zig");
     _ = @import("view_settings_mcp.zig");
     _ = @import("tests_ui_mcp_add.zig");
+    _ = @import("tests_ui_mcp_propose.zig");
     _ = @import("extension_panel.zig");
     _ = @import("view_settings_extensions.zig");
     _ = @import("tests_ui_extensions.zig");

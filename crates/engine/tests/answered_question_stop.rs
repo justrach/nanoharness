@@ -64,6 +64,7 @@ impl Harness for AskingHarness {
             multiline: false,
             multi_select: false,
             requires_human_ui: false,
+            mcp_proposal: None,
         }]);
         let interrupt = controls.interrupt.clone();
         let progress = self.progress_after_answer;

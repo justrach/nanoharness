@@ -336,3 +336,23 @@ pub fn deinit(a: *App) void {
     a.question_drafts.deinit(a.gpa);
     a.draft_stash.deinit(a.gpa);
 }
+
+/// The proposal card's answer (view_question.zig `proposal`): exactly
+/// `label`, "Add" or "Don't add" (protocol/desktop/mcp-propose.json
+/// `answers`), for the card's question, through the same acknowledgement
+/// path as `submit`. Never a dismissal, which would stop the turn, and never
+/// the composer's text or attachments: they belong to the draft underneath.
+pub fn answerProposal(a: *App, label: []const u8) void {
+    const chat = a.selected orelse return;
+    const w = if (a.wizard) |*w| w else return;
+    const q = w.question();
+    if (q.mcp_proposal == null) return;
+    const saved = a.question_drafts.ensure(a, chat, w.request_id) catch return;
+    const answers = [_]@import("wizard.zig").Answer{.{ .questionId = q.id, .labels = &.{label} }};
+    suspendQuestion(a);
+    // An answer like `submit`'s: it waits on the host's outcome (#241).
+    send(a, saved, .answer);
+    const req = requests.respondInput(saved.chat, saved.request, &answers);
+    saved.call = a.engine.call(req.method, req.params, .of(Entry, saved, onAnswered));
+    a.redraw();
+}

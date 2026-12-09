@@ -47,6 +47,7 @@ impl Dialogs {
             prefill: frame["prefill"].as_str().map(str::to_owned),
             multiline: method == "editor",
             requires_human_ui: false,
+            mcp_proposal: None,
         };
         let question_id = question.id.clone();
         let answer = (input)(vec![question]);

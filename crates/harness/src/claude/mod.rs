@@ -1133,6 +1133,7 @@ fn permission_question(tool: &str, input: &Value) -> UserInputQuestion {
         multiline: false,
         multi_select: false,
         requires_human_ui: true,
+        mcp_proposal: None,
     }
 }
 
@@ -1181,6 +1182,7 @@ fn parse_questions(input: &Value) -> Vec<UserInputQuestion> {
                             .into(),
                     })
                     .collect(),
+                mcp_proposal: None,
             }
         })
         .collect()

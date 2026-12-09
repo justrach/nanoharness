@@ -263,6 +263,7 @@ pub(super) fn form(params: &Value, new_id: impl Fn() -> String) -> Option<Form> 
                 multiline: false,
                 multi_select,
                 requires_human_ui: false,
+                mcp_proposal: None,
             },
         });
     }

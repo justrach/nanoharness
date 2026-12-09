@@ -450,4 +450,5 @@ test {
     _ = @import("mcp/bots.zig");
     _ = @import("mcp/tools.zig");
     _ = @import("mcp/peer_delivery_tests.zig");
+    _ = @import("mcp/propose_tests.zig");
 }
