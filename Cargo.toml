@@ -65,7 +65,10 @@ tempfile = "3"
 thiserror = "2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-clap = { version = "4", features = ["derive"] }
+# Only harness-engine's two subcommands parse with clap. Without the default
+# `color` and `suggestions` features the headless engine is 16.5 KB smaller;
+# help, usage and errors that name the argument (`error-context`) stay.
+clap = { version = "4", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
 chrono = { version = "0.4", features = ["serde"] }
 sha2 = "0.10"
 ed25519-dalek = { version = "2", features = ["rand_core"] }
