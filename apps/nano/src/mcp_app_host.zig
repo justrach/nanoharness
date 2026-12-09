@@ -487,25 +487,114 @@ fn toChannelByte(v: f32) u8 {
     return @intFromFloat(@round(clamped * 255.0));
 }
 
+/// Every theme role `writeHostContextFields` sends, so a theme that changes
+/// any of them reaches the app (`ui/notifications/host-context-changed`).
 pub fn colorFingerprint(k: theme.Colors) u64 {
     var h = std.hash.Wyhash.init(0);
     h.update(&.{@intFromBool(k.dark)});
-    inline for (.{ k.background, k.panel, k.raised, k.sidebar, k.text, k.muted, k.accent, k.on_accent, k.border }) |col| {
+    inline for (.{ k.background, k.panel, k.raised, k.sidebar, k.text, k.muted, k.faint, k.accent, k.on_accent, k.caret, k.border, k.border_strong, k.danger, k.warning, k.success }) |col| {
         const rgb = [3]u8{ toChannelByte(col.r), toChannelByte(col.g), toChannelByte(col.b) };
         h.update(&rgb);
     }
     return h.final();
 }
 
+/// The type an app should match: the system's own faces (the bundled
+/// Nanosans isn't installed where the app's frame could load it) and the
+/// desktop's compact scale (DESIGN.md: 11, 12 and 13 px; 15 for a title).
+pub const font_sans = "-apple-system, BlinkMacSystemFont, \"Segoe UI\", system-ui, sans-serif";
+pub const font_mono = "ui-monospace, \"SF Mono\", Menlo, Consolas, monospace";
+
+/// `hostContext.styles.variables` (SEP-1865 "Theming"): the standard
+/// names an app's stylesheet reads, mapped from the theme's roles. The
+/// tinted fills are the hue over the panel's background, as the desktop's
+/// own chips are. The last five are this host's older names, kept for apps
+/// written against them.
+pub fn styleVariables(k: theme.Colors, out: *[style_variable_count]StyleVariable, bufs: *[style_variable_count][7]u8) []const StyleVariable {
+    const bg = k.background;
+    const secondary_bg = if (k.panel.a > 0) k.panel else k.raised;
+    const tint: f32 = if (k.dark) 0.16 else 0.12;
+    const ring = if (k.caret.a > 0) k.caret else k.accent;
+    const colors = [_]struct { []const u8, nanoui.ui.Color }{
+        .{ "--color-background-primary", bg },
+        .{ "--color-background-secondary", secondary_bg },
+        .{ "--color-background-tertiary", k.sidebar },
+        .{ "--color-background-inverse", k.text },
+        .{ "--color-background-info", bg.mix(k.accent, tint) },
+        .{ "--color-background-danger", bg.mix(k.danger, tint) },
+        .{ "--color-background-success", bg.mix(k.success, tint) },
+        .{ "--color-background-warning", bg.mix(k.warning, tint) },
+        .{ "--color-background-disabled", bg.mix(k.text, 0.06) },
+        .{ "--color-text-primary", k.text },
+        .{ "--color-text-secondary", k.muted },
+        .{ "--color-text-tertiary", k.faint },
+        .{ "--color-text-inverse", bg },
+        .{ "--color-text-info", k.accent },
+        .{ "--color-text-danger", k.danger },
+        .{ "--color-text-success", k.success },
+        .{ "--color-text-warning", k.warning },
+        .{ "--color-text-disabled", k.faint },
+        .{ "--color-border-primary", k.border },
+        .{ "--color-border-secondary", k.border_strong },
+        .{ "--color-border-tertiary", k.border },
+        .{ "--color-border-inverse", k.text },
+        .{ "--color-border-info", k.accent },
+        .{ "--color-border-danger", k.danger },
+        .{ "--color-border-success", k.success },
+        .{ "--color-border-warning", k.warning },
+        .{ "--color-border-disabled", k.border },
+        .{ "--color-ring-primary", ring },
+        .{ "--color-ring-info", k.accent },
+        .{ "--color-ring-danger", k.danger },
+        .{ "--color-ring-success", k.success },
+        .{ "--color-ring-warning", k.warning },
+        .{ "--color-accent-primary", k.accent },
+        .{ "--color-accent-text", k.on_accent },
+        .{ "--color-danger", k.danger },
+        .{ "--color-warning", k.warning },
+        .{ "--color-success", k.success },
+    };
+    const fixed = [_]StyleVariable{
+        .{ .name = "--font-sans", .value = font_sans },
+        .{ .name = "--font-mono", .value = font_mono },
+        .{ .name = "--font-weight-normal", .value = "400" },
+        .{ .name = "--font-weight-medium", .value = "500" },
+        .{ .name = "--font-weight-semibold", .value = "600" },
+        .{ .name = "--font-weight-bold", .value = "700" },
+        .{ .name = "--font-text-xs-size", .value = "11px" },
+        .{ .name = "--font-text-sm-size", .value = "12px" },
+        .{ .name = "--font-text-md-size", .value = "13px" },
+        .{ .name = "--font-text-lg-size", .value = "15px" },
+        .{ .name = "--font-text-xs-line-height", .value = "16px" },
+        .{ .name = "--font-text-sm-line-height", .value = "18px" },
+        .{ .name = "--font-text-md-line-height", .value = "20px" },
+        .{ .name = "--font-text-lg-line-height", .value = "22px" },
+        .{ .name = "--border-radius-xs", .value = "4px" },
+        .{ .name = "--border-radius-sm", .value = "6px" },
+        .{ .name = "--border-radius-md", .value = "8px" },
+        .{ .name = "--border-radius-lg", .value = "12px" },
+        .{ .name = "--border-radius-xl", .value = "16px" },
+        .{ .name = "--border-radius-full", .value = "9999px" },
+        .{ .name = "--border-width-regular", .value = "1px" },
+    };
+    for (colors, 0..) |c, i| out[i] = .{ .name = c[0], .value = formatHexColor(&bufs[i], c[1]) };
+    for (fixed, 0..) |f, i| out[colors.len + i] = f;
+    return out[0 .. colors.len + fixed.len];
+}
+
+pub const StyleVariable = struct { name: []const u8, value: []const u8 };
+pub const style_variable_count = 37 + 21;
+
 /// `acct` is null unless the person shared their account with this server
 /// (Settings → MCP servers); then no account field is sent at all.
 fn writeHostContextFields(wr: *std.Io.Writer, k: theme.Colors, mode: DisplayMode, acct: ?HostAccount) !void {
-    var buf: [7]u8 = undefined;
     try wr.writeAll("\"theme\":");
     try json.Stringify.value(if (k.dark) @as([]const u8, "dark") else "light", .{}, wr);
     try wr.writeAll(",\"displayMode\":");
     try json.Stringify.value(mode.asWireString(), .{}, wr);
     try wr.writeAll(",\"availableDisplayModes\":[\"inline\",\"fullscreen\"]");
+    try wr.writeAll(",\"platform\":\"desktop\",\"userAgent\":");
+    try json.Stringify.value(host_name ++ "/" ++ host_version, .{}, wr);
     if (acct) |ac| {
         try wr.writeAll(",\"account\":");
         try json.Stringify.value(WireHostAccount{
@@ -516,28 +605,13 @@ fn writeHostContextFields(wr: *std.Io.Writer, k: theme.Colors, mode: DisplayMode
         }, .{ .emit_null_optional_fields = false }, wr);
     }
     try wr.writeAll(",\"styles\":{\"variables\":{");
-
-    const secondary_bg = if (k.panel.a > 0) k.panel else k.raised;
-    const entries = .{
-        .{ "--color-background-primary", k.background },
-        .{ "--color-background-secondary", secondary_bg },
-        .{ "--color-background-tertiary", k.sidebar },
-        .{ "--color-text-primary", k.text },
-        .{ "--color-text-secondary", k.muted },
-        .{ "--color-text-tertiary", k.faint },
-        .{ "--color-border-primary", k.border },
-        .{ "--color-border-secondary", k.border_strong },
-        .{ "--color-accent-primary", k.accent },
-        .{ "--color-accent-text", k.on_accent },
-        .{ "--color-danger", k.danger },
-        .{ "--color-warning", k.warning },
-        .{ "--color-success", k.success },
-    };
-    inline for (entries, 0..) |entry, idx| {
+    var vars: [style_variable_count]StyleVariable = undefined;
+    var bufs: [style_variable_count][7]u8 = undefined;
+    for (styleVariables(k, &vars, &bufs), 0..) |v, idx| {
         if (idx > 0) try wr.writeByte(',');
-        try json.Stringify.value(entry[0], .{}, wr);
+        try json.Stringify.value(v.name, .{}, wr);
         try wr.writeByte(':');
-        try json.Stringify.value(formatHexColor(&buf, entry[1]), .{}, wr);
+        try json.Stringify.value(v.value, .{}, wr);
     }
     try wr.writeAll("}}");
 }
@@ -841,4 +915,77 @@ test "host context carries no account unless one is shared, and Harness's real v
     const changed = try buildHostContextChangedNotification(testing.allocator, k, .inline_mode, null);
     defer testing.allocator.free(changed);
     try testing.expect(std.mem.indexOf(u8, changed, "account") == null);
+}
+
+/// SEP-1865's standardized `hostContext.styles.variables` names.
+const spec_variables = [_][]const u8{
+    "--color-background-primary",     "--color-background-secondary",  "--color-background-tertiary",   "--color-background-inverse",
+    "--color-background-ghost",       "--color-background-info",       "--color-background-danger",     "--color-background-success",
+    "--color-background-warning",     "--color-background-disabled",   "--color-text-primary",          "--color-text-secondary",
+    "--color-text-tertiary",          "--color-text-inverse",          "--color-text-info",             "--color-text-danger",
+    "--color-text-success",           "--color-text-warning",          "--color-text-disabled",         "--color-text-ghost",
+    "--color-border-primary",         "--color-border-secondary",      "--color-border-tertiary",       "--color-border-inverse",
+    "--color-border-ghost",           "--color-border-info",           "--color-border-danger",         "--color-border-success",
+    "--color-border-warning",         "--color-border-disabled",       "--color-ring-primary",          "--color-ring-secondary",
+    "--color-ring-inverse",           "--color-ring-info",             "--color-ring-danger",           "--color-ring-success",
+    "--color-ring-warning",           "--font-sans",                   "--font-mono",                   "--font-weight-normal",
+    "--font-weight-medium",           "--font-weight-semibold",        "--font-weight-bold",            "--font-text-xs-size",
+    "--font-text-sm-size",            "--font-text-md-size",           "--font-text-lg-size",           "--font-heading-xs-size",
+    "--font-heading-sm-size",         "--font-heading-md-size",        "--font-heading-lg-size",        "--font-heading-xl-size",
+    "--font-heading-2xl-size",        "--font-heading-3xl-size",       "--font-text-xs-line-height",    "--font-text-sm-line-height",
+    "--font-text-md-line-height",     "--font-text-lg-line-height",    "--font-heading-xs-line-height", "--font-heading-sm-line-height",
+    "--font-heading-md-line-height",  "--font-heading-lg-line-height", "--font-heading-xl-line-height", "--font-heading-2xl-line-height",
+    "--font-heading-3xl-line-height", "--border-radius-xs",            "--border-radius-sm",            "--border-radius-md",
+    "--border-radius-lg",             "--border-radius-xl",            "--border-radius-full",          "--border-width-regular",
+    "--shadow-hairline",              "--shadow-sm",                   "--shadow-md",                   "--shadow-lg",
+};
+/// This host's own names from before, still sent for apps that read them.
+const legacy_variables = [_][]const u8{ "--color-accent-primary", "--color-accent-text", "--color-danger", "--color-warning", "--color-success" };
+
+test "mcp app display: host context styles an app with SEP-1865's standard variables, fonts and type, in both appearances" {
+    const testing = std.testing;
+    var first_text: [2][]const u8 = undefined;
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    for ([_]bool{ false, true }, 0..) |dark, i| {
+        const raw = try buildInitializeResult(arena.allocator(), .{ .int = 1 }, theme.colors(dark), .inline_mode, null);
+        const v = try json.parseFromSliceLeaky(json.Value, arena.allocator(), raw, .{});
+        const ctx = v.object.get("result").?.object.get("hostContext").?.object;
+        try testing.expectEqualStrings("desktop", (ctx.get("platform") orelse return error.MissingPlatform).string);
+        const vars = ctx.get("styles").?.object.get("variables").?.object;
+        // Every name is the spec's (or this host's older one): an app reads
+        // none of the rest.
+        var it = vars.iterator();
+        while (it.next()) |e| {
+            const known = for (spec_variables ++ legacy_variables) |n| {
+                if (std.mem.eql(u8, n, e.key_ptr.*)) break true;
+            } else false;
+            if (!known) std.debug.print("non-standard variable: {s}\n", .{e.key_ptr.*});
+            try testing.expect(known);
+        }
+        // The ones an app's danger, success and warning text, focus ring,
+        // fonts, sizes and corners read.
+        for ([_][]const u8{
+            "--color-text-danger",   "--color-text-success", "--color-text-warning", "--color-background-danger",
+            "--color-border-danger", "--color-ring-primary", "--color-text-inverse", "--font-sans",
+            "--font-mono",           "--font-text-md-size",  "--border-radius-md",   "--border-width-regular",
+        }) |name| {
+            if (vars.get(name) == null) std.debug.print("missing variable: {s}\n", .{name});
+            try testing.expect(vars.get(name) != null);
+        }
+        try testing.expect(std.mem.indexOf(u8, vars.get("--font-sans").?.string, "sans-serif") != null);
+        try testing.expect(std.mem.indexOf(u8, vars.get("--font-mono").?.string, "monospace") != null);
+        first_text[i] = vars.get("--color-text-primary").?.string;
+    }
+    try testing.expect(!std.mem.eql(u8, first_text[0], first_text[1]));
+}
+
+test "mcp app display: a theme that changes only a status colour still reaches the app" {
+    const testing = std.testing;
+    const base = theme.colors(true);
+    inline for (.{ "danger", "warning", "success", "faint", "border_strong", "caret" }) |field| {
+        var changed = base;
+        @field(changed, field) = nanoui.ui.Color.hex(0x123456);
+        try testing.expect(colorFingerprint(changed) != colorFingerprint(base));
+    }
 }

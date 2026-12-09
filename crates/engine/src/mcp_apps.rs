@@ -28,6 +28,9 @@ pub enum McpAppError {
     InvalidRequest(&'static str),
     /// No usable entry for the server name in either config file.
     NotConfigured(String),
+    /// The entry starts a local command (stdio) and declares no Streamable
+    /// HTTP URL: the server is set up, but the engine can't fetch its apps.
+    LocalCommand,
     /// A config file could not be read or parsed.
     InvalidConfig(String),
     Disabled,
@@ -68,6 +71,7 @@ impl McpAppError {
         match self {
             Self::InvalidRequest(_) => "mcp_app_invalid_request",
             Self::NotConfigured(_) => "mcp_app_not_configured",
+            Self::LocalCommand => "mcp_app_local_command",
             Self::InvalidConfig(_) => "mcp_app_invalid_config",
             Self::Disabled => "mcp_app_disabled",
             Self::UrlRefused => "mcp_app_url_refused",
@@ -91,6 +95,9 @@ impl McpAppError {
         match self {
             Self::InvalidRequest(reason) | Self::ResourceRejected(reason) => reason,
             Self::NotConfigured(_) => "this MCP server is not configured",
+            Self::LocalCommand => {
+                "this server runs as a local command; apps open only from servers reached over HTTP"
+            }
             Self::InvalidConfig(_) => "the MCP server configuration could not be read",
             Self::Disabled => "this MCP server is disabled",
             Self::UrlRefused => "the MCP server URL must use https:// or loopback http://",
@@ -397,9 +404,15 @@ fn parse_server_entry(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .ok_or_else(|| {
-            McpAppError::NotConfigured(format!(
-                "MCP server '{server_name}' does not declare a Streamable HTTP URL"
-            ))
+            // A stdio server is set up; saying it isn't would send the person
+            // to Settings for nothing.
+            if obj.get("command").and_then(Value::as_str).is_some() {
+                McpAppError::LocalCommand
+            } else {
+                McpAppError::NotConfigured(format!(
+                    "MCP server '{server_name}' does not declare a Streamable HTTP URL"
+                ))
+            }
         })?;
     if !is_allowed_server_url(raw_url) {
         return Err(McpAppError::UrlRefused);
@@ -1901,6 +1914,36 @@ mod tests {
 
     fn requests(log: &Arc<Mutex<Vec<String>>>) -> Vec<String> {
         log.lock().unwrap().clone()
+    }
+
+    /// A server that runs as a local command is set up: its app's fetch says
+    /// so instead of calling it unconfigured.
+    #[test]
+    fn a_local_command_server_is_named_as_such_not_as_unconfigured() {
+        let home = tempfile::tempdir().unwrap();
+        let proj = tempfile::tempdir().unwrap();
+        write_user_config(
+            home.path(),
+            json!({ "board": {"command": "synthetic-board-server", "args": ["--stdio"]} }),
+        );
+        write_project_config(
+            proj.path(),
+            json!({ "notes": {"command": "synthetic-notes"} }),
+        );
+        for (cwd, name) in [(None, "board"), (Some(proj.path()), "notes")] {
+            let err = resolve_server_config(home.path(), cwd, name).unwrap_err();
+            assert_eq!(err.code(), "mcp_app_local_command", "{name}: {err}");
+            let shown = err.to_string();
+            assert!(shown.contains("local command"), "{shown}");
+            assert!(
+                !shown.contains("synthetic-"),
+                "no command line leaves the engine: {shown}"
+            );
+        }
+        // An entry with neither a URL nor a command is still unconfigured.
+        write_user_config(home.path(), json!({ "empty": {"headers": {}} }));
+        let err = resolve_server_config(home.path(), None, "empty").unwrap_err();
+        assert_eq!(err.code(), "mcp_app_not_configured");
     }
 
     /// H1: a project's `.mcp.json` cannot redefine a server the user

@@ -69,12 +69,15 @@ pub const McpAppNative = if (builtin.os.tag != .macos)
         pub fn mount(_: *@This(), _: anytype, _: nanoui.ui.Rect) void {}
         pub fn show(_: *@This(), _: bool) void {}
         pub fn setZoom(_: *@This(), _: f64) void {}
+        pub fn setDark(_: *@This(), _: bool) void {}
         pub fn reload(_: *@This()) void {}
     }
 else
     MacOsMcpAppNative;
 
 const objc = nanoui.objc;
+extern "c" var NSAppearanceNameAqua: objc.Object;
+extern "c" var NSAppearanceNameDarkAqua: objc.Object;
 
 const MacOsMcpAppNative = struct {
     gpa: std.mem.Allocator,
@@ -89,6 +92,8 @@ const MacOsMcpAppNative = struct {
     visible: bool = false,
     attached: bool = false,
     zoom: f64 = 1.0,
+    /// The appearance the web view was given (`setDark`), null before.
+    dark: ?bool = null,
     error_text: [512]u8 = undefined,
     error_len: usize = 0,
     rect: ?nanoui.ui.Rect = null,
@@ -283,6 +288,20 @@ const MacOsMcpAppNative = struct {
         const clamped = std.math.clamp(factor, min_zoom, max_zoom);
         s.zoom = clamped;
         objc.msg(void, s.view, "setPageZoom:", .{@as(objc.CGFloat, clamped)});
+    }
+
+    /// The web view's appearance is the host theme's, not the system's, so
+    /// an app's `prefers-color-scheme` and `color-scheme: light dark` agree
+    /// with `hostContext.theme` instead of drawing a light app in a dark
+    /// panel (or the reverse) when macOS and CodeGraff differ.
+    pub fn setDark(s: *MacOsMcpAppNative, dark: bool) void {
+        if (s.dark == dark) return;
+        s.dark = dark;
+        const pool = objc.Pool.push();
+        defer pool.pop();
+        const name = if (dark) NSAppearanceNameDarkAqua else NSAppearanceNameAqua;
+        const appearance = objc.msg(objc.Object, objc.class("NSAppearance"), "appearanceNamed:", .{name});
+        objc.msg(void, s.view, "setAppearance:", .{appearance});
     }
 
     pub fn reload(s: *MacOsMcpAppNative) void {

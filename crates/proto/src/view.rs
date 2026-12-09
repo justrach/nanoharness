@@ -459,7 +459,12 @@ fn tool_chip_content_raw(call: &crate::ToolCall) -> (&'static str, String) {
             None if name.starts_with("Jev: ") => ("Jev", name[5..].to_owned()),
             None if name == "Agent" => ("Agent", String::new()),
             None if name == crate::COMPACTION_TOOL_NAME => ("Compact", "context".into()),
-            None => agent_control(name).unwrap_or_else(|| ("Tool", name.clone())),
+            // An agent that names an MCP tool `mcp__<server>__<tool>` (graff
+            // over ACP) gets the same chip as a call that says it is MCP.
+            None => match crate::agent::split_mcp_tool_name(name) {
+                Some((server, tool)) => ("MCP", format!("{server} · {tool}")),
+                None => agent_control(name).unwrap_or_else(|| ("Tool", name.clone())),
+            },
         },
     }
 }

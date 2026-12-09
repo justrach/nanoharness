@@ -127,7 +127,7 @@ pub fn row(arena: std.mem.Allocator, p: *const tr.Part, live: bool) Row {
         .mcp, .unknown => blk: {
             // The agent's own controls ("Waiting on", "Compact") keep their
             // chip as the verb; any other call is a tool it called.
-            if (p.tool == .unknown and !std.mem.eql(u8, p.chip, "Tool")) break :blk .{ .verb = p.chip, .object = text, .kind = .prose };
+            if (p.tool == .unknown and !std.mem.eql(u8, p.chip, "Tool") and !std.mem.eql(u8, p.chip, "MCP")) break :blk .{ .verb = p.chip, .object = text, .kind = .prose };
             break :blk .{ .verb = S.tense(now, "Calling", "Called"), .object = description(arena, p.invocation) orelse text, .kind = .prose };
         },
     };

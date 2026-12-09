@@ -171,8 +171,12 @@ pub fn chipContent(arena: std.mem.Allocator, call: std.json.ObjectMap) Chip {
         break :blk .{ "Todo", std.fmt.allocPrint(arena, "{d}/{d} done", .{ done, all }) catch "" };
     } else if (eq(u8, kind, "mcp"))
         (if (@import("agent_link.zig").isAgent(call)) unknownChip(S.str(call, "tool") orelse "") else .{ "MCP", std.fmt.allocPrint(arena, "{s} · {s}", .{ S.str(call, "server") orelse "", S.str(call, "tool") orelse "" }) catch "" })
-    else
-        unknownChip(S.str(call, "name") orelse "");
+    else if (@import("app_mcp_apps.zig").serverOfToolName(S.str(call, "name") orelse "")) |server| blk: {
+        // An agent that names an MCP tool `mcp__<server>__<tool>` (graff over
+        // ACP) gets the same chip as a call that says it is MCP.
+        const name = S.str(call, "name").?;
+        break :blk .{ "MCP", std.fmt.allocPrint(arena, "{s} · {s}", .{ server, name["mcp__".len + server.len + 2 ..] }) catch "" };
+    } else unknownChip(S.str(call, "name") orelse "");
     return .{ .label = raw[0], .detail = singleLine(arena, raw[1]) };
 }
 
