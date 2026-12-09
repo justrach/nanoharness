@@ -68,6 +68,7 @@ can describe their failures without turning them into hard UI errors.
 |---|---|---|---|---|
 | GHCD-1 | Enriches a history page with both ambient token variables set (also tests absent, empty and single values) | The direct commit-avatar request uses `gh`'s precedence, sends exactly one selected bearer, or is anonymous when neither nonempty override exists | Engine / synthetic HTTP request (built only, never sent) | `github_credential_diagnostics_avatar_bearer_matches_gh_precedence` |
 | GHCD-2 | Browses a linked repo with both overrides set and fake `gh api --include` returns a recognizable HTTP 403 integration denial | Return a safe access diagnostic with the linked `owner/repo` and `GH_TOKEN` source; no secrets, provider text, guessed scope, false signed-out message, write, or credential fallback | Engine / fake CLI + HTTP response to RPC | `github_credential_diagnostics_bridge_names_selected_source_on_access_denial` |
+| GHCD-3 | Receives a failed `gh api --include` response with a known denial, bare 403, 404, truncated body, 401, or 429 | Classify explicit 403 denials only; preserve distinct authentication and rate-limit failures, and keep ambiguous failures generic | Engine / synthetic HTTP response | `github_credential_diagnostics_distinguishes_denial_from_other_failures` |
 
 ```sh
 scripts/heavy-build.sh cargo test --offline --locked -p harness-engine --lib github_credential_diagnostics

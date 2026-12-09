@@ -699,6 +699,59 @@ async fn github_repository_provider_errors_are_fixed_and_redacted() {
     }
 }
 
+#[test]
+fn github_credential_diagnostics_distinguishes_denial_from_other_failures() {
+    const INTEGRATION_DENIAL: &str = "Resource not accessible by integration";
+    let cases = [
+        (
+            403,
+            INTEGRATION_DENIAL,
+            false,
+            ChangeRequestError::AccessDenied,
+        ),
+        (
+            403,
+            "Resource not accessible by personal access token",
+            false,
+            ChangeRequestError::AccessDenied,
+        ),
+        (403, "Forbidden", false, ChangeRequestError::CommandFailed),
+        (
+            404,
+            INTEGRATION_DENIAL,
+            false,
+            ChangeRequestError::CommandFailed,
+        ),
+        (
+            403,
+            INTEGRATION_DENIAL,
+            true,
+            ChangeRequestError::CommandFailed,
+        ),
+        (
+            401,
+            "Unauthorized",
+            false,
+            ChangeRequestError::Authentication,
+        ),
+        (
+            429,
+            "Too Many Requests",
+            false,
+            ChangeRequestError::RateLimited,
+        ),
+    ];
+    for (status, message, stdout_truncated, expected) in cases {
+        let output = ProcessOutput {
+            success: false,
+            stdout: format!("HTTP/2 {status}\r\n\r\n{}", json!({"message": message})).into_bytes(),
+            stderr: vec![],
+            stdout_truncated,
+        };
+        assert_eq!(classify_api_failure(&output), expected, "HTTP {status}");
+    }
+}
+
 #[tokio::test]
 async fn github_credential_diagnostics_bridge_names_selected_source_on_access_denial() {
     const CHILD: &str = "HARNESS_TEST_377_BRIDGE_CREDENTIAL_CHILD";

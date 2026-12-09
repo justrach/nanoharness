@@ -1052,13 +1052,17 @@ impl Repos {
                 ("per_page", per_page.to_string()),
                 ("page", page.to_string()),
             ]);
-            let request = github_avatar_request_auth(request, |name| std::env::var(name).ok());
+            let request = github_avatar_request_auth(request, |name| std::env::var_os(name));
 
-            let rows = match request.send().await {
-                Ok(response) if response.status().is_success() => {
-                    response.json::<Vec<GitHubCommitAvatar>>().await.ok()
+            let rows = if let Some(request) = request {
+                match request.send().await {
+                    Ok(response) if response.status().is_success() => {
+                        response.json::<Vec<GitHubCommitAvatar>>().await.ok()
+                    }
+                    _ => None,
                 }
-                _ => None,
+            } else {
+                None
             };
             if let Some(rows) = rows {
                 let mut identities_by_url: HashMap<String, Vec<(String, String)>> = HashMap::new();
@@ -2753,16 +2757,15 @@ fn bounded_field(value: &str, max_chars: usize) -> String {
     value.chars().take(max_chars).collect()
 }
 
-fn github_avatar_request_auth(
+fn github_avatar_request_auth<T: AsRef<std::ffi::OsStr>>(
     request: reqwest::RequestBuilder,
-    lookup: impl Fn(&str) -> Option<String>,
-) -> reqwest::RequestBuilder {
-    let token = lookup("GITHUB_TOKEN")
-        .filter(|token| !token.is_empty())
-        .or_else(|| lookup("GH_TOKEN").filter(|token| !token.is_empty()));
-    match token {
-        Some(token) => request.bearer_auth(token),
-        None => request,
+    lookup: impl FnMut(&str) -> Option<T>,
+) -> Option<reqwest::RequestBuilder> {
+    match crate::source_control::github_com_token_override(lookup) {
+        // If the selected override can't be encoded, don't try another token
+        // or send this background request anonymously.
+        Some((_, token)) => Some(request.bearer_auth(token.as_ref().to_str()?)),
+        None => Some(request),
     }
 }
 
@@ -3022,6 +3025,7 @@ mod tests {
                     _ => panic!("unexpected credential lookup"),
                 },
             )
+            .unwrap()
             .build()
             .unwrap();
             let actual = request
