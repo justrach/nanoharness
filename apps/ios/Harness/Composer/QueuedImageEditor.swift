@@ -27,6 +27,11 @@ struct QueuedImageEditor: View {
     /// The slot a pick replaces; nil adds.
     @State private var replacingId: String?
     @State private var preview: AttachmentPreview?
+    /// Picked photos whose bytes are still being read (#434). The draft
+    /// doesn't hold them yet, so the confirm control waits for them.
+    @State private var loadingPhotos = 0
+    /// Failed and retried previews of the row's committed images (#437).
+    @State private var previews = QueuedPreviewTracker()
     @Environment(\.dismiss) private var dismiss
 
     private let cache = AttachmentImageCache.shared
@@ -55,7 +60,7 @@ struct QueuedImageEditor: View {
                 .accessibilityIdentifier("queued-attachments-message")
             HStack(alignment: .center, spacing: 12) {
                 AddAttachmentMenu(cameraAvailable: CameraCapture.isAvailable,
-                                  enabled: !saving) { source in
+                                  enabled: !saving && loadingPhotos == 0) { source in
                     replacingId = nil
                     open(source)
                 }
@@ -68,11 +73,16 @@ struct QueuedImageEditor: View {
         .padding(.bottom, 12)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(SheetStyle.panel)
+        // Swiping the sheet down while a photo loads is the explicit discard.
         .interactiveDismissDisabled(saving)
         .themedPhotosPicker(isPresented: $showPhotos, selection: $pickerItems)
         .onChange(of: pickerItems) { _, items in
             guard !items.isEmpty else { return }
-            Task { await stagePicked(items) }
+            // Counted before the first await, so Save can't run in between.
+            loadingPhotos += items.count
+            let target = replacingId
+            replacingId = nil
+            Task { await stagePicked(items, replacing: target) }
         }
         .fileImporter(isPresented: $showFiles, allowedContentTypes: [.image],
                       allowsMultipleSelection: true) { result in
@@ -80,7 +90,7 @@ struct QueuedImageEditor: View {
         }
         .fullScreenCover(isPresented: $showCamera) {
             CameraCapture { data in
-                if let data { stage([data]) }
+                if let data { stage([data], replacing: replacingId) }
             }
             .ignoresSafeArea()
         }
@@ -110,11 +120,20 @@ struct QueuedImageEditor: View {
         .frame(height: 44)
     }
 
+    private var confirmState: QueuedEditorConfirm {
+        QueuedEditorConfirm.resolve(changed: draft.isChanged, canConfirm: draft.canConfirm,
+                                    saving: saving, loadingPhotos: loadingPhotos)
+    }
+
     private var confirmButton: some View {
         let changed = draft.isChanged
-        let enabled = !saving && (!changed || draft.canConfirm)
+        let state = confirmState
+        let enabled = state.enabled
         return Button {
-            if changed { save() } else { dismiss() }
+            switch state.action {
+            case .save: save()
+            case .close: dismiss()
+            }
         } label: {
             ZStack {
                 Circle().fill(changed ? AnyShapeStyle(Theme.text) : AnyShapeStyle(ink(0.06)))
@@ -164,22 +183,86 @@ struct QueuedImageEditor: View {
         switch item.source {
         case .staged(let staged): return (staged.name, staged.image)
         case .committed(let path):
-            if case .loaded(let name, let image) = cache.snapshot(deviceId: deviceId, path: path) {
+            if case .loaded(let name, let image) = snapshot(path) {
                 return (name, image)
             }
             return nil
         }
     }
 
+    // MARK: Previews (#437)
+
+    private func snapshot(_ path: String) -> AttachmentImageCache.Snapshot {
+        #if DEBUG
+        if let fixture = QueuedPreviewFixture.active { return fixture.snapshot(path: path) }
+        #endif
+        return cache.snapshot(deviceId: deviceId, path: path)
+    }
+
+    private func loadPreview(_ path: String) {
+        #if DEBUG
+        if let fixture = QueuedPreviewFixture.active { return fixture.load(path: path) }
+        #endif
+        cache.load(deviceId: deviceId, path: path)
+    }
+
+    private func read(_ path: String) -> QueuedPreviewRead {
+        switch snapshot(path) {
+        case .loading: .loading
+        case .loaded: .loaded
+        case .error: .error
+        }
+    }
+
+    private func phase(_ item: QueuedAttachmentDraft.Item) -> QueuedPreviewPhase {
+        guard let path = item.path else { return .loaded }
+        return previews.phase(path, read: read(path))
+    }
+
+    /// Ask again. The cache declines a read during its back-off after a
+    /// failure, so keep asking until it starts one; a retry that never
+    /// settles shows as failed again rather than spinning.
+    private func retryPreview(_ path: String) {
+        previews.retry(path)
+        Task { @MainActor in
+            let deadline = Date().addingTimeInterval(QueuedPreviewTracker.retryTimeout)
+            while previews.isRetrying(path), Date() < deadline {
+                if previews.isWaiting(path) {
+                    loadPreview(path)
+                    previews.observe(path, read: read(path))
+                }
+                try? await Task.sleep(for: .milliseconds(500))
+            }
+            previews.giveUp(path)
+        }
+    }
+
+    private var failedPreviews: Int {
+        previews.failedCount(draft.items.compactMap(\.path), read: read)
+    }
+
     private func thumb(_ item: QueuedAttachmentDraft.Item, index: Int) -> some View {
         let loaded = image(for: item)
+        let failed = loaded == nil && phase(item) == .failed
         let shape = RoundedRectangle(cornerRadius: 12)
         return Button {
-            if let loaded { preview = AttachmentPreview(name: loaded.name, image: loaded.image) }
+            if let loaded {
+                preview = AttachmentPreview(name: loaded.name, image: loaded.image)
+            } else if failed, let path = item.path {
+                retryPreview(path)
+            }
         } label: {
             Group {
                 if let loaded {
                     Image(uiImage: loaded.image).resizable().aspectRatio(contentMode: .fill)
+                } else if failed {
+                    VStack(spacing: 4) {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 14, weight: .medium))
+                        Text("Retry")
+                            .font(Theme.sans(11, weight: .medium))
+                    }
+                    .foregroundStyle(Theme.textMuted)
                 } else {
                     ProgressView().controlSize(.small).tint(Theme.textFaint)
                 }
@@ -201,12 +284,18 @@ struct QueuedImageEditor: View {
             }
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(item.locked ? "Preview Appshot \(index + 1)" : "Preview attachment \(index + 1)")
+        .accessibilityLabel(failed
+            ? (item.locked ? "Retry preview of Appshot \(index + 1)" : "Retry preview of attachment \(index + 1)")
+            : (item.locked ? "Preview Appshot \(index + 1)" : "Preview attachment \(index + 1)"))
         .accessibilityIdentifier("queued-attachment-\(index)")
         .contextMenu {
             if let loaded {
                 Button("Preview", systemImage: "eye") {
                     preview = AttachmentPreview(name: loaded.name, image: loaded.image)
+                }
+            } else if failed, let path = item.path {
+                Button("Retry preview", systemImage: "arrow.clockwise") {
+                    retryPreview(path)
                 }
             }
             if !item.locked {
@@ -214,6 +303,8 @@ struct QueuedImageEditor: View {
                     replacingId = item.id
                     open(.photos)
                 }
+                // One pick at a time: a second would race the first's slot.
+                .disabled(saving || loadingPhotos > 0)
                 Button("Remove", systemImage: "trash", role: .destructive) {
                     draft.remove(id: item.id)
                 }
@@ -240,7 +331,10 @@ struct QueuedImageEditor: View {
             }
         }
         .task(id: item.path) {
-            if let path = item.path { cache.load(deviceId: deviceId, path: path) }
+            if let path = item.path { loadPreview(path) }
+        }
+        .onChange(of: item.path.map(read), initial: true) { _, now in
+            if let path = item.path, let now { previews.observe(path, read: now) }
         }
     }
 
@@ -255,10 +349,22 @@ struct QueuedImageEditor: View {
             Text("Uploading…")
                 .font(Theme.sans(12))
                 .foregroundStyle(Theme.textMuted)
+        } else if let loading = QueuedEditorConfirm.loadingLine(loadingPhotos) {
+            Text(loading)
+                .font(Theme.sans(12))
+                .foregroundStyle(Theme.textMuted)
+                .accessibilityIdentifier("queued-attachments-loading")
         } else if draft.isChanged && draft.commitText == nil {
             Text("A queued message needs text or an image.")
                 .font(Theme.sans(12))
                 .foregroundStyle(Theme.textMuted)
+        } else if let failure = QueuedPreviewTracker.failureLine(failedPreviews) {
+            Text(failure)
+                .font(Theme.sans(12))
+                .foregroundStyle(Theme.textMuted)
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
+                .accessibilityIdentifier("queued-attachments-preview-failed")
         }
     }
 
@@ -273,7 +379,7 @@ struct QueuedImageEditor: View {
         }
     }
 
-    private func stagePicked(_ items: [PickedPhoto]) async {
+    private func stagePicked(_ items: [PickedPhoto], replacing target: String?) async {
         var images: [Data] = []
         var failed = 0
         for item in items {
@@ -284,7 +390,8 @@ struct QueuedImageEditor: View {
             }
         }
         pickerItems = []
-        stage(images, alreadyFailed: failed)
+        stage(images, alreadyFailed: failed, replacing: target)
+        loadingPhotos = max(0, loadingPhotos - items.count)
     }
 
     private func stageFiles(_ result: Result<[URL], Error>) {
@@ -299,14 +406,14 @@ struct QueuedImageEditor: View {
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
             if let data = try? Data(contentsOf: url) { images.append(data) } else { failed += 1 }
         }
-        stage(images, alreadyFailed: failed)
+        stage(images, alreadyFailed: failed, replacing: replacingId)
     }
 
-    private func stage(_ images: [Data], alreadyFailed: Int = 0) {
+    private func stage(_ images: [Data], alreadyFailed: Int = 0, replacing target: String?) {
         var (staged, failed) = StagedAttachment.stage(images: images)
         failed += alreadyFailed
-        if let replacingId, let first = staged.first {
-            draft.replace(id: replacingId, with: first)
+        if let target, let first = staged.first {
+            draft.replace(id: target, with: first)
             staged.removeFirst()
         }
         draft.add(staged)
@@ -315,7 +422,7 @@ struct QueuedImageEditor: View {
     }
 
     private func save() {
-        guard draft.canConfirm, !saving else { return }
+        guard confirmState == QueuedEditorConfirm(action: .save, enabled: true) else { return }
         saving = true
         error = nil
         let snapshot = draft
