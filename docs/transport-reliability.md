@@ -143,6 +143,34 @@ node_modules/.bin/wrangler delete --config wrangler.transport-test.jsonc
 node_modules/.bin/wrangler r2 bucket delete harness-transport-385-20260915
 ```
 
+## Loopback relay bench
+
+Device-relay changes are measured against a loopback fake of the `DeviceRoom`
+relay before they are tried on a real network. `crates/rpc/tests/support/mod.rs`
+holds the fake (the relay semantics the `device_room` integration tests use) and
+a byte shaper in front of every socket. Each link is keyed `host` or by its
+client `connId`; per direction it can add a delay, cap the byte rate, stall for
+a time, or drop the connection at byte N, and `non_reading_client` joins a
+client that never reads its socket. The shaper meters WebSocket bytes (the
+upgrade included, no TLS) and the relay counts WebSocket messages per link.
+
+`crates/rpc/tests/relay_bench.rs` runs one host and three client links through
+it and prints three tables: small-call round trip while a 2 MiB reply crosses
+the same host relay (to another client, and to one that never reads), bytes on
+the wire per small call on the caller's and the host's link, and frames per
+idle minute per link. The host link carries +20 ms each way and a 1 MiB/s
+uplink; client links +10 ms each way. Round trips use the real clock (the
+shaper's delays dominate, so runs agree within a few milliseconds); the idle
+minute uses paused tokio time. Nothing leaves 127.0.0.1 and no account is used.
+
+```sh
+cargo test -p harness-rpc --test relay_bench -- --ignored --nocapture
+```
+
+The bench is ignored by default and asserts only that the links survive. Add a
+scenario to it before changing relay framing, scheduling or liveness, and quote
+its before and after tables in the pull request.
+
 ## Scope and remaining limits
 
 These measurements demonstrate lighter, successful document synchronization on

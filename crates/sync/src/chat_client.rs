@@ -324,8 +324,12 @@ struct Shared {
     /// at most [`MAX_PUSHES_IN_FLIGHT`]. Cleared when a session starts, so a
     /// reconnect replays the durable outbox with the same batch ids.
     in_flight: HashSet<String>,
-    /// Last hello/probe view of the server log (checkpoint-policy inputs).
+    /// Last hello/probe view of the server log (checkpoint-policy inputs),
+    /// kept current between state answers by [`note_server_row`].
     server: Option<wire::StateHeader>,
+    /// Highest seq already folded into `server.row_count`/`row_bytes`: the
+    /// state answer's head, then every acked push and received row above it.
+    counted_seq: u64,
     /// Set by a transient (`quota`) rejection: re-push at this instant
     /// instead of waiting for the next enqueue/probe/reconnect.
     retry_at: Option<tokio::time::Instant>,
@@ -438,6 +442,7 @@ fn apply_remote_row(
 ) {
     let cursor = {
         let mut shared = lock(shared);
+        note_server_row(&mut shared, seq, bytes.len());
         match next_row_cursor(shared.cursor, seq) {
             Some(next) => next,
             None => {
@@ -494,6 +499,47 @@ pub struct ChatStatsSnapshot {
     /// Times a hello found the server behind our cursor (room reset/wiped).
     /// Nonzero means the host owes the room a re-seed checkpoint.
     pub server_resets: u64,
+}
+
+/// Host checkpoint policy (docs/chat2-sync.md C3): post a full checkpoint once
+/// the room's row log holds more than this many rows …
+pub const CHECKPOINT_ROWS: u64 = 200;
+/// … or more than this many row bytes.
+pub const CHECKPOINT_ROW_BYTES: u64 = 512 * 1024;
+
+impl ChatStatsSnapshot {
+    /// The room's row log has outgrown [`CHECKPOINT_ROWS`] or
+    /// [`CHECKPOINT_ROW_BYTES`]: the host owes it a checkpoint.
+    pub fn checkpoint_due(&self) -> bool {
+        self.row_count > CHECKPOINT_ROWS || self.row_bytes > CHECKPOINT_ROW_BYTES
+    }
+}
+
+/// Adopt a state answer as the server view. Its row counters cover every
+/// row up to its head; later rows are counted as they arrive.
+fn set_server_state(shared: &mut Shared, state: wire::StateHeader) {
+    shared.counted_seq = state.head_seq;
+    shared.server = Some(state);
+}
+
+/// A row of `len` bytes now sits at `seq` in the room's log: our own push
+/// (its ack) or another device's row. Fold it into the cached counters the
+/// host's checkpoint policy reads, so they track the log between state
+/// answers instead of waiting for the next reconnect. Seqs are dense on the
+/// server, so rows skipped by a gap still count as rows; their bytes are
+/// unknown until they arrive and are not added then.
+fn note_server_row(shared: &mut Shared, seq: u64, len: usize) {
+    let counted = shared.counted_seq;
+    let Some(server) = &mut shared.server else {
+        return;
+    };
+    server.head_seq = server.head_seq.max(seq);
+    if seq <= counted {
+        return; // already in the state answer's counts, or counted on arrival
+    }
+    server.row_count = server.row_count.saturating_add(seq - counted);
+    server.row_bytes = server.row_bytes.saturating_add(len as u64);
+    shared.counted_seq = seq;
 }
 
 /// Delay before the next head probe after `strikes` consecutive refused
@@ -853,12 +899,19 @@ impl ChatClient {
     /// broadcast state after a checkpoint commit).
     pub fn note_checkpoint(&self, seq_covered: u64, size: u64) {
         let mut shared = lock(&self.shared);
+        let shared = &mut *shared;
         if let Some(server) = &mut shared.server {
             server.checkpoint_seq = seq_covered;
             server.checkpoint_size = size;
             server.seq_floor = seq_covered;
+            // Rows between the checkpoint and the head stay in the log, but
+            // a checkpoint at this cursor cannot cover them: counting them
+            // would re-trip the threshold on every pass while the cursor is
+            // held (a gap that never fills, missing dependencies). Start
+            // over from the head; rows above it count as they land.
             server.row_count = 0;
             server.row_bytes = 0;
+            shared.counted_seq = shared.counted_seq.max(server.head_seq);
         }
     }
 
@@ -1132,7 +1185,7 @@ impl Actor {
             tracing::warn!("chat2: malformed state header");
             return SessionEnd::Reconnect;
         };
-        lock(&self.shared).server = Some(state);
+        set_server_state(&mut lock(&self.shared), state);
         {
             let mut shared = lock(&self.shared);
             shared.replaying_gap = false;
@@ -1618,12 +1671,14 @@ impl Actor {
                 if !ensure_durable(&shared, sink.as_ref(), &push) {
                     break;
                 }
+                let pushed = push.bytes.len();
                 match transport.push(push.batch_id, push.bytes).await {
                     Ok(ack) => {
                         if let Ok(v) = serde_json::from_str::<serde_json::Value>(&ack) {
                             if let (Some(b), Some(seq)) = (v["batchId"].as_str(), v["seq"].as_u64())
                             {
                                 let mut sh = lock(&shared);
+                                note_server_row(&mut sh, seq, pushed);
                                 if sink.acknowledge_update(b).is_ok() {
                                     note_push_accepted(&mut sh, b);
                                 }
@@ -1705,7 +1760,7 @@ impl Actor {
                 if let Ok(state) =
                     serde_json::from_value::<wire::StateHeader>(state_frame.header.clone())
                 {
-                    lock(&shared).server = Some(state);
+                    set_server_state(&mut lock(&shared), state);
                     apply_cursor_amnesty(&shared, sink.as_ref(), &state, &amnesty);
                     let repaired_cursor = lock(&shared).cursor;
                     if repaired_cursor < cursor && cursor <= state.head_seq {
@@ -1942,6 +1997,14 @@ impl Actor {
                     return false;
                 };
                 let mut shared = lock(&self.shared);
+                // Our batch is the row at `ack.seq`; count it by its pushed
+                // length (a duplicate ack names a row already counted).
+                let pushed = shared
+                    .pending
+                    .iter()
+                    .find(|p| p.batch_id == ack.batch_id)
+                    .map_or(0, |p| p.bytes.len());
+                note_server_row(&mut shared, ack.seq, pushed);
                 if self.sink.acknowledge_update(&ack.batch_id).is_ok() {
                     // The server took a push: its quota window has room
                     // again; the session loop refills the push window.
@@ -1986,7 +2049,7 @@ impl Actor {
             frame_type::STATE => {
                 // Late duplicate of a hello answer — refresh the server view.
                 if let Ok(state) = serde_json::from_value::<wire::StateHeader>(frame.header) {
-                    lock(&self.shared).server = Some(state);
+                    set_server_state(&mut lock(&self.shared), state);
                 }
             }
             frame_type::ERROR => {

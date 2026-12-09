@@ -3034,3 +3034,192 @@ async fn http_quota_refusal_holds_pushes_but_keeps_pulling() {
     assert_eq!(pushes.len(), 101, "no refused push after the first");
     client.shutdown().await;
 }
+
+// ── checkpoint thresholds on one long-lived session ─────────────────────────
+
+/// Ack every push the client sends, `count` of them, at `seq`, `seq + 1`, …;
+/// answer head probes on the way. Returns the next unused seq.
+async fn ack_pushes(end: &mut ServerEnd, count: u64, mut seq: u64) -> u64 {
+    let mut acked = 0;
+    while acked < count {
+        let bytes = end.rx.recv().await.expect("client hung up");
+        let frame = decode(&bytes).expect("client sent undecodable frame");
+        match frame.kind {
+            frame_type::PUSH => {
+                let batch_id = frame.header["batchId"].as_str().unwrap().to_string();
+                send(
+                    end,
+                    frame_type::ACK,
+                    serde_json::json!({"batchId": batch_id, "seq": seq, "dup": false}),
+                    &[],
+                )
+                .await;
+                seq += 1;
+                acked += 1;
+            }
+            frame_type::PROBE => {
+                send(
+                    end,
+                    frame_type::PROBE_OK,
+                    serde_json::json!({"headSeq": seq - 1}),
+                    &[],
+                )
+                .await;
+            }
+            _ => {}
+        }
+    }
+    seq
+}
+
+/// The host's checkpoint policy (`doc_host.rs` `chat2_maintenance`) reads
+/// `stats()` on every quiesce tick. On one long-lived session the row
+/// counters must follow the room's log — own acked pushes and foreign rows
+/// alike — instead of freezing at the hello's numbers, or at the zeroes a
+/// checkpoint leaves, until the next reconnect.
+#[tokio::test(start_paused = true)]
+async fn checkpoint_thresholds_trip_again_on_one_long_session() {
+    let (pipe, mut end) = pipe_pair();
+    let sink = Arc::new(RecordingSink::default());
+    let (fetch, _) = fetcher(b"");
+    let server = tokio::spawn(async move {
+        serve_join(
+            &mut end,
+            serde_json::json!({"headSeq": 0, "seqFloor": 0, "checkpointSeq": 0,
+                "checkpointSize": 0, "rowCount": 0, "rowBytes": 0}),
+            &[],
+            vec![],
+            false,
+        )
+        .await;
+        end
+    });
+    let client = ChatClient::connect_with_tuned(
+        connector(vec![pipe]),
+        sink.clone(),
+        fetch,
+        "dev-a",
+        0,
+        ChatTuning::default(),
+    )
+    .await
+    .expect("join succeeds");
+    let mut end = server.await.unwrap();
+    let mut events = client.events();
+
+    // Own pushes, acked on this session: one row past the count threshold.
+    let pushes = CHECKPOINT_ROWS + 1;
+    for i in 0..pushes {
+        client.enqueue_update(vec![i as u8; 16]);
+    }
+    let next = ack_pushes(&mut end, pushes, 1).await;
+    while client.stats().pending_pushes > 0 || client.stats().cursor < next - 1 {
+        let _ = events.recv().await;
+    }
+    let stats = client.stats();
+    assert!(
+        stats.checkpoint_due(),
+        "{pushes} acked rows on one session must ask for a checkpoint: {stats:?}"
+    );
+    assert_eq!(stats.row_count, pushes);
+    assert_eq!(stats.row_bytes, pushes * 16);
+    assert_eq!(stats.head_seq, next - 1);
+
+    // The host posts a checkpoint covering its cursor: the log starts over.
+    client.note_checkpoint(stats.cursor, 4096);
+    let stats = client.stats();
+    assert!(!stats.checkpoint_due(), "{stats:?}");
+    assert_eq!((stats.row_count, stats.row_bytes), (0, 0));
+
+    // Then foreign rows, still on the same session: 130 rows of 4 KiB pass
+    // the byte threshold long before the row count.
+    let rows = 130u64;
+    for seq in next..next + rows {
+        send(
+            &end,
+            frame_type::ROW,
+            serde_json::json!({"seq": seq, "device": "dev-b", "batchId": format!("r{seq}")}),
+            &[7u8; 4096],
+        )
+        .await;
+    }
+    while client.stats().cursor < next + rows - 1 {
+        let _ = events.recv().await;
+    }
+    let stats = client.stats();
+    assert!(
+        stats.checkpoint_due(),
+        "{} KiB of rows after the checkpoint must ask for another: {stats:?}",
+        rows * 4
+    );
+    assert_eq!(stats.row_count, rows);
+    assert_eq!(stats.row_bytes, rows * 4096);
+    assert_eq!(stats.head_seq, next + rows - 1);
+    client.note_checkpoint(stats.cursor, 8192);
+    assert!(!client.stats().checkpoint_due());
+    client.shutdown().await;
+}
+
+/// Rows above the host's cursor are rows a checkpoint at that cursor cannot
+/// cover. While the cursor is held (here a gap the room never fills), a
+/// checkpoint must reset the threshold instead of leaving those rows on the
+/// count, or every maintenance pass would post another full snapshot.
+#[tokio::test(start_paused = true)]
+async fn a_checkpoint_does_not_re_trip_on_rows_above_a_held_cursor() {
+    let (pipe, mut end) = pipe_pair();
+    let sink = Arc::new(RecordingSink::default());
+    let (fetch, _) = fetcher(b"");
+    let server = tokio::spawn(async move {
+        serve_join(
+            &mut end,
+            serde_json::json!({"headSeq": 0, "seqFloor": 0, "checkpointSeq": 0,
+                "checkpointSize": 0, "rowCount": 0, "rowBytes": 0}),
+            &[],
+            vec![],
+            false,
+        )
+        .await;
+        end
+    });
+    let client = ChatClient::connect_with_tuned(
+        connector(vec![pipe]),
+        sink.clone(),
+        fetch,
+        "dev-a",
+        0,
+        ChatTuning::default(),
+    )
+    .await
+    .expect("join succeeds");
+    let end = server.await.unwrap();
+    let mut events = client.events();
+
+    // Row 1 never arrives: the cursor holds at 0 while rows 2.. land. The
+    // backfill request goes unanswered.
+    let rows = CHECKPOINT_ROWS + 50;
+    for seq in 2..rows + 2 {
+        send(
+            &end,
+            frame_type::ROW,
+            serde_json::json!({"seq": seq, "device": "dev-b", "batchId": format!("r{seq}")}),
+            &[5u8; 64],
+        )
+        .await;
+    }
+    while (lock(&sink.rows).len() as u64) < rows {
+        let _ = events.recv().await;
+    }
+    let stats = client.stats();
+    assert_eq!(stats.cursor, 0, "the gap holds the cursor");
+    assert!(stats.checkpoint_due(), "{stats:?}");
+
+    // The host checkpoints what it has: nothing past its cursor.
+    client.note_checkpoint(stats.cursor, 4096);
+    let stats = client.stats();
+    assert!(
+        !stats.checkpoint_due(),
+        "rows a checkpoint at the cursor cannot cover must not re-trip it: {stats:?}"
+    );
+    drop(end);
+    client.shutdown().await;
+}
