@@ -99,6 +99,42 @@ pub fn relay_refusal_reason(admit: RelayAdmit) -> &'static str {
     }
 }
 
+/// What `GetRemoteControl` answers a caller on the host relay (#379).
+///
+/// A phone reads it before it lets a prompt go: `enabled` is this computer's
+/// Settings → Devices → Allow remote control, and `device_allowed` says
+/// whether this computer already runs the caller's prompts anyway (the
+/// person chose Always allow for it, or this is a cloud sandbox), because a
+/// chat2 Run from such a device executes with remote control off
+/// ([`admit_remote_command`]). Present only when the request names a device
+/// this computer could approve. Local IPC keeps answering `{ "enabled" }`.
+/// The phone's gate is a courtesy: nothing here admits anything.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RelayRemoteControlStatus {
+    pub enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_allowed: Option<bool>,
+}
+
+/// The [`RelayRemoteControlStatus`] for one relay caller. `caller_approved`
+/// is what the relay admission already computes (a sandbox host, or an
+/// identified caller on the Always allow list).
+///
+/// Test-author stub for #379: answers without `device_allowed`, as every
+/// host before this change does. The implementer replaces the body.
+pub fn relay_remote_control_status(
+    remote_control: bool,
+    caller_id: &str,
+    caller_approved: bool,
+) -> RelayRemoteControlStatus {
+    let _ = (caller_id, caller_approved);
+    RelayRemoteControlStatus {
+        enabled: remote_control,
+        device_allowed: None,
+    }
+}
+
 /// A parked remote action waiting for a person on the host.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -662,6 +698,97 @@ mod tests {
         .unwrap();
         assert!(old.allow_once);
         assert_eq!(old.request_digest, None);
+    }
+
+    /// #379 (RC-11): what `GetRemoteControl` tells a relay caller. Fails on
+    /// the base: the stub never says `deviceAllowed`.
+    #[test]
+    fn relay_status_says_whether_the_host_runs_an_identified_callers_prompts() {
+        let wire = |on, caller, approved| {
+            serde_json::to_value(relay_remote_control_status(on, caller, approved)).unwrap()
+        };
+        assert_eq!(
+            wire(false, "phone-synthetic", false),
+            serde_json::json!({ "enabled": false, "deviceAllowed": false })
+        );
+        assert_eq!(
+            wire(false, "phone-synthetic", true),
+            serde_json::json!({ "enabled": false, "deviceAllowed": true }),
+            "Always allow runs this device's prompts with remote control off"
+        );
+        assert_eq!(
+            wire(true, "phone-synthetic", false),
+            serde_json::json!({ "enabled": true, "deviceAllowed": false })
+        );
+        // A caller this computer could never approve learns only the setting.
+        for caller in ["", UNKNOWN_CALLER] {
+            assert_eq!(
+                wire(false, caller, true),
+                serde_json::json!({ "enabled": false }),
+                "{caller:?}"
+            );
+        }
+        // The answer is what admission does: a chat2 Run from the caller runs
+        // exactly when the status says remote control is on or it is allowed.
+        for on in [false, true] {
+            for approved in [false, true] {
+                let status = relay_remote_control_status(on, "phone-synthetic", approved);
+                let runs =
+                    admit_remote_command("host", "phone-synthetic", "run", on, false, approved)
+                        == RemoteCommandAdmit::Execute;
+                assert_eq!(
+                    status.enabled || status.device_allowed == Some(true),
+                    runs,
+                    "on={on} approved={approved}"
+                );
+            }
+        }
+    }
+
+    /// #379: the host side of `apps/parity/vectors/remote-control-gate.json`.
+    /// The replies are byte-for-byte what the phone decodes, and the
+    /// settings words the phone points at are the ones this computer's own
+    /// refusal names. Fails on the base: the stub omits `deviceAllowed`.
+    #[test]
+    fn the_remote_control_gate_vector_matches_the_host() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../apps/parity/vectors/remote-control-gate.json");
+        let text = std::fs::read_to_string(&path).expect("remote-control-gate.json");
+        let vector: serde_json::Value = serde_json::from_str(&text).expect("vector json");
+        assert_eq!(vector["method"], methods::GET_REMOTE_CONTROL);
+        assert_eq!(vector["callerParam"], "relayDeviceId");
+        let refusal = relay_refusal_text(
+            RelayAdmit::RemoteControlOff,
+            false,
+            Some("Studio Mac"),
+            None,
+        )
+        .unwrap();
+        for words in vector["copy"]["settingsPath"]
+            .as_array()
+            .expect("settingsPath")
+        {
+            let words = words.as_str().expect("settings words");
+            assert!(refusal.contains(words), "{words:?} not in {refusal:?}");
+        }
+        let replies = vector["hostReplies"].as_array().expect("hostReplies");
+        assert!(!replies.is_empty());
+        for case in replies {
+            let name = case["name"].as_str().unwrap_or("?");
+            let status = relay_remote_control_status(
+                case["remoteControl"].as_bool().expect("remoteControl"),
+                case["caller"].as_str().expect("caller"),
+                case["callerApproved"].as_bool().expect("callerApproved"),
+            );
+            assert_eq!(
+                serde_json::to_value(status).unwrap(),
+                case["reply"],
+                "{name}"
+            );
+            let back: RelayRemoteControlStatus =
+                serde_json::from_value(case["reply"].clone()).expect("reply reads back");
+            assert_eq!(back, status, "{name}");
+        }
     }
 
     #[test]

@@ -621,6 +621,100 @@ final class ParityTests: XCTestCase {
         }
     }
 
+    // MARK: Remote-control gate (#379; the host runs `hostReplies` in crates/rpc/src/remote_control.rs)
+
+    private func remoteControlAnswer(_ text: String?) -> RemoteControlAnswer? {
+        switch text {
+        case "on": return .on
+        case "off:false": return .off(deviceAllowed: false)
+        case "off:true": return .off(deviceAllowed: true)
+        case "off:null": return .off(deviceAllowed: nil)
+        case "unreachable": return .unreachable
+        case "failed": return .failed
+        default: return nil
+        }
+    }
+
+    private func relayError(_ name: String) -> RelayError? {
+        switch name {
+        case "hostOffline": return .hostOffline
+        case "notConnected": return .notConnected
+        case "timeout": return .timeout
+        case "rpc": return .rpc("synthetic refusal")
+        default: return nil
+        }
+    }
+
+    func testTheRemoteControlGateMatches() throws {
+        let v = try load("vectors/remote-control-gate.json")
+        XCTAssertEqual(RemoteControlGate.method, v["method"] as? String)
+        XCTAssertEqual(RemoteControlGate.callerParam, v["callerParam"] as? String)
+        XCTAssertEqual(RemoteControlGate.checkTimeoutSeconds, (v["checkTimeoutSeconds"] as? NSNumber)?.uint64Value)
+        XCTAssertEqual(RemoteControlGate.staleAfterMs, (v["staleAfterMs"] as? NSNumber)?.int64Value)
+        let params = RemoteControlGate.params(phoneDeviceId: "phone-synthetic")
+        XCTAssertEqual(Array(params.keys), [v["callerParam"] as? String].compactMap { $0 })
+        XCTAssertEqual(params[RemoteControlGate.callerParam] as? String, "phone-synthetic")
+
+        let copy = try XCTUnwrap(v["copy"] as? [String: Any])
+        let host = "Studio Mac"
+        func filled(_ key: String) -> String? { (copy[key] as? String)?.replacingOccurrences(of: "{host}", with: host) }
+        XCTAssertEqual(RemoteControlGate.title, copy["title"] as? String)
+        XCTAssertEqual(RemoteControlGate.body(host: host), filled("body"))
+        XCTAssertEqual(RemoteControlGate.accessibilityLabel(host: host), filled("accessibilityLabel"))
+        XCTAssertEqual(RemoteControlGate.sendHint(host: host), filled("sendHint"))
+        XCTAssertEqual(RemoteControlGate.checkAgain, copy["checkAgain"] as? String)
+        XCTAssertEqual(RemoteControlGate.checking, copy["checking"] as? String)
+        XCTAssertEqual(RemoteControlGate.placeholder, copy["placeholder"] as? String)
+        XCTAssertEqual(RemoteControlGate.hostFallback, copy["hostFallback"] as? String)
+        for words in strings(copy["settingsPath"]) {
+            XCTAssertTrue(RemoteControlGate.body(host: host).contains(words), "the body names \(words)")
+        }
+
+        // The host's replies, as the phone reads them.
+        for c in try rows(v, "hostReplies") {
+            let reply = try XCTUnwrap(c["reply"] as? [String: Any])
+            let enabled = try XCTUnwrap(reply["enabled"] as? Bool)
+            let expected: RemoteControlAnswer = enabled ? .on : .off(deviceAllowed: reply["deviceAllowed"] as? Bool)
+            XCTAssertEqual(RemoteControlGate.answer(reply: reply), expected, c["name"] as? String ?? "?")
+        }
+        for c in try rows(v, "answers") {
+            let name = c["name"] as? String ?? "?"
+            let expected = try XCTUnwrap(remoteControlAnswer(c["answer"] as? String), name)
+            if let reply = c["reply"] as? [String: Any] {
+                XCTAssertEqual(RemoteControlGate.answer(reply: reply), expected, name)
+            } else {
+                let error = try XCTUnwrap(relayError(try XCTUnwrap(c["error"] as? String)), name)
+                XCTAssertEqual(RemoteControlGate.answer(error: error), expected, name)
+            }
+        }
+
+        for c in try rows(v, "cases") {
+            let name = c["name"] as? String ?? "?"
+            let check = remoteControlAnswer(c["answer"] as? String).map {
+                RemoteControlCheck(answer: $0, receivedAtMs: (c["receivedAtMs"] as! NSNumber).int64Value)
+            }
+            let hostStatus: HostStatus = switch c["hostStatus"] as? String {
+            case "online": .online
+            case "offline": .offline
+            default: .unknown
+            }
+            let activeSince = (c["activeSinceMs"] as! NSNumber).int64Value
+            let now = (c["nowMs"] as! NSNumber).int64Value
+            let gate = RemoteControlGate.gate(check: check, activeSinceMs: activeSince, nowMs: now,
+                                              hostStatus: hostStatus, phoneOnline: c["phoneOnline"] as! Bool,
+                                              hostName: c["host"] as! String)
+            let expected = c["gate"] as! String
+            if expected == "open" {
+                XCTAssertEqual(gate, .open, name)
+            } else {
+                XCTAssertEqual(gate, .remoteControlOff(host: String(expected.dropFirst("off:".count))), name)
+            }
+            XCTAssertEqual(RemoteControlGate.needsCheck(check: check, activeSinceMs: activeSince, nowMs: now,
+                                                        checking: false),
+                           c["needsCheck"] as? Bool, name)
+        }
+    }
+
     // MARK: Cloud sandboxes (the desktop runs the same cases in harness-ui's codegraff_sandboxes)
     //
     // The phone reaches cloud sandboxes through one of its computers' engines, which does the

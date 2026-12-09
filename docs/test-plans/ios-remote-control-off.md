@@ -1,0 +1,245 @@
+# Test plan: the iPhone explains and blocks prompts when the host's remote control is off (#379)
+
+Issue #379: the iPhone accepts a prompt for a chat hosted on a computer whose
+**Settings → Devices → Allow remote control** is off, then shows "Waiting for
+<host> to start it" with no reason. The issue's Fix section is the
+specification:
+
+- Connect first. When the chat's host confirms remote control is off, the
+  composer shows **Remote control is off** and tells the person to turn on
+  **Settings → Devices → Allow remote control** on that computer.
+- New prompts and follow-ups can't be submitted in that state. Drafts, history
+  and navigation stay. No sent bubble is added and the blocked prompt isn't
+  queued.
+- The host's setting is checked again when the composer opens, when the app
+  returns to the foreground, and on **Check again**.
+- A confirmed off is told apart from an offline or unreachable host (today's
+  waiting behaviour and wording) and from not knowing yet (never block on an
+  unknown).
+- The host's own checks and the approval flow for requests already pending are
+  unchanged. The phone's gate is a courtesy, never the enforcement.
+
+## Prior work
+
+- #179 (`cursor/remote-control-default-off-768b`) made remote control off by
+  default and added the relay admission in `crates/rpc/src/remote_control.rs`.
+  It already lets `GetRemoteControl` through the host relay while remote
+  control is off (`relay_probe_method`), "so a phone can see the setting".
+  Nothing on the phone calls it.
+- #180 (`cursor/remote-hardening-stack-768b`) and the `fix/remote-approval-allow-once`
+  work added Allow once, Always allow, the refusal texts ("Remote control is off
+  on <host>. On <host>, turn on Settings → Devices → Allow remote control, then
+  try again.") and the unidentified-caller refusal. This change builds on that
+  admission and doesn't touch it.
+- #243 is a different bug (the reply finished but the phone still says
+  "Waiting for host"). Not covered here.
+- No open or merged pull request covers #379.
+
+## How the phone can learn the setting
+
+The phone sends a prompt as a chat2 `run`/`steer` command in the chat's doc
+(`SessionStore.queueCommand`), never through a relay RPC. The host drains it
+through `DocHost::park_unapproved_remote` → `harness_rpc::admit_remote_command`,
+which runs it when remote control is on **or the command was approved once or
+the device is on the Always allow list**, and otherwise parks it for a person
+on the host.
+
+The phone can already ask `GetRemoteControl` over the host relay
+(`workspace.relay(for: chat.deviceId).call(...)`); the relay serves it while
+remote control is off. Its reply is `{ "enabled": bool }`. That isn't enough:
+**a phone the person has chosen Always allow for runs prompts with remote
+control off** (checked on this branch's base; `get_remote_control_tells_a_device_whether_its_prompts_would_run`
+pins it). A phone that blocked on `enabled: false` alone would break a setup
+that works today.
+
+So the smallest host addition is one field on the relay's reply:
+
+- Over the host relay, `GetRemoteControl` answers
+  `{ "enabled": bool, "deviceAllowed": bool }`, where `deviceAllowed` is the
+  value `RelayRpc::handle` already computes as `approved` (a cloud sandbox, or
+  an identified caller on the Always allow list). A request naming no device
+  this computer could approve (no id, or `unknown`) gets `{ "enabled": bool }`
+  only. Local IPC (the desktop's own Settings) keeps `{ "enabled" }` exactly.
+- The rule is the pure `harness_rpc::relay_remote_control_status(remote_control, caller_id, caller_approved)`
+  (stub: never says `deviceAllowed`); `RelayRpc` adds it for `GetRemoteControl`.
+- The phone names itself with `relayDeviceId: <its device id>`, the id it
+  stamps as `issuedBy` on its commands and the one Always allow records. Today
+  the phone sends no caller id on relay calls.
+- The host's display name comes from the registry's device row, which the
+  phone already has (`AppModel.deviceName`). The reply doesn't carry it.
+- Nothing is admitted by the answer, nothing is parked by asking, and the
+  admission functions are unchanged.
+
+## Shape
+
+| Piece | Where | What |
+|---|---|---|
+| Host reply rule | `crates/rpc/src/remote_control.rs` | `RelayRemoteControlStatus { enabled, deviceAllowed? }`, `relay_remote_control_status` (stub) |
+| Host wiring | `crates/engine/src/rpc.rs` `RelayRpc::handle` (implementer) | for `GetRemoteControl`, reply with the status for the caller |
+| Shared vector | `apps/parity/vectors/remote-control-gate.json` | the host's replies, how the phone reads replies and errors, the decision table, the copy, the method, the caller key, the timeout, the stale window |
+| Phone rule | `apps/ios/Harness/Sync/RemoteControlGate.swift` | `RemoteControlAnswer`, `RemoteControlCheck`, `ComposerGate` (+ `maySubmit`), `RemoteControlGate` (copy, `params`, `answer(reply:)`, `answer(error:)`, `gate`, `needsCheck`), all stubs |
+| Phone checks | same file | `RemoteControlMonitor`: per-host answers in memory, one check per host at a time, `refresh`, `appBecameActive(visibleHosts:)`, `gate(for:...)` (stub) |
+| Store refusal | `apps/ios/Harness/Sync/SessionStore.swift` | `remoteControlGate` (stub: stored, unread). Closed: `sendRun`, `sendSteer`, `sendWithTransfers` and `enqueueMessage` write nothing |
+| Composer (implementer) | `apps/ios/Harness/Composer/ComposerView.swift`, `apps/ios/Harness/Views/SessionView.swift` | the notice (`remote-control-off-notice`, one accessibility element), **Check again** (`remote-control-check-again`), Send disabled with the hint, the placeholder, the checks on open, after a send and on foreground; demo flags `-demo-remote-control-off` and `-demo-remote-control-off-once` |
+| Copy | `apps/parity/ux-contract.json` group `remoteControlGate` | the fixed strings, which must appear as literals in the Swift source |
+
+## The decision
+
+`RemoteControlGate.gate` closes the composer only when all of these hold:
+
+1. there is an answer, and it is `off(deviceAllowed: false)`;
+2. it was received in this foreground period (`receivedAtMs >= activeSinceMs`),
+   is younger than `staleAfterMs` (300 000 ms), and isn't from the future;
+3. the phone is online; and
+4. the host isn't known to be offline (presence `offline`). Presence `unknown`
+   doesn't open it: the answer is itself proof the host was there.
+
+Everything else is `.open`, today's composer with today's wording. A check
+that fails replaces the earlier answer (it doesn't keep an old off). Answers
+live in memory only. `needsCheck` is true when there is no fresh answer and no
+check in flight.
+
+## Plan
+
+Layers: **rule** (pure function), **vector** (shared JSON, both runners),
+**model** (`RemoteControlMonitor`, `SessionStore`, injected clock and fetch),
+**engine** (Rust integration through `RelayRpc` and the real engine),
+**UI** (XCUITest on the demo, not run by CI).
+
+| Id | The person or caller | Then | Layer | Test | Fails on the base because |
+|---|---|---|---|---|---|
+| RC-1 | Opens a chat whose host answered off and doesn't allow this phone | The composer is closed, names the host, `maySubmit` is false; presence still `unknown` closes it too | rule | `RemoteControlGateTests.testAConfirmedOffHostClosesTheComposerAndNamesIt` | stub gate is always open, `maySubmit` always true |
+| RC-2 | Reads the notice | **Remote control is off**; "To send a prompt, open Settings → Devices on Studio Mac and turn on Allow remote control."; **Check again** / **Checking…**; placeholder "Sending unavailable" | rule, vector, copy | `testTheGateReadsAsTheIssueAsks`, `ParityTests.testTheRemoteControlGateMatches`, `ParityTests.testEveryContractStringIsInTheSwiftSource` | stub copy is empty; the contract strings aren't in the source |
+| RC-3 | Sends, follows up, sends an image prompt and queues while closed | No bubble, no `run`/`steer` command, no queue row, no `lastSubmittedMessageId`; the demo responder is not called | model | `testAClosedGateSendsNothingAndQueuesNothing`, `testAClosedGateKeepsTheDemoResponderQuiet` | the store ignores `remoteControlGate` |
+| RC-4 | While closed, presses Stop and answers a question | Interrupt and the answer still go (the host drains them with remote control off) | model | `testAPromptAlreadyWaitingStaysWaitingWhenTheGateCloses` | the blocked `sendRun` in the same test goes through |
+| RC-5 | Opens the composer with nothing known | Open, and a check is needed; none while one is in flight; none after a fresh answer | rule | `testNoAnswerYetNeedsACheckAndDoesNotBlock` | stub `needsCheck` is always false |
+| RC-6 | Returns to the app | Earlier answers are stale; visible hosts are asked again, others aren't | model | `testReturningToTheAppRechecksAndDropsTheOldAnswer` | stub monitor records nothing |
+| RC-7 | Taps **Check again** after turning it on | The second answer replaces the first and the composer opens | model | `testCheckAgainReopensTheComposerWhenTheHostTurnsItOn` | stub monitor records nothing |
+| RC-8 | Host goes offline, or the phone does, after a confirmed off | Open, with today's offline wording | rule | `testAnOfflineHostKeepsTodaysWaitingBehaviour` | stub gate never closes, so the precondition fails |
+| RC-9 | The check can't reach the host, times out, or gets an error | Open; a failed re-check lifts an earlier off | rule, model | `testAFailedOrUnreachableCheckNeverBlocks`, `testAFailedRecheckLiftsTheGate` | stub reads every error as `on`; monitor records nothing |
+| RC-10 | Hasn't been answered yet | Open (see RC-5) | rule, vector | `testNoAnswerYetNeedsACheckAndDoesNotBlock`, vector case "never checked" | as RC-5 |
+| RC-11 | Asks `GetRemoteControl` over the relay | `{enabled, deviceAllowed}` for an identified caller, `{enabled}` otherwise; asking parks nothing and turns nothing on; the answer matches what the host does with that device's Run (parks, then runs after Always allow); local IPC keeps `{enabled}` | engine, rule, vector | `get_remote_control_tells_a_device_whether_its_prompts_would_run`, `relay_status_says_whether_the_host_runs_an_identified_callers_prompts`, `the_remote_control_gate_vector_matches_the_host` | no `deviceAllowed` in the reply |
+| RC-12 | Is a phone the host always allows | Not blocked | rule, vector | `testADeviceTheHostAlwaysAllowsIsNotBlocked` | stub gate never closes, so the contrast assertion fails |
+| RC-13 | Talks to a host from before this change (`{enabled: false}` only) | Not blocked: an unknown | rule, vector | `testAnOlderHostThatDoesNotSayIsNotBlocked` | stub reads every reply as `on` |
+| RC-14 | Checks | Asks `GetRemoteControl` with exactly `{relayDeviceId: <this phone>}`, with a deadline of at most 5 s | rule, vector | `testTheCheckNamesThisPhoneAndNothingElse` | stub params are empty, the method is empty, the timeout is 0 |
+| RC-E1 | The setting is turned off while a draft is typed | The next check (Check again, after a send, the foreground) closes the gate; the draft stays (RC-UI-1) | model, UI | `testARefreshThatFindsItTurnedOffClosesTheGate` | stub monitor records nothing |
+| RC-E2 | The setting is turned on while the gate shows | Check again and the foreground both reopen it, the draft kept | model, UI | `testCheckAgainReopensTheComposerWhenTheHostTurnsItOn`, `testReturningToTheAppRechecksAndDropsTheOldAnswer`, `RemoteControlGateUITests.testCheckAgainReopensSendingAndKeepsTheDraft` | as RC-7; no notice in the UI |
+| RC-E3 | Host goes offline while the gate shows | Open, today's offline wording | rule, vector | `testAnOfflineHostKeepsTodaysWaitingBehaviour`, vector "confirmed off, then the host went offline" | as RC-8 |
+| RC-E4 | Had a prompt waiting before the setting went off | It stays pending (neither dropped nor re-sent); the host keeps it for approval | model, engine | `testAPromptAlreadyWaitingStaysWaitingWhenTheGateCloses`; the host side is `remote_chat2_run_parks_until_opt_in_or_approval` (existing) | the blocked `sendRun` goes through |
+| RC-E5 | Has two hosts, one off | Each host is checked and gated on its own | model | `testTwoHostsAreCheckedSeparately` | stub monitor records nothing |
+| RC-E6 | Uses a chat on a cloud sandbox, or on a Windows or Linux computer | A sandbox answers `deviceAllowed: true` (never gated); another desktop with it off is gated under its own name, never "Mac" | engine, rule, vector | `a_cloud_sandbox_tells_every_device_it_runs_their_prompts`, `testTheGateNamesTheHostNotAMac` | no `deviceAllowed`; stub gate never closes |
+| RC-E7 | Has an off from earlier: an older foreground period, past 5 min, a clock that went back, or a previous launch | Not trusted: open, and a check is needed; a new launch knows nothing | rule, vector, model | `testAnOldAnswerIsNeverTrusted`, `testANewLaunchStartsUnknown` | stub `staleAfterMs` is 0 and the gate never closes; monitor records nothing |
+| RC-E8 | The check is slow | While in flight: open, `isChecking` true; when it answers, recorded | model | `testASlowCheckDoesNotBlock` | stub `isChecking` is always false |
+| RC-E9 | Uses VoiceOver | The notice reads as one sentence; Send's hint is "Unavailable: remote control is off on Studio Mac." | rule, vector, UI | `testVoiceOverReadsTheNoticeAsOneSentenceAndTheSendHintNamesTheHost`, RC-UI-1 | stub copy is empty |
+| RC-E10 | Uses the largest accessibility text size | The notice is on screen and Check again is reachable | UI | `RemoteControlGateUITests.testTheGateFitsAtTheLargestTextSize` | no notice |
+| RC-E11 | Taps Check again twice quickly | The host is asked once | model | `testTwoChecksAtOnceAskTheHostOnce` | stub never asks |
+| RC-E12 | Phone offline after a confirmed off | Open, today's "Phone is offline" wording | rule, vector | `testAnOfflineHostKeepsTodaysWaitingBehaviour` | as RC-8 |
+| RC-E13 | Host's device row has no name | "the computer this chat runs on" | rule, vector | `testTheGateNamesTheHostNotAMac` | stub fallback is empty |
+| RC-UI-1 | Opens the chat with the demo host off, types, taps the disabled Send, leaves and comes back | The notice explains; Send is disabled; no bubble; the draft stays, also after leaving and coming back | UI | `RemoteControlGateUITests.testTheGateExplainsKeepsTheDraftAndSendsNothing` | no notice |
+| RC-UI-2 | With the demo host off once, types and taps Check again | The notice goes, Send is enabled, the draft is kept | UI | `RemoteControlGateUITests.testCheckAgainReopensSendingAndKeepsTheDraft` | no notice |
+| RC-UI-3 | At AccessibilityXXXL | The notice fits; Check again is hittable | UI | `RemoteControlGateUITests.testTheGateFitsAtTheLargestTextSize` | no notice |
+
+What the host enforces doesn't change: `admit_remote_command`,
+`admit_relay_caller`, `park_unapproved_remote` and their tests
+(`crates/engine/tests/remote_control.rs`, `crates/rpc/src/remote_control.rs`)
+stay as they are, and must still pass.
+
+## Open questions, and the conservative answer each test pins
+
+1. **A phone the host always allows.** The issue says to block whenever the
+   host confirms remote control is off. The host runs an Always-allowed
+   device's prompts with it off, so blocking would break a setup that works
+   today. **Don't block it** (RC-11, RC-12). This needs the new `deviceAllowed`
+   field.
+2. **Hosts from before this change** don't say `deviceAllowed`. **Treat that as
+   unknown and don't block** (RC-13). The gate works only once the computer is
+   updated. The alternative (block on `enabled: false` alone) would break
+   Always-allowed phones on older hosts.
+3. **"Connect first"** is read as "check when the composer opens", not "do a
+   round trip before every send". A send never waits for a check (RC-E8), and
+   a check runs after each send so a setting turned off while typing shows up
+   straight after (RC-E1). The prompt sent in that window parks on the host, as
+   today.
+4. **Offline, unreachable or failed** after a confirmed off: **open, with today's
+   wording** (RC-8, RC-9, RC-E3, RC-E12). Without a current answer the phone
+   can't confirm, and the issue keeps today's behaviour for an unreachable
+   host.
+5. **How long an off is trusted:** in memory only, within this foreground
+   period, for at most 5 minutes, never from a clock that went back (RC-E7).
+6. **Prompts already waiting** keep today's "Waiting for <host> to start it"
+   wording and stay pending for the host's approval. They aren't re-labelled,
+   cancelled or re-sent (RC-E4). Saying they await approval would be a
+   separate change.
+7. **Queued rows that already exist** (Send now, Edit, Remove in the queue
+   panel) aren't new prompts. This change leaves them alone. Their host RPCs
+   already get the host's own refusal text.
+8. **The new-session screen** on a computer with remote control off is out of
+   scope. The issue is about a chat's composer.
+9. **`deviceAllowed` answers about the id the caller names.** Relay callers
+   name themselves (`relayDeviceId`) and are signed-in devices of the same
+   account. A caller could learn whether another of the account's device ids
+   is Always allowed. That's one bit, with nothing admitted, but it needs a
+   human reviewer's agreement (the issue is labelled `human review`).
+10. **Desktop label drift.** The notice points at the desktop's Settings label
+    "Allow remote control" (`apps/nano/src/view_settings_devices.zig`). The Rust
+    runner pins the words against the engine's refusal text. No Zig runner
+    reads the vector, so a renamed desktop label wouldn't fail a test here.
+
+## Warnings for the implementer
+
+- `RelayRpc::handle` strips `relayDeviceId` before calling the inner service, so
+  `deviceAllowed` has to be added in `RelayRpc`, from the `approved` it already
+  computes, not in `EngineRpc`'s `GET_REMOTE_CONTROL` arm. That arm also serves
+  local IPC, whose reply `local_ipc_can_change_remote_control` pins as exactly
+  `{ "enabled": false }`.
+- `sendWithTransfers` stashes the bytes and spawns an escort before it calls
+  `sendRun`. Check the gate first, or a blocked image send leaves bytes behind
+  and an escort retrying forever.
+- The phone has to name itself (`relayDeviceId`). Without it, a phone the host
+  always allows is answered without `deviceAllowed` and is (correctly) never
+  blocked, so the gate would never show for anyone.
+- `-phoneSplit off` is in every UI test's launch arguments. The demo flags
+  (`-demo-remote-control-off`, `-demo-remote-control-off-once`) must answer for
+  the demo host `dev-mac`, which hosts `chat-tabs`.
+
+## Commands
+
+Rust, from the repository root, with the worktree's own target directory:
+
+```bash
+export CARGO_TARGET_DIR=$PWD/target CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0
+scripts/heavy-build.sh cargo test -p harness-rpc --lib remote_control
+scripts/heavy-build.sh cargo test -p harness-engine --test remote_control
+rustfmt --edition 2024 --config skip_children=true --check crates/rpc/src/remote_control.rs crates/rpc/src/lib.rs crates/engine/tests/remote_control.rs
+```
+
+iOS (one simulator for this worktree, booted, `xcrun simctl bootstatus <udid> -b`):
+
+```bash
+export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+scripts/heavy-build.sh xcodebuild test -project apps/ios/Harness.xcodeproj -scheme Harness \
+  -destination "platform=iOS Simulator,id=<udid>" -derivedDataPath $PWD/target/ios-dd \
+  -resultBundlePath $PWD/target/unit.xcresult \
+  -only-testing:HarnessTests/RemoteControlGateTests -only-testing:HarnessTests/ParityTests
+scripts/heavy-build.sh xcodebuild test-without-building -project apps/ios/Harness.xcodeproj -scheme Harness \
+  -destination "platform=iOS Simulator,id=<udid>" -derivedDataPath $PWD/target/ios-dd \
+  -resultBundlePath $PWD/target/ui.xcresult \
+  -only-testing:HarnessUITests/RemoteControlGateUITests
+xcrun xcresulttool get test-results summary --path target/unit.xcresult
+```
+
+## Results on the test author's commit
+
+Every new test compiles and fails on an assertion, with no crash or hang.
+Existing tests in the same runs still pass.
+
+| Run | Command | New tests | Fail | Existing tests in the run |
+|---|---|---|---|---|
+| harness-rpc | `cargo test -p harness-rpc --lib remote_control` | 2 | 2: the reply has no `deviceAllowed` | 13 pass |
+| harness-engine | `cargo test -p harness-engine --test remote_control` | 2 | 2: `{"enabled": false}` where `{"enabled": false, "deviceAllowed": false}` is expected, and the same for the sandbox | 15 pass |
+| iOS unit | `-only-testing:HarnessTests/RemoteControlGateTests -only-testing:HarnessTests/ParityTests` | 23 (22 in `RemoteControlGateTests`, plus `testTheRemoteControlGateMatches`), and the new `remoteControlGate` contract group | 24: all 22 `RemoteControlGateTests`, `testTheRemoteControlGateMatches`, and `testEveryContractStringIsInTheSwiftSource` (the five new strings aren't in the source) | 34 `ParityTests` pass |
+| iOS UI | `-only-testing:HarnessUITests/RemoteControlGateUITests` | 3 | 3: the transcript opens, then no `remote-control-off-notice` appears | none in the run |
+
+Before the stub tests, a scratch test (not committed) confirmed the premise
+behind RC-12 on this base: after `approve_remote_device`, a chat2 Run from that
+device drains with remote control off.

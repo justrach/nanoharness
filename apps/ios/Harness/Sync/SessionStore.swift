@@ -64,6 +64,14 @@ final class SessionStore {
     var queueActionError: String?
     /// Local submission only; remote user entries never pull a reader to a new turn.
     private(set) var lastSubmittedMessageId: String?
+    /// The composer's remote-control gate for this chat's host (#379), set by
+    /// whoever shows the composer from `RemoteControlGate.gate`. While it is
+    /// closed, new prompts and follow-ups (`sendRun`, `sendSteer`,
+    /// `sendWithTransfers`, `enqueueMessage`) write nothing and add no
+    /// bubble; interrupts and question answers still go, and sends already
+    /// pending are left alone. A courtesy: the host's own gate enforces.
+    /// Test-author stub: stored, but no send path reads it yet.
+    var remoteControlGate: ComposerGate = .open
     /// Presentation state survives navigation with the warm session store.
     var expandedUserMessages: Set<String> = []
 

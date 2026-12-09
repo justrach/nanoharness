@@ -1101,3 +1101,163 @@ async fn relay_upload_commit_with_device_id_is_admitted_for_approved_caller() {
     core_b.shutdown().await;
     relay_task.abort();
 }
+
+/// A synthetic chat2 Run from `issued_by`, as a phone's composer queues it.
+fn phone_run(id: &str, issued_by: &str, cwd: &std::path::Path) -> harness_doc::SessionCommandEntry {
+    use harness_doc::{SessionCommandEntry, SessionCommandPayload, SessionCommandStatus};
+    use harness_proto::{RunRequest, SandboxLevel};
+    SessionCommandEntry {
+        id: id.into(),
+        payload: SessionCommandPayload::Run {
+            request: RunRequest {
+                turn_origin: Default::default(),
+                prompt: "synthetic prompt".into(),
+                harness: Some(HarnessId::Mock),
+                model: None,
+                reasoning: None,
+                model_options: Default::default(),
+                cwd: cwd.to_string_lossy().into(),
+                sandbox: SandboxLevel::WorkspaceWrite,
+                auto_approve: true,
+                attachments: Vec::new(),
+                worktree: None,
+                resume: None,
+                prompt_quotes: Vec::new(),
+            },
+            message_id: format!("{id}-message"),
+        },
+        issued_by: issued_by.into(),
+        issued_at: chrono::Utc::now().timestamp_millis(),
+        based_on: None,
+        expires_at: None,
+        status: SessionCommandStatus::Pending,
+        resolution: None,
+    }
+}
+
+/// #379 (RC-11, RC-12): the phone asks `GetRemoteControl` over the relay
+/// before it lets a prompt go, and closes its composer only when the answer
+/// says this computer would park the prompt. The answer must match what the
+/// host then does with a chat2 Run from that device: an Always-allowed device
+/// runs with remote control off, so `deviceAllowed` is part of the answer.
+/// Asking parks nothing and changes nothing; a request naming no device
+/// learns only the setting; local IPC keeps its `{ "enabled" }` reply.
+/// Fails on the base: the relay reply has no `deviceAllowed`.
+#[tokio::test]
+async fn get_remote_control_tells_a_device_whether_its_prompts_would_run() {
+    use harness_doc::SessionCommandStatus;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let core = EngineCore::assemble(
+        dir.path(),
+        Arc::new(HarnessRegistry::new()),
+        HarnessId::Mock,
+        None,
+    )
+    .expect("engine assembles");
+    assert!(!core.registry.remote_control());
+    let relay =
+        harness_rpc::memory_client(RelayRpc::wrap(core.rpc_service(), core.registry.clone()));
+    async fn ask(relay: &harness_rpc::RpcClient, caller: &str) -> serde_json::Value {
+        let params = if caller.is_empty() {
+            json!({})
+        } else {
+            json!({ "relayDeviceId": caller })
+        };
+        relay
+            .call(methods::GET_REMOTE_CONTROL, params)
+            .await
+            .expect("GetRemoteControl is a probe while remote control is off")
+    }
+
+    // Not allowed: the answer says so, and a Run from that device parks.
+    assert_eq!(
+        ask(&relay, "phone-synthetic").await,
+        json!({ "enabled": false, "deviceAllowed": false })
+    );
+    assert!(
+        core.registry.pending_remote_approvals().is_empty(),
+        "asking must not park anything"
+    );
+    let handle = core.doc_host.open("rc-gate-synthetic").expect("open");
+    handle
+        .doc()
+        .queue_command(&phone_run("run-before", "phone-synthetic", dir.path()))
+        .expect("queue");
+    core.doc_host.drain_commands(&handle).await;
+    assert_eq!(
+        handle.doc().read_commands().expect("commands")[0].status,
+        SessionCommandStatus::Pending,
+        "the host still parks the prompt itself: the phone's gate is a courtesy"
+    );
+    assert_eq!(core.registry.pending_remote_approvals().len(), 1);
+
+    // Always allow: the same device's prompts run with remote control off,
+    // so the phone must not be told to block them.
+    core.registry.approve_remote_device("phone-synthetic");
+    assert!(!core.registry.remote_control());
+    assert_eq!(
+        ask(&relay, "phone-synthetic").await,
+        json!({ "enabled": false, "deviceAllowed": true })
+    );
+    handle
+        .doc()
+        .queue_command(&phone_run("run-after", "phone-synthetic", dir.path()))
+        .expect("queue");
+    core.doc_host.drain_commands(&handle).await;
+    let after = handle.doc().read_commands().expect("commands");
+    let ran = after
+        .iter()
+        .find(|c| c.id == "run-after")
+        .expect("run-after");
+    assert_ne!(
+        ran.status,
+        SessionCommandStatus::Pending,
+        "an Always-allowed device's Run executes with remote control off"
+    );
+
+    // Another device is told about itself only.
+    assert_eq!(
+        ask(&relay, "tablet-synthetic").await,
+        json!({ "enabled": false, "deviceAllowed": false })
+    );
+    // A request naming no device learns the setting and nothing else.
+    assert_eq!(ask(&relay, "").await, json!({ "enabled": false }));
+    // Asking never turned anything on.
+    assert!(!core.registry.remote_control());
+
+    // Local IPC (the desktop's own Settings) keeps its exact reply.
+    let local = harness_rpc::memory_client(core.rpc_service());
+    assert_eq!(
+        local
+            .call(methods::GET_REMOTE_CONTROL, json!({}))
+            .await
+            .expect("local GetRemoteControl"),
+        json!({ "enabled": false })
+    );
+    core.shutdown().await;
+}
+
+/// #379 (RC-E6): a cloud sandbox serves its owner's devices, so the phone
+/// never gates a chat it hosts. Fails on the base: no `deviceAllowed`.
+#[tokio::test]
+async fn a_cloud_sandbox_tells_every_device_it_runs_their_prompts() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let registry = Arc::new(HarnessRegistry::new());
+    registry.set_sandbox_host(true);
+    let core = EngineCore::assemble(dir.path(), registry, HarnessId::Mock, None)
+        .expect("engine assembles");
+    let relay =
+        harness_rpc::memory_client(RelayRpc::wrap(core.rpc_service(), core.registry.clone()));
+    assert_eq!(
+        relay
+            .call(
+                methods::GET_REMOTE_CONTROL,
+                json!({ "relayDeviceId": "phone-synthetic" }),
+            )
+            .await
+            .expect("GetRemoteControl"),
+        json!({ "enabled": true, "deviceAllowed": true })
+    );
+    core.shutdown().await;
+}

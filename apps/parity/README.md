@@ -20,6 +20,7 @@ own test against the same file, read from the repository at test time, so no sid
 | `vectors/composer-stop.json` | how long the composer ignores Stop after a question panel gives way to it | `ParityTests.swift` | |
 | `vectors/localhost-pages.json` | which addresses open on the phone as a page its computer renders, and the address that computer's browser opens | `ParityTests.swift` | `crates/engine/src/localhost_view/url_rule.rs` |
 | `vectors/presence-rule.json` | what the phone may say about another device's presence, and when that can next change | `ParityTests.swift` | |
+| `vectors/remote-control-gate.json` | when a chat's composer closes because its host has Allow remote control off (#379): the `GetRemoteControl` replies the host sends and how the phone reads them, which answers are trusted and for how long, and the notice's copy | `ParityTests.swift` | `crates/rpc/src/remote_control.rs` (the host's replies and the settings words) |
 | `perf-contract.json` | the operations the performance monitor times, their budgets, and the Performance page copy | `ParityTests.swift` | |
 | `vectors/perf-stats.json` | the `harness.mobile.stats.v1` upload body (see [PERFORMANCE.md](PERFORMANCE.md)) | `ParityTests.swift` | |
 | `vectors/theme-import.json` | what a VS Code theme import produces, byte for byte | | `apps/nano/src/theme_import.zig` |
