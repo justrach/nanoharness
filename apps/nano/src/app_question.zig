@@ -350,9 +350,8 @@ pub fn answerProposal(a: *App, label: []const u8) void {
     const saved = a.question_drafts.ensure(a, chat, w.request_id) catch return;
     const answers = [_]@import("wizard.zig").Answer{.{ .questionId = q.id, .labels = &.{label} }};
     suspendQuestion(a);
-    saved.phase = .in_flight;
-    saved.deadline = a.now + 30;
-    saved.settle_s = 2;
+    // An answer like `submit`'s: it waits on the host's outcome (#241).
+    send(a, saved, .answer);
     const req = requests.respondInput(saved.chat, saved.request, &answers);
     saved.call = a.engine.call(req.method, req.params, .of(Entry, saved, onAnswered));
     a.redraw();
