@@ -479,7 +479,9 @@ fn rowImpl(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, p: *con
     if (p.stats.len > 0) return transcript_view.statRows(c, k, p.stats);
     const blob = a.tool_blobs.get(p.output_ref);
     const text = if (blob) |b| (if (b.status == .ready) b.text else p.output) else p.output;
-    if (text.len > 0) textDetailLinked(c, a, parent, k, text, p.is_error, if (blob != null and blob.?.status == .ready) 400 else 24);
+    // The output stays as the tool wrote it; only a real failure is in danger (#380).
+    const failed = @import("tool_outcome.zig").of(p) == .failed;
+    if (text.len > 0) textDetailLinked(c, a, parent, k, text, failed, if (blob != null and blob.?.status == .ready) 400 else 24);
     if (p.output_ref.len > 0 and (blob == null or blob.?.status != .ready)) {
         const loading = blob != null and blob.?.status == .loading;
         const action = ui.div(c).row().py(4).control();

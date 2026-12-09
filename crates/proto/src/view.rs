@@ -712,11 +712,113 @@ fn agent_control(name: &str) -> Option<(&'static str, String)> {
     }
 }
 
-/// The ToolGroup summary line — "Ran 3 commands · edited 2 files".
+/// How a finished tool call came out, beyond the wire's one `is_error` bit
+/// (#380): a call a gate refused before it ran, a search that ran and matched
+/// nothing, and a call that ran and failed are all errors on the wire, and
+/// only the last is a failure. harness-nano's `tool_outcome.zig` is the same
+/// rule; `protocol/desktop/rules.json` (`toolOutcome`) pins both.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolOutcome {
+    /// Ran and succeeded, or hasn't finished.
+    Ok,
+    /// Refused before it ran; nothing was executed.
+    Blocked,
+    /// A search command that ran and matched nothing.
+    NoMatch,
+    /// Ran and failed, or failed in a way the rule can't tell apart.
+    Failed,
+}
+
+/// How graff's tool gate words a refusal, from the start of the output. graff
+/// returns a refusal as an ordinary failed result (ACP status `failed`, no
+/// typed reason), so its own fixed texts are the only sign.
+pub const TOOL_BLOCKED_PREFIXES: [&str; 7] = [
+    "user declined this tool call",
+    "tool denied (",
+    "plan mode is on",
+    "plan mode — read-only access outside the project was declined",
+    "orchestrator Phase 1 planning",
+    "destructive git is blocked for subagents",
+    "this subagent is read-only",
+];
+
+/// Search programs whose documented exit status 1 means "no lines matched".
+const SEARCH_PROGRAMS: [&str; 4] = ["grep", "egrep", "fgrep", "rg"];
+
+/// `call`'s outcome from its error bit and its output as the doc keeps it.
+pub fn tool_outcome(call: &crate::ToolCall, is_error: bool, output: &str) -> ToolOutcome {
+    if !is_error {
+        return ToolOutcome::Ok;
+    }
+    let out = output.trim_matches([' ', '\t', '\r', '\n']);
+    if TOOL_BLOCKED_PREFIXES.iter().any(|p| out.starts_with(p)) {
+        return ToolOutcome::Blocked;
+    }
+    // graff ends a command's result with "[exit code N]"; with nothing before
+    // it, the command printed nothing on stdout or stderr.
+    if let crate::ToolCall::Exec { command } = call
+        && out == "[exit code 1]"
+        && ends_in_search(&single_line(command))
+    {
+        return ToolOutcome::NoMatch;
+    }
+    ToolOutcome::Failed
+}
+
+/// Whether `command` is one pipeline whose last stage is a search program, so
+/// its exit status is that search's. Any `;`, `&&`, `||`, `&` or line break
+/// outside quotes means another command's status could be the one reported.
+pub fn ends_in_search(command: &str) -> bool {
+    let bytes = command.as_bytes();
+    let mut quote = 0u8;
+    let mut stage = 0usize;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let ch = bytes[i];
+        if quote != 0 {
+            if ch == b'\\' && quote == b'"' {
+                i += 1;
+            } else if ch == quote {
+                quote = 0;
+            }
+            i += 1;
+            continue;
+        }
+        match ch {
+            b'\\' => i += 1,
+            b'\'' | b'"' => quote = ch,
+            b';' | b'&' | b'\n' | b'\r' => return false,
+            b'|' => {
+                if bytes.get(i + 1) == Some(&b'|') {
+                    return false;
+                }
+                stage = i + 1;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    if quote != 0 {
+        return false;
+    }
+    let mut words = command[stage..]
+        .split([' ', '\t'])
+        .filter(|w| !w.is_empty());
+    let Some(first) = words.next() else {
+        return false;
+    };
+    let program = first.rsplit('/').next().unwrap_or(first);
+    if program == "git" {
+        return words.next() == Some("grep");
+    }
+    SEARCH_PROGRAMS.contains(&program)
+}
+
+/// The ToolGroup summary line — "Ran 3 commands · edited 2 files · 1 blocked".
 ///
-/// Takes `(call, is_error)` pairs so each viewport can keep its own row model;
-/// the summary itself is one implementation for both.
-pub fn tool_group_summary(tools: &[(crate::ToolCall, bool)]) -> String {
+/// Takes `(call, outcome)` pairs ([`tool_outcome`]) so each viewport can keep
+/// its own row model; the summary itself is one implementation for both.
+pub fn tool_group_summary(tools: &[(crate::ToolCall, ToolOutcome)]) -> String {
     use crate::ToolCall;
     let mut commands = 0usize;
     let mut edited: Vec<&str> = Vec::new();
@@ -725,10 +827,15 @@ pub fn tool_group_summary(tools: &[(crate::ToolCall, bool)]) -> String {
     let mut fetches = 0usize;
     let mut todos = 0usize;
     let mut other = 0usize;
+    let mut blocked = 0usize;
+    let mut no_match = 0usize;
     let mut failed = 0usize;
-    for (call, is_error) in tools {
-        if *is_error {
-            failed += 1;
+    for (call, outcome) in tools {
+        match outcome {
+            ToolOutcome::Ok => {}
+            ToolOutcome::Blocked => blocked += 1,
+            ToolOutcome::NoMatch => no_match += 1,
+            ToolOutcome::Failed => failed += 1,
         }
         match call {
             ToolCall::Exec { .. } => commands += 1,
@@ -776,6 +883,13 @@ pub fn tool_group_summary(tools: &[(crate::ToolCall, bool)]) -> String {
     }
     if segments.is_empty() {
         segments.push(plural(tools.len(), "tool", "tools"));
+    }
+    // Blocked calls and searches that found nothing aren't failures (#380).
+    if blocked > 0 {
+        segments.push(format!("{blocked} blocked"));
+    }
+    if no_match > 0 {
+        segments.push(format!("{no_match} no match"));
     }
     if failed > 0 {
         segments.push(format!("{failed} failed"));
