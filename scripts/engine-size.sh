@@ -1,0 +1,75 @@
+#!/usr/bin/env bash
+# The shipped engine's size budget, in one place for the macOS release
+# (scripts/package-macos.sh) and pull-request CI (.github/workflows/engine-size.yml),
+# so both build the same way and measure the same bytes.
+#
+# Usage: scripts/engine-size.sh build
+#          Build harness-engine as macOS ships it (PROFILE, default `headless`,
+#          with this machine's paths remapped), check a `headless` build
+#          against the budget, and print the binary's path on stdout.
+#        scripts/engine-size.sh check <binary>
+#          Check a built engine against the budget.
+#
+# Budget: set by #353 at 15,000,000 bytes. Built this way on macOS arm64,
+# #353's merge commit measures 14,701,744 bytes. A change that needs more
+# raises the number here, in its own pull request, with the measured size and
+# what it buys (node scripts/bench-engine-size.mjs main=<main's> branch=<yours>).
+# HARNESS_ENGINE_MAX_BYTES overrides it for one local build.
+
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ENGINE_MAX_BYTES_DEFAULT=15000000
+
+usage() {
+  echo "usage: scripts/engine-size.sh build | check <binary>" >&2
+  exit 2
+}
+
+check() {
+  local binary="$1"
+  local max="${HARNESS_ENGINE_MAX_BYTES:-$ENGINE_MAX_BYTES_DEFAULT}"
+  case "$max" in
+    '' | *[!0-9]*)
+      echo "HARNESS_ENGINE_MAX_BYTES must be a whole number of bytes: $max" >&2
+      exit 2
+      ;;
+  esac
+  [[ -f "$binary" ]] || { echo "no engine binary at $binary" >&2; exit 2; }
+  local bytes
+  bytes="$(wc -c <"$binary" | tr -d '[:space:]')"
+  if (( bytes > max )); then
+    echo "harness-engine is $bytes bytes, over its $max-byte budget (scripts/engine-size.sh)" >&2
+    return 1
+  fi
+  echo "harness-engine is $bytes bytes, within its $max-byte budget ($((max - bytes)) to spare)" >&2
+}
+
+build() {
+  command -v cargo >/dev/null 2>&1 || PATH="$HOME/.cargo/bin:$PATH"
+  # PROFILE=release for a quicker local package; `headless` is the smaller
+  # shipped engine, and the only profile the budget applies to.
+  local profile="${PROFILE:-headless}"
+  cd "$ROOT"
+  # Strip this machine's paths from the engine (scripts/cargo-remap-paths.sh).
+  cargo build --config "$("$ROOT/scripts/cargo-remap-paths.sh")" --profile "$profile" -p harness-engine --bin harness-engine >&2
+  local target_dir
+  target_dir="$(cargo metadata --format-version 1 --no-deps | sed -n 's/.*"target_directory":"\([^"]*\)".*/\1/p')"
+  local binary="$target_dir/$profile/harness-engine"
+  if [[ "$profile" == "headless" ]]; then
+    check "$binary"
+  fi
+  printf '%s\n' "$binary"
+}
+
+case "${1:-}" in
+  build)
+    [[ $# -eq 1 ]] || usage
+    build
+    ;;
+  check)
+    [[ $# -eq 2 ]] || usage
+    check "$2"
+    ;;
+  *) usage ;;
+esac

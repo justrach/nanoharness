@@ -191,6 +191,39 @@ class CiChangedScopesTests(unittest.TestCase):
         self.assertTrue(mod.detect_from_git(self.repo_root, "push", "0" * 40, "HEAD")["lean_proofs"])
         self.assertTrue(mod.detect_from_git(self.repo_root, "pull_request", "HEAD", "HEAD")["lean_proofs"])
 
+    def test_engine_size_runs_for_anything_that_changes_the_shipped_engine(self) -> None:
+        for path in (
+            "crates/engine/src/lib.rs",
+            "crates/proto/src/mcp_paste.rs",
+            "crates/harness/src/acp/agent_mcp.rs",
+            "protocol/mcp-tools.json",
+            "rust-toolchain.toml",
+            ".cargo/config.toml",
+            ".github/workflows/engine-size.yml",
+            "scripts/engine-size.sh",
+            "scripts/test-engine-size.py",
+            "scripts/cargo-remap-paths.sh",
+            "scripts/ci-changed-scopes.py",
+        ):
+            with self.subTest(path=path):
+                self.assertTrue(mod.classify_scopes([path], False)["engine_size"])
+        self.assertTrue(mod.classify_scopes(["Cargo.toml", "Cargo.lock"], cargo_meaningful=True)["engine_size"])
+
+    def test_engine_size_skips_version_bumps_and_non_engine_changes(self) -> None:
+        for paths in (
+            ["Cargo.toml", "Cargo.lock", "docs/releases/v0.2.275.md"],
+            ["apps/nano/src/app.zig"],
+            ["apps/ios/Harness/App.swift"],
+            ["edge/src/index.ts"],
+            ["README.md", "DESIGN.md"],
+        ):
+            with self.subTest(paths=paths):
+                self.assertFalse(mod.classify_scopes(paths, False)["engine_size"])
+
+    def test_engine_size_fails_open(self) -> None:
+        self.assertTrue(mod.classify_scopes([], False)["engine_size"])
+        self.assertTrue(mod.detect_from_git(self.repo_root, "workflow_dispatch", "HEAD~1", "HEAD")["engine_size"])
+
     def test_actual_v02203_release_commit_if_present(self) -> None:
         probe = subprocess.run(
             ["git", "-C", str(self.repo_root), "cat-file", "-e", "66808c553^{commit}"],
