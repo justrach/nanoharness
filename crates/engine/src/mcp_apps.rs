@@ -1030,6 +1030,68 @@ fn extract_prefers_border(content_item: &Value) -> bool {
         .unwrap_or(true)
 }
 
+// ── Real apps (docs/test-plans/mcp-apps-real-apps.md) ──────────────────
+//
+// STUBS: each returns a wrong answer on purpose until implemented. The
+// rules are pinned by `protocol/desktop/mcp-apps.json` (`cspDomains`,
+// `domainLists`, `resourceMeta`, `serverKeys`, `toolInfo`) and the tests
+// named in the plan; harness-nano runs the same vectors.
+
+/// A whole `_meta.ui.csp` declaration as the desktop receives it: each list
+/// through [`sanitize_csp_domain`], duplicates dropped, order kept, and a
+/// list longer than 32 entries dropped whole (`true` when one was).
+pub fn declared_csp(csp: Option<&Value>) -> (McpAppCsp, bool) {
+    // STUB: today's per-entry filter, no de-duplication and no cap.
+    let Some(csp) = csp else {
+        return (McpAppCsp::default(), false);
+    };
+    (
+        McpAppCsp {
+            resource_domains: sanitize_domain_list(csp.get("resourceDomains")),
+            connect_domains: sanitize_domain_list(csp.get("connectDomains")),
+            frame_domains: sanitize_domain_list(csp.get("frameDomains")),
+        },
+        false,
+    )
+}
+
+/// `_meta.ui.prefersBorder` of a `resources/read` item: `Some` only for a
+/// JSON boolean; absent (or any other value) is `None`, "the host decides".
+pub fn resource_prefers_border(content_item: &Value) -> Option<bool> {
+    // STUB: today's default of `true` for an absent hint.
+    Some(extract_prefers_border(content_item))
+}
+
+/// `_meta.ui.permissions` of a `resources/read` item: the spec's four names
+/// (`camera`, `microphone`, `geolocation`, `clipboardWrite`) whose value is
+/// a JSON object, in that order. Anything else is ignored.
+pub fn resource_permissions(content_item: &Value) -> Vec<String> {
+    // STUB: reads nothing.
+    let _ = content_item;
+    Vec::new()
+}
+
+/// An opaque key for the server a config entry's URL resolves to (32
+/// lowercase hex), the same for URLs that normalize alike and different
+/// otherwise. The desktop remembers "Always" decisions under it, so a
+/// same-named server at another URL never inherits one. It reveals nothing
+/// of the URL.
+pub fn server_consent_key(url: &str) -> Option<String> {
+    // STUB: one key for every server.
+    let _ = url;
+    Some("0".repeat(32))
+}
+
+/// `hostContext.toolInfo.tool` for an app opened from a call to `tool_name`:
+/// that tool's `tools/list` entry with only `name`, `title`, `description`,
+/// `inputSchema`, `outputSchema` and `annotations` kept. `None` when the
+/// server doesn't list it.
+pub fn tool_info_for(tools: &[Value], tool_name: &str) -> Option<Value> {
+    // STUB: never found.
+    let _ = (tools, tool_name);
+    None
+}
+
 /// List interactive `ui://` MCP Apps declared by `server_name`.
 pub async fn list_apps(
     graff_home: &Path,
@@ -1444,6 +1506,7 @@ mod tests {
                                             "_meta": {
                                                 "ui": {
                                                     "prefersBorder": true,
+                                                    "permissions": { "camera": {} },
                                                     "csp": {
                                                         "resourceDomains": [
                                                             "https://cdn.example.com/",
@@ -1570,6 +1633,162 @@ mod tests {
             ran += 1;
         }
         assert!(ran > 0, "no case lists a server's tools");
+    }
+
+    fn desktop_vectors() -> Value {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../protocol/desktop/mcp-apps.json"
+        );
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    }
+
+    fn strings(v: &Value) -> Vec<String> {
+        v.as_array()
+            .map(|a| a.iter().map(|s| s.as_str().unwrap().to_owned()).collect())
+            .unwrap_or_default()
+    }
+
+    /// B1-2, B5-1..B5-11 (docs/test-plans/mcp-apps-real-apps.md): which
+    /// declared origins survive, and in what form. The desktop runs the
+    /// same list (`mcp app real: vectors`).
+    #[test]
+    fn desktop_vectors_pin_which_declared_origins_are_kept() {
+        let vectors = desktop_vectors();
+        let mut wrong = Vec::new();
+        for case in vectors["cspDomains"].as_array().unwrap() {
+            let input = case["in"].as_str().unwrap();
+            let want = case["out"].as_str().map(str::to_owned);
+            let got = sanitize_csp_domain(input);
+            if got != want {
+                wrong.push(format!("{input:?}: got {got:?}, want {want:?}"));
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+        // Longer than any real host name: refused, whatever it spells.
+        let long = format!("https://{}.example.com", "a".repeat(300));
+        assert_eq!(sanitize_csp_domain(&long), None);
+    }
+
+    /// B1-3, B5-12: a whole declaration, as the reply carries it.
+    #[test]
+    fn desktop_vectors_pin_declared_lists_dedup_and_cap() {
+        let vectors = desktop_vectors();
+        for case in vectors["domainLists"].as_array().unwrap() {
+            let name = case["name"].as_str().unwrap();
+            let (csp, too_many) = declared_csp(case.get("csp"));
+            let kept = &case["kept"];
+            assert_eq!(
+                csp.resource_domains,
+                strings(&kept["resourceDomains"]),
+                "{name}"
+            );
+            assert_eq!(
+                csp.connect_domains,
+                strings(&kept["connectDomains"]),
+                "{name}"
+            );
+            assert_eq!(csp.frame_domains, strings(&kept["frameDomains"]), "{name}");
+            assert_eq!(too_many, case["tooMany"].as_bool().unwrap(), "{name}");
+        }
+    }
+
+    /// A7-1, B3-1: `prefersBorder` stays tri-state and `permissions` keeps
+    /// the spec's four names only.
+    #[test]
+    fn desktop_vectors_pin_resource_border_and_permissions() {
+        let vectors = desktop_vectors();
+        for case in vectors["resourceMeta"].as_array().unwrap() {
+            let name = case["name"].as_str().unwrap();
+            let item = json!({ "uri": "ui://seatmap/board.html", "_meta": { "ui": case["ui"] } });
+            assert_eq!(
+                resource_prefers_border(&item),
+                case["reply"]["prefersBorder"].as_bool(),
+                "{name}"
+            );
+            assert_eq!(
+                resource_permissions(&item),
+                strings(&case["reply"]["permissions"]),
+                "{name}"
+            );
+        }
+    }
+
+    /// B5-15: the key a remembered decision is kept under names the
+    /// server's resolved URL, never shows it, and differs between URLs.
+    #[test]
+    fn server_keys_tell_servers_apart_without_revealing_their_url() {
+        let vectors = desktop_vectors();
+        for case in vectors["serverKeys"].as_array().unwrap() {
+            let a = case["a"].as_str().unwrap();
+            let b = case["b"].as_str().unwrap();
+            let ka = server_consent_key(a).expect("a key for a valid URL");
+            let kb = server_consent_key(b).expect("a key for a valid URL");
+            for k in [&ka, &kb] {
+                assert_eq!(k.len(), 32, "{k}");
+                assert!(
+                    k.bytes()
+                        .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+                );
+            }
+            assert_eq!(ka == kb, case["same"].as_bool().unwrap(), "{a} vs {b}");
+        }
+        let k = server_consent_key("https://seatmap.example/mcp").unwrap();
+        assert!(!k.contains("seatmap"));
+    }
+
+    /// A7-6: `hostContext.toolInfo` is the call's own tool, trimmed.
+    #[test]
+    fn desktop_vectors_pin_the_tool_info_an_app_is_given() {
+        let vectors = desktop_vectors();
+        for case in vectors["toolInfo"].as_array().unwrap() {
+            let name = case["name"].as_str().unwrap();
+            let tools = case["tools"].as_array().unwrap();
+            let got = tool_info_for(tools, case["tool"].as_str().unwrap());
+            let want = match &case["toolInfo"] {
+                Value::Null => None,
+                v => Some(v.clone()),
+            };
+            assert_eq!(got, want, "{name}");
+        }
+    }
+
+    /// B3-1, A7-1, B5-15 end to end: the fetch reply carries the resource's
+    /// permissions, its border hint and a server key, and no part of the
+    /// server's URL.
+    #[tokio::test]
+    async fn a_fetch_reply_carries_permissions_border_and_a_server_key_but_no_url() {
+        let (url, _srv) = spawn_mock_mcp_server(false).await;
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(home.path().join(".codegraff")).unwrap();
+        std::fs::write(
+            home.path().join(".codegraff/mcp.json"),
+            json!({ "mcpServers": { "mockapp": { "url": url } } }).to_string(),
+        )
+        .unwrap();
+        let sessions = McpAppSessions::default();
+        let fetch = || {
+            fetch_resource(
+                &sessions,
+                home.path(),
+                None,
+                "mockapp",
+                "ui://mock/studio.html",
+                None,
+            )
+        };
+        let first = serde_json::to_value(fetch().await.unwrap()).unwrap();
+        let second = serde_json::to_value(fetch().await.unwrap()).unwrap();
+        assert_eq!(first["permissions"], json!(["camera"]));
+        assert_eq!(first["prefersBorder"], json!(true));
+        let key = first["serverKey"].as_str().expect("a serverKey");
+        assert_eq!(key.len(), 32);
+        assert_eq!(second["serverKey"], first["serverKey"]);
+        // The mock declares a loopback frame origin: refused (B1-2, Q1).
+        assert_eq!(first["csp"]["frameDomains"], json!([]));
+        let text = first.to_string();
+        assert!(!text.contains("127.0.0.1"), "{text}");
+        assert!(!text.contains(&url), "{text}");
     }
 
     #[test]

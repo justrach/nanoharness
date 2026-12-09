@@ -52,6 +52,9 @@ test "the app's web view loads only its shell, its own document and declared htt
     try t.expect(!navigationAllowed(false, "https://other.example.com/", shell, &domains));
 }
 
+/// A still image of the app (`captureSnapshot`), as PNG bytes.
+pub const SnapshotFn = *const fn (ctx: *anyopaque, png: []const u8) void;
+
 pub const McpAppNative = if (builtin.os.tag != .macos)
     struct {
         loading: bool = false,
@@ -71,6 +74,7 @@ pub const McpAppNative = if (builtin.os.tag != .macos)
         pub fn setZoom(_: *@This(), _: f64) void {}
         pub fn setDark(_: *@This(), _: bool) void {}
         pub fn reload(_: *@This()) void {}
+        pub fn captureSnapshot(_: *@This(), _: *anyopaque, _: SnapshotFn) void {}
     }
 else
     MacOsMcpAppNative;
@@ -302,6 +306,14 @@ const MacOsMcpAppNative = struct {
         const name = if (dark) NSAppearanceNameDarkAqua else NSAppearanceNameAqua;
         const appearance = objc.msg(objc.Object, objc.class("NSAppearance"), "appearanceNamed:", .{name});
         objc.msg(void, s.view, "setAppearance:", .{appearance});
+    }
+
+    /// A still image of the app's web view, PNG, to show while something
+    /// covers the panel (A4). STUB: never calls back.
+    pub fn captureSnapshot(s: *MacOsMcpAppNative, ctx: *anyopaque, cb: SnapshotFn) void {
+        _ = s;
+        _ = ctx;
+        _ = cb;
     }
 
     pub fn reload(s: *MacOsMcpAppNative) void {

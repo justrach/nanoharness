@@ -343,6 +343,8 @@ fn mcpPrompt(c: *ui.Context, k: theme.Colors, s: *mcp_apps.Session, p: mcp_apps.
             ui.text(c, c.print("{s} wants to run {s}", .{ s.server_name, p.text }), .{ .size = 12, .weight = .medium, .color = k.text });
             ui.text(c, "The server doesn't mark this tool read-only, so it may change things there.", .{ .size = 12, .line_height = 18, .wrap = true, .color = k.muted });
         },
+        // STUB (docs/test-plans/mcp-apps-real-apps.md B2, B3): not drawn yet.
+        .domains, .permission => {},
     }
     words.end();
     const row = ui.div(c).row().gap(8).itemsCenter();
@@ -361,6 +363,7 @@ fn mcpPrompt(c: *ui.Context, k: theme.Colors, s: *mcp_apps.Session, p: mcp_apps.
             if (panelButton(c, k, "Always for this app", false)) s.answer(.always);
             if (panelButton(c, k, "Deny", false)) s.answer(.decline);
         },
+        .domains, .permission => {},
     }
 }
 

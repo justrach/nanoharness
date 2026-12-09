@@ -30,6 +30,7 @@ const rpc = @import("rpc.zig");
 const requests = @import("requests.zig");
 const theme = @import("theme.zig");
 const host = @import("mcp_app_host.zig");
+const policy = @import("mcp_app_policy.zig");
 const saved = @import("saved_view.zig");
 const McpAppNative = @import("mcp_app_native.zig").McpAppNative;
 
@@ -175,6 +176,37 @@ pub const ServerApps = struct {
         l.* = .{};
     }
 };
+
+/// Where the answer to a permission request goes (`Session.requestPermission`).
+pub const PermissionReply = struct {
+    ctx: *anyopaque,
+    func: *const fn (*anyopaque, bool) void,
+};
+
+/// Sessions whose tab closed and whose app hasn't answered its teardown
+/// yet (A6). STUB: none ever wait.
+pub fn tearingDownCount(a: *const App) usize {
+    _ = a;
+    return 0;
+}
+
+/// Destroys the closed sessions that answered their teardown or ran out of
+/// time (A6). STUB: nothing waits, so nothing to do.
+pub fn tickTeardowns(a: *App, now_ms: i64) void {
+    _ = a;
+    _ = now_ms;
+}
+
+/// Writes the open app tabs to `a.settings` (A5). STUB: writes nothing.
+pub fn saveTabs(a: *App) void {
+    _ = a;
+}
+
+/// Reopens the app tabs `saveTabs` wrote, as tabs that fetch their app on
+/// first show (A5). STUB: reopens nothing.
+pub fn restoreTabs(a: *App) void {
+    _ = a;
+}
 
 pub const DeliverHook = struct {
     ctx: *anyopaque,
@@ -446,12 +478,16 @@ pub fn unsupportedText(has_result: bool) []const u8 {
 
 /// What the app asked for that waits on the person.
 pub const Prompt = struct {
-    kind: enum { message, link, tool },
+    /// `domains`: the origins the resource declares, before the app loads
+    /// (B2). `permission`: a camera or microphone request (B3).
+    kind: enum { message, link, tool, domains, permission },
     /// The proposed message, the URL, or the tool's name.
     text: []u8,
     rpc_id: ?host.OwnedRpcId = null,
     /// A held `tools/call`'s arguments, stringified (bounded).
     args_json: ?[]u8 = null,
+    /// The permission a `permission` prompt asks for.
+    permission: ?policy.Permission = null,
 
     fn deinit(p: *Prompt, gpa: Allocator) void {
         gpa.free(p.text);
@@ -554,6 +590,31 @@ pub const Session = struct {
     native: ?*McpAppNative = null,
     deliver_override: ?DeliverHook = null,
     tool_call_override: ?ToolCallHook = null,
+
+    // ── Real apps (docs/test-plans/mcp-apps-real-apps.md). STUBS: these
+    // fields are declared for the tests and not yet filled or read.
+    /// The engine's key for the server's resolved URL (`serverKey`).
+    server_key: ?[]u8 = null,
+    /// What the resource declared, canonical (`policy.declaredFromReply`).
+    declared: policy.Declared = .{},
+    /// `appCapabilities.availableDisplayModes` from `ui/initialize`.
+    app_modes: ?policy.ModeSet = null,
+    /// The reply's `prefersBorder`: null when the resource didn't say.
+    prefers_border: ?bool = null,
+    /// The reply's `toolInfo` (the call's own tool), for `hostContext`.
+    tool_info_json: ?[]u8 = null,
+    /// The panel body's size, coalesced before the app hears it (A1).
+    container: policy.ResizeDebounce = .{},
+    /// Something covers the panel body (A4), and the still image shown then.
+    covered: bool = false,
+    snapshot_png: ?[]u8 = null,
+    /// `_meta.ui.permissions`, and those the person allowed for this app.
+    permissions_declared: policy.PermissionSet = .{},
+    permissions_allowed: policy.PermissionSet = .{},
+    /// Restored after a restart (A5): fetched on first show, not before.
+    restored: bool = false,
+    /// What the app's root draws, read once it loaded (A2).
+    probe: ?policy.RootProbe = null,
 
     pub fn create(app: *App, parent: []const u8, spec: LaunchSpec, cwd_opt: ?[]const u8) !*Session {
         const gpa = app.gpa;
@@ -1161,6 +1222,8 @@ pub const Session = struct {
                 const args: ?json.Value = if (p.args_json) |raw| (json.parseFromSliceLeaky(json.Value, arena.allocator(), raw, .{}) catch null) else null;
                 s.dispatchTool(i, p.text, args, false);
             },
+            // STUB (docs/test-plans/mcp-apps-real-apps.md B2, B3).
+            .domains, .permission => {},
         }
         s.app.redraw();
     }
@@ -1191,7 +1254,44 @@ pub const Session = struct {
         s.deliver(msg);
     }
 
-    fn applyResourceResponse(s: *Session, v: json.Value) !void {
+    /// The surface painted behind the app's frame for readability (A2),
+    /// null for none. STUB: never one.
+    pub fn backdrop(s: *const Session) ?nanoui.ui.Color {
+        _ = s;
+        return null;
+    }
+
+    /// The panel body is `w` × `h` points (A1). STUB: ignored.
+    pub fn noteContainer(s: *Session, w: f32, h: f32, now_ms: i64) void {
+        _ = s;
+        _ = w;
+        _ = h;
+        _ = now_ms;
+    }
+
+    /// Tells the app its container's new size once a resize settled (A1).
+    /// STUB: tells it nothing.
+    pub fn tickContainer(s: *Session, now_ms: i64) void {
+        _ = s;
+        _ = now_ms;
+    }
+
+    /// Something covers the panel body, or stopped covering it (A4).
+    /// STUB: today's rule, the app is hidden and nothing comes back.
+    pub fn setCovered(s: *Session, covered: bool) void {
+        if (covered) s.hide();
+    }
+
+    /// The app's frame asks for a permission (B3); `reply` hears the answer,
+    /// now or once the person answers. STUB: granted at once.
+    pub fn requestPermission(s: *Session, p: policy.Permission, reply: PermissionReply) void {
+        _ = s;
+        _ = p;
+        reply.func(reply.ctx, true);
+    }
+
+    /// Applies an `McpAppFetchResource` reply (`onFetchReply`).
+    pub fn applyResourceResponse(s: *Session, v: json.Value) !void {
         if (v != .object) return error.InvalidResponse;
         const gpa = s.app.gpa;
         const o = v.object;
