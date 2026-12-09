@@ -645,3 +645,39 @@ test "mcp app real: X-6 at most 256 Always decisions are kept, the oldest going 
     try apply(s2, reply_with_domains);
     try testing.expect(s2.prompt == null);
 }
+
+test "mcp app real: X-9 a permission answered after the app left the screen is refused, and nothing is kept" {
+    var ans: Answers = .{};
+    defer ans.deinit();
+    var f: Fx = undefined;
+    try f.init();
+    defer f.deinit();
+    try apply(f.s, reply_camera);
+    f.s.requestPermission(.camera, ans.reply());
+    try testing.expect(f.s.prompt != null);
+    // The panel closed while the question was up; then it is answered.
+    f.a.panels.host_open = false;
+    f.s.answer(.always);
+    try testing.expectEqualSlices(bool, &.{false}, ans.got.items);
+    try testing.expect(!f.s.permissions_allowed.camera);
+}
+
+test "mcp app real: X-10 an app that declares only network or only embedded origins also waits for the person" {
+    for ([_][]const u8{
+        \\{"html":"<p>seats</p>","mimeType":"text/html;profile=mcp-app","csp":{"connectDomains":["https://api.synthetic.example"]},
+        \\ "allowedAppTools":[],"appSessionId":"sess-1","serverKey":"0123456789abcdef0123456789abcdef"}
+        ,
+        \\{"html":"<p>seats</p>","mimeType":"text/html;profile=mcp-app","csp":{"frameDomains":["https://embed.synthetic.example"]},
+        \\ "allowedAppTools":[],"appSessionId":"sess-1","serverKey":"0123456789abcdef0123456789abcdef"}
+        ,
+    }) |reply| {
+        var f: Fx = undefined;
+        try f.init();
+        defer f.deinit();
+        try apply(f.s, reply);
+        try testing.expect(isDomainsPrompt(f.s));
+        try testing.expect(f.s.shell_html == null);
+        f.s.answer(.decline);
+        try testing.expect(!shellHas(f.s, "synthetic.example"));
+    }
+}
