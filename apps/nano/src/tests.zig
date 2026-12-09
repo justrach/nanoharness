@@ -135,6 +135,7 @@ test {
     _ = @import("view_sandbox_strip.zig");
     _ = @import("tests_ui_computer.zig");
     _ = @import("parity_sandboxes.zig");
+    _ = @import("haptic_drags.zig");
     _ = @import("tests_ui_sandboxes.zig");
     _ = @import("run_errors.zig");
     _ = @import("reauth_recovery.zig");
@@ -231,6 +232,11 @@ test {
     _ = @import("app_mcp_apps.zig");
     _ = @import("tests_mcp_app_host.zig");
     _ = @import("tests_ui_mcp_app_rows.zig");
+    _ = @import("mcp_app_policy.zig");
+    _ = @import("tests_mcp_app_policy.zig");
+    _ = @import("tests_mcp_app_real.zig");
+    _ = @import("tests_ui_mcp_app_real.zig");
+    _ = @import("tests_mcp_app_real_webkit.zig");
     _ = @import("tests_browser_ownership_deep.zig");
     _ = @import("preview_consumers.zig");
     _ = @import("tests_preview_consumers.zig");

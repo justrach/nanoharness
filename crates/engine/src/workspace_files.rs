@@ -1228,8 +1228,28 @@ fn read_image_blocking(
     relative: &WorkspaceRelativePath,
     request: &harness_proto::ReadWorkspaceImageRequest,
 ) -> Result<harness_proto::WorkspaceImageChunk, WorkspaceFilesError> {
+    let mut bytes_read = 0;
+    read_image_chunk(root, relative, request, &IMAGE_HASHES, &mut bytes_read)
+}
+
+/// One chunk of a workspace image. The first chunk reads, validates and
+/// hashes the whole file, as every chunk used to. A continuation whose file
+/// still has the revision that was hashed (device, inode, length, modified
+/// and changed times; see [`ImageRevision`]) reads only its own range and
+/// reuses the hash from `hashes`. Anything else (a changed file, an evicted
+/// or never-cached hash, a file modified or changed in the last two seconds,
+/// a non-Unix host) takes the full path again, which keeps the "Image
+/// changed between chunks" verdict. The path jail and the open-time checks
+/// run for every chunk either way. `bytes_read` counts the file bytes read,
+/// for tests.
+fn read_image_chunk(
+    root: &Path,
+    relative: &WorkspaceRelativePath,
+    request: &harness_proto::ReadWorkspaceImageRequest,
+    hashes: &ImageHashCache,
+    bytes_read: &mut u64,
+) -> Result<harness_proto::WorkspaceImageChunk, WorkspaceFilesError> {
     use base64::Engine as _;
-    use std::io::Read;
     use harness_proto::{MAX_WORKSPACE_IMAGE_BYTES, WORKSPACE_IMAGE_CHUNK_BYTES};
     let mime = match relative
         .as_path()
@@ -1270,11 +1290,65 @@ fn read_image_blocking(
     if !opened.is_file() || !same_file_revision(&before, &opened) {
         return Err(WorkspaceFilesError::Io("Image changed before open".into()));
     }
-    let mut bytes = Vec::new();
-    (&mut file)
-        .take(MAX_WORKSPACE_IMAGE_BYTES as u64 + 1)
+    let revision = ImageRevision::of(&opened);
+    if request.offset > 0
+        && let (Some(expected), Some(revision)) = (&request.expected_content_hash, &revision)
+        && let Some(hash) = hashes.get(root, relative.as_path(), revision)
+    {
+        if expected != &hash {
+            return Err(WorkspaceFilesError::Io(
+                "Image changed between chunks; reload preview".into(),
+            ));
+        }
+        let size = opened.len() as usize;
+        if request.offset > size {
+            return Err(bad_path("Invalid image offset"));
+        }
+        let end = request
+            .offset
+            .saturating_add(WORKSPACE_IMAGE_CHUNK_BYTES)
+            .min(size);
+        let mut bytes = Vec::with_capacity(end - request.offset);
+        std::io::Seek::seek(&mut file, std::io::SeekFrom::Start(request.offset as u64))
+            .map_err(|e| WorkspaceFilesError::Io(e.to_string()))?;
+        CountingReader {
+            inner: &mut file,
+            count: bytes_read,
+        }
+        .take((end - request.offset) as u64)
         .read_to_end(&mut bytes)
         .map_err(|e| WorkspaceFilesError::Io(e.to_string()))?;
+        let after = checked_file_metadata(root, relative)?;
+        let handle_after = file
+            .metadata()
+            .map_err(|e| WorkspaceFilesError::Io(e.to_string()))?;
+        if bytes.len() != end - request.offset
+            || !same_file_revision(&before, &after)
+            || !same_file_revision(&opened, &handle_after)
+            || ImageRevision::of(&handle_after).as_ref() != Some(revision)
+        {
+            return Err(WorkspaceFilesError::Io(
+                "Image changed during read or exceeds preview limit".into(),
+            ));
+        }
+        return Ok(harness_proto::WorkspaceImageChunk {
+            checkout_id: request.expected_checkout_id.clone(),
+            content_hash: hash,
+            mime_type: mime.into(),
+            data: base64::engine::general_purpose::STANDARD.encode(&bytes),
+            next_offset: end,
+            size,
+            done: end == size,
+        });
+    }
+    let mut bytes = Vec::new();
+    CountingReader {
+        inner: &mut file,
+        count: bytes_read,
+    }
+    .take(MAX_WORKSPACE_IMAGE_BYTES as u64 + 1)
+    .read_to_end(&mut bytes)
+    .map_err(|e| WorkspaceFilesError::Io(e.to_string()))?;
     let after = checked_file_metadata(root, relative)?;
     let handle_after = file
         .metadata()
@@ -1289,6 +1363,12 @@ fn read_image_blocking(
         ));
     }
     let hash = hash_bytes(&bytes);
+    if let Some(revision) = revision
+        && ImageRevision::of(&handle_after).as_ref() == Some(&revision)
+        && revision.settled((hashes.now)())
+    {
+        hashes.insert(root, relative.as_path(), revision, hash.clone());
+    }
     if request
         .expected_content_hash
         .as_ref()
@@ -1314,6 +1394,153 @@ fn read_image_blocking(
         size: bytes.len(),
         done: end == bytes.len(),
     })
+}
+
+/// A `Read` that adds every byte it returns to `count`.
+struct CountingReader<'a, R> {
+    inner: R,
+    count: &'a mut u64,
+}
+
+impl<R: Read> Read for CountingReader<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        *self.count += n as u64;
+        Ok(n)
+    }
+}
+
+/// What must not change between an image's chunks for a continuation to
+/// reuse the first chunk's hash. On Unix the inode and the changed time
+/// (which no caller can set back) make a rewrite visible even when it keeps
+/// the length and restores the modified time. Elsewhere nothing is cached
+/// ([`ImageRevision::settled`] is false) and every chunk rereads the file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(not(unix), allow(dead_code))]
+struct ImageRevision {
+    len: u64,
+    modified: std::time::SystemTime,
+    #[cfg(unix)]
+    dev: u64,
+    #[cfg(unix)]
+    ino: u64,
+    #[cfg(unix)]
+    changed: (i64, i64),
+}
+
+/// A revision modified or changed this recently is not cached: on a
+/// filesystem with a coarse clock a second write within the same tick keeps
+/// the same times, so such a file is rehashed on every chunk (git's
+/// racy-clean rule).
+#[cfg_attr(not(unix), allow(dead_code))]
+const IMAGE_REVISION_SETTLE: Duration = Duration::from_secs(2);
+
+impl ImageRevision {
+    fn of(metadata: &std::fs::Metadata) -> Option<Self> {
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+        Some(Self {
+            len: metadata.len(),
+            modified: metadata.modified().ok()?,
+            #[cfg(unix)]
+            dev: metadata.dev(),
+            #[cfg(unix)]
+            ino: metadata.ino(),
+            #[cfg(unix)]
+            changed: (metadata.ctime(), metadata.ctime_nsec()),
+        })
+    }
+
+    /// Safe to cache: modified and changed at least
+    /// [`IMAGE_REVISION_SETTLE`] before `now`, so a later write moves a time
+    /// this revision compares, even on a filesystem with a coarse clock (a
+    /// modified time set back does not settle a file just written). Never
+    /// off Unix.
+    #[cfg(unix)]
+    fn settled(&self, now: std::time::SystemTime) -> bool {
+        let (secs, nanos) = self.changed;
+        let (Ok(secs), Ok(nanos)) = (u64::try_from(secs), u32::try_from(nanos)) else {
+            return false;
+        };
+        let changed = std::time::UNIX_EPOCH + Duration::new(secs, nanos.min(999_999_999));
+        let latest = self.modified.max(changed);
+        now.duration_since(latest)
+            .is_ok_and(|age| age >= IMAGE_REVISION_SETTLE)
+    }
+
+    #[cfg(not(unix))]
+    fn settled(&self, _now: std::time::SystemTime) -> bool {
+        false
+    }
+}
+
+/// Hashes of recently previewed images, by root, path and revision. Small
+/// and short-lived: it only has to outlive one image's chunk sequence.
+struct ImageHashCache {
+    entries: Mutex<std::collections::VecDeque<ImageHashEntry>>,
+    capacity: usize,
+    /// Wall clock for [`ImageRevision::settled`] (tests move it forward).
+    now: fn() -> std::time::SystemTime,
+}
+
+struct ImageHashEntry {
+    root: PathBuf,
+    path: PathBuf,
+    revision: ImageRevision,
+    hash: String,
+    used: Instant,
+}
+
+const IMAGE_HASH_CACHE_ENTRIES: usize = 16;
+/// Idle lifetime of a cached hash; each chunk read renews it.
+const IMAGE_HASH_IDLE: Duration = Duration::from_secs(120);
+
+static IMAGE_HASHES: ImageHashCache = ImageHashCache::new(IMAGE_HASH_CACHE_ENTRIES);
+
+impl ImageHashCache {
+    const fn new(capacity: usize) -> Self {
+        Self::with_clock(capacity, std::time::SystemTime::now)
+    }
+
+    const fn with_clock(capacity: usize, now: fn() -> std::time::SystemTime) -> Self {
+        Self {
+            entries: Mutex::new(std::collections::VecDeque::new()),
+            capacity,
+            now,
+        }
+    }
+
+    fn get(&self, root: &Path, path: &Path, revision: &ImageRevision) -> Option<String> {
+        let mut entries = lock(&self.entries);
+        let now = Instant::now();
+        entries.retain(|entry| now.duration_since(entry.used) < IMAGE_HASH_IDLE);
+        let entry = entries
+            .iter_mut()
+            .find(|entry| entry.root == root && entry.path == path)?;
+        if &entry.revision != revision {
+            return None;
+        }
+        entry.used = now;
+        Some(entry.hash.clone())
+    }
+
+    fn insert(&self, root: &Path, path: &Path, revision: ImageRevision, hash: String) {
+        if self.capacity == 0 {
+            return;
+        }
+        let mut entries = lock(&self.entries);
+        entries.retain(|entry| !(entry.root == root && entry.path == path));
+        entries.push_back(ImageHashEntry {
+            root: root.to_path_buf(),
+            path: path.to_path_buf(),
+            revision,
+            hash,
+            used: Instant::now(),
+        });
+        while entries.len() > self.capacity {
+            entries.pop_front();
+        }
+    }
 }
 
 fn read_file_blocking(
@@ -2942,5 +3169,233 @@ mod image_tests {
                 Some(WorkspaceReadOnlyReason::NotRegularFile)
             );
         }
+    }
+
+    /// Write `bytes` to `path` and date it an hour back, so its revision is
+    /// settled and continuations may reuse the first chunk's hash.
+    #[cfg(unix)]
+    fn write_settled(path: &Path, bytes: &[u8]) {
+        std::fs::write(path, bytes).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - Duration::from_secs(3600))
+            .unwrap();
+    }
+
+    /// A cache whose clock runs an hour ahead, so files written by the
+    /// test are settled and their hashes are reused.
+    #[cfg(unix)]
+    fn settled_cache() -> ImageHashCache {
+        ImageHashCache::with_clock(4, || {
+            std::time::SystemTime::now() + Duration::from_secs(3600)
+        })
+    }
+
+    #[cfg(unix)]
+    fn synthetic_image(len: usize) -> Vec<u8> {
+        (0..len).map(|i| (i * 31 % 251) as u8).collect()
+    }
+
+    /// Every chunk of `path`, as a client asks for them. Returns the bytes,
+    /// the file bytes read and the number of chunks.
+    #[cfg(unix)]
+    fn read_whole_image(
+        root: &Path,
+        path: &WorkspaceRelativePath,
+        hashes: &ImageHashCache,
+    ) -> Result<(Vec<u8>, u64, usize), WorkspaceFilesError> {
+        use base64::Engine as _;
+        let mut request = request();
+        let (mut data, mut read, mut chunks) = (Vec::new(), 0, 0);
+        loop {
+            let chunk = read_image_chunk(root, path, &request, hashes, &mut read)?;
+            data.extend(
+                base64::engine::general_purpose::STANDARD
+                    .decode(&chunk.data)
+                    .unwrap(),
+            );
+            chunks += 1;
+            if chunk.done {
+                return Ok((data, read, chunks));
+            }
+            request.offset = chunk.next_offset;
+            request.expected_content_hash = Some(chunk.content_hash);
+        }
+    }
+
+    /// Shape test: an 8 MiB image used to cost one full read and hash per
+    /// chunk. With the revision-keyed hash it costs one full read for the
+    /// first chunk and one pass over the rest.
+    #[cfg(unix)]
+    #[test]
+    fn image_chunks_read_the_file_about_twice_not_once_per_chunk() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let image = synthetic_image(harness_proto::MAX_WORKSPACE_IMAGE_BYTES);
+        write_settled(&root.join("image.png"), &image);
+        let path = WorkspaceRelativePath::file("image.png").unwrap();
+
+        // No cached hash: every chunk rereads and rehashes the file, as before.
+        let (old_data, old_read, chunks) =
+            read_whole_image(&root, &path, &ImageHashCache::new(0)).unwrap();
+        let (new_data, new_read, new_chunks) =
+            read_whole_image(&root, &path, &settled_cache()).unwrap();
+        assert!(
+            old_data == image && new_data == image,
+            "both paths return the image"
+        );
+        assert_eq!(chunks, image.len().div_ceil(WORKSPACE_IMAGE_CHUNK_BYTES));
+        assert_eq!(new_chunks, chunks);
+        assert_eq!(old_read, (chunks * image.len()) as u64);
+        assert!(
+            new_read <= 2 * image.len() as u64,
+            "new path read {new_read}"
+        );
+        eprintln!(
+            "8 MiB image, {chunks} chunks: {old_read} bytes read before, {new_read} after ({:.1}x)",
+            old_read as f64 / new_read as f64
+        );
+        assert!(
+            old_read >= 10 * new_read,
+            "expected at least 10x fewer bytes read: {old_read} vs {new_read}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_hashed_image_rewritten_between_chunks_still_fails() {
+        for restore_modified in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().canonicalize().unwrap();
+            let file = root.join("image.png");
+            let image = synthetic_image(2 * WORKSPACE_IMAGE_CHUNK_BYTES + 7);
+            write_settled(&file, &image);
+            let path = WorkspaceRelativePath::file("image.png").unwrap();
+            let hashes = settled_cache();
+            let mut request = request();
+            let mut read = 0;
+            let first = read_image_chunk(&root, &path, &request, &hashes, &mut read).unwrap();
+            request.offset = first.next_offset;
+            request.expected_content_hash = Some(first.content_hash);
+
+            let modified = std::fs::metadata(&file).unwrap().modified().unwrap();
+            // Coarse filesystem clocks: keep the rewrite out of the tick in
+            // which the hashed revision was last changed.
+            std::thread::sleep(Duration::from_millis(50));
+            std::fs::write(&file, vec![9u8; image.len()]).unwrap();
+            if restore_modified {
+                // Same length, same modified time: only the inode's changed
+                // time (and the content) differ.
+                std::fs::File::options()
+                    .write(true)
+                    .open(&file)
+                    .unwrap()
+                    .set_modified(modified)
+                    .unwrap();
+            }
+            let error = read_image_chunk(&root, &path, &request, &hashes, &mut read).unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                "Image changed between chunks; reload preview",
+                "restore_modified={restore_modified}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn hashed_image_continuations_keep_the_path_jail() {
+        enum Swap {
+            FileSymlink,
+            ParentSymlink,
+            ReplacedFile,
+        }
+        for (swap, expected) in [
+            (Swap::FileSymlink, "path is a symlink"),
+            (Swap::ParentSymlink, "path traverses a symlink"),
+            (
+                Swap::ReplacedFile,
+                "Image changed between chunks; reload preview",
+            ),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().canonicalize().unwrap();
+            let outside = tempfile::tempdir().unwrap();
+            let outside = outside.path().canonicalize().unwrap();
+            std::fs::create_dir(root.join("dir")).unwrap();
+            let image = synthetic_image(2 * WORKSPACE_IMAGE_CHUNK_BYTES + 7);
+            write_settled(&root.join("dir/image.png"), &image);
+            // An identical copy outside the workspace with a settled time.
+            write_settled(&outside.join("image.png"), &image);
+            let path = WorkspaceRelativePath::file("dir/image.png").unwrap();
+            let hashes = settled_cache();
+            let mut request = request();
+            request.path = "dir/image.png".into();
+            let mut read = 0;
+            let first = read_image_chunk(&root, &path, &request, &hashes, &mut read).unwrap();
+            request.offset = first.next_offset;
+            request.expected_content_hash = Some(first.content_hash);
+
+            match swap {
+                Swap::FileSymlink => {
+                    std::fs::remove_file(root.join("dir/image.png")).unwrap();
+                    std::os::unix::fs::symlink(
+                        outside.join("image.png"),
+                        root.join("dir/image.png"),
+                    )
+                    .unwrap();
+                }
+                Swap::ParentSymlink => {
+                    std::fs::rename(root.join("dir"), root.join("moved")).unwrap();
+                    std::os::unix::fs::symlink(&outside, root.join("dir")).unwrap();
+                }
+                Swap::ReplacedFile => {
+                    let other = root.join("other.png");
+                    let modified = std::fs::metadata(root.join("dir/image.png"))
+                        .unwrap()
+                        .modified()
+                        .unwrap();
+                    std::fs::write(&other, vec![3u8; image.len()]).unwrap();
+                    std::fs::File::options()
+                        .write(true)
+                        .open(&other)
+                        .unwrap()
+                        .set_modified(modified)
+                        .unwrap();
+                    std::fs::rename(&other, root.join("dir/image.png")).unwrap();
+                }
+            }
+            let error = read_image_chunk(&root, &path, &request, &hashes, &mut read).unwrap_err();
+            assert_eq!(error.to_string(), expected);
+        }
+    }
+
+    /// A file whose modified time was set back but whose inode changed just
+    /// now is not settled: its revision is not cached, so the next chunk
+    /// rereads and rehashes the whole file.
+    #[cfg(unix)]
+    #[test]
+    fn a_recently_changed_image_is_not_cached_even_with_an_old_modified_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let image = synthetic_image(2 * WORKSPACE_IMAGE_CHUNK_BYTES + 7);
+        // Old modified time; setting it changes the inode's changed time now.
+        write_settled(&root.join("image.png"), &image);
+        let path = WorkspaceRelativePath::file("image.png").unwrap();
+        let hashes = ImageHashCache::new(4);
+        let mut request = request();
+        let mut read = 0;
+        let first = read_image_chunk(&root, &path, &request, &hashes, &mut read).unwrap();
+        request.offset = first.next_offset;
+        request.expected_content_hash = Some(first.content_hash);
+        let mut read = 0;
+        read_image_chunk(&root, &path, &request, &hashes, &mut read).unwrap();
+        assert_eq!(
+            read,
+            image.len() as u64,
+            "a revision changed under two seconds ago must not be served from the cache"
+        );
     }
 }

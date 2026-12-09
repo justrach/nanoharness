@@ -269,15 +269,10 @@ fn resumeAfter(a: *App, chat: workspace.Chat, row: rr.Row) void {
     };
     var mb: [36]u8 = undefined;
     const message_id = @import("ids.zig").uuid(a.io, &mb);
-    const tier = @import("app_agent.zig").sendServiceTier(a, chat.harness orelse "graff", chat.model, chat.service_tier);
-    const id = a.engine.call("QueueCommand", requests.run(chat.id, message_id, .{
-        .prompt = rr.resume_prompt,
-        .harness = chat.harness,
-        .model = chat.model,
-        .reasoning = chat.reasoning,
-        .modelOptions = .{ .orchestrator = chat.orchestrator, .serviceTier = tier },
-        .cwd = chat.cwd orelse ".",
-    }).params, .of(App, a, onResume));
+    // The run an ordinary send in this chat makes: its own sandbox above
+    // all, so a Resume never runs with more access than the chat was given.
+    const run = @import("app_agent.zig").chatRun(a, chat, rr.resume_prompt);
+    const id = a.engine.call("QueueCommand", requests.run(chat.id, message_id, run).params, .of(App, a, onResume));
     for (a.reauth.resumes.items) |*x| if (x.call == in_call) {
         x.call = id orelse 0;
     };

@@ -382,12 +382,14 @@ enum MessagePart: Hashable, Identifiable {
     case reasoning(id: String, text: String)
     case tool(id: String, call: RenderToolCall, isError: Bool, resolved: Bool)
     case input(id: String, requestId: String, questions: [UserInputQuestion], resolved: Bool)
-    case error(id: String, message: String, reauth: AgentReauthProvider? = nil)
+    /// `errorClass`: what happened, when the agent typed it (`RunErrorClass`);
+    /// `message` is then the agent's own text, shown folded as detail.
+    case error(id: String, message: String, reauth: AgentReauthProvider? = nil, errorClass: RunErrorClass? = nil)
 
     var id: String {
         switch self {
         case .text(let id, _), .reasoning(let id, _), .image(let id, _), .visual(let id, _, _),
-             .artifact(let id, _, _, _, _, _), .tool(let id, _, _, _), .input(let id, _, _, _), .error(let id, _, _):
+             .artifact(let id, _, _, _, _, _), .tool(let id, _, _, _), .input(let id, _, _, _), .error(let id, _, _, _):
             return id
         }
     }

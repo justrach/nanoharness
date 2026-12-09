@@ -254,6 +254,25 @@ fn response_failure(error: &Value) -> HarnessError {
             provider: rejected.provider,
         };
     }
+    // A failure the agent typed by its ordered attempts (a stalled stream,
+    // then a rejected retry): its class, never its prose, picks the card.
+    // ACP's auth_required (-32000) stays a sign-in failure whatever its
+    // attempts say: signing in, not Retry, is what can succeed.
+    if error.get("code").and_then(Value::as_i64) != Some(-32000)
+        && let Some(class) = error
+            .get("data")
+            .and_then(harness_proto::run_errors::RunErrorClass::from_acp)
+    {
+        let mut message = error
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        if let Some(code) = error.get("code").and_then(Value::as_i64) {
+            message.push_str(&format!(" (code {code})"));
+        }
+        return HarnessError::RunFailed { class, message };
+    }
     // Compatibility with installed Graff releases predating the typed contract.
     // Match only the observed, route-specific terminal provider error; never
     // infer reauthentication from arbitrary prose or a generic -32603.
@@ -434,6 +453,67 @@ mod tests {
                 &json!({"code":-32603,"message":"provider authentication failed: sign in again or check the API key"})
             ),
             HarnessError::Protocol(_)
+        ));
+    }
+
+    #[test]
+    fn a_stall_then_rejected_retry_is_typed_by_its_attempts_not_its_prose() {
+        use harness_proto::run_errors::RunErrorClass;
+        let data =
+            json!({"attempts":[{"outcome":"stream_stalled"},{"outcome":"request_rejected"}]});
+        let failure = response_failure(
+            &json!({"code":-32603,"message":"The provider returned an unexpected error.","data":data}),
+        );
+        let HarnessError::RunFailed { class, message } = &failure else {
+            panic!("{failure:?}");
+        };
+        assert_eq!(*class, RunErrorClass::StallRetryRejected);
+        // The agent's own words and code are the detail; the data isn't dumped.
+        assert_eq!(
+            message,
+            "The provider returned an unexpected error. (code -32603)"
+        );
+        // Typed sign-in and key failures keep their own cards.
+        assert!(matches!(
+            response_failure(
+                &json!({"code":-32603,"message":"x","data":{"kind":"api_key_rejected","provider":"example","attempts":data["attempts"]}})
+            ),
+            HarnessError::KeyRejected { .. }
+        ));
+        // Prose that names a stall, or a rejection with no stall, is not typed.
+        for error in [
+            json!({"code":-32603,"message":"the response stalled and the retry was rejected"}),
+            json!({"code":-32603,"message":"Bad Request","data":{"attempts":[{"outcome":"request_rejected"}]}}),
+        ] {
+            assert!(
+                matches!(response_failure(&error), HarnessError::Protocol(_)),
+                "{error}"
+            );
+        }
+    }
+
+    /// ACP reserves -32000 for auth_required. A sign-in failure that also
+    /// lists stalled attempts is still a sign-in failure: its card says to
+    /// sign in, and no Retry is offered that can't succeed.
+    #[test]
+    fn auth_required_keeps_its_sign_in_card_even_with_stalled_attempts() {
+        let attempts = json!([{"outcome":"stream_stalled"},{"outcome":"request_rejected"}]);
+        let failure = response_failure(
+            &json!({"code":-32000,"message":"Authentication required","data":{"attempts":attempts}}),
+        );
+        assert!(
+            matches!(&failure, HarnessError::Protocol(m) if m.contains("(code -32000)")),
+            "{failure:?}"
+        );
+        // A typed sign-in route still wins outright.
+        assert!(matches!(
+            response_failure(&json!({"code":-32000,"message":"x","data":{
+                "kind":"reauth_required","provider":"codex",
+                "login":{"command":"codex","args":["login"]},
+                "attempts":attempts}})),
+            HarnessError::ReauthRequired {
+                provider: harness_proto::ReauthProvider::Codex
+            }
         ));
     }
 

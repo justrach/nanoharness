@@ -5298,6 +5298,7 @@ async fn drive_run(
                     id: format!("e{}", folded.len()),
                     message,
                     reauth: None,
+                    error_class: None,
                 });
             }
             // No dangling chips: a run that ends for ANY reason (completed,

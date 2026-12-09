@@ -3201,8 +3201,9 @@ impl DocHost {
             });
         }
         // Threshold checkpoint (rowBytes > 512KB || rows > 200), one in
-        // flight at a time (review H1).
-        if stats.row_bytes <= 512 * 1024 && stats.row_count <= 200 {
+        // flight at a time (review H1). The client keeps the counters current
+        // on a long-lived session, so this trips again after a checkpoint.
+        if !stats.checkpoint_due() {
             return;
         }
         self.spawn_chat2_checkpoint(handle, "threshold");

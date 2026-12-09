@@ -4949,7 +4949,7 @@ async fn run_session(session: Session) {
                 // reauth error is the agent's own answer, and the agent may
                 // exit right after sending it, so it still ends the turn below.
                 if res.is_err()
-                    && !matches!(&res, Err(HarnessError::ReauthRequired { .. }))
+                    && !matches!(&res, Err(HarnessError::ReauthRequired { .. } | HarnessError::RunFailed { .. }))
                     && client.is_closed()
                 {
                     break 'main;
@@ -5105,6 +5105,11 @@ async fn run_session(session: Session) {
                 if !interrupted {
                     if let Err(HarnessError::ReauthRequired { provider }) = &res {
                         if !send(&event_tx, AgentEvent::ReauthRequired { provider: *provider }).await {
+                            break 'main;
+                        }
+                        error = None;
+                    } else if let Err(HarnessError::RunFailed { class, message }) = &res {
+                        if !send(&event_tx, AgentEvent::RunFailed { class: *class, message: message.clone() }).await {
                             break 'main;
                         }
                         error = None;
@@ -5360,7 +5365,7 @@ async fn run_session(session: Session) {
                     if let Some(mut fut) = turn.take()
                         && let Ok(res) =
                             tokio::time::timeout(Duration::from_millis(50), &mut fut).await
-                        && (res.is_ok() || matches!(&res, Err(HarnessError::ReauthRequired { .. })))
+                        && (res.is_ok() || matches!(&res, Err(HarnessError::ReauthRequired { .. } | HarnessError::RunFailed { .. })))
                     {
                         let (prev, _next) = rotate(&mut assistant_message_id);
                         let _ = send(
@@ -5374,6 +5379,9 @@ async fn run_session(session: Session) {
                         let (status, mut error) = stop_outcome(&res, interrupted);
                         if !interrupted && let Err(HarnessError::ReauthRequired { provider }) = &res {
                             let _ = send(&event_tx, AgentEvent::ReauthRequired { provider: *provider }).await;
+                            error = None;
+                        } else if !interrupted && let Err(HarnessError::RunFailed { class, message }) = &res {
+                            let _ = send(&event_tx, AgentEvent::RunFailed { class: *class, message: message.clone() }).await;
                             error = None;
                         }
                         trackers.effort.finish_turn();

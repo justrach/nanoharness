@@ -687,6 +687,14 @@ struct EffortDial: View {
     let count: Int
     @Binding var index: Int
     let label: String
+    @State private var landing = HapticLanding.LevelDrag()
+    @State private var dragging = false
+
+    /// How far past the midpoint between two levels, in degrees, a drag goes before the level changes.
+    private static let landingHysteresis: Float = 3
+
+    /// Each level's angle in degrees, as the drag measures it (135 at level 0, clockwise to 405).
+    private var levelAngles: [Float] { (0..<max(count, 0)).map { Float(angle($0).degrees) } }
 
     private func angle(_ i: Int) -> Angle {
         .degrees(135 + Double(i) * (270 / Double(max(count - 1, 1))))
@@ -738,11 +746,18 @@ struct EffortDial: View {
             .gesture(DragGesture(minimumDistance: 0).onChanged { value in
                 var a = atan2(value.location.y - center.y, value.location.x - center.x) * 180 / .pi
                 if a < 135 - 45 { a += 360 }
-                let step = 270 / Double(max(count - 1, 1))
-                let i = Int(((a - 135) / step).rounded())
-                let clamped = max(0, min(count - 1, i))
-                if clamped != index { index = clamped }
-            })
+                let angles = levelAngles
+                if !dragging {
+                    dragging = true
+                    let from = angles.indices.contains(index) ? angles[index] : angles.first ?? 135
+                    landing.begin(at: from, positions: angles, hysteresis: Self.landingHysteresis)
+                    Haptics.prepare()
+                }
+                let landed = landing.drag(to: Float(a), positions: angles, hysteresis: Self.landingHysteresis)
+                let next = max(0, min(count - 1, landing.level ?? index))
+                if next != index { index = next }
+                if landed != nil { Haptics.perform(.levelChange) }
+            }.onEnded { _ in dragging = false })
         }
         .accessibilityElement()
         .accessibilityLabel("Thinking effort")
@@ -763,6 +778,11 @@ struct AutonomyRuler: View {
     @Binding var index: Int
     let count: Int
     private let ticks = 41
+    @State private var landing = HapticLanding.LevelDrag()
+    @State private var dragging = false
+
+    /// How far past the midpoint between two levels, in points, a drag goes before the level changes.
+    private static let landingHysteresis: Float = 4
 
     var body: some View {
         GeometryReader { geo in
@@ -784,10 +804,18 @@ struct AutonomyRuler: View {
             }
             .contentShape(Rectangle())
             .gesture(DragGesture(minimumDistance: 0).onChanged { value in
-                let i = Int((value.location.x / max(width, 1) * CGFloat(count - 1)).rounded())
-                let clamped = max(0, min(count - 1, i))
-                if clamped != index { withAnimation(.snappy) { index = clamped } }
-            })
+                let positions = (0..<max(count, 0)).map { Float(width * CGFloat($0) / CGFloat(max(count - 1, 1))) }
+                if !dragging {
+                    dragging = true
+                    landing.begin(at: Float(pickX), positions: positions, hysteresis: Self.landingHysteresis)
+                    Haptics.prepare()
+                }
+                let landed = landing.drag(to: Float(value.location.x), positions: positions,
+                                          hysteresis: Self.landingHysteresis)
+                let next = max(0, min(count - 1, landing.level ?? index))
+                if next != index { withAnimation(.snappy) { index = next } }
+                if landed != nil { Haptics.perform(.levelChange) }
+            }.onEnded { _ in dragging = false })
         }
         .accessibilityElement()
         .accessibilityLabel("Autonomy")

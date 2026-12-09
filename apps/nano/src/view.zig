@@ -5,6 +5,7 @@
 //! panes side by side (⌘D) or stacked via the panel menu.
 const std = @import("std");
 const nanoui = @import("nanoui");
+const haptic = @import("haptic_drags.zig");
 const ui = nanoui.ui;
 const theme = @import("theme.zig");
 const icons = @import("icons.zig");
@@ -60,6 +61,8 @@ const cluster_w: f32 = 24 * 3 + 8 + 2;
 pub fn view(a: *App, c: *ui.Context) void {
     // Settings › Appearance's Reduce motion before anything reads it.
     @import("view_settings_appearance.zig").applyReduceMotion(c, a);
+    // nanoui's switch follows Settings › Appearance › Haptic feedback.
+    nanoui.haptics.setEnabled(a.settings.get(.haptics_enabled));
     @import("performance.zig").begin(a, c);
     a.markdown_cache.beginFrame();
     a.markdown_stream.beginFrame();
@@ -149,6 +152,7 @@ pub fn view(a: *App, c: *ui.Context) void {
     a.reap();
     @import("app_subagents.zig").settleFrame(a);
     @import("app_browser.zig").settleFrame(a);
+    @import("app_mcp_apps.zig").saveTabs(a);
     @import("app_browser.zig").syncPreviewConsumers(a);
     @import("view_settings_theme_import.zig").settleFrame(a);
     @import("view_settings_devices_updates.zig").settleFrame(a);
@@ -888,13 +892,22 @@ fn divider(c: *ui.Context, a: *App, k: theme.Colors, ix: usize, across: bool, to
                     const sh = a.tabs.layout().?.shares.items;
                     @memcpy(d.start[0..sh.len], sh);
                     a.pane_drag = d;
+                    haptic.beginDivider(&a.haptic);
                 }
                 if (a.pane_drag) |d| if (d.divider == ix) {
                     a.tabs.dragDivider(d, (at - d.origin) / @max(total, 1));
+                    // Near a third or the half it sits there, and the
+                    // trackpad clicks as it arrives (`haptic_drags.zig`).
+                    if (a.tabs.dividerFraction(ix)) |fr| {
+                        const step = haptic.divider(&a.haptic, fr.at, fr.lo, fr.hi, .drag);
+                        if (step.stop) |stop| a.tabs.setDividerFraction(ix, stop);
+                        if (step.play) |p| haptic.fire(a, p);
+                    }
                     c.frameIn(0);
                 };
                 dragging_now = true;
             } else if (dragging) {
+                // A stop it sat on while dragged is where its shares are now.
                 a.tabs.snapDivider(ix);
                 a.pane_drag = null;
                 a.rememberTabs();

@@ -11,7 +11,7 @@ own test against the same file, read from the repository at test time, so no sid
 | `vectors/home-grouping.json` | project and device sections, the Pinned section | `ParityTests.swift` | |
 | `ux-contract.json` | user-visible strings and the queue panel's layout numbers | `ParityTests.swift` | |
 | `vectors/agent-readiness.json` | when an agent counts as brought in (Graff, Claude Code, OpenAI Codex on an online computer), and the download link | `ParityTests.swift` | |
-| `vectors/run-errors.json` | which run errors read as signed out, limit reached or a rejected API key, and their labels and buttons | `ParityTests.swift` | `crates/proto/src/run_errors.rs`, `apps/nano/src/run_errors.zig` |
+| `vectors/run-errors.json` | which run errors read as signed out, limit reached or a rejected API key, and their labels and buttons; which typed agent attempts make a run error class (a stalled response whose automatic retry was refused), and each class's label, summary, Retry and the prompt Retry sends | `ParityTests.swift` | `crates/proto/src/run_errors.rs`, `apps/nano/src/run_errors.zig` |
 | `vectors/restart-notices.json` | which historical error parts are neutral update/restart recovery notices rather than failures | `TranscriptPresentationTests.swift` | `crates/doc/src/restart_note.rs`, `apps/nano/src/run_errors.zig` |
 | `vectors/registry-projection.json` | which registry rows become devices, projects, sessions and pins, with their defaults and order | `ParityTests.swift` (through `WorkspaceStore`) | |
 | `vectors/transcript-decode.json` | how a session doc's messages, parts and queue rows decode, and which ones are dropped | `ParityTests.swift` (through `SessionStore`) | |
@@ -19,6 +19,7 @@ own test against the same file, read from the repository at test time, so no sid
 | `vectors/chat-mode.json` | chat mode's auto tiers (order, names, the older-gateway stand-in), when a chat can start, the model a new chat starts on, and the cost and unavailable notes | `ParityTests.swift` | |
 | `vectors/composer-stop.json` | how long the composer ignores Stop after a question panel gives way to it | `ParityTests.swift` | |
 | `vectors/localhost-pages.json` | which addresses open on the phone as a page its computer renders, and the address that computer's browser opens | `ParityTests.swift` | `crates/engine/src/localhost_view/url_rule.rs` |
+| `vectors/haptic-landings.json` | when a drag has landed on a snap target, a slot or a drop target, so a haptic plays once per landing | `ParityTests.swift` (unit cases the vector can't hold: `HapticLandingTests.swift`) | `apps/nano/src/tests_haptic_drags.zig` (the vendored nanoui rule) |
 | `vectors/presence-rule.json` | what the phone may say about another device's presence, and when that can next change | `ParityTests.swift` | |
 | `vectors/remote-control-gate.json` | when a chat's composer closes because its host has Allow remote control off (#379): the `GetRemoteControl` replies the host sends and how the phone reads them, which answers are trusted and for how long, and the notice's copy | `ParityTests.swift` | `crates/rpc/src/remote_control.rs` (the host's replies and the settings words) |
 | `perf-contract.json` | the operations the performance monitor times, their budgets, and the Performance page copy | `ParityTests.swift` | |

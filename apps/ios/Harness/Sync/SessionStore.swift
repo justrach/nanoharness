@@ -965,7 +965,8 @@ final class SessionStore {
                           resolved: m["resolved"]?.boolValue ?? false)
         case "error":
             return .error(id: id, message: m["message"]?.stringValue ?? "",
-                          reauth: AgentReauthProvider.syncedWireValue(m["reauth"]?.stringValue))
+                          reauth: AgentReauthProvider.syncedWireValue(m["reauth"]?.stringValue),
+                          errorClass: m["errorClass"]?.stringValue.flatMap(RunErrorClass.init(rawValue:)))
         default:
             return nil
         }

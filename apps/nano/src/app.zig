@@ -672,6 +672,8 @@ pub const App = struct {
     peers: std.ArrayList(Peer) = .empty,
     /// A split's divider being dragged.
     pane_drag: ?tabs_mod.Drag = null,
+    /// Each drag's landings, and under test what they would have played.
+    haptic: @import("haptic_drags.zig").Feel = .{},
     /// Each chat's unsent prompt by its id, and "" the new chat's while a
     /// chat shows (app_drafts.zig).
     drafts: std.StringHashMapUnmanaged([]u8) = .empty,
@@ -705,6 +707,8 @@ pub const App = struct {
     updates: @import("view_updates.zig").State = .{},
     /// Failed runs' in-chat ChatGPT reconnects (app_reauth.zig).
     reauth: @import("app_reauth.zig").State,
+    /// Retry under a typed run error's card (app_run_retry.zig).
+    run_retry: @import("app_run_retry.zig").State,
     /// The session footer's Graff worktree action and verdict
     /// (app_graff_worktree.zig).
     graff_worktree: @import("app_graff_worktree.zig").State = .{},
@@ -746,6 +750,7 @@ pub const App = struct {
             .models = .init(gpa),
             .release = .{ .gpa = gpa, .io = io },
             .reauth = .init(gpa),
+            .run_retry = .init(gpa),
             .change_requests = .init(gpa),
             .agent_updates = .init(gpa),
         };
@@ -827,6 +832,7 @@ pub const App = struct {
         a.optimistic.deinit(a.gpa);
         question.deinit(a);
         queue_mod.deinit(a);
+        a.mcp_apps.closing = true;
         a.panels.deinit();
         a.mcp_apps.deinit(a.gpa);
         // Its tabs are gone with it: graff may stop what only they showed.
@@ -861,6 +867,7 @@ pub const App = struct {
         a.harnesses.deinit();
         a.models.deinit();
         a.reauth.deinit();
+        a.run_retry.deinit();
         a.graff_worktree.deinit(a.gpa);
         a.change_requests.deinit();
         a.agent_updates.deinit();
@@ -1066,6 +1073,7 @@ pub const App = struct {
         if (change_requests.tick(a, now)) |t| next = if (next) |n| @min(n, t) else t;
         if (@import("agent_updates.zig").tick(a, now)) |t| next = if (next) |n| @min(n, t) else t;
         if (@import("app_subagents.zig").tick(a, now)) |t| next = if (next) |n| @min(n, t) else t;
+        if (@import("app_mcp_apps.zig").tick(a, now)) |t| next = if (next) |n| @min(n, t) else t;
         if (@import("view_settings_agents.zig").tick(a, now)) |t| next = if (next) |n| @min(n, t) else t;
         if (@import("app_panels.zig").tickFiles(a, now)) |t| next = if (next) |n| @min(n, t) else t;
         if (@import("app_dictation.zig").tick(a, now)) |t| next = if (next) |n| @min(n, t) else t;
@@ -2063,6 +2071,8 @@ pub const App = struct {
                 a.chats_synced = true;
                 a.resort();
                 a.restoreTabs();
+                // The MCP app tabs the last run had open, fetched on first show.
+                @import("app_mcp_apps.zig").restoreTabs(a);
                 // The open chat's agent and folder are known now: list its
                 // models, and fill panels that waited for them.
                 a.ensureModels(a.target().harness);
@@ -2567,50 +2577,37 @@ pub const App = struct {
         var chat_buf: [36]u8 = undefined;
         var message_buf: [36]u8 = undefined;
         const message_id = uuid(a.io, &message_buf);
-        var harness: ?[]const u8 = null;
-        var model: ?[]const u8 = null;
-        var reasoning: ?[]const u8 = null;
-        var orchestrator: ?[]const u8 = null;
-        var service_tier: ?[]const u8 = null;
-        var acp_v2_preview: ?bool = null;
-        var sandbox: []const u8 = "workspace-write";
-        var cwd: []const u8 = "~";
-        var worktree: ?requests.WorktreeSpec = null;
+        // An existing chat's run is `chatRun`'s, as every send into it is.
+        var run: requests.RunRequest = .{ .prompt = prompt, .cwd = "~" };
         const agent_mod = @import("app_agent.zig");
         const chat_id = if (a.selected) |id| blk: {
-            if (a.findChat(id)) |c| {
-                harness = c.harness;
-                model = c.model;
-                reasoning = agent_mod.sendReasoning(a, harness orelse "graff", model, c.reasoning);
-                orchestrator = c.orchestrator;
-                service_tier = agent_mod.sendServiceTier(a, harness orelse "graff", model, c.service_tier);
-                acp_v2_preview = if (c.acp_v2_preview) true else null;
-                sandbox = c.sandbox orelse sandbox;
-                if (c.cwd) |d| cwd = d;
-            }
+            if (a.findChat(id)) |c| run = agent_mod.chatRun(a, c, prompt);
             break :blk id;
         } else blk: {
             const id = uuid(a.io, &chat_buf);
             const space = agent_mod.newChatSpace(a);
-            if (space) |s| cwd = s.path;
+            if (space) |s| run.cwd = s.path;
             // A git project's new chat runs in a fresh worktree unless its
             // own checkout was picked (`CheckoutPlan::NewWorktree`); cwd
             // stays the repo, where an older host runs it.
             if (space) |s| if (s.git and !a.new_checkout_local) {
-                worktree = .{ .repoPath = s.path, .base = a.new_ref orelse "", .spaceId = s.id };
+                run.worktree = .{ .repoPath = s.path, .base = a.new_ref orelse "", .spaceId = s.id };
             };
             const t = agent_mod.target(a);
             const plain = a.new_chat_mode;
-            harness = if (plain) t.harness else a.new_harness;
-            model = if (plain) t.model else a.new_model;
-            reasoning = agent_mod.sendReasoning(a, harness.?, model, a.new_reasoning);
-            orchestrator = if (plain) null else t.orchestrator;
-            service_tier = if (plain) null else t.service_tier;
+            const harness = if (plain) t.harness else a.new_harness;
+            run.harness = harness;
+            run.model = if (plain) t.model else a.new_model;
+            run.reasoning = agent_mod.sendReasoning(a, harness, run.model, a.new_reasoning);
+            run.modelOptions = .{
+                .orchestrator = if (plain) null else t.orchestrator,
+                .serviceTier = if (plain) null else t.service_tier,
+            };
             const config: requests.Config = .{
-                .harness = harness.?,
-                .model = model,
-                .reasoning = reasoning,
-                .modelOptions = .{ .orchestrator = orchestrator, .serviceTier = service_tier },
+                .harness = harness,
+                .model = run.model,
+                .reasoning = run.reasoning,
+                .modelOptions = run.modelOptions,
                 .chatMode = if (plain) true else null,
             };
             // A chat with no project names its device instead.
@@ -2625,17 +2622,8 @@ pub const App = struct {
             a.setNotice("Couldn't prepare the message. Please try again.");
             return a.redraw();
         };
-        a.request(requests.run(chat_id, message_id, .{
-            .prompt = prompt,
-            .promptQuotes = if (prompt_quotes.len == 0) null else prompt_quotes,
-            .harness = harness,
-            .model = model,
-            .reasoning = reasoning,
-            .modelOptions = .{ .orchestrator = orchestrator, .serviceTier = service_tier, .harnessAcpV2Preview = acp_v2_preview },
-            .cwd = cwd,
-            .sandbox = sandbox,
-            .worktree = worktree,
-        }), .of(feedback.Pending, pending, feedback.Pending.onReply));
+        run.promptQuotes = if (prompt_quotes.len == 0) null else prompt_quotes;
+        a.request(requests.run(chat_id, message_id, run), .of(feedback.Pending, pending, feedback.Pending.onReply));
         // Sent: the prompt is no one's draft any more.
         attachments.clear(a);
         quotes.clear(a);

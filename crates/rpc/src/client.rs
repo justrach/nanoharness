@@ -238,16 +238,20 @@ impl RpcClient {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = oneshot::channel();
         self.shared.lock().insert(id, Pending::Call(tx));
+        // A caller that gives up (a deadline, a dropped future) takes its
+        // entry with it: a link kept after a timed-out call must not hold
+        // one entry per reply that never came.
+        let _forget = ForgetCall {
+            shared: &self.shared,
+            id,
+        };
         self.send(ClientFrame {
             id,
             method: Some(method.into()),
             params,
             cancel: false,
         })
-        .await
-        .inspect_err(|_| {
-            self.shared.lock().remove(&id);
-        })?;
+        .await?;
         rx.await.map_err(|_| RpcError::Closed)?
     }
 
@@ -368,6 +372,19 @@ impl RpcClient {
 impl Drop for RpcClient {
     fn drop(&mut self) {
         self.reader.abort();
+    }
+}
+
+/// Removes a unary call's pending entry when the call ends, however it ends
+/// (a reply already removed it; then this is a no-op).
+struct ForgetCall<'a> {
+    shared: &'a Shared,
+    id: u64,
+}
+
+impl Drop for ForgetCall<'_> {
+    fn drop(&mut self) {
+        self.shared.lock().remove(&self.id);
     }
 }
 
@@ -509,4 +526,24 @@ pub async fn connect_ws_with_bearer(
         drop(in_tx);
     });
     Ok(client)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn an_abandoned_call_leaves_no_pending_entry() {
+        let (out, mut sent) = mpsc::channel(8);
+        let (_inbound, inbound_rx) = mpsc::channel(8);
+        let client = RpcClient::new(out, inbound_rx);
+        let call = client.call("Never", serde_json::json!({}));
+        let result = tokio::time::timeout(std::time::Duration::from_secs(1), call).await;
+        assert!(result.is_err(), "nothing answers");
+        assert!(sent.recv().await.is_some(), "the request went out");
+        assert!(
+            client.shared.lock().is_empty(),
+            "the timed-out call left its entry"
+        );
+    }
 }

@@ -37,8 +37,53 @@
     { "message": "not signed in — run `harness login` on this machine first", "expect": null },
     { "message": "chatgpt-new returned 400 (subscription_sharing_unsupported_capability): Unsupported capability: use an API key instead", "expect": null },
     { "message": "Request failed (400): unsupported_capability — check your sign-in method or API key", "expect": null },
+    { "message": "The provider returned an unexpected error. Try again shortly, or switch models with /model. Technical details: api error: Bad Request (code -32603)", "expect": null },
+    { "message": "session/prompt: the response stalled and the retry was rejected (code -32603)", "expect": null },
     { "message": "CodeGraff exited with status 1", "expect": null },
     { "message": "Listening on port 4012", "expect": null },
     { "message": "", "expect": null }
+  ],
+  "classesComment": "A run error the agent typed (JSON-RPC error data on the failed session/prompt) is classified by what happened, never by its prose: the plain-text cases above stay neutral even when they mention a stall. stallRetryRejected means the agent's ordered attempts say a response stream stalled, the agent retried by itself, and the service then rejected the retry (data.attempts, in order, ends with outcome request_rejected after a stream_stalled). Anything else, including a rejection with no stall before it, has no class and keeps the plain Error card. The engine (crates/proto/src/run_errors.rs, RunErrorClass::from_acp) runs wireCases; the desktop (apps/nano/src/run_errors.zig) and the phone (RunErrors.swift) show each class's copy, and both send retryPrompt as a new turn in the same chat when Retry is pressed.",
+  "classes": {
+    "stallRetryRejected": {
+      "label": "Response stalled",
+      "summary": "The response stalled, so it was retried automatically, and the service refused that retry without saying why. The reply and tool results above are kept.",
+      "actionLabel": "Retry",
+      "detailsLabel": "Details",
+      "retryPrompt": "Continue where you left off. The previous turn stopped because the response stalled and the automatic retry was refused."
+    }
+  },
+  "wireCases": [
+    { "data": { "attempts": [{ "outcome": "stream_stalled" }, { "outcome": "request_rejected" }] }, "expect": "stallRetryRejected" },
+    { "data": { "attempts": [{ "outcome": "stream_stalled" }, { "outcome": "stream_stalled" }, { "outcome": "request_rejected", "status": 400 }] }, "expect": "stallRetryRejected" },
+    { "data": { "attempts": [{ "outcome": "succeeded" }, { "outcome": "stream_stalled" }, { "outcome": "request_rejected" }] }, "expect": "stallRetryRejected" },
+    { "data": { "attempts": [{ "outcome": "request_rejected", "status": 400 }] }, "expect": null },
+    { "data": { "attempts": [{ "outcome": "request_rejected" }, { "outcome": "stream_stalled" }] }, "expect": null },
+    { "data": { "attempts": [{ "outcome": "stream_stalled" }] }, "expect": null },
+    { "data": { "attempts": [] }, "expect": null },
+    { "data": { "attempts": ["stream_stalled", "request_rejected"] }, "expect": null },
+    { "data": "the response stalled and the retry was rejected", "expect": null },
+    { "data": null, "expect": null },
+    { "data": { "attempts": [{ "outcome": "request_rejected" }, { "outcome": "stream_stalled" }, { "outcome": "request_rejected" }] }, "expect": "stallRetryRejected" },
+    { "data": { "attempts": [{ "outcome": "stream_stalled" }, { "outcome": "request_rejected" }, { "outcome": "stream_stalled" }] }, "expect": null },
+    { "data": { "attempts": [{ "outcome": "stream_stalled" }, { "outcome": "request_rejected" }, { "outcome": "succeeded" }] }, "expect": null },
+    { "data": { "attempts": [{ "outcome": "stream_stalled" }, { "outcome": "network_reset" }, { "outcome": "request_rejected" }] }, "expect": "stallRetryRejected" },
+    { "data": { "attempts": [{ "outcome": "request_rejected" }, { "outcome": "request_rejected" }] }, "expect": null },
+    { "data": { "attempts": [{ "outcome": "stream_stalled" }, { "outcome": null }, { "outcome": "request_rejected" }] }, "expect": null },
+    { "data": { "attempts": [{ "outcome": "stream_stalled" }, {}, { "outcome": "request_rejected" }] }, "expect": null },
+    { "data": { "attempts": [{ "outcome": "stream_stalled" }, 7, { "outcome": "request_rejected" }] }, "expect": null },
+    { "data": { "attempts": [{ "outcome": ["stream_stalled"] }, { "outcome": "request_rejected" }] }, "expect": null },
+    { "data": { "attempts": [{ "outcome": "stream_stalled" }, { "outcome": { "kind": "request_rejected" } }] }, "expect": null },
+    { "data": { "attempts": [{ "outcome": "STREAM_STALLED" }, { "outcome": "Request_Rejected" }] }, "expect": null },
+    { "data": { "attempts": [{ "outcome": " stream_stalled" }, { "outcome": "request_rejected " }] }, "expect": null },
+    { "data": { "attempts": [{ "status": "stream_stalled" }, { "status": "request_rejected" }] }, "expect": null },
+    { "data": { "attempts": { "0": { "outcome": "stream_stalled" }, "1": { "outcome": "request_rejected" } } }, "expect": null },
+    { "data": { "attempts": "stream_stalled,request_rejected" }, "expect": null },
+    { "data": { "attempts": null }, "expect": null },
+    { "data": { "Attempts": [{ "outcome": "stream_stalled" }, { "outcome": "request_rejected" }] }, "expect": null },
+    { "data": [{ "attempts": [{ "outcome": "stream_stalled" }, { "outcome": "request_rejected" }] }], "expect": null },
+    { "data": { "error": { "attempts": [{ "outcome": "stream_stalled" }, { "outcome": "request_rejected" }] } }, "expect": null },
+    { "data": { "message": "stream_stalled then request_rejected", "outcome": "request_rejected" }, "expect": null },
+    { "data": { "kind": "something_newer", "note": { "deep": [[[{ "outcome": "stream_stalled" }]]] }, "attempts": [{ "outcome": "stream_stalled", "at": 1, "extra": { "a": [1, { "b": null }] } }, { "outcome": "request_rejected", "status": 400, "message": "the retry was rejected" }] }, "expect": "stallRetryRejected" }
   ]
 }

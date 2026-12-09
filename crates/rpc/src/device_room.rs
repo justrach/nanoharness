@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 
 use crate::{RpcClient, RpcError, RpcService, serve_connection};
@@ -605,6 +605,11 @@ async fn handle_host_frame(
 pub struct DeviceLink {
     client: Arc<RpcClient>,
     closed_rx: watch::Receiver<Option<String>>,
+    /// Liveness checks: the pump sends an echo for each and answers it when
+    /// the next frame from the host arrives.
+    liveness_tx: mpsc::Sender<oneshot::Sender<()>>,
+    /// One check after a timed-out call at a time.
+    checking: AtomicBool,
     pump: tokio::task::JoinHandle<()>,
 }
 
@@ -625,6 +630,7 @@ impl DeviceLink {
         let (out_tx, mut out_rx) = mpsc::channel::<String>(256);
         let (in_tx, in_rx) = mpsc::channel::<String>(256);
         let (closed_tx, closed_rx) = watch::channel::<Option<String>>(None);
+        let (liveness_tx, mut liveness_rx) = mpsc::channel::<oneshot::Sender<()>>(8);
 
         let pump = tokio::spawn(async move {
             let transport = harness_sync::socket::pump_with_timing(
@@ -644,6 +650,8 @@ impl DeviceLink {
                 // host has echoed at least once, so old hosts keep working.
                 let mut last_echo = tokio::time::Instant::now();
                 let mut echo_seen = false;
+                // Liveness checks waiting for the next frame from the host.
+                let mut waiting: Vec<oneshot::Sender<()>> = Vec::new();
                 let echo_frame =
                     encode_device_frame(&DeviceFrameHeader::new(ECHO_KIND, ECHO_KIND), &[])
                         .unwrap_or_default();
@@ -687,6 +695,9 @@ impl DeviceLink {
                                         // An RPC frame from the host proves the
                                         // whole path just as well as an echo.
                                         last_echo = tokio::time::Instant::now();
+                                        for check in waiting.drain(..) {
+                                            let _ = check.send(());
+                                        }
                                         let text = String::from_utf8_lossy(&payload).into_owned();
                                         if in_tx.send(text).await.is_err() {
                                             break "client dropped".to_string();
@@ -695,6 +706,9 @@ impl DeviceLink {
                                     Ok((header, _)) if header.k == ECHO_KIND => {
                                         last_echo = tokio::time::Instant::now();
                                         echo_seen = true;
+                                        for check in waiting.drain(..) {
+                                            let _ = check.send(());
+                                        }
                                     }
                                     Ok(_) => {}
                                     Err(err) => {
@@ -707,6 +721,14 @@ impl DeviceLink {
                             }
                         },
                         _ = ping.tick() => {
+                            if !echo_frame.is_empty()
+                                && wire_tx.send(echo_frame.clone()).await.is_err()
+                            {
+                                break "connection lost".to_string();
+                            }
+                        }
+                        Some(check) = liveness_rx.recv() => {
+                            waiting.push(check);
                             if !echo_frame.is_empty()
                                 && wire_tx.send(echo_frame.clone()).await.is_err()
                             {
@@ -731,7 +753,29 @@ impl DeviceLink {
         Self {
             client: Arc::new(RpcClient::new(out_tx, in_rx)),
             closed_rx,
+            liveness_tx,
+            checking: AtomicBool::new(false),
             pump,
+        }
+    }
+
+    /// End-to-end liveness, now: send an echo and wait up to the echo
+    /// deadline for any frame from the host (an echo or an RPC frame both
+    /// prove the edge↔host leg). False if the link closes first. A host
+    /// that never echoes answers only through RPC frames. The future holds
+    /// no reference to the link, so it never keeps a dropped link alive.
+    pub fn check_alive(&self) -> impl std::future::Future<Output = bool> + Send + 'static {
+        let liveness = self.liveness_tx.clone();
+        let closed = self.is_closed();
+        async move {
+            if closed {
+                return false;
+            }
+            let (answered, answer) = oneshot::channel();
+            let check = async { liveness.send(answered).await.is_ok() && answer.await.is_ok() };
+            tokio::time::timeout(client_echo_deadline(), check)
+                .await
+                .unwrap_or(false)
         }
     }
 
@@ -908,12 +952,126 @@ impl LinkCache {
     /// window should ride over it, not error (user report: refs/folders
     /// "unstable" vs the old app).
     pub async fn client(self: &Arc<Self>, device_id: &str) -> Result<Arc<RpcClient>, RpcError> {
+        self.link(device_id).await.map(|link| link.client())
+    }
+
+    /// One unary call to `device_id`, bounded by `deadline` as a whole: the
+    /// dial and its readiness probe count against it, so a call never waits
+    /// longer than its stated timeout. A call that runs out of time while
+    /// dialing says the device could not be reached (nothing was sent); the
+    /// dial itself carries on and records its outcome for later calls.
+    ///
+    /// A call that runs out of time does not condemn the link. Other calls
+    /// and streams to the device share it, and a slow or lost reply on a
+    /// healthy link is that call's problem alone. The timeout starts an
+    /// echo check instead ([`DeviceLink::check_alive`]); only a link that
+    /// fails it is dropped, so the next call re-dials. A transport error on
+    /// the call (closed link, broken socket) drops the link at once.
+    pub async fn call(
+        self: &Arc<Self>,
+        device_id: &str,
+        method: &str,
+        params: serde_json::Value,
+        deadline: Duration,
+    ) -> Result<serde_json::Value, RpcError> {
+        let until = tokio::time::Instant::now() + deadline;
+        let timed_out = || {
+            RpcError::Transport(format!(
+                "no reply from device {device_id} for {method} within {}s",
+                deadline.as_secs()
+            ))
+        };
+        let link = match self.cached(device_id) {
+            Some(link) if !self.revoked.load(Ordering::Acquire) => link,
+            _ => {
+                // The dial sequence runs in its own task and finishes even
+                // if this caller gives up: a link it brings up is cached
+                // for the next call, and a failed sequence still feeds the
+                // backoff, so later calls fail fast instead of each
+                // spending its whole deadline dialing again.
+                let dial = tokio::spawn({
+                    let cache = self.clone();
+                    let device_id = device_id.to_string();
+                    async move { cache.link(&device_id).await }
+                });
+                match tokio::time::timeout_at(until, dial).await {
+                    Ok(Ok(dialed)) => dialed?,
+                    Ok(Err(failed)) => {
+                        return Err(RpcError::Transport(format!(
+                            "peer {device_id}: dial failed: {failed}"
+                        )));
+                    }
+                    Err(_) => {
+                        return Err(RpcError::Transport(format!(
+                            "could not reach device {device_id} within {deadline:?} \
+                             ({method} was not sent)"
+                        )));
+                    }
+                }
+            }
+        };
+        let client = link.client();
+        match tokio::time::timeout_at(until, client.call(method, params)).await {
+            Ok(Ok(value)) => Ok(value),
+            Ok(Err(err)) => {
+                if matches!(err, RpcError::Closed | RpcError::Transport(_)) {
+                    self.evict(device_id, &link);
+                }
+                Err(err)
+            }
+            Err(_) => {
+                // The remote may still finish the work; the caller gets a
+                // retryable failure instead of hanging (the "Sending…"
+                // wedge, 2026-08-18).
+                self.check_after_timeout(device_id, &link);
+                Err(timed_out())
+            }
+        }
+    }
+
+    /// After a timed-out call: keep the link if the host still echoes, drop
+    /// it if not (a zombie path the relay's auto-pong hides, ws3 incident).
+    fn check_after_timeout(self: &Arc<Self>, device_id: &str, link: &Arc<DeviceLink>) {
+        if link.checking.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let alive = link.check_alive();
+        let cache = Arc::downgrade(self);
+        let weak = Arc::downgrade(link);
+        let device_id = device_id.to_string();
+        tokio::spawn(async move {
+            let alive = alive.await;
+            let Some(link) = weak.upgrade() else { return };
+            link.checking.store(false, Ordering::Release);
+            if alive {
+                tracing::debug!(device = %device_id, "peer: link answered after a timed-out call; keeping it");
+                return;
+            }
+            tracing::warn!(device = %device_id, "peer: no echo after a timed-out call; dropping the link");
+            if let Some(cache) = cache.upgrade() {
+                cache.evict(&device_id, &link);
+            }
+        });
+    }
+
+    /// Drop `link` from the cache if it is still the cached one.
+    fn evict(&self, device_id: &str, link: &Arc<DeviceLink>) {
+        let mut links = lock(&self.links);
+        if links
+            .get(device_id)
+            .is_some_and(|cached| Arc::ptr_eq(cached, link))
+        {
+            links.remove(device_id);
+        }
+    }
+
+    async fn link(self: &Arc<Self>, device_id: &str) -> Result<Arc<DeviceLink>, RpcError> {
         if self.revoked.load(Ordering::Acquire) {
             return Err(RpcError::Transport("not signed in".into()));
         }
         // Fast path outside any lock.
         if let Some(link) = self.cached(device_id) {
-            return Ok(link.client());
+            return Ok(link);
         }
         // Registry-dark gate: a device with no recent presence is not worth a
         // dial (let alone the 3-attempt sequence) — fail fast with zero
@@ -938,7 +1096,7 @@ impl LinkCache {
         let _guard = dial_lock.lock().await;
         // Re-check under the per-device lock: a concurrent dial may have won.
         if let Some(link) = self.cached(device_id) {
-            return Ok(link.client());
+            return Ok(link);
         }
         if let Some(message) = self.cooling(device_id) {
             return Err(RpcError::Transport(message));
@@ -959,7 +1117,7 @@ impl LinkCache {
                     drop(links);
                     self.spawn_evictor(device_id.to_string(), &link);
                     tracing::info!(device = %device_id, "peer: connected via device room");
-                    return Ok(link.client());
+                    return Ok(link);
                 }
                 Err(err) => {
                     tracing::debug!(device = %device_id, attempt, error = %err, "peer: dial attempt failed");

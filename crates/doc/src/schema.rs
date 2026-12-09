@@ -113,6 +113,9 @@ struct DocPartJson {
     message: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     reauth: Option<String>,
+    /// An error part's typed class (`RunErrorClass`, additive).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    error_class: Option<String>,
     /// Tool output summary (additive — absent on old rows and old writers;
     /// pre-strip writers stored up to 4KB of capped output here).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -281,11 +284,13 @@ fn to_doc_part(part: &MessagePart) -> Result<DocPartJson, DocError> {
             id,
             message,
             reauth,
+            error_class,
         } => DocPartJson {
             id: id.clone(),
             kind: "error".into(),
             message: Some(message.clone()),
             reauth: reauth.map(|provider| provider.as_str().to_owned()),
+            error_class: error_class.map(|class| class.as_str().to_owned()),
             ..Default::default()
         },
     })
@@ -417,6 +422,10 @@ fn from_doc_part(p: DocPartJson) -> MessagePart {
             reauth: p
                 .reauth
                 .and_then(|provider| serde_json::from_value(serde_json::json!(provider)).ok()),
+            error_class: p
+                .error_class
+                .as_deref()
+                .and_then(harness_proto::run_errors::RunErrorClass::parse),
         },
         "reasoning" => MessagePart::Reasoning {
             id: p.id,
@@ -455,6 +464,7 @@ fn image_part(
             id,
             message: "Generated image unavailable".into(),
             reauth: None,
+            error_class: None,
         },
     }
 }
@@ -1031,6 +1041,7 @@ impl SessionDoc {
                     id: part_id.to_string(),
                     message: message.to_string(),
                     reauth: None,
+                    error_class: None,
                 },
             )?;
             self.doc.commit();
@@ -1258,6 +1269,9 @@ fn push_part(parts: &LoroList, part: &MessagePart) -> Result<(), DocError> {
     }
     if let Some(reauth) = &doc_part.reauth {
         map.insert("reauth", reauth.as_str())?;
+    }
+    if let Some(class) = &doc_part.error_class {
+        map.insert("errorClass", class.as_str())?;
     }
     if let Some(output) = &doc_part.output {
         map.insert("output", output.as_str())?;
@@ -1514,6 +1528,10 @@ fn salvage_part(part: &serde_json::Value, entry_id: &str, ix: usize) -> Option<M
             reauth: obj
                 .get("reauth")
                 .and_then(|value| serde_json::from_value(value.clone()).ok()),
+            error_class: obj
+                .get("errorClass")
+                .and_then(|value| value.as_str())
+                .and_then(harness_proto::run_errors::RunErrorClass::parse),
         });
     }
     None
@@ -1879,6 +1897,9 @@ fn update_part_fields(map: &LoroMap, part: &MessagePart) -> Result<(), DocError>
     if let Some(reauth) = &doc_part.reauth {
         map.insert("reauth", reauth.as_str())?;
     }
+    if let Some(class) = &doc_part.error_class {
+        map.insert("errorClass", class.as_str())?;
+    }
     if let Some(output) = &doc_part.output {
         map.insert("output", output.as_str())?;
     }
@@ -2082,6 +2103,130 @@ mod tests {
             .unwrap(),
         );
         assert!(matches!(unknown, MessagePart::Error { reauth: None, .. }));
+    }
+
+    #[test]
+    fn a_typed_run_failure_keeps_its_class_through_the_fold_and_sync() {
+        use harness_proto::run_errors::RunErrorClass;
+        let mut parts = Vec::new();
+        fold_event_into_parts(
+            &mut parts,
+            &AgentEvent::RunFailed {
+                class: RunErrorClass::StallRetryRejected,
+                message: "The provider returned an unexpected error. (code -32603)".into(),
+            },
+        );
+        fold_event_into_parts(
+            &mut parts,
+            &AgentEvent::Done {
+                status: harness_proto::DoneStatus::Errored,
+                result: None,
+                error: None,
+                session_id: None,
+            },
+        );
+        assert_eq!(parts.len(), 1, "{parts:?}");
+        assert!(matches!(
+            &parts[0],
+            MessagePart::Error {
+                error_class: Some(RunErrorClass::StallRetryRejected),
+                reauth: None,
+                ..
+            }
+        ));
+        let doc = SessionDoc::init("host").unwrap();
+        doc.push_message(&SessionMessageEntry {
+            id: "stalled".into(),
+            role: MessageRole::Assistant,
+            parts: parts.clone(),
+            created_at: 1,
+            device_id: "host".into(),
+            status: Some(MessageStatus::Complete),
+            continuation_of: None,
+            duration_ms: None,
+            prompt_quotes: Vec::new(),
+        })
+        .unwrap();
+        let peer = SessionDoc::init("viewer").unwrap();
+        peer.doc().import(&doc.export_snapshot().unwrap()).unwrap();
+        assert_eq!(peer.read_entries().unwrap()[0].parts, parts);
+        // What clients read: the class by name beside the agent's own text.
+        let json = serde_json::to_value(&parts[0]).unwrap();
+        assert_eq!(json["errorClass"], "stallRetryRejected");
+        // A class this build doesn't know, from a newer writer, is none.
+        for part in [
+            serde_json::json!({"kind":"error","id":"n","message":"m","errorClass":"somethingNewer"}),
+            serde_json::json!({"kind":"error","id":"o","message":"m"}),
+        ] {
+            let read: MessagePart = serde_json::from_value(part.clone()).unwrap();
+            assert!(
+                matches!(
+                    read,
+                    MessagePart::Error {
+                        error_class: None,
+                        ..
+                    }
+                ),
+                "{part}"
+            );
+            assert!(matches!(
+                from_doc_part(serde_json::from_value(part).unwrap()),
+                MessagePart::Error {
+                    error_class: None,
+                    ..
+                }
+            ));
+        }
+    }
+
+    /// The shared decode vector's error parts read the same class here as on
+    /// the phone (`ParityTests.testSessionDocsDecodeTheSameWay`) and the
+    /// desktop (`transcript.zig`): a known name only, never from a non-error
+    /// part, a non-string or a different spelling, and the part still loads.
+    #[test]
+    fn error_parts_in_the_shared_decode_vector_read_the_same_class() {
+        let vector: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../apps/parity/vectors/transcript-decode.json"
+        ))
+        .unwrap();
+        let mut checked = 0;
+        for case in vector["cases"].as_array().unwrap() {
+            let expected: Vec<&str> = case["entries"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .flat_map(|e| e["parts"].as_array().unwrap())
+                .filter_map(|p| p.as_str())
+                .collect();
+            for message in case["messages"].as_array().unwrap() {
+                let Ok(entry) = entry_from_json(message.clone()) else {
+                    continue;
+                };
+                for part in &entry.parts {
+                    let MessagePart::Error {
+                        id, error_class, ..
+                    } = part
+                    else {
+                        continue;
+                    };
+                    let Some(line) = expected
+                        .iter()
+                        .find(|l| l.starts_with(&format!("error {id} ")))
+                    else {
+                        continue;
+                    };
+                    let want = line.rsplit_once(" class=").map(|(_, class)| class);
+                    assert_eq!(
+                        error_class.map(|c| c.as_str()),
+                        want,
+                        "{}: {line}",
+                        case["name"]
+                    );
+                    checked += 1;
+                }
+            }
+        }
+        assert!(checked >= 8, "only {checked} error parts checked");
     }
 
     #[test]
