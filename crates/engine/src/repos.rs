@@ -1048,21 +1048,11 @@ impl Repos {
 
         if should_fetch {
             let url = format!("https://api.github.com/repos/{owner}/{repo}/commits");
-            let mut request = self.inner.http().get(url).query(&[
+            let request = self.inner.http().get(url).query(&[
                 ("per_page", per_page.to_string()),
                 ("page", page.to_string()),
             ]);
-            if let Some(token) = std::env::var("GITHUB_TOKEN")
-                .ok()
-                .filter(|token| !token.is_empty())
-                .or_else(|| {
-                    std::env::var("GH_TOKEN")
-                        .ok()
-                        .filter(|token| !token.is_empty())
-                })
-            {
-                request = request.bearer_auth(token);
-            }
+            let request = github_avatar_request_auth(request, |name| std::env::var(name).ok());
 
             let rows = match request.send().await {
                 Ok(response) if response.status().is_success() => {
@@ -2763,6 +2753,19 @@ fn bounded_field(value: &str, max_chars: usize) -> String {
     value.chars().take(max_chars).collect()
 }
 
+fn github_avatar_request_auth(
+    request: reqwest::RequestBuilder,
+    lookup: impl Fn(&str) -> Option<String>,
+) -> reqwest::RequestBuilder {
+    let token = lookup("GITHUB_TOKEN")
+        .filter(|token| !token.is_empty())
+        .or_else(|| lookup("GH_TOKEN").filter(|token| !token.is_empty()));
+    match token {
+        Some(token) => request.bearer_auth(token),
+        None => request,
+    }
+}
+
 #[derive(serde::Deserialize)]
 struct GitHubCommitAvatar {
     sha: String,
@@ -2992,6 +2995,46 @@ mod tests {
         assert_eq!(expand_home("~/proj"), home.join("proj").to_string_lossy());
         assert_eq!(expand_home("/abs/path"), "/abs/path");
         assert_eq!(expand_home("~nope"), "~nope");
+    }
+
+    #[test]
+    fn github_credential_diagnostics_avatar_bearer_matches_gh_precedence() {
+        const GH: &str = "fixture-gh";
+        const GITHUB: &str = "fixture-github";
+        // Inspect the actual HTTP request header before sending anything. The
+        // expected order is from gh's environment documentation, not a lookup
+        // of the machine's environment or gh login.
+        let client = reqwest::Client::new();
+        for (gh, github, expected) in [
+            (None, None, None),
+            (Some(""), Some(""), None),
+            (None, Some(GITHUB), Some("Bearer fixture-github")),
+            (Some(""), Some(GITHUB), Some("Bearer fixture-github")),
+            (Some(GH), None, Some("Bearer fixture-gh")),
+            (Some(GH), Some(""), Some("Bearer fixture-gh")),
+            (Some(GH), Some(GITHUB), Some("Bearer fixture-gh")),
+        ] {
+            let request = github_avatar_request_auth(
+                client.get("https://api.github.com/repos/example/project/commits"),
+                |key| match key {
+                    "GH_TOKEN" => gh.map(str::to_owned),
+                    "GITHUB_TOKEN" => github.map(str::to_owned),
+                    _ => panic!("unexpected credential lookup"),
+                },
+            )
+            .build()
+            .unwrap();
+            let actual = request
+                .headers()
+                .get(reqwest::header::AUTHORIZATION)
+                .map(|header| header.to_str().unwrap());
+            assert!(
+                actual == expected,
+                "avatar request did not use gh's bearer selection (GH_TOKEN present: {}, GITHUB_TOKEN present: {})",
+                gh.is_some(),
+                github.is_some(),
+            );
+        }
     }
 
     #[test]

@@ -700,6 +700,92 @@ async fn github_repository_provider_errors_are_fixed_and_redacted() {
 }
 
 #[tokio::test]
+async fn github_credential_diagnostics_bridge_names_selected_source_on_access_denial() {
+    const CHILD: &str = "HARNESS_TEST_377_BRIDGE_CREDENTIAL_CHILD";
+    const FAKE_GH: &str = "fixture-gh-selected";
+    const FAKE_GITHUB: &str = "fixture-github-shadowed";
+    const PRIVATE_DETAILS: &str = "fixture-provider-private-details";
+    if std::env::var_os(CHILD).is_none() {
+        // Inject credentials only in a fresh test process; do not read or
+        // mutate the parallel test runner's environment or use a real gh login.
+        let module = module_path!().split_once("::").unwrap().1;
+        let test = format!(
+            "{module}::github_credential_diagnostics_bridge_names_selected_source_on_access_denial"
+        );
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &test, "--nocapture"])
+            .env_clear()
+            .env(CHILD, "1")
+            .env("GH_TOKEN", FAKE_GH)
+            .env("GITHUB_TOKEN", FAKE_GITHUB)
+            .output()
+            .unwrap();
+        assert!(
+            child.status.success() && String::from_utf8_lossy(&child.stdout).contains("1 passed"),
+            "isolated test failed:\n{}\n{}",
+            String::from_utf8_lossy(&child.stdout),
+            String::from_utf8_lossy(&child.stderr),
+        );
+        return;
+    }
+
+    // Simulate `gh api --include` failing on a legitimate linked read. The
+    // two identities must not be confused in the user-facing RPC diagnostic.
+    let runner = Runner::with(vec![]);
+    let checkout_remote = Some("git@github.com:example/project.git");
+    runner.git("/synthetic/checkout", checkout_remote);
+    runner.outputs.lock().unwrap().push_back(Ok(ProcessOutput {
+        success: false,
+        stdout: format!(
+            "HTTP/2.0 403 Forbidden\r\n\r\n{{\"message\":\"Resource not accessible by integration: {PRIVATE_DETAILS}\"}}"
+        )
+        .into_bytes(),
+        stderr: format!(
+            "gh: Resource not accessible by integration (HTTP 403)\n{FAKE_GH} {FAKE_GITHUB} {PRIVATE_DETAILS}"
+        )
+        .into_bytes(),
+        stdout_truncated: false,
+    }));
+    runner.git("/synthetic/checkout", checkout_remote);
+    let result = browse_with_context(
+        &Browser::new(runner.clone()),
+        &linked_params(Kind::Pulls),
+        || std::future::ready(Ok(identity())),
+    )
+    .await;
+
+    let calls = runner.calls.lock().unwrap();
+    let gh_calls: Vec<_> = calls.iter().filter(|call| call.program == "gh").collect();
+    assert_eq!(gh_calls.len(), 1, "a denial must not switch credentials");
+    assert!(gh_calls[0].args.iter().any(|arg| arg == "GET"));
+    let Err(RpcError::Failed(message)) = result else {
+        panic!("a denied read must return an RPC diagnostic, not an empty page");
+    };
+    for private in [FAKE_GH, FAKE_GITHUB, PRIVATE_DETAILS] {
+        assert!(!message.contains(private), "diagnostic leaked fixture data");
+    }
+    assert!(
+        message.contains("GH_TOKEN"),
+        "missing selected credential source: {message}"
+    );
+    let message = message.to_ascii_lowercase();
+    assert!(message.contains("other-owner/linked.repo"));
+    assert!(!message.contains("example/project"));
+    assert!(message.contains("access") || message.contains("denied"));
+    for guess in [
+        "scope",
+        "installation",
+        "different repo",
+        "not authenticated",
+    ] {
+        assert!(
+            !message.contains(guess),
+            "unsupported explanation: {message}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn github_repository_rechecks_context_after_provider_and_fences_next_page() {
     let runner = Runner::with(vec![]);
     runner.git(
