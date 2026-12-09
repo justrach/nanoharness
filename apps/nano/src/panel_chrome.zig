@@ -87,7 +87,121 @@ pub const Frame = struct {
     strip: bool = false,
     /// Derived each frame, never persisted as the user's expand/zoom choice.
     compact_host: bool = false,
+    /// Bit `i` set: split pane `i` has yielded its room to GitHub and is a
+    /// rail (`yielded_pane_w`) until the window has room or it takes focus.
+    /// Derived each frame like `compact_host`; the split's shares never change.
+    yielded: u32 = 0,
 };
+
+/// A chat pane beside GitHub keeps at least this width: the narrowest pane a
+/// split may make (`top_bar_rules.min_pane_w`).
+pub const pane_min_w: f32 = 200;
+/// A pane that yields its room to GitHub stays in its place as a rail this
+/// wide: its header slot at its narrowest (`slot_min`), and a body that brings
+/// the pane back when clicked.
+pub const yielded_pane_w: f32 = slot_min;
+
+/// How GitHub shares a row with a split's panes (#396).
+pub const GithubRow = struct {
+    host_width: f32,
+    /// Bit `i` set: pane `i` is a rail.
+    yielded: u32 = 0,
+    /// Not even GitHub's own pane (and the focused one) fit beside GitHub at
+    /// their minimums: one focused outlet, every pane still named in the strip.
+    outlet: bool = false,
+};
+
+/// `available` is the row's room less the gaps between its columns; `panes`
+/// the chats across it; `others` columns that never yield (Files), each kept
+/// at `pane_min_w`; `parent` the pane GitHub sits beside; `focus` the pane
+/// with the composer; `share_host` what the ordinary side-panel share
+/// (`sidePanelShareIn`) gives GitHub; `preferred` its preferred width.
+///
+/// 1. Every pane at `pane_min_w` or more and GitHub at `github_min_width` or
+///    more: all side by side, GitHub at its ordinary share (never under its
+///    minimum, never so wide a pane drops under its own).
+/// 2. Otherwise the panes farthest from GitHub's pane yield to rails, one at a
+///    time, until the rest fit. GitHub's pane and the focused one never yield.
+/// 3. When even those two cannot fit: the focused outlet (`outlet`).
+pub fn githubRow(available: f32, panes: usize, others: usize, parent: usize, focus: usize, share_host: f32, preferred: f32) GithubRow {
+    const n = @max(panes, 1);
+    const fixed = @as(f32, @floatFromInt(others)) * pane_min_w;
+    const all_min = @as(f32, @floatFromInt(n)) * pane_min_w;
+    if (available - github_min_width - fixed >= all_min) {
+        return .{ .host_width = std.math.clamp(share_host, github_min_width, available - fixed - all_min) };
+    }
+    if (n < 2 or n > 32) return .{ .host_width = share_host, .outlet = true };
+    const p = @min(parent, n - 1);
+    const f = if (focus < n) focus else p;
+    // The most panes that fit at `pane_min_w` while the rest are rails.
+    var shown: usize = 0;
+    while (shown < n) : (shown += 1) {
+        const next: f32 = @floatFromInt(shown + 1);
+        const rails: f32 = @floatFromInt(n - shown - 1);
+        if (github_min_width + fixed + next * pane_min_w + rails * yielded_pane_w > available) break;
+    }
+    const need: usize = if (f == p) 1 else 2;
+    if (shown < need) return .{ .host_width = share_host, .outlet = true };
+    var keep: u32 = (@as(u32, 1) << @intCast(p)) | (@as(u32, 1) << @intCast(f));
+    // Then the panes nearest GitHub's, the left one first on a tie.
+    var distance: usize = 1;
+    while (@popCount(keep) < shown and distance < n) : (distance += 1) {
+        if (p >= distance and @popCount(keep) < shown) keep |= @as(u32, 1) << @intCast(p - distance);
+        if (p + distance < n and @popCount(keep) < shown) keep |= @as(u32, 1) << @intCast(p + distance);
+    }
+    const all: u32 = if (n == 32) std.math.maxInt(u32) else (@as(u32, 1) << @intCast(n)) - 1;
+    const yielded = all & ~keep;
+    const rails = @as(f32, @floatFromInt(@popCount(yielded))) * yielded_pane_w;
+    const kept = @as(f32, @floatFromInt(@popCount(keep)));
+    // GitHub takes what the kept panes can spare above `panel_min`, up to its
+    // preferred width; the kept panes share the rest.
+    const spare = available - fixed - rails - kept * panel_min;
+    return .{ .host_width = std.math.clamp(spare, github_min_width, @max(github_min_width, preferred)), .yielded = yielded };
+}
+
+/// `zenFrameWithTop` with GitHub as the side panel beside pane `parent` of a
+/// split focused on pane `focus` (`githubRow` decides who yields).
+pub fn zenGithubFrame(width: f32, height: f32, sidebar: f32, expanded_sidebar: f32, top_inset: f32, chat_panels: usize, horizontal: bool, files: bool, preferred: f32, parent: usize, focus: usize) Frame {
+    var f = zenFrameWithTop(width, height, sidebar, expanded_sidebar, top_inset, chat_panels, horizontal, true, files, preferred);
+    const chats = if (horizontal) @max(chat_panels, 1) else 1;
+    const count = chats + 1 + @intFromBool(files);
+    const room = @max(0, width - sidebar - f.leading - zen_gutter);
+    const available = @max(0, room - zen_gutter * @as(f32, @floatFromInt(count - 1)));
+    const row = githubRow(available, chats, @intFromBool(files), if (horizontal) parent else 0, if (horizontal) focus else 0, f.host_width, preferred);
+    if (row.outlet) {
+        f.compact_host = true;
+        return f;
+    }
+    const rails: usize = @popCount(row.yielded);
+    const shown = chats - rails;
+    const each = @max(0, available - row.host_width - @as(f32, @floatFromInt(rails)) * yielded_pane_w) / @as(f32, @floatFromInt(shown + @intFromBool(files)));
+    f.host_width = row.host_width;
+    f.files_width = if (files) each else 0;
+    f.chat_width = each * @as(f32, @floatFromInt(shown)) + @as(f32, @floatFromInt(rails)) * yielded_pane_w + zen_gutter * @as(f32, @floatFromInt(chats - 1));
+    f.width = @min(room, f.chat_width + f.host_width + f.files_width + zen_gutter * @as(f32, @floatFromInt(count - 1 - (chats - 1))));
+    f.yielded = row.yielded;
+    return f;
+}
+
+/// Each pane's width across a horizontal split `chat_width` wide: its share
+/// (`paneSpanIn`), or with panes yielded to GitHub, a rail for each of them
+/// and the rest shared by the others in their shares' proportion.
+pub fn paneWidth(chat_width: f32, shares: []const f32, ix: usize, yielded: u32, gap: f32) f32 {
+    const n = shares.len;
+    if (yielded == 0 or n > 32) return paneSpanIn(chat_width, shares[ix], n, true, gap);
+    if (yielded & (@as(u32, 1) << @intCast(ix)) != 0) return yielded_pane_w;
+    var sum: f32 = 0;
+    for (shares, 0..) |s, i| {
+        if (yielded & (@as(u32, 1) << @intCast(i)) == 0) sum += s;
+    }
+    const rails = @as(f32, @floatFromInt(@popCount(yielded))) * yielded_pane_w;
+    const room = @max(0, chat_width - gap * @as(f32, @floatFromInt(n -| 1)) - rails);
+    return if (sum > 0) room * shares[ix] / sum else 0;
+}
+
+pub fn yields(yielded: u32, ix: usize) bool {
+    return ix < 32 and yielded & (@as(u32, 1) << @intCast(ix)) != 0;
+}
 
 /// How much of `width` a new side panel gets (`side_panel_share` in
 /// `workspace_panels.rs`): its `preferred` width (`right_pane_width`,

@@ -19,6 +19,8 @@
 //!                {"click": "visible text"}, {"clickAt": [x, y]},
 //!                {"clickPicture": [min_w, min_h]}, // the last raster picture at least that big
 //!                {"openURL": "harness://open/folder?path=%2F…"},
+//!                {"splitWith": "chat id"}, {"focusPane": 0}, {"fullScreen": true},
+//!                {"openGitHubLink": "https://github.com/o/r/issues/1"},
 //!                {"hover": [x, y]}, {"drag": [x1, y1, x2, y2]},
 //!                {"resize": [w, h]}, {"wait": 0.5},
 //!                {"expect": "text"}, {"expectNot": "text"},
@@ -676,6 +678,20 @@ fn workspaceStep(t: *ui.Tester, a: *App, o: json.ObjectMap) !bool {
     } else if (str(o, "paneTab")) |id| {
         a.addChatTab(false);
         a.openChat(id, null);
+    } else if (str(o, "splitWith")) |id| {
+        // ⌘D, then the chat opened in the new pane.
+        a.splitPane(.horizontal);
+        a.openChat(id, null);
+    } else if (o.get("focusPane")) |v| {
+        if (v != .integer or v.integer < 0) return error.BadPane;
+        a.focusPane(@intCast(v.integer));
+    } else if (str(o, "openGitHubLink")) |url| {
+        // A GitHub issue or pull request link clicked in the focused chat.
+        const target = @import("github_link.zig").parse(url) orelse return error.NotAGitHubLink;
+        @import("app_github_repository.zig").openLinked(a, target);
+    } else if (o.get("fullScreen")) |v| {
+        if (v != .bool) return error.BadFullScreen;
+        a.setFullScreen(v.bool);
     } else if (flag(o, "clickMic")) {
         const mic_svg = @import("icons_svg").get("microphone");
         const r = micButtonRect(t, mic_svg) orelse return error.NoMicButton;

@@ -1,0 +1,255 @@
+{
+ "width": 1512,
+ "height": 945,
+ "dark": false,
+ "scale": 1,
+ "lightTheme": "codegraff-light",
+ "darkTheme": "codegraff-dark",
+ "surface": "opaque",
+ "workspaceScope": "local",
+ "devices": [
+  {
+   "id": "dev-syn",
+   "name": "Studio"
+  }
+ ],
+ "spaces": [
+  {
+   "id": "s",
+   "deviceId": "dev-syn",
+   "path": "/synthetic/orchard",
+   "gitDetected": true,
+   "createdAt": "2026-11-01T00:00:00Z"
+  }
+ ],
+ "chats": [
+  {
+   "id": "a",
+   "deviceId": "dev-syn",
+   "title": "Alder planting plan",
+   "cwd": "/synthetic/orchard",
+   "branch": "main",
+   "spaceId": "s",
+   "archived": false,
+   "createdAt": "2026-11-01T00:00:00Z",
+   "lastMessageAt": "2026-11-24T04:00:00Z"
+  },
+  {
+   "id": "b",
+   "deviceId": "dev-syn",
+   "title": "Birch irrigation",
+   "cwd": "/synthetic/orchard",
+   "branch": "main",
+   "spaceId": "s",
+   "archived": false,
+   "createdAt": "2026-11-01T00:00:00Z",
+   "lastMessageAt": "2026-11-24T03:00:00Z"
+  },
+  {
+   "id": "c",
+   "deviceId": "dev-syn",
+   "title": "Cedar fence quote",
+   "cwd": "/synthetic/orchard",
+   "branch": "main",
+   "spaceId": "s",
+   "archived": false,
+   "createdAt": "2026-11-01T00:00:00Z",
+   "lastMessageAt": "2026-11-24T02:00:00Z"
+  },
+  {
+   "id": "d",
+   "deviceId": "dev-syn",
+   "title": "Dogwood pruning",
+   "cwd": "/synthetic/orchard",
+   "branch": "main",
+   "spaceId": "s",
+   "archived": false,
+   "createdAt": "2026-11-01T00:00:00Z",
+   "lastMessageAt": "2026-11-24T01:00:00Z"
+  }
+ ],
+ "open": "a",
+ "transcripts": {
+  "a": [
+   {
+    "id": "u",
+    "role": "user",
+    "parts": [
+     {
+      "id": "p",
+      "kind": "text",
+      "text": "Draft the planting order for the north rows."
+     }
+    ]
+   },
+   {
+    "id": "r",
+    "role": "assistant",
+    "status": "complete",
+    "parts": [
+     {
+      "id": "t",
+      "kind": "text",
+      "text": "Done. See [issue 42](https://github.com/demo/orchard/issues/42) for the open question."
+     }
+    ]
+   }
+  ],
+  "b": [
+   {
+    "id": "u",
+    "role": "user",
+    "parts": [
+     {
+      "id": "p",
+      "kind": "text",
+      "text": "Check the drip schedule against the soil notes."
+     }
+    ]
+   },
+   {
+    "id": "r",
+    "role": "assistant",
+    "status": "complete",
+    "parts": [
+     {
+      "id": "t",
+      "kind": "text",
+      "text": "Done. See [issue 42](https://github.com/demo/orchard/issues/42) for the open question."
+     }
+    ]
+   }
+  ],
+  "c": [
+   {
+    "id": "u",
+    "role": "user",
+    "parts": [
+     {
+      "id": "p",
+      "kind": "text",
+      "text": "Compare the two fence quotes by cost per metre."
+     }
+    ]
+   },
+   {
+    "id": "r",
+    "role": "assistant",
+    "status": "complete",
+    "parts": [
+     {
+      "id": "t",
+      "kind": "text",
+      "text": "Done. See [issue 42](https://github.com/demo/orchard/issues/42) for the open question."
+     }
+    ]
+   }
+  ],
+  "d": [
+   {
+    "id": "u",
+    "role": "user",
+    "parts": [
+     {
+      "id": "p",
+      "kind": "text",
+      "text": "List which shrubs need pruning before spring."
+     }
+    ]
+   },
+   {
+    "id": "r",
+    "role": "assistant",
+    "status": "complete",
+    "parts": [
+     {
+      "id": "t",
+      "kind": "text",
+      "text": "Done. See [issue 42](https://github.com/demo/orchard/issues/42) for the open question."
+     }
+    ]
+   }
+  ]
+ },
+ "replies": {
+  "BrowseCheckoutGitHub": {
+   "$seq": [
+    {
+     "repository": {
+      "key": "github.com/demo/orchard",
+      "host": "github.com",
+      "owner": "demo",
+      "name": "orchard",
+      "url": "https://github.com/demo/orchard"
+     },
+     "kind": "issue",
+     "page": 1,
+     "hasNextPage": false,
+     "detail": {
+      "number": 42,
+      "title": "Pruning schedule skips the east rows",
+      "url": "https://github.com/demo/orchard/issues/42",
+      "state": "open",
+      "author": "demo-author",
+      "createdAt": "2026-11-12",
+      "updatedAt": "2026-11-13",
+      "body": "The weekly pruning schedule leaves out rows 7 to 9.\n\n- Expected: every row appears once a week.\n- Actual: the east rows never appear."
+     }
+    }
+   ]
+  }
+ },
+ "steps": [
+  {
+   "splitWith": "b"
+  },
+  {
+   "splitWith": "c"
+  },
+  {
+   "splitWith": "d"
+  },
+  {
+   "focusPane": 0
+  },
+  {
+   "openGitHubLink": "https://github.com/demo/orchard/issues/42"
+  },
+  {
+   "expect": "Pruning schedule skips the east rows"
+  },
+  {
+   "snap": "window"
+  },
+  {
+   "resize": [
+    1280,
+    800
+   ]
+  },
+  {
+   "snap": "window-1280"
+  },
+  {
+   "resize": [
+    900,
+    700
+   ]
+  },
+  {
+   "snap": "window-900"
+  },
+  {
+   "resize": [
+    1512,
+    945
+   ]
+  },
+  {
+   "fullScreen": true
+  },
+  {
+   "snap": "fullscreen"
+  }
+ ]
+}
