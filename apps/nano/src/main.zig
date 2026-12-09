@@ -72,6 +72,9 @@ pub fn main(init: std.process.Init) !void {
     // The same window size the desktop reopens with, rather than a one-off
     // Nano size that visibly jumps when moving between the two apps.
     try lifecycle.open();
+    // `harness FOLDER` started this process directly (Linux, Windows, a
+    // developer binary): its link, handled as if the OS had delivered it.
+    if (init.environ_map.get("HARNESS_OPEN_ROUTE")) |route| if (route.len > 0) lifecycle.openRoute(route);
     // A chat to open at launch, for checks that render the window offscreen.
     if (init.environ_map.get("HARNESS_NANO_OPEN_CHAT")) |id| a.openChat(id, null);
     // Panels to open with it: "diffs", "files", "git-history", "github".

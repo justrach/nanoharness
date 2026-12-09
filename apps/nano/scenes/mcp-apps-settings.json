@@ -29,7 +29,7 @@
     {"expect": "demo-board"},
     {"expect": "notes-index"},
     {"snap": "settings-mcp"},
-    {"click": "Apps"},
+    {"click": "demo-board"},
     {"wait": 0.6},
     {"expect": "Release board"},
     {"expect": "Share your account with its apps"},

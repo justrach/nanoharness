@@ -45,6 +45,7 @@ pub mod keep_awake;
 pub mod local_import;
 pub mod local_token_usage;
 pub mod localhost_view;
+pub mod mcp_agents;
 pub mod mcp_apps;
 pub mod mcp_propose;
 pub mod mcp_servers;
@@ -413,6 +414,10 @@ impl EngineCore {
             turn_diff.note_turn_start(chat_id, cwd);
         }));
         sessions.set_browse_link(browse_link::BrowseLink::shared(data_dir));
+        sessions.set_mcp_agents(Arc::new(mcp_agents::HandedSets::new(
+            agent_accounts.graff_home(),
+            repos::home_dir(),
+        )));
         let spaces_sync = SpacesSync::start(repos.clone(), workspace.clone(), &device_id);
         Ok(Self {
             sessions,
@@ -669,6 +674,49 @@ impl EngineCore {
             ),
             self.device_id.clone(),
         ))
+    }
+
+    /// The service a per-run agent token reaches (docs/test-plans/mcp-agents.md,
+    /// A6 and A7): minted when a run of an agent other than graff starts,
+    /// handed only to that run's narrow `harness mcp`, acting only for that
+    /// run's chat and only through `ProposeMcpServer`, and gone once the run
+    /// ends. None for any other string.
+    pub fn agent_token_service(
+        &self,
+        token: &str,
+    ) -> Option<std::sync::Arc<dyn harness_rpc::RpcService>> {
+        use harness_rpc::RunTokens as _;
+        self.agent_run_tokens().service(token)
+    }
+
+    /// The live run tokens the IPC listener checks a bearer against.
+    fn agent_run_tokens(&self) -> rpc::AgentRunTokens {
+        rpc::AgentRunTokens::new(
+            self.sessions.clone(),
+            self.rpc_service_arriving(crate::doc_host::Arrival::AgentToken),
+        )
+    }
+
+    /// The local IPC listener's bearers and the services they reach, as the
+    /// engine serves them: the admin token, the engine-wide MCP token (the
+    /// scoped `McpScopedRpc`), and every live run's own token
+    /// ([`Self::agent_token_service`]).
+    pub fn ipc_auth(
+        &self,
+        admin_token: String,
+        admin_service: std::sync::Arc<dyn harness_rpc::RpcService>,
+        mcp_token: String,
+    ) -> harness_rpc::IpcAuth {
+        let mcp_service: std::sync::Arc<dyn harness_rpc::RpcService> = std::sync::Arc::new(
+            rpc::McpScopedRpc::new(self.rpc_service_arriving(crate::doc_host::Arrival::AgentToken)),
+        );
+        harness_rpc::IpcAuth {
+            admin_token,
+            admin_service,
+            mcp_token,
+            mcp_service,
+            run_tokens: Some(std::sync::Arc::new(self.agent_run_tokens())),
+        }
     }
 
     /// Revoke every account-scoped transport before any slower graceful
@@ -1330,11 +1378,6 @@ impl Engine {
             #[cfg(unix)]
             terminals: runtime.core().terminals.clone(),
         });
-        let mcp_service: Arc<dyn RpcService> = Arc::new(rpc::McpScopedRpc::new(
-            runtime
-                .core()
-                .rpc_service_arriving(crate::doc_host::Arrival::AgentToken),
-        ));
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", config.ipc_port)).await?;
         let bound_port = listener.local_addr()?.port();
         let admin_token = new_ipc_token();
@@ -1357,12 +1400,7 @@ impl Engine {
 
         let server = serve_ipc_authenticated_listener(
             listener,
-            harness_rpc::IpcAuth {
-                admin_token,
-                admin_service: service,
-                mcp_token,
-                mcp_service,
-            },
+            runtime.core().ipc_auth(admin_token, service, mcp_token),
         );
         runtime.start_background_services();
         // Bot routines run only while this engine does: it checks them once
@@ -1447,7 +1485,7 @@ pub fn ipc_mcp_token_path(data_dir: &Path, port: u16) -> PathBuf {
     data_dir.join(format!("ipc-mcp-token-{port}"))
 }
 
-fn new_ipc_token() -> String {
+pub(crate) fn new_ipc_token() -> String {
     use rand_core::RngCore;
     let mut bytes = [0u8; 32];
     rand_core::OsRng.fill_bytes(&mut bytes);

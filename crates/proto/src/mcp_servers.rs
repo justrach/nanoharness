@@ -86,6 +86,12 @@ pub struct McpServerRow {
     pub tool_count: usize,
     #[serde(default)]
     pub tools: Vec<McpToolRow>,
+    /// What graff and the ACP agents get of this server, in
+    /// `mcp_agents::SETTINGS_AGENTS`' order: the engine's decisions, which
+    /// Settings words (docs/test-plans/mcp-agents.md, A9). Empty from
+    /// graff itself and from an older engine.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub agents: Vec<crate::mcp_agents::McpAgentDecision>,
 }
 
 fn yes() -> bool {

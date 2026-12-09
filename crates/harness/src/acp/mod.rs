@@ -47,6 +47,7 @@ pub mod graff_extensions;
 pub mod graff_login;
 pub mod graff_mcp;
 pub mod graff_worktree;
+pub mod agent_mcp;
 mod normalize;
 mod preview;
 pub use preview::cancel::PreviewCancelTarget;
@@ -1195,6 +1196,9 @@ pub struct AcpHarness {
     /// Managed local Native Flint loopback server env for graff spawns.
     graff_native_flint: Option<Arc<std::sync::RwLock<Option<NativeFlintEnv>>>>,
     executable: Option<PathBuf>,
+    /// Test seam: the `harness` program the narrow tool server entry runs
+    /// (`harness mcp`) for agents other than graff (mcp-agents A6).
+    mcp_bridge: Option<PathBuf>,
     /// Override of the agent's on-disk sessions root (grok's
     /// `~/.grok/sessions`), where subagent transcripts are tailed from.
     sessions_root: Option<PathBuf>,
@@ -1238,6 +1242,7 @@ impl AcpHarness {
             graff_compact_at: None,
             graff_native_flint: None,
             executable: None,
+            mcp_bridge: None,
             sessions_root: None,
             interrupt_grace: Duration::from_secs(2),
             kill_grace: Duration::from_secs(3),
@@ -1536,6 +1541,15 @@ impl AcpHarness {
     /// Use a fixed agent binary instead of PATH/known-location resolution.
     pub fn with_executable(mut self, path: impl Into<PathBuf>) -> Self {
         self.executable = Some(path.into());
+        self
+    }
+
+    /// Test seam: the `harness` program whose `mcp` subcommand the agents
+    /// other than graff are given as their narrow tool server, instead of
+    /// the one found beside the running app.
+    #[doc(hidden)]
+    pub fn with_mcp_bridge_program(mut self, path: impl Into<PathBuf>) -> Self {
+        self.mcp_bridge = Some(path.into());
         self
     }
 
@@ -2658,6 +2672,13 @@ impl Harness for AcpHarness {
             }
         }
         let (event_tx, event_rx) = mpsc::channel::<Result<AgentEvent, HarnessError>>(256);
+        // mcp-agents: what an agent echoes of a handed value is masked.
+        let handed_secrets =
+            agent_mcp::HandedSecrets::of(&controls.mcp_servers, controls.origin.as_ref());
+        if !handed_secrets.is_empty() {
+            // Masked in the tail itself, before a cut can leave part of one.
+            stderr_tail.hide(handed_secrets.values());
+        }
         let session = Session {
             child,
             scratch,
@@ -2681,6 +2702,8 @@ impl Harness for AcpHarness {
             kill_grace: self.kill_grace,
             handshake_timeout: self.handshake_timeout,
             stderr_tail,
+            mcp_bridge: self.mcp_bridge.clone(),
+            handed_secrets: handed_secrets.clone(),
         };
         if let Some(init) = preview_init {
             tokio::spawn(preview::run(session, init, self.preview_targets.clone()));
@@ -2692,6 +2715,13 @@ impl Harness for AcpHarness {
             rx.recv().await.map(|ev| (ev, rx))
         })
         .boxed();
+        let events = if handed_secrets.is_empty() {
+            events
+        } else {
+            events
+                .map(move |ev| ev.map(|ev| handed_secrets.mask_event(ev)))
+                .boxed()
+        };
         Ok(if self.spec.id == HarnessId::Antigravity {
             system_message::strip_system_message_echoes(events)
         } else {
@@ -2728,6 +2758,10 @@ struct Session {
     kill_grace: Duration,
     handshake_timeout: Duration,
     stderr_tail: crate::StderrTail,
+    /// Test seam: the narrow tool server's program (mcp-agents).
+    mcp_bridge: Option<PathBuf>,
+    /// The values the run was handed, masked in what the agent says back.
+    handed_secrets: agent_mcp::HandedSecrets,
 }
 
 fn graff_draft_subagents_enabled() -> bool {
@@ -3502,9 +3536,9 @@ fn prompt_turn(
     })
 }
 
-/// `session/new`'s `mcpServers`: Harness's own stdio servers (`base`, from
-/// [`harness_mcp_servers`]) and then the run's HTTP servers (the browse
-/// relay), the latter only for an agent that advertised
+/// `session/new`'s `mcpServers`: Harness's own stdio servers (`base`), then
+/// the run's servers in order: a command (`stdio`, which every ACP agent
+/// takes) always, a remote server only for an agent that advertised
 /// `agentCapabilities.mcpCapabilities.http`.
 fn session_mcp_servers(base: Value, init: &Value, servers: &[crate::McpServer]) -> Value {
     let mut all = match base {
@@ -3515,24 +3549,32 @@ fn session_mcp_servers(base: Value, init: &Value, servers: &[crate::McpServer]) 
         .pointer("/agentCapabilities/mcpCapabilities/http")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    if !http {
-        if !servers.is_empty() {
-            tracing::debug!(target: "harness_adapters::acp", "agent takes no HTTP MCP servers; skipping {}", servers.len());
+    let pairs = |list: &[(String, String)]| -> Vec<Value> {
+        list.iter()
+            .map(|(name, value)| json!({ "name": name, "value": value }))
+            .collect()
+    };
+    let mut skipped = 0usize;
+    for server in servers {
+        match &server.command {
+            Some(command) => all.push(json!({
+                "name": server.name,
+                "command": command.program,
+                "args": command.args,
+                "env": pairs(&command.env),
+            })),
+            None if http => all.push(json!({
+                "type": "http",
+                "name": server.name,
+                "url": server.url,
+                "headers": pairs(&server.headers),
+            })),
+            None => skipped += 1,
         }
-        return Value::Array(all);
     }
-    all.extend(servers.iter().map(|server| {
-        json!({
-            "type": "http",
-            "name": server.name,
-            "url": server.url,
-            "headers": server
-                .headers
-                .iter()
-                .map(|(name, value)| json!({ "name": name, "value": value }))
-                .collect::<Vec<_>>(),
-        })
-    }));
+    if skipped > 0 {
+        tracing::debug!(target: "harness_adapters::acp", "agent takes no HTTP MCP servers; skipping {skipped}");
+    }
     Value::Array(all)
 }
 
@@ -3576,7 +3618,9 @@ fn handle_server_request(
             Vec::new()
         }
         _ => {
-            tracing::debug!(target: "harness_adapters::acp", "unhandled server request: {method}");
+            // The method is the agent's own text, which may echo a value
+            // it was handed; this function has no mask, so it isn't logged.
+            tracing::debug!(target: "harness_adapters::acp", "unhandled server request (method not found)");
             client.respond_error(&id, -32601, &format!("unsupported method: {method}"));
             Vec::new()
         }
@@ -4255,6 +4299,8 @@ async fn run_session(session: Session) {
         kill_grace,
         handshake_timeout,
         stderr_tail,
+        mcp_bridge,
+        handed_secrets,
     } = session;
     let ask_permission = asks_permission(&request);
     let RunControls {
@@ -4298,8 +4344,10 @@ async fn run_session(session: Session) {
 
         let session_params = json!({
             "cwd": request.cwd,
-            "mcpServers": session_mcp_servers(
-                harness_mcp_servers(harness, origin.as_ref()),
+            "mcpServers": agent_mcp::session_servers(
+                harness,
+                origin.as_ref(),
+                mcp_bridge.as_deref(),
                 &init,
                 &mcp_servers,
             ),
@@ -4326,6 +4374,7 @@ async fn run_session(session: Session) {
                 }
                 // Other agents retain their missing/foreign-session fallback.
                 Err(e) => {
+                    let e = handed_secrets.mask(&e.to_string());
                     tracing::debug!(
                         target: "harness_adapters::acp",
                         "session/load failed (starting fresh): {e}"
@@ -4592,6 +4641,8 @@ async fn run_session(session: Session) {
                                 requested_model.as_deref().unwrap_or_default()
                             )));
                         }
+                        // The agent's words may echo a handed value.
+                        let e = handed_secrets.mask(&e.to_string());
                         tracing::debug!(
                             target: "harness_adapters::acp",
                             "session/set_config_option {config_id}={payload} rejected (agent default runs): {e}"
@@ -4676,7 +4727,16 @@ async fn run_session(session: Session) {
                     // pipe, then append the crash text; the Done carrying it is
                     // journaled, so the cause survives for later inspection. A
                     // still-live child (the timeout) contributes its stderr tail.
-                    let error = match child.try_wait() {
+                    // Its pipe can close a moment before the exit is
+                    // reapable: give it up to half a second, so a child that
+                    // died says so whichever side noticed first.
+                    let mut exited = child.try_wait();
+                    let deadline = tokio::time::Instant::now() + Duration::from_millis(500);
+                    while matches!(exited, Ok(None)) && tokio::time::Instant::now() < deadline {
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                        exited = child.try_wait();
+                    }
+                    let error = match exited {
                         Ok(Some(status)) => {
                             tokio::time::sleep(Duration::from_millis(200)).await;
                             format!(
@@ -4689,6 +4749,7 @@ async fn run_session(session: Session) {
                             None => e.to_string(),
                         },
                     };
+                    let error = handed_secrets.mask(&error);
                     tracing::warn!(target: "harness_adapters::acp", %error, "agent setup failed");
                     let _ = event_tx
                         .send(Ok(AgentEvent::Done {
@@ -5347,6 +5408,8 @@ async fn run_session(session: Session) {
                         .unwrap_or("injected")
                         .to_owned(),
                     Err(e) => {
+                        // The agent's words may echo a handed value.
+                        let e = handed_secrets.mask(&e.to_string());
                         tracing::debug!(
                             target: "harness_adapters::acp",
                             "_session/steering failed (redelivering): {e}"
@@ -5841,7 +5904,11 @@ async fn run_session(session: Session) {
                 .send(Ok(AgentEvent::Done {
                     status: DoneStatus::Errored,
                     result: None,
-                    error: Some(crate::crash_message(agent_name, status, &stderr_tail)),
+                    error: Some(handed_secrets.mask(&crate::crash_message(
+                        agent_name,
+                        status,
+                        &stderr_tail,
+                    ))),
                     session_id: Some(session_id.clone()),
                 }))
                 .await;
@@ -6568,6 +6635,7 @@ mod tests {
             name: "browse".into(),
             url: "http://127.0.0.1:5/mcp".into(),
             headers: vec![("Authorization".into(), "Bearer t".into())],
+            command: None,
         }];
         let browse = json!({
             "type": "http",

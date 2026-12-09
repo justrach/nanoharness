@@ -110,6 +110,11 @@ pub enum McpProposalReply {
         scope: McpServerScope,
         saved_to: String,
         servers: Vec<McpProposalServer>,
+        /// For an agent Harness hands servers in its frame (not graff): when
+        /// the added servers reach it, or why one doesn't
+        /// (`mcp_agents::reach_words`). Absent otherwise.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reach: Option<String>,
     },
     /// The person said no (Don't add, or Cancel question).
     Declined,

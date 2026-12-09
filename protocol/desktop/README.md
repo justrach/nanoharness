@@ -14,6 +14,7 @@ can drift without a test failing.
 | `mcp-apps.json` | which of an MCP app's tools the engine reports read-only from a server's `tools/list` (`readOnlyAppTools`), and which `tools/call`s the desktop then runs unasked (and the line each leaves), asks about, or refuses | `crates/engine/src/mcp_apps.rs` | `apps/nano/src/app_mcp_apps.zig` |
 | `mcp-add.json` | what a pasted MCP server (a URL, a command line, or JSON) reads as, the masked preview Settings › MCP servers shows before anything is written, what is then written, the notes, and the words of each refusal; and that no secret value reaches a preview, an error or the screen | `crates/proto/tests/mcp_paste_vectors.rs` | `apps/nano/src/tests_ui_mcp_add.zig` |
 | `mcp-propose.json` | an agent's proposal of an MCP server (`propose_mcp_server`): the request the tool sends, the question's words, how the agent's reason is shown, the engine's replies and the tool result each becomes, and the question's `mcpProposal` card with what it draws | `crates/proto/tests/mcp_propose_vectors.rs`, `crates/engine/tests/mcp_propose.rs` | `apps/nano/src/mcp/propose_tests.zig`, `apps/nano/src/tests_ui_mcp_propose.zig` |
+| `mcp-agents.json` | which of the person's MCP servers each agent Harness runs is given (graff reads its files itself; Grok, Devin, Hermes and Antigravity are handed user-level servers; Exo nothing; the rest later), why not where withheld, the words Settings › MCP servers shows per server and for the page, what the propose tool tells an agent after an add, and the narrowed tool server's profile | `crates/proto/tests/mcp_agents_vectors.rs`, `crates/engine/tests/mcp_agents.rs` | `apps/nano/src/mcp_agents_tests.zig`, `apps/nano/src/tests_ui_mcp_agents.zig` |
 | `model-download.json` | how a byte count reads ("12.4 GB", "790.3 MB") in the model download's progress line and its failure messages | `crates/engine/src/model_download_tests.rs` | `apps/nano/src/tests_native_download.zig` |
 | `build-wait.json` | the reserved live-only build-slot waiting record and timestamp validation, and the record naming the command that waits (`harness:build-wait-command`) | `crates/proto/src/build_wait.rs` | `apps/nano/src/app_progress.zig` |
 | `question-outcomes.json` | the host's outcome for a question's answer or Cancel question on the `WatchQueue` frame (`commands`: id, kind, request id, status, the host's reason), the statuses, how many ledger entries the engine looks at, and what the desktop does with each status (wait, keep closed, or give the answer back) | `crates/engine/src/doc_host/input_outcomes.rs` | `apps/nano/src/question_outcome.zig` |
@@ -25,6 +26,7 @@ cargo test -p harness-proto --test desktop_vectors
 cargo test -p harness-proto --lib build_wait
 cargo test -p harness-proto --test mcp_paste_vectors
 cargo test -p harness-proto --test mcp_propose_vectors
+cargo test -p harness-proto --test mcp_agents_vectors
 cargo test -p harness-doc --test desktop_transcript_vectors
 cargo test -p harness-engine --test desktop_requests
 cargo test -p harness-engine --lib desktop_vectors_pin_which_app_tools_are_read_only
