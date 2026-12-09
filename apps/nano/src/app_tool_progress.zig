@@ -1,12 +1,14 @@
 //! Live `WatchToolProgress` stream for the focused chat (`crates/ui/src/state.rs`):
 //! rolling tool output tails, live subagent states (`running` / `completed` /
-//! `failed` / `cancelled`), `harness:build-wait`, and cross-turn `graff/waiting`
-//! background subagents and jobs while a session is parked.
+//! `failed` / `cancelled`), `harness:build-wait` and the command it names
+//! (`harness:build-wait-command`), and cross-turn `graff/waiting` background
+//! subagents and jobs while a session is parked.
 const std = @import("std");
 const App = @import("app.zig").App;
 const Allocator = std.mem.Allocator;
 
 pub const build_wait_tool_id = "harness:build-wait";
+pub const build_wait_command_tool_id = "harness:build-wait-command";
 pub const graff_waiting_tool_id = "harness:graff-waiting";
 
 pub const Item = struct {
@@ -27,6 +29,14 @@ pub const WaitingJob = struct {
     command: []const u8 = "",
 };
 
+/// What waits for the build slot (#266): the earliest waiter's command, and
+/// how many of the run's commands wait. `crates/proto/src/build_wait.rs`
+/// `build_wait_command`; `protocol/desktop/build-wait.json` pins both.
+pub const BuildWaitCommand = struct {
+    command: []const u8,
+    queued: u32 = 1,
+};
+
 pub const Waiting = struct {
     text: []const u8 = "",
     state: []const u8 = "parked",
@@ -40,6 +50,7 @@ pub const State = struct {
     arena: std.heap.ArenaAllocator,
     items: []Item = &.{},
     waiting: ?Waiting = null,
+    build_wait_command: ?BuildWaitCommand = null,
 
     pub fn init(gpa: Allocator) State {
         return .{ .gpa = gpa, .arena = .init(gpa) };
@@ -54,6 +65,7 @@ pub const State = struct {
         s.arena = .init(s.gpa);
         s.items = &.{};
         s.waiting = null;
+        s.build_wait_command = null;
         if (a) |app| app.retireArena(old) else {
             var ar = old;
             ar.deinit();
@@ -77,6 +89,7 @@ pub const State = struct {
 
         var list: std.ArrayList(Item) = .empty;
         var next_waiting: ?Waiting = null;
+        var next_command: ?BuildWaitCommand = null;
 
         for (values.array.items) |raw| {
             if (raw != .object) continue;
@@ -94,18 +107,40 @@ pub const State = struct {
             if (std.mem.eql(u8, dup_id, graff_waiting_tool_id)) {
                 next_waiting = parseWaiting(ar, dup_out, dup_state) catch null;
             }
+            if (next_command == null and std.mem.eql(u8, dup_id, build_wait_command_tool_id)) {
+                next_command = parseBuildWaitCommand(ar, dup_out, dup_state);
+            }
         }
 
         const old = s.arena;
         s.arena = next_arena;
         s.items = list.items;
         s.waiting = next_waiting;
+        s.build_wait_command = next_command;
         if (a) |app| app.retireArena(old) else {
             var old_ar = old;
             old_ar.deinit();
         }
     }
 };
+
+/// A reserved command record in state `waiting` whose output is a JSON object
+/// with a `command` string that is more than ASCII spaces; `queued` is read
+/// when it is an integer from 1 to 2^32 - 1, and is 1 otherwise.
+pub fn parseBuildWaitCommand(ar: Allocator, output: []const u8, state: ?[]const u8) ?BuildWaitCommand {
+    if (!std.mem.eql(u8, state orelse return null, "waiting")) return null;
+    const parsed = std.json.parseFromSliceLeaky(std.json.Value, ar, output, .{}) catch return null;
+    if (parsed != .object) return null;
+    const raw = parsed.object.get("command") orelse return null;
+    if (raw != .string) return null;
+    const command = std.mem.trim(u8, raw.string, " \t\r\n");
+    if (command.len == 0) return null;
+    const queued: u32 = if (parsed.object.get("queued")) |q|
+        (if (q == .integer and q.integer >= 1 and q.integer <= std.math.maxInt(u32)) @intCast(q.integer) else 1)
+    else
+        1;
+    return .{ .command = ar.dupe(u8, command) catch return null, .queued = queued };
+}
 
 fn parseWaiting(ar: Allocator, output: []const u8, state: ?[]const u8) !?Waiting {
     if (state) |st| {

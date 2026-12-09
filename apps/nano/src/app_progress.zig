@@ -107,6 +107,12 @@ pub fn waitingSince(a: *const App, chat: []const u8) ?i64 {
     return null;
 }
 
+/// The command a live build wait names (#266), only while the wait is live.
+pub fn waitingCommand(a: *const App, chat: []const u8) ?@import("app_tool_progress.zig").BuildWaitCommand {
+    if (waitingSince(a, chat) == null) return null;
+    return forChat(a, chat).build_wait_command;
+}
+
 fn wantedChats(a: *const App, out: *[tabs.max_panes]?[]const u8) usize {
     var n: usize = 0;
     if (a.view.settings_open) return 0;
@@ -222,6 +228,19 @@ test "restore waiting protocol uses the same data vectors as the Rust host (#606
             std.debug.print("build-wait vector: {s}\n", .{case.object.get("name").?.string});
             return err;
         };
+        var state: @import("app_tool_progress.zig").State = .init(testing.allocator);
+        defer state.deinit();
+        try state.replace(null, case);
+        const got = state.build_wait_command;
+        if (case.object.get("command")) |want| {
+            errdefer std.debug.print("build-wait command vector: {s}\n", .{case.object.get("name").?.string});
+            try testing.expect(got != null);
+            try testing.expectEqualStrings(want.object.get("command").?.string, got.?.command);
+            try testing.expectEqual(want.object.get("queued").?.integer, @as(i64, got.?.queued));
+        } else {
+            errdefer std.debug.print("build-wait command vector: {s}\n", .{case.object.get("name").?.string});
+            try testing.expect(got == null);
+        }
     }
 }
 

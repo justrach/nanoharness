@@ -55,7 +55,14 @@ impl Harness for WaitingHarness {
         let directory = origin
             .build_wait_dir
             .expect("the engine must supply a private queue-signal directory");
-        if request.prompt == "wait" {
+        if request.prompt == "wait-named" {
+            // As scripts/heavy-build.sh does: the command, then the marker.
+            std::fs::write(
+                directory.join(format!("{}.cmd", std::process::id())),
+                "zig build test -Dtest-filter=synthetic-regression\n",
+            )?;
+        }
+        if request.prompt == "wait" || request.prompt == "wait-named" {
             std::fs::write(
                 directory.join(std::process::id().to_string()),
                 chrono::Utc::now().timestamp().to_string(),
@@ -231,4 +238,102 @@ async fn build_wait_tracks_acquisition_cancellation_and_chat_isolation() {
             .any(|event| matches!(event.event, AgentEvent::ToolProgress { .. })),
         "queue metadata must not enter durable history"
     );
+}
+
+async fn wait_for(
+    rx: &mut watch::Receiver<Vec<ToolProgressItem>>,
+    done: impl Fn(&[ToolProgressItem]) -> bool,
+) {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if done(&rx.borrow()) {
+                return;
+            }
+            rx.changed()
+                .await
+                .expect("queue progress channel stays live");
+        }
+    })
+    .await
+    .expect("queue state must follow the explicit signal promptly");
+}
+
+/// #266: the live status names the command that waits for the slot, from
+/// what the wrapper recorded, not from whichever tool row is newest.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn build_wait_names_the_queued_command() {
+    use harness_proto::build_wait::{BuildWaitCommand, build_wait_command, build_wait_since};
+    let directory = tempfile::tempdir().unwrap();
+    let (started, mut starts) = mpsc::unbounded_channel();
+    let registry = HarnessRegistry::new();
+    registry.register(Arc::new(WaitingHarness { started }));
+    let core = EngineCore::assemble(
+        &directory.path().join("engine"),
+        Arc::new(registry),
+        HarnessId::Mock,
+        None,
+    )
+    .unwrap();
+    core.workspace
+        .create_chat("named-chat", None, Some(&core.device_id), None, None)
+        .unwrap();
+    core.workspace
+        .rename_chat("named-chat", "Synthetic named queue test")
+        .unwrap();
+    let mut progress = core.sessions.watch_tool_progress("named-chat");
+    core.sessions
+        .dispatch(
+            "named-chat",
+            HarnessId::Mock,
+            request(directory.path(), "wait-named"),
+            None,
+        )
+        .await
+        .unwrap();
+    let run = tokio::time::timeout(Duration::from_secs(5), starts.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    // An unrelated tool is live while the build waits; the wait names the
+    // wrapper's command, never this row.
+    run.events
+        .send(Ok(AgentEvent::ToolCall {
+            id: "unrelated-shell".into(),
+            call: harness_proto::ToolCall::Exec {
+                command: "synthetic-check".into(),
+            },
+        }))
+        .unwrap();
+    wait_for(&mut progress, |items| {
+        build_wait_since(items).is_some() && build_wait_command(items).is_some()
+    })
+    .await;
+    assert_eq!(
+        build_wait_command(&progress.borrow()),
+        Some(BuildWaitCommand {
+            command: "zig build test -Dtest-filter=synthetic-regression".into(),
+            queued: 1,
+        })
+    );
+
+    // Acquiring the slot removes the marker, then the command file.
+    let marker = run.directory.join(std::process::id().to_string());
+    std::fs::remove_file(&marker).unwrap();
+    wait_for(&mut progress, |items| {
+        build_wait_since(items).is_none() && build_wait_command(items).is_none()
+    })
+    .await;
+
+    // A wrapper that records no command still reports the wait, unnamed.
+    std::fs::remove_file(run.directory.join(format!("{}.cmd", std::process::id()))).unwrap();
+    std::fs::write(&marker, chrono::Utc::now().timestamp().to_string()).unwrap();
+    wait_for(&mut progress, |items| build_wait_since(items).is_some()).await;
+    assert_eq!(build_wait_command(&progress.borrow()), None);
+
+    core.sessions.interrupt("named-chat").await.unwrap();
+    wait_for(&mut progress, |items| {
+        build_wait_since(items).is_none() && build_wait_command(items).is_none()
+    })
+    .await;
+    core.shutdown().await;
 }

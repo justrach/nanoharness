@@ -75,6 +75,51 @@ test "build wait headline says a local build command is queued, not the turn (#2
     h.a.sessions.items = &.{};
 }
 
+/// Whether one drawn text holds both `a` and `b`.
+fn textHoldsBoth(h: *Harness, a: []const u8, b: []const u8) bool {
+    for (h.t.ctx.nodes.items) |n| switch (n.content) {
+        .text => |tx| if (std.mem.indexOf(u8, tx.str, a) != null and std.mem.indexOf(u8, tx.str, b) != null) return true,
+        else => {},
+    };
+    return false;
+}
+
+test "build wait headline names the queued command, not an unrelated live tool (#266)" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    // The engine names the command the wrapper queued, beside the wait itself.
+    try connect(&h,
+        \\{"WatchToolProgress":{"items":[{"toolId":"harness:build-wait-command","output":"{\"command\":\"zig build test -Dtest-filter=synthetic-regression\",\"queued\":1}","state":"waiting"},{"toolId":"harness:build-wait","output":"123","state":"waiting"}]},"WatchQueue":{"items":[],"pendingPrompts":[]}}
+    );
+    // A non-build turn: a generic shell row and an unrelated concurrent tool
+    // are live while the build waits.
+    const json =
+        \\{"reset":[{"id":"u","role":"user","parts":[{"id":"p","kind":"text","text":"Open a pull request for the synthetic fix."}]},
+        \\ {"id":"r","role":"assistant","status":"streaming","parts":[
+        \\  {"id":"queued","kind":"tool","resolved":false,"call":{"kind":"exec","command":"shell"}},
+        \\  {"id":"other","kind":"tool","resolved":false,"call":{"kind":"exec","command":"synthetic-check"}}]}]}
+    ;
+    const parsed = try std.json.parseFromSlice(std.json.Value, testing.allocator, json, .{});
+    defer parsed.deinit();
+    try h.a.transcript.apply(parsed.value);
+    const now = h.a.nowMs();
+    var sessions = [_]@import("workspace.zig").Session{.{ .chat_id = "a", .status = .working, .started_ms = now - 10_000, .updated_ms = now }};
+    h.a.sessions.items = &sessions;
+    _ = h.a.tick(1);
+    try liveItems(&h);
+    _ = h.a.tick(2);
+    h.t.settle(1);
+    if (std.c.getenv("NANO_BUILD_WAIT_SCREENSHOT")) |path| try h.t.screenshot(std.mem.span(path));
+    try testing.expect(h.t.hasText("Queued for a build slot: zig build test -Dtest-filter=synthetic-regression"));
+    try testing.expect(!h.t.hasText("A local build command is queued"));
+    // The wait is not attributed to whichever tool row is newest.
+    try testing.expect(h.t.containsText("synthetic-check"));
+    try testing.expect(!textHoldsBoth(&h, "synthetic-check", "build slot"));
+    try testing.expect(!textHoldsBoth(&h, "synthetic-check", "synthetic-regression"));
+    h.a.sessions.items = &.{};
+}
+
 test "restore waiting progress subscribes to the real engine stream (#606)" {
     var h: Harness = undefined;
     try h.init(true);

@@ -2172,15 +2172,28 @@ impl Inner {
         }
     }
 
-    fn set_build_wait(&self, chat_id: &str, since: Option<i64>) {
-        match since {
-            Some(since) => {
-                let item = harness_proto::build_wait::build_wait_item(since);
+    fn set_build_wait(&self, chat_id: &str, wait: Option<&crate::build_wait::BuildWait>) {
+        use harness_proto::build_wait::{
+            BUILD_WAIT_COMMAND_TOOL_ID, BUILD_WAIT_TOOL_ID, build_wait_command_item,
+            build_wait_item,
+        };
+        let Some(wait) = wait else {
+            // The wait first, so no client is left with a wait and no command.
+            self.clear_tool_progress(chat_id, Some(BUILD_WAIT_TOOL_ID));
+            self.clear_tool_progress(chat_id, Some(BUILD_WAIT_COMMAND_TOOL_ID));
+            return;
+        };
+        // The command record first, so a client that sees the wait can
+        // already say what waits (#266).
+        match &wait.command {
+            Some(command) => {
+                let item = build_wait_command_item(command, wait.queued);
                 self.set_tool_progress(chat_id, &item.tool_id, &item.output, item.state.as_deref());
             }
-            None => self
-                .clear_tool_progress(chat_id, Some(harness_proto::build_wait::BUILD_WAIT_TOOL_ID)),
+            None => self.clear_tool_progress(chat_id, Some(BUILD_WAIT_COMMAND_TOOL_ID)),
         }
+        let item = build_wait_item(wait.since);
+        self.set_tool_progress(chat_id, &item.tool_id, &item.output, item.state.as_deref());
     }
 
     fn tool_progress_channel(
@@ -3566,14 +3579,14 @@ async fn drive_run(
                 _ = build_wait_poll.tick(), if build_wait.is_some() && idle_since.is_none() => {
                     let working = lock(&inner.statuses).get(&chat_id)
                         .is_some_and(|session| session.status == SessionStatus::Working);
-                    let since = if !interrupted && !model_work_in_flight && working {
-                        build_wait.as_ref().and_then(|monitor| monitor.since(Utc::now().timestamp()))
+                    let wait = if !interrupted && !model_work_in_flight && working {
+                        build_wait.as_ref().and_then(|monitor| monitor.wait(Utc::now().timestamp()))
                     } else {
                         None
                     };
-                    if published_build_wait != since {
-                        inner.set_build_wait(&chat_id, since);
-                        published_build_wait = since;
+                    if published_build_wait != wait {
+                        inner.set_build_wait(&chat_id, wait.as_ref());
+                        published_build_wait = wait;
                     }
                     continue;
                 }
