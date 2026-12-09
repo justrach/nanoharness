@@ -758,6 +758,7 @@ async fn github_credential_diagnostics_bridge_names_selected_source_on_access_de
     const FAKE_GH: &str = "fixture-gh-selected";
     const FAKE_GITHUB: &str = "fixture-github-shadowed";
     const PRIVATE_DETAILS: &str = "fixture-provider-private-details";
+    const PRIVATE_STDERR_FIRST_LINE: &str = "fixture-stderr-réservé";
     if std::env::var_os(CHILD).is_none() {
         // Inject credentials only in a fresh test process; do not read or
         // mutate the parallel test runner's environment or use a real gh login.
@@ -794,7 +795,7 @@ async fn github_credential_diagnostics_bridge_names_selected_source_on_access_de
         )
         .into_bytes(),
         stderr: format!(
-            "gh: Resource not accessible by integration (HTTP 403)\n{FAKE_GH} {FAKE_GITHUB} {PRIVATE_DETAILS}"
+            "gh: Resource not accessible by integration: {PRIVATE_STDERR_FIRST_LINE} (HTTP 403)\n{FAKE_GH} {FAKE_GITHUB} {PRIVATE_DETAILS}"
         )
         .into_bytes(),
         stdout_truncated: false,
@@ -814,7 +815,12 @@ async fn github_credential_diagnostics_bridge_names_selected_source_on_access_de
     let Err(RpcError::Failed(message)) = result else {
         panic!("a denied read must return an RPC diagnostic, not an empty page");
     };
-    for private in [FAKE_GH, FAKE_GITHUB, PRIVATE_DETAILS] {
+    for private in [
+        FAKE_GH,
+        FAKE_GITHUB,
+        PRIVATE_DETAILS,
+        PRIVATE_STDERR_FIRST_LINE,
+    ] {
         assert!(!message.contains(private), "diagnostic leaked fixture data");
     }
     assert!(
@@ -830,6 +836,7 @@ async fn github_credential_diagnostics_bridge_names_selected_source_on_access_de
         "installation",
         "different repo",
         "not authenticated",
+        "write", // A denied GET says nothing about write permissions.
     ] {
         assert!(
             !message.contains(guess),

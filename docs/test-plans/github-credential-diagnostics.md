@@ -69,6 +69,8 @@ can describe their failures without turning them into hard UI errors.
 | GHCD-1 | Enriches a history page with both ambient token variables set (also tests absent, empty and single values) | The direct commit-avatar request uses `gh`'s precedence, sends exactly one selected bearer, or is anonymous when neither nonempty override exists | Engine / synthetic HTTP request (built only, never sent) | `github_credential_diagnostics_avatar_bearer_matches_gh_precedence` |
 | GHCD-2 | Browses a linked repo with both overrides set and fake `gh api --include` returns a recognizable HTTP 403 integration denial | Return a safe access diagnostic with the linked `owner/repo` and `GH_TOKEN` source; no secrets, provider text, guessed scope, false signed-out message, write, or credential fallback | Engine / fake CLI + HTTP response to RPC | `github_credential_diagnostics_bridge_names_selected_source_on_access_denial` |
 | GHCD-3 | Receives a failed `gh api --include` response with a known denial, bare 403, 404, truncated body, 401, or 429 | Classify explicit 403 denials only; preserve distinct authentication and rate-limit failures, and keep ambiguous failures generic | Engine / synthetic HTTP response | `github_credential_diagnostics_distinguishes_denial_from_other_failures` |
+| GHCD-4 | Receives an explicit denial whose first stderr line contains a private non-ASCII marker | The RPC diagnostic omits that first-line detail, not just the later lines and the HTTP body | Engine / fake CLI + HTTP response to RPC | `github_credential_diagnostics_bridge_names_selected_source_on_access_denial` |
+| GHCD-5 | Is denied a read on a linked repository | The diagnostic does not infer that write permission is required or make a claim about write access | Engine / fake CLI + HTTP response to RPC | `github_credential_diagnostics_bridge_names_selected_source_on_access_denial` |
 
 ```sh
 scripts/heavy-build.sh cargo test --offline --locked -p harness-engine --lib github_credential_diagnostics
@@ -83,3 +85,38 @@ The implementation still needs to preserve the existing checkout identity
 fences, privacy gates and no-prompt behavior. This plan doesn't prescribe new
 UI, a new login flow, background diagnostic delivery, or a change to Git
 transport; those were not reproduced or tested here.
+
+## Breaker results at `a4bd59cd`
+
+The original focused suite passed (3/3). Seven mutations were run separately
+and reversed after each run. Five failed the original suite; two survived and
+were killed after strengthening the bridge regression (GHCD-4 and GHCD-5).
+
+| Temporary mutation | Original tests | Evidence |
+|---|---|---|
+| Prefer `GITHUB_TOKEN` to `GH_TOKEN` | Killed | GHCD-1 rejected the bearer; GHCD-2 rejected the source label. |
+| Retry the denied GET with the shadowed token | Killed | GHCD-2's fake runner rejected an unexpected subprocess after the extra GET shifted its response queue. |
+| Append all of `gh` stderr to the access diagnostic | Killed | GHCD-2 caught disclosure of fixture data. |
+| Append just the first line of stderr | Survived | GHCD-4 marked that line as private; rerunning the mutant failed the redaction assertion. |
+| Treat a generic HTTP 403 as access denied | Killed | GHCD-3 expected a generic command failure. |
+| Treat HTTP 404 as access denied | Killed | GHCD-3 expected a generic command failure. |
+| Claim write permission is required after a denied GET | Survived | GHCD-5 rejected the unsupported write-permission explanation on the rerun. |
+
+After reversing the mutants, the focused suite passed 3/3, the strengthened
+bridge test passed 20/20 isolated runs, and the following adjacent suite passed
+26/26 (repository browser, provider classification, default-branch failure and
+loopback avatar cache):
+
+```sh
+scripts/heavy-build.sh cargo test --offline --locked -p harness-engine --lib -- \
+  github_repository::tests:: \
+  source_control::tests::github_cli_uses_exact_arguments_and_checkout_cwd \
+  source_control::tests::authentication_failure_is_classified_without_exposing_stderr \
+  source_control::tests::rate_limit_failure_is_classified \
+  source_control::tests::generic_github_failure_is_classified_without_exposing_stderr \
+  source_control::tests::provider_default_branch_failure_keeps_the_terminal_pull_request \
+  repos::tests::github_avatar_downloads_once_into_the_local_cache
+```
+
+No real credentials or live GitHub requests were used. This pass did not
+exercise real `gh` logins, Git credential helpers, remote writes or app UI.
