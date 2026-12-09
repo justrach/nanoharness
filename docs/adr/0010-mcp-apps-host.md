@@ -17,7 +17,7 @@ Loading external or dynamic app HTML inside the same `WKWebView` context as `nan
 
 2. **Double-sandbox macOS host (`mcp_app_native.zig` + `mcp_app_host.zig`).** Interactive MCP Apps mount in a separate `HarnessNanoMcpAppDelegate` `WKWebView` backed by `WKWebsiteDataStore.nonPersistentDataStore()`:
    - The outer shell loads on `mcp-app://host/<session-id>` via an in-memory `WKURLSchemeHandler` and injects no ambient cookies or storage.
-   - Untrusted MCP App HTML is wrapped in an opaque-origin `<iframe id="mcp-app-frame" sandbox="allow-scripts" srcdoc="...">` with an injected `<meta http-equiv="Content-Security-Policy">` derived strictly from sanitized `_meta.ui.csp` origins (`https://<host>[:port]` or loopback `http://127.0.0.1` / `localhost` only; wildcards, `javascript:`, `file:`, and `data:` navigation rejected).
+   - Untrusted MCP App HTML is wrapped in an opaque-origin `<iframe id="mcp-app-frame" sandbox="allow-scripts" srcdoc="...">` with an injected `<meta http-equiv="Content-Security-Policy">` derived strictly from sanitized `_meta.ui.csp` origins (`https://<host>[:port]` on a public name only, since the amendment below; wildcards, `javascript:`, `file:`, and `data:` navigation rejected).
    - The CSP `<meta>` is the first thing in the app's document (after leading comments and a doctype), so no app script runs before it; the shell's header CSP, which the `srcdoc` frame inherits, holds the same limits on its own and allows frames only for `'self' about:` and the declared `frameDomains`.
    - Only the outer shell receives the narrow `window.webkit.messageHandlers.mcpApp` bridge, and `userContentController:didReceiveScriptMessage:` requires `message.frameInfo.isMainFrame == YES`, filtering inner iframe messages by `event.source === frame.contentWindow` and an explicit JSON-RPC method allowlist (`ui/initialize`, `ui/notifications/initialized`, `ui/notifications/size-changed`, `tools/call`, `ui/update-model-context`, `ui/open-link`, `ui/request-display-mode`, `ui/message`); no other method reaches Zig.
    - The bridge belongs to the app frame's first document. If the frame loads a second one (it navigates or reloads itself), the shell removes it and stops bridging both ways (`host/frame-navigated`). Host messages go to the frame with `'*'` because its origin is opaque and can't be named; detaching keeps them from reaching another document.
@@ -47,3 +47,62 @@ Loading external or dynamic app HTML inside the same `WKWebView` context as `nan
 - Server credentials in `.mcp.json` / `~/.codegraff/mcp.json` never reach WebKit or synced Loro chat documents, and an app's tool payloads stay on the device that ran the tool: opening the app on another device shows it without its initial tool input and result.
 - Editing a server's config while its app is open makes the app's next tool call fail until the app is reopened.
 - Non-macOS targets fail closed cleanly in the native pane without exposing external system-browser privileges to untrusted app HTML.
+
+## Amendment (2026-12): real apps
+
+What a real SEP-1865 app needs, and what it may load and ask for
+([`docs/test-plans/mcp-apps-real-apps.md`](../test-plans/mcp-apps-real-apps.md)).
+Every gate in decisions 1 to 5 still holds; these change or add to them.
+
+1. **Declared origins wait for the person.** A resource's
+   `resourceDomains` now reach `script-src`, `style-src`, `img-src`,
+   `font-src` and `media-src` (as the specification maps them), and the
+   frame's policy adds `object-src 'none'`. An app that declares any origin
+   loads nothing until the person answers (Allow once, Always for this
+   app, Deny); Deny loads it with inline content only. An "Always" is kept
+   per server name, the engine's `serverKey` (a hash of the server's
+   normalized URL), resource and exact origin set. The policy never holds
+   `'self'`, eval or a wildcard, and `base-uri` stays `'none'`.
+2. **Loopback and local names are refused outright (behaviour change).**
+   Decision 2 allowed `http://127.0.0.1` / `localhost` origins. Declared
+   origins are now `https` on public DNS names only: loopback, private,
+   link-local and local-only names and every IP literal are refused, by
+   the engine and again by the desktop, with no consent path. An app that
+   loads assets from a local development server stops loading them. A
+   public name can still resolve to a local address; the web view offers
+   no hook on resolved addresses, so this is a known limit, not a promise.
+3. **Permissions.** The frame's `allow` attribute names only a declared
+   `camera` or `microphone`; listing grants nothing. The app's web view
+   asks the host before each capture (the WKUIDelegate media-capture
+   method), and the host asks the person, only while the app is on screen.
+   Geolocation and clipboard writes are never granted. The camera stays
+   refused until the app bundle declares a camera usage description and
+   entitlement, which this change doesn't add.
+4. **Three new isolation review points.**
+   - *The shell bridges a response.* Only to an id the host itself sent
+     (`ui/resource-teardown`), each once, rebuilt by the shell as a bare
+     result or error: the app's own fields never cross, and a response to
+     any other id is dropped in the shell. The host acts on it only while
+     that teardown is pending.
+   - *Reading an app's colours (A2).* The host runs no script in the app's
+     frame. It samples a small snapshot of the web view (the same API the
+     still image under overlays uses) and paints a surface behind the
+     transparent web view when the app's text wouldn't read on the panel.
+     Running script in an isolated content world was the alternative; a
+     snapshot was chosen because it puts nothing in the app's frame or its
+     process's JavaScript at all, so there is no world, handler or
+     function an app could find, call or confuse, and no host capability
+     to expose. Its cost: colours are inferred from pixels, not read.
+   - *The frame may carry `allow="camera; microphone"`* (above).
+5. **Teardown waits, boundedly.** Closing an initialized app's tab removes
+   the tab at once and keeps its web view (hidden) until the app answers
+   `ui/resource-teardown` or 1000 ms pass. Nothing is sent to an app that
+   never sent `initialized`.
+6. **The rest of the display.** `hostContext` adds `containerDimensions`
+   (fixed: the side panel fills, so `size-changed` stays recorded and
+   ignored), `locale`, `timeZone`, `deviceCapabilities`, `safeAreaInsets`
+   and the call's `toolInfo`; `availableDisplayModes` is what both host and
+   app list (none declared is inline only). While an overlay covers the
+   panel, the web view is hidden (no input reaches it) and a still image
+   shows. App tabs are saved as identifiers only and come back after a
+   restart, fetching on first show. Each tool call opens its own tab.

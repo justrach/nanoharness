@@ -332,11 +332,21 @@ pub enum MessagePart {
         #[serde(default)]
         resolved: bool,
     },
+    #[serde(rename_all = "camelCase")]
     Error {
         id: String,
         message: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reauth: Option<harness_proto::ReauthProvider>,
+        /// What happened, when the agent typed it
+        /// ([`harness_proto::run_errors::RunErrorClass`]); `message` is then
+        /// the agent's own text, shown as detail. An unknown class is none.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "harness_proto::run_errors::lenient_class"
+        )]
+        error_class: Option<harness_proto::run_errors::RunErrorClass>,
     },
 }
 
@@ -713,6 +723,7 @@ pub fn fold_event_into_parts(out: &mut Vec<MessagePart>, event: &AgentEvent) {
                 id,
                 message: message.clone(),
                 reauth: None,
+                error_class: None,
             });
         }
         AgentEvent::ReauthRequired { provider } => {
@@ -732,6 +743,16 @@ pub fn fold_event_into_parts(out: &mut Vec<MessagePart>, event: &AgentEvent) {
                 }
                 .into(),
                 reauth: Some(*provider),
+                error_class: None,
+            });
+        }
+        AgentEvent::RunFailed { class, message } => {
+            let id = format!("e{}", out.len());
+            out.push(MessagePart::Error {
+                id,
+                message: message.clone(),
+                reauth: None,
+                error_class: Some(*class),
             });
         }
         AgentEvent::Done { error, .. } => {
@@ -741,6 +762,7 @@ pub fn fold_event_into_parts(out: &mut Vec<MessagePart>, event: &AgentEvent) {
                     id,
                     message: message.clone(),
                     reauth: None,
+                    error_class: None,
                 });
             }
         }

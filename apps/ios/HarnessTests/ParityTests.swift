@@ -514,6 +514,22 @@ final class ParityTests: XCTestCase {
         }
     }
 
+    /// The typed classes' copy, as the desktop and the engine read it.
+    func testRunErrorClassesReadTheSameAsTheDesktop() throws {
+        let v = try load("vectors/run-errors.json")
+        let classes = try XCTUnwrap(v["classes"] as? [String: [String: String]])
+        XCTAssertEqual(Set(classes.keys), Set(RunErrorClass.allCases.map(\.rawValue)))
+        for (name, copy) in classes {
+            let errorClass = try XCTUnwrap(RunErrorClass(rawValue: name))
+            XCTAssertEqual(errorClass.label, copy["label"], name)
+            XCTAssertEqual(errorClass.summary, copy["summary"], name)
+            XCTAssertEqual(errorClass.actionLabel, copy["actionLabel"], name)
+            XCTAssertEqual(errorClass.detailsLabel, copy["detailsLabel"], name)
+            XCTAssertEqual(errorClass.retryPrompt, copy["retryPrompt"], name)
+        }
+        XCTAssertNil(RunErrorClass(rawValue: "somethingNewer"))
+    }
+
     // MARK: Live sync: registry projection and transcript decoding (Android runs these in crates/mobile)
 
     func testRegistryRowsProjectTheSameWay() throws {
@@ -564,8 +580,8 @@ final class ParityTests: XCTestCase {
             return "tool \(id) \(call.tag) resolved=\(resolved) error=\(isError) fields=\(fields)"
         case .input(let id, let requestId, let questions, let resolved):
             return "input \(id) request=\(requestId) questions=\(questions.count) resolved=\(resolved)"
-        case .error(let id, let message, let reauth):
-            return "error \(id) \(message) reauth=\(reauth?.rawValue ?? "-")"
+        case .error(let id, let message, let reauth, let errorClass):
+            return "error \(id) \(message) reauth=\(reauth?.rawValue ?? "-")" + (errorClass.map { " class=\($0.rawValue)" } ?? "")
         }
     }
 

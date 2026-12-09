@@ -62,7 +62,7 @@ final class AgentReauthenticationTests: XCTestCase {
     func testSyncedErrorsOnlyAllowTheTwoTypedRoutes() throws {
         for raw in [nil, "unknown", "chatgpt", "ChatGPT-new", "codex login", NSNull(), 1,
                     ["provider": "codex"]] as [Any?] {
-            guard case .error(let id, let message, let route) = try errorPart(raw) else {
+            guard case .error(let id, let message, let route, _) = try errorPart(raw) else {
                 return XCTFail("plain error must remain visible")
             }
             XCTAssertEqual(id, "auth-error")
@@ -70,7 +70,7 @@ final class AgentReauthenticationTests: XCTestCase {
             XCTAssertNil(route, "Malformed/unknown metadata must not offer login")
         }
         for provider in [AgentReauthProvider.chatGPTNew, .codex] {
-            guard case .error(_, _, let route) = try errorPart(provider.rawValue) else {
+            guard case .error(_, _, let route, _) = try errorPart(provider.rawValue) else {
                 return XCTFail("typed error")
             }
             XCTAssertEqual(route, provider)
@@ -92,7 +92,7 @@ final class AgentReauthenticationTests: XCTestCase {
                                                  entries: store.entries, pendingSends: [])
             let row = try XCTUnwrap(rows.first)
             XCTAssertEqual(row.id, "reply#auth-error")
-            guard case .errorChip(let message, let route) = row.kind else { return XCTFail("error row") }
+            guard case .errorChip(let message, let route, _) = row.kind else { return XCTFail("error row") }
             XCTAssertEqual(message, "Please sign in")
             XCTAssertEqual(route?.rawValue, ["chatgpt-new", "codex"].contains(raw ?? "") ? raw : nil)
             versions.append(row.version)
@@ -399,6 +399,55 @@ final class AgentReauthenticationTests: XCTestCase {
             row("e3", .errorChip(message: "plain", reauth: nil)),
         ]
         XCTAssertEqual(TranscriptView.earlierReauthRows(rows), ["e1"])
+    }
+
+    /// #397: a typed run error (a stall whose automatic retry was refused) keeps its class through
+    /// the synced part and the row, changes the row's fingerprint, and stops offering Retry once a
+    /// user message follows it. The same text untyped stays a plain error.
+    func testATypedRunErrorKeepsItsClassToTheRow() throws {
+        let config = AppConfig(edgeURL: URL(string: "http://localhost:1")!, mode: .dev,
+                               userId: "test", orgId: "test", deviceId: "phone", deviceName: "Phone",
+                               devBearer: "test@test")
+        let store = SessionStore(chatId: "chat", config: config, offline: true)
+        let detail = "The provider returned an unexpected error. (code -32603)"
+        var versions: [UInt64] = []
+        for errorClass in ["stallRetryRejected", nil, "somethingNewer"] as [String?] {
+            var json: [String: Any] = ["id": "stall", "kind": "error", "message": detail]
+            if let errorClass { json["errorClass"] = errorClass }
+            let part = try XCTUnwrap(SessionStore.partFrom(.fromJSON(json)))
+            store.setEntries([MessageEntry(id: "reply", role: .assistant, parts: [part],
+                                           createdAt: 1, deviceId: "host", status: .complete)])
+            let rows = store.transcriptCache.rows(revision: store.revision,
+                                                 entries: store.entries, pendingSends: [])
+            guard case .errorChip(let message, let route, let kept) = try XCTUnwrap(rows.first).kind else {
+                return XCTFail("error row")
+            }
+            XCTAssertEqual(message, detail)
+            XCTAssertNil(route)
+            XCTAssertEqual(kept, errorClass == "stallRetryRejected" ? .stallRetryRejected : nil)
+            versions.append(try XCTUnwrap(rows.first).version)
+        }
+        XCTAssertNotEqual(versions[0], versions[1])
+        XCTAssertEqual(versions[1], versions[2])
+
+        func row(_ id: String, _ kind: RowKind) -> TranscriptRow {
+            TranscriptRow(id: id, version: 0, turnStart: true, kind: kind, entryId: id)
+        }
+        let rows = [
+            row("s1", .errorChip(message: detail, reauth: nil, errorClass: .stallRetryRejected)),
+            row("u1", .user(text: "carry on")),
+            row("s2", .errorChip(message: detail, reauth: nil, errorClass: .stallRetryRejected)),
+        ]
+        XCTAssertEqual(TranscriptView.earlierReauthRows(rows), ["s1"])
+    }
+
+    /// A part with a typed sign-in route and a class keeps the reconnect card, not the class card
+    /// and its Retry, as the desktop does.
+    func testATypedSignInWinsOverARunErrorClass() {
+        XCTAssertNil(TranscriptView.classCard(reauth: .codex, errorClass: .stallRetryRejected))
+        XCTAssertNil(TranscriptView.classCard(reauth: .chatGPTNew, errorClass: .stallRetryRejected))
+        XCTAssertEqual(TranscriptView.classCard(reauth: nil, errorClass: .stallRetryRejected), .stallRetryRejected)
+        XCTAssertNil(TranscriptView.classCard(reauth: nil, errorClass: nil))
     }
 
     // graff's ChatGPT sign-in finished on the phone (relay-browser).

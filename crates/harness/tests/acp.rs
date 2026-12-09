@@ -194,6 +194,78 @@ async fn reauth_required_preserves_route_through_prompt_dispatch_and_eof() {
     }
 }
 
+/// #397: a turn that replied and ran a tool, then stalled, retried by itself
+/// and had the retry rejected. The typed attempts become one classed failure
+/// (the reply and tool stay); the same failure without them stays a plain
+/// error, with nothing read into its prose.
+#[tokio::test]
+async fn a_stalled_turn_whose_retry_was_rejected_keeps_its_work_and_its_class() {
+    use harness_proto::run_errors::RunErrorClass;
+    let detail =
+        "The provider returned an unexpected error. Technical details: api error: Bad Request";
+    let (typed, _steer, _token) = controls();
+    let events = run_to_end(
+        &AcpHarness::graff().with_executable(fixture_path()),
+        request("scenario:stall-retry-typed"),
+        typed,
+    )
+    .await;
+    assert!(
+        events.contains(&AgentEvent::TextDelta {
+            text: "Reading the file first.".into()
+        }),
+        "{events:?}"
+    );
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::ToolResult { id, is_error: false, .. } if id == "s1")),
+        "{events:?}"
+    );
+    let failed: Vec<_> = events
+        .iter()
+        .filter(|e| matches!(e, AgentEvent::RunFailed { .. }))
+        .collect();
+    assert_eq!(
+        failed,
+        vec![&AgentEvent::RunFailed {
+            class: RunErrorClass::StallRetryRejected,
+            message: format!("{detail} (code -32603)"),
+        }],
+        "{events:?}"
+    );
+    assert_eq!(
+        dones(&events),
+        vec![(DoneStatus::Errored, None)],
+        "{events:?}"
+    );
+    assert!(
+        !events.iter().any(|e| matches!(e, AgentEvent::Error { .. })),
+        "{events:?}"
+    );
+
+    let (legacy, _steer, _token) = controls();
+    let events = run_to_end(
+        &AcpHarness::graff().with_executable(fixture_path()),
+        request("scenario:stall-retry-legacy"),
+        legacy,
+    )
+    .await;
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::RunFailed { .. })),
+        "{events:?}"
+    );
+    let done = dones(&events);
+    assert_eq!(done.len(), 1, "{events:?}");
+    assert_eq!(done[0].0, DoneStatus::Errored);
+    assert!(
+        done[0].1.as_deref().is_some_and(|e| e.contains(detail)),
+        "{done:?}"
+    );
+}
+
 #[tokio::test]
 async fn happy_path_maps_chunks_tools_diffs_plans_and_commands() {
     let (controls, _steer, _token) = controls();

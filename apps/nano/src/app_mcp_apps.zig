@@ -18,6 +18,15 @@
 //!   the model. The text is kept on the session only, never shown as synced.
 //! - The account (`hostContext.account`) goes only to a server the person
 //!   shared it with in Settings → MCP servers.
+//! - An app that declares other origins (`_meta.ui.csp`) loads nothing
+//!   until the person answers: Allow once, Always for this app (kept in
+//!   `a.settings` under `policy.domain_consent_settings_key`, per server,
+//!   server URL, resource and exact set), or Deny (inline content only).
+//! - Camera and microphone, when declared, are asked for each time the
+//!   app's frame wants them, on screen only; geolocation and clipboard
+//!   writes are never granted (docs/test-plans/mcp-apps-real-apps.md Q6).
+//! - A closed app is sent `ui/resource-teardown` and its web view waits
+//!   for the answer, at most `policy.teardown_timeout_ms`.
 const std = @import("std");
 const builtin = @import("builtin");
 const json = std.json;
@@ -30,6 +39,7 @@ const rpc = @import("rpc.zig");
 const requests = @import("requests.zig");
 const theme = @import("theme.zig");
 const host = @import("mcp_app_host.zig");
+const policy = @import("mcp_app_policy.zig");
 const saved = @import("saved_view.zig");
 const McpAppNative = @import("mcp_app_native.zig").McpAppNative;
 
@@ -176,6 +186,254 @@ pub const ServerApps = struct {
     }
 };
 
+/// Where the answer to a permission request goes (`Session.requestPermission`).
+pub const PermissionReply = @import("mcp_app_native.zig").PermissionReply;
+
+/// Sessions whose tab closed and whose app hasn't answered its teardown
+/// yet (A6).
+pub fn tearingDownCount(a: *const App) usize {
+    return a.mcp_apps.tearing_down.items.len;
+}
+
+/// Destroys the closed sessions that answered their teardown or ran out of
+/// time (A6).
+pub fn tickTeardowns(a: *App, now_ms: i64) void {
+    const list = &a.mcp_apps.tearing_down;
+    var i: usize = 0;
+    while (i < list.items.len) {
+        const s = list.items[i];
+        const w = s.teardown orelse {
+            _ = list.orderedRemove(i);
+            s.finalDestroy();
+            continue;
+        };
+        if (w.finished(now_ms, if (s.teardown_answered) w.id else null)) {
+            _ = list.orderedRemove(i);
+            s.finalDestroy();
+            continue;
+        }
+        i += 1;
+    }
+}
+
+/// Per frame of the app's loop: teardowns that finished, panel sizes that
+/// settled, colour probes that are due. The seconds until the next thing
+/// due, if any.
+pub fn tick(a: *App, now: f64) ?f64 {
+    const now_ms = a.nowMs();
+    tickTeardowns(a, now_ms);
+    var next_ms: ?i64 = null;
+    const soonest = struct {
+        fn f(cur: ?i64, at: ?i64) ?i64 {
+            const x = at orelse return cur;
+            return if (cur) |c| @min(c, x) else x;
+        }
+    }.f;
+    for (a.mcp_apps.tearing_down.items) |s| if (s.teardown) |w| {
+        next_ms = soonest(next_ms, w.since_ms + policy.teardown_timeout_ms);
+    };
+    var it = a.mcp_apps.sessions.valueIterator();
+    while (it.next()) |sp| {
+        const s = sp.*;
+        s.tickContainer(now_ms);
+        next_ms = soonest(next_ms, if (s.initialized) s.container.dueAt() else null);
+        s.tickProbe(now_ms);
+        next_ms = soonest(next_ms, s.nextProbeAt());
+    }
+    const at = next_ms orelse return null;
+    return now + @as(f64, @floatFromInt(@max(0, at - now_ms))) / 1000.0 + 0.001;
+}
+
+/// The open app tabs as `policy.SavedTab`s, in strip order.
+fn savedTabs(a: *const App, out: []policy.SavedTab) []policy.SavedTab {
+    var n: usize = 0;
+    for (a.panels.tabs.items) |tab| {
+        if (n == out.len) break;
+        const b = tab.browser orelse continue;
+        const s = b.mcp_app orelse continue;
+        out[n] = .{
+            .chat = s.parent,
+            .server_name = s.server_name,
+            .resource_uri = s.resource_uri,
+            .tool_name = s.tool_name,
+            .title = s.title,
+            .chat_id = s.chat_id,
+            .tool_call_id = s.tool_call_id,
+            // "" keeps an app from Settings on the folder it was listed
+            // from (none): restored, it doesn't take the chat's.
+            .cwd = s.cwd orelse "",
+        };
+        n += 1;
+    }
+    return out[0..n];
+}
+
+/// Writes the open app tabs to `a.settings` (A5): identifiers only, never
+/// a payload, the page, a session or a consent. Only once this run has
+/// restored them or opened one, so a launch never writes over what the
+/// last run saved before it is read.
+pub fn saveTabs(a: *App) void {
+    if (!a.mcp_apps.tabs_armed) return;
+    var buf: [policy.max_saved_tabs]policy.SavedTab = undefined;
+    var tabs = savedTabs(a, &buf);
+    var fp = std.hash.Wyhash.init(0x7461_6273);
+    for (a.panels.tabs.items) |tab| if (tab.browser) |b| if (b.mcp_app) |s| fp.update(std.mem.asBytes(&s.id));
+    const print = fp.final();
+    if (a.mcp_apps.saved_tabs_fp) |old| if (old == print) return;
+    // An app opened before the chats arrived (`restoreTabs` hasn't read
+    // the last run's tabs yet): those stay saved after it, to be restored.
+    var arena: std.heap.ArenaAllocator = .init(a.gpa);
+    defer arena.deinit();
+    if (!a.mcp_apps.tabs_restored) if (a.settings.text(policy.app_tabs_settings_key)) |prev| {
+        const earlier = policy.decodeTabs(arena.allocator(), prev) catch &.{};
+        var n = tabs.len;
+        for (earlier) |t| {
+            if (n == buf.len) break;
+            const open_now = for (buf[0..n]) |o| {
+                if (sameSavedTab(o, t)) break true;
+            } else false;
+            if (open_now) continue;
+            buf[n] = t;
+            n += 1;
+        }
+        tabs = buf[0..n];
+    };
+    const text = policy.encodeTabs(a.gpa, tabs) catch return;
+    defer a.gpa.free(text);
+    a.mcp_apps.saved_tabs_fp = print;
+    const old = a.settings.text(policy.app_tabs_settings_key);
+    if (old) |o| if (std.mem.eql(u8, o, text)) return;
+    // Nothing open and nothing saved: nothing to write.
+    if (old == null and tabs.len == 0) return;
+    a.settings.setText(policy.app_tabs_settings_key, text);
+}
+
+/// The same app tab: one chat, server, resource and tool row.
+fn sameSavedTab(x: policy.SavedTab, y: policy.SavedTab) bool {
+    const eqlOpt = struct {
+        fn f(p: ?[]const u8, q: ?[]const u8) bool {
+            if (p == null or q == null) return p == null and q == null;
+            return std.mem.eql(u8, p.?, q.?);
+        }
+    }.f;
+    return std.mem.eql(u8, x.chat, y.chat) and std.mem.eql(u8, x.server_name, y.server_name) and
+        std.mem.eql(u8, x.resource_uri, y.resource_uri) and eqlOpt(x.chat_id, y.chat_id) and eqlOpt(x.tool_call_id, y.tool_call_id);
+}
+
+/// Reopens the app tabs `saveTabs` wrote, as tabs that fetch their app on
+/// first show (A5), with the panel left as it is: a restart contacts no
+/// server by itself (Q15). Once per run; a tab for a chat that's gone, on
+/// another computer, or already open is skipped. Grants don't come back;
+/// an "Always" for an app's origins does, from its own settings key.
+pub fn restoreTabs(a: *App) void {
+    if (a.mcp_apps.tabs_restored) return;
+    a.mcp_apps.tabs_restored = true;
+    a.mcp_apps.tabs_armed = true;
+    const text = a.settings.text(policy.app_tabs_settings_key) orelse return;
+    var arena: std.heap.ArenaAllocator = .init(a.gpa);
+    defer arena.deinit();
+    const tabs = policy.decodeTabs(arena.allocator(), text) catch return;
+    for (tabs) |t| {
+        _ = a.findChat(t.chat) orelse continue;
+        if (remoteChat(a, t.chat) != null) continue;
+        if (findAppTab(a, t.chat, .{ .server_name = t.server_name, .resource_uri = t.resource_uri, .chat_id = t.chat_id, .tool_call_id = t.tool_call_id }) != null) continue;
+        const b = Browser.create(a, t.chat) catch continue;
+        const spec: LaunchSpec = .{
+            .server_name = t.server_name,
+            .resource_uri = t.resource_uri,
+            .tool_name = t.tool_name,
+            .title = t.title,
+            .chat_id = t.chat_id,
+            .tool_call_id = t.tool_call_id,
+            .cwd = t.cwd,
+        };
+        const s = Session.create(a, t.chat, spec, t.cwd orelse resolveCwd(a, t.chat)) catch {
+            b.destroy();
+            continue;
+        };
+        s.restored = true;
+        s.loading = false;
+        b.mcp_app = s;
+        nameTab(b, s) catch {
+            b.destroy();
+            continue;
+        };
+        const p = &a.panels;
+        p.tabs.append(p.gpa, .{ .kind = .browser, .browser = b, .shown = p.bumpShown() }) catch {
+            b.destroy();
+            continue;
+        };
+    }
+    a.redraw();
+}
+
+/// The open tab already showing this app: for a tool row, the one opened
+/// from that row (each call has its own, A8); from Settings, the one for
+/// that server and resource opened without a row.
+fn findAppTab(a: *const App, parent: []const u8, spec: LaunchSpec) ?usize {
+    const from_row = spec.chat_id != null and spec.tool_call_id != null;
+    for (a.panels.tabs.items, 0..) |tab, idx| {
+        if (tab.kind != .browser) continue;
+        const existing = tab.browser orelse continue;
+        const s = existing.mcp_app orelse continue;
+        if (!std.mem.eql(u8, s.parent, parent)) continue;
+        if (!std.mem.eql(u8, s.server_name, spec.server_name)) continue;
+        if (!std.mem.eql(u8, s.resource_uri, spec.resource_uri)) continue;
+        if (from_row) {
+            const call = s.tool_call_id orelse continue;
+            const chat = s.chat_id orelse continue;
+            if (!std.mem.eql(u8, call, spec.tool_call_id.?) or !std.mem.eql(u8, chat, spec.chat_id.?)) continue;
+        } else if (s.tool_call_id != null) continue;
+        return idx;
+    }
+    return null;
+}
+
+fn nameTab(b: *Browser, s: *const Session) !void {
+    b.url = try b.app.gpa.dupe(u8, s.resource_uri);
+    b.address.set(b.url);
+    // The tab names the app and the server it comes from.
+    var tab_buf: [256]u8 = undefined;
+    b.title.set(std.fmt.bufPrint(&tab_buf, "{s} · {s}", .{ s.title, s.server_name }) catch s.title);
+    b.focus_address = false;
+}
+
+/// This computer's language (BCP 47) and time zone (IANA), for
+/// `hostContext.locale` and `timeZone`. Read once; "en-US" and "UTC" when
+/// the system doesn't say.
+fn hostLocale(a: *App) struct { locale: []const u8, time_zone: []const u8 } {
+    const st = &a.mcp_apps;
+    if (!st.locale_read) {
+        st.locale_read = true;
+        if (comptime builtin.os.tag == .macos) {
+            const objc = nanoui.objc;
+            const pool = objc.Pool.push();
+            defer pool.pop();
+            const langs = objc.msg(?objc.Object, objc.class("NSLocale"), "preferredLanguages", .{});
+            if (langs) |l| if (objc.msg(objc.NSUInteger, l, "count", .{}) > 0) {
+                const first = objc.msg(?objc.Object, l, "firstObject", .{});
+                st.locale_len = copyClean(&st.locale_buf, objc.fromNSString(first), "-");
+            };
+            const tz = objc.msg(?objc.Object, objc.class("NSTimeZone"), "localTimeZone", .{});
+            if (tz) |z| st.tz_len = copyClean(&st.tz_buf, objc.fromNSString(objc.msg(?objc.Object, z, "name", .{})), "/_+-");
+        }
+    }
+    const locale = st.locale_buf[0..st.locale_len];
+    const tz = st.tz_buf[0..st.tz_len];
+    return .{
+        .locale = if (locale.len >= 2 and std.ascii.isAlphabetic(locale[0])) locale else "en-US",
+        .time_zone = if (tz.len > 0) tz else "UTC",
+    };
+}
+
+/// `src` if it is only letters, digits and `extra`, else nothing.
+fn copyClean(buf: []u8, src: []const u8, extra: []const u8) usize {
+    if (src.len == 0 or src.len > buf.len) return 0;
+    for (src) |b| if (!std.ascii.isAlphanumeric(b) and std.mem.indexOfScalar(u8, extra, b) == null) return 0;
+    @memcpy(buf[0..src.len], src);
+    return src.len;
+}
+
 pub const DeliverHook = struct {
     ctx: *anyopaque,
     func: *const fn (*anyopaque, []const u8) void,
@@ -272,8 +530,24 @@ pub const State = struct {
     /// Read-only runs, outliving the app's tab (`ReadOnlyRun`).
     read_only_runs: std.ArrayList(ReadOnlyRun) = .empty,
     teardown_seq: u64 = 1,
+    /// Closed apps waiting for their teardown reply (A6), out of `sessions`.
+    tearing_down: std.ArrayList(*Session) = .empty,
+    /// The app is quitting (`App.deinit`): closed apps don't wait.
+    closing: bool = false,
+    /// `restoreTabs` ran; tabs may be saved (`saveTabs`).
+    tabs_restored: bool = false,
+    tabs_armed: bool = false,
+    saved_tabs_fp: ?u64 = null,
+    locale_read: bool = false,
+    locale_buf: [36]u8 = undefined,
+    locale_len: usize = 0,
+    tz_buf: [64]u8 = undefined,
+    tz_len: usize = 0,
 
     pub fn deinit(s: *State, gpa: Allocator) void {
+        // Nothing waits any more: whatever was tearing down goes now.
+        for (s.tearing_down.items) |sess| sess.finalDestroy();
+        s.tearing_down.deinit(gpa);
         for (s.read_only_runs.items) |*r| r.deinit(gpa);
         s.read_only_runs.deinit(gpa);
         s.sessions.deinit(gpa);
@@ -446,12 +720,21 @@ pub fn unsupportedText(has_result: bool) []const u8 {
 
 /// What the app asked for that waits on the person.
 pub const Prompt = struct {
-    kind: enum { message, link, tool },
+    /// `domains`: the origins the resource declares, before the app loads
+    /// (B2). `permission`: a camera or microphone request (B3).
+    kind: enum { message, link, tool, domains, permission },
     /// The proposed message, the URL, or the tool's name.
     text: []u8,
     rpc_id: ?host.OwnedRpcId = null,
     /// A held `tools/call`'s arguments, stringified (bounded).
     args_json: ?[]u8 = null,
+    /// The permission a `permission` prompt asks for, and where its answer
+    /// goes (called exactly once).
+    permission: ?policy.Permission = null,
+    permission_reply: ?PermissionReply = null,
+    /// When the panel first drew it (UI seconds): its answers that allow
+    /// something wait `policy.prompt_arm_s` from then.
+    shown_at: ?f64 = null,
 
     fn deinit(p: *Prompt, gpa: Allocator) void {
         gpa.free(p.text);
@@ -555,6 +838,50 @@ pub const Session = struct {
     deliver_override: ?DeliverHook = null,
     tool_call_override: ?ToolCallHook = null,
 
+    // ── Real apps (docs/test-plans/mcp-apps-real-apps.md).
+    /// The engine's key for the server's resolved URL (`serverKey`).
+    server_key: ?[]u8 = null,
+    /// What the resource declared, canonical (`policy.declaredFromReply`),
+    /// and what the person allowed of it (the frame's policy); both live in
+    /// `res_arena`.
+    declared: policy.Declared = .{},
+    approved: policy.Declared = .{},
+    res_arena: std.heap.ArenaAllocator,
+    /// The app's HTML while its origins question is up: not loaded yet.
+    pending_html: ?[]u8 = null,
+    /// The panel body's size in CSS pixels, as last noted, and the page
+    /// zoom it is measured at.
+    container_now: ?policy.Dims = null,
+    page_zoom: f64 = 1.0,
+    /// Waiting for the app's teardown reply (A6), and whether it came.
+    teardown: ?policy.TeardownWait = null,
+    teardown_answered: bool = false,
+    /// Colour probes of the app's pixels (A2): when the page loaded, when
+    /// the last probe started, how many ran, and whether one is in flight.
+    loaded_at_ms: i64 = 0,
+    last_probe_ms: i64 = 0,
+    probes: u8 = 0,
+    probe_in_flight: bool = false,
+    /// `appCapabilities.availableDisplayModes` from `ui/initialize`.
+    app_modes: ?policy.ModeSet = null,
+    /// The reply's `prefersBorder`: null when the resource didn't say.
+    prefers_border: ?bool = null,
+    /// The reply's `toolInfo` (the call's own tool), for `hostContext`.
+    tool_info_json: ?[]u8 = null,
+    /// The panel body's size, coalesced before the app hears it (A1).
+    container: policy.ResizeDebounce = .{},
+    /// Something covers the panel body (A4), and the still image shown then.
+    covered: bool = false,
+    snapshot_png: ?[]u8 = null,
+    snapshot_seq: u32 = 0,
+    /// `_meta.ui.permissions`, and those the person allowed for this app.
+    permissions_declared: policy.PermissionSet = .{},
+    permissions_allowed: policy.PermissionSet = .{},
+    /// Restored after a restart (A5): fetched on first show, not before.
+    restored: bool = false,
+    /// What the app's root draws, read once it loaded (A2).
+    probe: ?policy.RootProbe = null,
+
     pub fn create(app: *App, parent: []const u8, spec: LaunchSpec, cwd_opt: ?[]const u8) !*Session {
         const gpa = app.gpa;
         const s = try gpa.create(Session);
@@ -572,7 +899,11 @@ pub const Session = struct {
         const tool_d = try gpa.dupe(u8, spec.tool_name);
         errdefer gpa.free(tool_d);
         const title_src = spec.title orelse (if (spec.tool_name.len > 0) spec.tool_name else spec.server_name);
-        const title_d = try gpa.dupe(u8, title_src);
+        // The server's words, kept as the tab, the header and a saved tab
+        // show them: control, bidi and zero-width characters written out.
+        var title_arena: std.heap.ArenaAllocator = .init(gpa);
+        defer title_arena.deinit();
+        const title_d = try gpa.dupe(u8, try policy.shownText(title_arena.allocator(), title_src, policy.max_title_len));
         errdefer gpa.free(title_d);
         const cwd_d: ?[]u8 = if (cwd_opt) |c| (if (c.len > 0) try gpa.dupe(u8, c) else null) else null;
         errdefer if (cwd_d) |c| gpa.free(c);
@@ -588,6 +919,7 @@ pub const Session = struct {
         s.* = .{
             .id = sid,
             .app = app,
+            .res_arena = .init(gpa),
             .parent = parent_d,
             .server_name = server_d,
             .resource_uri = uri_d,
@@ -606,22 +938,60 @@ pub const Session = struct {
         return s;
     }
 
+    /// The app's tab closed (`Browser.destroy`). An initialized app is sent
+    /// `ui/resource-teardown` and its web view waits for the reply, at most
+    /// `policy.teardown_timeout_ms` (`tickTeardowns`); the tab is already
+    /// gone. An app that never sent `initialized` is sent nothing (nothing
+    /// goes to a View before that, Q5) and goes at once, as everything does
+    /// while the app quits.
+    pub fn close(s: *Session) void {
+        if (s.teardown != null) return;
+        const gpa = s.app.gpa;
+        const can_deliver = s.native != null or s.deliver_override != null;
+        if (s.app.mcp_apps.closing or !s.initialized or !can_deliver or s.frame_navigated) return s.destroy();
+        _ = s.app.mcp_apps.sessions.remove(s.id);
+        // A question still up is answered no: a permission's web view
+        // hears it, a held call is refused.
+        s.clearPrompt();
+        const req_id = s.app.mcp_apps.teardown_seq;
+        s.app.mcp_apps.teardown_seq += 1;
+        const msg = host.buildTeardownRequestFor(gpa, req_id, "closed") catch return s.destroy();
+        defer gpa.free(msg);
+        s.deliver(msg);
+        s.teardown = .{ .id = req_id, .since_ms = s.app.nowMs() };
+        s.hide();
+        s.app.mcp_apps.tearing_down.append(gpa, s) catch s.finalDestroy();
+    }
+
+    /// Gone at once: an initialized app's web view is sent its teardown
+    /// without waiting for the answer.
     pub fn destroy(s: *Session) void {
+        if (s.teardown != null) return;
         const gpa = s.app.gpa;
         _ = s.app.mcp_apps.sessions.remove(s.id);
+        s.clearPrompt();
         if (s.initialized and s.native != null and !s.frame_navigated) {
             const req_id = s.app.mcp_apps.teardown_seq;
             s.app.mcp_apps.teardown_seq += 1;
-            if (host.buildTeardownRequest(gpa, req_id)) |msg| {
+            if (host.buildTeardownRequestFor(gpa, req_id, "closed")) |msg| {
                 defer gpa.free(msg);
                 s.deliver(msg);
             } else |_| {}
         }
+        s.finalDestroy();
+    }
+
+    /// Frees the session and its web view for good.
+    pub fn finalDestroy(s: *Session) void {
+        const gpa = s.app.gpa;
+        _ = s.app.mcp_apps.sessions.remove(s.id);
         if (s.native) |n| n.destroy();
         s.native = null;
 
         s.clearFetchedResource();
         s.clearPrompt();
+        s.res_arena.deinit();
+        if (s.snapshot_png) |png| gpa.free(png);
         var git = s.grants.keyIterator();
         while (git.next()) |k| gpa.free(k.*);
         s.grants.deinit(gpa);
@@ -647,6 +1017,15 @@ pub const Session = struct {
 
     fn clearFetchedResource(s: *Session) void {
         const gpa = s.app.gpa;
+        if (s.pending_html) |h| gpa.free(h);
+        s.pending_html = null;
+        if (s.server_key) |k| gpa.free(k);
+        s.server_key = null;
+        if (s.tool_info_json) |t| gpa.free(t);
+        s.tool_info_json = null;
+        s.declared = .{};
+        s.approved = .{};
+        _ = s.res_arena.reset(.retain_capacity);
         if (s.shell_html) |h| gpa.free(h);
         if (s.shell_csp) |c| gpa.free(c);
         freeList(gpa, &s.allowed_app_tools);
@@ -664,8 +1043,11 @@ pub const Session = struct {
     }
 
     fn clearPrompt(s: *Session) void {
-        if (s.prompt) |*p| p.deinit(s.app.gpa);
+        var p = s.prompt orelse return;
         s.prompt = null;
+        // A permission's web view always hears an answer.
+        if (p.permission_reply) |r| r.func(r.ctx, false);
+        p.deinit(s.app.gpa);
     }
 
     /// The account this app may see: only for a server the person shared
@@ -718,11 +1100,13 @@ pub const Session = struct {
             .on_message = onNativeMessage,
             .on_state = onNativeState,
             .on_gesture = onNativeGesture,
+            .on_permission = onNativePermission,
         }) catch {
             s.setError(.other, "Couldn't start the app's web view.");
             return;
         };
         s.native.?.setDark(s.theme_colors.dark);
+        if (s.page_zoom != 1.0) s.native.?.setZoom(s.page_zoom);
         s.loadShellIfReady();
     }
 
@@ -738,6 +1122,7 @@ pub const Session = struct {
     }
 
     pub fn setZoom(s: *Session, factor: f64) void {
+        s.page_zoom = factor;
         if (comptime builtin.os.tag != .macos) return;
         if (s.native) |n| n.setZoom(factor);
     }
@@ -747,7 +1132,7 @@ pub const Session = struct {
         if (s.initialized and !s.frame_navigated) {
             const req_id = s.app.mcp_apps.teardown_seq;
             s.app.mcp_apps.teardown_seq += 1;
-            if (host.buildTeardownRequest(gpa, req_id)) |msg| {
+            if (host.buildTeardownRequestFor(gpa, req_id, "reload")) |msg| {
                 defer gpa.free(msg);
                 s.deliver(msg);
             } else |_| {}
@@ -756,16 +1141,26 @@ pub const Session = struct {
         s.loaded_into_native = false;
         s.frame_navigated = false;
         s.activity = null;
+        s.app_modes = null;
+        s.probe = null;
+        s.probes = 0;
         if (s.context_note) |cn| gpa.free(cn);
         s.context_note = null;
         s.declinePrompt();
         s.fetchResource();
     }
 
+    /// The modes this app may be in (`hostContext.availableDisplayModes`):
+    /// the host's and the app's own; none declared is inline only (Q3).
+    pub fn offeredModes(s: *const Session) policy.ModeSet {
+        return policy.offeredModes(s.app_modes);
+    }
+
     /// The display mode follows the side panel's own zoom (the strip's
     /// `expanded`), the one control for it; the app hears when it changes.
+    /// An app that doesn't list fullscreen is never told it is (A3-3).
     pub fn syncDisplay(s: *Session) void {
-        const mode: host.DisplayMode = if (s.visible() and isHostZoomed(s.app)) .fullscreen else .inline_mode;
+        const mode: host.DisplayMode = if (s.visible() and isHostZoomed(s.app) and s.offeredModes().fullscreen) .fullscreen else .inline_mode;
         if (mode == s.display_mode) return;
         s.display_mode = mode;
         if (s.initialized) s.pushHostContext();
@@ -785,9 +1180,29 @@ pub const Session = struct {
     }
 
     fn pushHostContext(s: *Session) void {
-        const msg = host.buildHostContextChangedNotification(s.app.gpa, s.theme_colors, s.display_mode, s.account()) catch return;
+        const msg = host.buildHostContextChangedWith(s.app.gpa, s.theme_colors, s.display_mode, s.account(), s.contextExtra(false)) catch return;
         defer s.app.gpa.free(msg);
         s.deliver(msg);
+        // A new theme may restyle the app: look at its colours again.
+        s.probes = @min(s.probes, max_probes - 1);
+    }
+
+    /// What `hostContext` carries beyond the theme (A1, A3, A7), and at
+    /// `ui/initialize` the sandbox (B2, B3).
+    fn contextExtra(s: *Session, with_sandbox: bool) host.ContextExtra {
+        const loc = hostLocale(s.app);
+        return .{
+            .fullscreen_offered = s.offeredModes().fullscreen,
+            .container = if (s.container_now) |d| .{ .width = d.width, .height = d.height } else null,
+            .locale = loc.locale,
+            .time_zone = loc.time_zone,
+            .tool_json = s.tool_info_json,
+            .sandbox = if (with_sandbox) .{
+                .csp = s.approved.asCsp(),
+                .camera = s.permissions_allowed.camera,
+                .microphone = s.permissions_allowed.microphone,
+            } else null,
+        };
     }
 
     pub fn deliver(s: *Session, json_msg: []const u8) void {
@@ -838,6 +1253,8 @@ pub const Session = struct {
         const n = s.native orelse return;
         const html = s.shell_html orelse return;
         if (s.loaded_into_native) return;
+        s.loaded_at_ms = s.app.nowMs();
+        s.probes = 0;
         const csp_str = s.shell_csp orelse host.buildShellCsp();
         var frame_refs: std.ArrayList([]const u8) = .empty;
         defer frame_refs.deinit(s.app.gpa);
@@ -900,6 +1317,14 @@ pub const Session = struct {
 
     pub fn handleBridgeMessage(s: *Session, raw: []const u8) void {
         const gpa = s.app.gpa;
+        // A closed app: only the answer to its own teardown counts (the
+        // shell passes on a response only to an id the host sent, B5-16).
+        if (s.teardown) |w| {
+            if (host.parseBridgeResponseId(gpa, raw)) |id| if (id == w.id) {
+                s.teardown_answered = true;
+            };
+            return;
+        }
         var parsed = host.parseBridgeMessage(gpa, raw) catch return;
         defer parsed.deinit();
         const msg = parsed.msg;
@@ -917,11 +1342,20 @@ pub const Session = struct {
         }
         if (s.frame_navigated) return;
 
+        // Something drew by now: look at what the app paints (A2).
+        s.requestProbe();
+
         if (std.mem.eql(u8, msg.method, "ui/initialize")) {
             const id = msg.id orelse return;
-            const reply = host.buildInitializeResult(gpa, id, s.theme_colors, s.display_mode, s.account()) catch return;
+            // What it can be shown in, from its own word (A3-1).
+            s.app_modes = policy.appModes(msg.params);
+            if (!s.offeredModes().fullscreen and s.display_mode == .fullscreen) s.display_mode = .inline_mode;
+            const reply = host.buildInitializeResultWith(gpa, id, s.theme_colors, s.display_mode, s.account(), s.contextExtra(true)) catch return;
             defer gpa.free(reply);
             s.deliver(reply);
+            // It has been told its container's size.
+            s.container.pending = null;
+            s.container.sent = s.container_now;
             return;
         }
 
@@ -972,11 +1406,14 @@ pub const Session = struct {
                 if (msg.id) |id| s.replyError(id, host.rpc_err_invalid_params, "Unsupported displayMode");
                 return;
             }
-            const mode = host.DisplayMode.parse(mode_str.?) orelse {
-                // A mode this host doesn't offer ("pip"): nothing changes,
-                // and the app hears the mode it is in (SEP-1865: the host
-                // returns the resulting mode, the current one when the
-                // requested mode isn't available).
+            const parsed_mode = host.DisplayMode.parse(mode_str.?);
+            const offered = if (parsed_mode) |m| (m == .inline_mode or s.offeredModes().fullscreen) else false;
+            const mode = if (offered) parsed_mode.? else {
+                // A mode this host doesn't offer ("pip"), or one the app
+                // didn't list (A3-3): nothing changes, and the app hears the
+                // mode it is in (SEP-1865: the host returns the resulting
+                // mode, the current one when the requested mode isn't
+                // available).
                 if (msg.id) |id| {
                     const reply = host.buildRpcResultValue(gpa, id, .{ .mode = s.display_mode.asWireString() }) catch return;
                     defer gpa.free(reply);
@@ -1116,7 +1553,11 @@ pub const Session = struct {
     }
 
     fn declinePrompt(s: *Session) void {
-        if (s.prompt != null) s.answer(.decline);
+        const p = s.prompt orelse return;
+        // The origins question belongs to the load it came with: a reload
+        // or navigation drops it without loading anything (Q4).
+        if (p.kind == .domains) return s.clearPrompt();
+        s.answer(.decline);
     }
 
     /// The person's answer to `s.prompt`.
@@ -1126,9 +1567,15 @@ pub const Session = struct {
         s.prompt = null;
         defer p.deinit(gpa);
         const id: ?host.RpcId = if (p.rpc_id) |*r| r.asRef() else null;
+        // Called exactly once, whatever the answer.
+        const perm_reply = p.permission_reply;
+        p.permission_reply = null;
         if (choice == .decline) {
             if (p.kind == .tool) s.activity = Activity.set(.blocked, p.text, "was declined");
             if (id) |i| s.replyError(i, host.rpc_err_declined, "The person declined.");
+            if (perm_reply) |r| r.func(r.ctx, false);
+            // Deny: the app loads with its inline content only (B2-3).
+            if (p.kind == .domains) s.loadApproved(.deny);
             s.app.redraw();
             return;
         }
@@ -1161,8 +1608,105 @@ pub const Session = struct {
                 const args: ?json.Value = if (p.args_json) |raw| (json.parseFromSliceLeaky(json.Value, arena.allocator(), raw, .{}) catch null) else null;
                 s.dispatchTool(i, p.text, args, false);
             },
+            .domains => {
+                if (choice == .always) s.rememberDomains();
+                s.loadApproved(if (choice == .always) .always else .allow_once);
+            },
+            .permission => {
+                const perm = p.permission orelse {
+                    if (perm_reply) |r| r.func(r.ctx, false);
+                    return;
+                };
+                // Answered while the app is no longer on screen: refused.
+                const ok = s.visible() and policy.permissionDecision(perm, s.permissions_declared, .{ .camera = true, .microphone = true }, true) != .refuse;
+                if (ok and choice == .always) setPermission(&s.permissions_allowed, perm);
+                if (perm_reply) |r| r.func(r.ctx, ok);
+            },
         }
         s.app.redraw();
+    }
+
+    /// The consent key for this load's declaration, if one can be kept.
+    fn domainKey(s: *const Session, buf: []u8) ?[]const u8 {
+        return policy.consentKey(buf, s.server_name, s.server_key, s.resource_uri, s.declared);
+    }
+
+    fn domainsRemembered(s: *const Session) bool {
+        var buf: [policy.consent_key_len]u8 = undefined;
+        const key = s.domainKey(&buf) orelse return false;
+        return policy.consentListHas(s.app.settings.text(policy.domain_consent_settings_key) orelse "", key);
+    }
+
+    /// Whether the origins question may offer "Always for this app": only
+    /// when the engine gave a `serverKey` to keep it under (B2-7).
+    pub fn canRememberDomains(s: *const Session) bool {
+        var buf: [policy.consent_key_len]u8 = undefined;
+        return s.domainKey(&buf) != null;
+    }
+
+    /// "Always for this app": kept in `a.settings`, newest last, at most
+    /// `policy.max_consents`.
+    fn rememberDomains(s: *Session) void {
+        var buf: [policy.consent_key_len]u8 = undefined;
+        const key = s.domainKey(&buf) orelse return;
+        const a = s.app;
+        const old = a.settings.text(policy.domain_consent_settings_key) orelse "";
+        if (policy.consentListHas(old, key)) return;
+        var lines: std.ArrayList([]const u8) = .empty;
+        defer lines.deinit(a.gpa);
+        var it = std.mem.splitScalar(u8, old, '\n');
+        while (it.next()) |line| if (line.len == policy.consent_key_len) lines.append(a.gpa, line) catch return;
+        const drop = (lines.items.len + 1) -| policy.max_consents;
+        var out: std.ArrayList(u8) = .empty;
+        defer out.deinit(a.gpa);
+        for (lines.items[drop..]) |line| {
+            out.appendSlice(a.gpa, line) catch return;
+            out.append(a.gpa, '\n') catch return;
+        }
+        out.appendSlice(a.gpa, key) catch return;
+        a.settings.setText(policy.domain_consent_settings_key, out.items);
+    }
+
+    /// Builds the app's shell with what the person allowed of its declared
+    /// origins, and loads it (B2).
+    fn loadApproved(s: *Session, decision: policy.DomainDecision) void {
+        const html = s.pending_html orelse return;
+        s.pending_html = null;
+        defer s.app.gpa.free(html);
+        s.buildShell(html, policy.approvedFor(decision, s.declared)) catch {
+            s.setError(.other, "Couldn't build the app's page.");
+        };
+        s.app.redraw();
+    }
+
+    /// The shell around `html`: its frame's policy names exactly `approved`,
+    /// its `allow` the declared camera and microphone (B3-3), its sandbox
+    /// `allow-scripts` whatever was allowed (B5-16).
+    fn buildShell(s: *Session, html: []const u8, approved: policy.Declared) !void {
+        const gpa = s.app.gpa;
+        var allow_buf: [64]u8 = undefined;
+        const allow = policy.allowAttribute(&allow_buf, s.permissions_declared);
+        const csp = approved.asCsp();
+        const shell = try host.buildHostShellHtmlOpts(gpa, html, csp, .{ .allow = allow });
+        errdefer gpa.free(shell);
+        const shell_csp = try host.buildShellHeaderCsp(gpa, csp);
+        errdefer gpa.free(shell_csp);
+        var frames: std.ArrayList([]u8) = .empty;
+        errdefer {
+            for (frames.items) |d| gpa.free(d);
+            frames.deinit(gpa);
+        }
+        for (approved.frame) |d| try frames.append(gpa, try gpa.dupe(u8, d));
+        const owned_frames = try frames.toOwnedSlice(gpa);
+        if (s.shell_html) |h| gpa.free(h);
+        if (s.shell_csp) |c| gpa.free(c);
+        freeList(gpa, &s.frame_domains);
+        s.shell_html = shell;
+        s.shell_csp = shell_csp;
+        s.frame_domains = owned_frames;
+        s.approved = approved;
+        s.loaded_into_native = false;
+        s.loadShellIfReady();
     }
 
     fn updateModelContext(s: *Session, params: ?json.Value) void {
@@ -1191,7 +1735,138 @@ pub const Session = struct {
         s.deliver(msg);
     }
 
-    fn applyResourceResponse(s: *Session, v: json.Value) !void {
+    /// The surface painted behind the app's frame for readability (A2),
+    /// null for none: chosen by contrast from what the app's pixels show
+    /// (`probe`), never by editing its document.
+    pub fn backdrop(s: *const Session) ?nanoui.ui.Color {
+        return policy.backdropFor(s.probe, s.theme_colors);
+    }
+
+    /// The panel body is `w` × `h` points (A1); the app hears it once it
+    /// holds still (`tickContainer`).
+    pub fn noteContainer(s: *Session, w: f32, h: f32, now_ms: i64) void {
+        const d = policy.containerDimensions(w, h, s.page_zoom);
+        if (s.container_now) |cur| if (std.meta.eql(cur, d)) return;
+        s.container_now = d;
+        if (s.initialized) s.container.note(d, now_ms);
+    }
+
+    /// Tells the app its container's new size once a resize settled (A1),
+    /// never before `initialized` (A1-4) and never the same size twice.
+    pub fn tickContainer(s: *Session, now_ms: i64) void {
+        if (!s.initialized or s.frame_navigated) return;
+        if (s.container.due(now_ms) != null) s.pushHostContext();
+    }
+
+    /// Something covers the panel body, or stopped covering it (A4). The
+    /// web view is hidden while covered, so no input reaches the app, and
+    /// a still image of it is taken to show instead; uncovered, the same
+    /// live document shows again.
+    pub fn setCovered(s: *Session, covered: bool) void {
+        if (covered == s.covered) return;
+        s.covered = covered;
+        if (s.snapshot_png) |png| s.app.gpa.free(png);
+        s.snapshot_png = null;
+        if (comptime builtin.os.tag != .macos) return;
+        const n = s.native orelse return;
+        if (covered) {
+            // Asked before it hides: the image is of what was showing.
+            n.captureSnapshot(s, onSnapshot);
+            n.show(false);
+        } else if (s.teardown == null) n.show(true);
+        s.app.redraw();
+    }
+
+    fn onSnapshot(ctx: *anyopaque, png: []const u8) void {
+        const s: *Session = @ptrCast(@alignCast(ctx));
+        if (!s.covered) return;
+        if (s.snapshot_png) |old| s.app.gpa.free(old);
+        s.snapshot_png = s.app.gpa.dupe(u8, png) catch null;
+        s.snapshot_seq +%= 1;
+        s.app.redraw();
+    }
+
+    /// The app's frame asks for a permission (B3); `reply` hears the answer
+    /// exactly once, now or once the person answers. Refused unless
+    /// declared, gateable and on screen; granted without a question only
+    /// for what the person allowed for this app; otherwise asked, one
+    /// question at a time.
+    pub fn requestPermission(s: *Session, p: policy.Permission, reply: PermissionReply) void {
+        if (s.teardown != null or s.frame_navigated) return reply.func(reply.ctx, false);
+        switch (policy.permissionDecision(p, s.permissions_declared, s.permissions_allowed, s.visible())) {
+            .refuse => reply.func(reply.ctx, false),
+            .grant => reply.func(reply.ctx, true),
+            .ask => {
+                if (s.prompt != null) return reply.func(reply.ctx, false);
+                s.ask(.permission, policy.permissionText(p).name, null, null);
+                if (s.prompt) |*pr| {
+                    pr.permission = p;
+                    pr.permission_reply = reply;
+                } else reply.func(reply.ctx, false);
+            },
+        }
+    }
+
+    // ── A2: looking at what the app paints ──────────────────────────────
+
+    const max_probes: u8 = 12;
+    const probe_gap_ms: i64 = 250;
+    /// Looks again this long after the page loaded, for apps that style
+    /// themselves late.
+    const probe_after_ms = [_]i64{ 400, 1500 };
+
+    /// Starts a probe of the app's pixels unless one ran just now.
+    pub fn requestProbe(s: *Session) void {
+        if (comptime builtin.os.tag != .macos) return;
+        const n = s.native orelse return;
+        if (!s.canProbe()) return;
+        const now = s.app.nowMs();
+        if (s.last_probe_ms != 0 and now - s.last_probe_ms < probe_gap_ms) return;
+        s.last_probe_ms = now;
+        s.probes += 1;
+        s.probe_in_flight = true;
+        n.probeColors(s, onProbe);
+    }
+
+    fn onProbe(ctx: *anyopaque, result: ?policy.RootProbe) void {
+        const s: *Session = @ptrCast(@alignCast(ctx));
+        s.probe_in_flight = false;
+        if (result) |r| s.probe = r;
+        // A frame either way: it draws a changed surface, and its `tick`
+        // schedules the next look (none is scheduled while one is in flight).
+        s.app.redraw();
+    }
+
+    pub fn tickProbe(s: *Session, now_ms: i64) void {
+        const at = s.nextProbeAt() orelse return;
+        if (now_ms >= at) s.requestProbe();
+    }
+
+    /// Whether a look could start now: its web view on screen, uncovered,
+    /// none in flight, looks left, not closing.
+    fn canProbe(s: *const Session) bool {
+        if (comptime builtin.os.tag != .macos) return false;
+        const n = s.native orelse return false;
+        return n.visible and !s.covered and !s.probe_in_flight and s.probes < max_probes and s.teardown == null;
+    }
+
+    /// When the next scheduled look is due. None while one can't start
+    /// (hidden, covered, in flight): showing the app again draws a frame,
+    /// whose `tick` asks again, so a hidden app never keeps the loop busy.
+    pub fn nextProbeAt(s: *const Session) ?i64 {
+        if (s.native == null or !s.loaded_into_native or s.loaded_at_ms == 0 or !s.canProbe()) return null;
+        for (probe_after_ms) |after| {
+            const at = s.loaded_at_ms + after;
+            if (s.last_probe_ms < at) return @max(at, s.last_probe_ms + probe_gap_ms);
+        }
+        return null;
+    }
+
+    /// Applies an `McpAppFetchResource` reply (`onFetchReply`). The reply's
+    /// declared origins are checked again here whatever the engine did
+    /// (B1-6); if any remain and no "Always" covers exactly them, nothing
+    /// loads until the person answers (B2-1, Q4).
+    pub fn applyResourceResponse(s: *Session, v: json.Value) !void {
         if (v != .object) return error.InvalidResponse;
         const gpa = s.app.gpa;
         const o = v.object;
@@ -1199,40 +1874,8 @@ pub const Session = struct {
             .string => |st| if (st.len > 0 and st.len <= host.max_html_bytes) st else return error.InvalidResponse,
             else => return error.InvalidResponse,
         };
-
-        var res_domains: std.ArrayList([]const u8) = .empty;
-        defer res_domains.deinit(gpa);
-        var conn_domains: std.ArrayList([]const u8) = .empty;
-        defer conn_domains.deinit(gpa);
-        var frame_domains_in: std.ArrayList([]const u8) = .empty;
-        defer frame_domains_in.deinit(gpa);
-
-        if (o.get("csp")) |csp_val| if (csp_val == .object) {
-            const co = csp_val.object;
-            try collectStringSlice(gpa, &res_domains, co.get("resourceDomains"));
-            try collectStringSlice(gpa, &conn_domains, co.get("connectDomains"));
-            try collectStringSlice(gpa, &frame_domains_in, co.get("frameDomains"));
-        };
-
-        const csp: host.Csp = .{
-            .resource_domains = res_domains.items,
-            .connect_domains = conn_domains.items,
-            .frame_domains = frame_domains_in.items,
-        };
-
-        const shell = try host.buildHostShellHtml(gpa, html, csp);
-        errdefer gpa.free(shell);
-        const shell_csp = try host.buildShellHeaderCsp(gpa, csp);
-        errdefer gpa.free(shell_csp);
-
-        var owned_frames: std.ArrayList([]u8) = .empty;
-        errdefer {
-            for (owned_frames.items) |d| gpa.free(d);
-            owned_frames.deinit(gpa);
-        }
-        for (frame_domains_in.items) |d| {
-            if (host.validateCspOrigin(d)) try owned_frames.append(gpa, try gpa.dupe(u8, d));
-        }
+        const html_d = try gpa.dupe(u8, html);
+        errdefer gpa.free(html_d);
         var owned_tools = try ownedStrings(gpa, o.get("allowedAppTools"));
         errdefer {
             for (owned_tools.items) |t| gpa.free(t);
@@ -1246,6 +1889,12 @@ pub const Session = struct {
 
         const session_id: ?[]u8 = if (o.get("appSessionId")) |sv| (if (sv == .string and sv.string.len > 0 and sv.string.len <= 256) try gpa.dupe(u8, sv.string) else null) else null;
         errdefer if (session_id) |x| gpa.free(x);
+        // An older engine sends no key: nothing is remembered (B2-7).
+        const server_key: ?[]u8 = if (o.get("serverKey")) |kv| (if (kv == .string and serverKeyValid(kv.string)) try gpa.dupe(u8, kv.string) else null) else null;
+        errdefer if (server_key) |x| gpa.free(x);
+        // The call's own tool, only for an app opened from its row (A7-6).
+        const tool_info: ?[]u8 = if (s.tool_call_id != null) (if (o.get("toolInfo")) |tv| (if (tv == .object) try boundedJson(gpa, tv) else null) else null) else null;
+        errdefer if (tool_info) |x| gpa.free(x);
         // The tool's input and result come with the reply, read from this
         // device's journal; bounded before anything stringifies them.
         const input_d = try boundedJson(gpa, o.get("toolInput"));
@@ -1253,21 +1902,51 @@ pub const Session = struct {
         const result_d = try boundedJson(gpa, o.get("toolResult"));
         errdefer if (result_d) |x| gpa.free(x);
 
+        // A question from the last load goes with it.
+        if (s.prompt) |p| if (p.kind == .domains) s.clearPrompt();
         s.clearFetchedResource();
-        s.shell_html = shell;
-        s.shell_csp = shell_csp;
-        s.frame_domains = try owned_frames.toOwnedSlice(gpa);
         s.allowed_app_tools = try owned_tools.toOwnedSlice(gpa);
         s.read_only_tools = try read_only.toOwnedSlice(gpa);
         s.app_session_id = session_id;
+        s.server_key = server_key;
+        s.tool_info_json = tool_info;
         s.tool_input_json = input_d;
         s.tool_result_json = result_d;
         s.payload_missing = s.tool_call_id != null and (input_d == null or result_d == null);
+        // Tri-state, as said: absent or not a boolean is "the host decides" (Q7).
+        s.prefers_border = if (o.get("prefersBorder")) |bv| (if (bv == .bool) bv.bool else null) else null;
+        s.permissions_declared = policy.declaredPermissions(o.get("permissions"));
+        s.declared = policy.declaredFromReply(s.res_arena.allocator(), o.get("csp")) catch .{};
+        if (o.get("cspTooMany")) |tm| if (tm == .bool and tm.bool) {
+            s.declared.too_many = true;
+        };
         s.loading = false;
         s.clearError();
-        s.loadShellIfReady();
+        s.pending_html = html_d;
+        const remembered = s.domainsRemembered();
+        if (policy.needsDomainPrompt(s.declared, remembered)) {
+            s.ask(.domains, s.server_name, null, null);
+            return;
+        }
+        s.loadApproved(if (remembered) .always else .deny);
     }
 };
+
+/// The engine's `serverKey`: 1 to 64 lowercase hex digits.
+fn serverKeyValid(k: []const u8) bool {
+    if (k.len == 0 or k.len > 64) return false;
+    for (k) |b| if (!std.ascii.isDigit(b) and !(b >= 'a' and b <= 'f')) return false;
+    return true;
+}
+
+fn setPermission(set: *policy.PermissionSet, p: policy.Permission) void {
+    switch (p) {
+        .camera => set.camera = true,
+        .microphone => set.microphone = true,
+        .geolocation => set.geolocation = true,
+        .clipboard_write => set.clipboard_write = true,
+    }
+}
 
 fn ownedStrings(gpa: Allocator, v: ?json.Value) !std.ArrayList([]u8) {
     var out: std.ArrayList([]u8) = .empty;
@@ -1362,6 +2041,11 @@ fn onNativeMessage(ctx: *anyopaque, raw: []const u8) void {
 fn onNativeGesture(ctx: *anyopaque) void {
     const s: *Session = @ptrCast(@alignCast(ctx));
     s.noteGesture();
+}
+
+fn onNativePermission(ctx: *anyopaque, p: policy.Permission, reply: PermissionReply) void {
+    const s: *Session = @ptrCast(@alignCast(ctx));
+    s.requestPermission(p, reply);
 }
 
 fn onNativeState(ctx: *anyopaque) void {
@@ -1643,14 +2327,10 @@ pub fn open(a: *App, parent: []const u8, spec: LaunchSpec) void {
     }
     const owner = app_browser.sourceOwner(a, parent) orelse return;
 
-    for (a.panels.tabs.items, 0..) |tab, idx| {
-        const existing = tab.browser orelse continue;
-        if (tab.kind != .browser) continue;
-        const s = existing.mcp_app orelse continue;
-        if (!std.mem.eql(u8, s.parent, parent)) continue;
-        if (!std.mem.eql(u8, s.server_name, spec.server_name)) continue;
-        if (!std.mem.eql(u8, s.resource_uri, spec.resource_uri)) continue;
-        a.panels.active = idx;
+    // One tab per tool call (A8): a row's app reuses only the tab opened
+    // from that row; another call of the same app gets its own.
+    if (findAppTab(a, parent, spec)) |idx| {
+        @import("app_panels.zig").showTab(a, idx);
         a.panels.host_open = true;
         a.view.strip.focused = .host;
         a.redraw();
@@ -1664,15 +2344,11 @@ pub fn open(a: *App, parent: []const u8, spec: LaunchSpec) void {
     };
     b.mcp_app = s;
     b.pending_source = owner;
-    b.url = a.gpa.dupe(u8, spec.resource_uri) catch {
+    nameTab(b, s) catch {
         b.destroy();
         return;
     };
-    b.address.set(b.url);
-    // The tab names the app and the server it comes from.
-    var tab_buf: [256]u8 = undefined;
-    b.title.set(std.fmt.bufPrint(&tab_buf, "{s} · {s}", .{ s.title, s.server_name }) catch s.title);
-    b.focus_address = false;
+    a.mcp_apps.tabs_armed = true;
     if (a.panels.pending_browser) |old| old.destroy();
     a.panels.pending_browser = b;
     s.fetchResource();
@@ -1826,8 +2502,9 @@ test "Session bridge handles SEP-1865 allowlists, link validation, context, disp
     const cap = &f.cap;
     s.allowed_app_tools = try setList(testing.allocator, &.{"allowed_tool"});
 
+    // The app lists fullscreen, so it may ask for it below (Q3).
     s.handleBridgeMessage(
-        \\{"jsonrpc":"2.0","id":1,"method":"ui/initialize","params":{}}
+        \\{"jsonrpc":"2.0","id":1,"method":"ui/initialize","params":{"appCapabilities":{"availableDisplayModes":["inline","fullscreen"]}}}
     );
     try testing.expectEqual(@as(usize, 1), cap.msgs.items.len);
     try testing.expect(std.mem.indexOf(u8, cap.msgs.items[0], "\"protocolVersion\":\"2026-01-26\"") != null);

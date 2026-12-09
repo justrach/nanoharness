@@ -36,6 +36,8 @@ struct TranscriptView: View {
     @State private var visualCache = VisualCache()
     @State private var userExpansionHeights: [String: CGFloat] = [:]
     @State private var reauthRequest: AgentReauthRequest?
+    /// Typed run-error rows whose Retry was sent: each sends once.
+    @State private var retriedRows: Set<String> = []
     /// Beside another column the page is lifted (ContentPlane).
     @Environment(\.liftedPlane) private var liftedPlane
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -120,8 +122,9 @@ struct TranscriptView: View {
             switch row.kind {
             case .user:
                 userSince = true
-            case .errorChip(let message, let reauth) where userSince:
-                if reauth != nil || (sessionReauth != nil && RunErrors.providerProblem(message) == .signedOut) {
+            case .errorChip(let message, let reauth, let errorClass) where userSince:
+                if reauth != nil || errorClass != nil
+                    || (sessionReauth != nil && RunErrors.providerProblem(message) == .signedOut) {
                     earlier.insert(row.id)
                 }
             default:
@@ -129,6 +132,12 @@ struct TranscriptView: View {
             }
         }
         return earlier
+    }
+
+    /// The class card an error row shows, if any: a typed sign-in route keeps its reconnect card
+    /// even when the part also carries a class, as on the desktop (`view_transcript.errorPart`).
+    static func classCard(reauth: AgentReauthProvider?, errorClass: RunErrorClass?) -> RunErrorClass? {
+        reauth == nil ? errorClass : nil
     }
 
     /// The chat's own agent and model are stored, and no turn is running: resuming never falls
@@ -143,6 +152,15 @@ struct TranscriptView: View {
               ReauthOutcomes.shared.claimResume(key) else { return false }
         store.sendRun(prompt: ReauthCopy.resumePrompt(for: provider), chat: chat)
         return true
+    }
+
+    /// Retry under a typed run error: a new turn in this chat with its own agent and model, sending
+    /// the class's prompt. The failed prompt and its tools are not replayed, and the composer is
+    /// untouched. The desktop does the same (app_run_retry.zig).
+    private func retry(_ rowID: String, _ errorClass: RunErrorClass) {
+        guard let chat, canResume, !retriedRows.contains(rowID) else { return }
+        retriedRows.insert(rowID)
+        store.sendRun(prompt: errorClass.retryPrompt, chat: chat)
     }
 
     @ViewBuilder
@@ -220,7 +238,13 @@ struct TranscriptView: View {
                                 folds: folds, onResize: { scroll.refreshLayout?() })
             case .inputChip(let header, let resolved):
                 InputChipView(header: header, resolved: resolved)
-            case .errorChip(let message, let reauth):
+            case .errorChip(let message, let reauth, let errorClass)
+                where Self.classCard(reauth: reauth, errorClass: errorClass) != nil:
+                let shown = Self.classCard(reauth: reauth, errorClass: errorClass)!
+                RunErrorClassCard(errorClass: shown, detail: message,
+                                  canRetry: canResume && !earlier && !retriedRows.contains(row.id),
+                                  onRetry: { retry(row.id, shown) })
+            case .errorChip(let message, let reauth, _):
                 // A host-typed failure keeps its reconnect controls. Plain signed-out errors also offer
                 // inline re-authentication when the chat's own stored harness supports host OAuth login.
                 let problem = reauth == nil ? RunErrors.providerProblem(message) : nil
@@ -922,6 +946,78 @@ struct ErrorChipView: View {
         .padding(.vertical, 9)
         .frame(maxWidth: .infinity, minHeight: 38, alignment: .leading)
         .background(tone.opacity(0.06), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+}
+
+/// A run error the agent typed (`RunErrorClass`), as the desktop draws it: the class's label and
+/// plain summary in the calm chip (the turn's finished work is kept and retrying can succeed, so it
+/// isn't drawn as a failure), Retry where it applies, and the agent's own text folded behind Details.
+struct RunErrorClassCard: View {
+    let errorClass: RunErrorClass
+    let detail: String
+    var canRetry = false
+    var onRetry: () -> Void = {}
+    @State private var showsDetail = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Image(systemName: "arrow.clockwise")
+                    .font(.system(size: 10))
+                    .frame(width: 20, height: 20)
+                    .tintedChip(Theme.textMuted, in: RoundedRectangle(cornerRadius: 6))
+                Text(errorClass.label)
+                    .font(Theme.sans(12, weight: .medium))
+                    .foregroundStyle(Theme.text)
+                    .accessibilityIdentifier("error-chip-label")
+                Spacer(minLength: 0)
+            }
+            Text(errorClass.summary)
+                .font(Theme.sans(12))
+                .foregroundStyle(Theme.text.opacity(0.8))
+                .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
+                .padding(.leading, 28)
+            HStack(spacing: 12) {
+                if canRetry {
+                    Button(errorClass.actionLabel, action: onRetry)
+                        .font(Theme.sans(12, weight: .medium))
+                        .buttonStyle(.borderedProminent)
+                        .accessibilityIdentifier("run-error-retry")
+                }
+                Button {
+                    showsDetail.toggle()
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(errorClass.detailsLabel)
+                        Image(systemName: showsDetail ? "chevron.down" : "chevron.right")
+                            .font(.system(size: 9, weight: .semibold))
+                    }
+                    .font(Theme.sans(12))
+                    .foregroundStyle(Theme.textMuted)
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("run-error-details")
+            }
+            .padding(.leading, 28)
+            if showsDetail {
+                Text(detail)
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(Theme.textMuted)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+                    .padding(.leading, 28)
+                    .accessibilityIdentifier("run-error-detail")
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .frame(maxWidth: .infinity, minHeight: 38, alignment: .leading)
+        .background(Theme.textMuted.opacity(0.06), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
 }
 
