@@ -603,6 +603,18 @@ pub fn truncateAt(c: *ui.Context, s: []const u8, st: ui.TextStyle, max_w: f32) u
 /// only while the graphic is on screen. An unfocused window stretches that
 /// request by GPUI's background tick divisor.
 pub fn snake(c: *ui.Context, k: theme.Colors) void {
+    snakeRows(c, k.glyph);
+}
+
+/// The snake with each row's colour raised to `minimum` contrast on the
+/// opaque `ground` it is drawn on (a tab's status box).
+pub fn snakeOn(c: *ui.Context, k: theme.Colors, ground: ui.Color, minimum: f32) void {
+    var rows = k.glyph;
+    for (&rows) |*row| row.* = theme.ensureContrast(row.*, ground, minimum);
+    snakeRows(c, rows);
+}
+
+fn snakeRows(c: *ui.Context, glyph: [3]ui.Color) void {
     const box = ui.div(c).column().size(5, 8).gap(1);
     defer box.end();
     // Keep the slot, but do not paint or schedule a wave the reader cannot see.
@@ -620,7 +632,7 @@ pub fn snake(c: *ui.Context, k: theme.Colors) void {
                     lit = @max(lit, 1.0 - @as(f32, @floatFromInt(back)) * 0.3);
                 }
             }
-            _ = c.leaf(.{ .width = .{ .px = 2 }, .height = .{ .px = 2 }, .background = k.glyph[row].alpha(lit) }, .none, null);
+            _ = c.leaf(.{ .width = .{ .px = 2 }, .height = .{ .px = 2 }, .background = glyph[row].alpha(lit) }, .none, null);
         }
     }
     if (!c.reduced_motion) loaderFrame(c, 1.0 / 15.0);
