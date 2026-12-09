@@ -3,10 +3,56 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
+use harness_sync::direct_control::{CALL, CHALLENGE, Challenge, Envelope, OFFER, Purpose};
+use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
 
-use crate::{ClientFrame, RpcError, ServerFrame};
+use crate::{ClientFrame, RpcError, ServerFrame, relay_first_action_method};
+
+const DIRECT_CONTROL_CHALLENGE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The engine supplies its locally authenticated account and its own device's
+/// signer. The RPC client checks the challenge against the connection's target
+/// and that account before asking the signer to build a v1 envelope.
+pub trait DirectControlSigner: Send + Sync {
+    fn account_id(&self) -> Option<String>;
+    fn sign(
+        &self,
+        challenge: Challenge,
+        purpose: Purpose,
+        method: &str,
+        body: &[u8],
+    ) -> Result<Envelope, RpcError>;
+}
+
+pub(crate) struct DirectControlPeer {
+    pub host_id: String,
+    pub signer: Arc<dyn DirectControlSigner>,
+}
+
+enum RpcRoute {
+    Local,
+    Relay(Option<DirectControlPeer>),
+}
+
+fn direct_control_wire_refusal(host_id: &str, wire_method: &str, err: RpcError) -> RpcError {
+    let unsupported = match &err {
+        RpcError::UnknownMethod(method) => method == wire_method,
+        RpcError::Failed(text) => {
+            text == &format!("method {wire_method} is not forwardable over DeviceRelay")
+        }
+        _ => false,
+    };
+    if unsupported {
+        RpcError::Failed(format!(
+            "Device {host_id} doesn't support verified direct controls. Update CodeGraff on that device."
+        ))
+    } else {
+        err
+    }
+}
 
 /// Per-stream queue depth seen by the consumer.
 const STREAM_QUEUE_CAP: usize = 256;
@@ -122,6 +168,7 @@ pub struct RpcClient {
     shared: Arc<Shared>,
     next_id: AtomicU64,
     reader: tokio::task::JoinHandle<()>,
+    route: RpcRoute,
     /// Why the transport failed, when it did; set before the reader sees the
     /// inbound channel close.
     close_reason: Arc<std::sync::OnceLock<String>>,
@@ -130,20 +177,26 @@ pub struct RpcClient {
 /// Owned stream receiver whose drop immediately cancels the server task.
 pub struct RpcSubscription {
     id: u64,
-    items: mpsc::Receiver<serde_json::Value>,
+    items: Option<mpsc::Receiver<Value>>,
     out: mpsc::Sender<String>,
     shared: Arc<Shared>,
 }
 
 impl RpcSubscription {
     pub async fn recv(&mut self) -> Option<serde_json::Value> {
-        self.items.recv().await
+        self.items.as_mut()?.recv().await
+    }
+
+    fn into_receiver(mut self) -> mpsc::Receiver<Value> {
+        // The legacy unscoped subscription API cancels on the next item
+        // after its receiver is dropped, rather than in this wrapper's Drop.
+        self.items.take().expect("subscription owns its receiver")
     }
 }
 
 impl Drop for RpcSubscription {
     fn drop(&mut self) {
-        if self.shared.lock().remove(&self.id).is_none() {
+        if self.items.is_none() || self.shared.lock().remove(&self.id).is_none() {
             return;
         }
         let Ok(frame) = serde_json::to_string(&ClientFrame {
@@ -170,7 +223,23 @@ impl Drop for RpcSubscription {
 
 impl RpcClient {
     /// Wrap an existing duplex: `out` carries client frames, `inbound` server frames.
-    pub fn new(out: mpsc::Sender<String>, mut inbound: mpsc::Receiver<String>) -> Self {
+    pub fn new(out: mpsc::Sender<String>, inbound: mpsc::Receiver<String>) -> Self {
+        Self::with_route(out, inbound, RpcRoute::Local)
+    }
+
+    pub(crate) fn new_relay(
+        out: mpsc::Sender<String>,
+        inbound: mpsc::Receiver<String>,
+        peer: Option<DirectControlPeer>,
+    ) -> Self {
+        Self::with_route(out, inbound, RpcRoute::Relay(peer))
+    }
+
+    fn with_route(
+        out: mpsc::Sender<String>,
+        mut inbound: mpsc::Receiver<String>,
+        route: RpcRoute,
+    ) -> Self {
         let shared = Arc::new(Shared {
             pending: Mutex::new(HashMap::new()),
         });
@@ -218,6 +287,7 @@ impl RpcClient {
             shared,
             next_id: AtomicU64::new(1),
             reader,
+            route,
             close_reason: Arc::default(),
         }
     }
@@ -229,12 +299,129 @@ impl RpcClient {
         self.close_reason.get().cloned()
     }
 
-    /// Unary request.
-    pub async fn call(
+    fn direct_control_peer(&self) -> Result<&DirectControlPeer, RpcError> {
+        match &self.route {
+            RpcRoute::Relay(Some(peer)) => Ok(peer),
+            _ => Err(RpcError::Failed(
+                "Verified direct controls require a signed-in device.".into(),
+            )),
+        }
+    }
+
+    async fn direct_control_challenge(
         &self,
-        method: &str,
-        params: serde_json::Value,
-    ) -> Result<serde_json::Value, RpcError> {
+        peer: &DirectControlPeer,
+        purpose: Purpose,
+    ) -> Result<Challenge, RpcError> {
+        let account = peer
+            .signer
+            .account_id()
+            .filter(|id| !id.is_empty())
+            .ok_or_else(|| RpcError::Failed("Sign in to use verified direct controls.".into()))?;
+        let call = self.call_raw(CHALLENGE, json!({"purpose": purpose}));
+        let response = tokio::time::timeout(DIRECT_CONTROL_CHALLENGE_TIMEOUT, call)
+            .await
+            .map_err(|_| RpcError::Transport("direct control challenge timed out".into()))?
+            .map_err(|err| direct_control_wire_refusal(&peer.host_id, CHALLENGE, err))?;
+        let challenge: Challenge = serde_json::from_value(response)
+            .map_err(|_| RpcError::Failed("Invalid direct control challenge reply.".into()))?;
+        let pairing_matches = match purpose {
+            Purpose::Pair => !challenge.pairing_id.is_empty(),
+            Purpose::Action => challenge.pairing_id.is_empty(),
+        };
+        if challenge.account_id != account
+            || challenge.host_id != peer.host_id
+            || challenge.nonce.is_empty()
+            || !pairing_matches
+            || peer.signer.account_id().as_deref() != Some(account.as_str())
+        {
+            return Err(RpcError::Failed(
+                "Direct control challenge did not match this account, target or purpose.".into(),
+            ));
+        }
+        Ok(challenge)
+    }
+
+    async fn prepare_outgoing<'a>(
+        &self,
+        method: &'a str,
+        params: Value,
+    ) -> Result<(&'a str, Value), RpcError> {
+        if matches!(self.route, RpcRoute::Local) {
+            return Ok((method, params));
+        }
+        if matches!(method, CHALLENGE | CALL | OFFER) {
+            return Err(RpcError::Failed(
+                "Use the device link's verified direct control flow.".into(),
+            ));
+        }
+        if !relay_first_action_method(method) {
+            return Ok((method, params));
+        }
+        let peer = self.direct_control_peer()?;
+        let Value::Object(mut params) = params else {
+            return Err(RpcError::BadParams(
+                "direct control params must be an object".into(),
+            ));
+        };
+        if let Some(target) = params.get("targetDeviceId").filter(|v| !v.is_null()) {
+            let target = target
+                .as_str()
+                .ok_or_else(|| RpcError::BadParams("targetDeviceId must be a string".into()))?;
+            if !target.is_empty() && target != peer.host_id {
+                return Err(RpcError::BadParams(
+                    "direct control target does not match device link".into(),
+                ));
+            }
+        }
+        // Local forwarding may have inserted a legacy label. It is not the
+        // caller's identity and does not belong in the signed application body.
+        params.remove("relayDeviceId");
+        let body = serde_json::to_vec(&Value::Object(params))
+            .map_err(|e| RpcError::BadParams(e.to_string()))?;
+        let challenge = self.direct_control_challenge(peer, Purpose::Action).await?;
+        let envelope = peer
+            .signer
+            .sign(challenge, Purpose::Action, method, &body)?;
+        Ok((CALL, json!(envelope)))
+    }
+
+    pub(crate) async fn offer_control_pairing(&self) -> Result<String, RpcError> {
+        let peer = self.direct_control_peer()?;
+        let challenge = self.direct_control_challenge(peer, Purpose::Pair).await?;
+        let envelope = peer.signer.sign(challenge, Purpose::Pair, OFFER, b"{}")?;
+        let code = envelope.pairing_code();
+        let response = self
+            .call_raw(OFFER, json!(envelope))
+            .await
+            .map_err(|err| direct_control_wire_refusal(&peer.host_id, OFFER, err))?;
+        if response.get("code").and_then(Value::as_str) != Some(code.as_str()) {
+            return Err(RpcError::Failed(
+                "Pairing codes did not match. Cancel pairing on the host and try again.".into(),
+            ));
+        }
+        Ok(code)
+    }
+
+    /// Unary request. Device-room actions take a fresh challenge and use this
+    /// same connection to send a single signed call, without automatic retry.
+    pub async fn call(&self, method: &str, params: Value) -> Result<Value, RpcError> {
+        let (method, params) = self.prepare_outgoing(method, params).await?;
+        self.call_raw(method, params)
+            .await
+            .map_err(|err| self.outgoing_refusal(method, err))
+    }
+
+    fn outgoing_refusal(&self, method: &str, err: RpcError) -> RpcError {
+        match (method, &self.route) {
+            (CALL, RpcRoute::Relay(Some(peer))) => {
+                direct_control_wire_refusal(&peer.host_id, method, err)
+            }
+            _ => err,
+        }
+    }
+
+    async fn call_raw(&self, method: &str, params: Value) -> Result<Value, RpcError> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = oneshot::channel();
         self.shared.lock().insert(id, Pending::Call(tx));
@@ -275,6 +462,11 @@ impl RpcClient {
         method: &str,
         params: serde_json::Value,
     ) -> Result<mpsc::Receiver<serde_json::Value>, RpcError> {
+        let (method, params) = self.prepare_outgoing(method, params).await?;
+        if self.is_signed_stream(method) {
+            let subscription = self.start_checked_stream(method, params).await?;
+            return Ok(subscription.into_receiver());
+        }
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = mpsc::channel(STREAM_QUEUE_CAP);
         self.shared
@@ -300,6 +492,10 @@ impl RpcClient {
         method: &str,
         params: serde_json::Value,
     ) -> Result<RpcSubscription, RpcError> {
+        let (method, params) = self.prepare_outgoing(method, params).await?;
+        if self.is_signed_stream(method) {
+            return self.start_checked_stream(method, params).await;
+        }
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = mpsc::channel(STREAM_QUEUE_CAP);
         self.shared
@@ -309,7 +505,7 @@ impl RpcClient {
         // the outbound channel is backpressured still cancels the stream.
         let subscription = RpcSubscription {
             id,
-            items: rx,
+            items: Some(rx),
             out: self.out.clone(),
             shared: self.shared.clone(),
         };
@@ -332,6 +528,19 @@ impl RpcClient {
         method: &str,
         params: serde_json::Value,
     ) -> Result<RpcSubscription, RpcError> {
+        let (method, params) = self.prepare_outgoing(method, params).await?;
+        self.start_checked_stream(method, params).await
+    }
+
+    fn is_signed_stream(&self, method: &str) -> bool {
+        method == CALL && matches!(self.route, RpcRoute::Relay(Some(_)))
+    }
+
+    async fn start_checked_stream(
+        &self,
+        method: &str,
+        params: Value,
+    ) -> Result<RpcSubscription, RpcError> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (items_tx, items_rx) = mpsc::channel(STREAM_QUEUE_CAP);
         let (ready_tx, ready_rx) = oneshot::channel();
@@ -344,7 +553,7 @@ impl RpcClient {
         );
         let subscription = RpcSubscription {
             id,
-            items: items_rx,
+            items: Some(items_rx),
             out: self.out.clone(),
             shared: self.shared.clone(),
         };
@@ -358,7 +567,12 @@ impl RpcClient {
         .inspect_err(|_| {
             self.shared.lock().remove(&id);
         })?;
-        ready_rx.await.map_err(|_| RpcError::Closed)??;
+        // A host may signal readiness with the first item instead of an ACK.
+        // Waiting for quiet terminal output must not expire the subscription.
+        ready_rx
+            .await
+            .map_err(|_| RpcError::Closed)?
+            .map_err(|err| self.outgoing_refusal(method, err))?;
         Ok(subscription)
     }
 
@@ -531,6 +745,384 @@ pub async fn connect_ws_with_bearer(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{DeviceKeypair, methods};
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+
+    const ACCOUNT: &str = "synthetic-account";
+    const HOST: &str = "synthetic-host";
+    const DEVICE: &str = "synthetic-desktop";
+
+    struct SyntheticSigner {
+        account: Mutex<Option<String>>,
+        key: DeviceKeypair,
+    }
+
+    impl SyntheticSigner {
+        fn new() -> Arc<Self> {
+            Arc::new(Self {
+                account: Mutex::new(Some(ACCOUNT.into())),
+                key: DeviceKeypair::from_bytes([9; 32], [7; 32]),
+            })
+        }
+    }
+
+    impl DirectControlSigner for SyntheticSigner {
+        fn account_id(&self) -> Option<String> {
+            self.account.lock().unwrap().clone()
+        }
+
+        fn sign(
+            &self,
+            challenge: Challenge,
+            purpose: Purpose,
+            method: &str,
+            body: &[u8],
+        ) -> Result<Envelope, RpcError> {
+            let mut envelope = Envelope {
+                account_id: challenge.account_id,
+                host_id: challenge.host_id,
+                pairing_id: challenge.pairing_id,
+                nonce: challenge.nonce,
+                device_id: DEVICE.into(),
+                public_key: STANDARD.encode(self.key.verifying_key()),
+                operation_id: uuid::Uuid::new_v4().to_string(),
+                method: method.into(),
+                body: STANDARD.encode(body),
+                signature: String::new(),
+            };
+            envelope.signature =
+                STANDARD.encode(self.key.sign(&envelope.signing_bytes(purpose, body)));
+            Ok(envelope)
+        }
+    }
+
+    struct Endpoint {
+        sent: mpsc::Receiver<String>,
+        reply: mpsc::Sender<String>,
+    }
+
+    fn test_link(route: RpcRoute) -> (RpcClient, Endpoint) {
+        let (out, sent) = mpsc::channel(8);
+        let (reply, inbound) = mpsc::channel(8);
+        (
+            RpcClient::with_route(out, inbound, route),
+            Endpoint { sent, reply },
+        )
+    }
+
+    fn signed_link(signer: Arc<SyntheticSigner>) -> (RpcClient, Endpoint) {
+        test_link(RpcRoute::Relay(Some(DirectControlPeer {
+            host_id: HOST.into(),
+            signer,
+        })))
+    }
+
+    impl Endpoint {
+        async fn next(&mut self) -> ClientFrame {
+            let sent = self.sent.recv().await.expect("outgoing frame");
+            serde_json::from_str(&sent).unwrap()
+        }
+
+        async fn send(&self, frame: ServerFrame) {
+            self.reply
+                .send(serde_json::to_string(&frame).unwrap())
+                .await
+                .unwrap();
+        }
+
+        async fn answer(&self, id: u64, ok: Value) {
+            self.send(ServerFrame {
+                id,
+                ok: Some(ok),
+                ..Default::default()
+            })
+            .await;
+        }
+
+        async fn challenge(&mut self, purpose: Purpose, nonce: &str) {
+            let frame = self.next().await;
+            assert_eq!(frame.method.as_deref(), Some(CHALLENGE));
+            assert_eq!(frame.params, json!({"purpose": purpose}));
+            self.answer(
+                frame.id,
+                json!({
+                    "accountId": ACCOUNT, "hostId": HOST, "nonce": nonce,
+                    "pairingId": if purpose == Purpose::Pair { "invitation" } else { "" },
+                }),
+            )
+            .await;
+        }
+
+        async fn envelope(
+            &mut self,
+            outer: &str,
+            purpose: Purpose,
+            inner: &str,
+            nonce: &str,
+        ) -> (u64, Envelope) {
+            let frame = self.next().await;
+            assert_eq!(frame.method.as_deref(), Some(outer));
+            let envelope: Envelope = serde_json::from_value(frame.params).unwrap();
+            assert_eq!(envelope.account_id, ACCOUNT);
+            assert_eq!(envelope.host_id, HOST);
+            assert_eq!(envelope.device_id, DEVICE);
+            assert_eq!(envelope.method, inner);
+            assert_eq!(envelope.nonce, nonce);
+            assert_eq!(
+                envelope.pairing_id,
+                if purpose == Purpose::Pair {
+                    "invitation"
+                } else {
+                    ""
+                }
+            );
+            assert!(envelope.verifies(purpose, &envelope.body_bytes().unwrap()));
+            (frame.id, envelope)
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn direct_control_action_uses_one_link_and_never_reissues_an_unacknowledged_call() {
+        let signer = SyntheticSigner::new();
+        let (client, mut host) = signed_link(signer.clone());
+        let inputs = json!({"fileName":"synthetic e\u{0301} ✨.png", "targetDeviceId":HOST});
+        let stamped = crate::stamp_relay_caller(inputs.clone(), "legacy-label");
+        assert!(stamped.get("relayDeviceId").is_some());
+        let call = client.call(methods::UPLOAD_COMMIT, stamped);
+        let observe = async {
+            host.challenge(Purpose::Action, "nonce-action").await;
+            let (_, proof) = host
+                .envelope(
+                    CALL,
+                    Purpose::Action,
+                    methods::UPLOAD_COMMIT,
+                    "nonce-action",
+                )
+                .await;
+            assert_eq!(
+                proof.public_key,
+                STANDARD.encode(signer.key.verifying_key())
+            );
+            assert_eq!(
+                proof.body_bytes().unwrap(),
+                serde_json::to_vec(&inputs).unwrap()
+            );
+            // The wire closed after the one signed request and before an ACK.
+            drop(host.reply);
+            host.sent
+        };
+        let (result, mut sent) =
+            tokio::join!(tokio::time::timeout(Duration::from_secs(20), call), observe);
+        assert!(matches!(result, Ok(Err(RpcError::Closed))));
+        assert!(matches!(
+            sent.try_recv(),
+            Err(mpsc::error::TryRecvError::Empty)
+        ));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn direct_control_rejects_wrong_scope_and_legacy_peer_before_signing() {
+        for (account, target, nonce, pairing) in [
+            ("another-account", HOST, "nonce", ""),
+            (ACCOUNT, "different-host", "nonce", ""),
+            (ACCOUNT, HOST, "", ""),
+            (ACCOUNT, HOST, "nonce", "not-an-action-nonce"),
+        ] {
+            let (client, mut host) = signed_link(SyntheticSigner::new());
+            let call = client.call(methods::SWITCH_REF, json!({"refName":"synthetic-ref"}));
+            let observe =
+                async {
+                    let frame = host.next().await;
+                    assert_eq!(frame.method.as_deref(), Some(CHALLENGE));
+                    host.answer(frame.id, json!({
+                    "accountId":account, "hostId":target, "nonce":nonce, "pairingId":pairing,
+                })).await;
+                };
+            let (result, ()) =
+                tokio::join!(tokio::time::timeout(Duration::from_secs(20), call), observe);
+            assert!(
+                matches!(result, Ok(Err(RpcError::Failed(text))) if text.contains("did not match"))
+            );
+            assert!(matches!(
+                host.sent.try_recv(),
+                Err(mpsc::error::TryRecvError::Empty)
+            ));
+        }
+
+        let (client, mut host) = signed_link(SyntheticSigner::new());
+        let mismatching_target = client
+            .call(methods::SWITCH_REF, json!({"targetDeviceId":"other"}))
+            .await;
+        assert!(matches!(mismatching_target, Err(RpcError::BadParams(_))));
+        assert!(matches!(
+            host.sent.try_recv(),
+            Err(mpsc::error::TryRecvError::Empty)
+        ));
+        let call = client.call(methods::SWITCH_REF, json!({"refName":"synthetic-ref"}));
+        let observe = async {
+            let frame = host.next().await;
+            assert_eq!(frame.method.as_deref(), Some(CHALLENGE));
+            host.send(ServerFrame {
+                id: frame.id,
+                err: Some(format!(
+                    "method {CHALLENGE} is not forwardable over DeviceRelay"
+                )),
+                ..Default::default()
+            })
+            .await;
+        };
+        let (result, ()) =
+            tokio::join!(tokio::time::timeout(Duration::from_secs(20), call), observe);
+        assert!(
+            matches!(result, Ok(Err(RpcError::Failed(text))) if text.contains("Update CodeGraff"))
+        );
+        assert!(matches!(
+            host.sent.try_recv(),
+            Err(mpsc::error::TryRecvError::Empty)
+        ));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn direct_control_terminal_subscription_keeps_refusals_and_stream_items() {
+        let (client, mut host) = signed_link(SyntheticSigner::new());
+        let inputs = json!({"terminalId":"synthetic-terminal"});
+        let mut previous_id = None;
+        for (nonce, refusal) in [
+            ("first", Some("Direct control pairing required.")),
+            ("second", None),
+        ] {
+            let subscribe = client.subscribe_scoped(methods::SUBSCRIBE_TERMINAL, inputs.clone());
+            let observe = async {
+                host.challenge(Purpose::Action, nonce).await;
+                let (id, proof) = host
+                    .envelope(CALL, Purpose::Action, methods::SUBSCRIBE_TERMINAL, nonce)
+                    .await;
+                assert_eq!(
+                    serde_json::from_slice::<Value>(&proof.body_bytes().unwrap()).unwrap(),
+                    inputs
+                );
+                assert_ne!(previous_id.as_ref(), Some(&proof.operation_id));
+                previous_id = Some(proof.operation_id);
+                if let Some(refusal) = refusal {
+                    host.send(ServerFrame {
+                        id,
+                        err: Some(refusal.into()),
+                        ..Default::default()
+                    })
+                    .await;
+                } else {
+                    host.answer(id, json!({"stream":true})).await;
+                }
+                id
+            };
+            let (result, id) = tokio::join!(subscribe, observe);
+            if let Some(refusal) = refusal {
+                assert!(matches!(result, Err(RpcError::Failed(text)) if text == refusal));
+            } else {
+                let mut stream = result.unwrap();
+                let item = json!({"syntheticOutput":true});
+                host.send(ServerFrame {
+                    id,
+                    item: Some(item.clone()),
+                    ..Default::default()
+                })
+                .await;
+                assert_eq!(stream.recv().await, Some(item));
+                drop(stream);
+                let cancel = host.next().await;
+                assert_eq!(cancel.id, id);
+                assert!(cancel.cancel);
+            }
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn direct_control_quiet_terminal_stream_does_not_need_a_readiness_ack() {
+        let (client, mut host) = signed_link(SyntheticSigner::new());
+        let subscribe = client.subscribe_scoped(methods::SUBSCRIBE_TERMINAL, json!({}));
+        let item = json!({"syntheticOutput":true});
+        let observe = async {
+            host.challenge(Purpose::Action, "quiet").await;
+            let (id, _) = host
+                .envelope(CALL, Purpose::Action, methods::SUBSCRIBE_TERMINAL, "quiet")
+                .await;
+            tokio::time::sleep(Duration::from_secs(15)).await;
+            host.send(ServerFrame {
+                id,
+                item: Some(item.clone()),
+                ..Default::default()
+            })
+            .await;
+        };
+        let (result, ()) = tokio::join!(
+            tokio::time::timeout(Duration::from_secs(20), subscribe),
+            observe
+        );
+        assert_eq!(result.unwrap().unwrap().recv().await, Some(item));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn direct_control_pairing_checks_the_local_code_before_returning_it() {
+        let (client, mut host) = signed_link(SyntheticSigner::new());
+        for (nonce, same_code) in [("offer-a", true), ("offer-b", false)] {
+            let offer = client.offer_control_pairing();
+            let observe = async {
+                host.challenge(Purpose::Pair, nonce).await;
+                let (id, proof) = host.envelope(OFFER, Purpose::Pair, OFFER, nonce).await;
+                assert_eq!(proof.body_bytes().unwrap(), b"{}");
+                let expected = proof.pairing_code();
+                let reply = if same_code {
+                    expected.as_str()
+                } else {
+                    "mismatching-code"
+                };
+                host.answer(id, json!({"code": reply})).await;
+                expected
+            };
+            let (result, expected) = tokio::join!(
+                tokio::time::timeout(Duration::from_secs(20), offer),
+                observe
+            );
+            if same_code {
+                assert_eq!(result.unwrap().unwrap(), expected);
+            } else {
+                assert!(
+                    matches!(result, Ok(Err(RpcError::Failed(text))) if text.contains("did not match"))
+                );
+            }
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn direct_control_refuses_unsigned_actions_without_changing_probes_or_local_ipc() {
+        let (relay, mut host) = test_link(RpcRoute::Relay(None));
+        let refused = relay
+            .call(methods::QUEUE_COMMAND, json!({"relayDeviceId":"label"}))
+            .await;
+        assert!(
+            matches!(refused, Err(RpcError::Failed(text)) if text.contains("signed-in device"))
+        );
+        assert!(matches!(
+            host.sent.try_recv(),
+            Err(mpsc::error::TryRecvError::Empty)
+        ));
+        for (client, mut peer, method) in [(relay, host, methods::GET_REMOTE_CONTROL), {
+            let (client, peer) = test_link(RpcRoute::Local);
+            (client, peer, methods::QUEUE_COMMAND)
+        }] {
+            let inputs = json!({"relayDeviceId":"label"});
+            let call = client.call(method, inputs.clone());
+            let observe = async {
+                let frame = peer.next().await;
+                assert_eq!(frame.method.as_deref(), Some(method));
+                assert_eq!(frame.params, inputs);
+                peer.answer(frame.id, json!({"accepted":true})).await;
+            };
+            let (result, ()) =
+                tokio::join!(tokio::time::timeout(Duration::from_secs(20), call), observe);
+            assert_eq!(result.unwrap().unwrap(), json!({"accepted":true}));
+        }
+    }
 
     #[tokio::test(start_paused = true)]
     async fn an_abandoned_call_leaves_no_pending_entry() {

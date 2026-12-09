@@ -29,7 +29,9 @@ mod remote_control;
 mod server;
 mod ws;
 
-pub use client::{RpcClient, RpcSubscription, connect_ws, connect_ws_with_bearer};
+pub use client::{
+    DirectControlSigner, RpcClient, RpcSubscription, connect_ws, connect_ws_with_bearer,
+};
 pub use device_room::{
     DeviceFrameHeader, DeviceLink, HostRelay, HostRelayConfig, LinkCache, LinkCacheConfig,
     NudgeHandler, PeerLiveness, PeerLivenessProbe, StaticToken, TokenError, TokenSource,

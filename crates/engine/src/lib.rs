@@ -1075,6 +1075,8 @@ impl Drop for EngineRuntime {
     }
 }
 
+mod direct_control_outgoing;
+
 impl Engine {
     pub fn new(config: EngineConfig) -> Self {
         Self { config }
@@ -1276,6 +1278,7 @@ impl Engine {
             registry.set_sandbox_host(true);
         }
         let preview_org = profile.org_id().to_string();
+        let caller_profile = profile.clone();
         let core = match lock {
             Some(lock) => EngineCore::assemble_with_profile_locked_device(
                 profile,
@@ -1306,6 +1309,7 @@ impl Engine {
         let host_relay = edge.as_ref().map(|edge| {
             let mut link_config =
                 harness_rpc::LinkCacheConfig::new(edge.url.clone(), Arc::new(auth.clone()));
+            core.configure_direct_control_links(&mut link_config, &caller_profile);
             // Registry-dark dial gate: devices with no recent presence fail
             // fast with zero dials; presence returning un-parks them (the
             // peer-alive hook below clears any cooldown at the same moment).

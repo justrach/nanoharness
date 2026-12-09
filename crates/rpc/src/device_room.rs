@@ -25,8 +25,9 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 
+use crate::client::DirectControlPeer;
 use crate::relay_outbox::{HostOutbox, OutboxReader, StreamKey};
-use crate::{RpcClient, RpcError, RpcService, serve_connection};
+use crate::{DirectControlSigner, RpcClient, RpcError, RpcService, serve_connection};
 use harness_sync::socket::KEEPALIVE_CHECKS;
 
 /// Relay-emitted control frames. MUST byte-match the DO's `RELAY_KIND` (yes, it has a
@@ -701,13 +702,23 @@ pub struct DeviceLink {
 
 impl DeviceLink {
     pub async fn connect(url: &str) -> Result<Self, RpcError> {
+        Self::connect_for_peer(url, None).await
+    }
+
+    async fn connect_for_peer(
+        url: &str,
+        peer: Option<DirectControlPeer>,
+    ) -> Result<Self, RpcError> {
         let ws = harness_sync::dial::connect_ws(url)
             .await
             .map_err(|e| RpcError::Transport(format!("device room unreachable: {e}")))?;
-        Ok(Self::from_socket(ws))
+        Ok(Self::from_socket(ws, peer))
     }
 
-    fn from_socket<S>(ws: harness_sync::socket::Connection<S>) -> Self
+    fn from_socket<S>(
+        ws: harness_sync::socket::Connection<S>,
+        peer: Option<DirectControlPeer>,
+    ) -> Self
     where
         S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
     {
@@ -862,7 +873,7 @@ impl DeviceLink {
         });
 
         Self {
-            client: Arc::new(RpcClient::new(out_tx, in_rx)),
+            client: Arc::new(RpcClient::new_relay(out_tx, in_rx, peer)),
             closed_rx,
             liveness_tx,
             checking: AtomicBool::new(false),
@@ -930,6 +941,9 @@ pub type PeerLivenessProbe = Arc<dyn Fn(&str) -> PeerLiveness + Send + Sync>;
 pub struct LinkCacheConfig {
     pub edge_url: String,
     pub token: Arc<dyn TokenSource>,
+    /// Locally provisioned direct-control signer. Without one the cache can
+    /// still query peers, but never sends a protected action or offer.
+    pub direct_control: Option<Arc<dyn DirectControlSigner>>,
     /// Exponential dial cooldown after failures (base, cap) — a dead peer must not be
     /// redialed at full cadence; callers fail fast in between (harness peers.ts behavior).
     pub cooldown_base: Duration,
@@ -956,6 +970,7 @@ impl LinkCacheConfig {
         Self {
             edge_url: edge_url.into(),
             token,
+            direct_control: None,
             cooldown_base: Duration::from_secs(5),
             cooldown_max: Duration::from_secs(60),
             probe_timeout: Duration::from_secs(10),
@@ -1064,6 +1079,28 @@ impl LinkCache {
     /// "unstable" vs the old app).
     pub async fn client(self: &Arc<Self>, device_id: &str) -> Result<Arc<RpcClient>, RpcError> {
         self.link(device_id).await.map(|link| link.client())
+    }
+
+    /// As the pairing candidate: present this device's signed offer to `target`.
+    /// The host must have started an invitation, and only the host user can
+    /// confirm it. Return this device's independently computed, checked code.
+    pub async fn offer_control_pairing(self: &Arc<Self>, target: &str) -> Result<String, RpcError> {
+        if target.trim().is_empty() {
+            return Err(RpcError::BadParams("pairing target is required".into()));
+        }
+        if self.config.direct_control.is_none() {
+            return Err(RpcError::Failed(
+                "Verified direct controls require a signed-in device.".into(),
+            ));
+        }
+        tokio::time::timeout(Duration::from_secs(20), async {
+            // Hold the single socket through both steps; do not re-dial in
+            // between or resubmit an offer if its reply is lost.
+            let link = self.link(target).await?;
+            link.client().offer_control_pairing().await
+        })
+        .await
+        .map_err(|_| RpcError::Transport(format!("pairing offer to device {target} timed out")))?
     }
 
     /// One unary call to `device_id`, bounded by `deadline` as a whole: the
@@ -1328,13 +1365,22 @@ impl LinkCache {
             &token,
         );
         tracing::info!(device = %device_id, "peer: dialing via device room");
-        // Bounded connect: `DeviceLink::connect` was the one unbounded await
-        // under `forward()` — a wedged edge socket hung callers indefinitely
-        // and only the UI's own per-call timers saved them (silently).
+        // Bounded connect: a wedged edge socket must not hold forwarding open.
         const DIAL_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
-        let link = tokio::time::timeout(DIAL_CONNECT_TIMEOUT, DeviceLink::connect(&url))
-            .await
-            .map_err(|_| RpcError::Transport(format!("peer {device_id}: connect timed out")))?;
+        let peer = self
+            .config
+            .direct_control
+            .clone()
+            .map(|signer| DirectControlPeer {
+                host_id: device_id.to_string(),
+                signer,
+            });
+        let link = tokio::time::timeout(
+            DIAL_CONNECT_TIMEOUT,
+            DeviceLink::connect_for_peer(&url, peer),
+        )
+        .await
+        .map_err(|_| RpcError::Transport(format!("peer {device_id}: connect timed out")))?;
         let link = Arc::new(link?);
         // Readiness probe: prove the host answers before caching (an offline host bounces
         // host_offline, which closes the link and fails this call fast).
@@ -1393,7 +1439,7 @@ mod tests {
             socket: WebSocketStream::from_raw_socket(client, Role::Client, None).await,
             progress,
         };
-        let link = DeviceLink::from_socket(socket);
+        let link = DeviceLink::from_socket(socket, None);
         let client = link.client();
         let request = client.call(
             "test.upload",
@@ -1416,7 +1462,7 @@ mod tests {
             socket: WebSocketStream::from_raw_socket(client, Role::Client, None).await,
             progress,
         };
-        let link = DeviceLink::from_socket(socket);
+        let link = DeviceLink::from_socket(socket, None);
         tokio::task::yield_now().await; // initial echo fills the uplink
         drop(link);
         let mut received = Vec::new();
