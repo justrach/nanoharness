@@ -62,6 +62,105 @@ const Harness = struct {
     }
 };
 
+test "Cmd+K opens, closes, and reopens the command palette" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    h.a.offscreen = true;
+    h.press(.{ .key = 'k', .cmd = true });
+    try testing.expect(h.a.view.palette.open);
+    try testing.expect(h.t.hasText("Search commands and chats…"));
+
+    h.press(.{ .key = 'k', .cmd = true });
+    try testing.expect(!h.a.view.palette.open);
+    h.press(.{ .key = 'k', .cmd = true });
+    try testing.expect(h.a.view.palette.open);
+    try testing.expect(h.t.hasText("Search commands and chats…"));
+}
+
+test "restart warning and confirmation render windowed and fullscreen in both appearances" {
+    const before = "CodeGraff 0.2.269 is connected to an engine that is still running 0.2.262, so some changes won't apply yet. To update it, run `harness daemon stop`, then quit and reopen CodeGraff. Chats that are running will stop.";
+    for ([_]bool{ false, true }) |dark| for ([_]bool{ false, true }) |full| {
+        var h: Harness = undefined;
+        try h.initTheme(dark);
+        defer h.deinit();
+        h.a.offscreen = true;
+        h.a.settings.setText("surface", "opaque");
+        h.a.settings.setText("appearance", if (dark) "dark" else "light");
+        if (full) h.a.setFullScreen(true);
+        h.a.view.sidebar_open = true;
+        const mode = if (full) "fullscreen" else "window";
+        const appearance = if (dark) "dark" else "light";
+        var name: [80]u8 = undefined;
+        h.a.setSidebarNotice(before, null);
+        h.t.settle(1);
+        try testing.expect(h.t.hasText(before));
+        h.snap(try std.fmt.bufPrint(&name, "before-{s}-{s}", .{ mode, appearance }));
+
+        var notice_buf: [280]u8 = undefined;
+        h.a.setSidebarNotice(@import("view_updates.zig").olderEngineNotice(&notice_buf, "0.2.269", "0.2.262").?, null);
+        // Connected to the engine that reported the old version (a scene
+        // stands in for its socket).
+        h.a.engine.state = .connected;
+        h.a.engine.scene = try std.json.parseFromSlice(std.json.Value, testing.allocator, "{}", .{});
+        h.a.engine_start.stale_engine = true;
+        h.t.settle(1);
+        try testing.expect(h.t.hasText("Restart engine…"));
+        h.snap(try std.fmt.bufPrint(&name, "after-{s}-{s}", .{ mode, appearance }));
+
+        h.a.engine_start.force_confirm_open = true;
+        h.t.settle(1);
+        try testing.expect(h.t.hasText("Stop and restart"));
+        h.snap(try std.fmt.bufPrint(&name, "confirm-{s}-{s}", .{ mode, appearance }));
+
+        // The engine stopped and nothing has reconnected: nothing to stop,
+        // so neither restart control is offered.
+        h.a.engine.state = .disconnected;
+        const gone = "The engine stopped but hasn't reconnected yet. CodeGraff keeps trying to start it.";
+        @memcpy(h.a.engine_start.force_error[0..gone.len], gone);
+        h.a.engine_start.force_error_len = gone.len;
+        h.t.settle(1);
+        try testing.expect(h.t.hasText("Engine restart not finished"));
+        try testing.expect(h.t.hasText(gone));
+        try testing.expect(h.t.hasText("Close"));
+        try testing.expect(!h.t.hasText("Stop and restart"));
+        try testing.expect(!h.t.hasText("Restart engine…"));
+        try testing.expect(h.t.hasText("Waiting for the engine to reconnect…"));
+        h.snap(try std.fmt.bufPrint(&name, "unfinished-{s}-{s}", .{ mode, appearance }));
+    };
+}
+
+test "restart confirmation traps Cmd+K and Escape cancels without an RPC" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    h.a.offscreen = true;
+    h.a.engine.state = .connected;
+    h.a.engine.scene = try std.json.parseFromSlice(std.json.Value, testing.allocator, "{}", .{});
+    h.a.engine_start.stale_engine = true;
+    h.a.engine_start.force_confirm_open = true;
+    h.t.settle(1);
+    try testing.expect(h.t.hasText("Restart the older local engine?"));
+    // The connected window loads its own state; count only what the dialog sends.
+    const before = h.a.engine.sent.items.len;
+    h.press(.{ .key = 'k', .cmd = true });
+    try testing.expect(!h.a.view.palette.open);
+    try testing.expect(h.a.engine_start.force_confirm_open);
+    h.press(.{ .key = ui.Shortcut.escape });
+    try testing.expect(!h.a.engine_start.force_confirm_open);
+    try testing.expectEqual(before, h.a.engine.sent.items.len);
+    for (h.a.engine.sent.items) |frame| try testing.expect(std.mem.indexOf(u8, frame, "\"StopEngine\"") == null);
+
+    h.a.engine_start.force_error_len = "The engine rejected the restart.".len;
+    @memcpy(h.a.engine_start.force_error[0..h.a.engine_start.force_error_len], "The engine rejected the restart.");
+    h.t.settle(1);
+    try testing.expect(h.t.hasText("The engine rejected the restart."));
+    h.press(.{ .key = 'k', .cmd = true });
+    try testing.expect(!h.a.view.palette.open);
+    h.press(.{ .key = ui.Shortcut.escape });
+    try testing.expectEqual(@as(usize, 0), h.a.engine_start.force_error_len);
+}
+
 test "the new-chat canvas keeps the project sidebar and its sessions" {
     var h: Harness = undefined;
     try h.init();
