@@ -38,8 +38,14 @@ final class FakeRelayHost: @unchecked Sendable {
     private var recorded: [Request] = []
     private var connections: [NWConnection] = []
     private let answer: Answer
+    /// Methods whose first request the room answers with a relay
+    /// `host_offline` frame instead of passing it on, as a dropped host leg
+    /// does: the phone tears the link down and retries.
+    private var offlineOnce: Set<String>
 
-    init(answer: @escaping Answer = { _, _ in ["ok": [String: Any]()] }) throws {
+    init(offlineOnce: Set<String> = [],
+         answer: @escaping Answer = { _, _ in ["ok": [String: Any]()] }) throws {
+        self.offlineOnce = offlineOnce
         let websocket = NWProtocolWebSocket.Options()
         websocket.autoReplyPing = true
         let parameters = NWParameters.tcp
@@ -118,7 +124,18 @@ final class FakeRelayHost: @unchecked Sendable {
                   let id = (frame["id"] as? NSNumber)?.uint64Value,
                   let method = frame["method"] as? String else { continue }
             let params = frame["params"]
-            lock.withLock { recorded.append(Request(method: method, params: params)) }
+            let dropped = lock.withLock {
+                recorded.append(Request(method: method, params: params))
+                return offlineOnce.remove(method) != nil
+            }
+            if dropped {
+                let out = DeviceRelayClient.encodeFrame(
+                    header: #"{"s":" relay","k":" relay"}"#, payload: Data(#"{"error":"host_offline"}"#.utf8))
+                let context = NWConnection.ContentContext(
+                    identifier: "relay", metadata: [NWProtocolWebSocket.Metadata(opcode: .binary)])
+                connection.send(content: out, contentContext: context, isComplete: true, completion: .idempotent)
+                continue
+            }
             var reply = answer(method, params)
             reply["id"] = id
             guard let body = try? JSONSerialization.data(withJSONObject: reply) else { continue }
@@ -146,9 +163,10 @@ final class RelayCallerTests: XCTestCase {
                   deviceId: deviceId, deviceName: "Synthetic Phone", devBearer: "token-synthetic")
     }
 
-    private func startHost(answer: @escaping FakeRelayHost.Answer = { _, _ in ["ok": [String: Any]()] })
+    private func startHost(offlineOnce: Set<String> = [],
+                           answer: @escaping FakeRelayHost.Answer = { _, _ in ["ok": [String: Any]()] })
         async throws -> URL {
-        let host = try FakeRelayHost(answer: answer)
+        let host = try FakeRelayHost(offlineOnce: offlineOnce, answer: answer)
         self.host = host
         return try await host.start()
     }
@@ -310,6 +328,35 @@ final class RelayCallerTests: XCTestCase {
         for request in requests {
             XCTAssertNil(request.object?[RelayCaller.param])
         }
+    }
+
+    /// RC-ID-23 (breaker): a call retried after the host leg drops, and a
+    /// stream opened on the link that replaced it, still name this phone:
+    /// the stamp is made per attempt, not once per call site.
+    func testARetriedCallAndAStreamAfterAReconnectNameThisPhone() async throws {
+        let edge = try await startHost(offlineOnce: ["SwitchRef", "SubscribeTerminal"]) { method, _ in
+            method == "SubscribeTerminal" ? ["done": true] : ["ok": ["branch": "main"]]
+        }
+        let client = DeviceRelayClient(deviceId: mac, config: config(edge: edge))
+        let sent: [String: Any] = ["repoPath": "/synthetic/repo", "refName": "main"]
+        let _: AnyReply = try await client.call(method: "SwitchRef", params: sent)
+        let switches = try XCTUnwrap(host).requests("SwitchRef")
+        XCTAssertEqual(switches.count, 2, "the first attempt was dropped and retried")
+        for request in switches { assertNamesThePhone(request, sent: sent) }
+
+        // The first stream dies with the link; the view opens it again.
+        let resume = SubscribeTerminalParams(terminalId: "term-synthetic", afterSeq: 9).toDictionary()
+        for _ in 0..<2 {
+            do {
+                let stream: AsyncThrowingStream<AnyReply, Error> = try await client.stream(
+                    method: "SubscribeTerminal", params: resume)
+                for try await _ in stream {}
+            } catch {}
+        }
+        await client.close()
+        let subscribes = try XCTUnwrap(host).requests("SubscribeTerminal")
+        XCTAssertEqual(subscribes.count, 2, "dropped once, then opened again")
+        for request in subscribes { assertNamesThePhone(request, sent: resume) }
     }
 
     // MARK: The user-facing paths

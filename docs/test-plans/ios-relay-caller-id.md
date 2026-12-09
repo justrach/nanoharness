@@ -111,6 +111,9 @@ Swift. Both run the same vector.
 | RC-ID-19 | Has a worktree refused | `.refused(<the host's words>)`, not swallowed | store | `testARefusedWorktreeSaysWhy` | fails |
 | RC-ID-20 | Creates a worktree while the host can't be reached | `.refused(<a non-empty reason>)` | store | `testAnUnreachableWorktreeSaysWhy` | fails |
 | RC-ID-21 | Sends each gated method naming a whitespace-only device (`" "`, `" \t\n"`, a no-break space) | Refused as unidentified; nothing parks; the handler never runs; the blank id is never approved, offered Allow once, or told whether its prompts would run | rule, engine | `a_blank_caller_is_unidentified`, `phone_gated_calls_naming_a_blank_device_are_refused_and_park_nothing` (added by the implementer) | fails |
+| RC-ID-22 | The computer forwards a call (naming no caller, `""`, blank, `"unknown"`, null, or another device) and a stream to another computer | On the wire every forwarded call names this computer, except the one already naming another device, which keeps it; the forwarded stream names this computer too | engine (fake device room) | `forward_names_this_computer_on_every_call_and_stream` (added by the breaker) | fails on `main` for blank and `"unknown"` (kept as sent), passes on the implementation |
+| RC-ID-23 | Has a call dropped by the host leg and retried, then opens a stream that is dropped and opened again on the new link | Every attempt of the call and both stream frames name the phone | client (loopback relay) | `testARetriedCallAndAStreamAfterAReconnectNameThisPhone` (added by the breaker) | fails on `main` |
+| RC-ID-24 | Names a caller, or has an id of its own, made only of non-ASCII whitespace (no-break, ideographic, em space, next line, line separator) | The phone and the computer read it the same way: such a caller is replaced, such an own id stamps nothing | rule, vector | three vector cases "... non-ASCII whitespace ...", "... next-line and line-separator ..." (added by the breaker) | fails on `main` (the stub stamps nothing) |
 
 The terminal (#421) is covered by RC-ID-2, RC-ID-3 and RC-ID-11: the terminal
 view calls `DeviceRelayClient` directly, so the central stamp covers it.
@@ -196,3 +199,89 @@ as "Not connected to the device".
 RC-ID-21 was added by the implementer as a failing test first (its own
 commit), then fixed: before the fix, a gated call naming `" "` parked an
 approval row ("needs approval") instead of being refused as unidentified.
+
+## Breaker
+
+### Mutation pass
+
+Each mutant was applied alone in this worktree, the narrow tests run, then
+reverted (`git checkout -- <file>`). Rust: `cargo test -p harness-rpc --lib
+remote_control`, `-p harness-engine --test remote_control`, `--test
+device_routing`. iOS: `RelayCallerTests` and `ParityTests`.
+
+| # | Mutant | Where | Result | Killed by |
+|---|---|---|---|---|
+| R1 | Always overwrite an existing caller | `stamp_relay_caller` | killed | vector runner |
+| R2 | Never stamp | `stamp_relay_caller` | killed | vector runner, `a_stamped_request_is_identified_as_the_device_that_stamped_it` |
+| R2f | `forward` never stamps | `EngineRpc::forward` | killed | `target_device_id_routes_over_the_relay`, `terminal_stream_proxies_over_the_relay`, `workspace_file_surface_proxies_over_the_relay` |
+| R3 | `forward` stamps the target's id, not its own | `EngineRpc::forward` | killed | the same three |
+| R4 | `forward` stamps calls but not streams | `EngineRpc::forward` | **survived**, now killed | `forward_names_this_computer_on_every_call_and_stream` (RC-ID-22) |
+| R5a | A blank or `"unknown"` existing caller counts as usable | `stamp_relay_caller` | killed | vector runner |
+| R5b | A blank or `"unknown"` own id counts as usable | `stamp_relay_caller` | killed | vector runner, RC-ID-4 |
+| R6 | Trim the id that is sent | `stamp_relay_caller` | killed | vector runner |
+| R7 | Drop the trim in `relay_caller_identified` | `remote_control.rs` | killed | `a_blank_caller_is_unidentified`, vector runner |
+| R8 | Payload `deviceId` outranks `relayDeviceId` | `relay_caller_device` | killed | `a_relay_device_id_outranks_a_payload_device_id`, RC-ID-13 |
+| R9 | Pass `relayDeviceId` through to the handler | `RelayRpc::handle` | killed | `phone_gated_calls_naming_the_phone_reach_approval_and_then_run`, `allow_once_is_withdrawn_when_remote_control_goes_off_and_expires` |
+| S1 | Always overwrite an existing caller | `RelayCaller.stamp` | killed | vector, `testTheRuleKeepsACallThatAlreadyNamesADevice` |
+| S2 | Never stamp | `RelayCaller.stamp` | killed | 50 failures |
+| S2b | `callOnce` sends params unstamped | `DeviceRelayClient` | killed | RC-ID-2, 14, 16, 18 |
+| S3 | Stamp the host dialled instead of the phone | `DeviceRelayClient` | killed | RC-ID-2, RC-ID-16 and others |
+| S4 | Stamp calls but not streams | `DeviceRelayClient.stream` | killed | `testAStreamNamesThisPhone` |
+| S5 | Any non-empty id is usable | `RelayCaller.usable` | killed | 18 failures |
+| S6 | Trim the id that is sent | `RelayCaller.stamp` | killed | vector |
+| S7 | Drop the trim in `usable` | `RelayCaller.usable` | killed | vector, RC-ID-6, RC-ID-7 |
+| S8 | Payload `deviceId` outranks the phone's id | `RelayCaller.stamp` | killed | vector, RC-ID-2, RC-ID-4 |
+| S10 | `createWorktree` swallows the host's words | `WorkspaceStore` | killed | `testARefusedWorktreeSaysWhy` |
+| S11 | Stamp only a call's first attempt, not its retries | `DeviceRelayClient.call` | **survived**, now killed | `testARetriedCallAndAStreamAfterAReconnectNameThisPhone` (RC-ID-23) |
+| S12 | `usable` trims ASCII whitespace only | `RelayCaller.usable` | **survived**, now killed | the RC-ID-24 vector cases |
+
+23 tried, 20 killed by the existing tests, 3 survived; each survivor now
+has a test that fails with it and passes without it. None is equivalent.
+
+### Attack pass
+
+- **A caller that used to be right, now different (a).** Before this change
+  the phone sent no `relayDeviceId` (only `GetRemoteControl` did), so the host
+  read the payload: the only iOS calls carrying a payload `deviceId` are
+  `Mutate createChat` and `Mutate createSpace`, where it names the Mac, and
+  `Mutate` is not gated. No iOS call carries `fromDevice` or `entry.issuedBy`.
+  No path that named the phone correctly now names something else.
+- **The desktop's forward (b),** old inline rule against the shared one:
+  absent, `""`, null or a number: both stamp this computer. Another device's
+  id: both keep it. `" "` or `"unknown"`: the old rule kept it (refused as
+  unidentified), the new one stamps this computer; only a local IPC client can
+  put a caller in a forwarded request, and one could already get this
+  computer's id by leaving the key out, so nothing new is admitted. No
+  first-party client sends `relayDeviceId` to the engine. An own id that is
+  `""`: the old rule stamped `""`, which `relay_caller_device` skips as if
+  absent, so the host sees the same thing. An own id of `" "` or `"unknown"`
+  would now stamp nothing and let the host read the payload keys; it can't
+  happen in practice: `load_or_create_device_id` (`crates/engine/src/lib.rs`)
+  trims the stored id and replaces an empty one with a fresh id. RC-ID-22 pins
+  these cases on the wire.
+- **Leaks (c).** `RelayRpc::handle` removes `relayDeviceId` before any handler
+  runs, for calls and streams alike (streams go through the same `handle`), and
+  the Allow once digest is taken after the removal. A forwarded request carries
+  the forwarding computer's id by design. The debug-only
+  `LocalEngineSimulatorHost` talks to the local engine socket, which has no
+  gate, and sends no caller.
+- **No usable id on the phone (d).** `AppModel.deviceId` creates `ios-<8 hex>`
+  on first use, so the phone always has one; signed out, there is no relay.
+- **Retries and reconnects (e).** The stamp is made per attempt in `callOnce`
+  and per `stream` call, so retries and a stream opened again after a
+  reconnect keep it (RC-ID-23).
+- **The remote-control gate (f).** `GetRemoteControl` still goes out with
+  exactly `{relayDeviceId: phone}` (RC-ID-5); `RemoteControlGateTests` pass.
+- **Approval rows (g).** Every frame names `config.deviceId`, one value for the
+  life of the install, so upload chunks, the commit and the terminal calls all
+  park and approve under the same id (RC-ID-11, RC-ID-14).
+- **Other senders (h).** `ChatRoomClient` and `RegistryClient` send no
+  ControlRpc. Chat2 commands carry `issuedBy` = the phone in the doc and are
+  admitted by `admit_remote_command`, unchanged. `SetAutonomy` is local-only
+  whoever sends it. The watch app and widgets send no relayed calls.
+- **Not unified, equivalent.** `doc_host.rs` builds its own relayed
+  `RelayCommand`, `UploadChunk` and `UploadCommit` params with
+  `relayDeviceId` = this computer's id. They build fresh params, so the
+  shared rule would give the same result.
+
+The id is still asserted by the sender within the account: see #421.

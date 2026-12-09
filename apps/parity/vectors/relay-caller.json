@@ -152,6 +152,24 @@
       "deviceId": " phone-synthetic ",
       "params": {},
       "stamped": { "relayDeviceId": " phone-synthetic " }
+    },
+    {
+      "name": "a caller of non-ASCII whitespace (no-break, ideographic) is replaced",
+      "deviceId": "phone-synthetic",
+      "params": { "relayDeviceId": " 　" },
+      "stamped": { "relayDeviceId": "phone-synthetic" }
+    },
+    {
+      "name": "a caller of next-line and line-separator whitespace is replaced",
+      "deviceId": "phone-synthetic",
+      "params": { "relayDeviceId": "\u0085 " },
+      "stamped": { "relayDeviceId": "phone-synthetic" }
+    },
+    {
+      "name": "a device id of non-ASCII whitespace stamps nothing",
+      "deviceId": "  ",
+      "params": { "refName": "main" },
+      "stamped": { "refName": "main" }
     }
   ]
 }
