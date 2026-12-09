@@ -1308,9 +1308,13 @@ name = "harness-rpc"
 version = "0.2.275"
 dependencies = [
  "async-trait",
+ "base64 0.22.1",
+ "flate2",
  "futures",
  "harness-doc",
  "harness-sync",
+ "loro",
+ "lz4_flex",
  "serde",
  "serde_json",
  "thiserror 2.0.20",

@@ -169,6 +169,9 @@ minute uses paused tokio time. Nothing leaves 127.0.0.1 and no account is used.
 cargo test -p harness-rpc --test relay_bench -- --ignored --nocapture
 ```
 
+The same file's `compression_estimate` (also ignored) prints what deflate and
+lz4 would save on synthetic replies and pushes; see "Compression" below.
+
 The bench is ignored by default and asserts only that the links survive. Add a
 scenario to it before changing relay framing, scheduling or liveness, and quote
 its before and after tables in the pull request.
@@ -326,6 +329,67 @@ lease plus the rejoin delay, and the host's pings never stop for more than
 |---|---:|---:|
 | host link (three clients) | 24 | 18 |
 | each client link | 12 | 5 to 6 |
+
+## Compression: measured, not built
+
+`relay_bench.rs` `compression_estimate` sends synthetic replies of the shapes
+the relay carries through the fake relay, takes their bytes from the host
+link's meter, and compresses the same reply line with deflate (the zlib-rs
+backend the engine already links) and lz4. Pushes are Loro updates of a
+synthetic reply streaming in. Throughput is input MB/s on one core of the
+build machine, dependencies optimized as in every dev build.
+
+| Payload | wire bytes | deflate-1 | deflate-6 | lz4 | deflate-6 MB/s | inflate MB/s |
+|---|---:|---:|---:|---:|---:|---:|
+| small reply | 68 | 97% | 97% | 109% | 5 | 23 |
+| chat list, 200 rows | 35,141 | 31% | 17% | 36% | 199 | 1186 |
+| transcript, 120 messages | 92,959 | 50% | 31% | 50% | 73 | 744 |
+| file list, 1500 paths | 53,203 | 24% | 16% | 30% | 137 | 1438 |
+| diff, 400 hunks | 44,545 | 18% | 13% | 22% | 197 | 1581 |
+| image chunk, 384 KiB (base64) | 527,186 | 100% | 75% | 100% | 56 | 363 |
+| push, one streaming commit | 117 | 82% | 82% | 93% | 15 | 84 |
+| push, 40 commits merged | 1,485 | 70% | 50% | 79% | 66 | 238 |
+
+(The prose is made up, with a skewed 2000-word vocabulary so it compresses
+about as real text does. Small inputs' MB/s are per-call overhead.)
+
+- **Relay replies over about 1 KiB: worth it.** JSON lists, diffs and
+  transcripts shrink 3 to 8 times at deflate-6. A 93 KB transcript costs
+  about 1.3 ms to compress and saves about 62 ms on a 1 MiB/s host uplink.
+  Small replies do not shrink. An image chunk only loses its base64 overhead
+  (25%), which sending its bytes unencoded would also save, at no CPU.
+- **Chat pushes: not worth it.** A streaming commit is about 117 bytes and
+  saves about 20. Rows are stored by the room and served to every reader, so
+  compressing them means a chat2 frame change in the room and all three
+  clients for that. Merging (above) already took the larger win.
+
+Design for relay replies, a wire change, so not built: it rides the same
+negotiation as reply pieces. A client that can inflate adds `"rpcz"` to the
+caps in its first echo payload; a host compresses a reply line over 1 KiB to
+connections that advertised it, with raw deflate, as kind `k: "rpcz"` (and
+splits it into `rpc~` pieces after compressing, when both are agreed). Old
+clients never advertise and never receive one; the relay forwards the kind
+untouched. Vector cases: a compressed reply that inflates to a known line,
+one that inflates past the reply cap (reject), and a corrupt stream (reject,
+close the link). WebSocket permessage-deflate (RFC 7692) would compress each
+hop at the socket layer instead, but neither tungstenite 0.24 nor, as far as
+this repository shows, the relay's runtime negotiates it.
+
+## Open findings, not fixed here
+
+- **No stream sequence numbers or session epoch on the relay.** Inside one
+  socket pair, TCP and the single relay hop keep frames in order and whole.
+  Across a redial nothing is resumed: in-flight calls fail or time out, and a
+  retried mutation can run twice (there is no idempotency key; uncertain RPC
+  mutations are not replayed by design). One case is silent: when a new host
+  session supersedes a live one, the relay tells clients nothing (it reports
+  `host_closed` only when no live host remains, `webSocketClose` in
+  `edge/src/device-room.ts`), so the client link stays open while the calls
+  and streams it had in flight on the old host session are gone. Unary calls
+  wait out their deadline; an open stream goes quiet with no error. The
+  fake relay always reports `host_closed`, so the tests do not see this. A
+  host session id in the echo answer, or per-stream sequence numbers, would
+  let the client fail those calls at once.
 
 ## Scope and remaining limits
 
