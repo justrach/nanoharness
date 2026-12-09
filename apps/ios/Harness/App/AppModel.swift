@@ -785,6 +785,12 @@ final class AppModel {
         (demo?.devices ?? workspace?.devices)?.first { $0.id == deviceId }?.name ?? deviceId
     }
 
+    /// A device's name, or nil when the phone doesn't know it (never its id).
+    func knownDeviceName(_ deviceId: String) -> String? {
+        let name = (demo?.devices ?? workspace?.devices)?.first { $0.id == deviceId }?.name
+        return name?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? name : nil
+    }
+
     /// What a screen may claim about a device: online on a recent beat, offline only on positive evidence
     /// of absence (a joined room and five quiet minutes), otherwise unknown — see PresenceRule.
     func hostStatus(_ deviceId: String) -> HostStatus {

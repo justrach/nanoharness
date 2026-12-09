@@ -54,6 +54,8 @@ struct TerminalCommand: Equatable, Identifiable {
     var running: Bool
     /// nil: the output stays on the host (not synced to iOS yet).
     var output: String?
+    /// How the command came out (ToolOutcomeKind): `failed` is set only for a failure.
+    var outcome: ToolOutcomeKind = .ok
 }
 
 struct FileTreeRow: Equatable, Identifiable {
@@ -108,9 +110,11 @@ struct InspectModel: Equatable {
                 } else if readTags.contains(call.tag), let path = call.string("path"), !path.isEmpty {
                     touched.append((path, .read))
                 } else if call.tag == "exec", let command = call.string("command") {
+                    let outcome = ToolOutcomeKind.of(call, isError: isError)
                     model.commands.append(TerminalCommand(
-                        id: id, command: command, failed: isError, running: !resolved,
-                        output: resolved ? source.output(command: command, failed: isError) : nil))
+                        id: id, command: command, failed: outcome == .failed, running: !resolved,
+                        output: resolved ? source.output(command: command, failed: isError) : nil,
+                        outcome: outcome))
                 }
             }
         }
@@ -804,6 +808,9 @@ struct InspectTerminalView: View {
                 Text(command.command).foregroundStyle(Theme.text)
                 if command.failed {
                     Text("failed").font(DuoType.sans(small: true)).foregroundStyle(Theme.danger)
+                } else if command.outcome == .blocked || command.outcome == .noMatch {
+                    Text(command.outcome.statusWord.lowercased())
+                        .font(DuoType.sans(small: true)).foregroundStyle(Theme.textFaint)
                 } else if command.running {
                     Text("running").font(DuoType.sans(small: true)).foregroundStyle(Theme.textFaint)
                 }
