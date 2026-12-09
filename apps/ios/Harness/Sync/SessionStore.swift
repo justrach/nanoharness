@@ -1015,13 +1015,16 @@ final class SessionStore {
 
     // MARK: Command plane (ledger rule 1: append-only, own entries only)
 
+    /// False when nothing was sent: the remote-control gate is closed (#379),
+    /// and the caller says why.
+    @discardableResult
     func sendRun(prompt: String, chat: Chat, attachments: [String] = [],
-                 worktree: WorktreeSpec? = nil) {
-        guard remoteControlGate.maySubmit else { return }
+                 worktree: WorktreeSpec? = nil) -> Bool {
+        guard remoteControlGate.maySubmit else { return false }
         if offline {
             demoResponder?(prompt)
             lastSubmittedMessageId = entries.last(where: { $0.role == .user })?.id
-            return
+            return true
         }
         let messageId = UUID().uuidString.lowercased()
         let request = RunRequest(prompt: prompt,
@@ -1042,14 +1045,17 @@ final class SessionStore {
         pendingSends.append(PendingSend(messageId: messageId, text: prompt, at: now, started: now))
         lastSubmittedMessageId = messageId
         revision &+= 1
+        return true
     }
 
-    func sendSteer(prompt: String) {
-        guard remoteControlGate.maySubmit else { return }
+    /// False when nothing was sent (see `sendRun`).
+    @discardableResult
+    func sendSteer(prompt: String) -> Bool {
+        guard remoteControlGate.maySubmit else { return false }
         if offline {
             demoResponder?(prompt)
             lastSubmittedMessageId = entries.last(where: { $0.role == .user })?.id
-            return
+            return true
         }
         let messageId = UUID().uuidString.lowercased()
         queueCommand(kind: "steer", payload: [
@@ -1061,6 +1067,7 @@ final class SessionStore {
         pendingSends.append(PendingSend(messageId: messageId, text: prompt, at: now, started: now))
         lastSubmittedMessageId = messageId
         revision &+= 1
+        return true
     }
 
     /// The queued-attachment send (PR #168, host ≥ 0.2.12): the command

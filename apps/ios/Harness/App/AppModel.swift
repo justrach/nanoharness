@@ -76,8 +76,9 @@ final class AppModel {
     /// from (home pill, composer notice, Queued/Failed badges).
     let connectivity = ConnectivityCenter()
     /// Each host's answer to "would you run this phone's prompts?" (#379), in
-    /// memory only. See AppModel+RemoteControl.swift.
-    @ObservationIgnored private(set) lazy var remoteControl = RemoteControlMonitor(fetch: { [weak self] host in
+    /// memory only. See AppModel+RemoteControl.swift. Settable so a test can
+    /// script the host's answers.
+    @ObservationIgnored lazy var remoteControl = RemoteControlMonitor(fetch: { [weak self] host in
         await self?.fetchRemoteControl(hostDeviceId: host) ?? .unreachable
     })
     /// Hosts whose chat composer is on screen, counted per composer.
@@ -1653,11 +1654,15 @@ final class AppModel {
         return store
     }
 
-    /// The remote-control gate an open chat's composer set on its store (#379),
-    /// without opening a store for a chat that has none.
+    /// The remote-control gate a review sheet obeys (#379), without opening a
+    /// store for a chat that has none: closed when the chat's composer has
+    /// closed its store, or when the host's fresh answer closes it although the
+    /// composer is off screen (a question panel in its place). The sheet shows why.
     func openStoreRemoteControlGate(_ chatId: String) -> ComposerGate {
-        if let demo { return demo.existingSessionStore(for: chatId)?.remoteControlGate ?? .open }
-        return sessionStores[chatId]?.remoteControlGate ?? .open
+        let store = demo != nil ? demo?.existingSessionStore(for: chatId) : sessionStores[chatId]
+        if let store, !store.remoteControlGate.maySubmit { return store.remoteControlGate }
+        guard let chat = chat(id: chatId) else { return .open }
+        return composerGate(for: chat, store: store)
     }
 
     // MARK: Delivery truth (state.rs chat_delivery_degraded / send_* ports)

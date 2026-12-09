@@ -133,16 +133,18 @@ struct TranscriptView: View {
 
     /// The chat's own agent and model are stored, and no turn is running: resuming never falls
     /// back to a default model.
-    private var canResume: Bool { chat?.config?.model != nil && !runLive }
+    /// While the chat's host has remote control off (#379) Resume isn't offered: the composer's
+    /// notice says why.
+    private var canResume: Bool { chat?.config?.model != nil && !runLive && store.remoteControlGate.maySubmit }
 
     /// Resume conversation: a new turn in this chat with its own agent and model, from its
     /// existing session. The failed prompt and finished tools are not replayed, and the composer's
     /// draft and attachments are untouched.
     private func resume(_ key: String, provider: AgentReauthProvider = .chatGPTNew) -> Bool {
-        guard let chat, chat.config?.model != nil, !runLive,
-              ReauthOutcomes.shared.claimResume(key) else { return false }
-        store.sendRun(prompt: ReauthCopy.resumePrompt(for: provider), chat: chat)
-        return true
+        guard let chat, chat.config?.model != nil, !runLive else { return false }
+        return ReauthOutcomes.shared.resume(key) {
+            store.sendRun(prompt: ReauthCopy.resumePrompt(for: provider), chat: chat)
+        }
     }
 
     @ViewBuilder

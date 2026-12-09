@@ -530,8 +530,10 @@ struct ComposerView: View {
                 .frame(minHeight: 36)
                 .background(Theme.surface, in: Capsule())
                 .overlay(Capsule().strokeBorder(Theme.border, lineWidth: 0.5))
-                .contentShape(Capsule())
                 .fixedSize()
+                // A 36 pt capsule with a 44 pt hit area, as the chips have.
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .disabled(checking)
@@ -900,9 +902,10 @@ struct ComposerView: View {
         .onChange(of: gate, initial: true) { _, gate in
             store.remoteControlGate = gate
         }
-        // Ask the host when the composer opens (and when the chat's host changes).
+        // Ask the host when the composer opens (and when the chat's host
+        // changes), also when the last check learned nothing.
         .task(id: gateHost) {
-            if model.remoteControl.needsCheck(gateHost) {
+            if model.remoteControl.checkOnOpen(gateHost) {
                 await model.remoteControl.refresh(gateHost)
             }
         }
@@ -917,6 +920,9 @@ struct ComposerView: View {
         }
         .onAppear {
             model.remoteControlComposerVisible(gateHost, true)
+            // Back on screen (a pushed view popped): `onChange(initial:)` does
+            // not run again, so the store takes the gate here too.
+            store.remoteControlGate = gate
             attachmentDraft.enabled = !uploading && !queueEditBusy
             queueEditorVisible = true
             if model.launchSheet == "config" {

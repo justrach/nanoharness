@@ -47,6 +47,13 @@ enum ComposerGate: Equatable, Sendable {
     var maySubmit: Bool {
         self == .open
     }
+
+    /// What a refused send says, for a surface that has no notice of its own
+    /// (the Watch, Voice Mode): the notice's sentence. Nil when open.
+    var refusal: String? {
+        guard case .remoteControlOff(let host) = self else { return nil }
+        return RemoteControlGate.accessibilityLabel(host: host)
+    }
 }
 
 enum RemoteControlGate {
@@ -67,11 +74,36 @@ enum RemoteControlGate {
     static let placeholder = "Sending unavailable"
     /// The host's name when its device row has none.
     static let hostFallback = "the computer this chat runs on"
+    /// The longest host name the notice repeats; a longer one is cut with "…".
+    static let hostLabelMaxCharacters = 60
 
-    /// A device name as the notice says it: trimmed, or the fallback.
+    /// A device name as the notice says it. The name is whatever that device
+    /// registered, so it is plain text on one line: control characters and
+    /// line breaks become single spaces, bidirectional controls (which could
+    /// turn the rest of the sentence around) are dropped, and it is cut at
+    /// `hostLabelMaxCharacters`. Blank reads as the fallback.
     static func hostLabel(_ name: String) -> String {
-        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? hostFallback : trimmed
+        var scalars = String.UnicodeScalarView()
+        var pendingSpace = false
+        for scalar in name.unicodeScalars {
+            let properties = scalar.properties
+            if properties.isBidiControl { continue }
+            if properties.isWhitespace || properties.generalCategory == .control {
+                pendingSpace = !scalars.isEmpty
+                continue
+            }
+            if pendingSpace {
+                scalars.append(" ")
+                pendingSpace = false
+            }
+            scalars.append(scalar)
+        }
+        var label = String(scalars)
+        if label.count > hostLabelMaxCharacters {
+            label = String(label.prefix(hostLabelMaxCharacters - 1))
+                .trimmingCharacters(in: .whitespaces) + "…"
+        }
+        return label.isEmpty ? hostFallback : label
     }
 
     /// The notice's instruction, naming the host.
@@ -120,6 +152,13 @@ enum RemoteControlGate {
         return .off(deviceAllowed: strictBool(reply["deviceAllowed"]))
     }
 
+    /// Reads a `GetRemoteControl` reply as the relay decoded it: an object, or
+    /// `.failed` for anything else.
+    static func answer(value: JSONValue) -> RemoteControlAnswer {
+        guard case .object(let fields) = value else { return .failed }
+        return answer(reply: fields.mapValues(\.remoteControlFoundation))
+    }
+
     /// Reads a failed `GetRemoteControl` call.
     static func answer(error: Error) -> RemoteControlAnswer {
         switch error as? RelayError {
@@ -159,6 +198,19 @@ enum RemoteControlGate {
         return !isFresh(check, activeSinceMs: activeSinceMs, nowMs: nowMs)
     }
 
+    /// Whether a composer that has just opened should ask: `needsCheck`, or
+    /// the last check learned nothing (the host was unreachable or failed), so
+    /// a host that has come back is asked rather than trusted open for
+    /// `staleAfterMs`.
+    static func checkOnOpen(check: RemoteControlCheck?, activeSinceMs: Int64, nowMs: Int64,
+                            checking: Bool) -> Bool {
+        if needsCheck(check: check, activeSinceMs: activeSinceMs, nowMs: nowMs, checking: checking) {
+            return true
+        }
+        guard !checking, let check else { return false }
+        return check.answer == .unreachable || check.answer == .failed
+    }
+
     /// When a fresh answer stops being trusted (epoch ms), so a composer
     /// showing it can ask again then; nil when nothing fresh is held.
     static func expiresAtMs(check: RemoteControlCheck?, activeSinceMs: Int64, nowMs: Int64) -> Int64? {
@@ -182,7 +234,11 @@ final class RemoteControlMonitor {
     private(set) var activeSinceMs: Int64 = 0
     private var checks: [String: RemoteControlCheck] = [:]
     private var checking: Set<String> = []
-    @ObservationIgnored private var inFlight: [String: Task<Void, Never>] = [:]
+    /// Bumped each time the app becomes active. A check asked in an earlier
+    /// foreground period may answer after the return; its answer describes
+    /// the host before the app went away, so it is dropped, never stamped as new.
+    @ObservationIgnored private var generation = 0
+    @ObservationIgnored private var inFlight: [String: (generation: Int, task: Task<Void, Never>)] = [:]
 
     init(fetch: @escaping Fetch, now: @escaping @MainActor () -> Int64 = { nowMs() }) {
         self.fetch = fetch
@@ -205,6 +261,13 @@ final class RemoteControlMonitor {
                                      nowMs: now(), checking: isChecking(hostDeviceId))
     }
 
+    /// Whether a composer for this host that has just opened should ask
+    /// (`RemoteControlGate.checkOnOpen`).
+    func checkOnOpen(_ hostDeviceId: String) -> Bool {
+        RemoteControlGate.checkOnOpen(check: checks[hostDeviceId], activeSinceMs: activeSinceMs,
+                                      nowMs: now(), checking: isChecking(hostDeviceId))
+    }
+
     /// When this host's answer stops being trusted (`RemoteControlGate.expiresAtMs`).
     func expiresAtMs(_ hostDeviceId: String) -> Int64? {
         RemoteControlGate.expiresAtMs(check: checks[hostDeviceId], activeSinceMs: activeSinceMs, nowMs: now())
@@ -214,26 +277,34 @@ final class RemoteControlMonitor {
     /// call while one is in flight waits for it instead of asking again.
     func refresh(_ hostDeviceId: String) async {
         guard !hostDeviceId.isEmpty else { return }
-        if let running = inFlight[hostDeviceId] {
-            await running.value
+        if let running = inFlight[hostDeviceId], running.generation == generation {
+            await running.task.value
             return
         }
         checking.insert(hostDeviceId)
+        let asked = generation
         // Unstructured, so a composer that goes away mid-check (its `.task`
         // cancelled) still records the answer and frees the host for the next check.
         let task = Task { @MainActor [fetch, now] in
             let answer = await fetch(hostDeviceId)
+            // Asked before the app last became active: the answer is from
+            // then, and a newer check (or none) owns this host now.
+            guard self.generation == asked else { return }
             self.checks[hostDeviceId] = RemoteControlCheck(answer: answer, receivedAtMs: now())
             self.inFlight[hostDeviceId] = nil
             self.checking.remove(hostDeviceId)
         }
-        inFlight[hostDeviceId] = task
+        inFlight[hostDeviceId] = (asked, task)
         await task.value
     }
 
-    /// The app came back to the foreground: every earlier answer is stale, and
-    /// the hosts whose composers are on screen are asked again.
+    /// The app came back to the foreground: every earlier answer is stale, a
+    /// check still in flight from before is disowned, and the hosts whose
+    /// composers are on screen are asked again.
     func appBecameActive(visibleHosts: [String]) async {
+        generation &+= 1
+        checking.subtract(inFlight.keys)
+        inFlight.removeAll()
         activeSinceMs = now()
         var seen = Set<String>()
         let hosts = visibleHosts.filter { !$0.isEmpty && seen.insert($0).inserted }
@@ -249,5 +320,21 @@ final class RemoteControlMonitor {
               phoneOnline: Bool) -> ComposerGate {
         RemoteControlGate.gate(check: checks[hostDeviceId], activeSinceMs: activeSinceMs, nowMs: now(),
                                hostStatus: hostStatus, phoneOnline: phoneOnline, hostName: hostName)
+    }
+}
+
+extension JSONValue {
+    /// The value as JSONSerialization would give it, for `RemoteControlGate.answer(reply:)`:
+    /// a JSON boolean stays a `Bool`, and a number is an `NSNumber` that is not one.
+    var remoteControlFoundation: Any {
+        switch self {
+        case .null: return NSNull()
+        case .bool(let b): return b
+        case .int(let i): return NSNumber(value: i)
+        case .double(let d): return NSNumber(value: d)
+        case .string(let s): return s
+        case .array(let a): return a.map(\.remoteControlFoundation)
+        case .object(let o): return o.mapValues(\.remoteControlFoundation)
+        }
     }
 }

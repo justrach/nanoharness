@@ -271,4 +271,64 @@ answered with the notice's sentence instead of "delivered", Voice Mode's button
 is hidden, and the full-height Write page's Send is disabled with the hint. When
 the composer leaves the screen the store's gate opens again: nothing on screen
 would explain a refusal, so other senders keep today's behaviour (the host
-parks the prompt).
+parks the prompt). The breaker changed this for the Watch and the review
+sheets, which say why themselves (RC-B6 to RC-B8).
+
+## Breaker
+
+The breaker attacked the implementer's commit and changed the behaviour where
+a test showed a defect. Each row's test fails with the fix reverted (the
+"Fails without the fix" column says how; shown by reverting the fix in the
+working tree, as in the mutation pass) and passes with it.
+
+| Id | The person or caller | Then | Layer | Test | Fails without the fix because |
+|---|---|---|---|---|---|
+| RC-B1 | Asks, sends the app to the background before the answer, and comes back | The late answer is from before and is dropped, whichever way it went; the visible host is asked again rather than the return waiting on the old question | model | `testACheckAskedBeforeTheAppWentAwayIsNotTrustedWhenItAnswers` | the return joined the old check (one call, not two), and its answer was stamped on arrival and trusted |
+| RC-B2 | As RC-B1, with that chat's composer no longer on screen | The host isn't left "checking"; the next composer for it asks; the late answer is dropped | model | `testACheckFromBeforeTheAppWentAwayDoesNotHoldItsHost` | the old answer was recorded as fresh |
+| RC-B3 | Opens a composer after a check that couldn't reach the host or failed | It asks again (`checkOnOpen`) instead of trusting "open" for 5 minutes, so a host that came back with remote control off closes the gate before a prompt is sent | rule, model | `testOpeningTheComposerAsksAgainAfterACheckThatLearnedNothing` | `needsCheck` alone treats an unreachable answer as fresh (the vector's `needsCheck` stays as written; the new rule is beside it) |
+| RC-B4 | The host's device name holds bidirectional controls, line breaks, control characters or 10 000 characters | The notice reads left to right on one line: bidi controls dropped, controls and breaks as one space, cut at 60 characters with "…"; right-to-left text itself kept | rule | `testAHostNameCannotTurnTheNoticeAroundOrBreakItsLine` | the name was only trimmed, so U+202E turned the rest of the sentence around |
+| RC-B5 | The host answers with numbers, strings, arrays, `null` or 2 MB of padding | Never blocks, never crashes: `enabled: 0` is failed, `deviceAllowed: 0` or `"false"` is "didn't say" | rule | `testAMalformedOrHostileReplyNeverBlocks` | (passes; kills the `strictBool` mutants M14, M15) |
+| RC-B6 | Dictates on the Watch to a chat whose host confirmed off, with the phone locked or another screen open | Refused on the Watch with the notice's sentence; nothing sent | model | `testTheWatchObeysTheHostsAnswerWithTheComposerOffScreen` | the Watch read the store's copy, which is open whenever that composer isn't on screen, and reported "delivered" for a prompt the host parks |
+| RC-B7 | Dictates on the Watch after the off it last saw went stale (the app was in the background past 5 minutes) | Sent and reported delivered; never "delivered" while nothing was sent | model | `testTheWatchDoesNotRefuseOnAStaleClosedComposer` | the Watch refused on the composer's copy, which is never re-evaluated in the background |
+| RC-B8 | Sends review comments while a question panel has replaced the composer | Refused; the sheet shows the reason and keeps the comments | model | `testAReviewWithTheComposerOffScreenObeysTheHost` | the sheet read the store's copy (open off screen), cleared the comments and the prompt parked |
+| RC-B9 | Speaks a prompt in Voice Mode after the gate closed | Voice Mode stops listening and shows the notice's sentence | model | `testVoiceModeSaysWhyWhenTheChatRefusesItsPrompt` | the refusal was silent and Voice Mode waited in "processing" for ever |
+| RC-B10 | Taps Resume conversation after a reconnect while the gate is closed | Nothing is sent and Resume stays offered (and isn't shown while closed; the notice says why) | model | `testAResumeTheChatRefusedIsOfferedAgain` | the one Resume was claimed before the refused send, so it was spent |
+| RC-B11 | Any sender | `sendRun` and `sendSteer` say whether they sent; `ComposerGate.refusal` is the notice's sentence | model | `testEverySendSaysWhetherItWent` | they returned nothing, so callers reported success |
+| RC-B12 | Taps Check again | A 44 pt hit area around the 36 pt capsule | UI | `RemoteControlGateUITests.testTheGateExplainsKeepsTheDraftAndSendsNothing` | the hit area was the 36 pt capsule |
+| RC-B13 | Any device of the account asks `GetRemoteControl` naming another device id | Learns that id's Always allow and nothing else: a never-seen id answers exactly as a known unallowed one; nothing parked, approved or turned on, with remote control off or on; through the production relay stack | engine | `asking_about_any_device_id_reveals_one_bit_and_changes_nothing` | (passes; pins the disclosure for review, below) |
+
+What changed with these: the Watch and the review sheets obey the host's fresh
+answer whether or not the chat's composer is on screen (each says why), and the
+store's copy is brought up to date before a Watch send so a stale copy never
+refuses or drops one. The composer also hands the store its gate when it comes
+back on screen. Other senders off the composer (a new chat's first prompt) are
+unchanged.
+
+### Who learns what from `deviceAllowed` (for human review)
+
+- The caller id is **self-asserted**: `RelayRpc::handle` reads it from the
+  request's params (`relayDeviceId`, then `fromDevice`, `deviceId`,
+  `entry.issuedBy`). The device room stamps only a connection id (`from`) on
+  a frame; nothing binds a device id to the connection.
+- **Same account only.** The edge's device room (`edge/src/device-room.ts`)
+  admits a client socket only when the authenticated user owns the room, and
+  refuses a sandbox-tier token as a client. A compromised edge could inject
+  anything, as before.
+- **What is learned:** one bit per id, whether this computer Always allows it
+  (or is a cloud sandbox, which answers true for everyone). An id it has never
+  seen answers as a known unallowed one, so the reply can't list devices. The
+  account's device ids are already in its registry, visible to its devices.
+- **What asking does:** nothing. It isn't admitted, parked, approved or
+  logged; `GetRemoteControl` is a probe served with remote control off.
+- **Not new:** the same caller can already write a chat2 Run stamped
+  `issuedBy` with an Always-allowed device's id, which runs with remote control
+  off (`admit_remote_command` trusts `issuedBy`). That is a wider, older gap
+  than this bit and is out of scope here.
+- The breaker found no cross-account path, so left the field as it is.
+
+### Mutation pass
+
+Narrow runs: `cargo test -p harness-rpc --lib remote_control`, `cargo test -p
+harness-engine --test remote_control`, and `xcodebuild test
+-only-testing:HarnessTests/RemoteControlGateTests
+-only-testing:HarnessTests/ParityTests`.

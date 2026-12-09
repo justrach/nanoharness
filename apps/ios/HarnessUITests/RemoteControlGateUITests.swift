@@ -49,6 +49,8 @@ final class RemoteControlGateUITests: XCTestCase {
         XCTAssertTrue(notice.label.hasSuffix(" and turn on Allow remote control."), notice.label)
         XCTAssertTrue(checkAgain.exists)
         XCTAssertEqual(checkAgain.label, "Check again")
+        // RC-B12: a 44 pt hit area, as DESIGN.md asks of a 36 pt capsule.
+        XCTAssertGreaterThanOrEqual(checkAgain.frame.height, 44, "\(checkAgain.frame)")
         capture("remote-control-off")
 
         XCTAssertTrue(composer.waitForExistence(timeout: 5))

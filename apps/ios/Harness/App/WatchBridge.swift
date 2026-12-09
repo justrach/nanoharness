@@ -215,9 +215,9 @@ final class WatchBridge: NSObject {
     }
 
     /// The composer's send, for a chat the Watch picked or a new one.
-    private func send(_ dictation: WatchLink.Dictation, model: AppModel) async -> WatchLink.Receipt {
-        func failed(_ detail: String) -> WatchLink.Receipt {
-            log.info("watch dictation \(dictation.id, privacy: .public) failed: \(detail, privacy: .public)")
+    func send(_ dictation: WatchLink.Dictation, model: AppModel) async -> WatchLink.Receipt {
+        func failed(_ detail: String, logged: String? = nil) -> WatchLink.Receipt {
+            log.info("watch dictation \(dictation.id, privacy: .public) failed: \(logged ?? detail, privacy: .public)")
             return WatchLink.Receipt(id: dictation.id, state: .failed, chatId: dictation.chatId, detail: detail)
         }
         guard let text = WatchLink.cleaned(dictation.text) else { return failed("There was nothing to send.") }
@@ -236,17 +236,23 @@ final class WatchBridge: NSObject {
         guard let store = model.sessionStore(for: chat) else { return failed("Sign in to CodeGraff on your iPhone.") }
         let indicator = model.indicator(for: chat)
         let runLive = indicator == .working || indicator == .awaitingInput
-        // The chat's composer on this phone shows the host has remote control
-        // off: say so rather than report a send that never left (#379).
-        if case .remoteControlOff(let host) = store.remoteControlGate {
-            return failed(RemoteControlGate.accessibilityLabel(host: host))
+        // The chat's host confirmed it would park this phone's prompts: say so
+        // rather than report a send that never ran (#379). The host's name is
+        // the person's own data, so the log line leaves it out.
+        if let refusal = model.remoteControlRefusal(for: chat, store: store) {
+            return failed(refusal, logged: "remote control is off on the chat's host")
         }
         let delivery = WatchLink.delivery(mode: dictation.mode, runLive: runLive,
                                           canQueue: model.hostSupportsMessageQueue(chat))
+        let sent: Bool
         switch delivery {
-        case .run: store.sendRun(prompt: text, chat: chat)
-        case .enqueue: store.enqueueMessage(text: text, holdForTurnEnd: true)
-        case .steer: store.sendSteer(prompt: text)
+        case .run: sent = store.sendRun(prompt: text, chat: chat)
+        case .enqueue: sent = store.enqueueMessage(text: text, holdForTurnEnd: true) != nil
+        case .steer: sent = store.sendSteer(prompt: text)
+        }
+        guard sent else {
+            return failed(store.remoteControlGate.refusal ?? "Couldn't send it. Open the chat on your iPhone and try again.",
+                          logged: "the chat refused the prompt")
         }
         log.info("watch dictation \(dictation.id, privacy: .public) delivered to \(chat.id, privacy: .public) as \(String(describing: delivery), privacy: .public)")
         return WatchLink.Receipt(id: dictation.id, state: .delivered, chatId: chat.id, detail: nil)

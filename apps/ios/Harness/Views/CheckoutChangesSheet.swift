@@ -510,15 +510,14 @@ extension AppModel {
     /// control off (#379), so the caller keeps the comments.
     @discardableResult
     func sendReviewPrompt(_ prompt: String, for chat: Chat) -> Bool {
-        guard let store = sessionStore(for: chat), store.remoteControlGate.maySubmit else { return false }
+        guard openStoreRemoteControlGate(chat.id).maySubmit,
+              let store = sessionStore(for: chat), store.remoteControlGate.maySubmit else { return false }
         let live = effectiveStatus(
             (demo?.sessions[chat.id] ?? workspace?.sessions[chat.id]), now: nowMs()) == .working
         if live {
-            store.enqueueMessage(text: prompt, holdForTurnEnd: true)
-        } else {
-            store.sendRun(prompt: prompt, chat: chat)
+            return store.enqueueMessage(text: prompt, holdForTurnEnd: true) != nil
         }
-        return true
+        return store.sendRun(prompt: prompt, chat: chat)
     }
 }
 

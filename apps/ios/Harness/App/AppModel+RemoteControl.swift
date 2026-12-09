@@ -25,6 +25,21 @@ extension AppModel {
                                   phoneOnline: connectivity.state != .offline)
     }
 
+    /// A prompt sent from off the composer (the Watch) obeys the host's latest
+    /// answer as the composer would decide it now, whether or not that
+    /// composer is on screen: the Watch says why it refused. The store's copy
+    /// of the gate is the composer's and can be left closed from before the
+    /// app went to the background; when the answer it rested on is no longer
+    /// trusted it is brought up to date, so a send is never dropped on it.
+    /// Returns the refusal, or nil when the prompt may go.
+    func remoteControlRefusal(for chat: Chat, store: SessionStore) -> String? {
+        let gate = composerGate(for: chat, store: store)
+        if gate.maySubmit, !store.remoteControlGate.maySubmit {
+            store.remoteControlGate = gate
+        }
+        return gate.refusal
+    }
+
     /// A composer for this host came on screen (or went away): the hosts the
     /// foreground re-check asks.
     func remoteControlComposerVisible(_ hostDeviceId: String, _ visible: Bool) {
@@ -62,8 +77,7 @@ extension AppModel {
                     timeoutSeconds: seconds, retry: false)
                 return value
             }
-            guard case .object(let fields) = reply else { return .failed }
-            return RemoteControlGate.answer(reply: fields.mapValues(\.remoteControlFoundation))
+            return RemoteControlGate.answer(value: reply)
         } catch {
             return RemoteControlGate.answer(error: error)
         }
@@ -85,21 +99,6 @@ extension AppModel {
             return .off(deviceAllowed: false)
         }
         return .on
-    }
-}
-
-private extension JSONValue {
-    /// The value as JSONSerialization would give it, for `RemoteControlGate.answer(reply:)`.
-    var remoteControlFoundation: Any {
-        switch self {
-        case .null: return NSNull()
-        case .bool(let b): return b
-        case .int(let i): return NSNumber(value: i)
-        case .double(let d): return NSNumber(value: d)
-        case .string(let s): return s
-        case .array(let a): return a.map(\.remoteControlFoundation)
-        case .object(let o): return o.mapValues(\.remoteControlFoundation)
-        }
     }
 }
 

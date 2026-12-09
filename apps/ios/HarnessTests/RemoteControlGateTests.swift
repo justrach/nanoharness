@@ -440,4 +440,263 @@ final class RemoteControlGateTests: XCTestCase {
         XCTAssertEqual(store.pendingSends.count, 2)
         XCTAssertEqual(commandKinds(store), ["run", "interrupt", "respondInput", "run"])
     }
+
+    // MARK: Breaker (docs/test-plans/ios-remote-control-off.md, RC-B*)
+
+    /// A fetch the test answers by hand, one call at a time.
+    @MainActor
+    private final class HeldHost {
+        var pending: [CheckedContinuation<RemoteControlAnswer, Never>] = []
+        var calls = 0
+
+        func fetch(_ host: String) async -> RemoteControlAnswer {
+            calls += 1
+            return await withCheckedContinuation { pending.append($0) }
+        }
+
+        func waitForCall(_ n: Int) async {
+            for _ in 0..<200 where pending.count < n { await Task.yield() }
+        }
+    }
+
+    /// RC-B1: a check asked before the app went to the background answers
+    /// after it returns. Its answer is from before, so it is dropped, whichever
+    /// way it went, and the visible host is asked again.
+    func testACheckAskedBeforeTheAppWentAwayIsNotTrustedWhenItAnswers() async {
+        let held = HeldHost()
+        var clock = t0
+        let m = RemoteControlMonitor(fetch: { await held.fetch($0) }, now: { clock })
+        let before = Task { await m.refresh("dev-studio") }
+        await held.waitForCall(1)
+
+        clock = t0 + 60_000
+        let back = Task { await m.appBecameActive(visibleHosts: ["dev-studio"]) }
+        await held.waitForCall(2)
+        XCTAssertEqual(held.calls, 2, "the return asks again instead of waiting on the old question")
+        // The new check says on; the old one, answering late, said off.
+        held.pending[1].resume(returning: .on)
+        await back.value
+        held.pending[0].resume(returning: .off(deviceAllowed: false))
+        await before.value
+        XCTAssertEqual(m.check(for: "dev-studio")?.answer, .on)
+        XCTAssertEqual(m.gate(for: "dev-studio", hostName: studio, hostStatus: .online, phoneOnline: true), .open)
+
+        // The other way round: an old "on" must not reopen a fresh off.
+        let held2 = HeldHost()
+        var clock2 = t0
+        let m2 = RemoteControlMonitor(fetch: { await held2.fetch($0) }, now: { clock2 })
+        let before2 = Task { await m2.refresh("dev-studio") }
+        await held2.waitForCall(1)
+        clock2 = t0 + 60_000
+        let back2 = Task { await m2.appBecameActive(visibleHosts: ["dev-studio"]) }
+        await held2.waitForCall(2)
+        held2.pending[1].resume(returning: .off(deviceAllowed: false))
+        await back2.value
+        held2.pending[0].resume(returning: .on)
+        await before2.value
+        XCTAssertEqual(m2.gate(for: "dev-studio", hostName: studio, hostStatus: .online, phoneOnline: true),
+                       .remoteControlOff(host: studio))
+    }
+
+    /// RC-B2: a host whose check was in flight when the app went away, and whose
+    /// composer is not on screen on return, is not left "checking" for ever.
+    func testACheckFromBeforeTheAppWentAwayDoesNotHoldItsHost() async {
+        let held = HeldHost()
+        var clock = t0
+        let m = RemoteControlMonitor(fetch: { await held.fetch($0) }, now: { clock })
+        let before = Task { await m.refresh("dev-studio") }
+        await held.waitForCall(1)
+        clock = t0 + 60_000
+        await m.appBecameActive(visibleHosts: [])
+        XCTAssertFalse(m.isChecking("dev-studio"))
+        XCTAssertTrue(m.needsCheck("dev-studio"), "the next composer for it asks")
+        held.pending[0].resume(returning: .off(deviceAllowed: false))
+        await before.value
+        XCTAssertNil(m.check(for: "dev-studio"), "the old answer is dropped")
+        XCTAssertEqual(m.gate(for: "dev-studio", hostName: studio, hostStatus: .online, phoneOnline: true), .open)
+    }
+
+    /// RC-B3: a check that learned nothing (unreachable, failed) is asked again
+    /// when a composer opens, not trusted open for five minutes.
+    func testOpeningTheComposerAsksAgainAfterACheckThatLearnedNothing() async {
+        for nothing in [RemoteControlAnswer.unreachable, .failed] {
+            XCTAssertTrue(RemoteControlGate.checkOnOpen(check: check(nothing, at: t0 + 1_000), activeSinceMs: t0,
+                                                        nowMs: t0 + 2_000, checking: false), "\(nothing)")
+            XCTAssertFalse(RemoteControlGate.checkOnOpen(check: check(nothing, at: t0 + 1_000), activeSinceMs: t0,
+                                                         nowMs: t0 + 2_000, checking: true), "one check at a time")
+        }
+        for known in [RemoteControlAnswer.on, .off(deviceAllowed: false), .off(deviceAllowed: true),
+                      .off(deviceAllowed: nil)] {
+            XCTAssertFalse(RemoteControlGate.checkOnOpen(check: check(known, at: t0 + 1_000), activeSinceMs: t0,
+                                                         nowMs: t0 + 2_000, checking: false), "\(known)")
+        }
+        XCTAssertTrue(RemoteControlGate.checkOnOpen(check: nil, activeSinceMs: t0, nowMs: t0, checking: false))
+
+        let script = ScriptedHost(clock: t0)
+        script.answers = ["dev-studio": [.unreachable, .off(deviceAllowed: false)]]
+        let m = monitor(script)
+        await m.appBecameActive(visibleHosts: [])
+        await m.refresh("dev-studio")
+        script.clock = t0 + 60_000
+        XCTAssertTrue(m.checkOnOpen("dev-studio"))
+        await m.refresh("dev-studio")
+        XCTAssertEqual(m.gate(for: "dev-studio", hostName: studio, hostStatus: .online, phoneOnline: true),
+                       .remoteControlOff(host: studio))
+    }
+
+    /// RC-B4: the host's name is whatever that device registered. It can't turn
+    /// the rest of the sentence around, break its line, or run on for ever.
+    func testAHostNameCannotTurnTheNoticeAroundOrBreakItsLine() {
+        XCTAssertEqual(RemoteControlGate.hostLabel("Studio\u{202E}caM\u{2066}"), "StudiocaM")
+        XCTAssertEqual(RemoteControlGate.hostLabel("Studio\nMac\t\u{0007}\r\n Pro"), "Studio Mac Pro")
+        XCTAssertEqual(RemoteControlGate.hostLabel("\u{200F}\u{202B}\n"), RemoteControlGate.hostFallback)
+        XCTAssertEqual(RemoteControlGate.hostLabel("スタジオ Mac"), "スタジオ Mac")
+        XCTAssertEqual(RemoteControlGate.hostLabel("استوديو"), "استوديو", "right-to-left text itself stays")
+        let long = RemoteControlGate.hostLabel(String(repeating: "A", count: 10_000))
+        XCTAssertEqual(long.count, RemoteControlGate.hostLabelMaxCharacters)
+        XCTAssertTrue(long.hasSuffix("…"))
+
+        let gate = gate(check(.off(deviceAllowed: false), at: t0 + 1_000), name: "Evil\u{202E}\ndrowssap")
+        guard case .remoteControlOff(let host) = gate else { return XCTFail("\(gate)") }
+        let notice = RemoteControlGate.accessibilityLabel(host: host)
+        XCTAssertFalse(notice.unicodeScalars.contains { $0.properties.isBidiControl || $0.properties.generalCategory == .control },
+                       notice)
+        XCTAssertTrue(notice.hasSuffix(" and turn on Allow remote control."))
+    }
+
+    /// RC-B5: a malformed or hostile reply, as the relay decodes it, never
+    /// closes the composer and never crashes: numbers are not booleans,
+    /// strings are not booleans, and size changes nothing.
+    func testAMalformedOrHostileReplyNeverBlocks() throws {
+        func read(_ json: String) throws -> RemoteControlAnswer {
+            RemoteControlGate.answer(value: try JSONDecoder().decode(JSONValue.self, from: Data(json.utf8)))
+        }
+        XCTAssertEqual(try read(#"{"enabled":false,"deviceAllowed":false}"#), .off(deviceAllowed: false))
+        XCTAssertEqual(try read(#"{"enabled":0}"#), .failed)
+        XCTAssertEqual(try read(#"{"enabled":1}"#), .failed)
+        XCTAssertEqual(try read(#"{"enabled":null}"#), .failed)
+        XCTAssertEqual(try read(#"{"enabled":"false","deviceAllowed":false}"#), .failed)
+        XCTAssertEqual(try read(#"{"enabled":false,"deviceAllowed":0}"#), .off(deviceAllowed: nil))
+        XCTAssertEqual(try read(#"{"enabled":false,"deviceAllowed":"false"}"#), .off(deviceAllowed: nil))
+        XCTAssertEqual(try read(#"{"enabled":false,"deviceAllowed":[false]}"#), .off(deviceAllowed: nil))
+        XCTAssertEqual(try read(#"{"enabled":false,"deviceAllowed":{"v":false}}"#), .off(deviceAllowed: nil))
+        XCTAssertEqual(try read(#"[{"enabled":false,"deviceAllowed":false}]"#), .failed)
+        XCTAssertEqual(try read(#""off""#), .failed)
+        XCTAssertEqual(try read("null"), .failed)
+        XCTAssertEqual(RemoteControlGate.answer(reply: ["enabled": NSNumber(value: 0)]), .failed)
+        XCTAssertEqual(RemoteControlGate.answer(reply: ["enabled": false, "deviceAllowed": NSNumber(value: 0)]),
+                       .off(deviceAllowed: nil))
+        let padding = String(repeating: "x", count: 2_000_000)
+        XCTAssertEqual(try read(#"{"enabled":false,"deviceAllowed":false,"pad":"\#(padding)"}"#),
+                       .off(deviceAllowed: false), "extra fields are ignored, whatever their size")
+        for answer in [RemoteControlAnswer.failed, .off(deviceAllowed: nil)] {
+            XCTAssertEqual(gate(check(answer, at: t0 + 1_000)), .open, "\(answer)")
+        }
+    }
+
+    /// A demo model with one synthetic host, "Studio Mac", seen just now.
+    private func demoModel(_ chatId: String, answer: RemoteControlAnswer) async throws
+        -> (AppModel, Chat, SessionStore) {
+        let model = AppModel()
+        let host = DeviceRow(id: "dev-studio", name: studio, platform: "macos", lastSeenAt: nowMs(),
+                             createdAt: 1, version: nil)
+        model.demo = DemoDataset(devices: [host], spaces: [], chats: [chat(chatId)], sessions: [:])
+        model.remoteControl = RemoteControlMonitor(fetch: { _ in answer })
+        await model.remoteControl.refresh("dev-studio")
+        let target = chat(chatId)
+        let store = try XCTUnwrap(model.sessionStore(for: target))
+        return (model, target, store)
+    }
+
+    /// RC-B6: a Watch dictation obeys the host's fresh answer although the
+    /// chat's composer is not on screen (the phone is locked), says why on the
+    /// Watch, and sends nothing.
+    func testTheWatchObeysTheHostsAnswerWithTheComposerOffScreen() async throws {
+        let (model, target, store) = try await demoModel("rc-gate-watch", answer: .off(deviceAllowed: false))
+        var answered: [String] = []
+        store.demoResponder = { answered.append($0) }
+        XCTAssertEqual(store.remoteControlGate, .open, "precondition: no composer has closed the store")
+        let receipt = await WatchBridge.shared.send(
+            WatchLink.Dictation(id: "d1", chatId: target.id, text: "synthetic dictation", mode: .queue, createdAt: 1),
+            model: model)
+        XCTAssertEqual(receipt.state, .failed)
+        XCTAssertEqual(receipt.detail, RemoteControlGate.accessibilityLabel(host: studio))
+        XCTAssertEqual(answered, [])
+    }
+
+    /// RC-B7: the store's copy of the gate is the composer's and can be left
+    /// closed from before the app went to the background. When the answer it
+    /// rested on is no longer trusted, a Watch dictation goes (the host decides),
+    /// and is never reported delivered while nothing was sent.
+    func testTheWatchDoesNotRefuseOnAStaleClosedComposer() async throws {
+        let (model, target, store) = try await demoModel("rc-gate-watch-stale", answer: .on)
+        var answered: [String] = []
+        store.demoResponder = { answered.append($0) }
+        store.remoteControlGate = .remoteControlOff(host: studio)
+        let receipt = await WatchBridge.shared.send(
+            WatchLink.Dictation(id: "d2", chatId: target.id, text: "synthetic dictation", mode: .queue, createdAt: 1),
+            model: model)
+        XCTAssertEqual(receipt.state, .delivered, receipt.detail ?? "")
+        XCTAssertEqual(answered, ["synthetic dictation"], "delivered means sent")
+    }
+
+    /// RC-B8: a review sent from the diff sheet while a question panel has
+    /// replaced the composer (the store's copy is open) still obeys the host's
+    /// fresh answer, and the sheet can say why.
+    func testAReviewWithTheComposerOffScreenObeysTheHost() async throws {
+        let (model, target, store) = try await demoModel("rc-gate-review-hidden", answer: .off(deviceAllowed: false))
+        var answered: [String] = []
+        store.demoResponder = { answered.append($0) }
+        XCTAssertEqual(store.remoteControlGate, .open)
+        XCTAssertEqual(model.openStoreRemoteControlGate(target.id), .remoteControlOff(host: studio))
+        XCTAssertFalse(model.sendReviewPrompt("synthetic review", for: target))
+        XCTAssertEqual(answered, [])
+    }
+
+    /// RC-B9: Voice Mode open when the gate closes. Its prompt is refused, and
+    /// it says why instead of waiting for a reply that will never come.
+    func testVoiceModeSaysWhyWhenTheChatRefusesItsPrompt() async {
+        let id = "rc-gate-voice"
+        let store = SessionStore(chatId: id, config: config(), offline: true)
+        var answered: [String] = []
+        store.demoResponder = { answered.append($0) }
+        let manager = SessionVoiceManager(chatId: id, demoMode: true)
+        await manager.start(entries: [], runLive: false) { _ in }
+        store.remoteControlGate = .remoteControlOff(host: studio)
+        VoicePrompt.send("synthetic spoken prompt", store: store, chat: chat(id), manager: manager)
+        XCTAssertEqual(answered, [])
+        XCTAssertEqual(manager.phase, .error(RemoteControlGate.accessibilityLabel(host: studio)))
+
+        store.remoteControlGate = .open
+        let open = SessionVoiceManager(chatId: id, demoMode: true)
+        await open.start(entries: [], runLive: false) { _ in }
+        VoicePrompt.send("synthetic spoken prompt", store: store, chat: chat(id), manager: open)
+        XCTAssertEqual(answered, ["synthetic spoken prompt"])
+        if case .error = open.phase { XCTFail("an open gate sends and raises no error") }
+    }
+
+    /// RC-B10: a reconnect's Resume the chat refused is offered again, not spent.
+    func testAResumeTheChatRefusedIsOfferedAgain() {
+        let outcomes = ReauthOutcomes()
+        let key = ReauthOutcomes.key(chatId: "rc-gate-resume", rowId: "row")
+        outcomes.resolve(key)
+        XCTAssertFalse(outcomes.resume(key) { false })
+        XCTAssertFalse(outcomes.resumed.contains(key), "a refused Resume stays offered")
+        XCTAssertTrue(outcomes.resume(key) { true })
+        XCTAssertTrue(outcomes.resumed.contains(key))
+        XCTAssertFalse(outcomes.resume(key) { true }, "and is sent once")
+    }
+
+    /// RC-B11: every send path reports a refusal to its caller.
+    func testEverySendSaysWhetherItWent() {
+        let store = SessionStore(chatId: "rc-gate-bool", config: config(), offline: true)
+        store.remoteControlGate = .remoteControlOff(host: studio)
+        XCTAssertFalse(store.sendRun(prompt: "p", chat: chat("rc-gate-bool")))
+        XCTAssertFalse(store.sendSteer(prompt: "p"))
+        XCTAssertEqual(store.remoteControlGate.refusal, RemoteControlGate.accessibilityLabel(host: studio))
+        store.remoteControlGate = .open
+        XCTAssertNil(store.remoteControlGate.refusal)
+        XCTAssertTrue(store.sendRun(prompt: "p", chat: chat("rc-gate-bool")))
+        XCTAssertTrue(store.sendSteer(prompt: "p"))
+    }
 }

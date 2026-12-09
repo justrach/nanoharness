@@ -1261,3 +1261,79 @@ async fn a_cloud_sandbox_tells_every_device_it_runs_their_prompts() {
     );
     core.shutdown().await;
 }
+
+/// #379, breaker: who learns what from `deviceAllowed`. The caller id is
+/// whatever the request names (`relayDeviceId`, then `fromDevice`,
+/// `deviceId`, `entry.issuedBy`); the device room admits only the account's
+/// own signed-in clients, so a caller of the same account can name any id.
+/// Through the production relay stack (`relay_rpc_service`), asking about
+/// another id answers one bit, Always allowed or not, and an id this computer
+/// has never seen answers exactly as a known device it hasn't allowed, so the
+/// reply can't list devices. Asking parks, approves, turns on and records
+/// nothing, with remote control off or on.
+#[tokio::test]
+async fn asking_about_any_device_id_reveals_one_bit_and_changes_nothing() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let core = EngineCore::assemble(
+        dir.path(),
+        Arc::new(HarnessRegistry::new()),
+        HarnessId::Mock,
+        None,
+    )
+    .expect("engine assembles");
+    core.registry.approve_remote_device("tablet-synthetic");
+    let relay = harness_rpc::memory_client(core.relay_rpc_service());
+    async fn ask(relay: &harness_rpc::RpcClient, params: serde_json::Value) -> serde_json::Value {
+        relay
+            .call(methods::GET_REMOTE_CONTROL, params)
+            .await
+            .expect("GetRemoteControl is served over the relay")
+    }
+
+    for on in [false, true] {
+        core.registry.set_remote_control(on);
+        // The one bit: another device's Always allow.
+        assert_eq!(
+            ask(&relay, json!({ "relayDeviceId": "tablet-synthetic" })).await,
+            json!({ "enabled": on, "deviceAllowed": true })
+        );
+        // A device this computer has never seen reads as one it hasn't allowed.
+        let unseen = ask(
+            &relay,
+            json!({ "relayDeviceId": "never-registered-synthetic" }),
+        )
+        .await;
+        let known = ask(&relay, json!({ "relayDeviceId": "phone-synthetic" })).await;
+        assert_eq!(
+            unseen, known,
+            "the reply must not tell a known device from an unknown one"
+        );
+        assert_eq!(unseen, json!({ "enabled": on, "deviceAllowed": false }));
+        // The older caller keys name a device the same way.
+        assert_eq!(
+            ask(&relay, json!({ "deviceId": "tablet-synthetic" })).await,
+            json!({ "enabled": on, "deviceAllowed": true })
+        );
+        // No caller, or the placeholder: the setting only.
+        assert_eq!(ask(&relay, json!({})).await, json!({ "enabled": on }));
+        assert_eq!(
+            ask(&relay, json!({ "relayDeviceId": "unknown" })).await,
+            json!({ "enabled": on })
+        );
+    }
+
+    core.registry.set_remote_control(false);
+    assert!(
+        core.registry.pending_remote_approvals().is_empty(),
+        "asking parks nothing"
+    );
+    for id in ["phone-synthetic", "never-registered-synthetic", "unknown"] {
+        assert!(
+            !core.registry.remote_device_approved(id),
+            "asking about {id} approved nothing"
+        );
+    }
+    assert!(core.registry.remote_device_approved("tablet-synthetic"));
+    assert!(!core.registry.remote_control(), "asking turned nothing on");
+    core.shutdown().await;
+}
