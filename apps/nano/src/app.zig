@@ -2567,50 +2567,37 @@ pub const App = struct {
         var chat_buf: [36]u8 = undefined;
         var message_buf: [36]u8 = undefined;
         const message_id = uuid(a.io, &message_buf);
-        var harness: ?[]const u8 = null;
-        var model: ?[]const u8 = null;
-        var reasoning: ?[]const u8 = null;
-        var orchestrator: ?[]const u8 = null;
-        var service_tier: ?[]const u8 = null;
-        var acp_v2_preview: ?bool = null;
-        var sandbox: []const u8 = "workspace-write";
-        var cwd: []const u8 = "~";
-        var worktree: ?requests.WorktreeSpec = null;
+        // An existing chat's run is `chatRun`'s, as every send into it is.
+        var run: requests.RunRequest = .{ .prompt = prompt, .cwd = "~" };
         const agent_mod = @import("app_agent.zig");
         const chat_id = if (a.selected) |id| blk: {
-            if (a.findChat(id)) |c| {
-                harness = c.harness;
-                model = c.model;
-                reasoning = agent_mod.sendReasoning(a, harness orelse "graff", model, c.reasoning);
-                orchestrator = c.orchestrator;
-                service_tier = agent_mod.sendServiceTier(a, harness orelse "graff", model, c.service_tier);
-                acp_v2_preview = if (c.acp_v2_preview) true else null;
-                sandbox = c.sandbox orelse sandbox;
-                if (c.cwd) |d| cwd = d;
-            }
+            if (a.findChat(id)) |c| run = agent_mod.chatRun(a, c, prompt);
             break :blk id;
         } else blk: {
             const id = uuid(a.io, &chat_buf);
             const space = agent_mod.newChatSpace(a);
-            if (space) |s| cwd = s.path;
+            if (space) |s| run.cwd = s.path;
             // A git project's new chat runs in a fresh worktree unless its
             // own checkout was picked (`CheckoutPlan::NewWorktree`); cwd
             // stays the repo, where an older host runs it.
             if (space) |s| if (s.git and !a.new_checkout_local) {
-                worktree = .{ .repoPath = s.path, .base = a.new_ref orelse "", .spaceId = s.id };
+                run.worktree = .{ .repoPath = s.path, .base = a.new_ref orelse "", .spaceId = s.id };
             };
             const t = agent_mod.target(a);
             const plain = a.new_chat_mode;
-            harness = if (plain) t.harness else a.new_harness;
-            model = if (plain) t.model else a.new_model;
-            reasoning = agent_mod.sendReasoning(a, harness.?, model, a.new_reasoning);
-            orchestrator = if (plain) null else t.orchestrator;
-            service_tier = if (plain) null else t.service_tier;
+            const harness = if (plain) t.harness else a.new_harness;
+            run.harness = harness;
+            run.model = if (plain) t.model else a.new_model;
+            run.reasoning = agent_mod.sendReasoning(a, harness, run.model, a.new_reasoning);
+            run.modelOptions = .{
+                .orchestrator = if (plain) null else t.orchestrator,
+                .serviceTier = if (plain) null else t.service_tier,
+            };
             const config: requests.Config = .{
-                .harness = harness.?,
-                .model = model,
-                .reasoning = reasoning,
-                .modelOptions = .{ .orchestrator = orchestrator, .serviceTier = service_tier },
+                .harness = harness,
+                .model = run.model,
+                .reasoning = run.reasoning,
+                .modelOptions = run.modelOptions,
                 .chatMode = if (plain) true else null,
             };
             // A chat with no project names its device instead.
@@ -2625,17 +2612,8 @@ pub const App = struct {
             a.setNotice("Couldn't prepare the message. Please try again.");
             return a.redraw();
         };
-        a.request(requests.run(chat_id, message_id, .{
-            .prompt = prompt,
-            .promptQuotes = if (prompt_quotes.len == 0) null else prompt_quotes,
-            .harness = harness,
-            .model = model,
-            .reasoning = reasoning,
-            .modelOptions = .{ .orchestrator = orchestrator, .serviceTier = service_tier, .harnessAcpV2Preview = acp_v2_preview },
-            .cwd = cwd,
-            .sandbox = sandbox,
-            .worktree = worktree,
-        }), .of(feedback.Pending, pending, feedback.Pending.onReply));
+        run.promptQuotes = if (prompt_quotes.len == 0) null else prompt_quotes;
+        a.request(requests.run(chat_id, message_id, run), .of(feedback.Pending, pending, feedback.Pending.onReply));
         // Sent: the prompt is no one's draft any more.
         attachments.clear(a);
         quotes.clear(a);

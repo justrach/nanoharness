@@ -224,6 +224,28 @@ pub fn sendServiceTier(a: *const App, harness: []const u8, model: ?[]const u8, t
     return known.compatibleServiceTier(tier);
 }
 
+/// The run a send into the existing `chat` makes with `prompt`: the chat's
+/// own agent and model, its reasoning and service tier as the model's
+/// catalog allows them, its options, its working directory and, above all,
+/// its sandbox. The composer's send and a sign-in card's Resume both build
+/// their run here, so neither runs with more access than the chat was given.
+pub fn chatRun(a: *const App, chat: workspace.Chat, prompt: []const u8) requests.RunRequest {
+    const harness = chat.harness orelse "graff";
+    return .{
+        .prompt = prompt,
+        .harness = chat.harness,
+        .model = chat.model,
+        .reasoning = sendReasoning(a, harness, chat.model, chat.reasoning),
+        .modelOptions = .{
+            .orchestrator = chat.orchestrator,
+            .serviceTier = sendServiceTier(a, harness, chat.model, chat.service_tier),
+            .harnessAcpV2Preview = if (chat.acp_v2_preview) true else null,
+        },
+        .cwd = chat.cwd orelse "~",
+        .sandbox = chat.sandbox orelse "workspace-write",
+    };
+}
+
 fn setNew(a: *App, field: *?[]u8, value: ?[]const u8) void {
     if (field.*) |old| a.retireSlice(old);
     field.* = if (value) |v| a.gpa.dupe(u8, v) catch null else null;
