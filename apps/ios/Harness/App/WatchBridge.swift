@@ -236,6 +236,11 @@ final class WatchBridge: NSObject {
         guard let store = model.sessionStore(for: chat) else { return failed("Sign in to CodeGraff on your iPhone.") }
         let indicator = model.indicator(for: chat)
         let runLive = indicator == .working || indicator == .awaitingInput
+        // The chat's composer on this phone shows the host has remote control
+        // off: say so rather than report a send that never left (#379).
+        if case .remoteControlOff(let host) = store.remoteControlGate {
+            return failed(RemoteControlGate.accessibilityLabel(host: host))
+        }
         let delivery = WatchLink.delivery(mode: dictation.mode, runLive: runLive,
                                           canQueue: model.hostSupportsMessageQueue(chat))
         switch delivery {

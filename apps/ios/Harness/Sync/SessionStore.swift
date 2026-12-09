@@ -70,7 +70,6 @@ final class SessionStore {
     /// `sendWithTransfers`, `enqueueMessage`) write nothing and add no
     /// bubble; interrupts and question answers still go, and sends already
     /// pending are left alone. A courtesy: the host's own gate enforces.
-    /// Test-author stub: stored, but no send path reads it yet.
     var remoteControlGate: ComposerGate = .open
     /// Presentation state survives navigation with the warm session store.
     var expandedUserMessages: Set<String> = []
@@ -1018,6 +1017,7 @@ final class SessionStore {
 
     func sendRun(prompt: String, chat: Chat, attachments: [String] = [],
                  worktree: WorktreeSpec? = nil) {
+        guard remoteControlGate.maySubmit else { return }
         if offline {
             demoResponder?(prompt)
             lastSubmittedMessageId = entries.last(where: { $0.role == .user })?.id
@@ -1045,6 +1045,7 @@ final class SessionStore {
     }
 
     func sendSteer(prompt: String) {
+        guard remoteControlGate.maySubmit else { return }
         if offline {
             demoResponder?(prompt)
             lastSubmittedMessageId = entries.last(where: { $0.role == .user })?.id
@@ -1071,6 +1072,9 @@ final class SessionStore {
     func sendWithTransfers(prompt: String, chat: Chat, live: Bool,
                            transfers: [AttachmentTransfer],
                            worktree: WorktreeSpec? = nil) {
+        // A closed gate refuses before any bytes are stashed or escorted:
+        // nothing would ever claim them.
+        guard remoteControlGate.maySubmit else { return }
         // Stash bytes FIRST — before anything references them — so escorts
         // survive a relaunch and retries can re-derive their transfers.
         for transfer in transfers {

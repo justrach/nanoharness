@@ -121,17 +121,16 @@ pub struct RelayRemoteControlStatus {
 /// is what the relay admission already computes (a sandbox host, or an
 /// identified caller on the Always allow list).
 ///
-/// Test-author stub for #379: answers without `device_allowed`, as every
-/// host before this change does. The implementer replaces the body.
+/// A caller that names no device this computer could approve (no id, or
+/// [`UNKNOWN_CALLER`]) learns the setting only.
 pub fn relay_remote_control_status(
     remote_control: bool,
     caller_id: &str,
     caller_approved: bool,
 ) -> RelayRemoteControlStatus {
-    let _ = (caller_id, caller_approved);
     RelayRemoteControlStatus {
         enabled: remote_control,
-        device_allowed: None,
+        device_allowed: relay_caller_identified(caller_id).then_some(caller_approved),
     }
 }
 

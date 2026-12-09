@@ -258,6 +258,8 @@ final class DemoDataset {
         return path
     }
 
+    func existingSessionStore(for chatId: String) -> SessionStore? { stores[chatId] }
+
     func sessionStore(for chatId: String) -> SessionStore {
         if let existing = stores[chatId] { return existing }
         let store = SessionStore(chatId: chatId, config: Self.dummyConfig, offline: true)

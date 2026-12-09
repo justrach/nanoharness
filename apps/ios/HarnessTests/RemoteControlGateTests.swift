@@ -361,6 +361,62 @@ final class RemoteControlGateTests: XCTestCase {
         XCTAssertEqual(answered, ["synthetic prompt"])
     }
 
+    /// RC-3 (implementer): an image send under a closed gate stashes no bytes
+    /// and starts no escort, so nothing is left behind retrying forever.
+    func testAClosedGateStashesNoImageBytes() {
+        let id = "rc-gate-\(UUID().uuidString)"
+        defer { try? FileManager.default.removeItem(at: DocDisk.chat2URL(for: id)) }
+        let store = SessionStore(chatId: id, config: config())
+        store.remoteControlGate = .remoteControlOff(host: studio)
+        let uploadId = UUID().uuidString.lowercased()
+        defer { UploadStash.delete(uploadId: uploadId) }
+        store.sendWithTransfers(prompt: "synthetic image prompt", chat: chat(id), live: false,
+                                transfers: [AttachmentTransfer(uploadId: uploadId, name: "synthetic.png",
+                                                               data: Data([0x89, 0x50, 0x4E, 0x47]))])
+        // The bytes are stashed before `sendRun` is reached, so only a check
+        // at the top of `sendWithTransfers` keeps this empty.
+        XCTAssertNil(UploadStash.load(uploadId: uploadId), "no bytes stashed for a prompt that never goes")
+        XCTAssertEqual(commandKinds(store), [])
+        XCTAssertTrue(store.pendingSends.isEmpty)
+    }
+
+    /// RC-3 (implementer): a review sent from the diff sheet while the chat's
+    /// composer shows the gate closed is refused and reported, so the sheet
+    /// keeps the comments instead of clearing them for a prompt that never left.
+    func testAReviewPromptIsRefusedWhileTheGateIsClosed() throws {
+        let model = AppModel()
+        model.demo = DemoDataset(devices: [], spaces: [], chats: [chat("rc-gate-review")], sessions: [:])
+        let target = chat("rc-gate-review")
+        let store = try XCTUnwrap(model.sessionStore(for: target))
+        var answered: [String] = []
+        store.demoResponder = { answered.append($0) }
+        store.remoteControlGate = .remoteControlOff(host: studio)
+        XCTAssertEqual(model.openStoreRemoteControlGate(target.id), .remoteControlOff(host: studio))
+        XCTAssertFalse(model.sendReviewPrompt("synthetic review", for: target))
+        XCTAssertEqual(answered, [])
+        store.remoteControlGate = .open
+        XCTAssertTrue(model.sendReviewPrompt("synthetic review", for: target))
+        XCTAssertEqual(answered, ["synthetic review"])
+    }
+
+    /// RC-14 (implementer): the live check gives up at the deadline even when
+    /// the relay call itself never returns (a dial that hangs).
+    func testTheCheckDeadlineDoesNotWaitForAHungCall() async {
+        let started = Date()
+        do {
+            _ = try await RemoteControlDeadline.run(seconds: 0) { () async throws -> Int in
+                try await Task.sleep(nanoseconds: 60_000_000_000)
+                return 1
+            }
+            XCTFail("a hung call must not answer")
+        } catch {
+            XCTAssertEqual(RemoteControlGate.answer(error: error), .unreachable)
+        }
+        XCTAssertLessThan(Date().timeIntervalSince(started), 10)
+        let fast = try? await RemoteControlDeadline.run(seconds: 5) { 7 }
+        XCTAssertEqual(fast, 7)
+    }
+
     /// RC-4, RC-E4: what was already sent stays as it was, Stop and question
     /// answers still go, and reopening the gate sends again.
     func testAPromptAlreadyWaitingStaysWaitingWhenTheGateCloses() {
