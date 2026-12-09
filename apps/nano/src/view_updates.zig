@@ -221,13 +221,13 @@ pub fn olderEngineNotice(buf: []u8, app_ver: []const u8, engine_ver: ?[]const u8
     if (engine_ver) |ev| {
         return std.fmt.bufPrint(
             buf,
-            "Harness {s} is connected to an engine that is still running {s}, so some changes won't apply yet. To update it, run `harness daemon stop`, then quit and reopen Harness. Chats that are running will stop.",
+            "CodeGraff {s} is connected to an engine that is still running {s}, so some changes won't apply yet. To update it, run `harness daemon stop`, then quit and reopen CodeGraff. Chats that are running will stop.",
             .{ app_ver, ev },
         ) catch null;
     }
     return std.fmt.bufPrint(
         buf,
-        "Harness {s} is connected to an engine that is still running an older version, so some changes won't apply yet. To update it, run `harness daemon stop`, then quit and reopen Harness. Chats that are running will stop.",
+        "CodeGraff {s} is connected to an engine that is still running an older version, so some changes won't apply yet. To update it, run `harness daemon stop`, then quit and reopen CodeGraff. Chats that are running will stop.",
         .{app_ver},
     ) catch null;
 }
@@ -402,9 +402,9 @@ pub fn updateSummary(buf: []u8, a: *const App, now_ms: i64) UpdateSummary {
     }
     if (restart_ver) |ver| {
         const line = if (a.updates.appFailed()) |failure| failure else if (builtin.os.tag == .windows)
-            std.fmt.bufPrint(buf, "Harness v{s} is ready. Restart to update.", .{ver}) catch "Restart to update."
+            std.fmt.bufPrint(buf, "CodeGraff v{s} is ready. Restart to update.", .{ver}) catch "Restart to update."
         else
-            std.fmt.bufPrint(buf, "Harness v{s} is installed. Restart when you're ready to use it.", .{ver}) catch "Update installed. Restart when ready.";
+            std.fmt.bufPrint(buf, "CodeGraff v{s} is installed. Restart when you're ready to use it.", .{ver}) catch "Update installed. Restart when ready.";
         return .{ .line = line, .action = if (a.updates.windows_restart_pending) .none else .{ .restart = ver } };
     }
     if (a.updates.app_downloading) {
@@ -418,7 +418,7 @@ pub fn updateSummary(buf: []u8, a: *const App, now_ms: i64) UpdateSummary {
     }
     if (a.updates.windows_apply_failed) {
         return .{
-            .line = "Windows couldn't install the update. The previous version was kept. Close other Harness instances before retrying.",
+            .line = "Windows couldn't install the update. The previous version was kept. Close other CodeGraff instances before retrying.",
             .action = if (latest) |ver| .{ .retry = ver } else .check,
         };
     }
@@ -435,7 +435,7 @@ pub fn updateSummary(buf: []u8, a: *const App, now_ms: i64) UpdateSummary {
     }
     if (latest) |ver| {
         return .{
-            .line = std.fmt.bufPrint(buf, "Harness v{s} is available.", .{ver}) catch "An update is available.",
+            .line = std.fmt.bufPrint(buf, "CodeGraff v{s} is available.", .{ver}) catch "An update is available.",
             .action = .{ .update = ver },
         };
     }
@@ -708,7 +708,7 @@ fn runAppUpdate(a: *const App, target: AppInstallResult) AppInstallResult {
     defer if (installed) |ver| a.gpa.free(ver);
     const ready = confirmedAppVersion(outcome, installed, res.stdout);
     const failure = if (ready != null) "" else switch (outcome) {
-        .installed => "Couldn't verify the installed Harness version. Try the update again.",
+        .installed => "Couldn't verify the installed CodeGraff version. Try the update again.",
         .up_to_date => "The installer found no matching update. Check for updates and try again.",
         .failed => |line| line,
     };
@@ -732,6 +732,12 @@ pub const UpdateCommandOutcome = union(enum) {
     failed: []const u8,
 };
 
+fn upToDateLine(line: []const u8, product: []const u8, ver: []const u8) bool {
+    var buf: [160]u8 = undefined;
+    const expected = std.fmt.bufPrint(&buf, "{s} {s} is up to date (latest: {s}).", .{ product, ver, ver }) catch return false;
+    return std.mem.eql(u8, line, expected);
+}
+
 /// A no-op alone proves nothing: an already-swapped bundle is restartable
 /// only when its independently read, newer version matches both CLI versions.
 fn confirmedAppVersion(outcome: UpdateCommandOutcome, disk_version: ?[]const u8, stdout: []const u8) ?[]const u8 {
@@ -740,9 +746,9 @@ fn confirmedAppVersion(outcome: UpdateCommandOutcome, disk_version: ?[]const u8,
         .installed => return ver,
         .failed => return null,
         .up_to_date => {
-            var buf: [160]u8 = undefined;
-            const expected = std.fmt.bufPrint(&buf, "Harness {s} is up to date (latest: {s}).", .{ ver, ver }) catch return null;
-            return if (std.mem.eql(u8, firstLine(stdout) orelse "", expected)) ver else null;
+            const line = firstLine(stdout) orelse return null;
+            if (upToDateLine(line, "CodeGraff", ver) or upToDateLine(line, "Harness", ver)) return ver;
+            return null;
         },
     }
 }
@@ -750,7 +756,9 @@ fn confirmedAppVersion(outcome: UpdateCommandOutcome, disk_version: ?[]const u8,
 /// Pure classifier for `harness update` process output (ADR 0008). A no-op
 /// is distinct from a bundle swap and never causes an automatic relaunch.
 pub fn classifyUpdateOutput(exited_zero: bool, stdout: []const u8, stderr: []const u8) UpdateCommandOutcome {
-    if (exited_zero and std.mem.indexOf(u8, stdout, "relaunch Harness to finish") != null) {
+    if (exited_zero and (std.mem.indexOf(u8, stdout, "relaunch Harness to finish") != null or
+        std.mem.indexOf(u8, stdout, "relaunch CodeGraff to finish") != null))
+    {
         return .installed;
     }
     if (exited_zero and std.mem.indexOf(u8, stdout, "is up to date") != null) {
@@ -816,7 +824,7 @@ fn restartIntoUpdate(a: *App, target: []const u8) void {
         defer if (installed) |ver| a.gpa.free(ver);
         if (!std.mem.eql(u8, target, installed orelse "")) {
             a.updates.setAppInstalled("");
-            a.updates.setAppFailed("The installed Harness version changed. Check for updates and try again.");
+            a.updates.setAppFailed("The installed CodeGraff version changed. Check for updates and try again.");
             a.redraw();
             return;
         }
@@ -836,12 +844,12 @@ fn restartIntoUpdate(a: *App, target: []const u8) void {
             @import("engine_start.zig").stopForUpdate(a);
             std.process.exit(0);
         } else |_| {
-            a.updates.setAppFailed("Couldn't restart Harness. Quit and reopen it manually.");
+            a.updates.setAppFailed("Couldn't restart CodeGraff. Quit and reopen it manually.");
             a.redraw();
         }
     } else {
         // No validated portable relaunch: never stop an engine or quit here.
-        a.updates.setAppFailed("Quit and reopen Harness manually to use the update.");
+        a.updates.setAppFailed("Quit and reopen CodeGraff manually to use the update.");
         a.redraw();
     }
 }
@@ -852,7 +860,7 @@ fn restartWindowsAfterEditors(ctx: *anyopaque) void {
     const env = a.env orelse return;
     const root = windows_update.findInstall(a.gpa, a.io, env) catch return windowsRestartFailed(a, "This Windows installation can no longer update itself.");
     defer a.gpa.free(root);
-    const pid = windows_update.localEnginePid(a.gpa, a.io, env, root) catch return windowsRestartFailed(a, "Couldn't identify the bundled engine. Quit other Harness instances and retry.");
+    const pid = windows_update.localEnginePid(a.gpa, a.io, env, root) catch return windowsRestartFailed(a, "Couldn't identify the bundled engine. Quit other CodeGraff instances and retry.");
     if (pid) |local_pid| {
         a.updates.setAppFailed("");
         a.updates.windows_restart_pending = true;
@@ -1056,13 +1064,13 @@ fn sidebarAppUpdateRow(c: *ui.Context, a: *App, k: theme.Colors, ver: []const u8
     {
         const failed = !ready and !a.updates.app_downloading and a.updates.appFailed() != null;
         const hint = if (ready)
-            c.print("Harness v{s} is ready. Click to restart into it.", .{ver})
+            c.print("CodeGraff v{s} is ready. Click to restart into it.", .{ver})
         else if (a.updates.restart_after_verify)
             "Checking and installing the latest release before restart."
         else if (failed)
             c.print("Updating to v{s} failed: {s}. Click to retry.", .{ ver, a.updates.appFailed().? })
         else
-            c.print("Harness v{s} is available. {s}", .{ ver, if (a.updates.app_install_checked and !a.updates.app_can_install) "Click to view the release; install manually." else "Click to update." });
+            c.print("CodeGraff v{s} is available. {s}", .{ ver, if (a.updates.app_install_checked and !a.updates.app_can_install) "Click to view the release; install manually." else "Click to update." });
         const label = if (ready)
             "Restart to update"
         else if (a.updates.restart_after_verify)
@@ -1086,7 +1094,7 @@ fn sidebarAppUpdateRow(c: *ui.Context, a: *App, k: theme.Colors, ver: []const u8
     {
         ui.key(c, "sidebar-update-dismiss");
         const close_btn = tip.on(ui.div(c).row().size(18, 18).center().rounded(4).hover(k.ink(0.08)), k, .{
-            .text = if (ready) "Not now: use the update when you reopen Harness" else "Dismiss for this version",
+            .text = if (ready) "Not now: use the update when you reopen CodeGraff" else "Dismiss for this version",
             .delay = tip.delayFor(.sidebar),
         });
         defer close_btn.end();
@@ -1121,7 +1129,7 @@ pub fn titlebarControl(c: *ui.Context, a: *App, k: theme.Colors) void {
     const label = if (ready)
         c.print("v{s} is ready — click to restart now.", .{ver})
     else
-        c.print("Harness v{s} is available. {s}", .{ ver, if (a.updates.app_install_checked and !a.updates.app_can_install) "Click to view the release; install manually." else "Click to update." });
+        c.print("CodeGraff v{s} is available. {s}", .{ ver, if (a.updates.app_install_checked and !a.updates.app_can_install) "Click to view the release; install manually." else "Click to update." });
     const b = tip.on(ui.div(c).row().size(24, 24).center().rounded(6).hover(k.hover).control(), k, .{ .text = label, .delay = tip.delayFor(.title_bar) });
     defer b.end();
     icons.icon(c, .refresh, 15, k.accent, 0);
@@ -1251,7 +1259,7 @@ pub fn collectUnifiedRows(a: *const App, alloc: std.mem.Allocator) []const Unifi
                 .kind = .app,
                 .id = "app:harness",
                 .token = app_tok,
-                .title = "Harness",
+                .title = "CodeGraff",
                 .detail = detail,
                 .mark_id = "graff",
                 .busy = a.updates.app_downloading,
@@ -2188,9 +2196,11 @@ test "restartPlace chooses sidebar row when open and titlebar when collapsed" {
 }
 
 test "native updater recovers a verified ahead-of-process bundle after a CLI no-op" {
-    const same = "Harness 99.0.1 is up to date (latest: 99.0.1).\n";
-    const withdrawn = "Harness 99.0.1 is up to date (latest: 99.0.0).\n";
+    const same = "CodeGraff 99.0.1 is up to date (latest: 99.0.1).\n";
+    const withdrawn = "CodeGraff 99.0.1 is up to date (latest: 99.0.0).\n";
+    const legacy = "Harness 99.0.1 is up to date (latest: 99.0.1).\n";
     try std.testing.expectEqualStrings("99.0.1", confirmedAppVersion(.up_to_date, "99.0.1", same).?);
+    try std.testing.expectEqualStrings("99.0.1", confirmedAppVersion(.up_to_date, "99.0.1", legacy).?);
     try std.testing.expect(confirmedAppVersion(.up_to_date, "99.0.1", withdrawn) == null);
     try std.testing.expect(confirmedAppVersion(.up_to_date, null, same) == null);
     try std.testing.expect(confirmedAppVersion(.{ .failed = "download failed" }, "99.0.1", same) == null);
@@ -2199,7 +2209,15 @@ test "native updater recovers a verified ahead-of-process bundle after a CLI no-
 test "classifyUpdateOutput distinguishes an installed bundle from a no-op (ADR 0008)" {
     try std.testing.expectEqual(
         UpdateCommandOutcome.up_to_date,
+        classifyUpdateOutput(true, "CodeGraff 0.2.178 is up to date (latest: 0.2.178).\n", ""),
+    );
+    try std.testing.expectEqual(
+        UpdateCommandOutcome.up_to_date,
         classifyUpdateOutput(true, "Harness 0.2.178 is up to date (latest: 0.2.178).\n", ""),
+    );
+    try std.testing.expectEqual(
+        UpdateCommandOutcome.installed,
+        classifyUpdateOutput(true, "downloading harness-0.2.178-macos-arm64-app.tar.gz…\nupdated /Applications/Harness.app — relaunch CodeGraff to finish.\n", ""),
     );
     try std.testing.expectEqual(
         UpdateCommandOutcome.installed,

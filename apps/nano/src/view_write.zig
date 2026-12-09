@@ -147,7 +147,7 @@ pub fn page(c: *ui.Context, a: *App, k: theme.Colors, w: f32) void {
             .selection_mode = .prompt,
             .max_lines = lines,
             .caret = @import("view_composer.zig").message_caret,
-            .caret_color = k.accent,
+            .caret_color = k.caretColor(),
         });
         c.node(field_index).style.scroll_bar = false;
         _ = c.scrollbars.remove(field_id);

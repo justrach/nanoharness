@@ -221,6 +221,11 @@ jobs:
           FLINT_BINARY: ''
           NANO_BINARY: ''
           FLINT_RELEASES_URL: ''
+          # The self-hosted runner runs one job at a time, so a signed release
+          # must never queue behind a stale holder of the machine-wide lock
+          # (v0.2.268 waited 90 minutes on a package-macos.sh left over from
+          # earlier). Use a lock of its own.
+          HARNESS_HEAVY_BUILD_LOCK: ${{ runner.temp }}/release-package-macos.lock
         run: ./scripts/heavy-build.sh scripts/package-macos.sh
       - name: verify signed stable macOS distribution
         if: steps.signing.outputs.enabled == 'true'
@@ -228,6 +233,19 @@ jobs:
           codesign --verify --strict --deep --verbose=2 target/package/Harness.app
           xcrun stapler validate target/package/Harness.app
           xcrun stapler validate target/package/harness-*-macos-arm64.dmg
+          # The updater tarball keeps Harness.app (shipped updaters stage only
+          # that name); the DMG ships the same bundle as CodeGraff.app.
+          tar -tzf target/package/harness-*-macos-arm64-app.tar.gz \
+            | awk -F/ '$1 != "Harness.app" { bad = 1; print "unexpected tarball entry: " $0 } END { exit bad }'
+          mnt="$(mktemp -d)"
+          hdiutil attach -readonly -nobrowse -mountpoint "$mnt" target/package/harness-*-macos-arm64.dmg
+          trap 'hdiutil detach "$mnt" >/dev/null 2>&1 || true' EXIT
+          test -d "$mnt/CodeGraff.app" || { echo "::error::DMG has no CodeGraff.app"; exit 1; }
+          test ! -e "$mnt/Harness.app" || { echo "::error::DMG still ships Harness.app"; exit 1; }
+          test "$(plutil -extract CFBundleIdentifier raw "$mnt/CodeGraff.app/Contents/Info.plist")" = harness.codegraff.app
+          test "$(plutil -extract CFBundleExecutable raw "$mnt/CodeGraff.app/Contents/Info.plist")" = harness-nano
+          codesign --verify --strict --deep --verbose=2 "$mnt/CodeGraff.app"
+          xcrun stapler validate "$mnt/CodeGraff.app"
       - uses: actions/upload-artifact@v4
         if: steps.signing.outputs.enabled == 'true'
         with:
@@ -303,6 +321,7 @@ jobs:
           sparse-checkout: |
             docs/releases
             scripts
+            apps/nano/src/updates_host.zig
       - uses: actions/download-artifact@v4
         with:
           path: dist
@@ -324,8 +343,10 @@ jobs:
           # This is a byte-for-byte alias of the notarized, stapled DMG from
           # the macOS job. The stable download link does not change per tag.
           cp "dist/harness-$ver-macos-arm64.dmg" dist/Harness-macos-arm64.dmg
+          cp "dist/harness-$ver-macos-arm64.dmg" dist/CodeGraff-macos-arm64.dmg
           # The stable Windows link the site and the Windows updater use.
           cp "dist/harness-$ver-windows-x86_64.zip" dist/Harness-windows-x86_64.zip
+          cp "dist/harness-$ver-windows-x86_64.zip" dist/CodeGraff-windows-x86_64.zip
           test -f "docs/releases/v$ver.md" \
             || { echo "missing docs/releases/v$ver.md (the release notes)"; exit 1; }
           echo "VERSION=$ver" >> "$GITHUB_ENV"
@@ -351,9 +372,18 @@ jobs:
           jq -e '.sig | type == "string" and length == 128' manifest.json >/dev/null \
             || { echo "::error::manifest.json missing 128-char hex Ed25519 sig"; exit 1; }
           printf '%s' "$VERSION" > latest.txt
+      # Nothing is published until the updaters already in the wild can match
+      # and install from this manifest (scripts/check_update_feed.py).
+      - name: update compatibility gate
+        run: |
+          set -euo pipefail
+          python3 -m pip install --quiet cryptography
+          python3 scripts/check_update_feed.py \
+            --manifest manifest.json --version "$VERSION" --assets dist \
+            --app-tarball "dist/harness-$VERSION-macos-arm64-app.tar.gz"
       - uses: softprops/action-gh-release@v2
         with:
-          name: NanoHarness v${{ env.VERSION }}
+          name: CodeGraff v${{ env.VERSION }}
           body_path: docs/releases/v${{ env.VERSION }}.md
           files: |
             dist/*
@@ -374,3 +404,22 @@ jobs:
           printf '%s' "$VERSION" > latest.txt
           npx wrangler@4 r2 object put harness-releases/latest.txt \
             --file latest.txt --remote
+      # Re-check what clients will actually download, once it is live.
+      - name: verify the published feed
+        run: |
+          set -euo pipefail
+          base="https://github.com/$GITHUB_REPOSITORY/releases/download/v$VERSION"
+          python3 scripts/check_update_feed.py \
+            --manifest-url "$base/manifest.json" --version "$VERSION" --asset-base "$base"
+          if [ -n "${CLOUDFLARE_API_TOKEN:-}" ]; then
+            for attempt in 1 2 3 4 5; do
+              if python3 scripts/check_update_feed.py \
+                  --manifest-url "https://edge.codegraff.com/releases/manifest.json?v=$VERSION-$attempt" \
+                  --version "$VERSION" --asset-base "https://edge.codegraff.com/releases"; then
+                exit 0
+              fi
+              sleep 30
+            done
+            echo "::error::the edge feed does not serve v$VERSION correctly"
+            exit 1
+          fi

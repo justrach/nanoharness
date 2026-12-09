@@ -11,6 +11,9 @@ const Window = window_mod.Window;
 
 pub const Options = struct {
     name: []const u8 = "nanoui",
+    /// Shown in the menu bar, About, Hide, and Quit. Defaults to `name`.
+    /// Keep `name` stable when it is also a data-directory folder.
+    display_name: ?[]const u8 = null,
     /// Quit when the last window closes.
     quit_on_last_window_closed: bool = true,
     /// Given to the hooks below.
@@ -39,6 +42,10 @@ pub const Options = struct {
     /// forward with `Window.focus`. `.regular`: a Dock icon and menus,
     /// whatever the bundle's Info.plist says.
     activation: Activation = .regular,
+
+    pub fn shownName(o: Options) []const u8 {
+        return o.display_name orelse o.name;
+    }
 };
 
 const extras = @import("app_extras.zig");
@@ -253,7 +260,7 @@ pub const App = struct {
 
     /// The standard About panel, with `Options.about`'s name, version and icon.
     pub fn showAbout(self: *App) void {
-        extras.showAbout(self.nsapp, self.options.about, self.options.name);
+        extras.showAbout(self.nsapp, self.options.about, self.options.shownName());
     }
 
     /// Adds a file to the system's recent documents (Open Recent, the
@@ -479,7 +486,7 @@ pub const App = struct {
 
     /// Replaces the menu bar with one built from `template`.
     pub fn setMenu(self: *App, template: []const menu_mod.MenuItem) !void {
-        const m = try menu_mod.Menu.create(self.gpa, self.options.name, template);
+        const m = try menu_mod.Menu.create(self.gpa, self.options.shownName(), template);
         objc.msg(void, self.nsapp, "setMainMenu:", .{m.ns});
         if (m.windows_menu) |w| objc.msg(void, self.nsapp, "setWindowsMenu:", .{w});
         if (self.main_menu) |old| old.destroy();
@@ -497,7 +504,7 @@ pub const App = struct {
     pub fn newTray(self: *App, opts: tray_mod.Options) !*tray_mod.Tray {
         // Headless runs (snapshots, scripts, tests) keep out of the menu bar.
         if (self.flags.hidden) return error.Hidden;
-        const t = try tray_mod.Tray.create(self.gpa, self.options.name, opts);
+        const t = try tray_mod.Tray.create(self.gpa, self.options.shownName(), opts);
         errdefer t.destroy();
         try self.trays.append(self.gpa, t);
         return t;
@@ -576,7 +583,7 @@ fn openURLs(self_obj: objc.Object, _: objc.SEL, _: objc.Object, urls: objc.Objec
 fn dockMenu(self_obj: objc.Object, _: objc.SEL, _: objc.Object) callconv(.c) ?objc.Object {
     const app = objc.getZig(App, self_obj) orelse return null;
     const template = app.options.dock_menu orelse return null;
-    if (app.dock_menu == null) app.dock_menu = menu_mod.Menu.create(app.gpa, app.options.name, template) catch return null;
+    if (app.dock_menu == null) app.dock_menu = menu_mod.Menu.create(app.gpa, app.options.shownName(), template) catch return null;
     return app.dock_menu.?.ns;
 }
 

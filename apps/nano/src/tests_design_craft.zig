@@ -219,7 +219,7 @@ test "design craft: chat menu, header popovers, and strip menus support keyboard
     _ = h.t.shortcut(.{ .key = ui.Shortcut.right });
     h.t.frame();
     try testing.expect(h.a.view.chat_menu.page == .copy);
-    try testing.expect(h.t.hasText("Harness conversation link"));
+    try testing.expect(h.t.hasText("CodeGraff conversation link"));
 
     _ = h.t.shortcut(.{ .key = ui.Shortcut.left });
     h.t.frame();

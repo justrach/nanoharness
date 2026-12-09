@@ -1,4 +1,4 @@
-//! Interactive Harness member card: 20 original Codegraff × Ensō layered
+//! Interactive CodeGraff member card: 20 original Codegraff × Ensō layered
 //! Japanese artworks paired with 8 composable Ensō brushstrokes, 5 holographic
 //! finishes (including Kumiko star-lattice foil), and 8 Hanko seals
 //! (`card_scenes_data` — 128,000 unique combinations; 3,200 1-of-1 three-layer
@@ -724,11 +724,11 @@ pub fn draw(c: *ui.Context, gpa: Allocator, state: *State, k: theme.Colors, prop
             .rounded(radius)
             .opacity(arrive_opacity)
             .shadow(.{
-                .color = ui.Color.black.alpha(0.32 + hover_k * 0.14),
-                .x = sh_x,
-                .y = sh_y,
-                .blur = sh_blur,
-            });
+            .color = ui.Color.black.alpha(0.32 + hover_k * 0.14),
+            .x = sh_x,
+            .y = sh_y,
+            .blur = sh_blur,
+        });
         if (turn_rad != 0.0 or card_scale != 1.0) {
             mover = mover.pivot(0.5, 0.5);
             if (turn_rad != 0.0) mover = mover.turn(turn_rad, 820.0 * zoom);

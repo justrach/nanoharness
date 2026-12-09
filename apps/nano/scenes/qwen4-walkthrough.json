@@ -1,0 +1,8753 @@
+{
+ "comment": "Qwen4-35B-A3B walkthrough, written by qwen4-walkthrough-gen.py. Synthetic engine replies; nothing is downloaded.",
+ "width": 1280,
+ "height": 760,
+ "dark": false,
+ "scale": 2,
+ "surface": "opaque",
+ "record": true,
+ "workspaceScope": "local",
+ "openSettings": "harnesses",
+ "transcriptCompactMode": true,
+ "devices": [
+  {
+   "id": "dev-syn",
+   "name": "Studio"
+  }
+ ],
+ "spaces": [
+  {
+   "id": "s",
+   "deviceId": "dev-syn",
+   "path": "/Users/demo/projects/fieldnotes",
+   "gitDetected": true
+  }
+ ],
+ "chats": [
+  {
+   "id": "a",
+   "deviceId": "dev-syn",
+   "title": "LRU cache in Python",
+   "archived": false,
+   "spaceId": "s",
+   "config": {
+    "harness": "graff",
+    "model": "nanoattention/qwen4-35b-a3b"
+   },
+   "lastMessageAt": "2026-12-01T10:00:00Z"
+  },
+  {
+   "id": "b",
+   "deviceId": "dev-syn",
+   "title": "Sketch the field notes schema",
+   "archived": false,
+   "spaceId": "s",
+   "config": {
+    "harness": "graff",
+    "model": "nanoattention/qwen4-35b-a3b"
+   },
+   "lastMessageAt": "2026-11-30T10:00:00Z"
+  }
+ ],
+ "harnesses": [
+  {
+   "id": "graff",
+   "name": "graff",
+   "enabled": true
+  }
+ ],
+ "models": [
+  {
+   "id": "nanoattention/qwen4-35b-a3b",
+   "label": "nanoattention/qwen4-35b-a3b",
+   "description": "Local · NanoAttention",
+   "billing": "local",
+   "reasoningLevels": []
+  }
+ ],
+ "open": "a",
+ "transcripts": {
+  "a": [
+   {
+    "id": "u1",
+    "role": "user",
+    "parts": [
+     {
+      "id": "p",
+      "kind": "text",
+      "text": "Write an LRU cache in Python with get and put, both O(1)."
+     }
+    ]
+   },
+   {
+    "id": "a1",
+    "role": "assistant",
+    "status": "complete",
+    "parts": [
+     {
+      "id": "p",
+      "kind": "text",
+      "text": "Here is one built on `OrderedDict`, which keeps keys in the order they were last used:\n\n```python\nfrom collections import OrderedDict\n\nclass LRUCache:\n    def __init__(self, capacity):\n        self.capacity = capacity\n        self.items = OrderedDict()\n\n    def get(self, key):\n        if key not in self.items:\n            return -1\n        self.items.move_to_end(key)\n        return self.items[key]\n\n    def put(self, key, value):\n        self.items[key] = value\n        self.items.move_to_end(key)\n        if len(self.items) > self.capacity:\n            self.items.popitem(last=False)\n```"
+     }
+    ]
+   }
+  ]
+ },
+ "replies": {
+  "FocusChat": {},
+  "WatchDocMessages": [],
+  "ListProjectActions": {
+   "actions": []
+  },
+  "ListHarnesses": [
+   {
+    "id": "graff",
+    "name": "graff",
+    "installed": true,
+    "canInstall": false,
+    "enabled": true,
+    "supportsSteering": true,
+    "steeringMode": "step-boundary",
+    "reasoningLevels": [
+     "medium",
+     "high"
+    ]
+   }
+  ],
+  "ListModels": [
+   {
+    "id": "nanoattention/qwen4-35b-a3b",
+    "label": "nanoattention/qwen4-35b-a3b",
+    "description": "Local · NanoAttention",
+    "billing": "local",
+    "reasoningLevels": []
+   }
+  ],
+  "GetNativeFlintStatus": {
+   "$seq": [
+    {
+     "platformSupported": true,
+     "ramSupported": true,
+     "ramTier": "optimal",
+     "totalRamGb": 128,
+     "minRamGb": 32,
+     "recommendedContext": 65536,
+     "maxContext": 131072,
+     "estimatedFootprintGb": 28,
+     "modelKind": "flint",
+     "modelId": "flint",
+     "binaryAvailable": true,
+     "flintBinaryAvailable": true,
+     "nanoBinaryAvailable": true,
+     "checkpointDir": "/Users/demo/models/flint-int4",
+     "checkpointValid": false,
+     "checkpointHint": "Checkpoint folder not found: /Users/demo/models/flint-int4",
+     "flintCheckpointDir": "/Users/demo/models/flint-int4",
+     "flintCheckpointValid": false,
+     "flintCheckpointHint": "Checkpoint folder not found: /Users/demo/models/flint-int4",
+     "inklingCheckpointDir": "/Users/demo/models/inkling-2-mini",
+     "inklingCheckpointValid": false,
+     "inklingCheckpointHint": "Checkpoint folder not found: /Users/demo/models/inkling-2-mini",
+     "qwen4CheckpointDir": "/Users/demo/.harness/models/qwen4-35b-a3b-mlx-4bit",
+     "qwen4CheckpointValid": false,
+     "qwen4CheckpointHint": "Checkpoint folder not found: /Users/demo/.harness/models/qwen4-35b-a3b-mlx-4bit",
+     "qwen4DraftDetected": false,
+     "state": "stopped",
+     "context": 65536,
+     "downloads": [
+      {
+       "model": "qwen4",
+       "state": "not_downloaded",
+       "bytesDone": 0,
+       "bytesTotal": 32969470993,
+       "currentFile": null,
+       "destination": "/Users/demo/.harness/models/qwen4-35b-a3b-mlx-4bit",
+       "error": null,
+       "retryable": false
+      }
+     ]
+    },
+    {
+     "platformSupported": true,
+     "ramSupported": true,
+     "ramTier": "optimal",
+     "totalRamGb": 128,
+     "minRamGb": 32,
+     "recommendedContext": 65536,
+     "maxContext": 131072,
+     "estimatedFootprintGb": 28,
+     "modelKind": "flint",
+     "modelId": "flint",
+     "binaryAvailable": true,
+     "flintBinaryAvailable": true,
+     "nanoBinaryAvailable": true,
+     "checkpointDir": "/Users/demo/models/flint-int4",
+     "checkpointValid": false,
+     "checkpointHint": "Checkpoint folder not found: /Users/demo/models/flint-int4",
+     "flintCheckpointDir": "/Users/demo/models/flint-int4",
+     "flintCheckpointValid": false,
+     "flintCheckpointHint": "Checkpoint folder not found: /Users/demo/models/flint-int4",
+     "inklingCheckpointDir": "/Users/demo/models/inkling-2-mini",
+     "inklingCheckpointValid": false,
+     "inklingCheckpointHint": "Checkpoint folder not found: /Users/demo/models/inkling-2-mini",
+     "qwen4CheckpointDir": "/Users/demo/.harness/models/qwen4-35b-a3b-mlx-4bit",
+     "qwen4CheckpointValid": false,
+     "qwen4CheckpointHint": "Checkpoint folder not found: /Users/demo/.harness/models/qwen4-35b-a3b-mlx-4bit",
+     "qwen4DraftDetected": false,
+     "state": "stopped",
+     "context": 65536,
+     "downloads": [
+      {
+       "model": "qwen4",
+       "state": "downloading",
+       "bytesDone": 1700000000,
+       "bytesTotal": 32969470993,
+       "currentFile": "model-00004-of-00007.safetensors",
+       "destination": "/Users/demo/.harness/models/qwen4-35b-a3b-mlx-4bit",
+       "error": null,
+       "retryable": false
+      }
+     ]
+    },
+    {
+     "platformSupported": true,
+     "ramSupported": true,
+     "ramTier": "optimal",
+     "totalRamGb": 128,
+     "minRamGb": 32,
+     "recommendedContext": 65536,
+     "maxContext": 131072,
+     "estimatedFootprintGb": 28,
+     "modelKind": "flint",
+     "modelId": "flint",
+     "binaryAvailable": true,
+     "flintBinaryAvailable": true,
+     "nanoBinaryAvailable": true,
+     "checkpointDir": "/Users/demo/models/flint-int4",
+     "checkpointValid": false,
+     "checkpointHint": "Checkpoint folder not found: /Users/demo/models/flint-int4",
+     "flintCheckpointDir": "/Users/demo/models/flint-int4",
+     "flintCheckpointValid": false,
+     "flintCheckpointHint": "Checkpoint folder not found: /Users/demo/models/flint-int4",
+     "inklingCheckpointDir": "/Users/demo/models/inkling-2-mini",
+     "inklingCheckpointValid": false,
+     "inklingCheckpointHint": "Checkpoint folder not found: /Users/demo/models/inkling-2-mini",
+     "qwen4CheckpointDir": "/Users/demo/.harness/models/qwen4-35b-a3b-mlx-4bit",
+     "qwen4CheckpointValid": false,
+     "qwen4CheckpointHint": "Checkpoint folder not found: /Users/demo/.harness/models/qwen4-35b-a3b-mlx-4bit",
+     "qwen4DraftDetected": false,
+     "state": "stopped",
+     "context": 65536,
+     "downloads": [
+      {
+       "model": "qwen4",
+       "state": "downloading",
+       "bytesDone": 3600000000,
+       "bytesTotal": 32969470993,
+       "currentFile": "model-00004-of-00007.safetensors",
+       "destination": "/Users/demo/.harness/models/qwen4-35b-a3b-mlx-4bit",
+       "error": null,
+       "retryable": false
+      }
+     ]
+    },
+    {
+     "platformSupported": true,
+     "ramSupported": true,
+     "ramTier": "optimal",
+     "totalRamGb": 128,
+     "minRamGb": 32,
+     "recommendedContext": 65536,
+     "maxContext": 131072,
+     "estimatedFootprintGb": 28,
+     "modelKind": "flint",
+     "modelId": "flint",
+     "binaryAvailable": true,
+     "flintBinaryAvailable": true,
+     "nanoBinaryAvailable": true,
+     "checkpointDir": "/Users/demo/models/flint-int4",
+     "checkpointValid": false,
+     "checkpointHint": "Checkpoint folder not found: /Users/demo/models/flint-int4",
+     "flintCheckpointDir": "/Users/demo/models/flint-int4",
+     "flintCheckpointValid": false,
+     "flintCheckpointHint": "Checkpoint folder not found: /Users/demo/models/flint-int4",
+     "inklingCheckpointDir": "/Users/demo/models/inkling-2-mini",
+     "inklingCheckpointValid": false,
+     "inklingCheckpointHint": "Checkpoint folder not found: /Users/demo/models/inkling-2-mini",
+     "qwen4CheckpointDir": "/Users/demo/.harness/models/qwen4-35b-a3b-mlx-4bit",
+     "qwen4CheckpointValid": false,
+     "qwen4CheckpointHint": "Checkpoint folder not found: /Users/demo/.harness/models/qwen4-35b-a3b-mlx-4bit",
+     "qwen4DraftDetected": false,
+     "state": "stopped",
+     "context": 65536,
+     "downloads": [
+      {
+       "model": "qwen4",
+       "state": "downloading",
+       "bytesDone": 5500000000,
+       "bytesTotal": 32969470993,
+       "currentFile": "model-00004-of-00007.safetensors",
+       "destination": "/Users/demo/.harness/models/qwen4-35b-a3b-mlx-4bit",
+       "error": null,
+       "retryable": false
+      }
+     ]
+    },
+    {
+     "platformSupported": true,
+     "ramSupported": true,
+     "ramTier": "optimal",
+     "totalRamGb": 128,
+     "minRamGb": 32,
+     "recommendedContext": 65536,
+     "maxContext": 131072,
+     "estimatedFootprintGb": 28,
+     "modelKind": "flint",
+     "modelId": "flint",
+     "binaryAvailable": true,
+     "flintBinaryAvailable": true,
+     "nanoBinaryAvailable": true,
+     "checkpointDir": "/Users/demo/models/flint-int4",
+     "checkpointValid": false,
+     "checkpointHint": "Checkpoint folder not found: /Users/demo/models/flint-int4",
+     "flintCheckpointDir": "/Users/demo/models/flint-int4",
+     "flintCheckpointValid": false,
+     "flintCheckpointHint": "Checkpoint folder not found: /Users/demo/models/flint-int4",
+     "inklingCheckpointDir": "/Users/demo/models/inkling-2-mini",
+     "inklingCheckpointValid": false,
+     "inklingCheckpointHint": "Checkpoint folder not found: /Users/demo/models/inkling-2-mini",
+     "qwen4CheckpointDir": "/Users/demo/.harness/models/qwen4-35b-a3b-mlx-4bit",
+     "qwen4CheckpointValid": false,
+     "qwen4CheckpointHint": "Checkpoint folder not found: /Users/demo/.harness/models/qwen4-35b-a3b-mlx-4bit",
+     "qwen4DraftDetected": false,
+     "state": "stopped",
+     "context": 65536,
+     "downloads": [
+      {
+       "model": "qwen4",
+       "state": "downloading",
+       "bytesDone": 7400000000,
+       "bytesTotal": 32969470993,
+       "currentFile": "model-00004-of-00007.safetensors",
+       "destination": "/Users/demo/.harness/models/qwen4-35b-a3b-mlx-4bit",
+       "error": null,
+       "retryable": false
+      }
+     ]
+    },
+    {
+     "platformSupported": true,
+     "ramSupported": true,
+     "ramTier": "optimal",
+     "totalRamGb": 128,
+     "minRamGb": 32,
+     "recommendedContext": 65536,
+     "maxContext": 131072,
+     "estimatedFootprintGb": 28,
+     "modelKind": "flint",
+     "modelId": "flint",
+     "binaryAvailable": true,
+     "flintBinaryAvailable": true,
+     "nanoBinaryAvailable": true,
+     "checkpointDir": "/Users/demo/models/flint-int4",
+     "checkpointValid": false,
+     "checkpointHint": "Checkpoint folder not found: /Users/demo/models/flint-int4",
+     "flintCheckpointDir": "/Users/demo/models/flint-int4",
+     "flintCheckpointValid": false,
+     "flintCheckpointHint": "Checkpoint folder not found: /Users/demo/models/flint-int4",
+     "inklingCheckpointDir": "/Users/demo/models/inkling-2-mini",
+     "inklingCheckpointValid": false,
+     "inklingCheckpointHint": "Checkpoint folder not found: /Users/demo/models/inkling-2-mini",
+     "qwen4CheckpointDir": "/Users/demo/.harness/models/qwen4-35b-a3b-mlx-4bit",
+     "qwen4CheckpointValid": false,
+     "qwen4CheckpointHint": "Checkpoint folder not found: /Users/demo/.harness/models/qwen4-35b-a3b-mlx-4bit",
+     "qwen4DraftDetected": false,
+     "state": "stopped",
+     "context": 65536,
+     "downloads": [
+      {
+       "model": "qwen4",
+       "state": "downloading",
+       "bytesDone": 9300000000,
+       "bytesTotal": 32969470993,
+       "currentFile": "model-00004-of-00007.safetensors",
+       "destination": "/Users/demo/.harness/models/qwen4-35b-a3b-mlx-4bit",
+       "error": null,
+       "retryable": false
+      }
+     ]
+    },
+    {
+     "platformSupported": true,
+     "ramSupported": true,
+     "ramTier": "optimal",
+     "totalRamGb": 128,
+     "minRamGb": 32,
+     "recommendedContext": 65536,
+     "maxContext": 131072,
+     "estimatedFootprintGb": 28,
+     "modelKind": "flint",
+     "modelId": "flint",
+     "binaryAvailable": true,
+     "flintBinaryAvailable": true,
+     "nanoBinaryAvailable": true,
+     "checkpointDir": "/Users/demo/models/flint-int4",
+     "checkpointValid": false,
+     "checkpointHint": "Checkpoint folder not found: /Users/demo/models/flint-int4",
+     "flintCheckpointDir": "/Users/demo/models/flint-int4",
+     "flintCheckpointValid": false,
+     "flintCheckpointHint": "Checkpoint folder not found: /Users/demo/models/flint-int4",
+     "inklingCheckpointDir": "/Users/demo/models/inkling-2-mini",
+     "inklingCheckpointValid": false,
+     "inklingCheckpointHint": "Checkpoint folder not found: /Users/demo/models/inkling-2-mini",
+     "qwen4CheckpointDir": "/Users/demo/.harness/models/qwen4-35b-a3b-mlx-4bit",
+     "qwen4CheckpointValid": false,
+     "qwen4CheckpointHint": "Checkpoint folder not found: /Users/demo/.harness/models/qwen4-35b-a3b-mlx-4bit",
+     "qwen4DraftDetected": false,
+     "state": "stopped",
+     "context": 65536,
+     "downloads": [
+      {
+       "model": "qwen4",
+       "state": "downloading",
+       "bytesDone": 11200000000,
+       "bytesTotal": 32969470993,
+       "currentFile": "model-00004-of-00007.safetensors",
+       "destination": "/Users/demo/.harness/models/qwen4-35b-a3b-mlx-4bit",
+       "error": null,
+       "retryable": false
+      }
+     ]
+    },
+    {
+     "platformSupported": true,
+     "ramSupported": true,
+     "ramTier": "optimal",
+     "totalRamGb": 128,
+     "minRamGb": 32,
+     "recommendedContext": 65536,
+     "maxContext": 131072,
+     "estimatedFootprintGb": 28,
+     "modelKind": "flint",
+     "modelId": "flint",
+     "binaryAvailable": true,
+     "flintBinaryAvailable": true,
+     "nanoBinaryAvailable": true,
+     "checkpointDir": "/Users/demo/models/flint-int4",
+     "checkpointValid": false,
+     "checkpointHint": "Checkpoint folder not found: /Users/demo/models/flint-int4",
+     "flintCheckpointDir": "/Users/demo/models/flint-int4",
+     "flintCheckpointValid": false,
+     "flintCheckpointHint": "Checkpoint folder not found: /Users/demo/models/flint-int4",
+     "inklingCheckpointDir": "/Users/demo/models/inkling-2-mini",
+     "inklingCheckpointValid": false,
+     "inklingCheckpointHint": "Checkpoint folder not found: /Users/demo/models/inkling-2-mini",
+     "qwen4CheckpointDir": "/Users/demo/.harness/models/qwen4-35b-a3b-mlx-4bit",
+     "qwen4CheckpointValid": false,
+     "qwen4CheckpointHint": "Checkpoint folder not found: /Users/demo/.harness/models/qwen4-35b-a3b-mlx-4bit",
+     "qwen4DraftDetected": false,
+     "state": "stopped",
+     "context": 65536,
+     "downloads": [
+      {
+       "model": "qwen4",
+       "state": "downloading",
+       "bytesDone": 14500000000,
+       "bytesTotal": 32969470993,
+       "currentFile": "model-00004-of-00007.safetensors",
+       "destination": "/Users/demo/.harness/models/qwen4-35b-a3b-mlx-4bit",
+       "error": null,
+       "retryable": false
+      }
+     ]
+    },
+    {
+     "platformSupported": true,
+     "ramSupported": true,
+     "ramTier": "optimal",
+     "totalRamGb": 128,
+     "minRamGb": 32,
+     "recommendedContext": 65536,
+     "maxContext": 131072,
+     "estimatedFootprintGb": 28,
+     "modelKind": "flint",
+     "modelId": "flint",
+     "binaryAvailable": true,
+     "flintBinaryAvailable": true,
+     "nanoBinaryAvailable": true,
+     "checkpointDir": "/Users/demo/models/flint-int4",
+     "checkpointValid": false,
+     "checkpointHint": "Checkpoint folder not found: /Users/demo/models/flint-int4",
+     "flintCheckpointDir": "/Users/demo/models/flint-int4",
+     "flintCheckpointValid": false,
+     "flintCheckpointHint": "Checkpoint folder not found: /Users/demo/models/flint-int4",
+     "inklingCheckpointDir": "/Users/demo/models/inkling-2-mini",
+     "inklingCheckpointValid": false,
+     "inklingCheckpointHint": "Checkpoint folder not found: /Users/demo/models/inkling-2-mini",
+     "qwen4CheckpointDir": "/Users/demo/.harness/models/qwen4-35b-a3b-mlx-4bit",
+     "qwen4CheckpointValid": false,
+     "qwen4CheckpointHint": "Checkpoint folder not found: /Users/demo/.harness/models/qwen4-35b-a3b-mlx-4bit",
+     "qwen4DraftDetected": false,
+     "state": "stopped",
+     "context": 65536,
+     "downloads": [
+      {
+       "model": "qwen4",
+       "state": "downloading",
+       "bytesDone": 16399999999,
+       "bytesTotal": 32969470993,
+       "currentFile": "model-00004-of-00007.safetensors",
+       "destination": "/Users/demo/.harness/models/qwen4-35b-a3b-mlx-4bit",
+       "error": null,
+       "retryable": false
+      }
+     ]
+    },
+    {
+     "platformSupported": true,
+     "ramSupported": true,
+     "ramTier": "optimal",
+     "totalRamGb": 128,
+     "minRamGb": 32,
+     "recommendedContext": 65536,
+     "maxContext": 131072,
+     "estimatedFootprintGb": 28,
+     "modelKind": "flint",
+     "modelId": "flint",
+     "binaryAvailable": true,
+     "flintBinaryAvailable": true,
+     "nanoBinaryAvailable": true,
+     "checkpointDir": "/Users/demo/models/flint-int4",
+     "checkpointValid": false,
+     "checkpointHint": "Checkpoint folder not found: /Users/demo/models/flint-int4",
+     "flintCheckpointDir": "/Users/demo/models/flint-int4",
+     "flintCheckpointValid": false,
+     "flintCheckpointHint": "Checkpoint folder not found: /Users/demo/models/flint-int4",
+     "inklingCheckpointDir": "/Users/demo/models/inkling-2-mini",
+     "inklingCheckpointValid": false,
+     "inklingCheckpointHint": "Checkpoint folder not found: /Users/demo/models/inkling-2-mini",
+     "qwen4CheckpointDir": "/Users/demo/.harness/models/qwen4-35b-a3b-mlx-4bit",
+     "qwen4CheckpointValid": false,
+     "qwen4CheckpointHint": "Checkpoint folder not found: /Users/demo/.harness/models/qwen4-35b-a3b-mlx-4bit",
+     "qwen4DraftDetected": false,
+     "state": "stopped",
+     "context": 65536,
+     "downloads": [
+      {
+       "model": "qwen4",
+       "state": "downloading",
+       "bytesDone": 18300000000,
+       "bytesTotal": 32969470993,
+       "currentFile": "model-00004-of-00007.safetensors",
+       "destination": "/Users/demo/.harness/models/qwen4-35b-a3b-mlx-4bit",
+       "error": null,
+       "retryable": false
+      }
+     ]
+    },
+    {
+     "platformSupported": true,
+     "ramSupported": true,
+     "ramTier": "optimal",
+     "totalRamGb": 128,
+     "minRamGb": 32,
+     "recommendedContext": 65536,
+     "maxContext": 131072,
+     "estimatedFootprintGb": 28,
+     "modelKind": "flint",
+     "modelId": "flint",
+     "binaryAvailable": true,
+     "flintBinaryAvailable": true,
+     "nanoBinaryAvailable": true,
+     "checkpointDir": "/Users/demo/models/flint-int4",
+     "checkpointValid": false,
+     "checkpointHint": "Checkpoint folder not found: /Users/demo/models/flint-int4",
+     "flintCheckpointDir": "/Users/demo/models/flint-int4",
+     "flintCheckpointValid": false,
+     "flintCheckpointHint": "Checkpoint folder not found: /Users/demo/models/flint-int4",
+     "inklingCheckpointDir": "/Users/demo/models/inkling-2-mini",
+     "inklingCheckpointValid": false,
+     "inklingCheckpointHint": "Checkpoint folder not found: /Users/demo/models/inkling-2-mini",
+     "qwen4CheckpointDir": "/Users/demo/.harness/models/qwen4-35b-a3b-mlx-4bit",
+     "qwen4CheckpointValid": false,
+     "qwen4CheckpointHint": "Checkpoint folder not found: /Users/demo/.harness/models/qwen4-35b-a3b-mlx-4bit",
+     "qwen4DraftDetected": false,
+     "state": "stopped",
+     "context": 65536,
+     "downloads": [
+      {
+       "model": "qwen4",
+       "state": "downloading",
+       "bytesDone": 19900000000,
+       "bytesTotal": 32969470993,
+       "currentFile": "model-00005-of-00007.safetensors",
+       "destination": "/Users/demo/.harness/models/qwen4-35b-a3b-mlx-4bit",
+       "error": null,
+       "retryable": false
+      }
+     ]
+    },
+    {
+     "platformSupported": true,
+     "ramSupported": true,
+     "ramTier": "optimal",
+     "totalRamGb": 128,
+     "minRamGb": 32,
+     "recommendedContext": 65536,
+     "maxContext": 131072,
+     "estimatedFootprintGb": 28,
+     "modelKind": "flint",
+     "modelId": "flint",
+     "binaryAvailable": true,
+     "flintBinaryAvailable": true,
+     "nanoBinaryAvailable": true,
+     "checkpointDir": "/Users/demo/models/flint-int4",
+     "checkpointValid": false,
+     "checkpointHint": "Checkpoint folder not found: /Users/demo/models/flint-int4",
+     "flintCheckpointDir": "/Users/demo/models/flint-int4",
+     "flintCheckpointValid": false,
+     "flintCheckpointHint": "Checkpoint folder not found: /Users/demo/models/flint-int4",
+     "inklingCheckpointDir": "/Users/demo/models/inkling-2-mini",
+     "inklingCheckpointValid": false,
+     "inklingCheckpointHint": "Checkpoint folder not found: /Users/demo/models/inkling-2-mini",
+     "qwen4CheckpointDir": "/Users/demo/.harness/models/qwen4-35b-a3b-mlx-4bit",
+     "qwen4CheckpointValid": false,
+     "qwen4CheckpointHint": "Checkpoint folder not found: /Users/demo/.harness/models/qwen4-35b-a3b-mlx-4bit",
+     "qwen4DraftDetected": false,
+     "state": "stopped",
+     "context": 65536,
+     "downloads": [
+      {
+       "model": "qwen4",
+       "state": "downloading",
+       "bytesDone": 21600000000,
+       "bytesTotal": 32969470993,
+       "currentFile": "model.safetensors",
+       "destination": "/Users/demo/.harness/models/qwen4-35b-a3b-mlx-4bit",
+       "error": null,
+       "retryable": false
+      }
+     ]
+    },
+    {
+     "platformSupported": true,
+     "ramSupported": true,
+     "ramTier": "optimal",
+     "totalRamGb": 128,
+     "minRamGb": 32,
+     "recommendedContext": 65536,
+     "maxContext": 131072,
+     "estimatedFootprintGb": 28,
+     "modelKind": "flint",
+     "modelId": "flint",
+     "binaryAvailable": true,
+     "flintBinaryAvailable": true,
+     "nanoBinaryAvailable": true,
+     "checkpointDir": "/Users/demo/models/flint-int4",
+     "checkpointValid": false,
+     "checkpointHint": "Checkpoint folder not found: /Users/demo/models/flint-int4",
+     "flintCheckpointDir": "/Users/demo/models/flint-int4",
+     "flintCheckpointValid": false,
+     "flintCheckpointHint": "Checkpoint folder not found: /Users/demo/models/flint-int4",
+     "inklingCheckpointDir": "/Users/demo/models/inkling-2-mini",
+     "inklingCheckpointValid": false,
+     "inklingCheckpointHint": "Checkpoint folder not found: /Users/demo/models/inkling-2-mini",
+     "qwen4CheckpointDir": "/Users/demo/.harness/models/qwen4-35b-a3b-mlx-4bit",
+     "qwen4CheckpointValid": false,
+     "qwen4CheckpointHint": "Checkpoint folder not found: /Users/demo/.harness/models/qwen4-35b-a3b-mlx-4bit",
+     "qwen4DraftDetected": false,
+     "state": "stopped",
+     "context": 65536,
+     "downloads": [
+      {
+       "model": "qwen4",
+       "state": "downloading",
+       "bytesDone": 23400000000,
+       "bytesTotal": 32969470993,
+       "currentFile": "model.safetensors",
+       "destination": "/Users/demo/.harness/models/qwen4-35b-a3b-mlx-4bit",
+       "error": null,
+       "retryable": false
+      }
+     ]
+    },
+    {
+     "platformSupported": true,
+     "ramSupported": true,
+     "ramTier": "optimal",
+     "totalRamGb": 128,
+     "minRamGb": 32,
+     "recommendedContext": 65536,
+     "maxContext": 131072,
+     "estimatedFootprintGb": 28,
+     "modelKind": "flint",
+     "modelId": "flint",
+     "binaryAvailable": true,
+     "flintBinaryAvailable": true,
+     "nanoBinaryAvailable": true,
+     "checkpointDir": "/Users/demo/models/flint-int4",
+     "checkpointValid": false,
+     "checkpointHint": "Checkpoint folder not found: /Users/demo/models/flint-int4",
+     "flintCheckpointDir": "/Users/demo/models/flint-int4",
+     "flintCheckpointValid": false,
+     "flintCheckpointHint": "Checkpoint folder not found: /Users/demo/models/flint-int4",
+     "inklingCheckpointDir": "/Users/demo/models/inkling-2-mini",
+     "inklingCheckpointValid": false,
+     "inklingCheckpointHint": "Checkpoint folder not found: /Users/demo/models/inkling-2-mini",
+     "qwen4CheckpointDir": "/Users/demo/.harness/models/qwen4-35b-a3b-mlx-4bit",
+     "qwen4CheckpointValid": false,
+     "qwen4CheckpointHint": "Checkpoint folder not found: /Users/demo/.harness/models/qwen4-35b-a3b-mlx-4bit",
+     "qwen4DraftDetected": false,
+     "state": "stopped",
+     "context": 65536,
+     "downloads": [
+      {
+       "model": "qwen4",
+       "state": "downloading",
+       "bytesDone": 25300000000,
+       "bytesTotal": 32969470993,
+       "currentFile": "model-00005-of-00007.safetensors",
+       "destination": "/Users/demo/.harness/models/qwen4-35b-a3b-mlx-4bit",
+       "error": null,
+       "retryable": false
+      }
+     ]
+    },
+    {
+     "platformSupported": true,
+     "ramSupported": true,
+     "ramTier": "optimal",
+     "totalRamGb": 128,
+     "minRamGb": 32,
+     "recommendedContext": 65536,
+     "maxContext": 131072,
+     "estimatedFootprintGb": 28,
+     "modelKind": "flint",
+     "modelId": "flint",
+     "binaryAvailable": true,
+     "flintBinaryAvailable": true,
+     "nanoBinaryAvailable": true,
+     "checkpointDir": "/Users/demo/models/flint-int4",
+     "checkpointValid": false,
+     "checkpointHint": "Checkpoint folder not found: /Users/demo/models/flint-int4",
+     "flintCheckpointDir": "/Users/demo/models/flint-int4",
+     "flintCheckpointValid": false,
+     "flintCheckpointHint": "Checkpoint folder not found: /Users/demo/models/flint-int4",
+     "inklingCheckpointDir": "/Users/demo/models/inkling-2-mini",
+     "inklingCheckpointValid": false,
+     "inklingCheckpointHint": "Checkpoint folder not found: /Users/demo/models/inkling-2-mini",
+     "qwen4CheckpointDir": "/Users/demo/.harness/models/qwen4-35b-a3b-mlx-4bit",
+     "qwen4CheckpointValid": false,
+     "qwen4CheckpointHint": "Checkpoint folder not found: /Users/demo/.harness/models/qwen4-35b-a3b-mlx-4bit",
+     "qwen4DraftDetected": false,
+     "state": "stopped",
+     "context": 65536,
+     "downloads": [
+      {
+       "model": "qwen4",
+       "state": "downloading",
+       "bytesDone": 27200000000,
+       "bytesTotal": 32969470993,
+       "currentFile": "model-00005-of-00007.safetensors",
+       "destination": "/Users/demo/.harness/models/qwen4-35b-a3b-mlx-4bit",
+       "error": null,
+       "retryable": false
+      }
+     ]
+    },
+    {
+     "platformSupported": true,
+     "ramSupported": true,
+     "ramTier": "optimal",
+     "totalRamGb": 128,
+     "minRamGb": 32,
+     "recommendedContext": 65536,
+     "maxContext": 131072,
+     "estimatedFootprintGb": 28,
+     "modelKind": "flint",
+     "modelId": "flint",
+     "binaryAvailable": true,
+     "flintBinaryAvailable": true,
+     "nanoBinaryAvailable": true,
+     "checkpointDir": "/Users/demo/models/flint-int4",
+     "checkpointValid": false,
+     "checkpointHint": "Checkpoint folder not found: /Users/demo/models/flint-int4",
+     "flintCheckpointDir": "/Users/demo/models/flint-int4",
+     "flintCheckpointValid": false,
+     "flintCheckpointHint": "Checkpoint folder not found: /Users/demo/models/flint-int4",
+     "inklingCheckpointDir": "/Users/demo/models/inkling-2-mini",
+     "inklingCheckpointValid": false,
+     "inklingCheckpointHint": "Checkpoint folder not found: /Users/demo/models/inkling-2-mini",
+     "qwen4CheckpointDir": "/Users/demo/.harness/models/qwen4-35b-a3b-mlx-4bit",
+     "qwen4CheckpointValid": false,
+     "qwen4CheckpointHint": "Checkpoint folder not found: /Users/demo/.harness/models/qwen4-35b-a3b-mlx-4bit",
+     "qwen4DraftDetected": false,
+     "state": "stopped",
+     "context": 65536,
+     "downloads": [
+      {
+       "model": "qwen4",
+       "state": "downloading",
+       "bytesDone": 29100000000,
+       "bytesTotal": 32969470993,
+       "currentFile": "model-00005-of-00007.safetensors",
+       "destination": "/Users/demo/.harness/models/qwen4-35b-a3b-mlx-4bit",
+       "error": null,
+       "retryable": false
+      }
+     ]
+    },
+    {
+     "platformSupported": true,
+     "ramSupported": true,
+     "ramTier": "optimal",
+     "totalRamGb": 128,
+     "minRamGb": 32,
+     "recommendedContext": 65536,
+     "maxContext": 131072,
+     "estimatedFootprintGb": 28,
+     "modelKind": "flint",
+     "modelId": "flint",
+     "binaryAvailable": true,
+     "flintBinaryAvailable": true,
+     "nanoBinaryAvailable": true,
+     "checkpointDir": "/Users/demo/models/flint-int4",
+     "checkpointValid": false,
+     "checkpointHint": "Checkpoint folder not found: /Users/demo/models/flint-int4",
+     "flintCheckpointDir": "/Users/demo/models/flint-int4",
+     "flintCheckpointValid": false,
+     "flintCheckpointHint": "Checkpoint folder not found: /Users/demo/models/flint-int4",
+     "inklingCheckpointDir": "/Users/demo/models/inkling-2-mini",
+     "inklingCheckpointValid": false,
+     "inklingCheckpointHint": "Checkpoint folder not found: /Users/demo/models/inkling-2-mini",
+     "qwen4CheckpointDir": "/Users/demo/.harness/models/qwen4-35b-a3b-mlx-4bit",
+     "qwen4CheckpointValid": false,
+     "qwen4CheckpointHint": "Checkpoint folder not found: /Users/demo/.harness/models/qwen4-35b-a3b-mlx-4bit",
+     "qwen4DraftDetected": false,
+     "state": "stopped",
+     "context": 65536,
+     "downloads": [
+      {
+       "model": "qwen4",
+       "state": "downloading",
+       "bytesDone": 31000000000,
+       "bytesTotal": 32969470993,
+       "currentFile": "model-00005-of-00007.safetensors",
+       "destination": "/Users/demo/.harness/models/qwen4-35b-a3b-mlx-4bit",
+       "error": null,
+       "retryable": false
+      }
+     ]
+    },
+    {
+     "platformSupported": true,
+     "ramSupported": true,
+     "ramTier": "optimal",
+     "totalRamGb": 128,
+     "minRamGb": 32,
+     "recommendedContext": 65536,
+     "maxContext": 131072,
+     "estimatedFootprintGb": 28,
+     "modelKind": "flint",
+     "modelId": "flint",
+     "binaryAvailable": true,
+     "flintBinaryAvailable": true,
+     "nanoBinaryAvailable": true,
+     "checkpointDir": "/Users/demo/models/flint-int4",
+     "checkpointValid": false,
+     "checkpointHint": "Checkpoint folder not found: /Users/demo/models/flint-int4",
+     "flintCheckpointDir": "/Users/demo/models/flint-int4",
+     "flintCheckpointValid": false,
+     "flintCheckpointHint": "Checkpoint folder not found: /Users/demo/models/flint-int4",
+     "inklingCheckpointDir": "/Users/demo/models/inkling-2-mini",
+     "inklingCheckpointValid": false,
+     "inklingCheckpointHint": "Checkpoint folder not found: /Users/demo/models/inkling-2-mini",
+     "qwen4CheckpointDir": "/Users/demo/.harness/models/qwen4-35b-a3b-mlx-4bit",
+     "qwen4CheckpointValid": false,
+     "qwen4CheckpointHint": "Checkpoint folder not found: /Users/demo/.harness/models/qwen4-35b-a3b-mlx-4bit",
+     "qwen4DraftDetected": false,
+     "state": "stopped",
+     "context": 65536,
+     "downloads": [
+      {
+       "model": "qwen4",
+       "state": "downloading",
+       "bytesDone": 32600000000,
+       "bytesTotal": 32969470993,
+       "currentFile": "model-00005-of-00007.safetensors",
+       "destination": "/Users/demo/.harness/models/qwen4-35b-a3b-mlx-4bit",
+       "error": null,
+       "retryable": false
+      }
+     ]
+    },
+    {
+     "platformSupported": true,
+     "ramSupported": true,
+     "ramTier": "optimal",
+     "totalRamGb": 128,
+     "minRamGb": 32,
+     "recommendedContext": 65536,
+     "maxContext": 131072,
+     "estimatedFootprintGb": 28,
+     "modelKind": "flint",
+     "modelId": "flint",
+     "binaryAvailable": true,
+     "flintBinaryAvailable": true,
+     "nanoBinaryAvailable": true,
+     "checkpointDir": "/Users/demo/models/flint-int4",
+     "checkpointValid": false,
+     "checkpointHint": "Checkpoint folder not found: /Users/demo/models/flint-int4",
+     "flintCheckpointDir": "/Users/demo/models/flint-int4",
+     "flintCheckpointValid": false,
+     "flintCheckpointHint": "Checkpoint folder not found: /Users/demo/models/flint-int4",
+     "inklingCheckpointDir": "/Users/demo/models/inkling-2-mini",
+     "inklingCheckpointValid": false,
+     "inklingCheckpointHint": "Checkpoint folder not found: /Users/demo/models/inkling-2-mini",
+     "qwen4CheckpointDir": "/Users/demo/.harness/models/qwen4-35b-a3b-mlx-4bit",
+     "qwen4CheckpointValid": false,
+     "qwen4CheckpointHint": "Checkpoint folder not found: /Users/demo/.harness/models/qwen4-35b-a3b-mlx-4bit",
+     "qwen4DraftDetected": false,
+     "state": "stopped",
+     "context": 65536,
+     "downloads": [
+      {
+       "model": "qwen4",
+       "state": "verifying",
+       "bytesDone": 32969470993,
+       "bytesTotal": 32969470993,
+       "currentFile": "model-00006-of-00007.safetensors",
+       "destination": "/Users/demo/.harness/models/qwen4-35b-a3b-mlx-4bit",
+       "error": null,
+       "retryable": false
+      }
+     ]
+    },
+    {
+     "platformSupported": true,
+     "ramSupported": true,
+     "ramTier": "optimal",
+     "totalRamGb": 128,
+     "minRamGb": 32,
+     "recommendedContext": 65536,
+     "maxContext": 131072,
+     "estimatedFootprintGb": 28,
+     "modelKind": "flint",
+     "modelId": "flint",
+     "binaryAvailable": true,
+     "flintBinaryAvailable": true,
+     "nanoBinaryAvailable": true,
+     "checkpointDir": "/Users/demo/models/flint-int4",
+     "checkpointValid": false,
+     "checkpointHint": "Checkpoint folder not found: /Users/demo/models/flint-int4",
+     "flintCheckpointDir": "/Users/demo/models/flint-int4",
+     "flintCheckpointValid": false,
+     "flintCheckpointHint": "Checkpoint folder not found: /Users/demo/models/flint-int4",
+     "inklingCheckpointDir": "/Users/demo/models/inkling-2-mini",
+     "inklingCheckpointValid": false,
+     "inklingCheckpointHint": "Checkpoint folder not found: /Users/demo/models/inkling-2-mini",
+     "qwen4CheckpointDir": "/Users/demo/.harness/models/qwen4-35b-a3b-mlx-4bit",
+     "qwen4CheckpointValid": true,
+     "qwen4CheckpointHint": "",
+     "qwen4DraftDetected": true,
+     "state": "stopped",
+     "context": 65536,
+     "downloads": [
+      {
+       "model": "qwen4",
+       "state": "complete",
+       "bytesDone": 32969470993,
+       "bytesTotal": 32969470993,
+       "currentFile": null,
+       "destination": "/Users/demo/.harness/models/qwen4-35b-a3b-mlx-4bit",
+       "error": null,
+       "retryable": false
+      }
+     ]
+    }
+   ]
+  },
+  "StartNativeModelDownload": {
+   "$seq": [
+    {
+     "platformSupported": true,
+     "ramSupported": true,
+     "ramTier": "optimal",
+     "totalRamGb": 128,
+     "minRamGb": 32,
+     "recommendedContext": 65536,
+     "maxContext": 131072,
+     "estimatedFootprintGb": 28,
+     "modelKind": "flint",
+     "modelId": "flint",
+     "binaryAvailable": true,
+     "flintBinaryAvailable": true,
+     "nanoBinaryAvailable": true,
+     "checkpointDir": "/Users/demo/models/flint-int4",
+     "checkpointValid": false,
+     "checkpointHint": "Checkpoint folder not found: /Users/demo/models/flint-int4",
+     "flintCheckpointDir": "/Users/demo/models/flint-int4",
+     "flintCheckpointValid": false,
+     "flintCheckpointHint": "Checkpoint folder not found: /Users/demo/models/flint-int4",
+     "inklingCheckpointDir": "/Users/demo/models/inkling-2-mini",
+     "inklingCheckpointValid": false,
+     "inklingCheckpointHint": "Checkpoint folder not found: /Users/demo/models/inkling-2-mini",
+     "qwen4CheckpointDir": "/Users/demo/.harness/models/qwen4-35b-a3b-mlx-4bit",
+     "qwen4CheckpointValid": false,
+     "qwen4CheckpointHint": "Checkpoint folder not found: /Users/demo/.harness/models/qwen4-35b-a3b-mlx-4bit",
+     "qwen4DraftDetected": false,
+     "state": "stopped",
+     "context": 65536,
+     "downloads": [
+      {
+       "model": "qwen4",
+       "state": "downloading",
+       "bytesDone": 0,
+       "bytesTotal": 32969470993,
+       "currentFile": null,
+       "destination": "/Users/demo/.harness/models/qwen4-35b-a3b-mlx-4bit",
+       "error": null,
+       "retryable": false
+      }
+     ]
+    },
+    {
+     "platformSupported": true,
+     "ramSupported": true,
+     "ramTier": "optimal",
+     "totalRamGb": 128,
+     "minRamGb": 32,
+     "recommendedContext": 65536,
+     "maxContext": 131072,
+     "estimatedFootprintGb": 28,
+     "modelKind": "flint",
+     "modelId": "flint",
+     "binaryAvailable": true,
+     "flintBinaryAvailable": true,
+     "nanoBinaryAvailable": true,
+     "checkpointDir": "/Users/demo/models/flint-int4",
+     "checkpointValid": false,
+     "checkpointHint": "Checkpoint folder not found: /Users/demo/models/flint-int4",
+     "flintCheckpointDir": "/Users/demo/models/flint-int4",
+     "flintCheckpointValid": false,
+     "flintCheckpointHint": "Checkpoint folder not found: /Users/demo/models/flint-int4",
+     "inklingCheckpointDir": "/Users/demo/models/inkling-2-mini",
+     "inklingCheckpointValid": false,
+     "inklingCheckpointHint": "Checkpoint folder not found: /Users/demo/models/inkling-2-mini",
+     "qwen4CheckpointDir": "/Users/demo/.harness/models/qwen4-35b-a3b-mlx-4bit",
+     "qwen4CheckpointValid": false,
+     "qwen4CheckpointHint": "Checkpoint folder not found: /Users/demo/.harness/models/qwen4-35b-a3b-mlx-4bit",
+     "qwen4DraftDetected": false,
+     "state": "stopped",
+     "context": 65536,
+     "downloads": [
+      {
+       "model": "qwen4",
+       "state": "downloading",
+       "bytesDone": 12600000000,
+       "bytesTotal": 32969470993,
+       "currentFile": null,
+       "destination": "/Users/demo/.harness/models/qwen4-35b-a3b-mlx-4bit",
+       "error": null,
+       "retryable": false
+      }
+     ]
+    }
+   ]
+  },
+  "PauseNativeModelDownload": {
+   "platformSupported": true,
+   "ramSupported": true,
+   "ramTier": "optimal",
+   "totalRamGb": 128,
+   "minRamGb": 32,
+   "recommendedContext": 65536,
+   "maxContext": 131072,
+   "estimatedFootprintGb": 28,
+   "modelKind": "flint",
+   "modelId": "flint",
+   "binaryAvailable": true,
+   "flintBinaryAvailable": true,
+   "nanoBinaryAvailable": true,
+   "checkpointDir": "/Users/demo/models/flint-int4",
+   "checkpointValid": false,
+   "checkpointHint": "Checkpoint folder not found: /Users/demo/models/flint-int4",
+   "flintCheckpointDir": "/Users/demo/models/flint-int4",
+   "flintCheckpointValid": false,
+   "flintCheckpointHint": "Checkpoint folder not found: /Users/demo/models/flint-int4",
+   "inklingCheckpointDir": "/Users/demo/models/inkling-2-mini",
+   "inklingCheckpointValid": false,
+   "inklingCheckpointHint": "Checkpoint folder not found: /Users/demo/models/inkling-2-mini",
+   "qwen4CheckpointDir": "/Users/demo/.harness/models/qwen4-35b-a3b-mlx-4bit",
+   "qwen4CheckpointValid": false,
+   "qwen4CheckpointHint": "Checkpoint folder not found: /Users/demo/.harness/models/qwen4-35b-a3b-mlx-4bit",
+   "qwen4DraftDetected": false,
+   "state": "stopped",
+   "context": 65536,
+   "downloads": [
+    {
+     "model": "qwen4",
+     "state": "paused",
+     "bytesDone": 12600000000,
+     "bytesTotal": 32969470993,
+     "currentFile": null,
+     "destination": "/Users/demo/.harness/models/qwen4-35b-a3b-mlx-4bit",
+     "error": null,
+     "retryable": false
+    }
+   ]
+  },
+  "CancelNativeModelDownload": {
+   "platformSupported": true,
+   "ramSupported": true,
+   "ramTier": "optimal",
+   "totalRamGb": 128,
+   "minRamGb": 32,
+   "recommendedContext": 65536,
+   "maxContext": 131072,
+   "estimatedFootprintGb": 28,
+   "modelKind": "flint",
+   "modelId": "flint",
+   "binaryAvailable": true,
+   "flintBinaryAvailable": true,
+   "nanoBinaryAvailable": true,
+   "checkpointDir": "/Users/demo/models/flint-int4",
+   "checkpointValid": false,
+   "checkpointHint": "Checkpoint folder not found: /Users/demo/models/flint-int4",
+   "flintCheckpointDir": "/Users/demo/models/flint-int4",
+   "flintCheckpointValid": false,
+   "flintCheckpointHint": "Checkpoint folder not found: /Users/demo/models/flint-int4",
+   "inklingCheckpointDir": "/Users/demo/models/inkling-2-mini",
+   "inklingCheckpointValid": false,
+   "inklingCheckpointHint": "Checkpoint folder not found: /Users/demo/models/inkling-2-mini",
+   "qwen4CheckpointDir": "/Users/demo/.harness/models/qwen4-35b-a3b-mlx-4bit",
+   "qwen4CheckpointValid": false,
+   "qwen4CheckpointHint": "Checkpoint folder not found: /Users/demo/.harness/models/qwen4-35b-a3b-mlx-4bit",
+   "qwen4DraftDetected": false,
+   "state": "stopped",
+   "context": 65536,
+   "downloads": [
+    {
+     "model": "qwen4",
+     "state": "not_downloaded",
+     "bytesDone": 12600000000,
+     "bytesTotal": 32969470993,
+     "currentFile": null,
+     "destination": "/Users/demo/.harness/models/qwen4-35b-a3b-mlx-4bit",
+     "error": null,
+     "retryable": false
+    }
+   ]
+  },
+  "StartNativeFlint": {
+   "platformSupported": true,
+   "ramSupported": true,
+   "ramTier": "optimal",
+   "totalRamGb": 128,
+   "minRamGb": 32,
+   "recommendedContext": 65536,
+   "maxContext": 131072,
+   "estimatedFootprintGb": 28,
+   "modelKind": "qwen4",
+   "modelId": "qwen4-35b-a3b",
+   "binaryAvailable": true,
+   "flintBinaryAvailable": true,
+   "nanoBinaryAvailable": true,
+   "checkpointDir": "/Users/demo/.harness/models/qwen4-35b-a3b-mlx-4bit",
+   "checkpointValid": true,
+   "checkpointHint": "",
+   "flintCheckpointDir": "/Users/demo/models/flint-int4",
+   "flintCheckpointValid": false,
+   "flintCheckpointHint": "Checkpoint folder not found: /Users/demo/models/flint-int4",
+   "inklingCheckpointDir": "/Users/demo/models/inkling-2-mini",
+   "inklingCheckpointValid": false,
+   "inklingCheckpointHint": "Checkpoint folder not found: /Users/demo/models/inkling-2-mini",
+   "qwen4CheckpointDir": "/Users/demo/.harness/models/qwen4-35b-a3b-mlx-4bit",
+   "qwen4CheckpointValid": true,
+   "qwen4CheckpointHint": "",
+   "qwen4DraftDetected": true,
+   "state": "running",
+   "context": 65536,
+   "downloads": [
+    {
+     "model": "qwen4",
+     "state": "complete",
+     "bytesDone": 32969470993,
+     "bytesTotal": 32969470993,
+     "currentFile": null,
+     "destination": "/Users/demo/.harness/models/qwen4-35b-a3b-mlx-4bit",
+     "error": null,
+     "retryable": false
+    }
+   ],
+   "endpointUrl": "http://127.0.0.1:8080/v1/chat/completions"
+  }
+ },
+ "steps": [
+  {
+   "expect": "NanoAttention"
+  },
+  {
+   "expect": "Flint INT4"
+  },
+  {
+   "expectNot": "Downloading"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c0"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c0"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c0"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c0"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c0"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c0"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c0"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c0"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c0"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c0"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c0"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c0"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c0"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c0"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c0"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c0"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c0"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c0"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c0"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c0"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c0"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c0"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c0"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c0"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c0"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c0"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c0"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c0"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c0"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c0"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c0"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c0"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c0"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c0"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c0"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c0"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c0"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c0"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c0"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c0"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c0"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c0"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c0"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c0"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c0"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c0"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c0"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c0"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c0"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c0"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c0"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c0"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c0"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c0"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c0"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c0"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c0"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c0"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c0"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c0"
+  },
+  {
+   "scroll": [
+    1100,
+    500,
+    -20.0
+   ]
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c0"
+  },
+  {
+   "scroll": [
+    1100,
+    500,
+    -20.0
+   ]
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c0"
+  },
+  {
+   "scroll": [
+    1100,
+    500,
+    -20.0
+   ]
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c0"
+  },
+  {
+   "scroll": [
+    1100,
+    500,
+    -20.0
+   ]
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c0"
+  },
+  {
+   "scroll": [
+    1100,
+    500,
+    -20.0
+   ]
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c0"
+  },
+  {
+   "scroll": [
+    1100,
+    500,
+    -20.0
+   ]
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c0"
+  },
+  {
+   "scroll": [
+    1100,
+    500,
+    -20.0
+   ]
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c0"
+  },
+  {
+   "scroll": [
+    1100,
+    500,
+    -20.0
+   ]
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c0"
+  },
+  {
+   "scroll": [
+    1100,
+    500,
+    -20.0
+   ]
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c0"
+  },
+  {
+   "scroll": [
+    1100,
+    500,
+    -20.0
+   ]
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c0"
+  },
+  {
+   "scroll": [
+    1100,
+    500,
+    -20.0
+   ]
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c0"
+  },
+  {
+   "scroll": [
+    1100,
+    500,
+    -20.0
+   ]
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c0"
+  },
+  {
+   "scroll": [
+    1100,
+    500,
+    -20.0
+   ]
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c0"
+  },
+  {
+   "scroll": [
+    1100,
+    500,
+    -20.0
+   ]
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c0"
+  },
+  {
+   "scroll": [
+    1100,
+    500,
+    -20.0
+   ]
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c0"
+  },
+  {
+   "scroll": [
+    1100,
+    500,
+    -20.0
+   ]
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c0"
+  },
+  {
+   "scroll": [
+    1100,
+    500,
+    -20.0
+   ]
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c0"
+  },
+  {
+   "scroll": [
+    1100,
+    500,
+    -20.0
+   ]
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c0"
+  },
+  {
+   "scroll": [
+    1100,
+    500,
+    -20.0
+   ]
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c0"
+  },
+  {
+   "scroll": [
+    1100,
+    500,
+    -20.0
+   ]
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c0"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c0"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c0"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c0"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c0"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c0"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c0"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c0"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c0"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c0"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c0"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c0"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c0"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c0"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c0"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c0"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c0"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c0"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c0"
+  },
+  {
+   "hover": [
+    694,
+    297
+   ]
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c1"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c1"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c1"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c1"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c1"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c1"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c1"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c1"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c1"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c1"
+  },
+  {
+   "click": "Qwen4-35B-A3B"
+  },
+  {
+   "hover": [
+    1240,
+    740
+   ]
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c1"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c1"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c1"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c1"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c1"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c1"
+  },
+  {
+   "expect": "Weights needed"
+  },
+  {
+   "expect": "Download weights"
+  },
+  {
+   "expect": "about 32 GB"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c1"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c1"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c1"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c1"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c1"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c1"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c1"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c1"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c1"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c1"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c1"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c1"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c1"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c1"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c1"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c1"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c1"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c1"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c1"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c1"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c1"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c1"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c1"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c1"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c1"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c1"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c1"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c1"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c1"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c1"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c1"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c1"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c1"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c1"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c1"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c1"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c1"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c1"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c1"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c1"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c1"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c1"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c1"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c1"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c1"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c1"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c1"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c1"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c1"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c1"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c1"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c1"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c1"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c1"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c1"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c1"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c1"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c1"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c1"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c1"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c1"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c1"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c1"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c1"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c1"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c1"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c1"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c1"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c1"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c1"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c1"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c1"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c1"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c1"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c1"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c1"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c1"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c1"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c1"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c1"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c1"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c1"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c1"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c1"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c1"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c1"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c1"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c1"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c1"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c1"
+  },
+  {
+   "hover": [
+    628,
+    470
+   ]
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c2"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c2"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c2"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c2"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c2"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c2"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c2"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c2"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c2"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c2"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c2"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c2"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c2"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c2"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c2"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c2"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c2"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c2"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c2"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c2"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c2"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c2"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c2"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c2"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c2"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c2"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c2"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c2"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c2"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c2"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c2"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c2"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c2"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c2"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c2"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c2"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c2"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c2"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c2"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c2"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c2"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c2"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c2"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c2"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c2"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c2"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c2"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c2"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c2"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c2"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c2"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c2"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c2"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c2"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c2"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c2"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c2"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c2"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c2"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c2"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c2"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c2"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c2"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c2"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c2"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c2"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c2"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c2"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c2"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c2"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c2"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c2"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c2"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c2"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c2"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c2"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c2"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c2"
+  },
+  {
+   "expect": "about 33 GB"
+  },
+  {
+   "click": "Download weights"
+  },
+  {
+   "hover": [
+    1240,
+    740
+   ]
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c2"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c2"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c2"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c2"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c2"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c2"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c2"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c2"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c2"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c2"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c2"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c2"
+  },
+  {
+   "expect": "Downloading weights"
+  },
+  {
+   "expect": "of 32.9 GB"
+  },
+  {
+   "expect": "Pause"
+  },
+  {
+   "expectNot": "Download weights"
+  },
+  {
+   "dt": 0.15
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c2-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c2-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c2-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c2-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c2-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c2-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c2-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c2-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c2-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c2-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c2-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c2-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c2-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c2-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c2-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c2-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c2-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c2-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c2-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c2-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c2-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c2-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c2-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c2-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c2-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c2-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c2-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c2-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c2-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c2-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c2-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c2-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c2-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c2-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c2-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c2-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c2-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c2-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c2-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c2-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c2-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c2-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c2-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c2-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c2-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c2-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c2-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c2-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c2-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c2-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c2-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c2-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c2-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c2-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c2-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c2-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c2-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c2-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c2-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c2-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c2-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c2-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c2-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c2-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c2-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c2-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c2-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c2-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c2-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c2-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c2-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c2-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c2-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c2-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c2-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c2-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c2-ff"
+  },
+  {
+   "dt": 0.03333333333333333
+  },
+  {
+   "expect": "Downloading model-0000"
+  },
+  {
+   "expect": "11.2 GB of 32.9 GB"
+  },
+  {
+   "hover": [
+    594,
+    471
+   ]
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "click": "Pause"
+  },
+  {
+   "hover": [
+    1240,
+    740
+   ]
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "expect": "Paused at 12.6 GB of 32.9 GB"
+  },
+  {
+   "expect": "Resume"
+  },
+  {
+   "expectNot": "Downloading weights"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "hover": [
+    594,
+    471
+   ]
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "click": "Resume"
+  },
+  {
+   "hover": [
+    1240,
+    740
+   ]
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "expect": "Downloading weights"
+  },
+  {
+   "expect": "12.6 GB of 32.9 GB"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c3"
+  },
+  {
+   "dt": 0.15
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "wait": 0.15
+  },
+  {
+   "snap": "c4-ff"
+  },
+  {
+   "dt": 0.03333333333333333
+  },
+  {
+   "expect": "32.6 GB of 32.9 GB"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "expect": "Verifying model-00006-of-00007.safetensors"
+  },
+  {
+   "expect": "Verifying weights"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "expect": "DFlash2 draft detected"
+  },
+  {
+   "expect": "Off"
+  },
+  {
+   "expectNot": "Download weights"
+  },
+  {
+   "expectNot": "Pause"
+  },
+  {
+   "expectNot": "Verifying"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c5"
+  },
+  {
+   "hover": [
+    1077,
+    135
+   ]
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "clickAt": [
+    1077,
+    135
+   ]
+  },
+  {
+   "hover": [
+    1240,
+    740
+   ]
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "expect": "Running"
+  },
+  {
+   "expect": "Active in Graff as nanoattention/qwen4-35b-a3b"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c6"
+  },
+  {
+   "hover": [
+    58,
+    66
+   ]
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "click": "Back"
+  },
+  {
+   "hover": [
+    1240,
+    740
+   ]
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "expect": "LRU cache in Python"
+  },
+  {
+   "expect": "popitem(last=False)"
+  },
+  {
+   "expect": "nanoattention/qwen4-35b-a3b"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "scroll": [
+    1100,
+    400,
+    20
+   ]
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "scroll": [
+    1100,
+    400,
+    20
+   ]
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "scroll": [
+    1100,
+    400,
+    20
+   ]
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "scroll": [
+    1100,
+    400,
+    20
+   ]
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "scroll": [
+    1100,
+    400,
+    20
+   ]
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "scroll": [
+    1100,
+    400,
+    20
+   ]
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "scroll": [
+    1100,
+    400,
+    20
+   ]
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "scroll": [
+    1100,
+    400,
+    20
+   ]
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "scroll": [
+    1100,
+    400,
+    20
+   ]
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "scroll": [
+    1100,
+    400,
+    20
+   ]
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "scroll": [
+    1100,
+    400,
+    20
+   ]
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "scroll": [
+    1100,
+    400,
+    20
+   ]
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "expect": "both O(1)"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  },
+  {
+   "wait": 0.03333333333333333
+  },
+  {
+   "snap": "c7"
+  }
+ ]
+}

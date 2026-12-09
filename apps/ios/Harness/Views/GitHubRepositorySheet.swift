@@ -1,4 +1,4 @@
-// Native GitHub repository Issues & PRs analytics browser — brings NanoHarness's
+// Native GitHub repository Issues & PRs analytics browser — brings CodeGraff's
 // warm-charcoal editorial analytics dashboard (apps/nano/src/view_github_overview.zig
 // + view_github_repository.zig) to iOS using Theme tokens and DESIGN.md touch rules.
 

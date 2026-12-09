@@ -127,7 +127,7 @@ fn chatCheckout(chat: Value) ?[]const u8 {
 }
 
 fn me(c: *Ctx) !Me {
-    const chat_id = c.t.origin.chat_id orelse return c.failMsg("room tools speak for a Harness chat; this server has no HARNESS_CHAT_ID");
+    const chat_id = c.t.origin.chat_id orelse return c.failMsg("room tools speak for a CodeGraff chat; this server has no HARNESS_CHAT_ID");
     const chat = try c.resolveChat(chat_id);
     return .{
         .name = try memberName(c.a, u.str(chat, "title"), u.str(chat, "id") orelse chat_id),

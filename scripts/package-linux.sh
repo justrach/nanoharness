@@ -24,7 +24,8 @@ if [[ "$PROFILE" == "debug" ]]; then
   cargo build -p harness-engine --bin harness-engine
   ENGINE_BIN="$ROOT/target/debug/harness-engine"
 else
-  cargo build --profile "$PROFILE" -p harness-engine --bin harness-engine
+  # Strip this machine's paths from the engine (scripts/cargo-remap-paths.sh).
+  cargo build --config "$("$ROOT/scripts/cargo-remap-paths.sh")" --profile "$PROFILE" -p harness-engine --bin harness-engine
   ENGINE_BIN="$ROOT/target/$PROFILE/harness-engine"
 fi
 
@@ -44,7 +45,7 @@ cp "$ROOT/third_party/licenses/CodeGraff-LICENSE.txt" "$STAGE/licenses/"
 
 cat >"$STAGE/install.sh" <<'INSTALL'
 #!/usr/bin/env bash
-# Install Harness into ~/.local (no root needed).
+# Install CodeGraff into ~/.local (no root needed).
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 install -Dm755 "$HERE/harness" "$HOME/.local/bin/harness"

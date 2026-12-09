@@ -390,3 +390,124 @@ test "the native Browser delivers input to a saved generated page without an eng
     native.setZoom(Native.nextZoom(native.pageZoom(), .reset));
     try testing.expectApproxEqAbs(@as(f64, 1.0), native.pageZoom(), 1e-12);
 }
+
+test "the native DOM inspector rejects saved views and captures a clicked element on loopback" {
+    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    const objc = nanoui.objc;
+    const dom_inspector = @import("dom_inspector.zig");
+    const pool = objc.Pool.push();
+    defer pool.pop();
+    prepareAppKit();
+
+    const Capture = struct {
+        payload: [4096]u8 = undefined,
+        len: usize = 0,
+        count: usize = 0,
+        fn onPick(ctx: *anyopaque, data: []const u8) void {
+            const c: *@This() = @ptrCast(@alignCast(ctx));
+            c.count += 1;
+            const n = @min(data.len, c.payload.len);
+            @memcpy(c.payload[0..n], data[0..n]);
+            c.len = n;
+        }
+    };
+
+    // Start a tiny loopback HTTP server serving one synthetic HTML page.
+    const addr = std.Io.net.IpAddress.parseIp4("127.0.0.1", 0) catch unreachable;
+    var server = try addr.listen(testing.io, .{ .reuse_address = true });
+    defer server.deinit(testing.io);
+    const port = server.socket.address.getPort();
+
+    const html =
+        "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\n\r\n" ++
+        "<!doctype html><title>Loopback Inspector Fixture</title>" ++
+        "<style>#cta{display:inline-flex;padding:8px 16px;color:rgb(255,255,255);background:rgb(232,163,61);border-radius:8px;font:600 14px/20px sans-serif}</style>" ++
+        "<button id=\"cta\" type=\"button\">Ship it</button>";
+
+    const ServerCtx = struct {
+        srv: *std.Io.net.Server,
+        io: std.Io,
+        body: []const u8,
+        fn run(ctx: *@This()) void {
+            var served: usize = 0;
+            while (served < 2) : (served += 1) {
+                var stream = ctx.srv.accept(ctx.io) catch return;
+                defer stream.close(ctx.io);
+                var rbuf: [1024]u8 = undefined;
+                var reader = stream.reader(ctx.io, &rbuf);
+                _ = reader.interface.peekGreedy(1) catch {};
+                var wbuf: [1024]u8 = undefined;
+                var writer = stream.writer(ctx.io, &wbuf);
+                writer.interface.writeAll(ctx.body) catch {};
+                writer.interface.flush() catch {};
+            }
+        }
+    };
+    var sctx: ServerCtx = .{ .srv = &server, .io = testing.io, .body = html };
+    const thread = try std.Thread.spawn(.{}, ServerCtx.run, .{&sctx});
+    defer {
+        // Wake the accept loop cleanly if fewer than 2 connections arrived.
+        const wake_addr = std.Io.net.IpAddress.parseIp4("127.0.0.1", port) catch unreachable;
+        if (wake_addr.connect(testing.io, .{ .mode = .stream })) |c| c.close(testing.io) else |_| {}
+        thread.join();
+    }
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const id = "0123456789abcdef0123456789abcdef";
+    try tmp.dir.createDirPath(testing.io, ".graff/views");
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = ".graff/views/" ++ id ++ ".html", .data = "<!doctype html><title>Saved page</title><p>Saved</p>" });
+    const home = try tmp.dir.realPathFileAlloc(testing.io, ".", testing.allocator);
+    defer testing.allocator.free(home);
+
+    var probe: Probe = .{};
+    const native = try @import("browser_native.zig").Native.create(testing.allocator, testing.io, home, .{ .ctx = &probe, .changed = Probe.changed });
+    defer native.destroy();
+
+    // 1. Saved view must reject DOM inspector activation and keep zero userScripts.
+    native.navigate("graff-view://html/" ++ id);
+    try waitForTitle(native, "Saved page");
+    var cap: Capture = .{};
+    try testing.expect(!native.setInspectMode(true, &cap, Capture.onPick));
+    try testing.expect(!native.inspecting);
+    try testing.expect(!native.inspect_handler_registered);
+
+    // 2. Loopback preview accepts one-shot inspection, captures click, and cleans up handler.
+    var url_buf: [64]u8 = undefined;
+    const local_url = try std.fmt.bufPrint(&url_buf, "http://127.0.0.1:{d}/", .{port});
+    native.navigate(local_url);
+    try waitForTitle(native, "Loopback Inspector Fixture");
+
+    const config = objc.msg(objc.Object, native.view, "configuration", .{});
+    const controller = objc.msg(objc.Object, config, "userContentController", .{});
+    const scripts = objc.msg(objc.Object, controller, "userScripts", .{});
+    try testing.expectEqual(@as(objc.NSUInteger, 0), objc.msg(objc.NSUInteger, scripts, "count", .{}));
+
+    try testing.expect(native.setInspectMode(true, &cap, Capture.onPick));
+    try testing.expect(native.inspecting);
+    try testing.expect(native.inspect_handler_registered);
+
+    // Let enable_js install listeners, then dispatch a click on #cta.
+    nanoui.runFor(0.15);
+    objc.msg(void, native.view, "evaluateJavaScript:completionHandler:", .{ objc.nsString("document.getElementById('cta').click();"), @as(?*anyopaque, null) });
+
+    const deadline = std.Io.Clock.awake.now(testing.io).addDuration(.fromSeconds(5));
+    while (cap.count == 0) {
+        if (std.Io.Clock.awake.now(testing.io).compare(.gte, deadline)) break;
+        const inner = objc.Pool.push();
+        defer inner.pop();
+        nanoui.runFor(0.02);
+    }
+
+    try testing.expectEqual(@as(usize, 1), cap.count);
+    try testing.expect(!native.inspecting);
+    try testing.expect(!native.inspect_handler_registered);
+
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const parsed = dom_inspector.parsePayload(arena.allocator(), cap.payload[0..cap.len]) orelse return error.InvalidInspectPayload;
+    try testing.expect(parsed == .element);
+    try testing.expectEqualStrings("#cta", parsed.element.selector);
+    try testing.expectEqualStrings("Ship it", parsed.element.text);
+    try testing.expectEqualStrings("inline-flex", parsed.element.display);
+}

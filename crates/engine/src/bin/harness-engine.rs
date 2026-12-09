@@ -14,7 +14,7 @@ use harness_engine::{Engine, EngineConfig, HarnessId};
 #[command(
     name = "harness-engine",
     version,
-    about = "Headless session engine and Exo ACP bridge for Harness"
+    about = "Headless session engine and Exo ACP bridge for CodeGraff"
 )]
 struct Cli {
     #[command(subcommand)]

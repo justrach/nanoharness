@@ -1,5 +1,5 @@
 name: Change or feature
-description: Something you'd like Harness to do differently. Include a picture of the change.
+description: Something you'd like the CodeGraff app to do differently. Include a picture of the change.
 body:
   - type: markdown
     attributes:
@@ -8,7 +8,7 @@ body:
   - type: input
     id: harness
     attributes:
-      label: Harness version
+      label: CodeGraff version
       placeholder: "0.2.133 (latest: 0.2.133)"
     validations:
       required: true

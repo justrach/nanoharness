@@ -194,6 +194,11 @@ const Breakdown = struct {
     }
 };
 
+fn runtimeLabel(runtime: []const u8) []const u8 {
+    // Stored local usage still tags the desktop app as "Harness".
+    return if (std.mem.eql(u8, runtime, "Harness")) "CodeGraff" else runtime;
+}
+
 fn rollup(runtime: []const u8) usize {
     if (std.mem.eql(u8, runtime, "Codex")) return 1;
     if (std.mem.eql(u8, runtime, "AGY")) return 2;
@@ -322,7 +327,7 @@ fn chartView(c: *ui.Context, k: theme.Colors, page: *Page, chart: Breakdown) voi
     ui.text(c, "Model (runtime) · Tokens · Share", set.st(c, 12, .{ .weight = .semibold, .color = k.muted }));
     for (chart.selected(), 0..) |i, slot| {
         const row = page.rows[i];
-        legendRow(c, k, c.print("{s} ({s})", .{ row.model, row.runtime }), tokens(row), chart.total, colors[slot], legend_width);
+        legendRow(c, k, c.print("{s} ({s})", .{ row.model, runtimeLabel(row.runtime) }), tokens(row), chart.total, colors[slot], legend_width);
     }
     for (chart.rest, rollup_names, 0..) |amount, label, i| {
         if (amount > 0) legendRow(c, k, label, amount, chart.total, colors[max_models + i], legend_width);
@@ -398,7 +403,7 @@ pub fn pageView(c: *ui.Context, a: *App, k: theme.Colors) void {
                 var output_buf: [24]u8 = undefined;
                 ui.text(c, c.print("{s} ({s}) · Input {s} · Output {s} · {s}", .{
                     row.model,
-                    row.runtime,
+                    runtimeLabel(row.runtime),
                     abbreviated(row.input, &input_buf),
                     abbreviated(row.output, &output_buf),
                     percent(c, tokens(row), chart.total),
@@ -406,4 +411,9 @@ pub fn pageView(c: *ui.Context, a: *App, k: theme.Colors) void {
             }
         },
     }
+}
+
+test "stored Harness runtime label displays as CodeGraff" {
+    try std.testing.expectEqualStrings("CodeGraff", runtimeLabel("Harness"));
+    try std.testing.expectEqualStrings("Codex", runtimeLabel("Codex"));
 }

@@ -157,7 +157,10 @@ struct HarnessPrefsFile {
     /// Native Inkling 2 Mini checkpoint directory preference (macOS Apple Silicon).
     #[serde(skip_serializing_if = "Option::is_none")]
     native_inkling_checkpoint_dir: Option<String>,
-    /// Selected NanoAttention local model kind (`flint` or `inkling`).
+    /// Native Qwen4-35B-A3B checkpoint directory preference (macOS Apple Silicon).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    native_qwen4_checkpoint_dir: Option<String>,
+    /// Selected NanoAttention local model kind (`flint`, `inkling`, or `qwen4`).
     #[serde(skip_serializing_if = "Option::is_none")]
     native_model_kind: Option<String>,
     /// Native Flint context window preference (macOS Apple Silicon).
@@ -924,6 +927,10 @@ impl HarnessRegistry {
         self.prefs().native_inkling_checkpoint_dir.clone()
     }
 
+    pub fn native_qwen4_checkpoint_dir(&self) -> Option<String> {
+        self.prefs().native_qwen4_checkpoint_dir.clone()
+    }
+
     pub fn native_model_kind(&self) -> Option<crate::flint_policy::NativeModelKind> {
         self.prefs()
             .native_model_kind
@@ -952,10 +959,37 @@ impl HarnessRegistry {
                     crate::flint_policy::NativeModelKind::Inkling => {
                         prefs.native_inkling_checkpoint_dir = Some(dir);
                     }
+                    crate::flint_policy::NativeModelKind::Qwen4 => {
+                        prefs.native_qwen4_checkpoint_dir = Some(dir);
+                    }
                 }
             }
             if let Some(ctx) = context {
                 prefs.native_flint_context = Some(ctx);
+            }
+        }
+        self.persist_prefs();
+    }
+
+    /// Saves `kind`'s weights folder and leaves the selected model and the
+    /// context as they are (a finished in-app download).
+    pub fn set_native_checkpoint_dir(
+        &self,
+        kind: crate::flint_policy::NativeModelKind,
+        dir: String,
+    ) {
+        {
+            let mut prefs = self.prefs();
+            match kind {
+                crate::flint_policy::NativeModelKind::Flint => {
+                    prefs.native_flint_checkpoint_dir = Some(dir);
+                }
+                crate::flint_policy::NativeModelKind::Inkling => {
+                    prefs.native_inkling_checkpoint_dir = Some(dir);
+                }
+                crate::flint_policy::NativeModelKind::Qwen4 => {
+                    prefs.native_qwen4_checkpoint_dir = Some(dir);
+                }
             }
         }
         self.persist_prefs();

@@ -82,7 +82,7 @@ impl Harness for FakeGraff {
         let events: Vec<Result<AgentEvent, HarnessError>> = vec![
             Ok(AgentEvent::SessionStarted {
                 harness: HarnessId::Graff,
-                model: "codex/gpt-6-sol".into(),
+                model: "chatgpt-new/gpt-6-sol".into(),
                 tools: vec![],
                 cwd,
                 session_id: "sess-graff".into(),
@@ -478,7 +478,7 @@ async fn mid_turn_session_cwd_change_reroots_show_image_and_workspace() {
 
     live.emit(AgentEvent::SessionStarted {
         harness: HarnessId::Graff,
-        model: "codex/gpt-6-sol".into(),
+        model: "chatgpt-new/gpt-6-sol".into(),
         tools: vec![],
         cwd: main_cwd.clone(),
         session_id: "sess-live".into(),

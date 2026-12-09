@@ -9,6 +9,7 @@ const std = @import("std");
 const nanoui = @import("nanoui");
 const ui = nanoui.ui;
 const theme = @import("theme.zig");
+const hl = @import("highlight.zig");
 const md = @import("markdown.zig");
 const cache_mod = @import("markdown_cache.zig");
 var active_cache: ?*cache_mod.Cache = null;
@@ -263,10 +264,12 @@ pub fn markdown(c: *ui.Context, colors: theme.Colors, src: []const u8, feedback:
 }
 
 /// The colours inline marks take in a reply. Inline code is set apart by
-/// its face and the accent: accent text on the accent's wash (the amber
-/// highlight in Codegraff Light). Links read as body text.
+/// its face: chip text on the chip wash (Light's amber chips; Codegraff
+/// Dark the same idea in peach over a dark warm wash). Links read as body text.
 pub fn inlinePalette(colors: theme.Colors) md.Palette {
-    return .{ .code = colors.accent, .code_bg = colors.accent_wash, .link = colors.text, .muted = colors.muted };
+    const code = if (colors.chip.a > 0) colors.chip else colors.accent;
+    const code_bg = if (colors.chip_wash.a > 0) colors.chip_wash else colors.accent_wash;
+    return .{ .code = code, .code_bg = code_bg, .link = colors.text, .muted = colors.muted };
 }
 
 /// Whether a block is part of a list's run: an item, or code in one.
@@ -372,7 +375,9 @@ fn rich(c: *ui.Context, in: md.Inline, style: ui.TextStyle) void {
     // Its wash 2 points past its glyphs, 2 in from the line's box, 4.5
     // round (`INLINE_CODE_PAD_X`, `INLINE_CODE_INSET_Y`,
     // `INLINE_CODE_RADIUS`; nanoui's `span_box`).
-    if (comptime @hasField(ui.TextStyle, "span_box")) st.span_box = .{ .pad_x = 2, .inset_y = 2, .radius = 4.5 };
+    if (comptime @hasField(ui.TextStyle, "span_box")) {
+        st.span_box = .{ .pad_x = 2, .inset_y = 2, .radius = 4.5 };
+    }
     if (in.maths.len > 0) return @import("native_math_flow.zig").draw(c, in, st, k.text, rich);
     const spans: []const ui.Span = if (active_veil) |v| blk: {
         const v_spans = v.advance(c.gpa, c.alloc(), current_elem_ix, in.text, veil_now_ms);
@@ -596,7 +601,7 @@ fn codeBlock(c: *ui.Context, lang: []const u8, src: []const u8, feedback: *kit.C
     const block_id = c.peekId("code-block");
     const show_source = !can_draw_mermaid or mermaidShowsSource(block_id);
     // GPUI's `border_1` is inside the box: header and code a point in.
-    const box = ui.div(c).column().wFull().bg(k.code_bg).rounded(10).border(k.border).borderW(1).p(1).clip();
+    var box = ui.div(c).column().wFull().bg(k.code_bg).rounded(10).border(k.border).borderW(1).p(1).clip();
     defer box.end();
     {
         // `CODE_HEADER_HEIGHT` 28 with its `border_b_1`, the hairline under it.
@@ -657,9 +662,27 @@ fn codeBlock(c: *ui.Context, lang: []const u8, src: []const u8, feedback: *kit.C
             const local = veil_mod.sliceSpans(c.alloc(), code_veils, line_offset, line_offset + l.len);
             break :blk veil_mod.applyVeil(c.alloc(), l.len, raw_spans, local, st.color orelse k.text);
         } else raw_spans;
+        if (hl.language(lang) == .diff) if (diffLineWash(k, l)) |bg| {
+            const row = ui.div(c).wFull().bg(bg).rounded(3);
+            defer row.end();
+            ui.richText(c, if (l.len == 0) " " else l, spans, st);
+            line_offset += l.len + 1;
+            continue;
+        };
         ui.richText(c, if (l.len == 0) " " else l, spans, st);
         line_offset += l.len + 1;
     }
+}
+
+/// Sage/rose wash behind a unified-diff added or removed line. File headers
+/// (`+++`/`---`) stay unwashed. Pulled out so a test can name the tint.
+pub fn diffLineWash(colors: theme.Colors, line: []const u8) ?ui.Color {
+    if (line.len == 0) return null;
+    const add = colors.diff_add.alpha(if (colors.dark) 0.18 else 0.12);
+    const del = colors.diff_del.alpha(if (colors.dark) 0.18 else 0.12);
+    if (line[0] == '+' and !std.mem.startsWith(u8, line, "+++")) return add;
+    if (line[0] == '-' and !std.mem.startsWith(u8, line, "---")) return del;
+    return null;
 }
 
 fn table(c: *ui.Context, block_ix: usize, header: []const md.Inline, rows: []const []const md.Inline) void {
@@ -1114,19 +1137,37 @@ test "list items sit 8 apart and 8 below their lead-in; other blocks 12" {
 
 test "inline code is accent on the accent wash and list markers are accent; task boxes muted and success" {
     const testing = std.testing;
-    for ([_]bool{ false, true }) |dark| {
-        const colors = theme.builtin(dark);
-        const pal = inlinePalette(colors);
-        try testing.expect(std.meta.eql(pal.code, colors.accent));
-        try testing.expect(std.meta.eql(pal.code_bg, colors.accent_wash));
-        try testing.expect(std.meta.eql(pal.link, colors.text));
-        const paint = listPaint(colors);
-        try testing.expect(std.meta.eql(paint.marker, colors.accent));
-        try testing.expect(std.meta.eql(paint.task_open, colors.muted));
-        try testing.expect(std.meta.eql(paint.task_done, colors.success));
-    }
+    const colors = theme.builtin(false);
+    const pal = inlinePalette(colors);
+    try testing.expect(std.meta.eql(pal.code, colors.accent));
+    try testing.expect(std.meta.eql(pal.code_bg, colors.accent_wash));
+    try testing.expect(std.meta.eql(pal.link, colors.text));
+    const paint = listPaint(colors);
+    try testing.expect(std.meta.eql(paint.marker, colors.accent));
+    try testing.expect(std.meta.eql(paint.task_open, colors.muted));
+    try testing.expect(std.meta.eql(paint.task_done, colors.success));
     try testing.expectEqual(TaskMark.empty_box, taskMark(false));
     try testing.expectEqual(TaskMark.check, taskMark(true));
+}
+
+test "Codegraff Dark inline code is warm chip text on a warm wash over raised, not body text" {
+    const testing = std.testing;
+    const dark = @import("themes.zig").find("codegraff-dark") orelse return error.Missing;
+    const colors = dark.colors;
+    const pal = inlinePalette(colors);
+    try testing.expect(!colors.inline_on_raised);
+    try testing.expect(std.meta.eql(pal.code, colors.chip));
+    try testing.expect(std.meta.eql(pal.code_bg, colors.chip_wash));
+    try testing.expect(!std.meta.eql(pal.code, colors.text));
+    try testing.expect(!std.meta.eql(pal.code, colors.accent));
+    try testing.expect(!std.meta.eql(pal.code_bg, colors.raised));
+    try testing.expect(!std.meta.eql(pal.code_bg, colors.accent_wash));
+    try testing.expect(theme.contrast(pal.code, pal.code_bg) >= 9);
+    const paint = listPaint(colors);
+    try testing.expect(std.meta.eql(paint.marker, colors.accent));
+    const aliased = @import("themes.zig").find("graff-moon") orelse return error.Missing;
+    try testing.expect(std.meta.eql(inlinePalette(aliased.colors).code, pal.code));
+    try testing.expect(std.meta.eql(inlinePalette(aliased.colors).code_bg, pal.code_bg));
 }
 
 test "code in a list item starts on that item's text edge; other blocks on the paragraph's" {

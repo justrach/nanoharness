@@ -28,6 +28,7 @@ extern "c" const kCFRunLoopCommonModes: *const anyopaque;
 
 pub const Options = struct {
     name: []const u8 = "nanoui",
+    display_name: ?[]const u8 = null,
     /// Kept for the desktop's sake: iOS apps never quit themselves.
     quit_on_last_window_closed: bool = true,
 };

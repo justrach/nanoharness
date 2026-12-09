@@ -1,0 +1,35 @@
+name: update feed checks
+
+# The release workflow refuses to publish unless the updaters already in the
+# wild can match and install from the new manifest. This runs that checker's
+# own tests whenever it, the workflow, or the updater changes.
+
+on:
+  pull_request:
+    paths:
+      - scripts/check_update_feed.py
+      - scripts/test_check_update_feed.py
+      - scripts/update-compat-waivers.json
+      - .github/workflows/release.yml
+      - .github/workflows/update-feed.yml
+      - apps/nano/src/updates_host.zig
+  push:
+    branches: [main]
+    paths:
+      - scripts/check_update_feed.py
+      - scripts/test_check_update_feed.py
+      - scripts/update-compat-waivers.json
+      - apps/nano/src/updates_host.zig
+
+permissions:
+  contents: read
+
+jobs:
+  update-feed:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: tests
+        run: |
+          python3 -m pip install --quiet cryptography
+          python3 -m unittest scripts/test_check_update_feed.py -v

@@ -70,7 +70,7 @@ pub fn overlay(c: *ui.Context, a: *App, k: theme.Colors) void {
     const artifact_links = @import("artifact_links.zig");
     const local = artifact_links.isLocal(m.url.items);
     // A file reference is a path on the chat's host, not a web address.
-    const labels: []const []const u8 = if (local) &.{ "Open file", "Copy file path" } else &.{ "Open in Harness", "Open in browser", "Copy link" };
+    const labels: []const []const u8 = if (local) &.{ "Open file", "Copy file path" } else &.{ "Open in CodeGraff", "Open in browser", "Copy link" };
     if (c.shortcut(.{ .key = ui.Shortcut.down })) m.selected = (m.selected + 1) % labels.len;
     if (c.shortcut(.{ .key = ui.Shortcut.up })) m.selected = (m.selected + labels.len - 1) % labels.len;
     const rules = @import("rules.zig");

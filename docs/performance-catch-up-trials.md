@@ -1,4 +1,4 @@
-# Catch-up and save trials on NanoHarness v0.2.249
+# Catch-up and save trials on CodeGraff v0.2.249
 
 Baseline: `59cdc35d`. All data was synthetic. Rust timings below use the local Cargo test profile; they are not timings of a packaged app or its first frame.
 

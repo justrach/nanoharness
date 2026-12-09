@@ -41,9 +41,9 @@ enum ProviderProblem: String, Equatable, Sendable {
     func hint(hostName: String) -> String {
         switch self {
         case .signedOut:
-            return "Log in on \(hostName), in Harness's Settings → Accounts."
+            return "Log in on \(hostName), in CodeGraff's Settings → Accounts."
         case .limitReached:
-            return "Wait for the limit to reset, or add another account on \(hostName) in Harness's Settings → Accounts."
+            return "Wait for the limit to reset, or add another account on \(hostName) in CodeGraff's Settings → Accounts."
         case .keyRejected:
             return "Replace or remove the API key on \(hostName) (graff key set), or, if it came from the Console sign-in, run `graff login console` there again. Your sign-in is not affected."
         }
@@ -61,19 +61,22 @@ enum RestartNotice: String, Equatable {
 
 enum RunErrors {
     static func restartNotice(_ message: String) -> RestartNotice? {
-        if message == "Harness restarted — picking this run back up"
-            || message == "Harness restarted — answer the question to pick this run back up" {
-            return .restart
+        for product in ["CodeGraff", "Harness"] {
+            if message == "\(product) restarted — picking this run back up"
+                || message == "\(product) restarted — answer the question to pick this run back up" {
+                return .restart
+            }
+            let prefix = "\(product) updated to v"
+            let suffix = " — picking this run back up"
+            guard message.hasPrefix(prefix), message.hasSuffix(suffix),
+                  message.utf8.count > prefix.utf8.count + suffix.utf8.count else { continue }
+            let version = message.dropFirst(prefix.count).dropLast(suffix.count)
+            guard let first = version.utf8.first, (48...57).contains(first),
+                  version.utf8.allSatisfy({ (48...57).contains($0) || (65...90).contains($0)
+                      || (97...122).contains($0) || $0 == 46 || $0 == 45 || $0 == 43 }) else { continue }
+            return .update
         }
-        let prefix = "Harness updated to v"
-        let suffix = " — picking this run back up"
-        guard message.hasPrefix(prefix), message.hasSuffix(suffix),
-              message.utf8.count > prefix.utf8.count + suffix.utf8.count else { return nil }
-        let version = message.dropFirst(prefix.count).dropLast(suffix.count)
-        guard let first = version.utf8.first, (48...57).contains(first),
-              version.utf8.allSatisfy({ (48...57).contains($0) || (65...90).contains($0)
-                  || (97...122).contains($0) || $0 == 46 || $0 == 45 || $0 == 43 }) else { return nil }
-        return .update
+        return nil
     }
 
     /// graff's own words for a rejected API key. Checked first, before

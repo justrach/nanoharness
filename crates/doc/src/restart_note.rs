@@ -8,38 +8,53 @@
 /// to re-send).
 pub const NOT_RESUMED: &str = "Run interrupted by engine restart";
 
-/// The run was parked on a question when Harness restarted: the question
+/// The run was parked on a question when CodeGraff restarted: the question
 /// stays answerable, and answering it continues the run.
 pub const AWAITING_ANSWER: &str =
-    "Harness restarted — answer the question to pick this run back up";
+    "CodeGraff restarted — answer the question to pick this run back up";
+
+const PRODUCTS: [&str; 2] = ["CodeGraff", "Harness"];
+const RESUME_SUFFIX: &str = " — picking this run back up";
+const AWAITING_SUFFIX: &str = " restarted — answer the question to pick this run back up";
+const RESTART_RESUME_SUFFIX: &str = " restarted — picking this run back up";
+const UPDATE_INFIX: &str = " updated to v";
 
 /// The run is being picked back up on its own. `updated_to` names the version
-/// Harness came back as, when the restart was an update.
+/// CodeGraff came back as, when the restart was an update.
 pub fn resuming(updated_to: Option<&str>) -> String {
     match updated_to {
-        Some(version) => format!("Harness updated to v{version} — picking this run back up"),
-        None => "Harness restarted — picking this run back up".to_owned(),
+        Some(version) => format!("CodeGraff updated to v{version}{RESUME_SUFFIX}"),
+        None => format!("CodeGraff{RESTART_RESUME_SUFFIX}"),
     }
 }
 
-/// Whether `message` is one of the calm restart notes above (rendered as a
-/// notice, not an error).
-pub fn is_calm(message: &str) -> bool {
-    if message == AWAITING_ANSWER || message == "Harness restarted — picking this run back up" {
-        return true;
-    }
-    // Match the complete recovery note, not a broad Harness/restart prefix:
-    // failed recoveries and non-resumed runs must keep their error treatment.
-    let Some(version) = message
-        .strip_prefix("Harness updated to v")
-        .and_then(|s| s.strip_suffix(" — picking this run back up"))
-    else {
-        return false;
-    };
+fn version_ok(version: &str) -> bool {
     version.as_bytes().first().is_some_and(u8::is_ascii_digit)
         && version
             .bytes()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-' | b'+'))
+}
+
+/// Whether `message` is one of the calm restart notes above (rendered as a
+/// notice, not an error). Historical transcripts still say Harness.
+pub fn is_calm(message: &str) -> bool {
+    for product in PRODUCTS {
+        let Some(rest) = message.strip_prefix(product) else {
+            continue;
+        };
+        if rest == RESTART_RESUME_SUFFIX || rest == AWAITING_SUFFIX {
+            return true;
+        }
+        // Match the complete recovery note, not a broad product/restart prefix:
+        // failed recoveries and non-resumed runs must keep their error treatment.
+        if let Some(version) = rest
+            .strip_prefix(UPDATE_INFIX)
+            .and_then(|s| s.strip_suffix(RESUME_SUFFIX))
+        {
+            return version_ok(version);
+        }
+    }
+    false
 }
 
 #[cfg(test)]
@@ -66,9 +81,14 @@ mod tests {
         assert!(!is_calm(NOT_RESUMED));
         assert!(!is_calm("Run interrupted by engine restart — resuming"));
         assert!(!is_calm("Harness restarted the agent: exit code 1"));
+        assert!(!is_calm("CodeGraff restarted the agent: exit code 1"));
         assert_eq!(
             resuming(Some("0.2.135")),
-            "Harness updated to v0.2.135 — picking this run back up"
+            "CodeGraff updated to v0.2.135 — picking this run back up"
         );
+        assert!(is_calm(
+            "Harness updated to v0.2.135 — picking this run back up"
+        ));
+        assert!(is_calm("Harness restarted — picking this run back up"));
     }
 }

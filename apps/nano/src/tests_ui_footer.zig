@@ -188,7 +188,7 @@ test "Steer preference preserves the draft when live steering is unavailable (#9
 
     try testing.expectEqualStrings("A follow-up that must not be silently queued", h.a.composer.text());
     try testing.expect(h.a.notice_len > 0);
-    try testing.expect(h.t.hasText("Update Harness on this device and the chat host to use this action"));
+    try testing.expect(h.t.hasText("Update CodeGraff on this device and the chat host to use this action"));
     var queued_requests: usize = 0;
     for (h.a.engine.sent.items) |frame| {
         var sent = try std.json.parseFromSlice(std.json.Value, testing.allocator, frame, .{});

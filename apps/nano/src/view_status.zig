@@ -62,7 +62,13 @@ pub const Options = struct {
     dot: f32 = 6,
     surface: Surface,
     chat: ?[]const u8 = null,
+    /// What the glyph is drawn on, opaque. Given, every colour the glyph
+    /// uses reads at `ground_contrast` or better there (a tab's status box).
+    ground: ?ui.Color = null,
 };
+
+/// A status glyph's colour against the ground it sits on (WCAG 1.4.11).
+pub const ground_contrast: f32 = 3;
 
 pub const Drawn = struct {
     surface: Surface,
@@ -93,10 +99,10 @@ pub fn glyph(c: *ui.Context, k: theme.Colors, s: State, o: Options) bool {
     };
     const slot = ui.div(c).row().size(o.box, o.box).center();
     defer slot.end();
-    const col = color(k, l.role);
+    const col = if (o.ground) |g| theme.ensureContrast(color(k, l.role), g, ground_contrast) else color(k, l.role);
     switch (l.glyph) {
         .none => {},
-        .spinner => kit.snake(c, k),
+        .spinner => if (o.ground) |g| kit.snakeOn(c, k, g, ground_contrast) else kit.snake(c, k),
         // The composer's Stopping badge's square, at the dot's size.
         .square => ui.div(c).size(o.dot, o.dot).rounded(1.5).bg(col).end(),
         .dot => kit.dot(c, o.dot, if (s == .stale) col.alpha(0.6) else col),

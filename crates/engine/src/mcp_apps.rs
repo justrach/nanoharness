@@ -913,6 +913,7 @@ impl McpHttpSession {
                     "protocolVersion": MCP_PROTOCOL_VERSION,
                     "clientInfo": {
                         "name": "NanoHarness",
+                        "title": "CodeGraff",
                         "version": env!("CARGO_PKG_VERSION"),
                     },
                     "capabilities": {

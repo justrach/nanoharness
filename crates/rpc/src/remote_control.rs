@@ -83,7 +83,7 @@ pub fn relay_refusal_text(
         }
         RelayAdmit::UnidentifiedCaller => format!(
             "This action wasn't run: {host} couldn't tell which device sent it, so it \
-             can't be approved. Update Harness on this device, then try again."
+             can't be approved. Update CodeGraff on this device, then try again."
         ),
     })
 }
@@ -619,7 +619,7 @@ mod tests {
                 None
             ),
             "This action wasn't run: Studio Mac couldn't tell which device sent it, so it \
-             can't be approved. Update Harness on this device, then try again."
+             can't be approved. Update CodeGraff on this device, then try again."
         );
         assert_eq!(
             text(RelayAdmit::LocalOnly, true, Some("Studio Mac"), None),

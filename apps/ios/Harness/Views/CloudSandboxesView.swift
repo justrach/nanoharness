@@ -24,7 +24,7 @@ enum CodegraffHosts {
     /// A load that failed: an older computer, or the relay's reason.
     static func loadFailure(_ error: Error, deviceName: String) -> String {
         if case RelayError.rpc(let message) = error, message.contains("unknown method") {
-            return "Update Harness on \(deviceName) to manage this from your phone."
+            return "Update CodeGraff on \(deviceName) to manage this from your phone."
         }
         let reason = (error as? RelayError)?.errorDescription ?? describeTransportError(error)
         return "Couldn't reach \(deviceName): \(reason)"
@@ -184,7 +184,7 @@ struct CloudSandboxesView: View {
                 cloudComputerSection(computerOffer!, offer: offer)
             } else {
                 Section {
-                    Text("This computer isn't signed in to Codegraff. Sign in with Codegraff in Harness on it to use cloud sandboxes.")
+                    Text("This computer isn't signed in to CodeGraff. Sign in with CodeGraff in the CodeGraff app on it to use cloud sandboxes.")
                         .foregroundStyle(.secondary)
                 }
                 .harnessListRow()
@@ -197,7 +197,7 @@ struct CloudSandboxesView: View {
             if !list.enabled {
                 if computerOffer?.offer == nil {
                     Section {
-                        Text("Harness on this computer doesn't offer cloud sandboxes.")
+                        Text("CodeGraff on this computer doesn't offer cloud sandboxes.")
                             .foregroundStyle(.secondary)
                     }
                     .harnessListRow()
@@ -342,7 +342,7 @@ struct CloudSandboxesView: View {
             .disabled(creating || busy != nil || turningOffAll)
             .accessibilityIdentifier("cloud-create")
         } header: {
-            Text("Harness cloud")
+            Text("CodeGraff cloud")
         } footer: {
             Text(CloudSandboxRules.createDescription)
         }
