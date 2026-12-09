@@ -355,6 +355,10 @@ pub fn watchDiffs(host: ?[]const u8) Request(struct { targetDeviceId: ?[]const u
     return .{ .method = "WatchCheckoutDiffs", .params = .{ .targetDeviceId = host } };
 }
 
+pub fn watchPreviews(chat_id: []const u8) Request(struct { chatId: []const u8 }) {
+    return .{ .method = "WatchPreviews", .params = .{ .chatId = chat_id } };
+}
+
 pub fn getDiff(cwd: []const u8, mode: []const u8, base_ref: ?[]const u8, chat_id: ?[]const u8, host: ?[]const u8) Request(struct { cwd: []const u8, mode: []const u8, baseRef: ?[]const u8, chatId: ?[]const u8, targetDeviceId: ?[]const u8 }) {
     return .{ .method = "GetCheckoutDiff", .params = .{ .cwd = cwd, .mode = mode, .baseRef = base_ref, .chatId = chat_id, .targetDeviceId = host } };
 }
@@ -395,6 +399,23 @@ pub const WorkspaceFileRead = struct {
 };
 pub fn readWorkspaceFile(params: WorkspaceFileRead) Request(WorkspaceFileRead) {
     return .{ .method = "ReadWorkspaceFile", .params = params };
+}
+
+/// A chunk of a workspace picture (`ReadWorkspaceImage`): the same target
+/// and path the text read used, fenced to the checkout that read saw. A
+/// continuation names the content hash the first chunk gave.
+pub const WorkspaceImageRead = struct {
+    chatId: ?[]const u8 = null,
+    spaceId: ?[]const u8 = null,
+    checkoutPath: ?[]const u8 = null,
+    targetDeviceId: ?[]const u8 = null,
+    path: []const u8,
+    expectedCheckoutId: []const u8,
+    offset: u64,
+    expectedContentHash: ?[]const u8 = null,
+};
+pub fn readWorkspaceImage(params: WorkspaceImageRead) Request(WorkspaceImageRead) {
+    return .{ .method = "ReadWorkspaceImage", .params = params };
 }
 
 pub const WorkspaceFileWrite = struct {
@@ -547,4 +568,23 @@ pub fn startNativeFlint(checkpoint_dir: ?[]const u8, context: ?u32, target_devic
 
 pub fn stopNativeFlint(target_device_id: ?[]const u8) Request(NativeFlintTarget) {
     return .{ .method = "StopNativeFlint", .params = .{ .targetDeviceId = target_device_id } };
+}
+
+/// A model's in-app weights download: start (also resume and retry), pause,
+/// cancel. Each answers with the native status, as `GetNativeFlintStatus`.
+pub const NativeModelDownload = struct {
+    modelKind: []const u8,
+    targetDeviceId: ?[]const u8 = null,
+};
+
+pub fn startNativeModelDownload(model_kind: []const u8, target_device_id: ?[]const u8) Request(NativeModelDownload) {
+    return .{ .method = "StartNativeModelDownload", .params = .{ .modelKind = model_kind, .targetDeviceId = target_device_id } };
+}
+
+pub fn pauseNativeModelDownload(model_kind: []const u8, target_device_id: ?[]const u8) Request(NativeModelDownload) {
+    return .{ .method = "PauseNativeModelDownload", .params = .{ .modelKind = model_kind, .targetDeviceId = target_device_id } };
+}
+
+pub fn cancelNativeModelDownload(model_kind: []const u8, target_device_id: ?[]const u8) Request(NativeModelDownload) {
+    return .{ .method = "CancelNativeModelDownload", .params = .{ .modelKind = model_kind, .targetDeviceId = target_device_id } };
 }

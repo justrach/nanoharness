@@ -565,7 +565,7 @@ fn drawAccountRow(
 /// can (or is the one in use).
 pub fn lockedReason(acc: accounts.Account) ?[]const u8 {
     if (acc.active or acc.switchable) return null;
-    return "Harness can't switch to this account.";
+    return "CodeGraff can't switch to this account.";
 }
 
 fn activateAccount(a: *App, harness_wire: []const u8, id: []const u8) void {

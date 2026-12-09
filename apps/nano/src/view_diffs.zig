@@ -412,6 +412,7 @@ fn fileBlockHeight(p: *const panels.Panels, f: *const diff.File, folded: bool, p
     var h: f32 = 38;
     if (folded) return h;
     h += fileNoticeHeight(f);
+    h += @import("view_diff_image.zig").estimatedHeight(f);
     for (f.hunks, 0..) |hunk, hi| {
         h += 28 + @as(f32, @floatFromInt(hunk.lines.len)) * 21 + commentExtraHeightForHunk(p, f, hi);
     }
@@ -449,7 +450,8 @@ fn fileBlock(c: *ui.Context, a: *App, k: theme.Colors, f: *const diff.File, file
     if (f.deleted) notice(c, k, "Deleted file");
     if (f.old_path) |old| notice(c, k, c.print("Renamed from {s}", .{old}));
     if (f.mode) |m| notice(c, k, c.print("Mode changed to {s}", .{m}));
-    if (f.binary) notice(c, k, "Binary file — contents not shown");
+    const drew_img = @import("view_diff_image.zig").draw(c, a, k, f, panel_w);
+    if (f.binary and !drew_img) notice(c, k, "Binary file — contents not shown");
     const content_w = fileContentWidth(c, f, panel_w);
     if (content_w > panel_w + 0.5) {
         _ = c.open(.{ .direction = .column, .width = .fill, .scroll_x = true, .padding = .{ .bottom = 8 } }, "diff-scroll-x");

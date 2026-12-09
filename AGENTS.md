@@ -1,4 +1,4 @@
-# Harness
+# CodeGraff
 
 ## Verification gates
 
@@ -39,7 +39,7 @@ same change and run `zig build test -Dtest-filter="completion"`.
 - **Don't redo merged or open work.** Before starting, search open and merged
   PRs and the issue's history (a closed issue may have been reopened as a
   recurrence). If a PR already covers it, build on that PR instead.
-- **Synthetic data only.** Never read a person's Harness data, journals or logs
+- **Synthetic data only.** Never read a person's CodeGraff data, journals or logs
   to build a test.
 - **Pull rules into pure functions** (for example `next_row_cursor` in Rust and
   `chatNextRowCursor` in Swift), so a test or a shared vector can call them.
@@ -147,8 +147,8 @@ it, opens with this header. A report without versions can't be told apart
 from a bug that a newer release already fixed.
 
 ```markdown
-**Harness:** 0.2.109 (latest: 0.2.109)
-**graff:** 0.0.302.25, the agent engine Harness runs
+**CodeGraff:** 0.2.109 (latest: 0.2.109)
+**graff:** 0.0.302.25, the agent engine the CodeGraff app runs
 **App:** desktop | iOS 0.2.109
 **Platform:** macOS arm64 | Windows x64 | Linux x64 | iOS 27 | ...
 
@@ -170,11 +170,13 @@ line numbers come from. Leave this section out if the cause isn't known.
 The expected behavior, or the proposed change.
 ```
 
-- **Harness:** About Harness on macOS, or Settings → Devices. From a shell on
+- **CodeGraff:** About CodeGraff on macOS, or Settings → Devices. From a shell on
   macOS, run
-  `plutil -extract CFBundleShortVersionString raw /Applications/Harness.app/Contents/Info.plist`.
+  `plutil -extract CFBundleShortVersionString raw /Applications/CodeGraff.app/Contents/Info.plist`
+  (installs from before 0.2.268 are `Harness.app` until the app's first launch
+  renames them; a hidden `Harness.app` link then points at `CodeGraff.app`).
   For the latest release, run `gh release view --repo justrach/nanoharness --json tagName`.
-- **graff:** Harness runs its managed copy, not the `graff` on `PATH`:
+- **graff:** The CodeGraff app runs its managed copy, not the `graff` on `PATH`:
   `~/.harness/bin/graff --version` (macOS and Linux).
 - **If either version is older than the latest release**, check whether the
   release notes or a closed issue already cover the bug. Reproduce it on the
@@ -257,8 +259,8 @@ right after:
   in `apps/nano/src/tests_native_math.zig` (`-Dtest-filter="native math"`).
   Add a probe line that isolates the case (precomposed and combining forms side by
   side, for example) instead of reasoning from a description.
-- **Showing a picture in a Harness chat:** save it inside the chat's folder and
-  link it as `![caption](path)`, or call `show_image`. Harness only loads images
+- **Showing a picture in a CodeGraff chat:** save it inside the chat's folder and
+  link it as `![caption](path)`, or call `show_image`. The app only loads images
   from a chat's folder and its uploads, so a file elsewhere (under `/tmp`, say)
   shows only its caption.
 - **If it can only be seen with real data**, don't post that capture.

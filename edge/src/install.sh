@@ -1,5 +1,5 @@
 #!/bin/sh
-# Harness (native) headless installer.
+# CodeGraff (native) headless installer. Installs the `harness` CLI.
 #
 #   curl -fsSL https://edge.codegraff.com/install.sh | sh
 #
@@ -13,9 +13,9 @@
 # client-id configuration needed. Overrides (if any) go in ~/.harness/env.
 set -eu
 
-# The same feed `harness update` reads: the latest stable GitHub release, whose
-# manifest.json carries the version and a sha256 for every artifact.
-RELEASES="${HARNESS_RELEASES_URL:-https://github.com/justrach/harness/releases/latest/download}"
+# The signed release feed at edge.codegraff.com (version + per-artifact sha256).
+# Override with HARNESS_RELEASES_URL.
+RELEASES="${HARNESS_RELEASES_URL:-https://edge.codegraff.com/releases}"
 RELEASES="${RELEASES%/}"
 
 # --- platform ---------------------------------------------------------------
@@ -24,8 +24,9 @@ arch="$(uname -m)"
 case "$os" in
   Linux) plat=linux ;;
   Darwin)
-    echo "harness install: on macOS, download the desktop app instead:" >&2
-    echo "  $RELEASES/Harness-macos-arm64.dmg" >&2
+    echo "harness install: on macOS, download the CodeGraff desktop app instead:" >&2
+    echo "  $RELEASES/CodeGraff-macos-arm64.dmg" >&2
+    echo "  (also published as Harness-macos-arm64.dmg)" >&2
     exit 1
     ;;
   *)
@@ -83,7 +84,7 @@ if command -v systemctl >/dev/null 2>&1 && [ -n "${XDG_RUNTIME_DIR:-}" ]; then
   mkdir -p "$HOME/.config/systemd/user"
   cat >"$HOME/.config/systemd/user/harness.service" <<'UNIT'
 [Unit]
-Description=Harness native headless engine
+Description=CodeGraff native headless engine
 After=network-online.target
 StartLimitIntervalSec=60
 StartLimitBurst=5

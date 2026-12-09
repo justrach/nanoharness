@@ -62,7 +62,7 @@ test "cloud computer settings card renders complimentary running state, attaches
         computer.apply(&h.a, parsed.value);
     }
     h.t.settle(0.2);
-    try testing.expect(h.t.containsText("Installing Harness… · 4 vCPU · 8 GiB RAM · 60 GiB disk"));
+    try testing.expect(h.t.containsText("Installing CodeGraff… · 4 vCPU · 8 GiB RAM · 60 GiB disk"));
     try testing.expect(h.a.cloud_computer.next_read != null);
 
     // 3. Error fallback while signed into CodeGraff surfaces actionable controls instead of hiding the card.

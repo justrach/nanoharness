@@ -1,0 +1,24 @@
+{
+  "comment": "How a byte count reads in the model download's progress line (harness-nano) and in its failure messages (harness-engine): decimal units, one decimal place, rounded down so progress never reads ahead of the bytes on disk. Runners: crates/engine/src/model_download_tests.rs and apps/nano/src/tests_native_download.zig.",
+  "formatSize": [
+    {"bytes": 0, "text": "0 bytes"},
+    {"bytes": 1, "text": "1 byte"},
+    {"bytes": 999, "text": "999 bytes"},
+    {"bytes": 1000, "text": "1.0 kB"},
+    {"bytes": 1024, "text": "1.0 kB"},
+    {"bytes": 1536, "text": "1.5 kB"},
+    {"bytes": 3000, "text": "3.0 kB"},
+    {"bytes": 999999, "text": "999.9 kB"},
+    {"bytes": 1000000, "text": "1.0 MB"},
+    {"bytes": 500009448, "text": "500.0 MB"},
+    {"bytes": 790326352, "text": "790.3 MB"},
+    {"bytes": 999999999, "text": "999.9 MB"},
+    {"bytes": 1000000000, "text": "1.0 GB"},
+    {"bytes": 1500000000, "text": "1.5 GB"},
+    {"bytes": 12449000000, "text": "12.4 GB"},
+    {"bytes": 23000000000, "text": "23.0 GB"},
+    {"bytes": 32945284137, "text": "32.9 GB"},
+    {"bytes": 34945284137, "text": "34.9 GB"},
+    {"bytes": 1500000000000, "text": "1500.0 GB"}
+  ]
+}

@@ -170,8 +170,8 @@ struct ComposerEditor: UIViewRepresentable {
             for: Theme.sansUI(17),
             compatibleWith: UITraitCollection(preferredContentSizeCategory: dynamicTypeSize.uiCategory))
         view.textColor = UIColor(Theme.text)
-        // The caret takes the accent, as on the desktop.
-        view.tintColor = UIColor(Theme.accent)
+        // The caret takes the theme caret, as on the desktop.
+        view.tintColor = UIColor(Theme.caret)
         view.accessibilityLabel = placeholder
         controller.apply(text: text)
         if focused, !view.isFirstResponder { view.becomeFirstResponder() }

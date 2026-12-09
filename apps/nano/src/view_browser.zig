@@ -61,12 +61,18 @@ pub fn draw(c: *ui.Context, a: *App, k: theme.Colors, b: *Browser) void {
         ui.key(c, c.print("browser-copy-{x}-{s}", .{ @intFromPtr(b), b.address.text() }));
         if (kit.copyButton(c, k, &a.view.copy_feedback, .{ .size = 24, .icon = 13, .disabled = b.address.text().len == 0, .tip = .{ .text = "Copy address" } })) c.clipboard.write(c.clipboard.ctx, b.address.text());
         if (b.saved_view == null and b.url.len > 0 and @import("browser_url.zig").allowedNavigation(b.url)) {
-            if (kit.iconButton(c, k, .@"arrow-up-right", .{ .size = 24, .icon = 13, .tip = .{ .text = "Open in browser" } })) _ = @import("app_browser.zig").open_external_url(b.url);
+            if (kit.iconButton(c, k, .@"arrow-up-right", .{ .size = 24, .icon = 13, .tip = .{ .text = "Open in browser" } })) {
+                a.preview_consumers.hold(a.gpa, b.url);
+                _ = @import("app_browser.zig").open_external_url(b.url);
+            }
         }
     }
     if (!b.usesEmbeddedWebView()) {
         drawBrowseViewport(c, a, k, b);
         return;
+    }
+    if (b.isLocalPreview()) {
+        drawLocalPreviewBar(c, a, k, b);
     }
     if (b.saved_view == null and b.artifact_id == null and b.url.len > 0 and @import("browser_url.zig").requiresSystemBrowserForPasskeys(b.url)) {
         ui.key(c, "browser-passkey-handoff");
@@ -100,9 +106,26 @@ pub fn draw(c: *ui.Context, a: *App, k: theme.Colors, b: *Browser) void {
             ui.text(c, "Saved result. Live tool calls are unavailable.", .{ .size = 12, .wrap = true, .color = k.muted });
         };
     }
-    const body = ui.div(c).column().wFull().grow().h(0).center().gap(8);
+    const constrained = b.isLocalPreview() and b.viewport != .fill;
+    const body = if (constrained)
+        ui.div(c).column().wFull().grow().h(0).center().gap(8).bg(k.ink(if (k.dark) 0.035 else 0.025))
+    else
+        ui.div(c).column().wFull().grow().h(0).center().gap(8);
     defer body.end();
     b.body_node = c.node(body.index).id;
+    if (constrained) {
+        const cap_w = b.viewport.widthPx() orelse 0;
+        const avail_w = if (c.rects.get(b.body_node)) |r| r.w else if (a.view.chrome.host_width > 0) a.view.chrome.host_width else 520;
+        const frame_w = @min(cap_w, @max(120, avail_w - 16));
+        const frame = ui.div(c).column().w(frame_w).grow().h(0).center().gap(8).border(k.border).borderW(1).bg(k.panel);
+        defer frame.end();
+        if (builtin.os.tag != .macos) {
+            ui.text(c, "The integrated browser is available on macOS.", .{ .size = 12, .color = k.muted });
+        } else if (a.window == null) {
+            ui.text(c, "Integrated browser", .{ .size = 12, .color = k.faint });
+        }
+        return;
+    }
     if (b.url.len == 0) {
         @import("icons.zig").icon(c, .globe, 28, k.faint, 0);
         ui.text(c, "Open a website or local development server.", .{ .size = 12, .color = k.muted });
@@ -113,6 +136,63 @@ pub fn draw(c: *ui.Context, a: *App, k: theme.Colors, b: *Browser) void {
         // ui.Tester renders native chrome without launching a browser process.
         ui.text(c, "Integrated browser", .{ .size = 12, .color = k.faint });
     }
+}
+
+fn drawLocalPreviewBar(c: *ui.Context, a: *App, k: theme.Colors, b: *Browser) void {
+    const app_browser = @import("app_browser.zig");
+    ui.key(c, "local-preview-toolbar");
+    const strip = ui.div(c).row().wFull().h(34).px(8).gap(6).itemsCenter().bg(k.shell).border(k.border).borderW(1);
+    defer strip.end();
+    {
+        const dot = ui.div(c).size(6, 6).roundedFull().bg(k.success);
+        dot.end();
+    }
+    for ([_]app_browser.Viewport{ .fill, .desktop, .tablet, .mobile }) |vp| {
+        const active = b.viewport == vp;
+        ui.key(c, c.print("local-vp-{s}", .{vp.label()}));
+        const btn = ui.div(c).row().h(24).px(8).center().rounded(6)
+            .bg(if (active) k.accent.alpha(0.14) else k.ink(0.04))
+            .hover(if (active) k.accent.alpha(0.20) else k.ink(0.08))
+            .control();
+        ui.text(c, vp.label(), .{
+            .size = 11,
+            .weight = if (active) .medium else .regular,
+            .tabular = true,
+            .color = if (active) k.accent else k.muted,
+        });
+        if (btn.clicked()) {
+            b.viewport = vp;
+            a.redraw();
+        }
+        btn.end();
+    }
+    ui.spacer(c);
+    {
+        ui.key(c, "local-inspect-dom");
+        const active = b.inspecting;
+        var inspect_btn = ui.div(c).row().h(24).px(8).gap(5).itemsCenter().rounded(6)
+            .bg(if (active) k.accent.alpha(0.16) else k.ink(0.05))
+            .hover(if (active) k.accent.alpha(0.22) else k.ink(0.10))
+            .control();
+        inspect_btn = @import("view_tooltip.zig").on(inspect_btn, k, .{
+            .text = if (active) "Click an element in the preview (Esc to cancel)" else "Click an element to copy its selector and styles into the composer",
+        });
+        icons.icon(c, .magnifer, 12, if (active) k.accent else k.muted, 0);
+        ui.text(c, if (active) "Click element…" else "Inspect", .{
+            .size = 11,
+            .weight = .medium,
+            .color = if (active) k.accent else k.text,
+        });
+        if (inspect_btn.clicked()) @import("dom_inspector.zig").toggle(a, b);
+        inspect_btn.end();
+    }
+    ui.key(c, "local-send-to-design");
+    const send_btn = ui.div(c).row().h(24).px(8).gap(5).itemsCenter().rounded(6)
+        .bg(k.ink(0.05)).hover(k.ink(0.10)).control();
+    icons.icon(c, .@"palette-search", 12, k.muted, 0);
+    ui.text(c, "Send to Design", .{ .size = 11, .weight = .medium, .color = k.text });
+    if (send_btn.clicked()) app_browser.sendToDesignCanvas(a, b);
+    send_btn.end();
 }
 
 const mcp_apps = @import("app_mcp_apps.zig");

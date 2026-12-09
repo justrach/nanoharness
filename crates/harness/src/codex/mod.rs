@@ -208,7 +208,7 @@ impl CodexHarness {
                     json!({
                         "clientInfo": {
                             "name": "harness-native",
-                            "title": "Harness",
+                            "title": "CodeGraff",
                             "version": env!("CARGO_PKG_VERSION"),
                         },
                         "capabilities": { "experimentalApi": true },
@@ -263,7 +263,7 @@ impl CodexHarness {
                     json!({
                         "clientInfo": {
                             "name": "harness-native",
-                            "title": "Harness",
+                            "title": "CodeGraff",
                             "version": env!("CARGO_PKG_VERSION"),
                         },
                         "capabilities": { "experimentalApi": true },
@@ -910,7 +910,7 @@ fn command_request(
         | "diff" | "mention" | "mcp" | "skills" | "plan" | "fast" | "logout" | "quit" | "exit"
         | "init" | "rename" | "feedback" | "ps" | "stop" | "clean" | "archive" | "delete" => {
             Err(HarnessError::Protocol(format!(
-                "/{name} is not mapped in Harness's Codex integration. Available commands: /compact and /review."
+                "/{name} is not mapped in CodeGraff's Codex integration. Available commands: /compact and /review."
             )))
         }
         _ => Ok(None),
@@ -1026,7 +1026,7 @@ async fn run_session(session: Session) {
                 json!({
                     "clientInfo": {
                         "name": "harness-native",
-                        "title": "Harness",
+                        "title": "CodeGraff",
                         "version": env!("CARGO_PKG_VERSION"),
                     },
                     "capabilities": { "experimentalApi": true },

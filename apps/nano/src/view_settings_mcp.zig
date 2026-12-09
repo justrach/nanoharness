@@ -709,7 +709,7 @@ fn appsSection(c: *ui.Context, a: *App, k: theme.Colors, s: Server, actionable: 
     {
         defer words.end();
         ui.text(c, "Share your account with its apps", .{ .size = 12, .line_height = 12 * phi, .color = k.text });
-        ui.text(c, "Apps then see your Codegraff and Harness emails and the chat's agent and model.", .{ .size = 11.5, .line_height = 11.5 * phi, .wrap = true, .color = k.muted.alpha(0.75) });
+        ui.text(c, "Apps then see your graff and CodeGraff emails and the chat's agent and model.", .{ .size = 11.5, .line_height = 11.5 * phi, .wrap = true, .color = k.muted.alpha(0.75) });
     }
     ui.spacer(c);
     if (set.toggle(c, k, shared, true)) mcp_apps.setAccountShared(a, s.name, !shared);

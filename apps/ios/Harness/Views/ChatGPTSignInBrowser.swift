@@ -27,7 +27,7 @@ struct ChatGPTSignInBrowser: View {
                     VStack(alignment: .leading, spacing: 16) {
                         Text("Finish sign-in in Safari")
                             .font(Theme.sans(18, weight: .semibold))
-                        Text("Harness couldn't listen on localhost port \(signIn.callbackPort) right now. Open the page in Safari to sign in with your passkey, then copy the final address back into the previous screen.")
+                        Text("CodeGraff couldn't listen on localhost port \(signIn.callbackPort) right now. Open the page in Safari to sign in with your passkey, then copy the final address back into the previous screen.")
                             .font(Theme.sans(14))
                             .foregroundStyle(Theme.textMuted)
                         Button("Open in Safari") {
@@ -280,9 +280,9 @@ final class LoopbackCallbackServer: @unchecked Sendable {
             Self.writeResponse(client, status: "404 Not Found", body: "Not found")
             return nil
         }
-        let html = "<!doctype html><meta charset=utf-8><title>Harness</title>"
+        let html = "<!doctype html><meta charset=utf-8><title>CodeGraff</title>"
             + "<body style=\"font-family:-apple-system,system-ui,sans-serif;margin:4rem auto;max-width:28rem\">"
-            + "<h2>Sign-in sent to Harness</h2><p>Returning to Harness…</p></body>"
+            + "<h2>Sign-in sent to CodeGraff</h2><p>Returning to CodeGraff…</p></body>"
         Self.writeResponse(client, status: "200 OK", body: html)
         return target
     }

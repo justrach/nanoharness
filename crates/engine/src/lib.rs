@@ -47,6 +47,7 @@ pub mod localhost_view;
 pub mod mcp_apps;
 pub mod mcp_servers;
 mod model_catalogs;
+pub mod model_download;
 pub mod native_extensions;
 pub mod preview_bridge;
 pub mod privacy;
@@ -1406,10 +1407,7 @@ fn write_secret_token_file(path: &Path, token: &str) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let tmp = path.with_file_name(format!(
-        ".ipc-token-{}.tmp",
-        uuid::Uuid::new_v4().simple()
-    ));
+    let tmp = path.with_file_name(format!(".ipc-token-{}.tmp", uuid::Uuid::new_v4().simple()));
     let mut opts = std::fs::OpenOptions::new();
     opts.write(true).create_new(true);
     #[cfg(unix)]
@@ -1440,9 +1438,7 @@ pub fn serve_ipc_authenticated_listener(
 ) -> tokio::task::JoinHandle<()> {
     let port = listener.local_addr().ok().map(|addr| addr.port());
     tracing::info!(?port, "IPC server listening (authenticated)");
-    tokio::spawn(harness_rpc::serve_ws_listener_authenticated(
-        listener, auth,
-    ))
+    tokio::spawn(harness_rpc::serve_ws_listener_authenticated(listener, auth))
 }
 
 /// Serving here means any viewport can just attach.
@@ -1505,7 +1501,7 @@ pub async fn terminal_sign_in(auth: &Auth) -> Result<(), EngineError> {
                 if stdin_reader.is_none() {
                     auth.ensure_secure_transport()?;
                     let url = auth.start_headless_sign_in();
-                    println!("Sign in to Harness:\n\n  {url}\n");
+                    println!("Sign in to CodeGraff:\n\n  {url}\n");
                     println!("Then paste the code shown in the browser here and press enter.");
                     let auth = auth.clone();
                     stdin_reader = Some(tokio::spawn(async move {
@@ -1562,7 +1558,7 @@ async fn run_org_onboarding(auth: Auth) {
         Ok(orgs) => orgs,
         Err(err) => {
             println!(
-                "Could not list workspaces ({err}) — create or select one from the Harness UI to continue."
+                "Could not list workspaces ({err}). Create or select one from the CodeGraff UI to continue."
             );
             return;
         }

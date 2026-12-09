@@ -709,7 +709,7 @@ fn checkStop(controls: *Controls) Stop!void {
 }
 
 fn setup(a: Allocator, io: std.Io, rpc: *Rpc, opener: Opener, controls: *Controls, session_id: []const u8, tmp: []const u8, host_out: *?Host) (Stop || error{Failed})![]const u8 {
-    const init_params = "{\"clientInfo\":{\"name\":\"harness-dictation\",\"title\":\"Harness\",\"version\":\"0.0.0\"},\"capabilities\":{\"experimentalApi\":true}}";
+    const init_params = "{\"clientInfo\":{\"name\":\"harness-dictation\",\"title\":\"CodeGraff\",\"version\":\"0.0.0\"},\"capabilities\":{\"experimentalApi\":true}}";
     _ = rpc.request("initialize", init_params, 30_000) catch |e| return codexError(a, e);
     rpc.notify("initialized");
     try checkStop(controls);

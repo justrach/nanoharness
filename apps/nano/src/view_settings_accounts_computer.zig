@@ -108,7 +108,7 @@ pub fn card(c: *ui.Context, a: *App, k: theme.Colors) void {
                 else
                     "Running")
             else if (is_attaching)
-                "Installing Harness…"
+                "Installing CodeGraff…"
             else if (is_prov)
                 "Provisioning…"
             else if (is_paid_unstarted)

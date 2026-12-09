@@ -1,11 +1,12 @@
 //! A native window is disposable; the engine, workspace and unsent drafts
-//! belong to the long-lived Harness App, including while no window is open.
+//! belong to the long-lived CodeGraff App, including while no window is open.
 const std = @import("std");
 const builtin = @import("builtin");
 const nanoui = @import("nanoui");
 const App = @import("app.zig").App;
 const theme = @import("theme.zig");
 const file_editor = @import("app_file_editor.zig");
+const brand = @import("brand.zig");
 
 // Posted callbacks carry no borrowed Lifecycle pointer. Teardown unlinks its
 // owner before the next event, so a delayed close cannot outlive App storage.
@@ -21,8 +22,11 @@ pub const Lifecycle = struct {
     exit_queued: bool = false,
 
     pub fn options(self: *Lifecycle) nanoui.AppOptions {
-        return .{
+        var opts: nanoui.AppOptions = .{
+            // `name` is also nanoui's data-directory folder. Keep it so existing
+            // window placement and webview profiles stay put.
             .name = "Harness",
+            .display_name = brand.product,
             // Other desktops keep their existing last-window quit behavior.
             .quit_on_last_window_closed = builtin.os.tag != .macos,
             .ctx = self,
@@ -30,16 +34,23 @@ pub const Lifecycle = struct {
             .on_open_urls = openURLs,
             .should_terminate = shouldTerminate,
         };
+        if (comptime @hasField(nanoui.AppOptions, "about")) {
+            opts.about = .{
+                .name = brand.product,
+                .copyright = brand.copyright,
+            };
+        }
+        return opts;
     }
 
     fn reopen(ctx: ?*anyopaque) void {
         const self: *Lifecycle = @ptrCast(@alignCast(ctx orelse return));
-        self.open() catch |err| std.log.err("Could not reopen Harness window: {s}", .{@errorName(err)});
+        self.open() catch |err| std.log.err("Could not reopen CodeGraff window: {s}", .{@errorName(err)});
     }
 
     fn showExternal(ctx: *anyopaque) void {
         const self: *Lifecycle = @ptrCast(@alignCast(ctx));
-        self.open() catch |err| std.log.err("Could not open Harness window: {s}", .{@errorName(err)});
+        self.open() catch |err| std.log.err("Could not open CodeGraff window: {s}", .{@errorName(err)});
     }
 
     fn openURLs(ctx: ?*anyopaque, urls: []const []const u8) void {
@@ -161,7 +172,7 @@ pub const Lifecycle = struct {
     pub fn windowOptions(self: *Lifecycle) nanoui.WindowOptions {
         const size = self.state.settings.windowSize();
         return .{
-            .title = "Harness",
+            .title = brand.product,
             .width = size.width,
             .height = size.height,
             .min_width = 760,
@@ -569,4 +580,15 @@ test "warm native reopen: detach live window callbacks before App deinit" {
     _ = objc.msg(objc.NSUInteger, native.delegate, "applicationShouldTerminate:", .{native.nsapp});
     try testing.expectEqual(@as(usize, 0), native.windows.items.len);
     try testing.expect(native.stopping);
+}
+
+test "shipped window title is CodeGraff and data name stays Harness" {
+    const testing = std.testing;
+    var state: App = .init(testing.allocator, testing.io, 1);
+    defer state.deinit();
+    var lifecycle: Lifecycle = .{ .state = &state };
+    const opts = lifecycle.options();
+    try testing.expectEqualStrings("Harness", opts.name);
+    try testing.expectEqualStrings("CodeGraff", opts.display_name.?);
+    try testing.expectEqualStrings("CodeGraff", lifecycle.windowOptions().title);
 }

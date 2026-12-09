@@ -37,10 +37,38 @@ fn seedTools(gpa: Allocator, io: Io, bundle: []const u8, cli: []const u8, home: 
         dir.close(io);
         const shim = std.fs.path.join(gpa, &.{ local_bin, "harness" }) catch return;
         defer gpa.free(shim);
+        repairShim(gpa, io, shim, cli);
         if (Io.Dir.cwd().statFile(io, shim, .{})) |_| {} else |_| {
             Io.Dir.cwd().symLink(io, cli, shim, .{}) catch {};
         }
     } else |_| {}
+}
+
+/// Point a `harness` link that this app made at `cli` when the bundle it
+/// named moved: dangling after the Harness.app to CodeGraff.app rename, or
+/// reaching this same app through the `Harness.app` link. Links to anything
+/// else (another install, a dev build, a file) stay as they are.
+pub fn repairShim(gpa: Allocator, io: Io, shim: []const u8, cli: []const u8) void {
+    var buf: [Io.Dir.max_path_bytes]u8 = undefined;
+    const n = Io.Dir.cwd().readLink(io, shim, &buf) catch return;
+    const target = buf[0..n];
+    if (std.mem.eql(u8, target, cli)) return;
+    const suffix = "/Contents/MacOS/harness";
+    if (!std.mem.endsWith(u8, target, suffix)) return;
+    const named = std.fs.path.basename(target[0 .. target.len - suffix.len]);
+    const ours = for (@import("brand.zig").bundle_folders) |folder| {
+        if (std.mem.eql(u8, named, folder)) break true;
+    } else false;
+    if (!ours) return;
+    const same = same: {
+        const real_target = Io.Dir.cwd().realPathFileAlloc(io, target, gpa) catch break :same true; // dangling
+        defer gpa.free(real_target);
+        const real_cli = Io.Dir.cwd().realPathFileAlloc(io, cli, gpa) catch break :same false;
+        defer gpa.free(real_cli);
+        break :same std.mem.eql(u8, real_target, real_cli);
+    };
+    if (!same) return;
+    Io.Dir.cwd().symLinkAtomic(io, cli, shim, .{}) catch {};
 }
 
 const GraffJob = struct {
@@ -209,6 +237,54 @@ test "mac bundle startup cleans up a failed Graff stage and keeps the CLI shim" 
     defer gpa.free(kept);
     try std.testing.expectEqualStrings(blocker, kept);
     _ = try tmp.dir.statFile(io, ".local/bin/harness", .{});
+}
+
+test "mac bundle: the harness link follows the app from Harness.app to CodeGraff.app" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    const io = std.testing.io;
+    const gpa = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var root_buf: [Io.Dir.max_path_bytes]u8 = undefined;
+    const root = root_buf[0..try tmp.dir.realPath(io, &root_buf)];
+    try tmp.dir.createDirPath(io, "Applications/CodeGraff.app/Contents/MacOS");
+    try tmp.dir.writeFile(io, .{ .sub_path = "Applications/CodeGraff.app/Contents/MacOS/harness", .data = "cli" });
+    try tmp.dir.createDirPath(io, "bin");
+    const cli = try std.fs.path.join(gpa, &.{ root, "Applications/CodeGraff.app/Contents/MacOS/harness" });
+    defer gpa.free(cli);
+    const old_cli = try std.fs.path.join(gpa, &.{ root, "Applications/Harness.app/Contents/MacOS/harness" });
+    defer gpa.free(old_cli);
+    const shim = try std.fs.path.join(gpa, &.{ root, "bin/harness" });
+    defer gpa.free(shim);
+    var buf: [Io.Dir.max_path_bytes]u8 = undefined;
+
+    // Dangling after the rename: repointed.
+    try Io.Dir.cwd().symLink(io, old_cli, shim, .{});
+    repairShim(gpa, io, shim, cli);
+    try std.testing.expectEqualStrings(cli, buf[0..try Io.Dir.cwd().readLink(io, shim, &buf)]);
+
+    // Through the Harness.app link to this same app: repointed.
+    try Io.Dir.cwd().deleteFile(io, shim);
+    try tmp.dir.symLink(io, "CodeGraff.app", "Applications/Harness.app", .{ .is_directory = true });
+    try Io.Dir.cwd().symLink(io, old_cli, shim, .{});
+    repairShim(gpa, io, shim, cli);
+    try std.testing.expectEqualStrings(cli, buf[0..try Io.Dir.cwd().readLink(io, shim, &buf)]);
+
+    // Another real install, a dev build or a plain file: left alone.
+    try tmp.dir.deleteFile(io, "Applications/Harness.app");
+    try tmp.dir.createDirPath(io, "Applications/Harness.app/Contents/MacOS");
+    try tmp.dir.writeFile(io, .{ .sub_path = "Applications/Harness.app/Contents/MacOS/harness", .data = "other" });
+    try Io.Dir.cwd().deleteFile(io, shim);
+    try Io.Dir.cwd().symLink(io, old_cli, shim, .{});
+    repairShim(gpa, io, shim, cli);
+    try std.testing.expectEqualStrings(old_cli, buf[0..try Io.Dir.cwd().readLink(io, shim, &buf)]);
+    try Io.Dir.cwd().deleteFile(io, shim);
+    try Io.Dir.cwd().symLink(io, "/nowhere/zig-out/bin/harness", shim, .{});
+    repairShim(gpa, io, shim, cli);
+    try std.testing.expectEqualStrings("/nowhere/zig-out/bin/harness", buf[0..try Io.Dir.cwd().readLink(io, shim, &buf)]);
+    try Io.Dir.cwd().deleteFile(io, shim);
+    try Io.Dir.cwd().writeFile(io, .{ .sub_path = shim, .data = "#!/bin/sh\n" });
+    repairShim(gpa, io, shim, cli);
 }
 
 test "mac bundle startup preserves managed Graff installed during staging" {

@@ -501,7 +501,7 @@ test "friendlyName personalizes generic computer names and preserves custom host
     try testing.expectEqualStrings("Rach's computer", friendlyName(ar, "Rach", "Cloud computer", true, false, true));
     try testing.expectEqualStrings("Chris' computer", friendlyName(ar, "Chris", null, true, false, true));
     try testing.expectEqualStrings("Rach's computer", friendlyName(ar, "Rach", "Cloud sandbox", false, false, false));
-    try testing.expectEqualStrings("Rach's sandbox", friendlyName(ar, "Rach", "Harness cloud", false, false, true));
+    try testing.expectEqualStrings("Rach's sandbox", friendlyName(ar, "Rach", "CodeGraff cloud", false, false, true));
     try testing.expectEqualStrings("rach-node-c", friendlyName(ar, "Rach", "rach-node-c", true, false, true));
     try testing.expectEqualStrings("Temporary sandbox", friendlyName(ar, "Rach", "Temporary sandbox", false, true, true));
     try testing.expectEqualStrings("Cloud computer", friendlyName(ar, null, null, true, false, true));

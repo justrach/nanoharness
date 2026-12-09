@@ -1,9 +1,10 @@
 //! Syntax colors for code, as the GPUI app's (crates/syntax: tree-sitter's
 //! highlight queries, `HighlightKind` by `precedence`; crates/theme's
 //! `syntax` roles): each language's captures read off its query, a line at
-//! a time. Markdown is highlight_md.zig; JSON, YAML, TOML, shell, HTML and
-//! CSS highlight_data.zig. A fence or file whose language GPUI doesn't
-//! bundle (`language_for_alias`) stays plain.
+//! a time. Markdown is highlight_md.zig; JSON, YAML, TOML, shell, HTML,
+//! CSS and unified diffs highlight_data.zig. Zig uses the C-family
+//! profiler. A fence or file whose language is not in `language()` stays
+//! plain.
 const std = @import("std");
 const nanoui = @import("nanoui");
 const Span = nanoui.ui.Span;
@@ -155,7 +156,7 @@ pub const Paint = struct {
 };
 
 /// `LanguageId`.
-pub const Language = enum { rust, javascript, jsx, typescript, tsx, python, go, json, jsonc, bash, toml, markdown, html, css, yaml, c, cpp, csharp, java, kotlin, swift, ruby, php, sql, lua, dockerfile, nix, make };
+pub const Language = enum { rust, javascript, jsx, typescript, tsx, python, go, json, jsonc, bash, toml, markdown, html, css, yaml, c, cpp, csharp, java, kotlin, swift, ruby, php, sql, lua, dockerfile, nix, make, zig, diff };
 
 /// `language_for_alias`: a fence's tag (its first word) or a file's
 /// extension, any case.
@@ -194,6 +195,8 @@ pub fn language(alias: []const u8) ?Language {
         .{ Language.dockerfile, .{ "dockerfile", "docker" } },
         .{ Language.nix, .{"nix"} },
         .{ Language.make, .{ "make", "makefile" } },
+        .{ Language.zig, .{ "zig", "zon" } },
+        .{ Language.diff, .{ "diff", "patch", "udiff" } },
     };
     inline for (table) |row| inline for (row[1]) |name| if (std.mem.eql(u8, w, name)) return row[0];
     return null;
@@ -232,6 +235,7 @@ pub fn paint(p: Paint, src: []const u8, l: Language, st: *State) void {
         .bash => data.bash(p, src, st),
         .html => data.html(p, src, st),
         .css => data.css(p, src, st),
+        .diff => data.diff(p, src),
         else => code(p, src, profile(l), st),
     }
 }
@@ -509,6 +513,7 @@ pub fn profile(l: Language) Profile {
         .csharp, .java, .kotlin, .swift, .php, .dockerfile, .nix => P.generic(l),
         .ruby, .make => P.hash_comment(l),
         .sql, .lua => P.dash_comment(l),
+        .zig => P.zig,
         else => P.generic(l),
     };
 }

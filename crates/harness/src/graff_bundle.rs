@@ -1,7 +1,7 @@
-//! The graff CLI shipped inside Harness.app, and the app-managed copy that
+//! The graff CLI shipped inside CodeGraff.app, and the app-managed copy that
 //! the app keeps up to date on its own schedule.
 //!
-//! - Bundled: `Harness.app/Contents/Resources/bin/graff`, fixed per app build.
+//! - Bundled: `CodeGraff.app/Contents/Resources/bin/graff`, fixed per app build.
 //! - Managed: `~/.harness/bin/graff`, seeded from the bundle (when the bundle
 //!   is newer) and replaced by [`update_managed`] from codegraff's GitHub
 //!   releases, so graff can move faster than app releases. `~/.local/bin/graff`

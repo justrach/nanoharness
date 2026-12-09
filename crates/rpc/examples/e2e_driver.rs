@@ -3,7 +3,8 @@
 //! Connects to two running headless engines over their localhost IPC ports and proves
 //! the cross-device command plane end to end against a real edge:
 //!
-//! 1. `LocalDevice` on both — distinct device ids;
+//! 1. `LocalDevice` on both — distinct device ids; `SetRemoteControl` on A, so
+//!    the host runs commands queued from another device;
 //! 2. `Mutate createChat` on A (A hosts the chat, mock harness config);
 //! 3. waits until the chat row syncs A → edge → B (`WatchChats` on B);
 //! 4. `QueueCommand` a Run on **B** — the doc path: B commits the command into its
@@ -12,10 +13,13 @@
 //!    transcript (A → edge → B), and the session-status row round-trips.
 //!
 //! Prints `PASS`/`FAIL` lines; exits nonzero on failure.
+//!
+//! Usage: `e2e_driver <a_port> <b_port>`, with each engine's IPC bearer token
+//! (`<data dir>/ipc-token-<port>`) in `HARNESS_E2E_A_TOKEN` / `HARNESS_E2E_B_TOKEN`.
 
 use std::time::{Duration, Instant};
 
-use harness_rpc::{RpcClient, connect_ws, methods};
+use harness_rpc::{RpcClient, connect_ws_with_bearer, methods};
 
 const STEP_TIMEOUT: Duration = Duration::from_secs(90);
 const MOCK_TEXT: &str = "Mock harness reporting in.";
@@ -119,10 +123,12 @@ async fn main() {
         .parse()
         .expect("B port");
 
-    let a = connect_ws(&format!("ws://127.0.0.1:{a_port}"))
+    let a_token = std::env::var("HARNESS_E2E_A_TOKEN").ok();
+    let b_token = std::env::var("HARNESS_E2E_B_TOKEN").ok();
+    let a = connect_ws_with_bearer(&format!("ws://127.0.0.1:{a_port}"), a_token.as_deref())
         .await
         .unwrap_or_else(|err| fail(&format!("connect device A ipc :{a_port}: {err}")));
-    let b = connect_ws(&format!("ws://127.0.0.1:{b_port}"))
+    let b = connect_ws_with_bearer(&format!("ws://127.0.0.1:{b_port}"), b_token.as_deref())
         .await
         .unwrap_or_else(|err| fail(&format!("connect device B ipc :{b_port}: {err}")));
 
@@ -133,6 +139,21 @@ async fn main() {
         fail("A and B report the same deviceId — data dirs are shared");
     }
     pass(&format!("devices distinct (A={a_dev} B={b_dev})"));
+
+    // 1b. The host parks a Run queued from another device until remote control
+    //     is on (Settings → Devices → Allow remote control, off by default).
+    //     Turn it on over A's own local IPC, as a person at A would.
+    let enabled = a
+        .call(
+            methods::SET_REMOTE_CONTROL,
+            serde_json::json!({ "enabled": true }),
+        )
+        .await
+        .unwrap_or_else(|err| fail(&format!("SetRemoteControl on A: {err}")));
+    if enabled.get("enabled").and_then(|v| v.as_bool()) != Some(true) {
+        fail(&format!("SetRemoteControl on A answered {enabled}"));
+    }
+    pass("remote control allowed on host A");
 
     // 2. Create a space + chat on A, hosted by A, with the mock harness (the
     //    space fixes device + cwd — the chat row derives both from it).

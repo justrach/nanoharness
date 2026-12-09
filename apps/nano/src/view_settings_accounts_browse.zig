@@ -291,7 +291,7 @@ pub fn card(c: *ui.Context, a: *App, k: theme.Colors) void {
     if (status.pairing_code) |code| {
         var buf: [8]u8 = undefined;
         ui.text(c, c.print("{s}", .{spacedCode(&buf, code)}), rows.st(c, 26, .{ .weight = .semibold, .color = k.text }));
-        note(c, k, "Check that browse shows the same code, then allow Harness there and choose what it may do.");
+        note(c, k, "Check that browse shows the same code, then allow CodeGraff there and choose what it may do.");
         if (rows.ghost(c, k, .{ .label = if (s.busy) "Cancelling\u{2026}" else "Cancel", .dim = s.busy })) act(a, "BrowseLinkDisconnect");
     } else if (status.paired) {
         {
@@ -301,15 +301,15 @@ pub fn card(c: *ui.Context, a: *App, k: theme.Colors) void {
             for (status.scopes) |scope| rows.badge(c, k, scopeLabel(scope));
         }
         note(c, k, if (status.key_mismatch)
-            "A different browse is running than the one Harness connected to. Disconnect and connect again."
+            "A different browse is running than the one CodeGraff connected to. Disconnect and connect again."
         else if (status.browse_running)
             "New agent runs get browse's tools, with your sign-ins. Each run has its own pages, closed when it ends."
         else
-            "browse isn't running with Connected apps on, so agents use Harness's own browser for now.");
-        note(c, k, "Change what Harness may do, or revoke it, in browse \u{203a} Settings \u{203a} Agent \u{203a} Connected apps.");
+            "browse isn't running with Connected apps on, so agents use CodeGraff's own browser for now.");
+        note(c, k, "Change what CodeGraff may do, or revoke it, in browse \u{203a} Settings \u{203a} Agent \u{203a} Connected apps.");
         if (rows.ghost(c, k, .{ .label = if (s.busy) "Disconnecting\u{2026}" else "Disconnect", .dim = s.busy })) act(a, "BrowseLinkDisconnect");
     } else if (status.browse_running) {
-        note(c, k, "Let agents use browse, with your sign-ins. You'll confirm a code in browse and choose what Harness may do.");
+        note(c, k, "Let agents use browse, with your sign-ins. You'll confirm a code in browse and choose what CodeGraff may do.");
         if (rows.ghost(c, k, .{ .label = if (s.busy) "Connecting\u{2026}" else "Connect", .dim = s.busy })) act(a, "BrowseLinkPair");
     } else {
         note(c, k, "Open browse and turn on Settings \u{203a} Agent \u{203a} Connected apps to let agents use it with your sign-ins.");

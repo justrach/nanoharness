@@ -1,0 +1,58 @@
+{
+  "width": 1100,
+  "height": 420,
+  "scale": 2,
+  "dark": true,
+  "surface": "opaque",
+  "uiMode": "zen",
+  "devices": [{"id": "local", "name": "Studio"}],
+  "spaces": [{"id": "p", "deviceId": "local", "path": "/synthetic/fieldnotes"}],
+  "chats": [
+    {"id": "a", "deviceId": "local", "spaceId": "p", "title": "Cedar notes", "config": {"harness": "graff", "model": "codegraff/synthetic"}},
+    {"id": "b", "deviceId": "local", "spaceId": "p", "title": "Maple draft", "config": {"harness": "claude-code"}},
+    {"id": "e", "deviceId": "local", "spaceId": "p", "title": "Updating and testing the release notes", "config": {"harness": "graff", "model": "codegraff/synthetic"}},
+    {"id": "c", "deviceId": "local", "spaceId": "p", "title": "Juniper review", "config": {"harness": "codex"}},
+    {"id": "d", "deviceId": "local", "spaceId": "p", "title": "Willow layout", "config": {"harness": "cursor"}},
+    {"id": "f", "deviceId": "local", "spaceId": "p", "title": "Spruce copy", "config": {"harness": "devin"}},
+    {"id": "g", "deviceId": "local", "spaceId": "p", "title": "Birch icons", "config": {"harness": "opencode"}}
+  ],
+  "open": "a",
+  "transcripts": {
+    "a": [{"id": "answer", "role": "assistant", "status": "complete", "parts": [{"id": "p", "kind": "text", "text": "Release notes are being checked."}]}],
+    "b": [{"id": "answer", "role": "assistant", "status": "complete", "parts": [{"id": "p", "kind": "text", "text": "Maple copy is ready."}]}],
+    "c": [{"id": "answer", "role": "assistant", "status": "complete", "parts": [{"id": "p", "kind": "text", "text": "Juniper review is running."}]}],
+    "d": [{"id": "answer", "role": "assistant", "status": "complete", "parts": [{"id": "p", "kind": "text", "text": "Willow has two columns."}]}],
+    "e": [{"id": "answer", "role": "assistant", "status": "complete", "parts": [{"id": "p", "kind": "text", "text": "Fir checks pass."}]}],
+    "f": [{"id": "answer", "role": "assistant", "status": "complete", "parts": [{"id": "p", "kind": "text", "text": "Spruce copy is ready."}]}],
+    "g": [{"id": "answer", "role": "assistant", "status": "complete", "parts": [{"id": "p", "kind": "text", "text": "Birch icons are drawn."}]}]
+  },
+  "steps": [
+    {"press": "cmd+d"},
+    {"paneTab": "b"},
+    {"press": "cmd+d"},
+    {"paneTab": "e"},
+    {"newTabChat": "c"},
+    {"newTabChat": "d"},
+    {"press": "cmd+d"},
+    {"paneTab": "f"},
+    {"press": "cmd+d"},
+    {"paneTab": "g"},
+    {"press": "ctrl+2"},
+    {"sessionsNow": [
+      {"chatId": "a", "status": "working", "updatedAt": "2099-01-01T00:00:00Z"},
+      {"chatId": "c", "status": "working", "updatedAt": "2099-01-01T00:00:00Z"}
+    ]},
+    {"expect": "Juniper review is running."},
+    {"expect": "Willow layout"},
+    {"snap": "window"},
+    {"press": "ctrl+cmd+f"},
+    {"hover": [550, 2]},
+    {"expect": "Juniper review"},
+    {"snap": "fullscreen"},
+    {"press": "ctrl+cmd+f"},
+    {"press": "ctrl+1"},
+    {"hover": [550, 2]},
+    {"expect": "Willow layout"},
+    {"snap": "split"}
+  ]
+}

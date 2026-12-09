@@ -1,8 +1,8 @@
 # Theme system
 
-Harness themes are complete, source-neutral theme definitions stored in
+CodeGraff themes are complete, source-neutral theme definitions stored in
 `apps/nano/themes.json` and loaded by `apps/nano/src/themes.zig`. Runtime
-components consume only Harness semantic roles (`theme.Colors` in
+components consume only CodeGraff semantic roles (`theme.Colors` in
 `apps/nano/src/theme.zig`). VS Code workbench ids and TextMate selectors stop
 at the importer.
 
@@ -37,7 +37,7 @@ window shell show through; elsewhere the shell stays opaque.
 `apps/nano/themes.json` has 37 variants across 22 families:
 
 - Harness Light and Dark
-- Codegraff Light and Dark
+- Codegraff Light and Dark (Dark is true black with orange send, softened warm text with distinct muted and faint tiers, a brighter orange caret, the shared 1px focus edge, and tinted warm chips over raised; a saved `graff-moon` id aliases here)
 - OpenCodex Light and Dark (an independently adapted Codex-inspired palette)
 - VS Code Default: Light+ and Dark+
 - Catppuccin Latte and Mocha
@@ -87,7 +87,7 @@ The importer records `opaque` as an imported variant's recommended surface
 treatment and says so in the report; the Frosted glass switch can still
 force frost.
 
-After mapping, a hardening pass checks Harness's shared roles where they are
+After mapping, a hardening pass checks CodeGraff's shared roles where they are
 painted and adjusts a color toward a contrast-safe anchor only when no
 related source role can carry it. Syntax, terminal ANSI, diff, warning, error
 and success identity stay theme-owned.
@@ -102,7 +102,7 @@ The custom library (`apps/nano/src/theme_library.zig`) has four source forms:
 
 Linked sources reload on **Reload**. All four resolve to the same variant
 model as the built-ins, so runtime components never see VS Code tokens. The
-library is `theme-library.json` in Harness's data folder. Harness does not
+library is `theme-library.json` in the app's data folder (`~/.harness`). The app does not
 fetch or run VSIX packages; custom sources are local files compiled into
 resolved data.
 

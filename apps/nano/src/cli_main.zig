@@ -21,7 +21,7 @@ const default_ipc_port: u16 = 27664;
 const default_edge_url = "https://edge.codegraff.com";
 
 pub const usage =
-    \\Harness — native workspace & multi-device controller for coding agents
+    \\CodeGraff: native workspace for coding agents, by Standard Harness
     \\
     \\Usage: harness [OPTIONS] [FOLDER|URL]
     \\       harness <COMMAND>
@@ -33,7 +33,7 @@ pub const usage =
     \\  logout           Remove the saved session and return to local-only
     \\  status           Show workspace mode, optional auth, and engine status
     \\  sync             Show live sync state from the running engine
-    \\  mcp              Serve the Harness MCP server on stdin/stdout
+    \\  mcp              Serve the CodeGraff MCP server on stdin/stdout
     \\  daemon           install | uninstall | start | stop | restart | status
     \\  update [--check] Check for or apply a release update
     \\  visual-check     Validate a Luau show_visual script on stdin
@@ -67,7 +67,7 @@ pub const Action = union(enum) {
         port: u16 = preview_catalog.proxy_port_default,
         catalog_file: ?[]const u8 = null,
         device_id: []const u8 = "local",
-        device_name: []const u8 = "Harness",
+        device_name: []const u8 = "CodeGraff",
     },
     update_daemon: struct { edge_url: ?[]const u8 = null },
 };
@@ -160,7 +160,7 @@ pub fn parseArgs(args: []const []const u8) ParseOutcome {
         var port: u16 = preview_catalog.proxy_port_default;
         var catalog_file: ?[]const u8 = null;
         var device_id: []const u8 = "local";
-        var device_name: []const u8 = "Harness";
+        var device_name: []const u8 = "CodeGraff";
         var i: usize = 0;
         while (i < rest.len) : (i += 1) {
             const flag = rest[i];
@@ -523,7 +523,7 @@ fn runAppshot(gpa: Allocator, io: Io, env: *const Map, err_w: *Io.Writer) !u8 {
     switch (linux.errno(send_rc)) {
         .SUCCESS => return 0,
         else => |eno| {
-            try err_w.print("no running headed Harness at {s}: {t}\n", .{ sock_path, eno });
+            try err_w.print("no running headed CodeGraff at {s}: {t}\n", .{ sock_path, eno });
             try err_w.flush();
             return 1;
         },
@@ -694,14 +694,22 @@ fn runHeaded(
             // including from a script without a TTY, must reopen that same app
             // through LaunchServices rather than spawning a second Dock app.
             var handoff_bundle = if (self_exe) |p| @import("mac_bundle.zig").ancestor(p) else null;
+            // CodeGraff.app first, then Harness.app (the name before the
+            // first-launch rename), in /Applications, then ~/Applications.
             if (handoff_bundle == null) {
-                if (macBundleExists(io, arena, "/Applications/Harness.app")) {
-                    handoff_bundle = "/Applications/Harness.app";
-                } else if (env.get("HOME")) |home| {
-                    const user_app = try std.fs.path.join(arena, &.{ home, "Applications", "Harness.app" });
-                    if (macBundleExists(io, arena, user_app)) handoff_bundle = user_app;
+                inline for (@import("brand.zig").bundle_folders) |folder| {
+                    if (handoff_bundle == null and macBundleExists(io, arena, "/Applications/" ++ folder))
+                        handoff_bundle = "/Applications/" ++ folder;
                 }
             }
+            if (handoff_bundle == null) if (env.get("HOME")) |home| {
+                inline for (@import("brand.zig").bundle_folders) |folder| {
+                    if (handoff_bundle == null) {
+                        const user_app = try std.fs.path.join(arena, &.{ home, "Applications", folder });
+                        if (macBundleExists(io, arena, user_app)) handoff_bundle = user_app;
+                    }
+                }
+            };
             if (handoff_bundle) |bundle| {
                 var open_argv: std.ArrayList([]const u8) = .empty;
                 try open_argv.appendSlice(arena, &.{ "/usr/bin/open", "-a", bundle });

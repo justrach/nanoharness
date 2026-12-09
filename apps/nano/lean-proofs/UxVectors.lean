@@ -134,9 +134,12 @@ private def emitDesign : IO Unit := do
 
 private def emitBrowse : IO Unit := do
   let scId (s : UrlScheme) : Nat := match s with | .graffView => 0 | .http => 1 | .https => 2 | .other => 3
-  let rtId (r : BrowserRoute) : Nat := match r with | .localSavedView => 0 | .externalBrowse => 1
+  let hkId (h : HostKind) : Nat := match h with | .loopbackPort => 0 | .otherHost => 1
+  let rtId (r : BrowserRoute) : Nat := match r with | .localSavedView => 0 | .externalBrowse => 1 | .localPreview => 2
   for s in [UrlScheme.graffView, .http, .https, .other] do
     IO.println s!"browse_route,{scId s},{rtId (routeUrl s)}"
+    for hk in [HostKind.loopbackPort, .otherHost] do
+      IO.println s!"browse_route_target,{scId s},{hkId hk},{rtId (routeTarget s hk)}"
   for be in [0, 999999, 1000000, 1234567, 4294967295] do
     IO.println s!"browse_code,{be},{pairingCode be}"
   for seen in [false, true] do

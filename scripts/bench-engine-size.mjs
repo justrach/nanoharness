@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 // Compare explicit harness-engine binaries using isolated mock data only.
-// Usage: node scripts/bench-engine-size.mjs [--samples=10] [--repeat=200] [--seed-only] dist=/path/to/harness-engine headless=/path/to/harness-engine [z=/path/to/harness-engine]
+// Usage: node scripts/bench-engine-size.mjs [--samples=10] [--repeat=200] [--seed-only] [--max-ratio=1.02] dist=/path/to/harness-engine headless=/path/to/harness-engine [z=/path/to/harness-engine]
+// --max-ratio=R fails before any run when a later binary is more than R times
+// the size of the first (the baseline): main=<main's build> branch=<this branch's>.
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
@@ -12,16 +14,18 @@ import { performance } from 'node:perf_hooks';
 
 const args = process.argv.slice(2);
 if (args.includes('--help') || args.includes('-h')) {
-  console.log('Usage: node scripts/bench-engine-size.mjs [--samples=10] [--repeat=200] [--seed-only] label=/path/to/harness-engine label=/path/to/harness-engine [...]');
+  console.log('Usage: node scripts/bench-engine-size.mjs [--samples=10] [--repeat=200] [--seed-only] [--max-ratio=R] label=/path/to/harness-engine label=/path/to/harness-engine [...]');
   process.exit(0);
 }
 let samples = 10;
 let repeat = 200;
+let maxRatio = null;
 const seedOnly = args.includes('--seed-only');
 const binaries = [];
 for (const arg of args) {
   if (arg.startsWith('--samples=')) samples = Number(arg.slice('--samples='.length));
   else if (arg.startsWith('--repeat=')) repeat = Number(arg.slice('--repeat='.length));
+  else if (arg.startsWith('--max-ratio=')) maxRatio = Number(arg.slice('--max-ratio='.length));
   else if (arg === '--seed-only') continue;
   else {
     const at = arg.indexOf('=');
@@ -34,6 +38,7 @@ for (const arg of args) {
 assert(Number.isInteger(samples) && samples >= 10, '--samples must be an integer >= 10');
 assert(Number.isInteger(repeat) && repeat >= 1 && repeat <= 1000, '--repeat must be between 1 and 1000');
 assert(binaries.length >= 2, 'Pass at least two explicit label=/path binary arguments');
+assert(maxRatio === null || (Number.isFinite(maxRatio) && maxRatio > 0), '--max-ratio must be a positive number');
 assert.equal(new Set(binaries.map(({ label }) => label)).size, binaries.length, 'Labels must be unique');
 
 const prompt = 'SYNTHETIC_ENGINE_SIZE_BENCHMARK';
@@ -228,7 +233,14 @@ async function connect(engine) {
     if (engine.exitCode !== null || engine.signalCode !== null) {
       throw new Error(`Engine exited before IPC was ready (${engine.exitCode ?? engine.signalCode})`);
     }
-    const ws = new WebSocket(`ws://127.0.0.1:${engine.port}`);
+    // The engine accepts IPC only with the admin token it writes to
+    // <data>/ipc-token-<port> once it listens.
+    const token = await readFile(path.join(engine.dataDir, `ipc-token-${engine.port}`), 'utf8').catch(() => null);
+    if (!token) {
+      await new Promise(resolve => setTimeout(resolve, 2));
+      continue;
+    }
+    const ws = new WebSocket(`ws://127.0.0.1:${engine.port}`, { headers: { Authorization: `Bearer ${token.trim()}` } });
     const opened = await new Promise(resolve => {
       const timer = setTimeout(() => resolve(false), 500);
       ws.addEventListener('open', () => { clearTimeout(timer); resolve(true); }, { once: true });
@@ -254,6 +266,7 @@ async function start(binary, root, extra = {}) {
     stdio: 'ignore',
   });
   child.port = port;
+  child.dataDir = path.join(root, 'data');
   child.spawnedAt = spawnedAt;
   try {
     const rpc = await connect(child);
@@ -398,6 +411,15 @@ try {
       executableBytes: bytes.length,
       gzipBytes: gzipBytes(bytes, binary.path),
     };
+  }
+
+  if (maxRatio !== null) {
+    const [baseline, ...rest] = binaries;
+    const budget = fileSizes[baseline.label].executableBytes * maxRatio;
+    for (const { label } of rest) {
+      assert(fileSizes[label].executableBytes <= budget,
+        `${label} is ${fileSizes[label].executableBytes} bytes, over ${maxRatio}x ${baseline.label} (${fileSizes[baseline.label].executableBytes} bytes)`);
+    }
   }
 
   const seedRoot = path.join(root, 'seed');

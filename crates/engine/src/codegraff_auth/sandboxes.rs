@@ -1,6 +1,6 @@
 //! Codegraff cloud sandboxes (the gateway's `/v1/sandboxes`) for Settings → Accounts.
 //!
-//! A Harness cloud sandbox is a persistent sandbox on the gateway's own `fleet` provider. After
+//! A CodeGraff cloud sandbox is a persistent sandbox on the gateway's own `fleet` provider. After
 //! it exists, `POST /v1/sandboxes/:id/harness {deviceName}` does the rest: it attaches a fresh
 //! lease-bound sign-in, installs the pinned Linux build once, starts `harness headless`, and
 //! waits for it to sign in, after which the sandbox shows up in the owner's device list under
@@ -36,7 +36,7 @@ use serde_json::{Value, json};
 use super::{CodegraffAuth, http, urlencode};
 
 const FLEET: &str = "fleet";
-const SANDBOX_NAME: &str = "Harness cloud";
+const SANDBOX_NAME: &str = "CodeGraff cloud";
 /// The length of each running window. A keep-running sandbox has its window renewed before it
 /// ends; any other sandbox pauses when it ends.
 const AUTO_STOP_MINUTES: u32 = 30;
@@ -325,7 +325,7 @@ impl Failure {
                 Some("This Codegraff sign-in can't manage sandboxes. Sign in again.")
             }
             Some("harness_cloud_unavailable") => {
-                Some("Harness cloud isn't available yet. Try again later.")
+                Some("CodeGraff cloud isn't available yet. Try again later.")
             }
             _ => None,
         };
@@ -507,7 +507,7 @@ impl CodegraffAuth {
         Ok(sandbox)
     }
 
-    /// Create the account's Harness cloud sandbox, `size` (a personal size id) or the default
+    /// Create the account's CodeGraff cloud sandbox, `size` (a personal size id) or the default
     /// one, and set Harness up in it. If the machine exists but Harness could not start, it stays
     /// in the list: Start retries the setup.
     pub async fn create_sandbox(&self, size: Option<&str>) -> Result<CodegraffSandbox, String> {
@@ -544,7 +544,7 @@ impl CodegraffAuth {
         self.save_device_names(&names);
         if let Err(failure) = self.attach_harness(&sandbox.id, &device_name).await {
             return Err(format!(
-                "The sandbox was created, but Harness couldn't be set up in it ({}) Use Start on it to try again.",
+                "The sandbox was created, but CodeGraff couldn't be set up in it ({}) Use Start on it to try again.",
                 failure.sentence("setup failed")
             ));
         }
@@ -580,7 +580,7 @@ impl CodegraffAuth {
             .unwrap_or_else(|| device_name_for(id));
         self.attach_harness(id, &device_name).await.map_err(|f| {
             f.sentence(
-                "The sandbox is running but Harness couldn't be set up in it; try Start again",
+                "The sandbox is running but CodeGraff couldn't be set up in it; try Start again",
             )
         })?;
         if names.insert(id.to_owned(), device_name.clone()).is_none() {
@@ -704,7 +704,7 @@ pub(super) mod tests {
     fn device_names_are_valid_and_unique_per_sandbox() {
         let a = device_name_for("cnd_ab12cd34ef56");
         let b = device_name_for("cnd_ff00cd34ef56");
-        assert_eq!(a, "Harness cloud ab12");
+        assert_eq!(a, "CodeGraff cloud ab12");
         assert_ne!(a, b);
         for name in [&a, &b, &device_name_for("odd id!!")] {
             assert!((1..=40).contains(&name.len()));
@@ -714,7 +714,7 @@ pub(super) mod tests {
                     .all(|c| c.is_ascii_alphanumeric() || " ._-".contains(c))
             );
         }
-        assert_eq!(device_name_for(""), "Harness cloud");
+        assert_eq!(device_name_for(""), "CodeGraff cloud");
     }
 
     #[test]
@@ -883,7 +883,7 @@ pub(super) mod tests {
         enable();
         let made = auth.create_sandbox(None).await.unwrap();
         assert_eq!(made.state, "running");
-        assert_eq!(made.device_name.as_deref(), Some("Harness cloud ab12"));
+        assert_eq!(made.device_name.as_deref(), Some("CodeGraff cloud ab12"));
         assert!(made.harness);
         let mut sent = seen.lock().unwrap().clone();
         assert!(
@@ -908,7 +908,7 @@ pub(super) mod tests {
             !sent[0].contains(r#""cpu""#) && !sent[0].contains(r#""memory""#),
             "a gateway without sizes gets today's body"
         );
-        assert!(sent[1].contains(r#""deviceName":"Harness cloud ab12""#));
+        assert!(sent[1].contains(r#""deviceName":"CodeGraff cloud ab12""#));
         assert!(
             lines(&seen).iter().all(|l| !l.contains("/codegraff")),
             "{:?}",
@@ -917,7 +917,7 @@ pub(super) mod tests {
         // The name is remembered, and the list joins it back on.
         assert_eq!(
             auth.device_names().get("cnd_ab12cd").map(String::as_str),
-            Some("Harness cloud ab12")
+            Some("CodeGraff cloud ab12")
         );
     }
 
@@ -960,7 +960,7 @@ pub(super) mod tests {
             (
                 "POST /v1/sandboxes/cnd_1/harness ",
                 502,
-                r#"{"error":{"type":"harness_start_failed","message":"Harness could not be installed/started in the sandbox."}}"#,
+                r#"{"error":{"type":"harness_start_failed","message":"CodeGraff could not be installed/started in the sandbox."}}"#,
             ),
             ("POST /v1/sandboxes/cnd_1/harness ", 200, r#"{"id":"cnd_1"}"#),
             ("GET /v1/sandboxes/cnd_1 ", 200, r#"{"id":"cnd_1","state":"started"}"#),
@@ -999,7 +999,7 @@ pub(super) mod tests {
         let dir = tempfile::tempdir().unwrap();
         let auth = signed_in(dir.path(), gateway);
         let mut names = BTreeMap::new();
-        names.insert("cnd_1".to_string(), "Harness cloud 0001".to_string());
+        names.insert("cnd_1".to_string(), "CodeGraff cloud 0001".to_string());
         auth.save_device_names(&names);
         auth.start_sandbox("cnd_1").await.unwrap();
         assert_eq!(
@@ -1010,7 +1010,7 @@ pub(super) mod tests {
                 "POST /v1/sandboxes/cnd_1/harness"
             ]
         );
-        assert!(seen.lock().unwrap()[2].contains(r#""deviceName":"Harness cloud 0001""#));
+        assert!(seen.lock().unwrap()[2].contains(r#""deviceName":"CodeGraff cloud 0001""#));
         let start = &recorded(&seen)[1];
         assert_eq!(
             start.1,
@@ -1049,12 +1049,12 @@ pub(super) mod tests {
         let dir = tempfile::tempdir().unwrap();
         let auth = signed_in(dir.path(), gateway);
         let mut names = BTreeMap::new();
-        names.insert("cnd_1".to_string(), "Harness cloud 0001".to_string());
+        names.insert("cnd_1".to_string(), "CodeGraff cloud 0001".to_string());
         auth.save_device_names(&names);
         let sandbox = auth.set_sandbox_keep_running("cnd_1", false).await.unwrap();
         assert_eq!(sandbox.keep_running, Some(false));
         assert_eq!(sandbox.state, "running");
-        assert_eq!(sandbox.device_name.as_deref(), Some("Harness cloud 0001"));
+        assert_eq!(sandbox.device_name.as_deref(), Some("CodeGraff cloud 0001"));
         assert_eq!(
             recorded(&seen),
             [(
@@ -1149,12 +1149,12 @@ pub(super) mod tests {
         let auth = signed_in(dir.path(), gateway);
         enable();
         let mut names = BTreeMap::new();
-        names.insert("cnd_1".to_string(), "Harness cloud 0001".to_string());
+        names.insert("cnd_1".to_string(), "CodeGraff cloud 0001".to_string());
         auth.save_device_names(&names);
         let list = auth.sandboxes().await.unwrap().unwrap();
         assert_eq!(
             list.sandboxes[0].device_name.as_deref(),
-            Some("Harness cloud 0001")
+            Some("CodeGraff cloud 0001")
         );
         assert!(list.sandboxes[0].harness);
         assert_eq!(list.sandboxes[1].device_name, None);
@@ -1248,7 +1248,7 @@ pub(super) mod tests {
         assert_eq!(
             create_body(chosen_size(&sizes, Some("large"))),
             json!({
-                "provider": "fleet", "persistent": true, "name": "Harness cloud",
+                "provider": "fleet", "persistent": true, "name": "CodeGraff cloud",
                 "autoStopMinutes": 30, "keepRunning": true,
                 "cpu": 4, "memory": 8, "disk": 40
             })
@@ -1256,7 +1256,7 @@ pub(super) mod tests {
         assert_eq!(
             create_body(None),
             json!({
-                "provider": "fleet", "persistent": true, "name": "Harness cloud",
+                "provider": "fleet", "persistent": true, "name": "CodeGraff cloud",
                 "autoStopMinutes": 30, "keepRunning": true
             })
         );
@@ -1528,7 +1528,7 @@ pub(super) mod tests {
         let vector = vector();
         let plans = &vector["plans"];
         let id = "cnd_ab12cd34ef56";
-        let name = "Harness cloud ab12";
+        let name = "CodeGraff cloud ab12";
 
         let (gateway, seen) = fake(vec![
             (
