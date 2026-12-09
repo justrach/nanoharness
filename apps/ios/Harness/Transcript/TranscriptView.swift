@@ -161,8 +161,9 @@ struct TranscriptView: View {
     /// untouched. The desktop does the same (app_run_retry.zig).
     private func retry(_ rowID: String, _ errorClass: RunErrorClass) {
         guard let chat, canResume, !retriedRows.contains(rowID) else { return }
+        // A send the chat refused (its host's remote control is off, #379) leaves Retry offered.
+        guard store.sendRun(prompt: errorClass.retryPrompt, chat: chat) else { return }
         retriedRows.insert(rowID)
-        store.sendRun(prompt: errorClass.retryPrompt, chat: chat)
     }
 
     @ViewBuilder
