@@ -925,9 +925,12 @@ fn user(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, col: f32, 
                     ui.key(c, c.print("user-text-{s}-{s}-{x}", .{ chat_id orelse "", p.id, std.hash.Wyhash.hash(0, shown_text) }));
                     ui.text(c, shown_text, st);
                 }
-                for (parsed.paths, 0..) |path, index| {
+                for (parsed.paths, parsed.kinds, 0..) |path, kind, index| {
                     ui.key(c, c.print("user-attachment-{s}-{d}", .{ p.id, index }));
-                    sentAttachment(c, a, k, chat_id, path);
+                    switch (kind) {
+                        .image => sentAttachment(c, a, k, chat_id, path),
+                        .file => sentFile(c, k, path),
+                    }
                 }
             },
             .image => attachment(c, k, .document, p.text.items),
@@ -993,6 +996,18 @@ fn sentAttachment(c: *ui.Context, a: *App, k: theme.Colors, chat_id: ?[]const u8
         };
     }
     kit.ellipsisText(c, name, .{ .size = 10, .line_height = 12, .color = k.muted }, 56);
+}
+
+/// A file sent with a prompt (#436): its name on a quiet chip, never a
+/// picture to decode. The file stays on the chat's host, so the chip only
+/// names it; it is not a button.
+fn sentFile(c: *ui.Context, k: theme.Colors, path: []const u8) void {
+    const name = @import("app_attachments.zig").displayName(path);
+    const chip = ui.div(c).row().h(28).maxW(280).px(8).gap(6).itemsCenter().rounded(8).border(k.border).borderW(1).bg(k.hover);
+    defer chip.end();
+    c.addA11y(chip.index, .static_text, c.print("Attached file {s}", .{name}), "", false, true);
+    icons.icon(c, .document, 12, k.muted, 0);
+    kit.ellipsisText(c, name, kit.style(c, 12, 16, .{ .color = k.text }), 248);
 }
 
 /// `format_timestamp`: "Jul 1, 3:45 PM", `offset_s` from UTC.

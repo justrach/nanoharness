@@ -208,6 +208,77 @@ impl DocsStore {
         Ok(())
     }
 
+    /// Replace outbox batches `parts` (adjacent, oldest first) with one
+    /// batch `merged_id` at the first part's place, in one transaction. False,
+    /// changing nothing, unless every part is pending and none awaits a
+    /// checkpoint.
+    pub fn merge_chat_updates(
+        &self,
+        doc_id: &str,
+        parts: &[&str],
+        merged_id: &str,
+        bytes: &[u8],
+    ) -> Result<bool, StoreError> {
+        store_blocking(|| self.merge_chat_updates_blocking(doc_id, parts, merged_id, bytes))
+    }
+
+    fn merge_chat_updates_blocking(
+        &self,
+        doc_id: &str,
+        parts: &[&str],
+        merged_id: &str,
+        bytes: &[u8],
+    ) -> Result<bool, StoreError> {
+        let Some(first) = parts.first() else {
+            return Ok(false);
+        };
+        let mut conn = self.conn();
+        // The store runs synchronous=NORMAL: a power loss can roll back a
+        // committed transaction. Rolled back after the merged batch went
+        // out, this merge would leave its parts to replay as a duplicate
+        // row. One fsync per merge (at most a few a second) rules that out.
+        conn.pragma_update(None, "synchronous", "FULL")?;
+        let merged = Self::merge_chat_updates_tx(&mut conn, doc_id, first, parts, merged_id, bytes);
+        conn.pragma_update(None, "synchronous", "NORMAL")?;
+        merged
+    }
+
+    fn merge_chat_updates_tx(
+        conn: &mut Connection,
+        doc_id: &str,
+        first: &str,
+        parts: &[&str],
+        merged_id: &str,
+        bytes: &[u8],
+    ) -> Result<bool, StoreError> {
+        let tx = conn.transaction()?;
+        let ordinal: Option<i64> = tx
+            .query_row(
+                "SELECT ordinal FROM chat_outbox WHERE doc_id=?1 AND batch_id=?2 AND needs_checkpoint=0",
+                params![doc_id, first],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let Some(ordinal) = ordinal else {
+            return Ok(false);
+        };
+        for part in parts {
+            let deleted = tx.execute(
+                "DELETE FROM chat_outbox WHERE doc_id=?1 AND batch_id=?2 AND needs_checkpoint=0",
+                params![doc_id, part],
+            )?;
+            if deleted != 1 {
+                return Ok(false); // dropping the transaction rolls back
+            }
+        }
+        tx.execute(
+            "INSERT INTO chat_outbox(ordinal,doc_id,batch_id,bytes) VALUES (?1,?2,?3,?4)",
+            params![ordinal, doc_id, merged_id, bytes],
+        )?;
+        tx.commit()?;
+        Ok(true)
+    }
+
     pub fn chat_outbox_initialized(&self, doc_id: &str) -> Result<bool, StoreError> {
         store_blocking(|| self.chat_outbox_initialized_blocking(doc_id))
     }
@@ -809,6 +880,52 @@ mod publication_tests {
         store.delete_snapshot("chat").unwrap();
         assert!(store.pending_chat_updates("chat").unwrap().is_empty());
         assert!(!store.chat_outbox_initialized("chat").unwrap());
+    }
+
+    #[test]
+    fn a_merge_replaces_its_parts_in_place_or_changes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = DocsStore::open(dir.path()).unwrap();
+        for id in ["a", "b", "c", "d"] {
+            store
+                .enqueue_chat_update("chat", id, id.as_bytes())
+                .unwrap();
+        }
+        assert!(
+            store
+                .merge_chat_updates("chat", &["b", "c"], "m", b"bc")
+                .unwrap()
+        );
+        let ids = |store: &DocsStore| -> Vec<String> {
+            store
+                .pending_chat_updates("chat")
+                .unwrap()
+                .into_iter()
+                .map(|(id, _)| id)
+                .collect()
+        };
+        assert_eq!(ids(&store), ["a", "m", "d"], "the merge keeps its place");
+        let sync: i64 = store
+            .conn()
+            .query_row("PRAGMA synchronous", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(sync, 1, "NORMAL again after the merge's FULL commit");
+        // A part already retired, or awaiting a checkpoint: nothing changes.
+        assert!(
+            !store
+                .merge_chat_updates("chat", &["a", "b"], "x", b"ab")
+                .unwrap()
+        );
+        store.reject_chat_update("chat", "d").unwrap();
+        assert!(
+            !store
+                .merge_chat_updates("chat", &["m", "d"], "y", b"bcd")
+                .unwrap()
+        );
+        assert_eq!(ids(&store), ["a", "m", "d"]);
+        drop(store);
+        let store = DocsStore::open(dir.path()).unwrap();
+        assert_eq!(ids(&store), ["a", "m", "d"], "durable across a restart");
     }
 }
 

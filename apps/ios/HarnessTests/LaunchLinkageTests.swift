@@ -70,7 +70,7 @@ final class LaunchLinkageTests: XCTestCase {
     /// The picker lands above what is showing, closes with its binding, and opens
     /// again. The fixture's picker presents from a screen that is itself covered.
     func testThePickerOpensAboveWhatIsShowingClosesAndOpensAgain() async throws {
-        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let scene = try await TestWindowScene.connected()
         let window = UIWindow(windowScene: scene)
         let anchor = UIViewController()
         window.rootViewController = anchor
@@ -99,7 +99,7 @@ final class LaunchLinkageTests: XCTestCase {
     /// Its own Cancel closes it, with no update from SwiftUI to help: in the
     /// composer nothing else changes, so none comes.
     func testThePickerClosesItselfWhenItFinishes() async throws {
-        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let scene = try await TestWindowScene.connected()
         let window = UIWindow(windowScene: scene)
         let anchor = UIViewController()
         window.rootViewController = anchor
@@ -127,7 +127,7 @@ final class LaunchLinkageTests: XCTestCase {
 
     /// Asked for during a transition, the picker opens when it ends.
     func testThePickerWaitsForATransitionUnderWay() async throws {
-        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let scene = try await TestWindowScene.connected()
         let window = UIWindow(windowScene: scene)
         let anchor = UIViewController()
         window.rootViewController = anchor

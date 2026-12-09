@@ -518,10 +518,13 @@ struct UserBubble: View {
         // Attachment refs ride the message text (message-attachments.ts
         // transport); split them out and render thumbnails above the bubble,
         // exactly like the desktop's user rows.
-        let parsed = parseUserMessageImages(text)
+        let parsed = parseUserMessage(text)
         VStack(alignment: .trailing, spacing: 8) {
-            if !parsed.attachments.isEmpty, !deviceId.isEmpty {
-                UserAttachmentsStrip(deviceId: deviceId, attachments: parsed.attachments)
+            if !parsed.images.isEmpty, !deviceId.isEmpty {
+                UserAttachmentsStrip(deviceId: deviceId, attachments: parsed.images)
+            }
+            if !parsed.files.isEmpty {
+                UserFileAttachmentsList(files: parsed.files)
             }
             if !parsed.text.isEmpty {
                 let collapsible = Self.needsCollapse(parsed.text) || fullHeight > collapsedHeight + 0.5
