@@ -258,6 +258,8 @@ test {
     _ = @import("tests_ui_attachment_drop.zig");
     _ = @import("view_attachment_drop.zig");
     _ = @import("tests_ui_project_setup.zig");
+    _ = @import("tests_ui_open_folder.zig");
+    _ = @import("tests_open_folder_rules.zig");
     _ = @import("tests_ui_open_chooser.zig");
     _ = @import("tests_ui_project_shortcuts.zig");
     _ = @import("tests_ui_resize.zig");
